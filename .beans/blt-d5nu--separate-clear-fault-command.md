@@ -1,11 +1,11 @@
 ---
 # blt-d5nu
 title: Separate clear-fault command
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:00Z
-updated_at: 2026-11-26T03:10:43Z
+updated_at: 2026-11-26T03:38:36Z
 parent: blt-dxq9
 ---
 
@@ -14,7 +14,7 @@ Halt currently clears latched faults. Proposed: Halt only stops; a distinct Clea
 - [x] User confirms
 - [x] Add endpoint, change Halt semantics in fw-core
 - [x] Update host client, sim, e2e test
-- [ ] Record in design doc decision log
+- [x] Record in design doc decision log
 
 ## Summary of Changes
 

@@ -1,11 +1,11 @@
 ---
 # blt-877m
 title: Explicit end-of-stream flag on the last segment
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:00Z
-updated_at: 2026-11-26T03:10:43Z
+updated_at: 2026-11-26T03:38:36Z
 parent: blt-dxq9
 ---
 
@@ -14,7 +14,7 @@ Proposed: last segment of a motion stream carries an end flag so an empty queue 
 - [x] User confirms
 - [x] Add flag to segment message, fw-core, host streamer
 - [x] Tests: clean end vs. true underrun
-- [ ] Record in design doc decision log
+- [x] Record in design doc decision log
 
 ## Summary of Changes
 
