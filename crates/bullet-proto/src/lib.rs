@@ -192,13 +192,14 @@ pub struct SensorBatch {
 
 /// One trajectory segment on the wire (forward-difference form, see
 /// `bullet-motion-eval` for the scales and the error analysis). Postcard
-/// zig-zag varints keep small terms short; the fractional bits of `d2`/`d3`
-/// grow with the duration only when a long segment needs them.
+/// zig-zag varints keep small terms short; every term carries only the
+/// fractional bits its duration needs.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WireSegment {
     /// Duration in motion ticks (>= 1).
     pub duration: u32,
-    /// First forward difference, microsteps/tick with 32 fractional bits.
+    /// First forward difference, microsteps/tick with
+    /// `d1_frac_bits(duration)` fractional bits.
     pub d1: i64,
     /// Second forward difference, `d2_frac_bits(duration)` fractional bits.
     pub d2: i64,

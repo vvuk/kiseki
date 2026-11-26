@@ -35,11 +35,21 @@
 //! The carry out of the fraction *is* the number of steps to emit. The API
 //! exposes position as an `i128` in the same Q.55 scale ([`RawPosition`]).
 //!
-//! **Wire** terms ([`Segment`]) are scaled per term and per duration, so short
-//! segments cost no extra bytes: `d1` always has 32 fractional bits; `d2` has
-//! [`d2_frac_bits`]`(duration)` and `d3` has [`d3_frac_bits`]`(duration)`
-//! fractional bits (32 plus 0..=23 extra bits that grow with the bit length
-//! of the duration). Loading shifts them up to the internal scale exactly.
+//! **Wire** terms ([`Segment`]) carry only the fractional bits their
+//! duration needs: term `k` has `f_k(n)` fractional bits ([`d1_frac_bits`],
+//! [`d2_frac_bits`], [`d3_frac_bits`]), with `b = bitlen(n)`:
+//!
+//! ```text
+//! f1 = clamp(b + 12, 16, 32)   f2 = clamp(2b + 12, 16, 55)   f3 = clamp(3b + 12, 16, 55)
+//! ```
+//!
+//! so each term's rounding moves the position by at most ~2^-13 µstep over
+//! the segment until a cap is hit. Short segments thus send few bits (a
+//! 40-tick d1 has 18 fractional bits instead of 32). This is purely a wire
+//! scaling: [`Segment::internal`] shifts the terms up to the internal scale
+//! exactly, and everything after that is the same integer arithmetic on
+//! host and device. [`Segment::from_internal`] rounds internal values to the
+//! grid.
 //!
 //! ## Error analysis
 //!
@@ -52,39 +62,37 @@
 //! Worst case over all durations up to `N` (the error peaks just below each
 //! power of two, where the extra bits have not stepped up yet):
 //!
-//! | durations <= N | old: Q.32 for all terms | this format | Q.55 on the wire |
-//! |---------------:|------------------------:|------------:|-----------------:|
-//! | 2^8            | 3.3e-4                  | 3.3e-4      | 3e-8             |
-//! | 2^10           | 0.021                   | 0.010       | 1.2e-7           |
-//! | 2^12           | 1.3                     | 0.011       | 6.4e-7           |
-//! | 2^14           | 85                      | 0.026       | 1.2e-5           |
-//! | 2^16           | 5 500                   | 0.026       | 6.6e-4           |
-//! | 2^18 (cubic max) | 350 000               | 0.057       | 0.042            |
-//! | 2^24 (order <= 2) | 16 000               | 0.018       | 0.0039           |
+//! | durations <= N | old: Q.32 for all terms | v1 (Q.32 d1, scaled d2/d3) | this format |
+//! |---------------:|------------------------:|---------------------------:|------------:|
+//! | 2^8            | 3.3e-4                  | 3.3e-4                     | 2.0e-4      |
+//! | 2^12           | 1.3                     | 0.011                      | 2.0e-4      |
+//! | 2^16           | 5 500                   | 0.026                      | 8.3e-4      |
+//! | 2^18 (cubic max) | 350 000               | 0.057                      | 0.042       |
+//! | 2^24 (order <= 2) | 16 000               | 0.018                      | 0.0039      |
 //!
 //! The old format was fine only for cubic segments under ~2 900 ticks
-//! (0.5 µstep error). A fixed Q.55 wire scale would cost 2-3 extra varint
-//! bytes per term on every segment; the duration-scaled grid costs nothing
-//! for segments under 2^9 ticks and keeps every accepted segment within
-//! 0.06 microsteps (worst case 0.0573 at 2^18 - 1 ticks, cubic). Beyond 2^18
-//! ticks a cubic term cannot be made accurate with `i64` terms at all (it
-//! would need d3 finer than d1's scale), so cubic segments are limited to
-//! [`MAX_CUBIC_DURATION`]; order <= 2 keeps [`MAX_DURATION`] = 2^24 (worst
-//! case 0.0176 at 2^24 - 1). Fully 128-bit accumulators were rejected: they
-//! would make every per-tick add 128-bit on a Cortex-M0.
+//! (0.5 µstep error). Beyond 2^18 ticks a cubic term cannot be made accurate
+//! with `i64` terms at all (d3 is capped at the internal scale, 2^-55), so
+//! cubic segments are limited to [`MAX_CUBIC_DURATION`]; order <= 2 keeps
+//! [`MAX_DURATION`] = 2^24, where d1's 2^-32 cap dominates. Fully 128-bit
+//! accumulators were rejected: they would make every per-tick add 128-bit
+//! on a Cortex-M0.
 //!
 //! # Ending at rest
 //!
 //! The last segment of a stream must end with a next per-tick delta of at
-//! most [`END_D1_TOLERANCE`] (2^-16 µstep/tick); [`ends_at_rest`] is the
+//! most [`END_D1_TOLERANCE`] (2^-12 µstep/tick); [`ends_at_rest`] is the
 //! shared check. Exactly zero is often not reachable on the wire grid
-//! (`n·d2` need not land on d1's 2^-32 grid), but host rounding leaves at
-//! most ~2^-20 µstep/tick of residual even at the longest durations
-//! (d1: 2^-33, n·d2: <= 2^-31, C(n,2)·d3: <= 2^-21), so 2^-16 has a 16x
-//! margin. Physically it is nothing: 2^-16 µstep/tick would take 65 536
-//! ticks to move one microstep. At stream end the device drops that
-//! residual ([`Evaluator::stop`]); position is untouched, so the host
-//! mirror, which only tracks positions, stays bit-exact.
+//! (`n·d2` need not land on d1's grid). Naive host rounding of all three
+//! terms leaves an end-delta residual of at most
+//! `2^-(f1+1) + n·2^-(f2+1) + C(n,2)·2^-(f3+1)`, which peaks at 2^-14.75
+//! µstep/tick for the shortest segments (the 16-bit floor), so 2^-12 has a
+//! 6.7x margin; the `decel_to_rest` host helper, which picks d1 against the
+//! rounded d2, leaves at most 2^-17. Physically it is nothing: 2^-12
+//! µstep/tick would take 4 096 ticks to move one microstep. At stream end
+//! the device drops that residual ([`Evaluator::stop`]); position is
+//! untouched, so the host mirror, which only tracks positions, stays
+//! bit-exact.
 //!
 //! # Documented ranges
 //!
@@ -111,17 +119,11 @@
 /// Fractional bits of every internal fixed-point quantity.
 pub const FRAC_BITS: u32 = 55;
 
-/// Fractional bits of the wire `d1` term.
-pub const WIRE_D1_FRAC_BITS: u32 = 32;
-
-/// Largest number of extra wire fractional bits for `d2`/`d3`.
-pub const MAX_EXTRA_BITS: u32 = FRAC_BITS - WIRE_D1_FRAC_BITS;
+/// Smallest number of fractional bits any wire term has.
+pub const MIN_WIRE_FRAC_BITS: u32 = 16;
 
 /// One whole microstep in raw internal units.
 pub const ONE: i64 = 1 << FRAC_BITS;
-
-/// One whole microstep in wire `d1` units.
-pub const WIRE_ONE: i64 = 1 << WIRE_D1_FRAC_BITS;
 
 /// Internal position: microsteps in Q.55 (`i128`, only used off the
 /// per-tick path).
@@ -138,8 +140,8 @@ pub const D1_LIMIT: i64 = 127 << FRAC_BITS;
 pub const D2_LIMIT: i64 = 1 << 62;
 
 /// Largest |next per-tick delta| an end-of-stream segment may leave, raw
-/// internal units (2^-16 microstep per motion tick). See "Ending at rest".
-pub const END_D1_TOLERANCE: i64 = ONE >> 16;
+/// internal units (2^-12 microstep per motion tick). See "Ending at rest".
+pub const END_D1_TOLERANCE: i64 = ONE >> 12;
 
 /// True if `end` (a segment's end state) is close enough to rest to close a
 /// stream.
@@ -159,29 +161,31 @@ const fn bit_len(n: u32) -> u32 {
     u32::BITS.saturating_sub(n.leading_zeros())
 }
 
-const fn clamp_extra(v: i64) -> u32 {
-    if v <= 0 {
-        0
-    } else if v >= MAX_EXTRA_BITS as i64 {
-        MAX_EXTRA_BITS
+/// `clamp(k·bitlen(duration) + 12, 16, max)`.
+const fn frac_bits(duration: u32, k: u32, max: u32) -> u32 {
+    let v = bit_len(duration).saturating_mul(k).saturating_add(12);
+    if v < MIN_WIRE_FRAC_BITS {
+        MIN_WIRE_FRAC_BITS
+    } else if v > max {
+        max
     } else {
-        v as u32
+        v
     }
 }
 
-/// Wire fractional bits of `d2` for a segment of `duration` ticks:
-/// `32 + clamp(2·bitlen(duration) - 28, 0, 23)` (error <= 2^-6 µstep).
-pub const fn d2_frac_bits(duration: u32) -> u32 {
-    let b = bit_len(duration) as i64;
-    WIRE_D1_FRAC_BITS.saturating_add(clamp_extra(b.saturating_mul(2).saturating_sub(28)))
+/// Wire fractional bits of `d1`: `clamp(bitlen(duration) + 12, 16, 32)`.
+pub const fn d1_frac_bits(duration: u32) -> u32 {
+    frac_bits(duration, 1, 32)
 }
 
-/// Wire fractional bits of `d3` for a segment of `duration` ticks:
-/// `32 + clamp(3·bitlen(duration) - 29, 0, 23)` (error <= 2^-6 µstep up to
-/// 2^17 ticks, <= 0.06 µstep at [`MAX_CUBIC_DURATION`]).
+/// Wire fractional bits of `d2`: `clamp(2·bitlen(duration) + 12, 16, 55)`.
+pub const fn d2_frac_bits(duration: u32) -> u32 {
+    frac_bits(duration, 2, FRAC_BITS)
+}
+
+/// Wire fractional bits of `d3`: `clamp(3·bitlen(duration) + 12, 16, 55)`.
 pub const fn d3_frac_bits(duration: u32) -> u32 {
-    let b = bit_len(duration) as i64;
-    WIRE_D1_FRAC_BITS.saturating_add(clamp_extra(b.saturating_mul(3).saturating_sub(29)))
+    frac_bits(duration, 3, FRAC_BITS)
 }
 
 /// One trajectory segment in forward-difference form, as on the wire.
@@ -189,7 +193,8 @@ pub const fn d3_frac_bits(duration: u32) -> u32 {
 pub struct Segment {
     /// Number of samples (motion ticks) in the segment. Must be >= 1.
     pub duration: u32,
-    /// First forward difference (applied at the first sample), Q.32.
+    /// First forward difference (applied at the first sample),
+    /// Q.[`d1_frac_bits`]`(duration)`.
     pub d1: i64,
     /// Second forward difference, Q.[`d2_frac_bits`]`(duration)`.
     pub d2: i64,
@@ -218,10 +223,30 @@ impl Segment {
             v.checked_mul(1i64 << s).ok_or(EvalError::TermRange)
         };
         Ok((
-            up(self.d1, WIRE_D1_FRAC_BITS)?,
+            up(self.d1, d1_frac_bits(self.duration))?,
             up(self.d2, d2_frac_bits(self.duration))?,
             up(self.d3, d3_frac_bits(self.duration))?,
         ))
+    }
+
+    /// Round internal Q.55 terms to the wire grid for `duration`
+    /// (round half up). The inverse of [`Segment::internal`] for values on
+    /// the grid.
+    pub const fn from_internal(duration: u32, d1: i64, d2: i64, d3: i64) -> Self {
+        const fn down(v: i64, frac: u32) -> i64 {
+            let s = FRAC_BITS.saturating_sub(frac);
+            if s == 0 {
+                v
+            } else {
+                v.saturating_add(1i64 << s.saturating_sub(1)) >> s
+            }
+        }
+        Self {
+            duration,
+            d1: down(d1, d1_frac_bits(duration)),
+            d2: down(d2, d2_frac_bits(duration)),
+            d3: down(d3, d3_frac_bits(duration)),
+        }
     }
 }
 
@@ -502,6 +527,21 @@ mod tests {
 
     const P1: i128 = ONE as i128;
 
+    /// One microstep/tick in wire d1 units for `n` ticks.
+    fn w1(n: u32) -> i64 {
+        1 << d1_frac_bits(n)
+    }
+
+    #[test]
+    fn from_internal_roundtrips_on_grid() {
+        for n in [1, 40, 1000, 1 << 20] {
+            let s = Segment::from_internal(n, ONE / 4, -(ONE >> 10), ONE >> 14);
+            let (a, b, c) = s.internal().unwrap();
+            assert_eq!(Segment::from_internal(n, a, b, c), s);
+            assert!((a - ONE / 4).unsigned_abs() <= 1 << (FRAC_BITS - d1_frac_bits(n)));
+        }
+    }
+
     fn run(pos: RawPosition, seg: &Segment) -> (State, i64) {
         let mut e = Evaluator::new(pos);
         e.load(seg).unwrap();
@@ -514,20 +554,25 @@ mod tests {
 
     #[test]
     fn frac_bits_schedule() {
-        assert_eq!(d2_frac_bits(60), 32);
-        assert_eq!(d3_frac_bits(60), 32);
-        assert_eq!(d3_frac_bits(511), 32);
-        assert_eq!(d3_frac_bits(512), 33);
-        assert_eq!(d2_frac_bits(1 << 14), 34);
-        assert_eq!(d3_frac_bits(MAX_CUBIC_DURATION), 55);
-        assert_eq!(d2_frac_bits(MAX_DURATION), 54);
+        // 40 ticks: bitlen 6.
+        assert_eq!(
+            (d1_frac_bits(40), d2_frac_bits(40), d3_frac_bits(40)),
+            (18, 24, 30)
+        );
+        assert_eq!(
+            (d1_frac_bits(1), d2_frac_bits(1), d3_frac_bits(1)),
+            (16, 16, 16)
+        );
+        assert_eq!(d1_frac_bits(1 << 19), 32);
+        assert_eq!(d3_frac_bits(1 << 14), 55);
+        assert_eq!(d2_frac_bits(MAX_DURATION), 55);
     }
 
     #[test]
     fn constant_velocity() {
         let seg = Segment {
             duration: 1000,
-            d1: WIRE_ONE / 4,
+            d1: w1(1000) / 4,
             d2: 0,
             d3: 0,
         };
@@ -553,7 +598,7 @@ mod tests {
     fn cubic_matches_closed_form_negative() {
         let seg = Segment {
             duration: 777,
-            d1: -(WIRE_ONE / 3),
+            d1: -(w1(777) / 3),
             d2: 12345,
             d3: -7,
         };
@@ -564,9 +609,9 @@ mod tests {
 
     #[test]
     fn long_cubic_uses_fine_grid() {
-        // 100k-tick cubic: d3 carries 55 - 32 - 1 extra bits on the wire.
+        // 100k-tick cubic: d3 at the full internal scale on the wire.
         let n = 100_000u32;
-        assert_eq!(d3_frac_bits(n), 54);
+        assert_eq!(d3_frac_bits(n), 55);
         let seg = Segment {
             duration: n,
             d1: 0,
@@ -611,7 +656,7 @@ mod tests {
     fn velocity_limit_enforced() {
         let seg = Segment {
             duration: 10,
-            d1: 127 * WIRE_ONE,
+            d1: 127 * w1(10),
             d2: 1,
             d3: 0,
         };
@@ -632,8 +677,8 @@ mod tests {
         let n = 1000u32;
         let seg = Segment {
             duration: n,
-            d1: 127 * WIRE_ONE,
-            d2: -(127 * WIRE_ONE) / i64::from(n),
+            d1: 127 * w1(n),
+            d2: -(127 << d2_frac_bits(n)) / i64::from(n),
             d3: 0,
         };
         let end = end_state(0, &seg).unwrap();
@@ -642,7 +687,7 @@ mod tests {
         assert_eq!(st, end);
         // Overshooting past -127 at the end is still rejected.
         let seg = Segment {
-            d2: -(255 * WIRE_ONE) / i64::from(n),
+            d2: -(255 << d2_frac_bits(n)) / i64::from(n),
             ..seg
         };
         assert_eq!(validate(0, &seg), Err(EvalError::VelocityRange));
@@ -652,7 +697,7 @@ mod tests {
     fn position_limit_enforced() {
         let seg = Segment {
             duration: MAX_DURATION,
-            d1: 127 * WIRE_ONE,
+            d1: 127 * w1(MAX_DURATION),
             d2: 0,
             d3: 0,
         };
@@ -714,7 +759,7 @@ mod tests {
         let mut e = Evaluator::new(0);
         e.load(&Segment {
             duration: 10,
-            d1: WIRE_ONE,
+            d1: w1(10),
             d2: 0,
             d3: 0,
         })

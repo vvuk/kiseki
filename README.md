@@ -20,16 +20,21 @@ devices execute. This workspace is the hardware-free protocol spike.
   `bullet/motion/enq`, and the last one to `bullet/motion/end` (or the start
   request carries `end: true`). An empty queue after the end segment is a
   clean stop: the end segment must leave a next per-tick delta of at most
-  2^-16 µstep/tick (`END_D1_TOLERANCE`; the host helper
+  2^-12 µstep/tick (`END_D1_TOLERANCE`; the host helper
   `motion::decel_to_rest` builds such a segment), and the device drops that
   residual at the stop. An empty queue without the end flag is an underrun
   and an immediate `StopMotion` fault, even at rest. A start on an idle
-  motor may use any sequence number and resets the sequence.
-* **Streamer liveness.** If no ack or Credit reports progress for
-  `probe_after`, the host streamer queries the position and infers
-  completions from it; if the device's stream stops early it returns
-  `StreamStopped`, if it does not advance for `stall_timeout` it returns
-  `Stalled`, and an unresponsive device gives `Timeout`.
+  motor may use any sequence number and resets the sequence; a start sent
+  to a busy motor is a plain `BadStart` rejection (no fault).
+* **Streamer liveness.** With the device clock model attached
+  (`Streamer::with_clock`), the host predicts when the next ack/Credit is
+  due from the queued motion and probes the position shortly after it fails
+  to arrive (without one: after 1.25x the run time of half a queue). It
+  infers completions from the probe, so a lost Credit costs one probe, not
+  an underrun. A stream that stops early gives `StreamStopped`, one whose
+  stream tick does not advance after its start gives `Stalled`, and an
+  unresponsive device gives `Timeout`. `probe_after` / `stall_timeout`
+  override the derived values.
 * **Halt vs. clear-fault.** `bullet/halt` stops motion and discards queues
   and scheduled toggles but leaves a latched fault latched;
   `bullet/fault/clear` re-arms the device and returns the cleared fault.
@@ -42,17 +47,19 @@ devices execute. This workspace is the hardware-free protocol spike.
   host sends nothing larger than `min(link MTU, device limit)`. Every
   fixed-size message fits in 64 bytes (`MIN_LINK_MESSAGE`).
 * **Fixed point.** The evaluator runs at a common Q.55 scale with 64-bit
-  per-tick arithmetic; on the wire `d1` has 32 fractional bits and `d2`/`d3`
-  get extra fractional bits only for long segments (see the
+  per-tick arithmetic; on the wire each term carries only the fractional
+  bits its duration needs (`f1 = clamp(b+12, 16, 32)`, `f2 = clamp(2b+12,
+  16, 55)`, `f3 = clamp(3b+12, 16, 55)`, `b = bitlen(duration)`; see the
   `bullet-motion-eval` crate docs for the error analysis). Positions are
   `i128` Q.55 microsteps.
 * **Wire size** (measured averages, not guarantees). The e2e test planner
-  (±0.8 µstep/tick, 20..60-tick segments) averages 17.65 bytes, 3.00 CAN
-  frames per mid-stream segment; a printer-like profile (10 kHz motion tick,
-  up to ±38.4 µstep/tick, 10..200-tick segments) averages 20.2 bytes,
-  3.88 frames (max 21 bytes, 4 frames). The worst case is 40 bytes, 6
-  frames. The enqueue reply always fits one frame. `cargo test -p
-  bullet-host --test e2e wire_size_realistic -- --nocapture` prints these.
+  (±0.8 µstep/tick, 20..60-tick segments) averages 13.96 bytes, 2.98 CAN
+  frames per mid-stream segment (max 15 bytes, 3 frames); a printer-like
+  profile (10 kHz motion tick, up to ±38.4 µstep/tick, 10..200-tick
+  segments) averages 17.32 bytes, 3.00 frames (max 19 bytes, 3 frames). The
+  worst case is 40 bytes, 6 frames. The enqueue reply always fits one
+  frame. `cargo test -p bullet-host --test e2e wire_size_realistic --
+  --nocapture` prints these.
 
 A `fw/` directory for board crates (first: SKR Mini E3 V3.0, Embassy, USB)
 will sit beside `crates/` later.

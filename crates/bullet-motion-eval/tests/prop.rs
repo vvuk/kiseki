@@ -9,26 +9,22 @@ use bullet_motion_eval::*;
 use proptest::prelude::*;
 
 /// Segments that are "plausible" motion: d1 up to ~4 microsteps/tick,
-/// small d2/d3 (wire units), durations up to 5000 ticks. Most pass validation.
+/// small d2/d3 (up to 2^-8 / 2^-20 µstep/tick^k), durations up to 5000
+/// ticks, rounded to the wire grid. Most pass validation.
 fn segment() -> impl Strategy<Value = Segment> {
     (
         1u32..5000,
-        -(4 * WIRE_ONE)..(4 * WIRE_ONE),
-        -(1i64 << 24)..(1i64 << 24),
-        -(1i64 << 12)..(1i64 << 12),
+        -(4 * ONE)..(4 * ONE),
+        -(1i64 << 47)..(1i64 << 47),
+        -(1i64 << 35)..(1i64 << 35),
     )
-        .prop_map(|(duration, d1, d2, d3)| Segment {
-            duration,
-            d1,
-            d2,
-            d3,
-        })
+        .prop_map(|(duration, d1, d2, d3)| Segment::from_internal(duration, d1, d2, d3))
 }
 
 /// Wire value of an internal-scale magnitude `m` (truncated toward zero, so
 /// the loaded term never exceeds `m`), at least one wire unit.
 fn to_wire(m: f64, frac: u32, neg: bool) -> i64 {
-    let w = (m / f64::from(1u32 << (FRAC_BITS - frac))) as i64;
+    let w = (m / 2f64.powi((FRAC_BITS - frac) as i32)) as i64;
     let w = w.max(1);
     if neg { -w } else { w }
 }
@@ -63,7 +59,7 @@ fn near_limit() -> impl Strategy<Value = (RawPosition, Segment, u32)> {
                 pos,
                 Segment {
                     duration: n,
-                    d1: to_wire(m1, WIRE_D1_FRAC_BITS, n1),
+                    d1: to_wire(m1, d1_frac_bits(n), n1),
                     d2: to_wire(m2, d2_frac_bits(n), n2),
                     d3: to_wire(m3, d3_frac_bits(n), n3),
                 },
@@ -194,8 +190,8 @@ proptest! {
     /// Validation is exact-enough: big segments at the edges evaluate identically
     /// in closed form and by sampling (sampled only for moderate durations).
     #[test]
-    fn edge_of_range(pos in -(1i128<<84)..(1i128<<84), d1 in -(127 * WIRE_ONE)..(127 * WIRE_ONE), n in 1u32..2000) {
-        let seg = Segment { duration: n, d1, d2: 0, d3: 0 };
+    fn edge_of_range(pos in -(1i128<<84)..(1i128<<84), d1 in -(127 * ONE)..(127 * ONE), n in 1u32..2000) {
+        let seg = Segment::from_internal(n, d1, 0, 0);
         prop_assume!(validate(pos, &seg).is_ok());
         let (states, _) = run_samples(pos, &seg);
         prop_assert_eq!(*states.last().unwrap(), end_state(pos, &seg).unwrap());
@@ -209,7 +205,7 @@ proptest! {
         let f2 = d2_frac_bits(n);
         let seg = Segment {
             duration: n,
-            d1: (v0 * WIRE_ONE as f64) as i64,
+            d1: (v0 * 2f64.powi(d1_frac_bits(n) as i32)) as i64,
             d2: ((v1 - v0) / f64::from(n) * 2f64.powi(f2 as i32)) as i64,
             d3: 0,
         };

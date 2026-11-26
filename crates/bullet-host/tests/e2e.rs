@@ -108,28 +108,12 @@ fn enc_len<T: serde::Serialize>(key: Key, body: &T) -> usize {
     encode(&mut buf, key, 0, body).unwrap()
 }
 
-/// Wire size of mid-stream segments for a printer-like velocity profile,
-/// plus numbers for encoding proposals (not implemented). Assumptions:
-/// 10 kHz motion tick, 1280 µsteps/mm (256x microstepping), speeds up to
-/// 300 mm/s (±38.4 µsteps/tick), segments of 1-20 ms (10..200 ticks).
+/// Wire size of mid-stream segments: the e2e planner and a printer-like
+/// velocity profile. Assumptions for the latter: 10 kHz motion tick, 1280
+/// µsteps/mm (256x microstepping), speeds up to 300 mm/s (±38.4
+/// µsteps/tick), segments of 1-20 ms (10..200 ticks).
 #[test]
 fn wire_size_realistic() {
-    use bullet_motion_eval::{WIRE_D1_FRAC_BITS, d2_frac_bits, d3_frac_bits};
-    let bitlen = |n: u32| 32 - n.leading_zeros();
-    // Proposal A: fractional bits scaled to the duration for *all* terms,
-    // each term's rounding contributing <= ~2^-13 µstep.
-    let fa = |n: u32| {
-        let b = bitlen(n);
-        (
-            (b + 12).clamp(16, 32),
-            (2 * b + 12).clamp(16, d2_frac_bits(n)),
-            (3 * b + 12).clamp(16, d3_frac_bits(n)),
-        )
-    };
-    let rescale = |v: i64, from: u32, to: u32| {
-        let s = from - to;
-        if s == 0 { v } else { (v + (1 << (s - 1))) >> s }
-    };
     for (name, vmax, dmin, dmax) in [
         ("e2e planner (±0.8 µstep/tick, 20..60 ticks)", 0.8, 20, 60),
         (
@@ -140,66 +124,35 @@ fn wire_size_realistic() {
         ),
     ] {
         let segs = plan_with(2000, 7, vmax, dmin, dmax);
-        let (mut cur, mut a, mut dc, mut ad) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let mut prev_d1_end = 0i64; // previous segment's end delta, wire grid
-        for (i, w) in segs.iter().enumerate() {
-            let body = |w: WireSegment| EnqueueSegment {
-                motor: 0,
-                seq: i as u8,
-                segment: w,
-            };
-            cur.push(enc_len(Enqueue::REQ_KEY, &body(*w)));
-            let (f1, f2, f3) = fa(w.duration);
-            let wa = WireSegment {
-                duration: w.duration,
-                d1: rescale(w.d1, WIRE_D1_FRAC_BITS, f1),
-                d2: rescale(w.d2, d2_frac_bits(w.duration), f2),
-                d3: rescale(w.d3, d3_frac_bits(w.duration), f3),
-            };
-            a.push(enc_len(Enqueue::REQ_KEY, &body(wa)));
-            // Proposal B: d1 sent as the difference to the previous end delta.
-            let wd = WireSegment {
-                d1: w.d1 - prev_d1_end,
-                ..*w
-            };
-            dc.push(enc_len(Enqueue::REQ_KEY, &body(wd)));
-            let wad = WireSegment {
-                d1: wa.d1 - rescale(prev_d1_end, WIRE_D1_FRAC_BITS, f1),
-                ..wa
-            };
-            ad.push(enc_len(Enqueue::REQ_KEY, &body(wad)));
-            let seg = bullet_motion_eval::Segment {
-                duration: w.duration,
-                d1: w.d1,
-                d2: w.d2,
-                d3: w.d3,
-            };
-            let end = bullet_motion_eval::end_state(0, &seg).unwrap();
-            prev_d1_end = end.d1 >> (bullet_motion_eval::FRAC_BITS - WIRE_D1_FRAC_BITS);
-        }
-        let stat = |v: &[usize]| {
-            let n = v.len() as f64;
-            let avg = v.iter().sum::<usize>() as f64 / n;
-            let fr: Vec<usize> = v.iter().map(|&b| frames_for(b)).collect();
-            (
-                avg,
-                *v.iter().max().unwrap(),
-                fr.iter().sum::<usize>() as f64 / n,
-                *fr.iter().max().unwrap(),
-            )
-        };
-        for (label, v) in [
-            ("current", &cur),
-            ("proposal A (duration-scaled frac bits)", &a),
-            ("proposal B (delta-coded d1)", &dc),
-            ("A + B", &ad),
-        ] {
-            let (avg, max, favg, fmax) = stat(v);
-            println!(
-                "wire [{name}] {label}: avg {avg:.2} B, max {max} B, avg {favg:.2} frames, max {fmax} frames"
-            );
-        }
-        assert!(stat(&cur).1 <= 40);
+        let sizes: Vec<usize> = segs
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                enc_len(
+                    Enqueue::REQ_KEY,
+                    &EnqueueSegment {
+                        motor: 0,
+                        seq: i as u8,
+                        segment: *w,
+                    },
+                )
+            })
+            .collect();
+        let n = sizes.len() as f64;
+        let frames: Vec<usize> = sizes.iter().map(|&b| frames_for(b)).collect();
+        let (avg, max) = (
+            sizes.iter().sum::<usize>() as f64 / n,
+            *sizes.iter().max().unwrap(),
+        );
+        let (favg, fmax) = (
+            frames.iter().sum::<usize>() as f64 / n,
+            *frames.iter().max().unwrap(),
+        );
+        println!(
+            "wire [{name}]: avg {avg:.2} B, max {max} B, avg {favg:.2} frames, max {fmax} frames"
+        );
+        // Regression guards for these planners (averages, not guarantees).
+        assert!(favg <= 3.0, "{name}: {favg} frames/segment");
     }
     // Worst-case mid-stream segment (all terms at i64 extremes) for scale.
     let worst = EnqueueSegment {
@@ -343,7 +296,7 @@ fn end_to_end() {
         .unwrap()
         .unwrap()
         .position;
-    let mut st = Streamer::new(0, &caps, 0, pos0, start);
+    let mut st = Streamer::new(0, &caps, 0, pos0, start).with_clock(&clock);
     let rep = st.run(&mut c, &segs, 50).unwrap();
     println!(
         "stream: {} segments, {} motion ticks, max outstanding {} (depth {}), {} bit-exact checks, {} credit wake-ups ({:.3}/segment), {} stall probes, final pos {} ({} microsteps)",
@@ -448,7 +401,8 @@ fn end_to_end() {
         st.next_seq,
         pos,
         clock.tick_in(Duration::from_millis(100)),
-    );
+    )
+    .with_clock(&clock);
     st.terminate = false;
     let rest = [segment_from_poly(0.0, 0.0, 0.0, 40)];
     match st.run(&mut c, &rest, 0) {
@@ -471,7 +425,8 @@ fn end_to_end() {
         st.next_seq,
         pos,
         clock.tick_in(Duration::from_millis(100)),
-    );
+    )
+    .with_clock(&clock);
     st.terminate = false;
     let moving: Vec<WireSegment> = (0..5)
         .map(|_| segment_from_poly(0.5, 0.0, 0.0, 40))
@@ -673,13 +628,15 @@ fn stream_restarts_lost_credit_and_dead_device() {
     // does): a start on an idle motor resets the sequence.
     for _ in 0..2 {
         let p = pos(&mut c);
-        let mut st = Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60)));
+        let mut st = Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60)))
+            .with_clock(&clock);
         let rep = st.run(&mut c, &plan(20, 3), 0).unwrap();
         assert!(!rep.final_report.moving);
     }
     // Continuing the numbering works as well.
     let p = pos(&mut c);
-    let mut st = Streamer::new(0, &caps, 21, p, clock.tick_in(Duration::from_millis(60)));
+    let mut st =
+        Streamer::new(0, &caps, 21, p, clock.tick_in(Duration::from_millis(60))).with_clock(&clock);
     st.run(&mut c, &plan(20, 4), 0).unwrap();
 
     // Every Credit from the device is lost: the streamer notices the lack of
@@ -694,10 +651,10 @@ fn stream_restarts_lost_credit_and_dead_device() {
         }
     })));
     let p = pos(&mut c);
-    let mut st = Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60)));
-    // Probe well inside the queue's drain time (16 x ~8 ms real here), so a
-    // lost Credit costs a probe instead of an underrun.
-    st.probe_after = Duration::from_millis(20);
+    let mut st =
+        Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60))).with_clock(&clock);
+    // Default timing: the probe interval derived from the queued motion is
+    // short enough that a lost Credit costs a probe, not an underrun.
     let rep = st.run(&mut c, &plan(60, 5), 0).unwrap();
     println!(
         "lost credits: {} probes, {} credits seen",
@@ -709,7 +666,8 @@ fn stream_restarts_lost_credit_and_dead_device() {
 
     // The device goes silent mid-stream: a typed timeout, not a hang.
     let p = pos(&mut c);
-    let mut st = Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60)));
+    let mut st =
+        Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60))).with_clock(&clock);
     let mut k = 0;
     dev_inj.set(Some(Box::new(move |_f| {
         k += 1;
@@ -721,4 +679,80 @@ fn stream_restarts_lost_credit_and_dead_device() {
     assert!(t0.elapsed() < Duration::from_secs(5));
     dev_inj.set(None);
     sim.stop().unwrap();
+}
+
+#[test]
+fn stream_stopped_stalled_and_long_lead() {
+    let (mut c, sim, _inj) = setup();
+    let caps = c.identify().unwrap().caps;
+    let clock = sync_clock(&mut c, &caps, 10);
+    let sim = std::sync::Arc::new(sim);
+    let pos = |c: &mut Client<CanLink<MemCan>>| {
+        c.request::<Position>(&GetPosition { motor: 0 })
+            .unwrap()
+            .unwrap()
+            .position
+    };
+    // A long stream (~1 s real) so the hooks hit it mid-way.
+    let long = plan(120, 8);
+
+    // Halted from elsewhere mid-stream: StreamStopped, not a hang.
+    let p = pos(&mut c);
+    let mut st =
+        Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60))).with_clock(&clock);
+    let s2 = sim.clone();
+    let h = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        s2.halt_device();
+    });
+    let r = st.run(&mut c, &long, 0);
+    h.join().unwrap();
+    match r {
+        Err(HostError::StreamStopped { completed, total }) => {
+            println!("stream stopped: {completed}/{total}");
+            assert!(completed < total);
+        }
+        other => panic!("expected StreamStopped, got {other:?}"),
+    }
+    let _ = c.drain_events();
+
+    // Device clock freezes mid-stream: Stalled once the derived timeout runs
+    // out (requests are still answered).
+    let p = pos(&mut c);
+    let mut st =
+        Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60))).with_clock(&clock);
+    let stall = st.timing(&long).stall;
+    let s2 = sim.clone();
+    let h = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        s2.freeze_clock(true);
+    });
+    let t0 = Instant::now();
+    let r = st.run(&mut c, &long, 0);
+    h.join().unwrap();
+    assert!(matches!(r, Err(HostError::Stalled { .. })), "{r:?}");
+    println!("stalled after {:?} (stall timeout {stall:?})", t0.elapsed());
+    assert!(t0.elapsed() < Duration::from_millis(300) + stall * 3);
+    // Thawing jumps the clock: the queued stream underruns or runs on;
+    // either way stop it.
+    sim.freeze_clock(false);
+    c.halt().unwrap();
+    let _ = c.clear_fault();
+    let _ = c.drain_events();
+
+    // A start lead (1.5 s real) far above the derived stall timeout is not
+    // a stall.
+    let p = pos(&mut c);
+    let mut st = Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(1500)))
+        .with_clock(&clock);
+    let t = st.timing(&plan(10, 9));
+    let (stall, lead) = (t.stall, t.lead);
+    assert!(lead.unwrap() > stall * 2, "{lead:?} vs {stall:?}");
+    let rep = st.run(&mut c, &plan(10, 9), 0).unwrap();
+    assert!(!rep.final_report.moving);
+
+    match std::sync::Arc::try_unwrap(sim) {
+        Ok(s) => s.stop().unwrap(),
+        Err(_) => panic!("sim handle still shared"),
+    }
 }

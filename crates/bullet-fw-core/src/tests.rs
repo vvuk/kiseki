@@ -4,7 +4,7 @@
 
 extern crate std;
 use super::*;
-use bullet_motion_eval::{ONE, WIRE_ONE};
+use bullet_motion_eval::ONE;
 
 const BUF: usize = 255;
 const P1: i128 = ONE as i128;
@@ -133,14 +133,16 @@ struct Seg {
     segment: WireSegment,
 }
 
+/// A constant-velocity segment; `d1` in internal (Q.55) units.
 fn seg(seq: u8, mark: StreamMark, duration: u32, d1: i64) -> Seg {
+    let w = bullet_motion_eval::Segment::from_internal(duration, d1, 0, 0);
     Seg {
         motor: 0,
         seq,
         mark,
         segment: WireSegment {
             duration,
-            d1,
+            d1: w.d1,
             d2: 0,
             d3: 0,
         },
@@ -261,11 +263,7 @@ fn pin_schedule_full() {
 fn motion_runs_and_credit() {
     let mut d = dev();
     let mut o = Out::default();
-    enq(
-        &mut d,
-        &mut o,
-        &seg(0, StreamMark::Start(100), 10, WIRE_ONE / 2),
-    );
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(100), 10, ONE / 2));
     enq(&mut d, &mut o, &seg(1, StreamMark::End, 10, 0));
     let acks: Vec<EnqueueResult> = o.acks();
     assert_eq!(
@@ -315,7 +313,7 @@ fn queue_full_and_bad_start() {
     assert_eq!(r[0], Err(EnqueueError::BadStart));
     assert!(r[1..5].iter().all(Result::is_ok));
     assert_eq!(r[5], Err(EnqueueError::QueueFull));
-    assert_eq!(r[6], Err(EnqueueError::QueueFull));
+    assert_eq!(r[6], Err(EnqueueError::BadStart));
     assert!(d.fault().is_none());
 }
 
@@ -323,7 +321,7 @@ fn queue_full_and_bad_start() {
 fn underrun_faults_and_stops() {
     let mut d = dev();
     let mut o = Out::default();
-    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, WIRE_ONE));
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, ONE));
     let _ = o.acks();
     advance(&mut d, &mut o, 10 + 5 * 10);
     let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
@@ -332,7 +330,7 @@ fn underrun_faults_and_stops() {
     assert_eq!(f[0].severity, Severity::StopMotion);
     assert_eq!(f[0].source, FaultSource::Motor(0));
     assert!(d.fault().is_some());
-    enq(&mut d, &mut o, &seg(1, StreamMark::Mid, 5, WIRE_ONE));
+    enq(&mut d, &mut o, &seg(1, StreamMark::Mid, 5, ONE));
     let r: Vec<EnqueueResult> = o.acks();
     assert_eq!(r[0], Err(EnqueueError::Faulted));
     // Halt stops but does not clear the fault.
@@ -390,7 +388,7 @@ fn sequence_gap_faults() {
 fn halt_discards_queue_keeps_position() {
     let mut d = dev();
     let mut o = Out::default();
-    enq(&mut d, &mut o, &seg(0, StreamMark::Start(0), 100, WIRE_ONE));
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(0), 100, ONE));
     advance(&mut d, &mut o, 95);
     req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
     advance(&mut d, &mut o, 500);
@@ -472,7 +470,7 @@ fn tick_wraparound() {
     enq(
         &mut d,
         &mut o,
-        &seg(0, StreamMark::Start(u32::MAX - 20), 10, WIRE_ONE),
+        &seg(0, StreamMark::Start(u32::MAX - 20), 10, ONE),
     );
     enq(&mut d, &mut o, &seg(1, StreamMark::End, 1, 0));
     advance(&mut d, &mut o, 200);
@@ -497,9 +495,9 @@ fn unterminated_stream_at_rest_is_underrun() {
 fn end_flag_is_clean_stop_and_closes_stream() {
     let mut d = dev();
     let mut o = Out::default();
-    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, WIRE_ONE));
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, ONE));
     // End segment that would still be moving: rejected.
-    enq(&mut d, &mut o, &seg(1, StreamMark::End, 5, WIRE_ONE));
+    enq(&mut d, &mut o, &seg(1, StreamMark::End, 5, ONE));
     enq(&mut d, &mut o, &seg(1, StreamMark::End, 5, 0));
     // Stream closed: neither Mid nor a new Start until it finishes.
     enq(&mut d, &mut o, &seg(2, StreamMark::Mid, 5, 0));
@@ -592,12 +590,19 @@ fn start_resets_sequence_after_clean_stop() {
     enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(500), 5, 0));
     // Mid-stream the sequence is still enforced.
     enq(&mut d, &mut o, &seg(1, StreamMark::Start(600), 5, 0));
+    // A busy-motor start with a wrong seq is rejected the same way, no fault.
+    enq(&mut d, &mut o, &seg(42, StreamMark::StartEnd(600), 5, 0));
     enq(&mut d, &mut o, &seg(7, StreamMark::End, 5, 0));
     let r = o.acks();
     assert!(r[..6].iter().all(Result::is_ok), "{r:?}");
     assert_eq!(r[6], Err(EnqueueError::BadStart)); // motor still busy
+    assert_eq!(r[7], Err(EnqueueError::BadStart));
+    // The only fault is the mid-stream gap below.
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].code, FaultCode::SequenceGap);
     assert_eq!(
-        r[7],
+        r[8],
         Err(EnqueueError::SequenceGap {
             expected: 1,
             got: 7
@@ -607,21 +612,19 @@ fn start_resets_sequence_after_clean_stop() {
 
 #[test]
 fn end_segment_within_tolerance_is_accepted() {
-    use bullet_motion_eval::{END_D1_TOLERANCE, FRAC_BITS, WIRE_D1_FRAC_BITS};
+    use bullet_motion_eval::{END_D1_TOLERANCE, FRAC_BITS, d1_frac_bits};
     let mut d = dev();
     let mut o = Out::default();
     // Residual next delta of exactly the tolerance, and one wire unit above.
-    let tol_wire = END_D1_TOLERANCE >> (FRAC_BITS - WIRE_D1_FRAC_BITS);
+    // seg() takes internal units; one wire quantum for 4 ticks:
+    let quantum = 1i64 << (FRAC_BITS - d1_frac_bits(4));
+    let tol = END_D1_TOLERANCE;
     enq(
         &mut d,
         &mut o,
-        &seg(0, StreamMark::StartEnd(10), 4, tol_wire + 1),
+        &seg(0, StreamMark::StartEnd(10), 4, tol + quantum),
     );
-    enq(
-        &mut d,
-        &mut o,
-        &seg(0, StreamMark::StartEnd(10), 4, tol_wire),
-    );
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(10), 4, tol));
     let r = o.acks();
     assert_eq!(r[0], Err(EnqueueError::EndNotAtRest));
     assert!(r[1].is_ok());

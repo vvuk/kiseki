@@ -485,6 +485,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         // A start segment on an idle motor (re)sets the sequence, whatever
         // ended the previous stream (clean stop, halt, clear-fault).
         let restart = idle && r.start.is_some();
+        // A start on a busy motor is a plain rejection: it never touches the
+        // running stream or latches a fault, whatever its sequence number.
+        if r.start.is_some() && !idle {
+            return Err(EnqueueError::BadStart);
+        }
         if let Some(exp) = m.expected_seq
             && !restart
             && r.seq != exp

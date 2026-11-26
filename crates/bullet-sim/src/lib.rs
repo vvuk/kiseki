@@ -10,7 +10,7 @@
 use bullet_fw_core::{Clock, Config, Device, Outbox, OutboxFull, Pins, Sensors, StepOutput};
 use bullet_link::BlockingLink;
 use bullet_proto::{Tick, Tier};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -52,12 +52,17 @@ impl Default for SimConfig {
 }
 
 /// Simulated free-running clock: real time scaled by the drifting rate.
-#[derive(Debug, Clone, Copy)]
+/// Can be frozen from a [`SimHandle`] (test hook).
+#[derive(Debug, Clone)]
 pub struct SimClock {
     origin: Instant,
     base: u32,
     rate: f64,
+    /// `NOT_FROZEN`, or the tick the clock is frozen at.
+    frozen: Arc<AtomicU64>,
 }
+
+const NOT_FROZEN: u64 = u64::MAX;
 
 impl SimClock {
     /// New clock per `cfg`.
@@ -66,15 +71,23 @@ impl SimClock {
             origin: Instant::now(),
             base: cfg.initial_tick,
             rate: f64::from(cfg.tick_rate_hz) * (1.0 + cfg.drift_ppm * 1e-6) * cfg.time_scale,
+            frozen: Arc::new(AtomicU64::new(NOT_FROZEN)),
         }
+    }
+
+    fn running_now(&self) -> Tick {
+        let t = self.origin.elapsed().as_secs_f64() * self.rate;
+        // Truncation to u64 then wrap to u32 is the intended counter model.
+        self.base.wrapping_add((t as u64) as u32)
     }
 }
 
 impl Clock for SimClock {
     fn now(&self) -> Tick {
-        let t = self.origin.elapsed().as_secs_f64() * self.rate;
-        // Truncation to u64 then wrap to u32 is the intended counter model.
-        self.base.wrapping_add((t as u64) as u32)
+        match self.frozen.load(Ordering::Relaxed) {
+            NOT_FROZEN => self.running_now(),
+            t => t as Tick,
+        }
     }
 }
 
@@ -162,6 +175,8 @@ pub enum SimError {
 #[derive(Debug)]
 pub struct SimHandle {
     stop: Arc<AtomicBool>,
+    halt: Arc<AtomicBool>,
+    clock: SimClock,
     outputs: Arc<Mutex<SimOutputs>>,
     join: Option<JoinHandle<Result<(), SimError>>>,
 }
@@ -170,6 +185,24 @@ impl SimHandle {
     /// Snapshot of outputs.
     pub fn outputs(&self) -> SimOutputs {
         self.outputs.lock().map(|o| o.clone()).unwrap_or_default()
+    }
+
+    /// Test hook: halt the device from outside, as another client's
+    /// `bullet/halt` would.
+    pub fn halt_device(&self) {
+        self.halt.store(true, Ordering::Relaxed);
+    }
+
+    /// Test hook: freeze the device clock where it is (`true`) or let it
+    /// run again (`false`; it jumps to real time). While frozen nothing is
+    /// sampled but requests are still answered.
+    pub fn freeze_clock(&self, freeze: bool) {
+        let v = if freeze {
+            u64::from(self.clock.running_now())
+        } else {
+            NOT_FROZEN
+        };
+        self.clock.frozen.store(v, Ordering::Relaxed);
     }
 
     /// Stop and join the thread.
@@ -190,7 +223,7 @@ impl Drop for SimHandle {
 
 /// Run the device loop on the current thread until `stop` is set or the link fails.
 pub fn run<L: BlockingLink>(
-    mut link: L,
+    link: L,
     cfg: SimConfig,
     outputs: Arc<Mutex<SimOutputs>>,
     stop: &AtomicBool,
@@ -198,8 +231,30 @@ pub fn run<L: BlockingLink>(
 where
     L::Error: std::fmt::Debug,
 {
-    let hal = SimHal {
+    let hooks = Hooks {
+        halt: Arc::default(),
         clock: SimClock::new(&cfg),
+    };
+    run_with(link, cfg, outputs, stop, hooks)
+}
+
+struct Hooks {
+    halt: Arc<AtomicBool>,
+    clock: SimClock,
+}
+
+fn run_with<L: BlockingLink>(
+    mut link: L,
+    cfg: SimConfig,
+    outputs: Arc<Mutex<SimOutputs>>,
+    stop: &AtomicBool,
+    hooks: Hooks,
+) -> Result<(), SimError>
+where
+    L::Error: std::fmt::Debug,
+{
+    let hal = SimHal {
+        clock: hooks.clock,
         outputs,
         sensor_phase: 0,
     };
@@ -222,6 +277,9 @@ where
             Ok(None) => {}
             Err(e) => return Err(SimError::Link(format!("{e:?}"))),
         }
+        if hooks.halt.swap(false, Ordering::Relaxed) {
+            dev.halt();
+        }
         dev.poll(&mut out);
         for m in out.0.drain(..) {
             link.send(&m)
@@ -240,9 +298,17 @@ where
     let stop = Arc::new(AtomicBool::new(false));
     let outputs = Arc::new(Mutex::new(SimOutputs::default()));
     let (s2, o2) = (stop.clone(), outputs.clone());
-    let join = std::thread::spawn(move || run(link, cfg, o2, &s2));
+    let clock = SimClock::new(&cfg);
+    let halt = Arc::new(AtomicBool::new(false));
+    let hooks = Hooks {
+        halt: halt.clone(),
+        clock: clock.clone(),
+    };
+    let join = std::thread::spawn(move || run_with(link, cfg, o2, &s2, hooks));
     SimHandle {
         stop,
+        halt,
+        clock,
         outputs,
         join: Some(join),
     }
