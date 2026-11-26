@@ -76,12 +76,24 @@ or faults. Device crates are no_std, no alloc. Release profile: opt-level
 - Debug probe, logic analyser, spare USB and CAN boards.
 - Board files in `boards/`: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`.
 
+## Bootloader and flashing
+
+Decided 2026-11-25, not implemented (bean blt-0fv4): assume the Katapult
+bootloader for now, so a printer can be switched between Klipper and Bullet
+firmware quickly. It affects only flashing. Firmware gets a low-level
+reboot-into-bootloader path: on USB, opening the CDC port at 1200 baud; on
+CAN, a magic frame caught early, below the Bullet protocol; plus a normal
+protocol endpoint. Flashing then uses Katapult's own flashtool. Bullet never
+speaks Klipper's or Katapult's protocol. The bootloader may be replaced with
+our own later. Current flashing steps (probe-rs, SD card): `fw/README.md`.
+
 ## Open follow-ups (beans)
 
 | bean | topic |
 |---|---|
 | blt-ekw6 | SKR Mini E3 V3.0 firmware on Embassy (scaffold blt-s6xx in progress; USB + Identify blt-afx2; clock sync blt-wqu8; motion tick in timer IRQ blt-dram; stepper blt-2twi; pin toggles on logic analyser blt-8ygf) |
 | blt-njl3 | CAN on real hardware (blt-1x5e, blt-jwrg; F042/F072 size proof blt-6qce) |
+| blt-0fv4 | reboot into bootloader for Katapult flashing |
 | blt-32c6 | measure device sizes on thumbv6m |
 | blt-epcd | chip database (pin AFs, ADC, RAM size) |
 | blt-kfxp | remove duplicate heapless / atomic-polyfill from postcard-rpc |

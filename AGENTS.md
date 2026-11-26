@@ -30,9 +30,9 @@ config, extensions and API are design only.
 | `crates/bullet-fw-core` | no_std, no alloc, HAL-independent device logic |
 | `crates/bullet-sim` | fw-core on a thread with a drifting simulated clock; `bullet-sim` bin |
 | `crates/bullet-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls |
-| `crates/bullet-board` | board definition file loader (KDL) |
+| `crates/bullet-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
 | `crates/bullet-cli` | `bullet-cli` debug tool (simulated device in-process by default) |
-| `fw/` | separate Cargo workspace for device firmware (Embassy, one crate per chip family); `fw/README.md` |
+| `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, one crate per chip family (`fw/bullet-fw-stm32`); boards differ only by data from the board file, read via `bullet-board` in `build.rs`; `fw/README.md` |
 | `boards/` | board definition files `<id>.board.kdl` |
 | `docs/` | agent-facing source of truth for design and decisions |
 | `.beans/` | work tracking (beans); completed beans carry change summaries |
@@ -45,7 +45,7 @@ config, extensions and API are design only.
 | `docs/decisions.md` | **every key decision with reason and status; start here** |
 | `docs/protocol.md` | wire protocol as implemented: header, endpoints, schema hash, link, CAN framing, streams, credit, faults, sizes |
 | `docs/motion.md` | segment format, fixed point, limits, error bounds, bit-exactness rule |
-| `docs/board-definition.md` | board definition file format and how host and firmware build use it |
+| `docs/board-definition.md` | board file format and decisions (id from file stem, links, jumpers, device instance) and how host and firmware build use it |
 | `docs/host-architecture.md` | host daemon design (DESIGN, NOT IMPLEMENTED) |
 | `docs/config.md` | printer config and macros (DESIGN, NOT IMPLEMENTED) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |

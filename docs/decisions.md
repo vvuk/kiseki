@@ -79,6 +79,13 @@ discussion before the spike), no exact date.
 | One firmware crate per chip family; board from board file at build | boards differ only in data | impl | `fw/README.md` |
 | First target: Ender 3 + BTT SKR Mini E3 V3.0 (STM32G0B1) over USB; later Sovol SV06 Ace (GD32F425 toolboard + Linux-GPIO mainboard) | hardware on hand | in progress | [development](development.md) |
 | Board definition files: standalone KDL `<id>.board.kdl`, drive host resource names and firmware build | see doc | impl (loader) | [board-definition](board-definition.md) |
+| Board id only from file stem (`<id>.board.kdl`); `board { }` takes no argument (2026-11-25) | — | impl (loader) | [board-definition](board-definition.md) |
+| A board lists every link it can offer (links may share pins); the device instance picks one; firmware build is per device instance (2026-11-25) | — | impl (loader, fw build.rs) | [board-definition](board-definition.md) |
+| `jumper "X" on\|off` shorthand in board files (2026-11-25) | — | impl (loader) | [board-definition](board-definition.md) |
+| Firmware in a separate Cargo workspace under `fw/` | host `cargo test --workspace` unaffected | impl | `fw/README.md` |
+| Assume the Katapult bootloader for now; affects only flashing (2026-11-25) | user can switch printers between Klipper and Bullet firmware quickly | design (blt-0fv4) | [development](development.md) |
+| Firmware has a low-level reboot-into-bootloader path: USB = CDC port opened at 1200 baud; CAN = magic frame caught below the protocol; plus a normal endpoint. Flash with Katapult's own flashtool (2026-11-25) | — | design (blt-0fv4) | [development](development.md) |
+| Bullet never speaks Klipper's or Katapult's protocol; bootloader may be replaced by our own later (2026-11-25) | — | rule | [development](development.md) |
 | Where the host gets chip capability data | — | OPEN (blt-epcd) | [board-definition](board-definition.md) |
 
 ## Extensions, API, config
