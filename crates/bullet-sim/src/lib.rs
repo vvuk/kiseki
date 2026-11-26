@@ -182,6 +182,11 @@ pub struct SimHandle {
 }
 
 impl SimHandle {
+    /// Device clock as the simulated device sees it (frozen or running).
+    pub fn device_now(&self) -> Tick {
+        self.clock.now()
+    }
+
     /// Snapshot of outputs.
     pub fn outputs(&self) -> SimOutputs {
         self.outputs.lock().map(|o| o.clone()).unwrap_or_default()
@@ -196,13 +201,20 @@ impl SimHandle {
     /// Test hook: freeze the device clock where it is (`true`) or let it
     /// run again (`false`; it jumps to real time). While frozen nothing is
     /// sampled but requests are still answered.
+    /// Freezing an already frozen clock keeps the original frozen tick.
     pub fn freeze_clock(&self, freeze: bool) {
-        let v = if freeze {
-            u64::from(self.clock.running_now())
+        if freeze {
+            let now = u64::from(self.clock.running_now());
+            // Only the first freeze takes effect.
+            let _ = self.clock.frozen.compare_exchange(
+                NOT_FROZEN,
+                now,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
         } else {
-            NOT_FROZEN
-        };
-        self.clock.frozen.store(v, Ordering::Relaxed);
+            self.clock.frozen.store(NOT_FROZEN, Ordering::Relaxed);
+        }
     }
 
     /// Stop and join the thread.
@@ -311,5 +323,25 @@ where
         clock,
         outputs,
         join: Some(join),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn freeze_is_idempotent() {
+        let (a, _b) = bullet_link::mem::link_pair(255);
+        let h = spawn(a, SimConfig::default());
+        h.freeze_clock(true);
+        let t = h.device_now();
+        std::thread::sleep(Duration::from_millis(20));
+        h.freeze_clock(true);
+        assert_eq!(h.device_now(), t);
+        h.freeze_clock(false);
+        assert_ne!(h.device_now(), t);
+        drop(_b);
+        let _ = h.stop();
     }
 }

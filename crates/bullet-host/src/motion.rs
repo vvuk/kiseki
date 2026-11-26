@@ -212,6 +212,10 @@ pub struct Streamer {
     pub clock: Option<ClockModel>,
     /// Nominal device tick rate (used without a clock model).
     pub tick_rate_hz: u32,
+    /// Without a clock model: give up with [`HostError::Stalled`] if the
+    /// stream has not visibly started this long after `run` began (the
+    /// start lead is unknown then). Default 10 s.
+    pub start_grace: Duration,
     /// Stream mirror.
     pub mirror: Mirror,
     /// Device tick at stream start.
@@ -268,6 +272,7 @@ impl Streamer {
             stall_timeout: None,
             clock: None,
             tick_rate_hz: caps.tick_rate_hz,
+            start_grace: Duration::from_secs(10),
             mirror: Mirror::new(position),
             start_tick,
             motion_tick_ticks: caps.motion_tick_ticks,
@@ -336,11 +341,21 @@ impl Streamer {
             .max(1.0)
     }
 
-    /// Predicted device stream tick now (clock model required).
-    fn predicted_stream_tick(&self) -> Option<i64> {
+    /// The start tick on the clock model's extended (u64, non-wrapping)
+    /// time line. Only the lead (start - now, well under 2^31 ticks) goes
+    /// through a wrapping difference.
+    fn start_extended(&self) -> Option<i128> {
         let m = self.clock.as_ref()?;
-        let now = m.tick_at(Instant::now()) as u32;
-        Some(i64::from(tick_diff(now, self.start_tick)) / i64::from(self.motion_tick_ticks.max(1)))
+        let now = m.tick_at(Instant::now());
+        Some(i128::from(now) + i128::from(tick_diff(self.start_tick, now as u32)))
+    }
+
+    /// Predicted device stream tick now, from the extended start tick (so
+    /// streams longer than 2^31 device ticks stay correct).
+    fn predicted_stream_tick(&self, start_ext: i128) -> Option<i128> {
+        let m = self.clock.as_ref()?;
+        let elapsed = i128::from(m.tick_at(Instant::now())) - start_ext;
+        Some(elapsed / i128::from(self.motion_tick_ticks.max(1)))
     }
 
     /// Send all `segs`, respecting credit; every `check_every` segments, ask
@@ -398,7 +413,9 @@ impl Streamer {
         let mut force_probe_err = false;
         let mut last_probe = Instant::now();
         // Nothing to report before the stream starts.
-        let start_at = Instant::now() + lead.unwrap_or_default();
+        let run_start = Instant::now();
+        let start_ext = self.start_extended();
+        let start_at = run_start + lead.unwrap_or_default();
         let mut started = false;
         let mut last_progress = start_at;
         let mut last_advance = start_at;
@@ -483,9 +500,12 @@ impl Streamer {
                 // Next report is due when segment `done + depth/2` (or the
                 // last sent one) completes.
                 let idx = (done + half).min(1 + sent_after);
-                let due_tick = self.mirror.ticks_after(idx) as i64 + slack_ticks;
+                let due_tick = i128::from(self.mirror.ticks_after(idx)) + i128::from(slack_ticks);
                 let rate_ok = last_probe.elapsed() >= timing.slack;
-                self.predicted_stream_tick().is_some_and(|t| t >= due_tick) && rate_ok
+                start_ext
+                    .and_then(|s| self.predicted_stream_tick(s))
+                    .is_some_and(|t| t >= due_tick)
+                    && rate_ok
             } else {
                 Instant::now() >= last_progress + probe_after
             };
@@ -529,8 +549,11 @@ impl Streamer {
             }
             // Without a clock model the start instant is unknown: only a
             // stream that visibly started can stall.
+            // That wait is bounded by `start_grace` so `run` always ends.
             let may_stall = started || lead.is_some();
-            if may_stall && Instant::now() >= last_advance + stall_timeout {
+            let never_started =
+                !started && lead.is_none() && Instant::now() >= run_start + self.start_grace;
+            if never_started || (may_stall && Instant::now() >= last_advance + stall_timeout) {
                 return Err(HostError::Stalled {
                     stream_ticks: r.stream_ticks,
                 });

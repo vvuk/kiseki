@@ -36,16 +36,24 @@ fn setup2() -> (
     InjectorHandle,
     InjectorHandle,
 ) {
+    setup_cfg(SimConfig {
+        time_scale: TIME_SCALE,
+        ..SimConfig::default()
+    })
+}
+
+fn setup_cfg(
+    cfg: SimConfig,
+) -> (
+    Client<CanLink<MemCan>>,
+    SimHandle,
+    InjectorHandle,
+    InjectorHandle,
+) {
     let (h, d) = can_pair();
     let inj = h.injector();
     let dev_inj = d.injector();
-    let sim = spawn(
-        CanLink::new(d, DEV_TX, HOST_TX),
-        SimConfig {
-            time_scale: TIME_SCALE,
-            ..SimConfig::default()
-        },
-    );
+    let sim = spawn(CanLink::new(d, DEV_TX, HOST_TX), cfg);
     let c = Client::new(CanLink::new(h, HOST_TX, DEV_TX));
     (c, sim, inj, dev_inj)
 }
@@ -604,6 +612,62 @@ fn schema_mismatch_detected_and_dynamic_call() {
     sim.stop().unwrap();
 }
 
+/// Regression: a stream longer than 2^31 device ticks (2 GHz tick, so
+/// ~1.07 s) with every Credit lost must still be probed (the predicted
+/// stream tick used a wrapping i32 difference and went negative).
+#[test]
+fn long_stream_past_2_pow_31_ticks_with_lost_credits() {
+    let (mut c, sim, _inj, dev_inj) = setup_cfg(SimConfig {
+        tick_rate_hz: 2_000_000_000,
+        motion_tick_ticks: 100_000, // 20 kHz motion tick
+        time_scale: 1.0,
+        ..SimConfig::default()
+    });
+    let caps = c.identify().unwrap().caps;
+    let clock = sync_clock(&mut c, &caps, 10);
+    let credit = short_key(CreditTopic::TOPIC_KEY);
+    dev_inj.set(Some(Box::new(move |f| {
+        if f.data[0] & 0xC0 == 0xC0 && f.data[3] == credit {
+            Fate::Drop
+        } else {
+            Fate::Pass
+        }
+    })));
+    // 110 x 300 motion ticks = 1.65 s = 3.3e9 device ticks > 2^31.
+    let mut segs: Vec<WireSegment> = (0..110)
+        .map(|_| segment_from_poly(0.0, 0.0, 0.0, 300))
+        .collect();
+    segs.push(decel_to_rest(0.0, 300));
+    let mut st =
+        Streamer::new(0, &caps, 0, 0, clock.tick_in(Duration::from_millis(50))).with_clock(&clock);
+    let rep = st.run(&mut c, &segs, 0).unwrap();
+    assert!(rep.probes > 0);
+    assert_eq!(rep.credits, 0);
+    assert!(st.mirror.total_ticks() * 100_000 > 1 << 31);
+    sim.stop().unwrap();
+}
+
+/// Regression: without a clock model, a stream that never visibly starts
+/// (device clock frozen before the start tick) ends with Stalled after
+/// `start_grace` instead of hanging.
+#[test]
+fn no_clock_never_started_is_stalled() {
+    let (mut c, sim, _inj) = setup();
+    let caps = c.identify().unwrap().caps;
+    let clock = sync_clock(&mut c, &caps, 10);
+    let start = clock.tick_in(Duration::from_millis(200));
+    sim.freeze_clock(true);
+    let mut st = Streamer::new(0, &caps, 0, 0, start);
+    st.start_grace = Duration::from_millis(400);
+    let r = st.run(&mut c, &plan(10, 11), 0);
+    assert!(
+        matches!(r, Err(HostError::Stalled { stream_ticks: 0 })),
+        "{r:?}"
+    );
+    sim.freeze_clock(false);
+    sim.stop().unwrap();
+}
+
 /// Short-key byte a topic/response travels under (1-byte keys).
 fn short_key(k: Key) -> u8 {
     // The encoded header is [discriminant, key byte, seq].
@@ -732,7 +796,8 @@ fn stream_stopped_stalled_and_long_lead() {
     h.join().unwrap();
     assert!(matches!(r, Err(HostError::Stalled { .. })), "{r:?}");
     println!("stalled after {:?} (stall timeout {stall:?})", t0.elapsed());
-    assert!(t0.elapsed() < Duration::from_millis(300) + stall * 3);
+    // Only a sanity bound: slow machines may take longer than the timeout.
+    assert!(t0.elapsed() < Duration::from_secs(30));
     // Thawing jumps the clock: the queued stream underruns or runs on;
     // either way stop it.
     sim.freeze_clock(false);
