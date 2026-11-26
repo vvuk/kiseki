@@ -12,7 +12,10 @@ license.workspace = true
 # build.rs); Cargo cannot derive features from the board file.
 default = ["stm32g0b1re"]
 stm32g0b1re = ["embassy-stm32/stm32g0b1re"]
-stm32g0b1rc = ["embassy-stm32/stm32g0b1rc"]
+# The 256 KiB G0B1 can run its flash as one or two banks (DUAL_BANK option
+# byte); embassy-stm32 needs the choice. It only affects the flash driver,
+# which is unused; the address range is the same either way.
+stm32g0b1rc = ["embassy-stm32/stm32g0b1rc", "embassy-stm32/single-bank"]
 
 [dependencies]
 embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "time-driver-tim3"] }

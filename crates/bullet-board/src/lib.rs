@@ -43,6 +43,48 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// Largest accepted `flash-kib` (16 MiB).
+pub const MAX_FLASH_KIB: u32 = 16 * 1024;
+
+/// Required alignment of a bootloader offset (the application start).
+///
+/// Conservative and family-independent: 2 KiB is the STM32G0 flash page and
+/// a multiple of every Cortex-M vector-table alignment the boards use.
+pub const APP_ALIGN: u32 = 2048;
+
+/// Checks an MCU's flash layout: size in range, application offset aligned
+/// and below the flash size.
+pub fn check_flash(mcu: &Mcu) -> Result<(), String> {
+    if !(1..=MAX_FLASH_KIB).contains(&mcu.flash_kib) {
+        return Err(format!(
+            "flash-kib {} is out of range (1..={MAX_FLASH_KIB})",
+            mcu.flash_kib
+        ));
+    }
+    let off = mcu.app_offset();
+    if !off.is_multiple_of(APP_ALIGN) {
+        return Err(format!(
+            "bootloader offset {off:#x} is not a multiple of {APP_ALIGN:#x}"
+        ));
+    }
+    if u64::from(off) >= u64::from(mcu.flash_kib) * 1024 {
+        return Err(format!(
+            "bootloader offset {off:#x} is not below the flash size ({} KiB)",
+            mcu.flash_kib
+        ));
+    }
+    Ok(())
+}
+
+/// Shows a search directory; an empty relative path is the current one.
+fn show_dir(d: &Path) -> String {
+    if d.as_os_str().is_empty() {
+        ".".into()
+    } else {
+        d.display().to_string()
+    }
+}
+
 /// The suffix every board file name carries.
 pub const FILE_SUFFIX: &str = ".board.kdl";
 
@@ -221,7 +263,10 @@ impl Board {
     /// Loads a board file, looking up bases in the file's own directory.
     pub fn load(path: impl AsRef<Path>) -> Result<Board, Error> {
         let path = path.as_ref();
-        let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
         Self::load_with_search_path(path, &[dir])
     }
 
@@ -443,7 +488,7 @@ fn resolve(
         }
         let file = format!("{base}{FILE_SUFFIX}");
         let Some(base_path) = search.iter().map(|d| d.join(&file)).find(|p| p.is_file()) else {
-            let dirs: Vec<String> = search.iter().map(|d| d.display().to_string()).collect();
+            let dirs: Vec<String> = search.iter().map(|d| show_dir(d)).collect();
             ctx.err(
                 *off,
                 format!(
@@ -592,17 +637,53 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
     };
 
     // mcu: flash layout.
-    let flash = u64::from(b.mcu.flash_kib) * 1024;
-    if u64::from(b.mcu.app_offset()) >= flash {
-        err(
-            o("mcu", ""),
-            format!(
-                "bootloader offset {:#x} is not below the flash size ({} KiB)",
-                b.mcu.app_offset(),
-                b.mcu.flash_kib
-            ),
-            None,
-        );
+    if let Err(e) = check_flash(&b.mcu) {
+        err(o("mcu", ""), e, None);
+    }
+
+    // TMC2209 UART addresses: 0..=3, unique per bus.
+    let mut addrs: HashMap<(&str, u8), &str> = HashMap::new();
+    for r in &b.resources {
+        if let ResourceKind::Stepper(s) = &r.kind
+            && let Some(d) = &s.driver
+            && let Some(u) = &d.uart
+        {
+            if d.kind == DriverKind::Tmc2209 && u.address > 3 {
+                err(
+                    o("stepper", &r.name),
+                    format!(
+                        "stepper `{}`: TMC2209 address {} is not 0..=3",
+                        r.name, u.address
+                    ),
+                    None,
+                );
+            }
+            if let Some(prev) = addrs.insert((u.bus.as_str(), u.address), &r.name) {
+                err(
+                    o("stepper", &r.name),
+                    format!(
+                        "stepper `{}`: address {} on uart-bus `{}` is already used by `{prev}`",
+                        r.name, u.address, u.bus
+                    ),
+                    None,
+                );
+            }
+        }
+    }
+
+    // Jumper names are one namespace across their three declaration places.
+    let mut seen_j: Vec<&str> = Vec::new();
+    for n in b.jumper_names() {
+        if seen_j.contains(&n) {
+            err(
+                o("mcu", ""),
+                format!(
+                    "jumper name `{n}` is declared twice (jumper node, link termination or thermistor jumper)"
+                ),
+                None,
+            );
+        }
+        seen_j.push(n);
     }
     if b.links.is_empty() {
         err(

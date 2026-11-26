@@ -97,7 +97,19 @@ fn main() {
 
     // memory.x
     let offset = mcu.app_offset();
-    let flash_len = mcu.flash_kib * 1024 - offset;
+    // bullet-board has checked the layout (bullet_board::check_flash); stay
+    // checked here anyway so a bad value can never wrap.
+    let flash_len = mcu
+        .flash_kib
+        .checked_mul(1024)
+        .and_then(|f| f.checked_sub(offset))
+        .filter(|l| *l > 0)
+        .unwrap_or_else(|| {
+            fail(format!(
+                "flash-kib {} / offset {offset:#x} do not fit",
+                mcu.flash_kib
+            ))
+        });
     let Some((ram_origin, ram_kib)) = chip_ram(&mcu.chip) else {
         fail(format!(
             "no RAM size known for {} (add it to chip_ram in build.rs)",

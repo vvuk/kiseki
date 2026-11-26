@@ -103,7 +103,70 @@ const TOP_TYPES: &str = "format-version, based-on, remove, board, mcu, link, uar
      i2c-bus, stepper, heater, fan, thermistor, input, output, led, neopixel, eeprom, sd-card, \
      accelerometer, rtd, header, jumper, shared";
 
+/// Maximum `{` nesting accepted. The kdl crate's parser is recursive and
+/// overflows the stack on very deep input, so this is checked before parsing.
+pub(crate) const MAX_DEPTH: usize = 32;
+
+/// Returns the offset of the first `{` (or nested `/*`) deeper than
+/// [`MAX_DEPTH`]. Skips quoted strings and comments; braces inside raw
+/// strings are counted, which can only make the check stricter.
+fn too_deep(src: &str) -> Option<usize> {
+    let b = src.as_bytes();
+    let (mut i, mut depth, mut comment) = (0usize, 0usize, 0usize);
+    while i < b.len() {
+        let two = b.get(i..i + 2);
+        if comment > 0 {
+            if two == Some(b"*/") {
+                comment -= 1;
+                i += 2;
+                continue;
+            }
+            if two == Some(b"/*") {
+                comment += 1;
+                if comment > MAX_DEPTH {
+                    return Some(i);
+                }
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'/' if two == Some(b"//") => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if two == Some(b"/*") => {
+                comment = 1;
+                i += 1;
+            }
+            b'{' => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return Some(i);
+                }
+            }
+            b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
+    if let Some(off) = too_deep(ctx.src) {
+        ctx.err(off, format!("nesting deeper than {MAX_DEPTH} levels"));
+        return FileDoc::default();
+    }
     let doc = match KdlDocument::parse_v2(ctx.src) {
         Ok(d) => d,
         Err(e) => {
@@ -158,7 +221,20 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
                     );
                 }
                 if let Some(s) = str_arg(ctx, node, 0, "the base board id") {
-                    out.based_on = Some((s, off));
+                    let plain = !s.is_empty()
+                        && s != "."
+                        && s != ".."
+                        && !s.contains(['/', '\\', ':'])
+                        && !s.ends_with(".board.kdl");
+                    if plain {
+                        out.based_on = Some((s, off));
+                    } else {
+                        ctx.err_help(
+                            off,
+                            format!("`based-on \"{s}\"` is not a plain board id"),
+                            Some("give the base's id (its file stem), not a path; bases are found in the search path"),
+                        );
+                    }
                 }
             }
             "remove" => {
@@ -257,6 +333,13 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
                         connects: req_str(ctx, node, "connects")?,
                         to: req_str(ctx, node, "to")?,
                     };
+                    if j.connects == j.to {
+                        ctx.err(
+                            off,
+                            format!("{ty} \"{name}\" connects `{}` to itself", j.to),
+                        );
+                        return None;
+                    }
                     if ty == "jumper" {
                         Top::Jumper(j)
                     } else {
@@ -425,6 +508,15 @@ fn v_int<T: TryFrom<i128>>(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<T> {
     }
 }
 
+fn v_pos_u32(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<u32> {
+    let v = v_int::<u32>(ctx, e)?;
+    if v == 0 {
+        ctx.err(e.span().offset(), "must be positive, not 0");
+        return None;
+    }
+    Some(v)
+}
+
 fn v_f64(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<f64> {
     match e.value() {
         KdlValue::Float(f) => Some(*f),
@@ -591,14 +683,22 @@ fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
             "hse-hz" => {
                 shape(ctx, c, 1, &[], false);
                 hse = arg(ctx, c, 0, "a frequency in Hz")
-                    .and_then(|e| v_int::<u32>(ctx, e))
+                    .and_then(|e| v_pos_u32(ctx, e))
                     .map(Some);
             }
             "flash-kib" => {
                 shape(ctx, c, 1, &[], false);
                 flash = arg(ctx, c, 0, "the flash size in KiB").and_then(|e| v_int::<u32>(ctx, e));
-                if flash == Some(0) {
-                    ctx.err(c.span().offset(), "flash-kib must be positive");
+                if let Some(f) = flash
+                    && !(1..=crate::MAX_FLASH_KIB).contains(&f)
+                {
+                    ctx.err(
+                        c.span().offset(),
+                        format!(
+                            "flash-kib {f} is out of range (1..={})",
+                            crate::MAX_FLASH_KIB
+                        ),
+                    );
                 }
             }
             "bootloader" => {
@@ -890,7 +990,18 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
             "sense-ohm" => {
                 shape(ctx, c, 1, &[], false);
                 sense = arg(ctx, c, 0, "the resistance")
-                    .and_then(|e| v_f64(ctx, e))
+                    .and_then(|e| {
+                        let v = v_f64(ctx, e)?;
+                        if v.is_finite() && v > 0.0 {
+                            Some(v)
+                        } else {
+                            ctx.err(
+                                e.span().offset(),
+                                format!("sense-ohm must be a positive number, not {v}"),
+                            );
+                            None
+                        }
+                    })
                     .map(Some);
             }
             "diag" => {
@@ -932,7 +1043,7 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
         "thermistor" => {
             shape(ctx, node, 1, &["pin", "pullup-ohm"], true);
             let pin = req_pin(ctx, node, "pin");
-            let pullup = req(ctx, node, "pullup-ohm").and_then(|e| v_int::<u32>(ctx, e));
+            let pullup = req(ctx, node, "pullup-ohm").and_then(|e| v_pos_u32(ctx, e));
             let mut jumpers = Vec::new();
             for c in children(node) {
                 if c.name().value() != "jumper" {
@@ -941,7 +1052,7 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
                 }
                 shape(ctx, c, 1, &["pullup-ohm"], false);
                 let n = str_arg(ctx, c, 0, "the jumper name");
-                let p = req(ctx, c, "pullup-ohm").and_then(|e| v_int::<u32>(ctx, e));
+                let p = req(ctx, c, "pullup-ohm").and_then(|e| v_pos_u32(ctx, e));
                 if let (Some(name), Some(pullup_ohm)) = (n, p) {
                     jumpers.push(PullupJumper { name, pullup_ohm });
                 }

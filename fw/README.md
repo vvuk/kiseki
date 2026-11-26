@@ -37,7 +37,8 @@ Embassy's timer, not the protocol's device tick, which is a separate decision.
 cd fw
 cargo build --release                                  # SKR Mini E3 V3.0, STM32G0B1RE
 BULLET_BOARD=boards/other.board.kdl cargo build --release   # another board (path from repo root)
-cargo build --release --no-default-features --features stm32g0b1rc   # if the board file says STM32G0B1RC
+BULLET_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-features --features stm32g0b1rc
+                                                       # a board file whose mcu is "STM32G0B1RC"
 ```
 
 Device-instance choices (a firmware image is built for one device instance;
@@ -54,6 +55,20 @@ read by `build.rs`:
 
 For an RC part: `BULLET_FLASH_KIB=256 cargo build --release`.
 
+Exactly one chip feature must be enabled. With none, or with two, the build
+stops inside `stm32-metapac`'s build script (a panic, not our message): that
+script runs before ours, so `build.rs` cannot report it first. Our `build.rs`
+reports a chip feature that disagrees with the board file's `mcu`.
+
+The `stm32g0b1rc` feature also enables embassy-stm32's `single-bank`: the
+256 KiB G0B1 supports single- and dual-bank flash and embassy-stm32 requires a
+choice. It only affects the (unused) flash driver; the address range is the
+same. The 512 KiB RE is dual-bank only and needs no such feature.
+
+The bootloader offset must be a multiple of 2 KiB (the G0 flash page; see
+`bullet_board::APP_ALIGN`) and below the flash size; both are checked by
+`bullet-board` for the board file and for the `BULLET_*` overrides.
+
 The ELF is `fw/target/thumbv6m-none-eabi/release/bullet-fw-stm32`. Size:
 
 ```sh
@@ -65,7 +80,8 @@ offset` with length `flash-kib * 1024 - offset`. For the SKR Mini E3 V3.0 that
 is `0x0800_2000`, length `0x7e000`. **If the chip on your board is an
 STM32G0B1RCT6 (256 KiB)**, build with `BULLET_FLASH_KIB=256`, or change
 `flash-kib 256` in the board file (and, to be exact, `mcu "STM32G0B1RC"` plus
-`--no-default-features --features stm32g0b1rc`). The RE and RC differ only
+`--no-default-features --features stm32g0b1rc`; that combination is verified to
+build). The RE and RC differ only
 in flash size, so either build runs on either chip as long as the image fits.
 
 ## Flash and run with a debug probe (probe-rs)

@@ -64,13 +64,7 @@ impl Board {
         if let Some(f) = choices.flash_kib {
             mcu.flash_kib = f;
         }
-        if u64::from(mcu.app_offset()) >= u64::from(mcu.flash_kib) * 1024 {
-            return Err(format!(
-                "bootloader offset {:#x} is not below the flash size ({} KiB)",
-                mcu.app_offset(),
-                mcu.flash_kib
-            ));
-        }
+        crate::check_flash(&mcu)?;
         for j in choices.jumpers.keys() {
             if !self.jumper_names().any(|n| n == j) {
                 return Err(format!("board {} has no jumper `{j}`", self.id));
@@ -197,7 +191,14 @@ pub fn parse_jumper_setting(kdl: &str) -> Result<(String, bool), String> {
         .map(|e| e.value())
         .collect();
     let mut fitted = None;
+    let mut keys: Vec<&str> = Vec::new();
     for e in node.entries() {
+        if let Some(k) = e.name().map(|n| n.value()) {
+            if keys.contains(&k) {
+                return Err(format!("duplicate property `{k}`"));
+            }
+            keys.push(k);
+        }
         match e.name().map(|n| n.value()) {
             None => {}
             Some("fitted") => match e.value() {

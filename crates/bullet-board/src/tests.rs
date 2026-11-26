@@ -555,3 +555,148 @@ fn jumper_shorthand() {
     assert!(parse_jumper_setting("jumper \"X-DIAG\" maybe").is_err());
     assert!(parse_jumper_setting("jumper \"X-DIAG\"").is_err());
 }
+
+// ------------------------------------------------------------------ review fixes
+
+#[test]
+fn flash_layout_checked() {
+    assert!(has(
+        &errors(&MINI.replace("offset=0x2000", "offset=0x2001")),
+        "not a multiple of 0x800"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("flash-kib 512", "flash-kib 4194304")),
+        "out of range"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("flash-kib 512", "flash-kib 0")),
+        "out of range"
+    ));
+    let b = load_text(MINI).unwrap();
+    let mut c = DeviceChoices {
+        flash_kib: Some(4_194_304),
+        ..Default::default()
+    };
+    assert!(b.resolve(&c).unwrap_err().contains("out of range"));
+    c.flash_kib = None;
+    c.bootloader = Some(model::Bootloader::Kind {
+        kind: "sd-card".into(),
+        offset: 0x2001,
+    });
+    assert!(b.resolve(&c).unwrap_err().contains("not a multiple"));
+}
+
+#[test]
+fn positive_values() {
+    for v in ["0", "-0.1", "0.0", "#nan", "#inf"] {
+        let e = errors(&MINI.replace("sense-ohm 0.11", &format!("sense-ohm {v}")));
+        assert!(has(&e, "sense-ohm must be a positive number"), "{v}: {e:?}");
+    }
+    assert!(has(
+        &errors(&MINI.replace("hse-hz 8_000_000", "hse-hz 0")),
+        "must be positive"
+    ));
+    let th = format!("{MINI}thermistor \"TH0\" pin=\"PA0\" pullup-ohm=0\n");
+    assert!(has(&errors(&th), "must be positive"));
+    assert!(has(
+        &errors(&th.replace("pullup-ohm=0", "pullup-ohm=-5")),
+        "out of range"
+    ));
+    let thj = format!(
+        "{MINI}thermistor \"TH0\" pin=\"PA0\" pullup-ohm=4700 {{ jumper \"J\" pullup-ohm=0; }}\n"
+    );
+    assert!(has(&errors(&thj), "must be positive"));
+}
+
+#[test]
+fn tmc_addresses() {
+    assert!(has(
+        &errors(&MINI.replace("address=0", "address=4")),
+        "TMC2209 address 4 is not 0..=3"
+    ));
+    let y = "stepper \"Y\" connector=\"YM\" {\n step \"PB10\"; dir \"PB2\"; enable \"PB11\"\n driver \"tmc2209\" { uart-bus \"TMC\" address=0; }\n}\n";
+    assert!(has(
+        &errors(&format!("{MINI}{y}")),
+        "address 0 on uart-bus `TMC` is already used by `X`"
+    ));
+    load_text(&format!("{MINI}{}", y.replace("address=0", "address=1"))).unwrap();
+}
+
+#[test]
+fn based_on_must_be_plain_id() {
+    for bad in [
+        "../base",
+        "/abs/base",
+        "sub/base",
+        "a\\\\b",
+        "..",
+        "base.board.kdl",
+        "",
+    ] {
+        let t = MINI.replace(
+            "format-version 1",
+            &format!("format-version 1\nbased-on \"{bad}\""),
+        );
+        assert!(
+            has(&errors(&t), "is not a plain board id") || bad.is_empty(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn joins_and_jumper_names() {
+    let same = MINI.replace("to=\"X-STOP\"", "to=\"X.diag\"");
+    assert!(has(&errors(&same), "connects `X.diag` to itself"));
+    let clash = format!(
+        "{MINI}thermistor \"TH0\" pin=\"PA0\" pullup-ohm=4700 {{ jumper \"X-DIAG\" pullup-ohm=2200; }}\n"
+    );
+    assert!(has(
+        &errors(&clash),
+        "jumper name `X-DIAG` is declared twice"
+    ));
+}
+
+#[test]
+fn duplicate_properties() {
+    let e = errors(&MINI.replace(
+        "fan \"FAN0\" pin=\"PC6\"",
+        "fan \"FAN0\" pin=\"PC6\" pin=\"PC7\"",
+    ));
+    assert!(has(&e, "duplicate property `pin`"), "{e:?}");
+    assert!(
+        parse_jumper_setting("jumper \"X\" fitted=#true fitted=#false")
+            .unwrap_err()
+            .contains("duplicate property")
+    );
+}
+
+#[test]
+fn missing_base_shows_current_dir() {
+    assert_eq!(show_dir(Path::new("")), ".");
+    let d = dir_with(&[(
+        "t.board.kdl",
+        &MINI.replace("format-version 1", "format-version 1\nbased-on \"nope\""),
+    )]);
+    let e = Board::load_with_search_path(d.join("t.board.kdl"), &[PathBuf::new()])
+        .unwrap_err()
+        .0;
+    assert!(has(&e, "in ."), "{e:?}");
+}
+
+#[test]
+fn deep_nesting_is_an_error() {
+    let deep = format!("format-version 1\nboard {}", "{a ".repeat(50_000));
+    assert!(has(&errors(&deep), "nesting deeper than"));
+    let balanced = format!("{}{}", "a {".repeat(50_000), "}".repeat(50_000));
+    assert!(has(&errors(&balanced), "nesting deeper than"));
+    let comments = format!("{MINI}{}", "/*".repeat(50_000));
+    assert!(has(&errors(&comments), "nesting deeper than"));
+    // Braces inside strings and comments do not count.
+    load_text(&format!(
+        "{MINI}// {}\n/* {} */\n",
+        "{".repeat(100),
+        "{".repeat(100)
+    ))
+    .unwrap();
+}

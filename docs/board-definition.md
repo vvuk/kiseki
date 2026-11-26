@@ -308,6 +308,16 @@ printer config follow the same rules.
   revision ... }`). In a derived file it replaces the base's `board` node whole,
   like any other node, so a derived board always states its own name and revision.
 * `based-on` appears at most once, before any other node except `format-version`.
+* `based-on` takes a plain board id: no path separators, no `..`, no `.board.kdl`.
+* Value checks: `flash-kib` 1..=16384; the bootloader offset is a multiple of
+  2 KiB (conservative: the STM32G0 flash page, and enough for any vector-table
+  alignment) and below the flash size; `hse-hz`, `pullup-ohm` and `sense-ohm`
+  are positive (and finite); a TMC2209 `address` is 0..=3 and unique per
+  `uart-bus`; a `jumper`/`shared` may not join a reference to itself; jumper
+  names are unique across `jumper` nodes, link terminations and thermistor
+  jumpers; a property may appear only once per node.
+* Nesting deeper than 32 `{` levels is rejected before parsing (the KDL parser
+  is recursive).
 
 ## Choosing a link
 
