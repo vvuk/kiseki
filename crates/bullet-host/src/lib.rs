@@ -6,7 +6,8 @@
 //!
 //! * [`Client`] — postcard-rpc style request/response + topic handling over
 //!   any [`Link`] (synchronous; our own client rather than postcard-rpc's
-//!   tokio `HostClient`, see README).
+//!   tokio `HostClient`, so the host does not depend on an async runtime and
+//!   works over any datagram link, including the CAN framing).
 //! * [`clock`] — per-device offset/rate estimation and tick conversion.
 //! * [`motion`] — segment streaming under credit, and the bit-exact position
 //!   mirror using the shared evaluator.

@@ -4,8 +4,8 @@
 
 //! HAL-independent device logic for Bullet firmware.
 //!
-//! The board crate (later: `fw/<board>`, Embassy) provides the small traits
-//! [`Clock`], [`Pins`], [`StepOutput`], [`Sensors`] and an [`Outbox`] for
+//! The firmware crate for a chip family (e.g. `fw/bullet-fw-stm32`, Embassy)
+//! provides the small traits [`Clock`], [`Pins`], [`StepOutput`], [`Sensors`] and an [`Outbox`] for
 //! outgoing messages, feeds every received datagram to [`Device::handle`] and
 //! calls [`Device::poll`] often (on a real chip, motion sampling would move to
 //! a timer interrupt; `poll` catches up on all samples that are due).
@@ -88,8 +88,6 @@ pub trait Outbox {
 /// Static device configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
-    /// Tier advertised.
-    pub tier: Tier,
     /// Nominal tick rate.
     pub tick_rate_hz: u32,
     /// Device ticks per motion tick.
@@ -270,7 +268,6 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Capabilities advertised by this device.
     pub fn capabilities(&self) -> Capabilities {
         Capabilities {
-            tier: self.cfg.tier,
             tick_rate_hz: self.cfg.tick_rate_hz,
             motion_tick_ticks: self.cfg.motion_tick_ticks,
             max_segment_order: self.cfg.max_segment_order.min(3),

@@ -29,10 +29,9 @@ Source of truth is the code; this doc explains it and records why.
 - Unknown key or undecodable body: device replies with the postcard-rpc
   standard error (`ERROR_KEY`, `WireError::UnknownKey` / `DeserFailed`).
 - The host uses its own synchronous client (`bullet_host::Client`), not
-  postcard-rpc's tokio `HostClient`. Reason recorded in code only by
-  reference ("see README"), and that README text no longer exists; the
-  evident reason is a synchronous, link-generic client usable from tests and
-  the simulator. OPEN whether the daemon keeps it.
+  postcard-rpc's tokio `HostClient`: a synchronous, link-generic client
+  (no async runtime) usable over any datagram link, from tests and the
+  simulator. OPEN whether the daemon keeps it.
 - Point-to-point per link, no routing layer. `ergot` was considered and held
   in reserve; judged unnecessary for point-to-point links.
 
@@ -41,7 +40,8 @@ Source of truth is the code; this doc explains it and records why.
 - `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and every (path, key) in
   `ALL_KEYS` order. Keys are derived from path and type schema, so any type
   change changes the hash.
-- `PROTOCOL_VERSION = 1`: bumped for semantic changes the hash cannot see.
+- `PROTOCOL_VERSION = 2`: bumped for semantic changes the hash cannot see
+  (and with wire changes; 2 removed `Capabilities::tier`).
 - At `Identify` the host rejects a hash mismatch (`HostError::SchemaMismatch`)
   or version mismatch. Small chips do not store the schema; the host looks up
   `schema-out/bullet-schema-<hash>.json` (written by `bullet-schema-dump`) for
@@ -67,11 +67,10 @@ Topics, device -> host: `bullet/fault` (`Fault`), `bullet/motion/credit`
 (`Credit`), `bullet/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors).
 No host -> device topics.
 
-`Capabilities`: `tier`, `tick_rate_hz`, `motion_tick_ticks`,
-`max_segment_order`, `motors`, `queue_depth`, `pins`, `pin_schedule_depth`,
-`sensors`, `max_message`. NOTE: `tier` (`Sensor`/`Motion`/`Full`) is stale;
-the tier concept was dropped in favour of a per-board `constrained` flag
-(see [decisions.md](decisions.md)). Removing it from the wire is not yet done.
+`Capabilities`: `tick_rate_hz`, `motion_tick_ticks`, `max_segment_order`,
+`motors`, `queue_depth`, `pins`, `pin_schedule_depth`, `sensors`,
+`max_message`. There is no capability tier (dropped, see
+[decisions.md](decisions.md)); what a device can do is these counts.
 
 ## Time
 
@@ -218,7 +217,7 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 1 | bullet-proto |
+| `PROTOCOL_VERSION` | 2 | bullet-proto |
 | `MIN_LINK_MESSAGE` | 64 B | bullet-proto |
 | `MAX_QUEUE_DEPTH` | 127 | bullet-proto |
 | `SENSOR_BATCH_LEN` | 8 (PROVISIONAL) | bullet-proto |

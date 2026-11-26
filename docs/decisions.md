@@ -74,7 +74,7 @@ discussion before the spike), no exact date.
 |---|---|---|---|
 | Run on boards people own, incl. classic CAN 1 Mbit/s | community reach | rule | [overview](overview.md) |
 | Smallest targets: STM32F042 sensor-only, STM32F072 for motion | boards people own | unproven (blt-6qce) | [development](development.md) |
-| "Tier" concept dropped for optional per-board `constrained` flag; what it disables undefined | — | decided; `Tier` still in wire types | [board-definition](board-definition.md) |
+| "Tier" concept dropped for optional per-board `constrained` flag; what it disables undefined | — | decided; `Tier` removed from the wire (protocol 2) | [board-definition](board-definition.md) |
 | Firmware runtime: Embassy | — | impl (scaffold) | `fw/README.md` |
 | One firmware crate per chip family; board from board file at build | boards differ only in data | impl | `fw/README.md` |
 | First target: Ender 3 + BTT SKR Mini E3 V3.0 (STM32G0B1) over USB; later Sovol SV06 Ace (GD32F425 toolboard + Linux-GPIO mainboard) | hardware on hand | in progress | [development](development.md) |

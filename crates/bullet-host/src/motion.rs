@@ -586,7 +586,6 @@ mod tests {
         let n = encode(&mut buf, StartStream::RESP_KEY, 1, &ack).unwrap();
         bullet_link::Link::send(&mut dev, &buf[..n]).unwrap();
         let caps = Capabilities {
-            tier: Tier::Motion,
             tick_rate_hz: 1,
             motion_tick_ticks: 1,
             max_segment_order: 3,
@@ -724,7 +723,6 @@ mod tests {
                 schema_hash: SCHEMA_HASH,
                 protocol_version: PROTOCOL_VERSION,
                 caps: Capabilities {
-                    tier: Tier::Motion,
                     tick_rate_hz: 1,
                     motion_tick_ticks: 1,
                     max_segment_order: 3,

@@ -257,7 +257,6 @@ fn end_to_end() {
     let info = c.identify().unwrap();
     assert_eq!(info.schema_hash, SCHEMA_HASH);
     let caps = info.caps;
-    assert_eq!(caps.tier, Tier::Motion);
 
     // --- clock sync
     let clock = sync_clock(&mut c, &caps, 40);

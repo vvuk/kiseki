@@ -44,7 +44,7 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Default key width used by both sides when *sending*.
 pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
@@ -76,22 +76,9 @@ pub const fn tick_diff(a: Tick, b: Tick) -> i32 {
 
 // ---------------------------------------------------------------- identify
 
-/// Device capability tier.
-#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tier {
-    /// Sensors and pins only.
-    Sensor,
-    /// Motion (steppers) plus sensors/pins.
-    Motion,
-    /// Everything, including heavier features.
-    Full,
-}
-
 /// What the device can do. Sent in response to [`Identify`].
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
-    /// Capability tier.
-    pub tier: Tier,
     /// Nominal device tick rate in Hz (free-running counter).
     pub tick_rate_hz: u32,
     /// Device ticks per motion tick (motion sampling period). PROVISIONAL.
@@ -683,7 +670,6 @@ mod tests {
             schema_hash: u64::MAX,
             protocol_version: u16::MAX,
             caps: Capabilities {
-                tier: Tier::Full,
                 tick_rate_hz: u32::MAX,
                 motion_tick_ticks: u32::MAX,
                 max_segment_order: 3,

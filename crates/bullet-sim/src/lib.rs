@@ -9,7 +9,7 @@
 
 use bullet_fw_core::{Clock, Config, Device, Outbox, OutboxFull, Pins, Sensors, StepOutput};
 use bullet_link::BlockingLink;
-use bullet_proto::{Tick, Tier};
+use bullet_proto::Tick;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -273,7 +273,6 @@ where
     let mut dev: SimDevice = Device::new(
         hal,
         Config {
-            tier: Tier::Motion,
             tick_rate_hz: cfg.tick_rate_hz,
             motion_tick_ticks: cfg.motion_tick_ticks,
             max_segment_order: 3,
