@@ -45,6 +45,19 @@ implemented: [board-definition.md](board-definition.md), `crates/bullet-board`.
   variable and printer state as it is at that moment, including changes made by
   earlier commands in the same macro. (Klipper expands the whole template
   against a snapshot taken when the macro starts; Bullet does not.)
+- **Queued versus instantaneous state** (decided 2026-11-25). Motion state
+  (position, velocity, acceleration and the like) has two views:
+  - *Queued* (the default): the state once everything queued before this
+    command has run. For position, that is where the toolhead will be when
+    this command executes.
+  - *Instantaneous*: the state right now, while earlier motion may still be
+    in progress. Available explicitly.
+
+  Measured values such as temperatures and other sensor readings only have an
+  instantaneous view. A macro that needs a reading taken after earlier motion
+  has physically finished must wait for the queue to drain first.
+  PROPOSED, not confirmed: the same split applies to any state that queued
+  commands set (fan speed, heater target), not only to motion state.
 
 ## OPEN
 
