@@ -1,0 +1,271 @@
+// Board definition: BigTreeTech SKR Mini E3 V3.0
+// Format: Bullet board definition, proposal draft (docs/board-definition.md). KDL v2.
+//
+// Describes what is soldered on the board and how its connectors are
+// labelled. It says nothing about what the printer connects to them.
+//
+// Sources (vendor documents, read for this file):
+//   [SCH] https://github.com/bigtreetech/BIGTREETECH-SKR-mini-E3/blob/master/hardware/BTT%20SKR%20MINI%20E3%20V3.0/Hardware/BTT%20E3%20SKR%20MINI%20V3.0_SCH.pdf
+//         (3 sheets: MCU, Power, Motor_Drive; dated 2021-10-13, revision V3.0)
+//   [PIN] https://github.com/bigtreetech/BIGTREETECH-SKR-mini-E3/blob/master/hardware/BTT%20SKR%20MINI%20E3%20V3.0/Hardware/BTT%20E3%20SKR%20MINI%20V3.0_PIN.pdf
+//   [MAN] https://github.com/bigtreetech/BIGTREETECH-SKR-mini-E3/blob/master/hardware/BTT%20SKR%20MINI%20E3%20V3.0/Hardware/BTT%20SKR%20MINI%20E3%20V3.0%20user%20manual.pdf
+//   [FW]  https://github.com/bigtreetech/BIGTREETECH-SKR-mini-E3/blob/master/firmware/V3.0/Klipper/README.md
+//         (vendor build instructions only: bootloader offset and clock reference)
+//
+// Names are the silkscreen labels from [PIN]. Where the schematic net name
+// differs from the silkscreen, the silkscreen wins and the net is noted.
+
+format-version 1
+
+board "btt-skr-mini-e3-v3.0" {
+    name "BigTreeTech SKR Mini E3 V3.0"
+    vendor "BigTreeTech"
+    revision "3.0"
+}
+
+// ---------------------------------------------------------------- MCU
+
+// [MAN] says STM32G0B1RET6 (512 KiB flash). The schematic symbol [SCH] is
+// labelled STM32G0B1RCT6 (256 KiB). Only the flash size differs.
+// UNVERIFIED: which part is fitted on production boards. Assume RE per the manual;
+// check the marking on the chip.
+mcu "STM32G0B1RE" {
+    // Y1 8 MHz crystal on PF0-OSC_IN / PF1-OSC_OUT [SCH], confirmed by [FW].
+    hse-hz 8_000_000
+    // There is no 32 kHz crystal: PC14/PC15 are used as signals (probe, E0-STOP).
+    // The stock SD-card bootloader occupies the first 8 KiB [FW]. The application
+    // is linked at 0x0800_2000. A device instance can override this.
+    bootloader "sd-card" offset=0x2000
+    // Total flash, bootloader included. UNVERIFIED: 512 KiB assumes the RE part
+    // ([MAN]); the schematic symbol says RC (256 KiB). A device instance can override it.
+    flash-kib 512
+    // Debug header "SWD" (SWDIO PA13, SWCLK PA14, RST) [SCH][PIN].
+    swd swdio="PA13" swclk="PA14"
+}
+
+
+// ---------------------------------------------------------------- Links to the host
+
+// The firmware build picks one link. The first one listed is the default.
+link "usb" {
+    // USB1 Micro-B on PA11 (D-) / PA12 (D+), 27R series [SCH][PIN].
+    usb dp="PA12" dm="PA11"
+}
+link "tft-uart" {
+    // TFT header: USART2 on PA2 (TX2) / PA3 (RX2) [SCH][PIN]. The vendor ships a
+    // "USART2" firmware image as well [FW].
+    uart "USART2" tx="PA2" rx="PA3"
+    connector "TFT"
+}
+
+// ---------------------------------------------------------------- On-board buses
+
+// The four TMC2209s share one single-wire UART. TX4 (PC10) goes through 100R + 1K,
+// RX4 (PC11) through 100R, and both join the PDN_UART net of every driver [SCH sheet 3].
+uart-bus "TMC" {
+    uart "USART4" tx="PC10" rx="PC11"
+    mode "single-wire-resistor"     // TX via 1K, RX tapped directly. Half-duplex at the protocol level.
+}
+
+// SD card and the "SPI1" header share SPI1 (SCK PA5, MISO PA6, MOSI PA7) [SCH sheet 1].
+spi-bus "SPI1" {
+    spi "SPI1" sck="PA5" miso="PA6" mosi="PA7"
+}
+
+// I2C1 carries the on-board EEPROM. 4.7K pull-ups to 3.3V (R75, R76) [SCH].
+i2c-bus "I2C1" {
+    i2c "I2C1" scl="PB6" sda="PB7"
+}
+
+// ---------------------------------------------------------------- Stepper ports
+
+// The drivers are soldered TMC2209s, so each one is nested under the port it drives.
+// Common facts for all four [SCH sheet 3]: CLK tied to GND through 20K (internal
+// clock), VREF not connected (current set over UART only), SPREAD and STDBY not
+// connected, VCC_IO 3.3V, sense resistors 0R11 on BRA and on BRB. The DIAG output
+// reaches the endstop input only through a 2-pin jumper ("X-DIAG", ...) [SCH][MAN].
+// ENN, STEP and DIR pass through 100R resistor networks.
+
+stepper "X" connector="XM" {
+    step "PB13"
+    dir "PB12"
+    enable "PB14" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC" address=0                // MS1_AD0 = GND, MS2_AD1 = GND
+        sense-ohm 0.11
+        diag "PC0" jumper="X-DIAG"              // shares PC0 with endstop X-STOP
+    }
+}
+
+stepper "Y" connector="YM" {
+    step "PB10"
+    dir "PB2"
+    enable "PB11" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC" address=2                // MS1_AD0 = GND, MS2_AD1 = 3.3V
+        sense-ohm 0.11
+        diag "PC1" jumper="Y-DIAG"
+    }
+}
+
+// One driver feeds two motor connectors (ZAM, ZBM) wired in parallel.
+stepper "Z" connector="ZAM" {
+    also-connector "ZBM"
+    step "PB0"
+    dir "PC5"
+    enable "PB1" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC" address=1                // MS1_AD0 = 3.3V, MS2_AD1 = GND
+        sense-ohm 0.11
+        diag "PC2" jumper="Z-DIAG"
+    }
+}
+
+// Silkscreen: port "EM". The schematic names the driver "E0".
+stepper "E" connector="EM" {
+    step "PB3"
+    dir "PB4"
+    enable "PD1" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC" address=3                // MS1_AD0 = 3.3V, MS2_AD1 = 3.3V
+        sense-ohm 0.11
+        diag "PC15" jumper="E0-DIAG"
+    }
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// Heater and fan gates are driven through 5V buffers (MC74HCT125 U8, or
+// SN74LVC1G125 U7 for FAN2) into low-side N-MOSFETs [SCH sheet 2]. A high MCU pin
+// turns the load on. The positive terminal is VIN (VBB), so the load voltage equals
+// the input voltage. Each output has an indicator LED.
+
+heater "HB" pin="PC9" connector="HB"      // net BED-PWM, Q3 WSK220N04
+heater "HE0" pin="PC8" connector="E0"     // net HE0_PWM, Q1 WSF3085. Silkscreen "E0".
+
+fan "FAN0" pin="PC6"                      // net FAN0_PWM, Q4
+fan "FAN1" pin="PC7"                      // net FAN_PWM, Q2
+fan "FAN2" pin="PB15"                     // net FAN1_PWM, via U7, Q5
+
+// ---------------------------------------------------------------- Analog inputs
+
+// 4.7K pull-up to 3.3V at the connector, then 2 x 2.37K series, a BAV99 clamp to
+// 3.3V/GND and 0.1uF to GND at the ADC pin [SCH sheet 1]. The ADC reference is the
+// 3.3V rail (VREF+ tied to 3.3V).
+thermistor "TH0" pin="PA0" pullup-ohm=4700
+thermistor "THB" pin="PC4" pullup-ohm=4700
+
+// ---------------------------------------------------------------- Digital inputs
+
+// Endstop inputs: 10K pull-up to 3.3V, 100R series, 0.1uF to GND, TVS clamp [SCH sheet 2].
+// The connectors are 2-pin (signal, GND). E0-STOP has 3 pins and adds +5V.
+input "X-STOP" pin="PC0" pull="up-external" filter="rc"
+input "Y-STOP" pin="PC1" pull="up-external" filter="rc"
+input "Z-STOP" pin="PC2" pull="up-external" filter="rc"
+input "E0-STOP" pin="PC15" pull="up-external" filter="rc"
+
+// "PWR-DET" (silkscreen "PWE-DCT"): PC12 through 100R [SCH sheet 2]. Pins: PC12, GND, NC.
+// UNVERIFIED: no pull-up is drawn on the schematic. Assume the MCU's internal pull-up is needed.
+input "PWR-DET" pin="PC12" pull="none"
+
+// SD card detect (D9 LED, 10K) [SCH sheet 1].
+// UNVERIFIED: active level of SD-DET (the card-detect switch closes to GND?).
+input "SD-DET" pin="PC3" pull="up-external"
+
+// ---------------------------------------------------------------- Digital outputs
+
+// "PS-ON" header J6: PC13, GND. Drives an external relay/PSU control module [MAN].
+// The pin goes directly to the header through a TVS. UNVERIFIED: active level (it
+// depends on the attached relay module, so the printer config should decide it).
+output "PS-ON" pin="PC13"
+
+// Red "Status" LED D16 through 1K to GND: a high pin turns it on [SCH sheet 1].
+led "STATUS" pin="PD8"
+
+// Neopixel1: PA8 through a 74LVC1G125 buffer (U10) powered from 5V, so the data line
+// is shifted to 5V. Header power "PWR" comes from 5V or VIN, chosen by jumper "Neo-PWR1" [SCH].
+neopixel "Neopixel1" pin="PA8"
+
+// ---------------------------------------------------------------- On-board devices
+
+// U12 AT24C32: A0-A2 and WP tied to GND, so the address is 0x50 and writes are allowed [SCH].
+eeprom "EEPROM" kind="at24c32" i2c-bus="I2C1" address=0x50
+
+// Micro-SD socket U11 on SPI1. CS on PA4 (net CD-CS), detect on PC3 [SCH][PIN].
+sd-card "SD" spi-bus="SPI1" cs="PA4" detect="SD-DET"
+
+// ---------------------------------------------------------------- Headers
+
+// Generic headers. `pin <number> "<mcu pin>"` for signals, `pin <number> power=...`
+// or `gnd=#true` for the rest. Numbers follow the schematic connector pin numbers.
+// A signal can be referred to as "<header>.<number>" or by its label.
+// Functions beyond GPIO (UART, PWM, ADC, ...) come from the chip database. They are
+// not listed here.
+
+// Ender-3 style 10-pin display header J10 [SCH][PIN].
+header "EXP1" {
+    pin 1 power="5V"
+    pin 2 gnd=#true
+    pin 3 "PD6" label="LCD-EN"
+    pin 4 "PB8" label="A3"
+    pin 5 "PB9" label="A1"
+    pin 6 "PA10" label="RX1"     // USART1_RX
+    pin 7 reset=#true            // MCU NRST
+    pin 8 "PA9" label="TX1"      // USART1_TX
+    pin 9 "PA15" label="BTN-ENC"
+    pin 10 "PB5" label="BEEPER"
+}
+
+// TFT serial header P3 [SCH][PIN]. Also the "tft-uart" link above.
+header "TFT" {
+    pin 1 reset=#true
+    pin 2 "PA3" label="RX2"
+    pin 3 "PA2" label="TX2"
+    pin 4 gnd=#true
+    pin 5 power="5V"
+}
+
+// 5-pin "Z-PROBE" header J5 (BLTouch style) [SCH][PIN]. PWR is 5V, or VIN by jumper (P4/P5 area) [MAN].
+// PC14 has only a TVS clamp on the schematic, no pull-up.
+// UNVERIFIED: whether an external pull-up on PC14 is fitted. Assume none (use the internal one).
+// UNVERIFIED: pin numbers. The order below is the silkscreen order from [PIN]; the
+// schematic numbering of J5 could not be read reliably.
+header "Z-PROBE" {
+    pin 1 gnd=#true
+    pin 2 "PC14" label="PROBE"
+    pin 3 "PA1" label="SERVOS"
+    pin 4 power="5V"
+    pin 5 gnd=#true
+}
+
+// "SPI1" 2x4 header SIP1. It shares SCK/MISO/MOSI with the SD card and has its own
+// CS on PD9 [SCH].
+header "SPI1" {
+    pin 1 power="5V"
+    pin 2 gnd=#true
+    pin 3 "PD9" label="NSS"
+    pin 4 "PA5" label="CLK"
+    pin 5 "PA7" label="MOSI"
+    pin 6 "PA6" label="MISO"
+    pin 7 power="3V3"
+    pin 8 gnd=#true
+}
+
+// "I/O" 5-pin header J13 (CON5), unprotected GPIO [SCH][PIN].
+header "IO" {
+    label "I/O"
+    pin 1 "PD5"
+    pin 2 "PD4"
+    pin 3 "PD3"
+    pin 4 "PD2"
+    pin 5 "PD0"
+}
+
+// ---------------------------------------------------------------- Jumpers
+
+// Jumpers are listed so that tools can explain conflicts. Their position is the
+// user's choice, and the printer config states it.
+jumper "X-DIAG" connects="X.diag" to="X-STOP"
+jumper "Y-DIAG" connects="Y.diag" to="Y-STOP"
+jumper "Z-DIAG" connects="Z.diag" to="Z-STOP"
+jumper "E0-DIAG" connects="E.diag" to="E0-STOP"

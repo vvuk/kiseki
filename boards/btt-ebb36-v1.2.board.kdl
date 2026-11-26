@@ -1,0 +1,107 @@
+// Board definition: BigTreeTech EBB36 CAN V1.2 (toolhead board)
+// Format: Bullet board definition, proposal draft (docs/board-definition.md). KDL v2.
+// Checked less thoroughly than the SKR Mini E3 file: the pin map comes from the
+// vendor pinout image and one schematic sheet.
+//
+// Sources (vendor documents, read for this file):
+//   [PIN] https://github.com/bigtreetech/EBB/blob/master/EBB%20CAN%20V1.1%20and%20V1.2%20(STM32G0B1)/EBB36%20CAN%20V1.1%20and%20V1.2/Hardware/EBB36%20CAN%20V1.1%26V1.2-PIN.png
+//   [SCH] https://github.com/bigtreetech/EBB/blob/master/EBB%20CAN%20V1.1%20and%20V1.2%20(STM32G0B1)/EBB36%20CAN%20V1.1%20and%20V1.2/Hardware/BIGTREETECH%20EBB36%20CAN%20V1.2-SCH.pdf
+
+format-version 1
+
+board "btt-ebb36-v1.2" {
+    name "BigTreeTech EBB36 CAN V1.2"
+    vendor "BigTreeTech"
+    revision "1.2"
+}
+
+// U3 STM32G0B1CBT6 per [SCH]: LQFP48, 128 KiB flash. Same family as the SKR, different part.
+mcu "STM32G0B1CB" {
+    hse-hz 8_000_000            // X1 8MHz [SCH]
+    // No vendor bootloader is preinstalled. The board has a BOOT button for ST's ROM DFU [SCH].
+    // UNVERIFIED: whether to reserve space for a CAN bootloader. A CAN bootloader is our own
+    // choice, not a board fact, so it should probably be a build option (see the doc).
+    bootloader "none"
+    flash-kib 128
+    swd swdio="PA13" swclk="PA14"
+}
+
+
+link "can" {
+    // FDCAN2 on PB0 (RX) / PB1 (TX) per the [SCH] alternate-function annotation.
+    // Transceiver U7 SN65HVD230. The 120R termination is on jumper JP1 ("120R").
+    can "FDCAN2" rx="PB0" tx="PB1"
+    termination jumper="120R"
+}
+link "usb" {
+    usb dp="PA12" dm="PA11"     // USB-C [PIN][SCH]
+}
+
+uart-bus "TMC" {
+    // Single pin PA15 wired to PDN_UART [PIN][SCH].
+    uart "USART2" tx="PA15"     // UNVERIFIED: PA15 is USART2_RX on G0B1, not TX. The build may need half-duplex on the RX-capable pin, or a software UART.
+    mode "single-wire"
+}
+
+spi-bus "SPI1" {
+    spi "SPI1" sck="PA5" miso="PA6" mosi="PA7"
+}
+spi-bus "SPI2" {
+    spi "SPI2" sck="PB10" miso="PB2" mosi="PB11"
+}
+
+stepper "E" connector="E-Motor" {
+    step "PD0"
+    dir "PD1"
+    enable "PD2" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC" address=0      // MS1_AD0 = MS2_AD1 = GND [SCH]
+        sense-ohm 0.11                // R46/R47 0R11 [SCH]
+        // DIAG is not routed to the MCU.
+    }
+}
+
+heater "HE0" pin="PB13" connector="Hotend 0"   // via SN74LVC1G17 buffer, then a MOSFET
+
+fan "FAN1" pin="PA0"
+fan "FAN2" pin="PA1"
+
+// 4.7K pull-up (R39). Jumper JP2 "PT1000" adds 4.12K (R38) in parallel. 2 x 2.37K series [SCH].
+thermistor "TH0" pin="PA3" pullup-ohm=4700 {
+    jumper "PT1000" pullup-ohm=2188   // 4.7K || 4.12K
+}
+
+// Endstop connector: +5V, GND, PB6, PB5, PB7 [PIN]. 10K pull-ups to 3.3V, 1K series, 22nF [SCH].
+input "PB6" pin="PB6" pull="up-external" filter="rc" connector="Endstop"
+input "PB5" pin="PB5" pull="up-external" filter="rc" connector="Endstop"
+input "PB7" pin="PB7" pull="up-external" filter="rc" connector="Endstop"
+
+header "Probe" {
+    pin 1 "PB8" label="PROBE"         // 4.7K pull-up to 3.3V [SCH]
+    pin 2 gnd=#true
+    pin 3 "PB9" label="SERVOS"
+    pin 4 power="5V"
+    pin 5 gnd=#true
+}                                     // UNVERIFIED: pin numbering follows the [PIN] image order.
+
+header "I2C" {
+    pin 1 power="5V"
+    pin 2 gnd=#true
+    pin 3 "PB3" label="SCL"
+    pin 4 "PB4" label="SDA"
+}
+
+neopixel "RGB" pin="PD3"    // SN74LVC1G17 buffer to 5V [SCH]
+
+// The status LED (LED2) sits on SWDIO (PA13): debugging and the LED are mutually exclusive.
+led "STATUS" pin="PA13"
+
+// On-board ADXL345 on SPI2, CS PB12 [PIN][SCH].
+accelerometer "ADXL345" kind="adxl345" spi-bus="SPI2" cs="PB12"
+
+// On-board MAX31865 (PT100/PT1000 RTD) on SPI1, CS PA4. The 4-way DIP switch S1
+// selects 2/4-wire and PT100/PT1000 [PIN].
+rtd "PT100" kind="max31865" spi-bus="SPI1" cs="PA4" connector="PT100 or PT1000" {
+    reference-ohm 430      // R12 430R for PT100, or 4300R with S1 set for PT1000 [SCH]
+    // UNVERIFIED: the reference resistor reading from the [SCH] image (430R / 4300R).
+}
