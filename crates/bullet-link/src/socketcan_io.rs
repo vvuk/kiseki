@@ -1,0 +1,96 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Linux SocketCAN frame I/O (classic CAN, standard or extended ids).
+use crate::can::{CanFrame, CanFrameIo, TrySendError};
+use crate::mem::BlockingCanIo;
+use socketcan::{CanSocket, EmbeddedFrame, ExtendedId, Id, Socket, StandardId};
+use std::io::ErrorKind;
+use std::time::Duration;
+
+/// Errors from SocketCAN.
+#[derive(Debug, thiserror::Error)]
+pub enum SocketCanError {
+    /// OS error.
+    #[error("socketcan: {0}")]
+    Io(#[from] std::io::Error),
+    /// Id out of range.
+    #[error("invalid CAN id {0:#x}")]
+    BadId(u32),
+}
+
+/// A SocketCAN socket bound to one interface.
+#[derive(Debug)]
+pub struct SocketCanIo {
+    sock: CanSocket,
+}
+
+impl SocketCanIo {
+    /// Open `ifname` (e.g. "vcan0").
+    pub fn open(ifname: &str) -> Result<Self, SocketCanError> {
+        Ok(Self {
+            sock: CanSocket::open(ifname)?,
+        })
+    }
+}
+
+fn to_id(id: u32) -> Result<Id, SocketCanError> {
+    if id <= 0x7ff {
+        StandardId::new(id as u16)
+            .map(Id::Standard)
+            .ok_or(SocketCanError::BadId(id))
+    } else {
+        ExtendedId::new(id)
+            .map(Id::Extended)
+            .ok_or(SocketCanError::BadId(id))
+    }
+}
+
+fn convert(fr: socketcan::CanFrame) -> Option<CanFrame> {
+    if !matches!(fr, socketcan::CanFrame::Data(_)) {
+        return None;
+    }
+    let id = match fr.id() {
+        Id::Standard(s) => u32::from(s.as_raw()),
+        Id::Extended(e) => e.as_raw(),
+    };
+    CanFrame::new(id, fr.data())
+}
+
+impl CanFrameIo for SocketCanIo {
+    type Error = SocketCanError;
+    fn try_send_frame(&mut self, f: &CanFrame) -> Result<(), TrySendError<SocketCanError>> {
+        let id = to_id(f.id).map_err(TrySendError::Io)?;
+        let frame = socketcan::CanFrame::new(id, f.bytes())
+            .ok_or(TrySendError::Io(SocketCanError::BadId(f.id)))?;
+        match self.sock.write_frame(&frame) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Err(TrySendError::Full),
+            Err(e) => Err(TrySendError::Io(e.into())),
+        }
+    }
+    fn try_recv_frame(&mut self) -> Result<Option<CanFrame>, SocketCanError> {
+        match self.sock.read_frame() {
+            Ok(fr) => Ok(convert(fr)),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+impl BlockingCanIo for SocketCanIo {
+    fn recv_frame_timeout(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<CanFrame>, SocketCanError> {
+        if timeout.is_zero() {
+            return self.try_recv_frame();
+        }
+        match self.sock.read_frame_timeout(timeout) {
+            Ok(fr) => Ok(convert(fr)),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+}

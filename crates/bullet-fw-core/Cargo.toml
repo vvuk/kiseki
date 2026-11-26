@@ -1,0 +1,16 @@
+[package]
+name = "bullet-fw-core"
+description = "HAL-independent Bullet device logic (no_std, no alloc)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+bullet-proto.workspace = true
+bullet-motion-eval.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

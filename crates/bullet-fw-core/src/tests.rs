@@ -1,0 +1,421 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+extern crate std;
+use super::*;
+use bullet_motion_eval::ONE;
+use std::vec::Vec;
+
+#[derive(Default, Debug)]
+struct Mock {
+    now: Tick,
+    toggles: Vec<(u8, Tick)>,
+    steps: [i64; 2],
+}
+
+impl Clock for Mock {
+    fn now(&self) -> Tick {
+        self.now
+    }
+}
+impl Pins for Mock {
+    fn pin_count(&self) -> u8 {
+        4
+    }
+    fn toggle(&mut self, pin: u8) {
+        self.toggles.push((pin, self.now));
+    }
+}
+impl StepOutput for Mock {
+    fn step(&mut self, motor: u8, steps: i32) {
+        self.steps[usize::from(motor)] += i64::from(steps);
+    }
+}
+impl Sensors for Mock {
+    fn sensor_count(&self) -> u8 {
+        1
+    }
+    fn read(&mut self, _s: u8) -> u16 {
+        self.now as u16
+    }
+}
+
+struct Out(Vec<Vec<u8>>, [u8; MAX_MESSAGE]);
+impl Default for Out {
+    fn default() -> Self {
+        Self(Vec::new(), [0; MAX_MESSAGE])
+    }
+}
+impl Outbox for Out {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        Ok(&mut self.1)
+    }
+    fn commit(&mut self, len: usize) {
+        self.0.push(self.1[..len].to_vec());
+    }
+}
+
+impl Out {
+    fn take<T: for<'a> serde::Deserialize<'a>>(&mut self, key: Key) -> Vec<T> {
+        let mut r = Vec::new();
+        self.0.retain(|m| {
+            let (h, b) = split(m).unwrap();
+            if key_matches(&h.key, key) {
+                r.push(decode::<T>(b).unwrap());
+                false
+            } else {
+                true
+            }
+        });
+        r
+    }
+}
+
+type Dev = Device<Mock, 2, 4, 4>;
+
+fn dev() -> Dev {
+    Device::new(
+        Mock::default(),
+        Config {
+            tier: Tier::Motion,
+            tick_rate_hz: 1_000_000,
+            motion_tick_ticks: 10,
+            max_segment_order: 3,
+        },
+    )
+}
+
+fn req<T: Serialize>(d: &mut Dev, out: &mut Out, key: Key, body: &T) {
+    let mut buf = [0u8; MAX_MESSAGE];
+    let n = encode(&mut buf, key, 1, body).unwrap();
+    d.handle(&buf[..n], out);
+}
+
+fn seg(seq: u16, start: Option<Tick>, duration: u32, d1: i64) -> EnqueueSegment {
+    EnqueueSegment {
+        motor: 0,
+        seq,
+        start,
+        segment: WireSegment {
+            duration,
+            d1,
+            d2: 0,
+            d3: 0,
+        },
+    }
+}
+
+fn advance(d: &mut Dev, out: &mut Out, to: Tick) {
+    while d.hal().now != to {
+        d.hal_mut().now = d.hal().now.wrapping_add(1);
+        d.poll(out);
+    }
+}
+
+#[test]
+fn identify_and_clock() {
+    let mut d = dev();
+    let mut o = Out::default();
+    d.hal_mut().now = 1234;
+    req(&mut d, &mut o, Identify::REQ_KEY, &());
+    req(&mut d, &mut o, GetClock::REQ_KEY, &());
+    let info: Vec<DeviceInfo> = o.take(Identify::RESP_KEY);
+    assert_eq!(info[0].schema_hash, SCHEMA_HASH);
+    assert_eq!(info[0].caps.queue_depth, 4);
+    assert_eq!(info[0].caps.motors, 2);
+    let c: Vec<ClockSample> = o.take(GetClock::RESP_KEY);
+    assert_eq!(c[0].tick, 1234);
+}
+
+#[test]
+fn unknown_and_garbage() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(&mut d, &mut o, FaultTopic::TOPIC_KEY, &());
+    let e: Vec<WireError> = o.take(ERROR_KEY);
+    assert_eq!(e, [WireError::UnknownKey]);
+    d.handle(&[], &mut o);
+    d.handle(&[0xff, 0xff], &mut o);
+    // Truncated body for Enqueue
+    let mut buf = [0u8; 8];
+    let n = encode(&mut buf, Enqueue::REQ_KEY, 0, &0u8).unwrap();
+    d.handle(&buf[..n], &mut o);
+    let e: Vec<WireError> = o.take(ERROR_KEY);
+    assert_eq!(e, [WireError::DeserFailed]);
+    assert!(d.counters().bad_messages >= 3);
+}
+
+#[test]
+fn pin_toggle_scheduled() {
+    let mut d = dev();
+    let mut o = Out::default();
+    d.hal_mut().now = 100;
+    req(
+        &mut d,
+        &mut o,
+        ScheduleToggleEp::REQ_KEY,
+        &ScheduleToggle { pin: 2, tick: 150 },
+    );
+    req(
+        &mut d,
+        &mut o,
+        ScheduleToggleEp::REQ_KEY,
+        &ScheduleToggle { pin: 9, tick: 150 },
+    );
+    req(
+        &mut d,
+        &mut o,
+        ScheduleToggleEp::REQ_KEY,
+        &ScheduleToggle { pin: 1, tick: 50 },
+    );
+    let r: Vec<ToggleResult> = o.take(ScheduleToggleEp::RESP_KEY);
+    assert_eq!(r, [Ok(()), Err(PinError::NoSuchPin), Err(PinError::InPast)]);
+    advance(&mut d, &mut o, 149);
+    assert!(d.hal().toggles.is_empty());
+    advance(&mut d, &mut o, 150);
+    assert_eq!(d.hal().toggles, [(2, 150)]);
+}
+
+#[test]
+fn pin_schedule_full() {
+    let mut d = dev();
+    let mut o = Out::default();
+    for _ in 0..5 {
+        req(
+            &mut d,
+            &mut o,
+            ScheduleToggleEp::REQ_KEY,
+            &ScheduleToggle { pin: 0, tick: 10 },
+        );
+    }
+    let r: Vec<ToggleResult> = o.take(ScheduleToggleEp::RESP_KEY);
+    assert_eq!(r[4], Err(PinError::ScheduleFull));
+}
+
+#[test]
+fn motion_runs_and_credit() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(
+        &mut d,
+        &mut o,
+        Enqueue::REQ_KEY,
+        &seg(0, Some(100), 10, ONE / 2),
+    );
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &seg(1, None, 10, 0));
+    let acks: Vec<EnqueueResult> = o.take(Enqueue::RESP_KEY);
+    assert_eq!(
+        acks[0],
+        Ok(EnqueueAck {
+            free: 3,
+            completed: 0
+        })
+    );
+    assert_eq!(
+        acks[1],
+        Ok(EnqueueAck {
+            free: 2,
+            completed: 0
+        })
+    );
+    advance(&mut d, &mut o, 100 + 20 * 10);
+    assert_eq!(d.hal().steps[0], 5);
+    assert!(d.fault().is_none());
+    let credits: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    assert_eq!(credits.last().unwrap().completed, 2);
+    assert_eq!(credits.last().unwrap().free, 4);
+    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
+    let p: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    let p = p[0].unwrap();
+    assert_eq!(p.position, 5 * ONE);
+    assert_eq!(p.stream_ticks, 20);
+    assert_eq!(p.last_completed_seq, Some(1));
+    assert!(!p.moving);
+}
+
+#[test]
+fn queue_full_and_bad_start() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &seg(0, None, 10, 0));
+    for s in 0..5 {
+        req(
+            &mut d,
+            &mut o,
+            Enqueue::REQ_KEY,
+            &seg(s, if s == 0 { Some(10) } else { None }, 10, 0),
+        );
+    }
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &seg(4, Some(10), 10, 0));
+    let r: Vec<EnqueueResult> = o.take(Enqueue::RESP_KEY);
+    assert_eq!(r[0], Err(EnqueueError::BadStart));
+    assert!(r[1..5].iter().all(Result::is_ok));
+    assert_eq!(r[5], Err(EnqueueError::QueueFull));
+    assert_eq!(r[6], Err(EnqueueError::QueueFull));
+    assert!(d.fault().is_none());
+}
+
+#[test]
+fn underrun_faults_and_stops() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &seg(0, Some(10), 5, ONE));
+    let _ = o.take::<EnqueueResult>(Enqueue::RESP_KEY);
+    advance(&mut d, &mut o, 10 + 5 * 10);
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].code, FaultCode::QueueUnderrun);
+    assert_eq!(f[0].severity, Severity::StopMotion);
+    assert_eq!(f[0].source, FaultSource::Motor(0));
+    assert!(d.fault().is_some());
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &seg(1, None, 5, ONE));
+    let r: Vec<EnqueueResult> = o.take(Enqueue::RESP_KEY);
+    assert_eq!(r[0], Err(EnqueueError::Faulted));
+    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    assert!(d.fault().is_none());
+    // After halt any seq is accepted with a fresh start.
+    let now = d.hal().now;
+    req(
+        &mut d,
+        &mut o,
+        Enqueue::REQ_KEY,
+        &seg(77, Some(now + 5), 5, 0),
+    );
+    let r: Vec<EnqueueResult> = o.take(Enqueue::RESP_KEY);
+    assert!(r[0].is_ok());
+}
+
+#[test]
+fn sequence_gap_faults() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &seg(0, Some(10), 5, 0));
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &seg(2, None, 5, 0));
+    let r: Vec<EnqueueResult> = o.take(Enqueue::RESP_KEY);
+    assert_eq!(
+        r[1],
+        Err(EnqueueError::SequenceGap {
+            expected: 1,
+            got: 2
+        })
+    );
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    assert_eq!(f[0].code, FaultCode::SequenceGap);
+    assert_eq!(f[0].detail, (1 << 16) | 2);
+    // queue discarded
+    advance(&mut d, &mut o, 200);
+    assert_eq!(d.hal().steps[0], 0);
+}
+
+#[test]
+fn halt_discards_queue_keeps_position() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &seg(0, Some(0), 100, ONE));
+    advance(&mut d, &mut o, 95);
+    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    advance(&mut d, &mut o, 500);
+    assert_eq!(d.hal().steps[0], 10);
+    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
+    let p: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    assert_eq!(p[0].unwrap().position, 10 * ONE);
+    assert!(o.take::<Fault>(FaultTopic::TOPIC_KEY).is_empty());
+}
+
+#[test]
+fn bad_segments_rejected() {
+    let mut d = dev();
+    let mut o = Out::default();
+    let mut s = seg(0, Some(10), 0, 0);
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &s);
+    s.segment = WireSegment {
+        duration: 10,
+        d1: i64::MAX,
+        d2: 0,
+        d3: 0,
+    };
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &s);
+    s.motor = 7;
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &s);
+    d.hal_mut().now = 100;
+    let s2 = seg(0, Some(50), 10, 0);
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &s2);
+    let r: Vec<EnqueueResult> = o.take(Enqueue::RESP_KEY);
+    assert_eq!(
+        r,
+        [
+            Err(EnqueueError::BadSegment),
+            Err(EnqueueError::BadSegment),
+            Err(EnqueueError::NoSuchMotor),
+            Err(EnqueueError::StartInPast)
+        ]
+    );
+}
+
+#[test]
+fn sensor_batches() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(
+        &mut d,
+        &mut o,
+        ConfigureSensor::REQ_KEY,
+        &SensorConfig {
+            sensor: 0,
+            interval_ticks: 10,
+        },
+    );
+    req(
+        &mut d,
+        &mut o,
+        ConfigureSensor::REQ_KEY,
+        &SensorConfig {
+            sensor: 1,
+            interval_ticks: 10,
+        },
+    );
+    let r: Vec<SensorResult> = o.take(ConfigureSensor::RESP_KEY);
+    assert_eq!(r, [Ok(()), Err(SensorError::NoSuchSensor)]);
+    advance(&mut d, &mut o, 200);
+    let b: Vec<SensorBatch> = o.take(SensorTopic::TOPIC_KEY);
+    assert_eq!(b.len(), 2);
+    assert_eq!(b[0].first_tick, 0);
+    assert_eq!(b[0].samples[1], 10);
+    assert_eq!(b[1].first_tick, 80);
+}
+
+#[test]
+fn tick_wraparound() {
+    let mut d = dev();
+    let mut o = Out::default();
+    d.hal_mut().now = u32::MAX - 50;
+    req(
+        &mut d,
+        &mut o,
+        Enqueue::REQ_KEY,
+        &seg(0, Some(u32::MAX - 20), 10, ONE),
+    );
+    req(&mut d, &mut o, Enqueue::REQ_KEY, &seg(1, None, 1, 0));
+    advance(&mut d, &mut o, 200);
+    assert_eq!(d.hal().steps[0], 10);
+    assert!(d.fault().is_none());
+}
+
+/// RAM budget report (run with `--nocapture`). Sizes are for the host
+/// target; Cortex-M0 has the same i64 alignment (8) so they are close.
+#[test]
+fn size_report() {
+    use core::mem::size_of;
+    let q = size_of::<Option<Queued>>();
+    let motor = size_of::<Motor<8>>();
+    let dev = size_of::<Device<Mock, 3, 8, 4>>() - size_of::<Mock>();
+    std::println!(
+        "fw-core sizes: queue slot {q} B, Motor<Q=8> {motor} B (base {} B + {q} B/slot), Device<3 motors,Q=8,P=4> {dev} B (excl. HAL), Evaluator {} B, Fault {} B",
+        size_of::<Motor<0>>(),
+        size_of::<Evaluator>(),
+        size_of::<Fault>()
+    );
+    assert_eq!(size_of::<Motor<9>>() - size_of::<Motor<8>>(), q);
+    assert!(dev < 2048, "Device grew past 2 KiB: {dev}");
+}

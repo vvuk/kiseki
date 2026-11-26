@@ -1,0 +1,26 @@
+[package]
+name = "bullet-cli"
+description = "Command-line front end for bullet-host."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+socketcan = ["bullet-host/socketcan", "bullet-link/socketcan"]
+
+[dependencies]
+bullet-host.workspace = true
+bullet-sim.workspace = true
+bullet-proto = { workspace = true, features = ["std"] }
+bullet-link = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+
+[[bin]]
+name = "bullet-cli"
+path = "src/main.rs"
+
+[lints]
+workspace = true

@@ -1,0 +1,397 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Segment streaming under device credit, and the bit-exact position mirror.
+
+use crate::{Client, Event, HostError};
+use bullet_link::BlockingLink;
+use bullet_motion_eval::{ONE, Segment, end_state, state_after, validate};
+use bullet_proto::*;
+use std::time::{Duration, Instant};
+
+/// Convert polynomial coefficients (derivatives, in microsteps and motion
+/// ticks: `p(t) = v t + a t²/2 + j t³/6`) into wire forward differences,
+/// rounding to Q32.32. Planning is host-only, so floats are fine here: the
+/// rounded integers are what both sides then evaluate exactly.
+pub fn segment_from_poly(v: f64, a: f64, j: f64, duration: u32) -> WireSegment {
+    let s = ONE as f64;
+    WireSegment {
+        duration,
+        d1: ((v + a / 2.0 + j / 6.0) * s).round() as i64,
+        d2: ((a + j) * s).round() as i64,
+        d3: (j * s).round() as i64,
+    }
+}
+
+fn to_seg(w: &WireSegment) -> Segment {
+    Segment {
+        duration: w.duration,
+        d1: w.d1,
+        d2: w.d2,
+        d3: w.d3,
+    }
+}
+
+/// Host copy of one motor stream, evaluated with the shared evaluator.
+#[derive(Debug, Clone)]
+pub struct Mirror {
+    start_position: i64,
+    segs: Vec<Segment>,
+    /// (stream tick at segment start, position at segment start)
+    starts: Vec<(u64, i64)>,
+    tail_ticks: u64,
+    tail_position: i64,
+    tail_d1: i64,
+}
+
+impl Mirror {
+    /// New stream starting at `position` (device position before the stream).
+    pub fn new(position: i64) -> Self {
+        Self {
+            start_position: position,
+            segs: Vec::new(),
+            starts: Vec::new(),
+            tail_ticks: 0,
+            tail_position: position,
+            tail_d1: 0,
+        }
+    }
+
+    /// Append a segment exactly as the device will.
+    pub fn push(&mut self, w: &WireSegment) -> Result<(), HostError> {
+        let seg = to_seg(w);
+        validate(self.tail_position, &seg).map_err(|e| HostError::Invalid(format!("{e:?}")))?;
+        let end = end_state(self.tail_position, &seg)
+            .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
+        self.starts.push((self.tail_ticks, self.tail_position));
+        self.segs.push(seg);
+        self.tail_ticks += u64::from(seg.duration);
+        self.tail_position = end.position;
+        self.tail_d1 = end.d1;
+        Ok(())
+    }
+
+    /// Position after `stream_ticks` samples of the stream.
+    pub fn position_at(&self, stream_ticks: u64) -> Option<i64> {
+        if stream_ticks == 0 {
+            return Some(self.start_position);
+        }
+        if stream_ticks > self.tail_ticks {
+            return None;
+        }
+        let i = self
+            .starts
+            .partition_point(|(t, _)| *t < stream_ticks)
+            .checked_sub(1)?;
+        let (t0, p0) = *self.starts.get(i)?;
+        let seg = self.segs.get(i)?;
+        state_after(p0, seg, (stream_ticks - t0) as u32)
+            .ok()
+            .map(|s| s.position)
+    }
+
+    /// Total stream length in motion ticks.
+    pub fn total_ticks(&self) -> u64 {
+        self.tail_ticks
+    }
+
+    /// End position.
+    pub fn end_position(&self) -> i64 {
+        self.tail_position
+    }
+
+    /// Next per-tick delta after the last segment (nonzero = would underrun).
+    pub fn end_d1(&self) -> i64 {
+        self.tail_d1
+    }
+}
+
+/// Outcome of a streamed motion.
+#[derive(Debug, Clone)]
+pub struct StreamReport {
+    /// Segments sent.
+    pub sent: usize,
+    /// Highest number of segments observed in flight/queued.
+    pub max_outstanding: usize,
+    /// Position checks performed during/after the stream.
+    pub checks: usize,
+    /// Final device report.
+    pub final_report: PositionReport,
+}
+
+/// Streams segments for one motor, never exceeding the device credit.
+#[derive(Debug)]
+pub struct Streamer {
+    /// Motor.
+    pub motor: u8,
+    depth: usize,
+    /// Next sequence number.
+    pub next_seq: u16,
+    /// Stream mirror.
+    pub mirror: Mirror,
+    /// Device tick at stream start.
+    pub start_tick: Tick,
+    /// Device ticks per motion tick.
+    pub motion_tick_ticks: u32,
+}
+
+fn wrapping_ge(a: u32, b: u32) -> bool {
+    a.wrapping_sub(b) as i32 >= 0
+}
+
+impl Streamer {
+    /// New streamer; `position` is the device's current position.
+    pub fn new(
+        motor: u8,
+        caps: &Capabilities,
+        next_seq: u16,
+        position: i64,
+        start_tick: Tick,
+    ) -> Self {
+        Self {
+            motor,
+            depth: usize::from(caps.queue_depth),
+            next_seq,
+            mirror: Mirror::new(position),
+            start_tick,
+            motion_tick_ticks: caps.motion_tick_ticks,
+        }
+    }
+
+    /// Send all `segs`, respecting credit; every `check_every` segments, ask
+    /// the device for its position and verify it bit-exactly against the
+    /// mirror. Waits for the stream to finish and verifies the end state.
+    pub fn run<L: BlockingLink>(
+        &mut self,
+        c: &mut Client<L>,
+        segs: &[WireSegment],
+        check_every: usize,
+    ) -> Result<StreamReport, HostError>
+    where
+        L::Error: std::fmt::Debug,
+    {
+        let Some((first, rest)) = segs.split_first() else {
+            return Err(HostError::Invalid("empty stream".into()));
+        };
+        self.mirror.push(first)?;
+        let ack = c
+            .request::<Enqueue>(&EnqueueSegment {
+                motor: self.motor,
+                seq: self.next_seq,
+                start: Some(self.start_tick),
+                segment: *first,
+            })?
+            .map_err(HostError::Enqueue)?;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        let queued_at_base =
+            self.depth
+                .checked_sub(usize::from(ack.free))
+                .ok_or(HostError::Protocol(format!(
+                    "device reports {} free slots but advertised depth {}",
+                    ack.free, self.depth
+                )))?;
+        let base_completed = ack.completed;
+        let mut completed = ack.completed;
+        let mut sent_after = 0usize;
+        let mut acked_after = 0usize;
+        let mut max_out = queued_at_base;
+        let mut checks = 0usize;
+        let mut it = rest.iter();
+        let mut pending = it.next();
+        loop {
+            // Credit as the device has granted it.
+            let done = completed.wrapping_sub(base_completed) as usize;
+            let outstanding = (queued_at_base + sent_after).saturating_sub(done);
+            max_out = max_out.max(outstanding);
+            if outstanding < self.depth
+                && let Some(w) = pending
+            {
+                self.mirror.push(w)?;
+                c.send_request::<Enqueue>(&EnqueueSegment {
+                    motor: self.motor,
+                    seq: self.next_seq,
+                    start: None,
+                    segment: *w,
+                })?;
+                self.next_seq = self.next_seq.wrapping_add(1);
+                sent_after += 1;
+                pending = it.next();
+                if check_every > 0 && sent_after.is_multiple_of(check_every) {
+                    self.check(c)?;
+                    checks += 1;
+                }
+                continue;
+            }
+            c.pump(if pending.is_some() {
+                Duration::from_micros(200)
+            } else {
+                Duration::from_millis(2)
+            })?;
+            for ev in c.drain_events() {
+                match ev {
+                    Event::Fault(f) => return Err(HostError::Fault(f)),
+                    Event::Credit(cr) if cr.motor == self.motor => {
+                        if wrapping_ge(cr.completed, completed) {
+                            completed = cr.completed;
+                        }
+                    }
+                    Event::Response { key, body, .. } if key_matches(&key, Enqueue::RESP_KEY) => {
+                        let r: EnqueueResult =
+                            decode(&body).map_err(|_| HostError::Decode("EnqueueResult"))?;
+                        let a = r.map_err(HostError::Enqueue)?;
+                        acked_after += 1;
+                        if wrapping_ge(a.completed, completed) {
+                            completed = a.completed;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let done = completed.wrapping_sub(base_completed) as usize;
+            if pending.is_none() && acked_after == sent_after && done == 1 + sent_after {
+                break;
+            }
+        }
+        let final_report = self.check(c)?;
+        checks += 1;
+        Ok(StreamReport {
+            sent: 1 + sent_after,
+            max_outstanding: max_out,
+            checks,
+            final_report,
+        })
+    }
+
+    /// Ask the device for its position and compare bit-exactly with the mirror.
+    pub fn check<L: BlockingLink>(&mut self, c: &mut Client<L>) -> Result<PositionReport, HostError>
+    where
+        L::Error: std::fmt::Debug,
+    {
+        let r = c
+            .request::<Position>(&GetPosition { motor: self.motor })?
+            .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
+        let mirror = self
+            .mirror
+            .position_at(u64::from(r.stream_ticks))
+            .ok_or_else(|| {
+                HostError::Invalid(format!(
+                    "device stream tick {} beyond mirror",
+                    r.stream_ticks
+                ))
+            })?;
+        if mirror != r.position {
+            return Err(HostError::PositionMismatch {
+                device: r.position,
+                mirror,
+                stream_ticks: r.stream_ticks,
+            });
+        }
+        if r.stream_ticks > 0 {
+            let expect_tick = self
+                .start_tick
+                .wrapping_add((r.stream_ticks - 1).wrapping_mul(self.motion_tick_ticks));
+            if r.tick != expect_tick && r.moving {
+                return Err(HostError::Invalid(format!(
+                    "sample tick {} != expected {}",
+                    r.tick, expect_tick
+                )));
+            }
+        }
+        Ok(r)
+    }
+}
+
+/// Wait until a fault arrives (or timeout), returning it.
+pub fn wait_fault<L: BlockingLink>(c: &mut Client<L>, timeout: Duration) -> Result<Fault, HostError>
+where
+    L::Error: std::fmt::Debug,
+{
+    let deadline = Instant::now() + timeout;
+    loop {
+        for ev in c.drain_events() {
+            if let Event::Fault(f) = ev {
+                return Ok(f);
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(HostError::Timeout("fault"));
+        }
+        c.pump(Duration::from_millis(2))?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poly_constant_velocity() {
+        let w = segment_from_poly(0.5, 0.0, 0.0, 10);
+        assert_eq!(w.d1, ONE / 2);
+        assert_eq!((w.d2, w.d3), (0, 0));
+    }
+
+    #[test]
+    fn misreported_free_slots_is_typed_error() {
+        use bullet_link::mem::link_pair;
+        let (host, mut dev) = link_pair(MAX_MESSAGE);
+        let mut c = Client::new(host);
+        // Pre-load the device's (bogus) ack for request seq 1: 100 free of 16.
+        let mut buf = [0u8; MAX_MESSAGE];
+        let ack: EnqueueResult = Ok(EnqueueAck {
+            free: 100,
+            completed: 0,
+        });
+        let n = encode(&mut buf, Enqueue::RESP_KEY, 1, &ack).unwrap();
+        bullet_link::Link::send(&mut dev, &buf[..n]).unwrap();
+        let caps = Capabilities {
+            tier: Tier::Motion,
+            tick_rate_hz: 1,
+            motion_tick_ticks: 1,
+            max_segment_order: 3,
+            motors: 1,
+            queue_depth: 16,
+            pins: 0,
+            pin_schedule_depth: 0,
+            sensors: 0,
+            max_message: 255,
+        };
+        let mut st = Streamer::new(0, &caps, 0, 0, 0);
+        let seg = WireSegment {
+            duration: 1,
+            d1: 0,
+            d2: 0,
+            d3: 0,
+        };
+        match st.run(&mut c, &[seg, seg], 0) {
+            Err(HostError::Protocol(_)) => {}
+            other => panic!("expected protocol error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mirror_positions() {
+        let mut m = Mirror::new(0);
+        m.push(&WireSegment {
+            duration: 10,
+            d1: ONE,
+            d2: 0,
+            d3: 0,
+        })
+        .unwrap();
+        m.push(&WireSegment {
+            duration: 10,
+            d1: 2 * ONE,
+            d2: 0,
+            d3: 0,
+        })
+        .unwrap();
+        assert_eq!(m.position_at(0), Some(0));
+        assert_eq!(m.position_at(5), Some(5 * ONE));
+        assert_eq!(m.position_at(10), Some(10 * ONE));
+        assert_eq!(m.position_at(11), Some(12 * ONE));
+        assert_eq!(m.position_at(20), Some(30 * ONE));
+        assert_eq!(m.position_at(21), None);
+    }
+}

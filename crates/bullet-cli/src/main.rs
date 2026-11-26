@@ -1,0 +1,129 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `bullet-cli` — talk to a Bullet device.
+//!
+//! ```text
+//! bullet-cli [--can IFNAME] [--schema-dir DIR] <command>
+//!   identify                 identify + schema check
+//!   clock                    estimate clock offset/rate
+//!   stream                   stream a demo move and verify position
+//!   call <path> <json>       call an endpoint by name using the schema file
+//! ```
+//! Without `--can`, a simulated device is started in-process on the
+//! in-memory CAN bus. `--can` needs the `socketcan` feature and a running
+//! `bullet-sim --can IFNAME` (or a real device).
+#![forbid(unsafe_code)]
+
+use bullet_host::Client;
+use bullet_host::clock::ClockModel;
+use bullet_host::motion::{Streamer, segment_from_poly};
+use bullet_link::BlockingLink;
+use bullet_proto::*;
+use std::time::{Duration, Instant};
+
+type Res = Result<(), Box<dyn std::error::Error>>;
+
+fn run<L: BlockingLink>(c: &mut Client<L>, cmd: &[String], schema_dir: &str) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    let info = c.identify()?;
+    let caps = info.caps;
+    match cmd.first().map(String::as_str) {
+        Some("identify") | None => println!("{info:#?}"),
+        Some("clock") => {
+            let mut m = ClockModel::new(caps.tick_rate_hz);
+            for _ in 0..50 {
+                let t0 = Instant::now();
+                let s = c.request::<GetClock>(&())?;
+                m.add(t0, s.tick, Instant::now());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!(
+                "rate {:.1} Hz ({:+.2} ppm), max residual {:.0} ticks",
+                m.rate,
+                m.ppm(),
+                m.max_residual()
+            );
+        }
+        Some("stream") => {
+            let mut m = ClockModel::new(caps.tick_rate_hz);
+            for _ in 0..20 {
+                let t0 = Instant::now();
+                let s = c.request::<GetClock>(&())?;
+                m.add(t0, s.tick, Instant::now());
+            }
+            let mut segs: Vec<WireSegment> = (0..200)
+                .map(|i| segment_from_poly(0.25 * f64::from(i % 4), 0.0, 0.0, 50))
+                .collect();
+            segs.push(WireSegment {
+                duration: 10,
+                d1: 0,
+                d2: 0,
+                d3: 0,
+            });
+            let pos = c
+                .request::<Position>(&GetPosition { motor: 0 })?
+                .map_err(|e| format!("{e:?}"))?
+                .position;
+            let mut st = Streamer::new(0, &caps, 0, pos, m.tick_in(Duration::from_millis(30)));
+            let r = st.run(c, &segs, 25)?;
+            println!(
+                "streamed {} segments, {} checks, final position {} (bit-exact)",
+                r.sent, r.checks, r.final_report.position
+            );
+        }
+        Some("call") => {
+            let path = cmd.get(1).ok_or("call <path> <json>")?;
+            let args: serde_json::Value =
+                serde_json::from_str(cmd.get(2).map_or("null", String::as_str))?;
+            let schema =
+                bullet_host::load_schema(std::path::Path::new(schema_dir), info.schema_hash)?;
+            println!("{}", bullet_host::dynamic::call(c, &schema, path, &args)?);
+        }
+        Some(other) => return Err(format!("unknown command {other}").into()),
+    }
+    Ok(())
+}
+
+fn main() -> Res {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut can = None;
+    let mut schema_dir = "schema-out".to_string();
+    let mut cmd = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--can" => can = it.next(),
+            "--schema-dir" => schema_dir = it.next().ok_or("--schema-dir DIR")?,
+            _ => cmd.push(a),
+        }
+    }
+    match can {
+        None => {
+            let (h, d) = bullet_link::mem::can_pair();
+            let sim = bullet_sim::spawn(
+                bullet_link::canlink::CanLink::new(d, 0x101, 0x100),
+                bullet_sim::SimConfig::default(),
+            );
+            let mut c = Client::new(bullet_link::canlink::CanLink::new(h, 0x100, 0x101));
+            let r = run(&mut c, &cmd, &schema_dir);
+            let s = sim.stop();
+            r?;
+            Ok(s?)
+        }
+        #[cfg(feature = "socketcan")]
+        Some(ifname) => {
+            let io = bullet_link::socketcan_io::SocketCanIo::open(&ifname)?;
+            run(
+                &mut Client::new(bullet_link::canlink::CanLink::new(io, 0x100, 0x101)),
+                &cmd,
+                &schema_dir,
+            )
+        }
+        #[cfg(not(feature = "socketcan"))]
+        Some(_) => Err("--can needs the socketcan feature".into()),
+    }
+}
