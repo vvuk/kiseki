@@ -26,15 +26,14 @@ devices execute. This workspace is the hardware-free protocol spike.
   and an immediate `StopMotion` fault, even at rest. A start on an idle
   motor may use any sequence number and resets the sequence; a start sent
   to a busy motor is a plain `BadStart` rejection (no fault).
-* **Streamer liveness.** With the device clock model attached
-  (`Streamer::with_clock`), the host predicts when the next ack/Credit is
+* **Streamer liveness.** Streaming requires the device clock model
+  (`Streamer::new` takes it). The host predicts when the next ack/Credit is
   due from the queued motion and probes the position shortly after it fails
-  to arrive (without one: after 1.25x the run time of half a queue). It
-  infers completions from the probe, so a lost Credit costs one probe, not
-  an underrun. A stream that stops early gives `StreamStopped`, one whose
-  stream tick does not advance after its start gives `Stalled`, and an
-  unresponsive device gives `Timeout`. `probe_after` / `stall_timeout`
-  override the derived values.
+  to arrive. It infers completions from the probe, so a lost Credit costs
+  one probe, not an underrun. A stream that stops early gives
+  `StreamStopped`, one whose stream tick does not advance after its start
+  gives `Stalled`, and an unresponsive device gives `Timeout`.
+  `stall_timeout` overrides the derived stall timeout.
 * **Halt vs. clear-fault.** `bullet/halt` stops motion and discards queues
   and scheduled toggles but leaves a latched fault latched;
   `bullet/fault/clear` re-arms the device and returns the cleared fault.

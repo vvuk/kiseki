@@ -304,7 +304,7 @@ fn end_to_end() {
         .unwrap()
         .unwrap()
         .position;
-    let mut st = Streamer::new(0, &caps, 0, pos0, start).with_clock(&clock);
+    let mut st = Streamer::new(0, &caps, &clock, 0, pos0, start);
     let rep = st.run(&mut c, &segs, 50).unwrap();
     println!(
         "stream: {} segments, {} motion ticks, max outstanding {} (depth {}), {} bit-exact checks, {} credit wake-ups ({:.3}/segment), {} stall probes, final pos {} ({} microsteps)",
@@ -406,11 +406,11 @@ fn end_to_end() {
     let mut st = Streamer::new(
         0,
         &caps,
+        &clock,
         st.next_seq,
         pos,
         clock.tick_in(Duration::from_millis(100)),
-    )
-    .with_clock(&clock);
+    );
     st.terminate = false;
     let rest = [segment_from_poly(0.0, 0.0, 0.0, 40)];
     match st.run(&mut c, &rest, 0) {
@@ -430,11 +430,11 @@ fn end_to_end() {
     let mut st = Streamer::new(
         0,
         &caps,
+        &clock,
         st.next_seq,
         pos,
         clock.tick_in(Duration::from_millis(100)),
-    )
-    .with_clock(&clock);
+    );
     st.terminate = false;
     let moving: Vec<WireSegment> = (0..5)
         .map(|_| segment_from_poly(0.5, 0.0, 0.0, 40))
@@ -638,33 +638,18 @@ fn long_stream_past_2_pow_31_ticks_with_lost_credits() {
         .map(|_| segment_from_poly(0.0, 0.0, 0.0, 300))
         .collect();
     segs.push(decel_to_rest(0.0, 300));
-    let mut st =
-        Streamer::new(0, &caps, 0, 0, clock.tick_in(Duration::from_millis(50))).with_clock(&clock);
+    let mut st = Streamer::new(
+        0,
+        &caps,
+        &clock,
+        0,
+        0,
+        clock.tick_in(Duration::from_millis(50)),
+    );
     let rep = st.run(&mut c, &segs, 0).unwrap();
     assert!(rep.probes > 0);
     assert_eq!(rep.credits, 0);
     assert!(st.mirror.total_ticks() * 100_000 > 1 << 31);
-    sim.stop().unwrap();
-}
-
-/// Regression: without a clock model, a stream that never visibly starts
-/// (device clock frozen before the start tick) ends with Stalled after
-/// `start_grace` instead of hanging.
-#[test]
-fn no_clock_never_started_is_stalled() {
-    let (mut c, sim, _inj) = setup();
-    let caps = c.identify().unwrap().caps;
-    let clock = sync_clock(&mut c, &caps, 10);
-    let start = clock.tick_in(Duration::from_millis(200));
-    sim.freeze_clock(true);
-    let mut st = Streamer::new(0, &caps, 0, 0, start);
-    st.start_grace = Duration::from_millis(400);
-    let r = st.run(&mut c, &plan(10, 11), 0);
-    assert!(
-        matches!(r, Err(HostError::Stalled { stream_ticks: 0 })),
-        "{r:?}"
-    );
-    sim.freeze_clock(false);
     sim.stop().unwrap();
 }
 
@@ -692,15 +677,27 @@ fn stream_restarts_lost_credit_and_dead_device() {
     // does): a start on an idle motor resets the sequence.
     for _ in 0..2 {
         let p = pos(&mut c);
-        let mut st = Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60)))
-            .with_clock(&clock);
+        let mut st = Streamer::new(
+            0,
+            &caps,
+            &clock,
+            0,
+            p,
+            clock.tick_in(Duration::from_millis(60)),
+        );
         let rep = st.run(&mut c, &plan(20, 3), 0).unwrap();
         assert!(!rep.final_report.moving);
     }
     // Continuing the numbering works as well.
     let p = pos(&mut c);
-    let mut st =
-        Streamer::new(0, &caps, 21, p, clock.tick_in(Duration::from_millis(60))).with_clock(&clock);
+    let mut st = Streamer::new(
+        0,
+        &caps,
+        &clock,
+        21,
+        p,
+        clock.tick_in(Duration::from_millis(60)),
+    );
     st.run(&mut c, &plan(20, 4), 0).unwrap();
 
     // Every Credit from the device is lost: the streamer notices the lack of
@@ -715,8 +712,14 @@ fn stream_restarts_lost_credit_and_dead_device() {
         }
     })));
     let p = pos(&mut c);
-    let mut st =
-        Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60))).with_clock(&clock);
+    let mut st = Streamer::new(
+        0,
+        &caps,
+        &clock,
+        0,
+        p,
+        clock.tick_in(Duration::from_millis(60)),
+    );
     // Default timing: the probe interval derived from the queued motion is
     // short enough that a lost Credit costs a probe, not an underrun.
     let rep = st.run(&mut c, &plan(60, 5), 0).unwrap();
@@ -730,8 +733,14 @@ fn stream_restarts_lost_credit_and_dead_device() {
 
     // The device goes silent mid-stream: a typed timeout, not a hang.
     let p = pos(&mut c);
-    let mut st =
-        Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60))).with_clock(&clock);
+    let mut st = Streamer::new(
+        0,
+        &caps,
+        &clock,
+        0,
+        p,
+        clock.tick_in(Duration::from_millis(60)),
+    );
     let mut k = 0;
     dev_inj.set(Some(Box::new(move |_f| {
         k += 1;
@@ -762,8 +771,14 @@ fn stream_stopped_stalled_and_long_lead() {
 
     // Halted from elsewhere mid-stream: StreamStopped, not a hang.
     let p = pos(&mut c);
-    let mut st =
-        Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60))).with_clock(&clock);
+    let mut st = Streamer::new(
+        0,
+        &caps,
+        &clock,
+        0,
+        p,
+        clock.tick_in(Duration::from_millis(60)),
+    );
     let s2 = sim.clone();
     let h = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
@@ -783,8 +798,14 @@ fn stream_stopped_stalled_and_long_lead() {
     // Device clock freezes mid-stream: Stalled once the derived timeout runs
     // out (requests are still answered).
     let p = pos(&mut c);
-    let mut st =
-        Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60))).with_clock(&clock);
+    let mut st = Streamer::new(
+        0,
+        &caps,
+        &clock,
+        0,
+        p,
+        clock.tick_in(Duration::from_millis(60)),
+    );
     let stall = st.timing(&long).stall;
     let s2 = sim.clone();
     let h = std::thread::spawn(move || {
@@ -808,11 +829,17 @@ fn stream_stopped_stalled_and_long_lead() {
     // A start lead (1.5 s real) far above the derived stall timeout is not
     // a stall.
     let p = pos(&mut c);
-    let mut st = Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(1500)))
-        .with_clock(&clock);
+    let mut st = Streamer::new(
+        0,
+        &caps,
+        &clock,
+        0,
+        p,
+        clock.tick_in(Duration::from_millis(1500)),
+    );
     let t = st.timing(&plan(10, 9));
     let (stall, lead) = (t.stall, t.lead);
-    assert!(lead.unwrap() > stall * 2, "{lead:?} vs {stall:?}");
+    assert!(lead > stall * 2, "{lead:?} vs {stall:?}");
     let rep = st.run(&mut c, &plan(10, 9), 0).unwrap();
     assert!(!rep.final_report.moving);
 

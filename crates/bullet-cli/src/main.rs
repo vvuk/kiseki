@@ -70,8 +70,7 @@ where
                 .request::<Position>(&GetPosition { motor: 0 })?
                 .map_err(|e| format!("{e:?}"))?
                 .position;
-            let mut st = Streamer::new(0, &caps, 0, pos, m.tick_in(Duration::from_millis(30)))
-                .with_clock(&m);
+            let mut st = Streamer::new(0, &caps, &m, 0, pos, m.tick_in(Duration::from_millis(30)));
             let r = st.run(c, &segs, 25)?;
             println!(
                 "streamed {} segments, {} checks, final position {} (bit-exact)",

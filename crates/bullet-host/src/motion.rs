@@ -158,15 +158,12 @@ pub fn decel_to_rest(v: f64, duration: u32) -> WireSegment {
 /// Liveness timing of one stream, from [`Streamer::timing`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamTiming {
-    /// Probe after this long without progress (used without a clock model,
-    /// or when overridden).
-    pub probe_after: Duration,
-    /// How far past a report's predicted time to probe (clock model).
+    /// How far past a report's predicted time to probe.
     pub slack: Duration,
     /// Stall timeout.
     pub stall: Duration,
-    /// Time until the stream starts, if a clock model is known.
-    pub lead: Option<Duration>,
+    /// Time until the stream starts.
+    pub lead: Duration,
 }
 
 /// Outcome of a streamed motion.
@@ -197,25 +194,13 @@ pub struct Streamer {
     /// Flag the last segment as the end of the stream (default). With
     /// `false` the device faults with an underrun when the queue runs dry.
     pub terminate: bool,
-    /// Override: with no ack or Credit progress for this long, query the
-    /// device's position (and infer completions from it). `None` (default)
-    /// derives it from the stream, see [`Streamer::timing`].
-    pub probe_after: Option<Duration>,
     /// Override: give up with [`HostError::Stalled`] if the device's stream
     /// does not advance for this long once it should have started. `None`
     /// (default) derives it, see [`Streamer::timing`].
     pub stall_timeout: Option<Duration>,
-    /// Clock model of the device, used to turn motion ticks and the start
-    /// lead into wall time. Without it the nominal tick rate is used and the
-    /// start lead is unknown (stall detection then waits for the stream to
-    /// visibly start).
-    pub clock: Option<ClockModel>,
-    /// Nominal device tick rate (used without a clock model).
-    pub tick_rate_hz: u32,
-    /// Without a clock model: give up with [`HostError::Stalled`] if the
-    /// stream has not visibly started this long after `run` began (the
-    /// start lead is unknown then). Default 10 s.
-    pub start_grace: Duration,
+    /// Clock model of the device: turns motion ticks and the start lead
+    /// into wall time.
+    pub clock: ClockModel,
     /// Stream mirror.
     pub mirror: Mirror,
     /// Device tick at stream start.
@@ -259,6 +244,7 @@ impl Streamer {
     pub fn new(
         motor: u8,
         caps: &Capabilities,
+        clock: &ClockModel,
         next_seq: u8,
         position: RawPosition,
         start_tick: Tick,
@@ -268,21 +254,12 @@ impl Streamer {
             depth: usize::from(caps.queue_depth),
             next_seq,
             terminate: true,
-            probe_after: None,
             stall_timeout: None,
-            clock: None,
-            tick_rate_hz: caps.tick_rate_hz,
-            start_grace: Duration::from_secs(10),
+            clock: clock.clone(),
             mirror: Mirror::new(position),
             start_tick,
             motion_tick_ticks: caps.motion_tick_ticks,
         }
-    }
-
-    /// Attach the device clock model (builder style).
-    pub fn with_clock(mut self, clock: &ClockModel) -> Self {
-        self.clock = Some(clock.clone());
-        self
     }
 
     /// Liveness timing for streaming `segs` (see [`StreamTiming`]).
@@ -290,20 +267,16 @@ impl Streamer {
     /// The device sends a Credit at least every `depth/2` completions, and
     /// after a lost Credit the queue still holds `depth/2` segments, which
     /// take at least `window` (the shortest run time of `depth/2`
-    /// consecutive segments) to drain.
-    ///
-    /// * With a clock model the host predicts the device's stream tick and
-    ///   probes once it is `slack` = `window/4` (5 ms..1 s) past the point
-    ///   where the next report was due (the completion of segment
-    ///   `done + depth/2`, or the stream end). A lost Credit thus costs one
-    ///   probe with ~3/4 `window` to spare, and nothing is probed early.
-    /// * Without one, it probes after `probe_after` = 1.25 `window`
-    ///   (5 ms..1 s) without progress.
-    /// * Stall: 4 probe intervals (at least 200 ms) without the stream tick
-    ///   advancing, counted from the start instant, so a long start lead is
-    ///   never a stall.
+    /// consecutive segments) to drain. The host predicts the device's stream
+    /// tick from the clock model and probes once it is `slack` = `window/4`
+    /// (5 ms..1 s) past the point where the next report was due (the
+    /// completion of segment `done + depth/2`, or the stream end). A lost
+    /// Credit thus costs one probe with ~3/4 `window` to spare, and nothing
+    /// is probed early. Stall: 5 `window` (at least 200 ms) without the
+    /// stream tick advancing, counted from the start instant, so a long
+    /// start lead is never a stall.
     pub fn timing(&self, segs: &[WireSegment]) -> StreamTiming {
-        let rate = self.rate_hz();
+        let rate = self.clock.rate.max(1.0);
         let tick_s = f64::from(self.motion_tick_ticks.max(1)) / rate;
         let half = (self.depth / 2).max(1);
         let durs: Vec<u64> = segs.iter().map(|w| u64::from(w.duration)).collect();
@@ -316,46 +289,31 @@ impl Streamer {
                 .unwrap_or(0)
         };
         let secs = |f: f64| Duration::from_secs_f64((f * window as f64 * tick_s).clamp(0.005, 1.0));
-        let probe_after = self.probe_after.unwrap_or_else(|| secs(1.25));
-        let slack = secs(0.25);
         let stall = self
             .stall_timeout
-            .unwrap_or_else(|| (probe_after * 4).max(Duration::from_millis(200)));
-        let lead = self.clock.as_ref().map(|m| {
-            let now = m.tick_at(Instant::now()) as u32;
-            let ahead = tick_diff(self.start_tick, now).max(0);
-            Duration::from_secs_f64(f64::from(ahead) / rate)
-        });
+            .unwrap_or_else(|| (secs(5.0)).max(Duration::from_millis(200)));
+        let now = self.clock.tick_at(Instant::now()) as u32;
+        let ahead = tick_diff(self.start_tick, now).max(0);
         StreamTiming {
-            probe_after,
-            slack,
+            slack: secs(0.25),
             stall,
-            lead,
+            lead: Duration::from_secs_f64(f64::from(ahead) / rate),
         }
-    }
-
-    fn rate_hz(&self) -> f64 {
-        self.clock
-            .as_ref()
-            .map_or(f64::from(self.tick_rate_hz), |m| m.rate)
-            .max(1.0)
     }
 
     /// The start tick on the clock model's extended (u64, non-wrapping)
     /// time line. Only the lead (start - now, well under 2^31 ticks) goes
     /// through a wrapping difference.
-    fn start_extended(&self) -> Option<i128> {
-        let m = self.clock.as_ref()?;
-        let now = m.tick_at(Instant::now());
-        Some(i128::from(now) + i128::from(tick_diff(self.start_tick, now as u32)))
+    fn start_extended(&self) -> i128 {
+        let now = self.clock.tick_at(Instant::now());
+        i128::from(now) + i128::from(tick_diff(self.start_tick, now as u32))
     }
 
     /// Predicted device stream tick now, from the extended start tick (so
     /// streams longer than 2^31 device ticks stay correct).
-    fn predicted_stream_tick(&self, start_ext: i128) -> Option<i128> {
-        let m = self.clock.as_ref()?;
-        let elapsed = i128::from(m.tick_at(Instant::now())) - start_ext;
-        Some(elapsed / i128::from(self.motion_tick_ticks.max(1)))
+    fn predicted_stream_tick(&self, start_ext: i128) -> i128 {
+        let elapsed = i128::from(self.clock.tick_at(Instant::now())) - start_ext;
+        elapsed / i128::from(self.motion_tick_ticks.max(1))
     }
 
     /// Send all `segs`, respecting credit; every `check_every` segments, ask
@@ -404,21 +362,15 @@ impl Streamer {
         let mut credits = 0usize;
         let mut probes = 0usize;
         let timing = self.timing(segs);
-        let (probe_after, stall_timeout, lead) = (timing.probe_after, timing.stall, timing.lead);
-        let slack_ticks = (timing.slack.as_secs_f64() * self.rate_hz()
+        let slack_ticks = (timing.slack.as_secs_f64() * self.clock.rate.max(1.0)
             / f64::from(self.motion_tick_ticks.max(1))) as i64;
-        let predict = self.probe_after.is_none() && self.clock.is_some();
         let half = (self.depth / 2).max(1);
         let mut force_probe = false;
         let mut force_probe_err = false;
         let mut last_probe = Instant::now();
-        // Nothing to report before the stream starts.
-        let run_start = Instant::now();
         let start_ext = self.start_extended();
-        let start_at = run_start + lead.unwrap_or_default();
-        let mut started = false;
-        let mut last_progress = start_at;
-        let mut last_advance = start_at;
+        // A stall is counted from the start instant.
+        let mut last_advance = Instant::now() + timing.lead;
         let mut last_stream_ticks = 0u32;
         let total = segs.len();
         let mut it = rest.iter().peekable();
@@ -444,7 +396,6 @@ impl Streamer {
                 }
                 self.next_seq = self.next_seq.wrapping_add(1);
                 sent_after += 1;
-                last_progress = Instant::now();
                 pending = it.next();
                 if check_every > 0 && sent_after.is_multiple_of(check_every) {
                     self.check(c)?;
@@ -462,9 +413,7 @@ impl Streamer {
                     Event::Fault(f) => return Err(HostError::Fault(f)),
                     Event::Credit(cr) if cr.motor == self.motor => {
                         credits += 1;
-                        if completed.observe(cr.completed) {
-                            last_progress = Instant::now();
-                        }
+                        completed.observe(cr.completed);
                     }
                     Event::Response { key, body, .. }
                         if key_matches(&key, Enqueue::RESP_KEY)
@@ -485,7 +434,6 @@ impl Streamer {
                         };
                         acked_after += 1;
                         completed.observe(a.completed);
-                        last_progress = Instant::now();
                     }
                     _ => {}
                 }
@@ -494,21 +442,13 @@ impl Streamer {
             if pending.is_none() && acked_after == sent_after && done == total {
                 break;
             }
-            let due = if force_probe {
-                true
-            } else if predict {
-                // Next report is due when segment `done + depth/2` (or the
-                // last sent one) completes.
-                let idx = (done + half).min(1 + sent_after);
-                let due_tick = i128::from(self.mirror.ticks_after(idx)) + i128::from(slack_ticks);
-                let rate_ok = last_probe.elapsed() >= timing.slack;
-                start_ext
-                    .and_then(|s| self.predicted_stream_tick(s))
-                    .is_some_and(|t| t >= due_tick)
-                    && rate_ok
-            } else {
-                Instant::now() >= last_progress + probe_after
-            };
+            // Next report is due when segment `done + depth/2` (or the last
+            // sent one) completes.
+            let idx = (done + half).min(1 + sent_after);
+            let due_tick = i128::from(self.mirror.ticks_after(idx)) + i128::from(slack_ticks);
+            let due = force_probe
+                || (self.predicted_stream_tick(start_ext) >= due_tick
+                    && last_probe.elapsed() >= timing.slack);
             if !due {
                 continue;
             }
@@ -518,11 +458,9 @@ impl Streamer {
             // tick to completed segments exactly.
             let r = self.check(c)?;
             probes += 1;
-            last_progress = Instant::now();
             if r.stream_ticks != last_stream_ticks {
                 last_stream_ticks = r.stream_ticks;
                 last_advance = Instant::now();
-                started = true;
             }
             completed.raise_to(self.mirror.completed_at(u64::from(r.stream_ticks)));
             let done = completed.total;
@@ -547,13 +485,7 @@ impl Streamer {
                 // protocol error.
                 return Err(HostError::Enqueue(EnqueueError::BadStart));
             }
-            // Without a clock model the start instant is unknown: only a
-            // stream that visibly started can stall.
-            // That wait is bounded by `start_grace` so `run` always ends.
-            let may_stall = started || lead.is_some();
-            let never_started =
-                !started && lead.is_none() && Instant::now() >= run_start + self.start_grace;
-            if never_started || (may_stall && Instant::now() >= last_advance + stall_timeout) {
+            if Instant::now() >= last_advance + timing.stall {
                 return Err(HostError::Stalled {
                     stream_ticks: r.stream_ticks,
                 });
@@ -665,7 +597,8 @@ mod tests {
             sensors: 0,
             max_message: 255,
         };
-        let mut st = Streamer::new(0, &caps, 0, 0, 0);
+        let clock = crate::clock::ClockModel::new(1);
+        let mut st = Streamer::new(0, &caps, &clock, 0, 0, 0);
         let seg = WireSegment {
             duration: 1,
             d1: 0,
