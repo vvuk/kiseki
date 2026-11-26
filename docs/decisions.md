@@ -97,6 +97,9 @@ discussion before the spike), no exact date.
 | Assume the Katapult bootloader for now; affects only flashing (2026-11-25) | user can switch printers between Klipper and Bullet firmware quickly | design (blt-0fv4) | [development](development.md) |
 | Firmware has a low-level reboot-into-bootloader path: USB = CDC port opened at 1200 baud; CAN = magic frame caught below the protocol; plus a normal endpoint. Flash with Katapult's own flashtool (2026-11-25) | — | design (blt-0fv4) | [development](development.md) |
 | Bullet never speaks Klipper's or Katapult's protocol; bootloader may be replaced by our own later (2026-11-25) | — | rule | [development](development.md) |
+| Katapult interface facts may be taken from Katapult's docs and, minimally, its source (GPL); no code copied (2026-11-26) | user-granted narrow exception; the docs do not state the RAM request | rule | [katapult-interface](katapult-interface.md) |
+| USB reboot trigger = DTR falls while line coding is 1200 baud; only in a `katapult` build (other kinds ignore it, no reset); outputs off in one critical section, then Katapult request in the last 8 bytes of RAM + system reset (2026-11-26) | close-at-1200 is what `stty` and flashtool do; open-at-1200, other bauds and disconnects stay harmless; a plain reset cannot reach other bootloaders | PROPOSED, impl (untested on hardware) | [katapult-interface](katapult-interface.md), `fw/README.md` |
+| The Katapult RAM slot is a plain `static` placed by the generated `memory.x` (symbol-name match + linker ASSERTs), RAM/stack end 8 bytes early; no `unsafe`, no `#[link_section]` (2026-11-26) | crates forbid `unsafe`; the ASSERT fails the link if placement breaks | PROPOSED, impl | `fw/bullet-fw-stm32/src/boot.rs` |
 | Where the host gets chip capability data | — | OPEN (blt-epcd) | [board-definition](board-definition.md) |
 
 ## Extensions, API, config

@@ -14,6 +14,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+mod boot;
 mod hal;
 mod motion;
 mod usb_link;

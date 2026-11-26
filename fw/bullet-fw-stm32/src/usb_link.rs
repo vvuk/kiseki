@@ -13,8 +13,9 @@
 //!   packets. If the host stops reading, the channel fills and the device
 //!   counts dropped messages (`Counters::tx_dropped`) instead of blocking.
 
-use crate::motion;
+use crate::{boot, motion};
 use bullet_fw_core::{Outbox, OutboxFull};
+use bullet_fw_support::boot::{LineEvent, TouchDetector};
 use bullet_link::cobs::{self, Decoder};
 use bullet_proto::MIN_LINK_MESSAGE;
 use defmt::{debug, info, warn};
@@ -87,20 +88,19 @@ impl Outbox for ChannelOutbox<'_> {
     }
 }
 
-/// Called whenever the host changes the line coding or DTR/RTS. Returns
-/// true when DTR changed, i.e. a host session opened or closed the port.
+/// Called whenever the host changes the line coding or DTR/RTS.
 ///
-/// Hook for the reboot-to-bootloader convention (blt-0fv4): a host that
-/// opens the port at 1200 baud and drops DTR asks for the bootloader. Bullet
-/// ignores line coding otherwise (the bytes go over USB at USB speed).
-fn on_line_state(coding: LineCoding, dtr: bool, rts: bool, last_dtr: &mut bool) -> bool {
+/// Bullet ignores the line coding (the bytes go over USB at USB speed)
+/// except for the 1200-baud touch: DTR falling while the line coding is 1200
+/// baud asks for the bootloader (`bullet_fw_support::boot`, blt-0fv4).
+fn on_line_state(coding: LineCoding, dtr: bool, rts: bool, touch: &mut TouchDetector) -> LineEvent {
     debug!(
         "line coding {} baud, dtr {}, rts {}",
         coding.data_rate(),
         dtr,
         rts
     );
-    core::mem::replace(last_dtr, dtr) != dtr
+    touch.update(coding.data_rate(), dtr)
 }
 
 /// Start a new host session: forget partial input and replies queued for
@@ -120,7 +120,7 @@ pub async fn rx_loop<'d>(
     let mut out = ChannelOutbox::new(ch);
     let mut pkt = [0u8; PACKET];
     let mut frame_errors: u32 = 0;
-    let mut last_dtr = false;
+    let mut touch = TouchDetector::new();
     loop {
         rx.wait_connection().await;
         info!("USB configured");
@@ -151,12 +151,16 @@ pub async fn rx_loop<'d>(
                 Either::First(Err(_)) => {
                     info!("USB disconnected");
                     new_session(&mut dec, ch);
-                    last_dtr = false;
+                    touch.reset();
                     break;
                 }
                 Either::Second(()) => {
-                    if on_line_state(rx.line_coding(), ctl.dtr(), ctl.rts(), &mut last_dtr) {
+                    let ev = on_line_state(rx.line_coding(), ctl.dtr(), ctl.rts(), &mut touch);
+                    if ev.session_changed {
                         new_session(&mut dec, ch);
+                    }
+                    if ev.bootloader_request {
+                        boot::reboot_to_bootloader();
                     }
                 }
             }

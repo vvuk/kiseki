@@ -1,10 +1,11 @@
 ---
 # blt-0fv4
 title: Reboot into bootloader for Katapult flashing
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-11-26T07:35:23Z
-updated_at: 2026-11-26T07:35:23Z
+updated_at: 2026-11-26T19:23:18Z
 parent: blt-ekw6
 blocked_by:
     - blt-afx2
@@ -19,10 +20,24 @@ Firmware needs a low-level way to reboot into the bootloader:
 
 Entering Katapult from the application relies on Katapult's documented bootloader-request convention (a signature left in RAM across a reset, or double reset). Take that from Katapult's documentation as an interface fact; do not copy its code (clean-room, MPL-2.0).
 
-- [ ] Confirm Katapult's entry convention and app offset for STM32G0B1 from its docs
-- [ ] Device instance sets bootloader "katapult" offset=...; build inputs default to it
-- [ ] Reboot-to-bootloader on 1200 baud open (USB)
+- [x] Confirm Katapult's entry convention and app offset for STM32G0B1 from its docs (docs/katapult-interface.md)
+- [x] Device instance sets bootloader "katapult" offset=...; build inputs default to it (BULLET_BOOTLOADER=katapult@0x2000; board file keeps the shipped sd-card)
+- [x] Reboot-to-bootloader on 1200 baud open (USB)
 - [ ] Reboot-to-bootloader on magic CAN frame
 - [ ] Protocol endpoint + bullet-cli command
-- [ ] fw/README: flashing with Katapult flashtool over USB and CAN
-- [ ] Tested on the SKR Mini E3 (user)
+- [x] fw/README: flashing with Katapult flashtool over USB (CAN: Katapult has no CAN on G0; still owed for CAN boards)
+- [ ] Tested on the SKR Mini E3 (user). hardware check: see docs/hardware-test-queue.md #16-#19
+
+## Progress (2026-11-26)
+
+- Interface facts in `docs/katapult-interface.md` (request 0x5984E3FA6CA1589B
+  in the last 8 bytes of RAM + system reset; app offset 0x2000 or 0x1000 on G0;
+  USB 1d50:6177). AGENTS.md records the narrow user-granted exception.
+- `fw/bullet-fw-support/src/boot.rs`: touch detector (DTR falls at 1200 baud)
+  and request constants, host-tested.
+- `fw/bullet-fw-stm32/src/boot.rs`: `reboot_to_bootloader()`; outputs off,
+  request written, `SCB::sys_reset`, all in one critical section. No `unsafe`:
+  `build.rs` places the static in a `BOOTREQ` region by symbol name, with
+  linker ASSERTs. Only in `katapult` builds; other kinds ignore the touch.
+- fw/README "Flash with Katapult"; decisions PROPOSED in docs/decisions.md.
+- hardware check: see docs/hardware-test-queue.md #16-#19.

@@ -17,7 +17,8 @@ fw/
     src/motion.rs        shared Device (critical-section mutex), SysTick motion tick
     src/usb_link.rs      CDC-ACM + stream framing <-> bullet-fw-core Device
     src/hal.rs           fw-core traits: TIM2 clock, step/dir/enable, output pins
-  bullet-fw-support/     host-testable: step timing (no_std), board -> resource
+    src/boot.rs          reboot into Katapult (1200-baud touch)
+  bullet-fw-support/     host-testable: step timing, 1200-baud touch rule (no_std), board -> resource
                          tables (feature `build`, used by build.rs)
 ```
 
@@ -45,7 +46,8 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   stream framing (COBS, zero delimiters, CRC-16; `docs/protocol.md`). The
   device accepts messages up to 512 bytes (`usb_link::MAX_MESSAGE`, reported
   as `max_message`). Line-coding and DTR/RTS changes reach
-  `usb_link::on_line_state`, the hook for the 1200-baud reboot (blt-0fv4).
+  `usb_link::on_line_state`: closing the port while it is set to 1200 baud
+  reboots into Katapult in a `katapult` build (see "Flash with Katapult").
 * USB ids: VID 0x1209 / PID 0x0001, the pid.codes **test** id, a placeholder
   for private testing only (bean blt-pq1s). Manufacturer "Bullet", product
   "Bullet device", serial number = the MCU's 96-bit unique id as 24 hex
@@ -110,7 +112,7 @@ read by `build.rs`:
 |---|---|---|
 | `BULLET_BOARD` | `boards/btt-skr-mini-e3-v3.0.board.kdl` | board file (relative to the repo root) |
 | `BULLET_LINK` | first `link` in the board file | link to build; only `usb` links are implemented (others fail the build) |
-| `BULLET_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000` |
+| `BULLET_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
 | `BULLET_FLASH_KIB` | board file | total flash in KiB |
 | `BULLET_STATUS_PIN` | board's `led` | blink pin, only used when the board has no `led` |
 | `BULLET_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins after the `led`s |
@@ -211,6 +213,67 @@ Then the status LED blinks at 1 Hz. Without a probe there is no log output;
 use the USB check below.
 
 To go back to stock firmware, flash the vendor's `firmware.bin` the same way.
+
+## Flash with Katapult (switching between Klipper and Bullet)
+
+**Every command in this section is untested on hardware** (tests 16-19 in
+`docs/hardware-test-queue.md`). Katapult interface facts and their sources:
+`docs/katapult-interface.md`.
+
+Prerequisite: Katapult is installed on the board (built for STM32G0B1, USB,
+with the same application offset, `0x2000` here), and Katapult's
+`scripts/flashtool.py` is on the host (below as `flashtool.py`).
+
+Build Bullet for Katapult. The bootloader kind must be `katapult`: only then
+does the 1200-baud touch reboot into it, and the build reserves the last 8
+bytes of RAM for Katapult's request (`boot.rs`; `memory.x` gets a `BOOTREQ`
+region and RAM ends 8 bytes early):
+
+```sh
+cd fw
+BULLET_BOOTLOADER=katapult@0x2000 cargo build --release
+arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/bullet-fw-stm32 bullet.bin
+```
+
+**Klipper -> Bullet.** Klipper firmware: flashtool does the reboot itself.
+
+```sh
+python3 flashtool.py -d /dev/serial/by-id/usb-Klipper_<...>-if00 -f fw/bullet.bin
+```
+
+**Bullet -> Bullet (update) or Bullet -> Klipper.** Flashtool does not
+recognise Bullet's USB id, so do the 1200-baud touch by hand: open the port,
+set 1200 baud, close it (DTR drops on close because `hupcl` is on by default):
+
+```sh
+DEV=$(ls /dev/serial/by-id/usb-Bullet_Bullet_device_*-if00)
+stty -F "$DEV" 1200            # Bullet turns all outputs off and resets into Katapult
+sleep 2
+ls /dev/serial/by-id/          # Katapult's entry (USB id 1d50:6177; name not confirmed)
+python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/bullet.bin
+# or, back to Klipper:
+python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f ~/klipper/out/klipper.bin
+```
+
+`lsusb | grep 1d50:6177` confirms Katapult is running. If `stty` returns but
+the Bullet device stays (no re-enumeration), check the boot log line `app at
+... (bootloader katapult)`: an image built for another kind logs
+"bootloader request ignored" instead. A double press of the reset button also
+enters Katapult when it was built with that option.
+
+Rules (decided 2026-11-26, PROPOSED):
+
+* Trigger: DTR falls (port closed) while the line coding is 1200 baud.
+  Opening at 1200 and staying open, setting 1200 while closed, a USB
+  disconnect, and any other baud rate do nothing. The host's `SerialLink`
+  never uses 1200 (`bullet_link::serial::DEFAULT_BAUD`). A plain terminal
+  (`cat`, `screen`) opened on the port right after `stty ... 1200` inherits
+  1200 baud and would trigger it when closed.
+* Before the reset, in one critical section: every driver enable released,
+  STEP idle, every exposed output pin and the status LED inactive.
+* Other bootloader kinds (`sd-card`, `none`, ...): the touch is ignored
+  (logged), no reset: a plain reset cannot reach those bootloaders.
+* Not yet: a protocol endpoint and the CAN reboot frame (blt-0fv4).
 
 ## Talk to the board over USB
 

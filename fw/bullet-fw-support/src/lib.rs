@@ -7,6 +7,8 @@
 //! * [`step`] (no_std): step-pulse timing arithmetic shared by every chip
 //!   family's step output: pulse widths from the driver datasheet, the
 //!   per-tick step limit, burst planning.
+//! * [`boot`] (no_std): reboot-to-bootloader rules: the 1200-baud touch
+//!   detector and the Katapult request value and RAM slot.
 //! * [`gen`] (feature `build`, std): maps a resolved board file to the
 //!   firmware's resource tables (motors, exposed output pins) and renders them
 //!   as Rust source for `build.rs`.
@@ -18,6 +20,7 @@
 #![forbid(unsafe_code)]
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+pub mod boot;
 pub mod step;
 
 #[cfg(feature = "build")]

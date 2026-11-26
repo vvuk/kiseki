@@ -181,6 +181,22 @@ impl BoardHal {
         }
     }
 
+    /// Safe state before a reset: every driver released, STEP idle, every
+    /// exposed output pin inactive.
+    pub fn all_off(&mut self) {
+        for m in &mut self.motors {
+            m.enable.set(false);
+            m.enabled = false;
+            m.step.set(false);
+        }
+        for p in &mut self.pins {
+            p.set(false);
+        }
+        if let Some(s) = self.status.as_mut() {
+            s.set(false);
+        }
+    }
+
     /// Record one motion tick's cost.
     pub fn note_tick_cost(&mut self, ticks: u32) {
         self.tick_cost_max = self.tick_cost_max.max(ticks);

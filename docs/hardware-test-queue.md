@@ -246,3 +246,46 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   without UART configuration the driver current may be near zero. A silent,
   non-moving motor with correct STEP pulses in test 13 points at that, not at
   step generation.
+
+## 16. 1200-baud touch lands in Katapult
+
+- [ ] **Closes:** blt-0fv4 ("Tested on the SKR Mini E3").
+- **Setup:** Katapult installed on the board (STM32G0B1, USB, 8 KiB offset);
+  Bullet built with `BULLET_BOOTLOADER=katapult@0x2000` and flashed (by
+  Katapult's flashtool, the SD card or the probe). Commands: `fw/README.md`,
+  "Flash with Katapult".
+- **Do:** start a motor stream or toggle a pin first if possible (so outputs
+  are active), then `stty -F $DEV 1200`; `sleep 2; lsusb; ls /dev/serial/by-id/`.
+- **Expected:** the Bullet device disappears and a 1d50:6177 (Katapult)
+  device appears; driver enables released and pins off before the reset (logic
+  analyser on ENABLE/STEP and the toggled pin). Write down Katapult's
+  `/dev/serial/by-id` name in `docs/katapult-interface.md` (currently
+  uncertain). A Bullet image built for `sd-card` must log "bootloader request
+  ignored" and stay enumerated.
+
+## 17. Katapult's flashtool flashes Bullet
+
+- [ ] **Closes:** blt-0fv4.
+- **Do:** with the board in Katapult (test 16):
+  `python3 flashtool.py -d <katapult dev> -f fw/bullet.bin`.
+- **Expected:** flashtool reports success, the board restarts into Bullet
+  (`usb-Bullet_Bullet_device_*` appears, `$CLI --serial $DEV identify` works,
+  status LED blinks).
+
+## 18. Round trip Bullet -> Klipper -> Bullet
+
+- [ ] **Closes:** blt-0fv4.
+- **Do:** touch Bullet into Katapult (test 16), flash `klipper.bin` with
+  flashtool; then from Klipper: `python3 flashtool.py -d <klipper dev> -f
+  fw/bullet.bin` (flashtool reboots Klipper into Katapult by itself).
+- **Expected:** Klipper runs after the first flash (its USB device appears);
+  Bullet runs after the second, `identify` works.
+
+## 19. No accidental bootloader entry in normal use
+
+- [ ] **Closes:** blt-0fv4.
+- **Do:** run `identify` and `stream` ten times in a row; open and close the
+  port with `stty -F $DEV 115200` and with `bullet-cli`; unplug and replug USB;
+  run `stty -F $DEV 1200 -hupcl` (port closed without dropping DTR).
+- **Expected:** the board never leaves Bullet (no 1d50:6177 in `lsusb`, the
+  same `/dev/serial/by-id` entry throughout).

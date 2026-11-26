@@ -54,12 +54,15 @@ config, extensions and API are design only.
 | `docs/prior-art.md` | Prunt and printhor compared with Bullet: approaches, licensing limits, ideas, references |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
+| `docs/katapult-interface.md` | Katapult bootloader interface facts (entry request, app offset, USB ids, flashtool) and their sources |
 | `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |
 | `fw/README.md` | building and flashing firmware |
 
 ## Working rules
 
-- Clean-room: never read or port Klipper, Kalico, Marlin or grbl code.
+- Clean-room: never read or port Klipper, Kalico, Marlin or grbl code. Narrow
+  exception (user-granted): Katapult's docs, and minimal source, may be read for
+  its external interface facts only (`docs/katapult-interface.md`); no code.
 - Licence MPL-2.0. No personal names or emails in files.
 - The code is the truth. If a doc disagrees with code, fix the doc or open a bean.
   Record new decisions in `docs/decisions.md` (plus the detailed doc); mark
