@@ -126,6 +126,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "serialport",
  "thiserror",
 ]
 

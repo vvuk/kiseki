@@ -131,6 +131,17 @@ byte stream. Each datagram is one frame:
   zero-length last packet, so the host's CDC driver passes the bytes on
   without waiting for more.
 - The host opens the port at 115200 baud (ignored by CDC-ACM), never 1200.
+- Sessions: replies queued for an earlier host session must not answer the
+  next one. The firmware clears its outgoing queue and decoder on USB
+  disconnect and whenever DTR changes (port opened or closed). The host
+  starts request sequence numbers at a random value per `Client` and, before
+  `identify`, discards input until the link is quiet for 20 ms (at most
+  500 ms). Unsolicited responses become events, at most `MAX_EVENTS` (1024)
+  queued; older ones are dropped and counted.
+- The decoder delivers at most the configured max message size exactly
+  (`Decoder::new(max)`), never the buffer's COBS slack.
+- No request retry: a lost frame costs the 500 ms request timeout with the
+  request's effect unknown (policy: bean, low priority).
 
 ### CAN framing (PROVISIONAL)
 

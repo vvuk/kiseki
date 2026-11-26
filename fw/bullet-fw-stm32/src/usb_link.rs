@@ -82,18 +82,27 @@ impl Outbox for ChannelOutbox<'_> {
     }
 }
 
-/// Called whenever the host changes the line coding or DTR/RTS.
+/// Called whenever the host changes the line coding or DTR/RTS. Returns
+/// true when DTR changed, i.e. a host session opened or closed the port.
 ///
 /// Hook for the reboot-to-bootloader convention (blt-0fv4): a host that
 /// opens the port at 1200 baud and drops DTR asks for the bootloader. Bullet
 /// ignores line coding otherwise (the bytes go over USB at USB speed).
-fn on_line_state(coding: LineCoding, dtr: bool, rts: bool) {
+fn on_line_state(coding: LineCoding, dtr: bool, rts: bool, last_dtr: &mut bool) -> bool {
     debug!(
         "line coding {} baud, dtr {}, rts {}",
         coding.data_rate(),
         dtr,
         rts
     );
+    core::mem::replace(last_dtr, dtr) != dtr
+}
+
+/// Start a new host session: forget partial input and replies queued for
+/// the previous one (its sequence numbers could match the new session's).
+fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
+    dec.reset();
+    ch.clear();
 }
 
 /// Receive loop: owns the device.
@@ -103,7 +112,7 @@ pub async fn rx_loop<'d>(
     device: &mut BulletDevice,
     ch: &TxChannel,
 ) -> ! {
-    let mut dec: Decoder<{ cobs::decoder_capacity(MAX_MESSAGE) }> = Decoder::new();
+    let mut dec: Decoder<{ cobs::decoder_capacity(MAX_MESSAGE) }> = Decoder::new(MAX_MESSAGE);
     let mut out = ChannelOutbox {
         ch,
         staging: Datagram {
@@ -113,10 +122,11 @@ pub async fn rx_loop<'d>(
     };
     let mut pkt = [0u8; PACKET];
     let mut frame_errors: u32 = 0;
+    let mut last_dtr = false;
     loop {
         rx.wait_connection().await;
         info!("USB configured");
-        dec.reset();
+        new_session(&mut dec, ch);
         loop {
             match select3(
                 rx.read_packet(&mut pkt),
@@ -143,10 +153,16 @@ pub async fn rx_loop<'d>(
                 }
                 Either3::First(Err(_)) => {
                     info!("USB disconnected");
+                    new_session(&mut dec, ch);
+                    last_dtr = false;
                     break;
                 }
                 Either3::Second(()) => {}
-                Either3::Third(()) => on_line_state(rx.line_coding(), ctl.dtr(), ctl.rts()),
+                Either3::Third(()) => {
+                    if on_line_state(rx.line_coding(), ctl.dtr(), ctl.rts(), &mut last_dtr) {
+                        new_session(&mut dec, ch);
+                    }
+                }
             }
             device.poll(&mut out);
         }

@@ -90,7 +90,7 @@ impl SerialLink {
         let _ = port.clear(serialport::ClearBuffer::All);
         Self {
             port,
-            dec: Box::new(Decoder::new()),
+            dec: Box::new(Decoder::new(SERIAL_MTU)),
             rx: VecDeque::new(),
             tx: vec![0; cobs::max_frame_len(SERIAL_MTU)],
             chunk: vec![0; 4096],

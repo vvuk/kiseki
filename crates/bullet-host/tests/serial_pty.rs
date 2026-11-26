@@ -59,3 +59,81 @@ fn identify_clock_and_call_over_a_pty() {
     drop(c);
     sim.handle.stop().unwrap();
 }
+
+/// Replies queued by the device for an earlier session (port closed, host
+/// restarted) must not be taken as answers in the next session, whose
+/// sequence numbers may be the same.
+#[test]
+fn stale_replies_from_an_earlier_session_are_ignored() {
+    use bullet_link::Link;
+    use serialport::SerialPort as _;
+    let (master, slave) = serialport::TTYPort::pair().unwrap();
+    let path = slave.name().unwrap();
+    // The client opens the port first; then stale replies arrive, as when a
+    // device flushes its queue to a new host session.
+    let mut c = Client::new(SerialLink::open(&path).unwrap());
+    let mut dev = SerialLink::new(Box::new(master));
+    let mut buf = [0u8; 64];
+    for seq in 0..=255u8 {
+        let n = encode(
+            &mut buf,
+            GetClock::RESP_KEY,
+            seq,
+            &ClockSample { tick: 0xDEAD },
+        )
+        .unwrap();
+        dev.send(&buf[..n]).unwrap();
+        let bogus = DeviceInfo {
+            schema_hash: 1,
+            protocol_version: 0,
+            board_hash: 0,
+            link: LinkKind::Usb,
+            caps: Capabilities {
+                tick_rate_hz: 1,
+                motion_tick_ticks: 1,
+                max_segment_order: 0,
+                motors: 0,
+                queue_depth: 2,
+                pins: 0,
+                pin_schedule_depth: 0,
+                sensors: 0,
+                max_message: 64,
+            },
+        };
+        let n = encode(&mut buf, Identify::RESP_KEY, seq, &bogus).unwrap();
+        dev.send(&buf[..n]).unwrap();
+    }
+    // Now the real device starts serving the same pty.
+    let sim = bullet_sim::spawn(dev, SimConfig::default());
+    let info = c.identify().unwrap();
+    assert_eq!(info.schema_hash, SCHEMA_HASH);
+    for _ in 0..20 {
+        assert_ne!(c.request::<GetClock>(&()).unwrap().tick, 0xDEAD);
+    }
+    drop(c);
+    drop(slave);
+    let _ = sim.stop();
+}
+
+/// The client's event queue is bounded.
+#[test]
+fn event_queue_is_bounded() {
+    use bullet_link::Link;
+    let (a, mut b) = bullet_link::mem::link_pair(255);
+    let mut c = Client::new(a);
+    let mut buf = [0u8; 64];
+    let extra = 100;
+    for i in 0..bullet_host::MAX_EVENTS + extra {
+        let n = encode(
+            &mut buf,
+            GetClock::RESP_KEY,
+            i as u8,
+            &ClockSample { tick: 1 },
+        )
+        .unwrap();
+        b.send(&buf[..n]).unwrap();
+    }
+    c.pump(std::time::Duration::from_millis(100)).unwrap();
+    assert_eq!(c.drain_events().len(), bullet_host::MAX_EVENTS);
+    assert_eq!(c.events_dropped(), extra as u64);
+}

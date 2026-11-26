@@ -19,6 +19,7 @@
 #[warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod can;
 
+#[warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod cobs;
 
 #[cfg(feature = "std")]

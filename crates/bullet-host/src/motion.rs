@@ -577,6 +577,7 @@ mod tests {
         use bullet_link::mem::link_pair;
         let (host, mut dev) = link_pair(255);
         let mut c = Client::new(host);
+        c.seq = 0; // deterministic: the next request uses seq 1
         // Pre-load the device's (bogus) ack for request seq 1: 100 free of 16.
         let mut buf = [0u8; 255];
         let ack: EnqueueResult = Ok(EnqueueAck {
@@ -719,6 +720,7 @@ mod tests {
         ] {
             let (host, mut dev) = link_pair(255);
             let mut c = Client::new(host);
+            c.seq = 0; // deterministic: the next request uses seq 1
             let info = DeviceInfo {
                 schema_hash: SCHEMA_HASH,
                 protocol_version: PROTOCOL_VERSION,
@@ -739,7 +741,8 @@ mod tests {
             let mut buf = [0u8; 255];
             let n = encode(&mut buf, Identify::RESP_KEY, 1, &info).unwrap();
             bullet_link::Link::send(&mut dev, &buf[..n]).unwrap();
-            match c.identify() {
+            // The reply is pre-loaded, so skip the drain that would discard it.
+            match c.identify_no_drain() {
                 Ok(_) => assert!(ok, "depth {depth} accepted"),
                 Err(HostError::QueueDepth(d)) => {
                     assert!(!ok);

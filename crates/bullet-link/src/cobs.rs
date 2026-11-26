@@ -33,14 +33,14 @@ pub const CRC_LEN: usize = 2;
 /// Encoded size of a frame carrying a `len`-byte message, both delimiters
 /// included (worst case).
 pub const fn max_frame_len(len: usize) -> usize {
-    decoder_capacity(len) + 2
+    decoder_capacity(len).saturating_add(2)
 }
 
 /// Decoder buffer size (`N` of [`Decoder`]) needed for messages of up to
 /// `max_message` bytes: the COBS body of message + CRC, without delimiters.
 pub const fn decoder_capacity(max_message: usize) -> usize {
-    let body = max_message + CRC_LEN;
-    body + body / 254 + 1
+    let body = max_message.saturating_add(CRC_LEN);
+    body.saturating_add(body / 254).saturating_add(1)
 }
 
 /// CRC-16/CCITT-FALSE.
@@ -78,7 +78,8 @@ impl Writer<'_> {
     fn put_raw(&mut self, b: u8) -> Result<(), BufferTooSmall> {
         let slot = self.out.get_mut(self.pos).ok_or(BufferTooSmall)?;
         *slot = b;
-        self.pos += 1;
+        // `pos` indexed a slice element, so it is below `usize::MAX`.
+        self.pos = self.pos.saturating_add(1);
         Ok(())
     }
 
@@ -100,7 +101,9 @@ impl Writer<'_> {
             return self.start_block();
         }
         self.put_raw(b)?;
-        self.code += 1;
+        // `code` is reset to 1 whenever it reaches 0xFF, so this never
+        // saturates.
+        self.code = self.code.saturating_add(1);
         if self.code == 0xFF {
             self.end_block();
             self.start_block()?;
@@ -136,7 +139,8 @@ pub fn encode(msg: &[u8], out: &mut [u8]) -> Result<usize, BufferTooSmall> {
 /// Errors reported by [`Decoder::push`] for a dropped frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
-    /// Frame longer than the decoder buffer.
+    /// Frame longer than the decoder buffer, or message longer than the
+    /// decoder's maximum.
     Overflow,
     /// Not valid COBS, or shorter than the CRC.
     Malformed,
@@ -152,49 +156,53 @@ fn cobs_decode_in_place(buf: &mut [u8]) -> Result<usize, FrameError> {
     let len = buf.len();
     while r < len {
         let code = *buf.get(r).ok_or(FrameError::Malformed)?;
-        if code == 0 {
-            return Err(FrameError::Malformed);
-        }
-        r += 1;
-        let run = usize::from(code) - 1;
-        if r + run > len {
-            return Err(FrameError::Malformed);
-        }
-        // w <= r - 1 always, so the copy moves bytes left (or not at all).
-        buf.copy_within(r..r + run, w);
-        r += run;
-        w += run;
+        // A zero code byte is not COBS (zeros only delimit).
+        let run = usize::from(code)
+            .checked_sub(1)
+            .ok_or(FrameError::Malformed)?;
+        let start = r.checked_add(1).ok_or(FrameError::Malformed)?;
+        let end = start
+            .checked_add(run)
+            .filter(|&e| e <= len)
+            .ok_or(FrameError::Malformed)?;
+        // w < start always, so the copy moves bytes left and stays in bounds.
+        buf.copy_within(start..end, w);
+        r = end;
+        w = w.checked_add(run).ok_or(FrameError::Malformed)?;
         if code != 0xFF && r < len {
             *buf.get_mut(w).ok_or(FrameError::Malformed)? = 0;
-            w += 1;
+            w = w.checked_add(1).ok_or(FrameError::Malformed)?;
         }
     }
     Ok(w)
 }
 
-/// Streaming frame decoder with an `N`-byte buffer (see
-/// [`decoder_capacity`]).
+/// Streaming frame decoder with an `N`-byte buffer (at least
+/// [`decoder_capacity`]`(max)`). Delivers only messages of at most `max`
+/// bytes; the buffer's worst-case slack never lets a longer one through.
 #[derive(Debug)]
 pub struct Decoder<const N: usize> {
     buf: [u8; N],
     len: usize,
     overflow: bool,
-}
-
-impl<const N: usize> Default for Decoder<N> {
-    fn default() -> Self {
-        Self::new()
-    }
+    max: usize,
 }
 
 impl<const N: usize> Decoder<N> {
-    /// New decoder, waiting for the first delimiter-terminated frame.
-    pub const fn new() -> Self {
+    /// New decoder delivering messages of at most `max` bytes, waiting for
+    /// the first delimiter-terminated frame.
+    pub const fn new(max: usize) -> Self {
         Self {
             buf: [0; N],
             len: 0,
             overflow: false,
+            max,
         }
+    }
+
+    /// Largest message delivered.
+    pub const fn max_message(&self) -> usize {
+        self.max
     }
 
     /// Drop any partial frame.
@@ -214,7 +222,8 @@ impl<const N: usize> Decoder<N> {
             match self.buf.get_mut(self.len) {
                 Some(slot) => {
                     *slot = byte;
-                    self.len += 1;
+                    // `len` indexed the buffer, so it is below `usize::MAX`.
+                    self.len = self.len.saturating_add(1);
                 }
                 None => {
                     self.overflow = true;
@@ -231,11 +240,12 @@ impl<const N: usize> Decoder<N> {
         if len == 0 {
             return None;
         }
+        let max = self.max;
         let body = self.buf.get_mut(..len)?;
-        Some(Self::finish(body))
+        Some(Self::finish(body, max))
     }
 
-    fn finish(body: &mut [u8]) -> Result<&[u8], FrameError> {
+    fn finish(body: &mut [u8], max: usize) -> Result<&[u8], FrameError> {
         let n = cobs_decode_in_place(body)?;
         let msg_len = n.checked_sub(CRC_LEN).ok_or(FrameError::Malformed)?;
         let (msg, crc) = body
@@ -249,11 +259,15 @@ impl<const N: usize> Decoder<N> {
         if crc16(msg) != want {
             return Err(FrameError::Crc);
         }
+        if msg.len() > max {
+            return Err(FrameError::Overflow);
+        }
         Ok(msg)
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
@@ -301,7 +315,7 @@ mod tests {
 
     #[test]
     fn empty_frames_ignored_and_empty_message_ok() {
-        let mut d = Dec::new();
+        let mut d = Dec::new(MAX);
         let (ok, err) = feed(&mut d, &[0, 0, 0]);
         assert!(ok.is_empty() && err.is_empty());
         let (ok, _) = feed(&mut d, &enc(&[]));
@@ -313,7 +327,7 @@ mod tests {
         let msg = vec![0x55u8; MAX];
         let f = enc(&msg);
         assert!(f.len() <= max_frame_len(MAX));
-        let mut d = Dec::new();
+        let mut d = Dec::new(MAX);
         assert_eq!(feed(&mut d, &f).0, vec![msg]);
         // Non-zero bytes make COBS grow by one byte per 254: a message just
         // above MAX overflows the buffer, is reported once, and the decoder
@@ -326,6 +340,22 @@ mod tests {
     }
 
     #[test]
+    fn exact_max_is_enforced_despite_buffer_slack() {
+        // decoder_capacity leaves room for COBS worst-case overhead; with a
+        // zero at least every 254 bytes the overhead is one byte, so MAX + 1
+        // bytes still fit the buffer.
+        let mut d = Dec::new(MAX);
+        let over: Vec<u8> = (0..MAX + 1)
+            .map(|i| if i % 100 == 0 { 0 } else { 0x55 })
+            .collect();
+        assert!(enc(&over).len() - 2 <= decoder_capacity(MAX));
+        let (ok, err) = feed(&mut d, &enc(&over));
+        assert!(ok.is_empty());
+        assert_eq!(err, vec![FrameError::Overflow]);
+        assert_eq!(d.max_message(), MAX);
+    }
+
+    #[test]
     fn encode_reports_small_buffer() {
         let mut out = [0u8; 4];
         assert_eq!(encode(&[1, 2, 3], &mut out), Err(BufferTooSmall));
@@ -335,7 +365,7 @@ mod tests {
     fn corrupted_byte_is_crc_error() {
         let mut f = enc(b"hello world");
         f[4] ^= 0x01;
-        let mut d = Dec::new();
+        let mut d = Dec::new(MAX);
         let (ok, err) = feed(&mut d, &f);
         assert!(ok.is_empty());
         assert_eq!(err.len(), 1);
@@ -352,7 +382,7 @@ mod tests {
                 prop_assert!(!f[1..f.len() - 1].contains(&0));
                 stream.extend(f);
             }
-            let mut d = Dec::new();
+            let mut d = Dec::new(MAX);
             let (ok, err) = feed(&mut d, &stream);
             prop_assert!(err.is_empty());
             prop_assert_eq!(ok, msgs);
@@ -363,7 +393,7 @@ mod tests {
                                 msg in proptest::collection::vec(any::<u8>(), 0..200)) {
             let mut stream = garbage;
             stream.extend(enc(&msg));
-            let mut d = Dec::new();
+            let mut d = Dec::new(MAX);
             let (ok, _) = feed(&mut d, &stream);
             // Garbage may by chance form a valid frame (CRC-16 makes that
             // rare); the real message is always the last one decoded.
@@ -380,7 +410,7 @@ mod tests {
             let keep = cut.index(fa.len() - 1);
             let mut stream = fa[..keep].to_vec();
             stream.extend(enc(&b));
-            let mut d = Dec::new();
+            let mut d = Dec::new(MAX);
             let (ok, _) = feed(&mut d, &stream);
             prop_assert_eq!(ok.last(), Some(&b));
             prop_assert!(!ok.contains(&a) || a == b);
@@ -388,7 +418,7 @@ mod tests {
 
         #[test]
         fn decoder_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..2000)) {
-            let mut d = Decoder::<64>::new();
+            let mut d = Decoder::<64>::new(64);
             let _ = feed_any(&mut d, &bytes);
         }
     }

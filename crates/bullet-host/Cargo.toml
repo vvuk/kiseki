@@ -26,6 +26,7 @@ postcard = { workspace = true, features = ["use-std"] }
 bullet-sim = { workspace = true, features = ["serial"] }
 bullet-link = { workspace = true, features = ["serial"] }
 proptest.workspace = true
+serialport.workspace = true
 
 [lints]
 workspace = true

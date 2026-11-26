@@ -133,6 +133,16 @@ enum Recv {
     Response(VarHeader, Vec<u8>),
 }
 
+/// Most events kept; older ones are dropped (counted in
+/// [`Client::events_dropped`]) when nobody drains the queue.
+pub const MAX_EVENTS: usize = 1024;
+
+/// How long the link must stay quiet before [`Client::identify`] sends its
+/// request (stale input from an earlier session is discarded first).
+pub const DRAIN_QUIET: Duration = Duration::from_millis(20);
+/// Upper bound on that drain.
+pub const DRAIN_MAX: Duration = Duration::from_millis(500);
+
 /// A connection to one device over one link.
 pub struct Client<L> {
     link: L,
@@ -141,6 +151,7 @@ pub struct Client<L> {
     /// Reused tx/rx buffer, sized to the link MTU.
     buf: Vec<u8>,
     events: VecDeque<Event>,
+    events_dropped: u64,
     /// Timeout for single requests.
     pub timeout: Duration,
 }
@@ -155,8 +166,11 @@ where
             max_message: link.mtu(),
             buf: vec![0; link.mtu()],
             link,
-            seq: 0,
+            // Random start per session: a stale reply left from an earlier
+            // session (same key, small seq) is unlikely to match.
+            seq: random_u8(),
             events: VecDeque::new(),
+            events_dropped: 0,
             timeout: Duration::from_millis(500),
         }
     }
@@ -245,13 +259,13 @@ where
         let (hdr, body) = split(&buf[..n]).map_err(HostError::Encode)?;
         if key_matches(&hdr.key, FaultTopic::TOPIC_KEY) {
             let f = decode(body).map_err(|_| HostError::Decode("Fault"))?;
-            self.events.push_back(Event::Fault(f));
+            self.push_event(Event::Fault(f));
         } else if key_matches(&hdr.key, CreditTopic::TOPIC_KEY) {
             let c = decode(body).map_err(|_| HostError::Decode("Credit"))?;
-            self.events.push_back(Event::Credit(c));
+            self.push_event(Event::Credit(c));
         } else if key_matches(&hdr.key, SensorTopic::TOPIC_KEY) {
             let s = decode(body).map_err(|_| HostError::Decode("SensorBatch"))?;
-            self.events.push_back(Event::Sensor(s));
+            self.push_event(Event::Sensor(s));
         } else {
             return Ok(Recv::Response(hdr, body.to_vec()));
         }
@@ -283,7 +297,7 @@ where
                     return Err(HostError::Wire(e));
                 }
             }
-            self.events.push_back(Event::Response {
+            self.push_event(Event::Response {
                 key: hdr.key,
                 seq: hdr.seq_no,
                 body,
@@ -309,7 +323,7 @@ where
             match self.recv_one(t)? {
                 Recv::Timeout => break,
                 Recv::Topic => {}
-                Recv::Response(hdr, body) => self.events.push_back(Event::Response {
+                Recv::Response(hdr, body) => self.push_event(Event::Response {
                     key: hdr.key,
                     seq: hdr.seq_no,
                     body,
@@ -318,6 +332,41 @@ where
             t = Duration::ZERO;
         }
         Ok(())
+    }
+
+    fn push_event(&mut self, e: Event) {
+        if self.events.len() >= MAX_EVENTS {
+            self.events.pop_front();
+            self.events_dropped += 1;
+        }
+        self.events.push_back(e);
+    }
+
+    /// Events dropped because the queue held [`MAX_EVENTS`].
+    pub fn events_dropped(&self) -> u64 {
+        self.events_dropped
+    }
+
+    /// Discard all input until the link has been quiet for `quiet` (at most
+    /// `max` in total). Removes replies and topics left over from an earlier
+    /// session on the same device.
+    pub fn drain_input(&mut self, quiet: Duration, max: Duration) -> Result<usize, HostError> {
+        let end = Instant::now() + max;
+        let mut n = 0;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(n);
+            }
+            match self
+                .link
+                .recv_timeout(&mut self.buf, quiet.min(left))
+                .map_err(|e| HostError::Link(format!("{e:?}")))?
+            {
+                Some(_) => n += 1,
+                None => return Ok(n),
+            }
+        }
     }
 
     /// Next queued event.
@@ -332,6 +381,12 @@ where
 
     /// Identify and check the schema hash and protocol version.
     pub fn identify(&mut self) -> Result<DeviceInfo, HostError> {
+        self.drain_input(DRAIN_QUIET, DRAIN_MAX)?;
+        self.identify_no_drain()
+    }
+
+    /// [`Client::identify`] without the initial drain.
+    pub(crate) fn identify_no_drain(&mut self) -> Result<DeviceInfo, HostError> {
         let info = self.request::<Identify>(&())?;
         if info.schema_hash != SCHEMA_HASH {
             return Err(HostError::SchemaMismatch {
@@ -381,4 +436,17 @@ pub fn load_schema(dir: &std::path::Path, hash: u64) -> Result<schema_file::Sche
         )));
     }
     Ok(f)
+}
+
+/// A random byte from the std hasher's per-process random keys (no extra
+/// dependency; quality is irrelevant here).
+fn random_u8() -> u8 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    h.finish().to_le_bytes()[0]
 }
