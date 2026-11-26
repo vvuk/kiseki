@@ -49,6 +49,7 @@ config, extensions and API are design only.
 | `docs/host-architecture.md` | host daemon design (DESIGN, NOT IMPLEMENTED) |
 | `docs/config.md` | printer config and macros (DESIGN, NOT IMPLEMENTED) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
+| `docs/prior-art.md` | Prunt and printhor compared with Bullet: approaches, licensing limits, ideas, references |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
 | `fw/README.md` | building and flashing firmware |
 
