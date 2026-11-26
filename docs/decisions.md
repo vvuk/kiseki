@@ -1,0 +1,99 @@
+# Decision log
+
+Entry point for "what has been decided and why". One line per decision;
+`—` means no reason was recorded. Details in the linked doc. Status: DECIDED unless marked PROPOSED or OPEN.
+Status `impl` = implemented in code, `design` = agreed, not implemented.
+Dates: 2026-11-25 where recorded in beans; others predate the repo (design
+discussion before the spike), no exact date.
+
+## Scope and process
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Klipper/Kalico as feature baseline, clean-room (no reading/porting Klipper, Kalico, Marlin, grbl) | — | rule | [overview](overview.md) |
+| Licence MPL-2.0 | — | impl | `Cargo.toml` |
+| Rust for firmware and core host | memory safety, performance (Klipper's Python/C is decaying and unsafe) | impl | [overview](overview.md) |
+| Build structure and capability first; avoid premature optimisation; record optimisation ideas as beans | keep complexity down early | rule | [development](development.md) |
+| File storage, job queue, print history, webcams not core | keep core small; maybe bundled extensions | design | [extensions-and-api](extensions-and-api.md) |
+
+## System split
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Host on small Linux machine; firmware on MCUs; multiple devices per host | — | impl (lib) | [overview](overview.md) |
+| Kinematics and G-code on host | — | design | [host-architecture](host-architecture.md) |
+| One Rust daemon; command time vs print time split at planner, print time Rust-only | Python must not jeopardise timing | design | [host-architecture](host-architecture.md) |
+| Supervisor with typed faults; queued vs immediate methods; buffer horizon | explicit error handling (Klipper weakness) | design | [host-architecture](host-architecture.md) |
+| Host does not reattach to running firmware; firmware resets on host reset | — | design | [protocol](protocol.md) |
+
+## Motion
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Per-motor segments, order <= 3, fixed point, µsteps over motion ticks | compact, exact, cheap to evaluate | impl | [motion](motion.md) |
+| Step generation in firmware; two generators (fixed-rate forward differencing; per-step timing on larger chips); closed loop nice-to-have | fits M0 and bigger chips | forward-diff impl, per-step design | [motion](motion.md) |
+| Position continuous, not sent per segment; bit-exact shared evaluator on host | fewer bytes; host knows position exactly | impl | [motion](motion.md) |
+| Hence: reliable ordered link, seq gap = fault, periodic position-at-tick check, re-anchor after halt | detect any divergence | impl except re-anchor | [protocol](protocol.md) |
+| Canonical position integer; float only inside a step-timing generator | determinism across host/device | impl | [motion](motion.md) |
+| Duration-scaled fractional bits per term (f1/f2/f3 formulas), common Q.55 internal | accuracy for long segments without 128-bit adds (2026-11-25) | impl | [motion](motion.md) |
+| Cubic limited to 2^18 ticks, order <= 2 to 2^24 | i64 terms cannot be accurate beyond | impl | [motion](motion.md) |
+
+## Clocks, queues, faults
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Host owns time, converts per device; clock model required for every device, no fallback (2026-11-25) | streaming liveness needs predicted device time | impl | [protocol](protocol.md) |
+| Cross-device sync target 25 us | placeholder | OPEN value | [overview](overview.md) |
+| Bounded per-motor queue with credit; host releases only motion planned to rest | bounded memory, always stoppable | impl | [protocol](protocol.md) |
+| Underrun = fault that stops the device, even at rest without end flag | moves are synchronised across devices | impl | [protocol](protocol.md) |
+| Explicit end flag on last segment (`motion/end`), end-at-rest tolerance 2^-12 (2026-11-25) | distinguish clean stop from underrun | impl | [protocol](protocol.md) |
+| Halt only stops; separate clear-fault re-arms (2026-11-25) | halt cannot mask a fault | impl | [protocol](protocol.md) |
+| No per-segment Credit message; Credit topic is a wake-up (2026-11-25) | ack already carries credit; bandwidth | impl | [protocol](protocol.md) |
+| Start on idle motor resets seq; start on busy motor = plain `BadStart` (2026-11-25) | restart after halt; no spurious faults | impl | [protocol](protocol.md) |
+| Streamer probes position when a report is overdue; derived stall timeout (2026-11-25) | lost Credit costs one probe, not an underrun | impl | [protocol](protocol.md) |
+| Halts through host; optional idempotent CAN halt broadcast (group + seq) as accelerator (2026-11-25) | speed without a second authority | design | [protocol](protocol.md) |
+| Detailed fault behaviour | — | OPEN | [host-architecture](host-architecture.md) |
+
+## Protocol and links
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| postcard encoding; Rust types in shared no_std crate are the schema | one source of truth, compact | impl | [protocol](protocol.md) |
+| Schema identified by hash; host loads schema file by hash | small chips cannot store the schema | impl | [protocol](protocol.md) |
+| Point-to-point postcard-rpc style per link, no routing layer; ergot held in reserve | routing unneeded for point-to-point | impl | [protocol](protocol.md) |
+| Link trait = reliable ordered datagrams | transport abstraction | impl | [protocol](protocol.md) |
+| CAN as plain transport with own split/reassembly framing (not ISO-TP); native CAN fast path deferred | simple, loss-detecting, fits classic CAN | impl | [protocol](protocol.md) |
+| Per-link message size limits, device reports `max_message` at identify (2026-11-25) | links differ (CAN 255 B, USB larger) | impl | [protocol](protocol.md) |
+| Capability negotiation at identify | heterogeneous devices | impl | [protocol](protocol.md) |
+| USB-CAN bridge boards forward CAN frames; host frames and talks to each device (2026-11-25) | — | design | [protocol](protocol.md) |
+| EtherCAT is a different abstraction (actuator level, CiA 402) | — | OPEN intent | [protocol](protocol.md) |
+
+## Hardware and firmware
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Run on boards people own, incl. classic CAN 1 Mbit/s | community reach | rule | [overview](overview.md) |
+| Smallest targets: STM32F042 sensor-only, STM32F072 for motion | boards people own | unproven (blt-6qce) | [development](development.md) |
+| "Tier" concept dropped for optional per-board `constrained` flag; what it disables undefined | — | decided; `Tier` still in wire types | [board-definition](board-definition.md) |
+| Firmware runtime: Embassy | — | impl (scaffold) | `fw/README.md` |
+| One firmware crate per chip family; board from board file at build | boards differ only in data | impl | `fw/README.md` |
+| First target: Ender 3 + BTT SKR Mini E3 V3.0 (STM32G0B1) over USB; later Sovol SV06 Ace (GD32F425 toolboard + Linux-GPIO mainboard) | hardware on hand | in progress | [development](development.md) |
+| Board definition files: standalone KDL `<id>.board.kdl`, drive host resource names and firmware build | see doc | impl (loader) | [board-definition](board-definition.md) |
+| Where the host gets chip capability data | — | OPEN (blt-epcd) | [board-definition](board-definition.md) |
+
+## Extensions, API, config
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Python extensions in-process, async coroutines on one interpreter thread | — | design | [extensions-and-api](extensions-and-api.md) |
+| Built-ins use extension API where possible, else "core feature" | API stays complete | design | [extensions-and-api](extensions-and-api.md) |
+| Python per-move hooks upstream of planner, batched | keeps Python out of print time | design | [extensions-and-api](extensions-and-api.md) |
+| Native Rust extensions = crates in a custom host build; WASM deferred | — | design | [extensions-and-api](extensions-and-api.md) |
+| Python required on host; Python-free build for core testing | — | design | [extensions-and-api](extensions-and-api.md) |
+| Core API (Python + Rust) under a separately declared front-end API; every G-code has a core method | — | design | [extensions-and-api](extensions-and-api.md) |
+| Front-end API is a clean break from Moonraker (shim possible later) | — | design | [extensions-and-api](extensions-and-api.md) |
+| Front-end wire format | — | OPEN | [extensions-and-api](extensions-and-api.md) |
+| Config in KDL with includes and conditionals; host never rewrites user files; overlays with recorded base values and provenance | user files stay the user's | design | [config](config.md) |
+| One expression language (minijinja) for config conditions and macros | — | PROPOSED | [config](config.md) |
+| Python macros and Jinja-style G-code macros; no Klipper macro/printer.cfg compatibility | clean break | design | [config](config.md) |
+| Performance targets | — | OPEN | [host-architecture](host-architecture.md) |

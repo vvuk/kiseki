@@ -1,0 +1,89 @@
+# Development
+
+## Checks
+
+Host workspace (repo root; `fw/` is a separate workspace and not included):
+
+```sh
+cargo test --workspace                     # all tests; vcan tests skip if vcan0 absent
+cargo clippy --workspace --all-targets
+cargo fmt --check
+cargo build --release --target thumbv6m-none-eabi \
+    -p bullet-proto -p bullet-motion-eval -p bullet-link -p bullet-fw-core   # device crates stay no_std
+cargo test -p bullet-host --test e2e -- --nocapture   # end-to-end, prints measurements
+```
+
+Firmware (`fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`):
+
+```sh
+cd fw && cargo build --release     # default board: SKR Mini E3 V3.0
+```
+
+See `fw/README.md` for board selection (`BULLET_BOARD`), chip features and
+flashing (probe-rs or SD card).
+
+SocketCAN tests (optional):
+
+```sh
+sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0
+cargo test -p bullet-link --features socketcan
+```
+
+## Test layout
+
+| where | what |
+|---|---|
+| `crates/bullet-motion-eval/src/lib.rs`, `tests/prop.rs` | evaluator unit + property tests (sample loop == closed form, error bounds) |
+| `crates/bullet-proto/src/lib.rs` | key uniqueness, size bounds (`max_messages_fit`), hash stability |
+| `crates/bullet-link/src/can.rs`, `tests/can_prop.rs`, `tests/socketcan_vcan.rs` | CAN framing incl. loss/duplicate property tests; vcan |
+| `crates/bullet-fw-core/src/tests.rs` | device logic: streams, seq, faults, credit, pins |
+| `crates/bullet-host/tests/e2e.rs` | host + simulated device over in-memory CAN with fault injection: end_to_end, lost credits, >2^31-tick streams, stalls, schema mismatch, wire sizes |
+| `crates/bullet-board/src/tests.rs` | board file loader |
+
+The simulator (`crates/bullet-sim`) runs `bullet-fw-core` on a thread with a
+deliberately drifting clock (default 75 ppm); tests may slow simulated time
+(`time_scale`) to tolerate loaded machines.
+
+## Lints policy
+
+Workspace `Cargo.toml`: `unsafe_code = forbid`, `missing_docs = warn`,
+`unused_must_use = deny`; clippy `unwrap_used`, `expect_used`, `panic` warn
+(allowed in tests). Device crates (`bullet-motion-eval`, `bullet-fw-core`,
+`bullet-link::can`) additionally warn on `indexing_slicing` and
+`arithmetic_side_effects`: no panics on any input; errors are typed replies
+or faults. Device crates are no_std, no alloc. Release profile: opt-level
+"s", LTO, 1 codegen unit.
+
+## How work is done
+
+- Tracking: `beans` (`.beans/`). Run `beans prime` first. Every piece of
+  real work has a bean; completed beans hold a `## Summary of Changes`, which
+  is the history of why code looks as it does. `beans list`, `beans show <id>`.
+- Version control: `jj` only, never `git`. Commit after each finished large
+  task; commit only your own paths when others work in the same working copy
+  (`jj commit <paths> -m ...`).
+- Larger changes: one agent builds, a separate agent independently verifies
+  (re-runs checks, re-derives numbers, reviews against the docs).
+- Code is the truth; when docs and code disagree, fix the doc or open a bean.
+- Clean-room: never read or port Klipper, Kalico, Marlin or grbl code.
+- No personal names or emails in files.
+- Build structure and capability first; put optimisation ideas in beans.
+
+## Hardware on hand
+
+- Ender 3 with BTT SKR Mini E3 V3.0 (STM32G0B1), first target, over USB.
+- Sovol SV06 Ace (GD32F425 toolboard + Linux-GPIO mainboard), later.
+- Debug probe, logic analyser, spare USB and CAN boards.
+- Board files in `boards/`: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`.
+
+## Open follow-ups (beans)
+
+| bean | topic |
+|---|---|
+| blt-ekw6 | SKR Mini E3 V3.0 firmware on Embassy (scaffold blt-s6xx in progress; USB + Identify blt-afx2; clock sync blt-wqu8; motion tick in timer IRQ blt-dram; stepper blt-2twi; pin toggles on logic analyser blt-8ygf) |
+| blt-njl3 | CAN on real hardware (blt-1x5e, blt-jwrg; F042/F072 size proof blt-6qce) |
+| blt-32c6 | measure device sizes on thumbv6m |
+| blt-epcd | chip database (pin AFs, ADC, RAM size) |
+| blt-kfxp | remove duplicate heapless / atomic-polyfill from postcard-rpc |
+
+Check `beans list` for the current state; this table is a snapshot.

@@ -8,3 +8,73 @@ additional work is needed.
 You do not need to use `beans` to track exploratory work or exploratory discussions. Only use beans to track
 actual work, either current or future. The result of an exploration may be to create a bean to track that future
 work, but the exploration itself does not need to be tracked.
+
+## What Bullet is
+
+A new 3D-printer firmware + host control stack in Rust, with Klipper/Kalico as
+the feature baseline. A host daemon on a small Linux machine does G-code,
+kinematics and planning; microcontroller devices (Embassy firmware) execute
+per-motor polynomial segments, pin schedules and sensors over a
+transport-abstract protocol (USB, CAN, later others). Status: hardware-free
+spike done (protocol, CAN framing, simulated device, bit-exact streaming);
+first hardware bring-up (SKR Mini E3 V3.0 over USB) starting. The host daemon,
+config, extensions and API are design only.
+
+## Repo map
+
+| path | contents |
+|---|---|
+| `crates/bullet-proto` | no_std wire types = the schema; endpoints/topics, `SCHEMA_HASH`, codec; `bullet-schema-dump` bin |
+| `crates/bullet-motion-eval` | no_std canonical integer segment evaluator shared by host and device |
+| `crates/bullet-link` | `Link` trait, CAN framing codec, in-memory links, SocketCAN I/O |
+| `crates/bullet-fw-core` | no_std, no alloc, HAL-independent device logic |
+| `crates/bullet-sim` | fw-core on a thread with a drifting simulated clock; `bullet-sim` bin |
+| `crates/bullet-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls |
+| `crates/bullet-board` | board definition file loader (KDL) |
+| `crates/bullet-cli` | `bullet-cli` debug tool (simulated device in-process by default) |
+| `fw/` | separate Cargo workspace for device firmware (Embassy, one crate per chip family); `fw/README.md` |
+| `boards/` | board definition files `<id>.board.kdl` |
+| `docs/` | agent-facing source of truth for design and decisions |
+| `.beans/` | work tracking (beans); completed beans carry change summaries |
+
+## Docs index
+
+| doc | answers |
+|---|---|
+| `docs/overview.md` | goals, motivation, host/firmware split, timing domains, glossary |
+| `docs/decisions.md` | **every key decision with reason and status; start here** |
+| `docs/protocol.md` | wire protocol as implemented: header, endpoints, schema hash, link, CAN framing, streams, credit, faults, sizes |
+| `docs/motion.md` | segment format, fixed point, limits, error bounds, bit-exactness rule |
+| `docs/board-definition.md` | board definition file format and how host and firmware build use it |
+| `docs/host-architecture.md` | host daemon design (DESIGN, NOT IMPLEMENTED) |
+| `docs/config.md` | printer config and macros (DESIGN, NOT IMPLEMENTED) |
+| `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
+| `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
+| `fw/README.md` | building and flashing firmware |
+
+## Working rules
+
+- Clean-room: never read or port Klipper, Kalico, Marlin or grbl code.
+- Licence MPL-2.0. No personal names or emails in files.
+- The code is the truth. If a doc disagrees with code, fix the doc or open a bean.
+  Record new decisions in `docs/decisions.md` (plus the detailed doc); mark
+  undecided items OPEN and unconfirmed ones PROPOSED.
+- Device crates are no_std, no alloc, no panics on any input; `unsafe` is forbidden.
+- Wire or evaluator changes change `SCHEMA_HASH` or need a `PROTOCOL_VERSION`
+  bump; host and device evaluators must stay bit-exact.
+- Build structure and capability first; record optimisation ideas as beans.
+- When other agents share the working copy, commit only your own paths:
+  `jj commit <paths> -m "..."`.
+
+## Checks
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt --check
+cargo build --release --target thumbv6m-none-eabi \
+    -p bullet-proto -p bullet-motion-eval -p bullet-link -p bullet-fw-core
+(cd fw && cargo build --release)
+```
+
+Details and optional SocketCAN tests: `docs/development.md`.
