@@ -29,8 +29,11 @@
 //! the board facts as this crate version understands them.
 #![forbid(unsafe_code)]
 
+pub mod device;
 pub mod model;
 mod parse;
+
+pub use device::{Device, DeviceChoices, parse_jumper_setting};
 
 use model::*;
 use parse::{Ctx, Item, Top};
@@ -708,6 +711,8 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
     let mut add = |pin: &Pin, who: String, orig: Origin| {
         users.entry(pin.clone()).or_default().push((who, orig));
     };
+    // Links may overlap each other: an image is built with exactly one.
+    let is_link = |w: &str| w.starts_with("link `");
     if let Some(s) = &b.mcu.swd {
         add(&s.swdio, "mcu swdio".into(), o("mcu", ""));
         add(&s.swclk, "mcu swclk".into(), o("mcu", ""));
@@ -780,7 +785,8 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
         }
     }
     for (pin, us) in users {
-        if us.len() > 1 && !declared.contains(&pin) {
+        let all_links = us.iter().all(|(w, _)| is_link(w));
+        if us.len() > 1 && !all_links && !declared.contains(&pin) {
             let names: Vec<&str> = us.iter().map(|(w, _)| w.as_str()).collect();
             err(
                 us[1].1.clone(),

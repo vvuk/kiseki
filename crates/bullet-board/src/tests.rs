@@ -480,3 +480,78 @@ board {
     renamed.id = "derived".into();
     assert_eq!(derived.hash(), renamed.hash());
 }
+
+// ------------------------------------------------------------------ device instance
+
+const TWO_LINKS: &str = "link \"can\" { can \"FDCAN1\" rx=\"PA11\" tx=\"PA12\"; }\n";
+
+#[test]
+fn links_may_share_pins() {
+    let b = load_text(&format!("{MINI}{TWO_LINKS}")).unwrap();
+    // Link vs. non-link overlap is still an error.
+    let bad = format!("{MINI}output \"O\" pin=\"PA11\"\n");
+    assert!(has(
+        &errors(&bad),
+        "MCU pin PA11 is used by link `usb` dm and O"
+    ));
+    let usb = b.resolve(&DeviceChoices::default()).unwrap();
+    assert_eq!(usb.link.name, "usb");
+    assert!(usb.reserved_pins.contains(&Pin::parse("PA11").unwrap()));
+    let can = b
+        .resolve(&DeviceChoices {
+            link: Some("can".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(can.link.name, "can");
+    assert!(can.reserved_pins.contains(&Pin::parse("PC0").unwrap()));
+    assert!(!can.reserved_pins.contains(&Pin::parse("PA9").unwrap())); // header only
+}
+
+#[test]
+fn device_choices() {
+    let b = load_text(&format!("{MINI}{TWO_LINKS}")).unwrap();
+    let mut c = DeviceChoices {
+        link: Some("tft".into()),
+        ..Default::default()
+    };
+    assert!(b.resolve(&c).unwrap_err().contains("no link `tft`"));
+    c.link = None;
+    c.bootloader = Some(model::Bootloader::None);
+    c.flash_kib = Some(256);
+    let d = b.resolve(&c).unwrap();
+    assert_eq!((d.mcu.app_offset(), d.mcu.flash_kib), (0, 256));
+    c.bootloader = Some(model::Bootloader::Kind {
+        kind: "can".into(),
+        offset: 0x40000,
+    });
+    assert!(b.resolve(&c).unwrap_err().contains("not below"));
+    c.bootloader = None;
+    c.jumpers.insert("X-DIAG".into(), false);
+    assert!(!b.resolve(&c).unwrap().jumpers["X-DIAG"]);
+    c.jumpers.insert("NOPE".into(), true);
+    assert!(b.resolve(&c).unwrap_err().contains("no jumper `NOPE`"));
+}
+
+#[test]
+fn jumper_shorthand() {
+    assert_eq!(
+        parse_jumper_setting("jumper \"X-DIAG\" on").unwrap(),
+        ("X-DIAG".into(), true)
+    );
+    assert_eq!(
+        parse_jumper_setting("jumper \"X-DIAG\" off").unwrap(),
+        ("X-DIAG".into(), false)
+    );
+    assert_eq!(
+        parse_jumper_setting("jumper \"X-DIAG\" fitted=#true").unwrap(),
+        ("X-DIAG".into(), true)
+    );
+    assert!(
+        parse_jumper_setting("jumper \"X-DIAG\" on fitted=#false")
+            .unwrap_err()
+            .contains("not both")
+    );
+    assert!(parse_jumper_setting("jumper \"X-DIAG\" maybe").is_err());
+    assert!(parse_jumper_setting("jumper \"X-DIAG\"").is_err());
+}

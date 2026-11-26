@@ -61,8 +61,8 @@ devices execute. This workspace is the hardware-free protocol spike.
   frame. `cargo test -p bullet-host --test e2e wire_size_realistic --
   --nocapture` prints these.
 
-A `fw/` directory for board crates (first: SKR Mini E3 V3.0, Embassy, USB)
-will sit beside `crates/` later.
+Device firmware lives in `fw/`, a separate Cargo workspace (Embassy; first
+board: SKR Mini E3 V3.0). See `fw/README.md` for building and flashing.
 
 ## Running
 

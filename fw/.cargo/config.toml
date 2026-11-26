@@ -1,0 +1,11 @@
+[build]
+target = "thumbv6m-none-eabi"
+
+[target.thumbv6m-none-eabi]
+# `cargo run --release` flashes over a debug probe and streams defmt logs.
+# The chip name only selects the flash algorithm; STM32G0B1RE also works for
+# writing an RC part as long as the image fits (the build checks flash-kib).
+runner = "probe-rs run --chip STM32G0B1RE"
+
+[env]
+DEFMT_LOG = "info"

@@ -1,0 +1,30 @@
+[package]
+name = "bullet-fw-stm32"
+description = "Bullet device firmware for STM32 boards (Embassy)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Exactly one chip feature. It must match the board file's `mcu` (checked by
+# build.rs); Cargo cannot derive features from the board file.
+default = ["stm32g0b1re"]
+stm32g0b1re = ["embassy-stm32/stm32g0b1re"]
+stm32g0b1rc = ["embassy-stm32/stm32g0b1rc"]
+
+[dependencies]
+embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "time-driver-tim3"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-1_000_000"] }
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = { version = "0.7.5", features = ["set-vtor", "set-sp"] }
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+# Not used yet; linked so that it keeps compiling for the target.
+bullet-fw-core = { path = "../../crates/bullet-fw-core" }
+
+[build-dependencies]
+bullet-board = { path = "../../crates/bullet-board" }

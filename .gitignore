@@ -1,3 +1,4 @@
 /target
+/fw/target
 **/*.rs.bk
 /schema-out/

@@ -93,7 +93,7 @@ board's resources as `<device>:<resource>`, or to a sub-part as
 ```kdl
 device "main" board="btt-skr-mini-e3-v3.0" {
     link "usb" serial="2E0019000F5053..."   // which physical board this is
-    jumper "X-DIAG" fitted=#false
+    jumper "X-DIAG" off              // shorthand for fitted=#false
 }
 device "tool" board="btt-ebb36-v1.2" {
     link "can" node-id=0x10
@@ -308,6 +308,36 @@ printer config follow the same rules.
   revision ... }`). In a derived file it replaces the base's `board` node whole,
   like any other node, so a derived board always states its own name and revision.
 * `based-on` appears at most once, before any other node except `format-version`.
+
+## Choosing a link
+
+Decided 2026-11-25.
+
+* **The board lists every link it can offer.** Links may share pins with each
+  other (USB and CAN both on PA11/PA12, with no jumper), because a firmware image
+  is built with exactly one of them.
+* **The device instance in the printer config picks one**: `link "can"
+  node-id=0x10` or `link "usb" serial="..."`. With no `link` given, the first
+  one listed in the board file is used.
+* **The firmware build is per device instance.** It reads the board file plus that
+  instance's choices (link, and any `bootloader` or `flash-kib` override) and builds
+  only the chosen link.
+* **The device reports its link** in identify, along with the board hash, so the
+  host can tell when an image was built for a different link than the config says.
+* **Pin conflicts are checked against the chosen link.** Pins of links that were
+  not chosen are free, and can be used through the raw-pin escape. The board file
+  on its own is checked with link-to-link overlaps allowed and every other
+  overlap an error. `bullet-board` implements this as
+  `Board::resolve(&DeviceChoices { link, bootloader, flash_kib, jumpers })`,
+  which returns the overridden MCU, the chosen link and the reserved-pin set
+  (non-chosen links' pins are left out). The firmware scaffold takes these
+  choices from `BULLET_LINK`, `BULLET_BOOTLOADER` and `BULLET_FLASH_KIB` (see
+  `fw/README.md`) until the printer config is parsed.
+
+## Jumper shorthand
+
+In a device instance, `jumper "X-DIAG" on` and `jumper "X-DIAG" off` are shorthand
+for `fitted=#true` and `fitted=#false`. Giving both forms on one node is an error.
 
 ## Open questions
 
