@@ -44,7 +44,7 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// Default key width used by both sides when *sending*.
 pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
@@ -293,6 +293,11 @@ pub enum EnqueueError {
     /// stream until that arming is disarmed ([`GroupDisarmEp`]). Guards
     /// against a stream start that arrives after the trigger.
     GroupStopped,
+    /// The motor is in a stop group that cannot stop it yet: a group with a
+    /// keepalive that has not received its first [`GroupAliveTopic`], or a
+    /// group without keepalive whose trigger is not armed on this device.
+    /// Stream starts are refused until then.
+    GroupNotArmed,
 }
 
 /// Credit wake-up (device -> host topic). Not sent per segment: the
@@ -453,6 +458,14 @@ pub enum GroupError {
     NoSlot,
     /// The condition already holds at arm time; nothing was armed.
     AlreadyTriggered,
+    /// The group id is held by another arming (other seq); disarm it first.
+    GroupBusy,
+    /// A motor has a stream running or queued; join idle motors only.
+    MotorBusy,
+    /// A tick parameter is out of range: at or above 2^31 (unrepresentable
+    /// under wrapping tick arithmetic), or an alive interval below 1 ms of
+    /// device ticks (would flood the link).
+    BadParameter,
     /// Device is faulted.
     Faulted,
 }
@@ -466,6 +479,9 @@ pub enum StopCause {
     StopMessage,
     /// The keepalive timed out (a fault is raised too).
     KeepaliveLost,
+    /// Disarmed while member motors still had motion ([`GroupDisarmEp`]
+    /// stops them; reported only in [`DisarmAck`]).
+    Disarm,
 }
 
 /// Trigger fired (device -> host, [`TriggeredTopic`]).
@@ -596,7 +612,7 @@ endpoints! {
     | Position        | GetPosition    | PositionResult | "bullet/motion/pos"  |
     | HaltEp          | Halt           | HaltAck                              | "bullet/halt"        |
     | ClearFaultEp    | ClearFault     | ClearFaultAck                        | "bullet/fault/clear" |
-    | GroupJoinEp     | GroupJoin      | JoinResult                           | "bullet/group/join"  |
+    | GroupJoinEp     | GroupJoin      | JoinResult                           | "bullet/group/member"  |
     | TriggerArmEp    | TriggerArm     | ArmResult                            | "bullet/trigger/arm" |
     | GroupDisarmEp   | GroupRef       | DisarmAck                            | "bullet/group/disarm" |
 }

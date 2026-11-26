@@ -84,6 +84,46 @@ impl Default for Keepalive {
     }
 }
 
+/// When a device's clock model is good enough for a triggered move.
+/// PROPOSED defaults: re-sync when the newest sample is older than 1 s or
+/// the estimated uncertainty is above 100 µs; give up (error) if 3 re-syncs
+/// of 8 samples do not get it under the bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockPolicy {
+    /// Re-sync when the newest clock sample is older.
+    pub max_age: Duration,
+    /// Re-sync (then refuse) above this uncertainty (host time).
+    pub max_uncertainty: Duration,
+    /// Samples per re-sync.
+    pub resync_samples: usize,
+    /// Re-sync attempts before [`HostError::ClockQuality`].
+    pub attempts: usize,
+}
+
+impl Default for ClockPolicy {
+    fn default() -> Self {
+        Self {
+            max_age: Duration::from_secs(1),
+            max_uncertainty: Duration::from_micros(100),
+            resync_samples: 8,
+            attempts: 3,
+        }
+    }
+}
+
+impl Keepalive {
+    /// Check the parameters: both nonzero, timeout longer than the interval.
+    pub fn validate(&self) -> Result<(), HostError> {
+        if self.interval.is_zero() || self.timeout.is_zero() || self.timeout <= self.interval {
+            return Err(HostError::Invalid(format!(
+                "keepalive interval {:?} / timeout {:?}: need 0 < interval < timeout",
+                self.interval, self.timeout
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// One motor's part of the move.
 #[derive(Debug, Clone)]
 pub struct MotorMove {
@@ -121,6 +161,8 @@ pub struct TriggeredMove {
     /// How long to wait after the planned end for a late trigger or stop
     /// report before disarming.
     pub settle: Duration,
+    /// Clock model requirements.
+    pub clock: ClockPolicy,
 }
 
 impl TriggeredMove {
@@ -133,12 +175,13 @@ impl TriggeredMove {
             keepalive: Keepalive::default(),
             lead: Duration::from_millis(100),
             settle: Duration::from_millis(50),
+            clock: ClockPolicy::default(),
         }
     }
 }
 
 /// How the move ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     /// The trigger fired; motors stopped.
     Triggered,
@@ -146,9 +189,14 @@ pub enum Outcome {
     NotTriggered,
     /// The condition held at arm time; nothing moved.
     AlreadyTriggered,
-    /// A device faulted (for example [`FaultCode::KeepaliveLost`]). The
-    /// fault stays latched on the device.
+    /// A device faulted (for example [`FaultCode::KeepaliveLost`]).
+    /// The fault stays latched on the device.
     Fault(Fault),
+    /// The trigger fired but these motor devices recorded no stop for the
+    /// arming (their motors were then stopped by the disarm, if moving).
+    /// Not a clean trigger: the reference is still computed, but the stop
+    /// path failed.
+    StopUnconfirmed(Vec<usize>),
 }
 
 /// Per-motor result.
@@ -176,6 +224,11 @@ pub struct MotorResult {
     pub final_stream_ticks: u32,
     /// `final_position - at_trigger`.
     pub overshoot: Option<i128>,
+    /// Uncertainty of `at_trigger` in microsteps: the clock uncertainty of
+    /// the trigger instant (see [`TriggeredReport::reference_uncertainty`])
+    /// times this motor's speed at that instant. Excludes the sampling
+    /// quantisation (one motion tick of travel on each device).
+    pub at_trigger_uncertainty: Option<f64>,
 }
 
 /// Per motor-device stop.
@@ -205,6 +258,12 @@ pub struct TriggeredReport {
     pub stops: Vec<DeviceStop>,
     /// Devices that did not answer the disarm.
     pub unreachable: Vec<usize>,
+    /// Uncertainty of the trigger instant as mapped to the motor devices:
+    /// sum of the sensor's and the worst motor device's clock uncertainty
+    /// at that instant (zero when all motors are on the sensor device).
+    /// Does not include a constant link-delay asymmetry, which no
+    /// round-trip estimate can see.
+    pub reference_uncertainty: Option<Duration>,
 }
 
 impl TriggeredReport {
@@ -294,15 +353,25 @@ where
     if !involved.contains(&sensor) {
         involved.push(sensor);
     }
-    let res = arm_and_move(mv, devs, hub, &mut members, &motor_devs, &remote);
-    // Disarm whatever the outcome; the acks are authoritative.
-    let mut acks = Vec::new();
-    for &d in &involved {
-        acks.push((d, devs[d].client.request::<GroupDisarmEp>(&mv.group)));
+    if !remote.is_empty() {
+        mv.keepalive.validate()?;
     }
-    if let Some(h) = hub {
-        h.remove(mv.group);
+    ensure_clocks(mv, devs, &involved)?;
+    let mut guard = Guard {
+        devs,
+        group: mv.group,
+        motor_devs: motor_devs.clone(),
+        involved: involved.clone(),
+        hub,
+        armed: true,
+    };
+    let res = arm_and_move(mv, guard.devs, hub, &mut members, &motor_devs, &remote);
+    if res.is_err() {
+        // Never leave a started move running: stop before disarming.
+        guard.stop_members();
     }
+    let acks = guard.disarm();
+    let devs = &mut *guard.devs;
     let wait = res?;
     // A device that does not answer the disarm (it vanished) is reported;
     // the motor devices' own state decides the outcome.
@@ -323,6 +392,7 @@ where
             motors,
             stops: Vec::new(),
             unreachable,
+            reference_uncertainty: None,
         });
     }
     let trigger_tick = acked
@@ -344,6 +414,17 @@ where
             Some(devs[d].clock.tick_at_f64(trig_host?))
         }
     };
+    let reference_uncertainty = trig_host.map(|at| {
+        if remote.is_empty() {
+            return Duration::ZERO;
+        }
+        let worst = remote
+            .iter()
+            .map(|&d| devs[d].clock.uncertainty(at))
+            .max()
+            .unwrap_or(Duration::ZERO);
+        devs[sensor].clock.uncertainty(at).saturating_add(worst)
+    });
     let mut stops = Vec::new();
     for (d, a) in &acked {
         let Some((tick, cause)) = a.stopped else {
@@ -362,8 +443,12 @@ where
     }
     let conv: Vec<Option<f64>> = members.iter().map(|m| to_device(m.device, devs)).collect();
     let mut motors = read_back(devs, &members, Some(&conv))?;
-    for r in &mut motors {
+    for (r, m) in motors.iter_mut().zip(&members) {
         r.overshoot = r.at_trigger.map(|p| r.final_position - p);
+        r.at_trigger_uncertainty = reference_uncertainty.and_then(|u| {
+            let speed = speed_at(m, r.trigger_tick?, &devs[m.device])?;
+            Some(u.as_secs_f64() * speed)
+        });
     }
     let fault = wait.fault.or_else(|| {
         // A keepalive loss seen only in the disarm ack (fault event lost).
@@ -378,8 +463,20 @@ where
                 detail: u32::from(mv.group.seq),
             })
     });
+    // Every motor device must have stopped the group by a real stop (not by
+    // the disarm) once the trigger fired.
+    let unconfirmed: Vec<usize> = motor_devs
+        .iter()
+        .copied()
+        .filter(|d| {
+            !stops
+                .iter()
+                .any(|s| s.device == *d && s.cause != StopCause::Disarm)
+        })
+        .collect();
     let outcome = match (fault, trigger_tick) {
         (Some(f), _) => Outcome::Fault(f),
+        (None, Some(_)) if !unconfirmed.is_empty() => Outcome::StopUnconfirmed(unconfirmed),
         (None, Some(_)) => Outcome::Triggered,
         (None, None) => Outcome::NotTriggered,
     };
@@ -389,7 +486,109 @@ where
         motors,
         stops,
         unreachable,
+        reference_uncertainty,
     })
+}
+
+/// Speed of member `m` at extended device tick `t`, microsteps per second.
+fn speed_at<L>(m: &Member, t: f64, d: &Device<L>) -> Option<f64> {
+    let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
+    let start = d.clock.extend_near(m.start_tick, Instant::now()) as f64;
+    if t < start {
+        return Some(0.0);
+    }
+    let n = ((t - start) / mt).floor() as u64;
+    let a = m.mirror.position_at(n.min(m.mirror.total_ticks()))?;
+    let b = m.mirror.position_at((n + 1).min(m.mirror.total_ticks()))?;
+    let per_tick = (b - a) as f64 / bullet_motion_eval::ONE as f64;
+    Some(per_tick.abs() * d.clock.rate.max(1.0) / mt)
+}
+
+/// Re-sync clock models that are too old or too poor; refuse if they stay
+/// poor.
+fn ensure_clocks<L: BlockingLink>(
+    mv: &TriggeredMove,
+    devs: &mut [Device<L>],
+    involved: &[usize],
+) -> Result<(), HostError>
+where
+    L::Error: std::fmt::Debug,
+{
+    let p = mv.clock;
+    for &d in involved {
+        let mut tries = 0;
+        loop {
+            let now = Instant::now();
+            let c = &devs[d].clock;
+            let u = c.uncertainty(now);
+            if c.age(now) <= p.max_age && u <= p.max_uncertainty {
+                break;
+            }
+            if tries >= p.attempts {
+                return Err(HostError::ClockQuality {
+                    device: d,
+                    uncertainty: u,
+                });
+            }
+            tries += 1;
+            devs[d].sync_clock(p.resync_samples.max(2), Duration::from_millis(2))?;
+        }
+    }
+    Ok(())
+}
+
+/// Stops and disarms the group on every involved device when `run` leaves
+/// early (error or panic). The normal path disarms explicitly.
+struct Guard<'a, L: BlockingLink>
+where
+    L::Error: std::fmt::Debug,
+{
+    devs: &'a mut [Device<L>],
+    group: GroupRef,
+    motor_devs: Vec<usize>,
+    involved: Vec<usize>,
+    hub: Option<&'a Hub>,
+    armed: bool,
+}
+
+impl<L: BlockingLink> Guard<'_, L>
+where
+    L::Error: std::fmt::Debug,
+{
+    /// Best-effort relayed stop to every motor device.
+    fn stop_members(&mut self) {
+        for &d in &self.motor_devs {
+            let _ = self.devs[d]
+                .client
+                .send_topic::<GroupStopTopic>(&self.group);
+        }
+    }
+
+    /// Disarm every involved device (a device-side disarm also stops member
+    /// motors that still move) and remove the route.
+    fn disarm(&mut self) -> Vec<(usize, Result<DisarmAck, HostError>)> {
+        self.armed = false;
+        let mut acks = Vec::new();
+        for &d in &self.involved {
+            acks.push((d, self.devs[d].client.request::<GroupDisarmEp>(&self.group)));
+        }
+        if let Some(h) = self.hub {
+            h.remove(self.group);
+        }
+        acks
+    }
+}
+
+impl<L: BlockingLink> Drop for Guard<'_, L>
+where
+    L::Error: std::fmt::Debug,
+{
+    fn drop(&mut self) {
+        if self.armed {
+            self.stop_members();
+            let _ = self.disarm();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -467,6 +666,23 @@ where
         }
         Err(e) => return Err(HostError::Group(e)),
     }
+    // 3b. A remote motor device refuses stream starts until its first
+    // keepalive; the relay forwards it on the same link before our start.
+    if let Some(h) = hub
+        && !remote.is_empty()
+    {
+        let until = Instant::now() + mv.keepalive.timeout.max(Duration::from_millis(20)) * 4;
+        loop {
+            let st = h.route_status(mv.group);
+            if st.is_some_and(|s| s.alive_forwarded > 0 || s.fired.is_some()) {
+                break;
+            }
+            if Instant::now() >= until {
+                return Err(HostError::Timeout("first relayed keepalive"));
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
     // 4. Queue the whole move on every member, same host start instant.
     let start_at = Instant::now() + mv.lead;
     let mut end_at = start_at;
@@ -487,7 +703,7 @@ where
             end: rest.is_empty(),
             segment: *first,
         })?;
-        if !queued(r)? {
+        if !queued(r, &d.client, mv.group)? {
             continue;
         }
         for (i, w) in rest.iter().enumerate() {
@@ -501,7 +717,7 @@ where
             } else {
                 d.client.request::<Enqueue>(&body)?
             };
-            if !queued(r)? {
+            if !queued(r, &d.client, mv.group)? {
                 break;
             }
         }
@@ -558,12 +774,26 @@ where
     Ok(w)
 }
 
-/// Whether a queue request was accepted. A stop that came first (the group
-/// stopped before this segment arrived) ends the queuing for that motor.
-fn queued(r: EnqueueResult) -> Result<bool, HostError> {
+/// Whether a queue request was accepted. `GroupStopped` ends the queuing
+/// for that motor only if the device did report the stop of this arming
+/// (its `group/ended` precedes the reply on the link); anything else,
+/// including `BadStart` (a busy motor), is an error.
+fn queued<L: BlockingLink>(
+    r: EnqueueResult,
+    c: &Client<L>,
+    group: GroupRef,
+) -> Result<bool, HostError>
+where
+    L::Error: std::fmt::Debug,
+{
     match r {
         Ok(_) => Ok(true),
-        Err(EnqueueError::GroupStopped | EnqueueError::BadStart) => Ok(false),
+        Err(EnqueueError::GroupStopped)
+            if c.peek_events()
+                .any(|e| matches!(e, Event::GroupStopped(s) if s.group == group)) =>
+        {
+            Ok(false)
+        }
         Err(e) => Err(HostError::Enqueue(e)),
     }
 }
@@ -618,6 +848,7 @@ where
             final_position: p.position,
             final_stream_ticks: p.stream_ticks,
             overshoot: None,
+            at_trigger_uncertainty: None,
         });
     }
     Ok(out)

@@ -90,7 +90,7 @@ fn dev() -> Dev {
         Config {
             board_hash: 0,
             link: LinkKind::Virtual,
-            tick_rate_hz: 1_000_000,
+            tick_rate_hz: 10_000, // 1 ms = 10 ticks: smallest alive interval
             motion_tick_ticks: MT,
             max_segment_order: 3,
             max_message: BUF as u16,
@@ -145,6 +145,22 @@ fn arm(d: &mut Dev, g: GroupRef, input: u8, min_ticks: u32, alive: u32) -> ArmRe
 
 fn disarm(d: &mut Dev, g: GroupRef) -> DisarmAck {
     reply(d, GroupDisarmEp::REQ_KEY, GroupDisarmEp::RESP_KEY, &g)
+}
+
+fn start_req(motor: u8, start: Tick) -> StreamStart {
+    let w = bullet_motion_eval::Segment::from_internal(1000, ONE, 0, 0);
+    StreamStart {
+        motor,
+        seq: 0,
+        start,
+        end: false,
+        segment: WireSegment {
+            duration: 1000,
+            d1: w.d1,
+            d2: 0,
+            d3: 0,
+        },
+    }
 }
 
 /// Start a long 1 µstep/tick stream on `motor` at `start`.
@@ -283,23 +299,20 @@ fn join_validation_and_slots() {
     join(&mut d, g2, 0b010, 0).unwrap();
     let g3 = GroupRef { group: 3, seq: 0 };
     assert_eq!(join(&mut d, g3, 0b100, 0), Err(GroupError::NoSlot));
-    // A new seq for group 1 replaces the old arming.
+    // Another seq on an armed group id is refused, not silently replaced.
     let g1b = GroupRef { group: 1, seq: 8 };
+    assert_eq!(join(&mut d, g1b, 0b100, 0), Err(GroupError::GroupBusy));
+    assert_eq!(arm(&mut d, g1b, 0, 0, 0), Err(GroupError::GroupBusy));
+    disarm(&mut d, G);
     join(&mut d, g1b, 0b100, 0).unwrap();
-    assert_eq!(
-        disarm(&mut d, G),
-        DisarmAck {
-            triggered: None,
-            stopped: None
-        }
-    );
 }
 
 #[test]
 fn relayed_stop_is_idempotent_and_ignores_stale_seq() {
     let mut d = dev();
     let mut o = Out::default();
-    join(&mut d, G, 0b001, 0).unwrap();
+    join(&mut d, G, 0b001, 1000).unwrap();
+    send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
     stream(&mut d, 0, 1000);
     advance(&mut d, &mut o, 1100);
     // Stale seq and unknown group: ignored.
@@ -340,6 +353,7 @@ fn relayed_stop_is_idempotent_and_ignores_stale_seq() {
         disarm(&mut d, G).stopped,
         Some((1100, StopCause::StopMessage))
     );
+    o.0.clear();
     stream(&mut d, 0, 1200);
     send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
     assert!(pos(&d, 0).moving);
@@ -360,6 +374,12 @@ fn keepalive_expiry_stops_group_and_faults() {
     let mut d = dev();
     let mut o = Out::default();
     join(&mut d, G, 0b001, 100).unwrap();
+    // No stream before the first keepalive, and no deadline running.
+    let s = start_req(0, 1000);
+    let r: EnqueueResult = reply(&mut d, StartStream::REQ_KEY, StartStream::RESP_KEY, &s);
+    assert_eq!(r, Err(EnqueueError::GroupNotArmed));
+    advance(&mut d, &mut o, 1000);
+    send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
     stream(&mut d, 0, 1000);
     // Renewals keep it alive (stale seq does not renew).
     for t in [1080, 1160, 1240] {
@@ -485,4 +505,113 @@ fn stopped_group_blocks_new_streams_until_disarm() {
     stream(&mut d, 1, 1100);
     disarm(&mut d, G);
     stream(&mut d, 0, 1100);
+}
+
+#[test]
+fn trigger_wins_over_keepalive_expiry_in_the_same_tick() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b001, 100).unwrap();
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
+    stream(&mut d, 0, 1000);
+    advance(&mut d, &mut o, 1100); // deadline 1100: expires at 1101
+    d.hal_mut().inputs[0] = true;
+    advance(&mut d, &mut o, 1101);
+    assert!(d.fault().is_none());
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_KEY);
+    assert_eq!(s[0].cause, StopCause::LocalTrigger);
+}
+
+#[test]
+fn tick_parameters_are_bounded() {
+    let mut d = dev();
+    let big = i32::MAX as u32 + 1;
+    assert_eq!(join(&mut d, G, 1, big), Err(GroupError::BadParameter));
+    assert_eq!(arm(&mut d, G, 0, big, 0), Err(GroupError::BadParameter));
+    assert_eq!(
+        arm(&mut d, G, 0, u32::MAX, 0),
+        Err(GroupError::BadParameter)
+    );
+    assert_eq!(arm(&mut d, G, 0, 0, big), Err(GroupError::BadParameter));
+    // Below 1 ms (10 ticks at 10 kHz) would flood the link.
+    assert_eq!(arm(&mut d, G, 0, 0, 9), Err(GroupError::BadParameter));
+    arm(&mut d, G, 0, i32::MAX as u32, 10).unwrap();
+}
+
+#[test]
+fn disarm_while_moving_stops_the_members() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b011, 0).unwrap();
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    stream(&mut d, 0, 1000);
+    stream(&mut d, 2, 1000);
+    advance(&mut d, &mut o, 1100);
+    let a = disarm(&mut d, G);
+    assert_eq!(a.stopped, Some((1100, StopCause::Disarm)));
+    assert!(!pos(&d, 0).moving);
+    assert!(pos(&d, 2).moving, "non-member untouched");
+}
+
+#[test]
+fn fired_trigger_repeats_triggered_instead_of_alive() {
+    let mut d = dev();
+    let mut o = Out::default();
+    arm(&mut d, G, 0, 0, 20).unwrap();
+    advance(&mut d, &mut o, 1050);
+    assert_eq!(o.take::<GroupRef>(TriggerAliveTopic::TOPIC_KEY).len(), 3);
+    d.hal_mut().inputs[0] = true;
+    advance(&mut d, &mut o, 1051);
+    advance(&mut d, &mut o, 1200);
+    assert!(o.take::<GroupRef>(TriggerAliveTopic::TOPIC_KEY).is_empty());
+    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_KEY);
+    // First report plus one repeat per 20-tick interval.
+    assert!(t.len() >= 7, "{}", t.len());
+    assert!(t.iter().all(|t| t.tick == 1051));
+}
+
+#[test]
+fn fresh_join_resets_a_stale_stopped_arming() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b001, 0).unwrap();
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
+    // Never disarmed; the same (group, seq) is joined again.
+    join(&mut d, G, 0b001, 0).unwrap();
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    stream(&mut d, 0, 1000);
+    assert!(pos(&d, 0).moving || d.motor_busy(0));
+}
+
+#[test]
+fn membership_conflicts_are_refused() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b001, 0).unwrap();
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
+    // Motor 0 is still in a stopped, undisarmed group.
+    let g2 = GroupRef { group: 2, seq: 0 };
+    assert_eq!(
+        join(&mut d, g2, 0b001, 0),
+        Err(GroupError::MotorInOtherGroup)
+    );
+    // A busy motor cannot join.
+    stream(&mut d, 1, 1000);
+    assert_eq!(join(&mut d, g2, 0b010, 0), Err(GroupError::MotorBusy));
+}
+
+#[test]
+fn group_without_keepalive_needs_its_trigger_here() {
+    let mut d = dev();
+    join(&mut d, G, 0b001, 0).unwrap();
+    let r: EnqueueResult = reply(
+        &mut d,
+        StartStream::REQ_KEY,
+        StartStream::RESP_KEY,
+        &start_req(0, 1000),
+    );
+    assert_eq!(r, Err(EnqueueError::GroupNotArmed));
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    stream(&mut d, 0, 1000);
 }

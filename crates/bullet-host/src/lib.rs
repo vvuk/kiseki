@@ -107,6 +107,15 @@ pub enum HostError {
     /// Device rejected a stop-group or trigger request.
     #[error("group request rejected: {0:?}")]
     Group(GroupError),
+    /// A device's clock model is too old or too poor for a triggered move,
+    /// even after re-syncing.
+    #[error("clock model of device {device} too poor: uncertainty {uncertainty:?}")]
+    ClockQuality {
+        /// Device index.
+        device: usize,
+        /// Estimated uncertainty after re-sync.
+        uncertainty: std::time::Duration,
+    },
     /// Message larger than the link/device limit.
     #[error("message does not fit the {limit}-byte link/device limit")]
     TooLarge {
@@ -399,6 +408,11 @@ where
                 None => return Ok(n),
             }
         }
+    }
+
+    /// Queued events, without removing them.
+    pub fn peek_events(&self) -> impl Iterator<Item = &Event> {
+        self.events.iter()
     }
 
     /// Next queued event.

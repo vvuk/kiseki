@@ -37,6 +37,17 @@ So overshoot does **not** move the reference. The reference error is
 `clock sync error x speed`: at the 25 us placeholder target and 5 mm/s that is
 0.125 um. This holds no matter how long the stop takes.
 
+**The clock sync error has a part no round trip can see.** The host
+estimates each device clock from request/reply round trips and takes the
+midpoint as the instant of the device's reading. If a link's two directions
+have different delays, the estimate is off by half the difference, the fit
+residuals stay small, and that offset goes straight into the reference
+(the sensor's tick is mapped through two such estimates). The simulator
+shows it: a link with 1.5 ms down and 1.0 ms up gave a 250 µs reference
+error. Real USB and CAN-adapter paths need measuring for this (bean
+blt-yumy); the uncertainty the host reports (below) covers residuals,
+jitter and model age, not this constant asymmetry.
+
 Overshoot still matters **physically**: a nozzle pressed into the bed, a probe
 driven past its range, a gantry pushed into its end stop. That is why the stop
 must also be as fast as we can make it.
@@ -128,13 +139,14 @@ turns it into the local path.
 Code: `bullet-proto` (types), `bullet-fw-core/src/{lib,groups}.rs` (device),
 `bullet-host/src/relay.rs` (relay hub), `bullet-host/src/trigger.rs`
 (triggered move), `bullet-sim` (inputs), tests `bullet-fw-core/src/tests_groups.rs`
-and `bullet-host/tests/triggered.rs`. Protocol 4.
+and `bullet-host/tests/triggered.rs`. Protocol 5 (4 introduced the
+messages; 5 added the stricter arming rules and errors after review).
 
 ### Wire
 
 | message | kind | body | size (worst, with header) |
 |---|---|---|---|
-| `bullet/group/join` | request -> `Result<(), GroupError>` | `GroupJoin { group: GroupRef { group, seq }, motors: u8 mask, keepalive_ticks: u32 }` | 11 B |
+| `bullet/group/member` | request -> `Result<(), GroupError>` | `GroupJoin { group: GroupRef { group, seq }, motors: u8 mask, keepalive_ticks: u32 }` | 11 B |
 | `bullet/trigger/arm` | request -> `Result<ArmAck { tick }, GroupError>` | `TriggerArm { group, condition: TriggerCondition, alive_ticks: u32 }` | 18 B |
 | `bullet/group/disarm` | request -> `DisarmAck { triggered, stopped }` | `GroupRef` | 5 B / 16 B |
 | `bullet/group/stop` | topic host -> device | `GroupRef` | 5 B (one CAN frame) |
@@ -150,84 +162,131 @@ The trigger tick is the first tick of the run at `level` that lasted
 `from_tick`: the trigger is armed just before the move and watched from then.
 
 `GroupError`: `NoSuchMotor`, `NoSuchInput`, `MotorInOtherGroup`, `NoSlot`,
-`AlreadyTriggered`, `Faulted`. New: `EnqueueError::GroupStopped`,
+`AlreadyTriggered`, `GroupBusy`, `MotorBusy`, `BadParameter`, `Faulted`.
+Also: `EnqueueError::{GroupStopped, GroupNotArmed}`, `StopCause::Disarm`,
 `FaultSource::Group(g)`, `FaultCode::KeepaliveLost`, `Capabilities::{inputs,
 groups}`.
 
 ### Device (fw-core)
 
 * `MAX_GROUPS` = 2 slots. A slot holds one arming (G, S): member motor mask,
-  keepalive timeout and deadline, optional trigger, stop record. Joining or
-  arming a group id that holds another seq replaces the old arming. A local
+  keepalive timeout and deadline, optional trigger, stop record. A local
   group (trigger and motors on one device) is one slot.
+* **Arming rules** (refused with a clear error, never silently replaced):
+  another seq on a group id the device holds is `GroupBusy` (disarm it
+  first); a motor that is in any other arming, stopped or not, is
+  `MotorInOtherGroup`; a motor with a stream is `MotorBusy`. A join of the
+  same (G, S) whose slot is left over stopped or fired (never disarmed)
+  resets it: a join is a fresh arming. Arming a trigger on such a leftover
+  slot is `GroupBusy`.
+* **Parameter bounds** (`BadParameter`): `keepalive_ticks`, `alive_ticks`
+  and `min_ticks` must be below 2^31 (wrapping tick arithmetic compares
+  signed differences); a nonzero `alive_ticks` must be at least 1 ms of
+  device ticks (`tick_rate_hz / 1000`) so the link cannot be flooded.
+* **Start gate** (`GroupNotArmed`): a member motor takes no stream start
+  until its group can stop it: a group with a keepalive only after its
+  first `group/alive`, a group without keepalive only once its trigger is
+  armed on this device. So a keepalive of 0 cannot disable the mandatory
+  keepalive of a remote-triggered group: such motors simply cannot move.
+  The keepalive deadline runs from the first alive (not from the join), so
+  slow arming of several devices cannot false-fault; until then the motors
+  cannot move.
 * **Inputs**: `Pins::input_count()` and `Pins::read_input(i)`, both with
   default implementations (no inputs), so existing HALs keep compiling.
 * **Trigger check**: `run_groups` runs in `poll` right after the motion
   samples due at `now`. Per slot: one input read, a compare, the filter. No
-  allocation, constant work. On a chip this is part of the motion tick (timer
-  interrupt, bean blt-dram). A local trigger stops the member motors in that
-  same call, so they emit no sample after the trigger tick; all member motors
-  stop in one loop, so on the same motion tick.
+  allocation, constant work; in the STM32 firmware `poll` runs from the
+  motion-tick interrupt. A local trigger stops the member motors in that
+  same call, so they emit no sample after the trigger tick; all member
+  motors stop in one loop, so on the same motion tick. A trigger and a
+  keepalive expiry in the same tick: the trigger wins (no fault).
 * **Stop** (local trigger, `group/stop`, or keepalive expiry): once per
   arming; repeats and stops for any other (G, S) are ignored. Member motors
   stop where they are (no deceleration), queues are discarded, the stop tick
   and cause are recorded and reported in `group/ended`. Not a fault. Motors
   outside the group are untouched. A member of a stopped group rejects new
-  streams with `GroupStopped` until disarm, so a stream start that arrives
-  after the trigger (fast trigger, slow queuing) cannot run.
-* **Keepalive**: `keepalive_ticks > 0` on join arms a deadline; every
-  `group/alive` for that (G, S) renews it. Expiry stops the group with cause
-  `KeepaliveLost` and raises a `KeepaliveLost` `StopMotion` fault (latched;
-  stops every motor of that device). The sensor device sends `trigger/alive`
-  every `alive_ticks` while armed (also after firing, until disarm); a send
-  that does not fit the outbox is retried, never burst.
+  streams with `GroupStopped` until disarm.
+* **Keepalive**: every `group/alive` for the (G, S) renews the deadline.
+  Expiry stops the group with cause `KeepaliveLost` and raises a
+  `KeepaliveLost` `StopMotion` fault (latched; stops every motor of that
+  device).
+* **After firing the sensor stops sending alive** and repeats `Triggered`
+  at the alive interval instead, until disarm. A motor device therefore
+  hears nothing from a fired group except stops: if every stop is lost,
+  its keepalive expires (stop + fault). Sends that do not fit the outbox
+  are retried, never burst.
 * `AlreadyTriggered`: arm reads the input once; if it is already at `level`
   nothing is armed. (A glitch at that instant also reports it.)
-* `disarm` returns the trigger tick and stop record and frees the slot; a
-  late stop after disarm is ignored. `Halt` disarms every slot.
-* Reports (`trigger/fired`, `group/ended`, alive) go out before faults and
-  are retried until the outbox accepts them.
+* **Disarm while moving is a stop**: `disarm` of an arming whose member
+  motors still have motion stops them first (cause `Disarm`, reported only
+  in the ack). A host that gives up on a move, for any reason, cannot leave
+  it running. `disarm` returns the trigger tick and stop record and frees
+  the slot; a late stop after disarm is ignored. `Halt` disarms every slot.
 
 ### Host
 
 * `relay::Hub`: one reader thread per device link (`bullet_link::SplitLink`).
-  The reader checks each datagram's key; for a `trigger/fired` from the
-  route's source device it writes the prebuilt `group/stop` to every target
-  link directly, then passes the message on; `trigger/alive` becomes the
-  prebuilt `group/alive` and is not passed on. Routes are installed between
-  join and arm and removed at disarm. Every relayed stop is logged with
-  receive and send instants (`relay_log`). No planner, object model or
-  Python on this path. RT scheduling of the readers: bean blt-nwdg.
+  Routes are built once at arm time (`Arc<Route>` with the encoded stop and
+  alive messages; nothing is allocated or encoded on the relay path) and
+  removed at disarm.
+  * `trigger/fired` from the route's source: the stop goes out at once to
+    every target link, then the message is passed on. Until a target
+    reports `group/ended` for the arming, the stop is repeated at most every
+    5 ms (`STOP_RESEND`): on every repeated `Triggered` from the sensor and
+    by the readers' own 2 ms wake-up. Write errors are covered by the same
+    repeat.
+  * `trigger/alive` becomes the prebuilt `group/alive` and is not passed
+    on, **but only until the route's trigger was seen**; after that no
+    alive is forwarded, so the motor devices' keepalive is the backstop.
+  * `route_status` gives fired tick, confirmed targets, stops sent, alives
+    forwarded; `relay_log` timestamps every first relayed stop. RT
+    scheduling of the readers: bean blt-nwdg.
 * `trigger::run(&TriggeredMove, &mut [Device], Option<&Hub>)`:
-  1. reads each member motor's position (must be idle) and builds its mirror;
-  2. joins every motor device (keepalive only on devices other than the
-     sensor's), installs the route, arms the trigger;
-  3. queues the whole move on every member with one host start instant
-     (`lead`, default 100 ms). The move must fit the queue (at most
-     `queue_depth` segments; a homing move is 3; longer moves: blt-em7r);
-  4. waits for the trigger and a stop report from every motor device, a
+  1. validates: a spanning group needs the hub and a keepalive with
+     `0 < interval < timeout`; each move must fit the queue (at most
+     `queue_depth` segments; a homing move is 3; longer: blt-em7r);
+  2. checks every involved clock model against `ClockPolicy` (PROPOSED: age
+     <= 1 s and uncertainty <= 100 µs, else re-sync 8 samples, up to 3
+     times, then `HostError::ClockQuality`);
+  3. reads each member's position (must be idle) and builds its mirror;
+  4. joins every motor device (keepalive only on devices other than the
+     sensor's), installs the route, arms the trigger, and for a spanning
+     group waits until the hub has forwarded the first alive (it precedes
+     the stream starts on the same link);
+  5. queues the whole move on every member with one host start instant
+     (`lead`, default 100 ms). `GroupStopped` is accepted only if the
+     device's `group/ended` for this arming was seen; `BadStart` and every
+     other error fail the move;
+  6. waits for the trigger and a stop report from every motor device, a
      fault, or the planned end plus `settle` (50 ms) with all members idle;
-  5. disarms every device whatever happened; the disarm acks are the
+  7. on any error, first sends `group/stop` to every motor device; then, on
+     every exit (a drop guard covers panics and early returns), disarms
+     every device, which also stops members still moving; the acks are the
      authoritative trigger and stop ticks; a device that does not answer is
      listed in `unreachable`;
-  6. reads every member's final position and checks it bit-exactly against
+  8. reads every member's final position and checks it bit-exactly against
      the mirror.
 * Result `TriggeredReport`: `outcome` (`Triggered`, `NotTriggered`,
-  `AlreadyTriggered`, `Fault(f)`), the sensor's trigger tick, per motor the
-  trigger tick converted to its device, the position at that tick from the
-  mirror (the reference), the final position, the overshoot, and per motor
-  device the stop tick, cause and measured latency (stop tick minus
-  converted trigger tick, in host seconds).
+  `AlreadyTriggered`, `Fault(f)`, or `StopUnconfirmed(devices)` when the
+  trigger fired but a motor device recorded no real stop), the sensor's
+  trigger tick, `reference_uncertainty` (sensor plus worst motor device
+  clock uncertainty at the trigger instant; zero for a local group), and
+  per motor: the trigger tick converted to its device, the position at that
+  tick from the mirror (the reference) with its uncertainty in microsteps
+  (time uncertainty x speed at that instant), the final position and the
+  overshoot; per motor device the stop tick, cause and measured latency.
+* Clock uncertainty (`ClockModel::uncertainty`, PROVISIONAL heuristic):
+  worst fit residual grown with the extrapolation distance relative to the
+  sampled span, plus half the RTT jitter. It does not include a constant
+  link asymmetry (see "Key idea").
 * Conversion: sensor tick -> host instant (sensor clock model) -> motor
   device tick (its clock model). Position at tick t is the position after
   every sample at or before t.
-* A group spanning devices without a hub is rejected.
 * Keepalive defaults (PROPOSED): **10 ms interval, 50 ms timeout**
-  (`trigger::Keepalive`). Converted to device ticks with each device's fitted
-  rate. 50 ms bounds the extra travel after a lost sensor device or host to
-  about 0.5 mm at 10 mm/s; five missed intervals before a false stop, which
-  with RT relay threads should need a host stall well beyond normal
-  scheduling jitter. To be revisited with hardware measurements.
+  (`trigger::Keepalive`), converted to device ticks with each device's
+  fitted rate. 50 ms bounds the extra travel after a lost sensor device,
+  lost host or lost stops to about 0.5 mm at 10 mm/s; five missed intervals
+  before a false stop. To be revisited with hardware measurements.
 
 ### Halt is not "stop group 0"
 
@@ -252,19 +311,29 @@ in every group path. `Halt` now additionally disarms all groups.
   reference vs ground truth, duplicate and stale stops after disarm);
   end of travel; already triggered; sensor device vanishing; host relay
   loss; trigger at the first microstep; trigger racing the end of travel;
-  spanning group without hub. fw-core unit tests cover filter, slots,
-  idempotence, stale seq, keepalive renewal and expiry, outbox-full retries,
-  halt, trigger before stream start, stopped-group stream rejection.
-* Measured on the simulator (not hardware): reference error 0 µsteps against
-  ground truth, cross-device tick error up to about 100 µs host time (25 µs
-  device time); relayed stop latency 2.52 to 2.66 ms with 2.5 ms injected
-  (host relay itself 2 to 15 µs); overshoot 13 µsteps at 20 kµsteps/s device
-  speed, matching latency x speed.
-* Finding: an asymmetric link delay biases the clock offset by half the
-  asymmetry (round trips cannot see it), and that bias enters the reference
-  directly: a 1.5 ms / 1.0 ms link gave a 250 µs error. Real USB/CAN paths are
-  close to symmetric, but this is the dominant error term to watch on
-  hardware.
+  spanning group without hub; every stop lost (keepalive fault, motors
+  stop near the trigger, not at end of travel); first stop lost (resent,
+  clean trigger); an error mid-queuing (started motor stopped, group
+  disarmed); reference across device tick wrap; a stale stopped arming of
+  the same (group, seq); poor clock model refused; keepalive parameter
+  validation. The tests run one at a time (they share CPUs with their own
+  simulator threads) and assert the clock error against the uncertainty the
+  report states, not a fixed number; a `ClockQuality` refusal is retried
+  like a caller would. `MemLink` delays are precise (sleep, then spin) so
+  the injected delay does not add jitter. fw-core unit tests cover filter,
+  slots, idempotence, stale seq, keepalive renewal, expiry and its start
+  at the first alive, trigger winning over expiry, parameter bounds
+  (incl. `min_ticks > i32::MAX`), start gate, disarm-while-moving, repeated
+  `Triggered` after firing, arming conflicts, outbox-full retries, halt,
+  trigger before stream start.
+* Measured on the simulator (not hardware): position error against ground
+  truth 0 to 1 µstep; cross-device tick error up to about 120 µs host time
+  idle and 150 µs under a parallel `cargo build`, always inside the stated
+  uncertainty (100 to 380 µs); relayed stop latency 2.52 to 2.66 ms with
+  2.5 ms injected (host relay itself 2 to 15 µs); overshoot 13 µsteps at
+  20 kµsteps/s device speed, matching latency x speed. Under load some
+  moves are refused for clock quality before arming.
+* The asymmetric-delay bias is described under "Key idea" (bean blt-yumy).
 
 ### Not verified
 

@@ -1,4 +1,4 @@
-# Wire protocol (version 4, as implemented)
+# Wire protocol (version 5, as implemented)
 
 Source of truth is the code; this doc explains it and records why.
 
@@ -45,8 +45,12 @@ Source of truth is the code; this doc explains it and records why.
   (and with wire changes; 2 removed `Capabilities::tier`, 3 added
   `DeviceInfo::board_hash` and `DeviceInfo::link`, 4 added stop groups and
   triggers, `Capabilities::{inputs, groups}`, `EnqueueError::GroupStopped`,
-  `FaultSource::Group`, `FaultCode::KeepaliveLost`). Schema hash of
-  version 4: `0x48cb09b1fce9724b`.
+  `FaultSource::Group`, `FaultCode::KeepaliveLost`; 5 added
+  `GroupError::{GroupBusy, MotorBusy, BadParameter}`,
+  `EnqueueError::GroupNotArmed`, `StopCause::Disarm`, renamed
+  `group/join` to `group/member` (1-byte key collision), and changed
+  semantics: a fired trigger repeats `Triggered` instead of alive, disarm
+  while moving stops). Schema hash of version 5: `0xc11df480b9691276`.
 - At `Identify` the host rejects a hash mismatch (`HostError::SchemaMismatch`)
   or version mismatch. Small chips do not store the schema; the host looks up
   `schema-out/bullet-schema-<hash>.json` (written by `bullet-schema-dump`) for
@@ -67,7 +71,7 @@ Source of truth is the code; this doc explains it and records why.
 | `bullet/motion/pos` | `GetPosition { motor }` | `Result<PositionReport, MotorError>` |
 | `bullet/halt` | `Halt` | `HaltAck { tick }` |
 | `bullet/fault/clear` | `ClearFault` | `ClearFaultAck { tick, cleared: Option<Fault> }` |
-| `bullet/group/join` | `GroupJoin { group: GroupRef, motors (bit mask), keepalive_ticks }` | `Result<(), GroupError>` |
+| `bullet/group/member` | `GroupJoin { group: GroupRef, motors (bit mask), keepalive_ticks }` | `Result<(), GroupError>` |
 | `bullet/trigger/arm` | `TriggerArm { group: GroupRef, condition: TriggerCondition, alive_ticks }` | `Result<ArmAck { tick }, GroupError>` |
 | `bullet/group/disarm` | `GroupRef { group, seq }` | `DisarmAck { triggered: Option<Tick>, stopped: Option<(Tick, StopCause)> }` |
 
@@ -75,7 +79,7 @@ Topics, device -> host: `bullet/fault` (`Fault`), `bullet/motion/credit`
 (`Credit`), `bullet/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
 `bullet/trigger/fired` (`Triggered { group, tick }`), `bullet/trigger/alive`
 (`GroupRef`), `bullet/group/ended` (`GroupStopped { group, tick, cause }`;
-the path is not `.../stopped` because that collided with `group/join` at
+the path is not `.../stopped` because that collided with `group/join` (since renamed `group/member`) at
 1-byte keys).
 
 Topics, host -> device (no reply): `bullet/group/stop` (`GroupRef`, the
@@ -208,6 +212,8 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
   that has not finished, is `BadStart`.
 - `GroupStopped`: the motor is in a stop group that stopped and has not
   been disarmed (a stream start that arrives after the trigger must not run).
+- `GroupNotArmed`: stream start on a member of a group that cannot stop it
+  yet (no first keepalive, or no local trigger for a keepalive-less group).
 - `StartInPast`: start tick already passed. `BadSegment`: order above
   `max_segment_order` or outside evaluator ranges (validated against the
   queue tail position). `QueueFull`: host exceeded credit.
@@ -261,6 +267,7 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
   stop group and trigger; a latched fault stays latched so a halt cannot
   mask it. `Halt` stays its own request; it is not "stop group 0" (see
   [triggered-stops.md](triggered-stops.md)).
+- `bullet/group/disarm` of an arming whose motors still move stops them.
 - A trigger stop is not a fault: the group's motors stop, their queues are
   discarded, and they take no new stream until the group is disarmed.
 - `bullet/fault/clear`: re-arm, returns the cleared fault.
@@ -287,7 +294,7 @@ wire_size_realistic -- --nocapture` prints them (re-verified 2026-11-25):
 `PositionReport` is 25..29 bytes (4..5 frames). Stop-group messages, worst
 case incl. the 3-byte header (unit test `group_messages_are_small`):
 `group/stop`, `group/alive`, `trigger/alive` 5 B (one CAN frame);
-`trigger/fired` 10 B; `group/ended` 11 B; `group/join` 11 B;
+`trigger/fired` 10 B; `group/ended` 11 B; `group/member` 11 B;
 `trigger/arm` 18 B; `DisarmAck` 16 B. Device state measured on the
 host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 (bean blt-32c6).
@@ -296,7 +303,7 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 4 | bullet-proto |
+| `PROTOCOL_VERSION` | 5 | bullet-proto |
 | `MIN_LINK_MESSAGE` | 64 B | bullet-proto |
 | `MAX_QUEUE_DEPTH` | 127 | bullet-proto |
 | `SENSOR_BATCH_LEN` | 8 (PROVISIONAL) | bullet-proto |

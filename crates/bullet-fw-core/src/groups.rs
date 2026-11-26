@@ -33,6 +33,8 @@ pub(crate) struct Group {
     pub motors: u8,
     /// Keepalive timeout in ticks, 0 = none.
     pub keepalive_ticks: u32,
+    /// The first keepalive arrived; the deadline runs from then.
+    pub alive_seen: bool,
     pub deadline: Tick,
     pub stopped: Option<(Tick, StopCause)>,
     pub trigger: Option<Trigger>,
@@ -47,6 +49,7 @@ impl Group {
             id,
             motors: 0,
             keepalive_ticks: 0,
+            alive_seen: false,
             deadline: 0,
             stopped: None,
             trigger: None,

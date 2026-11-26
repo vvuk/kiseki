@@ -32,7 +32,9 @@ use std::time::{Duration, Instant};
 type TxFn = Box<dyn FnMut(&[u8]) -> Result<(), String> + Send>;
 
 /// One relay route: what to do when device `source` reports on `group`.
-#[derive(Debug, Clone)]
+/// Built once at arm time; the readers share it through an `Arc`, so the
+/// relay path neither allocates nor encodes.
+#[derive(Debug)]
 pub struct Route {
     /// Device (hub link index) the trigger is on.
     pub source: usize,
@@ -42,7 +44,22 @@ pub struct Route {
     pub targets: Vec<usize>,
     stop_msg: Vec<u8>,
     alive_msg: Vec<u8>,
+    state: Mutex<RouteState>,
 }
+
+#[derive(Debug, Default)]
+struct RouteState {
+    /// Trigger tick, once a `Triggered` was seen.
+    fired: Option<Tick>,
+    /// Per target: a `group/ended` for this arming was seen.
+    confirmed: Vec<bool>,
+    last_stop: Option<Instant>,
+    stops_sent: u32,
+    alive_forwarded: u32,
+}
+
+/// Minimum spacing of repeated stop messages to one route's targets.
+pub const STOP_RESEND: Duration = Duration::from_millis(5);
 
 impl Route {
     /// Build a route with its stop and keepalive messages encoded now.
@@ -53,14 +70,32 @@ impl Route {
         let stop_msg = buf[..n].to_vec();
         let n =
             encode(&mut buf, GroupAliveTopic::TOPIC_KEY, 0, &group).map_err(HostError::Encode)?;
+        let confirmed = vec![false; targets.len()];
         Ok(Self {
             source,
             group,
             targets,
             stop_msg,
             alive_msg: buf[..n].to_vec(),
+            state: Mutex::new(RouteState {
+                confirmed,
+                ..RouteState::default()
+            }),
         })
     }
+}
+
+/// Relay state of one route, from [`Hub::route_status`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteStatus {
+    /// Trigger tick seen.
+    pub fired: Option<Tick>,
+    /// Targets that confirmed the stop (`group/ended`).
+    pub confirmed: Vec<usize>,
+    /// Stop messages written (all targets, all repeats).
+    pub stops_sent: u32,
+    /// Keepalives forwarded.
+    pub alive_forwarded: u32,
 }
 
 /// A stop the relay forwarded.
@@ -78,7 +113,7 @@ pub struct RelayRecord {
 
 struct Shared {
     txs: Mutex<Vec<Arc<Mutex<TxFn>>>>,
-    routes: Mutex<Vec<Route>>,
+    routes: Mutex<Vec<Arc<Route>>>,
     enabled: AtomicBool,
     stop: AtomicBool,
     log: Mutex<Vec<RelayRecord>>,
@@ -94,8 +129,68 @@ impl Shared {
         if let Some(tx) = self.tx(i)
             && let Ok(mut f) = tx.lock()
         {
-            // A failed target link shows up on that device's own client.
+            // A lost or failed write is covered by the resend until the
+            // target confirms, and by the device keepalive.
             let _ = f(msg);
+        }
+    }
+
+    fn find(&self, pred: impl Fn(&Route) -> bool) -> Vec<Arc<Route>> {
+        self.routes
+            .lock()
+            .map(|r| r.iter().filter(|x| pred(x)).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The first matching route (one `Arc` clone, no allocation).
+    fn find_one(&self, pred: impl Fn(&Route) -> bool) -> Option<Arc<Route>> {
+        self.routes
+            .lock()
+            .ok()
+            .and_then(|r| r.iter().find(|x| pred(x)).cloned())
+    }
+
+    /// Send the stop to every unconfirmed target of `route` if the last
+    /// send is older than [`STOP_RESEND`] (or `now` is forced).
+    fn send_stop(&self, route: &Route, force: bool) {
+        let targets: Vec<usize> = {
+            let Ok(mut st) = route.state.lock() else {
+                return;
+            };
+            let now = Instant::now();
+            if !force
+                && st
+                    .last_stop
+                    .is_some_and(|t| now.duration_since(t) < STOP_RESEND)
+            {
+                return;
+            }
+            let t: Vec<usize> = route
+                .targets
+                .iter()
+                .zip(&st.confirmed)
+                .filter(|(_, c)| !**c)
+                .map(|(t, _)| *t)
+                .collect();
+            if t.is_empty() {
+                return;
+            }
+            st.last_stop = Some(now);
+            st.stops_sent = st.stops_sent.saturating_add(t.len() as u32);
+            t
+        };
+        for t in targets {
+            self.write(t, &route.stop_msg);
+        }
+    }
+
+    /// Periodic work of every reader: repeat unconfirmed stops.
+    fn resend_due(&self) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
+        for r in self.find(|r| r.state.lock().is_ok_and(|s| s.fired.is_some())) {
+            self.send_stop(&r, false);
         }
     }
 
@@ -104,6 +199,21 @@ impl Shared {
         let Ok((hdr, body)) = split(msg) else {
             return true;
         };
+        if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_KEY) {
+            if let Ok(s) = decode::<GroupStopped>(body)
+                && let Some(r) = self.find_one(|r| r.group == s.group)
+            {
+                {
+                    if let Ok(mut st) = r.state.lock()
+                        && let Some(i) = r.targets.iter().position(|t| *t == source)
+                        && let Some(c) = st.confirmed.get_mut(i)
+                    {
+                        *c = true;
+                    }
+                }
+            }
+            return true;
+        }
         let is_trig = key_matches(&hdr.key, TriggeredTopic::TOPIC_KEY);
         let is_alive = key_matches(&hdr.key, TriggerAliveTopic::TOPIC_KEY);
         if !is_trig && !is_alive {
@@ -124,25 +234,20 @@ impl Shared {
         if !self.enabled.load(Ordering::Relaxed) {
             return is_trig;
         }
-        let route = self.routes.lock().ok().and_then(|r| {
-            r.iter()
-                .find(|r| r.source == source && r.group == group)
-                .cloned()
-        });
-        let Some(route) = route else {
+        let Some(route) = self.find_one(|r| r.source == source && r.group == group) else {
             return is_trig;
         };
-        let msg = if is_trig {
-            &route.stop_msg
-        } else {
-            &route.alive_msg
-        };
-        for &t in &route.targets {
-            self.write(t, msg);
-        }
         match tick {
             Some(trigger_tick) => {
-                if let Ok(mut l) = self.log.lock() {
+                let first = route
+                    .state
+                    .lock()
+                    .map(|mut s| s.fired.replace(trigger_tick).is_none())
+                    .unwrap_or(false);
+                // The first Triggered goes out at once; repeats (the device
+                // repeats it until disarm) are rate-limited.
+                self.send_stop(&route, first);
+                if first && let Ok(mut l) = self.log.lock() {
                     l.push(RelayRecord {
                         group,
                         trigger_tick,
@@ -150,10 +255,22 @@ impl Shared {
                         sent: Instant::now(),
                     });
                 }
-                true
+                first
             }
             None => {
-                self.alive_forwarded.fetch_add(1, Ordering::Relaxed);
+                // Never keep a fired group alive: once the trigger was seen
+                // the motor devices only hear stops, and their keepalive
+                // timeout is the backstop if every stop is lost.
+                let fired = route.state.lock().map_or(true, |s| s.fired.is_some());
+                if !fired {
+                    for &t in &route.targets {
+                        self.write(t, &route.alive_msg);
+                    }
+                    if let Ok(mut s) = route.state.lock() {
+                        s.alive_forwarded = s.alive_forwarded.saturating_add(1);
+                    }
+                    self.alive_forwarded.fetch_add(1, Ordering::Relaxed);
+                }
                 false
             }
         }
@@ -183,7 +300,7 @@ impl Default for Hub {
 }
 
 /// How long a reader blocks on its link before checking for shutdown.
-const READER_WAIT: Duration = Duration::from_millis(5);
+const READER_WAIT: Duration = Duration::from_millis(2);
 
 impl Hub {
     /// Empty hub.
@@ -223,6 +340,7 @@ impl Hub {
         self.readers.push(std::thread::spawn(move || {
             let mut buf = vec![0u8; mtu];
             while !shared.stop.load(Ordering::Relaxed) {
+                shared.resend_due();
                 match rx.recv_timeout(&mut buf, READER_WAIT) {
                     Ok(Some(n)) => {
                         let m = buf.get(..n).unwrap_or_default();
@@ -251,8 +369,26 @@ impl Hub {
     pub fn install(&self, route: Route) {
         if let Ok(mut r) = self.shared.routes.lock() {
             r.retain(|x| !(x.source == route.source && x.group.group == route.group.group));
-            r.push(route);
+            r.push(Arc::new(route));
         }
+    }
+
+    /// Relay state of the route for `group`, if installed.
+    pub fn route_status(&self, group: GroupRef) -> Option<RouteStatus> {
+        let r = self.shared.find(|r| r.group == group).into_iter().next()?;
+        let s = r.state.lock().ok()?;
+        Some(RouteStatus {
+            fired: s.fired,
+            confirmed: r
+                .targets
+                .iter()
+                .zip(&s.confirmed)
+                .filter(|(_, c)| **c)
+                .map(|(t, _)| *t)
+                .collect(),
+            stops_sent: s.stops_sent,
+            alive_forwarded: s.alive_forwarded,
+        })
     }
 
     /// Remove the route for `group` (any source).

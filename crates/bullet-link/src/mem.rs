@@ -140,13 +140,27 @@ impl LinkRx for MemRx {
                 }
                 return Ok(None);
             }
-            std::thread::sleep(due - now);
+            wait_until(due);
         }
         let dst = buf
             .get_mut(..m.len())
             .ok_or(MemError::BufferTooSmall(m.len()))?;
         dst.copy_from_slice(&m);
         Ok(Some(m.len()))
+    }
+}
+
+/// Sleep until shortly before `due`, then yield-spin: plain `sleep`
+/// overshoots by tens of microseconds on a loaded machine, which would add
+/// delivery jitter the tests do not intend.
+fn wait_until(due: Instant) {
+    const SPIN: Duration = Duration::from_micros(300);
+    let now = Instant::now();
+    if due > now + SPIN {
+        std::thread::sleep(due - now - SPIN);
+    }
+    while Instant::now() < due {
+        std::thread::yield_now();
     }
 }
 

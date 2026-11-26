@@ -58,6 +58,20 @@ pub struct ClockModel {
     pub rate: f64,
     /// Fitted tick at epoch.
     pub offset: f64,
+    /// Quality of the last fit (see [`ClockModel::uncertainty`]).
+    quality: Quality,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Quality {
+    /// Max |residual| of the kept samples, seconds.
+    residual_s: f64,
+    /// Median minus minimum RTT of the kept samples, seconds.
+    jitter_s: f64,
+    /// Host time spanned by the kept samples, seconds.
+    span_s: f64,
+    /// Host time of the newest sample, seconds since epoch.
+    last_s: f64,
 }
 
 impl ClockModel {
@@ -71,6 +85,7 @@ impl ClockModel {
             nominal_hz: f64::from(nominal_hz),
             rate: f64::from(nominal_hz),
             offset: 0.0,
+            quality: Quality::default(),
         }
     }
 
@@ -133,6 +148,46 @@ impl ClockModel {
         };
         self.rate = rate;
         self.offset = first.tick as f64 + k0 - rate * t0;
+        let rate = rate.max(1.0);
+        let resid = v
+            .iter()
+            .map(|o| (o.tick as f64 - (self.offset + self.rate * o.host_s)).abs())
+            .fold(0.0, f64::max);
+        let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |(lo, hi), o| {
+            (lo.min(o.host_s), hi.max(o.host_s))
+        });
+        let rtt_min = v.first().map_or(0.0, |o| o.rtt.as_secs_f64());
+        let rtt_med = v.get(v.len() / 2).map_or(0.0, |o| o.rtt.as_secs_f64());
+        self.quality = Quality {
+            residual_s: resid / rate,
+            jitter_s: rtt_med - rtt_min,
+            span_s: hi - lo,
+            last_s: self.obs.iter().map(|o| o.host_s).fold(0.0, f64::max),
+        };
+    }
+
+    /// Time since the newest clock sample, at host instant `at`.
+    pub fn age(&self, at: Instant) -> Duration {
+        let s = at.saturating_duration_since(self.epoch).as_secs_f64() - self.quality.last_s;
+        Duration::from_secs_f64(s.max(0.0))
+    }
+
+    /// Estimated uncertainty of [`ClockModel::tick_at`] at host instant
+    /// `at`, as host time. PROVISIONAL heuristic: the worst fit residual,
+    /// grown linearly with the extrapolation distance relative to the span
+    /// the samples cover (rate error), plus half the RTT jitter (one-way
+    /// delay variation the midpoint cannot see). Infinite with fewer than
+    /// two samples. It cannot see a *constant* asymmetry between the two
+    /// link directions: that biases the offset by half the asymmetry
+    /// without showing in any residual.
+    pub fn uncertainty(&self, at: Instant) -> Duration {
+        if self.obs.len() < 2 || self.quality.span_s <= 0.0 {
+            return Duration::MAX;
+        }
+        let q = self.quality;
+        let age = self.age(at).as_secs_f64();
+        let u = q.residual_s * (1.0 + age / q.span_s) + q.jitter_s / 2.0;
+        Duration::from_secs_f64(u.max(0.0))
     }
 
     /// Estimated extended device tick at host instant `t`.

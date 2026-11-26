@@ -558,15 +558,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if self.fault.is_some() {
             return Err(EnqueueError::Faulted);
         }
-        let stopped_member = r.motor < 8
-            && self
-                .groups
-                .iter()
-                .flatten()
-                .any(|g| g.stopped.is_some() && g.motors & (1u8 << r.motor) != 0);
-        if stopped_member {
-            return Err(EnqueueError::GroupStopped);
-        }
+        self.group_gate(r.motor, r.start.is_some())?;
         let now = self.hal.now();
         let max_order = self.cfg.max_segment_order;
         let m = self
@@ -682,18 +674,30 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     // ------------------------------------------------------------ stop groups
 
-    /// Slot for arming `id`: the slot holding the same group id (a different
-    /// seq there is an older arming, which is replaced), else a free slot.
+    /// Largest tick parameter: wrapping tick arithmetic compares signed
+    /// 32-bit differences.
+    const MAX_PARAM_TICKS: u32 = i32::MAX as u32;
+
+    /// Slot for arming `id`: the slot holding that group id (another seq
+    /// there is `GroupBusy`), else a free slot.
     fn group_slot(&mut self, id: GroupRef) -> Result<&mut Group, GroupError> {
-        let idx = self
+        let idx = match self
             .groups
             .iter()
             .position(|g| g.is_some_and(|g| g.id.group == id.group))
-            .or_else(|| self.groups.iter().position(Option::is_none))
-            .ok_or(GroupError::NoSlot)?;
+        {
+            Some(i) => i,
+            None => self
+                .groups
+                .iter()
+                .position(Option::is_none)
+                .ok_or(GroupError::NoSlot)?,
+        };
         let slot = self.groups.get_mut(idx).ok_or(GroupError::NoSlot)?;
-        if slot.is_none_or(|g| g.id != id) {
-            *slot = Some(Group::new(id));
+        match slot {
+            Some(g) if g.id != id => return Err(GroupError::GroupBusy),
+            Some(_) => {}
+            None => *slot = Some(Group::new(id)),
         }
         slot.as_mut().ok_or(GroupError::NoSlot)
     }
@@ -710,19 +714,34 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if r.motors == 0 || r.motors & !all != 0 {
             return Err(GroupError::NoSuchMotor);
         }
-        let busy = self.groups.iter().flatten().any(|g| {
-            g.id.group != r.group.group && g.stopped.is_none() && g.motors & r.motors != 0
-        });
-        if busy {
+        if r.keepalive_ticks > Self::MAX_PARAM_TICKS {
+            return Err(GroupError::BadParameter);
+        }
+        // Any other arming holding one of these motors, stopped or not.
+        let other = self
+            .groups
+            .iter()
+            .flatten()
+            .any(|g| g.id.group != r.group.group && g.motors & r.motors != 0);
+        if other {
             return Err(GroupError::MotorInOtherGroup);
         }
-        let now = self.hal.now();
-        let g = self.group_slot(r.group)?;
-        g.motors |= r.motors;
-        if r.keepalive_ticks > 0 {
-            g.keepalive_ticks = r.keepalive_ticks;
-            g.deadline = now.wrapping_add(r.keepalive_ticks);
+        let busy =
+            self.motors.iter().enumerate().any(|(i, m)| {
+                i < 8 && r.motors & (1u8 << i) != 0 && (m.active || !m.queue.is_empty())
+            });
+        if busy {
+            return Err(GroupError::MotorBusy);
         }
+        let g = self.group_slot(r.group)?;
+        // A join is a fresh arming of these motors: a leftover stopped or
+        // fired state of the same (group, seq) is cleared.
+        if g.stopped.is_some() || g.trigger.is_some_and(|t| t.fired.is_some()) {
+            *g = Group::new(r.group);
+        }
+        g.motors |= r.motors;
+        g.keepalive_ticks = r.keepalive_ticks;
+        g.alive_seen = false;
         Ok(())
     }
 
@@ -738,11 +757,23 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if input >= self.hal.input_count() {
             return Err(GroupError::NoSuchInput);
         }
+        let min_alive = (self.cfg.tick_rate_hz / 1000).max(1);
+        if min_ticks > Self::MAX_PARAM_TICKS
+            || r.alive_ticks > Self::MAX_PARAM_TICKS
+            || (r.alive_ticks > 0 && r.alive_ticks < min_alive)
+        {
+            return Err(GroupError::BadParameter);
+        }
         if self.hal.read_input(input) == level {
             return Err(GroupError::AlreadyTriggered);
         }
         let now = self.hal.now();
         let g = self.group_slot(r.group)?;
+        if g.stopped.is_some() || g.trigger.is_some_and(|t| t.fired.is_some()) {
+            // Leftover of an earlier use of this (group, seq): only the
+            // motors, if any, are kept for a fresh join.
+            return Err(GroupError::GroupBusy);
+        }
         g.trigger = Some(Trigger {
             input,
             level,
@@ -755,30 +786,78 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         Ok(ArmAck { tick: now })
     }
 
+    /// Disarm. Member motors that still have motion (the group neither
+    /// fired nor stopped) are stopped first: disarm-while-moving is a stop,
+    /// so a host that gives up on a move can never leave it running.
     fn group_disarm(&mut self, r: GroupRef) -> DisarmAck {
-        let slot = self
+        let now = self.hal.now();
+        let Some(idx) = self
             .groups
-            .iter_mut()
-            .find(|g| g.is_some_and(|g| g.id == r));
-        match slot.and_then(Option::take) {
-            Some(g) => DisarmAck {
-                triggered: g.trigger.and_then(|t| t.fired),
-                stopped: g.stopped,
-            },
-            None => DisarmAck {
+            .iter()
+            .position(|g| g.is_some_and(|g| g.id == r))
+        else {
+            return DisarmAck {
                 triggered: None,
                 stopped: None,
-            },
+            };
+        };
+        let Some(mut g) = self.groups.get_mut(idx).and_then(Option::take) else {
+            return DisarmAck {
+                triggered: None,
+                stopped: None,
+            };
+        };
+        if g.stopped.is_none() && g.motors != 0 {
+            let mut any = false;
+            for (i, m) in self.motors.iter_mut().enumerate() {
+                if i < 8 && g.motors & (1u8 << i) != 0 && (m.active || !m.queue.is_empty()) {
+                    m.stop();
+                    any = true;
+                }
+            }
+            if any {
+                g.stopped = Some((now, StopCause::Disarm));
+            }
+        }
+        DisarmAck {
+            triggered: g.trigger.and_then(|t| t.fired),
+            stopped: g.stopped,
         }
     }
 
     fn group_alive(&mut self, r: GroupRef) {
         let now = self.hal.now();
         for g in self.groups.iter_mut().flatten() {
-            if g.id == r && g.keepalive_ticks > 0 {
+            if g.id == r && g.keepalive_ticks > 0 && g.stopped.is_none() {
+                g.alive_seen = true;
                 g.deadline = now.wrapping_add(g.keepalive_ticks);
             }
         }
+    }
+
+    /// Group check for an enqueue on `motor`.
+    fn group_gate(&self, motor: u8, start: bool) -> Result<(), EnqueueError> {
+        if motor >= 8 {
+            return Ok(());
+        }
+        let bit = 1u8 << motor;
+        for g in self.groups.iter().flatten() {
+            if g.motors & bit == 0 {
+                continue;
+            }
+            if g.stopped.is_some() {
+                return Err(EnqueueError::GroupStopped);
+            }
+            let armed = if g.keepalive_ticks > 0 {
+                g.alive_seen
+            } else {
+                g.trigger.is_some()
+            };
+            if start && !armed {
+                return Err(EnqueueError::GroupNotArmed);
+            }
+        }
+        Ok(())
     }
 
     /// Stop the member motors of arming `r` now, once. Repeats and stops for
@@ -831,7 +910,15 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     }
                 }
                 if t.alive_ticks > 0 && tick_diff(now, t.next_alive) >= 0 {
-                    g.alive_due = true;
+                    // Before firing: "still armed". After firing the alive
+                    // stops and the Triggered report is repeated instead,
+                    // so nothing from a fired group can keep a motor going
+                    // and a lost stop is retried at the same rate.
+                    if t.fired.is_some() {
+                        g.report_triggered = true;
+                    } else {
+                        g.alive_due = true;
+                    }
                     t.next_alive = t.next_alive.wrapping_add(t.alive_ticks);
                     if tick_diff(now, t.next_alive) >= 0 {
                         // Fell behind (e.g. long stall): do not burst.
@@ -839,7 +926,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     }
                 }
             }
-            let expired = g.keepalive_ticks > 0
+            // A real trigger in the same tick wins over the keepalive.
+            let expired = stop.is_none()
+                && g.keepalive_ticks > 0
+                && g.alive_seen
                 && g.stopped.is_none()
                 && g.motors != 0
                 && tick_diff(now, g.deadline) > 0;
