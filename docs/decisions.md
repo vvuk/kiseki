@@ -103,4 +103,5 @@ discussion before the spike), no exact date.
 | Config in KDL with includes and conditionals; host never rewrites user files; overlays with recorded base values and provenance | user files stay the user's | design | [config](config.md) |
 | One expression language (minijinja) for config conditions and macros | — | PROPOSED | [config](config.md) |
 | Python macros and Jinja-style G-code macros; no Klipper macro/printer.cfg compatibility | clean break | design | [config](config.md) |
+| Macros are evaluated command by command with live state, not expanded once from a snapshot at macro start | each command gets up-to-date variable state | design | [config](config.md) |
 | Performance targets | — | OPEN | [host-architecture](host-architecture.md) |

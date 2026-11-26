@@ -40,8 +40,11 @@ implemented: [board-definition.md](board-definition.md), `crates/bullet-board`.
 - Both Python macros and Klipper-style G-code macros with Jinja-type
   templates.
 - No Klipper macro compatibility.
-- Incremental evaluation with live state (exact semantics not yet written
-  down).
+- **Incremental evaluation with live state.** A macro is not rendered to text
+  once at its start. It is evaluated command by command, and each command sees
+  variable and printer state as it is at that moment, including changes made by
+  earlier commands in the same macro. (Klipper expands the whole template
+  against a snapshot taken when the macro starts; Bullet does not.)
 
 ## OPEN
 
