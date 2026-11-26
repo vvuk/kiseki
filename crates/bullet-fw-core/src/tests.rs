@@ -573,6 +573,130 @@ fn identify_reports_link_limit() {
     assert_eq!(info[0].caps.max_message, 1024);
 }
 
+#[test]
+fn start_resets_sequence_after_clean_stop() {
+    let mut d = dev();
+    let mut o = Out::default();
+    // Two consecutive one-segment streams, both numbered from 0.
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(10), 5, 0));
+    advance(&mut d, &mut o, 100);
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(110), 5, 0));
+    advance(&mut d, &mut o, 200);
+    // Continuing the numbering is just as valid.
+    enq(&mut d, &mut o, &seg(1, StreamMark::Start(210), 5, 0));
+    enq(&mut d, &mut o, &seg(2, StreamMark::End, 5, 0));
+    advance(&mut d, &mut o, 400);
+    // After halt, a start with an arbitrary seq is accepted too.
+    enq(&mut d, &mut o, &seg(9, StreamMark::Start(410), 50, 0));
+    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(500), 5, 0));
+    // Mid-stream the sequence is still enforced.
+    enq(&mut d, &mut o, &seg(1, StreamMark::Start(600), 5, 0));
+    enq(&mut d, &mut o, &seg(7, StreamMark::End, 5, 0));
+    let r = o.acks();
+    assert!(r[..6].iter().all(Result::is_ok), "{r:?}");
+    assert_eq!(r[6], Err(EnqueueError::BadStart)); // motor still busy
+    assert_eq!(
+        r[7],
+        Err(EnqueueError::SequenceGap {
+            expected: 1,
+            got: 7
+        })
+    );
+}
+
+#[test]
+fn end_segment_within_tolerance_is_accepted() {
+    use bullet_motion_eval::{END_D1_TOLERANCE, FRAC_BITS, WIRE_D1_FRAC_BITS};
+    let mut d = dev();
+    let mut o = Out::default();
+    // Residual next delta of exactly the tolerance, and one wire unit above.
+    let tol_wire = END_D1_TOLERANCE >> (FRAC_BITS - WIRE_D1_FRAC_BITS);
+    enq(
+        &mut d,
+        &mut o,
+        &seg(0, StreamMark::StartEnd(10), 4, tol_wire + 1),
+    );
+    enq(
+        &mut d,
+        &mut o,
+        &seg(0, StreamMark::StartEnd(10), 4, tol_wire),
+    );
+    let r = o.acks();
+    assert_eq!(r[0], Err(EnqueueError::EndNotAtRest));
+    assert!(r[1].is_ok());
+    advance(&mut d, &mut o, 100);
+    assert!(d.fault().is_none());
+    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
+    let p: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    let p = p[0].unwrap();
+    assert!(!p.moving);
+    // Position after the 4 samples is kept; the residual velocity is dropped.
+    assert_eq!(p.position, 4 * i128::from(END_D1_TOLERANCE));
+    advance(&mut d, &mut o, 1000);
+    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
+    let p2: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    assert_eq!(p2[0].unwrap().position, p.position);
+}
+
+/// Outbox that refuses everything.
+struct FullOut;
+impl Outbox for FullOut {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        Err(OutboxFull)
+    }
+    fn commit(&mut self, _len: usize) {}
+}
+
+#[test]
+fn credit_retried_when_outbox_full() {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(10), 5, 0));
+    let _ = o.acks();
+    // Stream ends while the outbox is full: the stream-end Credit is kept.
+    while d.hal().now != 100 {
+        d.hal_mut().now += 1;
+        d.poll(&mut FullOut);
+    }
+    assert!(d.counters().tx_dropped > 0);
+    d.poll(&mut o);
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    assert_eq!(c.len(), 1);
+    assert_eq!((c[0].free, c[0].completed), (4, 1));
+    d.poll(&mut o);
+    assert!(o.take::<Credit>(CreditTopic::TOPIC_KEY).is_empty());
+}
+
+#[test]
+fn halt_on_idle_motors_sends_no_credit() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    d.poll(&mut o);
+    assert!(o.take::<Credit>(CreditTopic::TOPIC_KEY).is_empty());
+    // A halt that stops a moving motor does report it (once).
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 50, 0));
+    advance(&mut d, &mut o, 20);
+    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    d.poll(&mut o);
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].motor, 0);
+}
+
+#[test]
+fn trailing_bytes_rejected() {
+    let mut d = dev();
+    let mut o = Out::default();
+    let mut buf = [0u8; BUF];
+    let n = encode(&mut buf, Position::REQ_KEY, 1, &GetPosition { motor: 0 }).unwrap();
+    buf[n] = 0;
+    d.handle(&buf[..=n], &mut o);
+    let e: Vec<WireError> = o.take(ERROR_KEY);
+    assert_eq!(e, [WireError::DeserFailed]);
+}
+
 /// RAM budget report (run with `--nocapture`). Sizes are for the host
 /// target; Cortex-M0 has the same i64 alignment (8) so they are close.
 #[test]

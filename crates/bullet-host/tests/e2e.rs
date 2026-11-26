@@ -6,7 +6,7 @@
 //! in-memory CAN bus.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use bullet_host::motion::{Streamer, segment_from_poly, wait_fault};
+use bullet_host::motion::{Streamer, decel_to_rest, segment_from_poly, wait_fault};
 use bullet_host::{Client, HostError, clock::ClockModel};
 use bullet_link::can::frames_for;
 use bullet_link::canlink::CanLink;
@@ -25,8 +25,20 @@ const HOST_TX: u32 = 0x100;
 const DEV_TX: u32 = 0x101;
 
 fn setup() -> (Client<CanLink<MemCan>>, SimHandle, InjectorHandle) {
+    let (c, sim, inj, _dev_inj) = setup2();
+    (c, sim, inj)
+}
+
+/// Like `setup`, also returning the injector for device -> host frames.
+fn setup2() -> (
+    Client<CanLink<MemCan>>,
+    SimHandle,
+    InjectorHandle,
+    InjectorHandle,
+) {
     let (h, d) = can_pair();
     let inj = h.injector();
+    let dev_inj = d.injector();
     let sim = spawn(
         CanLink::new(d, DEV_TX, HOST_TX),
         SimConfig {
@@ -35,7 +47,7 @@ fn setup() -> (Client<CanLink<MemCan>>, SimHandle, InjectorHandle) {
         },
     );
     let c = Client::new(CanLink::new(h, HOST_TX, DEV_TX));
-    (c, sim, inj)
+    (c, sim, inj, dev_inj)
 }
 
 fn sync_clock(c: &mut Client<CanLink<MemCan>>, caps: &Capabilities, n: usize) -> ClockModel {
@@ -63,12 +75,19 @@ impl Lcg {
 
 /// A few hundred cubic segments with continuous-ish velocity, ending at rest.
 fn plan(n: usize, seed: u64) -> Vec<WireSegment> {
+    plan_with(n, seed, 0.8, 20, 60)
+}
+
+/// Like `plan`: segment durations in `dmin..dmax` motion ticks, target
+/// velocities uniform in ±`vmax` microsteps/tick, and a final
+/// decelerate-to-rest segment (no dwell).
+fn plan_with(n: usize, seed: u64, vmax: f64, dmin: u32, dmax: u32) -> Vec<WireSegment> {
     let mut r = Lcg(seed);
     let mut v = 0.0f64; // microsteps per motion tick
     let mut out = Vec::new();
     for _ in 0..n {
-        let dur = 20 + (r.f() * 40.0) as u32;
-        let target = (r.f() - 0.5) * 1.6; // +-0.8 microsteps/tick
+        let dur = dmin + (r.f() * f64::from(dmax - dmin)) as u32;
+        let target = (r.f() - 0.5) * 2.0 * vmax;
         let t = f64::from(dur);
         // Cubic velocity blend from v to target: a and j chosen to end at target
         // with zero end acceleration (approximately; rounding is fine).
@@ -78,14 +97,195 @@ fn plan(n: usize, seed: u64) -> Vec<WireSegment> {
         out.push(segment_from_poly(v, a, j, dur));
         v += a * t + j * t * t / 2.0;
     }
-    // Come to an exact stop: a zero-velocity dwell (d1 = 0 at end).
-    out.push(WireSegment {
-        duration: 10,
-        d1: 0,
-        d2: 0,
-        d3: 0,
-    });
+    // Come to rest with the host helper (end delta within END_D1_TOLERANCE).
+    let dur = dmin + (r.f() * f64::from(dmax - dmin)) as u32;
+    out.push(decel_to_rest(v, dur));
     out
+}
+
+fn enc_len<T: serde::Serialize>(key: Key, body: &T) -> usize {
+    let mut buf = [0u8; 255];
+    encode(&mut buf, key, 0, body).unwrap()
+}
+
+/// Wire size of mid-stream segments for a printer-like velocity profile,
+/// plus numbers for encoding proposals (not implemented). Assumptions:
+/// 10 kHz motion tick, 1280 µsteps/mm (256x microstepping), speeds up to
+/// 300 mm/s (±38.4 µsteps/tick), segments of 1-20 ms (10..200 ticks).
+#[test]
+fn wire_size_realistic() {
+    use bullet_motion_eval::{WIRE_D1_FRAC_BITS, d2_frac_bits, d3_frac_bits};
+    let bitlen = |n: u32| 32 - n.leading_zeros();
+    // Proposal A: fractional bits scaled to the duration for *all* terms,
+    // each term's rounding contributing <= ~2^-13 µstep.
+    let fa = |n: u32| {
+        let b = bitlen(n);
+        (
+            (b + 12).clamp(16, 32),
+            (2 * b + 12).clamp(16, d2_frac_bits(n)),
+            (3 * b + 12).clamp(16, d3_frac_bits(n)),
+        )
+    };
+    let rescale = |v: i64, from: u32, to: u32| {
+        let s = from - to;
+        if s == 0 { v } else { (v + (1 << (s - 1))) >> s }
+    };
+    for (name, vmax, dmin, dmax) in [
+        ("e2e planner (±0.8 µstep/tick, 20..60 ticks)", 0.8, 20, 60),
+        (
+            "printer-like (±38.4 µstep/tick, 10..200 ticks)",
+            38.4,
+            10,
+            200,
+        ),
+    ] {
+        let segs = plan_with(2000, 7, vmax, dmin, dmax);
+        let (mut cur, mut a, mut dc, mut ad) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut prev_d1_end = 0i64; // previous segment's end delta, wire grid
+        for (i, w) in segs.iter().enumerate() {
+            let body = |w: WireSegment| EnqueueSegment {
+                motor: 0,
+                seq: i as u8,
+                segment: w,
+            };
+            cur.push(enc_len(Enqueue::REQ_KEY, &body(*w)));
+            let (f1, f2, f3) = fa(w.duration);
+            let wa = WireSegment {
+                duration: w.duration,
+                d1: rescale(w.d1, WIRE_D1_FRAC_BITS, f1),
+                d2: rescale(w.d2, d2_frac_bits(w.duration), f2),
+                d3: rescale(w.d3, d3_frac_bits(w.duration), f3),
+            };
+            a.push(enc_len(Enqueue::REQ_KEY, &body(wa)));
+            // Proposal B: d1 sent as the difference to the previous end delta.
+            let wd = WireSegment {
+                d1: w.d1 - prev_d1_end,
+                ..*w
+            };
+            dc.push(enc_len(Enqueue::REQ_KEY, &body(wd)));
+            let wad = WireSegment {
+                d1: wa.d1 - rescale(prev_d1_end, WIRE_D1_FRAC_BITS, f1),
+                ..wa
+            };
+            ad.push(enc_len(Enqueue::REQ_KEY, &body(wad)));
+            let seg = bullet_motion_eval::Segment {
+                duration: w.duration,
+                d1: w.d1,
+                d2: w.d2,
+                d3: w.d3,
+            };
+            let end = bullet_motion_eval::end_state(0, &seg).unwrap();
+            prev_d1_end = end.d1 >> (bullet_motion_eval::FRAC_BITS - WIRE_D1_FRAC_BITS);
+        }
+        let stat = |v: &[usize]| {
+            let n = v.len() as f64;
+            let avg = v.iter().sum::<usize>() as f64 / n;
+            let fr: Vec<usize> = v.iter().map(|&b| frames_for(b)).collect();
+            (
+                avg,
+                *v.iter().max().unwrap(),
+                fr.iter().sum::<usize>() as f64 / n,
+                *fr.iter().max().unwrap(),
+            )
+        };
+        for (label, v) in [
+            ("current", &cur),
+            ("proposal A (duration-scaled frac bits)", &a),
+            ("proposal B (delta-coded d1)", &dc),
+            ("A + B", &ad),
+        ] {
+            let (avg, max, favg, fmax) = stat(v);
+            println!(
+                "wire [{name}] {label}: avg {avg:.2} B, max {max} B, avg {favg:.2} frames, max {fmax} frames"
+            );
+        }
+        assert!(stat(&cur).1 <= 40);
+    }
+    // Worst-case mid-stream segment (all terms at i64 extremes) for scale.
+    let worst = EnqueueSegment {
+        motor: 255,
+        seq: 255,
+        segment: WireSegment {
+            duration: u32::MAX,
+            d1: i64::MIN,
+            d2: i64::MIN,
+            d3: i64::MIN,
+        },
+    };
+    let n = enc_len(Enqueue::REQ_KEY, &worst);
+    println!(
+        "wire: worst-case EnqueueSegment {n} B, {} frames",
+        frames_for(n)
+    );
+
+    // PositionReport size now vs. a split representation (proposal).
+    #[derive(serde::Serialize)]
+    struct SplitReport {
+        motor: u8,
+        tick: u32,
+        stream_ticks: u32,
+        last_completed_seq: Option<u8>,
+        whole: i64,
+        frac: u64,
+        moving: bool,
+    }
+    #[derive(serde::Serialize)]
+    struct SplitFixed {
+        motor: u8,
+        tick: u32,
+        stream_ticks: u32,
+        last_completed_seq: Option<u8>,
+        whole: i64,
+        frac: [u8; 7],
+        moving: bool,
+    }
+    let one = i128::from(bullet_motion_eval::ONE);
+    for (label, pos) in [
+        ("typical (12345.678 µsteps)", 12345 * one + one * 678 / 1000),
+        ("at rest on a whole step (100 µsteps)", 100 * one),
+        ("limit (-2^30 µsteps + frac)", -(1i128 << 85) + one / 3),
+    ] {
+        let (tick, st) = (0xC000_1234u32, 123_456u32);
+        let r: PositionResult = Ok(PositionReport {
+            motor: 0,
+            tick,
+            stream_ticks: st,
+            last_completed_seq: Some(200),
+            position: pos,
+            moving: true,
+        });
+        let now = enc_len(Position::RESP_KEY, &r);
+        let whole = (pos >> bullet_motion_eval::FRAC_BITS) as i64;
+        let frac = (pos & (one - 1)) as u64;
+        let split: Result<SplitReport, MotorError> = Ok(SplitReport {
+            motor: 0,
+            tick,
+            stream_ticks: st,
+            last_completed_seq: Some(200),
+            whole,
+            frac,
+            moving: true,
+        });
+        let fixed: Result<SplitFixed, MotorError> = Ok(SplitFixed {
+            motor: 0,
+            tick,
+            stream_ticks: st,
+            last_completed_seq: Some(200),
+            whole,
+            frac: frac.to_le_bytes()[..7].try_into().unwrap(),
+            moving: true,
+        });
+        let (a, b) = (
+            enc_len(Position::RESP_KEY, &split),
+            enc_len(Position::RESP_KEY, &fixed),
+        );
+        println!(
+            "position report [{label}]: now {now} B ({} frames); i64 whole + u64 frac varint {a} B ({} frames); + 7-byte fixed frac {b} B ({} frames)",
+            frames_for(now),
+            frames_for(a),
+            frames_for(b)
+        );
+    }
 }
 
 #[test]
@@ -146,7 +346,7 @@ fn end_to_end() {
     let mut st = Streamer::new(0, &caps, 0, pos0, start);
     let rep = st.run(&mut c, &segs, 50).unwrap();
     println!(
-        "stream: {} segments, {} motion ticks, max outstanding {} (depth {}), {} bit-exact checks, {} credit wake-ups ({:.3}/segment), final pos {} ({} microsteps)",
+        "stream: {} segments, {} motion ticks, max outstanding {} (depth {}), {} bit-exact checks, {} credit wake-ups ({:.3}/segment), {} stall probes, final pos {} ({} microsteps)",
         rep.sent,
         st.mirror.total_ticks(),
         rep.max_outstanding,
@@ -154,6 +354,7 @@ fn end_to_end() {
         rep.checks,
         rep.credits,
         rep.credits as f64 / rep.sent as f64,
+        rep.probes,
         rep.final_report.position,
         rep.final_report.position >> FRAC_BITS
     );
@@ -229,7 +430,7 @@ fn end_to_end() {
     );
     assert!(
         frames as f64 / nseg <= 3.0,
-        "segment no longer fits 3 frames"
+        "planner average above 3 frames (an average for this synthetic planner, not a guarantee; see wire_size_realistic)"
     );
     assert_eq!(ack_frames, segs.len(), "ack no longer fits 1 frame");
     println!("link stats host side: {:?}", c.link().stats());
@@ -445,5 +646,79 @@ fn schema_mismatch_detected_and_dynamic_call() {
     assert_eq!(v, serde_json::json!({"Err": "NoSuchMotor"}));
     assert!(bullet_host::load_schema(&dir, 0x1234).is_err());
     std::fs::remove_dir_all(&dir).ok();
+    sim.stop().unwrap();
+}
+
+/// Short-key byte a topic/response travels under (1-byte keys).
+fn short_key(k: Key) -> u8 {
+    // The encoded header is [discriminant, key byte, seq].
+    let mut buf = [0u8; 8];
+    encode(&mut buf, k, 0, &()).unwrap();
+    buf[1]
+}
+
+#[test]
+fn stream_restarts_lost_credit_and_dead_device() {
+    let (mut c, sim, _inj, dev_inj) = setup2();
+    let caps = c.identify().unwrap().caps;
+    let clock = sync_clock(&mut c, &caps, 10);
+    let pos = |c: &mut Client<CanLink<MemCan>>| {
+        c.request::<Position>(&GetPosition { motor: 0 })
+            .unwrap()
+            .unwrap()
+            .position
+    };
+
+    // Two consecutive streams, both numbered from seq 0 (as bullet-cli
+    // does): a start on an idle motor resets the sequence.
+    for _ in 0..2 {
+        let p = pos(&mut c);
+        let mut st = Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60)));
+        let rep = st.run(&mut c, &plan(20, 3), 0).unwrap();
+        assert!(!rep.final_report.moving);
+    }
+    // Continuing the numbering works as well.
+    let p = pos(&mut c);
+    let mut st = Streamer::new(0, &caps, 21, p, clock.tick_in(Duration::from_millis(60)));
+    st.run(&mut c, &plan(20, 4), 0).unwrap();
+
+    // Every Credit from the device is lost: the streamer notices the lack of
+    // progress, probes the position and still finishes (bit-exact).
+    let credit = short_key(CreditTopic::TOPIC_KEY);
+    dev_inj.set(Some(Box::new(move |f| {
+        // Credit is a single-frame message: [hdr, mseq, varheader, key, ..].
+        if f.data[0] & 0xC0 == 0xC0 && f.data[3] == credit {
+            Fate::Drop
+        } else {
+            Fate::Pass
+        }
+    })));
+    let p = pos(&mut c);
+    let mut st = Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60)));
+    // Probe well inside the queue's drain time (16 x ~8 ms real here), so a
+    // lost Credit costs a probe instead of an underrun.
+    st.probe_after = Duration::from_millis(20);
+    let rep = st.run(&mut c, &plan(60, 5), 0).unwrap();
+    println!(
+        "lost credits: {} probes, {} credits seen",
+        rep.probes, rep.credits
+    );
+    assert_eq!(rep.credits, 0);
+    assert!(rep.probes > 0);
+    assert_eq!(rep.final_report.position, st.mirror.end_position());
+
+    // The device goes silent mid-stream: a typed timeout, not a hang.
+    let p = pos(&mut c);
+    let mut st = Streamer::new(0, &caps, 0, p, clock.tick_in(Duration::from_millis(60)));
+    let mut k = 0;
+    dev_inj.set(Some(Box::new(move |_f| {
+        k += 1;
+        if k > 1 { Fate::Drop } else { Fate::Pass }
+    })));
+    let t0 = Instant::now();
+    let r = st.run(&mut c, &plan(60, 6), 0);
+    assert!(matches!(r, Err(HostError::Timeout(_))), "{r:?}");
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    dev_inj.set(None);
     sim.stop().unwrap();
 }

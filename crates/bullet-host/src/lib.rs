@@ -80,6 +80,24 @@ pub enum HostError {
     /// Invalid argument / segment.
     #[error("invalid: {0}")]
     Invalid(String),
+    /// The device's stream stopped before all segments completed, without
+    /// a fault (e.g. halted by another client).
+    #[error("stream stopped after {completed} of {total} segments")]
+    StreamStopped {
+        /// Segments completed.
+        completed: usize,
+        /// Segments in the stream.
+        total: usize,
+    },
+    /// The device's stream did not advance within the stall timeout.
+    #[error("stream stalled at stream tick {stream_ticks}")]
+    Stalled {
+        /// Last reported stream tick.
+        stream_ticks: u32,
+    },
+    /// The device advertises a queue depth the streamer cannot use.
+    #[error("unsupported queue depth {0} (need 2..={max})", max = MAX_QUEUE_DEPTH)]
+    QueueDepth(u16),
     /// Message larger than the link/device limit.
     #[error("message does not fit the {limit}-byte link/device limit")]
     TooLarge {
@@ -119,6 +137,8 @@ pub struct Client<L> {
     link: L,
     seq: u8,
     max_message: usize,
+    /// Reused tx/rx buffer, sized to the link MTU.
+    buf: Vec<u8>,
     events: VecDeque<Event>,
     /// Timeout for single requests.
     pub timeout: Duration,
@@ -132,6 +152,7 @@ where
     pub fn new(link: L) -> Self {
         Self {
             max_message: link.mtu(),
+            buf: vec![0; link.mtu()],
             link,
             seq: 0,
             events: VecDeque::new(),
@@ -172,11 +193,10 @@ where
         seq: u8,
         body: &T,
     ) -> Result<(), HostError> {
-        let mut buf = vec![0u8; self.max_message];
-        let n = encode(&mut buf, key, seq, body).map_err(|e| match e {
-            CodecError::BufferTooSmall => HostError::TooLarge {
-                limit: self.max_message,
-            },
+        let limit = self.max_message;
+        let buf = self.buf.get_mut(..limit).unwrap_or_default();
+        let n = encode(buf, key, seq, body).map_err(|e| match e {
+            CodecError::BufferTooSmall => HostError::TooLarge { limit },
             e => HostError::Encode(e),
         })?;
         self.link
@@ -193,13 +213,13 @@ where
             key: vk,
             seq_no: VarSeq::Seq1(seq),
         };
-        let mut buf = vec![0u8; self.max_message];
+        let limit = self.max_message;
+        let buf = self.buf.get_mut(..limit).unwrap_or_default();
         let hl = hdr
-            .write_to_slice(&mut buf)
+            .write_to_slice(buf)
             .map(|(u, _)| u.len())
             .ok_or(HostError::Encode(CodecError::BufferTooSmall))?;
         let end = hl + body.len();
-        let limit = self.max_message;
         buf.get_mut(hl..end)
             .ok_or(HostError::TooLarge { limit })?
             .copy_from_slice(body);
@@ -212,11 +232,11 @@ where
     /// Receive and classify one message (topics become events; responses
     /// are returned).
     fn recv_one(&mut self, timeout: Duration) -> Result<Recv, HostError> {
-        // Receive buffer: whatever the link can deliver.
-        let mut buf = vec![0u8; self.link.mtu()];
+        // Receive buffer: whatever the link can deliver (sized at creation).
+        let buf = &mut self.buf;
         let Some(n) = self
             .link
-            .recv_timeout(&mut buf, timeout)
+            .recv_timeout(buf, timeout)
             .map_err(|e| HostError::Link(format!("{e:?}")))?
         else {
             return Ok(Recv::Timeout);
@@ -321,12 +341,13 @@ where
         if info.protocol_version != PROTOCOL_VERSION {
             return Err(HostError::VersionMismatch(info.protocol_version));
         }
-        if usize::from(info.caps.max_message) < MIN_LINK_MESSAGE
-            || info.caps.queue_depth > MAX_QUEUE_DEPTH
-        {
+        if !(2..=MAX_QUEUE_DEPTH).contains(&info.caps.queue_depth) {
+            return Err(HostError::QueueDepth(info.caps.queue_depth));
+        }
+        if usize::from(info.caps.max_message) < MIN_LINK_MESSAGE {
             return Err(HostError::Protocol(format!(
-                "device limits out of range: max_message {}, queue_depth {}",
-                info.caps.max_message, info.caps.queue_depth
+                "device max_message {} below {MIN_LINK_MESSAGE}",
+                info.caps.max_message
             )));
         }
         self.max_message = self.link.mtu().min(usize::from(info.caps.max_message));

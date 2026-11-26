@@ -19,15 +19,24 @@ devices execute. This workspace is the hardware-free protocol spike.
   `bullet/motion/start` with an absolute start tick; further segments go to
   `bullet/motion/enq`, and the last one to `bullet/motion/end` (or the start
   request carries `end: true`). An empty queue after the end segment is a
-  clean stop (the end segment must finish at rest); an empty queue without
-  it is an underrun and an immediate `StopMotion` fault, even at rest.
+  clean stop: the end segment must leave a next per-tick delta of at most
+  2^-16 µstep/tick (`END_D1_TOLERANCE`; the host helper
+  `motion::decel_to_rest` builds such a segment), and the device drops that
+  residual at the stop. An empty queue without the end flag is an underrun
+  and an immediate `StopMotion` fault, even at rest. A start on an idle
+  motor may use any sequence number and resets the sequence.
+* **Streamer liveness.** If no ack or Credit reports progress for
+  `probe_after`, the host streamer queries the position and infers
+  completions from it; if the device's stream stops early it returns
+  `StreamStopped`, if it does not advance for `stall_timeout` it returns
+  `Stalled`, and an unresponsive device gives `Timeout`.
 * **Halt vs. clear-fault.** `bullet/halt` stops motion and discards queues
   and scheduled toggles but leaves a latched fault latched;
   `bullet/fault/clear` re-arms the device and returns the cleared fault.
 * **Credit.** Every enqueue reply carries the free slots and the (8-bit,
   wrapping) completed count. The `bullet/motion/credit` topic is only a
   wake-up: sent when half the queue came free since the last report, or when
-  the motor stops. Queue depth is at most 127.
+  the motor stops. Queue depth must be 2..=127.
 * **Message size** is a property of the link (255 bytes on the CAN framing).
   The device reports its receive limit in `Capabilities::max_message`; the
   host sends nothing larger than `min(link MTU, device limit)`. Every
@@ -37,8 +46,13 @@ devices execute. This workspace is the hardware-free protocol spike.
   get extra fractional bits only for long segments (see the
   `bullet-motion-eval` crate docs for the error analysis). Positions are
   `i128` Q.55 microsteps.
-* A mid-stream segment averages 17.65 bytes (3 classic CAN frames); its
-  reply fits one frame.
+* **Wire size** (measured averages, not guarantees). The e2e test planner
+  (±0.8 µstep/tick, 20..60-tick segments) averages 17.65 bytes, 3.00 CAN
+  frames per mid-stream segment; a printer-like profile (10 kHz motion tick,
+  up to ±38.4 µstep/tick, 10..200-tick segments) averages 20.2 bytes,
+  3.88 frames (max 21 bytes, 4 frames). The worst case is 40 bytes, 6
+  frames. The enqueue reply always fits one frame. `cargo test -p
+  bullet-host --test e2e wire_size_realistic -- --nocapture` prints these.
 
 A `fw/` directory for board crates (first: SKR Mini E3 V3.0, Embassy, USB)
 will sit beside `crates/` later.

@@ -215,7 +215,8 @@ pub struct EnqueueSegment {
     /// Motor index.
     pub motor: u8,
     /// Per-motor segment sequence number (wrapping u8). Must be exactly
-    /// previous + 1; a gap is a fault. 8 bits suffice: a gap goes unseen
+    /// previous + 1; a gap is a fault. A [`StartStream`] on an idle motor
+    /// may use any value and (re)sets the sequence. 8 bits suffice: a gap goes unseen
     /// only if 256 consecutive segments of one motor are lost, but the host
     /// stops sending after `queue_depth` (<= [`MAX_QUEUE_DEPTH`]) segments
     /// that never complete.
@@ -271,7 +272,8 @@ pub enum EnqueueError {
     BadStart,
     /// Start tick is already in the past.
     StartInPast,
-    /// An end segment does not finish at rest (nonzero next delta).
+    /// An end segment does not finish at rest (|next delta| above
+    /// `bullet_motion_eval::END_D1_TOLERANCE`).
     EndNotAtRest,
     /// Device is faulted; send [`ClearFault`] to re-arm.
     Faulted,
@@ -566,9 +568,12 @@ pub fn split(msg: &[u8]) -> Result<(VarHeader, &[u8]), CodecError> {
     VarHeader::take_from_slice(msg).ok_or(CodecError::BadHeader)
 }
 
-/// Decode a body.
+/// Decode a body. Trailing bytes after the value are rejected.
 pub fn decode<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, CodecError> {
-    postcard::from_bytes(body).map_err(|_| CodecError::BadBody)
+    match postcard::take_from_bytes(body) {
+        Ok((v, [])) => Ok(v),
+        _ => Err(CodecError::BadBody),
+    }
 }
 
 /// Does header key `k` match `key` (compared at the header's key width)?

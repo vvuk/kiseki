@@ -49,25 +49,42 @@
 //! position error is
 //! `n·2^-(f1+1) + C(n,2)·2^-(f2+1) + C(n,3)·2^-(f3+1)` microsteps.
 //!
-//! | n (ticks)  | old: Q.32 for all terms | this format | Q.55 on the wire |
-//! |-----------:|------------------------:|------------:|-----------------:|
-//! | 2^8        | 3.3e-4                  | 3.3e-4      | 3e-8             |
-//! | 2^10       | 0.021                   | 0.0014      | 1.2e-7           |
-//! | 2^12       | 1.3                     | 0.0023      | 6.4e-7           |
-//! | 2^14       | 85                      | 0.0052      | 1.2e-5           |
-//! | 2^16       | 5 500                   | 0.0052      | 6.6e-4           |
-//! | 2^18       | 350 000                 | 0.046       | 0.042            |
-//! | 2^24 (order <= 2) | 16 000           | 0.0059      | 0.0039           |
+//! Worst case over all durations up to `N` (the error peaks just below each
+//! power of two, where the extra bits have not stepped up yet):
+//!
+//! | durations <= N | old: Q.32 for all terms | this format | Q.55 on the wire |
+//! |---------------:|------------------------:|------------:|-----------------:|
+//! | 2^8            | 3.3e-4                  | 3.3e-4      | 3e-8             |
+//! | 2^10           | 0.021                   | 0.010       | 1.2e-7           |
+//! | 2^12           | 1.3                     | 0.011       | 6.4e-7           |
+//! | 2^14           | 85                      | 0.026       | 1.2e-5           |
+//! | 2^16           | 5 500                   | 0.026       | 6.6e-4           |
+//! | 2^18 (cubic max) | 350 000               | 0.057       | 0.042            |
+//! | 2^24 (order <= 2) | 16 000               | 0.018       | 0.0039           |
 //!
 //! The old format was fine only for cubic segments under ~2 900 ticks
-//! (0.5 µstep error). A fixed Q.55 wire scale would cost 2-3 extra varint bytes per
-//! term on every segment; the duration-scaled grid costs nothing for
-//! segments under 2^9 ticks (the common case) and keeps every accepted
-//! segment within 0.06 microsteps. Beyond 2^18 ticks a cubic term cannot be
-//! made accurate with `i64` terms at all (it would need d3 finer than d1's
-//! scale), so cubic segments are limited to [`MAX_CUBIC_DURATION`]; order <= 2
-//! keeps [`MAX_DURATION`] = 2^24. Fully 128-bit accumulators were rejected:
-//! they would make every per-tick add 128-bit on a Cortex-M0.
+//! (0.5 µstep error). A fixed Q.55 wire scale would cost 2-3 extra varint
+//! bytes per term on every segment; the duration-scaled grid costs nothing
+//! for segments under 2^9 ticks and keeps every accepted segment within
+//! 0.06 microsteps (worst case 0.0573 at 2^18 - 1 ticks, cubic). Beyond 2^18
+//! ticks a cubic term cannot be made accurate with `i64` terms at all (it
+//! would need d3 finer than d1's scale), so cubic segments are limited to
+//! [`MAX_CUBIC_DURATION`]; order <= 2 keeps [`MAX_DURATION`] = 2^24 (worst
+//! case 0.0176 at 2^24 - 1). Fully 128-bit accumulators were rejected: they
+//! would make every per-tick add 128-bit on a Cortex-M0.
+//!
+//! # Ending at rest
+//!
+//! The last segment of a stream must end with a next per-tick delta of at
+//! most [`END_D1_TOLERANCE`] (2^-16 µstep/tick); [`ends_at_rest`] is the
+//! shared check. Exactly zero is often not reachable on the wire grid
+//! (`n·d2` need not land on d1's 2^-32 grid), but host rounding leaves at
+//! most ~2^-20 µstep/tick of residual even at the longest durations
+//! (d1: 2^-33, n·d2: <= 2^-31, C(n,2)·d3: <= 2^-21), so 2^-16 has a 16x
+//! margin. Physically it is nothing: 2^-16 µstep/tick would take 65 536
+//! ticks to move one microstep. At stream end the device drops that
+//! residual ([`Evaluator::stop`]); position is untouched, so the host
+//! mirror, which only tracks positions, stays bit-exact.
 //!
 //! # Documented ranges
 //!
@@ -119,6 +136,16 @@ pub const D1_LIMIT: i64 = 127 << FRAC_BITS;
 
 /// Largest permitted |d2| at any sample, raw internal units.
 pub const D2_LIMIT: i64 = 1 << 62;
+
+/// Largest |next per-tick delta| an end-of-stream segment may leave, raw
+/// internal units (2^-16 microstep per motion tick). See "Ending at rest".
+pub const END_D1_TOLERANCE: i64 = ONE >> 16;
+
+/// True if `end` (a segment's end state) is close enough to rest to close a
+/// stream.
+pub const fn ends_at_rest(end: &State) -> bool {
+    end.d1.unsigned_abs() <= END_D1_TOLERANCE as u64
+}
 
 /// Largest permitted segment duration in motion ticks.
 pub const MAX_DURATION: u32 = 1 << 24;
@@ -270,7 +297,9 @@ const fn abs_u(v: i64) -> u128 {
 }
 
 /// Check that `seg`, started from `position`, stays inside the documented
-/// ranges at every sample. Uses a conservative triangle-inequality bound.
+/// ranges at every sample. Uses conservative triangle-inequality bounds,
+/// except for the per-tick delta of segments without d3, which is checked
+/// exactly at both ends (it is linear in between).
 /// Returns the internal-scale terms.
 pub fn validate(position: RawPosition, seg: &Segment) -> Result<(i64, i64, i64), EvalError> {
     if seg.duration == 0
@@ -292,9 +321,17 @@ pub fn validate(position: RawPosition, seg: &Segment) -> Result<(i64, i64, i64),
     if pos_bound > POSITION_LIMIT as u128 {
         return Err(EvalError::PositionRange);
     }
-    let d1_bound = d1
-        .saturating_add(n.saturating_mul(d2))
-        .saturating_add(c2(n).saturating_mul(d3));
+    // For d3 == 0 the per-tick delta is linear in k, so its extremes are
+    // the end points k = 0 and k = n: check those exactly (a decelerating
+    // segment would otherwise be limited to half of D1_LIMIT). Cubic
+    // segments keep the triangle bound.
+    let d1_bound = if i3 == 0 {
+        let last = i128::from(i1).saturating_add(i128::from(i2).saturating_mul(n as i128));
+        d1.max(last.unsigned_abs())
+    } else {
+        d1.saturating_add(n.saturating_mul(d2))
+            .saturating_add(c2(n).saturating_mul(d3))
+    };
     if d1_bound > D1_LIMIT as u128 {
         return Err(EvalError::VelocityRange);
     }
@@ -586,6 +623,29 @@ mod tests {
             d3: 0,
         };
         assert_eq!(validate(0, &seg), Err(EvalError::TermRange));
+    }
+
+    #[test]
+    fn linear_delta_bound_is_exact() {
+        // Decelerating from 127 to 0 µstep/tick: the triangle bound would
+        // say 254; the exact end-point check accepts it.
+        let n = 1000u32;
+        let seg = Segment {
+            duration: n,
+            d1: 127 * WIRE_ONE,
+            d2: -(127 * WIRE_ONE) / i64::from(n),
+            d3: 0,
+        };
+        let end = end_state(0, &seg).unwrap();
+        assert!(end.d1.unsigned_abs() < (1 << 33));
+        let (st, _) = run(0, &seg);
+        assert_eq!(st, end);
+        // Overshooting past -127 at the end is still rejected.
+        let seg = Segment {
+            d2: -(255 * WIRE_ONE) / i64::from(n),
+            ..seg
+        };
+        assert_eq!(validate(0, &seg), Err(EvalError::VelocityRange));
     }
 
     #[test]

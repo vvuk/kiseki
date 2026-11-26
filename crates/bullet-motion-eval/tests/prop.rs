@@ -200,4 +200,25 @@ proptest! {
         let (states, _) = run_samples(pos, &seg);
         prop_assert_eq!(*states.last().unwrap(), end_state(pos, &seg).unwrap());
     }
+
+    /// Order <= 2 segments using the full ±127 µstep/tick range at both ends
+    /// (only the exact end-point delta check accepts these): every sample
+    /// stays in range and matches the closed form.
+    #[test]
+    fn linear_delta_full_range(n in 1u32..20_000, v0 in -127.0f64..127.0, v1 in -127.0f64..127.0) {
+        let f2 = d2_frac_bits(n);
+        let seg = Segment {
+            duration: n,
+            d1: (v0 * WIRE_ONE as f64) as i64,
+            d2: ((v1 - v0) / f64::from(n) * 2f64.powi(f2 as i32)) as i64,
+            d3: 0,
+        };
+        prop_assume!(validate(0, &seg).is_ok());
+        let mut e = Evaluator::new(0);
+        e.load(&seg).unwrap();
+        while e.tick().is_some() {
+            prop_assert!(e.state().d1.unsigned_abs() <= D1_LIMIT as u64);
+        }
+        prop_assert_eq!(e.state(), end_state(0, &seg).unwrap());
+    }
 }

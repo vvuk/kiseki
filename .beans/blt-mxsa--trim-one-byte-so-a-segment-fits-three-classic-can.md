@@ -29,3 +29,7 @@ Same method as before (300-segment e2e plan plus the final dwell, header include
 - the reply `Ok(EnqueueAck)` is now 6 bytes = 1 frame (was 2 frames, because of the u32 completed varint), so 4.00 frames/segment including the reply
 - plus 0.126 Credit frames/segment (was 1)
 The e2e test now asserts <= 3 frames/segment and 1 frame/ack.
+
+## Correction (review)
+
+The 17.65 B / 3.00 frames figures are averages for the synthetic e2e planner (±0.8 µstep/tick, 20..60 ticks), not guarantees. The worst-case mid-stream segment is 40 B (6 frames). A printer-like profile (10 kHz motion tick, up to ±38.4 µstep/tick, 10..200 ticks) averages 20.2 B and 3.88 frames, with a maximum of 21 B and 4 frames; see the `wire_size_realistic` test. A proposed encoding (duration-scaled fractional bits for all terms) would bring that profile to 17.2 B and 3.00 frames. It is recorded in blt-dhku and not implemented.

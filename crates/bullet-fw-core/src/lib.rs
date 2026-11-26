@@ -26,7 +26,7 @@
     )
 )]
 
-use bullet_motion_eval::{Evaluator, Segment, end_state, validate};
+use bullet_motion_eval::{Evaluator, Segment, end_state, ends_at_rest, validate};
 use bullet_proto::*;
 use serde::Serialize;
 
@@ -165,13 +165,16 @@ impl<const Q: usize> Motor<Q> {
     }
 
     fn stop(&mut self) {
+        // Only a motor that had something to stop changes its credit state.
+        if self.active || !self.queue.is_empty() {
+            self.credit_due = true;
+        }
         self.queue.clear();
         self.eval.stop();
         self.active = false;
         self.closed = false;
         self.tail_position = self.eval.position();
         self.expected_seq = None;
-        self.credit_due = true;
     }
 
     fn free(&self) -> u16 {
@@ -228,6 +231,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 Q <= MAX_QUEUE_DEPTH as usize,
                 "queue depth above MAX_QUEUE_DEPTH"
             );
+            assert!(Q >= 2, "queue depth below 2 cannot stream");
             assert!(M <= 255 && P <= 255, "motor/pin-slot counts must fit u8");
         }
         Self {
@@ -387,7 +391,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             key: vk,
             seq_no: req.seq_no,
         };
-        self.send_with(out, &hdr, body);
+        let _ = self.send_with(out, &hdr, body);
     }
 
     fn wire_error(&mut self, out: &mut impl Outbox, req: &VarHeader, e: WireError) {
@@ -395,7 +399,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.reply(out, req, ERROR_KEY, &e);
     }
 
-    fn publish<T: Serialize>(&mut self, out: &mut impl Outbox, key: Key, body: &T) {
+    fn publish<T: Serialize>(&mut self, out: &mut impl Outbox, key: Key, body: &T) -> bool {
         let mut vk = VarKey::Key8(key);
         vk.shrink_to(KEY_KIND);
         let hdr = VarHeader {
@@ -403,10 +407,16 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             seq_no: VarSeq::Seq1(self.topic_seq),
         };
         self.topic_seq = self.topic_seq.wrapping_add(1);
-        self.send_with(out, &hdr, body);
+        self.send_with(out, &hdr, body)
     }
 
-    fn send_with<T: Serialize>(&mut self, out: &mut impl Outbox, hdr: &VarHeader, body: &T) {
+    /// Returns whether the message was handed to the outbox.
+    fn send_with<T: Serialize>(
+        &mut self,
+        out: &mut impl Outbox,
+        hdr: &VarHeader,
+        body: &T,
+    ) -> bool {
         let ok = match out.grant() {
             Ok(buf) => match encode_with_header(buf, hdr, body) {
                 Ok(n) => {
@@ -420,6 +430,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if !ok {
             self.counters.tx_dropped = self.counters.tx_dropped.saturating_add(1);
         }
+        ok
     }
 
     // ------------------------------------------------------------ handlers
@@ -470,7 +481,12 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             .motors
             .get_mut(usize::from(r.motor))
             .ok_or(EnqueueError::NoSuchMotor)?;
+        let idle = !m.active && m.queue.is_empty();
+        // A start segment on an idle motor (re)sets the sequence, whatever
+        // ended the previous stream (clean stop, halt, clear-fault).
+        let restart = idle && r.start.is_some();
         if let Some(exp) = m.expected_seq
+            && !restart
             && r.seq != exp
         {
             let f = Fault {
@@ -498,7 +514,6 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if seg.order() > max_order || validate(m.tail_position, &seg).is_err() {
             return Err(EnqueueError::BadSegment);
         }
-        let idle = !m.active && m.queue.is_empty();
         let start = r.start;
         match (idle, start) {
             (true, Some(t)) => {
@@ -511,7 +526,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         }
         let end = end_state(m.tail_position, &seg).map_err(|_| EnqueueError::BadSegment)?;
         let is_end = r.end;
-        if is_end && end.d1 != 0 {
+        if is_end && !ends_at_rest(&end) {
             return Err(EnqueueError::EndNotAtRest);
         }
         let q = Queued {
@@ -589,7 +604,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     fn flush_faults(&mut self, out: &mut impl Outbox) {
         while let Some(f) = self.pending_faults.pop() {
-            self.publish(out, FaultTopic::TOPIC_KEY, &f);
+            let _ = self.publish(out, FaultTopic::TOPIC_KEY, &f);
         }
     }
 
@@ -607,14 +622,19 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 continue;
             };
             if m.credit_due {
-                m.credit_due = false;
-                m.reported_free = m.free();
                 let c = Credit {
                     motor: i as u8,
                     free: m.free(),
                     completed: m.completed,
                 };
-                self.publish(out, CreditTopic::TOPIC_KEY, &c);
+                // Only a Credit that went out counts as reported; otherwise
+                // it is retried on the next poll.
+                if self.publish(out, CreditTopic::TOPIC_KEY, &c)
+                    && let Some(m) = self.motors.get_mut(i)
+                {
+                    m.credit_due = false;
+                    m.reported_free = c.free;
+                }
             }
         }
     }
@@ -678,6 +698,8 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                             m.active = false;
                             m.closed = false;
                             m.credit_due = true;
+                            // Drops the residual (<= END_D1_TOLERANCE)
+                            // velocity of an end segment; position stays.
                             m.eval.stop();
                             break;
                         }
@@ -717,7 +739,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     samples: s.buf,
                 };
                 s.fill = 0;
-                self.publish(out, SensorTopic::TOPIC_KEY, &b);
+                let _ = self.publish(out, SensorTopic::TOPIC_KEY, &b);
             }
             if let Some(slot) = self.sensors.get_mut(i) {
                 *slot = s;

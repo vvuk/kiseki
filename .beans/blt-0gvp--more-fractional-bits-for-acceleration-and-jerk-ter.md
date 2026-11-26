@@ -20,15 +20,17 @@ All of pos/d1/d2/d3 are Q32.32 (provisional). d2 and d3 are tiny per tick, so th
 
 The evaluator is exact integer arithmetic, so nothing accumulates per tick. The only error is the host rounding the ideal coefficients to the wire grid. Worst case after n samples: n*2^-(f1+1) + C(n,2)*2^-(f2+1) + C(n,3)*2^-(f3+1) µsteps (f = fractional bits per term). Motion tick = 50 µs in the sim (20 kHz).
 
-| n | old Q32 for all | chosen | fixed Q55 on the wire |
+Worst case over all durations <= N (corrected: the error peaks just below each power of two, before the extra bits step up):
+
+| durations <= N | old Q32 for all | chosen | fixed Q55 on the wire |
 |--:|--:|--:|--:|
 | 2^8 | 3.3e-4 | 3.3e-4 | 3e-8 |
-| 2^10 | 0.021 | 0.0014 | 1.2e-7 |
-| 2^12 | 1.3 | 0.0023 | 6.4e-7 |
-| 2^14 | 85 | 0.0052 | 1.2e-5 |
-| 2^16 | 5 500 | 0.0052 | 6.6e-4 |
-| 2^18 | 350 000 | 0.046 | 0.042 |
-| 2^24, order <= 2 | 16 000 | 0.0059 | 0.0039 |
+| 2^10 | 0.021 | 0.010 | 1.2e-7 |
+| 2^12 | 1.3 | 0.011 | 6.4e-7 |
+| 2^14 | 85 | 0.026 | 1.2e-5 |
+| 2^16 | 5 500 | 0.026 | 6.6e-4 |
+| 2^18 (cubic max) | 350 000 | 0.057 (at 2^18-1) | 0.042 |
+| 2^24, order <= 2 | 16 000 | 0.018 (at 2^24-1) | 0.0039 |
 
 With the old format, cubic segments longer than about 2 900 ticks (0.15 s) were off by 0.5 µstep or more, and quadratics longer than about 65k ticks were too.
 
@@ -38,7 +40,7 @@ Candidates:
 - (c) Separate scales with shifts in the loop: no exact closed form. Rejected.
 - (d) **Chosen.** One internal scale, Q.55 (|d1| <= 127 needs 8 integer bits). d1/d2/d3 are i64. The position is split in the per-tick loop into an i64 whole-step count plus a 55-bit fraction: t = frac + d1; whole += t >> 55; frac = t & mask. That is all 64-bit work, and the carry is the step count. The API exposes the position as i128 Q.55.
   - On the wire, d1 is Q.32. d2 is Q.(32 + clamp(2*bitlen(n) - 28, 0, 23)) and d3 is Q.(32 + clamp(3*bitlen(n) - 29, 0, 23)). Short segments (< 512 ticks) cost no extra bytes; the e2e plan is unchanged in size.
-  - Cubic segments are capped at MAX_CUBIC_DURATION = 2^18 ticks (13 s), where error is <= 0.046 µstep. Beyond that, i64 terms cannot represent the cubic accurately with any scale. Order <= 2 keeps 2^24.
+  - Cubic segments are capped at MAX_CUBIC_DURATION = 2^18 ticks (13 s), where error is <= 0.0573 µstep. Beyond that, i64 terms cannot represent the cubic accurately with any scale. Order <= 2 keeps 2^24.
   - Limits: POSITION_LIMIT = 2^30 µsteps (2^85 raw), D1_LIMIT = 127 µsteps/tick, D2_LIMIT = 2^62 raw.
   - `validate`, `state_after` and `end_state` stay checked closed form in i128/u128, off the per-tick path.
 
