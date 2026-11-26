@@ -1,0 +1,18 @@
+[package]
+name = "bullet-board"
+description = "Board definition file (.board.kdl) loader and validator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+kdl = { version = "6.7.1", default-features = false, features = ["span"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11.2"
+thiserror.workspace = true
+
+[lints]
+workspace = true

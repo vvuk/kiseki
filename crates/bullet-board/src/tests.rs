@@ -1,0 +1,482 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+fn boards_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../boards")
+}
+
+/// A fresh scratch directory holding the given `(file name, text)` pairs.
+fn dir_with(files: &[(&str, &str)]) -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = std::env::temp_dir().join(format!(
+        "bullet-board-test-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    for (name, text) in files {
+        std::fs::write(d.join(name), text).unwrap();
+    }
+    d
+}
+
+const MINI: &str = r#"
+format-version 1
+board {
+    name "Test board"
+    vendor "Test"
+    revision "1"
+}
+mcu "STM32G0B1RE" {
+    hse-hz 8_000_000
+    bootloader "sd-card" offset=0x2000
+    flash-kib 512
+}
+link "usb" { usb dp="PA12" dm="PA11"; }
+uart-bus "TMC" { uart "USART4" tx="PC10" rx="PC11"; }
+stepper "X" connector="XM" {
+    step "PB13"; dir "PB12"; enable "PB14" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC" address=0
+        sense-ohm 0.11
+        diag "PC0" jumper="X-DIAG"
+    }
+}
+input "X-STOP" pin="PC0" pull="up-external" filter="rc"
+heater "HE0" pin="PC8" connector="E0"
+fan "FAN0" pin="PC6"
+header "EXP1" {
+    pin 1 power="5V"
+    pin 2 gnd=#true
+    pin 8 "PA9" label="TX1"
+}
+jumper "X-DIAG" connects="X.diag" to="X-STOP"
+"#;
+
+fn load_text(text: &str) -> Result<Board, Error> {
+    let d = dir_with(&[("t.board.kdl", text)]);
+    Board::load(d.join("t.board.kdl"))
+}
+
+/// Loads `text` and returns the error messages, panicking if it loads.
+fn errors(text: &str) -> Vec<Diagnostic> {
+    match load_text(text) {
+        Ok(_) => panic!("expected an error"),
+        Err(e) => e.0,
+    }
+}
+
+fn has(errs: &[Diagnostic], needle: &str) -> bool {
+    errs.iter().any(|d| d.message.contains(needle))
+}
+
+#[test]
+fn shipped_boards_load() {
+    let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    assert_eq!(skr.id, "btt-skr-mini-e3-v3.0");
+    assert_eq!(skr.mcu.chip, "STM32G0B1RE");
+    assert_eq!(skr.mcu.flash_kib, 512);
+    assert_eq!(skr.mcu.app_offset(), 0x2000);
+    assert_eq!(skr.mcu.hse_hz, Some(8_000_000));
+    assert_eq!(skr.links[0].name, "usb");
+    assert_eq!(skr.status_led().unwrap().1.pin.as_str(), "PD8");
+    let ebb = Board::load(boards_dir().join("btt-ebb36-v1.2.board.kdl")).unwrap();
+    assert_eq!(ebb.mcu.flash_kib, 128);
+    assert_eq!(ebb.links[0].name, "can");
+    assert_ne!(skr.hash(), ebb.hash());
+}
+
+#[test]
+fn lookup_references() {
+    let b = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    assert!(matches!(b.lookup("X").unwrap(), Target::Resource(r) if r.name == "X"));
+    assert_eq!(b.lookup("EXP1.8").unwrap().pin().unwrap().as_str(), "PA9");
+    assert_eq!(b.lookup("X.diag").unwrap().pin().unwrap().as_str(), "PC0");
+    assert_eq!(b.lookup("HE0").unwrap().pin().unwrap().as_str(), "PC8");
+    assert_eq!(
+        b.lookup("@PB9").unwrap(),
+        Target::RawPin(Pin::parse("PB9").unwrap())
+    );
+    assert!(b.lookup("EXP1.1").unwrap().pin().is_none()); // power pin
+    assert!(b.lookup("NOPE").is_err());
+    assert!(b.lookup("EXP1.99").is_err());
+    assert!(b.lookup("X.bogus").is_err());
+    assert!(b.lookup("HE0.x").is_err());
+    assert!(b.lookup("@PZ1").is_err());
+}
+
+#[test]
+fn pin_syntax() {
+    for ok in ["PA0", "PC15", "PK9"] {
+        assert!(Pin::parse(ok).is_some(), "{ok}");
+    }
+    for bad in ["", "PA", "PA16", "PA01", "pa1", "PL1", "A1", "PA1x"] {
+        assert!(Pin::parse(bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn mini_loads() {
+    let b = load_text(MINI).unwrap();
+    assert_eq!(b.id, "t");
+    assert_eq!(b.resources.len(), 5);
+}
+
+// ------------------------------------------------------------------ based-on
+
+const DERIVED: &str = r#"
+format-version 1
+based-on "base"
+board {
+    name "Derived"
+    vendor "Test"
+    revision "2"
+}
+heater "HE0" pin="PC9"
+neopixel "RGB" pin="PA8"
+remove "fan" "FAN0"
+"#;
+
+#[test]
+fn based_on_replace_add_remove() {
+    let d = dir_with(&[("base.board.kdl", MINI), ("derived.board.kdl", DERIVED)]);
+    let b = Board::load(d.join("derived.board.kdl")).unwrap();
+    assert_eq!(b.id, "derived");
+    assert_eq!(b.info.name, "Derived");
+    // Replaced whole: connector= from the base is gone.
+    match &b.resource("HE0").unwrap().kind {
+        ResourceKind::Heater(h) => {
+            assert_eq!(h.pin.as_str(), "PC9");
+            assert_eq!(h.connector, None);
+        }
+        k => panic!("{k:?}"),
+    }
+    assert!(b.resource("RGB").is_some());
+    assert!(b.resource("FAN0").is_none());
+    assert!(b.resource("X").is_some()); // inherited
+    assert_eq!(b.mcu.flash_kib, 512); // mcu inherited
+    // Replaced node keeps its position, added nodes go last.
+    let names: Vec<&str> = b.resources.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["X", "X-STOP", "HE0", "EXP1", "RGB"]);
+    // Origins point at the file that defined the node.
+    assert!(
+        b.origin("heater", "HE0")
+            .unwrap()
+            .file
+            .ends_with("derived.board.kdl")
+    );
+    assert!(
+        b.origin("stepper", "X")
+            .unwrap()
+            .file
+            .ends_with("base.board.kdl")
+    );
+}
+
+#[test]
+fn based_on_bad_remove() {
+    let text = DERIVED.replace(r#"remove "fan" "FAN0""#, r#"remove "fan" "FAN9""#);
+    let d = dir_with(&[("base.board.kdl", MINI), ("derived.board.kdl", &text)]);
+    let e = Board::load(d.join("derived.board.kdl")).unwrap_err().0;
+    assert!(has(&e, "cannot remove fan \"FAN9\""), "{e:?}");
+    assert!(e[0].file.ends_with("derived.board.kdl"));
+    assert_eq!(e[0].location.unwrap().0, 11);
+}
+
+#[test]
+fn based_on_cycle_and_missing_base() {
+    let a = MINI.replace("format-version 1", "format-version 1\nbased-on \"b\"");
+    let b = MINI.replace("format-version 1", "format-version 1\nbased-on \"a\"");
+    let d = dir_with(&[("a.board.kdl", &a), ("b.board.kdl", &b)]);
+    let e = Board::load(d.join("a.board.kdl")).unwrap_err().0;
+    assert!(has(&e, "cycle: a -> b -> a"), "{e:?}");
+    let selfref = MINI.replace("format-version 1", "format-version 1\nbased-on \"t\"");
+    assert!(has(&errors(&selfref), "cycle"));
+    let missing = MINI.replace("format-version 1", "format-version 1\nbased-on \"nope\"");
+    assert!(has(&errors(&missing), "base board `nope` not found"));
+}
+
+#[test]
+fn based_on_rules() {
+    let late = MINI.replace("fan \"FAN0\"", "based-on \"x\"\nfan \"FAN0\"");
+    assert!(has(&errors(&late), "must come before"));
+    let no_base = format!("{MINI}\nremove \"fan\" \"FAN0\"\n");
+    assert!(has(&errors(&no_base), "`remove` needs a base"));
+    let bad_type = format!("{MINI}\nremove \"mcu\" \"x\"\n");
+    assert!(has(&errors(&bad_type), "cannot remove nodes of type `mcu`"));
+}
+
+// ------------------------------------------------------------------ validation
+
+#[test]
+fn unknown_node_and_property_have_locations() {
+    let e = errors(&format!("{MINI}heatr \"HB\" pin=\"PC9\"\n"));
+    assert!(has(&e, "unknown node `heatr`"));
+    let line = MINI.lines().count() + 1;
+    assert_eq!(e[0].location, Some((line, 1)));
+    let text = MINI.replace(
+        r#"fan "FAN0" pin="PC6""#,
+        r#"fan "FAN0" pin="PC6" colour="red""#,
+    );
+    let e = errors(&text);
+    assert!(has(&e, "unknown property `colour` on `fan`"));
+    assert!(
+        e[0].help
+            .as_ref()
+            .unwrap()
+            .contains("pin, connector, active-low")
+    );
+    let (l, c) = e[0].location.unwrap();
+    let at: String = text
+        .lines()
+        .nth(l - 1)
+        .unwrap()
+        .chars()
+        .skip(c - 1)
+        .collect();
+    assert!(at.trim_start().starts_with("colour"), "{at}");
+    assert!(has(
+        &errors(&MINI.replace("sense-ohm 0.11", "sense-ohms 0.11")),
+        "unknown node `sense-ohms` in `driver`"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("filter=\"rc\"", "filter=\"lc\"")),
+        "unknown value \"lc\""
+    ));
+    assert!(has(
+        &errors(&MINI.replace("tmc2209", "tmc9999")),
+        "unknown value \"tmc9999\""
+    ));
+}
+
+#[test]
+fn syntax_error_reported() {
+    let e = errors(&MINI.replace("flash-kib 512", "flash-kib 512 {"));
+    assert!(has(&e, "KDL v2 syntax"), "{e:?}");
+    // KDL v1 booleans are not v2.
+    assert!(!errors(&MINI.replace("#true", "true")).is_empty());
+}
+
+#[test]
+fn file_and_board_node_rules() {
+    let d = dir_with(&[("t.kdl", MINI)]);
+    let e = Board::load(d.join("t.kdl")).unwrap_err().0;
+    assert!(has(&e, "named `<id>.board.kdl`"));
+    assert!(has(
+        &errors(&MINI.replace("board {", "board \"t\" {")),
+        "`board` takes no arguments"
+    ));
+    let two = format!("{MINI}board {{\n name \"a\"; vendor \"b\"; revision \"c\"\n}}\n");
+    assert!(has(&errors(&two), "exactly one `board` node"));
+    let none = MINI.replace("board {", "/-board {");
+    assert!(has(&errors(&none), "missing `board` node"));
+    assert!(has(
+        &errors(&MINI.replace("revision \"1\"", "")),
+        "needs a `revision` child"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("format-version 1", "")),
+        "missing `format-version`"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("format-version 1", "format-version 2")),
+        "unsupported format-version"
+    ));
+}
+
+#[test]
+fn mcu_rules() {
+    assert!(has(
+        &errors(&MINI.replace("flash-kib 512", "")),
+        "`mcu` needs `flash-kib`"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("offset=0x2000", "offset=0x80000")),
+        "not below the flash size"
+    ));
+    assert!(has(
+        &errors(&MINI.replace(
+            "bootloader \"sd-card\" offset=0x2000",
+            "bootloader \"sd-card\""
+        )),
+        "needs `offset=`"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("bootloader \"sd-card\" offset=0x2000", "")),
+        "`mcu` needs `bootloader`"
+    ));
+    let b = load_text(&MINI.replace(
+        "bootloader \"sd-card\" offset=0x2000",
+        "bootloader \"none\"",
+    ))
+    .unwrap();
+    assert_eq!(b.mcu.app_offset(), 0);
+    assert!(has(
+        &errors(&MINI.replace("link \"usb\" { usb dp=\"PA12\" dm=\"PA11\"; }", "")),
+        "at least one `link`"
+    ));
+}
+
+#[test]
+fn pin_conflicts() {
+    // Without the jumper, X.diag and X-STOP collide on PC0.
+    let e = errors(
+        &MINI
+            .replace("jumper \"X-DIAG\" connects=\"X.diag\" to=\"X-STOP\"", "")
+            .replace(" jumper=\"X-DIAG\"", ""),
+    );
+    assert!(has(&e, "MCU pin PC0 is used by X.diag and X-STOP"), "{e:?}");
+    // Two plain resources on one pin.
+    assert!(has(
+        &errors(&MINI.replace("pin=\"PC6\"", "pin=\"PC8\"")),
+        "MCU pin PC8 is used by HE0 and FAN0"
+    ));
+    // A header pin is an alias and never conflicts.
+    load_text(&MINI.replace("\"PA9\" label", "\"PC8\" label")).unwrap();
+    // A `shared` node declares a fixed shared path.
+    let shared = format!(
+        "{}shared \"S\" connects=\"HE0\" to=\"@PC8\"\n",
+        MINI.replace("pin=\"PC6\"", "pin=\"PC8\"")
+    );
+    load_text(&shared).unwrap();
+    // A shared path joins one pin, not two.
+    assert!(has(
+        &errors(&format!(
+            "{MINI}shared \"S\" connects=\"HE0\" to=\"FAN0\"\n"
+        )),
+        "a shared path is one MCU pin"
+    ));
+}
+
+#[test]
+fn references_resolve() {
+    assert!(has(
+        &errors(&MINI.replace("uart-bus \"TMC\" address=0", "uart-bus \"TMX\" address=0")),
+        "no uart-bus named `TMX`"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("jumper=\"X-DIAG\"", "jumper=\"Y-DIAG\"")),
+        "no jumper named `Y-DIAG`"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("to=\"X-STOP\"", "to=\"Q-STOP\"")),
+        "no resource named `Q-STOP`"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("to=\"X-STOP\"", "to=\"X\"")),
+        "is not a single pin"
+    ));
+    let sd = format!(
+        "{MINI}spi-bus \"SPI1\" {{ spi \"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"; }}\nsd-card \"SD\" spi-bus=\"SPI1\" cs=\"PA4\" detect=\"HE0\"\n"
+    );
+    assert!(has(&errors(&sd), "detect=`HE0` is not an `input`"));
+    assert!(has(
+        &errors(&sd.replace("spi-bus=\"SPI1\" cs", "spi-bus=\"SPI2\" cs")),
+        "no spi-bus named `SPI2`"
+    ));
+}
+
+#[test]
+fn bad_values() {
+    assert!(has(
+        &errors(&MINI.replace("\"PB13\"", "\"PB16\"")),
+        "`PB16` is not a well-formed MCU pin"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("pin=\"PC6\"", "pin=6")),
+        "expected a string"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("address=0", "address=300")),
+        "out of range"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("fan \"FAN0\"", "fan \"FAN.0\"")),
+        "invalid name `FAN.0`"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("fan \"FAN0\"", "fan \"HE0\"")),
+        "resource name `HE0` is already used by a heater"
+    ));
+    assert!(has(
+        &errors(&format!("{MINI}fan \"FAN0\" pin=\"PC7\"\n")),
+        "duplicate fan \"FAN0\""
+    ));
+    assert!(has(
+        &errors(&MINI.replace("pin 2 gnd=#true", "pin 1 gnd=#true")),
+        "duplicate header pin 1"
+    ));
+    assert!(has(
+        &errors(&MINI.replace("pin 2 gnd=#true", "pin 2")),
+        "needs exactly one of"
+    ));
+}
+
+// ------------------------------------------------------------------ hash
+
+#[test]
+fn hash_ignores_formatting() {
+    let h = load_text(MINI).unwrap().hash();
+    let reformatted = MINI
+        .replace("8_000_000", "8000000")
+        .replace("offset=0x2000", "offset=8192")
+        .replace("    ", "\t")
+        .replace(
+            "pin=\"PC8\" connector=\"E0\"",
+            "connector=\"E0\" /* swapped */ pin=\"PC8\"",
+        )
+        .replace("format-version 1", "// a comment\nformat-version 1\n\n");
+    assert_eq!(load_text(&reformatted).unwrap().hash(), h);
+}
+
+#[test]
+fn hash_changes_with_facts() {
+    let h = load_text(MINI).unwrap().hash();
+    for (a, b) in [
+        ("\"PC8\"", "\"PC9\""),
+        ("sense-ohm 0.11", "sense-ohm 0.1"),
+        ("revision \"1\"", "revision \"2\""),
+        ("flash-kib 512", "flash-kib 256"),
+        ("enable \"PB14\" active-low=#true", "enable \"PB14\""),
+    ] {
+        assert_ne!(
+            load_text(&MINI.replace(a, b)).unwrap().hash(),
+            h,
+            "{a} -> {b}"
+        );
+    }
+}
+
+#[test]
+fn hash_is_over_resolved_model() {
+    let d = dir_with(&[
+        ("base.board.kdl", MINI),
+        (
+            "derived.board.kdl",
+            r#"
+format-version 1
+based-on "base"
+board {
+    name "Test board"
+    vendor "Test"
+    revision "1"
+}
+"#,
+        ),
+        ("base2.board.kdl", MINI),
+    ]);
+    let derived = Board::load(d.join("derived.board.kdl")).unwrap();
+    let flat = Board::load(d.join("base2.board.kdl")).unwrap();
+    // Same facts, different ids: the id is part of the hash.
+    assert_ne!(derived.hash(), flat.hash());
+    let mut renamed = flat.clone();
+    renamed.id = "derived".into();
+    assert_eq!(derived.hash(), renamed.hash());
+}

@@ -11,7 +11,8 @@ devices execute. This workspace is the hardware-free protocol spike.
 | `bullet-fw-core` | no_std, no alloc | HAL-independent device logic (dispatch, clock, pin schedule, segment queues, faults) |
 | `bullet-sim` | std | fw-core on a thread with a simulated drifting clock (`bullet-sim` bin for SocketCAN) |
 | `bullet-host` | std | client, clock estimation, credit-respecting streamer, bit-exact mirror, dynamic calls from schema file |
-| `bullet-cli` | std | `bullet-cli [--can IF] [--schema-dir DIR] identify\|clock\|stream\|halt\|clear-fault\|call <path> <json>` |
+| `bullet-board` | std | board definition file loader: KDL v2 parse, `based-on` resolution, validation, board hash, reference lookup (`docs/board-definition.md`) |
+| `bullet-cli` | std | `bullet-cli [--can IF] [--schema-dir DIR] identify\|clock\|stream\|halt\|clear-fault\|call <path> <json>`; `bullet-cli board check <file>` |
 
 ## Protocol behaviour (version 1)
 

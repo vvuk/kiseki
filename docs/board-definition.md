@@ -1,6 +1,7 @@
-# Board definition files (proposal)
+# Board definition files
 
-Status: **proposal for review** (bean `blt-6k02`). Nothing parses these files yet.
+Status: **format 1, implemented** by `crates/bullet-board` (bean `blt-6k02`).
+`bullet-cli board check <file>` loads a file and prints a summary or the errors.
 Examples: `boards/btt-skr-mini-e3-v3.0.board.kdl` and `boards/btt-ebb36-v1.2.board.kdl`.
 
 ## Goals
@@ -23,7 +24,8 @@ Examples: `boards/btt-skr-mini-e3-v3.0.board.kdl` and `boards/btt-ebb36-v1.2.boa
 
 * **Names are silkscreen labels** (`"XM"`, `"HE0"`, `"EXP1"`). Where the schematic
   net name differs, the silkscreen wins and a comment records the net.
-* **MCU pins** are strings in the vendor's notation (`"PA8"`). There is no inversion
+* **MCU pins** are strings in the vendor's notation (`"PA8"`; for STM32 `P<A-K><0-15>`,
+  checked for form only until the chip database exists). There is no inversion
   or pull-up syntax inside the string; those are properties.
 * **Units are in property names**: `pullup-ohm=4700`, `sense-ohm=0.11`, `hse-hz`.
 * **Default level is active-high.** `active-low=#true` marks the exceptions.
@@ -39,20 +41,32 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | node | args / props | children | notes |
 |---|---|---|---|
 | `format-version` R | `1` | | |
-| `board` R | id (= file stem) | `name` R, `vendor` R, `revision` R, `constrained` O (see below) | |
+| `board` R | none (the board id is the file stem) | `name` R, `vendor` R, `revision` R, `constrained` O (see below) | |
 | `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=`, `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
-| `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=`; `connector` O, `termination jumper=` O | at least one; the first listed is the default |
-| `uart-bus`/`spi-bus`/`i2c-bus` | name | `uart\|spi\|i2c "<periph>" <pins>`, `mode` O | only buses that the board wiring dedicates to something |
-| `stepper` | name, `connector=` | `step` R, `dir` R, `enable` R (`active-low=`), `also-connector` O, `driver` O | |
-| `driver` (in `stepper`) | `"tmc2209"`\|`"socket"`\|... | `uart-bus "<bus>" address=`, `sense-ohm`, `diag "<pin>" jumper=` O | soldered drivers only; `"socket"` = a module slot |
+| `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
+| `uart-bus`/`spi-bus`/`i2c-bus` | name | `uart "<periph>" tx= rx=` (as above), `spi "<periph>" sck= miso= mosi=`, `i2c "<periph>" scl= sda=`; `mode` O (`uart-bus` only: `"single-wire"`\|`"single-wire-resistor"`) | only buses that the board wiring dedicates to something |
+| `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
+| `driver` (in `stepper`) | `"tmc2209"`\|`"socket"` | `uart-bus "<bus>" address=` O, `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot; more kinds are added as boards need them |
 | `heater`, `fan` | name, `pin=`, `connector=` O, `active-low=` O | | PWM-capable switched power output |
-| `thermistor` | name, `pin=`, `pullup-ohm=` | `jumper "<name>" pullup-ohm=` O | the sensor type belongs to the printer config |
-| `input` | name, `pin=`, `pull=` (`none`\|`up-external`\|`down-external`), `filter=` O, `connector=` O | | endstops, detect lines |
+| `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms) | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config |
+| `input` | name, `pin=`, `pull=` R (`none`\|`up-external`\|`down-external`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
 | `output`, `led` | name, `pin=`, `active-low=` O | | |
 | `neopixel` | name, `pin=` | | |
-| `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=`, `*-bus=`, `cs=`/`address=` | device-specific | on-board devices |
+| `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=` (optional for `sd-card` only), exactly one of `spi-bus= cs=` or `i2c-bus= address=`, `connector=` O; `sd-card`: `detect=` O (name of an `input`) | `rtd`: `reference-ohm` O | on-board devices |
 | `header` | name | `label` O; `pin <n> "<mcu pin>" label=` or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
-| `jumper` | name, `connects=`, `to=` | | documents shared paths; the position is set in the printer config |
+| `jumper` | name, `connects=`, `to=` (references) | | a user-selectable shared path; the position is set in the printer config |
+| `shared` | name, `connects=`, `to=` (references) | | a fixed shared path (no jumper), e.g. a status LED on SWDIO |
+| `remove` | `"<type>" "<name>"` | | only in a `based-on` file (see below) |
+
+Names may not contain `.`, `:` or `@`. Resource nodes (`stepper` through `header`)
+share one namespace; buses, links, jumpers and `shared` nodes each have their own,
+because they are referred to only from a typed context (`uart-bus "TMC"`,
+`spi-bus="SPI1"`, `jumper=`) and a bus is often named like the header that breaks
+it out (`spi-bus "SPI1"` and `header "SPI1"`).
+
+The jumper named by `diag jumper=` must be a top-level `jumper` node. A
+`termination jumper=` and a thermistor's `jumper` child *declare* their jumper;
+there is no top-level node for those.
 
 ```kdl
 stepper "X" connector="XM" {
@@ -111,7 +125,7 @@ The host checks the following:
 
 ## How the firmware build uses it
 
-A `bullet-board` crate (no_std data types plus a `std` parser) reads the file in
+A `bullet-board` crate (std; used from `build.rs`, not linked into firmware) reads the file in
 `build.rs` and generates the following:
 
 1. **Chip selection.** The build checks that the `mcu` name matches the
@@ -142,13 +156,20 @@ board file.
 * **Aliases.** One MCU pin may appear under several names, for example `PA9` as
   `EXP1.8`, and `PC0` as both `X-STOP` and the X driver's `diag`. Tools build a
   pin-to-names map from the file, so aliases need no extra syntax.
-* **Conflicts.** The board file may name a pin many times. The **printer config**
-  may *use* each MCU pin only once. Two used resources on the same MCU pin is an
-  error unless they are the same resource. Shared physical paths (the DIAG jumper,
-  SWDIO plus the status LED on the EBB36) are documented with `jumper` nodes or
-  comments, so the error message can say "fit/remove jumper X-DIAG". Buses are the
-  exception: `sd-card` and `header "SPI1"` both use SPI1, and that is fine because
-  they share the bus with separate CS lines.
+* **Conflicts in the board file.** Header pins are aliases and never conflict.
+  Every other use of an MCU pin (the `swd` pins, link pins, bus pins, stepper
+  step/dir/enable/diag, the pin of a one-pin resource, a device's `cs=`) is
+  checked: two uses of the same pin are an error unless a `jumper` or `shared`
+  node has both its ends (`connects=`, `to=`) resolving to that pin. So the SKR's
+  `jumper "X-DIAG" connects="X.diag" to="X-STOP"` (both PC0) allows the pair, and
+  the EBB36 declares its status LED on SWDIO with
+  `shared "STATUS-SWDIO" connects="STATUS" to="@PA13"`. A `shared` node whose ends
+  are different pins is an error.
+* **Conflicts in the printer config.** The printer config may *use* each MCU pin
+  only once. Two used resources on the same MCU pin is an error unless they are
+  the same resource, and the error message can name the jumper ("fit/remove jumper
+  X-DIAG"). Buses are the exception: `sd-card` and `header "SPI1"` both use SPI1,
+  and that is fine because they share the bus with separate CS lines.
 * **Alternate functions.** The board file does **not** list what a pin can do. The
   build and the host look that up in the chip database (stm32-data/stm32-metapac for
   STM32), so the printer config can use `EXP1.8` as a GPIO, a PWM output, or a UART
@@ -175,9 +196,8 @@ board file.
   pin. It is allowed for any pin the chip has. If the board file already names that
   pin, the host warns. If the board uses it for something on-board (USB, SWD, SPI1),
   the host errors unless the config adds `override=#true`.
-* **Larger mods** (a re-wired driver, an added thermistor pull-up): copy the board
-  file to `boards/local/<id>-mod.kdl` with a new `board` id. There is no inheritance
-  for now (see Deferred).
+* **Larger mods** (a re-wired driver, an added thermistor pull-up): a new file
+  `<new-id>.board.kdl` that is `based-on` the vendor board (see below).
 
 ## Alternatives considered
 
@@ -208,6 +228,8 @@ board file.
 ## Decided (2026-11-25)
 
 * **References** are `main:X`, `main:EXP1.8` and the raw-pin escape `main:@PB9`.
+  A stepper's signals are `main:X.step`, `.dir`, `.enable`, `.diag`. Header pins
+  are referred to by number only; a pin's `label=` is informational.
 * **Peripheral instances are named explicitly** (`"USART4"`). The build does not
   search for a peripheral that fits the pins.
 * **The bootloader is recorded** as the board ships. A device instance in the
@@ -233,7 +255,7 @@ A board file may start from another and change it:
 format-version 1
 based-on "btt-ebb36-v1.1"
 
-board "btt-ebb36-v1.2" {
+board {
     name "BigTreeTech EBB36 CAN V1.2"
     vendor "BigTreeTech"
     revision "1.2"
@@ -257,7 +279,15 @@ remove "fan" "FAN2"
 * `remove "<type>" "<name>"` deletes a base node. Removing something the base
   does not have is an error, so a stale `remove` is noticed when the base changes.
 * A base may itself have a base. Cycles are an error.
-* The board hash is taken over the resolved result, not the file text.
+* The board hash is taken over the resolved result, not the file text. It is
+  the first 8 bytes (big-endian u64) of SHA-256 over `"bullet-board-hash-v1\n"`
+  followed by the compact JSON serialization of the resolved model in
+  `bullet-board` (board id included; comments, whitespace, number spelling and
+  property order do not matter). See the `bullet-board` crate docs.
+* Resolved order: base nodes in base order, a replaced node keeps its base
+  position, new nodes are appended in file order.
+* `based-on "<id>"` is looked up as `<id>.board.kdl` in the search path (by
+  default the directory of the file being loaded).
 * The same mechanism covers user board mods: a user file based on the vendor
   board, kept beside the printer config.
 
@@ -270,10 +300,13 @@ printer config follow the same rules.
 * `based-on` works like an include: the named base is resolved first, then this
   file's nodes are applied on top. The file you name is the board definition; its
   bases only contribute nodes.
-* Each file has **exactly one `board` node**, and its id **must equal the file
-  stem** (`btt-ebb36-v1.2.board.kdl` declares `board "btt-ebb36-v1.2"`). The
-  `board` node is never inherited, so a derived board always states its own id,
-  name and revision.
+* **The board id is the file stem and nothing else.** `btt-ebb36-v1.2.board.kdl`
+  defines the board `btt-ebb36-v1.2`. The `board` node takes no id argument, so
+  there is no second name to disagree with the filename, and a base's id never
+  leaks into a board derived from it.
+* Each file has **exactly one `board` node** (`board { name ...; vendor ...;
+  revision ... }`). In a derived file it replaces the base's `board` node whole,
+  like any other node, so a derived board always states its own name and revision.
 * `based-on` appears at most once, before any other node except `format-version`.
 
 ## Open questions

@@ -1,0 +1,514 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Typed model of a resolved board definition.
+//!
+//! Every type here serializes with serde. The board hash is computed over
+//! that serialization (see [`crate::Board::hash`]), so the field order and
+//! names of these types are part of the hash definition.
+
+use serde::Serialize;
+use std::fmt;
+
+/// A well-formed MCU pin name in vendor notation (`"PA8"`).
+///
+/// Only STM32-style `P<port><n>` names (port `A`..=`K`, `n` 0..=15) are
+/// accepted for now. Whether the chip actually has the pin is not checked
+/// (there is no chip database yet).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct Pin(String);
+
+impl Pin {
+    /// Parses a pin name, returning `None` if it is not well-formed.
+    pub fn parse(s: &str) -> Option<Pin> {
+        let rest = s.strip_prefix('P')?;
+        let mut chars = rest.chars();
+        let port = chars.next()?;
+        if !('A'..='K').contains(&port) {
+            return None;
+        }
+        let num = chars.as_str();
+        if num.is_empty() || num.len() > 2 || (num.len() == 2 && num.starts_with('0')) {
+            return None;
+        }
+        let n: u8 = num.parse().ok()?;
+        (n <= 15).then(|| Pin(s.to_string()))
+    }
+
+    /// The pin name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Pin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The `board` node.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BoardInfo {
+    /// Human-readable name.
+    pub name: String,
+    /// Vendor.
+    pub vendor: String,
+    /// Board revision as printed by the vendor.
+    pub revision: String,
+    /// Board is short of flash or RAM (`constrained #true`).
+    pub constrained: bool,
+}
+
+/// The `mcu` node.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Mcu {
+    /// Chip name as in the chip database (`"STM32G0B1RE"`).
+    pub chip: String,
+    /// External crystal frequency; `None` means the internal oscillator.
+    pub hse_hz: Option<u32>,
+    /// Preinstalled bootloader.
+    pub bootloader: Bootloader,
+    /// Total flash in KiB, bootloader included.
+    pub flash_kib: u32,
+    /// SWD pins, if the board exposes them.
+    pub swd: Option<Swd>,
+}
+
+impl Mcu {
+    /// Byte offset of the application image from the start of flash.
+    pub fn app_offset(&self) -> u32 {
+        match &self.bootloader {
+            Bootloader::None => 0,
+            Bootloader::Kind { offset, .. } => *offset,
+        }
+    }
+}
+
+/// The `bootloader` child of `mcu`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum Bootloader {
+    /// `bootloader "none"`.
+    None,
+    /// `bootloader "<kind>" offset=<bytes>`.
+    Kind {
+        /// Bootloader kind (`"sd-card"`, `"can"`, ...).
+        kind: String,
+        /// Bytes reserved for the bootloader at the start of flash.
+        offset: u32,
+    },
+}
+
+/// The `swd` child of `mcu`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Swd {
+    /// SWDIO pin.
+    pub swdio: Pin,
+    /// SWCLK pin.
+    pub swclk: Pin,
+}
+
+/// A `link` node: one way the board can talk to the host.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Link {
+    /// Link name (`"usb"`, `"can"`, `"tft-uart"`).
+    pub name: String,
+    /// Physical layer.
+    pub kind: LinkKind,
+    /// Reference-only connector label.
+    pub connector: Option<String>,
+    /// Name of the jumper that fits the bus termination (declares the jumper).
+    pub termination_jumper: Option<String>,
+}
+
+/// Physical layer of a [`Link`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum LinkKind {
+    /// `usb dp= dm=`.
+    Usb {
+        /// D+ pin.
+        dp: Pin,
+        /// D- pin.
+        dm: Pin,
+    },
+    /// `can "<periph>" rx= tx=`.
+    Can {
+        /// Peripheral instance (`"FDCAN2"`).
+        periph: String,
+        /// RX pin.
+        rx: Pin,
+        /// TX pin.
+        tx: Pin,
+    },
+    /// `uart "<periph>" tx= rx=`.
+    Uart(UartPins),
+}
+
+/// Peripheral and pins of a UART.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UartPins {
+    /// Peripheral instance (`"USART4"`).
+    pub periph: String,
+    /// TX pin, if wired.
+    pub tx: Option<Pin>,
+    /// RX pin, if wired.
+    pub rx: Option<Pin>,
+}
+
+/// A dedicated on-board bus (`uart-bus`, `spi-bus`, `i2c-bus`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Bus {
+    /// Bus name.
+    pub name: String,
+    /// Bus type and pins.
+    pub kind: BusKind,
+}
+
+/// Type and pins of a [`Bus`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum BusKind {
+    /// `uart-bus`.
+    Uart {
+        /// Peripheral and pins.
+        pins: UartPins,
+        /// Wiring mode.
+        mode: Option<UartMode>,
+    },
+    /// `spi-bus`.
+    Spi {
+        /// Peripheral instance.
+        periph: String,
+        /// SCK pin.
+        sck: Pin,
+        /// MISO pin.
+        miso: Pin,
+        /// MOSI pin.
+        mosi: Pin,
+    },
+    /// `i2c-bus`.
+    I2c {
+        /// Peripheral instance.
+        periph: String,
+        /// SCL pin.
+        scl: Pin,
+        /// SDA pin.
+        sda: Pin,
+    },
+}
+
+impl BusKind {
+    /// The node type name (`"uart-bus"`, ...).
+    pub fn node_type(&self) -> &'static str {
+        match self {
+            BusKind::Uart { .. } => "uart-bus",
+            BusKind::Spi { .. } => "spi-bus",
+            BusKind::I2c { .. } => "i2c-bus",
+        }
+    }
+}
+
+/// `mode` of a `uart-bus`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum UartMode {
+    /// `"single-wire"`: one pin carries both directions.
+    SingleWire,
+    /// `"single-wire-resistor"`: TX joins RX through a resistor.
+    SingleWireResistor,
+}
+
+/// A named resource: something the printer config can refer to.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Resource {
+    /// Resource name (silkscreen label).
+    pub name: String,
+    /// What it is.
+    pub kind: ResourceKind,
+}
+
+/// The kind of a [`Resource`]; one variant per resource node type.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum ResourceKind {
+    /// `stepper`.
+    Stepper(Stepper),
+    /// `heater`.
+    Heater(PowerOutput),
+    /// `fan`.
+    Fan(PowerOutput),
+    /// `thermistor`.
+    Thermistor(Thermistor),
+    /// `input`.
+    Input(Input),
+    /// `output`.
+    Output(DigitalOutput),
+    /// `led`.
+    Led(DigitalOutput),
+    /// `neopixel`.
+    Neopixel {
+        /// Data pin.
+        pin: Pin,
+    },
+    /// `eeprom`.
+    Eeprom(Device),
+    /// `sd-card`.
+    SdCard(Device),
+    /// `accelerometer`.
+    Accelerometer(Device),
+    /// `rtd`.
+    Rtd(Device),
+    /// `header`.
+    Header(Header),
+}
+
+impl ResourceKind {
+    /// The node type name (`"stepper"`, ...).
+    pub fn node_type(&self) -> &'static str {
+        match self {
+            ResourceKind::Stepper(_) => "stepper",
+            ResourceKind::Heater(_) => "heater",
+            ResourceKind::Fan(_) => "fan",
+            ResourceKind::Thermistor(_) => "thermistor",
+            ResourceKind::Input(_) => "input",
+            ResourceKind::Output(_) => "output",
+            ResourceKind::Led(_) => "led",
+            ResourceKind::Neopixel { .. } => "neopixel",
+            ResourceKind::Eeprom(_) => "eeprom",
+            ResourceKind::SdCard(_) => "sd-card",
+            ResourceKind::Accelerometer(_) => "accelerometer",
+            ResourceKind::Rtd(_) => "rtd",
+            ResourceKind::Header(_) => "header",
+        }
+    }
+
+    /// The single MCU pin of a one-pin resource, else `None`.
+    pub fn pin(&self) -> Option<&Pin> {
+        match self {
+            ResourceKind::Heater(p) | ResourceKind::Fan(p) => Some(&p.pin),
+            ResourceKind::Thermistor(t) => Some(&t.pin),
+            ResourceKind::Input(i) => Some(&i.pin),
+            ResourceKind::Output(o) | ResourceKind::Led(o) => Some(&o.pin),
+            ResourceKind::Neopixel { pin } => Some(pin),
+            _ => None,
+        }
+    }
+}
+
+/// A stepper port.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Stepper {
+    /// Motor connector label.
+    pub connector: String,
+    /// Further connectors wired in parallel (`also-connector`).
+    pub also_connectors: Vec<String>,
+    /// STEP pin.
+    pub step: Signal,
+    /// DIR pin.
+    pub dir: Signal,
+    /// ENABLE pin.
+    pub enable: Signal,
+    /// Soldered driver or module socket.
+    pub driver: Option<Driver>,
+}
+
+/// A pin with its active level.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Signal {
+    /// MCU pin.
+    pub pin: Pin,
+    /// Active low (`active-low=#true`).
+    pub active_low: bool,
+}
+
+/// The `driver` child of a `stepper`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Driver {
+    /// Driver kind.
+    pub kind: DriverKind,
+    /// UART bus and address, if the driver is on one.
+    pub uart: Option<DriverUart>,
+    /// Sense resistor in ohms.
+    pub sense_ohm: Option<f64>,
+    /// DIAG output, if routed to the MCU.
+    pub diag: Option<Diag>,
+}
+
+/// Driver chip or socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum DriverKind {
+    /// Soldered TMC2209.
+    Tmc2209,
+    /// A driver module slot; the printer config names the module.
+    Socket,
+}
+
+/// `uart-bus "<bus>" address=` under a driver.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DriverUart {
+    /// Name of a `uart-bus`.
+    pub bus: String,
+    /// Driver address on that bus.
+    pub address: u8,
+}
+
+/// `diag "<pin>" jumper=` under a driver.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Diag {
+    /// MCU pin.
+    pub pin: Pin,
+    /// Name of the `jumper` node on the DIAG path, if any.
+    pub jumper: Option<String>,
+}
+
+/// `heater` / `fan`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PowerOutput {
+    /// Gate pin.
+    pub pin: Pin,
+    /// Connector label.
+    pub connector: Option<String>,
+    /// Active low.
+    pub active_low: bool,
+}
+
+/// `thermistor`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Thermistor {
+    /// ADC pin.
+    pub pin: Pin,
+    /// Pull-up resistor in ohms.
+    pub pullup_ohm: u32,
+    /// Jumpers that change the pull-up (each child declares its jumper).
+    pub jumpers: Vec<PullupJumper>,
+}
+
+/// `jumper "<name>" pullup-ohm=` under a thermistor.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PullupJumper {
+    /// Jumper name.
+    pub name: String,
+    /// Effective pull-up with the jumper fitted.
+    pub pullup_ohm: u32,
+}
+
+/// `input`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Input {
+    /// MCU pin.
+    pub pin: Pin,
+    /// External pull on the board.
+    pub pull: Pull,
+    /// Input filter on the board.
+    pub filter: Option<Filter>,
+    /// Connector label.
+    pub connector: Option<String>,
+}
+
+/// `pull=` of an `input`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Pull {
+    /// `"none"`.
+    None,
+    /// `"up-external"`.
+    UpExternal,
+    /// `"down-external"`.
+    DownExternal,
+}
+
+/// `filter=` of an `input`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Filter {
+    /// `"rc"`: RC low-pass on the board.
+    Rc,
+}
+
+/// `output` / `led`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DigitalOutput {
+    /// MCU pin.
+    pub pin: Pin,
+    /// Active low.
+    pub active_low: bool,
+}
+
+/// An on-board bus device (`eeprom`, `sd-card`, `accelerometer`, `rtd`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Device {
+    /// Device chip (`"at24c32"`); optional for `sd-card`.
+    pub kind: Option<String>,
+    /// Bus it sits on.
+    pub bus: DeviceBus,
+    /// Connector label.
+    pub connector: Option<String>,
+    /// Card-detect input resource (`sd-card` only).
+    pub detect: Option<String>,
+    /// Reference resistor in ohms (`rtd` only).
+    pub reference_ohm: Option<u32>,
+}
+
+/// Bus attachment of a [`Device`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum DeviceBus {
+    /// `spi-bus="<bus>" cs="<pin>"`.
+    Spi {
+        /// Name of an `spi-bus`.
+        bus: String,
+        /// Chip-select pin.
+        cs: Pin,
+    },
+    /// `i2c-bus="<bus>" address=<n>`.
+    I2c {
+        /// Name of an `i2c-bus`.
+        bus: String,
+        /// 7-bit address.
+        address: u8,
+    },
+}
+
+/// `header`: a generic connector.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Header {
+    /// Silkscreen label, if it differs from the name.
+    pub label: Option<String>,
+    /// Pins in file order.
+    pub pins: Vec<HeaderPin>,
+}
+
+/// `pin <n> ...` under a header.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HeaderPin {
+    /// Pin number on the connector.
+    pub number: u32,
+    /// What the pin carries.
+    pub kind: HeaderPinKind,
+}
+
+/// What a [`HeaderPin`] carries.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum HeaderPinKind {
+    /// An MCU signal, with an optional silkscreen label.
+    Signal {
+        /// MCU pin.
+        pin: Pin,
+        /// Label.
+        label: Option<String>,
+    },
+    /// A supply rail (`power="5V"`).
+    Power(String),
+    /// Ground.
+    Gnd,
+    /// MCU reset.
+    Reset,
+}
+
+/// `jumper` (user-selectable) or `shared` (fixed wiring) node: two
+/// references whose pins are joined on the board.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Join {
+    /// Node name.
+    pub name: String,
+    /// One end (a resource reference).
+    pub connects: String,
+    /// The other end (a resource reference).
+    pub to: String,
+}

@@ -17,7 +17,7 @@
 
 format-version 1
 
-board "btt-skr-mini-e3-v3.0" {
+board {
     name "BigTreeTech SKR Mini E3 V3.0"
     vendor "BigTreeTech"
     revision "3.0"
@@ -198,7 +198,7 @@ sd-card "SD" spi-bus="SPI1" cs="PA4" detect="SD-DET"
 
 // Generic headers. `pin <number> "<mcu pin>"` for signals, `pin <number> power=...`
 // or `gnd=#true` for the rest. Numbers follow the schematic connector pin numbers.
-// A signal can be referred to as "<header>.<number>" or by its label.
+// A signal is referred to as "<header>.<number>". The label is informational.
 // Functions beyond GPIO (UART, PWM, ADC, ...) come from the chip database. They are
 // not listed here.
 

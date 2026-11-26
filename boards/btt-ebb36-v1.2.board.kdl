@@ -9,7 +9,7 @@
 
 format-version 1
 
-board "btt-ebb36-v1.2" {
+board {
     name "BigTreeTech EBB36 CAN V1.2"
     vendor "BigTreeTech"
     revision "1.2"
@@ -95,6 +95,7 @@ neopixel "RGB" pin="PD3"    // SN74LVC1G17 buffer to 5V [SCH]
 
 // The status LED (LED2) sits on SWDIO (PA13): debugging and the LED are mutually exclusive.
 led "STATUS" pin="PA13"
+shared "STATUS-SWDIO" connects="STATUS" to="@PA13"
 
 // On-board ADXL345 on SPI2, CS PB12 [PIN][SCH].
 accelerometer "ADXL345" kind="adxl345" spi-bus="SPI2" cs="PB12"

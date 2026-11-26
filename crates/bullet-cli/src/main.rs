@@ -12,6 +12,7 @@
 //!   halt                     stop all motion (a latched fault stays latched)
 //!   clear-fault              clear the latched fault and re-arm the device
 //!   call <path> <json>       call an endpoint by name using the schema file
+//!   board check <file>       load a board definition file and print a summary
 //! ```
 //! Without `--can`, a simulated device is started in-process on the
 //! in-memory CAN bus. `--can` needs the `socketcan` feature and a running
@@ -95,8 +96,51 @@ where
     Ok(())
 }
 
+/// `board check <file>`: load, resolve and validate a board file.
+fn board_check(file: &str) -> Res {
+    match bullet_board::Board::load(file) {
+        Ok(b) => {
+            println!(
+                "{}: {} ({} {})",
+                b.id, b.info.name, b.info.vendor, b.info.revision
+            );
+            println!("  hash      {:016x}", b.hash());
+            let m = &b.mcu;
+            let hse = m
+                .hse_hz
+                .map_or("internal".to_string(), |h| format!("HSE {h} Hz"));
+            println!(
+                "  mcu       {}, {} KiB flash, app at +{:#x}, {hse}",
+                m.chip,
+                m.flash_kib,
+                m.app_offset()
+            );
+            let links: Vec<&str> = b.links.iter().map(|l| l.name.as_str()).collect();
+            println!("  links     {} (default {})", links.join(", "), links[0]);
+            let buses: Vec<&str> = b.buses.iter().map(|x| x.name.as_str()).collect();
+            println!("  buses     {}", buses.join(", "));
+            for r in &b.resources {
+                let pin = r.kind.pin().map_or(String::new(), |p| format!(" {p}"));
+                println!("  {:<13} {}{pin}", r.kind.node_type(), r.name);
+            }
+            println!("  jumpers   {}, shared {}", b.jumpers.len(), b.shared.len());
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            Err(format!("{} error(s) in {file}", e.0.len()).into())
+        }
+    }
+}
+
 fn main() -> Res {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("board") {
+        return match (args.get(1).map(String::as_str), args.get(2)) {
+            (Some("check"), Some(f)) => board_check(f),
+            _ => Err("usage: bullet-cli board check <file>".into()),
+        };
+    }
     let mut can = None;
     let mut schema_dir = "schema-out".to_string();
     let mut cmd = Vec::new();

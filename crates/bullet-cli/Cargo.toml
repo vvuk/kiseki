@@ -12,6 +12,7 @@ default = []
 socketcan = ["bullet-host/socketcan", "bullet-link/socketcan"]
 
 [dependencies]
+bullet-board.workspace = true
 bullet-host.workspace = true
 bullet-sim.workspace = true
 bullet-proto = { workspace = true, features = ["std"] }
