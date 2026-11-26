@@ -51,7 +51,7 @@ discussion before the spike), no exact date.
 | No per-segment Credit message; Credit topic is a wake-up (2026-11-25) | ack already carries credit; bandwidth | impl | [protocol](protocol.md) |
 | Start on idle motor resets seq; start on busy motor = plain `BadStart` (2026-11-25) | restart after halt; no spurious faults | impl | [protocol](protocol.md) |
 | Streamer probes position when a report is overdue; derived stall timeout (2026-11-25) | lost Credit costs one probe, not an underrun | impl | [protocol](protocol.md) |
-| Halts through host; optional idempotent CAN halt broadcast (group + seq) as accelerator (2026-11-25) | speed without a second authority | design | [protocol](protocol.md) |
+| Halts through host; optional idempotent CAN halt broadcast (group + seq) as accelerator (2026-11-25) | speed without a second authority | host relay impl; CAN broadcast design (blt-q5qq) | [triggered-stops](triggered-stops.md) |
 | Detailed fault behaviour | — | OPEN | [host-architecture](host-architecture.md) |
 
 ## Protocol and links
@@ -115,6 +115,13 @@ discussion before the spike), no exact date.
 | One expression language (minijinja) for config conditions and macros | — | PROPOSED | [config](config.md) |
 | Python macros and Jinja-style G-code macros; no Klipper macro/printer.cfg compatibility | clean break | design | [config](config.md) |
 | Macros are evaluated command by command with live state, not expanded once from a snapshot at macro start | each command gets up-to-date variable state | design | [config](config.md) |
-| Triggered stops (homing, probing): reference is the position at the trigger tick; immediate stop, no deceleration; keepalive mandatory for groups spanning devices; host-relayed stop is a primary path | overshoot is only a physical concern; first target printer has sensor and motors on separate links | design | [triggered-stops](triggered-stops.md) |
+| Triggered stops (homing, probing): reference is the position at the trigger tick; immediate stop, no deceleration; keepalive mandatory for groups spanning devices; host-relayed stop is a primary path | overshoot is only a physical concern; first target printer has sensor and motors on separate links | impl (local + host relay, sim only) | [triggered-stops](triggered-stops.md) |
+| Triggered-stop wire (protocol 4): `group/join`, `trigger/arm`, `group/disarm` requests; relayed stop and keepalive as host -> device topics `group/stop`, `group/alive` (5 B, one CAN frame); `trigger/fired`, `trigger/alive`, `group/ended` topics; armings identified by `GroupRef { group, seq }` (2026-11-26) | small, fire-and-forget relay; idempotent by (group, seq) | PROPOSED, impl | [triggered-stops](triggered-stops.md) |
+| Keepalive timeout set per motor device at join, alive interval per sensor at arm, both in device ticks; host defaults 10 ms interval, 50 ms timeout (2026-11-26) | about 0.5 mm extra travel at 10 mm/s after a lost device; five missed intervals before a false stop | PROPOSED | [triggered-stops](triggered-stops.md) |
+| Keepalive expiry = `KeepaliveLost` `StopMotion` fault (stops the whole device); trigger stop is not a fault (2026-11-26) | lost sensor mid-move is a real failure; a trigger is the expected end | PROPOSED, impl | [triggered-stops](triggered-stops.md) |
+| Members of a stopped group reject new streams (`EnqueueError::GroupStopped`) until disarm (2026-11-26) | a stream start arriving after the trigger must not run | PROPOSED, impl | [triggered-stops](triggered-stops.md) |
+| `Halt` stays separate from groups (not "stop group 0"); it also disarms all groups (2026-11-26) | Halt works without any arming and also clears pin schedules; a special group id would leak into every group path | PROPOSED, impl | [triggered-stops](triggered-stops.md) |
+| Triggered moves are queued whole up front (<= queue depth segments); trigger watched from arm, no `from_tick` (2026-11-26) | a homing move is 3 segments; avoids concurrent multi-device credit streaming while waiting | PROPOSED, impl (longer moves: blt-em7r) | [triggered-stops](triggered-stops.md) |
+| Digital inputs via default methods on `Pins` (`input_count`, `read_input`); 2 group slots per device (2026-11-26) | existing HALs keep compiling | PROPOSED, impl | [triggered-stops](triggered-stops.md) |
 | In macros, motion state defaults to the queued view (state when this command runs); an instantaneous view is available explicitly; sensors are instantaneous only | a macro usually reasons about where the toolhead will be, but must still be able to read what is happening now | design | [config](config.md) |
 | Performance targets | — | OPEN | [host-architecture](host-architecture.md) |

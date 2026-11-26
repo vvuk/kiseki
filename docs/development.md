@@ -37,7 +37,9 @@ cargo test -p bullet-link --features socketcan
 | `crates/bullet-proto/src/lib.rs` | key uniqueness, size bounds (`max_messages_fit`), hash stability |
 | `crates/bullet-link/src/can.rs`, `tests/can_prop.rs`, `tests/socketcan_vcan.rs` | CAN framing incl. loss/duplicate property tests; vcan |
 | `crates/bullet-fw-core/src/tests.rs` | device logic: streams, seq, faults, credit, pins |
+| `crates/bullet-fw-core/src/tests_groups.rs` | stop groups, triggers, filter, keepalive, idempotent/stale stops |
 | `crates/bullet-host/tests/e2e.rs` | host + simulated device over in-memory CAN with fault injection: end_to_end, lost credits, >2^31-tick streams, stalls, schema mismatch, wire sizes |
+| `crates/bullet-host/tests/triggered.rs` | triggered stops on two sim devices with drift and injected link delay: local and relayed paths, reference vs sim ground truth, latency, keepalive loss, races |
 | `crates/bullet-board/src/tests.rs` | board file loader |
 
 The simulator (`crates/bullet-sim`) runs `bullet-fw-core` on a thread with a
@@ -101,7 +103,8 @@ our own later. Current flashing steps (probe-rs, SD card): `fw/README.md`.
 | bean | topic |
 |---|---|
 | blt-ekw6 | SKR Mini E3 V3.0 firmware on Embassy (scaffold blt-s6xx in progress; USB + Identify blt-afx2; clock sync blt-wqu8; motion tick in timer IRQ blt-dram; stepper blt-2twi; pin toggles on logic analyser blt-8ygf; motor enable concept blt-p0ew; TMC2209 UART blt-7gto; compare-channel toggles blt-ek1u) |
-| blt-njl3 | CAN on real hardware (blt-1x5e, blt-jwrg; F042/F072 size proof blt-6qce) |
+| blt-njl3 | CAN on real hardware (blt-1x5e, blt-jwrg; F042/F072 size proof blt-6qce; CAN stop broadcast blt-q5qq) |
+| blt-fy93 | triggered stops: STM32 side blt-omot; SplitLink for serial/CAN blt-c2gb; RT relay threads blt-nwdg; long triggered moves blt-em7r; threshold condition blt-bt37 |
 | blt-0fv4 | reboot into bootloader for Katapult flashing |
 | blt-32c6 | measure device sizes on thumbv6m |
 | blt-epcd | chip database (pin AFs, ADC, RAM size) |

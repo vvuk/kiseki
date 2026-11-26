@@ -1,4 +1,4 @@
-# Wire protocol (version 1, as implemented)
+# Wire protocol (version 4, as implemented)
 
 Source of truth is the code; this doc explains it and records why.
 
@@ -10,8 +10,9 @@ Source of truth is the code; this doc explains it and records why.
 | CAN framing | `crates/bullet-link/src/can.rs`, `canlink.rs`, `socketcan_io.rs` |
 | device side | `crates/bullet-fw-core/src/lib.rs` |
 | host client, streamer, clock | `crates/bullet-host/src/{lib,motion,clock}.rs` |
+| triggered stops: device / host relay and move | `crates/bullet-fw-core/src/{lib,groups}.rs` / `crates/bullet-host/src/{relay,trigger}.rs` |
 | dynamic (JSON) calls | `crates/bullet-host/src/dynamic.rs` |
-| end-to-end tests | `crates/bullet-host/tests/e2e.rs` |
+| end-to-end tests | `crates/bullet-host/tests/e2e.rs`, `tests/triggered.rs` |
 
 ## Encoding and header
 
@@ -40,9 +41,12 @@ Source of truth is the code; this doc explains it and records why.
 - `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and every (path, key) in
   `ALL_KEYS` order. Keys are derived from path and type schema, so any type
   change changes the hash.
-- `PROTOCOL_VERSION = 3`: bumped for semantic changes the hash cannot see
+- `PROTOCOL_VERSION = 4`: bumped for semantic changes the hash cannot see
   (and with wire changes; 2 removed `Capabilities::tier`, 3 added
-  `DeviceInfo::board_hash` and `DeviceInfo::link`).
+  `DeviceInfo::board_hash` and `DeviceInfo::link`, 4 added stop groups and
+  triggers, `Capabilities::{inputs, groups}`, `EnqueueError::GroupStopped`,
+  `FaultSource::Group`, `FaultCode::KeepaliveLost`). Schema hash of
+  version 4: `0x48cb09b1fce9724b`.
 - At `Identify` the host rejects a hash mismatch (`HostError::SchemaMismatch`)
   or version mismatch. Small chips do not store the schema; the host looks up
   `schema-out/bullet-schema-<hash>.json` (written by `bullet-schema-dump`) for
@@ -63,10 +67,21 @@ Source of truth is the code; this doc explains it and records why.
 | `bullet/motion/pos` | `GetPosition { motor }` | `Result<PositionReport, MotorError>` |
 | `bullet/halt` | `Halt` | `HaltAck { tick }` |
 | `bullet/fault/clear` | `ClearFault` | `ClearFaultAck { tick, cleared: Option<Fault> }` |
+| `bullet/group/join` | `GroupJoin { group: GroupRef, motors (bit mask), keepalive_ticks }` | `Result<(), GroupError>` |
+| `bullet/trigger/arm` | `TriggerArm { group: GroupRef, condition: TriggerCondition, alive_ticks }` | `Result<ArmAck { tick }, GroupError>` |
+| `bullet/group/disarm` | `GroupRef { group, seq }` | `DisarmAck { triggered: Option<Tick>, stopped: Option<(Tick, StopCause)> }` |
 
 Topics, device -> host: `bullet/fault` (`Fault`), `bullet/motion/credit`
-(`Credit`), `bullet/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors).
-No host -> device topics.
+(`Credit`), `bullet/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
+`bullet/trigger/fired` (`Triggered { group, tick }`), `bullet/trigger/alive`
+(`GroupRef`), `bullet/group/ended` (`GroupStopped { group, tick, cause }`;
+the path is not `.../stopped` because that collided with `group/join` at
+1-byte keys).
+
+Topics, host -> device (no reply): `bullet/group/stop` (`GroupRef`, the
+relayed stop) and `bullet/group/alive` (`GroupRef`, the relayed keepalive).
+Topics are used so the relay is fire-and-forget; an undecodable topic body
+only counts in `bad_messages`. Semantics: [triggered-stops.md](triggered-stops.md).
 
 `DeviceInfo::board_hash` is the hash of the resolved board definition the
 image was built from (`bullet_board::Board::hash`, 0 for the simulator);
@@ -76,6 +91,7 @@ image was built for. The host will compare both with the printer config
 
 `Capabilities`: `tick_rate_hz`, `motion_tick_ticks`, `max_segment_order`,
 `motors`, `queue_depth`, `pins`, `pin_schedule_depth`, `sensors`,
+`inputs` (digital trigger inputs), `groups` (stop-group slots),
 `max_message`. There is no capability tier (dropped, see
 [decisions.md](decisions.md)); what a device can do is these counts.
 
@@ -100,6 +116,9 @@ a lossy link detects and counts loss, and upper-layer sequence numbers decide
 what it means. Implementations: `mem::link_pair`, `mem::can_pair` (in-memory
 CAN with fault injector), `canlink::CanLink` over any frame I/O, SocketCAN,
 `serial::SerialLink` (feature `serial`) over a serial port or pty.
+`SplitLink` (std) splits a link into send and receive halves for the host
+relay's reader threads; only `MemLink` implements it so far (bean blt-c2gb).
+`MemLink::delay_handle` injects a per-direction delivery delay for tests.
 
 ### Stream framing (USB CDC-ACM, UART, pty) (PROVISIONAL)
 
@@ -187,6 +206,8 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
 - A start on a busy motor is a plain `BadStart` rejection, no fault, whatever
   its seq. `enq`/`end` on an idle motor, or any segment after an end segment
   that has not finished, is `BadStart`.
+- `GroupStopped`: the motor is in a stop group that stopped and has not
+  been disarmed (a stream start that arrives after the trigger must not run).
 - `StartInPast`: start tick already passed. `BadSegment`: order above
   `max_segment_order` or outside evaluator ranges (validated against the
   queue tail position). `QueueFull`: host exceeded credit.
@@ -230,20 +251,24 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
 
 ## Faults, halt, clear-fault
 
-- `Fault { source: System|Protocol|Motor(n)|Pin(n)|Sensor(n), code, severity,
-  tick, detail }`. Codes: `QueueUnderrun`, `SequenceGap`, `Late`,
-  `BadMessage`, `TxOverflow`. Severity ordered `Warning < Pause < StopMotion
+- `Fault { source: System|Protocol|Motor(n)|Pin(n)|Sensor(n)|Group(g), code,
+  severity, tick, detail }`. Codes: `QueueUnderrun`, `SequenceGap`, `Late`,
+  `BadMessage`, `TxOverflow`, `KeepaliveLost` (`StopMotion`, detail = seq). Severity ordered `Warning < Pause < StopMotion
   < Shutdown`.
 - Severity >= `StopMotion`: all motors stop, scheduled toggles discarded,
   first such fault latched; motion and pin requests then return `Faulted`.
-- `bullet/halt`: stop all motion, discard queues and toggles; a latched fault
-  stays latched so a halt cannot mask it.
+- `bullet/halt`: stop all motion, discard queues and toggles, disarm every
+  stop group and trigger; a latched fault stays latched so a halt cannot
+  mask it. `Halt` stays its own request; it is not "stop group 0" (see
+  [triggered-stops.md](triggered-stops.md)).
+- A trigger stop is not a fault: the group's motors stop, their queues are
+  discarded, and they take no new stream until the group is disarmed.
 - `bullet/fault/clear`: re-arm, returns the cleared fault.
 - After a halt the host re-anchors: reads position and starts a new stream
   from it (design rule; the start-resets-sequence behaviour supports it, no
   host-side recovery logic exists yet).
-- Halts go through the host. PROPOSED/accepted accelerator, not implemented:
-  idempotent CAN halt broadcast (group number + sequence).
+- Halts go through the host. Accepted accelerator, not implemented: an
+  idempotent CAN stop broadcast (group + sequence), bean blt-q5qq.
 - The host does not reattach to running firmware; firmware resets when the
   host resets. Not implemented yet.
 - Detailed fault behaviour (which faults pause vs stop, recovery): OPEN.
@@ -259,7 +284,11 @@ wire_size_realistic -- --nocapture` prints them (re-verified 2026-11-25):
 | printer-like (10 kHz motion tick, ±38.4 µstep/tick, 10..200 ticks) | 17.32 | 19 | 3.00 | 3 |
 | worst-case `EnqueueSegment` | 40 | 40 | 6 | 6 |
 
-`PositionReport` is 25..29 bytes (4..5 frames). Device state measured on the
+`PositionReport` is 25..29 bytes (4..5 frames). Stop-group messages, worst
+case incl. the 3-byte header (unit test `group_messages_are_small`):
+`group/stop`, `group/alive`, `trigger/alive` 5 B (one CAN frame);
+`trigger/fired` 10 B; `group/ended` 11 B; `group/join` 11 B;
+`trigger/arm` 18 B; `DisarmAck` 16 B. Device state measured on the
 host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 (bean blt-32c6).
 
@@ -267,7 +296,7 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 3 | bullet-proto |
+| `PROTOCOL_VERSION` | 4 | bullet-proto |
 | `MIN_LINK_MESSAGE` | 64 B | bullet-proto |
 | `MAX_QUEUE_DEPTH` | 127 | bullet-proto |
 | `SENSOR_BATCH_LEN` | 8 (PROVISIONAL) | bullet-proto |
@@ -276,7 +305,9 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 | USB `MAX_MESSAGE` (STM32 firmware receive limit) | 512 B | fw/bullet-fw-stm32 |
 | STM32 device tick | 8 MHz on TIM2 (32-bit, wraps every 536.9 s) | fw/bullet-fw-stm32 |
 | `MAX_SENSORS` | 2 (PROVISIONAL) | bullet-fw-core |
-| sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 2 motors, queue 16, 8 pin slots | bullet-sim |
+| `MAX_GROUPS` (stop-group slots per device) | 2 (PROVISIONAL) | bullet-fw-core |
+| keepalive defaults (host) | 10 ms interval, 50 ms timeout (PROPOSED) | bullet-host::trigger |
+| sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 3 motors, 2 inputs, queue 16, 8 pin slots | bullet-sim |
 
 Evaluator limits are in [motion.md](motion.md).
 

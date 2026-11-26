@@ -16,7 +16,8 @@ the feature baseline. A host daemon on a small Linux machine does G-code,
 kinematics and planning; microcontroller devices (Embassy firmware) execute
 per-motor polynomial segments, pin schedules and sensors over a
 transport-abstract protocol (USB, CAN, later others). Status: hardware-free
-spike done (protocol, CAN framing, simulated device, bit-exact streaming);
+spike done (protocol, CAN framing, simulated device, bit-exact streaming;
+triggered stops with host relay, simulator only);
 first hardware bring-up (SKR Mini E3 V3.0 over USB): firmware speaks the
 protocol over USB CDC-ACM, not yet verified on hardware. The host daemon,
 config, extensions and API are design only.
@@ -51,7 +52,7 @@ config, extensions and API are design only.
 | `docs/config.md` | printer config and macros (DESIGN, NOT IMPLEMENTED) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
 | `docs/prior-art.md` | Prunt and printhor compared with Bullet: approaches, licensing limits, ideas, references |
-| `docs/triggered-stops.md` | design (not implemented) for homing/probing: stop groups, trigger-tick reference, CAN stop broadcast, keepalive |
+| `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
 | `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |
 | `fw/README.md` | building and flashing firmware |
