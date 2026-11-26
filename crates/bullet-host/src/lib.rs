@@ -68,9 +68,9 @@ pub enum HostError {
     #[error("position mismatch: device {device}, mirror {mirror} at stream tick {stream_ticks}")]
     PositionMismatch {
         /// Device position.
-        device: i64,
+        device: i128,
         /// Host mirror.
-        mirror: i64,
+        mirror: i128,
         /// Stream tick.
         stream_ticks: u32,
     },
@@ -80,6 +80,12 @@ pub enum HostError {
     /// Invalid argument / segment.
     #[error("invalid: {0}")]
     Invalid(String),
+    /// Message larger than the link/device limit.
+    #[error("message does not fit the {limit}-byte link/device limit")]
+    TooLarge {
+        /// Effective limit in bytes.
+        limit: usize,
+    },
 }
 
 /// Asynchronous messages from the device.
@@ -112,6 +118,7 @@ enum Recv {
 pub struct Client<L> {
     link: L,
     seq: u8,
+    max_message: usize,
     events: VecDeque<Event>,
     /// Timeout for single requests.
     pub timeout: Duration,
@@ -124,6 +131,7 @@ where
     /// Wrap a link.
     pub fn new(link: L) -> Self {
         Self {
+            max_message: link.mtu(),
             link,
             seq: 0,
             events: VecDeque::new(),
@@ -134,6 +142,13 @@ where
     /// The link.
     pub fn link(&self) -> &L {
         &self.link
+    }
+
+    /// Largest message (header + body) this client will send: the link's
+    /// MTU, lowered to the device's receive limit once [`Client::identify`]
+    /// has run. Callers sizing batches or variable-size messages use this.
+    pub fn max_message(&self) -> usize {
+        self.max_message
     }
 
     fn next_seq(&mut self) -> u8 {
@@ -157,8 +172,13 @@ where
         seq: u8,
         body: &T,
     ) -> Result<(), HostError> {
-        let mut buf = [0u8; MAX_MESSAGE];
-        let n = encode(&mut buf, key, seq, body).map_err(HostError::Encode)?;
+        let mut buf = vec![0u8; self.max_message];
+        let n = encode(&mut buf, key, seq, body).map_err(|e| match e {
+            CodecError::BufferTooSmall => HostError::TooLarge {
+                limit: self.max_message,
+            },
+            e => HostError::Encode(e),
+        })?;
         self.link
             .send(&buf[..n])
             .map_err(|e| HostError::Link(format!("{e:?}")))
@@ -173,14 +193,15 @@ where
             key: vk,
             seq_no: VarSeq::Seq1(seq),
         };
-        let mut buf = [0u8; MAX_MESSAGE];
+        let mut buf = vec![0u8; self.max_message];
         let hl = hdr
             .write_to_slice(&mut buf)
             .map(|(u, _)| u.len())
             .ok_or(HostError::Encode(CodecError::BufferTooSmall))?;
         let end = hl + body.len();
+        let limit = self.max_message;
         buf.get_mut(hl..end)
-            .ok_or(HostError::Encode(CodecError::BufferTooSmall))?
+            .ok_or(HostError::TooLarge { limit })?
             .copy_from_slice(body);
         self.link
             .send(&buf[..end])
@@ -191,7 +212,8 @@ where
     /// Receive and classify one message (topics become events; responses
     /// are returned).
     fn recv_one(&mut self, timeout: Duration) -> Result<Recv, HostError> {
-        let mut buf = [0u8; MAX_MESSAGE];
+        // Receive buffer: whatever the link can deliver.
+        let mut buf = vec![0u8; self.link.mtu()];
         let Some(n) = self
             .link
             .recv_timeout(&mut buf, timeout)
@@ -299,7 +321,28 @@ where
         if info.protocol_version != PROTOCOL_VERSION {
             return Err(HostError::VersionMismatch(info.protocol_version));
         }
+        if usize::from(info.caps.max_message) < MIN_LINK_MESSAGE
+            || info.caps.queue_depth > MAX_QUEUE_DEPTH
+        {
+            return Err(HostError::Protocol(format!(
+                "device limits out of range: max_message {}, queue_depth {}",
+                info.caps.max_message, info.caps.queue_depth
+            )));
+        }
+        self.max_message = self.link.mtu().min(usize::from(info.caps.max_message));
         Ok(info)
+    }
+
+    /// Halt: stop all motion, discard queues and scheduled toggles. Does not
+    /// clear a latched fault.
+    pub fn halt(&mut self) -> Result<HaltAck, HostError> {
+        self.request::<HaltEp>(&Halt)
+    }
+
+    /// Clear the latched fault and re-arm the device; returns what was
+    /// cleared.
+    pub fn clear_fault(&mut self) -> Result<Option<Fault>, HostError> {
+        Ok(self.request::<ClearFaultEp>(&ClearFault)?.cleared)
     }
 }
 

@@ -146,14 +146,31 @@ fn end_to_end() {
     let mut st = Streamer::new(0, &caps, 0, pos0, start);
     let rep = st.run(&mut c, &segs, 50).unwrap();
     println!(
-        "stream: {} segments, {} motion ticks, max outstanding {} (depth {}), {} bit-exact checks, final pos {} ({} microsteps)",
+        "stream: {} segments, {} motion ticks, max outstanding {} (depth {}), {} bit-exact checks, {} credit wake-ups ({:.3}/segment), final pos {} ({} microsteps)",
         rep.sent,
         st.mirror.total_ticks(),
         rep.max_outstanding,
         caps.queue_depth,
         rep.checks,
+        rep.credits,
+        rep.credits as f64 / rep.sent as f64,
         rep.final_report.position,
         rep.final_report.position >> FRAC_BITS
+    );
+    // Credit is a wake-up, not a per-segment message: at most one per
+    // depth/2 completions plus the stream-end report.
+    assert!(
+        rep.credits <= rep.sent / (usize::from(caps.queue_depth) / 2) + 2,
+        "{} credits for {} segments",
+        rep.credits,
+        rep.sent
+    );
+    // A terminated stream ends cleanly: no fault, motor idle.
+    assert!(!rep.final_report.moving);
+    assert!(
+        !c.drain_events()
+            .iter()
+            .any(|e| matches!(e, bullet_host::Event::Fault(_)))
     );
     assert!(rep.max_outstanding <= usize::from(caps.queue_depth));
     // Check points are per segment count (every 50 of the 300 follow-up
@@ -167,7 +184,7 @@ fn end_to_end() {
     let outs = sim.outputs();
     assert_eq!(
         outs.steps[0],
-        st.mirror.end_position() >> FRAC_BITS,
+        (st.mirror.end_position() >> FRAC_BITS) as i64,
         "emitted steps match mirror"
     );
     assert!(
@@ -179,7 +196,8 @@ fn end_to_end() {
     // --- wire size measurements
     let mut total = 0usize;
     let mut frames = 0usize;
-    let mut buf = [0u8; MAX_MESSAGE];
+    let mut ack_frames = 0usize;
+    let mut buf = [0u8; 255];
     for (i, w) in segs.iter().enumerate() {
         let n = encode(
             &mut buf,
@@ -187,22 +205,58 @@ fn end_to_end() {
             i as u8,
             &EnqueueSegment {
                 motor: 0,
-                seq: 1000 + i as u16,
-                start: None,
+                seq: i as u8,
                 segment: *w,
             },
         )
         .unwrap();
         total += n;
         frames += frames_for(n);
+        let ack: EnqueueResult = Ok(EnqueueAck {
+            free: caps.queue_depth,
+            completed: i as u8,
+        });
+        ack_frames += frames_for(encode(&mut buf, Enqueue::RESP_KEY, i as u8, &ack).unwrap());
     }
+    let nseg = segs.len() as f64;
     println!(
-        "wire: avg EnqueueSegment message {:.2} bytes (incl. 3-byte header), avg {:.2} CAN frames/segment, {:.2} CAN frames incl. ack",
-        total as f64 / segs.len() as f64,
-        frames as f64 / segs.len() as f64,
-        frames as f64 / segs.len() as f64 + 1.0
+        "wire: avg EnqueueSegment message {:.2} bytes (incl. 3-byte header), avg {:.2} CAN frames/segment, {:.2} CAN frames incl. ack ({:.2} frames/ack), credit {:.3} frames/segment",
+        total as f64 / nseg,
+        frames as f64 / nseg,
+        (frames + ack_frames) as f64 / nseg,
+        ack_frames as f64 / nseg,
+        rep.credits as f64 / rep.sent as f64,
     );
+    assert!(
+        frames as f64 / nseg <= 3.0,
+        "segment no longer fits 3 frames"
+    );
+    assert_eq!(ack_frames, segs.len(), "ack no longer fits 1 frame");
     println!("link stats host side: {:?}", c.link().stats());
+
+    // --- unterminated stream that ends at rest: still an underrun (only the
+    // End flag makes an empty queue a clean stop).
+    let pos = c
+        .request::<Position>(&GetPosition { motor: 0 })
+        .unwrap()
+        .unwrap()
+        .position;
+    let mut st = Streamer::new(
+        0,
+        &caps,
+        st.next_seq,
+        pos,
+        clock.tick_in(Duration::from_millis(100)),
+    );
+    st.terminate = false;
+    let rest = [segment_from_poly(0.0, 0.0, 0.0, 40)];
+    match st.run(&mut c, &rest, 0) {
+        Err(HostError::Fault(f)) => assert_eq!(f.code, FaultCode::QueueUnderrun),
+        other => panic!("expected underrun fault, got {other:?}"),
+    }
+    c.halt().unwrap();
+    assert!(c.clear_fault().unwrap().is_some());
+    let _ = c.drain_events();
 
     // --- provoke underrun: stream ends while moving
     let pos = c
@@ -217,6 +271,7 @@ fn end_to_end() {
         pos,
         clock.tick_in(Duration::from_millis(100)),
     );
+    st.terminate = false;
     let moving: Vec<WireSegment> = (0..5)
         .map(|_| segment_from_poly(0.5, 0.0, 0.0, 40))
         .collect();
@@ -229,27 +284,37 @@ fn end_to_end() {
         }
         other => panic!("expected underrun fault, got {other:?}"),
     }
-    // Device refuses motion until halted.
-    let r = c
-        .request::<Enqueue>(&EnqueueSegment {
-            motor: 0,
-            seq: st.next_seq,
-            start: Some(clock.tick_in(Duration::from_millis(100))),
-            segment: moving[0],
-        })
-        .unwrap();
-    assert_eq!(r, Err(EnqueueError::Faulted));
-    c.request::<HaltEp>(&Halt).unwrap();
+    // Device refuses motion until the fault is cleared; halt does not clear.
+    let retry = StreamStart {
+        motor: 0,
+        seq: st.next_seq,
+        start: clock.tick_in(Duration::from_millis(100)),
+        end: true,
+        segment: moving[0],
+    };
+    assert_eq!(
+        c.request::<StartStream>(&retry).unwrap(),
+        Err(EnqueueError::Faulted)
+    );
+    c.halt().unwrap();
+    assert_eq!(
+        c.request::<StartStream>(&retry).unwrap(),
+        Err(EnqueueError::Faulted)
+    );
+    let cleared = c.clear_fault().unwrap();
+    assert_eq!(cleared.map(|f| f.code), Some(FaultCode::QueueUnderrun));
+    assert_eq!(c.clear_fault().unwrap(), None);
     let _ = c.drain_events();
 
     // --- provoke sequence gap
     let start = clock.tick_in(Duration::from_millis(150));
     let seg = segment_from_poly(0.0, 0.0, 0.0, 40);
     assert!(
-        c.request::<Enqueue>(&EnqueueSegment {
+        c.request::<StartStream>(&StreamStart {
             motor: 0,
-            seq: 500,
-            start: Some(start),
+            seq: 200,
+            start,
+            end: false,
             segment: seg
         })
         .unwrap()
@@ -258,32 +323,36 @@ fn end_to_end() {
     let r = c
         .request::<Enqueue>(&EnqueueSegment {
             motor: 0,
-            seq: 502,
-            start: None,
+            seq: 202,
             segment: seg,
         })
         .unwrap();
     assert_eq!(
         r,
         Err(EnqueueError::SequenceGap {
-            expected: 501,
-            got: 502
+            expected: 201,
+            got: 202
         })
     );
     let f = wait_fault(&mut c, Duration::from_millis(200)).unwrap();
     println!("sequence-gap fault: {f:?}");
     assert_eq!(f.code, FaultCode::SequenceGap);
-    c.request::<HaltEp>(&Halt).unwrap();
+    assert!(c.clear_fault().unwrap().is_some());
     let _ = c.drain_events();
 
     // --- a dropped CAN frame inside an Enqueue: message lost at the framing
-    // layer, then caught as a sequence gap by the next segment.
+    // layer, then caught as a sequence gap by the next segment. The first
+    // segment is a long dwell so the stream cannot run dry (an unterminated
+    // stream running dry is an underrun) while the host waits out the lost
+    // request's timeout.
+    let seg = segment_from_poly(0.0, 0.0, 0.0, 100_000);
     let start = clock.tick_in(Duration::from_millis(150));
     assert!(
-        c.request::<Enqueue>(&EnqueueSegment {
+        c.request::<StartStream>(&StreamStart {
             motor: 0,
             seq: 10,
-            start: Some(start),
+            start,
+            end: false,
             segment: seg
         })
         .unwrap()
@@ -304,7 +373,6 @@ fn end_to_end() {
         .send_request::<Enqueue>(&EnqueueSegment {
             motor: 0,
             seq: 11,
-            start: None,
             segment: big,
         })
         .unwrap();
@@ -315,7 +383,6 @@ fn end_to_end() {
         .request::<Enqueue>(&EnqueueSegment {
             motor: 0,
             seq: 12,
-            start: None,
             segment: seg,
         })
         .unwrap();
@@ -328,7 +395,16 @@ fn end_to_end() {
     );
     let f = wait_fault(&mut c, Duration::from_millis(200)).unwrap();
     assert_eq!(f.code, FaultCode::SequenceGap);
-    c.request::<HaltEp>(&Halt).unwrap();
+    assert!(c.clear_fault().unwrap().is_some());
+
+    // --- per-link limit: the device reports the CAN link's 255 bytes and
+    // the client refuses anything larger.
+    assert_eq!(caps.max_message, 255);
+    assert_eq!(c.max_message(), 255);
+    assert!(matches!(
+        c.send_raw_body(Identify::REQ_KEY, &[0u8; 300]),
+        Err(HostError::TooLarge { limit: 255 })
+    ));
 
     sim.stop().unwrap();
 }

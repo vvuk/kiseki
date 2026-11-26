@@ -70,9 +70,12 @@ impl SchemaFile {
                 ep::<GetClock>(),
                 ep::<ScheduleToggleEp>(),
                 ep::<ConfigureSensor>(),
+                ep::<StartStream>(),
                 ep::<Enqueue>(),
+                ep::<EnqueueEnd>(),
                 ep::<Position>(),
                 ep::<HaltEp>(),
+                ep::<ClearFaultEp>(),
             ],
             topics_out: vec![tp::<FaultTopic>(), tp::<CreditTopic>(), tp::<SensorTopic>()],
         }

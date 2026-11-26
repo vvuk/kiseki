@@ -9,11 +9,11 @@ use bullet_motion_eval::*;
 use proptest::prelude::*;
 
 /// Segments that are "plausible" motion: d1 up to ~4 microsteps/tick,
-/// small d2/d3, durations up to 5000 ticks. Most pass validation.
+/// small d2/d3 (wire units), durations up to 5000 ticks. Most pass validation.
 fn segment() -> impl Strategy<Value = Segment> {
     (
         1u32..5000,
-        -(4 * ONE)..(4 * ONE),
+        -(4 * WIRE_ONE)..(4 * WIRE_ONE),
         -(1i64 << 24)..(1i64 << 24),
         -(1i64 << 12)..(1i64 << 12),
     )
@@ -25,58 +25,66 @@ fn segment() -> impl Strategy<Value = Segment> {
         })
 }
 
-/// Segments whose d2 or d3 sit close to the validation limits for their
-/// duration (up to 200k ticks), plus a start position and sample index.
-fn near_limit() -> impl Strategy<Value = (i64, Segment, u32)> {
+/// Wire value of an internal-scale magnitude `m` (truncated toward zero, so
+/// the loaded term never exceeds `m`), at least one wire unit.
+fn to_wire(m: f64, frac: u32, neg: bool) -> i64 {
+    let w = (m / f64::from(1u32 << (FRAC_BITS - frac))) as i64;
+    let w = w.max(1);
+    if neg { -w } else { w }
+}
+
+/// Segments with d1, d2 *and* d3 all nonzero, jointly close to every
+/// validation limit for their duration (3..=MAX_CUBIC_DURATION ticks), plus a
+/// start position and sample index. Each of the three range bounds is
+/// split between the terms by random weights, and the total stays below 90%
+/// of the limit.
+fn near_limit() -> impl Strategy<Value = (RawPosition, Segment, u32)> {
     (
-        1u32..200_000,
-        any::<bool>(),
-        0.5f64..1.0,
-        any::<bool>(),
-        -(1i64 << 40)..(1i64 << 40),
+        3u32..=MAX_CUBIC_DURATION,
+        (0.05f64..1.0, 0.05f64..1.0, 0.05f64..1.0),
+        0.5f64..0.9,
+        (any::<bool>(), any::<bool>(), any::<bool>()),
+        -(1i128 << 84)..(1i128 << 84),
         any::<u32>(),
     )
-        .prop_map(|(n, cubic, frac, neg, pos, k)| {
-            let nn = n as f64;
+        .prop_map(|(n, (w1, w2, w3), s, (n1, n2, n3), pos, k)| {
+            let nn = f64::from(n);
             let c2 = nn * (nn - 1.0) / 2.0;
             let c3 = c2 * (nn - 2.0) / 3.0;
-            let lim = (POSITION_LIMIT as f64) * 0.9;
-            let d1l = (D1_LIMIT as f64) * 0.9;
-            let sign = if neg { -1.0 } else { 1.0 };
-            let (d2, d3) = if cubic {
-                let m = (lim / c3.max(1.0))
-                    .min(d1l / c2.max(1.0))
-                    .min(D2_LIMIT as f64 / nn);
-                (0, (sign * frac * m) as i64)
-            } else {
-                let m = (lim / c2.max(1.0)).min(d1l / nn);
-                ((sign * frac * m) as i64, 0)
-            };
+            let sum = w1 + w2 + w3;
+            let (w1, w2, w3) = (s * w1 / sum, s * w2 / sum, s * w3 / sum);
+            let pl = POSITION_LIMIT as f64 - (pos.unsigned_abs() as f64);
+            let d1l = D1_LIMIT as f64;
+            let d2l = D2_LIMIT as f64;
+            let m1 = w1 * d1l.min(pl / nn);
+            let m2 = w2 * (d1l / nn).min(pl / c2).min(d2l);
+            let m3 = w3 * (d1l / c2).min(pl / c3).min(d2l / nn);
             (
                 pos,
                 Segment {
                     duration: n,
-                    d1: 0,
-                    d2,
-                    d3,
+                    d1: to_wire(m1, WIRE_D1_FRAC_BITS, n1),
+                    d2: to_wire(m2, d2_frac_bits(n), n2),
+                    d3: to_wire(m3, d3_frac_bits(n), n3),
                 },
                 k % (n + 1),
             )
         })
 }
 
-/// Independent i128 reference of the sample loop.
-fn reference(pos: i64, seg: &Segment, k: u32) -> (i128, i128, i128) {
-    let (mut p, mut d1, mut d2) = (i128::from(pos), i128::from(seg.d1), i128::from(seg.d2));
+/// Independent i128 reference of the sample loop (internal scale).
+fn reference(pos: RawPosition, seg: &Segment, k: u32) -> (i128, i128, i128) {
+    let (d1, d2, d3) = seg.internal().unwrap();
+    let (mut p, mut d1, mut d2) = (pos, i128::from(d1), i128::from(d2));
     for _ in 0..k {
         p += d1;
         d1 += d2;
-        d2 += i128::from(seg.d3);
+        d2 += i128::from(d3);
     }
     (p, d1, d2)
 }
 
-fn run_samples(pos: i64, seg: &Segment) -> (Vec<State>, i64) {
+fn run_samples(pos: RawPosition, seg: &Segment) -> (Vec<State>, i64) {
     let mut e = Evaluator::new(pos);
     e.load(seg).unwrap();
     let mut states = vec![e.state()];
@@ -93,7 +101,7 @@ proptest! {
 
     /// Every intermediate sample equals the closed form at that index.
     #[test]
-    fn samples_match_closed_form(pos in -(1i64 << 50)..(1i64 << 50), seg in segment()) {
+    fn samples_match_closed_form(pos in -(1i128 << 80)..(1i128 << 80), seg in segment()) {
         prop_assume!(validate(pos, &seg).is_ok());
         let (states, _) = run_samples(pos, &seg);
         prop_assert_eq!(states.len() as u32, seg.duration + 1);
@@ -106,11 +114,11 @@ proptest! {
 
     /// Steps emitted equal the change in floor position; per-sample steps bounded.
     #[test]
-    fn steps_account_for_position(pos in -(1i64 << 50)..(1i64 << 50), seg in segment()) {
+    fn steps_account_for_position(pos in -(1i128 << 80)..(1i128 << 80), seg in segment()) {
         prop_assume!(validate(pos, &seg).is_ok());
         let (states, steps) = run_samples(pos, &seg);
         let last = states.last().unwrap();
-        prop_assert_eq!(steps, last.whole_steps() - (pos >> FRAC_BITS));
+        prop_assert_eq!(steps, last.whole_steps() - whole_steps(pos));
         let mut e = Evaluator::new(pos);
         e.load(&seg).unwrap();
         while let Some(s) = e.tick() {
@@ -123,7 +131,7 @@ proptest! {
     #[test]
     fn chain_is_contiguous(segs in proptest::collection::vec(segment(), 1..20)) {
         let mut e = Evaluator::new(0);
-        let mut cf_pos = 0i64;
+        let mut cf_pos: RawPosition = 0;
         let mut total_steps = 0i64;
         for seg in &segs {
             if validate(e.position(), seg).is_err() { continue; }
@@ -140,7 +148,7 @@ proptest! {
     /// Same input, same output.
     #[test]
     fn deterministic(pos in any::<i32>(), seg in segment()) {
-        let pos = i64::from(pos) << 8;
+        let pos = i128::from(pos) << 40;
         prop_assume!(validate(pos, &seg).is_ok());
         prop_assert_eq!(run_samples(pos, &seg), run_samples(pos, &seg));
     }
@@ -149,26 +157,27 @@ proptest! {
     /// arbitrary hostile ones: never panic; validated ones stay in range.
     #[test]
     fn no_panic_mixed(case in prop_oneof![
-        3 => (-(1i64 << 50)..(1i64 << 50), segment(), any::<u32>()).prop_map(|(p, s, k)| (p, s, k)),
+        3 => (-(1i128 << 80)..(1i128 << 80), segment(), any::<u32>()).prop_map(|(p, s, k)| (p, s, k)),
         3 => near_limit(),
-        1 => (any::<i64>(), (0u32..=(MAX_DURATION + 2), any::<i64>(), any::<i64>(), any::<i64>()), any::<u32>())
+        1 => (any::<i128>(), (0u32..=(MAX_DURATION + 2), any::<i64>(), any::<i64>(), any::<i64>()), any::<u32>())
             .prop_map(|(p, (duration, d1, d2, d3), k)| (p, Segment { duration, d1, d2, d3 }, k)),
     ]) {
         let (pos, seg, k) = case;
         let _ = state_after(pos, &seg, k);
         if validate(pos, &seg).is_ok() {
             let cf = end_state(pos, &seg).unwrap();
-            prop_assert!(cf.position.unsigned_abs() <= POSITION_LIMIT as u64);
+            prop_assert!(cf.position.unsigned_abs() <= POSITION_LIMIT as u128);
             prop_assert!(cf.d1.unsigned_abs() <= D1_LIMIT as u64);
             prop_assert!(state_after(pos, &seg, k.min(seg.duration)).is_ok());
         }
     }
 
-    /// Near-limit d2/d3 over long durations: sample loop, closed form and
-    /// an independent i128 reference agree bit-exactly.
+    /// Near-limit d1, d2 and d3 together over long durations: sample loop,
+    /// closed form and an independent i128 reference agree bit-exactly.
     #[test]
     fn near_limit_three_way(case in near_limit()) {
         let (pos, seg, k) = case;
+        prop_assert!(seg.d1 != 0 && seg.d2 != 0 && seg.d3 != 0, "{:?}", seg);
         // The generator stays below 90% of every limit, so all cases validate.
         prop_assert!(validate(pos, &seg).is_ok(), "{:?}", seg);
         let mut e = Evaluator::new(pos);
@@ -177,15 +186,15 @@ proptest! {
         let cf = state_after(pos, &seg, k).unwrap();
         let (rp, r1, r2) = reference(pos, &seg, k);
         prop_assert_eq!(e.state(), cf);
-        prop_assert_eq!((i128::from(cf.position), i128::from(cf.d1), i128::from(cf.d2)), (rp, r1, r2));
+        prop_assert_eq!((cf.position, i128::from(cf.d1), i128::from(cf.d2)), (rp, r1, r2));
         let end = end_state(pos, &seg).unwrap();
-        prop_assert_eq!(i128::from(end.position), reference(pos, &seg, seg.duration).0);
+        prop_assert_eq!(end.position, reference(pos, &seg, seg.duration).0);
     }
 
     /// Validation is exact-enough: big segments at the edges evaluate identically
     /// in closed form and by sampling (sampled only for moderate durations).
     #[test]
-    fn edge_of_range(pos in -(1i64<<61)..(1i64<<61), d1 in -D1_LIMIT..D1_LIMIT, n in 1u32..2000) {
+    fn edge_of_range(pos in -(1i128<<84)..(1i128<<84), d1 in -(127 * WIRE_ONE)..(127 * WIRE_ONE), n in 1u32..2000) {
         let seg = Segment { duration: n, d1, d2: 0, d3: 0 };
         prop_assume!(validate(pos, &seg).is_ok());
         let (states, _) = run_samples(pos, &seg);

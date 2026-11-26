@@ -78,8 +78,8 @@ pub struct OutboxFull;
 /// Sink for outgoing datagrams, grant/commit style so the device encodes
 /// straight into the transport's buffer (no per-message stack buffer).
 pub trait Outbox {
-    /// Borrow space for one datagram (should be at least
-    /// [`MAX_MESSAGE`] bytes, or the largest message the device sends).
+    /// Borrow space for one datagram (at least [`MIN_LINK_MESSAGE`] bytes,
+    /// which every fixed-size device message fits).
     fn grant(&mut self) -> Result<&mut [u8], OutboxFull>;
     /// Commit the first `len` bytes of the last grant as one datagram.
     fn commit(&mut self, len: usize);
@@ -96,28 +96,51 @@ pub struct Config {
     pub motion_tick_ticks: u32,
     /// Max segment order accepted (<= 3).
     pub max_segment_order: u8,
+    /// Largest datagram the board's link and receive buffer accept (header +
+    /// body), reported at Identify. A property of the link: 255 for the CAN
+    /// framing, larger for e.g. USB. Clamped to at least
+    /// [`MIN_LINK_MESSAGE`] in the report (a smaller link cannot carry the
+    /// protocol).
+    pub max_message: u16,
+}
+
+/// Any of the three enqueue requests, normalised.
+#[derive(Clone, Copy, Debug)]
+struct SegReq {
+    motor: u8,
+    seq: u8,
+    start: Option<Tick>,
+    end: bool,
+    segment: WireSegment,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Queued {
     seg: Segment,
-    seq: u16,
+    seq: u8,
+    end: bool,
 }
 
 #[derive(Debug)]
 struct Motor<const Q: usize> {
     queue: Ring<Queued, Q>,
     eval: Evaluator,
-    current_seq: u16,
+    current_seq: u8,
+    current_end: bool,
     active: bool,
+    /// The last queued segment closed the stream.
+    closed: bool,
     next_sample: Tick,
     last_sample: Tick,
     stream_ticks: u32,
-    tail_position: i64,
-    expected_seq: Option<u16>,
-    completed: u32,
-    last_completed_seq: Option<u16>,
-    credit_dirty: bool,
+    tail_position: i128,
+    expected_seq: Option<u8>,
+    completed: u8,
+    last_completed_seq: Option<u8>,
+    /// Free slots as last reported to the host (ack or Credit).
+    reported_free: u16,
+    /// A Credit wake-up is due.
+    credit_due: bool,
 }
 
 impl<const Q: usize> Motor<Q> {
@@ -126,7 +149,9 @@ impl<const Q: usize> Motor<Q> {
             queue: Ring::new(),
             eval: Evaluator::new(0),
             current_seq: 0,
+            current_end: false,
             active: false,
+            closed: false,
             next_sample: 0,
             last_sample: 0,
             stream_ticks: 0,
@@ -134,7 +159,8 @@ impl<const Q: usize> Motor<Q> {
             expected_seq: None,
             completed: 0,
             last_completed_seq: None,
-            credit_dirty: false,
+            reported_free: Q as u16,
+            credit_due: false,
         }
     }
 
@@ -142,13 +168,23 @@ impl<const Q: usize> Motor<Q> {
         self.queue.clear();
         self.eval.stop();
         self.active = false;
+        self.closed = false;
         self.tail_position = self.eval.position();
         self.expected_seq = None;
-        self.credit_dirty = true;
+        self.credit_due = true;
     }
 
     fn free(&self) -> u16 {
         Q.saturating_sub(self.queue.len()) as u16
+    }
+
+    /// After a completion: wake the host once half the queue came free
+    /// since its last report.
+    fn note_completion(&mut self) {
+        let step = (Q / 2).max(1) as u16;
+        if self.free() >= self.reported_free.saturating_add(step) {
+            self.credit_due = true;
+        }
     }
 }
 
@@ -187,6 +223,13 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
 impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> {
     /// Create a device.
     pub fn new(hal: H, cfg: Config) -> Self {
+        const {
+            assert!(
+                Q <= MAX_QUEUE_DEPTH as usize,
+                "queue depth above MAX_QUEUE_DEPTH"
+            );
+            assert!(M <= 255 && P <= 255, "motor/pin-slot counts must fit u8");
+        }
         Self {
             hal,
             cfg,
@@ -232,7 +275,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             pins: self.hal.pin_count(),
             pin_schedule_depth: P as u8,
             sensors: self.hal.sensor_count().min(MAX_SENSORS as u8),
-            max_message: MAX_MESSAGE as u16,
+            max_message: self.cfg.max_message.max(MIN_LINK_MESSAGE as u16),
         }
     }
 
@@ -273,11 +316,39 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, Enqueue::REQ_KEY) {
+        } else if key_matches(k, StartStream::REQ_KEY) {
+            match decode::<StreamStart>(body) {
+                Ok(r) => {
+                    let req = SegReq {
+                        motor: r.motor,
+                        seq: r.seq,
+                        start: Some(r.start),
+                        end: r.end,
+                        segment: r.segment,
+                    };
+                    let res = self.enqueue(req);
+                    self.reply(out, &hdr, StartStream::RESP_KEY, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
+        } else if key_matches(k, Enqueue::REQ_KEY) || key_matches(k, EnqueueEnd::REQ_KEY) {
+            let end = key_matches(k, EnqueueEnd::REQ_KEY);
+            let resp = if end {
+                EnqueueEnd::RESP_KEY
+            } else {
+                Enqueue::RESP_KEY
+            };
             match decode::<EnqueueSegment>(body) {
                 Ok(r) => {
-                    let res = self.enqueue(r);
-                    self.reply(out, &hdr, Enqueue::RESP_KEY, &res);
+                    let req = SegReq {
+                        motor: r.motor,
+                        seq: r.seq,
+                        start: None,
+                        end,
+                        segment: r.segment,
+                    };
+                    let res = self.enqueue(req);
+                    self.reply(out, &hdr, resp, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
@@ -295,6 +366,13 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 tick: self.hal.now(),
             };
             self.reply(out, &hdr, HaltEp::RESP_KEY, &ack);
+        } else if key_matches(k, ClearFaultEp::REQ_KEY) {
+            let cleared = self.clear_fault();
+            let ack = ClearFaultAck {
+                tick: self.hal.now(),
+                cleared,
+            };
+            self.reply(out, &hdr, ClearFaultEp::RESP_KEY, &ack);
         } else {
             self.wire_error(out, &hdr, WireError::UnknownKey);
         }
@@ -382,7 +460,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         Ok(())
     }
 
-    fn enqueue(&mut self, r: EnqueueSegment) -> EnqueueResult {
+    fn enqueue(&mut self, r: SegReq) -> EnqueueResult {
         if self.fault.is_some() {
             return Err(EnqueueError::Faulted);
         }
@@ -421,27 +499,39 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             return Err(EnqueueError::BadSegment);
         }
         let idle = !m.active && m.queue.is_empty();
-        match (idle, r.start) {
+        let start = r.start;
+        match (idle, start) {
             (true, Some(t)) => {
                 if tick_diff(t, now) < 0 {
                     return Err(EnqueueError::StartInPast);
                 }
             }
-            (false, None) => {}
+            (false, None) if !m.closed => {}
             _ => return Err(EnqueueError::BadStart),
         }
         let end = end_state(m.tail_position, &seg).map_err(|_| EnqueueError::BadSegment)?;
-        if m.queue.push(Queued { seg, seq: r.seq }).is_err() {
+        let is_end = r.end;
+        if is_end && end.d1 != 0 {
+            return Err(EnqueueError::EndNotAtRest);
+        }
+        let q = Queued {
+            seg,
+            seq: r.seq,
+            end: is_end,
+        };
+        if m.queue.push(q).is_err() {
             return Err(EnqueueError::QueueFull);
         }
-        if let (true, Some(t)) = (idle, r.start) {
+        if let (true, Some(t)) = (idle, start) {
             m.active = true;
             m.next_sample = t;
             m.last_sample = t;
             m.stream_ticks = 0;
         }
+        m.closed = is_end;
         m.tail_position = end.position;
         m.expected_seq = Some(r.seq.wrapping_add(1));
+        m.reported_free = m.free();
         Ok(EnqueueAck {
             free: m.free(),
             completed: m.completed,
@@ -467,13 +557,19 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         })
     }
 
-    /// Immediate halt: discard queues and scheduled toggles, clear fault.
+    /// Immediate halt: discard queues and scheduled toggles. A latched fault
+    /// stays latched (see [`Device::clear_fault`]).
     pub fn halt(&mut self) {
         for m in &mut self.motors {
             m.stop();
         }
         self.pins = [None; P];
-        self.fault = None;
+    }
+
+    /// Clear the latched fault (re-arm), returning it. Motion is already
+    /// stopped while a fault is latched.
+    pub fn clear_fault(&mut self) -> Option<Fault> {
+        self.fault.take()
     }
 
     fn raise(&mut self, f: Fault) {
@@ -510,8 +606,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             let Some(m) = self.motors.get_mut(i) else {
                 continue;
             };
-            if m.credit_dirty {
-                m.credit_dirty = false;
+            if m.credit_due {
+                m.credit_due = false;
+                m.reported_free = m.free();
                 let c = Credit {
                     motor: i as u8,
                     free: m.free(),
@@ -552,6 +649,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                             break;
                         }
                         m.current_seq = q.seq;
+                        m.current_end = q.end;
                     }
                     let Some(s) = m.eval.tick() else { break };
                     if s.steps != 0 {
@@ -563,9 +661,12 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     if s.segment_done {
                         m.completed = m.completed.wrapping_add(1);
                         m.last_completed_seq = Some(m.current_seq);
-                        m.credit_dirty = true;
+                        m.note_completion();
                         if m.queue.is_empty() {
-                            if m.eval.is_moving() {
+                            // Clean stop only after a segment flagged End
+                            // (which enqueue checked ends at rest); anything
+                            // else running dry is an underrun.
+                            if !m.current_end {
                                 fault = Some(Fault {
                                     source: FaultSource::Motor(i as u8),
                                     code: FaultCode::QueueUnderrun,
@@ -575,6 +676,8 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                                 });
                             }
                             m.active = false;
+                            m.closed = false;
+                            m.credit_due = true;
                             m.eval.stop();
                             break;
                         }

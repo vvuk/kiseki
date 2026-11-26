@@ -9,7 +9,7 @@
 
 use bullet_fw_core::{Clock, Config, Device, Outbox, OutboxFull, Pins, Sensors, StepOutput};
 use bullet_link::BlockingLink;
-use bullet_proto::{MAX_MESSAGE, Tick, Tier};
+use bullet_proto::{Tick, Tier};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -133,7 +133,8 @@ impl Sensors for SimHal {
 /// The simulated device type.
 pub type SimDevice = Device<SimHal, SIM_MOTORS, SIM_QUEUE, SIM_PIN_SLOTS>;
 
-struct VecOut(Vec<Vec<u8>>, [u8; MAX_MESSAGE]);
+/// Outgoing messages plus one grant buffer sized to the link's MTU.
+struct VecOut(Vec<Vec<u8>>, Vec<u8>);
 impl Outbox for VecOut {
     fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
         if self.0.len() >= 64 {
@@ -209,10 +210,12 @@ where
             tick_rate_hz: cfg.tick_rate_hz,
             motion_tick_ticks: cfg.motion_tick_ticks,
             max_segment_order: 3,
+            // The receive limit is the link's: 255 on CAN, more elsewhere.
+            max_message: u16::try_from(link.mtu()).unwrap_or(u16::MAX),
         },
     );
-    let mut buf = [0u8; MAX_MESSAGE];
-    let mut out = VecOut(Vec::new(), [0; MAX_MESSAGE]);
+    let mut buf = vec![0u8; link.mtu()];
+    let mut out = VecOut(Vec::new(), vec![0; link.mtu()]);
     while !stop.load(Ordering::Relaxed) {
         match link.recv_timeout(&mut buf, Duration::from_micros(20)) {
             Ok(Some(n)) => dev.handle(buf.get(..n).unwrap_or(&[]), &mut out),

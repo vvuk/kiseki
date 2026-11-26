@@ -44,14 +44,24 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 0;
+pub const PROTOCOL_VERSION: u16 = 1;
 
 /// Default key width used by both sides when *sending*.
 pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
 
-/// Maximum encoded message (header + body) any Bullet message may occupy.
-/// Chosen to fit the CAN framing's 1-byte length field. PROVISIONAL.
-pub const MAX_MESSAGE: usize = 255;
+/// Smallest message size (header + body) every Bullet link and device must
+/// accept. Every fixed-size protocol message fits in it (unit-tested); the
+/// actual limit is a property of the link (`Link::mtu`, 255 bytes for the CAN
+/// framing) and of the device, which reports its receive limit in
+/// [`Capabilities::max_message`]. Variable-size traffic (batches, dynamic
+/// calls) is sized by the host against `min(link, device)`.
+pub const MIN_LINK_MESSAGE: usize = 64;
+
+/// Largest per-motor queue depth a device may advertise. Segment sequence
+/// numbers and completion counts are 8-bit and wrap; the host never has more
+/// than `queue_depth` segments outstanding, so a window of 127 keeps both
+/// unambiguous under wrapping signed comparison.
+pub const MAX_QUEUE_DEPTH: u16 = 127;
 
 /// Number of samples carried in one [`SensorBatch`]. PROVISIONAL.
 pub const SENSOR_BATCH_LEN: usize = 8;
@@ -98,7 +108,8 @@ pub struct Capabilities {
     pub pin_schedule_depth: u8,
     /// Number of sensors.
     pub sensors: u8,
-    /// Largest message the device accepts (header + body).
+    /// Largest message the device accepts (header + body) on the link this
+    /// reply came over. At least [`MIN_LINK_MESSAGE`].
     pub max_message: u16,
 }
 
@@ -180,32 +191,50 @@ pub struct SensorBatch {
 // ---------------------------------------------------------------- motion
 
 /// One trajectory segment on the wire (forward-difference form, see
-/// `bullet-motion-eval`). PROVISIONAL widths: i64 Q32.32 microsteps per
-/// motion tick^k, relying on postcard zig-zag varints for compactness;
-/// u32 duration in motion ticks.
+/// `bullet-motion-eval` for the scales and the error analysis). Postcard
+/// zig-zag varints keep small terms short; the fractional bits of `d2`/`d3`
+/// grow with the duration only when a long segment needs them.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WireSegment {
     /// Duration in motion ticks (>= 1).
     pub duration: u32,
-    /// First forward difference, Q32.32 microsteps/tick.
+    /// First forward difference, microsteps/tick with 32 fractional bits.
     pub d1: i64,
-    /// Second forward difference.
+    /// Second forward difference, `d2_frac_bits(duration)` fractional bits.
     pub d2: i64,
-    /// Third forward difference.
+    /// Third forward difference, `d3_frac_bits(duration)` fractional bits.
     pub d3: i64,
 }
 
-/// Append a segment to a motor's queue.
+/// Append a segment to a motor's running stream. Sent on [`Enqueue`] for a
+/// segment in the middle of the stream and on [`EnqueueEnd`] for the last
+/// one; the stream position is carried by the (already present) message key
+/// rather than a body byte. The first segment goes on [`StartStream`].
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnqueueSegment {
     /// Motor index.
     pub motor: u8,
-    /// Per-motor segment sequence number (wrapping u16). Must be exactly
-    /// previous + 1; a gap is a fault.
-    pub seq: u16,
-    /// Absolute start tick: required on the first segment of a stream
-    /// (motor idle), forbidden otherwise.
-    pub start: Option<Tick>,
+    /// Per-motor segment sequence number (wrapping u8). Must be exactly
+    /// previous + 1; a gap is a fault. 8 bits suffice: a gap goes unseen
+    /// only if 256 consecutive segments of one motor are lost, but the host
+    /// stops sending after `queue_depth` (<= [`MAX_QUEUE_DEPTH`]) segments
+    /// that never complete.
+    pub seq: u8,
+    /// The segment.
+    pub segment: WireSegment,
+}
+
+/// First segment of a new stream on an idle motor ([`StartStream`]).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamStart {
+    /// Motor index.
+    pub motor: u8,
+    /// Per-motor segment sequence number, as in [`EnqueueSegment`].
+    pub seq: u8,
+    /// Absolute device tick of the first sample.
+    pub start: Tick,
+    /// This segment is also the last one (a one-segment stream).
+    pub end: bool,
     /// The segment.
     pub segment: WireSegment,
 }
@@ -215,8 +244,9 @@ pub struct EnqueueSegment {
 pub struct EnqueueAck {
     /// Free queue slots after this enqueue.
     pub free: u16,
-    /// Total segments this motor has completed since boot (wrapping).
-    pub completed: u32,
+    /// Total segments this motor has completed since boot (wrapping u8;
+    /// the host extends it, see [`MAX_QUEUE_DEPTH`]).
+    pub completed: u8,
 }
 
 /// Why an enqueue was rejected.
@@ -229,30 +259,38 @@ pub enum EnqueueError {
     /// Sequence number gap (also raised as a fault).
     SequenceGap {
         /// Expected seq.
-        expected: u16,
+        expected: u8,
         /// Received seq.
-        got: u16,
+        got: u8,
     },
     /// Segment exceeds documented evaluator ranges or order.
     BadSegment,
-    /// `start` missing on a new stream, or present mid-stream.
+    /// [`Enqueue`]/[`EnqueueEnd`] on an idle motor, [`StartStream`] on a
+    /// busy one, or any segment after the stream was closed by an end
+    /// segment that has not finished yet.
     BadStart,
     /// Start tick is already in the past.
     StartInPast,
-    /// Device is faulted; halt to clear.
+    /// An end segment does not finish at rest (nonzero next delta).
+    EndNotAtRest,
+    /// Device is faulted; send [`ClearFault`] to re-arm.
     Faulted,
 }
 
-/// Credit / progress report (device -> host topic), sent when segments
-/// complete.
+/// Credit wake-up (device -> host topic). Not sent per segment: the
+/// [`EnqueueAck`] already carries the credit state. A Credit is published
+/// only when, since the last ack or Credit for that motor, the free slot
+/// count has grown by at least half the queue depth, or the motor stopped
+/// (stream end, halt, fault). A host blocked on a full queue is thus woken
+/// at most every `depth / 2` completions and never waits forever.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Credit {
     /// Motor index.
     pub motor: u8,
     /// Free queue slots.
     pub free: u16,
-    /// Total completed segments (wrapping).
-    pub completed: u32,
+    /// Total completed segments (wrapping u8).
+    pub completed: u8,
 }
 
 /// Request: position of a motor.
@@ -273,9 +311,9 @@ pub struct PositionReport {
     /// Motion ticks evaluated since the current/last stream started.
     pub stream_ticks: u32,
     /// Sequence number of the last segment fully completed (wrapping), if any.
-    pub last_completed_seq: Option<u16>,
-    /// Position, Q32.32 microsteps.
-    pub position: i64,
+    pub last_completed_seq: Option<u8>,
+    /// Position, microsteps with 55 fractional bits (`bullet-motion-eval`).
+    pub position: i128,
     /// True if a stream is active.
     pub moving: bool,
 }
@@ -287,8 +325,9 @@ pub enum MotorError {
     NoSuchMotor,
 }
 
-/// Request: immediate halt. Discards all queues and scheduled toggles,
-/// stops motion where it is, and clears a latched fault.
+/// Request: immediate halt. Discards all queues and scheduled toggles and
+/// stops motion where it is. Does **not** clear a latched fault (see
+/// [`ClearFault`]), so a halt can never mask one.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Halt;
 
@@ -297,6 +336,21 @@ pub struct Halt;
 pub struct HaltAck {
     /// Device tick when halted.
     pub tick: Tick,
+}
+
+/// Request: clear the latched fault and re-arm the device. Motion is
+/// already stopped while faulted; this only makes the device accept motion
+/// and pin requests again.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearFault;
+
+/// ClearFault acknowledgement.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearFaultAck {
+    /// Device tick when cleared.
+    pub tick: Tick,
+    /// The fault that was latched, if any.
+    pub cleared: Option<Fault>,
 }
 
 // ---------------------------------------------------------------- faults
@@ -338,7 +392,7 @@ pub enum Severity {
     Warning,
     /// Host should pause the job.
     Pause,
-    /// Device stopped all motion; halt required.
+    /// Device stopped all motion and latched the fault; ClearFault required.
     StopMotion,
     /// Device shut down outputs.
     Shutdown,
@@ -378,9 +432,12 @@ endpoints! {
     | GetClock        | ()             | ClockSample                          | "bullet/clock"       |
     | ScheduleToggleEp| ScheduleToggle | ToggleResult | "bullet/pin/toggle"  |
     | ConfigureSensor | SensorConfig   | SensorResult | "bullet/sensor/cfg"  |
+    | StartStream     | StreamStart    | EnqueueResult | "bullet/motion/start" |
     | Enqueue         | EnqueueSegment | EnqueueResult | "bullet/motion/enq"  |
+    | EnqueueEnd      | EnqueueSegment | EnqueueResult | "bullet/motion/end"  |
     | Position        | GetPosition    | PositionResult | "bullet/motion/pos"  |
     | HaltEp          | Halt           | HaltAck                              | "bullet/halt"        |
+    | ClearFaultEp    | ClearFault     | ClearFaultAck                        | "bullet/fault/clear" |
 }
 
 topics! {
@@ -407,7 +464,7 @@ pub use postcard_rpc::standard_icd::WireError;
 
 /// Every Bullet key, in schema-hash order: (path, key). Request and response
 /// keys of an endpoint are listed separately with "/req" and "/resp".
-pub const ALL_KEYS: [(&str, Key); 17] = [
+pub const ALL_KEYS: [(&str, Key); 23] = [
     (Identify::PATH, Identify::REQ_KEY),
     (Identify::PATH, Identify::RESP_KEY),
     (GetClock::PATH, GetClock::REQ_KEY),
@@ -416,12 +473,18 @@ pub const ALL_KEYS: [(&str, Key); 17] = [
     (ScheduleToggleEp::PATH, ScheduleToggleEp::RESP_KEY),
     (ConfigureSensor::PATH, ConfigureSensor::REQ_KEY),
     (ConfigureSensor::PATH, ConfigureSensor::RESP_KEY),
+    (StartStream::PATH, StartStream::REQ_KEY),
+    (StartStream::PATH, StartStream::RESP_KEY),
     (Enqueue::PATH, Enqueue::REQ_KEY),
     (Enqueue::PATH, Enqueue::RESP_KEY),
+    (EnqueueEnd::PATH, EnqueueEnd::REQ_KEY),
+    (EnqueueEnd::PATH, EnqueueEnd::RESP_KEY),
     (Position::PATH, Position::REQ_KEY),
     (Position::PATH, Position::RESP_KEY),
     (HaltEp::PATH, HaltEp::REQ_KEY),
     (HaltEp::PATH, HaltEp::RESP_KEY),
+    (ClearFaultEp::PATH, ClearFaultEp::REQ_KEY),
+    (ClearFaultEp::PATH, ClearFaultEp::RESP_KEY),
     (FaultTopic::PATH, FaultTopic::TOPIC_KEY),
     (CreditTopic::PATH, CreditTopic::TOPIC_KEY),
     (SensorTopic::PATH, SensorTopic::TOPIC_KEY),
@@ -520,9 +583,12 @@ mod tests {
     #[test]
     fn short_keys_unique_per_direction() {
         // Host -> device: request keys. Device -> host: response + topic keys.
-        let host_to_dev = [0usize, 2, 4, 6, 8, 10, 12];
-        let mut dev_to_host: [Key; 11] = [ERROR_KEY; 11];
-        for (i, idx) in [1usize, 3, 5, 7, 9, 11, 13, 14, 15, 16].iter().enumerate() {
+        let host_to_dev = [0usize, 2, 4, 6, 8, 10, 12, 14, 16, 18];
+        let mut dev_to_host: [Key; 14] = [ERROR_KEY; 14];
+        for (i, idx) in [1usize, 3, 5, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22]
+            .iter()
+            .enumerate()
+        {
             dev_to_host[i] = ALL_KEYS[*idx].1;
         }
         let shrink = |k: Key| {
@@ -547,7 +613,6 @@ mod tests {
         let msg = EnqueueSegment {
             motor: 0,
             seq: 5,
-            start: None,
             segment: WireSegment {
                 duration: 100,
                 d1: 1 << 31,
@@ -555,7 +620,7 @@ mod tests {
                 d3: 7,
             },
         };
-        let mut buf = [0u8; MAX_MESSAGE];
+        let mut buf = [0u8; MIN_LINK_MESSAGE];
         let n = encode(&mut buf, Enqueue::REQ_KEY, 9, &msg).unwrap();
         let (hdr, body) = split(&buf[..n]).unwrap();
         assert!(key_matches(&hdr.key, Enqueue::REQ_KEY));
@@ -565,11 +630,13 @@ mod tests {
 
     #[test]
     fn max_messages_fit() {
-        let mut buf = [0u8; MAX_MESSAGE];
-        let worst = EnqueueSegment {
+        // Every fixed-size message, at its worst case, fits MIN_LINK_MESSAGE.
+        let mut buf = [0u8; MIN_LINK_MESSAGE];
+        let worst = StreamStart {
             motor: u8::MAX,
-            seq: u16::MAX,
-            start: Some(u32::MAX),
+            seq: u8::MAX,
+            start: u32::MAX,
+            end: true,
             segment: WireSegment {
                 duration: u32::MAX,
                 d1: i64::MIN,
@@ -577,14 +644,63 @@ mod tests {
                 d3: i64::MIN,
             },
         };
-        assert!(encode(&mut buf, Enqueue::REQ_KEY, 0, &worst).unwrap() <= MAX_MESSAGE);
+        assert!(encode(&mut buf, StartStream::REQ_KEY, 0, &worst).is_ok());
         let batch = SensorBatch {
             sensor: 255,
             first_tick: u32::MAX,
             interval_ticks: u32::MAX,
             samples: [u16::MAX; SENSOR_BATCH_LEN],
         };
-        assert!(encode(&mut buf, SensorTopic::TOPIC_KEY, 0, &batch).unwrap() <= MAX_MESSAGE);
+        assert!(encode(&mut buf, SensorTopic::TOPIC_KEY, 0, &batch).is_ok());
+        let fault = Fault {
+            source: FaultSource::Sensor(255),
+            code: FaultCode::TxOverflow,
+            severity: Severity::Shutdown,
+            tick: u32::MAX,
+            detail: u32::MAX,
+        };
+        let cleared = ClearFaultAck {
+            tick: u32::MAX,
+            cleared: Some(fault),
+        };
+        assert!(encode(&mut buf, ClearFaultEp::RESP_KEY, 0, &cleared).is_ok());
+        let pos: PositionResult = Ok(PositionReport {
+            motor: 255,
+            tick: u32::MAX,
+            stream_ticks: u32::MAX,
+            last_completed_seq: Some(255),
+            position: i128::MIN,
+            moving: true,
+        });
+        assert!(encode(&mut buf, Position::RESP_KEY, 0, &pos).is_ok());
+        let info = DeviceInfo {
+            schema_hash: u64::MAX,
+            protocol_version: u16::MAX,
+            caps: Capabilities {
+                tier: Tier::Full,
+                tick_rate_hz: u32::MAX,
+                motion_tick_ticks: u32::MAX,
+                max_segment_order: 3,
+                motors: 255,
+                queue_depth: u16::MAX,
+                pins: 255,
+                pin_schedule_depth: 255,
+                sensors: 255,
+                max_message: u16::MAX,
+            },
+        };
+        assert!(encode(&mut buf, Identify::RESP_KEY, 0, &info).is_ok());
+    }
+
+    #[test]
+    fn enqueue_ack_is_one_can_frame() {
+        // 6 bytes = the CAN single-frame payload.
+        let mut buf = [0u8; MIN_LINK_MESSAGE];
+        let ack: EnqueueResult = Ok(EnqueueAck {
+            free: MAX_QUEUE_DEPTH,
+            completed: 255,
+        });
+        assert!(encode(&mut buf, Enqueue::RESP_KEY, 0, &ack).unwrap() <= 6);
     }
 
     #[test]

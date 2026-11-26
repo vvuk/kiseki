@@ -58,10 +58,12 @@ fn mismatch(ty: &OwnedNamedType) -> DynError {
 
 /// Encode `v` as postcard bytes according to `ty`.
 pub fn encode_value(ty: &OwnedNamedType, v: &Value, out: &mut Vec<u8>) -> Result<(), DynError> {
+    // Integers beyond 64 bits travel as decimal strings (see `num`).
     let int = || {
         v.as_i64()
             .map(i128::from)
             .or_else(|| v.as_u64().map(i128::from))
+            .or_else(|| v.as_str().and_then(|s| s.parse::<i128>().ok()))
             .ok_or_else(|| mismatch(ty))
     };
     match &ty.ty {
@@ -386,10 +388,11 @@ mod tests {
 
     #[test]
     fn roundtrips_through_json() {
-        rt(EnqueueSegment {
+        rt(StreamStart {
             motor: 1,
-            seq: 300,
-            start: Some(u32::MAX),
+            seq: 200,
+            start: u32::MAX,
+            end: true,
             segment: WireSegment {
                 duration: 5,
                 d1: -(1 << 40),
@@ -420,7 +423,7 @@ mod tests {
             tick: 1,
             stream_ticks: 2,
             last_completed_seq: None,
-            position: -5,
+            position: i128::MIN + 1,
             moving: true,
         });
         rt(p);

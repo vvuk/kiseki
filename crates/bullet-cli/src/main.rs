@@ -9,6 +9,8 @@
 //!   identify                 identify + schema check
 //!   clock                    estimate clock offset/rate
 //!   stream                   stream a demo move and verify position
+//!   halt                     stop all motion (a latched fault stays latched)
+//!   clear-fault              clear the latched fault and re-arm the device
 //!   call <path> <json>       call an endpoint by name using the schema file
 //! ```
 //! Without `--can`, a simulated device is started in-process on the
@@ -75,6 +77,11 @@ where
                 r.sent, r.checks, r.final_report.position
             );
         }
+        Some("halt") => println!("{:?}", c.halt()?),
+        Some("clear-fault") => match c.clear_fault()? {
+            Some(f) => println!("cleared {f:?}"),
+            None => println!("no fault was latched"),
+        },
         Some("call") => {
             let path = cmd.get(1).ok_or("call <path> <json>")?;
             let args: serde_json::Value =
