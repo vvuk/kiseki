@@ -1,0 +1,15 @@
+[package]
+name = "bullet-fw-support"
+description = "Host-testable pieces of the Bullet firmware: step-pulse timing arithmetic (no_std) and, with feature `build`, the board file -> firmware resource mapping used by build.rs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# std + bullet-board: resource mapping and code generation for build.rs.
+build = ["dep:bullet-board"]
+
+[dependencies]
+bullet-board = { path = "../../crates/bullet-board", optional = true }

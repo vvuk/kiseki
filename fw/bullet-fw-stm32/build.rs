@@ -222,15 +222,30 @@ fn main() {
     }
     let _ = writeln!(
         rs,
-        "/// Status LED source ({led_note}).\npub const STATUS_LED_ACTIVE_LOW: bool = {led_active_low};"
+        "/// Status LED pin name ({led_note}).\npub const STATUS_LED_PIN: &str = {led_pin:?};"
     );
+    // Motors and exposed output pins (bullet_fw_support::gen holds the
+    // index rules and their tests).
+    println!("cargo:rerun-if-env-changed=BULLET_SPARE_PINS");
+    let spare_env = env("BULLET_SPARE_PINS").unwrap_or_default();
+    let spare: Vec<&str> = spare_env
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let res = bullet_fw_support::r#gen::resources(&device, &spare)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    rs.push_str(&bullet_fw_support::r#gen::render(&res));
+    // A status LED that is not one of the exposed pins (BULLET_STATUS_PIN on
+    // a board without `led`) is driven on its own.
+    let separate = if res.status_led.is_some() {
+        "None".to_string()
+    } else {
+        format!("Some(crate::hal::OutPin::new($p.{led_pin}, {led_active_low}))")
+    };
     let _ = writeln!(
         rs,
-        "/// Status LED pin name.\npub const STATUS_LED_PIN: &str = {led_pin:?};"
-    );
-    let _ = writeln!(
-        rs,
-        "/// Takes the status LED pin out of the peripherals.\nmacro_rules! status_led_pin {{ ($p:ident) => {{ $p.{led_pin} }}; }}\npub(crate) use status_led_pin;"
+        "/// The status LED when it is not among the exposed pins.\nmacro_rules! separate_status_led {{ ($p:ident) => {{ {separate} }}; }}\npub(crate) use separate_status_led;"
     );
     write(&out.join("board.rs"), &rs);
 }

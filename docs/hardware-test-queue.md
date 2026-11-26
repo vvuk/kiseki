@@ -1,0 +1,248 @@
+# Hardware test queue
+
+Everything built for real hardware that has **not run on hardware yet**, as an
+ordered checklist. Work top to bottom: later tests assume the earlier ones
+passed. When a test passes, tick it, write the observed numbers into the bean
+it names, and tick the bean's matching "hardware check" line. When a test
+fails, open a bug bean and link it here.
+
+Board: BTT SKR Mini E3 V3.0 (STM32G0B1) in the Ender 3, firmware
+`fw/bullet-fw-stm32` (see `fw/README.md` for building and flashing).
+
+## Common setup
+
+From the repository root unless noted:
+
+```sh
+# Firmware (default board file). Add BULLET_SPARE_PINS=IO.1 for test 11
+# (exposes header I/O pin 1 = PD5 as pin 1, next to the status LED as pin 0).
+(cd fw && cargo build --release)
+# Host tools and the schema file `call` needs:
+cargo build -p bullet-cli
+cargo run -p bullet-proto --features std --bin bullet-schema-dump   # writes schema-out/
+CLI=target/debug/bullet-cli
+DEV=$(ls /dev/serial/by-id/usb-Bullet_Bullet_device_*-if00)
+```
+
+Equipment: debug probe (SWD), logic analyser (>= 24 MS/s, 3.3 V logic),
+micro-USB data cable. A scope is optional. A motor and 12/24 V supply only for
+test 15.
+
+The defmt log (`cargo run --release` in `fw/`, or `probe-rs attach ...`) is
+needed for tests 1, 9 and 13. Without a probe, skip the log checks.
+
+---
+
+## 1. Boot through the bootloader, status LED at 1 Hz
+
+- [ ] **Closes:** blt-s6xx ("Flashes and boots via debug probe").
+- **Equipment:** debug probe (or SD card for the no-probe path).
+- **Do:** `cd fw && cargo run --release` (probe), or the SD-card steps in
+  `fw/README.md`. Power-cycle once afterwards so the stock bootloader runs
+  first and jumps to `0x0800_2000`.
+- **Observe:** red Status LED D16; defmt log.
+- **Expected:** LED 0.5 s on / 0.5 s off. Log starts with
+  `bullet-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash ...`,
+  `app at 0x08002000 (bootloader sd-card) ...`,
+  `device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)`,
+  `motors ["X", "Y", "Z", "E"], pins ["STATUS"] (["PD8"]), motion tick 20000 Hz (400 device ticks), max 160000 steps/s per motor`.
+  No panic. After a power cycle (no probe attached) the LED still blinks.
+
+## 2. Chip marking and bootloader offset
+
+- [ ] **Closes:** board-file UNVERIFIED notes (mcu, flash-kib); report in blt-s6xx.
+- **Equipment:** magnifier or phone camera; debug probe.
+- **Do:** read the marking on U1. Then
+  `probe-rs info` and, to see what is at the start of flash,
+  `probe-rs read --chip STM32G0B1RE b32 0x08000000 8`.
+- **Expected:** marking `STM32G0B1RET6` (512 KiB) or `STM32G0B1RCT6`
+  (256 KiB). The first words are a vector table (initial SP `0x2000xxxx`,
+  reset vector `0x0800xxxx` below `0x08002000`), i.e. a bootloader occupies the
+  first 8 KiB. If it is RCT6, rebuild with `BULLET_FLASH_KIB=256` and fix the
+  board file (`mcu "STM32G0B1RC"`, `flash-kib 256`). If the board has Katapult
+  instead of the stock SD-card bootloader, note its offset (blt-0fv4).
+
+## 3. USB enumeration and device name
+
+- [ ] **Closes:** blt-afx2 (part of "identify works on hardware").
+- **Equipment:** USB data cable.
+- **Do:** plug in; `dmesg | tail`; `lsusb | grep 1209:0001`;
+  `ls -l /dev/serial/by-id/`.
+- **Expected:** `cdc_acm ...: ttyACM0: USB ACM device`; `ID 1209:0001`;
+  `usb-Bullet_Bullet_device_<24 hex digits>-if00 -> ../../ttyACM0`. The hex
+  digits equal the `serial` in the boot log. Log shows `USB configured`.
+
+## 4. USB clock stability (HSI48 + CRS)
+
+- [ ] **Closes:** decision "STM32G0 USB clock: HSI48 trimmed by CRS" (not
+  verified on hardware); report in blt-afx2.
+- **Equipment:** none (scope optional).
+- **Do:** `dmesg -w` in one terminal; in another, run
+  `for i in $(seq 120); do $CLI --serial $DEV clock || break; sleep 5; done`
+  (10 minutes). Repeat once with the board on a hub and once on a direct port.
+- **Expected:** no USB resets, `device descriptor read error` or
+  disconnects in `dmesg`; every `clock` run succeeds.
+
+## 5. Identify
+
+- [ ] **Closes:** blt-afx2 ("bullet-cli identify ... work on hardware").
+- **Do:** `$CLI --serial $DEV identify`; compare with
+  `cargo run -p bullet-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl`.
+- **Expected:** schema hash accepted (no mismatch error), `protocol_version`
+  equal to the host's, `board_hash` equal to `board check`'s, `link: Usb`, and
+  caps `tick_rate_hz: 8000000`, `motion_tick_ticks: 400`,
+  `max_segment_order: 3`, `motors: 4`, `queue_depth: 32`, `pins: 1` (2 with
+  `BULLET_SPARE_PINS=IO.1`), `pin_schedule_depth: 8`, `sensors: 0`,
+  `max_message: 512`.
+
+## 6. Call by name
+
+- [ ] **Closes:** blt-afx2 ("call-by-name work on hardware").
+- **Do:** `$CLI --serial $DEV call bullet/clock` and
+  `$CLI --serial $DEV call bullet/motion/pos '{"motor":0}'` and
+  `$CLI --serial $DEV call bullet/motion/pos '{"motor":4}'`.
+- **Expected:** `{"tick":<n>}`; an `Ok` position report for motor 0 with
+  `position` 0 and `moving: false`; `{"Err":"NoSuchMotor"}` for motor 4.
+
+## 7. Clock sync: rate and residual
+
+- [ ] **Closes:** blt-wqu8 ("Results in design doc").
+- **Do:** `$CLI --serial $DEV clock`, five times.
+- **Expected:** `rate 8000xxx.x Hz (+N.NN ppm)` with |ppm| below ~100 (the
+  8 MHz crystal's tolerance), the five values agreeing within a few ppm;
+  max residual a few hundred ticks or less. Record all five lines in blt-wqu8.
+
+## 8. TIM2 tick rate against the host over a long interval
+
+- [ ] **Closes:** blt-wqu8 (rate plausibility).
+- **Do:** `$CLI --serial $DEV call bullet/clock; date +%s.%N`, wait 10
+  minutes, repeat. Rate = delta ticks / delta seconds (add 2^32 if the tick
+  wrapped; it wraps every 537 s, so wait less than that or count wraps).
+- **Expected:** within ~100 ppm of 8 000 000 and consistent with test 7's ppm
+  (the USB round trip adds about 1 ms of uncertainty to each reading, i.e.
+  ~2 ppm over 10 minutes).
+
+## 9. Reconnect behaviour
+
+- [ ] **Closes:** blt-afx2 (session handling: `new_session` on DTR change and
+  on USB disconnect).
+- **Do:** (a) run `identify` twice in a row (port reopened); (b) unplug USB
+  for 5 s, replug (board powered from 12/24 V so it keeps running), run
+  `identify` and `clock`; (c) with USB power only, unplug/replug (reboot) and
+  run `identify`.
+- **Expected:** every command succeeds on the first try; no stale reply from
+  a previous session. Log shows `USB disconnected` / `USB configured` for (b).
+  For (b) the device clock keeps counting (no reset: `clock` tick keeps
+  growing), for (c) it restarts near 0.
+
+## 10. Motion interrupt is alive; idle tick cost
+
+- [ ] **Closes:** blt-dram ("ISR time measured on the G0").
+- **Equipment:** debug probe (defmt log).
+- **Do:** leave the board idle for 30 s with the log attached.
+- **Expected:** every 10 s
+  `motion tick max cost N device ticks (period 400)`. N is the longest
+  SysTick body in 125 ns ticks. Estimate (not measured): idle about 40..80
+  ticks (5..10 us). Anything near 400 means the tick overruns.
+
+## 11. Scheduled pin toggles: scheduled vs actual edge times
+
+- [ ] **Closes:** blt-8ygf ("Logic analyser capture").
+- **Equipment:** logic analyser on header IO pin 1 (PD5) and GND; firmware
+  built with `BULLET_SPARE_PINS=IO.1` (pin index 1). Pin 0 (status LED, PD8)
+  works too but has to be probed on the LED's resistor.
+- **Do:** start a capture (>= 10 s, >= 24 MS/s), then schedule 8 toggles
+  3 s ahead, spaced 80 123 device ticks (10.015 375 ms; deliberately not a
+  multiple of the 400-tick motion tick, so the phase walks):
+
+  ```sh
+  T=$($CLI --serial $DEV call bullet/clock | tr -dc 0-9)
+  for k in 0 1 2 3 4 5 6 7; do
+    $CLI --serial $DEV call bullet/pin/toggle \
+      "{\"pin\":1,\"tick\":$(( (T + 24000000 + k * 80123) % 4294967296 ))}"
+  done
+  $CLI --serial $DEV clock      # rate/ppm to convert ticks to seconds
+  ```
+
+  Each call must print `{"Ok":null}`; `InPast` means the calls took longer
+  than 3 s (raise 24000000). A ninth call before they fire gives
+  `ScheduleFull` (8 slots).
+- **Observe:** the 8 edges; the 7 intervals between them.
+- **Expected:** 8 edges, alternating. An edge fires at the first motion tick
+  at or after its scheduled tick (toggles run from the 20 kHz motion
+  interrupt, not a compare channel), so each edge is 0..50 us late plus
+  interrupt latency, and each interval is 10.015 375 ms x (1 + ppm/1e6)
+  within about +-55 us. That misses the 25 us placeholder target by design;
+  the fix is bean blt-ek1u. Record the 7 intervals in blt-8ygf.
+
+## 12. Status LED handed to the host
+
+- [ ] **Closes:** PROPOSED decision "status LED is pin 0" (docs/decisions.md).
+- **Do:** schedule one toggle of pin 0 two seconds ahead (as in test 11 with
+  `"pin":0` and one call).
+- **Expected:** the LED blinks at 1 Hz until the toggle fires, then stops
+  blinking and stays in the toggled state; further toggles of pin 0 switch
+  it. Reboot restores the blink.
+
+## 13. STEP/DIR/ENABLE signals without a motor
+
+- [ ] **Closes:** blt-2twi ("Step timing captured on logic analyser"),
+  blt-dram (tick cost under motion).
+- **Equipment:** logic analyser (>= 24 MS/s) on X STEP PB13, X DIR PB12,
+  X ENABLE PB14 (probe the 100 R resistor-network pads on the MCU side, or the
+  TMC2209 pins), GND. USB power only; no motor, no 12/24 V.
+- **Do:** start a capture (>= 5 s), then `$CLI --serial $DEV stream` (streams
+  200 segments on motor 0 = X and checks the position bit-exactly).
+- **Observe:** pulse widths, DIR-to-STEP setup, ENABLE level over time, total
+  pulse count; with the probe, the `motion tick max cost` log line during the
+  stream.
+- **Expected:**
+  - `stream` prints `streamed 201 segments, N checks, final position P (bit-exact)`.
+  - ENABLE (active low) goes low right after the start request and back high
+    when the stream ends (energised only while a stream exists, bean
+    blt-p0ew).
+  - Rising STEP edges = whole-step change of the position (P / 2^55 rounded
+    towards the start, about 3 750 for this demo).
+  - STEP high >= 250 ns and low >= 250 ns (expect 250..375 ns each); no more
+    than 8 pulses per 50 us motion tick; DIR set >= 250 ns before the first
+    STEP edge after a change (this demo only moves forward, so DIR changes
+    once at most).
+  - Tick cost during the stream: estimate 80..200 ticks (10..25 us) with one
+    motor moving; must stay below 400.
+
+## 14. Step-burst limit faults cleanly
+
+- [ ] **Closes:** PROPOSED decision "max 8 steps per motor per motion tick"
+  (docs/decisions.md), blt-dram.
+- **Equipment:** logic analyser on E STEP PB3 (optional). No motor on E.
+- **Do:** start a stream on motor 3 (E) whose first sample takes 9 steps
+  (`d1 = 9 << 19` at duration 100, where the wire carries 19 fractional
+  bits), then read the latched fault:
+
+  ```sh
+  T=$($CLI --serial $DEV call bullet/clock | tr -dc 0-9)
+  $CLI --serial $DEV call bullet/motion/start \
+    "{\"motor\":3,\"seq\":0,\"start\":$(( (T + 8000000) % 4294967296 )),\"end\":false,\"segment\":{\"duration\":100,\"d1\":4718592,\"d2\":0,\"d3\":0}}"
+  sleep 2
+  $CLI --serial $DEV clear-fault
+  ```
+
+  (If `call` rejects the JSON, check the field names in `schema-out/`.)
+- **Expected:** the start call returns `Ok`; `clear-fault` prints
+  `cleared Fault { source: Motor(3), code: Late, severity: StopMotion, ..., detail: 9 }`.
+  On the analyser: exactly one burst of 9 pulses, then nothing; E ENABLE
+  (PD1) released.
+
+## 15. A motor moves
+
+- [ ] **Closes:** blt-2twi ("Stream a move on the Ender 3; position check passes").
+- **Equipment:** X motor connected, 12/24 V supply, hand near the power
+  switch; carriage away from the end stops (the demo moves ~3 750 microsteps
+  forward, a few mm at the default microstepping).
+- **Do:** `$CLI --serial $DEV stream`.
+- **Expected:** the X motor turns briefly in one direction and holds no torque
+  afterwards; `stream` reports bit-exact. **May fail before TMC2209 UART
+  setup exists** (bean blt-7gto): VREF is not connected on this board, so
+  without UART configuration the driver current may be near zero. A silent,
+  non-moving motor with correct STEP pulses in test 13 points at that, not at
+  step generation.

@@ -33,3 +33,5 @@ New fw/ crate for the board on Embassy: memory layout, clocks, panic/defmt over 
   .data 80 B, .bss 92 B + .uninit 1024 B (defmt-rtt buffer).
 - fw/README.md: probe-rs and SD-card (firmware.bin) steps.
 - Remaining: flash and boot on the board with a probe (user).
+
+- [ ] hardware check: see docs/hardware-test-queue.md #1, #2

@@ -32,6 +32,8 @@ embassy-futures = "0.1.2"
 bullet-fw-core = { path = "../../crates/bullet-fw-core" }
 bullet-proto = { path = "../../crates/bullet-proto", default-features = false }
 bullet-link = { path = "../../crates/bullet-link", default-features = false }
+bullet-fw-support = { path = "../bullet-fw-support" }
 
 [build-dependencies]
 bullet-board = { path = "../../crates/bullet-board" }
+bullet-fw-support = { path = "../bullet-fw-support", features = ["build"] }

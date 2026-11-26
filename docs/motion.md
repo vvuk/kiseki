@@ -93,5 +93,8 @@ and must keep the property tests in `crates/bullet-motion-eval/tests/prop.rs`
 
 - Per-step-timing generator design.
 - Device motion tick rate on real hardware (sim uses 20 kHz: 10 MHz / 500).
+  The STM32 firmware uses 20 kHz too (8 MHz / 400, SysTick), PROPOSED; with
+  its 8-steps-per-tick burst limit that is 160 k steps/s per motor
+  (`fw/README.md`).
   The Embassy time driver tick (1 MHz on the SKR firmware) is not the
   protocol device tick; that choice is separate and open.

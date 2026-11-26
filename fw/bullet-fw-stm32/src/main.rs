@@ -5,22 +5,24 @@
 //! Bullet firmware for STM32 boards.
 //!
 //! Brings up the clocks from the board file, a free-running device tick on
-//! TIM2, and the board's USB link as a CDC-ACM serial device carrying the
-//! Bullet stream framing to `bullet-fw-core`. The status LED blinks at 1 Hz
-//! as a liveness sign; defmt logs go over RTT.
+//! TIM2, the board's steppers and exposed output pins, the motion interrupt
+//! (SysTick, `motion.rs`) and the board's USB link as a CDC-ACM serial device
+//! carrying the Bullet stream framing to `bullet-fw-core`. The status LED
+//! blinks at 1 Hz as a liveness sign until the host schedules a toggle on it;
+//! defmt logs go over RTT.
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
 
 mod hal;
+mod motion;
 mod usb_link;
 
 use bullet_fw_core::{Config as CoreConfig, Device};
 use bullet_proto::LinkKind;
-use defmt::info;
+use defmt::{error, info};
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;
-use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_stm32::rcc::{
     Hse, HseMode, Hsi48Config, Pll, PllMul, PllPreDiv, PllRDiv, PllSource, Sysclk, mux,
 };
@@ -112,18 +114,38 @@ async fn main(_spawner: Spawner) {
         hal::TICK_HZ,
         clock.clock_hz()
     );
-    let mut device: usb_link::BulletDevice = Device::new(
-        hal::BoardHal { clock },
+    let hal = hal::BoardHal::new(
+        clock,
+        board::motor_pins!(p),
+        board::out_pins!(p),
+        board::separate_status_led!(p),
+    );
+    info!(
+        "motors {=[?]}, pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/s per motor",
+        board::MOTOR_NAMES,
+        board::PIN_NAMES,
+        board::PIN_MCU,
+        motion::MOTION_HZ,
+        motion::MOTION_TICK_TICKS,
+        bullet_fw_support::step::max_step_rate(motion::MOTION_HZ)
+    );
+    let device: motion::BulletDevice = Device::new(
+        hal,
         CoreConfig {
             board_hash: board::BOARD_HASH,
             link: LinkKind::Usb,
             tick_rate_hz: hal::TICK_HZ,
-            // 20 kHz motion sampling. PROVISIONAL: no motion yet (blt-dram).
-            motion_tick_ticks: hal::TICK_HZ / 20_000,
+            motion_tick_ticks: motion::MOTION_TICK_TICKS,
             max_segment_order: 3,
             max_message: usb_link::MAX_MESSAGE as u16,
         },
     );
+    match cortex_m::Peripherals::take() {
+        Some(cp) => motion::install(device, cp.SYST),
+        // Nothing else takes the core peripherals; without SysTick there is
+        // no motion tick, so do not install a device that cannot move.
+        None => error!("core peripherals already taken: no motion interrupt"),
+    }
 
     // USB device: CDC-ACM, strings identify the board; the MCU unique id is
     // the serial number (what the printer config's `link "usb" serial=`
@@ -152,27 +174,32 @@ async fn main(_spawner: Spawner) {
     let class = CdcAcmClass::new(&mut builder, &mut state, usb_link::PACKET as u16);
     let mut usb = builder.build();
     let (tx, rx, ctl) = class.split_with_control();
-    let channel = usb_link::TxChannel::new();
 
-    let off = if board::STATUS_LED_ACTIVE_LOW {
-        Level::High
-    } else {
-        Level::Low
-    };
-    let mut led = Output::new(board::status_led_pin!(p), off, Speed::Low);
+    // Liveness blink, and every 10 s the longest motion tick (interrupt
+    // body, in 125 ns device ticks; the tick period is 400).
     let blink = async {
+        let mut n: u32 = 0;
         loop {
-            led.toggle();
-            Timer::after_millis(500).await;
-            led.toggle();
+            let cost = motion::with_device(|d| {
+                d.hal_mut().blink_status();
+                d.hal_mut().take_tick_cost_max()
+            });
+            n = n.wrapping_add(1);
+            if n.is_multiple_of(20) {
+                info!(
+                    "motion tick max cost {} device ticks (period {})",
+                    cost.unwrap_or(0),
+                    motion::MOTION_TICK_TICKS
+                );
+            }
             Timer::after_millis(500).await;
         }
     };
 
     join4(
         usb.run(),
-        usb_link::rx_loop(rx, ctl, &mut device, &channel),
-        usb_link::tx_loop(tx, &channel),
+        usb_link::rx_loop(rx, ctl, &motion::TX),
+        usb_link::tx_loop(tx, &motion::TX),
         blink,
     )
     .await;

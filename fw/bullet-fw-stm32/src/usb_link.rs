@@ -5,25 +5,24 @@
 //! The USB link: CDC-ACM serial carrying the `bullet_link::cobs` stream
 //! framing, feeding `bullet_fw_core::Device`.
 //!
-//! Two futures share one outgoing [`Channel`] of datagrams:
-//! * [`rx_loop`] owns the device: USB packets -> frame decoder ->
-//!   `Device::handle`; `Device::poll` runs after every packet and at least
-//!   every [`POLL_PERIOD_US`]. Replies go into the channel.
-//! * [`tx_loop`] encodes each datagram as one frame and writes it in 64-byte
+//! * [`rx_loop`]: USB packets -> frame decoder -> `Device::handle` on the
+//!   shared device (`motion::with_device`). Replies go into the outgoing
+//!   channel; `Device::poll` runs in the motion interrupt, not here.
+//! * [`tx_loop`] encodes each datagram from the channel (replies and the
+//!   interrupt's Credit/Fault messages) as one frame and writes it in 64-byte
 //!   packets. If the host stops reading, the channel fills and the device
 //!   counts dropped messages (`Counters::tx_dropped`) instead of blocking.
 
-use crate::hal::BoardHal;
-use bullet_fw_core::{Device, Outbox, OutboxFull};
+use crate::motion;
+use bullet_fw_core::{Outbox, OutboxFull};
 use bullet_link::cobs::{self, Decoder};
 use bullet_proto::MIN_LINK_MESSAGE;
 use defmt::{debug, info, warn};
-use embassy_futures::select::{Either3, select3};
+use embassy_futures::select::{Either, select};
 use embassy_stm32::peripherals::USB;
 use embassy_stm32::usb::Driver;
-use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use embassy_time::Timer;
 use embassy_usb::class::cdc_acm::{ControlChanged, LineCoding, Receiver, Sender};
 
 /// Full-speed bulk packet size.
@@ -43,14 +42,6 @@ pub const TX_MESSAGE: usize = MIN_LINK_MESSAGE;
 /// Outgoing datagrams buffered while USB is busy.
 pub const TX_SLOTS: usize = 8;
 
-/// Upper bound between two `Device::poll` calls when no packets arrive.
-/// Nothing time-critical runs from `poll` yet (no motion, pins or sensors);
-/// the motion interrupt (blt-dram) will not depend on it.
-pub const POLL_PERIOD_US: u64 = 1000;
-
-/// Motors, queue depth and pin-schedule slots of this build: none yet.
-pub type BulletDevice = Device<BoardHal, 0, 2, 0>;
-
 /// One outgoing datagram.
 #[derive(Clone, Copy)]
 pub struct Datagram {
@@ -58,13 +49,26 @@ pub struct Datagram {
     buf: [u8; TX_MESSAGE],
 }
 
-/// Outgoing queue shared by the two loops.
-pub type TxChannel = Channel<NoopRawMutex, Datagram, TX_SLOTS>;
+/// Outgoing queue: filled from the USB task and the motion interrupt.
+pub type TxChannel = Channel<CriticalSectionRawMutex, Datagram, TX_SLOTS>;
 
 /// [`Outbox`] that encodes into a staging datagram and queues it on commit.
-struct ChannelOutbox<'a> {
+pub struct ChannelOutbox<'a> {
     ch: &'a TxChannel,
     staging: Datagram,
+}
+
+impl<'a> ChannelOutbox<'a> {
+    /// Outbox onto `ch`.
+    pub fn new(ch: &'a TxChannel) -> Self {
+        Self {
+            ch,
+            staging: Datagram {
+                len: 0,
+                buf: [0; TX_MESSAGE],
+            },
+        }
+    }
 }
 
 impl Outbox for ChannelOutbox<'_> {
@@ -77,7 +81,8 @@ impl Outbox for ChannelOutbox<'_> {
 
     fn commit(&mut self, len: usize) {
         self.staging.len = len.min(TX_MESSAGE) as u8;
-        // Cannot fail: grant checked for space and nothing else sends.
+        // Cannot fail: grant checked for space, and both senders run with
+        // the device locked (a critical section), so nothing sends between.
         let _ = self.ch.try_send(self.staging);
     }
 }
@@ -105,21 +110,14 @@ fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
     ch.clear();
 }
 
-/// Receive loop: owns the device.
+/// Receive loop: feeds the shared device.
 pub async fn rx_loop<'d>(
     mut rx: Receiver<'d, Driver<'d, USB>>,
     ctl: ControlChanged<'d>,
-    device: &mut BulletDevice,
-    ch: &TxChannel,
+    ch: &'static TxChannel,
 ) -> ! {
     let mut dec: Decoder<{ cobs::decoder_capacity(MAX_MESSAGE) }> = Decoder::new(MAX_MESSAGE);
-    let mut out = ChannelOutbox {
-        ch,
-        staging: Datagram {
-            len: 0,
-            buf: [0; TX_MESSAGE],
-        },
-    };
+    let mut out = ChannelOutbox::new(ch);
     let mut pkt = [0u8; PACKET];
     let mut frame_errors: u32 = 0;
     let mut last_dtr = false;
@@ -128,17 +126,16 @@ pub async fn rx_loop<'d>(
         info!("USB configured");
         new_session(&mut dec, ch);
         loop {
-            match select3(
-                rx.read_packet(&mut pkt),
-                Timer::after_micros(POLL_PERIOD_US),
-                ctl.control_changed(),
-            )
-            .await
-            {
-                Either3::First(Ok(n)) => {
+            match select(rx.read_packet(&mut pkt), ctl.control_changed()).await {
+                Either::First(Ok(n)) => {
                     for &b in pkt.get(..n).unwrap_or(&[]) {
                         match dec.push(b) {
-                            Some(Ok(msg)) => device.handle(msg, &mut out),
+                            Some(Ok(msg)) => {
+                                motion::with_device(|d| {
+                                    d.handle(msg, &mut out);
+                                    motion::update_enables(d);
+                                });
+                            }
                             Some(Err(e)) => {
                                 frame_errors = frame_errors.wrapping_add(1);
                                 warn!(
@@ -151,20 +148,18 @@ pub async fn rx_loop<'d>(
                         }
                     }
                 }
-                Either3::First(Err(_)) => {
+                Either::First(Err(_)) => {
                     info!("USB disconnected");
                     new_session(&mut dec, ch);
                     last_dtr = false;
                     break;
                 }
-                Either3::Second(()) => {}
-                Either3::Third(()) => {
+                Either::Second(()) => {
                     if on_line_state(rx.line_coding(), ctl.dtr(), ctl.rts(), &mut last_dtr) {
                         new_session(&mut dec, ch);
                     }
                 }
             }
-            device.poll(&mut out);
         }
     }
 }

@@ -19,3 +19,5 @@ Device tick counter from a hardware timer; host clock fit against the real board
 
 
 Note: the hardware clock is TIM2 at 8 MHz (blt-afx2) and `bullet-cli --serial <dev> clock` prints rate, ppm and max residual; it works on the pty simulator. Measuring on the board remains.
+
+- [ ] hardware check: see docs/hardware-test-queue.md #7, #8

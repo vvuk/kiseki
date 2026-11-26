@@ -26,3 +26,5 @@ Implement the Link trait over USB (reliable ordered datagrams; decide CDC-ACM wi
 - Firmware: embassy-usb CDC-ACM on the board file's usb pins (build.rs `usb_pins!`; non-USB links fail the build), HSI48+CRS(SOF) for 48 MHz, VID/PID 0x1209/0x0001 placeholder (blt-pq1s), strings 'Bullet'/'Bullet device', serial = MCU UID hex. fw-core Device wired: rx loop (decode -> handle, poll every 1 ms) and tx loop via an 8-slot channel; max_message 512. Device clock TIM2 32-bit at 8 MHz. Pins/steps/sensors stubbed as zero resources. Line-state hook `usb_link::on_line_state` for blt-0fv4.
 - Size: text 35728, data 80, bss 4352.
 - fw/README.md: flash, find device, identify/clock/call, expected output, troubleshooting.
+
+- [ ] hardware check: see docs/hardware-test-queue.md #3, #4, #5, #6, #9

@@ -147,6 +147,11 @@ A `bullet-board` crate (std; used from `build.rs`, not linked into firmware) rea
    the board file. The device reports the hash in `identify`, and the host refuses
    to drive a device whose board hash differs from the file it loaded. At runtime
    the host configures resources by **index**. Names never go over the wire.
+   Implemented so far (STM32 firmware, PROPOSED): motor index = order of the
+   `stepper` nodes; toggle-pin index = `led` nodes in order, then the build's
+   spare header pins (`BULLET_SPARE_PINS`, not in the board hash). Heaters,
+   fans and `output`s are not exposed as toggle pins. Code and tests:
+   `fw/bullet-fw-support/src/gen.rs`.
 
 Steppers get their timer or motion-tick binding from firmware policy, not from the
 board file.

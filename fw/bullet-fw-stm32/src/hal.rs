@@ -4,16 +4,22 @@
 
 //! `bullet-fw-core` hardware traits for this chip family.
 //!
-//! Only the clock is real so far. Pins, step output and sensors report zero
-//! resources, so fw-core answers every request for them with its typed "no
-//! such ..." error (`PinError::NoSuchPin`, `SensorError::NoSuchSensor`,
-//! `MotorError::NoSuchMotor` / `EnqueueError::NoSuchMotor`). Scheduled pin
-//! toggles (blt-8ygf), the motion interrupt (blt-dram) and steppers
-//! (blt-2twi) replace these stubs; nothing here assumes they stay empty.
+//! * Clock: TIM2 free-running at [`TICK_HZ`].
+//! * Steppers: the board's `stepper`s ([`MotorPins`]), step bursts with
+//!   busy-waits on TIM2 (timing in `bullet_fw_support::step`).
+//! * Pins: the exposed output pins ([`OutPin`]: `led`s and build-chosen spare
+//!   pins; never heaters, fans or `output`s), toggled by fw-core's pin
+//!   schedule from the motion interrupt.
+//! * Sensors: none yet (`SensorError::NoSuchSensor`).
+//!
+//! All of this is called with the device locked (see `motion.rs`).
 
+use crate::board;
 use bullet_fw_core::{Clock, Pins, Sensors, StepOutput};
+use bullet_fw_support::step::{self, StepTiming};
 use bullet_proto::Tick;
 use embassy_stm32::Peri;
+use embassy_stm32::gpio::{Level, Output, Pin, Speed};
 use embassy_stm32::peripherals::TIM2;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::Timer;
@@ -58,10 +64,149 @@ impl TickTimer {
     }
 }
 
+/// Step pulse timing on the device tick.
+const TIMING: StepTiming = StepTiming::for_tick(TICK_HZ);
+
+fn lvl(high: bool) -> Level {
+    if high { Level::High } else { Level::Low }
+}
+
+/// An output pin with its active level.
+pub struct OutPin {
+    out: Output<'static>,
+    active_low: bool,
+}
+
+impl OutPin {
+    /// Configure as push-pull output, inactive.
+    pub fn new(pin: Peri<'static, impl Pin>, active_low: bool) -> Self {
+        Self {
+            out: Output::new(pin, lvl(step::level(false, active_low)), Speed::High),
+            active_low,
+        }
+    }
+
+    /// Drive the logical (active) state.
+    pub fn set(&mut self, active: bool) {
+        self.out
+            .set_level(lvl(step::level(active, self.active_low)));
+    }
+
+    /// Toggle the pin.
+    pub fn toggle(&mut self) {
+        self.out.toggle();
+    }
+}
+
+/// STEP, DIR and ENABLE of one stepper port.
+pub struct MotorPins {
+    step: OutPin,
+    dir: OutPin,
+    enable: OutPin,
+    /// DIR state as driven (`None` until the first step).
+    forward: Option<bool>,
+    enabled: bool,
+}
+
+impl MotorPins {
+    /// Configure all three pins inactive: driver disabled, STEP idle.
+    pub fn new(
+        step: Peri<'static, impl Pin>,
+        step_low: bool,
+        dir: Peri<'static, impl Pin>,
+        dir_low: bool,
+        enable: Peri<'static, impl Pin>,
+        enable_low: bool,
+    ) -> Self {
+        Self {
+            step: OutPin::new(step, step_low),
+            dir: OutPin::new(dir, dir_low),
+            enable: OutPin::new(enable, enable_low),
+            forward: None,
+            enabled: false,
+        }
+    }
+}
+
 /// Everything fw-core needs from the board.
 pub struct BoardHal {
     /// Device tick source.
     pub clock: TickTimer,
+    motors: [MotorPins; board::MOTOR_COUNT],
+    pins: [OutPin; board::PIN_COUNT],
+    /// First step burst above `MAX_STEPS_PER_TICK` since the last check:
+    /// (motor, steps). Turned into a fault by the motion interrupt.
+    overrun: Option<(u8, i32)>,
+    /// The host scheduled a toggle of the status LED: stop blinking it.
+    led_claimed: bool,
+    /// Status LED that is not an exposed pin (board without `led`).
+    status: Option<OutPin>,
+    /// Longest motion tick (interrupt body) in device ticks since the last
+    /// [`BoardHal::take_tick_cost_max`].
+    tick_cost_max: u32,
+}
+
+impl BoardHal {
+    /// Assemble from the generated pin tables.
+    pub fn new(
+        clock: TickTimer,
+        motors: [MotorPins; board::MOTOR_COUNT],
+        pins: [OutPin; board::PIN_COUNT],
+        status: Option<OutPin>,
+    ) -> Self {
+        Self {
+            clock,
+            motors,
+            pins,
+            overrun: None,
+            led_claimed: false,
+            status,
+            tick_cost_max: 0,
+        }
+    }
+
+    /// Busy-wait `ticks` device ticks (bounded: TIM2 always runs).
+    fn wait(&self, ticks: u32) {
+        let start = self.clock.now();
+        while self.clock.now().wrapping_sub(start) < ticks {}
+    }
+
+    /// Energise or release a motor's driver.
+    pub fn set_enable(&mut self, motor: usize, on: bool) {
+        if let Some(m) = self.motors.get_mut(motor)
+            && m.enabled != on
+        {
+            m.enable.set(on);
+            m.enabled = on;
+        }
+    }
+
+    /// Record one motion tick's cost.
+    pub fn note_tick_cost(&mut self, ticks: u32) {
+        self.tick_cost_max = self.tick_cost_max.max(ticks);
+    }
+
+    /// Longest motion tick since the last call, then reset.
+    pub fn take_tick_cost_max(&mut self) -> u32 {
+        core::mem::take(&mut self.tick_cost_max)
+    }
+
+    /// Take the recorded step overrun, if any.
+    pub fn take_overrun(&mut self) -> Option<(u8, i32)> {
+        self.overrun.take()
+    }
+
+    /// Liveness blink: toggle the status LED unless the host owns it.
+    pub fn blink_status(&mut self) {
+        if let Some(s) = self.status.as_mut() {
+            s.toggle();
+        } else if let Some(i) = board::STATUS_LED_INDEX
+            && !self.led_claimed
+            && let Some(p) = self.pins.get_mut(i)
+        {
+            p.toggle();
+        }
+    }
 }
 
 impl Clock for BoardHal {
@@ -72,13 +217,54 @@ impl Clock for BoardHal {
 
 impl Pins for BoardHal {
     fn pin_count(&self) -> u8 {
-        0
+        board::PIN_COUNT as u8
     }
-    fn toggle(&mut self, _pin: u8) {}
+
+    fn toggle(&mut self, pin: u8) {
+        if board::STATUS_LED_INDEX == Some(usize::from(pin)) {
+            self.led_claimed = true;
+        }
+        if let Some(p) = self.pins.get_mut(usize::from(pin)) {
+            p.toggle();
+        }
+    }
 }
 
 impl StepOutput for BoardHal {
-    fn step(&mut self, _motor: u8, _steps: i32) {}
+    /// Emit the whole burst inside the current motion tick: DIR (+ setup
+    /// time) if it changed, then back-to-back pulses. A burst above the
+    /// limit is emitted in full and recorded as an overrun.
+    fn step(&mut self, motor: u8, steps: i32) {
+        let Some(m) = self.motors.get(usize::from(motor)) else {
+            return;
+        };
+        let Some(b) = step::plan(steps, m.forward) else {
+            return;
+        };
+        if b.over_limit && self.overrun.is_none() {
+            self.overrun = Some((motor, steps));
+        }
+        if b.dir_change {
+            if let Some(m) = self.motors.get_mut(usize::from(motor)) {
+                m.dir.set(b.forward);
+                m.forward = Some(b.forward);
+            }
+            self.wait(TIMING.dir_setup_ticks);
+        }
+        // The evaluator bounds a sample to 128 steps (D1_LIMIT); the cap
+        // only keeps the interrupt bounded should that ever be violated
+        // (it is then an overrun fault anyway).
+        for _ in 0..b.count.min(256) {
+            if let Some(m) = self.motors.get_mut(usize::from(motor)) {
+                m.step.set(true);
+            }
+            self.wait(TIMING.high_ticks);
+            if let Some(m) = self.motors.get_mut(usize::from(motor)) {
+                m.step.set(false);
+            }
+            self.wait(TIMING.low_ticks);
+        }
+    }
 }
 
 impl Sensors for BoardHal {

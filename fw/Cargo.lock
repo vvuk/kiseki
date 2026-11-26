@@ -121,6 +121,7 @@ version = "0.1.0"
 dependencies = [
  "bullet-board",
  "bullet-fw-core",
+ "bullet-fw-support",
  "bullet-link",
  "bullet-proto",
  "cortex-m",
@@ -134,6 +135,13 @@ dependencies = [
  "embassy-time",
  "embassy-usb",
  "panic-probe",
+]
+
+[[package]]
+name = "bullet-fw-support"
+version = "0.1.0"
+dependencies = [
+ "bullet-board",
 ]
 
 [[package]]

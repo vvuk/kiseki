@@ -53,6 +53,7 @@ config, extensions and API are design only.
 | `docs/prior-art.md` | Prunt and printhor compared with Bullet: approaches, licensing limits, ideas, references |
 | `docs/triggered-stops.md` | design (not implemented) for homing/probing: stop groups, trigger-tick reference, CAN stop broadcast, keepalive |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
+| `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |
 | `fw/README.md` | building and flashing firmware |
 
 ## Working rules

@@ -12,11 +12,16 @@ fw/
   Cargo.toml             workspace + size-tuned release profile
   .cargo/config.toml     target thumbv6m-none-eabi, probe-rs runner, DEFMT_LOG
   bullet-fw-stm32/       one firmware crate per chip family (Embassy HAL)
-    build.rs             board file -> memory.x + board.rs constants
-    src/main.rs          clocks, USB device setup, task wiring
+    build.rs             board file -> memory.x + board.rs (constants, pin tables)
+    src/main.rs          clocks, pins, USB device setup, task wiring
+    src/motion.rs        shared Device (critical-section mutex), SysTick motion tick
     src/usb_link.rs      CDC-ACM + stream framing <-> bullet-fw-core Device
-    src/hal.rs           fw-core traits: TIM2 device clock, stubbed pins/steps/sensors
+    src/hal.rs           fw-core traits: TIM2 clock, step/dir/enable, output pins
+  bullet-fw-support/     host-testable: step timing (no_std), board -> resource
+                         tables (feature `build`, used by build.rs)
 ```
+
+Host tests: `cargo test -p bullet-fw-support --features build --target x86_64-unknown-linux-gnu`.
 
 One crate per **chip family** (`bullet-fw-stm32`, later e.g. `bullet-fw-rp2040`),
 not per board: boards differ in data, and the data comes from the board file
@@ -27,8 +32,9 @@ file's `mcu`. HAL-independent logic stays in `crates/bullet-fw-core`.
 
 ## Status
 
-Talks the Bullet protocol over USB; nothing physical is driven yet.
-**Not yet verified on hardware** (bean blt-afx2).
+Talks the Bullet protocol over USB, generates step pulses for the board's
+steppers and runs scheduled pin toggles. **Nothing here has run on hardware
+yet**; the owed tests are in `docs/hardware-test-queue.md`.
 
 * Clocks from the board file (HSE 8 MHz -> PLL -> 64 MHz on the SKR Mini E3
   V3.0). USB's 48 MHz comes from HSI48, trimmed by the CRS against the host's
@@ -50,12 +56,40 @@ Talks the Bullet protocol over USB; nothing physical is driven yet.
 * Device clock: TIM2, 32-bit, free-running at 8 MHz (64 MHz / 8), 125 ns per
   tick. It wraps every 2^32 / 8 MHz = 536.9 s; the wire carries the raw `u32`
   and the host extends it, which only needs readings < 268 s apart.
-* Stubs: 0 motors, 0 pins, 0 sensors, so motion, pin and sensor requests get
-  `NoSuchMotor` / `NoSuchPin` / `NoSuchSensor`. Queue depth 2 is reported
-  only because the protocol requires >= 2. Scheduled pin toggles (blt-8ygf),
-  the motion interrupt (blt-dram) and steppers (blt-2twi) replace them.
-* The status LED blinks at 1 Hz (liveness); defmt logs over RTT;
-  `panic-probe`. The Embassy time driver uses TIM3 at 1 MHz
+* Motors: one per board `stepper`, in board order (SKR: 0 X, 1 Y, 2 Z, 3 E).
+  Segment queue depth 32 per motor.
+* Motion tick: 20 kHz (`motion_tick_ticks` 400) from **SysTick**, whose
+  interrupt runs `Device::poll` (pin schedule, segment evaluation, step
+  bursts, Credit/Fault messages). The device sits in a critical-section
+  mutex (`motion.rs`); the USB task runs `Device::handle` under the same
+  lock. SysTick is used because enabling it is a safe API (the crate forbids
+  `unsafe`, and unmasking an NVIC line is not safe); it runs from the same
+  64 MHz SYSCLK as TIM2. A tick delayed by the lock loses nothing: fw-core
+  works from TIM2 time and catches up.
+* Step pulses (`bullet-fw-support/src/step.rs`): per tick and motor, DIR
+  (then 250 ns setup) if the direction changed, then back-to-back STEP pulses
+  of 250 ns high / 250 ns low, timed by busy-waiting on TIM2 (each 250..375 ns
+  at 8 MHz). About 2.5x the TMC2209 datasheet minima (~103 ns high/low, 20 ns
+  DIR setup). **At most 8 steps per motor per tick = 160 000 steps/s per
+  motor**; a larger burst is emitted in full (position stays right) and then
+  raises a `Late` / `StopMotion` fault on that motor (detail = step count).
+* ENABLE: active while the motor has a stream (running or queued), released
+  at stream end, halt or fault. The protocol has no enable concept yet (bean
+  blt-p0ew): no holding torque between moves, and the host must leave some
+  lead time before a stream's start tick.
+* Pins (`bullet/pin/toggle`): the board's `led`s (SKR: pin 0 = STATUS, PD8),
+  then spare header pins named at build time with
+  `BULLET_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used on-board; not
+  covered by the board hash). Heaters, fans and `output`s (PS-ON) are never
+  exposed. 8 schedule slots. A toggle fires at the first motion tick at or
+  after its tick, so 0..50 us late (compare-channel timing: bean blt-ek1u).
+* Sensors: none yet (`NoSuchSensor`). TMC2209 UART configuration is not done
+  (bean blt-7gto); with VREF unconnected on the SKR the drivers may need it
+  before a motor moves properly.
+* The status LED blinks at 1 Hz (liveness) until the host toggles pin 0;
+  from then on the host owns it. Every 10 s the log reports the longest
+  motion tick (`motion tick max cost N device ticks (period 400)`). defmt
+  logs over RTT; `panic-probe`. The Embassy time driver uses TIM3 at 1 MHz
   (embassy-time `tick-hz-1_000_000`), independent of the device tick.
 
 ## Build
@@ -79,6 +113,7 @@ read by `build.rs`:
 | `BULLET_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000` |
 | `BULLET_FLASH_KIB` | board file | total flash in KiB |
 | `BULLET_STATUS_PIN` | board's `led` | blink pin, only used when the board has no `led` |
+| `BULLET_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins after the `led`s |
 
 For an RC part: `BULLET_FLASH_KIB=256 cargo build --release`.
 
@@ -102,9 +137,13 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/bullet-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/bullet-fw-stm32
 ```
 
-As of the USB link (2026-11-26): text 35728, data 80, bss 4352 bytes, so
-about 35 KiB flash and 4.3 KiB static RAM (3.0 KiB of it the main task,
-1 KiB the defmt RTT buffer); the rest of the 144 KiB is stack.
+As of the motion interrupt (2026-11-26): text 53036, data 6024, bss 10100
+bytes (`arm-none-eabi-size`), so about 58 KiB flash (text + data) and
+16 KiB static RAM; the rest of the 144 KiB is stack. The 6 KiB `.data` is
+the device static (`motion::DEVICE`, initialised as `None`, which is not
+all-zero, so it is copied from flash); the device itself is mostly the four
+32-slot segment queues. Previously (USB link only): text 35728, data 80,
+bss 4352.
 
 The flash region in the generated `memory.x` is `0x0800_0000 + bootloader
 offset` with length `flash-kib * 1024 - offset`. For the SKR Mini E3 V3.0 that
@@ -201,17 +240,17 @@ charge-only one). The board can be powered from USB alone for this.
    ```
    DeviceInfo {
        schema_hash: ...,
-       protocol_version: 3,
+       protocol_version: 4,
        board_hash: 7582551729511005740,
        link: Usb,
        caps: Capabilities {
            tick_rate_hz: 8000000,
            motion_tick_ticks: 400,
            max_segment_order: 3,
-           motors: 0,
-           queue_depth: 2,
-           pins: 0,
-           pin_schedule_depth: 0,
+           motors: 4,
+           queue_depth: 32,
+           pins: 1,
+           pin_schedule_depth: 8,
            sensors: 0,
            max_message: 512,
        },
@@ -242,7 +281,9 @@ charge-only one). The board can be powered from USB alone for this.
    cargo run -p bullet-cli -- --serial /dev/ttyACM0 call bullet/pin/toggle '{"pin":0,"tick":0}'
    ```
 
-   Expected: `{"tick":<number>}` and `{"Err":"NoSuchPin"}` (no pins yet).
+   Expected: `{"tick":<number>}` and `{"Err":"InPast"}` (tick 0 is in the
+   past; pin 0 is the status LED). Scheduled-toggle and step tests:
+   `docs/hardware-test-queue.md`.
 
 Without hardware, the same host path (serial port, stream framing) runs
 against the simulator on a pty:

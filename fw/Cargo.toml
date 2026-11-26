@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["bullet-fw-stm32"]
+members = ["bullet-fw-stm32", "bullet-fw-support"]
 
 [workspace.package]
 version = "0.1.0"

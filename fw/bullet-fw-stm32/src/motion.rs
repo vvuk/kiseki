@@ -1,0 +1,133 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The motion interrupt and the shared device.
+//!
+//! The `bullet_fw_core::Device` lives in [`DEVICE`], a critical-section mutex
+//! (Cortex-M0+ has no CAS atomics; `critical-section-single-core` masks
+//! interrupts). Two contexts use it:
+//!
+//! * the **SysTick exception** at [`MOTION_HZ`] runs `Device::poll`: pin
+//!   schedule, segment evaluation and step bursts, sensors, Credit/Fault
+//!   messages, then the enable pins and step-overrun faults;
+//! * the **USB receive task** (thread mode) runs `Device::handle` for every
+//!   datagram, also under the lock.
+//!
+//! Outgoing datagrams from either context go into [`TX`], a
+//! critical-section channel the USB transmit task drains.
+//!
+//! SysTick (core clock / [`SYSTICK_RELOAD`]) is used because its interrupt is
+//! enabled through a safe API (the crate forbids `unsafe`; unmasking an NVIC
+//! line is `unsafe`). It is derived from the same 64 MHz SYSCLK as TIM2, so
+//! motion ticks and device ticks do not drift apart. fw-core decides what is
+//! due from TIM2 (`Device::poll` reads `now()`), so a late SysTick (the lock
+//! held by `handle`) delays work but loses nothing: poll catches up.
+
+use crate::board;
+use crate::hal::{BoardHal, TICK_HZ};
+use crate::usb_link::{ChannelOutbox, TxChannel};
+use bullet_fw_core::Device;
+use bullet_proto::{Fault, FaultCode, FaultSource, Severity};
+use core::cell::RefCell;
+use cortex_m::peripheral::SYST;
+use cortex_m::peripheral::syst::SystClkSource;
+use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+/// Core clock (SYSCLK), set by `rcc_config` in `main.rs`.
+pub const SYSCLK_HZ: u32 = 64_000_000;
+
+/// Motion tick rate: one evaluator sample per motor per tick. PROVISIONAL.
+pub const MOTION_HZ: u32 = 20_000;
+
+/// Device ticks per motion tick, reported as `motion_tick_ticks` (400).
+pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
+
+/// SysTick reload for [`MOTION_HZ`] (period = reload + 1 core cycles).
+pub const SYSTICK_RELOAD: u32 = SYSCLK_HZ / MOTION_HZ - 1;
+
+const _: () = {
+    assert!(TICK_HZ.is_multiple_of(MOTION_HZ) && SYSCLK_HZ.is_multiple_of(MOTION_HZ));
+    assert!(SYSTICK_RELOAD < (1 << 24), "SysTick is 24-bit");
+};
+
+/// Segment queue depth per motor. PROVISIONAL: 32 x ~40 B per motor.
+pub const QUEUE_DEPTH: usize = 32;
+
+/// Scheduled pin toggles held at once (same as the simulator).
+pub const PIN_SLOTS: usize = 8;
+
+/// The device of this build: the board's motors and pins.
+pub type BulletDevice = Device<BoardHal, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>;
+
+/// The device, shared between the motion interrupt and the USB task.
+pub static DEVICE: Mutex<CriticalSectionRawMutex, RefCell<Option<BulletDevice>>> =
+    Mutex::new(RefCell::new(None));
+
+/// Outgoing datagrams from both contexts.
+pub static TX: TxChannel = TxChannel::new();
+
+/// Run `f` on the device with the lock held. `None` before [`install`].
+pub fn with_device<R>(f: impl FnOnce(&mut BulletDevice) -> R) -> Option<R> {
+    DEVICE.lock(|cell| {
+        // Cannot be borrowed already: the lock is a critical section and
+        // nothing re-enters it. try_ keeps this panic-free regardless.
+        let mut guard = cell.try_borrow_mut().ok()?;
+        guard.as_mut().map(f)
+    })
+}
+
+/// Store the device and start the motion interrupt.
+pub fn install(device: BulletDevice, mut syst: SYST) {
+    DEVICE.lock(|cell| {
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            *g = Some(device);
+        }
+    });
+    syst.set_clock_source(SystClkSource::Core);
+    syst.set_reload(SYSTICK_RELOAD);
+    syst.clear_current();
+    syst.enable_interrupt();
+    syst.enable_counter();
+}
+
+/// After anything that may start or stop streams: energise each driver
+/// while its motor has a stream (the protocol has no motor-enable concept
+/// yet; bean blt-p0ew).
+pub fn update_enables(d: &mut BulletDevice) {
+    for i in 0..board::MOTOR_COUNT {
+        let busy = d.motor_busy(i as u8);
+        d.hal_mut().set_enable(i, busy);
+    }
+}
+
+/// One motion tick.
+fn tick() {
+    with_device(|d| {
+        let start = d.hal().clock.now();
+        let mut out = ChannelOutbox::new(&TX);
+        d.poll(&mut out);
+        if let Some((motor, steps)) = d.hal_mut().take_overrun() {
+            // All steps were emitted (position is right) but the tick ran
+            // long: stop everything. `Late` = "a scheduled action was
+            // executed late"; detail = the step count of that sample.
+            let tick = d.hal().clock.now();
+            d.raise_fault(Fault {
+                source: FaultSource::Motor(motor),
+                code: FaultCode::Late,
+                severity: Severity::StopMotion,
+                tick,
+                detail: steps as u32,
+            });
+        }
+        update_enables(d);
+        let cost = d.hal().clock.now().wrapping_sub(start);
+        d.hal_mut().note_tick_cost(cost);
+    });
+}
+
+#[cortex_m_rt::exception]
+fn SysTick() {
+    tick();
+}
