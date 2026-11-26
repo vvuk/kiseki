@@ -4,10 +4,11 @@
 
 //! In-memory transports for tests and the simulator.
 use crate::can::{CanFrame, CanFrameIo, TrySendError};
-use crate::{BlockingLink, Link};
+use crate::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Errors of the in-memory transports.
 #[derive(Debug, thiserror::Error, PartialEq, Eq, Clone, Copy)]
@@ -23,47 +24,142 @@ pub enum MemError {
     BufferTooSmall(usize),
 }
 
-/// One end of an in-memory datagram link.
+/// One end of an in-memory datagram link. Datagrams sent from this end can
+/// be delayed ([`MemLink::delay_handle`]) to model a real link's latency.
 #[derive(Debug)]
 pub struct MemLink {
-    tx: Sender<Vec<u8>>,
-    rx: Receiver<Vec<u8>>,
+    tx: MemTx,
+    rx: MemRx,
+}
+
+/// Sending half of a [`MemLink`] (see [`SplitLink`]).
+#[derive(Debug)]
+pub struct MemTx {
+    tx: Sender<(Instant, Vec<u8>)>,
+    delay: DelayHandle,
     mtu: usize,
+}
+
+/// Receiving half of a [`MemLink`] (see [`SplitLink`]).
+#[derive(Debug)]
+pub struct MemRx {
+    rx: Receiver<(Instant, Vec<u8>)>,
+    /// A received datagram that is not due yet.
+    pending: Option<(Instant, Vec<u8>)>,
+}
+
+/// Sets the delivery delay of datagrams sent from one end of a [`MemLink`]
+/// (cloneable, usable after the link moved to another thread). Each datagram
+/// is delivered `delay` after it was sent; order is kept.
+#[derive(Debug, Clone, Default)]
+pub struct DelayHandle(Arc<AtomicU64>);
+
+impl DelayHandle {
+    /// Set the delay.
+    pub fn set(&self, d: Duration) {
+        self.0.store(
+            u64::try_from(d.as_nanos()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+    /// Current delay.
+    pub fn get(&self) -> Duration {
+        Duration::from_nanos(self.0.load(Ordering::Relaxed))
+    }
 }
 
 /// Create a connected pair of datagram links.
 pub fn link_pair(mtu: usize) -> (MemLink, MemLink) {
     let (atx, brx) = channel();
     let (btx, arx) = channel();
-    (
-        MemLink {
-            tx: atx,
-            rx: arx,
+    let end = |tx, rx| MemLink {
+        tx: MemTx {
+            tx,
+            delay: DelayHandle::default(),
             mtu,
         },
-        MemLink {
-            tx: btx,
-            rx: brx,
-            mtu,
-        },
-    )
+        rx: MemRx { rx, pending: None },
+    };
+    (end(atx, arx), end(btx, brx))
+}
+
+impl MemLink {
+    /// Handle setting the delay of datagrams sent from this end.
+    pub fn delay_handle(&self) -> DelayHandle {
+        self.tx.delay.clone()
+    }
+}
+
+impl LinkTx for MemTx {
+    type Error = MemError;
+    fn send(&mut self, msg: &[u8]) -> Result<(), MemError> {
+        if msg.len() > self.mtu {
+            return Err(MemError::TooLong(msg.len()));
+        }
+        let due = Instant::now() + self.delay.get();
+        self.tx
+            .send((due, msg.to_vec()))
+            .map_err(|_| MemError::Disconnected)
+    }
+}
+
+impl LinkRx for MemRx {
+    type Error = MemError;
+    fn recv_timeout(
+        &mut self,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<Option<usize>, MemError> {
+        let deadline = Instant::now() + timeout;
+        let (due, m) = match self.pending.take() {
+            Some(p) => p,
+            None => {
+                if timeout.is_zero() {
+                    match self.rx.try_recv() {
+                        Ok(m) => m,
+                        Err(TryRecvError::Empty) => return Ok(None),
+                        Err(TryRecvError::Disconnected) => return Err(MemError::Disconnected),
+                    }
+                } else {
+                    match self.rx.recv_timeout(timeout) {
+                        Ok(m) => m,
+                        Err(RecvTimeoutError::Timeout) => return Ok(None),
+                        Err(RecvTimeoutError::Disconnected) => {
+                            return Err(MemError::Disconnected);
+                        }
+                    }
+                }
+            }
+        };
+        let now = Instant::now();
+        if due > now {
+            if due > deadline {
+                self.pending = Some((due, m));
+                if deadline > now {
+                    std::thread::sleep(deadline - now);
+                }
+                return Ok(None);
+            }
+            std::thread::sleep(due - now);
+        }
+        let dst = buf
+            .get_mut(..m.len())
+            .ok_or(MemError::BufferTooSmall(m.len()))?;
+        dst.copy_from_slice(&m);
+        Ok(Some(m.len()))
+    }
 }
 
 impl Link for MemLink {
     type Error = MemError;
     fn mtu(&self) -> usize {
-        self.mtu
+        self.tx.mtu
     }
     fn send(&mut self, msg: &[u8]) -> Result<(), MemError> {
-        if msg.len() > self.mtu {
-            return Err(MemError::TooLong(msg.len()));
-        }
-        self.tx
-            .send(msg.to_vec())
-            .map_err(|_| MemError::Disconnected)
+        self.tx.send(msg)
     }
     fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, MemError> {
-        self.recv_timeout(buf, Duration::ZERO)
+        self.rx.recv_timeout(buf, Duration::ZERO)
     }
 }
 
@@ -73,24 +169,15 @@ impl BlockingLink for MemLink {
         buf: &mut [u8],
         timeout: Duration,
     ) -> Result<Option<usize>, MemError> {
-        let m = if timeout.is_zero() {
-            match self.rx.try_recv() {
-                Ok(m) => m,
-                Err(TryRecvError::Empty) => return Ok(None),
-                Err(TryRecvError::Disconnected) => return Err(MemError::Disconnected),
-            }
-        } else {
-            match self.rx.recv_timeout(timeout) {
-                Ok(m) => m,
-                Err(RecvTimeoutError::Timeout) => return Ok(None),
-                Err(RecvTimeoutError::Disconnected) => return Err(MemError::Disconnected),
-            }
-        };
-        let dst = buf
-            .get_mut(..m.len())
-            .ok_or(MemError::BufferTooSmall(m.len()))?;
-        dst.copy_from_slice(&m);
-        Ok(Some(m.len()))
+        self.rx.recv_timeout(buf, timeout)
+    }
+}
+
+impl SplitLink for MemLink {
+    type Tx = MemTx;
+    type Rx = MemRx;
+    fn split(self) -> (MemTx, MemRx) {
+        (self.tx, self.rx)
     }
 }
 
@@ -208,5 +295,38 @@ impl BlockingCanIo for MemCan {
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(MemError::Disconnected),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delay_is_applied_in_order() {
+        let (mut a, mut b) = link_pair(64);
+        a.delay_handle().set(Duration::from_millis(20));
+        let t0 = Instant::now();
+        a.send(&[1]).unwrap();
+        a.send(&[2]).unwrap();
+        let mut buf = [0u8; 64];
+        // Not due within 5 ms: kept, not lost.
+        assert_eq!(
+            b.recv_timeout(&mut buf, Duration::from_millis(5)).unwrap(),
+            None
+        );
+        assert_eq!(
+            b.recv_timeout(&mut buf, Duration::from_millis(100))
+                .unwrap(),
+            Some(1)
+        );
+        assert!(t0.elapsed() >= Duration::from_millis(20));
+        assert_eq!(buf[0], 1);
+        assert_eq!(
+            b.recv_timeout(&mut buf, Duration::from_millis(100))
+                .unwrap(),
+            Some(1)
+        );
+        assert_eq!(buf[0], 2);
     }
 }

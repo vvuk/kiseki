@@ -595,6 +595,8 @@ mod tests {
             pins: 0,
             pin_schedule_depth: 0,
             sensors: 0,
+            inputs: 0,
+            groups: 0,
             max_message: 255,
         };
         let clock = crate::clock::ClockModel::new(1);
@@ -735,6 +737,8 @@ mod tests {
                     pins: 0,
                     pin_schedule_depth: 0,
                     sensors: 0,
+                    inputs: 0,
+                    groups: 0,
                     max_message: 255,
                 },
             };

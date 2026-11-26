@@ -21,6 +21,8 @@ pub const SIM_MOTORS: usize = 2;
 pub const SIM_QUEUE: usize = 16;
 /// Pin schedule depth.
 pub const SIM_PIN_SLOTS: usize = 8;
+/// Digital inputs (trigger sources) of the simulated device.
+pub const SIM_INPUTS: usize = 2;
 
 /// Simulator configuration.
 #[derive(Debug, Clone, Copy)]
@@ -103,11 +105,61 @@ pub struct SimOutputs {
     pub toggles: Vec<(u8, Tick)>,
 }
 
+/// What drives a simulated digital input.
+#[derive(Debug, Clone)]
+pub enum InputSource {
+    /// A fixed level set by the test.
+    Level(bool),
+    /// High while a motor's net microsteps (on this or another simulated
+    /// device) are at least `steps` (`above`) or at most `steps`
+    /// (`!above`): an endstop or probe closing at a physical position.
+    Motor {
+        /// The motor device's outputs ([`SimHandle::outputs_handle`]).
+        outputs: Arc<Mutex<SimOutputs>>,
+        /// The motor device's clock ([`SimHandle::clock`]), for the ground
+        /// truth record.
+        clock: SimClock,
+        /// Motor index.
+        motor: usize,
+        /// Threshold in microsteps.
+        steps: i64,
+        /// Compare direction.
+        above: bool,
+    },
+}
+
+/// Ground truth recorded the first time an input read returned high.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputTruth {
+    /// This device's tick at that read.
+    pub tick: Tick,
+    /// For [`InputSource::Motor`]: the motor device's tick at the same
+    /// instant, and the motor's net microsteps then.
+    pub motor: Option<(Tick, i64)>,
+}
+
+#[derive(Debug, Clone)]
+struct SimInput {
+    source: InputSource,
+    truth: Option<InputTruth>,
+}
+
+type Inputs = Arc<Mutex<[SimInput; SIM_INPUTS]>>;
+
+fn new_inputs() -> Inputs {
+    let i = SimInput {
+        source: InputSource::Level(false),
+        truth: None,
+    };
+    Arc::new(Mutex::new([i.clone(), i]))
+}
+
 /// The simulated board.
 #[derive(Debug)]
 pub struct SimHal {
     clock: SimClock,
     outputs: Arc<Mutex<SimOutputs>>,
+    inputs: Inputs,
     sensor_phase: u16,
 }
 
@@ -125,6 +177,41 @@ impl Pins for SimHal {
         if let Ok(mut o) = self.outputs.lock() {
             o.toggles.push((pin, now));
         }
+    }
+    fn input_count(&self) -> u8 {
+        SIM_INPUTS as u8
+    }
+    fn read_input(&mut self, input: u8) -> bool {
+        let Ok(mut inputs) = self.inputs.lock() else {
+            return false;
+        };
+        let Some(i) = inputs.get_mut(usize::from(input)) else {
+            return false;
+        };
+        let now = self.clock.now();
+        let (v, motor) = match &i.source {
+            InputSource::Level(v) => (*v, None),
+            InputSource::Motor {
+                outputs,
+                clock,
+                motor,
+                steps,
+                above,
+            } => {
+                let t = clock.now();
+                let s = outputs
+                    .lock()
+                    .ok()
+                    .and_then(|o| o.steps.get(*motor).copied())
+                    .unwrap_or(0);
+                let v = if *above { s >= *steps } else { s <= *steps };
+                (v, Some((t, s)))
+            }
+        };
+        if v && i.truth.is_none() {
+            i.truth = Some(InputTruth { tick: now, motor });
+        }
+        v
     }
 }
 impl StepOutput for SimHal {
@@ -179,8 +266,10 @@ pub enum SimError {
 pub struct SimHandle {
     stop: Arc<AtomicBool>,
     halt: Arc<AtomicBool>,
+    mute: Arc<AtomicBool>,
     clock: SimClock,
     outputs: Arc<Mutex<SimOutputs>>,
+    inputs: Inputs,
     join: Option<JoinHandle<Result<(), SimError>>>,
 }
 
@@ -198,6 +287,43 @@ impl SimHandle {
     /// Snapshot of outputs.
     pub fn outputs(&self) -> SimOutputs {
         self.outputs.lock().map(|o| o.clone()).unwrap_or_default()
+    }
+
+    /// Shared outputs, for an [`InputSource::Motor`] on another device.
+    pub fn outputs_handle(&self) -> Arc<Mutex<SimOutputs>> {
+        self.outputs.clone()
+    }
+
+    /// The device clock, for an [`InputSource::Motor`] on another device.
+    pub fn clock(&self) -> SimClock {
+        self.clock.clone()
+    }
+
+    /// Drive input `input` from `source` and forget its ground truth.
+    pub fn set_input(&self, input: usize, source: InputSource) {
+        if let Ok(mut i) = self.inputs.lock()
+            && let Some(i) = i.get_mut(input)
+        {
+            *i = SimInput {
+                source,
+                truth: None,
+            };
+        }
+    }
+
+    /// Ground truth of the first high read of `input` since it was set.
+    pub fn input_truth(&self, input: usize) -> Option<InputTruth> {
+        self.inputs
+            .lock()
+            .ok()
+            .and_then(|i| i.get(input).and_then(|i| i.truth))
+    }
+
+    /// Test hook: the device vanishes from the link (`true`): everything it
+    /// would send and everything it receives is dropped, while it keeps
+    /// running (its motors, triggers and timeouts). `false` reconnects.
+    pub fn mute(&self, mute: bool) {
+        self.mute.store(mute, Ordering::Relaxed);
     }
 
     /// Test hook: halt the device from outside, as another client's
@@ -253,14 +379,18 @@ where
 {
     let hooks = Hooks {
         halt: Arc::default(),
+        mute: Arc::default(),
         clock: SimClock::new(&cfg),
+        inputs: new_inputs(),
     };
     run_with(link, cfg, outputs, stop, hooks)
 }
 
 struct Hooks {
     halt: Arc<AtomicBool>,
+    mute: Arc<AtomicBool>,
     clock: SimClock,
+    inputs: Inputs,
 }
 
 fn run_with<L: BlockingLink>(
@@ -276,6 +406,7 @@ where
     let hal = SimHal {
         clock: hooks.clock,
         outputs,
+        inputs: hooks.inputs,
         sensor_phase: 0,
     };
     let mut dev: SimDevice = Device::new(
@@ -293,7 +424,9 @@ where
     let mut buf = vec![0u8; link.mtu()];
     let mut out = VecOut(Vec::new(), vec![0; link.mtu()]);
     while !stop.load(Ordering::Relaxed) {
+        let muted = hooks.mute.load(Ordering::Relaxed);
         match link.recv_timeout(&mut buf, Duration::from_micros(20)) {
+            Ok(Some(_)) if muted => {}
             Ok(Some(n)) => dev.handle(buf.get(..n).unwrap_or(&[]), &mut out),
             Ok(None) => {}
             Err(e) => return Err(SimError::Link(format!("{e:?}"))),
@@ -302,6 +435,9 @@ where
             dev.halt();
         }
         dev.poll(&mut out);
+        if muted {
+            out.0.clear();
+        }
         for m in out.0.drain(..) {
             link.send(&m)
                 .map_err(|e| SimError::Link(format!("{e:?}")))?;
@@ -321,16 +457,22 @@ where
     let (s2, o2) = (stop.clone(), outputs.clone());
     let clock = SimClock::new(&cfg);
     let halt = Arc::new(AtomicBool::new(false));
+    let mute = Arc::new(AtomicBool::new(false));
+    let inputs = new_inputs();
     let hooks = Hooks {
         halt: halt.clone(),
+        mute: mute.clone(),
         clock: clock.clone(),
+        inputs: inputs.clone(),
     };
     let join = std::thread::spawn(move || run_with(link, cfg, o2, &s2, hooks));
     SimHandle {
         stop,
         halt,
+        mute,
         clock,
         outputs,
+        inputs,
         join: Some(join),
     }
 }

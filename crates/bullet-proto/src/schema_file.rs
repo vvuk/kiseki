@@ -38,6 +38,9 @@ pub struct SchemaFile {
     pub endpoints: Vec<EndpointEntry>,
     /// Device -> host topics.
     pub topics_out: Vec<MessageEntry>,
+    /// Host -> device topics.
+    #[serde(default)]
+    pub topics_in: Vec<MessageEntry>,
 }
 
 fn msg<T: Schema + ?Sized>(path: &str, key: Key) -> MessageEntry {
@@ -76,8 +79,19 @@ impl SchemaFile {
                 ep::<Position>(),
                 ep::<HaltEp>(),
                 ep::<ClearFaultEp>(),
+                ep::<GroupJoinEp>(),
+                ep::<TriggerArmEp>(),
+                ep::<GroupDisarmEp>(),
             ],
-            topics_out: vec![tp::<FaultTopic>(), tp::<CreditTopic>(), tp::<SensorTopic>()],
+            topics_out: vec![
+                tp::<FaultTopic>(),
+                tp::<CreditTopic>(),
+                tp::<SensorTopic>(),
+                tp::<TriggeredTopic>(),
+                tp::<TriggerAliveTopic>(),
+                tp::<GroupStoppedTopic>(),
+            ],
+            topics_in: vec![tp::<GroupStopTopic>(), tp::<GroupAliveTopic>()],
         }
     }
 
@@ -107,7 +121,7 @@ impl SchemaFile {
                 upd(&m.key);
             }
         }
-        for m in &self.topics_out {
+        for m in self.topics_out.iter().chain(&self.topics_in) {
             upd(m.path.as_bytes());
             upd(&m.key);
         }

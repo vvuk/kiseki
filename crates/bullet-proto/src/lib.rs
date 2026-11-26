@@ -44,7 +44,7 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// Default key width used by both sides when *sending*.
 pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
@@ -109,6 +109,11 @@ pub struct Capabilities {
     pub pin_schedule_depth: u8,
     /// Number of sensors.
     pub sensors: u8,
+    /// Number of digital inputs usable as trigger sources ([`TriggerArm`]).
+    pub inputs: u8,
+    /// Number of stop groups the device can hold at once ([`GroupJoin`],
+    /// [`TriggerArm`]; a local group with both counts once).
+    pub groups: u8,
     /// Largest message the device accepts (header + body) on the link this
     /// reply came over. At least [`MIN_LINK_MESSAGE`].
     pub max_message: u16,
@@ -362,6 +367,136 @@ pub struct ClearFaultAck {
     pub cleared: Option<Fault>,
 }
 
+// ---------------------------------------------------------------- stop groups
+
+/// Identifies one arming of a stop group: the host picks `group` and bumps
+/// `seq` for every new arming, so every stop, keepalive and disarm is
+/// idempotent and a message for an older arming is ignored.
+/// Also the body of [`GroupStopTopic`] and [`GroupAliveTopic`] (host ->
+/// device) and [`TriggerAliveTopic`] (device -> host).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct GroupRef {
+    /// Group id (host-chosen).
+    pub group: u8,
+    /// Arming sequence (host-chosen, wrapping).
+    pub seq: u8,
+}
+
+/// Put motors of this device into an armed stop group ([`GroupJoinEp`]).
+/// Joining an already armed (group, seq) adds the motors; joining a group id
+/// that is armed with another seq replaces that arming.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupJoin {
+    /// Which arming.
+    pub group: GroupRef,
+    /// Bit mask of member motors (bit i = motor i; at most 8 motors per
+    /// device can be in a group).
+    pub motors: u8,
+    /// Keepalive timeout in device ticks; 0 = none (only for a group whose
+    /// trigger is on this device). Counted from the join and from every
+    /// [`GroupAliveTopic`]; on expiry the group's motors stop and the device
+    /// raises [`FaultCode::KeepaliveLost`].
+    pub keepalive_ticks: u32,
+}
+
+/// A trigger condition on a digital input. New condition kinds (a threshold
+/// on a sampled sensor) are added as further variants.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerCondition {
+    /// Digital input at `level`, continuously for at least `min_ticks`
+    /// device ticks (0 = the first sample at that level). The trigger tick
+    /// reported is the first tick the level was seen in that run.
+    Digital {
+        /// Input index (< `Capabilities::inputs`).
+        input: u8,
+        /// Level that fires (true = high/active).
+        level: bool,
+        /// Minimum duration filter in device ticks.
+        min_ticks: u32,
+    },
+}
+
+/// Watch a trigger source for a stop group ([`TriggerArmEp`]).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TriggerArm {
+    /// Which arming. Motors of this device that joined the same arming stop
+    /// in the same motion tick the trigger is seen (the local path).
+    pub group: GroupRef,
+    /// Condition.
+    pub condition: TriggerCondition,
+    /// Interval of [`TriggerAliveTopic`] messages in device ticks while
+    /// armed; 0 = none (group entirely on this device).
+    pub alive_ticks: u32,
+}
+
+/// Successful arm.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArmAck {
+    /// Device tick at arming.
+    pub tick: Tick,
+}
+
+/// Group/trigger request errors.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupError {
+    /// A motor bit names a motor that does not exist (or mask is empty).
+    NoSuchMotor,
+    /// No such input.
+    NoSuchInput,
+    /// A motor is already a member of another armed group.
+    MotorInOtherGroup,
+    /// All group slots in use.
+    NoSlot,
+    /// The condition already holds at arm time; nothing was armed.
+    AlreadyTriggered,
+    /// Device is faulted.
+    Faulted,
+}
+
+/// Why a group's motors stopped.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopCause {
+    /// The trigger on this device fired (local path).
+    LocalTrigger,
+    /// A [`GroupStopTopic`] arrived (host relay).
+    StopMessage,
+    /// The keepalive timed out (a fault is raised too).
+    KeepaliveLost,
+}
+
+/// Trigger fired (device -> host, [`TriggeredTopic`]).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Triggered {
+    /// Which arming.
+    pub group: GroupRef,
+    /// Device tick of the trigger (see [`TriggerCondition`]).
+    pub tick: Tick,
+}
+
+/// A group's motors on this device stopped (device -> host,
+/// [`GroupStoppedTopic`]). Streams of the member motors end in a stopped
+/// state that is not a fault; their queues are discarded. Sent also when
+/// the member motors were already idle.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupStopped {
+    /// Which arming.
+    pub group: GroupRef,
+    /// Device tick at which the motors stopped (no sample after it).
+    pub tick: Tick,
+    /// Cause.
+    pub cause: StopCause,
+}
+
+/// Reply to [`GroupDisarmEp`]: what happened to that arming on this device.
+/// Disarming an arming the device does not hold returns all `None`.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisarmAck {
+    /// Trigger tick, if a trigger of this arming fired here.
+    pub triggered: Option<Tick>,
+    /// Stop tick and cause, if member motors on this device were stopped.
+    pub stopped: Option<(Tick, StopCause)>,
+}
+
 // ---------------------------------------------------------------- faults
 
 /// Where a fault originated.
@@ -377,6 +512,8 @@ pub enum FaultSource {
     Pin(u8),
     /// A sensor.
     Sensor(u8),
+    /// A stop group (group id).
+    Group(u8),
 }
 
 /// What happened.
@@ -392,6 +529,10 @@ pub enum FaultCode {
     BadMessage,
     /// Outgoing message could not be sent (queue full); some data lost.
     TxOverflow,
+    /// An armed stop group that spans devices missed its keepalive for the
+    /// configured timeout; the group's motors were stopped. `detail` =
+    /// `seq` of the group.
+    KeepaliveLost,
 }
 
 /// Fault severity, ordered from mildest.
@@ -432,6 +573,10 @@ pub type SensorResult = Result<(), SensorError>;
 pub type EnqueueResult = Result<EnqueueAck, EnqueueError>;
 /// Response of [`Position`].
 pub type PositionResult = Result<PositionReport, MotorError>;
+/// Response of [`GroupJoinEp`].
+pub type JoinResult = Result<(), GroupError>;
+/// Response of [`TriggerArmEp`].
+pub type ArmResult = Result<ArmAck, GroupError>;
 
 endpoints! {
     list = ENDPOINT_LIST;
@@ -447,6 +592,9 @@ endpoints! {
     | Position        | GetPosition    | PositionResult | "bullet/motion/pos"  |
     | HaltEp          | Halt           | HaltAck                              | "bullet/halt"        |
     | ClearFaultEp    | ClearFault     | ClearFaultAck                        | "bullet/fault/clear" |
+    | GroupJoinEp     | GroupJoin      | JoinResult                           | "bullet/group/join"  |
+    | TriggerArmEp    | TriggerArm     | ArmResult                            | "bullet/trigger/arm" |
+    | GroupDisarmEp   | GroupRef       | DisarmAck                            | "bullet/group/disarm" |
 }
 
 topics! {
@@ -457,6 +605,9 @@ topics! {
     | FaultTopic      | Fault          | "bullet/fault"         |
     | CreditTopic     | Credit         | "bullet/motion/credit" |
     | SensorTopic     | SensorBatch    | "bullet/sensor/batch"  |
+    | TriggeredTopic  | Triggered      | "bullet/trigger/fired" |
+    | TriggerAliveTopic | GroupRef     | "bullet/trigger/alive" |
+    | GroupStoppedTopic | GroupStopped | "bullet/group/ended" |
 }
 
 topics! {
@@ -464,6 +615,8 @@ topics! {
     direction = TopicDirection::ToServer;
     | TopicTy         | MessageTy      | Path                   |
     | -------         | ---------      | ----                   |
+    | GroupStopTopic  | GroupRef       | "bullet/group/stop"    |
+    | GroupAliveTopic | GroupRef       | "bullet/group/alive"   |
 }
 
 /// Key of the postcard-rpc standard error message (used for unknown keys
@@ -473,7 +626,7 @@ pub use postcard_rpc::standard_icd::WireError;
 
 /// Every Bullet key, in schema-hash order: (path, key). Request and response
 /// keys of an endpoint are listed separately with "/req" and "/resp".
-pub const ALL_KEYS: [(&str, Key); 23] = [
+pub const ALL_KEYS: [(&str, Key); 34] = [
     (Identify::PATH, Identify::REQ_KEY),
     (Identify::PATH, Identify::RESP_KEY),
     (GetClock::PATH, GetClock::REQ_KEY),
@@ -494,9 +647,20 @@ pub const ALL_KEYS: [(&str, Key); 23] = [
     (HaltEp::PATH, HaltEp::RESP_KEY),
     (ClearFaultEp::PATH, ClearFaultEp::REQ_KEY),
     (ClearFaultEp::PATH, ClearFaultEp::RESP_KEY),
+    (GroupJoinEp::PATH, GroupJoinEp::REQ_KEY),
+    (GroupJoinEp::PATH, GroupJoinEp::RESP_KEY),
+    (TriggerArmEp::PATH, TriggerArmEp::REQ_KEY),
+    (TriggerArmEp::PATH, TriggerArmEp::RESP_KEY),
+    (GroupDisarmEp::PATH, GroupDisarmEp::REQ_KEY),
+    (GroupDisarmEp::PATH, GroupDisarmEp::RESP_KEY),
     (FaultTopic::PATH, FaultTopic::TOPIC_KEY),
     (CreditTopic::PATH, CreditTopic::TOPIC_KEY),
     (SensorTopic::PATH, SensorTopic::TOPIC_KEY),
+    (TriggeredTopic::PATH, TriggeredTopic::TOPIC_KEY),
+    (TriggerAliveTopic::PATH, TriggerAliveTopic::TOPIC_KEY),
+    (GroupStoppedTopic::PATH, GroupStoppedTopic::TOPIC_KEY),
+    (GroupStopTopic::PATH, GroupStopTopic::TOPIC_KEY),
+    (GroupAliveTopic::PATH, GroupAliveTopic::TOPIC_KEY),
 ];
 
 const fn fnv_update(mut state: u64, bytes: &[u8]) -> u64 {
@@ -595,11 +759,14 @@ mod tests {
     #[test]
     fn short_keys_unique_per_direction() {
         // Host -> device: request keys. Device -> host: response + topic keys.
-        let host_to_dev = [0usize, 2, 4, 6, 8, 10, 12, 14, 16, 18];
-        let mut dev_to_host: [Key; 14] = [ERROR_KEY; 14];
-        for (i, idx) in [1usize, 3, 5, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22]
-            .iter()
-            .enumerate()
+        // Requests (even indices below 26) and host -> device topics (32, 33).
+        let host_to_dev = [0usize, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 32, 33];
+        let mut dev_to_host: [Key; 20] = [ERROR_KEY; 20];
+        for (i, idx) in [
+            1usize, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 26, 27, 28, 29, 30, 31,
+        ]
+        .iter()
+        .enumerate()
         {
             dev_to_host[i] = ALL_KEYS[*idx].1;
         }
@@ -699,6 +866,8 @@ mod tests {
                 pins: 255,
                 pin_schedule_depth: 255,
                 sensors: 255,
+                inputs: 255,
+                groups: 255,
                 max_message: u16::MAX,
             },
         };
@@ -714,6 +883,60 @@ mod tests {
             completed: 255,
         });
         assert!(encode(&mut buf, Enqueue::RESP_KEY, 0, &ack).unwrap() <= 6);
+    }
+
+    #[test]
+    fn group_messages_are_small() {
+        // Stop and keepalive are one classic CAN single frame (6 bytes).
+        let mut buf = [0u8; MIN_LINK_MESSAGE];
+        let r = GroupRef {
+            group: 255,
+            seq: 255,
+        };
+        let stop = encode(&mut buf, GroupStopTopic::TOPIC_KEY, 255, &r).unwrap();
+        let alive = encode(&mut buf, TriggerAliveTopic::TOPIC_KEY, 255, &r).unwrap();
+        assert_eq!((stop, alive), (5, 5));
+        let t = Triggered {
+            group: r,
+            tick: u32::MAX,
+        };
+        assert_eq!(
+            encode(&mut buf, TriggeredTopic::TOPIC_KEY, 0, &t).unwrap(),
+            10
+        );
+        let s = GroupStopped {
+            group: r,
+            tick: u32::MAX,
+            cause: StopCause::KeepaliveLost,
+        };
+        assert_eq!(
+            encode(&mut buf, GroupStoppedTopic::TOPIC_KEY, 0, &s).unwrap(),
+            11
+        );
+        let j = GroupJoin {
+            group: r,
+            motors: 255,
+            keepalive_ticks: u32::MAX,
+        };
+        assert_eq!(encode(&mut buf, GroupJoinEp::REQ_KEY, 0, &j).unwrap(), 11);
+        let a = TriggerArm {
+            group: r,
+            condition: TriggerCondition::Digital {
+                input: 255,
+                level: true,
+                min_ticks: u32::MAX,
+            },
+            alive_ticks: u32::MAX,
+        };
+        assert_eq!(encode(&mut buf, TriggerArmEp::REQ_KEY, 0, &a).unwrap(), 18);
+        let d = DisarmAck {
+            triggered: Some(u32::MAX),
+            stopped: Some((u32::MAX, StopCause::KeepaliveLost)),
+        };
+        assert_eq!(
+            encode(&mut buf, GroupDisarmEp::RESP_KEY, 0, &d).unwrap(),
+            16
+        );
     }
 
     #[test]

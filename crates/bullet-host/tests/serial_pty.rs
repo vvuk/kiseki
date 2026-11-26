@@ -97,6 +97,8 @@ fn stale_replies_from_an_earlier_session_are_ignored() {
                 pins: 0,
                 pin_schedule_depth: 0,
                 sensors: 0,
+                inputs: 0,
+                groups: 0,
                 max_message: 64,
             },
         };

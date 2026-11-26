@@ -60,3 +60,39 @@ pub trait BlockingLink: Link {
         timeout: std::time::Duration,
     ) -> Result<Option<usize>, Self::Error>;
 }
+
+/// Sending half of a split link.
+#[cfg(feature = "std")]
+pub trait LinkTx {
+    /// Transport error.
+    type Error;
+    /// Send one datagram.
+    fn send(&mut self, msg: &[u8]) -> Result<(), Self::Error>;
+}
+
+/// Receiving half of a split link.
+#[cfg(feature = "std")]
+pub trait LinkRx {
+    /// Transport error.
+    type Error;
+    /// Receive one datagram, waiting at most `timeout`.
+    fn recv_timeout(
+        &mut self,
+        buf: &mut [u8],
+        timeout: std::time::Duration,
+    ) -> Result<Option<usize>, Self::Error>;
+}
+
+/// A link that splits into independent send and receive halves, so a
+/// reader thread can block on receive while other threads send (the host
+/// relay, `bullet_host::relay`). Implemented for the in-memory link; serial
+/// and CAN links are a follow-up.
+#[cfg(feature = "std")]
+pub trait SplitLink: BlockingLink {
+    /// Sending half.
+    type Tx: LinkTx<Error = Self::Error> + Send + 'static;
+    /// Receiving half.
+    type Rx: LinkRx<Error = Self::Error> + Send + 'static;
+    /// Split.
+    fn split(self) -> (Self::Tx, Self::Rx);
+}

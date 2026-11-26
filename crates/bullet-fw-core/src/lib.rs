@@ -30,11 +30,16 @@ use bullet_motion_eval::{Evaluator, Segment, end_state, ends_at_rest, validate};
 use bullet_proto::*;
 use serde::Serialize;
 
+mod groups;
 mod ring;
+pub use groups::MAX_GROUPS;
+use groups::{Group, Trigger};
 pub use ring::Ring;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_groups;
 
 /// Maximum sensors handled by fw-core. PROVISIONAL.
 pub const MAX_SENSORS: usize = 2;
@@ -51,6 +56,17 @@ pub trait Pins {
     fn pin_count(&self) -> u8;
     /// Toggle pin `pin` (< `pin_count`).
     fn toggle(&mut self, pin: u8);
+    /// Number of digital inputs usable as trigger sources (endstops, probe
+    /// outputs). Default: none.
+    fn input_count(&self) -> u8 {
+        0
+    }
+    /// Read digital input `input` (< `input_count`); `true` = high/active.
+    /// Called from the motion-tick path once per armed trigger per tick, so
+    /// it must be a cheap register read. Default: `false`.
+    fn read_input(&mut self, _input: u8) -> bool {
+        false
+    }
 }
 
 /// Step pulse generation.
@@ -219,6 +235,7 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     motors: [Motor<Q>; M],
     pins: [Option<(u8, Tick)>; P],
     sensors: [SensorState; MAX_SENSORS],
+    groups: [Option<Group>; MAX_GROUPS],
     fault: Option<Fault>,
     pending_faults: Ring<Fault, 4>,
     topic_seq: u8,
@@ -242,6 +259,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             motors: [const { Motor::new() }; M],
             pins: [None; P],
             sensors: [SensorState::default(); MAX_SENSORS],
+            groups: [None; MAX_GROUPS],
             fault: None,
             pending_faults: Ring::new(),
             topic_seq: 0,
@@ -297,6 +315,8 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             pins: self.hal.pin_count(),
             pin_schedule_depth: P as u8,
             sensors: self.hal.sensor_count().min(MAX_SENSORS as u8),
+            inputs: self.hal.input_count(),
+            groups: MAX_GROUPS as u8,
             max_message: self.cfg.max_message.max(MIN_LINK_MESSAGE as u16),
         }
     }
@@ -397,11 +417,54 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 cleared,
             };
             self.reply(out, &hdr, ClearFaultEp::RESP_KEY, &ack);
+        } else if key_matches(k, GroupStopTopic::TOPIC_KEY) {
+            // Topics have no reply; a bad body only counts.
+            match decode::<GroupRef>(body) {
+                Ok(r) => {
+                    let now = self.hal.now();
+                    self.stop_group(r, StopCause::StopMessage, now);
+                }
+                Err(_) => self.count_bad(),
+            }
+        } else if key_matches(k, GroupAliveTopic::TOPIC_KEY) {
+            match decode::<GroupRef>(body) {
+                Ok(r) => self.group_alive(r),
+                Err(_) => self.count_bad(),
+            }
+        } else if key_matches(k, GroupJoinEp::REQ_KEY) {
+            match decode::<GroupJoin>(body) {
+                Ok(r) => {
+                    let res = self.group_join(r);
+                    self.reply(out, &hdr, GroupJoinEp::RESP_KEY, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
+        } else if key_matches(k, TriggerArmEp::REQ_KEY) {
+            match decode::<TriggerArm>(body) {
+                Ok(r) => {
+                    let res = self.trigger_arm(r);
+                    self.reply(out, &hdr, TriggerArmEp::RESP_KEY, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
+        } else if key_matches(k, GroupDisarmEp::REQ_KEY) {
+            match decode::<GroupRef>(body) {
+                Ok(r) => {
+                    let ack = self.group_disarm(r);
+                    self.reply(out, &hdr, GroupDisarmEp::RESP_KEY, &ack);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
         } else {
             self.wire_error(out, &hdr, WireError::UnknownKey);
         }
-        // Faults raised while handling go out right away.
+        // Faults and group reports raised while handling go out right away.
         self.flush_faults(out);
+        self.flush_group_reports(out);
+    }
+
+    fn count_bad(&mut self) {
+        self.counters.bad_messages = self.counters.bad_messages.saturating_add(1);
     }
 
     fn reply<T: Serialize>(&mut self, out: &mut impl Outbox, req: &VarHeader, key: Key, body: &T) {
@@ -597,13 +660,235 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         })
     }
 
-    /// Immediate halt: discard queues and scheduled toggles. A latched fault
-    /// stays latched (see [`Device::clear_fault`]).
+    /// Immediate halt: discard queues and scheduled toggles, and disarm
+    /// every stop group and trigger. A latched fault stays latched (see
+    /// [`Device::clear_fault`]).
     pub fn halt(&mut self) {
         for m in &mut self.motors {
             m.stop();
         }
         self.pins = [None; P];
+        self.groups = [None; MAX_GROUPS];
+    }
+
+    // ------------------------------------------------------------ stop groups
+
+    /// Slot for arming `id`: the slot holding the same group id (a different
+    /// seq there is an older arming, which is replaced), else a free slot.
+    fn group_slot(&mut self, id: GroupRef) -> Result<&mut Group, GroupError> {
+        let idx = self
+            .groups
+            .iter()
+            .position(|g| g.is_some_and(|g| g.id.group == id.group))
+            .or_else(|| self.groups.iter().position(Option::is_none))
+            .ok_or(GroupError::NoSlot)?;
+        let slot = self.groups.get_mut(idx).ok_or(GroupError::NoSlot)?;
+        if slot.is_none_or(|g| g.id != id) {
+            *slot = Some(Group::new(id));
+        }
+        slot.as_mut().ok_or(GroupError::NoSlot)
+    }
+
+    fn group_join(&mut self, r: GroupJoin) -> JoinResult {
+        if self.fault.is_some() {
+            return Err(GroupError::Faulted);
+        }
+        let all: u8 = if M >= 8 {
+            u8::MAX
+        } else {
+            (1u8 << M).wrapping_sub(1)
+        };
+        if r.motors == 0 || r.motors & !all != 0 {
+            return Err(GroupError::NoSuchMotor);
+        }
+        let busy = self.groups.iter().flatten().any(|g| {
+            g.id.group != r.group.group && g.stopped.is_none() && g.motors & r.motors != 0
+        });
+        if busy {
+            return Err(GroupError::MotorInOtherGroup);
+        }
+        let now = self.hal.now();
+        let g = self.group_slot(r.group)?;
+        g.motors |= r.motors;
+        if r.keepalive_ticks > 0 {
+            g.keepalive_ticks = r.keepalive_ticks;
+            g.deadline = now.wrapping_add(r.keepalive_ticks);
+        }
+        Ok(())
+    }
+
+    fn trigger_arm(&mut self, r: TriggerArm) -> ArmResult {
+        if self.fault.is_some() {
+            return Err(GroupError::Faulted);
+        }
+        let TriggerCondition::Digital {
+            input,
+            level,
+            min_ticks,
+        } = r.condition;
+        if input >= self.hal.input_count() {
+            return Err(GroupError::NoSuchInput);
+        }
+        if self.hal.read_input(input) == level {
+            return Err(GroupError::AlreadyTriggered);
+        }
+        let now = self.hal.now();
+        let g = self.group_slot(r.group)?;
+        g.trigger = Some(Trigger {
+            input,
+            level,
+            min_ticks,
+            since: None,
+            alive_ticks: r.alive_ticks,
+            next_alive: now,
+            fired: None,
+        });
+        Ok(ArmAck { tick: now })
+    }
+
+    fn group_disarm(&mut self, r: GroupRef) -> DisarmAck {
+        let slot = self
+            .groups
+            .iter_mut()
+            .find(|g| g.is_some_and(|g| g.id == r));
+        match slot.and_then(Option::take) {
+            Some(g) => DisarmAck {
+                triggered: g.trigger.and_then(|t| t.fired),
+                stopped: g.stopped,
+            },
+            None => DisarmAck {
+                triggered: None,
+                stopped: None,
+            },
+        }
+    }
+
+    fn group_alive(&mut self, r: GroupRef) {
+        let now = self.hal.now();
+        for g in self.groups.iter_mut().flatten() {
+            if g.id == r && g.keepalive_ticks > 0 {
+                g.deadline = now.wrapping_add(g.keepalive_ticks);
+            }
+        }
+    }
+
+    /// Stop the member motors of arming `r` now, once. Repeats and stops for
+    /// any other (group, seq) are ignored. All member motors stop in this
+    /// call, so within the same motion tick.
+    fn stop_group(&mut self, r: GroupRef, cause: StopCause, now: Tick) {
+        let Some(g) = self
+            .groups
+            .iter_mut()
+            .flatten()
+            .find(|g| g.id == r && g.motors != 0)
+        else {
+            return;
+        };
+        if g.stopped.is_some() {
+            return;
+        }
+        g.stopped = Some((now, cause));
+        g.report_stopped = true;
+        let mask = g.motors;
+        for (i, m) in self.motors.iter_mut().enumerate() {
+            if i < 8 && mask & (1u8 << i) != 0 {
+                m.stop();
+            }
+        }
+    }
+
+    /// Trigger and keepalive checks. Runs right after the motion samples due
+    /// at `now`, so a local trigger stops its motors before the next sample.
+    /// Constant work: one input read per armed trigger, no allocation. On a
+    /// chip this belongs in the motion-tick interrupt.
+    fn run_groups(&mut self, now: Tick) {
+        for i in 0..MAX_GROUPS {
+            let Some(Some(mut g)) = self.groups.get(i).copied() else {
+                continue;
+            };
+            let mut stop = None;
+            if let Some(t) = g.trigger.as_mut() {
+                if t.fired.is_none() {
+                    if self.hal.read_input(t.input) == t.level {
+                        let since = *t.since.get_or_insert(now);
+                        if tick_diff(now, since) >= 0 && tick_diff(now, since) as u32 >= t.min_ticks
+                        {
+                            t.fired = Some(since);
+                            g.report_triggered = true;
+                            stop = Some(StopCause::LocalTrigger);
+                        }
+                    } else {
+                        t.since = None;
+                    }
+                }
+                if t.alive_ticks > 0 && tick_diff(now, t.next_alive) >= 0 {
+                    g.alive_due = true;
+                    t.next_alive = t.next_alive.wrapping_add(t.alive_ticks);
+                    if tick_diff(now, t.next_alive) >= 0 {
+                        // Fell behind (e.g. long stall): do not burst.
+                        t.next_alive = now.wrapping_add(t.alive_ticks);
+                    }
+                }
+            }
+            let expired = g.keepalive_ticks > 0
+                && g.stopped.is_none()
+                && g.motors != 0
+                && tick_diff(now, g.deadline) > 0;
+            if expired {
+                stop = Some(StopCause::KeepaliveLost);
+            }
+            if let Some(slot) = self.groups.get_mut(i) {
+                *slot = Some(g);
+            }
+            if let Some(cause) = stop {
+                self.stop_group(g.id, cause, now);
+            }
+            if expired {
+                self.raise(Fault {
+                    source: FaultSource::Group(g.id.group),
+                    code: FaultCode::KeepaliveLost,
+                    severity: Severity::StopMotion,
+                    tick: now,
+                    detail: u32::from(g.id.seq),
+                });
+            }
+        }
+    }
+
+    fn flush_group_reports(&mut self, out: &mut impl Outbox) {
+        for i in 0..MAX_GROUPS {
+            let Some(Some(g)) = self.groups.get(i).copied() else {
+                continue;
+            };
+            let mut g2 = g;
+            if g.report_triggered
+                && let Some(tick) = g.trigger.and_then(|t| t.fired)
+            {
+                let m = Triggered { group: g.id, tick };
+                // Retried on the next poll if the outbox is full.
+                if self.publish(out, TriggeredTopic::TOPIC_KEY, &m) {
+                    g2.report_triggered = false;
+                }
+            }
+            if g.report_stopped
+                && let Some((tick, cause)) = g.stopped
+            {
+                let m = GroupStopped {
+                    group: g.id,
+                    tick,
+                    cause,
+                };
+                if self.publish(out, GroupStoppedTopic::TOPIC_KEY, &m) {
+                    g2.report_stopped = false;
+                }
+            }
+            if g.alive_due && self.publish(out, TriggerAliveTopic::TOPIC_KEY, &g.id) {
+                g2.alive_due = false;
+            }
+            if let Some(slot) = self.groups.get_mut(i) {
+                *slot = Some(g2);
+            }
+        }
     }
 
     /// Clear the latched fault (re-arm), returning it. Motion is already
@@ -640,7 +925,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         let now = self.hal.now();
         self.run_pins(now);
         self.run_motion(now);
+        self.run_groups(now);
         self.run_sensors(now, out);
+        // Group reports first: a Triggered is the most urgent message.
+        self.flush_group_reports(out);
         self.flush_faults(out);
         for i in 0..M {
             let Some(m) = self.motors.get_mut(i) else {
