@@ -615,3 +615,79 @@ fn group_without_keepalive_needs_its_trigger_here() {
     arm(&mut d, G, 0, 0, 0).unwrap();
     stream(&mut d, 0, 1000);
 }
+
+// Regression tests from the second review.
+
+#[test]
+fn rejoin_of_a_live_arming_is_refused_and_keepalive_stays() {
+    for ka in [0u32, 100] {
+        let mut d = dev();
+        let mut o = Out::default();
+        join(&mut d, G, 0b001, 100).unwrap();
+        send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
+        stream(&mut d, 0, 1000);
+        advance(&mut d, &mut o, 1050);
+        // A second join of the same arming (other motor, any keepalive).
+        assert_eq!(join(&mut d, G, 0b010, ka), Err(GroupError::AlreadyJoined));
+        // The moving motor's keepalive is untouched: no alive -> expiry.
+        advance(&mut d, &mut o, 2000);
+        assert_eq!(d.fault().map(|f| f.code), Some(FaultCode::KeepaliveLost));
+        assert!(!pos(&d, 0).moving);
+    }
+}
+
+#[test]
+fn join_before_alive_is_also_single() {
+    let mut d = dev();
+    join(&mut d, G, 0b001, 100).unwrap();
+    assert_eq!(join(&mut d, G, 0b010, 100), Err(GroupError::AlreadyJoined));
+}
+
+#[test]
+fn start_gate_cases() {
+    let mut d = dev();
+    join(&mut d, G, 0b001, 0).unwrap();
+    let s = start_req(0, 1100);
+    let r: EnqueueResult = reply(&mut d, StartStream::REQ_KEY, StartStream::RESP_KEY, &s);
+    assert_eq!(r, Err(EnqueueError::GroupNotArmed));
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    let r: EnqueueResult = reply(&mut d, StartStream::REQ_KEY, StartStream::RESP_KEY, &s);
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
+fn undisarmed_arming_holds_its_id_and_motors_and_is_listed() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b011, 100).unwrap();
+    send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
+    stream(&mut d, 0, 1000);
+    advance(&mut d, &mut o, 1010);
+    // The device stays strict: a moving member is busy; with an idle
+    // member the next seq hits the held group id ...
+    let g2 = GroupRef { group: 1, seq: 8 };
+    assert_eq!(join(&mut d, g2, 0b001, 100), Err(GroupError::MotorBusy));
+    assert_eq!(join(&mut d, g2, 0b010, 100), Err(GroupError::GroupBusy));
+    let g3 = GroupRef { group: 2, seq: 1 };
+    assert_eq!(
+        join(&mut d, g3, 0b010, 100),
+        Err(GroupError::MotorInOtherGroup)
+    );
+    // ... and tells the host what it holds, so the host can disarm it.
+    let l: GroupList = reply(&mut d, GroupListEp::REQ_KEY, GroupListEp::RESP_KEY, &());
+    assert_eq!(l.armings[0], Some(G));
+    assert_eq!(&l.armings[1..], &[None, None, None]);
+    assert_eq!(
+        disarm(&mut d, G).stopped.map(|s| s.1),
+        Some(StopCause::Disarm)
+    );
+    join(&mut d, g2, 0b011, 100).unwrap();
+}
+
+#[test]
+fn second_arm_of_an_armed_trigger_is_refused() {
+    let mut d = dev();
+    join(&mut d, G, 0b001, 0).unwrap();
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    assert_eq!(arm(&mut d, G, 1, 5, 0), Err(GroupError::AlreadyArmed));
+}

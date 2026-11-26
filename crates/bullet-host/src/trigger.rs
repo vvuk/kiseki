@@ -86,7 +86,7 @@ impl Default for Keepalive {
 
 /// When a device's clock model is good enough for a triggered move.
 /// PROPOSED defaults: re-sync when the newest sample is older than 1 s or
-/// the estimated uncertainty is above 100 µs; give up (error) if 3 re-syncs
+/// the estimated uncertainty is above 250 µs; give up (error) if 3 re-syncs
 /// of 8 samples do not get it under the bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockPolicy {
@@ -98,15 +98,21 @@ pub struct ClockPolicy {
     pub resync_samples: usize,
     /// Re-sync attempts before [`HostError::ClockQuality`].
     pub attempts: usize,
+    /// Clock samples taken on every involved device right after the move,
+    /// before the trigger tick is converted: the trigger instant then lies
+    /// between samples (interpolation) instead of up to the move's length
+    /// past the newest one, where the rate error dominated.
+    pub post_samples: usize,
 }
 
 impl Default for ClockPolicy {
     fn default() -> Self {
         Self {
             max_age: Duration::from_secs(1),
-            max_uncertainty: Duration::from_micros(100),
+            max_uncertainty: Duration::from_micros(250),
             resync_samples: 8,
             attempts: 3,
+            post_samples: 8,
         }
     }
 }
@@ -197,6 +203,10 @@ pub enum Outcome {
     /// Not a clean trigger: the reference is still computed, but the stop
     /// path failed.
     StopUnconfirmed(Vec<usize>),
+    /// No trigger, and members were still moving at the hard deadline
+    /// (planned end + settle + 2 s); the disarm stopped them. Not a clean
+    /// end of travel: clock estimate or device far off.
+    StoppedAtDeadline,
 }
 
 /// Per-motor result.
@@ -258,6 +268,9 @@ pub struct TriggeredReport {
     pub stops: Vec<DeviceStop>,
     /// Devices that did not answer the disarm.
     pub unreachable: Vec<usize>,
+    /// Leftover armings found on member devices at the start and disarmed
+    /// (device index, arming).
+    pub recovered: Vec<(usize, GroupRef)>,
     /// Uncertainty of the trigger instant as mapped to the motor devices:
     /// sum of the sensor's and the worst motor device's clock uncertainty
     /// at that instant (zero when all motors are on the sensor device).
@@ -313,6 +326,26 @@ where
         return Err(HostError::Invalid(
             "group spans devices: the relay hub is required".into(),
         ));
+    }
+    // Recovery: an arming still held by a member device is a leftover of
+    // an earlier move whose disarm was lost (runs are serialised over the
+    // devices, so nothing else can own it). Disarm it; the device stays
+    // strict and would otherwise refuse the new arming.
+    let mut recovered = Vec::new();
+    {
+        let mut all = motor_devs.clone();
+        if !all.contains(&sensor) {
+            all.push(sensor);
+        }
+        // Clock check first: a refusal must leave the devices untouched.
+        ensure_clocks(mv, devs, &all)?;
+        for &d in &all {
+            let l = devs[d].client.request::<GroupListEp>(&())?;
+            for g in l.armings.into_iter().flatten() {
+                devs[d].client.request::<GroupDisarmEp>(&g)?;
+                recovered.push((d, g));
+            }
+        }
     }
     // Mirrors from the current positions.
     let mut members = Vec::new();
@@ -373,6 +406,7 @@ where
     let acks = guard.disarm();
     let devs = &mut *guard.devs;
     let wait = res?;
+    let wait_timed_out = wait.timed_out;
     // A device that does not answer the disarm (it vanished) is reported;
     // the motor devices' own state decides the outcome.
     let mut acked = Vec::new();
@@ -392,8 +426,16 @@ where
             motors,
             stops: Vec::new(),
             unreachable,
+            recovered,
             reference_uncertainty: None,
         });
+    }
+    if !remote.is_empty() && mv.clock.post_samples > 0 {
+        for &d in &involved {
+            if !unreachable.contains(&d) {
+                devs[d].sync_clock(mv.clock.post_samples.max(2), Duration::from_millis(2))?;
+            }
+        }
     }
     let trigger_tick = acked
         .iter()
@@ -478,6 +520,7 @@ where
         (Some(f), _) => Outcome::Fault(f),
         (None, Some(_)) if !unconfirmed.is_empty() => Outcome::StopUnconfirmed(unconfirmed),
         (None, Some(_)) => Outcome::Triggered,
+        (None, None) if wait_timed_out => Outcome::StoppedAtDeadline,
         (None, None) => Outcome::NotTriggered,
     };
     Ok(TriggeredReport {
@@ -486,6 +529,7 @@ where
         motors,
         stops,
         unreachable,
+        recovered,
         reference_uncertainty,
     })
 }
@@ -596,6 +640,8 @@ struct Wait {
     already: bool,
     triggered: Option<Tick>,
     fault: Option<Fault>,
+    /// Members were still moving at the hard deadline.
+    timed_out: bool,
 }
 
 fn arm_and_move<L: BlockingLink>(
@@ -767,6 +813,7 @@ where
                 moving |= p.moving;
             }
             if !moving || now >= hard_deadline {
+                w.timed_out = moving;
                 break;
             }
         }

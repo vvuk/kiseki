@@ -139,8 +139,9 @@ turns it into the local path.
 Code: `bullet-proto` (types), `bullet-fw-core/src/{lib,groups}.rs` (device),
 `bullet-host/src/relay.rs` (relay hub), `bullet-host/src/trigger.rs`
 (triggered move), `bullet-sim` (inputs), tests `bullet-fw-core/src/tests_groups.rs`
-and `bullet-host/tests/triggered.rs`. Protocol 5 (4 introduced the
-messages; 5 added the stricter arming rules and errors after review).
+and `bullet-host/tests/triggered.rs`. Protocol 6 (4 introduced the
+messages; 5 and 6 added the stricter arming rules, errors and
+`group/list` after two reviews).
 
 ### Wire
 
@@ -162,7 +163,7 @@ The trigger tick is the first tick of the run at `level` that lasted
 `from_tick`: the trigger is armed just before the move and watched from then.
 
 `GroupError`: `NoSuchMotor`, `NoSuchInput`, `MotorInOtherGroup`, `NoSlot`,
-`AlreadyTriggered`, `GroupBusy`, `MotorBusy`, `BadParameter`, `Faulted`.
+`AlreadyTriggered`, `GroupBusy`, `AlreadyJoined`, `AlreadyArmed`, `MotorBusy`, `BadParameter`, `Faulted`.
 Also: `EnqueueError::{GroupStopped, GroupNotArmed}`, `StopCause::Disarm`,
 `FaultSource::Group(g)`, `FaultCode::KeepaliveLost`, `Capabilities::{inputs,
 groups}`.
@@ -177,8 +178,12 @@ groups}`.
   first); a motor that is in any other arming, stopped or not, is
   `MotorInOtherGroup`; a motor with a stream is `MotorBusy`. A join of the
   same (G, S) whose slot is left over stopped or fired (never disarmed)
-  resets it: a join is a fresh arming. Arming a trigger on such a leftover
-  slot is `GroupBusy`.
+  resets it: a join is a fresh arming. Any other second join of a live
+  arming (members already joined, or alive seen) is `AlreadyJoined`, so it
+  cannot change the keepalive of moving motors; a second arm of an armed
+  trigger is `AlreadyArmed`. Arming a trigger on a leftover slot is
+  `GroupBusy`. `bullet/group/list` reports the armings held, so the host
+  can disarm leftovers.
 * **Parameter bounds** (`BadParameter`): `keepalive_ticks`, `alive_ticks`
   and `min_ticks` must be below 2^31 (wrapping tick arithmetic compares
   signed differences); a nonzero `alive_ticks` must be at least 1 ms of
@@ -246,9 +251,13 @@ groups}`.
      `0 < interval < timeout`; each move must fit the queue (at most
      `queue_depth` segments; a homing move is 3; longer: blt-em7r);
   2. checks every involved clock model against `ClockPolicy` (PROPOSED: age
-     <= 1 s and uncertainty <= 100 µs, else re-sync 8 samples, up to 3
+     <= 1 s and uncertainty <= 250 µs, else re-sync 8 samples, up to 3
      times, then `HostError::ClockQuality`);
-  3. reads each member's position (must be idle) and builds its mirror;
+  3. recovery: lists the armings every involved device holds
+     (`bullet/group/list`) and disarms them; runs are serialised over the
+     devices, so any arming found is a leftover whose disarm was lost
+     (reported in `recovered`). The device itself stays strict;
+  3b. reads each member's position (must be idle) and builds its mirror;
   4. joins every motor device (keepalive only on devices other than the
      sensor's), installs the route, arms the trigger, and for a spanning
      group waits until the hub has forwarded the first alive (it precedes
@@ -264,21 +273,44 @@ groups}`.
      every device, which also stops members still moving; the acks are the
      authoritative trigger and stop ticks; a device that does not answer is
      listed in `unreachable`;
-  8. reads every member's final position and checks it bit-exactly against
+  8. for a spanning group, takes `post_samples` (8) more clock samples on
+     every involved device, so the trigger instant lies between samples;
+  9. reads every member's final position and checks it bit-exactly against
      the mirror.
 * Result `TriggeredReport`: `outcome` (`Triggered`, `NotTriggered`,
-  `AlreadyTriggered`, `Fault(f)`, or `StopUnconfirmed(devices)` when the
-  trigger fired but a motor device recorded no real stop), the sensor's
+  `AlreadyTriggered`, `Fault(f)`, `StopUnconfirmed(devices)` when the
+  trigger fired but a motor device recorded no real stop, or
+  `StoppedAtDeadline` when members were still moving at the hard deadline
+  and the disarm stopped them), `recovered` leftovers, the sensor's
   trigger tick, `reference_uncertainty` (sensor plus worst motor device
   clock uncertainty at the trigger instant; zero for a local group), and
   per motor: the trigger tick converted to its device, the position at that
   tick from the mirror (the reference) with its uncertainty in microsteps
   (time uncertainty x speed at that instant), the final position and the
   overshoot; per motor device the stop tick, cause and measured latency.
-* Clock uncertainty (`ClockModel::uncertainty`, PROVISIONAL heuristic):
-  worst fit residual grown with the extrapolation distance relative to the
-  sampled span, plus half the RTT jitter. It does not include a constant
-  link asymmetry (see "Key idea").
+* Clock model: least-squares fit of tick against round-trip midpoint over
+  the lower-RTT half of the last 64 samples (minimum-RTT filtering).
+  `ClockModel::uncertainty(at)` is a bound for symmetric base delay: the
+  fit is linear in the samples, `tick(at) = sum w_i(at) y_i`, and each
+  sample's midpoint error is at most its RTT excess over the best sample,
+  halved, plus an allowance for the best sample's own jitter (half the
+  median excess; this allowance is the heuristic part). The bound is
+  `sum |w_i(at)| E_i`, which grows with the distance from the sampled
+  interval. A unit test checks it over 600 seeds of injected symmetric
+  jitter with outliers, extrapolating and interpolating: worst ratio of
+  error to bound 0.74. It does not include a constant link asymmetry (see
+  "Key idea"; a test asserts that bias appears and is not covered).
+* Root cause of the 300 to 390 µs errors in the first version: not the
+  simulator. The model was fitted over 24 samples spanning about 120 ms and
+  then extrapolated over the whole move (about 1 s) on two devices; a few
+  µs of midpoint noise per sample gives a rate error of tens of ppm, so the
+  error grew linearly with age (instrumented: +-10 to 100 µs per second of
+  age per device), and the old heuristic uncertainty underestimated it.
+  Fixed by the post-move samples (interpolation) and the bound above.
+* Relay writes go to the targets one after another, each under that link's
+  send lock; one slow link (a serial write can block) delays the stop to
+  the next targets. Real-link relay needs bounded, non-blocking stop writes
+  per link (bean blt-c2gb).
 * Conversion: sensor tick -> host instant (sensor clock model) -> motor
   device tick (its clock model). Position at tick t is the position after
   every sample at or before t.
@@ -326,13 +358,23 @@ in every group path. `Halt` now additionally disarms all groups.
   (incl. `min_ticks > i32::MAX`), start gate, disarm-while-moving, repeated
   `Triggered` after firing, arming conflicts, outbox-full retries, halt,
   trigger before stream start.
-* Measured on the simulator (not hardware): position error against ground
-  truth 0 to 1 µstep; cross-device tick error up to about 120 µs host time
-  idle and 150 µs under a parallel `cargo build`, always inside the stated
-  uncertainty (100 to 380 µs); relayed stop latency 2.52 to 2.66 ms with
-  2.5 ms injected (host relay itself 2 to 15 µs); overshoot 13 µsteps at
-  20 kµsteps/s device speed, matching latency x speed. Under load some
-  moves are refused for clock quality before arming.
+* Measured on the simulator (not hardware), 2026-11-26, 30 runs of the
+  triggered tests idle and 30 under a parallel `cargo build`: 0 failures
+  each. Cross-device tick error vs ground truth: at most 129 µs idle and
+  249 µs under load, always inside the stated uncertainty (worst ratio
+  error/stated 0.39 idle, 0.28 load); position error 0 to 1 µstep. One
+  move under load was refused for clock quality and retried. Relayed stop
+  latency about 2.5 to 2.7 ms with 2.5 ms injected (host relay itself 2 to
+  15 µs); overshoot 13 µsteps at 20 kµsteps/s, matching latency x speed.
+  (The first version claimed errors were always inside its stated bound;
+  that was false: a second review saw 2 of 20 idle failures, ratio 1.13.)
+* Further tests from the second review: asymmetric link (1.5/1.0 ms)
+  shows a +243 to +260 µs bias, outside the stated bound, as expected;
+  `Triggered` lost once/three times (repeat recovers), lost always
+  (keepalive fault); leftover arming recovered; still moving at the hard
+  deadline (`StoppedAtDeadline`); fw-core: second join of a live arming
+  refused and the keepalive of the moving motor still expires, second arm
+  refused, `group/list`.
 * The asymmetric-delay bias is described under "Key idea" (bean blt-yumy).
 
 ### Not verified

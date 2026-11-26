@@ -252,6 +252,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             );
             assert!(Q >= 2, "queue depth below 2 cannot stream");
             assert!(M <= 255 && P <= 255, "motor/pin-slot counts must fit u8");
+            assert!(
+                MAX_GROUPS <= MAX_WIRE_GROUPS,
+                "group slots must fit GroupList"
+            );
         }
         Self {
             hal,
@@ -447,6 +451,14 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
+        } else if key_matches(k, GroupListEp::REQ_KEY) {
+            let mut l = GroupList {
+                armings: [None; MAX_WIRE_GROUPS],
+            };
+            for (dst, g) in l.armings.iter_mut().zip(self.groups.iter()) {
+                *dst = g.map(|g| g.id);
+            }
+            self.reply(out, &hdr, GroupListEp::RESP_KEY, &l);
         } else if key_matches(k, GroupDisarmEp::REQ_KEY) {
             match decode::<GroupRef>(body) {
                 Ok(r) => {
@@ -738,6 +750,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         // fired state of the same (group, seq) is cleared.
         if g.stopped.is_some() || g.trigger.is_some_and(|t| t.fired.is_some()) {
             *g = Group::new(r.group);
+        } else if g.motors != 0 || g.alive_seen {
+            // A live arming already has members: a second join could change
+            // the keepalive of moving motors. One join per device per arming.
+            return Err(GroupError::AlreadyJoined);
         }
         g.motors |= r.motors;
         g.keepalive_ticks = r.keepalive_ticks;
@@ -773,6 +789,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             // Leftover of an earlier use of this (group, seq): only the
             // motors, if any, are kept for a fresh join.
             return Err(GroupError::GroupBusy);
+        }
+        if g.trigger.is_some() {
+            return Err(GroupError::AlreadyArmed);
         }
         g.trigger = Some(Trigger {
             input,

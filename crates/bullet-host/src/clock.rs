@@ -62,14 +62,14 @@ pub struct ClockModel {
     quality: Quality,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Quality {
-    /// Max |residual| of the kept samples, seconds.
-    residual_s: f64,
-    /// Median minus minimum RTT of the kept samples, seconds.
-    jitter_s: f64,
-    /// Host time spanned by the kept samples, seconds.
-    span_s: f64,
+    /// Kept samples: (host seconds, error bound seconds).
+    kept: Vec<(f64, f64)>,
+    /// Mean host time of the kept samples.
+    t_mean: f64,
+    /// Sum of squared deviations of the kept host times.
+    sxx: f64,
     /// Host time of the newest sample, seconds since epoch.
     last_s: f64,
 }
@@ -113,10 +113,12 @@ impl ClockModel {
     }
 
     fn fit(&mut self) {
-        // Keep the better (lower-RTT) 75% of samples.
+        // Minimum-RTT filtering: keep the better (lower-RTT) half of the
+        // samples; their midpoints are the least disturbed by delay jitter.
         let mut v: Vec<ClockObs> = self.obs.clone();
         v.sort_by_key(|o| o.rtt);
-        let keep = (v.len() * 3).div_ceil(4).max(1);
+        let median_rtt = v.get(v.len() / 2).map_or(0.0, |o| o.rtt.as_secs_f64());
+        let keep = v.len().div_ceil(2).max(2.min(v.len()));
         v.truncate(keep);
         let Some(first) = v.first().copied() else {
             return;
@@ -148,20 +150,22 @@ impl ClockModel {
         };
         self.rate = rate;
         self.offset = first.tick as f64 + k0 - rate * t0;
-        let rate = rate.max(1.0);
-        let resid = v
-            .iter()
-            .map(|o| (o.tick as f64 - (self.offset + self.rate * o.host_s)).abs())
-            .fold(0.0, f64::max);
-        let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |(lo, hi), o| {
-            (lo.min(o.host_s), hi.max(o.host_s))
-        });
+        // Per-sample bound on the midpoint error for symmetric base delay:
+        // |e_i| <= (rtt_i - rtt_true_min) / 2, split as the excess over the
+        // best observed RTT plus an allowance for the best sample's own
+        // jitter (taken as half the median excess, a heuristic).
         let rtt_min = v.first().map_or(0.0, |o| o.rtt.as_secs_f64());
-        let rtt_med = v.get(v.len() / 2).map_or(0.0, |o| o.rtt.as_secs_f64());
+        let j_best = (median_rtt - rtt_min).max(0.0) / 2.0;
+        let kept: Vec<(f64, f64)> = v
+            .iter()
+            .map(|o| (o.host_s, (o.rtt.as_secs_f64() - rtt_min) / 2.0 + j_best))
+            .collect();
+        let tm = kept.iter().map(|k| k.0).sum::<f64>() / kept.len() as f64;
+        let sxx = kept.iter().map(|k| (k.0 - tm) * (k.0 - tm)).sum::<f64>();
         self.quality = Quality {
-            residual_s: resid / rate,
-            jitter_s: rtt_med - rtt_min,
-            span_s: hi - lo,
+            kept,
+            t_mean: tm,
+            sxx,
             last_s: self.obs.iter().map(|o| o.host_s).fold(0.0, f64::max),
         };
     }
@@ -172,21 +176,33 @@ impl ClockModel {
         Duration::from_secs_f64(s.max(0.0))
     }
 
-    /// Estimated uncertainty of [`ClockModel::tick_at`] at host instant
-    /// `at`, as host time. PROVISIONAL heuristic: the worst fit residual,
-    /// grown linearly with the extrapolation distance relative to the span
-    /// the samples cover (rate error), plus half the RTT jitter (one-way
-    /// delay variation the midpoint cannot see). Infinite with fewer than
-    /// two samples. It cannot see a *constant* asymmetry between the two
-    /// link directions: that biases the offset by half the asymmetry
-    /// without showing in any residual.
+    /// Bound on the error of [`ClockModel::tick_at`] at host instant `at`,
+    /// as host time, for links whose two directions have the same base
+    /// delay. The fit is a linear combination of the kept samples,
+    /// `tick(at) = sum w_i(at) * y_i`; with every sample's midpoint error
+    /// bounded by `E_i` (its RTT excess over the best sample, halved, plus
+    /// an allowance for the best sample's own jitter), the prediction error
+    /// is at most `sum |w_i(at)| * E_i`. This grows with the distance from
+    /// the sampled interval, so extrapolation is covered. Infinite with
+    /// fewer than two samples. It cannot see a *constant* asymmetry
+    /// between the two directions, which biases the offset by half the
+    /// asymmetry without showing in any RTT.
     pub fn uncertainty(&self, at: Instant) -> Duration {
-        if self.obs.len() < 2 || self.quality.span_s <= 0.0 {
+        let q = &self.quality;
+        if q.kept.len() < 2 || q.sxx <= 0.0 {
             return Duration::MAX;
         }
-        let q = self.quality;
-        let age = self.age(at).as_secs_f64();
-        let u = q.residual_s * (1.0 + age / q.span_s) + q.jitter_s / 2.0;
+        let t = if at >= self.epoch {
+            at.duration_since(self.epoch).as_secs_f64()
+        } else {
+            -self.epoch.duration_since(at).as_secs_f64()
+        };
+        let n = q.kept.len() as f64;
+        let u: f64 = q
+            .kept
+            .iter()
+            .map(|(x, e)| (1.0 / n + (t - q.t_mean) * (x - q.t_mean) / q.sxx).abs() * e)
+            .sum();
         Duration::from_secs_f64(u.max(0.0))
     }
 
@@ -248,6 +264,81 @@ impl ClockModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deterministic generator (no extra crate).
+    struct Lcg(u64);
+    impl Lcg {
+        fn f(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
+        }
+    }
+
+    /// Over many seeds of symmetric random delay jitter (incl. outliers),
+    /// extrapolated and interpolated predictions stay within the stated
+    /// uncertainty, every time.
+    #[test]
+    fn uncertainty_bounds_error_for_symmetric_jitter() {
+        let mut worst = 0.0f64;
+        for seed in 0..600u64 {
+            let mut g = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let ppm = (g.f() - 0.5) * 400.0;
+            let rate = 2.5e6 * (1.0 + ppm * 1e-6);
+            // Ticks stay below 2^32 (the model extends from the first one).
+            let off = g.f() * 4.2e9;
+            let d = 1e-4 + g.f() * 2e-3;
+            let jmax = [5e-6, 20e-6, 100e-6, 500e-6][(seed % 4) as usize];
+            let gap = 0.2 + g.f() * 2.0;
+            let jit = |g: &mut Lcg| {
+                if g.f() < 0.05 {
+                    g.f() * 5e-3
+                } else {
+                    g.f() * jmax
+                }
+            };
+            let true_tick = |t: f64| off + rate * t;
+            let mut m = ClockModel::new(2_500_000);
+            // Host instants after the model's epoch.
+            let base = Instant::now() + Duration::from_millis(1);
+            let at = |s: f64| base + Duration::from_secs_f64(s);
+            let mut t = 0.01;
+            let sample = |m: &mut ClockModel, t: f64, g: &mut Lcg| {
+                let (j1, j2) = (jit(g), jit(g));
+                let read = t + d + j1;
+                let tick = (true_tick(read) as u64) as u32;
+                m.add(at(t), tick, at(read + d + j2));
+            };
+            for _ in 0..24 {
+                sample(&mut m, t, &mut g);
+                t += 0.005;
+            }
+            // Extrapolation over the gap.
+            let q = t + gap;
+            let check = |m: &ClockModel, q: f64, worst: &mut f64| {
+                let err = (m.tick_at_f64(at(q)) - true_tick(q)) / rate;
+                let u = m.uncertainty(at(q)).as_secs_f64();
+                *worst = worst.max(err.abs() / u);
+                assert!(
+                    err.abs() <= u,
+                    "seed {seed}: error {err:e} s > bound {u:e} s"
+                );
+            };
+            // The model's tick extension starts from the first sample.
+            check(&m, q, &mut worst);
+            t += gap;
+            for _ in 0..8 {
+                sample(&mut m, t, &mut g);
+                t += 0.005;
+            }
+            // Interpolation inside the gap.
+            check(&m, t - gap / 2.0, &mut worst);
+            check(&m, t + 0.5, &mut worst);
+        }
+        println!("worst error / stated bound: {worst:.3}");
+    }
 
     #[test]
     fn inverse_and_extend_near() {

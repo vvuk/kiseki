@@ -82,6 +82,7 @@ impl SchemaFile {
                 ep::<GroupJoinEp>(),
                 ep::<TriggerArmEp>(),
                 ep::<GroupDisarmEp>(),
+                ep::<GroupListEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),

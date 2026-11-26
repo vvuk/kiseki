@@ -1,4 +1,4 @@
-# Wire protocol (version 5, as implemented)
+# Wire protocol (version 6, as implemented)
 
 Source of truth is the code; this doc explains it and records why.
 
@@ -41,7 +41,7 @@ Source of truth is the code; this doc explains it and records why.
 - `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and every (path, key) in
   `ALL_KEYS` order. Keys are derived from path and type schema, so any type
   change changes the hash.
-- `PROTOCOL_VERSION = 4`: bumped for semantic changes the hash cannot see
+- `PROTOCOL_VERSION = 6`: bumped for semantic changes the hash cannot see
   (and with wire changes; 2 removed `Capabilities::tier`, 3 added
   `DeviceInfo::board_hash` and `DeviceInfo::link`, 4 added stop groups and
   triggers, `Capabilities::{inputs, groups}`, `EnqueueError::GroupStopped`,
@@ -50,7 +50,9 @@ Source of truth is the code; this doc explains it and records why.
   `EnqueueError::GroupNotArmed`, `StopCause::Disarm`, renamed
   `group/join` to `group/member` (1-byte key collision), and changed
   semantics: a fired trigger repeats `Triggered` instead of alive, disarm
-  while moving stops). Schema hash of version 5: `0xc11df480b9691276`.
+  while moving stops; 6 added `GroupError::{AlreadyJoined, AlreadyArmed}`
+  and `bullet/group/list` -> `GroupList`). Schema hash of version 6:
+  `0xe238eadeee54b620`.
 - At `Identify` the host rejects a hash mismatch (`HostError::SchemaMismatch`)
   or version mismatch. Small chips do not store the schema; the host looks up
   `schema-out/bullet-schema-<hash>.json` (written by `bullet-schema-dump`) for
@@ -73,6 +75,7 @@ Source of truth is the code; this doc explains it and records why.
 | `bullet/fault/clear` | `ClearFault` | `ClearFaultAck { tick, cleared: Option<Fault> }` |
 | `bullet/group/member` | `GroupJoin { group: GroupRef, motors (bit mask), keepalive_ticks }` | `Result<(), GroupError>` |
 | `bullet/trigger/arm` | `TriggerArm { group: GroupRef, condition: TriggerCondition, alive_ticks }` | `Result<ArmAck { tick }, GroupError>` |
+| `bullet/group/list` | `()` | `GroupList { armings: [Option<GroupRef>; 4] }` |
 | `bullet/group/disarm` | `GroupRef { group, seq }` | `DisarmAck { triggered: Option<Tick>, stopped: Option<(Tick, StopCause)> }` |
 
 Topics, device -> host: `bullet/fault` (`Fault`), `bullet/motion/credit`
@@ -303,7 +306,7 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 5 | bullet-proto |
+| `PROTOCOL_VERSION` | 6 | bullet-proto |
 | `MIN_LINK_MESSAGE` | 64 B | bullet-proto |
 | `MAX_QUEUE_DEPTH` | 127 | bullet-proto |
 | `SENSOR_BATCH_LEN` | 8 (PROVISIONAL) | bullet-proto |

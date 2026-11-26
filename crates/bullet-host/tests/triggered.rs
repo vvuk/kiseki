@@ -854,3 +854,224 @@ fn stale_stopped_arming_is_reset_by_the_next_move() {
     assert_eq!(rep.outcome, Outcome::NotTriggered);
     assert_eq!(rep.motors[0].final_position, rep.motors[0].planned_end);
 }
+
+// ---------------------------------------------------------------- second review
+
+/// Known limit, as a test: a constant asymmetry between a link's two
+/// directions (here 1.5 ms down, 1.0 ms up) biases the clock offset by half
+/// the asymmetry. No round trip shows it, so the stated uncertainty does not
+/// cover it.
+#[test]
+fn asymmetric_link_bias_is_half_the_asymmetry_and_not_covered() {
+    let _serial = serial();
+    let (h, d) = link_pair(255);
+    h.delay_handle().set(Duration::from_micros(1500));
+    d.delay_handle().set(Duration::from_micros(1000));
+    let sim = spawn(
+        d,
+        SimConfig {
+            time_scale: TIME_SCALE,
+            ..SimConfig::default()
+        },
+    );
+    let mut dev = Device::connect(Client::new(h), 24).unwrap();
+    // Under load the bound can grow past the bias; sample until the model
+    // is as good as a triggered move requires.
+    for _ in 0..20 {
+        if dev.clock.uncertainty(Instant::now()) < Duration::from_micros(150) {
+            break;
+        }
+        dev.sync_clock(8, Duration::from_millis(2)).unwrap();
+    }
+    let now = Instant::now();
+    let est = dev.clock.tick_at_f64(now);
+    let truth = dev.clock.extend_near(sim.device_now(), now) as f64;
+    let err_us = (est - truth) / dev.clock.rate * 1e6;
+    let u_us = dev.clock.uncertainty(now).as_secs_f64() * 1e6;
+    println!("asymmetric link: offset error {err_us:+.1} us, stated {u_us:.1} us");
+    // The device reads its clock 1.5 ms after the send, the host assumes
+    // the midpoint (1.25 ms): the model runs 250 us ahead.
+    assert!((err_us - 250.0).abs() < 60.0, "error {err_us}");
+    assert!(err_us.abs() > u_us, "the bias is invisible to the bound");
+}
+
+/// Drops the next `n` `Triggered` messages from the sensor to the host
+/// (`u32::MAX` = all).
+struct DropTrigRx {
+    inner: <MemLink as SplitLink>::Rx,
+    n: Arc<AtomicU32>,
+}
+impl bullet_link::LinkRx for DropTrigRx {
+    type Error = MemError;
+    fn recv_timeout(&mut self, b: &mut [u8], t: Duration) -> Result<Option<usize>, MemError> {
+        let r = self.inner.recv_timeout(b, t)?;
+        if let Some(len) = r
+            && let Ok((h, _)) = split(&b[..len])
+            && key_matches(&h.key, TriggeredTopic::TOPIC_KEY)
+        {
+            let n = self.n.load(Ordering::Relaxed);
+            if n > 0 {
+                if n != u32::MAX {
+                    self.n.store(n - 1, Ordering::Relaxed);
+                }
+                return Ok(None);
+            }
+        }
+        Ok(r)
+    }
+}
+struct SensLossy {
+    inner: MemLink,
+    n: Arc<AtomicU32>,
+}
+impl Link for SensLossy {
+    type Error = MemError;
+    fn mtu(&self) -> usize {
+        self.inner.mtu()
+    }
+    fn send(&mut self, m: &[u8]) -> Result<(), MemError> {
+        self.inner.send(m)
+    }
+    fn try_recv(&mut self, b: &mut [u8]) -> Result<Option<usize>, MemError> {
+        self.inner.try_recv(b)
+    }
+}
+impl BlockingLink for SensLossy {
+    fn recv_timeout(&mut self, b: &mut [u8], t: Duration) -> Result<Option<usize>, MemError> {
+        self.inner.recv_timeout(b, t)
+    }
+}
+impl SplitLink for SensLossy {
+    type Tx = MemTx;
+    type Rx = DropTrigRx;
+    fn split(self) -> (MemTx, DropTrigRx) {
+        let (tx, rx) = self.inner.split();
+        (
+            tx,
+            DropTrigRx {
+                inner: rx,
+                n: self.n,
+            },
+        )
+    }
+}
+
+fn run_drop_trig(drop: u32) -> (Outcome, i64) {
+    let flag = Arc::new(AtomicU32::new(0));
+    let mut hub = Hub::new();
+    let mut sims = Vec::new();
+    let mut links = Vec::new();
+    for (i, (drift, us)) in [(75.0, 1500u64), (-120.0, 1000)].iter().enumerate() {
+        let (h, d) = link_pair(255);
+        h.delay_handle().set(Duration::from_micros(*us));
+        d.delay_handle().set(Duration::from_micros(*us));
+        sims.push(spawn(
+            d,
+            SimConfig {
+                drift_ppm: *drift,
+                time_scale: TIME_SCALE,
+                initial_tick: 0xC000_0000u32.wrapping_add(3000 * i as u32),
+                ..SimConfig::default()
+            },
+        ));
+        if i == 1 {
+            links.push(hub.attach(SensLossy {
+                inner: h,
+                n: flag.clone(),
+            }));
+        } else {
+            links.push(hub.attach(h));
+        }
+    }
+    let mut devs: Vec<Device<RigLink>> = links
+        .into_iter()
+        .map(|l| Device::connect(Client::new(l), 24).unwrap())
+        .collect();
+    lossy_endstop(&sims, 2000);
+    flag.store(drop, Ordering::Relaxed);
+    let mv = TriggeredMove::new(
+        GroupRef { group: 3, seq: 5 },
+        members(0, &[0], &homing_move(8000)),
+        trigger_on(1),
+    );
+    let rep = run_ok(&mv, &mut devs, Some(&hub));
+    let f = usteps(rep.motors[0].final_position);
+    println!("drop {drop}: {:?} final {f}", rep.outcome);
+    (rep.outcome, f)
+}
+
+#[test]
+fn lost_triggered_once_is_recovered_by_the_repeat() {
+    let _serial = serial();
+    let (o, f) = run_drop_trig(1);
+    assert_eq!(o, Outcome::Triggered);
+    // One repeat interval (10 ms host) late: about 50 µsteps more.
+    assert!(f < 2300, "final {f}");
+}
+
+#[test]
+fn lost_triggered_twice_still_stops() {
+    let _serial = serial();
+    let (o, f) = run_drop_trig(3);
+    assert_eq!(o, Outcome::Triggered);
+    assert!(f < 3000, "final {f}");
+}
+
+#[test]
+fn every_triggered_lost_ends_in_keepalive_fault() {
+    let _serial = serial();
+    let (o, f) = run_drop_trig(u32::MAX);
+    assert!(matches!(o, Outcome::Fault(f) if f.code == FaultCode::KeepaliveLost));
+    assert!(f < 3500, "final {f}");
+}
+
+#[test]
+fn leftover_arming_is_recovered_before_the_next_move() {
+    let _serial = serial();
+    let mut r = relayed_rig();
+    endstop(&r, 1, 0, 100_000);
+    // A move whose disarm was lost: (1, 7) still held, motors idle.
+    let old = GroupRef { group: 1, seq: 7 };
+    r.devs[0]
+        .client
+        .request::<GroupJoinEp>(&GroupJoin {
+            group: old,
+            motors: 0b011,
+            keepalive_ticks: 1000,
+        })
+        .unwrap()
+        .unwrap();
+    let mv = TriggeredMove::new(
+        GroupRef { group: 1, seq: 8 },
+        members(0, &[0], &homing_move(300)),
+        trigger_on(1),
+    );
+    let rep = run_ok(&mv, &mut r.devs, Some(&r.hub));
+    assert_eq!(rep.recovered, [(0, old)]);
+    assert_eq!(rep.outcome, Outcome::NotTriggered);
+}
+
+#[test]
+fn members_still_moving_at_the_hard_deadline_are_reported() {
+    let _serial = serial();
+    let mut r = relayed_rig();
+    endstop(&r, 1, 0, 100_000);
+    let mut mv = TriggeredMove::new(
+        GroupRef { group: 6, seq: 1 },
+        members(0, &[0], &homing_move(2000)),
+        trigger_on(1),
+    );
+    mv.keepalive.timeout = Duration::from_secs(10);
+    let rep = std::thread::scope(|s| {
+        let sim0 = &r.sims[0];
+        s.spawn(move || {
+            wait_moved(sim0, 300);
+            // The motor device's time stops: its stream never ends.
+            sim0.freeze_clock(true);
+        });
+        run_ok(&mv, &mut r.devs, Some(&r.hub))
+    });
+    r.sims[0].freeze_clock(false);
+    assert_eq!(rep.outcome, Outcome::StoppedAtDeadline);
+    assert_eq!(rep.stops[0].cause, StopCause::Disarm);
+}

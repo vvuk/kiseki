@@ -378,7 +378,7 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   ```sh
   $CLI --serial $DEV call bullet/pin/toggle "{"pin":1,"tick":$(( ($($CLI --serial $DEV call bullet/clock | tr -dc 0-9) + 8000000) % 4294967296 ))}"
   sleep 1.5                                  # PD5 now high: X-STOP reads high
-  $CLI --serial $DEV call bullet/group/join '{"group":{"group":2,"seq":0},"motors":1,"keepalive_ticks":0}'
+  $CLI --serial $DEV call bullet/group/member '{"group":{"group":2,"seq":0},"motors":1,"keepalive_ticks":0}'
   $CLI --serial $DEV call bullet/trigger/arm     '{"group":{"group":2,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
   $CLI --serial $DEV stream &
   sleep 0.3

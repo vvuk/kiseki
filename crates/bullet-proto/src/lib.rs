@@ -44,7 +44,7 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 5;
+pub const PROTOCOL_VERSION: u16 = 6;
 
 /// Default key width used by both sides when *sending*.
 pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
@@ -460,6 +460,11 @@ pub enum GroupError {
     AlreadyTriggered,
     /// The group id is held by another arming (other seq); disarm it first.
     GroupBusy,
+    /// This arming already has member motors on this device (one join per
+    /// device per arming; a stopped or fired leftover is reset instead).
+    AlreadyJoined,
+    /// This arming already has a trigger armed on this device.
+    AlreadyArmed,
     /// A motor has a stream running or queued; join idle motors only.
     MotorBusy,
     /// A tick parameter is out of range: at or above 2^31 (unrepresentable
@@ -505,6 +510,17 @@ pub struct GroupStopped {
     pub tick: Tick,
     /// Cause.
     pub cause: StopCause,
+}
+
+/// Most armings a [`GroupList`] can carry (devices hold at most this many).
+pub const MAX_WIRE_GROUPS: usize = 4;
+
+/// Reply to [`GroupListEp`]: the armings the device holds (in slot order;
+/// `None` = free slot), so a host can find and disarm leftovers.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupList {
+    /// Held armings.
+    pub armings: [Option<GroupRef>; MAX_WIRE_GROUPS],
 }
 
 /// Reply to [`GroupDisarmEp`]: what happened to that arming on this device.
@@ -615,6 +631,7 @@ endpoints! {
     | GroupJoinEp     | GroupJoin      | JoinResult                           | "bullet/group/member"  |
     | TriggerArmEp    | TriggerArm     | ArmResult                            | "bullet/trigger/arm" |
     | GroupDisarmEp   | GroupRef       | DisarmAck                            | "bullet/group/disarm" |
+    | GroupListEp     | ()             | GroupList                            | "bullet/group/list"  |
 }
 
 topics! {
@@ -646,7 +663,7 @@ pub use postcard_rpc::standard_icd::WireError;
 
 /// Every Bullet key, in schema-hash order: (path, key). Request and response
 /// keys of an endpoint are listed separately with "/req" and "/resp".
-pub const ALL_KEYS: [(&str, Key); 34] = [
+pub const ALL_KEYS: [(&str, Key); 36] = [
     (Identify::PATH, Identify::REQ_KEY),
     (Identify::PATH, Identify::RESP_KEY),
     (GetClock::PATH, GetClock::REQ_KEY),
@@ -673,6 +690,8 @@ pub const ALL_KEYS: [(&str, Key); 34] = [
     (TriggerArmEp::PATH, TriggerArmEp::RESP_KEY),
     (GroupDisarmEp::PATH, GroupDisarmEp::REQ_KEY),
     (GroupDisarmEp::PATH, GroupDisarmEp::RESP_KEY),
+    (GroupListEp::PATH, GroupListEp::REQ_KEY),
+    (GroupListEp::PATH, GroupListEp::RESP_KEY),
     (FaultTopic::PATH, FaultTopic::TOPIC_KEY),
     (CreditTopic::PATH, CreditTopic::TOPIC_KEY),
     (SensorTopic::PATH, SensorTopic::TOPIC_KEY),
@@ -779,11 +798,13 @@ mod tests {
     #[test]
     fn short_keys_unique_per_direction() {
         // Host -> device: request keys. Device -> host: response + topic keys.
-        // Requests (even indices below 26) and host -> device topics (32, 33).
-        let host_to_dev = [0usize, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 32, 33];
-        let mut dev_to_host: [Key; 20] = [ERROR_KEY; 20];
+        // Requests (even indices below 28) and host -> device topics (34, 35).
+        let host_to_dev = [
+            0usize, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 34, 35,
+        ];
+        let mut dev_to_host: [Key; 21] = [ERROR_KEY; 21];
         for (i, idx) in [
-            1usize, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 26, 27, 28, 29, 30, 31,
+            1usize, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 28, 29, 30, 31, 32, 33,
         ]
         .iter()
         .enumerate()
