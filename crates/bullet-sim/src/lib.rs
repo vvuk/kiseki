@@ -16,7 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Motors in the simulated device.
-pub const SIM_MOTORS: usize = 2;
+pub const SIM_MOTORS: usize = 3;
 /// Queue depth of the simulated device.
 pub const SIM_QUEUE: usize = 16;
 /// Pin schedule depth.

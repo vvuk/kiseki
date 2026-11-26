@@ -141,6 +141,36 @@ impl ClockModel {
         (self.offset + self.rate * s).max(0.0) as u64
     }
 
+    /// Host instant at which the device's extended tick is `tick`
+    /// (inverse of [`ClockModel::tick_at`]).
+    pub fn instant_at(&self, tick: f64) -> Instant {
+        let s = (tick - self.offset) / self.rate.max(1.0);
+        if s >= 0.0 {
+            self.epoch + Duration::from_secs_f64(s)
+        } else {
+            self.epoch
+                .checked_sub(Duration::from_secs_f64(-s))
+                .unwrap_or(self.epoch)
+        }
+    }
+
+    /// Extended (non-wrapping) device tick for wire tick `t`, taking the
+    /// wrap nearest to the model's estimate at host instant `near`.
+    pub fn extend_near(&self, t: Tick, near: Instant) -> u64 {
+        let base = self.tick_at(near);
+        base.wrapping_add_signed(i64::from(t.wrapping_sub(base as u32) as i32))
+    }
+
+    /// Estimated extended device tick at host instant `t`, unrounded.
+    pub fn tick_at_f64(&self, t: Instant) -> f64 {
+        let s = if t >= self.epoch {
+            t.duration_since(self.epoch).as_secs_f64()
+        } else {
+            -self.epoch.duration_since(t).as_secs_f64()
+        };
+        self.offset + self.rate * s
+    }
+
     /// Estimated device tick `d` in the future (wire form).
     pub fn tick_in(&self, d: Duration) -> Tick {
         self.tick_at(Instant::now() + d) as u32
@@ -163,6 +193,26 @@ impl ClockModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inverse_and_extend_near() {
+        let mut m = ClockModel::new(1_000_000);
+        let t0 = Instant::now();
+        m.add(t0, u32::MAX - 10, t0);
+        m.add(
+            t0 + Duration::from_secs(1),
+            999_989,
+            t0 + Duration::from_secs(1),
+        );
+        let at = t0 + Duration::from_millis(500);
+        let k = m.tick_at_f64(at);
+        let back = m.instant_at(k);
+        let err = if back > at { back - at } else { at - back };
+        assert!(err < Duration::from_micros(1));
+        // A wire tick just past the wrap maps beyond 2^32.
+        let e = m.extend_near(5, t0);
+        assert_eq!(e, u64::from(u32::MAX) + 6);
+    }
 
     #[test]
     fn extender_wraps() {

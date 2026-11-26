@@ -11,6 +11,9 @@
 //! * [`clock`] — per-device offset/rate estimation and tick conversion.
 //! * [`motion`] — segment streaming under credit, and the bit-exact position
 //!   mirror using the shared evaluator.
+//! * [`relay`] — per-link reader threads with the host-relayed stop path
+//!   for triggered stops.
+//! * [`trigger`] — triggered moves (homing, probing) across devices.
 //! * [`dynamic`] — call an endpoint by name with JSON values using only a
 //!   dumped schema file.
 #![forbid(unsafe_code)]
@@ -19,6 +22,8 @@
 pub mod clock;
 pub mod dynamic;
 pub mod motion;
+pub mod relay;
+pub mod trigger;
 
 use bullet_link::BlockingLink;
 use bullet_proto::*;
@@ -99,6 +104,9 @@ pub enum HostError {
     /// The device advertises a queue depth the streamer cannot use.
     #[error("unsupported queue depth {0} (need 2..={max})", max = MAX_QUEUE_DEPTH)]
     QueueDepth(u16),
+    /// Device rejected a stop-group or trigger request.
+    #[error("group request rejected: {0:?}")]
+    Group(GroupError),
     /// Message larger than the link/device limit.
     #[error("message does not fit the {limit}-byte link/device limit")]
     TooLarge {
@@ -116,6 +124,12 @@ pub enum Event {
     Credit(Credit),
     /// Sensor topic.
     Sensor(SensorBatch),
+    /// A trigger fired.
+    Triggered(Triggered),
+    /// A trigger's keepalive (normally consumed by [`relay`]).
+    TriggerAlive(GroupRef),
+    /// A stop group's motors stopped.
+    GroupStopped(GroupStopped),
     /// A response that nobody was waiting for (key bytes as received, seq, body).
     Response {
         /// Header.
@@ -219,6 +233,15 @@ where
             .map_err(|e| HostError::Link(format!("{e:?}")))
     }
 
+    /// Publish a host -> device topic message.
+    pub fn send_topic<T: Topic>(&mut self, msg: &T::Message) -> Result<(), HostError>
+    where
+        T::Message: Serialize,
+    {
+        let seq = self.next_seq();
+        self.send_raw(T::TOPIC_KEY, seq, msg)
+    }
+
     /// Send pre-encoded body bytes under `key` (used by [`dynamic`]).
     pub fn send_raw_body(&mut self, key: Key, body: &[u8]) -> Result<u8, HostError> {
         let seq = self.next_seq();
@@ -266,6 +289,15 @@ where
         } else if key_matches(&hdr.key, SensorTopic::TOPIC_KEY) {
             let s = decode(body).map_err(|_| HostError::Decode("SensorBatch"))?;
             self.push_event(Event::Sensor(s));
+        } else if key_matches(&hdr.key, TriggeredTopic::TOPIC_KEY) {
+            let t = decode(body).map_err(|_| HostError::Decode("Triggered"))?;
+            self.push_event(Event::Triggered(t));
+        } else if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_KEY) {
+            let t = decode(body).map_err(|_| HostError::Decode("GroupStopped"))?;
+            self.push_event(Event::GroupStopped(t));
+        } else if key_matches(&hdr.key, TriggerAliveTopic::TOPIC_KEY) {
+            let t = decode(body).map_err(|_| HostError::Decode("TriggerAlive"))?;
+            self.push_event(Event::TriggerAlive(t));
         } else {
             return Ok(Recv::Response(hdr, body.to_vec()));
         }

@@ -289,6 +289,10 @@ pub enum EnqueueError {
     EndNotAtRest,
     /// Device is faulted; send [`ClearFault`] to re-arm.
     Faulted,
+    /// The motor belongs to a stop group that has stopped; it takes no new
+    /// stream until that arming is disarmed ([`GroupDisarmEp`]). Guards
+    /// against a stream start that arrives after the trigger.
+    GroupStopped,
 }
 
 /// Credit wake-up (device -> host topic). Not sent per segment: the

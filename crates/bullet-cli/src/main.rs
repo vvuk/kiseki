@@ -13,6 +13,9 @@
 //!   clear-fault              clear the latched fault and re-arm the device
 //!   call <path> <json>       call an endpoint by name using the schema file
 //!   board check <file>       load a board definition file and print a summary
+//!   home-sim [ms-delay]      triggered stop on two simulated devices (motors on
+//!                            one, endstop on the other, host-relayed stop), with
+//!                            the given link delay in ms (default 1)
 //! ```
 //! Without `--serial` or `--can`, a simulated device is started in-process on
 //! the in-memory CAN bus. `--serial` opens a USB CDC-ACM device (e.g.
@@ -145,6 +148,84 @@ fn board_check(file: &str) -> Res {
     }
 }
 
+/// Home motor 0 of a simulated mainboard against an endstop on a simulated
+/// toolhead (input closes at 2000 µsteps), relayed through the host.
+fn home_sim(delay: Duration) -> Res {
+    use bullet_host::motion::decel_to_rest;
+    use bullet_host::relay::Hub;
+    use bullet_host::trigger::{Device, MotorMove, TriggerSource, TriggeredMove, run};
+    use bullet_sim::{InputSource, SimConfig};
+    let mut hub = Hub::new();
+    let mut sims = Vec::new();
+    let mut devs = Vec::new();
+    for drift in [75.0, -120.0] {
+        let (h, d) = bullet_link::mem::link_pair(255);
+        h.delay_handle().set(delay);
+        d.delay_handle().set(delay);
+        sims.push(bullet_sim::spawn(
+            d,
+            SimConfig {
+                drift_ppm: drift,
+                ..SimConfig::default()
+            },
+        ));
+        devs.push(Device::connect(Client::new(hub.attach(h)), 24)?);
+    }
+    sims[1].set_input(
+        0,
+        InputSource::Motor {
+            outputs: sims[0].outputs_handle(),
+            clock: sims[0].clock(),
+            motor: 0,
+            steps: 2000,
+            above: true,
+        },
+    );
+    let segs = vec![
+        segment_from_poly(0.0, 0.01, 0.0, 100),
+        segment_from_poly(1.0, 0.0, 0.0, 3900),
+        decel_to_rest(1.0, 100),
+    ];
+    let mv = TriggeredMove::new(
+        GroupRef { group: 1, seq: 1 },
+        vec![MotorMove {
+            device: 0,
+            motor: 0,
+            segments: segs,
+        }],
+        TriggerSource {
+            device: 1,
+            condition: TriggerCondition::Digital {
+                input: 0,
+                level: true,
+                min_ticks: 0,
+            },
+        },
+    );
+    let rep = run(&mv, &mut devs, Some(&hub))?;
+    println!("{rep:#?}");
+    if let Some(l) = rep.stop_latency() {
+        println!("stop latency {:.3} ms", l * 1e3);
+    }
+    let one = f64::from(1u32 << 20) * f64::from(1u32 << 20) * f64::from(1u32 << 15);
+    for m in &rep.motors {
+        println!(
+            "motor {}/{}: at trigger {:.3} usteps, final {:.3}, overshoot {:.3}",
+            m.device,
+            m.motor,
+            m.at_trigger.map_or(f64::NAN, |p| p as f64 / one),
+            m.final_position as f64 / one,
+            m.overshoot.map_or(f64::NAN, |p| p as f64 / one)
+        );
+    }
+    drop(devs);
+    drop(hub);
+    for s in sims {
+        let _ = s.stop();
+    }
+    Ok(())
+}
+
 fn main() -> Res {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("board") {
@@ -152,6 +233,10 @@ fn main() -> Res {
             (Some("check"), Some(f)) => board_check(f),
             _ => Err("usage: bullet-cli board check <file>".into()),
         };
+    }
+    if args.first().map(String::as_str) == Some("home-sim") {
+        let ms: f64 = args.get(1).map_or(Ok(1.0), |a| a.parse())?;
+        return home_sim(Duration::from_secs_f64(ms / 1e3));
     }
     let mut can = None;
     let mut serial = None;

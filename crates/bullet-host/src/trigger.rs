@@ -1,0 +1,624 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Triggered moves: homing and probing (see `docs/triggered-stops.md`).
+//!
+//! [`run`] arms a stop group on every member device, arms the trigger,
+//! sends the whole move (an ordinary stream planned to rest at the maximum
+//! distance), waits for the outcome while the [`Hub`] relays stops and
+//! keepalives, disarms everything whatever happened, and reports where each
+//! motor was at the trigger tick (from the bit-exact mirror), where it
+//! stopped (read back from the device), the overshoot, and the measured stop
+//! latency.
+
+use crate::clock::ClockModel;
+use crate::motion::Mirror;
+use crate::relay::{Hub, Route};
+use crate::{Client, Event, HostError};
+use bullet_link::BlockingLink;
+use bullet_motion_eval::RawPosition;
+use bullet_proto::*;
+use std::time::{Duration, Instant};
+
+/// A connected device: client, identity and clock model.
+pub struct Device<L> {
+    /// Client.
+    pub client: Client<L>,
+    /// Identify reply.
+    pub info: DeviceInfo,
+    /// Clock model (keep it fresh with [`Device::sync_clock`]).
+    pub clock: ClockModel,
+}
+
+impl<L: BlockingLink> Device<L>
+where
+    L::Error: std::fmt::Debug,
+{
+    /// Identify and take `samples` clock samples.
+    pub fn connect(mut client: Client<L>, samples: usize) -> Result<Self, HostError> {
+        let info = client.identify()?;
+        let mut d = Self {
+            client,
+            info,
+            clock: ClockModel::new(info.caps.tick_rate_hz),
+        };
+        d.sync_clock(samples, Duration::from_millis(2))?;
+        Ok(d)
+    }
+
+    /// Add `n` clock samples, `gap` apart.
+    pub fn sync_clock(&mut self, n: usize, gap: Duration) -> Result<(), HostError> {
+        for i in 0..n {
+            let t0 = Instant::now();
+            let s = self.client.request::<GetClock>(&())?;
+            self.clock.add(t0, s.tick, Instant::now());
+            if i + 1 < n {
+                std::thread::sleep(gap);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Keepalive of a group that spans devices. The sensor device sends an
+/// alive every `interval`; a motor device stops the group and faults after
+/// `timeout` without one. Converted to each device's ticks at arm time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keepalive {
+    /// Alive interval on the sensor device.
+    pub interval: Duration,
+    /// Timeout on the motor devices.
+    pub timeout: Duration,
+}
+
+impl Default for Keepalive {
+    /// PROPOSED defaults: 10 ms interval, 50 ms timeout (five intervals).
+    /// After a lost sensor device a 10 mm/s homing move travels at most
+    /// about 0.5 mm more; a false stop needs the relay to stall 50 ms.
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_millis(10),
+            timeout: Duration::from_millis(50),
+        }
+    }
+}
+
+/// One motor's part of the move.
+#[derive(Debug, Clone)]
+pub struct MotorMove {
+    /// Device index (position in the device slice; hub link index).
+    pub device: usize,
+    /// Motor on that device.
+    pub motor: u8,
+    /// The stream, planned to rest at the maximum distance. All of it is
+    /// queued up front, so at most `queue_depth` segments.
+    pub segments: Vec<WireSegment>,
+}
+
+/// The trigger source.
+#[derive(Debug, Clone, Copy)]
+pub struct TriggerSource {
+    /// Device index.
+    pub device: usize,
+    /// Condition.
+    pub condition: TriggerCondition,
+}
+
+/// A triggered move.
+#[derive(Debug, Clone)]
+pub struct TriggeredMove {
+    /// The arming; bump `seq` for every move.
+    pub group: GroupRef,
+    /// Member motors and their streams.
+    pub motors: Vec<MotorMove>,
+    /// Trigger.
+    pub trigger: TriggerSource,
+    /// Keepalive (used only when the group spans devices).
+    pub keepalive: Keepalive,
+    /// Time from arming to the stream start (covers queuing the move).
+    pub lead: Duration,
+    /// How long to wait after the planned end for a late trigger or stop
+    /// report before disarming.
+    pub settle: Duration,
+}
+
+impl TriggeredMove {
+    /// A move with default keepalive, 100 ms lead and 50 ms settle.
+    pub fn new(group: GroupRef, motors: Vec<MotorMove>, trigger: TriggerSource) -> Self {
+        Self {
+            group,
+            motors,
+            trigger,
+            keepalive: Keepalive::default(),
+            lead: Duration::from_millis(100),
+            settle: Duration::from_millis(50),
+        }
+    }
+}
+
+/// How the move ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The trigger fired; motors stopped.
+    Triggered,
+    /// Full travel without a trigger (not a fault).
+    NotTriggered,
+    /// The condition held at arm time; nothing moved.
+    AlreadyTriggered,
+    /// A device faulted (for example [`FaultCode::KeepaliveLost`]). The
+    /// fault stays latched on the device.
+    Fault(Fault),
+}
+
+/// Per-motor result.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotorResult {
+    /// Device index.
+    pub device: usize,
+    /// Motor.
+    pub motor: u8,
+    /// Device tick of the stream start.
+    pub start_tick: Tick,
+    /// Position before the move.
+    pub start_position: RawPosition,
+    /// Planned end position (full travel).
+    pub planned_end: RawPosition,
+    /// The trigger tick converted to this motor's device (extended ticks,
+    /// fractional).
+    pub trigger_tick: Option<f64>,
+    /// Position at the trigger tick from the mirror (the reference).
+    pub at_trigger: Option<RawPosition>,
+    /// Position read back after the move (checked bit-exactly against the
+    /// mirror).
+    pub final_position: RawPosition,
+    /// Samples the device ran.
+    pub final_stream_ticks: u32,
+    /// `final_position - at_trigger`.
+    pub overshoot: Option<i128>,
+}
+
+/// Per motor-device stop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeviceStop {
+    /// Device index.
+    pub device: usize,
+    /// Stop tick on that device.
+    pub tick: Tick,
+    /// Cause.
+    pub cause: StopCause,
+    /// Stop tick minus the trigger tick (converted to this device), in
+    /// seconds of host time.
+    pub latency: Option<f64>,
+}
+
+/// Result of [`run`].
+#[derive(Debug, Clone)]
+pub struct TriggeredReport {
+    /// Outcome.
+    pub outcome: Outcome,
+    /// Trigger tick on the sensor device.
+    pub trigger_tick: Option<Tick>,
+    /// Members.
+    pub motors: Vec<MotorResult>,
+    /// Stops per motor device.
+    pub stops: Vec<DeviceStop>,
+    /// Devices that did not answer the disarm.
+    pub unreachable: Vec<usize>,
+}
+
+impl TriggeredReport {
+    /// Largest measured stop latency over the motor devices.
+    pub fn stop_latency(&self) -> Option<f64> {
+        self.stops
+            .iter()
+            .filter_map(|s| s.latency)
+            .fold(None, |a: Option<f64>, l| Some(a.map_or(l, |a| a.max(l))))
+    }
+}
+
+struct Member {
+    device: usize,
+    motor: u8,
+    mirror: Mirror,
+    start_tick: Tick,
+    start_position: RawPosition,
+}
+
+/// Run a triggered move. `devs[i]` is device `i`; when the group spans
+/// devices, `hub` must be the hub whose link `i` is device `i`'s link.
+pub fn run<L: BlockingLink>(
+    mv: &TriggeredMove,
+    devs: &mut [Device<L>],
+    hub: Option<&Hub>,
+) -> Result<TriggeredReport, HostError>
+where
+    L::Error: std::fmt::Debug,
+{
+    let sensor = mv.trigger.device;
+    if sensor >= devs.len() || mv.motors.iter().any(|m| m.device >= devs.len()) {
+        return Err(HostError::Invalid("device index out of range".into()));
+    }
+    if mv.motors.is_empty() {
+        return Err(HostError::Invalid("no motors".into()));
+    }
+    let mut motor_devs: Vec<usize> = mv.motors.iter().map(|m| m.device).collect();
+    motor_devs.sort_unstable();
+    motor_devs.dedup();
+    let remote: Vec<usize> = motor_devs
+        .iter()
+        .copied()
+        .filter(|&d| d != sensor)
+        .collect();
+    if !remote.is_empty() && hub.is_none() {
+        return Err(HostError::Invalid(
+            "group spans devices: the relay hub is required".into(),
+        ));
+    }
+    // Mirrors from the current positions.
+    let mut members = Vec::new();
+    for m in &mv.motors {
+        let d = &mut devs[m.device];
+        if m.segments.is_empty() || m.segments.len() > usize::from(d.info.caps.queue_depth) {
+            return Err(HostError::Invalid(format!(
+                "motor {}/{}: {} segments, need 1..={} (queued up front)",
+                m.device,
+                m.motor,
+                m.segments.len(),
+                d.info.caps.queue_depth
+            )));
+        }
+        let p = d
+            .client
+            .request::<Position>(&GetPosition { motor: m.motor })?
+            .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
+        if p.moving {
+            return Err(HostError::Invalid(format!(
+                "motor {}/{} is moving",
+                m.device, m.motor
+            )));
+        }
+        let mut mirror = Mirror::new(p.position);
+        for w in &m.segments {
+            mirror.push(w)?;
+        }
+        members.push(Member {
+            device: m.device,
+            motor: m.motor,
+            mirror,
+            start_tick: 0,
+            start_position: p.position,
+        });
+    }
+    let mut involved = motor_devs.clone();
+    if !involved.contains(&sensor) {
+        involved.push(sensor);
+    }
+    let res = arm_and_move(mv, devs, hub, &mut members, &motor_devs, &remote);
+    // Disarm whatever the outcome; the acks are authoritative.
+    let mut acks = Vec::new();
+    for &d in &involved {
+        acks.push((d, devs[d].client.request::<GroupDisarmEp>(&mv.group)));
+    }
+    if let Some(h) = hub {
+        h.remove(mv.group);
+    }
+    let wait = res?;
+    // A device that does not answer the disarm (it vanished) is reported;
+    // the motor devices' own state decides the outcome.
+    let mut acked = Vec::new();
+    let mut unreachable = Vec::new();
+    for (d, a) in acks {
+        match a {
+            Ok(a) => acked.push((d, a)),
+            Err(HostError::Timeout(_)) => unreachable.push(d),
+            Err(e) => return Err(e),
+        }
+    }
+    if wait.already {
+        let motors = read_back(devs, &members, None)?;
+        return Ok(TriggeredReport {
+            outcome: Outcome::AlreadyTriggered,
+            trigger_tick: None,
+            motors,
+            stops: Vec::new(),
+            unreachable,
+        });
+    }
+    let trigger_tick = acked
+        .iter()
+        .find(|(d, _)| *d == sensor)
+        .and_then(|(_, a)| a.triggered)
+        .or(wait.triggered);
+    // The trigger instant on the host time line (sensor clock model).
+    let trig_host = trigger_tick.map(|t| {
+        let c = &devs[sensor].clock;
+        c.instant_at(c.extend_near(t, Instant::now()) as f64)
+    });
+    let to_device = |d: usize, devs: &[Device<L>]| -> Option<f64> {
+        let t = trigger_tick?;
+        if d == sensor {
+            let c = &devs[sensor].clock;
+            Some(c.extend_near(t, Instant::now()) as f64)
+        } else {
+            Some(devs[d].clock.tick_at_f64(trig_host?))
+        }
+    };
+    let mut stops = Vec::new();
+    for (d, a) in &acked {
+        let Some((tick, cause)) = a.stopped else {
+            continue;
+        };
+        let latency = to_device(*d, devs).map(|tt| {
+            let c = &devs[*d].clock;
+            (c.extend_near(tick, Instant::now()) as f64 - tt) / c.rate.max(1.0)
+        });
+        stops.push(DeviceStop {
+            device: *d,
+            tick,
+            cause,
+            latency,
+        });
+    }
+    let conv: Vec<Option<f64>> = members.iter().map(|m| to_device(m.device, devs)).collect();
+    let mut motors = read_back(devs, &members, Some(&conv))?;
+    for r in &mut motors {
+        r.overshoot = r.at_trigger.map(|p| r.final_position - p);
+    }
+    let fault = wait.fault.or_else(|| {
+        // A keepalive loss seen only in the disarm ack (fault event lost).
+        stops
+            .iter()
+            .any(|s| s.cause == StopCause::KeepaliveLost)
+            .then(|| Fault {
+                source: FaultSource::Group(mv.group.group),
+                code: FaultCode::KeepaliveLost,
+                severity: Severity::StopMotion,
+                tick: 0,
+                detail: u32::from(mv.group.seq),
+            })
+    });
+    let outcome = match (fault, trigger_tick) {
+        (Some(f), _) => Outcome::Fault(f),
+        (None, Some(_)) => Outcome::Triggered,
+        (None, None) => Outcome::NotTriggered,
+    };
+    Ok(TriggeredReport {
+        outcome,
+        trigger_tick,
+        motors,
+        stops,
+        unreachable,
+    })
+}
+
+#[derive(Default)]
+struct Wait {
+    already: bool,
+    triggered: Option<Tick>,
+    fault: Option<Fault>,
+}
+
+fn arm_and_move<L: BlockingLink>(
+    mv: &TriggeredMove,
+    devs: &mut [Device<L>],
+    hub: Option<&Hub>,
+    members: &mut [Member],
+    motor_devs: &[usize],
+    remote: &[usize],
+) -> Result<Wait, HostError>
+where
+    L::Error: std::fmt::Debug,
+{
+    let sensor = mv.trigger.device;
+    let ticks = |d: &Device<L>, t: Duration| -> u32 {
+        (t.as_secs_f64() * d.clock.rate.max(1.0))
+            .ceil()
+            .min(f64::from(u32::MAX)) as u32
+    };
+    // 1. Join motor devices (keepalive only where the trigger is remote).
+    for &d in motor_devs {
+        let mask = mv
+            .motors
+            .iter()
+            .filter(|m| m.device == d)
+            .fold(0u8, |a, m| a | (1u8 << (m.motor & 7)));
+        if mv.motors.iter().any(|m| m.device == d && m.motor >= 8) {
+            return Err(HostError::Invalid("motor index >= 8 in a group".into()));
+        }
+        let keepalive_ticks = if d == sensor {
+            0
+        } else {
+            ticks(&devs[d], mv.keepalive.timeout)
+        };
+        devs[d]
+            .client
+            .request::<GroupJoinEp>(&GroupJoin {
+                group: mv.group,
+                motors: mask,
+                keepalive_ticks,
+            })?
+            .map_err(HostError::Group)?;
+    }
+    // 2. Relay table before the trigger can fire.
+    if let Some(h) = hub
+        && !remote.is_empty()
+    {
+        h.install(Route::new(sensor, mv.group, remote.to_vec())?);
+    }
+    // 3. Arm.
+    let alive_ticks = if remote.is_empty() {
+        0
+    } else {
+        ticks(&devs[sensor], mv.keepalive.interval).max(1)
+    };
+    let arm = devs[sensor].client.request::<TriggerArmEp>(&TriggerArm {
+        group: mv.group,
+        condition: mv.trigger.condition,
+        alive_ticks,
+    })?;
+    match arm {
+        Ok(_) => {}
+        Err(GroupError::AlreadyTriggered) => {
+            return Ok(Wait {
+                already: true,
+                ..Wait::default()
+            });
+        }
+        Err(e) => return Err(HostError::Group(e)),
+    }
+    // 4. Queue the whole move on every member, same host start instant.
+    let start_at = Instant::now() + mv.lead;
+    let mut end_at = start_at;
+    for (m, spec) in members.iter_mut().zip(&mv.motors) {
+        let d = &mut devs[m.device];
+        m.start_tick = d.clock.tick_at(start_at) as u32;
+        let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
+        let dur = m.mirror.total_ticks() as f64 * mt / d.clock.rate.max(1.0);
+        end_at = end_at.max(start_at + Duration::from_secs_f64(dur));
+        let (first, rest) = spec
+            .segments
+            .split_first()
+            .ok_or_else(|| HostError::Invalid("empty stream".into()))?;
+        let r = d.client.request::<StartStream>(&StreamStart {
+            motor: m.motor,
+            seq: 0,
+            start: m.start_tick,
+            end: rest.is_empty(),
+            segment: *first,
+        })?;
+        if !queued(r)? {
+            continue;
+        }
+        for (i, w) in rest.iter().enumerate() {
+            let body = EnqueueSegment {
+                motor: m.motor,
+                seq: (i + 1) as u8,
+                segment: *w,
+            };
+            let r = if i + 1 == rest.len() {
+                d.client.request::<EnqueueEnd>(&body)?
+            } else {
+                d.client.request::<Enqueue>(&body)?
+            };
+            if !queued(r)? {
+                break;
+            }
+        }
+    }
+    // 5. Wait for the trigger and every stop, or the end of travel.
+    let mut w = Wait::default();
+    let mut stopped: Vec<usize> = Vec::new();
+    let deadline = end_at + mv.settle;
+    let hard_deadline = deadline + Duration::from_secs(2);
+    loop {
+        for &d in motor_devs.iter().chain(std::iter::once(&sensor)) {
+            devs[d].client.pump(Duration::from_micros(500))?;
+            for ev in devs[d].client.drain_events() {
+                match ev {
+                    Event::Triggered(t) if t.group == mv.group && d == sensor => {
+                        w.triggered.get_or_insert(t.tick);
+                    }
+                    Event::GroupStopped(s) if s.group == mv.group => {
+                        if !stopped.contains(&d) {
+                            stopped.push(d);
+                        }
+                    }
+                    Event::Fault(f) => {
+                        w.fault.get_or_insert(f);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if w.fault.is_some() {
+            break;
+        }
+        let all_stopped = motor_devs.iter().all(|d| stopped.contains(d));
+        if w.triggered.is_some() && all_stopped {
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            // Planned end passed: done once no member still moves (clock
+            // estimates may be slightly off), or at the hard deadline.
+            let mut moving = false;
+            for m in members.iter() {
+                let p = devs[m.device]
+                    .client
+                    .request::<Position>(&GetPosition { motor: m.motor })?
+                    .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
+                moving |= p.moving;
+            }
+            if !moving || now >= hard_deadline {
+                break;
+            }
+        }
+    }
+    Ok(w)
+}
+
+/// Whether a queue request was accepted. A stop that came first (the group
+/// stopped before this segment arrived) ends the queuing for that motor.
+fn queued(r: EnqueueResult) -> Result<bool, HostError> {
+    match r {
+        Ok(_) => Ok(true),
+        Err(EnqueueError::GroupStopped | EnqueueError::BadStart) => Ok(false),
+        Err(e) => Err(HostError::Enqueue(e)),
+    }
+}
+
+fn read_back<L: BlockingLink>(
+    devs: &mut [Device<L>],
+    members: &[Member],
+    conv: Option<&[Option<f64>]>,
+) -> Result<Vec<MotorResult>, HostError>
+where
+    L::Error: std::fmt::Debug,
+{
+    let mut out = Vec::new();
+    for (i, m) in members.iter().enumerate() {
+        let d = &mut devs[m.device];
+        let p = d
+            .client
+            .request::<Position>(&GetPosition { motor: m.motor })?
+            .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
+        let mirror = m
+            .mirror
+            .position_at(u64::from(p.stream_ticks))
+            .ok_or_else(|| HostError::Invalid("device ran past the mirror".into()))?;
+        if mirror != p.position {
+            return Err(HostError::PositionMismatch {
+                device: p.position,
+                mirror,
+                stream_ticks: p.stream_ticks,
+            });
+        }
+        let trigger_tick = conv.and_then(|c| c.get(i).copied().flatten());
+        let at_trigger = trigger_tick.map(|t| {
+            // Samples run at start + k * mt (k = 0, 1, ..); the position at
+            // tick t is the one after every sample at or before t.
+            let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
+            let start = d.clock.extend_near(m.start_tick, Instant::now()) as f64;
+            let n = if t < start {
+                0
+            } else {
+                (((t - start) / mt).floor() as u64 + 1).min(m.mirror.total_ticks())
+            };
+            m.mirror.position_at(n).unwrap_or(m.start_position)
+        });
+        out.push(MotorResult {
+            device: m.device,
+            motor: m.motor,
+            start_tick: m.start_tick,
+            start_position: m.start_position,
+            planned_end: m.mirror.end_position(),
+            trigger_tick,
+            at_trigger,
+            final_position: p.position,
+            final_stream_ticks: p.stream_ticks,
+            overshoot: None,
+        });
+    }
+    Ok(out)
+}

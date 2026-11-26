@@ -458,3 +458,31 @@ fn garbage_topic_bodies_are_counted() {
     assert!(o.0.is_empty());
     assert_eq!(d.counters().bad_messages, 2);
 }
+
+#[test]
+fn stopped_group_blocks_new_streams_until_disarm() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b001, 0).unwrap();
+    // The stop arrives before the stream start (relay faster than enqueue).
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
+    let w = bullet_motion_eval::Segment::from_internal(10, ONE, 0, 0);
+    let s = StreamStart {
+        motor: 0,
+        seq: 0,
+        start: 1100,
+        end: false,
+        segment: WireSegment {
+            duration: 10,
+            d1: w.d1,
+            d2: 0,
+            d3: 0,
+        },
+    };
+    let r: EnqueueResult = reply(&mut d, StartStream::REQ_KEY, StartStream::RESP_KEY, &s);
+    assert_eq!(r, Err(EnqueueError::GroupStopped));
+    // Motors outside the group are not affected.
+    stream(&mut d, 1, 1100);
+    disarm(&mut d, G);
+    stream(&mut d, 0, 1100);
+}

@@ -558,6 +558,15 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if self.fault.is_some() {
             return Err(EnqueueError::Faulted);
         }
+        let stopped_member = r.motor < 8
+            && self
+                .groups
+                .iter()
+                .flatten()
+                .any(|g| g.stopped.is_some() && g.motors & (1u8 << r.motor) != 0);
+        if stopped_member {
+            return Err(EnqueueError::GroupStopped);
+        }
         let now = self.hal.now();
         let max_order = self.cfg.max_segment_order;
         let m = self
