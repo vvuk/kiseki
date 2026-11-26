@@ -17,15 +17,18 @@ stm32g0b1re = ["embassy-stm32/stm32g0b1re"]
 # which is unused; the address range is the same either way.
 stm32g0b1rc = ["embassy-stm32/stm32g0b1rc", "embassy-stm32/single-bank"]
 
+# Hardware test only (docs/hardware-test-queue.md): panic in the motion
+# tick 0.1 s after a driver is enabled, to check the panic safe state.
+panic-test = []
+
 [dependencies]
-embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "time-driver-tim3"] }
+embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "time-driver-tim3", "unstable-pac"] }
 embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
 embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-1_000_000"] }
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.5", features = ["set-vtor", "set-sp"] }
 defmt = "1.0.1"
 defmt-rtt = "1.0.0"
-panic-probe = { version = "1.0.0", features = ["print-defmt"] }
 embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"] }
 embassy-sync = "0.8.0"
 embassy-futures = "0.1.2"

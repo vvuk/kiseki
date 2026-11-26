@@ -118,10 +118,12 @@ fn tick() {
                 code: FaultCode::Late,
                 severity: Severity::StopMotion,
                 tick,
-                detail: steps as u32,
+                detail: bullet_fw_support::step::overrun_detail(steps),
             });
         }
         update_enables(d);
+        #[cfg(feature = "panic-test")]
+        panic_test(d);
         let cost = d.hal().clock.now().wrapping_sub(start);
         d.hal_mut().note_tick_cost(cost);
     });
@@ -130,4 +132,23 @@ fn tick() {
 #[cortex_m_rt::exception]
 fn SysTick() {
     tick();
+}
+
+/// `panic-test` feature: panic 2000 motion ticks (0.1 s) after any motor
+/// became busy, so the panic hits with a driver enabled and STEP active.
+#[cfg(feature = "panic-test")]
+fn panic_test(d: &mut BulletDevice) {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static BUSY_TICKS: AtomicU32 = AtomicU32::new(0);
+    let busy = (0..board::MOTOR_COUNT).any(|i| d.motor_busy(i as u8));
+    // Only this interrupt touches it: plain load/store (no CAS on M0+).
+    let n = if busy {
+        BUSY_TICKS.load(Ordering::Relaxed).saturating_add(1)
+    } else {
+        0
+    };
+    BUSY_TICKS.store(n, Ordering::Relaxed);
+    if n >= 2000 {
+        panic!("panic-test: deliberate panic with a motor busy");
+    }
 }

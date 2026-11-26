@@ -45,6 +45,7 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   `bullet-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash ...`,
   `app at 0x08002000 (bootloader sd-card) ...`,
   `device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)`,
+  `held inactive ["HB", "HE0", "FAN0", "FAN1", "FAN2"], hi-Z ["PS-ON"], inputs ["X-STOP", "Y-STOP", "Z-STOP", "E0-STOP", "PWR-DET", "SD-DET"]`,
   `motors ["X", "Y", "Z", "E"], pins ["STATUS"] (["PD8"]), motion tick 20000 Hz (400 device ticks), max 160000 steps/s per motor`.
   No panic. After a power cycle (no probe attached) the LED still blinks.
 
@@ -92,7 +93,8 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   equal to the host's, `board_hash` equal to `board check`'s, `link: Usb`, and
   caps `tick_rate_hz: 8000000`, `motion_tick_ticks: 400`,
   `max_segment_order: 3`, `motors: 4`, `queue_depth: 32`, `pins: 1` (2 with
-  `BULLET_SPARE_PINS=IO.1`), `pin_schedule_depth: 8`, `sensors: 0`,
+  `BULLET_SPARE_PINS=IO.1`), `pin_schedule_depth: 8`, `sensors: 0`, `inputs: 6`, `groups:` fw-core's
+  `MAX_GROUPS`,
   `max_message: 512`.
 
 ## 6. Call by name
@@ -232,6 +234,10 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   `cleared Fault { source: Motor(3), code: Late, severity: StopMotion, ..., detail: 9 }`.
   On the analyser: exactly one burst of 9 pulses, then nothing; E ENABLE
   (PD1) released.
+- **Negative case:** repeat with `"d1":-4718592` (after `clear-fault`).
+  Expected the same fault with `detail: 9` (magnitude, not `4294967287`),
+  one burst of 9 pulses with E DIR (PB4) changed at least 250 ns before the
+  first pulse.
 
 ## 15. A motor moves
 
@@ -289,3 +295,125 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   run `stty -F $DEV 1200 -hupcl` (port closed without dropping DTR).
 - **Expected:** the board never leaves Bullet (no 1d50:6177 in `lsusb`, the
   same `/dev/serial/by-id` entry throughout).
+
+## 20. Heater and fan gates from reset through boot; ENN before init
+
+- [ ] **Closes:** review finding "power outputs float" (PROPOSED decision
+  "heaters/fans held inactive from boot", docs/decisions.md); blt-p0ew note on
+  ENN.
+- **Equipment:** logic analyser or scope on the MCU side of the gate buffers:
+  HB PC9, HE0 PC8, FAN0 PC6, FAN1 PC7, FAN2 PB15, plus X/Y/Z/E ENABLE (PB14,
+  PB11, PB1, PD1). **No heater or fan connected**; 12/24 V on so the MOSFET
+  indicator LEDs show the gate state too.
+- **Do:** trigger on NRST rising (or power-on); capture 2 s through the
+  bootloader and Bullet's init. Repeat with an SD-card-less power cycle and
+  with a probe reset.
+- **Observe:** each pin's level from reset until the boot log's
+  `held inactive ...` line, and after.
+- **Expected:** after Bullet's init every heater/fan pin is driven low
+  (inactive; a high MCU pin turns the load on). Before it (bootloader, reset
+  state: analog/hi-Z) the level is set by the board: record whether the
+  gate buffers' inputs float, read low (pull-down) or glitch, and whether
+  any indicator LED flashes. ENABLE lines: record whether they read high
+  (drivers off) while the MCU pins are hi-Z, i.e. whether the board or the
+  TMC2209 pulls ENN up. If anything floats or glitches high, open a
+  hardware-safety bean.
+
+## 21. PS-ON stays hi-Z
+
+- [ ] **Closes:** board-file UNVERIFIED "PS-ON active level"; decision
+  "`output`s left hi-Z".
+- **Equipment:** multimeter or scope on J6 (PC13); nothing attached to J6.
+- **Do:** measure J6 signal to GND with a 100 k resistor to 3.3 V and then to
+  GND (pull test) after boot.
+- **Expected:** the pin follows the test resistor both ways (it is not
+  driven). Note the relay module the user wants to attach and its active
+  level; only then can PS-ON become a driven output (needs a bean).
+
+## 22. Panic leaves the outputs safe
+
+- [ ] **Closes:** PROPOSED decision "panic handler forces safe levels".
+- **Equipment:** debug probe; logic analyser on X ENABLE PB14 and X STEP
+  PB13; no motor.
+- **Do:** `(cd fw && cargo run --release --features panic-test)`, then
+  `$CLI --serial $DEV stream`. The image panics 0.1 s after a driver becomes
+  enabled. Afterwards reflash a normal image.
+- **Expected:** log `panic: panic-test: deliberate panic with a motor busy`,
+  probe-rs reports a HardFault. PB14 goes high (driver disabled) within
+  microseconds of the last STEP pulse and stays high; STEP stays low; the
+  status LED stops blinking; heater/fan pins stay low.
+
+## 23. Inputs are readable
+
+- [ ] **Closes:** blt-omot ("inputs on hardware").
+- **Equipment:** an endstop switch on X-STOP (or a jumper wire to GND).
+- **Do:** for input `I` in 0..5 (0 X-STOP, 1 Y-STOP, 2 Z-STOP, 3 E0-STOP,
+  4 PWR-DET, 5 SD-DET), probe its level with an arm that is refused when the
+  pin already reads low:
+
+  ```sh
+  $CLI --serial $DEV call bullet/trigger/arm     '{"group":{"group":1,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
+  $CLI --serial $DEV call bullet/group/disarm '{"group":1,"seq":0}'
+  ```
+
+  `{"Err":"AlreadyTriggered"}` = the pin reads low; `{"Ok":...}` = high (then
+  disarm). Repeat with the switch pressed / released.
+- **Expected:** X/Y/Z/E0-STOP read high open and low when shorted to GND
+  (10 k pull-ups). Note which level a *pressed* Ender 3 switch gives: that is
+  the `level` the host's homing condition must use. PWR-DET floats (board
+  has no pull, MCU pull off): any reading is acceptable, record it. SD-DET:
+  record the level with and without a card (board file UNVERIFIED).
+
+## 24. Local stop latency (endstop edge -> last step)
+
+- [ ] **Closes:** blt-omot ("local stop latency measured").
+- **Equipment:** logic analyser on X-STOP (PC0, the connector signal), X STEP
+  PB13, X ENABLE PB14; firmware built with `BULLET_SPARE_PINS=IO.1`; a wire
+  from header IO pin 1 (PD5) to the X-STOP signal pin (the board's 10 k
+  pull-up holds it high; PD5 drives it low on the first toggle). No motor.
+- **Do:** set PD5 low-active trigger: join motor 0 to group 2, arm X-STOP at
+  level low, start the demo stream in the background, and schedule the
+  toggle 0.25 s later (the stream lasts about 0.5 s):
+
+  ```sh
+  $CLI --serial $DEV call bullet/pin/toggle "{"pin":1,"tick":$(( ($($CLI --serial $DEV call bullet/clock | tr -dc 0-9) + 8000000) % 4294967296 ))}"
+  sleep 1.5                                  # PD5 now high: X-STOP reads high
+  $CLI --serial $DEV call bullet/group/join '{"group":{"group":2,"seq":0},"motors":1,"keepalive_ticks":0}'
+  $CLI --serial $DEV call bullet/trigger/arm     '{"group":{"group":2,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
+  $CLI --serial $DEV stream &
+  sleep 0.3
+  $CLI --serial $DEV call bullet/pin/toggle "{"pin":1,"tick":$(( ($($CLI --serial $DEV call bullet/clock | tr -dc 0-9) + 1600000) % 4294967296 ))}"
+  wait; $CLI --serial $DEV call bullet/group/disarm '{"group":2,"seq":0}'
+  ```
+
+  (The first toggle drives PD5 high from its inactive low, so X-STOP is high
+  before arming; the second pulls it low during the stream. `stream` then
+  fails with a `GroupStopped`-style error: expected.)
+- **Observe:** time from the X-STOP falling edge to the last STEP rising
+  edge; whether any STEP edge follows the trigger by more than one motion
+  tick.
+- **Expected:** the trigger is checked in the SysTick interrupt right after
+  the motion samples (`Device::poll`: `run_motion` then `run_groups`), so
+  the motor stops in the motion tick that first sees the low level: at most
+  one more sample (<= 50 us + one burst) after the edge, plus interrupt
+  latency. The disarm reply reports `triggered` with a tick within 400
+  device ticks after the edge. Record the latency over 10 runs in blt-omot.
+
+## 25. Relayed stop latency (blocked)
+
+- [ ] **Closes:** blt-omot ("relayed path"). **Blocked on blt-c2gb** (SplitLink
+  for serial and CAN links): the host relay cannot run over a real serial or
+  CAN link yet. Needs a CAN toolhead (EBB36) carrying the endstop and the SKR
+  carrying the motors.
+
+## 26. Enable-to-first-step delay
+
+- [ ] **Closes:** blt-p0ew (enable timing note).
+- **Equipment:** logic analyser on X ENABLE PB14 and X STEP PB13.
+- **Do:** test 13's capture: measure from ENABLE falling to the first STEP
+  rising edge.
+- **Expected:** the firmware inserts **no** enable-to-first-step delay; the
+  gap is whatever lead time the host leaves between the start request and the
+  stream's start tick (tens of ms for `bullet-cli stream`). The TMC2209's
+  required time from ENN active to accepting steps is **to be checked against
+  the datasheet** (bean blt-p0ew); record the measured gap.

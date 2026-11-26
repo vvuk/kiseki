@@ -16,9 +16,22 @@
 //!   `output` (e.g. `PS-ON`) can switch mains equipment, so none of them is
 //!   a plain toggle pin. Spare pins are a device-instance choice and are NOT
 //!   covered by the board hash. PROPOSED (docs/decisions.md).
+//! * **Input `k`** (trigger conditions, `Pins::read_input`): every `input`
+//!   resource in board order (SKR: 0 X-STOP, 1 Y-STOP, 2 Z-STOP, 3 E0-STOP,
+//!   4 PWR-DET, 5 SD-DET). Covered by the board hash. The MCU pull is off for
+//!   every one: the board file's `pull` is about external parts and
+//!   `"none"` is taken literally. PROPOSED.
+//!
+//! Never exposed, but driven by the firmware from boot:
+//!
+//! * every `heater` and `fan` is **held at its inactive level** (driven
+//!   push-pull right after HAL init, kept so for the life of the image);
+//! * every `output` (e.g. `PS-ON`, active level unverified, depends on the
+//!   attached module) is **explicitly left hi-Z** (input, no pull): driving
+//!   it either way could switch a PSU.
 
 use bullet_board::Target;
-use bullet_board::model::{HeaderPinKind, ResourceKind};
+use bullet_board::model::{HeaderPinKind, Pin, Pull, ResourceKind};
 use std::fmt::Write as _;
 
 /// A pin with its active level.
@@ -61,6 +74,69 @@ pub struct Resources {
     pub pins: Vec<OutPin>,
     /// Index in `pins` of the status LED, if the board has one.
     pub status_led: Option<usize>,
+    /// Heaters and fans: held at their inactive level, never exposed.
+    pub held: Vec<OutPin>,
+    /// `output`s: left hi-Z (input, no pull), never driven.
+    pub hiz: Vec<OutPin>,
+    /// Digital inputs by index.
+    pub inputs: Vec<InPin>,
+}
+
+/// One digital input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InPin {
+    /// Resource name (`"X-STOP"`).
+    pub name: String,
+    /// MCU pin.
+    pub pin: String,
+    /// Board's external pull (informational; the MCU pull stays off).
+    pub pull: Pull,
+}
+
+/// A pin as (GPIO port index, A = 0, and pin number), e.g. `PB13` -> (1, 13).
+pub fn port_pin(pin: &str) -> Option<(u8, u8)> {
+    let rest = pin.strip_prefix('P')?;
+    let mut c = rest.chars();
+    let port = c.next()?;
+    let n: u8 = c.as_str().parse().ok()?;
+    if !port.is_ascii_uppercase() || n > 15 {
+        return None;
+    }
+    Some(((port as u8).checked_sub(b'A')?, n))
+}
+
+/// Pins the panic handler forces to their safe level: (port, pin, high).
+/// Driver enables and STEP inactive, heaters and fans inactive.
+pub fn safe_levels(r: &Resources) -> Vec<(u8, u8, bool)> {
+    let mut v = Vec::new();
+    let mut add = |s: &Sig| {
+        if let Some((port, n)) = port_pin(&s.pin) {
+            // Inactive level: high when active-low.
+            v.push((port, n, s.active_low));
+        }
+    };
+    for m in &r.motors {
+        add(&m.enable);
+        add(&m.step);
+    }
+    for h in &r.held {
+        add(&h.sig);
+    }
+    v
+}
+
+/// Check a blink pin given by `BULLET_STATUS_PIN` (boards without `led`):
+/// a valid MCU pin not used on-board (heater, fan, output, stepper, bus,
+/// link, SWD, any resource).
+pub fn status_pin(device: &bullet_board::Device<'_>, name: &str) -> Result<Sig, String> {
+    let pin = Pin::parse(name).ok_or_else(|| format!("status pin `{name}` is not an MCU pin"))?;
+    if device.reserved_pins.contains(&pin) {
+        return Err(format!("status pin `{name}` is used on-board"));
+    }
+    Ok(Sig {
+        pin: pin.as_str().to_string(),
+        active_low: false,
+    })
 }
 
 fn sig(s: &bullet_board::model::Signal) -> Sig {
@@ -76,6 +152,9 @@ pub fn resources(device: &bullet_board::Device<'_>, spare: &[&str]) -> Result<Re
     let board = device.board;
     let mut motors = Vec::new();
     let mut pins = Vec::new();
+    let mut held = Vec::new();
+    let mut hiz = Vec::new();
+    let mut inputs = Vec::new();
     for r in &board.resources {
         match &r.kind {
             ResourceKind::Stepper(s) => motors.push(Motor {
@@ -90,6 +169,25 @@ pub fn resources(device: &bullet_board::Device<'_>, spare: &[&str]) -> Result<Re
                     pin: o.pin.as_str().to_string(),
                     active_low: o.active_low,
                 },
+            }),
+            ResourceKind::Heater(o) | ResourceKind::Fan(o) => held.push(OutPin {
+                name: r.name.clone(),
+                sig: Sig {
+                    pin: o.pin.as_str().to_string(),
+                    active_low: o.active_low,
+                },
+            }),
+            ResourceKind::Output(o) => hiz.push(OutPin {
+                name: r.name.clone(),
+                sig: Sig {
+                    pin: o.pin.as_str().to_string(),
+                    active_low: o.active_low,
+                },
+            }),
+            ResourceKind::Input(i) => inputs.push(InPin {
+                name: r.name.clone(),
+                pin: i.pin.as_str().to_string(),
+                pull: i.pull,
             }),
             _ => {}
         }
@@ -132,13 +230,16 @@ pub fn resources(device: &bullet_board::Device<'_>, spare: &[&str]) -> Result<Re
             },
         });
     }
-    if motors.len() > 255 || pins.len() > 255 {
+    if motors.len() > 255 || pins.len() > 255 || inputs.len() > 255 {
         return Err("more than 255 motors or pins".into());
     }
     Ok(Resources {
         motors,
         pins,
         status_led,
+        held,
+        hiz,
+        inputs,
     })
 }
 
@@ -177,6 +278,69 @@ pub fn render(r: &Resources) -> String {
         names(r.pins.iter().map(|p| p.name.as_str()).collect()),
         names(r.pins.iter().map(|p| p.sig.pin.as_str()).collect()),
         r.status_led
+    );
+    let list = |v: Vec<String>| v.join(", ");
+    let _ = writeln!(
+        s,
+        "/// Heaters and fans held inactive (never exposed).\n\
+         pub const HELD_NAMES: [&str; {}] = [{}];\n\
+         /// Takes the heater and fan pins and drives them inactive.\n\
+         macro_rules! hold_power_outputs {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use hold_power_outputs;",
+        r.held.len(),
+        names(r.held.iter().map(|p| p.name.as_str()).collect()),
+        list(
+            r.held
+                .iter()
+                .map(|p| format!(
+                    "crate::hal::OutPin::new($p.{}, {})",
+                    p.sig.pin, p.sig.active_low
+                ))
+                .collect()
+        )
+    );
+    let _ = writeln!(
+        s,
+        "/// `output`s left hi-Z (active level unverified; never driven).\n\
+         pub const HIZ_NAMES: [&str; {}] = [{}];\n\
+         /// Takes the `output` pins and configures them as inputs without pull.\n\
+         macro_rules! hiz_outputs {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use hiz_outputs;",
+        r.hiz.len(),
+        names(r.hiz.iter().map(|p| p.name.as_str()).collect()),
+        list(
+            r.hiz
+                .iter()
+                .map(|p| format!("crate::hal::InPin::new($p.{})", p.sig.pin))
+                .collect()
+        )
+    );
+    let _ = writeln!(
+        s,
+        "/// Digital inputs (board `input`s in order); input index = position.\n\
+         pub const INPUT_COUNT: usize = {};\n\
+         /// Input names by index (for logs; never on the wire).\n\
+         pub const INPUT_NAMES: [&str; INPUT_COUNT] = [{}];\n\
+         /// Takes the input pins (MCU pull off).\n\
+         macro_rules! inputs {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use inputs;",
+        r.inputs.len(),
+        names(r.inputs.iter().map(|p| p.name.as_str()).collect()),
+        list(
+            r.inputs
+                .iter()
+                .map(|p| format!("crate::hal::InPin::new($p.{})", p.pin))
+                .collect()
+        )
+    );
+    let safe = safe_levels(r);
+    let _ = writeln!(
+        s,
+        "/// (port, pin, high) the panic handler forces: enables, STEP, heaters, fans inactive.\n\
+         pub const SAFE_LEVELS: [(u8, u8, bool); {}] = [{}];",
+        safe.len(),
+        list(
+            safe.iter()
+                .map(|(a, b, c)| format!("({a}, {b}, {c})"))
+                .collect()
+        )
     );
     let motors: Vec<String> = r
         .motors
@@ -285,6 +449,81 @@ mod tests {
         assert!(resources(&d, &["SPI1.4"]).is_err()); // PA5, SPI1 bus
         assert!(resources(&d, &["IO.1", "IO.1"]).is_err());
         assert!(resources(&d, &["NOPE.1"]).is_err());
+    }
+
+    #[test]
+    fn skr_heaters_and_fans_held_inactive() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let r = resources(&d, &[]).unwrap();
+        let held: Vec<&str> = r.held.iter().map(|p| p.sig.pin.as_str()).collect();
+        // Every heater and fan in the board file is held.
+        for res in &b.resources {
+            if let ResourceKind::Heater(o) | ResourceKind::Fan(o) = &res.kind {
+                assert!(held.contains(&o.pin.as_str()), "{}", res.name);
+            }
+        }
+        assert_eq!(held, ["PC9", "PC8", "PC6", "PC7", "PB15"]);
+        assert!(r.held.iter().all(|p| !p.sig.active_low));
+        let hiz: Vec<&str> = r.hiz.iter().map(|p| p.sig.pin.as_str()).collect();
+        assert_eq!(hiz, ["PC13"]);
+        // Held pins are in the panic list at their inactive (low) level;
+        // enables (active low) are forced high.
+        let safe = safe_levels(&r);
+        assert!(safe.contains(&(2, 9, false)) && safe.contains(&(1, 15, false)));
+        assert!(safe.contains(&(1, 14, true)) && safe.contains(&(3, 1, true)));
+        assert!(!safe.iter().any(|&(p, n, _)| (p, n) == (2, 13)));
+        let s = render(&r);
+        assert!(s.contains(
+            "hold_power_outputs { ($p:ident) => { [crate::hal::OutPin::new($p.PC9, false)"
+        ));
+        assert!(s.contains("hiz_outputs { ($p:ident) => { [crate::hal::InPin::new($p.PC13)] }"));
+    }
+
+    #[test]
+    fn skr_inputs_in_board_order() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let r = resources(&d, &[]).unwrap();
+        let v: Vec<(&str, &str)> = r
+            .inputs
+            .iter()
+            .map(|i| (i.name.as_str(), i.pin.as_str()))
+            .collect();
+        assert_eq!(
+            v,
+            [
+                ("X-STOP", "PC0"),
+                ("Y-STOP", "PC1"),
+                ("Z-STOP", "PC2"),
+                ("E0-STOP", "PC15"),
+                ("PWR-DET", "PC12"),
+                ("SD-DET", "PC3")
+            ]
+        );
+        assert_eq!(r.inputs[0].pull, Pull::UpExternal);
+        assert!(render(&r).contains("pub const INPUT_COUNT: usize = 6;"));
+    }
+
+    #[test]
+    fn status_pin_checked_like_spare_pins() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        assert_eq!(status_pin(&d, "PD5").unwrap().pin, "PD5");
+        // heater, fan, output, stepper, TMC UART, USB, SWD, input, junk
+        for bad in [
+            "PC8", "PC6", "PC13", "PB13", "PC10", "PA12", "PA13", "PC0", "XX", "PZ99",
+        ] {
+            assert!(status_pin(&d, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn port_pin_parses() {
+        assert_eq!(port_pin("PB13"), Some((1, 13)));
+        assert_eq!(port_pin("PA0"), Some((0, 0)));
+        assert_eq!(port_pin("PB16"), None);
+        assert_eq!(port_pin("B1"), None);
     }
 
     #[test]

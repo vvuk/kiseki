@@ -34,3 +34,14 @@ Fixed-rate forward-differencing step generator on the board's stepper drivers (T
 - Identify now reports motors 4, queue_depth 32, pins 1, pin_schedule_depth 8.
 - Enable pins active while the motor has a stream (no protocol concept:
   blt-p0ew).
+
+## Review fixes (2026-11-26)
+
+- Heaters and fans held inactive from boot, `output`s hi-Z (PS-ON: new bean),
+  panic handler forces enables/STEP/heaters/fans inactive (no IWDG: would
+  survive into the bootloader). Overrun fault detail is the step magnitude
+  (`step::overrun_detail`, tested). BULLET_STATUS_PIN checked against on-board
+  pins (tested). Removed unused `StepTiming::burst_ticks`; kept the
+  `count.min(256)` clamp: unreachable only by the evaluator's D1_LIMIT
+  contract, which the firmware cannot check locally.
+- [ ] hardware check: see docs/hardware-test-queue.md #20, #21, #22

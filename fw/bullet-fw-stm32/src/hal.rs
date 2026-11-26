@@ -19,7 +19,7 @@ use bullet_fw_core::{Clock, Pins, Sensors, StepOutput};
 use bullet_fw_support::step::{self, StepTiming};
 use bullet_proto::Tick;
 use embassy_stm32::Peri;
-use embassy_stm32::gpio::{Level, Output, Pin, Speed};
+use embassy_stm32::gpio::{Input, Level, Output, Pin, Pull, Speed};
 use embassy_stm32::peripherals::TIM2;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::Timer;
@@ -98,6 +98,54 @@ impl OutPin {
     }
 }
 
+/// A pin configured as input with the MCU pull off: a digital input, or an
+/// `output` deliberately left hi-Z.
+pub struct InPin {
+    inp: Input<'static>,
+}
+
+impl InPin {
+    /// Configure as floating input (the board provides any pull).
+    pub fn new(pin: Peri<'static, impl Pin>) -> Self {
+        Self {
+            inp: Input::new(pin, Pull::None),
+        }
+    }
+
+    /// Electrical level (one IDR read).
+    pub fn is_high(&self) -> bool {
+        self.inp.is_high()
+    }
+}
+
+/// Force the board's safe levels (`board::SAFE_LEVELS`: driver enables and
+/// STEP inactive, heaters and fans inactive) with direct BSRR writes, for
+/// the panic handler: it cannot take the device lock (the panic may have
+/// happened inside it). Writes only the output data; every listed pin is
+/// already a push-pull output by the time anything can panic after init.
+pub fn force_safe_levels() {
+    use embassy_stm32::pac;
+    for &(port, n, high) in board::SAFE_LEVELS.iter() {
+        let gpio = match port {
+            0 => pac::GPIOA,
+            1 => pac::GPIOB,
+            2 => pac::GPIOC,
+            3 => pac::GPIOD,
+            4 => pac::GPIOE,
+            5 => pac::GPIOF,
+            _ => continue,
+        };
+        let n = usize::from(n);
+        gpio.bsrr().write(|w| {
+            if high {
+                w.set_bs(n, true);
+            } else {
+                w.set_br(n, true);
+            }
+        });
+    }
+}
+
 /// STEP, DIR and ENABLE of one stepper port.
 pub struct MotorPins {
     step: OutPin,
@@ -141,6 +189,13 @@ pub struct BoardHal {
     led_claimed: bool,
     /// Status LED that is not an exposed pin (board without `led`).
     status: Option<OutPin>,
+    /// Digital inputs (`Pins::read_input`).
+    inputs: [InPin; board::INPUT_COUNT],
+    /// Heaters and fans, held inactive; owned here so nothing else can
+    /// claim them.
+    held: [OutPin; board::HELD_NAMES.len()],
+    /// `output`s kept hi-Z.
+    _hiz: [InPin; board::HIZ_NAMES.len()],
     /// Longest motion tick (interrupt body) in device ticks since the last
     /// [`BoardHal::take_tick_cost_max`].
     tick_cost_max: u32,
@@ -153,6 +208,9 @@ impl BoardHal {
         motors: [MotorPins; board::MOTOR_COUNT],
         pins: [OutPin; board::PIN_COUNT],
         status: Option<OutPin>,
+        inputs: [InPin; board::INPUT_COUNT],
+        held: [OutPin; board::HELD_NAMES.len()],
+        hiz: [InPin; board::HIZ_NAMES.len()],
     ) -> Self {
         Self {
             clock,
@@ -162,6 +220,9 @@ impl BoardHal {
             led_claimed: false,
             status,
             tick_cost_max: 0,
+            inputs,
+            held,
+            _hiz: hiz,
         }
     }
 
@@ -194,6 +255,9 @@ impl BoardHal {
         }
         if let Some(s) = self.status.as_mut() {
             s.set(false);
+        }
+        for h in &mut self.held {
+            h.set(false);
         }
     }
 
@@ -243,6 +307,17 @@ impl Pins for BoardHal {
         if let Some(p) = self.pins.get_mut(usize::from(pin)) {
             p.toggle();
         }
+    }
+
+    fn input_count(&self) -> u8 {
+        board::INPUT_COUNT as u8
+    }
+
+    /// Electrical level; the host's trigger condition holds the active level.
+    fn read_input(&mut self, input: u8) -> bool {
+        self.inputs
+            .get(usize::from(input))
+            .is_some_and(InPin::is_high)
     }
 }
 

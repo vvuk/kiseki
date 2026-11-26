@@ -150,7 +150,9 @@ A `bullet-board` crate (std; used from `build.rs`, not linked into firmware) rea
    Implemented so far (STM32 firmware, PROPOSED): motor index = order of the
    `stepper` nodes; toggle-pin index = `led` nodes in order, then the build's
    spare header pins (`BULLET_SPARE_PINS`, not in the board hash). Heaters,
-   fans and `output`s are not exposed as toggle pins. Code and tests:
+   fans and `output`s are not exposed as toggle pins; heaters and fans are
+   held inactive from boot, `output`s are left hi-Z. Input index (trigger
+   conditions) = `input` nodes in order, MCU pull off. Code and tests:
    `fw/bullet-fw-support/src/gen.rs`.
 
 Steppers get their timer or motion-tick binding from firmware policy, not from the

@@ -78,18 +78,6 @@ impl StepTiming {
             dir_setup_ticks: wait_ticks(DIR_SETUP_NS, tick_hz),
         }
     }
-
-    /// Upper bound of a burst's busy-wait time in ticks (GPIO writes and
-    /// loop overhead excluded; each wait ends within one tick of its bound).
-    pub const fn burst_ticks(&self, b: &Burst) -> u32 {
-        let per = self.high_ticks.saturating_add(self.low_ticks);
-        let pulses = per.saturating_mul(b.count);
-        if b.dir_change {
-            pulses.saturating_add(self.dir_setup_ticks)
-        } else {
-            pulses
-        }
-    }
 }
 
 /// One motor's step burst for one motion tick.
@@ -125,6 +113,12 @@ pub fn plan(steps: i32, last_forward: Option<bool>) -> Option<Burst> {
 /// Electrical level for a logical (active) state on a pin with `active_low`.
 pub const fn level(active: bool, active_low: bool) -> bool {
     active != active_low
+}
+
+/// Fault `detail` for an over-limit burst: the step count, sign dropped
+/// (direction is not part of the report).
+pub const fn overrun_detail(steps: i32) -> u32 {
+    steps.unsigned_abs()
 }
 
 /// Highest step rate per motor (steps/s) at a motion tick rate.
@@ -183,9 +177,17 @@ mod tests {
         let b = plan(MAX_STEPS_PER_TICK as i32, Some(false)).unwrap();
         // Each wait ends at most one tick past its bound start; bound is
         // inclusive of that. 8 MHz: 8 ticks per us.
-        let us = (t.burst_ticks(&b) * 4).div_ceil(8);
+        let per_motor = (t.high_ticks + t.low_ticks) * b.count + t.dir_setup_ticks;
+        let us = (per_motor * 4).div_ceil(8);
         assert_eq!(us, 26); // of a 50 us tick: the documented worst case
         assert_eq!(max_step_rate(20_000), 160_000);
+    }
+
+    #[test]
+    fn overrun_detail_is_magnitude() {
+        assert_eq!(overrun_detail(9), 9);
+        assert_eq!(overrun_detail(-9), 9);
+        assert_eq!(overrun_detail(i32::MIN), 1 << 31);
     }
 
     #[test]

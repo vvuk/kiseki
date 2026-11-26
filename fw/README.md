@@ -85,6 +85,26 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   covered by the board hash). Heaters, fans and `output`s (PS-ON) are never
   exposed. 8 schedule slots. A toggle fires at the first motion tick at or
   after its tick, so 0..50 us late (compare-channel timing: bean blt-ek1u).
+* Power outputs: every `heater` and `fan` (SKR: HB PC9, HE0 PC8, FAN0 PC6,
+  FAN1 PC7, FAN2 PB15) is driven to its inactive level as the first thing
+  after `embassy_stm32::init` and held there; never exposed. `output`s (SKR:
+  PS-ON PC13) are configured as inputs without pull (hi-Z) because their
+  active level is unverified and depends on the attached module. Between
+  reset and that line every pin is in its reset state (hi-Z); what the board
+  does then is hardware test #20.
+* Inputs (`Pins::read_input`, trigger conditions): board `input`s in order
+  (SKR: 0 X-STOP PC0, 1 Y-STOP PC1, 2 Z-STOP PC2, 3 E0-STOP PC15,
+  4 PWR-DET PC12, 5 SD-DET PC3), MCU pull off, read as the electrical level
+  (the host's condition picks the active level). fw-core checks armed
+  triggers in `Device::poll` right after the motion samples, i.e. in the
+  SysTick interrupt every motion tick.
+* Panic: `src/panic.rs` (replaces panic-probe) masks interrupts, forces
+  enables/STEP/heaters/fans inactive with direct GPIO writes, logs the panic
+  over defmt and executes `udf` (probe-rs reports it). No reset, no
+  watchdog. `--features panic-test` builds an image that panics 0.1 s after
+  a driver is enabled (hardware test #22 only).
+* There is no enable-to-first-step delay in the firmware: the host's lead
+  time before a stream's start tick is the only gap (bean blt-p0ew).
 * Sensors: none yet (`NoSuchSensor`). TMC2209 UART configuration is not done
   (bean blt-7gto); with VREF unconnected on the SKR the drivers may need it
   before a motor moves properly.
@@ -114,7 +134,7 @@ read by `build.rs`:
 | `BULLET_LINK` | first `link` in the board file | link to build; only `usb` links are implemented (others fail the build) |
 | `BULLET_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
 | `BULLET_FLASH_KIB` | board file | total flash in KiB |
-| `BULLET_STATUS_PIN` | board's `led` | blink pin, only used when the board has no `led` |
+| `BULLET_STATUS_PIN` | board's `led` | blink pin, only used when the board has no `led`; must not be a pin used on-board (checked like spare pins) |
 | `BULLET_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins after the `led`s |
 
 For an RC part: `BULLET_FLASH_KIB=256 cargo build --release`.
@@ -139,9 +159,9 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/bullet-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/bullet-fw-stm32
 ```
 
-As of the motion interrupt (2026-11-26): text 53036, data 6024, bss 10100
-bytes (`arm-none-eabi-size`), so about 58 KiB flash (text + data) and
-16 KiB static RAM; the rest of the 144 KiB is stack. The 6 KiB `.data` is
+As of inputs and power-output holding (2026-11-26): text 54292, data 6040,
+bss 10124 bytes (`arm-none-eabi-size`), so about 59 KiB flash (text + data)
+and 16 KiB static RAM; the rest of the 144 KiB is stack. The 6 KiB `.data` is
 the device static (`motion::DEVICE`, initialised as `None`, which is not
 all-zero, so it is copied from flash); the device itself is mostly the four
 32-slot segment queues. Previously (USB link only): text 35728, data 80,

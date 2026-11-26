@@ -17,11 +17,13 @@
 mod boot;
 mod hal;
 mod motion;
+mod panic;
 mod usb_link;
 
 use bullet_fw_core::{Config as CoreConfig, Device};
 use bullet_proto::LinkKind;
 use defmt::{error, info};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::join4;
 use embassy_stm32::rcc::{
@@ -31,7 +33,6 @@ use embassy_stm32::time::Hertz;
 use embassy_stm32::{bind_interrupts, peripherals, usb};
 use embassy_time::Timer;
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
-use {defmt_rtt as _, panic_probe as _};
 
 mod board {
     include!(concat!(env!("OUT_DIR"), "/board.rs"));
@@ -87,6 +88,11 @@ async fn main(_spawner: Spawner) {
     let mut config = embassy_stm32::Config::default();
     config.rcc = rcc_config();
     let p = embassy_stm32::init(config);
+    // Safety first: heaters and fans driven inactive, `output`s (PS-ON)
+    // explicitly hi-Z, before anything else runs. Until this line every pin
+    // is in its reset state (analog, hi-Z).
+    let held = board::hold_power_outputs!(p);
+    let hiz = board::hiz_outputs!(p);
     let serial = embassy_stm32::uid::uid_hex();
     info!(
         "bullet-fw-stm32 {} on {} ({}), board hash {=u64:016x}, serial {}",
@@ -120,6 +126,15 @@ async fn main(_spawner: Spawner) {
         board::motor_pins!(p),
         board::out_pins!(p),
         board::separate_status_led!(p),
+        board::inputs!(p),
+        held,
+        hiz,
+    );
+    info!(
+        "held inactive {=[?]}, hi-Z {=[?]}, inputs {=[?]}",
+        board::HELD_NAMES,
+        board::HIZ_NAMES,
+        board::INPUT_NAMES
     );
     info!(
         "motors {=[?]}, pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/s per motor",

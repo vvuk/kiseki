@@ -175,7 +175,14 @@ fn main() {
             format!("led \"{}\"", r.name),
         ),
         None => match std::env::var("BULLET_STATUS_PIN") {
-            Ok(p) => (p, false, "BULLET_STATUS_PIN".to_string()),
+            Ok(p) => {
+                // Same on-board check as the spare pins: never a heater,
+                // fan, output, stepper, bus, link or SWD pin.
+                let s = bullet_fw_support::r#gen::status_pin(&device, &p).unwrap_or_else(|e| {
+                    fail(format!("BULLET_STATUS_PIN: board {}: {e}", board.id))
+                });
+                (s.pin, false, "BULLET_STATUS_PIN".to_string())
+            }
             Err(_) => fail(format!(
                 "board {} has no `led`; set BULLET_STATUS_PIN=<pin> to choose a blink pin",
                 board.id
