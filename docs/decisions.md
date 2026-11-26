@@ -110,5 +110,6 @@ discussion before the spike), no exact date.
 | One expression language (minijinja) for config conditions and macros | — | PROPOSED | [config](config.md) |
 | Python macros and Jinja-style G-code macros; no Klipper macro/printer.cfg compatibility | clean break | design | [config](config.md) |
 | Macros are evaluated command by command with live state, not expanded once from a snapshot at macro start | each command gets up-to-date variable state | design | [config](config.md) |
+| Triggered stops (homing, probing): reference is the position at the trigger tick; immediate stop, no deceleration; keepalive mandatory for groups spanning devices; host-relayed stop is a primary path | overshoot is only a physical concern; first target printer has sensor and motors on separate links | design | [triggered-stops](triggered-stops.md) |
 | In macros, motion state defaults to the queued view (state when this command runs); an instantaneous view is available explicitly; sensors are instantaneous only | a macro usually reasons about where the toolhead will be, but must still be able to read what is happening now | design | [config](config.md) |
 | Performance targets | — | OPEN | [host-architecture](host-architecture.md) |

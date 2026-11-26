@@ -1,6 +1,6 @@
 # Triggered stops: homing and probing
 
-Status: **PROPOSED, NOT IMPLEMENTED.** Tracked in bean `blt-fy93`.
+Status: **DESIGN, NOT IMPLEMENTED.** Core points decided 2026-11-26 (see "Decided"); the wire shape is still a sketch. Tracked in bean `blt-fy93`.
 
 A triggered stop is a move that ends early when a sensor condition becomes true.
 Homing, probing, sensorless homing and filament-runout stops are all this.
@@ -137,12 +137,48 @@ The existing `Halt` becomes the special case "stop group 0, which is every motor
   maximum distance covers homing without a new motion primitive.
 * **CAN FD or a dedicated stop wire** as further accelerators.
 
+## The host-relayed path is a first-class case
+
+The first printer this must work on has the toolhead on CAN and the mainboard on
+its own USB serial link. The mainboard cannot hear the CAN bus, so every stop and
+every keepalive for its Z motors goes through the host. This path therefore has to
+be good, not just a fallback:
+
+* **A dedicated relay in the host's print-time domain.** When a group is armed the
+  host builds a relay table: "a `Triggered` or `alive` for (G, S) from device A goes
+  out as `group/stop` or a keepalive renewal to devices B, C". The link reader
+  thread acts on that table directly. It does not go through the planner, the
+  object model or Python.
+* **Real-time scheduling** for the link threads, so a busy host does not add
+  milliseconds.
+* **Prebuilt messages.** The stop message for each member device is encoded at arm
+  time, so the relay is one read and one write.
+* **Measured, not assumed.** Both devices timestamp: the sensor device reports the
+  trigger tick and the motor device reports the stop tick. Every triggered move
+  therefore yields its own stop latency for free. The host records it, exposes it,
+  and can warn when it exceeds a configured limit.
+
+Expected delay is about 1 to 3 ms (estimate): USB full-speed transfers are
+scheduled in 1 ms frames at both the CAN adapter and the mainboard, plus host
+scheduling. At 5 mm/s that is 5 to 15 um of travel after the trigger. The
+reference is unaffected.
+
+Where that is too much, the options are a slower final approach, or wiring the
+sensor signal to a mainboard input so the stop is local.
+
+## Decided (2026-11-26)
+
+* **The reference is the position at the trigger tick.** Overshoot is a physical
+  concern only.
+* **Immediate stop with no deceleration** is the only mode to begin with.
+* **The keepalive is mandatory for any armed group that spans devices.** A group
+  whose sensor and motors are all on one device does not need one.
+* **The host-relayed path must be designed as a primary path**, since the first
+  target printer has no shared bus between sensor and motors.
+
 ## Open questions
 
-1. Is "reference = position at the trigger tick" acceptable, with overshoot
-   treated as a physical concern only?
-2. Immediate stop with no deceleration as the only mode to begin with?
-3. Should the keepalive be mandatory for every armed group, or optional for
-   local-only groups where sensor and motors share a device?
-4. Latency targets: what overshoot is acceptable at what probing speed? This sets
-   whether the host-only path is ever good enough for Z.
+1. Latency targets: what travel after the trigger is acceptable at what probing
+   speed? The measured stop latency on real hardware will inform this.
+2. Keepalive interval and timeout. They trade the distance travelled after a lost
+   sensor device against false stops on a busy host.
