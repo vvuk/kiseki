@@ -269,6 +269,23 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.counters
     }
 
+    /// Whether `motor` has a stream: running or with queued segments.
+    /// Board code uses it for the enable pin (the protocol has no
+    /// motor-enable concept yet). `false` for a motor that does not exist.
+    pub fn motor_busy(&self, motor: u8) -> bool {
+        self.motors
+            .get(usize::from(motor))
+            .is_some_and(|m| m.active || !m.queue.is_empty())
+    }
+
+    /// Raise a fault detected by board code (for example a step burst the
+    /// board cannot emit in one motion tick). Same handling as a fault
+    /// raised inside fw-core: severity >= `StopMotion` stops all motion and
+    /// latches; the `Fault` message goes out on the next `poll` or `handle`.
+    pub fn raise_fault(&mut self, f: Fault) {
+        self.raise(f);
+    }
+
     /// Capabilities advertised by this device.
     pub fn capabilities(&self) -> Capabilities {
         Capabilities {
