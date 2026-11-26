@@ -16,7 +16,7 @@ bullet-board.workspace = true
 bullet-host.workspace = true
 bullet-sim.workspace = true
 bullet-proto = { workspace = true, features = ["std"] }
-bullet-link = { workspace = true, features = ["std"] }
+bullet-link = { workspace = true, features = ["std", "serial"] }
 serde_json.workspace = true
 
 [[bin]]

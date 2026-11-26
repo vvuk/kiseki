@@ -10,6 +10,7 @@ license.workspace = true
 [features]
 default = []
 socketcan = ["bullet-link/socketcan"]
+serial = ["bullet-link/serial"]
 
 [dependencies]
 bullet-proto = { workspace = true, features = ["std"] }
@@ -22,7 +23,8 @@ thiserror.workspace = true
 
 [dev-dependencies]
 postcard = { workspace = true, features = ["use-std"] }
-bullet-sim.workspace = true
+bullet-sim = { workspace = true, features = ["serial"] }
+bullet-link = { workspace = true, features = ["serial"] }
 proptest.workspace = true
 
 [lints]

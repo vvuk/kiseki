@@ -722,6 +722,8 @@ mod tests {
             let info = DeviceInfo {
                 schema_hash: SCHEMA_HASH,
                 protocol_version: PROTOCOL_VERSION,
+                board_hash: 0,
+                link: LinkKind::Virtual,
                 caps: Capabilities {
                     tick_rate_hz: 1,
                     motion_tick_ticks: 1,

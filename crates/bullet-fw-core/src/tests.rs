@@ -101,6 +101,8 @@ fn dev() -> Dev {
     Device::new(
         Mock::default(),
         Config {
+            board_hash: 0,
+            link: LinkKind::Virtual,
             tick_rate_hz: 1_000_000,
             motion_tick_ticks: 10,
             max_segment_order: 3,
@@ -557,6 +559,8 @@ fn identify_reports_link_limit() {
     let mut d = Dev::new(
         Mock::default(),
         Config {
+            board_hash: 0,
+            link: LinkKind::Virtual,
             tick_rate_hz: 1,
             motion_tick_ticks: 1,
             max_segment_order: 3,

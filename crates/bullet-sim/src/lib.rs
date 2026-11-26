@@ -9,7 +9,7 @@
 
 use bullet_fw_core::{Clock, Config, Device, Outbox, OutboxFull, Pins, Sensors, StepOutput};
 use bullet_link::BlockingLink;
-use bullet_proto::Tick;
+use bullet_proto::{LinkKind, Tick};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -37,6 +37,8 @@ pub struct SimConfig {
     /// use < 1.0 so real-time scheduling margins grow on a loaded machine;
     /// the host's clock estimation absorbs it like any rate error.
     pub time_scale: f64,
+    /// Link kind reported at Identify.
+    pub link: LinkKind,
 }
 
 impl Default for SimConfig {
@@ -47,6 +49,7 @@ impl Default for SimConfig {
             initial_tick: 0xC000_0000,
             motion_tick_ticks: 500,
             time_scale: 1.0,
+            link: LinkKind::Virtual,
         }
     }
 }
@@ -182,6 +185,11 @@ pub struct SimHandle {
 }
 
 impl SimHandle {
+    /// The simulator thread has ended (link failure or panic).
+    pub fn is_finished(&self) -> bool {
+        self.join.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     /// Device clock as the simulated device sees it (frozen or running).
     pub fn device_now(&self) -> Tick {
         self.clock.now()
@@ -273,6 +281,8 @@ where
     let mut dev: SimDevice = Device::new(
         hal,
         Config {
+            board_hash: 0,
+            link: cfg.link,
             tick_rate_hz: cfg.tick_rate_hz,
             motion_tick_ticks: cfg.motion_tick_ticks,
             max_segment_order: 3,
@@ -323,6 +333,36 @@ where
         outputs,
         join: Some(join),
     }
+}
+
+/// A simulated device behind a pty: the device side runs the stream framing
+/// (`bullet_link::serial`) on the pty master; a client opens [`PtySim::path`]
+/// like a real USB serial device.
+#[cfg(feature = "serial")]
+#[derive(Debug)]
+pub struct PtySim {
+    /// Simulator handle.
+    pub handle: SimHandle,
+    /// Path of the pty slave to open (e.g. `/dev/pts/7`).
+    pub path: String,
+    /// Kept open so the master does not see a hang-up between clients.
+    _slave: serialport::TTYPort,
+}
+
+/// Spawn the simulator on a new pty pair.
+#[cfg(feature = "serial")]
+pub fn spawn_pty(cfg: SimConfig) -> Result<PtySim, SimError> {
+    use serialport::SerialPort as _;
+    let (master, slave) = serialport::TTYPort::pair().map_err(|e| SimError::Link(e.to_string()))?;
+    let path = slave
+        .name()
+        .ok_or_else(|| SimError::Link("pty has no name".into()))?;
+    let link = bullet_link::serial::SerialLink::new(Box::new(master));
+    Ok(PtySim {
+        handle: spawn(link, cfg),
+        path,
+        _slave: slave,
+    })
 }
 
 #[cfg(test)]

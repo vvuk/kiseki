@@ -17,7 +17,8 @@ kinematics and planning; microcontroller devices (Embassy firmware) execute
 per-motor polynomial segments, pin schedules and sensors over a
 transport-abstract protocol (USB, CAN, later others). Status: hardware-free
 spike done (protocol, CAN framing, simulated device, bit-exact streaming);
-first hardware bring-up (SKR Mini E3 V3.0 over USB) starting. The host daemon,
+first hardware bring-up (SKR Mini E3 V3.0 over USB): firmware speaks the
+protocol over USB CDC-ACM, not yet verified on hardware. The host daemon,
 config, extensions and API are design only.
 
 ## Repo map
@@ -26,7 +27,7 @@ config, extensions and API are design only.
 |---|---|
 | `crates/bullet-proto` | no_std wire types = the schema; endpoints/topics, `SCHEMA_HASH`, codec; `bullet-schema-dump` bin |
 | `crates/bullet-motion-eval` | no_std canonical integer segment evaluator shared by host and device |
-| `crates/bullet-link` | `Link` trait, CAN framing codec, in-memory links, SocketCAN I/O |
+| `crates/bullet-link` | `Link` trait, CAN framing codec, stream framing codec (COBS + CRC, for USB CDC-ACM/UART), in-memory links, SocketCAN I/O, serial/pty `SerialLink` |
 | `crates/bullet-fw-core` | no_std, no alloc, HAL-independent device logic |
 | `crates/bullet-sim` | fw-core on a thread with a drifting simulated clock; `bullet-sim` bin |
 | `crates/bullet-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls |

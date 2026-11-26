@@ -65,6 +65,9 @@ discussion before the spike), no exact date.
 | CAN as plain transport with own split/reassembly framing (not ISO-TP); native CAN fast path deferred | simple, loss-detecting, fits classic CAN | impl | [protocol](protocol.md) |
 | Per-link message size limits, device reports `max_message` at identify (2026-11-25) | links differ (CAN 255 B, USB larger) | impl | [protocol](protocol.md) |
 | Capability negotiation at identify | heterogeneous devices | impl | [protocol](protocol.md) |
+| Identify reports board hash and link kind (protocol 3, 2026-11-26) | host can tell an image built for another board or link | impl | [protocol](protocol.md) |
+| USB link = standard CDC-ACM serial; datagrams framed with COBS, zero delimiters on both sides, CRC-16 (2026-11-26) | plain serial port on every OS, 1200-baud reboot convention; COBS resyncs at the next zero; CRC rejects truncated frames glued to garbage | impl, not verified on hardware | [protocol](protocol.md) |
+| Host serial I/O via the `serialport` crate (MPL-2.0, unmodified dependency, no libudev) (2026-11-26) | maintained, cross-platform, pty pairs for tests | impl | [protocol](protocol.md) |
 | USB-CAN bridge boards forward CAN frames; host frames and talks to each device (2026-11-25) | — | design | [protocol](protocol.md) |
 | EtherCAT is a different abstraction (actuator level, CiA 402) | — | OPEN intent | [protocol](protocol.md) |
 
@@ -83,6 +86,9 @@ discussion before the spike), no exact date.
 | A board lists every link it can offer (links may share pins); the device instance picks one; firmware build is per device instance (2026-11-25) | — | impl (loader, fw build.rs) | [board-definition](board-definition.md) |
 | `jumper "X" on\|off` shorthand in board files (2026-11-25) | — | impl (loader) | [board-definition](board-definition.md) |
 | Firmware in a separate Cargo workspace under `fw/` | host `cargo test --workspace` unaffected | impl | `fw/README.md` |
+| STM32 device tick: TIM2 free-running 32-bit at 8 MHz (2026-11-26) | 125 ns resolution, wraps every 537 s, host extension window 268 s | impl | `fw/README.md` |
+| STM32G0 USB clock: HSI48 trimmed by CRS from USB SOF (2026-11-26) | PLL cannot give both 64 MHz SYSCLK and 48 MHz from this VCO; works without a crystal | impl, not verified on hardware | `fw/README.md` |
+| USB VID/PID: pid.codes test id 0x1209/0x0001 as a PLACEHOLDER; product/manufacturer "Bullet", serial = MCU unique id (2026-11-26) | test id is for private testing only; a real id is needed before release | PROVISIONAL (bean blt-pq1s) | `fw/README.md` |
 | Assume the Katapult bootloader for now; affects only flashing (2026-11-25) | user can switch printers between Klipper and Bullet firmware quickly | design (blt-0fv4) | [development](development.md) |
 | Firmware has a low-level reboot-into-bootloader path: USB = CDC port opened at 1200 baud; CAN = magic frame caught below the protocol; plus a normal endpoint. Flash with Katapult's own flashtool (2026-11-25) | — | design (blt-0fv4) | [development](development.md) |
 | Bullet never speaks Klipper's or Katapult's protocol; bootloader may be replaced by our own later (2026-11-25) | — | rule | [development](development.md) |

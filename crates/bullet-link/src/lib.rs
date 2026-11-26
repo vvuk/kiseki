@@ -7,8 +7,11 @@
 //! * [`Link`] — the transport trait used by the host (and the simulator).
 //! * [`can`] — a pure `no_std` codec splitting datagrams over classic 8-byte
 //!   CAN frames, with loss detection and resync.
+//! * [`cobs`] — a pure `no_std` codec framing datagrams on a byte stream
+//!   (USB CDC-ACM, UART, pty): COBS, zero delimiters, CRC-16.
 //! * `mem` (std) — in-memory loopback transports for tests.
 //! * `socketcan` (feature) — Linux SocketCAN frame I/O.
+//! * `serial` (feature) — [`Link`] over a serial port or pty using [`cobs`].
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -16,8 +19,13 @@
 #[warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod can;
 
+pub mod cobs;
+
 #[cfg(feature = "std")]
 pub mod mem;
+
+#[cfg(feature = "serial")]
+pub mod serial;
 
 #[cfg(feature = "std")]
 pub mod canlink;

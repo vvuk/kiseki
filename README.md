@@ -50,6 +50,15 @@ cargo run -p bullet-sim --features socketcan -- --can vcan0 &
 cargo run -p bullet-cli --features socketcan -- --can vcan0 stream
 ```
 
+Over a serial port (a USB CDC-ACM board, see `fw/README.md`), or the simulator
+on a pty:
+
+```sh
+cargo run -p bullet-sim --features serial -- --pty      # prints the pty path, e.g. /dev/pts/7
+cargo run -p bullet-cli -- --serial /dev/pts/7 identify
+cargo run -p bullet-cli -- --serial /dev/ttyACM0 clock  # a real board
+```
+
 ## Documentation
 
 Design and internals are in [`docs/`](docs/): start with

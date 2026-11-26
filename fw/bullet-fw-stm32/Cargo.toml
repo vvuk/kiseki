@@ -26,8 +26,12 @@ cortex-m-rt = { version = "0.7.5", features = ["set-vtor", "set-sp"] }
 defmt = "1.0.1"
 defmt-rtt = "1.0.0"
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
-# Not used yet; linked so that it keeps compiling for the target.
+embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"] }
+embassy-sync = "0.8.0"
+embassy-futures = "0.1.2"
 bullet-fw-core = { path = "../../crates/bullet-fw-core" }
+bullet-proto = { path = "../../crates/bullet-proto", default-features = false }
+bullet-link = { path = "../../crates/bullet-link", default-features = false }
 
 [build-dependencies]
 bullet-board = { path = "../../crates/bullet-board" }

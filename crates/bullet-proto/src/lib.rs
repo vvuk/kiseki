@@ -44,7 +44,7 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Default key width used by both sides when *sending*.
 pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
@@ -75,6 +75,20 @@ pub const fn tick_diff(a: Tick, b: Tick) -> i32 {
 }
 
 // ---------------------------------------------------------------- identify
+
+/// Physical layer of the link an Identify reply came over (the link the
+/// firmware image was built for).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    /// USB (CDC-ACM serial with the stream framing).
+    Usb,
+    /// CAN (classic frames with the CAN framing).
+    Can,
+    /// UART (stream framing).
+    Uart,
+    /// Simulated device or in-memory link (no hardware).
+    Virtual,
+}
 
 /// What the device can do. Sent in response to [`Identify`].
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +121,11 @@ pub struct DeviceInfo {
     pub schema_hash: u64,
     /// [`PROTOCOL_VERSION`] the firmware was built with.
     pub protocol_version: u16,
+    /// Hash of the resolved board definition the firmware was built from
+    /// (`bullet_board::Board::hash`); 0 for a simulated device.
+    pub board_hash: u64,
+    /// Link the firmware was built for.
+    pub link: LinkKind,
     /// Capabilities.
     pub caps: Capabilities,
 }
@@ -669,6 +688,8 @@ mod tests {
         let info = DeviceInfo {
             schema_hash: u64::MAX,
             protocol_version: u16::MAX,
+            board_hash: u64::MAX,
+            link: LinkKind::Virtual,
             caps: Capabilities {
                 tick_rate_hz: u32::MAX,
                 motion_tick_ticks: u32::MAX,

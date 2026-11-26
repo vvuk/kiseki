@@ -40,8 +40,9 @@ Source of truth is the code; this doc explains it and records why.
 - `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and every (path, key) in
   `ALL_KEYS` order. Keys are derived from path and type schema, so any type
   change changes the hash.
-- `PROTOCOL_VERSION = 2`: bumped for semantic changes the hash cannot see
-  (and with wire changes; 2 removed `Capabilities::tier`).
+- `PROTOCOL_VERSION = 3`: bumped for semantic changes the hash cannot see
+  (and with wire changes; 2 removed `Capabilities::tier`, 3 added
+  `DeviceInfo::board_hash` and `DeviceInfo::link`).
 - At `Identify` the host rejects a hash mismatch (`HostError::SchemaMismatch`)
   or version mismatch. Small chips do not store the schema; the host looks up
   `schema-out/bullet-schema-<hash>.json` (written by `bullet-schema-dump`) for
@@ -52,7 +53,7 @@ Source of truth is the code; this doc explains it and records why.
 
 | path | request | response |
 |---|---|---|
-| `bullet/identify` | `()` | `DeviceInfo { schema_hash, protocol_version, caps }` |
+| `bullet/identify` | `()` | `DeviceInfo { schema_hash, protocol_version, board_hash, link, caps }` |
 | `bullet/clock` | `()` | `ClockSample { tick }` |
 | `bullet/pin/toggle` | `ScheduleToggle { pin, tick }` | `Result<(), PinError>` |
 | `bullet/sensor/cfg` | `SensorConfig { sensor, interval_ticks }` | `Result<(), SensorError>` |
@@ -66,6 +67,12 @@ Source of truth is the code; this doc explains it and records why.
 Topics, device -> host: `bullet/fault` (`Fault`), `bullet/motion/credit`
 (`Credit`), `bullet/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors).
 No host -> device topics.
+
+`DeviceInfo::board_hash` is the hash of the resolved board definition the
+image was built from (`bullet_board::Board::hash`, 0 for the simulator);
+`DeviceInfo::link` is the `LinkKind` (`Usb`, `Can`, `Uart`, `Virtual`) the
+image was built for. The host will compare both with the printer config
+(not implemented yet; `bullet-cli identify` prints them).
 
 `Capabilities`: `tick_rate_hz`, `motion_tick_ticks`, `max_segment_order`,
 `motors`, `queue_depth`, `pins`, `pin_schedule_depth`, `sensors`,
@@ -91,7 +98,39 @@ non-blocking, usable in firmware. `BlockingLink` (std) adds `recv_timeout`.
 Semantics: datagrams up to `mtu` delivered whole and in order, or not at all;
 a lossy link detects and counts loss, and upper-layer sequence numbers decide
 what it means. Implementations: `mem::link_pair`, `mem::can_pair` (in-memory
-CAN with fault injector), `canlink::CanLink` over any frame I/O, SocketCAN.
+CAN with fault injector), `canlink::CanLink` over any frame I/O, SocketCAN,
+`serial::SerialLink` (feature `serial`) over a serial port or pty.
+
+### Stream framing (USB CDC-ACM, UART, pty) (PROVISIONAL)
+
+`bullet_link::cobs`, no_std. Decided 2026-11-26: the USB link is a standard
+CDC-ACM serial interface (plain serial port on every host OS, and the
+1200-baud-open reboot convention, blt-0fv4), so datagrams need framing on the
+byte stream. Each datagram is one frame:
+
+```
+0x00  COBS(message ++ crc16_le(message))  0x00
+```
+
+- COBS removes zeros from the body; `0x00` only delimits. Overhead 1 byte per
+  254 plus 1, plus 2 CRC and 2 delimiter bytes (`max_frame_len`).
+- Leading and trailing delimiter: a receiver that starts mid-stream or loses
+  the tail of a frame resynchronises at the next zero, and the next frame's
+  leading zero ends a truncated one, so a truncation costs only that frame.
+  Empty frames are ignored.
+- CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) over the message,
+  little-endian: a truncated frame glued to the next bytes can still be valid
+  COBS and must not be delivered.
+- Dropped frames (overflow, malformed, CRC) are counted
+  (`SerialLinkStats`); the link does not retransmit. Request timeouts and
+  sequence numbers handle a lost frame as on CAN.
+- Max message per side: the decoder buffer (`decoder_capacity(max)`). Host
+  `SERIAL_MTU = 4096`; the STM32 USB firmware accepts 512 (reported as
+  `max_message`). Device -> host messages are fixed-size (<= 64 B).
+- Firmware writes each frame as 64-byte USB packets plus a short or
+  zero-length last packet, so the host's CDC driver passes the bytes on
+  without waiting for more.
+- The host opens the port at 115200 baud (ignored by CDC-ACM), never 1200.
 
 ### CAN framing (PROVISIONAL)
 
@@ -217,11 +256,14 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 2 | bullet-proto |
+| `PROTOCOL_VERSION` | 3 | bullet-proto |
 | `MIN_LINK_MESSAGE` | 64 B | bullet-proto |
 | `MAX_QUEUE_DEPTH` | 127 | bullet-proto |
 | `SENSOR_BATCH_LEN` | 8 (PROVISIONAL) | bullet-proto |
 | CAN `MAX_MESSAGE` | 255 B | bullet-link::can |
+| `SERIAL_MTU` (host side of stream links) | 4096 B | bullet-link::serial |
+| USB `MAX_MESSAGE` (STM32 firmware receive limit) | 512 B | fw/bullet-fw-stm32 |
+| STM32 device tick | 8 MHz on TIM2 (32-bit, wraps every 536.9 s) | fw/bullet-fw-stm32 |
 | `MAX_SENSORS` | 2 (PROVISIONAL) | bullet-fw-core |
 | sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 2 motors, queue 16, 8 pin slots | bullet-sim |
 
@@ -230,4 +272,5 @@ Evaluator limits are in [motion.md](motion.md).
 ## Not yet
 
 EtherCAT is a different abstraction (actuator level, CiA 402 drives); intent
-OPEN. USB link: in progress for the first board (bean blt-afx2).
+OPEN. USB link: implemented for the first board (bean blt-afx2), not yet
+verified on hardware.

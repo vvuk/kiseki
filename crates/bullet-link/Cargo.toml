@@ -11,10 +11,12 @@ license.workspace = true
 default = []
 std = ["dep:thiserror"]
 socketcan = ["std", "dep:socketcan"]
+serial = ["std", "dep:serialport"]
 
 [dependencies]
 thiserror = { workspace = true, optional = true }
 socketcan = { workspace = true, optional = true }
+serialport = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

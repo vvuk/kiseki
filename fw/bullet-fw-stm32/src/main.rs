@@ -2,26 +2,55 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Bullet firmware for STM32 boards: boot scaffold.
+//! Bullet firmware for STM32 boards.
 //!
-//! Brings up the clocks from the board file, logs over defmt/RTT and blinks
-//! the status LED at 1 Hz. USB, the protocol and motion come later.
+//! Brings up the clocks from the board file, a free-running device tick on
+//! TIM2, and the board's USB link as a CDC-ACM serial device carrying the
+//! Bullet stream framing to `bullet-fw-core`. The status LED blinks at 1 Hz
+//! as a liveness sign; defmt logs go over RTT.
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
+mod hal;
+mod usb_link;
+
+use bullet_fw_core::{Config as CoreConfig, Device};
+use bullet_proto::LinkKind;
 use defmt::info;
 use embassy_executor::Spawner;
+use embassy_futures::join::join4;
 use embassy_stm32::gpio::{Level, Output, Speed};
-use embassy_stm32::rcc::{Hse, HseMode, Pll, PllMul, PllPreDiv, PllRDiv, PllSource, Sysclk};
+use embassy_stm32::rcc::{
+    Hse, HseMode, Hsi48Config, Pll, PllMul, PllPreDiv, PllRDiv, PllSource, Sysclk, mux,
+};
 use embassy_stm32::time::Hertz;
+use embassy_stm32::{bind_interrupts, peripherals, usb};
 use embassy_time::Timer;
-use {bullet_fw_core as _, defmt_rtt as _, panic_probe as _};
+use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
+use {defmt_rtt as _, panic_probe as _};
 
 mod board {
     include!(concat!(env!("OUT_DIR"), "/board.rs"));
 }
 
+bind_interrupts!(struct Irqs {
+    USB_UCPD1_2 => usb::InterruptHandler<peripherals::USB>;
+});
+
+/// USB vendor id: pid.codes (0x1209). PLACEHOLDER: together with
+/// [`USB_PID`] this is pid.codes' shared test id, for private testing only;
+/// a real id is tracked by bean blt-pq1s.
+const USB_VID: u16 = 0x1209;
+/// USB product id: pid.codes test PID 0x0001. PLACEHOLDER, see [`USB_VID`].
+const USB_PID: u16 = 0x0001;
+
 /// 64 MHz SYSCLK from the PLL: source / M = 4 MHz, x32 = 128 MHz VCO, / 2.
+///
+/// USB needs 48 MHz within 0.25 %. It comes from HSI48 trimmed by the CRS
+/// against the host's 1 kHz start-of-frame packets (the usual crystal-less
+/// USB setup on the G0): the PLL cannot make 48 MHz with a 64 MHz SYSCLK
+/// from this VCO, and HSI48 + CRS works on boards with or without a crystal.
 fn rcc_config() -> embassy_stm32::rcc::Config {
     let mut rcc = embassy_stm32::rcc::Config::default();
     let source = match board::HSE_HZ {
@@ -43,6 +72,10 @@ fn rcc_config() -> embassy_stm32::rcc::Config {
         divr: Some(PllRDiv::DIV2),
     });
     rcc.sys = Sysclk::PLL1_R;
+    rcc.hsi48 = Some(Hsi48Config {
+        sync_from_usb: true,
+    });
+    rcc.mux.usbsel = mux::Usbsel::HSI48;
     rcc
 }
 
@@ -51,12 +84,14 @@ async fn main(_spawner: Spawner) {
     let mut config = embassy_stm32::Config::default();
     config.rcc = rcc_config();
     let p = embassy_stm32::init(config);
+    let serial = embassy_stm32::uid::uid_hex();
     info!(
-        "bullet-fw-stm32 {} on {} ({}), board hash {=u64:016x}",
+        "bullet-fw-stm32 {} on {} ({}), board hash {=u64:016x}, serial {}",
         env!("CARGO_PKG_VERSION"),
         board::BOARD_ID,
         board::CHIP,
-        board::BOARD_HASH
+        board::BOARD_HASH,
+        serial
     );
     info!(
         "app at {=u32:#010x} (bootloader {}), link {}, clock {} 64 MHz, status LED {}",
@@ -71,19 +106,74 @@ async fn main(_spawner: Spawner) {
         board::STATUS_LED_PIN
     );
 
+    let clock = hal::TickTimer::new(p.TIM2);
+    info!(
+        "device tick {} Hz on TIM2 (timer clock {} Hz)",
+        hal::TICK_HZ,
+        clock.clock_hz()
+    );
+    let mut device: usb_link::BulletDevice = Device::new(
+        hal::BoardHal { clock },
+        CoreConfig {
+            board_hash: board::BOARD_HASH,
+            link: LinkKind::Usb,
+            tick_rate_hz: hal::TICK_HZ,
+            // 20 kHz motion sampling. PROVISIONAL: no motion yet (blt-dram).
+            motion_tick_ticks: hal::TICK_HZ / 20_000,
+            max_segment_order: 3,
+            max_message: usb_link::MAX_MESSAGE as u16,
+        },
+    );
+
+    // USB device: CDC-ACM, strings identify the board; the MCU unique id is
+    // the serial number (what the printer config's `link "usb" serial=`
+    // matches).
+    let (dp, dm) = board::usb_pins!(p);
+    let driver = usb::Driver::new(p.USB, Irqs, dp, dm);
+    let mut usb_config = embassy_usb::Config::new(USB_VID, USB_PID);
+    usb_config.manufacturer = Some("Bullet");
+    usb_config.product = Some("Bullet device");
+    usb_config.serial_number = Some(serial);
+    usb_config.max_power = 100;
+    usb_config.max_packet_size_0 = 64;
+
+    let mut config_descriptor = [0u8; 256];
+    let mut bos_descriptor = [0u8; 256];
+    let mut control_buf = [0u8; 64];
+    let mut state = State::new();
+    let mut builder = embassy_usb::Builder::new(
+        driver,
+        usb_config,
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut [],
+        &mut control_buf,
+    );
+    let class = CdcAcmClass::new(&mut builder, &mut state, usb_link::PACKET as u16);
+    let mut usb = builder.build();
+    let (tx, rx, ctl) = class.split_with_control();
+    let channel = usb_link::TxChannel::new();
+
     let off = if board::STATUS_LED_ACTIVE_LOW {
         Level::High
     } else {
         Level::Low
     };
     let mut led = Output::new(board::status_led_pin!(p), off, Speed::Low);
-    let mut n: u32 = 0;
-    loop {
-        led.toggle();
-        Timer::after_millis(500).await;
-        led.toggle();
-        Timer::after_millis(500).await;
-        n = n.wrapping_add(1);
-        info!("alive {}", n);
-    }
+    let blink = async {
+        loop {
+            led.toggle();
+            Timer::after_millis(500).await;
+            led.toggle();
+            Timer::after_millis(500).await;
+        }
+    };
+
+    join4(
+        usb.run(),
+        usb_link::rx_loop(rx, ctl, &mut device, &channel),
+        usb_link::tx_loop(tx, &channel),
+        blink,
+    )
+    .await;
 }

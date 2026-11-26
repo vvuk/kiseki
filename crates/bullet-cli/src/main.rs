@@ -5,7 +5,7 @@
 //! `bullet-cli` — talk to a Bullet device.
 //!
 //! ```text
-//! bullet-cli [--can IFNAME] [--schema-dir DIR] <command>
+//! bullet-cli [--serial PATH | --can IFNAME] [--schema-dir DIR] <command>
 //!   identify                 identify + schema check
 //!   clock                    estimate clock offset/rate
 //!   stream                   stream a demo move and verify position
@@ -14,9 +14,11 @@
 //!   call <path> <json>       call an endpoint by name using the schema file
 //!   board check <file>       load a board definition file and print a summary
 //! ```
-//! Without `--can`, a simulated device is started in-process on the
-//! in-memory CAN bus. `--can` needs the `socketcan` feature and a running
-//! `bullet-sim --can IFNAME` (or a real device).
+//! Without `--serial` or `--can`, a simulated device is started in-process on
+//! the in-memory CAN bus. `--serial` opens a USB CDC-ACM device (e.g.
+//! `/dev/ttyACM0`) or the pty printed by `bullet-sim --pty`. `--can` needs the
+//! `socketcan` feature and a running `bullet-sim --can IFNAME` (or a real
+//! device).
 #![forbid(unsafe_code)]
 
 use bullet_host::Client;
@@ -35,7 +37,17 @@ where
     let info = c.identify()?;
     let caps = info.caps;
     match cmd.first().map(String::as_str) {
-        Some("identify") | None => println!("{info:#?}"),
+        Some("identify") | None => {
+            println!("{info:#?}");
+            println!(
+                "schema hash {:016x}, board hash {:016x}, link {:?}, max message {} (client uses {})",
+                info.schema_hash,
+                info.board_hash,
+                info.link,
+                caps.max_message,
+                c.max_message()
+            );
+        }
         Some("clock") => {
             let mut m = ClockModel::new(caps.tick_rate_hz);
             for _ in 0..50 {
@@ -142,15 +154,21 @@ fn main() -> Res {
         };
     }
     let mut can = None;
+    let mut serial = None;
     let mut schema_dir = "schema-out".to_string();
     let mut cmd = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--can" => can = it.next(),
+            "--serial" => serial = Some(it.next().ok_or("--serial PATH")?),
             "--schema-dir" => schema_dir = it.next().ok_or("--schema-dir DIR")?,
             _ => cmd.push(a),
         }
+    }
+    if let Some(path) = serial {
+        let link = bullet_link::serial::SerialLink::open(&path)?;
+        return run(&mut Client::new(link), &cmd, &schema_dir);
     }
     match can {
         None => {

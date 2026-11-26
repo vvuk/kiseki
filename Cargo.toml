@@ -26,6 +26,9 @@ serde_json = "1.0.145"
 thiserror = "2.0.17"
 socketcan = { version = "4.0.0", default-features = false }
 proptest = "1.9.0"
+# MPL-2.0 (file-level copyleft; used unmodified as a dependency). No libudev:
+# port enumeration is not needed, the user names the device path.
+serialport = { version = "4.10.1", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

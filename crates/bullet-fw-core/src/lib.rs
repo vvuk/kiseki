@@ -88,6 +88,10 @@ pub trait Outbox {
 /// Static device configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
+    /// Board hash reported at Identify (from the board file at build time).
+    pub board_hash: u64,
+    /// Link this image was built for, reported at Identify.
+    pub link: LinkKind,
     /// Nominal tick rate.
     pub tick_rate_hz: u32,
     /// Device ticks per motion tick.
@@ -293,6 +297,8 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             let info = DeviceInfo {
                 schema_hash: SCHEMA_HASH,
                 protocol_version: PROTOCOL_VERSION,
+                board_hash: self.cfg.board_hash,
+                link: self.cfg.link,
                 caps: self.capabilities(),
             };
             self.reply(out, &hdr, Identify::RESP_KEY, &info);

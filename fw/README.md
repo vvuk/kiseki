@@ -13,7 +13,9 @@ fw/
   .cargo/config.toml     target thumbv6m-none-eabi, probe-rs runner, DEFMT_LOG
   bullet-fw-stm32/       one firmware crate per chip family (Embassy HAL)
     build.rs             board file -> memory.x + board.rs constants
-    src/main.rs
+    src/main.rs          clocks, USB device setup, task wiring
+    src/usb_link.rs      CDC-ACM + stream framing <-> bullet-fw-core Device
+    src/hal.rs           fw-core traits: TIM2 device clock, stubbed pins/steps/sensors
 ```
 
 One crate per **chip family** (`bullet-fw-stm32`, later e.g. `bullet-fw-rp2040`),
@@ -25,11 +27,36 @@ file's `mcu`. HAL-independent logic stays in `crates/bullet-fw-core`.
 
 ## Status
 
-Boot scaffold only: clocks from the board file (HSE 8 MHz -> PLL -> 64 MHz on
-the SKR Mini E3 V3.0), defmt over RTT, `panic-probe`, and a 1 Hz blink of the
-board's status LED. No USB, protocol, steppers yet. The Embassy time driver
-uses TIM3 at a 1 MHz tick (embassy-time `tick-hz-1_000_000`); this is only
-Embassy's timer, not the protocol's device tick, which is a separate decision.
+Talks the Bullet protocol over USB; nothing physical is driven yet.
+**Not yet verified on hardware** (bean blt-afx2).
+
+* Clocks from the board file (HSE 8 MHz -> PLL -> 64 MHz on the SKR Mini E3
+  V3.0). USB's 48 MHz comes from HSI48, trimmed by the CRS against the host's
+  start-of-frame packets (the PLL cannot make 48 MHz alongside a 64 MHz
+  SYSCLK from its 128 MHz VCO, and this works on crystal-less boards too).
+* USB: a standard CDC-ACM serial device (`/dev/ttyACM*` on Linux) on the
+  board file's `link "usb"` pins. Each Bullet datagram is one frame of the
+  stream framing (COBS, zero delimiters, CRC-16; `docs/protocol.md`). The
+  device accepts messages up to 512 bytes (`usb_link::MAX_MESSAGE`, reported
+  as `max_message`). Line-coding and DTR/RTS changes reach
+  `usb_link::on_line_state`, the hook for the 1200-baud reboot (blt-0fv4).
+* USB ids: VID 0x1209 / PID 0x0001, the pid.codes **test** id, a placeholder
+  for private testing only (bean blt-pq1s). Manufacturer "Bullet", product
+  "Bullet device", serial number = the MCU's 96-bit unique id as 24 hex
+  digits (what a printer config's `link "usb" serial="..."` will match).
+* `bullet-fw-core::Device` handles every message: Identify (schema hash,
+  protocol version, board hash, link `Usb`, capabilities), clock, halt,
+  clear-fault, and typed errors for everything else.
+* Device clock: TIM2, 32-bit, free-running at 8 MHz (64 MHz / 8), 125 ns per
+  tick. It wraps every 2^32 / 8 MHz = 536.9 s; the wire carries the raw `u32`
+  and the host extends it, which only needs readings < 268 s apart.
+* Stubs: 0 motors, 0 pins, 0 sensors, so motion, pin and sensor requests get
+  `NoSuchMotor` / `NoSuchPin` / `NoSuchSensor`. Queue depth 2 is reported
+  only because the protocol requires >= 2. Scheduled pin toggles (blt-8ygf),
+  the motion interrupt (blt-dram) and steppers (blt-2twi) replace them.
+* The status LED blinks at 1 Hz (liveness); defmt logs over RTT;
+  `panic-probe`. The Embassy time driver uses TIM3 at 1 MHz
+  (embassy-time `tick-hz-1_000_000`), independent of the device tick.
 
 ## Build
 
@@ -48,7 +75,7 @@ read by `build.rs`:
 | variable | default | meaning |
 |---|---|---|
 | `BULLET_BOARD` | `boards/btt-skr-mini-e3-v3.0.board.kdl` | board file (relative to the repo root) |
-| `BULLET_LINK` | first `link` in the board file | link to build (only reported for now; no link is brought up yet) |
+| `BULLET_LINK` | first `link` in the board file | link to build; only `usb` links are implemented (others fail the build) |
 | `BULLET_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000` |
 | `BULLET_FLASH_KIB` | board file | total flash in KiB |
 | `BULLET_STATUS_PIN` | board's `led` | blink pin, only used when the board has no `led` |
@@ -74,6 +101,10 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/bullet-fw-stm32`. Size:
 ```sh
 arm-none-eabi-size target/thumbv6m-none-eabi/release/bullet-fw-stm32
 ```
+
+As of the USB link (2026-11-26): text 35728, data 80, bss 4352 bytes, so
+about 35 KiB flash and 4.3 KiB static RAM (3.0 KiB of it the main task,
+1 KiB the defmt RTT buffer); the rest of the 144 KiB is stack.
 
 The flash region in the generated `memory.x` is `0x0800_0000 + bootloader
 offset` with length `flash-kib * 1024 - offset`. For the SKR Mini E3 V3.0 that
@@ -105,17 +136,17 @@ does not rely on the bootloader for that.
 What you should see:
 
 * The red **Status** LED (D16, PD8) blinks at 1 Hz: 0.5 s on, 0.5 s off.
-* defmt output in the terminal, like:
+* defmt output in the terminal, like (serial and timestamps differ):
 
   ```
-  0.000000 INFO  bullet-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash 693aa29fb886fe2c
+  0.000000 INFO  bullet-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash 693aa29fb886fe2c, serial 2E0019000F50533135363620
   0.000000 INFO  app at 0x08002000 (bootloader sd-card), link usb, clock HSE -> 64 MHz, status LED PD8
-  1.000000 INFO  alive 1
-  2.000000 INFO  alive 2
+  0.000000 INFO  device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)
+  0.3xxxxx INFO  USB configured
   ```
 
-  The timestamps should advance by 1.000 s per `alive` line; a clearly
-  different rate means the clock setup is wrong. The board hash must match
+  `USB configured` appears once the board is plugged into a host (with a
+  data cable). The board hash must match
   `cargo run -p bullet-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl`
   run from the repository root.
 * A panic prints its message over defmt and probe-rs exits with an error.
@@ -137,6 +168,112 @@ bootloader writes it. Copy `firmware.bin` to the root of a FAT32 micro-SD
 card, put the card in the board with the power off, and power on. The
 bootloader flashes the file and renames it to `FIRMWARE.CUR`
 (UNVERIFIED: the rename is the vendor's documented behaviour, not tested here).
-Then the status LED blinks at 1 Hz. Without a probe there is no log output.
+Then the status LED blinks at 1 Hz. Without a probe there is no log output;
+use the USB check below.
 
 To go back to stock firmware, flash the vendor's `firmware.bin` the same way.
+
+## Talk to the board over USB
+
+Connect the board's micro-USB port to the Linux host (a data cable, not a
+charge-only one). The board can be powered from USB alone for this.
+
+1. Find the serial device:
+
+   ```sh
+   ls -l /dev/serial/by-id/          # usb-Bullet_Bullet_device_<serial>-if00 -> ../../ttyACM0
+   # or: dmesg | tail                # "cdc_acm ...: ttyACM0: USB ACM device"
+   # or: lsusb | grep 1209:0001
+   ```
+
+   Use the `/dev/serial/by-id/...` path; it contains the MCU unique id and
+   does not change when other devices are plugged in.
+
+2. From the repository root, identify the device:
+
+   ```sh
+   cargo run -p bullet-cli -- --serial /dev/serial/by-id/usb-Bullet_Bullet_device_*-if00 identify
+   ```
+
+   Expected (hashes from this tree; your `schema_hash` is whatever the current
+   `bullet-proto` gives, and it must match the host's or identify fails):
+
+   ```
+   DeviceInfo {
+       schema_hash: ...,
+       protocol_version: 3,
+       board_hash: 7582551729511005740,
+       link: Usb,
+       caps: Capabilities {
+           tick_rate_hz: 8000000,
+           motion_tick_ticks: 400,
+           max_segment_order: 3,
+           motors: 0,
+           queue_depth: 2,
+           pins: 0,
+           pin_schedule_depth: 0,
+           sensors: 0,
+           max_message: 512,
+       },
+   }
+   schema hash ..., board hash 693aa29fb886fe2c, link Usb, max message 512 (client uses 512)
+   ```
+
+   `board hash` must equal the one `bullet-cli board check` prints for the
+   board file the image was built from.
+
+3. Clock sync (50 samples, 5 ms apart):
+
+   ```sh
+   cargo run -p bullet-cli -- --serial /dev/ttyACM0 clock
+   ```
+
+   Expected: `rate 8000xxx.x Hz (+N.NN ppm), max residual M ticks`. The rate
+   is within about +-100 ppm of 8 MHz (the 8 MHz crystal's tolerance;
+   +-800 Hz); the residual is a few hundred ticks or less (8 ticks = 1 us;
+   USB full-speed polling adds up to ~1 ms of jitter per round trip, which
+   the RTT filter mostly removes). Report the line in bean blt-wqu8.
+
+4. Call an endpoint by name (needs the schema file for the device's hash):
+
+   ```sh
+   cargo run -p bullet-proto --features std --bin bullet-schema-dump      # writes schema-out/
+   cargo run -p bullet-cli -- --serial /dev/ttyACM0 call bullet/clock
+   cargo run -p bullet-cli -- --serial /dev/ttyACM0 call bullet/pin/toggle '{"pin":0,"tick":0}'
+   ```
+
+   Expected: `{"tick":<number>}` and `{"Err":"NoSuchPin"}` (no pins yet).
+
+Without hardware, the same host path (serial port, stream framing) runs
+against the simulator on a pty:
+
+```sh
+cargo run -p bullet-sim --features serial -- --pty      # prints e.g. /dev/pts/7
+cargo run -p bullet-cli -- --serial /dev/pts/7 identify # in another terminal
+```
+
+### Troubleshooting
+
+* **No `/dev/ttyACM*`, nothing in `dmesg`**: charge-only cable, or the
+  firmware is not running (LED not blinking: check the bootloader offset and
+  that the image was flashed at `0x0800_2000`). With a probe, look for
+  `USB configured` in the defmt log; if it never appears, USB enumeration
+  failed (pins, 48 MHz clock: a panic "USB clock should be 48Mhz" means
+  HSI48 is not selected).
+* **`dmesg` shows "device descriptor read error"**: USB clock or pins wrong,
+  or a marginal cable/hub; try a direct port.
+* **LED does not blink at 1 Hz after an SD-card flash**: the image was linked
+  for another offset (`BULLET_BOOTLOADER`), or the board's chip has a
+  different flash size (see above).
+* **`Permission denied` on `/dev/ttyACM0`**: add yourself to the `dialout`
+  (Debian/Ubuntu) or `uucp` (Arch) group and log in again.
+* **Timeouts right after plugging in**: ModemManager may probe new ACM
+  devices for a few seconds (it sends AT commands; the framing drops them as
+  bad frames). Wait, or stop/mask ModemManager.
+* **`schema hash mismatch`**: the firmware was built from a different
+  `bullet-proto` than the host. Rebuild and reflash the firmware from this
+  tree.
+* **`protocol version mismatch`**: same cause as above.
+* **`clock` rate far from 8 MHz** (e.g. 7.98 or 16 MHz): the timer clock is
+  not 64 MHz; the boot log line `device tick ... (timer clock ... Hz)` shows
+  what TIM2 runs from.

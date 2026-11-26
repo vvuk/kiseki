@@ -10,12 +10,14 @@ license.workspace = true
 [features]
 default = []
 socketcan = ["bullet-link/socketcan"]
+serial = ["bullet-link/serial", "dep:serialport"]
 
 [dependencies]
 bullet-fw-core.workspace = true
 bullet-proto = { workspace = true, features = ["std"] }
 bullet-link = { workspace = true, features = ["std"] }
 thiserror.workspace = true
+serialport = { workspace = true, optional = true }
 
 [[bin]]
 name = "bullet-sim"

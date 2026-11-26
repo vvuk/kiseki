@@ -7,7 +7,7 @@
 //! The board file is `BULLET_BOARD` (a path, relative paths are taken from
 //! the repository root), defaulting to the SKR Mini E3 V3.0.
 
-use bullet_board::model::Bootloader;
+use bullet_board::model::{Bootloader, LinkKind};
 use bullet_board::{Board, DeviceChoices};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -206,6 +206,20 @@ fn main() {
         rs,
         "/// Bootloader kind.\npub const BOOTLOADER: &str = {boot:?};"
     );
+    // Link pins. Only USB is brought up so far; other links fail the build
+    // here rather than producing an image that cannot talk.
+    match &device.link.kind {
+        LinkKind::Usb { dp, dm } => {
+            let _ = writeln!(
+                rs,
+                "/// Takes the USB D+ and D- pins out of the peripherals.\nmacro_rules! usb_pins {{ ($p:ident) => {{ ($p.{dp}, $p.{dm}) }}; }}\npub(crate) use usb_pins;"
+            );
+        }
+        LinkKind::Can { .. } | LinkKind::Uart(_) => fail(format!(
+            "link \"{}\" of board {}: only USB links are implemented in bullet-fw-stm32 so far",
+            device.link.name, board.id
+        )),
+    }
     let _ = writeln!(
         rs,
         "/// Status LED source ({led_note}).\npub const STATUS_LED_ACTIVE_LOW: bool = {led_active_low};"
