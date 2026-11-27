@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-26T19:09:17Z
-updated_at: 2026-11-26T23:54:59Z
+updated_at: 2026-11-27T00:12:55Z
 parent: blt-ekw6
 ---
 
@@ -22,4 +22,22 @@ required time from ENN active to accepting STEP is **to be checked against
 the datasheet** (not cited here). Whether ENN is pulled up while the MCU pins
 are hi-Z (reset, bootloader) is unverified. Hardware checks:
 docs/hardware-test-queue.md #20, #26.
-- [ ] hardware check: see docs/hardware-test-queue.md #20, #26
+- [x] Explicit enable endpoint, stream start refused on a released motor
+- [ ] hardware check: see docs/hardware-test-queue.md #20, #26, #31
+
+## Summary of Changes (2026-11-26, in progress until the hardware checks)
+
+- Protocol 7: `bullet/motor/enable` (`MotorEnable` -> `EnableAck { since, enabled }`
+  / `EnableError::{NoSuchMotor, Busy, Faulted}`), `PositionReport::enabled`,
+  `EnqueueError::MotorDisabled`.
+- Drivers start released; the device never enables on its own. Halt and
+  StopMotion faults keep drivers enabled (Z must not drop); Shutdown releases
+  all. Release of a busy motor is refused.
+- Enable timing: host-side. The datasheet states no ENN-to-STEP time; the
+  host waits `tmc2209::ENABLE_SETTLE` = 130 ms (StealthChop AT#1 figure,
+  Rev. 1.08 p. 38) after `EnableAck::since`. To be measured (#26).
+- Firmware: enables follow `StepOutput::set_enabled`; the old
+  'enabled while a stream exists' rule (`motion::update_enables`) is gone.
+- Idle release policy: OPEN, separate bean.
+
+Hardware check: see docs/hardware-test-queue.md #20, #26, #31.

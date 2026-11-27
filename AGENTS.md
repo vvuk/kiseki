@@ -29,9 +29,9 @@ config, extensions and API are design only.
 | `crates/bullet-proto` | no_std wire types = the schema; endpoints/topics, `SCHEMA_HASH`, codec; `bullet-schema-dump` bin |
 | `crates/bullet-motion-eval` | no_std canonical integer segment evaluator shared by host and device |
 | `crates/bullet-link` | `Link` trait, CAN framing codec, stream framing codec (COBS + CRC, for USB CDC-ACM/UART), in-memory links, SocketCAN I/O, serial/pty `SerialLink` |
-| `crates/bullet-fw-core` | no_std, no alloc, HAL-independent device logic |
-| `crates/bullet-sim` | fw-core on a thread with a drifting simulated clock; `bullet-sim` bin |
-| `crates/bullet-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls |
+| `crates/bullet-fw-core` | no_std, no alloc, HAL-independent device logic; TMC UART datagram codec (`tmc_uart`) |
+| `crates/bullet-sim` | fw-core on a thread with a drifting simulated clock, simulated TMC2209 register files (fault injection); `bullet-sim` bin |
+| `crates/bullet-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
 | `crates/bullet-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
 | `crates/bullet-cli` | `bullet-cli` debug tool (simulated device in-process by default) |
 | `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, one crate per chip family (`fw/bullet-fw-stm32`); boards differ only by data from the board file, read via `bullet-board` in `build.rs`; `fw/README.md` |
@@ -52,6 +52,7 @@ config, extensions and API are design only.
 | `docs/config.md` | printer config and macros (DESIGN, NOT IMPLEMENTED) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
 | `docs/prior-art.md` | Prunt and printhor compared with Bullet: approaches, licensing limits, ideas, references |
+| `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
 | `docs/katapult-interface.md` | Katapult bootloader interface facts (entry request, app offset, USB ids, flashtool) and their sources |

@@ -142,6 +142,17 @@ A `bullet-board` crate (std; used from `build.rs`, not linked into firmware) rea
 5. **Bus init** for the declared buses, such as the single-wire USART for the TMC
    drivers. The build fails if the chip database says a pin cannot serve that
    peripheral function.
+   Implemented (STM32 firmware, PROPOSED): steppers whose `driver` is
+   `"tmc2209"` with `uart-bus "<bus>" address=N` report `DriverInfo {
+   Tmc2209, N }` (`bullet/driver/info`) and get the driver register bus. All
+   of them must share one `uart-bus`, which must have both `tx` and `rx` and
+   `mode "single-wire-resistor"`: TX joins the driver line through a
+   resistor, RX taps it directly, so the USART runs full duplex and the MCU
+   receives its own bytes (TMC2209 datasheet figure 4.1, see
+   [tmc2209.md](tmc2209.md)). `"single-wire"` (one pin, half-duplex) and
+   several driver buses are refused at build time until implemented. The
+   host takes `sense-ohm` from the board file. Pin validity is left to the
+   HAL's type checks (the chip database does not exist yet).
 6. **A resource table** (`static RESOURCES: [Resource; N]`) of resource index, kind,
    pins and fixed facts (active level, sense resistor, TMC address), plus a hash of
    the board file. The device reports the hash in `identify`, and the host refuses

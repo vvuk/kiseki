@@ -26,7 +26,7 @@ DEV=$(ls /dev/serial/by-id/usb-Bullet_Bullet_device_*-if00)
 
 Equipment: debug probe (SWD), logic analyser (>= 24 MS/s, 3.3 V logic),
 micro-USB data cable. A scope is optional. A motor and 12/24 V supply only for
-test 15.
+tests 15 and 27-31 (motor supply only, no motor, for 27, 29, 30).
 
 The defmt log (`cargo run --release` in `fw/`, or `probe-rs attach ...`) is
 needed for tests 1, 9 and 13. Without a probe, skip the log checks.
@@ -200,9 +200,11 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   stream.
 - **Expected:**
   - `stream` prints `streamed 201 segments, N checks, final position P (bit-exact)`.
-  - ENABLE (active low) goes low right after the start request and back high
-    when the stream ends (energised only while a stream exists, bean
-    blt-p0ew).
+  - ENABLE (active low) goes low when `stream` enables motor 0
+    (`bullet/motor/enable`, protocol 7), about 130 ms (`ENABLE_SETTLE`)
+    before the first STEP, and **stays low** after the stream ends (explicit
+    enable; release it with `$CLI --serial $DEV motor disable 0`, then it
+    goes high).
   - Rising STEP edges = whole-step change of the position (P / 2^55 rounded
     towards the start, about 3 750 for this demo).
   - STEP high >= 250 ns and low >= 250 ns (expect 250..375 ns each); no more
@@ -232,8 +234,11 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   (If `call` rejects the JSON, check the field names in `schema-out/`.)
 - **Expected:** the start call returns `Ok`; `clear-fault` prints
   `cleared Fault { source: Motor(3), code: Late, severity: StopMotion, ..., detail: 9 }`.
-  On the analyser: exactly one burst of 9 pulses, then nothing; E ENABLE
-  (PD1) released.
+  On the analyser: exactly one burst of 9 pulses, then nothing. Since
+  protocol 7 the start needs `$CLI --serial $DEV motor enable 3` first
+  (otherwise it returns `Err(MotorDisabled)`); E ENABLE (PD1) stays active
+  after the `StopMotion` fault (faults keep holding torque) until
+  `motor disable 3`.
 - **Negative case:** repeat with `"d1":-4718592` (after `clear-fault`).
   Expected the same fault with `detail: 9` (magnitude, not `4294967287`),
   one burst of 9 pulses with E DIR (PB4) changed at least 250 ns before the
@@ -246,12 +251,12 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   switch; carriage away from the end stops (the demo moves ~3 750 microsteps
   forward, a few mm at the default microstepping).
 - **Do:** `$CLI --serial $DEV stream`.
-- **Expected:** the X motor turns briefly in one direction and holds no torque
-  afterwards; `stream` reports bit-exact. **May fail before TMC2209 UART
-  setup exists** (bean blt-7gto): VREF is not connected on this board, so
-  without UART configuration the driver current may be near zero. A silent,
-  non-moving motor with correct STEP pulses in test 13 points at that, not at
-  step generation.
+- **Expected:** superseded by test 31, which configures the driver first. Run
+  31 instead. If this one is run without `driver setup` the driver works on
+  power-up defaults with `GCONF.I_scale_analog = 1` and VREF unconnected, so
+  the current is undefined (possibly near zero): a silent motor with correct
+  STEP pulses in test 13 points at that, not at step generation. After the
+  stream the motor **holds torque** (it stays enabled).
 
 ## 16. 1200-baud touch lands in Katapult
 
@@ -410,10 +415,138 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 
 - [ ] **Closes:** blt-p0ew (enable timing note).
 - **Equipment:** logic analyser on X ENABLE PB14 and X STEP PB13.
-- **Do:** test 13's capture: measure from ENABLE falling to the first STEP
-  rising edge.
-- **Expected:** the firmware inserts **no** enable-to-first-step delay; the
-  gap is whatever lead time the host leaves between the start request and the
-  stream's start tick (tens of ms for `bullet-cli stream`). The TMC2209's
-  required time from ENN active to accepting steps is **to be checked against
-  the datasheet** (bean blt-p0ew); record the measured gap.
+- **Do:** after test 30 (driver configured, motor supply on, motor
+  connected), capture ENABLE, STEP and, if available, a current probe on one
+  X coil. Run `$CLI --serial $DEV motor disable 0`, then
+  `$CLI --serial $DEV move 0 1600 2` (enables, sleeps `ENABLE_SETTLE` =
+  130 ms, then starts 50 ms ahead). Then measure the minimum the driver
+  needs: build a host-side experiment by hand with
+  `motor enable 0` followed immediately by `call bullet/motion/start` with a
+  start tick 1, 5, 20 ms after the `EnableAck.since` tick, in StealthChop and
+  in SpreadCycle (`driver setup 0 ... --spreadcycle`).
+- **Observe:** ENABLE falling to first STEP rising; whether the first steps
+  are lost (position check still passes on the host side: it only checks
+  pulses; watch the motor or count with an encoder/marker); coil current
+  ramp after ENABLE.
+- **Expected:** the gap from `move` is >= 180 ms. The datasheet states no
+  ENN-to-STEP time; the only related figure is StealthChop's standstill
+  tuning AT#1 (<= 130 ms at standstill with run current, datasheet Rev. 1.08
+  section 6.1, p. 38), which is what `ENABLE_SETTLE` uses. Record the
+  shortest gap at which no step is lost, per chopper mode, in bean blt-p0ew;
+  shorten `bullet_host::tmc2209::ENABLE_SETTLE` if the data allow
+  (decision "enable settle is host-side", docs/decisions.md).
+
+## 27. Driver bus: echo, IOIN and VERSION of all four TMC2209s
+
+- [ ] **Closes:** blt-7gto ("Hardware check: read back IFCNT/GSTAT").
+- **Equipment:** 12/24 V motor supply on (the TMC2209 logic runs from it,
+  see test 28). No motor needed. Optional: logic analyser on PC10 (TX4) and
+  PC11 (RX4) to confirm the baud rate and back-to-back bytes.
+- **Do:**
+
+  ```sh
+  for m in 0 1 2 3; do $CLI --serial $DEV driver info $m; $CLI --serial $DEV driver read $m ioin; done
+  ```
+
+- **Expected:** `driver info` prints `Tmc2209 at address 0, 2, 1, 3` for
+  motors 0..3 (X, Y, Z, E; board file `uart-bus "TMC" address=`). Each
+  `ioin` read prints a value whose top byte is `0x21` (VERSION, datasheet
+  p. 25), bit 0 (ENN) = 1 while disabled. On the analyser: 115200 baud 8N1,
+  the 4-byte request and the 8-byte reply on the same line, the reply
+  starting 8 bit times (default SENDDELAY) after the request on the first
+  read; after `driver setup` (test 30) 24 bit times. Record any `BadEcho`,
+  `BadCrc` or `NoReply` with the motor number.
+
+## 28. Driver bus with motor supply (VM) absent: USB power only
+
+- [ ] **Closes:** blt-7gto (bench behaviour without VM).
+- **Equipment:** USB only, **no 12/24 V**.
+- **Do:** `$CLI --serial $DEV driver read 0 ioin`, `driver setup 0 --current 0.5`,
+  `motor enable 0`, `motor disable 0`.
+- **Expected:** `driver read` fails with `driver register access failed:
+  NoReply` (not `BadEcho`: the MCU's own bytes still echo through the
+  resistors, so the echo check passes and the bus wiring is shown fine). The
+  datasheet says VCC_IO "does not supply IC logic part" (p. 10); the logic is
+  fed from the internal 5 V regulator off VS. `driver setup` fails the same
+  way at its first read. `motor enable` / `disable` succeed (they only drive
+  ENN). Record if instead the line is held low (echo fails: `BadEcho`), which
+  would mean an unpowered TMC2209 clamps PDN_UART. Then switch VM on and
+  repeat test 27 without a reset: expect it to work and test 30's
+  `was reset true` (GSTAT.reset after power-up).
+
+## 29. IFCNT increments on every accepted write
+
+- [ ] **Closes:** blt-7gto (IFCNT check).
+- **Equipment:** motor supply on.
+- **Do:**
+
+  ```sh
+  $CLI --serial $DEV driver read 0 ifcnt
+  $CLI --serial $DEV driver write 0 gconf 0x1c0
+  $CLI --serial $DEV driver write 0 gconf 0x1c0
+  $CLI --serial $DEV driver read 0 ifcnt
+  $CLI --serial $DEV driver read 1 ifcnt
+  ```
+
+- **Expected:** each `driver write` prints `IFCNT now N` with N one higher
+  than the previous; the final read of motor 0 is the first value + 2
+  (mod 256), motor 1's counter is unchanged by motor 0's writes. A write that
+  fails with `write of register 0x00 not counted` is a lost datagram: record
+  it.
+
+## 30. Set current and microsteps, read back, check status
+
+- [ ] **Closes:** blt-7gto (configuration), current formula check.
+- **Equipment:** motor supply on; X motor connected; optional clamp meter
+  or bench supply current reading.
+- **Do:**
+
+  ```sh
+  $CLI --serial $DEV driver setup 0 --current 0.6 --microsteps 16
+  $CLI --serial $DEV driver read 0 gconf
+  $CLI --serial $DEV driver read 0 chopconf
+  $CLI --serial $DEV motor enable 0
+  sleep 1
+  $CLI --serial $DEV driver status 0
+  $CLI --serial $DEV driver read 0 ioin
+  ```
+
+- **Expected:** `driver setup` prints `run 0.581 A, hold 0.275 A rms (sense
+  0.11 ohm), 16 microsteps (interpolated), StealthChop; GCONF 0x000001c0
+  CHOPCONF 0x14030045 IHOLD_IRUN 0x00081208; IFCNT N; was reset true`
+  (vsense 1, IRUN 18, IHOLD 8; the current is rounded down) and N = previous
+  IFCNT + 6; `gconf` and `chopconf` read back the same values. After enable:
+  `status ok`, `stealth true`, `standstill true`, `CS_ACTUAL` 8 (IHOLD) once
+  TPOWERDOWN (20 x 2^18 clocks, about 0.44 s) has expired, 18 (IRUN)
+  before; `ioin` bit 0 = 0 (ENN low). The motor holds (hard to turn by
+  hand). Repeat with `--current 1.2` (expect `run 1.160 A`, CHOPCONF
+  0x14010045 = vsense 0, IHOLD_IRUN 0x00081409) and with `--spreadcycle`
+  (GCONF 0x000001c4, CHOPCONF 0x14030005, `stealth false`). If measuring
+  supply current, record it against the computed RMS. Note: `IHOLD_IRUN` is
+  write-only (datasheet p. 28); only IFCNT and CS_ACTUAL confirm it.
+
+## 31. Enable and move X slowly
+
+- [ ] **Closes:** blt-2twi ("Stream a move on the Ender 3; position check
+  passes"), blt-p0ew (explicit enable), test 15.
+- **Equipment:** X motor connected, 12/24 V supply, hand near the power
+  switch; carriage in the middle of the X axis (the move is 1/4 to 1 turn).
+- **Do:**
+
+  ```sh
+  $CLI --serial $DEV driver setup 0 --current 0.6 --microsteps 16
+  $CLI --serial $DEV move 0 800 2       # 800 microsteps = 50 full steps = 1/4 turn, 2 s
+  $CLI --serial $DEV move 0 -800 2      # back
+  $CLI --serial $DEV move 0 3200 4      # one turn (200-step motor), 4 s
+  $CLI --serial $DEV driver status 0
+  $CLI --serial $DEV motor disable 0
+  ```
+
+- **Expected:** each `move` prints `moved ~N microsteps ... (bit-exact)`; the
+  carriage moves smoothly and quietly (StealthChop): with a GT2 20-tooth
+  pulley (40 mm per turn; check the Ender 3's) 1/4 turn is 10 mm and one
+  turn 40 mm, and comes back to the start after the second move; it
+  holds torque between moves; `status ok` after; after `motor disable` the
+  carriage can be pushed by hand. Record direction (positive microsteps =
+  DIR active) for the printer config.
+

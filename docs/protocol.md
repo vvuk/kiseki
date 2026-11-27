@@ -1,4 +1,4 @@
-# Wire protocol (version 6, as implemented)
+# Wire protocol (version 7, as implemented)
 
 Source of truth is the code; this doc explains it and records why.
 
@@ -11,6 +11,7 @@ Source of truth is the code; this doc explains it and records why.
 | device side | `crates/bullet-fw-core/src/lib.rs` |
 | host client, streamer, clock | `crates/bullet-host/src/{lib,motion,clock}.rs` |
 | triggered stops: device / host relay and move | `crates/bullet-fw-core/src/{lib,groups}.rs` / `crates/bullet-host/src/{relay,trigger}.rs` |
+| motor enable, driver register bus: device / TMC2209 codec / host | `crates/bullet-fw-core/src/lib.rs` / `crates/bullet-fw-core/src/tmc_uart.rs` / `crates/bullet-host/src/tmc2209.rs` |
 | dynamic (JSON) calls | `crates/bullet-host/src/dynamic.rs` |
 | end-to-end tests | `crates/bullet-host/tests/e2e.rs`, `tests/triggered.rs` |
 
@@ -41,7 +42,7 @@ Source of truth is the code; this doc explains it and records why.
 - `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and every (path, key) in
   `ALL_KEYS` order. Keys are derived from path and type schema, so any type
   change changes the hash.
-- `PROTOCOL_VERSION = 6`: bumped for semantic changes the hash cannot see
+- `PROTOCOL_VERSION = 7`: bumped for semantic changes the hash cannot see
   (and with wire changes; 2 removed `Capabilities::tier`, 3 added
   `DeviceInfo::board_hash` and `DeviceInfo::link`, 4 added stop groups and
   triggers, `Capabilities::{inputs, groups}`, `EnqueueError::GroupStopped`,
@@ -51,8 +52,11 @@ Source of truth is the code; this doc explains it and records why.
   `group/join` to `group/member` (1-byte key collision), and changed
   semantics: a fired trigger repeats `Triggered` instead of alive, disarm
   while moving stops; 6 added `GroupError::{AlreadyJoined, AlreadyArmed}`
-  and `bullet/group/list` -> `GroupList`). Schema hash of version 6:
-  `0xe238eadeee54b620`.
+  and `bullet/group/list` -> `GroupList`; 7 added `bullet/motor/enable`,
+  `bullet/driver/info`, `bullet/driver/reg`, `PositionReport::enabled`,
+  `EnqueueError::MotorDisabled`, and changed semantics: drivers are
+  enabled only on request, no longer while a stream exists). Schema hash
+  of version 7: `0xb2f452a5b030a9e3` (version 6 was `0xe238eadeee54b620`).
 - At `Identify` the host rejects a hash mismatch (`HostError::SchemaMismatch`)
   or version mismatch. Small chips do not store the schema; the host looks up
   `schema-out/bullet-schema-<hash>.json` (written by `bullet-schema-dump`) for
@@ -77,6 +81,9 @@ Source of truth is the code; this doc explains it and records why.
 | `bullet/trigger/arm` | `TriggerArm { group: GroupRef, condition: TriggerCondition, alive_ticks }` | `Result<ArmAck { tick }, GroupError>` |
 | `bullet/group/list` | `()` | `GroupList { armings: [Option<GroupRef>; 4] }` |
 | `bullet/group/disarm` | `GroupRef { group, seq }` | `DisarmAck { triggered: Option<Tick>, stopped: Option<(Tick, StopCause)> }` |
+| `bullet/motor/enable` | `MotorEnable { motor, enable }` | `Result<EnableAck { since: Tick, enabled }, EnableError>` |
+| `bullet/driver/info` | `u8` (motor) | `Result<DriverInfo { kind: DriverKind, address }, DriverError>` |
+| `bullet/driver/reg` | `DriverReg { motor, reg, write: Option<u32> }` | `Result<u32, DriverError>` (value read, or value written) |
 
 Topics, device -> host: `bullet/fault` (`Fault`), `bullet/motion/credit`
 (`Credit`), `bullet/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
@@ -101,6 +108,53 @@ image was built for. The host will compare both with the printer config
 `inputs` (digital trigger inputs), `groups` (stop-group slots),
 `max_message`. There is no capability tier (dropped, see
 [decisions.md](decisions.md)); what a device can do is these counts.
+
+## Motor enable (protocol 7, PROPOSED)
+
+- Every driver starts **released** (ENABLE inactive from the first GPIO
+  init); the device never energises one on its own.
+- `bullet/motor/enable` sets the state; repeating a request is a no-op and
+  returns the tick of the last change (`EnableAck::since`).
+- `StartStream` on a released motor: `EnqueueError::MotorDisabled`. The
+  enable state does not change with streams.
+- Release while a stream runs or is queued: `EnableError::Busy` (would lose
+  steps). Enable while a fault is latched: `EnableError::Faulted`; release
+  is always allowed.
+- Halt and `StopMotion` faults **keep** drivers enabled (an axis that drops
+  when released, such as Z on a lead screw, keeps holding). A `Shutdown`
+  fault releases every driver (none is raised today). Panic and the
+  bootloader reboot release all (firmware, unchanged).
+- `PositionReport::enabled` reports the state.
+- Enable-to-first-step delay is **host-side**: the host starts the first
+  segment at least the driver's settle time after `EnableAck::since`
+  (`bullet_host::tmc2209::ENABLE_SETTLE`, 130 ms, from the StealthChop AT#1
+  figure; the datasheet states no ENN-to-STEP time; TO BE MEASURED,
+  hardware test 26). The device does not enforce it.
+- Policy for idle release (motors energised forever if the host dies) is
+  OPEN (blt-pqc3).
+
+## Driver register bus (protocol 7, PROPOSED)
+
+The device exposes a chip-agnostic register bus per motor; the host decides
+which registers and values ([tmc2209.md](tmc2209.md)).
+
+- `bullet/driver/info` (motor) -> `DriverInfo { kind, address }`;
+  `NoBus` for a plain STEP/DIR driver. Kinds: `Tmc2209`. From the board
+  file (`driver "tmc2209" { uart-bus "TMC" address=N }`).
+- `bullet/driver/reg` reads (`write: None`) or writes one register. The
+  device runs one transaction at a time; a second request while one is in
+  progress gets `Busy` at once. The reply to an accepted request comes when
+  the bus transaction finishes (milliseconds; inside the host's request
+  timeout), carrying the request's sequence number.
+- Errors: `NoSuchMotor`, `NoBus`, `BadRegister` (> 0x7F for a TMC2209),
+  `Busy`, `NoReply`, `BadCrc`, `BadReply`, `BadEcho`, `Bus`. A write's `Ok`
+  only means the datagram went out; the host confirms with the chip's write
+  counter (IFCNT).
+- The device does not restrict register writes while a motor moves; the
+  host must not change microstepping mid-stream (it would break the
+  position mirror).
+- fw-core: `Device::take_driver_job` / `finish_driver_job`; board code runs
+  the bus outside the device lock.
 
 ## Time
 
@@ -298,7 +352,10 @@ wire_size_realistic -- --nocapture` prints them (re-verified 2026-11-25):
 case incl. the 3-byte header (unit test `group_messages_are_small`):
 `group/stop`, `group/alive`, `trigger/alive` 5 B (one CAN frame);
 `trigger/fired` 10 B; `group/ended` 11 B; `group/member` 11 B;
-`trigger/arm` 18 B; `DisarmAck` 16 B. Device state measured on the
+`trigger/arm` 18 B; `DisarmAck` 16 B. Driver and enable messages (unit
+test `driver_messages_are_small`): `driver/reg` write 11 B, read 6 B, reply
+9 B (`Ok(u32::MAX)`) or 5 B (error); `motor/enable` 5 B, reply 10 B;
+`driver/info` reply 6 B; all at most two classic CAN frames. Device state measured on the
 host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 (bean blt-32c6).
 
@@ -306,7 +363,7 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 6 | bullet-proto |
+| `PROTOCOL_VERSION` | 7 | bullet-proto |
 | `MIN_LINK_MESSAGE` | 64 B | bullet-proto |
 | `MAX_QUEUE_DEPTH` | 127 | bullet-proto |
 | `SENSOR_BATCH_LEN` | 8 (PROVISIONAL) | bullet-proto |
@@ -316,8 +373,10 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 | STM32 device tick | 8 MHz on TIM2 (32-bit, wraps every 536.9 s) | fw/bullet-fw-stm32 |
 | `MAX_SENSORS` | 2 (PROVISIONAL) | bullet-fw-core |
 | `MAX_GROUPS` (stop-group slots per device) | 2 (PROVISIONAL) | bullet-fw-core |
+| TMC2209 bus baud (STM32 firmware) | 115200 (PROPOSED) | fw/bullet-fw-stm32 `driver_bus::BAUD` |
+| `ENABLE_SETTLE` (host) | 130 ms (PROPOSED, to be measured) | bullet-host::tmc2209 |
 | keepalive defaults (host) | 10 ms interval, 50 ms timeout (PROPOSED) | bullet-host::trigger |
-| sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 3 motors, 2 inputs, queue 16, 8 pin slots | bullet-sim |
+| sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 3 motors (each a simulated TMC2209 at address = motor), 2 inputs, queue 16, 8 pin slots | bullet-sim |
 
 Evaluator limits are in [motion.md](motion.md).
 

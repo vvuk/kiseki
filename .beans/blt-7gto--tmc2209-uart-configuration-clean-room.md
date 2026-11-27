@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-26T19:09:17Z
-updated_at: 2026-11-26T23:54:59Z
+updated_at: 2026-11-27T00:12:55Z
 parent: blt-ekw6
 ---
 
@@ -13,7 +13,30 @@ The SKR Mini E3 V3.0 has four soldered TMC2209s on one single-wire UART (USART4,
 
 Must be written clean-room from the Trinamic TMC2209 datasheet only (datagram format, CRC8, registers GCONF/IHOLD_IRUN/CHOPCONF). No Klipper/Marlin/TMCStepper code.
 
-- [ ] Datagram codec + CRC in a host-testable no_std crate
-- [ ] Single-wire half-duplex USART driver on the G0
-- [ ] Minimal config at boot or on host request (needs a protocol concept)
-- [ ] Hardware check: read back IFCNT/GSTAT on the board
+- [x] Datagram codec + CRC in a host-testable no_std crate
+- [x] Single-wire half-duplex USART driver on the G0
+- [x] Minimal config at boot or on host request (needs a protocol concept)
+- [ ] Hardware check: see docs/hardware-test-queue.md #27, #28, #29, #30
+
+## Summary of Changes (2026-11-26, in progress until the hardware checks)
+
+Datasheet: TMC2209 Rev. 1.08; facts with pages in docs/tmc2209.md.
+
+- Split (PROPOSED): the device exposes a generic per-motor driver register
+  bus (protocol 7: `bullet/driver/info`, `bullet/driver/reg`); the host
+  (`bullet_host::tmc2209`) computes and verifies the registers.
+- `bullet_fw_core::tmc_uart`: no_std datagram codec (write, read request,
+  reply validation, CRC8 per datasheet 4.2, echo check, timeouts); tested
+  against an independent serial-formula CRC.
+- fw-core: one driver job at a time (`take_driver_job` / `finish_driver_job`),
+  `StepOutput::driver` default method.
+- Firmware: `driver_bus.rs`, USART4 full duplex 115200 8N1, own-byte echo
+  check, 12 bit times recovery idle, run outside the device lock; board
+  build generates driver addresses and the USART binding (`cfg(driver_bus)`).
+- Sim: TMC2209 register files with faults (unpowered, no reply, bad CRC,
+  wrong address, bad echo, dropped writes).
+- Host: current/vsense/CS from the datasheet formula (worked examples),
+  microsteps, interpolation, StealthChop/SpreadCycle; apply with IFCNT,
+  read-back and GSTAT/DRV_STATUS checks; bullet-cli `driver info|read|write|status|setup`.
+
+Hardware check: see docs/hardware-test-queue.md #27, #28, #29, #30, #31.

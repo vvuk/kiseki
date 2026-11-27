@@ -16,7 +16,8 @@ fw/
     src/main.rs          clocks, pins, USB device setup, task wiring
     src/motion.rs        shared Device (critical-section mutex), SysTick motion tick
     src/usb_link.rs      CDC-ACM + stream framing <-> bullet-fw-core Device
-    src/hal.rs           fw-core traits: TIM2 clock, step/dir/enable, output pins
+    src/hal.rs           fw-core traits: TIM2 clock, step/dir/enable, output pins, driver info
+    src/driver_bus.rs    TMC2209 single-wire UART (USART4 on the SKR), outside the device lock
     src/boot.rs          reboot into Katapult (1200-baud touch)
   bullet-fw-support/     host-testable: step timing, 1200-baud touch rule (no_std), board -> resource
                          tables (feature `build`, used by build.rs)
@@ -75,10 +76,19 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   DIR setup). **At most 8 steps per motor per tick = 160 000 steps/s per
   motor**; a larger burst is emitted in full (position stays right) and then
   raises a `Late` / `StopMotion` fault on that motor (detail = step count).
-* ENABLE: active while the motor has a stream (running or queued), released
-  at stream end, halt or fault. The protocol has no enable concept yet (bean
-  blt-p0ew): no holding torque between moves, and the host must leave some
-  lead time before a stream's start tick.
+* ENABLE: every driver starts released (pins inactive from init); only
+  `bullet/motor/enable` energises one (fw-core calls
+  `StepOutput::set_enabled`). Halt and `StopMotion` faults keep the drivers
+  enabled; a stream start on a released motor is refused (`MotorDisabled`).
+  Panic and the Katapult reboot release all, as before.
+* Driver register bus (`bullet/driver/reg`, `driver_bus.rs`): built when the
+  board file has TMC2209s on a `uart-bus` (`cfg(driver_bus)`). SKR: USART4,
+  TX PC10 / RX PC11, full duplex at 115200 baud; the MCU reads back its own
+  bytes (the line is shared through resistors) and checks them, then the
+  reply. One transaction at a time in an Embassy task: the job is taken and
+  finished under the device lock, the UART I/O runs without it. Datagram
+  codec: `bullet_fw_core::tmc_uart`. Facts and citations: `docs/tmc2209.md`.
+  The drivers answer only with motor power (VM) on.
 * Pins (`bullet/pin/toggle`): the board's `led`s (SKR: pin 0 = STATUS, PD8),
   then spare header pins named at build time with
   `BULLET_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used on-board; not
@@ -103,11 +113,13 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   over defmt and executes `udf` (probe-rs reports it). No reset, no
   watchdog. `--features panic-test` builds an image that panics 0.1 s after
   a driver is enabled (hardware test #22 only).
-* There is no enable-to-first-step delay in the firmware: the host's lead
-  time before a stream's start tick is the only gap (bean blt-p0ew).
-* Sensors: none yet (`NoSuchSensor`). TMC2209 UART configuration is not done
-  (bean blt-7gto); with VREF unconnected on the SKR the drivers may need it
-  before a motor moves properly.
+* There is no enable-to-first-step delay in the firmware: the host waits
+  its settle time (`bullet_host::tmc2209::ENABLE_SETTLE`) after the enable
+  before the first step (hardware test 26).
+* Sensors: none yet (`NoSuchSensor`). The TMC2209s must be configured by the
+  host (`bullet-cli driver setup <motor> --current A`) before a motor moves
+  properly: VREF is unconnected on the SKR, so the power-up default current
+  is undefined.
 * The status LED blinks at 1 Hz (liveness) until the host toggles pin 0;
   from then on the host owns it. Every 10 s the log reports the longest
   motion tick (`motion tick max cost N device ticks (period 400)`). defmt
@@ -159,9 +171,10 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/bullet-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/bullet-fw-stm32
 ```
 
-As of inputs and power-output holding (2026-11-26): text 54292, data 6040,
-bss 10124 bytes (`arm-none-eabi-size`), so about 59 KiB flash (text + data)
-and 16 KiB static RAM; the rest of the 144 KiB is stack. The 6 KiB `.data` is
+As of the TMC2209 driver bus and explicit enables (2026-11-26): text 61520,
+data 6168, bss 10536 bytes (`arm-none-eabi-size`), so about 66 KiB flash
+(text + data) and 16.3 KiB static RAM; the rest of the 144 KiB is stack.
+Before (inputs and power-output holding): text 54292, data 6040, bss 10124. The 6 KiB `.data` is
 the device static (`motion::DEVICE`, initialised as `None`, which is not
 all-zero, so it is copied from flash); the device itself is mostly the four
 32-slot segment queues. Previously (USB link only): text 35728, data 80,
