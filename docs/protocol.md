@@ -114,7 +114,7 @@ Source of truth is the code; this doc explains it and records why.
 | `kiseki/driver/info` | `u8` (motor) | `Result<DriverInfo { kind: DriverKind, address }, DriverError>` |
 | `kiseki/driver/reg` | `DriverReg { motor, reg, write: Option<u32> }` | `Result<u32, DriverError>` (value read, or value written) |
 | `kiseki/driver/configured` | `DriverConfigured { motor, configured }` | `Result<(), DriverError>` |
-| `kiseki/bootloader/enter` (key 0x1e) | `()` | `Result<BootloaderAck { kind: BootloaderKind, reboot_after_ms }, BootloaderError>` |
+| `kiseki/bootloader/enter` (key 0x1e) | `BootloaderEnter { magic }` (`BOOTLOADER_MAGIC` = 0x4B53424C) | `Result<BootloaderAck { kind: BootloaderKind, reboot_after_ms }, BootloaderError>` |
 | `kiseki/system/info` (key 0x1f) | `()` | `SystemInfo { bootloader: BootloaderKind, reset_cause: ResetCause, watchdog }` |
 
 Topics, device -> host: `kiseki/fault` (`Fault`), `kiseki/motion/credit`
@@ -151,7 +151,9 @@ cleared at boot; an internal reset also sets `pin`; all false on the
 simulator); `watchdog` = the IWDG runs. `independent_watchdog: true` means
 the firmware hung or faulted and was reset (`kiseki-cli identify` warns).
 
-`kiseki/bootloader/enter` (PROPOSED, ksk-79bs): refused with
+`kiseki/bootloader/enter` (PROPOSED, ksk-79bs): refused with `BadMagic`
+unless the body carries `BOOTLOADER_MAGIC` (a missing body is a
+`DeserFailed` wire error; either way nothing changes), with
 `NotSupported` when the bootloader kind cannot be entered from the
 application (`BootloaderKind::software_entry`: `Katapult`, `Simulated`),
 and with `MotorsMoving` while any motor stream runs or is queued (halt

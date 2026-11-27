@@ -118,7 +118,9 @@ where
                 Err(e) => println!("system info unavailable: {e}"),
             }
         }
-        Some("bootloader") => match c.request::<BootloaderEnterEp>(&())? {
+        Some("bootloader") => match c.request::<BootloaderEnterEp>(&BootloaderEnter {
+            magic: BOOTLOADER_MAGIC,
+        })? {
             Ok(ack) => {
                 println!(
                     "device accepted: resetting into {:?} in {} ms; it leaves the link now",
@@ -140,6 +142,11 @@ where
             }
             Err(BootloaderError::MotorsMoving) => {
                 return Err("refused: a motor stream is running or queued; `halt` first".into());
+            }
+            Err(BootloaderError::BadMagic) => {
+                return Err(
+                    "refused: bad magic (host and firmware disagree on the protocol)".into(),
+                );
             }
         },
         Some("clock") => {

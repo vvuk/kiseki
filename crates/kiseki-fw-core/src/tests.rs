@@ -735,6 +735,37 @@ fn size_report() {
 
 // ------------------------------------------------------------ bootloader / system info
 
+const MAGIC: BootloaderEnter = BootloaderEnter {
+    magic: BOOTLOADER_MAGIC,
+};
+
+#[test]
+fn bootloader_needs_the_magic() {
+    let mut d = dev_with_bootloader(BootloaderKind::Katapult);
+    let mut o = Out::default();
+    // Wrong token.
+    req(
+        &mut d,
+        &mut o,
+        BootloaderEnterEp::REQ_ID,
+        &BootloaderEnter { magic: 0 },
+    );
+    let v: Vec<BootloaderResult> = o.take(BootloaderEnterEp::RESP_ID);
+    assert_eq!(v, [Err(BootloaderError::BadMagic)]);
+    // Missing body: a decode error, not a reboot.
+    req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &());
+    assert!(
+        o.take::<BootloaderResult>(BootloaderEnterEp::RESP_ID)
+            .is_empty()
+    );
+    assert_eq!(o.0.len(), 1, "one wire error");
+    // Nothing changed.
+    assert!(!d.bootloader_pending());
+    assert!(d.motor_enabled(0) && d.motor_enabled(1));
+    req(&mut d, &mut o, GetClock::REQ_ID, &());
+    assert_eq!(o.take::<ClockSample>(GetClock::RESP_ID).len(), 1);
+}
+
 fn dev_with_bootloader(kind: BootloaderKind) -> Dev {
     let mut d = dev();
     d.cfg.bootloader = kind;
@@ -771,7 +802,7 @@ fn bootloader_refused_for_kinds_without_software_entry() {
     ] {
         let mut d = dev_with_bootloader(kind);
         let mut o = Out::default();
-        req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &());
+        req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &MAGIC);
         let v: Vec<BootloaderResult> = o.take(BootloaderEnterEp::RESP_ID);
         assert_eq!(v, [Err(BootloaderError::NotSupported)]);
         assert!(!d.bootloader_pending());
@@ -790,13 +821,13 @@ fn bootloader_refused_while_moving_then_accepted_after_halt() {
         &seg(0, StreamMark::Start(100), 1000, P1 as i64),
     );
     assert!(o.acks()[0].is_ok());
-    req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &());
+    req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &MAGIC);
     let v: Vec<BootloaderResult> = o.take(BootloaderEnterEp::RESP_ID);
     assert_eq!(v, [Err(BootloaderError::MotorsMoving)]);
     assert!(!d.bootloader_pending());
 
     d.halt();
-    req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &());
+    req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &MAGIC);
     let v: Vec<BootloaderResult> = o.take(BootloaderEnterEp::RESP_ID);
     assert_eq!(
         v,

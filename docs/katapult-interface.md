@@ -43,26 +43,62 @@ Checked 2026-11-27 for ksk-898b against `github.com/Arksine/katapult`
 | With double-reset entry enabled, every boot waits up to ~500 ms in Katapult before the application starts | `src/bootentry.c` (`DOUBLE_CLICK_MAX_US`) | src |
 | Katapult does not read the reset-cause flags (RCC_CSR), so Kiseki still sees them after Katapult hands over (they are cleared only by RMVF, which Kiseki writes) | `src/bootentry.c`, `src/stm32/stm32g0.c` | src (absence of access) |
 
-STM32G0 facts this depends on (not Katapult facts):
+STM32G0 facts this depends on (not Katapult facts). RM0444 (STM32G0x1
+reference manual) read 2026-11-27 through a **third-party HTML mirror**
+(`docs.dirba.io/rm0444-stm32g0x1/`, revision not shown); st.com did not
+serve the PDF here. Section numbers as in the mirror.
 
 | fact | source | certainty |
 |---|---|---|
-| Once started, a software-started IWDG cannot be stopped except by a reset | ST wiki "Getting started with WDG"; RM0444 IWDG chapter | high (stated by ST; RM0444 text not consulted: st.com did not serve the PDF here) |
-| A **system reset** (software reset, reset pin, IWDG reset) returns the IWDG to its reset state (stopped) unless the option byte `IWDG_SW` selects the hardware watchdog, which restarts it after every reset | general STM32 behaviour; ST community answers; RM0444 "Reset" / "System reset" and IWDG "hardware watchdog" sections | **UNVERIFIED** against RM0444 wording; hardware test #45 checks it on the board |
-| The board's option bytes select the software watchdog (`IWDG_SW` = 1, the factory default) | — | **uncertain**: not read from the board; if the hardware watchdog were selected, Katapult itself would be reset periodically and no Kiseki choice would matter |
+| "Once running, the IWDG cannot be stopped." | RM0444 §28.3.1 (mirror) | high (manual text) |
+| With the hardware watchdog option selected, "the watchdog is automatically enabled at power-on" | RM0444 §28.3.3 (mirror) | high |
+| The IWDG counter in debug mode "either continues to work normally or stops, depending on the configuration" (DBGMCU) | RM0444 §28.3.5 (mirror) | high |
+| Starting the IWDG forces the LSI on; it cannot be disabled afterwards | RM0444 §5.2.14 (mirror) | high |
+| "A system reset sets all registers to their reset value unless otherwise specified in the register descriptions"; sources: NRST low, WWDG, IWDG, software reset, low-power security reset, option byte loader reset, POR/BOR | RM0444 §5.1.2 (mirror) | high |
+| On a power reset caused by Standby/Shutdown exit, "Registers outside the V_CORE domain (RTC, WKUP, IWDG, and Standby/Shutdown mode control) are not impacted" | RM0444 §5.1.1 (mirror) | high; note it places the IWDG **outside** the core domain |
+| **Whether a system reset (software reset, NRST) stops a software-started IWDG** | not stated: §28 says only that it cannot be stopped; §5.1.2's "all registers" is generic, and §5.1.1 puts the IWDG outside the V_CORE domain, which makes survival across a system reset plausible. A community report on another family (H7) describes the IWDG continuing after a software reset | **UNKNOWN**; the manual does not settle it. Hardware test #45 decides it |
+| The board's option bytes select the software watchdog (factory default) | — | uncertain, not read from the board; with the hardware watchdog selected, Katapult itself would be reset periodically |
 
-Consequence (PROPOSED, `docs/decisions.md`): the IWDG is on in every build
-by default. The reboot into Katapult is a system reset, which is expected
-to stop the IWDG, so Katapult (which never feeds it) can flash for as long
-as it likes. A `katapult` build prints a build warning until hardware test
-#45 confirms this; `KISEKI_WATCHDOG=off` builds an image without the IWDG.
+Conclusion (PROPOSED, `docs/decisions.md`). If the IWDG survives the reset
+into Katapult, Katapult (which never feeds it) is reset after 0.5 s; it has
+already cleared its request slot, so the application starts again and the
+image can never be flashed through Katapult. The `KISEKI_WATCHDOG=off`
+fallback would itself need Katapult. Software cannot stop a started IWDG
+(RM0444 §28.3.1, mirror). The firmware never jumps to the bootloader; it
+**resets** into it (request word + system reset), and that reset is what is
+expected to stop the watchdog. Recovery if it does not:
+(a) **power-cycle** the board: a power-on reset certainly stops the IWDG,
+and the application has not run yet, so Katapult starts with the watchdog
+off; enter Katapult right then, before Kiseki starts: hold the bootloader
+button through power-on (if that Katapult build has one), or press reset
+once within Katapult's ~0.5 s double-reset window after power-on (if built
+with double-reset detection; the power-on counts as the first reset); then
+flash a `KISEKI_WATCHDOG=off` image. (b) A plain double press of reset
+**without** the power cycle does not help: the first press already reboots
+into Kiseki, which starts the IWDG, and a pin reset is just another system
+reset. (c) SWD (`cd fw && KISEKI_BOOTLOADER=katapult@0x2000
+KISEKI_WATCHDOG=off cargo run --release`, writes only from `0x0800_2000`)
+is the last resort. No
+application-side mechanism removes the dependency: the firmware does not
+run while Katapult flashes, so it cannot feed or stop the IWDG then, and a
+timeout long enough for a whole flashing session (the IWDG maximum is about
+32 s at /256) would no longer catch hangs usefully. Therefore: **the IWDG is
+off by default in `katapult` builds** (`KISEKI_WATCHDOG=on` opts in, with a
+build warning) and on by default for every other kind; the default flips
+once test #45 passes.
 
 Stock SD-card bootloader: its behaviour with a running IWDG is
-**unknowable** here (closed vendor binary). It only ever runs right after a
-reset, and with the expected reset behaviour above the IWDG is stopped at
-that point (power-on: always stopped). So it is in the same position as
-Katapult and covered by the same hardware check (an SD-card flash after a
-watchdog reset).
+**unknowable** here (closed vendor binary). It runs after every reset, also
+after a watchdog reset; an SD-card flash normally happens at power-on, when
+the IWDG is stopped. If the IWDG survives system resets, an SD-card flash
+started right after a reset (not a power cycle) could be cut off by it:
+flash from the SD card after a power cycle.
+
+Reset flags with Katapult in front: Katapult hands over to the application
+with its own software reset, so a Kiseki image behind Katapult always sees
+`software` (and usually `pin`) set and cannot tell a Katapult hand-off from
+its own reboot request; `independent_watchdog` and `power` remain
+meaningful.
 
 ## Application offset on STM32G0B1
 

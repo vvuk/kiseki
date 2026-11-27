@@ -87,11 +87,19 @@ fn rcc_config() -> embassy_stm32::rcc::Config {
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    // Watchdog first (LSI, independent of the clocks being set up next), so
+    // a hang in init resets too.
+    if board::WATCHDOG {
+        status::start_watchdog();
+    }
     let mut config = embassy_stm32::Config::default();
     config.rcc = rcc_config();
     let p = embassy_stm32::init(config);
     // Reset flags first (read and cleared; reported by kiseki/system/info).
     let reset_cause = status::take_reset_cause();
+    if board::WATCHDOG {
+        status::feed();
+    }
     // Safety first: heaters and fans driven inactive, `output`s (PS-ON)
     // explicitly hi-Z, before anything else runs. Until this line every pin
     // is in its reset state (analog, hi-Z).
@@ -210,7 +218,10 @@ async fn main(_spawner: Spawner) {
 
     // Watchdog feed, status LED patterns, reboot into the bootloader after
     // `kiseki/bootloader/enter`, and every 10 s the longest motion tick.
-    let supervisor = status::run(if board::WATCHDOG { Some(p.IWDG) } else { None });
+    if board::WATCHDOG {
+        status::feed();
+    }
+    let supervisor = status::run(board::WATCHDOG);
 
     // Driver register bus (TMC2209 UART), when the board has one.
     #[cfg(driver_bus)]

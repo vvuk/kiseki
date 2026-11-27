@@ -4,6 +4,13 @@
 
 //! Supervisor: independent watchdog, status LED patterns, reset cause.
 //!
+//! The IWDG is started by [`start_watchdog`] as the very first thing in
+//! `main`, before `embassy_stm32::init` (it runs from the LSI, independent
+//! of the system clocks), so a hang during init, e.g. embassy-stm32's
+//! unbounded wait for HSE ready on a dead crystal, also resets. `main`
+//! feeds it ([`feed`]) after init and before the tasks start; from then
+//! on only the supervisor task feeds it.
+//!
 //! **Watchdog (IWDG, ksk-898b).** Two things must be alive for the board to
 //! be safe: the motion interrupt (SysTick, which steps motors and runs
 //! fw-core's host-loss timer) and the thread-mode executor (USB, driver bus,
@@ -40,9 +47,8 @@
 
 use crate::{boot, motion, usb_link};
 use core::sync::atomic::{AtomicU32, Ordering};
-use embassy_stm32::Peri;
-use embassy_stm32::peripherals::IWDG;
-use embassy_stm32::wdg::IndependentWatchdog;
+use embassy_stm32::pac;
+use embassy_stm32::pac::iwdg::vals::{Key, Pr};
 use embassy_time::Timer;
 use kiseki_proto::ResetCause;
 
@@ -51,6 +57,41 @@ pub const PERIOD_MS: u64 = 50;
 
 /// IWDG timeout. PROPOSED (docs/decisions.md).
 pub const WATCHDOG_TIMEOUT_MS: u32 = 500;
+
+/// IWDG reload for [`WATCHDOG_TIMEOUT_MS`] at LSI 32 kHz / 4 (8 kHz):
+/// 4000 counts = 500 ms (12-bit counter, at most 4095).
+const RELOAD: u16 = (WATCHDOG_TIMEOUT_MS * 8 - 1) as u16;
+const _: () = assert!(WATCHDOG_TIMEOUT_MS * 8 - 1 <= 0xFFF);
+
+/// Start the IWDG (500 ms) with plain register writes (no peripheral
+/// ownership needed, so it can run before `embassy_stm32::init`). Also
+/// freezes it while a debug probe halts the core (DBGMCU), so breakpoints
+/// do not reset the chip. Cannot be undone.
+pub fn start_watchdog() {
+    pac::RCC.apbenr1().modify(|w| w.set_dbgen(true));
+    pac::DBGMCU.apb1fzr().modify(|w| w.set_iwdg(true));
+    let iwdg = pac::IWDG;
+    // Start first (this also forces the LSI on), then configure.
+    iwdg.kr().write(|w| w.set_key(Key::START));
+    iwdg.kr().write(|w| w.set_key(Key::ENABLE));
+    iwdg.pr().write(|w| w.set_pr(Pr::DIVIDE_BY4));
+    iwdg.rlr().write(|w| w.set_rl(RELOAD));
+    // The new values take effect after a few LSI cycles; wait for that,
+    // bounded (the reset values are /4 and 4095, i.e. 512 ms, so leaving
+    // early is harmless).
+    for _ in 0..100_000u32 {
+        let sr = iwdg.sr().read();
+        if !sr.pvu() && !sr.rvu() {
+            break;
+        }
+    }
+    feed();
+}
+
+/// Reload the IWDG counter.
+pub fn feed() {
+    pac::IWDG.kr().write(|w| w.set_key(Key::RESET));
+}
 
 /// Motion ticks run, incremented by the motion interrupt only (plain
 /// load/store: Cortex-M0+ has no read-modify-write atomics, and nothing
@@ -66,7 +107,6 @@ pub fn note_motion_tick() {
 /// Read and clear the reset flags (RCC_CSR; RMVF clears them, so the next
 /// boot reports only its own cause).
 pub fn take_reset_cause() -> ResetCause {
-    use embassy_stm32::pac;
     let csr = pac::RCC.csr().read();
     let cause = ResetCause {
         power: csr.pwrrstf(),
@@ -92,22 +132,9 @@ fn pattern(n: u32, fault: bool, host: bool) -> bool {
     }
 }
 
-/// The supervisor task: never returns. `iwdg` is `None` in a build without
-/// the watchdog (`KISEKI_WATCHDOG=off`).
-pub async fn run(iwdg: Option<Peri<'static, IWDG>>) -> ! {
-    let mut wdg = iwdg.map(|p| {
-        // Freeze the IWDG while a debug probe halts the core, so stepping
-        // through code under probe-rs does not reset the chip. Harmless
-        // without a probe.
-        {
-            use embassy_stm32::pac;
-            pac::RCC.apbenr1().modify(|w| w.set_dbgen(true));
-            pac::DBGMCU.apb1fzr().modify(|w| w.set_iwdg(true));
-        }
-        let mut w = IndependentWatchdog::new(p, WATCHDOG_TIMEOUT_MS * 1000);
-        w.unleash();
-        w
-    });
+/// The supervisor task: never returns. `watchdog`: the IWDG was started
+/// ([`start_watchdog`]); feed it.
+pub async fn run(watchdog: bool) -> ! {
     let mut seen = MOTION_TICKS.load(Ordering::Relaxed);
     let mut step: u32 = 0;
     let mut frames: u32 = 0;
@@ -116,10 +143,8 @@ pub async fn run(iwdg: Option<Peri<'static, IWDG>>) -> ! {
     loop {
         let now = MOTION_TICKS.load(Ordering::Relaxed);
         // Feed only if the motion interrupt ran since the last feed.
-        if now != seen
-            && let Some(w) = wdg.as_mut()
-        {
-            w.pet();
+        if now != seen && watchdog {
+            feed();
         }
         seen = now;
 
@@ -153,8 +178,8 @@ pub async fn run(iwdg: Option<Peri<'static, IWDG>>) -> ! {
                 // released the drivers; the reply is queued. Give it time to
                 // leave, then reset (bounded: the delay, then no return).
                 Timer::after_millis(u64::from(kiseki_fw_core::BOOTLOADER_REBOOT_DELAY_MS)).await;
-                if let Some(w) = wdg.as_mut() {
-                    w.pet();
+                if watchdog {
+                    feed();
                 }
                 boot::reboot_to_bootloader();
             }

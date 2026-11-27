@@ -129,19 +129,28 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   reports it); the HardFault handler spins and the watchdog resets the chip
   about 0.5 s later. `--features panic-test` builds an image that panics
   0.1 s after a driver is enabled (hardware test #22 only).
-* Independent watchdog (IWDG, `src/status.rs`), on by default
-  (`KISEKI_WATCHDOG=off` to build without it): timeout 500 ms, fed every
+* Independent watchdog (IWDG, `src/status.rs`). Default **on, except in
+  `katapult` builds, where it is off** until hardware test #45 shows that
+  the reset into Katapult stops it. Software cannot stop a started IWDG
+  (RM0444 §28.3.1); Kiseki never jumps into Katapult but resets into it,
+  and that reset is expected, not documented, to stop the watchdog. If it
+  does not, Katapult is reset after 0.5 s and cannot flash; recovery: power
+  cycle, then enter Katapult before Kiseki starts (bootloader button, or
+  one reset press inside Katapult's double-reset window after power-on),
+  flash a `KISEKI_WATCHDOG=off` image; a double press without the power
+  cycle does not help; SWD as the last resort (`docs/katapult-interface.md`,
+  hardware test #45). `KISEKI_WATCHDOG=on|off`
+  overrides (`on` in a katapult build prints a warning). Started by
+  register writes before `embassy_stm32::init`, so a hang during init (e.g.
+  a dead HSE: embassy waits for it without a timeout) resets too. Timeout
+  500 ms, fed every
   50 ms by the supervisor task (thread mode) **only if the SysTick motion
   interrupt ran since the previous feed**. So an executor hang (a spinning
   task, a stuck critical section), a dead motion interrupt, a dead Embassy
   time driver, a panic or any HardFault all end in a reset; long
   operations (driver UART, USB enumeration) are `await`s and do not
   block the feed. The IWDG is frozen while a debug probe halts the core
-  (DBGMCU), so breakpoints do not reset the chip. The reboot into Katapult
-  is a system reset, which is expected to stop the IWDG (Katapult never
-  feeds it; facts and certainty: `docs/katapult-interface.md`); a
-  `katapult` build prints a warning until hardware test #45 confirms it.
-  `--features watchdog-test` builds an image whose executor hangs 10 s
+  (DBGMCU), so breakpoints do not reset the chip. `--features watchdog-test` builds an image whose executor hangs 10 s
   after boot (hardware test #44 only).
 * Reset cause: RCC_CSR flags read and cleared at boot, logged
   (`reset cause ...`) and reported by `kiseki/system/info`;
@@ -192,7 +201,7 @@ read by `build.rs`:
 | `KISEKI_FLASH_KIB` | board file | total flash in KiB |
 | `KISEKI_STATUS_PIN` | board's first `led` | status LED pin, only used when the board has no `led`; must not be a pin used on-board (checked like spare pins) |
 | `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins 0, 1, ... (the only host pins) |
-| `KISEKI_WATCHDOG` | `on` | `off` builds without the independent watchdog |
+| `KISEKI_WATCHDOG` | `on`, but `off` for bootloader `katapult` | `on`/`off`: independent watchdog (see Status) |
 
 For an RC part: `KISEKI_FLASH_KIB=256 cargo build --release`.
 
@@ -216,7 +225,7 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
-Watchdog, LED patterns, bootloader endpoint (2026-11-27): text 64764,
+Watchdog, LED patterns, bootloader endpoint (2026-11-27): text 64932,
 data 6200, bss 10592 (about 69 KiB flash, 16.4 KiB static RAM).
 As of the host-loss watchdog (protocol 9, 2026-11-27): text 64960, data
 6192, bss 10560 bytes (`arm-none-eabi-size`), so about 69 KiB flash (text +

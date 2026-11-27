@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-27T07:13:33Z
-updated_at: 2026-11-27T07:45:08Z
+updated_at: 2026-11-27T08:06:40Z
 ---
 
 User decision 2026-11-26: the 1200-baud-close trigger is accepted; also build the protocol endpoint now (safe state, then Katapult request + reset; refused/ignored for non-Katapult bootloader kinds as with the 1200-baud path) and a kiseki-cli command, so flashing does not depend on stty. Part of blt-0fv4; the magic CAN frame remains for the CAN firmware work.
@@ -19,3 +19,6 @@ User decision 2026-11-26: the 1200-baud-close trigger is accepted; also build th
 - [x] kiseki-cli bootloader (prints the flashtool command); identify prints SystemInfo
 - [x] fw/README flashing section uses it; stty touch as fallback
 - [ ] hardware check: docs/hardware-test-queue.md #46
+
+
+- [x] Request carries BOOTLOADER_MAGIC (BadMagic otherwise; tested)

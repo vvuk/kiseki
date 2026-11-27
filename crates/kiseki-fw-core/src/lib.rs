@@ -441,12 +441,16 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.host_seen && !self.host.expired
     }
 
-    /// Accept or refuse `kiseki/bootloader/enter`. Refused for a bootloader
+    /// Accept or refuse `kiseki/bootloader/enter`. Refused without
+    /// [`BOOTLOADER_MAGIC`] (nothing changes), for a bootloader
     /// that cannot be entered from the application and while any motor
     /// stream runs or is queued (the host halts first: a reboot must never
     /// be the way motion stops). Accepted: halt (pin schedule, groups),
     /// release every driver, then board code resets.
-    fn enter_bootloader(&mut self) -> BootloaderResult {
+    fn enter_bootloader(&mut self, r: BootloaderEnter) -> BootloaderResult {
+        if r.magic != BOOTLOADER_MAGIC {
+            return Err(BootloaderError::BadMagic);
+        }
         if !self.cfg.bootloader.software_entry() {
             return Err(BootloaderError::NotSupported);
         }
@@ -813,8 +817,13 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
         } else if key_matches(k, BootloaderEnterEp::REQ_ID) {
-            let res = self.enter_bootloader();
-            self.reply(out, &hdr, BootloaderEnterEp::RESP_ID, &res);
+            match decode::<BootloaderEnter>(body) {
+                Ok(r) => {
+                    let res = self.enter_bootloader(r);
+                    self.reply(out, &hdr, BootloaderEnterEp::RESP_ID, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
         } else if key_matches(k, SystemInfoEp::REQ_ID) {
             let info = SystemInfo {
                 bootloader: self.cfg.bootloader,

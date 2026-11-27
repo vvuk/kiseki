@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-27T07:13:33Z
-updated_at: 2026-11-27T07:45:08Z
+updated_at: 2026-11-27T08:06:40Z
 ---
 
 User decision 2026-11-26: keep the panic handler and add the hardware watchdog (IWDG), fed from the motion tick / main loop, so hangs and hard faults reset the chip and pins return to the safe boot state. First check how Katapult and the SD-card bootloader behave with a running IWDG (it cannot be stopped once started; the earlier agent feared it breaks flashing) and handle that (e.g. Katapult feeds it, or reboot-to-bootloader path resets before starting it). Queue a hardware test.
@@ -19,3 +19,11 @@ User decision 2026-11-26: keep the panic handler and add the hardware watchdog (
 - [x] Reset cause (RCC_CSR, cleared with RMVF) via kiseki/system/info; kiseki-cli identify warns on a watchdog reset
 - [x] watchdog-test feature (executor hang 10 s after boot)
 - [ ] hardware check: docs/hardware-test-queue.md #44 (induced hang), #45 (Katapult flashing with IWDG), #22 (panic -> reset)
+
+
+## Review fixes (2026-11-27)
+
+- [x] IWDG default OFF for katapult builds until #45 passes (RM0444 via mirror: §28.3.1 cannot be stopped; §5.1.1 IWDG outside V_CORE; system-reset behaviour not stated -> UNKNOWN)
+- [x] IWDG started before embassy init (register writes), fed after init
+- [x] #45 rewritten (probe on hand, failure signature, recovery: power cycle + button/double-reset window, SWD last)
+- [x] Boot-loop guard recorded as a low-priority bean

@@ -74,7 +74,9 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `app at 0x08002000 (bootloader sd-card) ...`,
   `device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)`,
   `held inactive ["HB", "HE0", "FAN0", "FAN1", "FAN2"], hi-Z ["PS-ON"], inputs ["X-STOP", "Y-STOP", "Z-STOP", "E0-STOP", "PWR-DET", "SD-DET"]`,
-  `motors ["X", "Y", "Z", "E"], pins ["STATUS"] (["PD8"]), motion tick 20000 Hz (400 device ticks), max 160000 steps/s per motor`.
+  `motors ["X", "Y", "Z", "E"], pins [] ([]), motion tick 20000 Hz (400 device ticks), max 160000 steps/s per motor`
+  (`pins ["IO.1"] (["PD5"])` in an image built with `KISEKI_SPARE_PINS=IO.1`),
+  and `reset cause ResetCause { power: true, ... }, watchdog IWDG 500 ms`.
   No panic. After a power cycle (no probe attached) the LED still blinks.
 
 ## 2. Chip marking and bootloader offset
@@ -120,7 +122,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Expected:** schema hash accepted (no mismatch error), `protocol_version`
   equal to the host's, `board_hash` equal to `board check`'s, `link: Usb`, and
   caps `tick_rate_hz: 8000000`, `motion_tick_ticks: 400`,
-  `max_segment_order: 3`, `motors: 4`, `queue_depth: 32`, `pins: 1` (2 with
+  `max_segment_order: 3`, `motors: 4`, `queue_depth: 32`, `pins: 0` (1 with
   `KISEKI_SPARE_PINS=IO.1`), `pin_schedule_depth: 8`, `sensors: 0`, `inputs: 6`, `groups:` fw-core's
   `MAX_GROUPS`,
   `max_message: 512`.
@@ -435,13 +437,13 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   toggle 0.25 s later (the stream lasts about 0.5 s):
 
   ```sh
-  $CLI --serial $DEV call kiseki/pin/toggle "{"pin":1,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 8000000) % 4294967296 ))}"
+  $CLI --serial $DEV call kiseki/pin/toggle "{"pin":0,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 8000000) % 4294967296 ))}"
   sleep 1.5                                  # PD5 now high: X-STOP reads high
   $CLI --serial $DEV call kiseki/group/join '{"group":{"group":2,"seq":0},"motors":1,"keepalive_ticks":0}'
   $CLI --serial $DEV call kiseki/trigger/arm     '{"group":{"group":2,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
   $CLI --serial $DEV stream &
   sleep 0.3
-  $CLI --serial $DEV call kiseki/pin/toggle "{"pin":1,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 1600000) % 4294967296 ))}"
+  $CLI --serial $DEV call kiseki/pin/toggle "{"pin":0,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 1600000) % 4294967296 ))}"
   wait; $CLI --serial $DEV call kiseki/group/disarm '{"group":2,"seq":0}'
   ```
 
@@ -689,14 +691,15 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - [ ] **Closes:** blt-yumy ("measured on hardware").
 - **Needs:** the SKR on USB and the toolhead behind the USB-CAN adapter
   (or any two Kiseki devices), each with a spare output pin (SKR: header IO
-  pin 1 = PD5 with `KISEKI_SPARE_PINS=IO.1`; on the toolhead a free pin
-  exposed the same way).
+  pin 1 = PD5, exposed as toggle pin 0 with `KISEKI_SPARE_PINS=IO.1`; on
+  the toolhead a free pin exposed the same way, also index 0 when it is the
+  only spare pin).
 - **Equipment:** logic analyser only, one channel on each spare pin, common
   ground.
 - **Do:**
 
   ```sh
-  $CLI sync-toggle --a-serial $DEV --b-can can0 --pin-a 1 --pin-b 1 --count 50 --period-ms 200
+  $CLI sync-toggle --a-serial $DEV --b-can can0 --pin-a 0 --pin-b 0 --count 50 --period-ms 200
   ```
 
   Each round re-syncs both clock models (round trips on each link) and
@@ -949,19 +952,45 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 ## 45. Katapult still flashes after the IWDG was running
 
 - [ ] **Closes:** ksk-898b ("Katapult with IWDG"); the UNVERIFIED reset fact
-  in `docs/katapult-interface.md`.
-- **Setup:** as test 16 (Katapult installed, image built with
-  `KISEKI_BOOTLOADER=katapult@0x2000`; the build prints the IWDG warning).
-- **Do:** `identify` (shows `watchdog: true`), then `$CLI --serial $DEV
-  bootloader`; wait **at least 5 s** in Katapult (ten IWDG timeouts) before
-  starting flashtool; then flash and let it run to the end. Repeat with the
-  stty touch (test 16) and with a reset-button double press.
-- **Expected:** Katapult stays enumerated (1d50:6177) the whole time and the
-  flash completes: the system reset into Katapult stopped the
-  software-started IWDG. **If Katapult drops out after ~0.5 s** (its USB
-  device vanishes and Kiseki comes back), the IWDG survived the reset: record
-  it in `docs/katapult-interface.md`, build Katapult images with
-  `KISEKI_WATCHDOG=off` and open a bean.
+  in `docs/katapult-interface.md`. **When it passes, the default for
+  `katapult` builds flips to watchdog on** (build.rs, fw/README,
+  decisions.md).
+- **Have an SWD probe on hand** (probe-rs can flash the board: `cd fw &&
+  cargo run --release`). If the IWDG survives the reset, this test makes
+  Katapult's software entry unusable for that image; see Recovery (power
+  cycle + button/double-reset first, the probe last).
+- **Setup:** as test 16 (Katapult installed); image built with
+  `KISEKI_BOOTLOADER=katapult@0x2000 KISEKI_WATCHDOG=on` (the build prints
+  the IWDG warning). `identify` shows `watchdog: true`.
+- **Do:** `$CLI --serial $DEV bootloader`; then watch `lsusb` for **at
+  least 10 s** before starting flashtool (twenty IWDG timeouts); then flash
+  a **`KISEKI_WATCHDOG=off`** Katapult image (so a failure here leaves a
+  flashable board) and let it run to the end. If that worked, repeat with
+  the `stty` touch (test 16) and with a reset-button double press.
+- **Pass:** Katapult (1d50:6177) stays enumerated the whole 10 s and the
+  flash completes. Then flash a `KISEKI_WATCHDOG=on` image and repeat once
+  more (bootloader -> wait 10 s -> flash) to confirm.
+- **Failure looks like:** about 0.5 s after Katapult appears it vanishes
+  again and the Kiseki device comes back (Katapult had already cleared its
+  request slot, so after the IWDG reset the application starts);
+  `identify` then shows `reset_cause` with `independent_watchdog: true`.
+  Every later `bootloader` / stty touch ends the same way: this image can
+  no longer be flashed through Katapult.
+- **Recovery** (software cannot stop a started IWDG, RM0444 §28.3.1):
+  (a) **power-cycle** the board: a power-on reset certainly stops the IWDG,
+  and the application has not run yet, so Katapult starts with the watchdog
+  off; enter Katapult right then, before Kiseki starts: hold the bootloader
+  button through power-on (if that Katapult build has one), or press reset
+  once within Katapult's ~0.5 s double-reset window after power-on (if built
+  with double-reset detection; the power-on counts as the first reset); then
+  flash a `KISEKI_WATCHDOG=off` image. (b) A plain double press of reset
+  **without** the power cycle does not help: the first press already reboots
+  into Kiseki, which starts the IWDG, and a pin reset is just another system
+  reset. (c) SWD (`cd fw && KISEKI_BOOTLOADER=katapult@0x2000
+  KISEKI_WATCHDOG=off cargo run --release`, writes only from `0x0800_2000`)
+  is the last resort.
+  Record
+  the outcome in `docs/katapult-interface.md` and open a bean if it failed.
 
 ## 46. Reboot-to-bootloader endpoint
 

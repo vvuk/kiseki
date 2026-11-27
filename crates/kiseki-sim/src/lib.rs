@@ -1120,11 +1120,22 @@ mod tests {
     #[test]
     fn bootloader_enter_replies_then_device_goes_away() {
         use kiseki_link::Link;
-        use kiseki_proto::{BootloaderEnterEp, BootloaderKind, BootloaderResult, EndpointId};
+        use kiseki_proto::{
+            BOOTLOADER_MAGIC, BootloaderEnter, BootloaderEnterEp, BootloaderKind, BootloaderResult,
+            EndpointId,
+        };
         let (a, mut b) = kiseki_link::mem::link_pair(255);
         let h = spawn(a, SimConfig::default());
         let mut buf = [0u8; 64];
-        let n = kiseki_proto::encode(&mut buf, BootloaderEnterEp::REQ_ID, 7, &()).unwrap();
+        let n = kiseki_proto::encode(
+            &mut buf,
+            BootloaderEnterEp::REQ_ID,
+            7,
+            &BootloaderEnter {
+                magic: BOOTLOADER_MAGIC,
+            },
+        )
+        .unwrap();
         b.send(&buf[..n]).unwrap();
         let mut rx = [0u8; 255];
         let n = b

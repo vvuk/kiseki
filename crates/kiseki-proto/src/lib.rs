@@ -527,6 +527,18 @@ pub struct SystemInfo {
     pub watchdog: bool,
 }
 
+/// Magic value [`BootloaderEnter::magic`] must carry ("KSBL" in ASCII,
+/// big-endian reading). A request acts on its key alone otherwise, so a
+/// host with a wrong key table could reset an idle device by accident.
+pub const BOOTLOADER_MAGIC: u32 = 0x4B53_424C;
+
+/// Request of [`BootloaderEnterEp`].
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootloaderEnter {
+    /// Must be [`BOOTLOADER_MAGIC`]; anything else is refused (`BadMagic`).
+    pub magic: u32,
+}
+
 /// Accepted [`BootloaderEnterEp`]: the device resets into the bootloader
 /// `reboot_after_ms` after this reply and is gone from the link.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,6 +556,8 @@ pub enum BootloaderError {
     NotSupported,
     /// A motor stream is running or queued: halt first.
     MotorsMoving,
+    /// [`BootloaderEnter::magic`] was not [`BOOTLOADER_MAGIC`].
+    BadMagic,
 }
 
 /// Response of [`BootloaderEnterEp`].
@@ -1023,7 +1037,7 @@ kiseki_endpoints! {
     0x14 HostTimeoutEp: HostTimeoutReq => HostTimeoutResult, "kiseki/host/timeout";
     // 0x1e/0x1f: chosen away from the next free key (0x15) on purpose, so
     // endpoints added in parallel work do not collide.
-    0x1e BootloaderEnterEp: () => BootloaderResult, "kiseki/bootloader/enter";
+    0x1e BootloaderEnterEp: BootloaderEnter => BootloaderResult, "kiseki/bootloader/enter";
     0x1f SystemInfoEp: () => SystemInfo, "kiseki/system/info";
 }
 
