@@ -248,6 +248,10 @@ impl std::fmt::Debug for MemCanTx {
 pub struct InjectorHandle(Arc<Mutex<Option<Injector>>>);
 
 impl InjectorHandle {
+    pub(crate) fn from_shared(s: Arc<Mutex<Option<Injector>>>) -> Self {
+        Self(s)
+    }
+
     /// Install (or clear with `None`) the injector.
     pub fn set(&self, inj: Option<Injector>) {
         if let Ok(mut g) = self.0.lock() {

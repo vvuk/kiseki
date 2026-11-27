@@ -55,3 +55,17 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 debug = false
+
+# The simulated devices poll fw-core at every motion tick (20 kHz) of
+# virtual time: optimise the per-tick path even in test/dev builds so long
+# simulations (G-code files, the long tests) run fast. Debug info stays.
+[profile.dev.package.kiseki-fw-core]
+opt-level = 2
+[profile.dev.package.kiseki-motion-eval]
+opt-level = 2
+[profile.dev.package.kiseki-sim]
+opt-level = 2
+[profile.dev.package.kiseki-time]
+opt-level = 2
+[profile.dev.package.kiseki-link]
+opt-level = 2

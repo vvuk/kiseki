@@ -148,10 +148,45 @@ impl Clock {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        let b = std::thread::Builder::new().name(name.into());
+        let name = name.into();
+        let b = std::thread::Builder::new().name(name.clone());
         match &self.world {
             None => Ok(Joiner::Real(b.spawn(f)?)),
-            Some(w) => w.spawn(self, b, f),
+            Some(w) => {
+                let (handle, done) = w.spawn_via(self, name, f, |body| b.spawn(body))?;
+                Ok(Joiner::Virtual { handle, done })
+            }
+        }
+    }
+
+    /// [`Clock::spawn`] inside a `std::thread::scope`. In a virtual world
+    /// call [`ScopedJoiner::join`] before the scope ends (the scope's own
+    /// implicit join would block the world).
+    pub fn spawn_scoped<'scope, 'env, F, T>(
+        &self,
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        name: impl Into<String>,
+        f: F,
+    ) -> std::io::Result<ScopedJoiner<'scope, T>>
+    where
+        F: FnOnce() -> T + Send + 'scope,
+        T: Send + 'scope,
+    {
+        let name = name.into();
+        let b = std::thread::Builder::new().name(name.clone());
+        match &self.world {
+            None => Ok(ScopedJoiner {
+                handle: b.spawn_scoped(scope, f)?,
+                done: None,
+            }),
+            Some(w) => {
+                let (handle, done) =
+                    w.spawn_via(self, name, f, |body| b.spawn_scoped(scope, body))?;
+                Ok(ScopedJoiner {
+                    handle,
+                    done: Some(done),
+                })
+            }
         }
     }
 
@@ -175,6 +210,46 @@ impl Clock {
             }
         }
     }
+}
+
+/// The clock of the virtual world the calling thread most recently joined
+/// (as its creator or as a thread spawned in it) and that still exists;
+/// real time otherwise. A convenience for tests and front ends that do not
+/// hold a clock; library code takes its clock from its links.
+pub fn current() -> Clock {
+    let w = CURRENT.with(|c| c.borrow().iter().rev().find_map(|(_, _, w)| w.upgrade()));
+    Clock { world: w }
+}
+
+/// [`Clock::now`] of [`current`].
+pub fn now() -> Instant {
+    current().now()
+}
+
+/// [`Clock::elapsed`] of [`current`].
+pub fn elapsed(t: Instant) -> Duration {
+    current().elapsed(t)
+}
+
+/// [`Clock::sleep`] of [`current`].
+pub fn sleep(d: Duration) {
+    current().sleep(d)
+}
+
+/// [`Clock::spawn_scoped`] of [`current`] (panics if the thread cannot be
+/// created, like `std::thread::Scope::spawn`).
+#[allow(clippy::panic)]
+pub fn spawn_scoped<'scope, 'env, F, T>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    f: F,
+) -> ScopedJoiner<'scope, T>
+where
+    F: FnOnce() -> T + Send + 'scope,
+    T: Send + 'scope,
+{
+    current()
+        .spawn_scoped(scope, "scoped", f)
+        .unwrap_or_else(|e| panic!("cannot spawn a thread: {e}"))
 }
 
 /// A joinable thread started by [`Clock::spawn`].
@@ -210,6 +285,24 @@ impl<T> Joiner<T> {
             Joiner::Real(h) => h.is_finished(),
             Joiner::Virtual { done, .. } => *done.lock(),
         }
+    }
+}
+
+/// A joinable scoped thread started by [`Clock::spawn_scoped`].
+#[derive(Debug)]
+pub struct ScopedJoiner<'scope, T> {
+    handle: std::thread::ScopedJoinHandle<'scope, T>,
+    done: Option<Arc<Monitor<bool>>>,
+}
+
+impl<T> ScopedJoiner<'_, T> {
+    /// Wait for the thread (a virtual participant lets the world run
+    /// meanwhile).
+    pub fn join(self) -> std::thread::Result<T> {
+        if let Some(d) = &self.done {
+            d.wait_until(None, |d| d.then_some(()));
+        }
+        self.handle.join()
     }
 }
 
@@ -504,7 +597,7 @@ impl State {
 
 thread_local! {
     /// (world id, participant id) of every world this thread is part of.
-    static CURRENT: RefCell<Vec<(u64, usize)>> = const { RefCell::new(Vec::new()) };
+    static CURRENT: RefCell<Vec<(u64, usize, std::sync::Weak<World>)>> = const { RefCell::new(Vec::new()) };
 }
 
 static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
@@ -552,7 +645,7 @@ impl World {
                 perturb: None,
             }),
         });
-        CURRENT.with(|c| c.borrow_mut().push((w.id, 0)));
+        CURRENT.with(|c| c.borrow_mut().push((w.id, 0, Arc::downgrade(&w))));
         Clock { world: Some(w) }
     }
 
@@ -608,8 +701,8 @@ impl World {
             c.borrow()
                 .iter()
                 .rev()
-                .find(|(w, _)| *w == self.id)
-                .map(|(_, t)| *t)
+                .find(|(w, _, _)| *w == self.id)
+                .map(|(_, t, _)| *t)
         });
         match t {
             Some(t) => t,
@@ -675,7 +768,7 @@ impl World {
         match r % 4 {
             0 => {}
             1 => std::thread::yield_now(),
-            _ => std::thread::sleep(Duration::from_micros(r % 200)),
+            _ => std::thread::sleep(Duration::from_micros(r % 50)),
         }
     }
 
@@ -744,17 +837,19 @@ impl World {
         }
     }
 
-    fn spawn<F, T>(
+    /// Register a participant named `name` running `f`, started by
+    /// `start` (a plain or scoped spawn).
+    fn spawn_via<'a, F, T, H>(
         self: &Arc<Self>,
         clock: &Clock,
-        b: std::thread::Builder,
+        name: String,
         f: F,
-    ) -> std::io::Result<Joiner<T>>
+        start: impl FnOnce(Box<dyn FnOnce() -> T + Send + 'a>) -> std::io::Result<H>,
+    ) -> std::io::Result<(H, Arc<Monitor<bool>>)>
     where
-        F: FnOnce() -> T + Send + 'static,
-        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'a,
+        T: 'a,
     {
-        let name = b_name(&b);
         let tid = {
             let mut st = lock(&self.st);
             st.threads.push(Thread {
@@ -768,8 +863,8 @@ impl World {
         };
         let done = Arc::new(Monitor::new(clock, false));
         let (w, d2) = (self.clone(), done.clone());
-        let r = b.spawn(move || {
-            CURRENT.with(|c| c.borrow_mut().push((w.id, tid)));
+        let r = start(Box::new(move || {
+            CURRENT.with(|c| c.borrow_mut().push((w.id, tid, Arc::downgrade(&w))));
             let park = lock(&w.st).threads[tid].park.clone();
             park.take();
             w.check_poison();
@@ -779,11 +874,11 @@ impl World {
                 done: d2,
             };
             f()
-        });
+        }));
         match r {
-            Ok(handle) => {
+            Ok(h) => {
                 lock(&self.st).runnable.push_back(tid);
-                Ok(Joiner::Virtual { handle, done })
+                Ok((h, done))
             }
             Err(e) => {
                 let mut st = lock(&self.st);
@@ -793,16 +888,6 @@ impl World {
             }
         }
     }
-}
-
-fn b_name(b: &std::thread::Builder) -> String {
-    // `Builder` does not expose its name; Debug shows it.
-    let s = format!("{b:?}");
-    s.split("name: Some(\"")
-        .nth(1)
-        .and_then(|r| r.split('"').next())
-        .unwrap_or("thread")
-        .to_string()
 }
 
 struct ExitGuard {
@@ -821,7 +906,7 @@ impl Drop for ExitGuard {
             st.live -= 1;
         }
         let id = self.world.id;
-        CURRENT.with(|c| c.borrow_mut().retain(|(w, _)| *w != id));
+        CURRENT.with(|c| c.borrow_mut().retain(|(w, _, _)| *w != id));
         self.world.dispatch();
     }
 }

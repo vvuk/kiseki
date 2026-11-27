@@ -474,6 +474,11 @@ impl SimHandle {
         self.clock.now()
     }
 
+    /// The time source the device runs on (real or virtual).
+    pub fn time(&self) -> kiseki_time::Clock {
+        self.clock.time.clone()
+    }
+
     /// Snapshot of outputs.
     pub fn outputs(&self) -> SimOutputs {
         self.outputs.lock().map(|o| o.clone()).unwrap_or_default()
@@ -822,9 +827,9 @@ where
 }
 
 /// A device driven by virtual-time events instead of a thread.
-struct Virt {
+struct Virt<L> {
     core: Box<dyn Core>,
-    link: kiseki_link::vlink::VirtualLink,
+    link: L,
     buf: Vec<u8>,
     /// Device ticks since boot of the next motion-tick poll.
     next: u64,
@@ -835,7 +840,10 @@ struct Virt {
     ended: Arc<Mutex<Option<String>>>,
 }
 
-impl Virt {
+impl<L: BlockingLink> Virt<L>
+where
+    L::Error: std::fmt::Debug,
+{
     /// Handle every datagram that arrived, then service the device.
     /// `false`: the device ended (stop or link failure).
     fn run(&mut self) -> bool {
@@ -887,7 +895,11 @@ impl Virt {
 /// clock, as the firmware's motion-tick interrupt does, and handles each
 /// datagram the moment it is delivered. Ends (and closes its link) when
 /// stopped or when the link fails.
-pub fn spawn_virtual(link: kiseki_link::vlink::VirtualLink, cfg: SimConfig) -> SimHandle {
+pub fn spawn_virtual<L>(link: L, cfg: SimConfig) -> SimHandle
+where
+    L: BlockingLink + kiseki_link::vlink::VirtualIo + Send + 'static,
+    L::Error: std::fmt::Debug,
+{
     let time = link.clock();
     let Some(world) = time.world().cloned() else {
         return spawn(link, cfg);
@@ -926,20 +938,24 @@ pub fn spawn_virtual(link: kiseki_link::vlink::VirtualLink, cfg: SimConfig) -> S
         }
     });
     if let Ok(d) = v.lock() {
-        d.link.set_delivery_hook(hook);
+        kiseki_link::vlink::VirtualIo::set_delivery_hook(&d.link, hook);
     }
     schedule_poll(world, v, None);
     handle
 }
 
-impl Virt {
+impl<L> Virt<L> {
     fn core_alive(&self) -> bool {
         self.ended.lock().map(|e| e.is_none()).unwrap_or(false)
     }
 }
 
 /// Poll at the device's next motion tick, then schedule the one after.
-fn schedule_poll(world: Arc<kiseki_time::World>, v: Arc<Mutex<Virt>>, at: Option<u64>) {
+fn schedule_poll<L>(world: Arc<kiseki_time::World>, v: Arc<Mutex<Virt<L>>>, at: Option<u64>)
+where
+    L: BlockingLink + Send + 'static,
+    L::Error: std::fmt::Debug,
+{
     let at = match at {
         Some(a) => a,
         None => match v.lock() {

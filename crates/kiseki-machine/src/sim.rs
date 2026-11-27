@@ -26,12 +26,29 @@ use std::time::{Duration, Instant};
 /// Simulation options.
 #[derive(Debug, Clone)]
 pub struct SimOptions {
-    /// Simulated time per real time (tests use < 1 for margin under load).
+    /// Time source. `None` (default): real time, each device on a thread
+    /// behind a real-time in-memory link. A virtual clock
+    /// ([`kiseki_time::World::new`]): every device is an event handler of
+    /// that world and every link a [`kiseki_link::vlink`] link, so the whole
+    /// printer (and the host using its links) runs in virtual time.
+    pub clock: Option<kiseki_time::Clock>,
+    /// Seed of the links' jitter generators (virtual time).
+    pub seed: u64,
+    /// Simulated time per real time (real time only; 1.0 normally).
     pub time_scale: f64,
     /// Clock drift per device (ppm), cycled when there are more devices.
     pub drift_ppm: Vec<f64>,
-    /// Link delay, each direction, per device (cycled).
+    /// Link delay host -> device (and device -> host unless `delay_up`
+    /// is set), per device (cycled).
     pub delay: Vec<Duration>,
+    /// Link delay device -> host per device (cycled); empty: `delay`.
+    pub delay_up: Vec<Duration>,
+    /// Largest extra random delay per datagram, each direction, per device
+    /// (cycled; virtual time only, seeded by `seed`). Order is kept.
+    pub jitter: Vec<Duration>,
+    /// Record every device's step samples with ticks
+    /// (`SimOutputs::step_log`).
+    pub record_steps: bool,
     /// Physical toolhead start; `None`: the middle of every axis.
     pub start: Option<[f64; 3]>,
     /// Serve each device on a pty (serial framing) instead of in memory.
@@ -45,9 +62,14 @@ pub struct SimOptions {
 impl Default for SimOptions {
     fn default() -> Self {
         Self {
+            clock: None,
+            seed: 1,
             time_scale: 1.0,
             drift_ppm: vec![75.0, -120.0, 40.0, -60.0],
             delay: vec![Duration::from_micros(200)],
+            delay_up: Vec::new(),
+            jitter: Vec::new(),
+            record_steps: false,
             start: None,
             pty: false,
             board_hash: Vec::new(),
@@ -108,6 +130,7 @@ pub struct SimPrinter {
     delays: Vec<Option<(DelayHandle, DelayHandle)>>,
     phys: Arc<Phys>,
     truths: Arc<Mutex<Vec<TriggerTruth>>>,
+    clock: kiseki_time::Clock,
 }
 
 impl std::fmt::Debug for SimPrinter {
@@ -156,8 +179,18 @@ impl SimPrinter {
                 max_steps_per_tick: opts
                     .max_steps_per_tick
                     .unwrap_or(kiseki_sim::SIM_MAX_STEPS_PER_TICK),
+                record_steps: opts.record_steps,
                 ..SimConfig::default()
             };
+            let cycle = |v: &[Duration]| {
+                if v.is_empty() {
+                    None
+                } else {
+                    Some(v[i % v.len()])
+                }
+            };
+            let delay = cycle(&opts.delay).unwrap_or(Duration::ZERO);
+            let delay_up = cycle(&opts.delay_up).unwrap_or(delay);
             if opts.pty {
                 let p = kiseki_sim::spawn_pty(sc).map_err(|e| e.to_string())?;
                 let l = kiseki_link::serial::SerialLink::open(&p.path)
@@ -173,18 +206,27 @@ impl SimPrinter {
                 } else {
                     512
                 };
-                let (h, dl) = link_pair(mtu);
-                let delay = if opts.delay.is_empty() {
-                    Duration::ZERO
+                if let Some(c) = opts.clock.as_ref().filter(|c| c.is_virtual()) {
+                    let seed = opts.seed ^ (i as u64).wrapping_mul(0x9E37_79B9);
+                    let (h, dl) = kiseki_link::vlink::link_pair(c, mtu, seed);
+                    let (dh, du) = (h.delay_handle(), dl.delay_handle());
+                    dh.set(delay);
+                    du.set(delay_up);
+                    let j = cycle(&opts.jitter).unwrap_or(Duration::ZERO);
+                    h.jitter_handle().set(j);
+                    dl.jitter_handle().set(j);
+                    delays.push(Some((dh, du)));
+                    sims.push(kiseki_sim::spawn_virtual(dl, sc));
+                    links.push(MachineLink::Virtual(h));
                 } else {
-                    opts.delay[i % opts.delay.len()]
-                };
-                let (dh, du) = (h.delay_handle(), dl.delay_handle());
-                dh.set(delay);
-                du.set(delay);
-                delays.push(Some((dh, du)));
-                sims.push(kiseki_sim::spawn(dl, sc));
-                links.push(MachineLink::Mem(h));
+                    let (h, dl) = link_pair(mtu);
+                    let (dh, du) = (h.delay_handle(), dl.delay_handle());
+                    dh.set(delay);
+                    du.set(delay_up);
+                    delays.push(Some((dh, du)));
+                    sims.push(kiseki_sim::spawn(dl, sc));
+                    links.push(MachineLink::Mem(h));
+                }
             }
         }
         let handles: Vec<&SimHandle> = if opts.pty {
@@ -209,7 +251,7 @@ impl SimPrinter {
             .collect();
         let phys = Arc::new(Phys { outs, motors, kin });
         let truths: Arc<Mutex<Vec<TriggerTruth>>> = Arc::default();
-        let clock = kiseki_time::Clock::real();
+        let clock = opts.clock.clone().unwrap_or_default();
         for s in &cfg.steppers {
             let (Some(es), Some(h)) = (&s.endstop, &cfg.axis(s.axis).homing) else {
                 continue;
@@ -249,6 +291,7 @@ impl SimPrinter {
                 delays,
                 phys,
                 truths,
+                clock,
             },
             links,
         ))
@@ -270,6 +313,11 @@ impl SimPrinter {
     /// Link delay handles (host -> device, device -> host) of device `i`.
     pub fn delay(&self, i: usize) -> Option<&(DelayHandle, DelayHandle)> {
         self.delays.get(i).and_then(Option::as_ref)
+    }
+
+    /// The printer's time source (virtual or real).
+    pub fn clock(&self) -> &kiseki_time::Clock {
+        &self.clock
     }
 
     /// Physical toolhead position from the emitted microsteps.

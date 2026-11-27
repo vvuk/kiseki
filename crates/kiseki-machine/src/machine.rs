@@ -1305,11 +1305,16 @@ impl Inner {
     /// A device that does not answer is `Err(Ok(lost))`; a model that stays
     /// too poor is `Err(Err(refusal))` (nothing was sent).
     fn ensure_clock(&mut self, d: usize) -> Result<(), Result<Lost, String>> {
-        for _ in 0..3 {
+        // Check, then up to 3 re-syncs each followed by a check (the last
+        // re-sync used to go unchecked: a model it made good was refused).
+        for i in 0..=3 {
             let now = self.clock().now();
             let c = &self.devs[d].clock;
             if c.age(now) <= self.opts.max_age && c.uncertainty(now) <= self.opts.max_uncertainty {
                 return Ok(());
+            }
+            if i == 3 {
+                break;
             }
             let name = self.dname(d);
             self.devs[d]

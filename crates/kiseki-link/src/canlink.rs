@@ -14,7 +14,7 @@ use crate::can::{
 };
 use crate::mem::BlockingCanIo;
 use crate::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Errors of [`CanLink`].
 #[derive(Debug, thiserror::Error)]
@@ -105,6 +105,7 @@ struct TxState {
     frag: Fragmenter,
     frames_tx: u64,
     send_timeout: Duration,
+    clock: kiseki_time::Clock,
 }
 
 #[derive(Debug)]
@@ -112,6 +113,7 @@ struct RxState {
     rx_id: u32,
     reasm: Reassembler,
     stats: CanLinkStats,
+    clock: kiseki_time::Clock,
 }
 
 /// Sending half of a [`CanLink`].
@@ -138,19 +140,28 @@ impl<IO: CanFrameIo> CanLink<IO>
 where
     IO::Error: std::fmt::Debug,
 {
-    /// Create a link sending on `tx_id` and receiving on `rx_id`.
+    /// Create a link sending on `tx_id` and receiving on `rx_id`, in real
+    /// time.
     pub fn new(io: IO, tx_id: u32, rx_id: u32) -> Self {
+        Self::with_clock(io, tx_id, rx_id, kiseki_time::Clock::real())
+    }
+
+    /// [`CanLink::new`] whose waits and timeouts use `clock` (a virtual
+    /// clock for frame I/O in a virtual-time world, `vlink::VirtualCan`).
+    pub fn with_clock(io: IO, tx_id: u32, rx_id: u32, clock: kiseki_time::Clock) -> Self {
         Self {
             io,
             tx: TxState {
                 frag: Fragmenter::new(tx_id),
                 frames_tx: 0,
                 send_timeout: SEND_TIMEOUT,
+                clock: clock.clone(),
             },
             rx: RxState {
                 rx_id,
                 reasm: Reassembler::new(),
                 stats: CanLinkStats::default(),
+                clock,
             },
         }
     }
@@ -184,7 +195,7 @@ impl TxState {
             .frag
             .frames(msg)
             .map_err(|FrameError::TooLong| CanLinkError::TooLong)?;
-        let deadline = Instant::now() + self.send_timeout;
+        let deadline = self.clock.now() + self.send_timeout;
         for f in frames {
             loop {
                 match io.try_send_frame(&f) {
@@ -194,8 +205,8 @@ impl TxState {
                     // frame is about 0.1 ms at 1 Mbit/s): wait a little
                     // instead of spinning (a spin would hog a core, worse
                     // under SCHED_FIFO).
-                    Err(TrySendError::Full) if Instant::now() < deadline => {
-                        std::thread::sleep(FULL_RETRY)
+                    Err(TrySendError::Full) if self.clock.now() < deadline => {
+                        self.clock.sleep(FULL_RETRY)
                     }
                     Err(TrySendError::Full) => return Err(CanLinkError::TxTimeout),
                 }
@@ -240,9 +251,9 @@ impl RxState {
     where
         R::Error: std::fmt::Debug,
     {
-        let deadline = Instant::now() + timeout;
+        let deadline = self.clock.now() + timeout;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = deadline.saturating_duration_since(self.clock.now());
             let Some(f) = io.recv_frame_timeout(left).map_err(CanLinkError::Io)? else {
                 return Ok(None);
             };
@@ -281,6 +292,10 @@ impl<IO: BlockingCanIo> BlockingLink for CanLink<IO>
 where
     IO::Error: std::fmt::Debug,
 {
+    fn clock(&self) -> kiseki_time::Clock {
+        self.rx.clock.clone()
+    }
+
     fn recv_timeout(
         &mut self,
         buf: &mut [u8],
@@ -343,10 +358,17 @@ where
     }
 }
 
+impl<IO: crate::vlink::VirtualIo> crate::vlink::VirtualIo for CanLink<IO> {
+    fn set_delivery_hook(&self, hook: crate::vlink::DeliveryHook) {
+        self.io.set_delivery_hook(hook);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mem::can_pair;
+    use std::time::Instant;
 
     #[test]
     fn split_halves_carry_datagrams_both_ways() {
@@ -428,6 +450,7 @@ mod tests {
                 rx_id: 0x101,
                 reasm: Reassembler::new(),
                 stats: CanLinkStats::default(),
+                clock: kiseki_time::Clock::real(),
             },
         };
         let mut buf = [0u8; MAX_MESSAGE];

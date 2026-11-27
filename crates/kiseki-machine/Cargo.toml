@@ -25,6 +25,7 @@ thiserror.workspace = true
 kiseki-time.workspace = true
 
 [dev-dependencies]
+kiseki-time.workspace = true
 kiseki-sim = { workspace = true, features = ["serial"] }
 
 [lints]
@@ -48,4 +49,8 @@ required-features = ["sim"]
 
 [[test]]
 name = "review"
+required-features = ["sim"]
+
+[[test]]
+name = "determinism"
 required-features = ["sim"]
