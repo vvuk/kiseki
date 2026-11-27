@@ -20,6 +20,9 @@ Early. Not usable for printing yet.
   bring-up from it, cartesian and CoreXY kinematics, a rest-to-rest move
   planner, homing and a motion-only G-code subset
   (`cargo run -p kiseki-cli -- --config printers/ender3-skr-mini.kdl --sim machine`).
+  Scripted simulator runs (`--sim gcode FILE`, `--sim machine "..."`) run
+  in deterministic virtual time, much faster than real time; `--realtime`
+  forces real time.
 - Not started: the host daemon, lookahead, heaters/extruders, web and
   touchscreen front ends.
 

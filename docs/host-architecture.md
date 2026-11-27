@@ -27,6 +27,42 @@ lookahead planner yet.
 - Python per-move hooks are allowed upstream of the planner, batched
   ([extensions-and-api.md](extensions-and-api.md)).
 
+## Time (implemented: `kiseki-time`, PROPOSED)
+
+Every host-side timestamp, sleep, timeout, deadline and blocking wait goes
+through a `kiseki_time::Clock`, taken from the links
+(`BlockingLink::clock`, default real): `Client::clock`, `Hub::clock`,
+`ClockModel::new(rate, &clock)`, `Machine::clock`. The API:
+
+```rust
+Clock::real() / World::new(seed) -> Clock        // real time / a new virtual world
+clock.now() -> Instant; clock.elapsed(t); clock.sleep(d); clock.sleep_until(t)
+clock.spawn(name, f) -> Joiner<T>; clock.spawn_scoped(scope, name, f)
+clock.random_u64()                                // seeded in a virtual world
+Monitor<T>: lock(), notify_all(), wait_until(deadline, |t| Option<R>)
+Lock<T>: lock(), try_lock()                       // a mutex held across blocking
+World: schedule(at_ns, callback), now_ns(), set_perturbation(seed)
+```
+
+* **Real** is exactly the earlier behaviour: `Instant::now`, real sleeps,
+  condition variables, OS threads. Real hardware, ptys, the interactive
+  CLI prompt use it.
+* **Virtual**: a `World` is a discrete-event scheduler. Host threads stay
+  OS threads but hold a run token: only one participant runs at a time and
+  gives the token up only when it blocks through the clock. The next runner
+  is the oldest runnable thread, else the earliest event in the order
+  (virtual time, insertion sequence); virtual time jumps to it. Simulated
+  devices and link deliveries are callbacks, not threads. Every choice
+  depends only on the world's state, so a run is deterministic whatever the
+  OS scheduler does; time never waits for real time.
+* **Rule**: no `Instant::now`, `Instant::elapsed`, `SystemTime::now`,
+  `thread::sleep`, `thread::spawn`, `Condvar` waits or `mpsc`
+  `recv_timeout` in host crates outside `kiseki-time` and the real-time
+  transports (`kiseki-link` `mem`, `serial`, `canlink` I/O): `clippy.toml`
+  `disallowed-methods`, part of `cargo clippy --workspace --all-targets`.
+  A thread blocked on a plain `std` mutex inside a world would stall it:
+  data held across blocking uses `Lock` (the machine's state does).
+
 ## Link threads (implemented: `kiseki_host::relay::Hub`)
 
 - Every device link is split into a send and a receive half

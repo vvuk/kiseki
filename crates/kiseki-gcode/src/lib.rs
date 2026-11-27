@@ -26,6 +26,9 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+#[cfg(feature = "sim")]
+pub mod sim;
+
 use kiseki_config::Axis;
 use kiseki_machine::{Machine, MachineError};
 use std::io::BufRead;
@@ -362,6 +365,66 @@ impl Interpreter {
             }
         }
         Ok(self.lines)
+    }
+}
+
+/// What a G-code run took.
+#[derive(Debug, Clone)]
+pub struct RunStats {
+    /// Lines read.
+    pub lines: usize,
+    /// Machine (simulated, for a virtual clock) time.
+    pub simulated: Duration,
+    /// Wall-clock time.
+    pub wall: Duration,
+    /// The first error, if the run stopped on one (its line is in it).
+    pub error: Option<String>,
+}
+
+impl RunStats {
+    /// Simulated time per wall-clock time.
+    pub fn speedup(&self) -> f64 {
+        self.simulated.as_secs_f64() / self.wall.as_secs_f64().max(1e-9)
+    }
+}
+
+impl std::fmt::Display for RunStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} lines; machine time {:.3} s, wall {:.3} s ({:.1}x)",
+            self.lines,
+            self.simulated.as_secs_f64(),
+            self.wall.as_secs_f64(),
+            self.speedup()
+        )?;
+        if let Some(e) = &self.error {
+            write!(f, "; stopped: {e}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Interpreter {
+    /// [`Interpreter::run`], measuring the machine's time (virtual for a
+    /// simulated printer) and the wall-clock time. An error ends the run
+    /// and is reported in [`RunStats::error`].
+    // The wall-clock time is measured, never waited on.
+    #[allow(clippy::disallowed_methods)]
+    pub fn run_timed(
+        &mut self,
+        m: &Machine,
+        input: impl BufRead,
+        out: impl FnMut(&str),
+    ) -> RunStats {
+        let (t0, w0) = (m.clock().now(), std::time::Instant::now());
+        let r = self.run(m, input, out);
+        RunStats {
+            lines: self.lines,
+            simulated: m.clock().elapsed(t0),
+            wall: w0.elapsed(),
+            error: r.err().map(|e| e.to_string()),
+        }
     }
 }
 

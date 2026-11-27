@@ -54,6 +54,16 @@ discussion before the spike), no exact date.
 | Halts through host; optional idempotent CAN halt broadcast (group + seq) as accelerator (2026-11-25) | speed without a second authority | host relay impl; CAN broadcast design (blt-q5qq) | [triggered-stops](triggered-stops.md) |
 | Detailed fault behaviour | — | OPEN beyond the machine's simplest policy below | [host-architecture](host-architecture.md) |
 
+## Simulation time (2026-11-27, blt-7rlb)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| One `kiseki_time::Clock` handle (real or virtual) taken from the links; host code never reads the system clock or blocks directly (clippy `disallowed-methods`) | one host implementation for hardware and simulation | impl, PROPOSED | [host-architecture](host-architecture.md) |
+| Virtual time = deterministic token scheduler: host threads stay threads but run one at a time, hand-off only at clock-aware blocking points, next runner by FIFO / (time, sequence); sim devices and link deliveries are events | determinism with the real threaded host code, no second host implementation. Rejected: single-threaded host for sims (forks the hub/machine code), free-running threads with a "quiescence" detector (simultaneous events would still race) | impl, PROPOSED | [host-architecture](host-architecture.md) |
+| Host processing takes zero virtual time | exact, load-independent bounds; a configurable per-hop cost can be added when a test needs it | PROPOSED | [development](development.md) |
+| Sim devices poll at every motion tick of their own clock (no idle skipping yet) | fidelity first; skipping needs a proof of equivalence (bean) | impl | [development](development.md) |
+| CLI: `--sim` scripted runs (`gcode`, `machine "..."`) virtual by default, interactive prompt / `--pty` / `--realtime` real | fast simulation of files; real time where a human or a real link is involved | impl, PROPOSED | [development](development.md) |
+
 ## Machine layer (2026-11-27, blt-qxvy)
 
 | decision | reason | status | doc |

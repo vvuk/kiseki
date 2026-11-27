@@ -11,6 +11,8 @@ cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core   # device crates stay no_std
 cargo test -p kiseki-host --test e2e -- --nocapture   # end-to-end, prints measurements
+# no direct system clock / sleeps / std blocking in host code: enforced by
+# the clippy run above (clippy.toml `disallowed-methods`, see "Time in tests")
 cargo test -p kiseki-machine --features sim -- --nocapture   # machine on the sim, prints skew/homing numbers
 ```
 
@@ -22,8 +24,13 @@ cargo run -p kiseki-cli -- --config printers/ender3-skr-mini.kdl --sim --sim-sta
     machine "home; move X100 Y100 Z10 F6000; status"
 cargo run -p kiseki-cli -- --config printers/corexy-4z-ebb36.kdl --sim --pty machine   # interactive, devices on ptys
 cargo run -p kiseki-cli -- --config printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
-    gcode printers/square.gcode
+    gcode printers/square.gcode      # virtual time: reports machine time, wall time, speed-up
 ```
+
+With `--sim`, `gcode FILE` and `machine "COMMANDS"` run in **virtual time**
+(as fast as the CPU allows; `--seed N` seeds the simulated link jitter);
+the interactive `machine` prompt, `--pty` and `--realtime` run in real time
+(`--sim-scale` applies there only).
 
 Firmware (`fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`):
 
@@ -71,9 +78,47 @@ picks another interface name.
 | `crates/kiseki-machine/tests/motion.rs` | cross-device start/end skew vs stated bound, device vanishing mid-move, homing outcomes, relayed 4-Z reference accuracy |
 | `crates/kiseki-gcode` (`src/lib.rs`, `tests/gcode.rs`) | G-code parsing; `printers/square.gcode` on the sim |
 
-The simulator (`crates/kiseki-sim`) runs `kiseki-fw-core` on a thread with a
-deliberately drifting clock (default 75 ppm); tests may slow simulated time
-(`time_scale`) to tolerate loaded machines.
+| `crates/kiseki-machine/tests/determinism.rs` | the same scenario (relayed homing, moves, device vanishing, recovery) three times, once with random real yields/sleeps at every thread hand-off: bit-identical traces (step logs with ticks, relay records, clock models, reports) |
+| `crates/kiseki-gcode/tests/gcode.rs` | generated 300-move program through the whole stack in virtual time (2000-move variant `--ignored`) |
+| `crates/kiseki-time/src/lib.rs` | scheduler: virtual sleeps, deterministic interleaving with perturbation, deadlock detection |
+
+The simulator (`crates/kiseki-sim`) runs `kiseki-fw-core` with a
+deliberately drifting clock (default 75 ppm): on a thread in real time, or
+as virtual-time events (`spawn_virtual`).
+
+## Time in tests
+
+Tests run in **virtual time** unless they are about real threads or real
+links (see `docs/host-architecture.md`, "Time"). A test creates its own
+world on the test thread, `let clock = kiseki_time::World::new(seed);`
+(each test its own; tests run in parallel), and builds everything from it:
+
+* machine tests: `SimOptions { clock: Some(World::new(1)), .. }`
+  (`tests/common::sim_opts` does it), optional `delay`, `delay_up`
+  (asymmetric), `jitter` (seeded by `seed`), `record_steps`;
+* host tests: `kiseki_link::vlink::link_pair(&clock, mtu, seed)` or
+  `vlink::can_pair` under `CanLink::with_clock`, devices with
+  `kiseki_sim::spawn_virtual`;
+* waiting in the test: `clock.sleep`, `clock.now()`, `clock.elapsed(t)`;
+  extra threads with `clock.spawn(..)` or, inside `std::thread::scope`,
+  `kiseki_time::spawn_scoped(s, ..)` joined before the scope ends
+  (`kiseki_time::{now, sleep, elapsed}` use the thread's world);
+* a custom link wrapper must forward `BlockingLink::clock` (a hub asserts
+  that all its links share one clock).
+
+Bounds become exact: derive them from the injected drift, delay and jitter
+(host processing takes zero virtual time), never from scheduling margins;
+no serial execution, no retries for scheduler noise. A world whose threads
+all block with nothing scheduled panics ("virtual world deadlocked")
+instead of hanging.
+
+Deliberately real time (real threads, ptys, real clocks): `kiseki-host`
+`tests/serial_pty.rs`, `tests/triggered_links.rs` (clean trigger over
+ptys, stalled and dying links, timestamp placement; five more variants are
+`#[ignore]`d), `kiseki-machine` `machine.rs::real_time_home_and_move_over_ptys`
+and `review2.rs::fault_from_an_earlier_session_is_reported_and_cleared_at_connect`
+(ptys), the relay unit tests in `kiseki-host/src/relay.rs` and the link
+unit tests. Those mark themselves with `#![allow(clippy::disallowed_methods)]`.
 
 ## Lints policy
 

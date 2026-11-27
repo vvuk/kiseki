@@ -15,7 +15,7 @@ socketcan = ["kiseki-host/socketcan", "kiseki-link/socketcan", "kiseki-machine/s
 kiseki-time.workspace = true
 kiseki-board.workspace = true
 kiseki-config.workspace = true
-kiseki-gcode.workspace = true
+kiseki-gcode = { workspace = true, features = ["sim"] }
 kiseki-machine = { workspace = true, features = ["sim"] }
 kiseki-host.workspace = true
 kiseki-sim.workspace = true

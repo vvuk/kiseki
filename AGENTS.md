@@ -22,7 +22,8 @@ first hardware bring-up (SKR Mini E3 V3.0 over USB): firmware speaks the
 protocol over USB CDC-ACM, not yet verified on hardware. First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and
 CoreXY kinematics, a rest-to-rest move planner, homing, a G-code subset
-(`kiseki-cli --config printers/<x>.kdl --sim machine`). The host daemon,
+(`kiseki-cli --config printers/<x>.kdl --sim machine`); simulations and
+tests run in deterministic virtual time (`kiseki-time`). The host daemon,
 lookahead, heaters/extruders, extensions and API are design only.
 
 ## Repo map
@@ -31,9 +32,10 @@ lookahead, heaters/extruders, extensions and API are design only.
 |---|---|
 | `crates/kiseki-proto` | no_std wire types = the schema; endpoints/topics, `SCHEMA_HASH`, codec; `kiseki-schema-dump` bin |
 | `crates/kiseki-motion-eval` | no_std canonical integer segment evaluator shared by host and device |
-| `crates/kiseki-link` | `Link` trait, CAN framing codec, stream framing codec (COBS + CRC, for USB CDC-ACM/UART), in-memory links, SocketCAN I/O, serial/pty `SerialLink` |
+| `crates/kiseki-link` | `Link` trait, CAN framing codec, stream framing codec (COBS + CRC, for USB CDC-ACM/UART), in-memory links (real time `mem`, virtual time `vlink`), SocketCAN I/O, serial/pty `SerialLink` |
 | `crates/kiseki-fw-core` | no_std, no alloc, HAL-independent device logic; TMC UART datagram codec (`tmc_uart`) |
-| `crates/kiseki-sim` | fw-core on a thread with a drifting simulated clock, simulated TMC2209 register files (fault injection); `kiseki-sim` bin |
+| `crates/kiseki-time` | `Clock` (real or virtual), `Monitor`, `Lock`, `World`: the deterministic virtual-time scheduler every host timer, sleep and wait goes through |
+| `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; simulated TMC2209 register files (fault injection); `kiseki-sim` bin |
 | `crates/kiseki-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
 | `crates/kiseki-kdl` | shared strict-KDL machinery (diagnostics, did-you-mean, include/replace/remove layering) for board files and printer configs |
 | `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing), validated against board files |
@@ -87,7 +89,7 @@ lookahead, heaters/extruders, extensions and API are design only.
 
 ```sh
 cargo test --workspace
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets   # also enforces: no direct clock/sleep/blocking in host code
 cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core

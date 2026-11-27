@@ -6,7 +6,8 @@
 //!
 //! ```text
 //! kiseki-cli --config FILE [--boards DIR] config            load, check and summarise the config
-//! kiseki-cli --config FILE [--boards DIR] [--sim [--pty] [--sim-start X,Y,Z] [--sim-scale S]]
+//! kiseki-cli --config FILE [--boards DIR] [--sim [--pty] [--realtime] [--seed N]
+//!            [--sim-start X,Y,Z] [--sim-scale S]]
 //!            machine [COMMANDS]                            bring up, then run COMMANDS
 //!            gcode FILE|-                                  bring up, enable, run a G-code file
 //! ```
@@ -21,6 +22,13 @@
 //! first command that needs it. `--sim` simulates every device (in memory,
 //! or behind ptys with `--pty`); devices with `sim=#true` in the config
 //! need it. SIGINT/SIGTERM halt every device and release the motors.
+//!
+//! Time with `--sim`: `gcode FILE` and `machine` with COMMANDS run in
+//! virtual time (as fast as the CPU allows; the run reports machine time,
+//! wall time and the speed-up; `--seed` seeds the simulated link jitter
+//! and is otherwise irrelevant). The interactive `machine` prompt, `--pty`
+//! and `--realtime` run in real time (`--sim-scale` slows or speeds the
+//! simulated clocks there).
 
 use kiseki_config::{Axis, LoadOptions, PrinterConfig, Transport};
 use kiseki_gcode::{Interpreter, format_position};
@@ -37,6 +45,8 @@ struct Opts {
     pty: bool,
     sim_start: Option<[f64; 3]>,
     sim_scale: f64,
+    realtime: bool,
+    seed: u64,
     rest: Vec<String>,
 }
 
@@ -48,6 +58,8 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         pty: false,
         sim_start: None,
         sim_scale: 1.0,
+        realtime: false,
+        seed: 1,
         rest: Vec::new(),
     };
     let mut it = args.iter();
@@ -58,6 +70,12 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--boards" => o.boards.push(val("--boards")?.into()),
             "--sim" => o.sim = true,
             "--pty" => o.pty = true,
+            "--realtime" => o.realtime = true,
+            "--seed" => {
+                o.seed = val("--seed")?
+                    .parse()
+                    .map_err(|_| "--seed: an integer".to_string())?;
+            }
             "--sim-start" => {
                 let v = val("--sim-start")?;
                 let p: Vec<f64> = v
@@ -117,13 +135,23 @@ pub fn main(args: &[String]) -> Res {
     if any_sim && !o.sim && !all_sim {
         return Err("some devices have `sim=#true`: run with --sim".into());
     }
+    // Virtual time for scripted runs on the in-memory simulator; real time
+    // for the interactive prompt, ptys and on request.
+    let interactive = o.rest[0] == "machine" && o.rest.len() == 1;
+    let virtual_time = (o.sim || all_sim) && !o.pty && !o.realtime && !interactive;
     let (sim, links) = if o.sim || all_sim {
         let so = SimOptions {
+            clock: virtual_time.then(|| kiseki_time::World::new(o.seed)),
+            seed: o.seed,
             pty: o.pty,
             start: o.sim_start,
             time_scale: o.sim_scale,
             ..SimOptions::default()
         };
+        eprintln!(
+            "sim: {} time",
+            if virtual_time { "virtual" } else { "real" }
+        );
         let (s, l) = SimPrinter::spawn(&cfg, &so)?;
         for i in 0..cfg.devices.len() {
             match s.pty_path(i) {
@@ -149,7 +177,9 @@ pub fn main(args: &[String]) -> Res {
     {
         let (signalled, slot) = (signalled.clone(), slot.clone());
         ctrlc::set_handler(move || {
-            if signalled.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            if signalled.swap(true, std::sync::atomic::Ordering::SeqCst) || virtual_time {
+                // A virtual-time printer has nothing physical to stop (and
+                // this thread is not part of its world).
                 std::process::exit(130);
             }
             let m = slot.lock().ok().and_then(|g| g.clone());
@@ -210,25 +240,30 @@ fn ensure_enabled(m: &Machine) -> Res {
     Ok(())
 }
 
-// Wall-clock duration of the run, reported next to the simulated one.
-#[allow(clippy::disallowed_methods)]
 fn run_gcode(m: &Machine, file: Option<&str>) -> Res {
     let file = file.ok_or("gcode FILE (or - for stdin)")?;
     ensure_enabled(m)?;
     let mut it = Interpreter::default();
-    let t0 = std::time::Instant::now();
-    let n = if file == "-" {
-        it.run(m, std::io::stdin().lock(), |s| println!("{s}"))?
+    let stats = if file == "-" {
+        it.run_timed(m, std::io::stdin().lock(), |s| println!("{s}"))
     } else {
         let f = std::fs::File::open(file).map_err(|e| format!("{file}: {e}"))?;
-        it.run(m, std::io::BufReader::new(f), |s| println!("{s}"))?
+        it.run_timed(m, std::io::BufReader::new(f), |s| println!("{s}"))
     };
     println!(
-        "{n} commands in {:.2} s; {}",
-        t0.elapsed().as_secs_f64(),
-        format_position(m)
+        "{stats}; {} ({}); {}",
+        format_position(m),
+        m.state(),
+        if m.clock().is_virtual() {
+            "virtual time"
+        } else {
+            "real time"
+        }
     );
-    Ok(())
+    match stats.error {
+        Some(e) => Err(e.into()),
+        None => Ok(()),
+    }
 }
 
 fn run_commands(m: &Machine, args: &[String], sim: Option<&SimPrinter>) -> Res {

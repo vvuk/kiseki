@@ -13,8 +13,18 @@ kiseki-machine.workspace = true
 thiserror.workspace = true
 kiseki-time.workspace = true
 
+[features]
+default = []
+# Run G-code on a simulated printer in virtual time (`sim::run`).
+sim = ["kiseki-machine/sim"]
+
 [dev-dependencies]
 kiseki-machine = { workspace = true, features = ["sim"] }
+kiseki-config.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "gcode"
+required-features = ["sim"]
