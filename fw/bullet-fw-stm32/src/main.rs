@@ -15,6 +15,8 @@
 #![forbid(unsafe_code)]
 
 mod boot;
+#[cfg(driver_bus)]
+mod driver_bus;
 mod hal;
 mod motion;
 mod panic;
@@ -25,7 +27,7 @@ use bullet_proto::LinkKind;
 use defmt::{error, info};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_futures::join::join4;
+use embassy_futures::join::join5;
 use embassy_stm32::rcc::{
     Hse, HseMode, Hsi48Config, Pll, PllMul, PllPreDiv, PllRDiv, PllSource, Sysclk, mux,
 };
@@ -212,11 +214,40 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    join4(
+    // Driver register bus (TMC2209 UART), when the board has one.
+    #[cfg(driver_bus)]
+    let mut bus_tx_buf = [0u8; 16];
+    #[cfg(driver_bus)]
+    let mut bus_rx_buf = [0u8; 32];
+    #[cfg(driver_bus)]
+    let bus = async {
+        let (periph, rx_pin, tx_pin) = board::driver_uart!(p);
+        let mut cfg = embassy_stm32::usart::Config::default();
+        cfg.baudrate = driver_bus::BAUD;
+        match embassy_stm32::usart::BufferedUart::new(
+            periph,
+            rx_pin,
+            tx_pin,
+            &mut bus_tx_buf,
+            &mut bus_rx_buf,
+            board::DriverIrqs,
+            cfg,
+        ) {
+            Ok(uart) => driver_bus::run(uart).await,
+            // Without the bus every driver request stays queued: answer
+            // nothing rather than guess (host times out).
+            Err(_) => error!("driver bus UART config failed"),
+        }
+    };
+    #[cfg(not(driver_bus))]
+    let bus = async {};
+
+    join5(
         usb.run(),
         usb_link::rx_loop(rx, ctl, &motion::TX),
         usb_link::tx_loop(tx, &motion::TX),
         blink,
+        bus,
     )
     .await;
 }

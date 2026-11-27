@@ -10,9 +10,13 @@
 //!
 //! * the **SysTick exception** at [`MOTION_HZ`] runs `Device::poll`: pin
 //!   schedule, segment evaluation and step bursts, sensors, Credit/Fault
-//!   messages, then the enable pins and step-overrun faults;
+//!   messages, then step-overrun faults (driver enables follow
+//!   `bullet/motor/enable` through `StepOutput::set_enabled`);
 //! * the **USB receive task** (thread mode) runs `Device::handle` for every
-//!   datagram, also under the lock.
+//!   datagram, also under the lock;
+//! * the **driver bus task** (`driver_bus.rs`) takes and finishes driver
+//!   register jobs under the lock, and runs the UART I/O between those
+//!   two without it.
 //!
 //! Outgoing datagrams from either context go into [`TX`], a
 //! critical-section channel the USB transmit task drains.
@@ -92,16 +96,6 @@ pub fn install(device: BulletDevice, mut syst: SYST) {
     syst.enable_counter();
 }
 
-/// After anything that may start or stop streams: energise each driver
-/// while its motor has a stream (the protocol has no motor-enable concept
-/// yet; bean blt-p0ew).
-pub fn update_enables(d: &mut BulletDevice) {
-    for i in 0..board::MOTOR_COUNT {
-        let busy = d.motor_busy(i as u8);
-        d.hal_mut().set_enable(i, busy);
-    }
-}
-
 /// One motion tick.
 fn tick() {
     with_device(|d| {
@@ -121,7 +115,6 @@ fn tick() {
                 detail: bullet_fw_support::step::overrun_detail(steps),
             });
         }
-        update_enables(d);
         #[cfg(feature = "panic-test")]
         panic_test(d);
         let cost = d.hal().clock.now().wrapping_sub(start);

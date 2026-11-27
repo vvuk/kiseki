@@ -22,6 +22,14 @@
 //!   every one: the board file's `pull` is about external parts and
 //!   `"none"` is taken literally. PROPOSED.
 //!
+//! * **Driver register bus** (`bullet/driver/reg`): a stepper whose `driver`
+//!   is a `tmc2209` with `uart-bus "<bus>" address=N` reports
+//!   `DriverInfo { Tmc2209, N }`; all such drivers must share one
+//!   `uart-bus` with `mode "single-wire-resistor"` and both TX and RX
+//!   (TX joins the driver line through a resistor, RX taps it directly, so
+//!   the MCU receives its own transmission). Other modes are refused at
+//!   build time until implemented. Covered by the board hash. PROPOSED.
+//!
 //! Never exposed, but driven by the firmware from boot:
 //!
 //! * every `heater` and `fan` is **held at its inactive level** (driven
@@ -31,7 +39,7 @@
 //!   it either way could switch a PSU.
 
 use bullet_board::Target;
-use bullet_board::model::{HeaderPinKind, Pin, Pull, ResourceKind};
+use bullet_board::model::{BusKind, DriverKind, HeaderPinKind, Pin, Pull, ResourceKind, UartMode};
 use std::fmt::Write as _;
 
 /// A pin with its active level.
@@ -54,6 +62,21 @@ pub struct Motor {
     pub dir: Sig,
     /// ENABLE (active = driver energised).
     pub enable: Sig,
+    /// TMC2209 address on the driver bus, if the driver has one.
+    pub driver_address: Option<u8>,
+}
+
+/// The single-wire UART shared by the motors' drivers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverBus {
+    /// Bus name (`"TMC"`).
+    pub name: String,
+    /// Peripheral (`"USART4"`).
+    pub periph: String,
+    /// TX pin.
+    pub tx: String,
+    /// RX pin.
+    pub rx: String,
 }
 
 /// One exposed output pin.
@@ -80,6 +103,8 @@ pub struct Resources {
     pub hiz: Vec<OutPin>,
     /// Digital inputs by index.
     pub inputs: Vec<InPin>,
+    /// Driver register bus, if any motor has one.
+    pub driver_bus: Option<DriverBus>,
 }
 
 /// One digital input.
@@ -155,14 +180,42 @@ pub fn resources(device: &bullet_board::Device<'_>, spare: &[&str]) -> Result<Re
     let mut held = Vec::new();
     let mut hiz = Vec::new();
     let mut inputs = Vec::new();
+    let mut driver_bus: Option<DriverBus> = None;
     for r in &board.resources {
         match &r.kind {
-            ResourceKind::Stepper(s) => motors.push(Motor {
-                name: r.name.clone(),
-                step: sig(&s.step),
-                dir: sig(&s.dir),
-                enable: sig(&s.enable),
-            }),
+            ResourceKind::Stepper(s) => {
+                let mut driver_address = None;
+                if let Some(d) = &s.driver
+                    && d.kind == DriverKind::Tmc2209
+                    && let Some(u) = &d.uart
+                {
+                    let bus = driver_uart_bus(board, &u.bus)
+                        .map_err(|e| format!("stepper `{}`: {e}", r.name))?;
+                    if let Some(b) = &driver_bus
+                        && *b != bus
+                    {
+                        return Err(format!(
+                            "stepper `{}`: drivers on two buses (`{}`, `{}`); one driver bus is supported",
+                            r.name, b.name, bus.name
+                        ));
+                    }
+                    if u.address > 3 {
+                        return Err(format!(
+                            "stepper `{}`: TMC2209 address {} above 3",
+                            r.name, u.address
+                        ));
+                    }
+                    driver_bus = Some(bus);
+                    driver_address = Some(u.address);
+                }
+                motors.push(Motor {
+                    name: r.name.clone(),
+                    step: sig(&s.step),
+                    dir: sig(&s.dir),
+                    enable: sig(&s.enable),
+                    driver_address,
+                });
+            }
             ResourceKind::Led(o) => pins.push(OutPin {
                 name: r.name.clone(),
                 sig: Sig {
@@ -240,7 +293,45 @@ pub fn resources(device: &bullet_board::Device<'_>, spare: &[&str]) -> Result<Re
         held,
         hiz,
         inputs,
+        driver_bus,
     })
+}
+
+/// The `uart-bus` named `name`, checked to be usable as a driver bus.
+fn driver_uart_bus(board: &bullet_board::Board, name: &str) -> Result<DriverBus, String> {
+    let bus = board
+        .buses
+        .iter()
+        .find(|b| b.name == name)
+        .ok_or_else(|| format!("no uart-bus `{name}`"))?;
+    let BusKind::Uart { pins, mode } = &bus.kind else {
+        return Err(format!("bus `{name}` is not a uart-bus"));
+    };
+    if *mode != Some(UartMode::SingleWireResistor) {
+        return Err(format!(
+            "uart-bus `{name}`: only mode \"single-wire-resistor\" is implemented"
+        ));
+    }
+    let (Some(tx), Some(rx)) = (&pins.tx, &pins.rx) else {
+        return Err(format!("uart-bus `{name}`: needs both tx and rx"));
+    };
+    Ok(DriverBus {
+        name: name.to_string(),
+        periph: pins.periph.clone(),
+        tx: tx.as_str().to_string(),
+        rx: rx.as_str().to_string(),
+    })
+}
+
+/// Interrupt of a USART on the STM32G0 (G0B1/G0C1 vector names in
+/// embassy-stm32 / stm32-metapac).
+pub fn stm32g0_usart_irq(periph: &str) -> Option<&'static str> {
+    match periph {
+        "USART1" => Some("USART1"),
+        "USART2" => Some("USART2_LPUART2"),
+        "USART3" | "USART4" | "USART5" | "USART6" => Some("USART3_4_5_6_LPUART1"),
+        _ => None,
+    }
 }
 
 /// Rust source for `board.rs`: counts, names and macros that move the pins
@@ -342,6 +433,35 @@ pub fn render(r: &Resources) -> String {
                 .collect()
         )
     );
+    let _ = writeln!(
+        s,
+        "/// TMC2209 address on the driver bus per motor (`None`: no register bus).\n\
+         pub const DRIVER_ADDRESS: [Option<u8>; MOTOR_COUNT] = [{}];",
+        list(
+            r.motors
+                .iter()
+                .map(|m| format!("{:?}", m.driver_address))
+                .collect()
+        )
+    );
+    match &r.driver_bus {
+        Some(b) => {
+            let _ = writeln!(
+                s,
+                "/// Driver bus, for the boot log.\n\
+                 pub const DRIVER_BUS: &str = \"{} on {} tx {} rx {}\";\n\
+                 /// Takes the driver bus peripheral and pins: (uart, rx, tx).\n\
+                 macro_rules! driver_uart {{ ($p:ident) => {{ ($p.{}, $p.{}, $p.{}) }}; }}\npub(crate) use driver_uart;",
+                b.name, b.periph, b.tx, b.rx, b.periph, b.rx, b.tx
+            );
+        }
+        None => {
+            let _ = writeln!(
+                s,
+                "/// No driver bus.\npub const DRIVER_BUS: &str = \"none\";"
+            );
+        }
+    }
     let motors: Vec<String> = r
         .motors
         .iter()
@@ -537,5 +657,29 @@ mod tests {
         assert!(s.contains("MotorPins::new($p.PB13, false, $p.PB12, false, $p.PB14, true)"));
         assert!(s.contains("OutPin::new($p.PD8, false), crate::hal::OutPin::new($p.PD5, false)"));
         assert!(s.contains("STATUS_LED_INDEX: Option<usize> = Some(0);"));
+        assert!(s.contains(
+            "DRIVER_ADDRESS: [Option<u8>; MOTOR_COUNT] = [Some(0), Some(2), Some(1), Some(3)];"
+        ));
+        assert!(s.contains("($p.USART4, $p.PC11, $p.PC10)"));
+    }
+
+    #[test]
+    fn skr_driver_bus() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let r = resources(&d, &[]).unwrap();
+        assert_eq!(
+            r.driver_bus,
+            Some(DriverBus {
+                name: "TMC".into(),
+                periph: "USART4".into(),
+                tx: "PC10".into(),
+                rx: "PC11".into(),
+            })
+        );
+        let addrs: Vec<_> = r.motors.iter().map(|m| m.driver_address).collect();
+        assert_eq!(addrs, [Some(0), Some(2), Some(1), Some(3)]);
+        assert_eq!(stm32g0_usart_irq("USART4"), Some("USART3_4_5_6_LPUART1"));
+        assert_eq!(stm32g0_usart_irq("UART9"), None);
     }
 }

@@ -10,6 +10,10 @@
 //! * Pins: the exposed output pins ([`OutPin`]: `led`s and build-chosen spare
 //!   pins; never heaters, fans or `output`s), toggled by fw-core's pin
 //!   schedule from the motion interrupt.
+//! * Driver enables: fw-core's `StepOutput::set_enabled` (protocol
+//!   `bullet/motor/enable`); every driver starts released.
+//! * Driver register bus: `StepOutput::driver` reports the board file's
+//!   TMC2209 addresses; the bus itself runs in `driver_bus.rs`.
 //! * Sensors: none yet (`SensorError::NoSuchSensor`).
 //!
 //! All of this is called with the device locked (see `motion.rs`).
@@ -17,7 +21,7 @@
 use crate::board;
 use bullet_fw_core::{Clock, Pins, Sensors, StepOutput};
 use bullet_fw_support::step::{self, StepTiming};
-use bullet_proto::Tick;
+use bullet_proto::{DriverInfo, DriverKind, Tick};
 use embassy_stm32::Peri;
 use embassy_stm32::gpio::{Input, Level, Output, Pin, Pull, Speed};
 use embassy_stm32::peripherals::TIM2;
@@ -232,16 +236,6 @@ impl BoardHal {
         while self.clock.now().wrapping_sub(start) < ticks {}
     }
 
-    /// Energise or release a motor's driver.
-    pub fn set_enable(&mut self, motor: usize, on: bool) {
-        if let Some(m) = self.motors.get_mut(motor)
-            && m.enabled != on
-        {
-            m.enable.set(on);
-            m.enabled = on;
-        }
-    }
-
     /// Safe state before a reset: every driver released, STEP idle, every
     /// exposed output pin inactive.
     pub fn all_off(&mut self) {
@@ -322,6 +316,28 @@ impl Pins for BoardHal {
 }
 
 impl StepOutput for BoardHal {
+    /// Energise or release a motor's driver (ENABLE pin).
+    fn set_enabled(&mut self, motor: u8, on: bool) {
+        if let Some(m) = self.motors.get_mut(usize::from(motor))
+            && m.enabled != on
+        {
+            m.enable.set(on);
+            m.enabled = on;
+        }
+    }
+
+    /// TMC2209 address from the board file (`driver "tmc2209" { uart-bus ... }`).
+    fn driver(&self, motor: u8) -> Option<DriverInfo> {
+        board::DRIVER_ADDRESS
+            .get(usize::from(motor))
+            .copied()
+            .flatten()
+            .map(|address| DriverInfo {
+                kind: DriverKind::Tmc2209,
+                address,
+            })
+    }
+
     /// Emit the whole burst inside the current motion tick: DIR (+ setup
     /// time) if it changed, then back-to-back pulses. A burst above the
     /// limit is emitted in full and recorded as an overrun.

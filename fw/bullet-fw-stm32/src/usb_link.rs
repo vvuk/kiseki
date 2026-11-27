@@ -131,10 +131,7 @@ pub async fn rx_loop<'d>(
                     for &b in pkt.get(..n).unwrap_or(&[]) {
                         match dec.push(b) {
                             Some(Ok(msg)) => {
-                                motion::with_device(|d| {
-                                    d.handle(msg, &mut out);
-                                    motion::update_enables(d);
-                                });
+                                motion::with_device(|d| d.handle(msg, &mut out));
                             }
                             Some(Err(e)) => {
                                 frame_errors = frame_errors.wrapping_add(1);

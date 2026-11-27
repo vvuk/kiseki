@@ -273,6 +273,23 @@ fn main() {
     let res = bullet_fw_support::r#gen::resources(&device, &spare)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     rs.push_str(&bullet_fw_support::r#gen::render(&res));
+    // Driver register bus: interrupt binding (chip-family knowledge) and a
+    // cfg so main.rs builds the bus task only when the board has one.
+    println!("cargo::rustc-check-cfg=cfg(driver_bus)");
+    if let Some(b) = &res.driver_bus {
+        let irq = bullet_fw_support::r#gen::stm32g0_usart_irq(&b.periph).unwrap_or_else(|| {
+            fail(format!(
+                "board {}: driver bus `{}` on {}: not a USART this build supports",
+                board.id, b.name, b.periph
+            ))
+        });
+        println!("cargo::rustc-cfg=driver_bus");
+        let _ = writeln!(
+            rs,
+            "embassy_stm32::bind_interrupts!(pub struct DriverIrqs {{ {irq} => embassy_stm32::usart::BufferedInterruptHandler<embassy_stm32::peripherals::{}>; }});",
+            b.periph
+        );
+    }
     // A status LED that is not one of the exposed pins (BULLET_STATUS_PIN on
     // a board without `led`) is driven on its own.
     let separate = if res.status_led.is_some() {
