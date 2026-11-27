@@ -352,7 +352,9 @@ impl<const Q: usize> Motor<Q> {
     /// After a completion: wake the host once half the queue came free
     /// since its last report.
     fn note_completion(&mut self) {
-        let step = (Q / 2).max(1) as u16;
+        // A quarter of the queue (was half): the host learns of free slots
+        // sooner, so it keeps about 3/4 of the queue filled (PROPOSED).
+        let step = (Q / 4).max(2) as u16;
         if self.free() >= self.reported_free.saturating_add(step) {
             self.credit_due = true;
         }

@@ -256,16 +256,32 @@ Rules (all PROPOSED unless noted):
   real machine refuses any E motion unless `allow-cold-extrusion #true`
   (only with the filament unloaded); simulated printers allow it.
 * **`merge-tolerance`** (device node, microsteps 0 to 1; default 0.25 for a
-  device on a CAN link, 0 otherwise; user decision 2026-11-27): how far a
-  merged segment of this device's motors may deviate from the ideal
-  trajectory (bounded, not accumulating). 0 keeps exact merging only.
+  device on a CAN link (user decision 2026-11-27), 0.1 on USB/UART
+  (PROPOSED)): how far a merged segment of this device's motors may deviate
+  from the ideal trajectory (bounded, not accumulating). 0 keeps exact
+  merging only. As path deviation: Ender 3 example X/Y 80 µstep/mm: 1.25
+  µm, Z 400 µstep/mm: 0.25 µm, E 93 µstep/mm: 1.1 µm of filament; CoreXY
+  example belts 80 µstep/mm: 1.25 µm of belt each, Z 0.25 µm, E on the CAN
+  toolhead 561 µstep/mm at 0.25 µstep: 0.45 µm of filament.
+* **Stepper `max-accel`** (optional, mm/s^2 of the motor's own travel):
+  limits every move by that motor's share; on CoreXY a belt moves up to √2
+  times the toolhead on a diagonal, which the per-axis limits do not see.
+* **Unknown G-code commands** (user decision 2026-11-27): the default
+  policy (`harmless`, library and CLI) skips, with one note per name, only
+  commands that can never affect motion, temperature or safety: `M73`
+  (progress), `M117`, `M118` (display/host text), `M300` (beep), `M75`,
+  `M77` (print timer), `M31` (print time), `M115` (firmware info), `M110`
+  (line number), `EXCLUDE_OBJECT_DEFINE`, `EXCLUDE_OBJECT_START`,
+  `EXCLUDE_OBJECT_END` (object labels), `SET_PRINT_STATS_INFO`. Any other
+  unknown command stops the job. Never on the list, until implemented:
+  `M104`, `M109`, `M140`, `M190`, `M106`, `M107`, `M201`-`M205`, `G2`/`G3`,
+  `G10`/`G11`, `M600`, `M486` (object cancel), `T<n>`. CLI `--unknown
+  error` (every unknown is an error), `ignore=M...` (adds names), `warn`
+  (skips everything: UNSAFE on a real printer, for slicer files on the
+  simulator).
 * **Cornering**: `square-corner-velocity` is the speed of a 90° corner at
   the toolhead `max-accel`; the planner derives a junction deviation from
   it ([motion.md](motion.md), "Cornering model"). 0 stops at every corner.
-* **Unknown G-code commands** are not a config setting: the G-code layer's
-  `UnknownPolicy` (library default `error`), selected per run in the CLI
-  with `--unknown error|warn|ignore=M104,M140,...` (`warn` skips with a
-  warning line; for slicer files on the simulator).
 * `host-loss-timeout` (per device, PROPOSED 2026-11-27): after this many
   seconds without a message from the host the device stops motion and
   releases every driver (user decision: release on host loss, configurable,

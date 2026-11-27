@@ -630,8 +630,9 @@ const READER_WAIT: Duration = Duration::from_millis(2);
 /// How long an idle priority writer sleeps before checking for shutdown.
 const WRITER_WAIT: Duration = Duration::from_millis(50);
 
-/// Ask for `SCHED_FIFO` at `prio` for the calling thread.
-fn request_realtime(prio: u8) -> Result<(), String> {
+/// Ask for `SCHED_FIFO` at `prio` for the calling thread (the relay
+/// threads; the machine's motion thread uses it too).
+pub fn request_realtime(prio: u8) -> Result<(), String> {
     use thread_priority::*;
     let p = ThreadPriorityValue::try_from(prio).map_err(|e| format!("priority {prio}: {e}"))?;
     set_thread_priority_and_policy(

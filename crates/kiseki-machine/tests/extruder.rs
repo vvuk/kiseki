@@ -38,7 +38,7 @@ fn up(
 /// zig-zag infill line set. Returns the moves queued.
 fn print(m: &Machine, c: [f64; 2], r: f64, chords: usize, layers: usize) -> usize {
     let mut n = 0;
-    let mut e = m.queued_pose()[3];
+    let mut e = m.queued_pose().unwrap()[3];
     let ex = 0.033; // filament mm per mm of path (0.4 x 0.2 mm line)
     for layer in 0..layers {
         let z = 0.2 + 0.2 * layer as f64;
@@ -85,7 +85,7 @@ fn check_all(m: &Machine, sim: &SimPrinter) {
     let p = m.position();
     let host: Vec<i64> = p.motors.iter().map(|x| x.usteps).collect();
     assert_eq!(sim.motor_steps(), host, "simulated motors vs host mirror");
-    let q = m.queued_pose();
+    let q = m.queued_pose().unwrap();
     let mut want = m.motor_targets([q[0], q[1], q[2]]);
     let ei = m.config().extruder.as_ref().unwrap().stepper;
     want[ei] = (q[3] * e_spm(m)).round() as i64;
@@ -216,7 +216,7 @@ fn cold_extrusion_guard_refuses_before_queueing() {
     );
     m.queue_move([Some(70.0), None, None], None, 100.0).unwrap();
     m.wait_idle().unwrap();
-    assert_eq!(m.queued_pose()[3], 0.0);
+    assert_eq!(m.queued_pose().unwrap()[3], 0.0);
     check_all(&m, &sim);
     m.set_extrusion_guard(Arc::new(AllowExtrusion));
     m.queue_move([None, None, None], Some(2.0), 20.0).unwrap();
@@ -314,57 +314,69 @@ fn device_lost_mid_queue_faults_and_halts_the_other() {
 }
 
 /// Starving the devices: the motion thread stalls (a host too slow) while
-/// a run of short moves streams. The device queues hold `depth` segments;
-/// a stall shorter than what they hold is invisible, a longer one is a
-/// device underrun, which faults the machine (halt all, homing lost),
-/// never silent.
+/// a run of 0.05 mm chords at 150 mm/s streams (3000 moves/s), on both
+/// example printers at the firmware queue depth (64). The planner keeps at
+/// least `min_queue_time` (100 ms) queued on every device (merging, and a
+/// path speed limit where merging is not enough), so an 80 ms stall is
+/// harmless; a much longer one is a device underrun, which faults the
+/// machine (halt all, homing lost), never silently.
 #[test]
-fn host_stall_is_harmless_within_the_device_buffer_and_a_fault_beyond() {
-    let cfg = config("ender3-skr-mini.kdl");
-    for (stall_ms, ok) in [
-        (5u64, Some(true)),
-        (10, None),
-        (20, None),
-        (40, None),
-        (400, Some(false)),
-    ] {
-        let q = QueueOptions {
-            test_stall: Some((Duration::from_millis(300), Duration::from_millis(stall_ms))),
-            ..QueueOptions::default()
-        };
-        let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 20.0]), q);
-        // Get to the circle first (a long move would hide the stall).
-        m.move_to([Some(140.0), Some(110.0), None], 100.0).unwrap();
-        // Short chords: about 1.5 ms each at 100 mm/s.
-        let r = (|| {
-            for i in 0..1500 {
-                let a = f64::from(i) * 0.005;
-                m.queue_move(
-                    [
-                        Some(110.0 + 30.0 * a.cos()),
-                        Some(110.0 + 30.0 * a.sin()),
-                        None,
-                    ],
-                    None,
-                    100.0,
-                )?;
-            }
-            m.wait_idle()
-        })();
-        println!("stall {stall_ms} ms: {r:?}");
-        if ok.is_none() {
-            // Measured only: where the device buffer runs out.
-        } else if ok == Some(true) {
-            r.unwrap();
-            check_all(&m, &sim);
-        } else {
-            assert!(
-                matches!(&r, Err(MachineError::Faulted(s)) if s.contains("QueueUnderrun")),
-                "{r:?}"
+fn host_stall_within_the_queue_time_guarantee_is_harmless_on_both_printers() {
+    for name in ["ender3-skr-mini.kdl", "corexy-4z-ebb36.kdl"] {
+        let cfg = config(name);
+        for (stall_ms, ok) in [(80u64, true), (400, false)] {
+            let q = QueueOptions {
+                test_stall: Some((Duration::from_millis(600), Duration::from_millis(stall_ms))),
+                ..QueueOptions::default()
+            };
+            let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 20.0]), q);
+            m.move_to([Some(112.0), Some(110.0), Some(5.0)], 100.0)
+                .unwrap();
+            let r = (|| {
+                let n = (2.0 * std::f64::consts::PI * 2.0 / 0.05).ceil() as usize;
+                for lap in 0..12 {
+                    for i in 1..=n {
+                        let a = 2.0 * std::f64::consts::PI * i as f64 / n as f64;
+                        let e = 0.0017 * (lap * n + i) as f64;
+                        m.queue_move(
+                            [
+                                Some(110.0 + 2.0 * a.cos()),
+                                Some(110.0 + 2.0 * a.sin()),
+                                None,
+                            ],
+                            Some(e),
+                            150.0,
+                        )?;
+                    }
+                }
+                m.wait_idle()
+            })();
+            let st = m.motion_stats();
+            println!(
+                "{name}: stall {stall_ms} ms: {r:?}; least queued {:?} ms",
+                st.min_buffered
+                    .iter()
+                    .map(|b| (b * 1e3).round())
+                    .collect::<Vec<_>>()
             );
-            assert_eq!(m.homed(), [false; 3]);
+            if ok {
+                r.unwrap();
+                check_all(&m, &sim);
+                for b in &st.min_buffered {
+                    assert!(
+                        *b >= 0.1,
+                        "least queued time {b} s below the 100 ms guarantee"
+                    );
+                }
+            } else {
+                assert!(
+                    matches!(&r, Err(MachineError::Faulted(s)) if s.contains("QueueUnderrun")),
+                    "{r:?}"
+                );
+                assert_eq!(m.homed(), [false; 3]);
+            }
+            m.shutdown().unwrap();
         }
-        m.shutdown().unwrap();
     }
 }
 
@@ -377,6 +389,7 @@ fn arcs(
     tol: Option<f64>,
     exact_ratio: bool,
     fraction: f64,
+    queue_time: Duration,
 ) -> (f64, u64, u64, f64, f64) {
     let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl"))
         .unwrap()
@@ -391,6 +404,7 @@ fn arcs(
     let q = QueueOptions {
         merge_tolerance: tol,
         link_fraction: fraction,
+        min_queue_time: queue_time,
         ..QueueOptions::default()
     };
     let (m, sim) = up(&cfg, &so, q);
@@ -400,7 +414,7 @@ fn arcs(
     let bus0 = sim.can_bus().unwrap().frames();
     let r = 2.0f64;
     let n = (2.0 * std::f64::consts::PI * r / 0.05).ceil() as usize;
-    let mut e = m.queued_pose()[3];
+    let mut e = m.queued_pose().unwrap()[3];
     let mut p = [150.0, 150.0];
     for _ in 0..8 {
         for i in 1..=n {
@@ -426,6 +440,15 @@ fn arcs(
     let tool = st.per_device[1].0 - before.per_device.get(1).map_or(0, |p| p.0);
     let frames = sim.can_bus().unwrap().frames() - bus0;
     let moves = st.moves - before.moves;
+    for b in &st.min_buffered {
+        println!("  least queued {:.1} ms", b * 1e3);
+        if !queue_time.is_zero() {
+            assert!(
+                *b >= queue_time.as_secs_f64(),
+                "least queued {b} s below the guarantee"
+            );
+        }
+    }
     m.shutdown().unwrap();
     (
         motion,
@@ -435,6 +458,8 @@ fn arcs(
         st.worst_end_error,
     )
 }
+
+const Q100: Duration = Duration::from_millis(100);
 
 #[test]
 fn can_budget_exact_and_tolerance_merging_and_link_limit() {
@@ -455,26 +480,28 @@ fn can_budget_exact_and_tolerance_merging_and_link_limit() {
     // Off: no link limit, no tolerance: the old rate (about 1 E segment per move).
     let raw = show(
         "1 Mbit/s, slicer E, merge 0, no link limit",
-        arcs(1_000_000, Some(0.0), false, 0.0),
+        arcs(1_000_000, Some(0.0), false, 0.0, Duration::ZERO),
     );
     // Item 1: exact ratio, tolerance 0: E merges across moves with zero
     // error (one segment per constant-acceleration stretch).
     let exact = show(
         "1 Mbit/s, exact ratio, merge 0",
-        arcs(1_000_000, Some(0.0), true, 0.0),
+        arcs(1_000_000, Some(0.0), true, 0.0, Duration::ZERO),
     );
     assert!(exact.1 * 20 < raw.1, "exact merging collapses E segments");
     // Item 2: slicer-rounded E, the CAN default tolerance (0.25 µstep).
     let tol = show(
         "1 Mbit/s, slicer E, merge default (0.25 on CAN)",
-        arcs(1_000_000, None, false, 0.6),
+        arcs(1_000_000, None, false, 0.6, Q100),
     );
     assert!(tol.1 * 10 < raw.1);
-    assert!((tol.3 - raw.3).abs() < 1.0, "no slow-down needed");
+    // The queue-time guarantee may slow the start until the segment
+    // density is learned.
+    assert!(tol.3 > raw.3 * 0.5, "{} vs {} moves/s", tol.3, raw.3);
     for b in [1_000_000u32, 250_000] {
         let r = show(
             &format!("{} kbit/s, slicer E, merge default", b / 1000),
-            arcs(b, None, false, 0.6),
+            arcs(b, None, false, 0.6, Q100),
         );
         assert!(
             r.2 as f64 / r.0 < 0.6 * f64::from(b) / 125.0,
@@ -485,7 +512,7 @@ fn can_budget_exact_and_tolerance_merging_and_link_limit() {
     // down so the bus stays within budget (no underrun either way).
     let slow = show(
         "250 kbit/s, slicer E, merge 0, link limit 0.6",
-        arcs(250_000, Some(0.0), false, 0.6),
+        arcs(250_000, Some(0.0), false, 0.6, Duration::ZERO),
     );
     assert!(
         slow.3 < raw.3 * 0.7,

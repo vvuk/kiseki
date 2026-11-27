@@ -552,13 +552,33 @@ command thread                          motion thread ("machine-motion")
   Input pauses: the queued path is committed as time passes and ends at
   rest; the streams end cleanly; the next move starts a new run with a lead
   (test `input_pause_ends_the_run_at_rest_and_resumes_with_a_new_one`).
-* **The margin is the device queue time.** Virtual time cannot model host
-  processing cost (bean ksk-7q0o), so a test hook stalls the motion thread:
-  with 1.5 ms moves on the simulator (queue depth 16) a 5 or 10 ms stall is
-  harmless, 20 ms and more underrun (`QueueUnderrun`, the machine faults,
-  never silently). The STM32 queue is 32 deep. Short moves on a busy host
-  therefore need real-time priority for the motion thread, deeper queues or
-  longer segments (beans).
+* **Queue-time guarantee (PROPOSED 100 ms, `QueueOptions::min_queue_time`).**
+  The binding margin is not the horizon but what each device still holds:
+  per motor its queue (64 segments, STM32 and simulator) of which the host
+  keeps about 3/4 filled (a Credit arrives every quarter of the queue). So
+  the planner (1) merges (default 0.1 µstep on USB, 0.25 on CAN), (2)
+  emits segments 1.5 x the guarantee ahead, and (3) where the queue still
+  could not hold the guarantee at the learned segment density (segments
+  per move after merging, per motor, EWMA), limits the path speed: each
+  moving motor may produce at most `0.6 depth / min_queue_time` segments
+  per second, `v <= length x that / density` (with the link limit, below).
+  `MotionStats::min_buffered` and `below_guarantee` per device; the CLI
+  prints them. Measured minimum queued motion (sent, not yet run): 150 ms
+  on every device of both example printers for the generated print and
+  for 0.05 mm arcs at 150 mm/s (tests
+  `generated_test_print_runs_with_the_default_policy`,
+  `can_budget_exact_and_tolerance_merging_and_link_limit`,
+  `segment_rate_limits_neither_oscillate_nor_starve`: 129 ms). Stall test
+  hook (virtual time cannot model host cost, bean ksk-7q0o): an 80 ms
+  motion-thread stall during 0.05 mm arcs at 150 mm/s is harmless on both
+  example printers at depth 64, 400 ms underruns (`QueueUnderrun`, the
+  machine faults). Before (depth 16/32, credit every half queue, merge 0 on
+  USB): 5 to 12 ms. With the merge tolerance forced to 0 the density
+  estimate lags and the minimum was 66 ms on the dense arcs (a limitation of
+  the estimate; merging is the default). The learning also slows the first
+  ~2 s of a dense stretch (0.05 mm arcs averaged 1924 instead of 2797
+  moves/s). The motion thread asks for the relay threads' real-time
+  priority on real machines.
 * **Flush points.** `wait_idle` (M400; through the print-time hook, then
   waiting for the run to end), `home`, `move_to`, `disable`. Position: M114
   reports the queued view (`Machine::queued_pose`); `Machine::position` is
@@ -609,61 +629,64 @@ command thread                          motion thread ("machine-motion")
   command thread (with deadlines, on the machine clock) for the thermal
   state; the motion thread is idle meanwhile.
 * **Periodic control loop** (e.g. every 250 ms): `Machine::add_periodic(
-  interval, f)`; `f` runs with the devices from the motion thread while a
-  run streams (after feeding the devices) and from the background service
-  while idle. During homing and single `move_to` moves (old synchronous
-  `execute`/`trigger::run` paths, which hold the machine) it does not run:
-  thermal's existing idle hook there stays the way to cover them.
+  interval, f)` (contract in `queue::PeriodicTask`): runs in every state
+  that can outlast the period, from one place per state: the service pass
+  (idle, Connected/Configured, queued runs after feeding, single moves,
+  enable settle, driver setup between steppers, homing moves), the
+  triggered-move wait (`kiseki_host::trigger::run_with_idle`: homing
+  approaches) and the liveness pass (Faulted, recover). `f` returns
+  `Result`; an error faults the machine (halt all, queue dropped; in
+  Faulted only logged); heaters off on error is thermal's job. Rule: no
+  blocking requests (fire-and-forget sends, replies collected later from
+  the client's events), because feeding the other devices waits for it.
+  Measured: 250 ms task, max gap 270 ms over bring-up, homing, single moves
+  and queued runs (test `periodic_task_contract`).
+* **Print-time actions** return `Result` as well (error = fault); actions
+  of moves dropped by a fault never run (same test).
+* **Cold-extrusion guard contract** (user decision: default minimum 170 °C
+  once thermal is connected): `may_extrude` is evaluated when a move is
+  queued, not when it runs. So `M104 S210` followed at once by extrusion is
+  refused unless an `M109` (flush, then wait on the command thread) made
+  the hotend hot first; slicers emit M109 before printing.
 
 ### Segment rate and link budget (measured, simulator)
 
-**After the merging and link-limit decision** (2026-11-27; test
-`can_budget_exact_and_tolerance_merging_and_link_limit`, 8 laps of a 2 mm
-circle of 0.05 mm chords at 150 mm/s, E on the toolhead on the simulated
-CAN bus):
+Regenerated 2026-11-27 with the defaults (merge 0.1 µstep USB, 0.25 CAN,
+queue depth 64, queue-time and link limits on), release CLI, default
+unknown-command policy:
+
+| run | device | segments/s (over the run) | bytes/s | min queued | bus |
+|---|---|---|---|---|---|
+| `test-print.gcode`, ender3 (262 s machine time, 117x) | main (USB) | 45 | 566 | 150 ms | |
+| `test-print.gcode`, CoreXY (243 s, 70x) | main (USB) | 60 | 744 | 150 ms | |
+| same | tool (CAN) | 14 | 184 | 150 ms | 89 frames/s over the motion, 1.1 % of 1 Mbit/s |
+| 0.05 mm arcs at 60 then 150 mm/s (scratch stress file) | main (USB) | 85 | 1076 | 150 ms | |
+| same | tool (CAN) | 7 | 97 | 150 ms | 206 frames/s, 2.6 % |
+
+Test `can_budget_exact_and_tolerance_merging_and_link_limit` (8 laps of a
+2 mm circle of 0.05 mm chords at 150 mm/s, E on the simulated CAN bus):
 
 | case | E segments/s | per move | bus frames/s | of capacity |
 |---|---|---|---|---|
-| 1 Mbit/s, slicer E, merge 0, no link limit (before) | 2606 | 0.93 | 7872 | 98 % |
-| 1 Mbit/s, exact ratio, merge 0 | 26 | 0.01 | 149 | 1.9 % |
-| 1 Mbit/s, slicer E, merge 0.25 (CAN default) | 15 | 0.01 | 110 | 1.4 % |
-| 250 kbit/s, slicer E, merge 0.25 | 15 | 0.01 | 110 | 5.5 % |
-| 250 kbit/s, slicer E, merge 0, link limit 0.6 | 300 | 1.05 | 970 | 49 % (path slowed from 2800 to 286 moves/s) |
+| 1 Mbit/s, merge 0, no limits (before the CAN decision) | 2606 | 0.93 | 7873 | 98 % |
+| 1 Mbit/s, exact ratio, merge 0 | 26 | 0.01 | 140 | 1.8 % |
+| 1 Mbit/s, merge 0.25 (CAN default), limits on | 27 | 0.01 | 153 | 1.9 % |
+| 250 kbit/s, merge 0.25, limits on | 21 | 0.02 | 123 | 6.2 % |
+| 250 kbit/s, merge 0, link limit only | 327 | 1.13 | 1026 | 51 % (path slowed from 2797 to 288 moves/s) |
 
-Worst segment-end error vs the ideal 1.3e-4 µstep in every case; no
-underrun. **Link limit** (`QueueOptions::link_fraction`, PROPOSED 0.6): the
-planner treats link throughput as a velocity limit. Per CAN device the
-capacity is bit rate / 125 bits per frame, shared by the CAN devices of the
-bus; a segment costs 3.5 frames (2, its ack, overhead) and a move about 1.2
-segments per moving motor, except a path-only motor keeping its ratio
-(merging); `v <= length x rate / segments`, quantised down to 5 % steps so
-neighbouring moves cruise. The estimate is conservative where merging
-works and was measured at 49 % where it does not. Nothing is refused: the
-path slows instead. The simulated bus counts frames but does not model bit
-timing, so these loads are computed.
+Worst segment-end error vs the ideal 1.0 to 1.3e-4 µstep; no underrun.
 
-| case | device | segments/s | bytes/s | classic CAN frames/s (+1 ack frame per segment) |
-|---|---|---|---|---|
-| `test-print.gcode`, ender3 (average over the print) | main (USB) | 391 | 4.1 k | 800 |
-| `test-print.gcode`, CoreXY (average) | main (USB) | 621 | 6.1 k | 1270 |
-| same | tool (CAN) | 109 | 1.2 k | 229 |
-| same, all frames on the simulated CAN bus (both directions: segments, acks, credit, clock samples) | bus | | | 396/s over the planned motion, 5.0 % of 1 Mbit/s; 89/s (1.1 %) with the CAN merge default (tool 13 segments/s) |
-| `arcs` stress file (15 laps of a 2 mm circle of 0.05 mm chords at 60 mm/s, then at 150 mm/s) | bus | | | 4880/s average over the motion, 61 % of 1 Mbit/s (the 150 mm/s half above 100 %) |
-| 0.05 mm arcs at 150 mm/s (3000 moves/s), merge 0 (rate estimated from the measured 1.0 segment per move) | tool E (CAN) | about 3000 | 31 k | 6000 + 3000 acks |
-| same, merge tolerance 0.25 µstep (0.6 per move measured) | tool E (CAN) | about 1800 | 19 k | 3600 + 1800 acks |
-| same (5.0 per move measured over 6 motors) | main (USB) | about 15 k | 150 k | (USB) |
-
-The simulated bus (`kiseki_link::membus`) counts frames but does not model
-bit timing or arbitration, so saturation does not show as delay in the
-simulation; the load figures are computed at 125 bits per frame.
-A segment message is 9 to 11 bytes (2 classic frames), its ack 1 frame.
-Classic CAN at 1 Mbit/s carries about 7400 to 9000 8-byte frames/s
-(111 to 135 bits per frame with stuffing). **Classic CAN does not keep up**
-with dense 0.05 mm arcs at 150 mm/s for the extruder alone at merge 0
-(about 9000 frames/s incl. acks); with 0.25 µstep merging it is at about
-60 %; averaged over a realistic print it is at about 5 %. USB full speed
-(12 Mbit/s) has ample room. Longer E segments (cubic refit, PA proposal),
-fewer acks and CAN FD are beans.
+**Segment-rate limits** (`Inner::link_limit`, constants in `queue::model`,
+PROPOSED values): per device a link capacity in segments/s times
+`link_fraction` (0.6): CAN bit rate / 125 bits per frame / 3.5 frames per
+segment (2 + ack + overhead), shared by the CAN devices of one bus; USB
+CDC full speed 400 kB/s usable (a third of the ~1.2 MB/s bulk maximum);
+UART 250 kbaud / 10 (no baud setting yet); 20 bytes per segment on stream
+links. With each motor's learned density `d_m`: `v <= L rate_link / Σ d_m`
+and `v <= L rate_queue / d_m`, quantised down in 5 % steps so neighbouring
+moves cruise (no oscillation: the dense/sparse test has no stops). Nothing
+is refused; the path slows. The simulated bus counts frames but does not
+model bit timing: the loads are computed.
 
 ## Clock
 

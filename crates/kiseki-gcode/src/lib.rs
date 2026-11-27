@@ -16,13 +16,13 @@
 //! | `G4 P<ms>` / `G4 S<s>` | dwell in print time (the toolhead stops) | `queue_dwell` |
 //! | `G21` | millimetres (the only unit) | none |
 //! | `G28 [X] [Y] [Z]` | home the named axes (none: all); flushes the queue; resets X/Y/Z offsets | `home` |
-//! | `G90` / `G91` | absolute / relative X, Y, Z and E | modal state |
-//! | `G92 [X] [Y] [Z] [E]` | set the current logical position (an offset; no motion) | modal state |
-//! | `M82` / `M83` | absolute / relative E only | modal state |
+//! | `G90` / `G91` | absolute / relative X, Y, Z (G91 also makes E relative; G90 never cancels M83) | modal state |
+//! | `G92 [X] [Y] [Z] [E]` | set the current logical position (X/Y/Z offsets; E sets the G-code E; no motion) | modal state |
+//! | `M82` / `M83` | absolute / relative E (E is absolute only under G90 and M82) | modal state |
 //! | `M17` | enable motors | `enable` |
 //! | `M18`, `M84` | release motors (flushes; homing is lost) | `disable` |
 //! | `M114` | report the queued logical position | `queued_pose` |
-//! | `M220 S<pct>` / `M221 S<pct>` | speed / flow factor for later moves | modal state |
+//! | `M220 S<pct>` / `M221 S<pct>` | speed / flow factor for later moves (flow scales the filament of extruding X/Y/Z moves, not the G-code E) | modal state |
 //! | `M400` | wait until queued motion has run (print-time hook) | `wait_idle` |
 //! | `M999` | recover from a fault | `recover` |
 //! | `M104 S<°C> [T0]` | tool heater target (no wait) | `set_temperature` |
@@ -38,8 +38,9 @@
 //! Comments (`;` to end of line, `( ... )`), line numbers (`N12`) and a
 //! trailing checksum (`*71`, not verified) are accepted. Any other
 //! command (`M104`, `M117 text`, `T0`, `PRINT_START EXTRUDER=200`, ...)
-//! is handled by the [`UnknownPolicy`]: an error (the library default),
-//! warn and skip, or skip silently when listed. Bad words of a known
+//! is handled by the [`UnknownPolicy`]: by default the [`HARMLESS`] list
+//! is skipped with a note and anything else stops the job; `Error`, `Warn`
+//! (unsafe on a real printer) and an extra ignore list are selectable. Bad words of a known
 //! command are always errors.
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -125,23 +126,53 @@ pub enum Command {
     Unknown(String),
 }
 
+/// Commands that can never affect motion, temperature or safety: skipped
+/// (with one note per name) under the default policy. Progress and display
+/// text, print timers, beeps, firmware and line-number housekeeping, and
+/// object labels (markers only: cancelling objects, M486 and EXCLUDE_OBJECT,
+/// would change motion and is not on the list). Never on it: heater, fan,
+/// limit and motion commands (M104/M109/M140/M190/M106/M107, M201-M205,
+/// G2/G3, G10/G11, M600, T<n>, ...). User decision 2026-11-27.
+pub const HARMLESS: &[&str] = &[
+    "M73",
+    "M117",
+    "M118",
+    "M300",
+    "M75",
+    "M77",
+    "M31",
+    "M115",
+    "M110",
+    "EXCLUDE_OBJECT_DEFINE",
+    "EXCLUDE_OBJECT_START",
+    "EXCLUDE_OBJECT_END",
+    "SET_PRINT_STATS_INFO",
+];
+
 /// What to do with a command this layer does not know.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum UnknownPolicy {
-    /// Stop with an error (library default).
+    /// Skip the built-in [`HARMLESS`] commands with a note; any other
+    /// unknown command stops the job with an error (default, user decision
+    /// 2026-11-27).
     #[default]
+    Harmless,
+    /// Every unknown command is an error.
     Error,
-    /// Skip it, reporting a warning line through the output.
+    /// Skip every unknown command with a warning. UNSAFE for real printing:
+    /// it would also skip heating and waiting commands (M104, M109, ...).
+    /// For slicer files on the simulator.
     Warn,
-    /// Skip the listed commands silently (`M104`, `PRINT_START`, ...);
-    /// any other is an error.
+    /// [`HARMLESS`] plus the listed commands are skipped; any other is an
+    /// error.
     Ignore(Vec<String>),
 }
 
 impl UnknownPolicy {
-    /// Parse `error`, `warn`, or `ignore=M104,M140,...`.
+    /// Parse `harmless`, `error`, `warn`, or `ignore=M104,M140,...`.
     pub fn parse(s: &str) -> Result<Self, String> {
         match s {
+            "harmless" => Ok(Self::Harmless),
             "error" => Ok(Self::Error),
             "warn" => Ok(Self::Warn),
             _ => match s.strip_prefix("ignore=") {
@@ -152,7 +183,7 @@ impl UnknownPolicy {
                         .collect(),
                 )),
                 None => Err(format!(
-                    "unknown-command policy `{s}`: error, warn or ignore=M104,M140,..."
+                    "unknown-command policy `{s}`: harmless (default), error, warn (unsafe on a real printer) or ignore=M104,M140,..."
                 )),
             },
         }
@@ -471,13 +502,18 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
 pub struct Interpreter {
     /// G90 (true) or G91 for X, Y, Z.
     pub absolute: bool,
-    /// Absolute E (M82, and G90) or relative (M83, G91).
-    pub absolute_e: bool,
+    /// M83 in effect (relative E). E is relative when M83 or G91 is in
+    /// effect, absolute only under both G90 and M82; G90 never cancels M83.
+    pub relative_e: bool,
+    /// The G-code-space E (what the file counts; G92 E sets it; M221 does
+    /// not change it, only the filament the machine is asked to move).
+    pub e: f64,
     /// Feed rate, mm/min.
     pub feed: f64,
     /// Lines executed.
     pub lines: usize,
-    /// Machine position minus logical position, per x y z e (G92).
+    /// Machine position minus logical position, per x y z (G92; index 3
+    /// unused: E is [`Interpreter::e`]).
     pub offset: [f64; 4],
     /// M220 factor (1 = 100 %).
     pub speed_factor: f64,
@@ -485,25 +521,30 @@ pub struct Interpreter {
     pub flow_factor: f64,
     /// Unknown commands.
     pub unknown: UnknownPolicy,
-    /// Unknown commands skipped (Warn or Ignore).
+    /// Unknown commands skipped.
     pub skipped: usize,
+    /// Names already noted as skipped (one note each).
+    pub noted: Vec<String>,
     /// Moves queued.
     pub moves: usize,
 }
 
 impl Default for Interpreter {
-    /// Absolute, F3000 (50 mm/s), unknown commands are errors.
+    /// Absolute, F3000 (50 mm/s), harmless unknown commands skipped,
+    /// others errors.
     fn default() -> Self {
         Self {
             absolute: true,
-            absolute_e: true,
+            relative_e: false,
+            e: 0.0,
             feed: 3000.0,
             lines: 0,
             offset: [0.0; 4],
             speed_factor: 1.0,
             flow_factor: 1.0,
-            unknown: UnknownPolicy::Error,
+            unknown: UnknownPolicy::Harmless,
             skipped: 0,
+            noted: Vec::new(),
             moves: 0,
         }
     }
@@ -512,10 +553,14 @@ impl Default for Interpreter {
 impl Interpreter {
     /// `X:.. Y:.. Z:.. E:..` as M114 reports it: the queued logical position.
     pub fn format_position(&self, m: &Machine) -> String {
-        let q = m.queued_pose();
+        let Ok(q) = m.queued_pose() else {
+            return format!("position unknown (machine {})", m.state());
+        };
         let homed = m.homed();
         let f = |i: usize| {
-            if i == 3 || homed[i] {
+            if i == 3 {
+                format!("{:.4}", self.e)
+            } else if homed[i] {
                 format!("{:.4}", q[i] - self.offset[i])
             } else {
                 "?".to_string()
@@ -572,7 +617,7 @@ impl Interpreter {
                 if let Some(f) = feed {
                     self.feed = f;
                 }
-                let q = m.queued_pose();
+                let q = m.queued_pose()?;
                 let homed = m.homed();
                 let mut target = [None; 3];
                 let mut unhomed = String::new();
@@ -592,23 +637,25 @@ impl Interpreter {
                     return Err(MachineError::NotHomed { axes: unhomed });
                 }
                 let has_xyz = (0..3).any(|i| target[i].is_some_and(|t| (t - q[i]).abs() > 1e-12));
-                let e_target = e.map(|v| {
-                    let delta = if self.absolute_e {
-                        v + self.offset[3] - q[3]
-                    } else {
-                        v
-                    };
-                    let flow = if has_xyz && delta > 0.0 {
+                let relative_e = self.relative_e || !self.absolute;
+                // Delta in G-code space; the machine moves it times the flow
+                // factor (extrusion with X/Y/Z motion only).
+                let delta = e.map(|v| if relative_e { v } else { v - self.e });
+                let e_target = delta.map(|d| {
+                    let flow = if has_xyz && d > 0.0 {
                         self.flow_factor
                     } else {
                         1.0
                     };
-                    q[3] + delta * flow
+                    q[3] + d * flow
                 });
                 if target.iter().any(Option::is_some) || e_target.is_some() {
                     let speed = self.feed / 60.0 * if has_xyz { self.speed_factor } else { 1.0 };
                     m.queue_move(target, e_target, speed)?;
                     self.moves += 1;
+                }
+                if let Some(d) = delta {
+                    self.e += d;
                 }
             }
             Command::Dwell(d) => m.queue_dwell(d)?,
@@ -619,25 +666,19 @@ impl Interpreter {
                     self.offset[i] = 0.0;
                 }
             }
-            Command::Absolute => {
-                self.absolute = true;
-                self.absolute_e = true;
-            }
-            Command::Relative => {
-                self.absolute = false;
-                self.absolute_e = false;
-            }
-            Command::AbsoluteE => self.absolute_e = true,
-            Command::RelativeE => self.absolute_e = false,
+            Command::Absolute => self.absolute = true,
+            Command::Relative => self.absolute = false,
+            Command::AbsoluteE => self.relative_e = false,
+            Command::RelativeE => self.relative_e = true,
             Command::SetPosition { xyz, e } => {
-                let q = m.queued_pose();
+                let q = m.queued_pose()?;
                 for i in 0..3 {
                     if let Some(v) = xyz[i] {
                         self.offset[i] = q[i] - v;
                     }
                 }
                 if let Some(v) = e {
-                    self.offset[3] = q[3] - v;
+                    self.e = v;
                 }
             }
             Command::Enable => m.enable()?,
@@ -700,7 +741,23 @@ impl Interpreter {
             }
             Command::Nothing => {}
             Command::Unknown(name) => {
+                let harmless = HARMLESS.contains(&name.as_str());
+                let note = |me: &mut Self| {
+                    me.skipped += 1;
+                    if me.noted.contains(&name) {
+                        None
+                    } else {
+                        me.noted.push(name.clone());
+                        Some(format!(
+                            "note: skipped `{name}` (no effect on motion or temperature; further ones silently)"
+                        ))
+                    }
+                };
                 return match &self.unknown {
+                    UnknownPolicy::Harmless if harmless => Ok(note(self)),
+                    UnknownPolicy::Harmless => Err(MachineError::Refused(format!(
+                        "unsupported command `{name}`: the job stops (only commands that cannot affect motion, temperature or safety are skipped; see docs/config.md)"
+                    ))),
                     UnknownPolicy::Error => Err(MachineError::Refused(format!(
                         "unsupported command `{name}`"
                     ))),
@@ -710,7 +767,7 @@ impl Interpreter {
                             "warning: skipped unsupported command `{name}`"
                         )))
                     }
-                    UnknownPolicy::Ignore(l) if l.contains(&name) => {
+                    UnknownPolicy::Ignore(l) if harmless || l.contains(&name) => {
                         self.skipped += 1;
                         Ok(None)
                     }

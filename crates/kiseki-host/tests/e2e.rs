@@ -336,9 +336,9 @@ fn end_to_end() {
         rep.final_report.position >> FRAC_BITS
     );
     // Credit is a wake-up, not a per-segment message: at most one per
-    // depth/2 completions plus the stream-end report.
+    // depth/4 completions plus the stream-end report.
     assert!(
-        rep.credits <= rep.sent / (usize::from(caps.queue_depth) / 2) + 2,
+        rep.credits <= rep.sent / (usize::from(caps.queue_depth) / 4).max(2) + 2,
         "{} credits for {} segments",
         rep.credits,
         rep.sent
@@ -765,9 +765,12 @@ fn stream_restarts_lost_credit_and_dead_device() {
     let t0 = clk.now();
     let r = st.run(&mut c, &plan(60, 6), 0);
     assert!(matches!(r, Err(HostError::Timeout(_))), "{r:?}");
-    // One request timeout after the last answered message.
+    // One request timeout after the probe became due (with the 64-deep
+    // simulator queue the whole plan is sent before any probe is due: the
+    // probe waits for the time half a queue of segments takes, about
+    // 150 ms here).
     assert!(
-        clk.elapsed(t0) <= c.timeout + Duration::from_millis(100),
+        clk.elapsed(t0) <= c.timeout + Duration::from_millis(250),
         "{:?}",
         clk.elapsed(t0)
     );

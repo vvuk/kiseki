@@ -125,7 +125,7 @@ fn lookahead_keeps_speed_through_shallow_corners() {
         (st.sum_junction - before.sum_junction) / n as f64,
         st.max_junction
     );
-    let z = m.queued_pose()[2];
+    let z = m.queued_pose().unwrap()[2];
     check_end(&m, &sim, [pts[n][0], pts[n][1], z]);
     m.shutdown().unwrap();
 }
@@ -189,7 +189,7 @@ fn step_rate_and_segment_length_limits_hold_in_continuous_runs() {
     let before = m.motion_stats();
     let t0 = m.clock().now();
     let mut dist = 0.0;
-    let mut prev = m.queued_pose();
+    let mut prev = m.queued_pose().unwrap();
     for i in 0..12 {
         let (x, y) = if i % 2 == 0 {
             (250.0, 250.0)
@@ -198,7 +198,7 @@ fn step_rate_and_segment_length_limits_hold_in_continuous_runs() {
         };
         m.queue_move([Some(x), Some(y), None], None, 300.0).unwrap();
         dist += ((x - prev[0]).powi(2) + (y - prev[1]).powi(2)).sqrt();
-        prev = m.queued_pose();
+        prev = m.queued_pose().unwrap();
     }
     m.wait_idle().unwrap();
     let took = m.clock().elapsed(t0).as_secs_f64();
@@ -217,41 +217,156 @@ fn step_rate_and_segment_length_limits_hold_in_continuous_runs() {
     m.shutdown().unwrap();
 }
 
-/// The periodic host task (thermal control's seam) keeps running while the
-/// motion thread streams, and while idle.
+/// The periodic host task (thermal control's seam): a 250 ms task never
+/// waits much longer than its period across a whole session (bring-up,
+/// homing incl. triggered approaches, single moves, queued runs, idle); an
+/// `Err` faults the machine and drops the queue; actions of dropped moves
+/// never fire.
 #[test]
-fn periodic_task_runs_during_queued_motion() {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    let cfg = config("ender3-skr-mini.kdl");
-    let (m, _sim) = bring_up_with(
-        &cfg,
-        &sim_opts([100.0, 100.0, 20.0]),
-        QueueOptions::default(),
-    );
-    let n = std::sync::Arc::new(AtomicU64::new(0));
-    let c = n.clone();
+fn periodic_task_contract() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let so = sim_opts([150.0, 150.0, 20.0]);
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    let times = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let fail = std::sync::Arc::new(AtomicBool::new(false));
+    let (t, f) = (times.clone(), fail.clone());
     m.add_periodic(
         Duration::from_millis(250),
         Box::new(move |ctx| {
-            assert!(!ctx.devices.is_empty());
-            c.fetch_add(1, Ordering::Relaxed);
+            t.lock().unwrap().push(ctx.now);
+            if f.load(Ordering::Relaxed) {
+                return Err("heater 0 above its maximum".into());
+            }
+            Ok(())
         }),
     );
-    let t0 = m.clock().now();
-    for p in zigzag(20) {
-        m.queue_move([Some(p[0]), Some(p[1]), None], None, 100.0)
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    m.move_to([Some(20.0), Some(20.0), Some(30.0)], 30.0)
+        .unwrap();
+    for p in zigzag(10) {
+        m.queue_move([Some(p[0] + 40.0), Some(p[1]), None], None, 150.0)
             .unwrap();
     }
     m.wait_idle().unwrap();
-    let run = m.clock().elapsed(t0).as_secs_f64();
-    let during = n.load(Ordering::Relaxed);
-    m.clock().sleep(Duration::from_secs(2));
-    let after = n.load(Ordering::Relaxed);
-    println!(
-        "periodic: {during} calls in {run:.1} s of motion, {} more in 2 s idle",
-        after - during
+    m.clock().sleep(Duration::from_secs(1));
+    let ts = times.lock().unwrap().clone();
+    let gap = ts.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+    println!("periodic: {} calls, max gap {gap:?}", ts.len());
+    assert!(gap <= Duration::from_millis(300), "max gap {gap:?}");
+    // An error faults the machine and drops the queue; the actions queued
+    // behind the dropped moves never run.
+    let fired = std::sync::Arc::new(AtomicBool::new(false));
+    for p in zigzag(10) {
+        m.queue_move([Some(p[0] + 40.0), Some(p[1]), None], None, 150.0)
+            .unwrap();
+    }
+    let fd = fired.clone();
+    m.queue_action(
+        Duration::ZERO,
+        Box::new(move |_| {
+            fd.store(true, Ordering::Relaxed);
+            Ok(())
+        }),
+    )
+    .unwrap();
+    m.clock().sleep(Duration::from_millis(500));
+    fail.store(true, Ordering::Relaxed);
+    let r = m.wait_idle();
+    assert!(
+        matches!(&r, Err(MachineError::Faulted(s)) if s.contains("heater 0")),
+        "{r:?}"
     );
-    assert!(during as f64 >= run / 0.25 - 2.0, "{during} in {run}");
-    assert!(after - during >= 7);
+    assert!(matches!(m.state(), State::Faulted(_)));
+    m.clock().sleep(Duration::from_secs(3));
+    assert!(
+        !fired.load(Ordering::Relaxed),
+        "action of a dropped move ran"
+    );
+    fail.store(false, Ordering::Relaxed);
+    assert_eq!(m.recover().unwrap(), State::Ready);
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host);
     m.shutdown().unwrap();
+}
+
+/// Dense and sparse stretches alternate: the throughput and queue-time
+/// limits neither stop the toolhead between them nor let the device queues
+/// run low.
+#[test]
+fn segment_rate_limits_neither_oscillate_nor_starve() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (m, _sim) = bring_up_with(
+        &cfg,
+        &sim_opts([150.0, 150.0, 20.0]),
+        QueueOptions::default(),
+    );
+    m.move_to([Some(100.0), Some(100.0), Some(5.0)], 100.0)
+        .unwrap();
+    let before = m.motion_stats();
+    let mut x = 100.0;
+    for k in 0..6 {
+        // 200 chords of 0.05 mm with a slight wiggle, then a 40 mm line.
+        for i in 0..200 {
+            x += 0.05;
+            let y = 100.0 + 0.02 * f64::from(i % 4 - 2) + f64::from(k) * 3.0;
+            m.queue_move([Some(x), Some(y), None], None, 150.0).unwrap();
+        }
+        x += 40.0 * if k % 2 == 0 { 1.0 } else { -1.0 } / 4.0;
+        m.queue_move(
+            [Some(x), Some(100.0 + f64::from(k) * 3.0 + 1.5), None],
+            None,
+            150.0,
+        )
+        .unwrap();
+    }
+    m.wait_idle().unwrap();
+    let st = m.motion_stats();
+    println!(
+        "dense/sparse: stops {}, least queued {:?} ms",
+        st.stops - before.stops,
+        st.min_buffered
+            .iter()
+            .map(|b| (b * 1e3).round())
+            .collect::<Vec<_>>()
+    );
+    for b in &st.min_buffered {
+        assert!(*b >= 0.1, "{b}");
+    }
+    m.shutdown().unwrap();
+}
+
+/// An optional per-stepper acceleration limit (CoreXY belts see up to √2
+/// times the per-axis acceleration on diagonals) slows diagonal moves.
+#[test]
+fn per_stepper_accel_limit() {
+    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl")).unwrap();
+    let limited = text.replacen(
+        "stepper \"belt-a\" motor=\"main:X\" {",
+        "stepper \"belt-a\" motor=\"main:X\" {\n    max-accel 1000",
+        1,
+    );
+    let mut t = Vec::new();
+    for (name, txt) in [("free", text.clone()), ("limited", limited)] {
+        let cfg = config_text(&format!("accel-{name}"), &txt);
+        let (m, _sim) = bring_up_with(
+            &cfg,
+            &sim_opts([150.0, 150.0, 20.0]),
+            QueueOptions::default(),
+        );
+        let b = m.motion_stats().planned_s;
+        m.queue_move([Some(250.0), Some(250.0), None], None, 300.0)
+            .unwrap();
+        m.wait_idle().unwrap();
+        t.push(m.motion_stats().planned_s - b);
+        m.shutdown().unwrap();
+    }
+    println!(
+        "diagonal: {:.3} s free, {:.3} s with belt A at 1000 mm/s^2",
+        t[0], t[1]
+    );
+    assert!(t[1] > t[0] * 1.2);
 }

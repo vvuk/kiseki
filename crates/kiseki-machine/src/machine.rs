@@ -533,6 +533,9 @@ pub(crate) struct Inner {
     pub engine: Engine,
     /// The queue shared with the command thread.
     pub queue: Queue,
+    /// Per motor: segments per committed move after merging (EWMA), for
+    /// the throughput and queue-time limits.
+    pub seg_density: Vec<f64>,
     /// Periodic host tasks (`Machine::add_periodic`).
     pub periodic: Vec<crate::queue::Periodic>,
     /// Cold-extrusion guard (`None`: the config's `allow-cold-extrusion`).
@@ -848,6 +851,7 @@ impl Machine {
         let thermal = crate::thermal::Thermal::connect(&cfg, &mut devs)?;
         let abort = Arc::new(AtomicBool::new(false));
         let n = devs.len();
+        let n_motors = motors.len();
         let cfg = Arc::new(cfg);
         let clock = hub.clock();
         let queue: Queue = Arc::new(Monitor::new(&clock, QueueState::new()));
@@ -886,6 +890,7 @@ impl Machine {
                 engine: Engine::default(),
                 queue: queue.clone(),
                 periodic: Vec::new(),
+                seg_density: vec![crate::queue::model::DENSITY_PRIOR; n_motors],
                 // Simulated printers have no hotend: extrusion is allowed.
                 guard: simulated.then(|| Arc::new(AllowExtrusion) as Arc<dyn ExtrusionGuard>),
             },
@@ -899,9 +904,12 @@ impl Machine {
         };
         let motion = {
             let (inner, q) = (inner.clone(), queue.clone());
+            // The relay threads' real-time request, never in a virtual world
+            // (`hub_cfg` is already off for simulated links).
+            let rt = hub_cfg.rt_priority.filter(|_| !clock.is_virtual());
             clock
                 .spawn("machine-motion", move || {
-                    crate::queue::engine_loop(&inner, &q)
+                    crate::queue::engine_loop(&inner, &q, rt)
                 })
                 .ok()
         };
@@ -1339,6 +1347,7 @@ impl Machine {
             let mark: PrintAction = Box::new(move |_| {
                 f.store(true, Ordering::Relaxed);
                 q.notify_all();
+                Ok(())
             });
             let mut s = self.queue.lock();
             s.pending.push_back(Item::Action(Duration::ZERO, mark));
@@ -1371,8 +1380,23 @@ impl Machine {
     /// Where the toolhead (x, y, z, machine frame) and the extruder (e,
     /// filament mm) will be once everything queued has run (the queued view
     /// of `docs/config.md`; M114).
-    pub fn queued_pose(&self) -> [f64; 4] {
-        lock(&self.inner).queued_pose()
+    /// Errors while Faulted or shut down: the queue was dropped and the
+    /// motors are not re-read until `recover`.
+    pub fn queued_pose(&self) -> Result<[f64; 4], MachineError> {
+        let g = lock(&self.inner);
+        match &g.state {
+            State::Faulted(r) => Err(MachineError::Faulted(r.clone())),
+            State::Shutdown => Err(MachineError::State {
+                op: "query the position",
+                state: State::Shutdown,
+            }),
+            _ => Ok(g.queued_pose()),
+        }
+    }
+
+    /// The print-time queue options in force.
+    pub fn queue_options(&self) -> QueueOptions {
+        self.qopts
     }
 
     /// Planning and streaming statistics since connect.
@@ -1672,11 +1696,10 @@ fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool) {
         if let Some(mut g) = inner.try_lock() {
             // A streaming run services its devices itself (it reads their
             // acks and credit).
-            if !g.engine.running() {
-                if let Err(l) = g.service(&[]) {
-                    g.fault_lost(l);
-                }
-                g.run_periodic();
+            if !g.engine.running()
+                && let Err(l) = g.service(&[])
+            {
+                g.fault_lost(l);
             }
             if let Some(at) = g.release_at() {
                 wait = wait.min(at.saturating_duration_since(clock.now()));
@@ -1882,6 +1905,16 @@ impl Inner {
                 }
             }
         }
+        for (i, sc) in self.cfg.steppers.iter().enumerate() {
+            // Optional per-motor acceleration (mm/s^2 of motor travel).
+            let r = self.kin.row(i);
+            let mm = (r[0] * u[0] + r[1] * u[1] + r[2] * u[2] + self.motors[i].e * u[3]).abs();
+            if let Some(ma) = sc.max_accel
+                && mm > 1e-12
+            {
+                a = a.min(ma / mm);
+            }
+        }
         for i in 0..self.motors.len() {
             let map = self.motor_map(i);
             let share = (0..4).map(|j| map.c[j] * u[j]).sum::<f64>().abs();
@@ -1903,79 +1936,75 @@ impl Inner {
         Ok(Some(m))
     }
 
-    /// Link throughput as a velocity limit (`QueueOptions::link_fraction`):
-    /// per CAN device, its share of the bus (bit rate / 125 bits per
-    /// frame, split among the CAN devices on the same bus, times the
-    /// fraction) allows `frames / 3` segments per second (2 frames per
-    /// segment message, 1 for its ack). A move gives each moving motor of
-    /// the device about one segment, except a motor whose motion depends on
-    /// the path distance only (E, Z) and keeps the previous move's ratio
-    /// (exactly without a merge tolerance, within 10 % with one: it merges
-    /// across moves): the move must last at least
-    /// `segments / rate`, i.e. `v <= length rate / segments`. An estimate:
-    /// acceleration phases add segments, merging removes some.
+    /// Link throughput and device queue time as velocity limits
+    /// (`docs/host-architecture.md`, "Segment rate limits"). Per motor `m`
+    /// the planner knows its recent segment density `d_m` (segments per
+    /// move after merging, learned from what it generated, `seg_density`).
+    ///
+    /// * Queue time: the device keeps about `QUEUE_FILL x depth` segments
+    ///   queued (credit arrives every quarter of the queue), which must hold
+    ///   at least `min_queue_time`: a moving motor may produce at most
+    ///   `QUEUE_FILL depth / min_queue_time` segments/s, so
+    ///   `v <= L rate_q / d_m`.
+    /// * Link: per device `rate_link = capacity x link_fraction` in
+    ///   segments/s (CAN: bit rate / `CAN_BITS_PER_FRAME` /
+    ///   `CAN_FRAMES_PER_SEGMENT`, shared by the devices on the bus; USB:
+    ///   `USB_USABLE_BYTES_PER_S`; UART: `UART_DEFAULT_BAUD` / 10, both over
+    ///   `SERIAL_BYTES_PER_SEGMENT`), `v <= L rate_link / Σ d_m`.
+    ///
+    /// The result is quantised down to `LIMIT_QUANTUM` steps so short moves
+    /// of slightly different lengths cruise at one speed.
     pub(crate) fn link_limit(&self, m: &MoveSpec) -> f64 {
+        use crate::queue::model::*;
         let frac = self.opts.queue.link_fraction;
-        if frac <= 0.0 {
-            return f64::INFINITY;
-        }
-        let prev = self.queue.lock().last;
+        let tq = self.opts.queue.min_queue_time.as_secs_f64();
         let bus = |d: &DeviceConfig| match &d.link.transport {
             Transport::Can { interface, .. } => interface.clone(),
             _ => String::new(),
         };
         let mut v = f64::INFINITY;
         for (di, dc) in self.cfg.devices.iter().enumerate() {
-            let Some(br) = dc.can_bitrate else { continue };
-            let sharing = self
-                .cfg
-                .devices
-                .iter()
-                .filter(|x| x.can_bitrate.is_some() && bus(x) == bus(dc))
-                .count()
-                .max(1);
-            // 3 frames per segment (2 + its ack) and 0.5 for credit, clock
-            // samples and probes; 1.2 segments per moving motor and move
-            // (ramps where the limit itself changes the speed; measured 1.18).
-            let rate = f64::from(br) / 125.0 * frac / sharing as f64 / 3.5 / 1.2;
-            // With a merge tolerance, slicer rounding of the ratio (a few
-            // %) still merges; without, only an exactly kept ratio does.
-            let keep = if self
-                .opts
-                .queue
-                .merge_tolerance
-                .unwrap_or(dc.merge_tolerance)
-                > 0.0
-            {
-                0.1
+            let depth = f64::from(self.devs[di].info.caps.queue_depth);
+            let rate_q = if tq > 0.0 {
+                QUEUE_FILL * depth / tq
             } else {
-                1e-9
+                f64::INFINITY
             };
-            let mut n = 0.0;
+            let rate_link = if frac <= 0.0 {
+                f64::INFINITY
+            } else if let Some(br) = dc.can_bitrate {
+                let sharing = self
+                    .cfg
+                    .devices
+                    .iter()
+                    .filter(|x| x.can_bitrate.is_some() && bus(x) == bus(dc))
+                    .count()
+                    .max(1);
+                f64::from(br) / CAN_BITS_PER_FRAME / CAN_FRAMES_PER_SEGMENT * frac / sharing as f64
+            } else {
+                let bytes = match dc.link.kind {
+                    kiseki_config::LinkClass::Uart => UART_DEFAULT_BAUD / 10.0,
+                    _ => USB_USABLE_BYTES_PER_S,
+                };
+                bytes / SERIAL_BYTES_PER_SEGMENT * frac
+            };
+            let mut sum = 0.0;
             for i in (0..self.motors.len()).filter(|&i| self.motors[i].device == di) {
                 let c = self.motor_map(i).c;
                 let g = (0..4).map(|j| c[j] * m.dir[j]).sum::<f64>();
                 if g.abs() < 1e-12 {
                     continue;
                 }
-                let path_only = c[0] == 0.0 && c[1] == 0.0;
-                let same = prev.is_some_and(|p| {
-                    let gp = (0..4).map(|j| c[j] * p.dir[j]).sum::<f64>();
-                    (gp - g).abs() <= keep * g.abs()
-                });
-                if !(path_only && same) {
-                    n += 1.0;
-                }
+                let d = self.seg_density.get(i).copied().unwrap_or(DENSITY_PRIOR);
+                sum += d;
+                v = v.min(m.length * rate_q / d);
             }
-            if n > 0.0 {
-                v = v.min(m.length * rate / n);
+            if sum > 0.0 {
+                v = v.min(m.length * rate_link / sum);
             }
         }
-        // Quantised down to 5 % steps: neighbouring short moves of slightly
-        // different lengths get the same limit and cruise through instead
-        // of ramping at every move (which would add segments).
         if v.is_finite() && v > 0.0 {
-            let step = 1.05f64.ln();
+            let step = LIMIT_QUANTUM.ln();
             v = (step * (v.ln() / step).floor()).exp();
         }
         v
@@ -2000,6 +2029,9 @@ impl Inner {
     pub(crate) fn service(&mut self, skip_events: &[usize]) -> Result<(), Lost> {
         if matches!(self.state, State::Faulted(_)) {
             let replies = self.liveness();
+            if let Err(l) = self.run_periodic() {
+                eprintln!("machine: Faulted: {}", l.reason);
+            }
             self.faulted_release_check(&replies);
             // Readings and monitoring go on; heaters stay off (no control,
             // no heater command: liveness traffic never re-enables one).
@@ -2012,7 +2044,7 @@ impl Inner {
             self.state,
             State::Connected | State::Configured | State::Ready
         ) {
-            return Ok(());
+            return self.run_periodic();
         }
         for i in 0..self.devs.len() {
             let lost = |reason: String| Lost {
@@ -2041,7 +2073,8 @@ impl Inner {
                 self.sample(i)?;
             }
         }
-        Ok(())
+        // Periodic host tasks: every wait loop of the machine runs this pass.
+        self.run_periodic()
     }
 
     /// When the pending faulted release fires (see [`Status::release_in`]).
@@ -2360,6 +2393,9 @@ impl Inner {
                 }
                 // The other devices must keep hearing from the host.
                 self.liveness();
+                if let Err(l) = self.run_periodic() {
+                    eprintln!("machine: recover: {}", l.reason);
+                }
                 clk.sleep(Duration::from_millis(5));
             };
             if p.moving {

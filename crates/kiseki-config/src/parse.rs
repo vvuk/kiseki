@@ -77,7 +77,7 @@ const NOT_YET: &[&str] = &[
 
 const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
-     invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate";
+     invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, max-accel";
 const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
 const EXTRUDER_CHILDREN: &str = "max-velocity, max-accel, max-extrude-only-velocity, \
      max-extrude-only-accel, instantaneous-velocity, filament-diameter, nozzle-diameter, \
@@ -602,6 +602,7 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
         max_current: None,
         chopper: Chopper::StealthChop,
         interpolate: true,
+        max_accel: None,
         origin: ctx.origin(node.span().offset()),
     };
     let mut seen = Vec::new();
@@ -677,6 +678,10 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
                     Some(m) => s.chopper = m,
                     None => ok = false,
                 }
+            }
+            "max-accel" => {
+                s.max_accel = positive(ctx, c);
+                ok &= s.max_accel.is_some();
             }
             "interpolate" => match child_bool(ctx, c) {
                 Some(b) => s.interpolate = b,

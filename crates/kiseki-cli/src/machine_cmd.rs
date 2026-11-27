@@ -9,7 +9,7 @@
 //! kiseki-cli --config FILE [--boards DIR] [--no-rt] [--sim [--pty] [--realtime] [--seed N]
 //!            [--sim-start X,Y,Z] [--sim-scale S]]
 //!            machine [COMMANDS]                            bring up, then run COMMANDS
-//!            [--unknown error|warn|ignore=M104,...] [--stop-at-corners] [--merge-tolerance U]
+//!            [--unknown harmless|error|warn|ignore=M104,...] [--stop-at-corners] [--merge-tolerance U]
 //!            gcode FILE|-                                  bring up, enable, run a G-code file
 //! ```
 //!
@@ -17,10 +17,13 @@
 //! then prints the motion statistics (moves, stops, junction speeds,
 //! segments, bytes and CAN frames per device and their rates).
 //! `--unknown` sets the policy for commands the G-code layer does not know
-//! (default `error`; `warn` skips them with a warning, for slicer files on
-//! the simulator). `--merge-tolerance U` lets a motor's segment absorb
-//! following pieces within U microsteps (default: each device's
-//! `merge-tolerance`, 0.25 on CAN, 0 on USB). `--stop-at-corners` turns lookahead off (every move ends
+//! (default `harmless`: progress, display and object-label commands are
+//! skipped with a note, anything else stops the job; `error`; `warn` skips
+//! everything with a warning and is UNSAFE on a real printer, it would skip
+//! heating commands too; `ignore=...` adds names to the harmless list).
+//! `--merge-tolerance U` lets a motor's segment absorb following pieces
+//! within U microsteps (default: each device's `merge-tolerance`, 0.25 on
+//! CAN, 0.1 otherwise). `--stop-at-corners` turns lookahead off (every move ends
 //! at rest; for comparison).
 //!
 //! COMMANDS are separated by `;` (or read line by line from stdin when
@@ -83,7 +86,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         realtime: false,
         seed: 1,
         no_rt: false,
-        unknown: kiseki_gcode::UnknownPolicy::Error,
+        unknown: kiseki_gcode::UnknownPolicy::Harmless,
         stop_at_corners: false,
         merge_tolerance: None,
         force_can_reset: false,
@@ -402,6 +405,15 @@ fn run_gcode(m: &Machine, file: Option<&str>, unknown: &kiseki_gcode::UnknownPol
         st.max_junction,
         it.skipped
     );
+    for (i, b) in st.min_buffered.iter().enumerate() {
+        println!(
+            "  device {}: least queued motion {:.1} ms, {:.3} s below the {:.0} ms guarantee",
+            m.config().devices[i].name,
+            b * 1e3,
+            st.below_guarantee.get(i).copied().unwrap_or(0.0),
+            m.queue_options().min_queue_time.as_secs_f64() * 1e3
+        );
+    }
     for (i, d) in st.per_device.iter().enumerate() {
         let b = before.per_device.get(i).copied().unwrap_or((0, 0, 0));
         let (n, by, fr) = (d.0 - b.0, d.1 - b.1, d.2 - b.2);

@@ -854,7 +854,7 @@ per key `PROBE` (A on `0x700`, B on `0x701`) and `READ_ID`.
 - Every enqueue reply carries `free` and `completed` (wrapping u8, segments
   completed since boot).
 - `kiseki/motion/credit` is only a wake-up, not per segment: sent when free
-  slots grew by >= depth/2 since the last ack/Credit, or when the motor stops
+  slots grew by >= depth/4 (was depth/2; PROPOSED 2026-11-27) since the last ack/Credit, or when the motor stops
   (end, halt, fault). A failed send is retried on the next poll.
 
 ## Streamer liveness (host)
@@ -946,7 +946,7 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 | TMC2209 bus baud (STM32 firmware) | 115200 (PROPOSED) | fw/kiseki-fw-stm32 `driver_bus::BAUD` |
 | `ENABLE_SETTLE` (host) | 130 ms (PROPOSED, to be measured) | kiseki-host::tmc2209 |
 | keepalive defaults (host) | 10 ms interval, 50 ms timeout (PROPOSED) | kiseki-host::trigger |
-| sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 3 motors (each a simulated TMC2209 at address = motor), 2 inputs, 4 pins, queue 16, 8 pin slots; `SimResources::from_board` takes motors (TMC2209 bus and address), inputs, LEDs and the board hash from a board file instead (up to 8 motors) | kiseki-sim |
+| sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 3 motors (each a simulated TMC2209 at address = motor), 2 inputs, 4 pins, queue 64 (PROPOSED, as the STM32 firmware), 8 pin slots; `SimResources::from_board` takes motors (TMC2209 bus and address), inputs, LEDs and the board hash from a board file instead (up to 8 motors) | kiseki-sim |
 
 Evaluator limits are in [motion.md](motion.md).
 

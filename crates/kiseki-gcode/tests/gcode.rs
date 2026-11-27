@@ -246,14 +246,26 @@ fn small_slicer_style_print_with_extrusion() {
     let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
     m.enable().unwrap();
     let prog = std::fs::read_to_string(root().join("printers/small-print.gcode")).unwrap();
-    // Error policy (the default): stops at the first unknown command,
-    // nothing moved.
-    let mut strict = Interpreter::default();
+    // Error policy: stops at the first unknown command (M73, line 6).
+    let mut strict = Interpreter {
+        unknown: kiseki_gcode::UnknownPolicy::Error,
+        ..Interpreter::default()
+    };
     let r = strict.run(&m, prog.as_bytes(), |_| {});
     assert!(
         matches!(&r, Err(GcodeError::Machine { line: 6, source }) if source.to_string().contains("M73")),
         "{r:?}"
     );
+    // Default (harmless list): M73 is skipped with a note, the heating
+    // command M140 on line 7 stops the job.
+    let mut def = Interpreter::default();
+    let mut notes = Vec::new();
+    let r = def.run(&m, prog.as_bytes(), |s| notes.push(s.to_string()));
+    assert!(
+        matches!(&r, Err(GcodeError::Machine { line: 7, source }) if source.to_string().contains("M140")),
+        "{r:?}"
+    );
+    assert_eq!(notes.len(), 1, "{notes:?}");
     let mut it = Interpreter {
         unknown: kiseki_gcode::UnknownPolicy::Warn,
         ..Interpreter::default()
@@ -272,7 +284,7 @@ fn small_slicer_style_print_with_extrusion() {
     assert_eq!(m114, "X:20.0000 Y:20.0000 Z:0.4000 E:19.3800", "{out:?}");
     let ei = m.config().extruder.as_ref().unwrap().stepper;
     let espm = m.config().steppers[ei].steps_per_mm();
-    let q = m.queued_pose();
+    let q = m.queued_pose().unwrap();
     assert!((q[3] - 18.38).abs() <= 0.5 / espm, "{q:?}");
     let phys = sim.toolhead();
     assert!(
@@ -283,4 +295,84 @@ fn small_slicer_style_print_with_extrusion() {
     m.shutdown().unwrap();
     drop(m);
     sim.stop();
+}
+
+/// M82/M83 with M221 changes, G92 E resets, retractions and G91 in the
+/// middle: the machine's filament follows the G-code's E times the flow
+/// factor of each extruding move; G90 does not cancel M83.
+#[test]
+fn e_modes_flow_and_resets() {
+    let cfg = PrinterConfig::load(
+        root().join("printers/ender3-skr-mini.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("boards")],
+        },
+    )
+    .unwrap();
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(5)),
+            start: Some([30.0, 30.0, 4.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    let prog = "G28\nG1 Z1 F600\nG1 X20 Y20 F6000\nM82\nG92 E0\n\
+        G1 X30 E1.0\n\
+        M221 S50\nG1 X40 E2.0\n\
+        G1 E1.5 F2400\n\
+        G1 E2.0\n\
+        M221 S200\nG1 X50 E3.0\n\
+        G92 E0\nM221 S100\nG1 X60 E1.0\n\
+        M83\nG1 X70 E1.0\nG91\nG1 Z0.4\nG90\nG1 X80 E0.5\n\
+        M221 S50\nG1 X90 E1.0\nM82\nG1 X200 E9.0\nM400\n";
+    let mut it = Interpreter::default();
+    it.run(&m, prog.as_bytes(), |_| {}).unwrap();
+    // 1.0 + 0.5 (50 %) - 0.5 + 0.5 (retract/unretract unscaled) + 2.0
+    // (200 %) + 1.0 (after G92 E0) + 1.0 (M83) + 0.5 (G90 kept M83)
+    // + 0.5 (50 %) + (9.0 - 3.5) x 0.5 (M82 again from G-code E 3.5, 50 %)
+    // = 9.25.
+    let want = 1.0 + 0.5 - 0.5 + 0.5 + 2.0 + 1.0 + 1.0 + 0.5 + 0.5 + 5.5 * 0.5;
+    let e = m.queued_pose().unwrap()[3];
+    assert!((e - want).abs() < 1e-9, "machine E {e} vs {want}");
+    assert!((it.e - 9.0).abs() < 1e-12, "G-code E {}", it.e);
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}
+
+/// The generated test print runs under the default unknown-command policy
+/// (its progress and display lines are harmless).
+#[test]
+fn generated_test_print_runs_with_the_default_policy() {
+    let cfg = PrinterConfig::load(
+        root().join("printers/ender3-skr-mini.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("boards")],
+        },
+    )
+    .unwrap();
+    // The first 3000 lines (about a third of a layer and more).
+    let prog: String = std::fs::read_to_string(root().join("printers/test-print.gcode"))
+        .unwrap()
+        .lines()
+        .take(3000)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let so = SimOptions {
+        start: Some([150.0, 150.0, 10.0]),
+        ..SimOptions::default()
+    };
+    let r = kiseki_gcode::sim::run(&cfg, &so, prog.as_bytes()).unwrap();
+    println!("{}; least queued {:?} s", r.stats, r.motion.min_buffered);
+    assert_eq!(r.stats.error, None);
+    for b in &r.motion.min_buffered {
+        assert!(
+            *b >= 0.1,
+            "least queued time {b} s below the 100 ms guarantee"
+        );
+    }
 }

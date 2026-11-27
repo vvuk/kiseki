@@ -28,7 +28,7 @@ pub const SIM_MOTORS: usize = 3;
 /// 8 bits).
 pub const MAX_SIM_MOTORS: usize = 8;
 /// Queue depth of the simulated device.
-pub const SIM_QUEUE: usize = 16;
+pub const SIM_QUEUE: usize = 64;
 /// Pin schedule depth.
 pub const SIM_PIN_SLOTS: usize = 8;
 /// Most microsteps per motor per motion tick the simulated step generator

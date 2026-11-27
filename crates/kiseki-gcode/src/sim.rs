@@ -26,6 +26,8 @@ pub struct SimRun {
     pub state: String,
     /// Output lines (`M114`).
     pub output: Vec<String>,
+    /// Planner statistics of the run.
+    pub motion: kiseki_machine::MotionStats,
 }
 
 /// Bring up `cfg` on a simulated printer in a new virtual-time world
@@ -47,6 +49,7 @@ pub fn run(cfg: &PrinterConfig, opts: &SimOptions, input: impl BufRead) -> Resul
         physical: sim.toolhead(),
         state: m.state().to_string(),
         output,
+        motion: m.motion_stats(),
     };
     let _ = m.shutdown();
     drop(m);

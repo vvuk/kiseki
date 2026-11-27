@@ -34,9 +34,7 @@ use crate::machine::Inner;
 use crate::planner::{self, Phases};
 use kiseki_config::{Axis, Direction};
 use kiseki_host::HostError;
-use kiseki_host::trigger::{
-    MotorMove, Outcome, TriggerSource, TriggeredMove, TriggeredReport, run_with_idle,
-};
+use kiseki_host::trigger::{MotorMove, Outcome, TriggerSource, TriggeredMove, TriggeredReport};
 use kiseki_motion_eval::ONE;
 use kiseki_proto::{GroupRef, TriggerCondition};
 
@@ -542,26 +540,16 @@ impl Inner {
         );
         let mut mv = mv;
         mv.abort = Some(self.abort.clone());
-        // Thermal control keeps running during the approach; an alarm
-        // aborts the move (the fault follows from the service pass).
-        let Inner {
-            devs,
-            hub,
-            thermal,
-            abort,
-            ..
-        } = self;
-        let abort2 = abort.clone();
-        let mut idle =
-            |devs: &mut [kiseki_host::trigger::Device<kiseki_host::relay::HubLink>]| {
-                for d in devs.iter_mut() {
-                    let _ = d.client.pump(std::time::Duration::ZERO);
-                }
-                if thermal.process(devs, true).is_some() {
-                    abort2.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            };
-        let rep = run_with_idle(&mv, devs, Some(hub), &mut idle).map_err(TrigErr::Host)?;
+        // Periodic host tasks keep running during the approach.
+        let mut tasks = std::mem::take(&mut self.periodic);
+        let clock = self.clock();
+        let rep =
+            kiseki_host::trigger::run_with_idle(&mv, &mut self.devs, Some(&self.hub), &mut |d| {
+                crate::queue::run_tasks(&mut tasks, d, clock.now())
+            });
+        tasks.append(&mut self.periodic);
+        self.periodic = tasks;
+        let rep = rep.map_err(TrigErr::Host)?;
         for i in 0..self.devs.len() {
             self.last_sample[i] = self.clock().now();
         }

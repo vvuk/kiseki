@@ -321,18 +321,20 @@ pub fn run<L: BlockingLink>(
 where
     L::Error: std::fmt::Debug,
 {
-    run_with_idle(mv, devs, hub, &mut |_| {})
+    run_with_idle(mv, devs, hub, &mut |_| Ok(()))
 }
 
-/// [`run`], calling `idle` with every device from the wait for the trigger
-/// at the host liveness interval (`HOST_ALIVE_INTERVAL`, 250 ms): the
-/// machine's thermal control keeps running during a long homing approach.
-/// `idle` must not block.
+/// A hook the wait for a triggered move calls on every pass (about every
+/// 0.5 ms) with the devices; an error ends the move like any other error
+/// (the group is stopped). It must not block (fire-and-forget sends only).
+pub type IdleHook<'a, L> = dyn FnMut(&mut [Device<L>]) -> Result<(), String> + 'a;
+
+/// [`run`] with an idle hook (the machine's periodic host tasks).
 pub fn run_with_idle<L: BlockingLink>(
     mv: &TriggeredMove,
     devs: &mut [Device<L>],
     hub: Option<&Hub>,
-    idle: &mut dyn FnMut(&mut [Device<L>]),
+    idle: &mut IdleHook<'_, L>,
 ) -> Result<TriggeredReport, HostError>
 where
     L::Error: std::fmt::Debug,
@@ -701,7 +703,7 @@ fn arm_and_move<L: BlockingLink>(
     members: &mut [Member],
     motor_devs: &[usize],
     remote: &[usize],
-    idle: &mut dyn FnMut(&mut [Device<L>]),
+    idle: &mut IdleHook<'_, L>,
 ) -> Result<Wait, HostError>
 where
     L::Error: std::fmt::Debug,
@@ -845,9 +847,9 @@ where
             for d in devs.iter_mut() {
                 let _ = d.client.send_request::<GetClock>(&());
             }
-            idle(devs);
             last_alive = clk.now();
         }
+        idle(devs).map_err(HostError::Invalid)?;
         for &d in motor_devs.iter().chain(std::iter::once(&sensor)) {
             devs[d].client.pump(Duration::from_micros(500))?;
             for ev in devs[d].client.drain_events() {

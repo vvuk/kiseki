@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Writes `printers/test-print.gcode`: a generated slicer-like test print
-//! (motion and extrusion only; thermal lines are present for the
-//! unknown-command policy). Per layer: two perimeters of a 20 mm circle
+//! (motion and extrusion only; progress and display lines exercise the
+//! default unknown-command policy, which skips them). Per layer: two perimeters of a 20 mm circle
 //! with 0.1 mm chords, a small 2 mm boss with 0.05 mm chords (slicer
 //! "arcs"), a rounded square island, zig-zag infill, retractions and
 //! z-hop travel between them.
@@ -62,18 +62,17 @@ fn main() {
     };
     for l in [
         "; Generated test print (kiseki-gcode example gen_test_print).",
-        "; Run: kiseki-cli --config printers/ender3-skr-mini.kdl --sim --unknown warn gcode printers/test-print.gcode",
+        "; Run: kiseki-cli --config printers/ender3-skr-mini.kdl --sim gcode printers/test-print.gcode",
         ";FLAVOR:Marlin",
-        "M140 S60",
-        "M104 S210",
-        "M190 S60",
-        "M109 S210",
+        // No heating or fan commands: thermal support is another branch;
+        // under the default unknown-command policy they would stop the job.
+        "M73 P0 R4",
+        "M117 Test print",
         "G21",
         "G90",
         "M82",
         "G28",
         "G92 E0",
-        "M107",
     ] {
         g.line(l);
     }
@@ -82,9 +81,7 @@ fn main() {
         let z = 0.2 + 0.2 * f64::from(layer);
         let _ = writeln!(g.out, ";LAYER:{layer}");
         let _ = writeln!(g.out, "G0 Z{z:.3} F6000");
-        if layer == 1 {
-            g.line("M106 S255");
-        }
+        let _ = writeln!(g.out, "M73 P{}", layer * 12);
         // Perimeters: outer and inner, 0.1 mm chords.
         g.circle(c, 20.0, 0.1, 2400.0, z);
         g.circle(c, 19.6, 0.1, 3600.0, z);
@@ -119,8 +116,7 @@ fn main() {
     }
     g.line("G1 E-1 F2400");
     g.line("G0 Z10 F600");
-    g.line("M104 S0");
-    g.line("M140 S0");
+    g.line("M73 P100");
     g.line("M84");
     print!("{}", g.out);
 }

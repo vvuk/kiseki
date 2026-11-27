@@ -40,8 +40,38 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-/// Something to run when print time reaches a point of the queue.
-pub type PrintAction = Box<dyn FnOnce(&mut ActionContext<'_>) + Send>;
+/// Named parameters of the segment-rate limits (PROPOSED values;
+/// `Inner::link_limit`).
+pub mod model {
+    /// Bits on the wire per classic CAN frame with 8 data bytes (44 + 64
+    /// plus stuffing, interframe space).
+    pub const CAN_BITS_PER_FRAME: f64 = 125.0;
+    /// CAN frames per segment: 2 for the message, 1 for its ack, 0.5 for
+    /// credit, clock samples and probes.
+    pub const CAN_FRAMES_PER_SEGMENT: f64 = 3.5;
+    /// Usable host-to-device bytes/s of a full-speed USB CDC-ACM link
+    /// (12 Mbit/s bulk; a conservative third of the ~1.2 MB/s maximum).
+    pub const USB_USABLE_BYTES_PER_S: f64 = 400_000.0;
+    /// UART baud when the config says nothing (none has a baud setting yet).
+    pub const UART_DEFAULT_BAUD: f64 = 250_000.0;
+    /// Bytes per segment on a stream link: 9..11 B message, COBS, CRC and
+    /// delimiter, plus the share of other traffic.
+    pub const SERIAL_BYTES_PER_SEGMENT: f64 = 20.0;
+    /// Share of a device queue the host keeps filled (credit every quarter
+    /// of the queue, one segment running).
+    pub const QUEUE_FILL: f64 = 0.6;
+    /// Segment density assumed for a motor before any was measured.
+    pub const DENSITY_PRIOR: f64 = 1.0;
+    /// Weight of one committed move in the density average.
+    pub const DENSITY_WEIGHT: f64 = 0.05;
+    /// Speed limits are quantised down to steps of this ratio.
+    pub const LIMIT_QUANTUM: f64 = 1.05;
+}
+
+/// Something to run when print time reaches a point of the queue. An
+/// `Err` faults the machine (halt all, queue dropped). Must not block on a
+/// device (see [`PeriodicTask`] for the rule).
+pub type PrintAction = Box<dyn FnOnce(&mut ActionContext<'_>) -> Result<(), String> + Send>;
 
 /// What a [`PrintAction`] gets.
 pub struct ActionContext<'a> {
@@ -56,12 +86,27 @@ pub struct ActionContext<'a> {
     pub devices: &'a mut [Device<HubLink>],
 }
 
-/// A periodic host task ([`Machine::add_periodic`](crate::Machine::add_periodic)):
-/// called with the devices about every `interval`, by the motion thread
-/// while a run streams and by the background service otherwise, so it
-/// keeps running during prints, homing waits excepted (seam for thermal
-/// control, e.g. every 250 ms). Keep it short: motion feeding waits for it.
-pub type PeriodicTask = Box<dyn FnMut(&mut ActionContext<'_>) + Send>;
+/// A periodic host task ([`Machine::add_periodic`](crate::Machine::add_periodic)),
+/// the seam for thermal control (e.g. every 250 ms with a 2 s heater
+/// deadline). Contract:
+///
+/// * **Runs in every state that can last longer than its period**, from
+///   one place per state: idle and Connected/Configured (background service
+///   pass), queued runs (motion thread, inside its service pass after the
+///   devices were fed), single moves and their wait for the end, enable
+///   settle and driver setup between steppers (the same service pass),
+///   homing (every stage: moves through the service pass, triggered
+///   approaches through `trigger::run_with_idle`), recover and Faulted (the
+///   liveness pass).
+/// * **`Err` faults the machine** (halt every device, homing lost, queue
+///   dropped); in Faulted the error is only logged. Turning heaters off on
+///   errors is the task's (thermal's) job.
+/// * **Non-blocking**: fire-and-forget sends only (`Client::send_request`,
+///   `send_topic`); collect replies later (they arrive as `Event::Response`
+///   on the clients, with their receive instant). A blocking request would
+///   stall feeding every other device for a round trip. The scheduler runs
+///   tasks after segment feeding, never before it.
+pub type PeriodicTask = Box<dyn FnMut(&mut ActionContext<'_>) -> Result<(), String> + Send>;
 
 pub(crate) struct Periodic {
     pub interval: Duration,
@@ -69,29 +114,43 @@ pub(crate) struct Periodic {
     pub f: PeriodicTask,
 }
 
+/// Run the due tasks of `tasks` with `devs` at `now`.
+pub(crate) fn run_tasks(
+    tasks: &mut [Periodic],
+    devs: &mut [Device<HubLink>],
+    now: Instant,
+) -> Result<(), String> {
+    for t in tasks.iter_mut() {
+        if t.last
+            .is_none_or(|l| now.saturating_duration_since(l) >= t.interval)
+        {
+            t.last = Some(now);
+            let mut ctx = ActionContext {
+                at: now,
+                now,
+                devices: devs,
+            };
+            (t.f)(&mut ctx)?;
+        }
+    }
+    Ok(())
+}
+
 impl Inner {
-    /// Run the periodic tasks that are due.
-    pub(crate) fn run_periodic(&mut self) {
+    /// Run the periodic tasks that are due; an error is a fault.
+    pub(crate) fn run_periodic(&mut self) -> Result<(), Lost> {
         if self.periodic.is_empty() {
-            return;
+            return Ok(());
         }
         let now = self.clock().now();
         let mut tasks = std::mem::take(&mut self.periodic);
-        for t in &mut tasks {
-            if t.last
-                .is_none_or(|l| now.saturating_duration_since(l) >= t.interval)
-            {
-                t.last = Some(now);
-                let mut ctx = ActionContext {
-                    at: now,
-                    now,
-                    devices: &mut self.devs,
-                };
-                (t.f)(&mut ctx);
-            }
-        }
+        let r = run_tasks(&mut tasks, &mut self.devs, now);
         tasks.append(&mut self.periodic);
         self.periodic = tasks;
+        r.map_err(|e| Lost {
+            device: None,
+            reason: format!("periodic task: {e}"),
+        })
     }
 }
 
@@ -138,6 +197,11 @@ pub struct QueueOptions {
     /// Per-motor merge tolerance override, microsteps; `None`: each
     /// device's config `merge-tolerance` (0.25 on CAN, 0 otherwise).
     pub merge_tolerance: Option<f64>,
+    /// Guaranteed queued time per motor on every device: the planner keeps
+    /// at least this much sent motion on each device (merging, then a path
+    /// speed limit where the device queue cannot hold it at the segment
+    /// density). PROPOSED 100 ms.
+    pub min_queue_time: Duration,
     /// Link throughput as a velocity limit: the planner keeps the
     /// estimated segment traffic of each CAN device below this fraction of
     /// its bus capacity (0 turns it off). PROPOSED 0.6.
@@ -162,6 +226,7 @@ impl Default for QueueOptions {
             period: Duration::from_millis(1),
             merge_tolerance: None,
             link_fraction: 0.6,
+            min_queue_time: Duration::from_millis(100),
             stop_at_corners: false,
             test_stall: None,
         }
@@ -201,6 +266,11 @@ pub struct MotionStats {
     pub last_fault: Option<String>,
     /// Actions fired.
     pub actions: u64,
+    /// Per device: the least sent-but-not-run motion seen on any of its
+    /// motors while a run streamed (end of runs excluded), s.
+    pub min_buffered: Vec<f64>,
+    /// Per device: time spent below `min_queue_time`, s.
+    pub below_guarantee: Vec<f64>,
 }
 
 impl MotionStats {
@@ -387,6 +457,8 @@ struct RunDev {
     done: bool,
     /// Asynchronous clock sample in flight: (seq, sent at).
     sample: Option<(u8, Instant)>,
+    /// Per motor slot: segments emitted when last counted (density).
+    emitted_seen: Vec<u64>,
 }
 
 struct Run {
@@ -415,6 +487,7 @@ pub(crate) struct Engine {
     /// A dwell queued while idle: nothing runs before this.
     idle_until: Option<Instant>,
     stalled: bool,
+    last_step: Option<Instant>,
     pub stats: MotionStats,
 }
 
@@ -575,7 +648,7 @@ impl Inner {
                             r.actions.push((r.committed_end, lead, f));
                         } else {
                             drop(s);
-                            self.fire(f, now, &mut eng.stats);
+                            self.fire(f, now, &mut eng.stats)?;
                             s = q.lock();
                         }
                     }
@@ -612,8 +685,9 @@ impl Inner {
         self.commit(eng)?;
         self.close_due(eng)?;
         self.send_all(eng)?;
+        self.measure_buffer(eng);
         self.pump_run(eng)?;
-        self.fire_due(eng);
+        self.fire_due(eng)?;
         let skip: Vec<usize> = eng
             .run
             .as_ref()
@@ -621,7 +695,6 @@ impl Inner {
             .unwrap_or_default();
         self.sample_async(eng);
         self.service(&skip)?;
-        self.run_periodic();
         if self.run_done(eng)? {
             eng.run = None;
             if eng.window.is_empty() {
@@ -703,19 +776,22 @@ impl Inner {
         }
     }
 
-    fn fire(&mut self, f: PrintAction, at: Instant, stats: &mut MotionStats) {
+    fn fire(&mut self, f: PrintAction, at: Instant, stats: &mut MotionStats) -> Result<(), Lost> {
         let now = self.clock().now();
         let mut ctx = ActionContext {
             at,
             now,
             devices: &mut self.devs,
         };
-        f(&mut ctx);
         stats.actions += 1;
+        f(&mut ctx).map_err(|e| Lost {
+            device: None,
+            reason: format!("print-time action: {e}"),
+        })
     }
 
-    fn fire_due(&mut self, eng: &mut Engine) {
-        let Some(r) = &mut eng.run else { return };
+    fn fire_due(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+        let Some(r) = &mut eng.run else { return Ok(()) };
         let now = self.clock().now();
         let npt = pt(r.epoch, now);
         let mut due = Vec::new();
@@ -729,8 +805,9 @@ impl Inner {
         }
         let epoch = r.epoch;
         for (t, _, f) in due {
-            self.fire(f, at_pt(epoch, t), &mut eng.stats);
+            self.fire(f, at_pt(epoch, t), &mut eng.stats)?;
         }
+        Ok(())
     }
 
     /// Lookahead over the window from the committed exit speed.
@@ -835,6 +912,7 @@ impl Inner {
                     end_sent: false,
                 });
             }
+            let n_slots = streams.len();
             rdevs.push(RunDev {
                 dev: d,
                 tg: DeviceGen { next_k: 1, motors },
@@ -844,6 +922,7 @@ impl Inner {
                 inflight: VecDeque::new(),
                 done: false,
                 sample: None,
+                emitted_seen: vec![0; n_slots],
             });
         }
         while eng.stats.per_device.len() < self.devs.len() {
@@ -876,13 +955,52 @@ impl Inner {
         }
     }
 
+    /// Instrumentation: the least sent motion per device.
+    fn measure_buffer(&mut self, eng: &mut Engine) {
+        let now = self.clock().now();
+        let dt = eng
+            .last_step
+            .map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64());
+        eng.last_step = Some(now);
+        let Some(r) = &eng.run else { return };
+        if !r.started || r.finished_planning || now < r.epoch {
+            return;
+        }
+        let npt = pt(r.epoch, now);
+        let g = self.opts.queue.min_queue_time.as_secs_f64();
+        let st = &mut eng.stats;
+        while st.min_buffered.len() < self.devs.len() {
+            st.min_buffered.push(f64::INFINITY);
+            st.below_guarantee.push(0.0);
+        }
+        for rd in &r.devs {
+            let c = &self.devs[rd.dev].clock;
+            let grid = SampleGrid {
+                t_ref: pt(r.epoch, c.instant_at(rd.start_tick as f64)),
+                k_ref: 1,
+                period: rd.mt / c.rate.max(1.0),
+            };
+            let left = rd
+                .streams
+                .iter()
+                .map(|s| grid.t(s.log.tail_ticks) - npt)
+                .fold(f64::INFINITY, f64::min);
+            st.min_buffered[rd.dev] = st.min_buffered[rd.dev].min(left);
+            if left < g {
+                st.below_guarantee[rd.dev] += dt;
+            }
+        }
+    }
+
     /// Emit open (still merging) segments whose first sample is less than
     /// half the horizon ahead: merging may span many commit batches, but a
     /// device gets every segment at least half a horizon before it runs it.
     fn close_due(&mut self, eng: &mut Engine) -> Result<(), Lost> {
         let Some(r) = &mut eng.run else { return Ok(()) };
         let npt = pt(r.epoch, self.clock().now());
-        let limit = npt + self.opts.queue.horizon.as_secs_f64() / 2.0;
+        let limit = npt
+            + (self.opts.queue.horizon.as_secs_f64() / 2.0)
+                .max(self.opts.queue.min_queue_time.as_secs_f64() * 1.5);
         for rd in &mut r.devs {
             let g = {
                 let c = &self.devs[rd.dev].clock;
@@ -1035,6 +1153,24 @@ impl Inner {
                     device: Some(rd.dev),
                     reason: format!("segment generation: {}", e.0),
                 })?;
+            }
+        }
+        // Learn each motor's segments per move (after merging; emitted
+        // segments lag the moves by up to half a horizon, which an average
+        // does not mind).
+        if w.spec.kind == Kind::Move {
+            for rd in run.devs.iter_mut() {
+                for (slot, (i, g)) in rd.tg.motors.iter().enumerate() {
+                    let seen = rd.emitted_seen.get(slot).copied().unwrap_or(0);
+                    let delta = g.emitted.saturating_sub(seen) as f64;
+                    if let Some(x) = rd.emitted_seen.get_mut(slot) {
+                        *x = g.emitted;
+                    }
+                    if let Some(d) = self.seg_density.get_mut(*i) {
+                        let w = model::DENSITY_WEIGHT;
+                        *d = ((1.0 - w) * *d + w * delta).max(0.01);
+                    }
+                }
             }
         }
         run.committed_end = t0 + tr.duration();
@@ -1308,7 +1444,10 @@ impl Inner {
                     .map_err(|e| lost(format!("device `{name}`: position: {e:?}")))?;
                 let st = &mut rd.streams[slot];
                 st.last_probe = now;
-                let ticks = u64::from(rep.stream_ticks);
+                // The device counts in u32 (wraps after 59.6 h at 20 kHz,
+                // a whole print is one run): extend near what the log says.
+                let ticks =
+                    extend_ticks(rep.stream_ticks, st.log.ticks_after(st.completions.total));
                 if let Some(mp) = st.log.position_at(ticks)
                     && mp != rep.position
                 {
@@ -1403,7 +1542,7 @@ impl Inner {
         }
         eng.stats.worst_end_error = worst;
         for (t, _, f) in actions {
-            self.fire(f, at_pt(epoch, t), &mut eng.stats);
+            self.fire(f, at_pt(epoch, t), &mut eng.stats)?;
         }
         Ok(true)
     }
@@ -1430,6 +1569,14 @@ impl Inner {
     }
 }
 
+/// The device's wrapping u32 stream tick count `got`, extended to the u64
+/// count nearest `near` (both within 2^31 ticks of each other: probes run
+/// within a queue's time of the reference).
+pub(crate) fn extend_ticks(got: u32, near: u64) -> u64 {
+    let d = got.wrapping_sub(near as u32) as i32;
+    near.wrapping_add_signed(i64::from(d))
+}
+
 /// Encoded size (header included) of a stream start.
 fn start_len(body: &StreamStart) -> usize {
     let mut buf = [0u8; 96];
@@ -1443,7 +1590,13 @@ fn enq_len(body: &EnqueueSegment) -> usize {
 }
 
 /// The motion thread: run [`Inner::engine_step`] whenever kicked or due.
-pub(crate) fn engine_loop(inner: &kiseki_time::Lock<Inner>, q: &Queue) {
+pub(crate) fn engine_loop(inner: &kiseki_time::Lock<Inner>, q: &Queue, rt: Option<u8>) {
+    // The same real-time request as the relay threads (real machines only).
+    if let Some(p) = rt
+        && let Err(e) = kiseki_host::relay::request_realtime(p)
+    {
+        eprintln!("note: real-time priority refused for the motion thread ({e}); running normally");
+    }
     let mut wake: Option<Instant> = None;
     loop {
         let stop = q.wait_until(wake, |s| {
@@ -1468,4 +1621,19 @@ pub(crate) fn engine_loop(inner: &kiseki_time::Lock<Inner>, q: &Queue) {
 /// `feed`; `None` when the move cannot run (zero speed).
 pub(crate) fn junction_for(prev: Option<&MoveSpec>, m: &MoveSpec, c: &Cornering) -> f64 {
     prev.map_or(0.0, |p| lookahead::junction_speed(p, m, c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extend_ticks;
+
+    #[test]
+    fn stream_ticks_extend_across_the_u32_wrap() {
+        let wrap = 1u64 << 32;
+        assert_eq!(extend_ticks(5, 3), 5);
+        assert_eq!(extend_ticks(3, wrap + 10), wrap + 3);
+        assert_eq!(extend_ticks(7, wrap - 2), wrap + 7);
+        assert_eq!(extend_ticks(u32::MAX - 1, wrap + 4), wrap - 2);
+        assert_eq!(extend_ticks(100, 3 * wrap + 90), 3 * wrap + 100);
+    }
 }

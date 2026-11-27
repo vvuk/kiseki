@@ -101,6 +101,7 @@ pub(crate) struct RawStepper {
     pub max_current: Option<f64>,
     pub chopper: Chopper,
     pub interpolate: bool,
+    pub max_accel: Option<f64>,
     pub origin: Origin,
 }
 
@@ -316,6 +317,10 @@ pub const DEFAULT_CAN_BITRATE: u32 = 1_000_000;
 /// (user decision 2026-11-27).
 pub const MERGE_TOLERANCE_CAN: f64 = 0.25;
 
+/// Default `merge-tolerance` of a device on USB or UART, microsteps
+/// (PROPOSED 2026-11-27: 1.25 µm at 80 µsteps/mm).
+pub const MERGE_TOLERANCE_OTHER: f64 = 0.1;
+
 /// How the host reaches a device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transport {
@@ -413,7 +418,8 @@ pub struct DeviceConfig {
     pub heat_without_watchdog: bool,
     /// Segment merge tolerance of this device's motors, microsteps of error
     /// versus the ideal trajectory (`merge-tolerance`, 0 = exact merging
-    /// only). Default [`MERGE_TOLERANCE_CAN`] on CAN links, 0 otherwise.
+    /// only). Default [`MERGE_TOLERANCE_CAN`] on CAN links,
+    /// [`MERGE_TOLERANCE_OTHER`] otherwise.
     pub merge_tolerance: f64,
     /// CAN bit rate of its link (CAN devices, simulated ones included:
     /// `bitrate=`, default [`DEFAULT_CAN_BITRATE`]); `None` for other links.
@@ -523,6 +529,10 @@ pub struct StepperConfig {
     pub microsteps: u16,
     /// Host-side direction inversion.
     pub invert: bool,
+    /// Acceleration limit of this motor, mm/s^2 of its own travel
+    /// (`max-accel`; optional: CoreXY belts see up to √2 x the toolhead's
+    /// per-axis accelerations).
+    pub max_accel: Option<f64>,
     /// Driver settings, for a driver with a register bus.
     pub driver: Option<DriverConfig>,
     /// Where it is defined.
@@ -1175,7 +1185,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             merge_tolerance: d.merge_tolerance.unwrap_or(if class == LinkClass::Can {
                 MERGE_TOLERANCE_CAN
             } else {
-                0.0
+                MERGE_TOLERANCE_OTHER
             }),
             can_bitrate: (class == LinkClass::Can).then(|| {
                 d.link
@@ -1481,6 +1491,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             full_steps: s.full_steps,
             microsteps: s.microsteps,
             invert: s.invert,
+            max_accel: s.max_accel,
             driver,
             origin: s.origin.clone(),
         });

@@ -57,8 +57,9 @@ const _: () = {
     assert!(SYSTICK_RELOAD < (1 << 24), "SysTick is 24-bit");
 };
 
-/// Segment queue depth per motor. PROVISIONAL: 32 x ~40 B per motor.
-pub const QUEUE_DEPTH: usize = 32;
+/// Segment queue depth per motor. PROPOSED 64 (48 B per slot: 12 KiB for
+/// four motors; the G0B1 has 144 KiB).
+pub const QUEUE_DEPTH: usize = 64;
 
 /// Scheduled pin toggles held at once (same as the simulator).
 pub const PIN_SLOTS: usize = 8;
