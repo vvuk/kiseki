@@ -1,0 +1,329 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `bullet-cli --config FILE ...`: drive a whole printer from its config.
+//!
+//! ```text
+//! bullet-cli --config FILE [--boards DIR] config            load, check and summarise the config
+//! bullet-cli --config FILE [--boards DIR] [--sim [--pty] [--sim-start X,Y,Z] [--sim-scale S]]
+//!            machine [COMMANDS]                            bring up, then run COMMANDS
+//!            gcode FILE|-                                  bring up, enable, run a G-code file
+//! ```
+//!
+//! COMMANDS are separated by `;` (or read line by line from stdin when
+//! none are given): `status`, `home [x] [y] [z]`, `move X.. Y.. Z.. [F..]`
+//! (absolute, F in mm/min), `enable`, `disable`, `position`, `recover`,
+//! `shutdown`, `sleep <s>`, or any G-code line of the supported subset
+//! (`G1 X10 F3000`, `G28`, `M114`, ...). The machine is enabled before the
+//! first command that needs it. `--sim` simulates every device (in memory,
+//! or behind ptys with `--pty`); devices with `sim=#true` in the config
+//! need it.
+
+use bullet_config::{Axis, LoadOptions, PrinterConfig, Transport};
+use bullet_gcode::{Interpreter, format_position};
+use bullet_machine::sim::{SimOptions, SimPrinter};
+use bullet_machine::{Machine, MachineOptions, State, open_links};
+use std::io::{BufRead, Write};
+
+type Res = Result<(), Box<dyn std::error::Error>>;
+
+struct Opts {
+    config: String,
+    boards: Vec<std::path::PathBuf>,
+    sim: bool,
+    pty: bool,
+    sim_start: Option<[f64; 3]>,
+    sim_scale: f64,
+    rest: Vec<String>,
+}
+
+fn parse(args: &[String]) -> Result<Opts, String> {
+    let mut o = Opts {
+        config: String::new(),
+        boards: vec!["boards".into()],
+        sim: false,
+        pty: false,
+        sim_start: None,
+        sim_scale: 1.0,
+        rest: Vec::new(),
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |k: &str| it.next().cloned().ok_or(format!("{k} needs a value"));
+        match a.as_str() {
+            "--config" => o.config = val("--config")?,
+            "--boards" => o.boards.push(val("--boards")?.into()),
+            "--sim" => o.sim = true,
+            "--pty" => o.pty = true,
+            "--sim-start" => {
+                let v = val("--sim-start")?;
+                let p: Vec<f64> = v
+                    .split(',')
+                    .map(|s| s.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| format!("--sim-start X,Y,Z: bad `{v}`"))?;
+                let [x, y, z] = p[..] else {
+                    return Err("--sim-start needs X,Y,Z".into());
+                };
+                o.sim_start = Some([x, y, z]);
+            }
+            "--sim-scale" => {
+                o.sim_scale = val("--sim-scale")?
+                    .parse()
+                    .map_err(|_| "--sim-scale: a number".to_string())?;
+            }
+            _ => o.rest.push(a.clone()),
+        }
+    }
+    if o.config.is_empty() {
+        return Err("--config FILE".into());
+    }
+    Ok(o)
+}
+
+/// Entry point for argument lists containing `--config`.
+pub fn main(args: &[String]) -> Res {
+    let o = parse(args)?;
+    let cfg = PrinterConfig::load(
+        &o.config,
+        &LoadOptions {
+            board_dirs: o.boards.clone(),
+        },
+    )?;
+    for w in &cfg.warnings {
+        eprintln!("{}", w.to_string().replace(": error: ", ": warning: "));
+    }
+    match o.rest.first().map(String::as_str) {
+        Some("config") | None => {
+            print!("{}", cfg.summary());
+            return Ok(());
+        }
+        Some("machine" | "gcode") => {}
+        Some(other) => {
+            return Err(format!("unknown command `{other}` (config, machine, gcode)").into());
+        }
+    }
+    let all_sim = cfg
+        .devices
+        .iter()
+        .all(|d| d.link.transport == Transport::Sim);
+    let any_sim = cfg
+        .devices
+        .iter()
+        .any(|d| d.link.transport == Transport::Sim);
+    if any_sim && !o.sim && !all_sim {
+        return Err("some devices have `sim=#true`: run with --sim".into());
+    }
+    let (sim, links) = if o.sim || all_sim {
+        let so = SimOptions {
+            pty: o.pty,
+            start: o.sim_start,
+            time_scale: o.sim_scale,
+            ..SimOptions::default()
+        };
+        let (s, l) = SimPrinter::spawn(&cfg, &so)?;
+        for i in 0..cfg.devices.len() {
+            match s.pty_path(i) {
+                Some(p) => eprintln!("sim: device `{}` on {p}", cfg.devices[i].name),
+                None => eprintln!("sim: device `{}` in memory", cfg.devices[i].name),
+            }
+        }
+        (Some(s), l)
+    } else {
+        (None, open_links(&cfg)?)
+    };
+    let m = Machine::start(cfg, links, MachineOptions::default())?;
+    eprintln!("machine {}", m.state());
+    let r = match o.rest[0].as_str() {
+        "gcode" => run_gcode(&m, o.rest.get(1).map(String::as_str)),
+        _ => run_commands(&m, &o.rest[1..], sim.as_ref()),
+    };
+    if m.state() != State::Shutdown
+        && let Err(e) = m.shutdown()
+    {
+        eprintln!("shutdown: {e}");
+    }
+    drop(m);
+    if let Some(s) = sim {
+        s.stop();
+    }
+    r
+}
+
+fn ensure_enabled(m: &Machine) -> Res {
+    if m.state() == State::Configured {
+        m.enable()?;
+    }
+    Ok(())
+}
+
+fn run_gcode(m: &Machine, file: Option<&str>) -> Res {
+    let file = file.ok_or("gcode FILE (or - for stdin)")?;
+    ensure_enabled(m)?;
+    let mut it = Interpreter::default();
+    let t0 = std::time::Instant::now();
+    let n = if file == "-" {
+        it.run(m, std::io::stdin().lock(), |s| println!("{s}"))?
+    } else {
+        let f = std::fs::File::open(file).map_err(|e| format!("{file}: {e}"))?;
+        it.run(m, std::io::BufReader::new(f), |s| println!("{s}"))?
+    };
+    println!(
+        "{n} commands in {:.2} s; {}",
+        t0.elapsed().as_secs_f64(),
+        format_position(m)
+    );
+    Ok(())
+}
+
+fn run_commands(m: &Machine, args: &[String], sim: Option<&SimPrinter>) -> Res {
+    let mut it = Interpreter::default();
+    if args.is_empty() {
+        let stdin = std::io::stdin();
+        let mut line = String::new();
+        loop {
+            eprint!("> ");
+            let _ = std::io::stderr().flush();
+            line.clear();
+            if stdin.lock().read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            match one(m, &mut it, line.trim(), sim) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(e) => println!("error: {e}"),
+            }
+        }
+    }
+    let joined = args.join(" ");
+    for c in joined.split(';') {
+        if one(m, &mut it, c.trim(), sim)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Run one command; `Ok(true)` to stop.
+fn one(
+    m: &Machine,
+    it: &mut Interpreter,
+    c: &str,
+    sim: Option<&SimPrinter>,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut w = c.split_whitespace();
+    let Some(head) = w.next() else {
+        return Ok(false);
+    };
+    match head.to_ascii_lowercase().as_str() {
+        "status" => {
+            let s = m.status();
+            println!("state: {}", s.state);
+            println!("homed: {}", homed(s.homed));
+            println!(
+                "position: X{:.4} Y{:.4} Z{:.4}",
+                s.position[0], s.position[1], s.position[2]
+            );
+            for d in &s.devices {
+                println!(
+                    "device {} ({}): clock {:+.1} ppm, uncertainty {:.1} us, {} samples{}",
+                    d.name,
+                    d.board,
+                    d.ppm,
+                    d.uncertainty.as_secs_f64() * 1e6,
+                    d.samples,
+                    d.link_failed
+                        .as_ref()
+                        .map_or(String::new(), |e| format!(", LINK FAILED: {e}"))
+                );
+            }
+            println!("background clock samples: {}", s.clock_samples);
+            if let Some(sim) = sim {
+                let p = sim.toolhead();
+                println!("simulated toolhead: X{:.4} Y{:.4} Z{:.4}", p[0], p[1], p[2]);
+            }
+        }
+        "home" => {
+            ensure_enabled(m)?;
+            let axes: Vec<Axis> = w
+                .map(|a| Axis::parse(a).ok_or(format!("home: unknown axis `{a}`")))
+                .collect::<Result<_, _>>()?;
+            for r in m.home(&axes)? {
+                let s = &r.approaches[1];
+                println!(
+                    "homed {}: reference shift {:+.4} mm, uncertainty {:.4} um, overshoot {:.4} mm{}",
+                    r.axis,
+                    r.correction,
+                    s.uncertainty * 1e3,
+                    s.overshoot,
+                    s.stop_latency.map_or(String::new(), |l| format!(
+                        ", stop latency {:.2} ms",
+                        l * 1e3
+                    ))
+                );
+            }
+            println!("{}", format_position(m));
+        }
+        "move" => {
+            ensure_enabled(m)?;
+            let rest: Vec<&str> = w.collect();
+            let was = it.absolute;
+            it.absolute = true;
+            let r = it.run_line(m, &format!("G1 {}", rest.join(" ")), 1);
+            it.absolute = was;
+            r?;
+            println!("{}", format_position(m));
+        }
+        "position" => {
+            let p = m.position();
+            println!("{}", format_position(m));
+            for mp in &p.motors {
+                println!(
+                    "  stepper {}: {}:{} at {} usteps ({:.4} mm)",
+                    mp.stepper, mp.device, mp.index, mp.usteps, mp.mm
+                );
+            }
+        }
+        "enable" => m.enable()?,
+        "disable" => m.disable()?,
+        "recover" => println!("machine {}", m.recover()?),
+        "shutdown" => {
+            m.shutdown()?;
+            println!("machine {}", m.state());
+            return Ok(true);
+        }
+        "quit" | "exit" => return Ok(true),
+        "sleep" => {
+            let s: f64 = w
+                .next()
+                .and_then(|v| v.parse().ok())
+                .ok_or("sleep <seconds>")?;
+            std::thread::sleep(std::time::Duration::from_secs_f64(s.max(0.0)));
+        }
+        h if h.starts_with('g') || h.starts_with('m') || h.starts_with('n') => {
+            if c.trim_start().to_ascii_uppercase().starts_with('G') {
+                ensure_enabled(m)?;
+            }
+            if let Some(s) = it.run_line(m, c, 1)? {
+                println!("{s}");
+            }
+        }
+        other => {
+            return Err(format!(
+                "unknown command `{other}` (status, home, move, position, enable, disable, recover, shutdown, sleep, quit, or G-code)"
+            )
+            .into());
+        }
+    }
+    Ok(false)
+}
+
+fn homed(h: [bool; 3]) -> String {
+    let s: String = Axis::ALL
+        .iter()
+        .filter(|a| h[a.index()])
+        .map(|a| a.name().to_uppercase())
+        .collect();
+    if s.is_empty() { "none".into() } else { s }
+}

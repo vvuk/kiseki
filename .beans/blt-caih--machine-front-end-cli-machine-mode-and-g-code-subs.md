@@ -1,10 +1,11 @@
 ---
 # blt-caih
 title: 'Machine front end: CLI machine mode and G-code subset'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-11-27T02:01:09Z
-updated_at: 2026-11-27T02:01:09Z
+updated_at: 2026-11-27T02:24:32Z
 parent: blt-qxvy
 ---
 

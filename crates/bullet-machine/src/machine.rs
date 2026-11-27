@@ -175,9 +175,12 @@ pub(crate) struct Motor {
 }
 
 impl Motor {
-    /// Machine-frame travel (mm) at device position `raw` (exact).
+    /// Machine-frame travel (mm) at the whole microstep of device position
+    /// `raw` (where the motor physically is: the device emits a step when
+    /// the whole part changes).
     pub fn mm_at(&self, raw: RawPosition) -> f64 {
-        self.sign * (raw as f64 / ONE as f64) / self.spm + self.offset_mm
+        let n = (raw >> bullet_motion_eval::FRAC_BITS) as i64;
+        self.sign * n as f64 / self.spm + self.offset_mm
     }
     /// Microsteps the motor stands at (the device's whole microsteps).
     pub fn usteps(&self) -> i64 {

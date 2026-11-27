@@ -51,12 +51,22 @@
 //!                            analyser is the cross-device clock error, incl.
 //!                            link-delay asymmetry (hardware-test-queue #34)
 //! ```
+//!
+//! Whole printer from a printer config (see `machine_cmd.rs`):
+//!
+//! ```text
+//! bullet-cli --config FILE [--boards DIR] config
+//! bullet-cli --config FILE [--sim [--pty] [--sim-start X,Y,Z]] machine [CMD; CMD; ...]
+//! bullet-cli --config FILE [--sim [--pty]] gcode FILE|-
+//! ```
 //! Without `--serial` or `--can`, a simulated device is started in-process on
 //! the in-memory CAN bus. `--serial` opens a USB CDC-ACM device (e.g.
 //! `/dev/ttyACM0`) or the pty printed by `bullet-sim --pty`. `--can` needs the
 //! `socketcan` feature and a running `bullet-sim --can IFNAME` (or a real
 //! device).
 #![forbid(unsafe_code)]
+
+mod machine_cmd;
 
 use bullet_host::Client;
 use bullet_host::clock::ClockModel;
@@ -876,6 +886,9 @@ fn main() -> std::process::ExitCode {
 
 fn real_main() -> Res {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--config") {
+        return machine_cmd::main(&args);
+    }
     if args.first().map(String::as_str) == Some("board") {
         return match (args.get(1).map(String::as_str), args.get(2)) {
             (Some("check"), Some(f)) => board_check(f),

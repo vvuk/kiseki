@@ -21,6 +21,7 @@
 //! * [`Keyed`], [`check_duplicates`], [`apply_layer`]: the replace/remove
 //!   rules over any node type.
 #![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 use std::fmt;

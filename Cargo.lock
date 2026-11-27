@@ -98,8 +98,11 @@ name = "bullet-cli"
 version = "0.1.0"
 dependencies = [
  "bullet-board",
+ "bullet-config",
+ "bullet-gcode",
  "bullet-host",
  "bullet-link",
+ "bullet-machine",
  "bullet-proto",
  "bullet-sim",
  "serde_json",
@@ -120,6 +123,15 @@ dependencies = [
  "bullet-motion-eval",
  "bullet-proto",
  "serde",
+]
+
+[[package]]
+name = "bullet-gcode"
+version = "0.1.0"
+dependencies = [
+ "bullet-config",
+ "bullet-machine",
+ "thiserror",
 ]
 
 [[package]]

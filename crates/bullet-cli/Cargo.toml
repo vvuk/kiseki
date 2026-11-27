@@ -9,10 +9,13 @@ license.workspace = true
 
 [features]
 default = []
-socketcan = ["bullet-host/socketcan", "bullet-link/socketcan"]
+socketcan = ["bullet-host/socketcan", "bullet-link/socketcan", "bullet-machine/socketcan"]
 
 [dependencies]
 bullet-board.workspace = true
+bullet-config.workspace = true
+bullet-gcode.workspace = true
+bullet-machine = { workspace = true, features = ["sim"] }
 bullet-host.workspace = true
 bullet-sim.workspace = true
 bullet-proto = { workspace = true, features = ["std"] }

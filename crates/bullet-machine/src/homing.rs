@@ -376,7 +376,18 @@ impl Inner {
         let p_start = self.kin.toolhead_from_motors(&start_mm);
         let shift = position - p_trig[ai];
         for (i, m) in self.motors.iter_mut().enumerate() {
-            m.offset_mm += self.kin.row(i)[ai] * shift;
+            let r = self.kin.row(i);
+            let pure = (0..3).all(|j| j == ai || r[j] == 0.0);
+            if pure && r[ai] != 0.0 && members.contains(&i) {
+                // A motor that moves only this axis (cartesian, every Z
+                // motor of a gantry): its own whole microstep at the
+                // trigger is the reference, so motors that stopped one
+                // microstep apart (rounding direction) agree afterwards.
+                m.offset_mm += r[ai] * position - at[i];
+            } else {
+                // Coupled motors (CoreXY A/B): shift along the axis only.
+                m.offset_mm += r[ai] * shift;
+            }
         }
         Approach {
             speed,

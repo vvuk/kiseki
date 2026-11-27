@@ -1,0 +1,17 @@
+; Motion-only test program: home, a square, a diagonal, relative moves.
+; bullet-cli --config printers/ender3-skr-mini.kdl --sim gcode printers/square.gcode
+G28                 ; home X, Y, Z
+G90
+G1 Z5 F600
+G1 X50 Y50 F6000
+G1 X150             ; square
+G1 Y150
+G1 X50
+G1 Y50
+G1 X180 Y170 Z10    ; diagonal
+G4 P100
+G91
+G1 X-10 Y-10        ; relative
+G1 Z-2
+G90
+M114
