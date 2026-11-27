@@ -24,7 +24,9 @@ slice on the simulator: printer config (KDL), bring-up from it, cartesian and
 CoreXY kinematics, a rest-to-rest move planner, homing, a G-code subset
 (`kiseki-cli --config printers/<x>.kdl --sim machine`); simulations and
 tests run in deterministic virtual time (`kiseki-time`). The host daemon,
-lookahead, heaters/extruders, extensions and API are design only.
+lookahead, extruders, extensions and API are design only. Heaters, fans,
+thermistors and device-side thermal safety are implemented and tested on
+the simulator (`docs/thermal.md`), not yet on hardware.
 
 ## Repo map
 
@@ -38,7 +40,8 @@ lookahead, heaters/extruders, extensions and API are design only.
 | `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; simulated TMC2209 register files (fault injection); `kiseki-sim` bin |
 | `crates/kiseki-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
 | `crates/kiseki-kdl` | shared strict-KDL machinery (diagnostics, did-you-mean, include/replace/remove layering) for board files and printer configs |
-| `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing), validated against board files |
+| `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing, heaters, fans), validated against board files |
+| `crates/kiseki-thermal` | thermal maths: sensor curves (datasheet tables, beta, Steinhart-Hart, PT1000) and ADC dividers, controllers (bang-bang, model-based), model fit, runaway monitor, simulated plant |
 | `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, homing; `sim` feature: simulated printer from a config |
 | `crates/kiseki-gcode` | thin motion-only G-code subset over `kiseki-machine` |
 | `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
@@ -62,6 +65,7 @@ lookahead, heaters/extruders, extensions and API are design only.
 | `docs/config.md` | printer config: format 1 as implemented (motion); overlays, conditionals, macros (DESIGN) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
 | `docs/prior-art.md` | Prunt and printhor compared with Kiseki: approaches, licensing limits, ideas, references |
+| `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |

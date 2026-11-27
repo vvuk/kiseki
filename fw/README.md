@@ -19,6 +19,7 @@ fw/
     src/hal.rs           fw-core traits: TIM2 clock, step/dir/enable, output pins, driver info
     src/driver_bus.rs    TMC2209 single-wire UART (USART4 on the SKR), outside the device lock
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
+    src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
     src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
   kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule (no_std), board -> resource
@@ -55,6 +56,19 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   for private testing only (bean blt-pq1s). Manufacturer "Kiseki", product
   "Kiseki device", serial number = the MCU's 96-bit unique id as 24 hex
   digits (what a printer config's `link "usb" serial="..."` will match).
+* Thermal (`docs/thermal.md`): every board `thermistor` is converted on
+  ADC1 once per millisecond by a thread-mode task (`adc.rs`, 12 bit,
+  160.5-cycle sample time, ~11 µs busy wait per conversion, never in the
+  motion interrupt; ADCAL at start; ratiometric, no VREF correction);
+  fw-core sums 16 per 250 ms report and runs the device-side safety
+  rules from the motion interrupt. Heater and fan pins are still driven
+  inactive right after init; fw-core switches them (software PWM) only
+  for a heater the host configured and commanded with a deadline (at most
+  3 s). Panic and the Katapult reboot force them inactive as before.
+  Heater i / fan i / ADC channel i = board order (at most 4 each).
+  `power_cutoff` (stuck MOSFET) drives nothing yet (bean ksk-jlm3). Size
+  of the default build: text 69 724 B, data 6 656 B, bss 11 072 B.
+  Hardware tests T1-T10.
 * `kiseki-fw-core::Device` handles every message: Identify (schema hash,
   protocol version, board hash, link `Usb`, capabilities), clock, halt,
   clear-fault, `kiseki/system/info` (bootloader kind, reset cause,

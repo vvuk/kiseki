@@ -81,6 +81,10 @@ picks another interface name.
 | `crates/kiseki-machine/tests/determinism.rs` | the same scenario (relayed homing, moves, device vanishing, recovery) three times, once with random real yields/sleeps at every thread hand-off: bit-identical traces (step logs with ticks, relay records, clock models, reports) |
 | `crates/kiseki-gcode/tests/gcode.rs` | generated 300-move program through the whole stack in virtual time (2000-move variant `--ignored`) |
 | `crates/kiseki-time/src/lib.rs` | scheduler: virtual sleeps, deterministic interleaving with perturbation; fail-fast tests (deadlock with daemons, budget, stale deadlines, panicking callbacks and participants, watchdog, shutdown) |
+| `crates/kiseki-fw-core/src/tests_thermal.rs` | device thermal: gate, PWM duty, deadlines and the 3 s cap, every limit and runaway rule, stale ADC, host loss, disconnect, fault latching and recovery, tighten-only reconfiguration, linked fans |
+| `crates/kiseki-thermal` (`src/sensor.rs`, `tests/control.rs`) | datasheet spot values and round trips; controllers on the plant (bang-bang band, model overshoot, ±30 % mismatch, part fan), identification, monitor |
+| `crates/kiseki-host/tests/thermal.rs` | protocol level on the sim plant: hold, detached sensor, host silence, open/short sensor, stuck heater + cut-off |
+| `crates/kiseki-machine/tests/thermal.rs` | whole machine: waits, linked fan, model vs bang-bang, calibration, fault injection with time bounds, heaters off on machine faults, control during homing |
 
 The simulator (`crates/kiseki-sim`) runs `kiseki-fw-core` with a
 deliberately drifting clock (default 75 ppm): on a thread in real time, or
@@ -243,6 +247,7 @@ our own later. Current flashing steps (probe-rs, SD card): `fw/README.md`.
 | blt-32c6 | measure device sizes on thumbv6m |
 | blt-epcd | chip database (pin AFs, ADC, RAM size) |
 | blt-kfxp | remove duplicate heapless / atomic-polyfill from postcard-rpc |
+| ksk-11g0 | thermal subsystem: hardware tests ksk-ps5w (T1-T10); PS-ON binding ksk-jlm3; MAX31865/PT100 ksk-kddy; thermocouples ksk-5mk2; chamber/temperature sensors ksk-ttnj; model controller roadmap ksk-w77m; fan tach ksk-04vg; hardware fan PWM ksk-l3nj |
 | blt-qxvy | host machine layer (config, bring-up, planner, homing, G-code, sim printer); follow-ups: continuous motion across moves blt-uofd, lookahead blt-03eq, shaping/PA blt-8pad, header/raw-pin trigger inputs blt-hrs4, input query blt-0wj2, faster lost-device detection blt-ii22, USB lookup by serial blt-ftxm, phase-boundary rounding blt-9vvg, per-board current limit blt-spey |
 
 Check `beans list` for the current state; this table is a snapshot.

@@ -1,9 +1,9 @@
 # Printer configuration and macros
 
 Status: implemented: format-version 1 with devices, steppers, endstops,
-kinematics, axes, homing and `include`/`remove` (`crates/kiseki-config`,
-"Format 1" below). DESIGN, NOT IMPLEMENTED: conditionals, overlays,
-configuring through the API, macros, heaters/fans/extruders. Board definition files are separate:
+kinematics, axes, homing, heaters, fans and `include`/`remove`
+(`crates/kiseki-config`, "Format 1" below). DESIGN, NOT IMPLEMENTED:
+conditionals, overlays, configuring through the API, macros, extruders. Board definition files are separate:
 [board-definition.md](board-definition.md), `crates/kiseki-board`.
 
 ## Format 1 (implemented, PROPOSED vocabulary)
@@ -261,8 +261,57 @@ Rules (all PROPOSED unless noted):
   hardware: the firmware build refuses it and the host refuses it on a
   real link (only `--sim` uses it).
 * Reserved for later format versions (refused as "not supported yet"):
-  `heater`, `fan`, `extruder`, `probe`, `macro`, `led`, `neopixel`,
+  `extruder`, `probe`, `macro`, `led`, `neopixel`,
   `temperature-sensor`, `input-shaper`, `pressure-advance`.
+
+### Heaters and fans (PROPOSED, 2026-11-27)
+
+Design, safety argument and sensor sources: [thermal.md](thermal.md).
+
+```kdl
+heater "hotend" output="main:HE0" sensor="main:TH0" {
+    sensor-type "epcos-b57560g104f"   // or semitec-104nt-4-r025h42g / -h43g, pt1000,
+                                      // ntc-100k-3950, "beta" r25=100000 beta=3950,
+                                      // "steinhart-hart" a= b= c=,
+                                      // "points" { point 25 100000; point 150 1655; point 250 227.8; }
+    max-temp 285          // required: device hot limit (OverTemp); targets <= max-temp - 5
+    min-temp 0            // colder reads as an open sensor (default 0)
+    max-power 1.0         // duty cap 0..1 (default 1)
+    pwm-period-ms 100     // time-proportioning period (default 100; SSR on mains: 1000)
+    min-extrude-temp 170  // for the extruder work (`Machine::can_extrude`)
+    control "bang-bang" { hysteresis 2; }          // default
+    // control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; response 11; }
+    runaway {             // all optional; defaults hotend / bed (max-temp <= 150 °C)
+        heating-window 20     // s: host "not heating" (60 for a bed)
+        heating-rise 2        // °C
+        hold-band 15          // °C below a reached target ... (10 bed)
+        hold-time 30          // s ... for this long: "temperature lost" (60 bed)
+        stuck-rise 10         // °C rise with the heater off: "stuck on"
+        stuck-grace 20        // s after switching off before that rule runs (60 bed)
+        device-window 30      // s: device rule (default 1.5 x heating-window), 1..600
+        device-rise 2         // °C, converted at the flattest point of the curve
+        jump 20               // °C per 250 ms report, converted at the steepest point
+        stuck-time 60         // s of a bit-identical reading while on (0 = off)
+    }
+}
+fan "part" output="main:FAN0" { max-power 1.0; }
+fan "hotend-fan" output="main:FAN1" { heater "hotend"; on-above 50; }   // heater-linked
+```
+
+Rules: `output` must be a board `heater` (fan: a board `fan`), `sensor` a
+board `thermistor` **on the same device** (the device binds them; refused
+otherwise); each MCU pin once; the pull-up is the board's, with its
+`jumper` children applied from the device's jumper states (unstated:
+warning, assumed not fitted); `max-temp` 30..500, at least 10 °C above
+`min-temp`; a sensor/pull-up that cannot separate the two is refused;
+warnings: resolution worse than 1 °C per ADC code at `max-temp` (12-bit
+assumed; the device's own bits are used at bring-up), a beta-only model
+above 150 °C. `control "model"` needs `gain`, `time-constant`,
+`dead-time` (from `calibrate`); `response` defaults to
+`max(time-constant / 20, 3 x dead-time)`; its `fan` must exist. A
+heater-linked fan needs both `heater` and `on-above`; it runs at full
+power while that heater is at or above the temperature (host rule; the
+device enforces it too when the heater's sensor is on the fan's device).
 
 ## Format
 
@@ -322,8 +371,8 @@ Rules (all PROPOSED unless noted):
 
 ## OPEN
 
-- Exact KDL schema for printer config beyond format 1 (heaters, fans,
-  extruders, probes, macros); format 1 vocabulary itself is PROPOSED.
+- Exact KDL schema for printer config beyond format 1 (extruders, probes,
+  macros); format 1 vocabulary itself (heaters and fans included) is PROPOSED.
 - Conditionals in the config.
 - Overlay file layout and naming.
 - Expression language (minijinja PROPOSED).

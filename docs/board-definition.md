@@ -48,7 +48,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
 | `driver` (in `stepper`) | `"tmc2209"`\|`"socket"` | `uart-bus "<bus>" address=` O, `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot; more kinds are added as boards need them |
 | `heater`, `fan` | name, `pin=`, `connector=` O, `active-low=` O | | PWM-capable switched power output |
-| `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms) | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config |
+| `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms), `series-ohm=` O (resistance in the sensor leg inside the divider; a resistor between the divider node and the ADC pin carries no DC current and is not one) | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config; firmware ADC channel i = i-th `thermistor`, heater i = i-th `heater`, fan i = i-th `fan` (`Board::thermal_index`) |
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
 | `output`, `led` | name, `pin=`, `active-low=` O | | |
 | `neopixel` | name, `pin=` | | |

@@ -1113,3 +1113,141 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   is listed unassigned. Duplicate ids are listed with a warning; bring-up
   of a config naming that id fails. A whole passive scan of two boards
   takes well under 1 s.
+
+## Thermal (T1-T10; numbered apart so other branches' entries do not collide)
+
+All on the SKR Mini E3 V3.0 with `printers/ender3-skr-mini.kdl`
+(`$M = kiseki-cli --config printers/ender3-skr-mini.kdl machine`). Design:
+`docs/thermal.md`. Keep one hand on the power switch for every test that
+heats; never leave a heating printer alone. Bean ksk-ps5w closes when all
+pass.
+
+## T1. ADC reads a known resistor and room temperature
+
+- [ ] **Closes:** ksk-ps5w (ADC path).
+- **Needs:** firmware with this branch flashed, 24 V off (USB power is
+  enough), thermistors unplugged, a 10 kΩ and a 100 kΩ 1 % resistor.
+- **Do:** plug the 100 kΩ resistor into TH0 and the 10 kΩ into THB, run
+  `$M "temps"`; then plug both thermistors back and run `$M "temps"` again
+  after the printer has stood at room temperature for an hour (room
+  thermometer next to it).
+- **Expected:** 100 kΩ reads 25 °C ± 1 on an `ntc-100k-3950` /
+  `epcos-b57560g104f` heater (R25 = 100 kΩ); 10 kΩ reads 87.7 °C on the
+  3950 beta curve (85.4 °C on the EPCOS table) ± 1 (resistor tolerance);
+  with the thermistors, both read
+  room temperature ± 3 °C. Note the RTT log line listing the ADC channels
+  (`ADC ["TH0", "THB"]`). Readings steady to ± 0.3 °C at room
+  temperature (noise).
+
+## T2. Heater output polarity with a multimeter, BEFORE connecting a heater
+
+- [ ] **Closes:** ksk-ps5w (output polarity).
+- **Needs:** heater cartridge and bed DISCONNECTED (screw terminals
+  empty), 24 V on, multimeter on the HE0 and HB terminals.
+- **Do:** power up, `$M "temps"` (no target), measure both terminals for
+  10 s; then `$M "heat bed 40; sleep 5; temps; heat bed 0; sleep 2"`
+  measuring HB, and the same with `heat hotend 60` measuring HE0.
+- **Expected:** 0 V on both at boot and with no target (the outputs are
+  held inactive from the first instruction after init; the indicator LEDs
+  stay dark). With a target the meter shows the supply voltage (a DC
+  meter averages the 100 ms time-proportioning to about the supply on
+  bang-bang full power) and the LED lights; after `heat ... 0` it reads 0
+  within 0.3 s. Any voltage at boot: STOP, do not connect a heater
+  (wrong active level in the board file).
+
+## T3. Sensor faults by unplugging
+
+- [ ] **Closes:** ksk-ps5w (range rules).
+- **Needs:** T1, T2; heaters connected; printer cold.
+- **Do:** `$M "heat hotend 60; sleep 10; temps"`, then pull the TH0 plug
+  while it heats; recover (`recover`), plug it back. Repeat shorting the
+  TH0 pins with a jumper wire (sensor short) at a 60 °C target.
+- **Expected:** within 0.5 s of the unplug the machine faults with
+  `SensorRange` (or `SensorJump` when the edge fell mid-report) on
+  `Heater(1)`, the HE0 LED goes dark and stays dark; `recover` clears it
+  only with the sensor back in place (else it faults again within 0.25
+  s). The bed is turned off too (every heater off on any fault).
+
+## T4. Heater deadline: kill the host while heating
+
+- [ ] **Closes:** ksk-ps5w (deadline).
+- **Needs:** T2.
+- **Do:** `$M "heat hotend 80; wait hotend; sleep 600"` and, while it holds
+  80 °C, `kill -KILL` the CLI from a second terminal; watch the HE0 LED
+  and a stopwatch. Repeat with the USB cable pulled instead.
+- **Expected:** the LED goes dark at most 2.25 s after the kill (the last
+  command's deadline is 2 s after the report it answered; USB pull: at
+  once, the session ends), well before the 5 s host-loss timeout; the
+  next bring-up reports the latched `HostLost` fault and clears it.
+
+## T5. First heat-up with a hand on the power switch
+
+- [ ] **Closes:** ksk-ps5w (first heat).
+- **Needs:** T1-T4.
+- **Do:** `$M "heat hotend 200; wait hotend; temps; sleep 60; temps; heat hotend 0"`
+  watching the temperature with an independent thermometer (thermocouple
+  on the block) if available; then the bed to 60 °C the same way.
+- **Expected:** the hotend reaches 200 °C in about 1.5-3 min (stock 40 W
+  cartridge), holds within ± 3 °C on bang-bang (± 2 °C hysteresis plus
+  overshoot), the independent thermometer agrees within ± 5 °C (the
+  3950 beta model is approximate at 200 °C); the heat-sink fan comes on
+  above 50 °C. Bed: 60 °C in a few minutes. Any reading that does not
+  rise within the first 20 s at full power: the host faults ("not
+  heating"); switch off and check the wiring.
+
+## T6. Runaway check by detaching the sensor at low temperature
+
+- [ ] **Closes:** ksk-ps5w (runaway rules).
+- **Needs:** T5. The hotend thermistor can be pulled out of its block
+  (most Ender hotends: a screw clamp).
+- **Do:** with the printer cold, pull the thermistor out of the block
+  (leave it wired, in air) and run `$M "heat hotend 120"`.
+- **Expected:** "not heating" host fault after about 20 s (the reading
+  does not rise 2 °C at full power), heater off; with the host rule
+  disabled for the test (`runaway { heating-window 600 }` in a copy of the
+  config) the device's own rule faults `HeatingStalled` at 30 s
+  (`device-window`). The block must not exceed about 150 °C during the
+  test (stop it with the switch otherwise).
+
+## T7. Max-temp shutdown
+
+- [ ] **Closes:** ksk-ps5w (hot limit).
+- **Do:** in a copy of the config set the hotend `max-temp 100` and run
+  `$M "heat hotend 94"`; then raise the block temperature past 100 °C
+  with a hot-air tool (target 0) or set `max-temp 60` and recover while it
+  is at 94 °C (the configuration is applied at bring-up; a lower limit is
+  always accepted).
+- **Expected:** `OverTemp` on `Heater(1)` at 100 °C ± 1, heaters off. The
+  power cut-off hook does nothing yet (no PS-ON binding: bean ksk-jlm3).
+
+## T8. ADC sampling does not disturb the motion tick
+
+- [ ] **Closes:** ksk-ps5w (timing).
+- **Do:** with both heaters holding temperature, run the square program
+  (`kiseki-cli --config printers/ender3-skr-mini.kdl gcode printers/square.gcode`)
+  and read the RTT log line `motion tick max cost`.
+- **Expected:** the max cost stays below the 400-tick period and within
+  about 10 % of the value without heaters (the thermal work in the
+  interrupt is a few comparisons per tick plus 2 ADC loads every 15.6 ms).
+
+## T9. Calibration and the model controller
+
+- [ ] **Closes:** ksk-ps5w (model controller).
+- **Do:** cold printer: `$M "calibrate hotend 220 part"` (about 4 min);
+  copy the printed `control "model" { ... }` into the hotend heater,
+  then `$M "heat hotend 210; wait hotend; sleep 120; fan part 1; sleep 120; temps"`.
+- **Expected:** calibration ends with gain, time constant, dead time and
+  fan loss of plausible size (gain 400-900 °C, time constant 100-400 s,
+  dead time 1-10 s); with the model controller the overshoot is below 2 °C
+  and the hold within ± 1 °C; switching the part fan on dips less than
+  2 °C. Record the numbers here.
+
+## T10. Heater-linked fan and panic state
+
+- [ ] **Closes:** ksk-ps5w (fans, panic).
+- **Do:** heat the hotend to 60 °C, then target 0 and watch the
+  heat-sink fan; flash a `panic-test` build and enable a heater before the
+  panic (fw README) and check the heater LED.
+- **Expected:** the heat-sink fan runs while the hotend is above 50 °C,
+  whatever is commanded, and stops below; after the panic every heater
+  and fan output is inactive (LEDs dark).

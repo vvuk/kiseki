@@ -1,0 +1,270 @@
+# Thermal: sensors, heaters, fans, control, safety
+
+Status: implemented on the simulator (device logic in `kiseki-fw-core`,
+host in `kiseki-thermal`, `kiseki-config`, `kiseki-machine`, G-code);
+STM32 firmware wired (ADC task, outputs) but **not verified on
+hardware** (`docs/hardware-test-queue.md`, T1-T10). Decisions are
+PROPOSED unless marked (`docs/decisions.md`, "Thermal"). Epic ksk-11g0.
+
+| concern | code |
+|---|---|
+| wire messages | `crates/kiseki-proto/src/lib.rs` ("thermal") |
+| device: sampling, PWM, safety rules | `crates/kiseki-fw-core/src/thermal.rs`, tests `src/tests_thermal.rs` |
+| sensor models, controllers, model fit, monitor, plant | `crates/kiseki-thermal` (tests `tests/control.rs`) |
+| config `heater` / `fan` | `crates/kiseki-config/src/thermal.rs` |
+| machine: control loop, waits, calibration | `crates/kiseki-machine/src/thermal.rs`, `machine.rs` (end) |
+| simulator plant + fault injection | `crates/kiseki-sim/src/thermal.rs`, `kiseki-machine/src/sim.rs::thermal_spec` |
+| STM32 ADC and outputs | `fw/kiseki-fw-stm32/src/adc.rs`, `hal.rs` (`impl Thermal`) |
+| end-to-end tests | `kiseki-host/tests/thermal.rs` (protocol), `kiseki-machine/tests/thermal.rs`, `kiseki-gcode/tests/gcode.rs` |
+
+## Architecture
+
+The split follows the motion design: knowledge on the host, enforcement
+that must not depend on the host on the device.
+
+**Device** (fw-core, HAL-independent: the simulator and the STM32 run the
+same code):
+
+* **Sampling**: every ADC channel (board `thermistor`s in order) is read
+  16 times per report period from the board's latest conversion
+  (`Thermal::adc_read`), every `tick_rate / 64` device ticks (15.625 ms);
+  the **raw value** is the sum of the 16 conversions (12-bit ADC: 0..65 520).
+  Every 250 ms (`REPORT_HZ` = 4) the device checks the limits of every
+  configured heater on the sums and publishes a `ThermalReport` (raw sums,
+  tick, the duty each heater applies, forced fans). Never temperatures.
+* **Outputs**: software time-proportioning at motion-tick resolution
+  (50 µs at 20 kHz): heaters with the configured period (default 100 ms:
+  fine for MOSFET-switched DC loads; for a zero-cross SSR on mains use
+  1000 ms so one period holds 100 half-waves at 50 Hz), fans at 100 Hz
+  (200 steps). Hardware-timer PWM for fans is bean ksk-l3nj.
+* **Safety** in raw units (below).
+
+**Host**: sensor models turn raw sums into °C and back; the machine
+configures each heater's raw limits from the model at bring-up, runs the
+controller once per report and sends the duty **with a deadline 2 s after
+the report's device tick** (`kiseki_machine::thermal::HOLD`), runs the
+°C-level runaway monitor, and turns every heater off on any machine
+fault.
+
+Deviation from the proposal: heater and fan commands are **topics**
+(fire and forget), not requests. The device's answer is in the next
+report (applied duty), which the host sees anyway; a request would add a
+reply per command and block the control loop on link round trips inside
+moves and homing. Refusals are counted (`Device::thermal_refused`).
+
+Thermal reports are kept by the host `Client` in their own queue
+(`Client::take_thermal`), separate from events, because moves and homing
+drain events. The machine processes them in every service pass (the
+background service when idle, every operation's own wait loops, and the
+triggered-move wait through `trigger::run_with_idle`), so control never
+pauses during a long homing approach (test: Z homing for 23 s while
+holding 200 °C, ± 0.4 °C).
+
+## Safety argument
+
+Primary requirement: a heater must not run away whatever the host, the
+link or the control algorithm do. The device enforces everything it can
+without temperature maths; the host adds what needs temperatures and the
+target. Time bounds are from the simulator tests (virtual time, exact)
+with the default numbers (hotend: `max-temp` 275-285 °C, 40 W / 15 J/K
+plant).
+
+| hazard | mechanism | where | bound |
+|---|---|---|---|
+| host crashes, hangs, is killed; control loop stops | every command expires: duty 0 at its deadline (2 s after the report; device cap 3 s) | device | off ≤ 2.25 s after the last report answered (test: 2.15 s); +≤ 2 s × 2.7 °C/s ≈ 5 °C |
+| link lost / USB unplugged / DTR drop | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently |
+| host never configured the heater / wrong channel | heater refuses commands until `HeaterConfig` binds a channel and limits | device | never on |
+| control bug or wrong target drives too hot | `raw_hot` (= `max-temp`): `OverTemp` fault, all heaters off, power cut-off hook | device | ≤ 250 ms after the reading reaches `max-temp`; the host refuses targets above `max-temp - 5` |
+| sensor open (wire broken, connector out) | range check: reading colder than `min-temp` → `SensorRange` (or `SensorJump` mid-report) | device | ≤ 250 ms (test 190 ms) |
+| sensor shorted | range check: hotter than `max-temp + 40 °C` → `SensorRange` | device | ≤ 250 ms (test 190 ms) |
+| loose contact, glitches | jump check: change of more than 20 °C-equivalent between reports → `SensorJump` | device | ≤ 250 ms |
+| sensor fell off the block / heater disconnected (the classic runaway) | duty ≥ 90 % for `device-window` (default 1.5 × host window: 30 s hotend, 90 s bed) without the reading moving 2 °C hot-ward → `HeatingStalled` | device | 30 s; test: block 254 °C from 200 °C at fault |
+| same, faster | host "not heating" (20 s at ≥ 90 % without +2 °C), "temperature lost" (30 s more than 15 °C below a reached target), model divergence | host | 20.5 s detached (block 232 °C), 22.5 s disconnected |
+| ADC or its task stalls (stale value) | no new conversion in two reports → `SensorStale` | device | ≤ 500 ms |
+| reading stuck at one value with the heater on | identical raw sum for `stuck-time` (60 s) while on → `SensorStuck` | device | 60 s |
+| heater switch shorted (stuck on) | host "stuck on": rise of 10 °C with duty 0 after a 20 s grace → machine fault; device `OverTemp` at `max-temp` calls `power_cutoff` | host + device (+ relay hook) | host 16 s at 200 °C, 24 s from cold; device at `max-temp` |
+| any other device fault (motion, protocol) | any latched fault ≥ `StopMotion` turns every heater off; commands refused until `ClearFault` | device | at once |
+| any machine fault (host side, e.g. aborted move) | `fault_lost` sends duty 0 to every heater before the halts; device deadline as backstop | host | one message; ≤ 2.25 s if lost |
+| firmware panic | panic handler forces heater and fan pins inactive (`SAFE_LEVELS`, unchanged) | firmware | at once |
+| reboot into Katapult | outputs off in one critical section before reset (unchanged; `all_off` includes heaters) | firmware | at once |
+| boot, reset | heater and fan pins driven inactive right after HAL init; never on before a configured, commanded heater | firmware | – |
+| weakening limits while hot | reconfiguration of an active heater accepted only if no limit is weaker (lowering `max-temp` always allowed) | device | – |
+| hotend heat creep | heater-linked fan forced on by the device while the sensor is above `on-above` (also the host rule) | device + host | per report |
+
+**Not covered** (stated, with beans):
+
+* A **shorted MOSFET / welded SSR without a safety relay**: the device can
+  only fault, report and call `Thermal::power_cutoff`, which drives nothing
+  yet; the heater keeps heating until the thermal fuse (if fitted) or the
+  user's power switch (bean ksk-jlm3: bind PS-ON or a relay output; the
+  SKR's PS-ON is kept hi-Z because its active level depends on the module).
+* A **sensor that reads plausibly but wrong** (wrong type in the config,
+  degraded thermistor): no rule can see it; verify at room temperature
+  and against an independent thermometer (hardware tests T1, T5).
+* A **sensor detached from a hot block** cooling slowly while the heater
+  runs below 90 % duty: the device rule needs ≥ 90 %; the host "temperature
+  lost" rule covers it (30 s).
+* **Non-panic HardFaults and hangs** of the firmware with a heater phase
+  on: no watchdog on this branch (the `firmware` branch adds one; its reset
+  must keep heater pins inactive: they float until init, see
+  hardware-test-queue #20/#21).
+* **Fan failure** is not detected (no tachometer; bean ksk-04vg); the
+  controller compensates a failed part fan (test), a failed heat-sink fan
+  is undetected heat creep, not a fire hazard.
+
+**Motion policy on thermal faults**: thermal faults latch with severity
+`StopMotion`: the device stops motion (drivers stay enabled so Z holds) and
+the machine faults (halts every device). Printing without heat is
+pointless and extruding cold grinds filament, so motion stopping on a
+heater fault is the machine's policy, not a device necessity (PROPOSED).
+
+## Sensor models
+
+`kiseki_thermal::sensor`. Raw sum → per-conversion code `c = raw / 16`
+→ ratio `v = (c + 0.5) / 4096` (mean code of an ideal ADC is `v·2^N -
+1/2`) → `R = Rp · v / (1 - v) - Rseries` → curve. The pull-up and the ADC
+reference are the same 3.3 V rail on the supported boards (SKR Mini E3
+V3.0 schematic: 4.7 kΩ to 3.3 V, VREF+ tied to 3.3 V), so the reading is
+ratiometric and needs no VREF calibration. The SKR's 2 × 2.37 kΩ between
+the divider node and the ADC pin carry no DC current and are not a series
+resistance; a board with a resistor inside the sensor leg declares
+`series-ohm=` on its `thermistor`.
+
+| `sensor-type` | model | source |
+|---|---|---|
+| `epcos-b57560g104f` | table −55..300 °C, 5 K steps, interpolated linearly in (ln R, 1/T) (exact for a beta curve between points) | EPCOS (TDK) data sheet "NTC G560/100k/+", B57560G104+, issue a, 25.09.01: R25 = 100 kΩ ± 1 %, B(0/100) = 4036 K ± 1 % |
+| `semitec-104nt-4-r025h42g` | table −50..300 °C | SEMITEC NTC product catalog Cat. No. 129M, "NT Thermistor": R25 = 100 kΩ ± 3 %, B25/85 = 4267 K ± 2 % |
+| `semitec-104nt-4-r025h43g` | table −50..300 °C | same catalog, B25/85 = 4390 K ± 2 % |
+| `pt1000` | Callendar–Van Dusen, A = 3.9083e-3, B = −5.775e-7, C = −4.183e-12 (C below 0 °C), R0 = 1000 Ω | IEC 60751 |
+| `ntc-100k-3950` | beta, R25 = 100 kΩ, B = 3950 K | the generic part's name states these numbers; no datasheet; a config warning says the beta model is approximate at printing temperatures |
+| `"beta" r25= beta=` | beta | user |
+| `"steinhart-hart" a= b= c=` | Steinhart–Hart | user |
+| `"points" { point T R; point T R; point T R }` | Steinhart–Hart through three measured points (solved exactly) | user |
+
+Not built in: Semitec 104GT-2 (its R/T table is not in the obtainable
+catalog; no invented coefficients: use `"points"` with its datasheet
+values). Tests check every table point, the catalog's own B values from
+the tables (4267/4390 K ± 0.5 %, EPCOS 4036 K ± 4 K), PT1000 at 100 °C
+(1385.055 Ω), 200 °C, −50 °C, round trips, and a Steinhart–Hart fit
+through three EPCOS points within 0.5 °C of the table over 25..300 °C.
+
+**Uncertainty**: `Divider::resolution(t)` = °C per ADC code at `t`
+(status prints it). EPCOS 100k on 4.7 kΩ: 0.13 °C/code at 200 °C, 0.68
+at 290 °C. Config validation warns when it exceeds 1 °C at `max-temp`
+(e.g. a Semitec 104NT-4 at 350 °C), and refuses a sensor that cannot
+separate `min-temp` from `max-temp`. Tolerance of the part itself
+(± 1..3 % R, ± 1..2 % B: several °C at 250 °C) comes on top.
+
+**Raw limits** the machine sends (`machine::thermal::device_config`):
+`raw_hot` = raw(`max-temp`); valid range from raw(`min-temp`, default 0 °C)
+to raw(`max-temp` + 40 °C); jump = 20 °C × the steepest |d raw/dT| over
+the range; runaway rise = 2 °C × the flattest slope (so 2 °C anywhere is
+at least that many units), at least one ADC code; runaway duty 90 % of
+`max-power`; stuck reports = `stuck-time` × 4.
+
+## Device protocol
+
+See `docs/protocol.md`, "Thermal": `kiseki/thermal/info` (0x28),
+`kiseki/heater/cfg` (0x29), `kiseki/fan/cfg` (0x2a), topics
+`kiseki/thermal/report` (0x48), `kiseki/heater/set` (0x68),
+`kiseki/fan/set` (0x69). Configuration gate: heater commands refused
+until configured; reconfiguration while active only if no limit is
+weaker; configuration is RAM only (every reset starts unconfigured, the
+machine configures at connect).
+
+## Controllers
+
+`kiseki_thermal::control::Controller` (`update(dt, temp, target, fan,
+max_power) -> duty`), run once per report.
+
+* **bang-bang** (`control "bang-bang" { hysteresis 2 }`): full `max-power`
+  below `target - h`, off above `target + h`.
+* **model** (`control "model" { gain; time-constant; dead-time; fan-loss;
+  fan "part"; response }`): lumped first-order model
+  `dT/dt = (gain·u − (T − Tamb)(1 + fan_loss·f)) / τ`. Feed-forward = the
+  hold duty for the target with the current fan; Smith predictor (the
+  model runs ahead of the sensor by the dead time; measured minus delayed
+  model corrects the estimate of the block temperature now); PI on the
+  estimate tuned by internal model control (Kp = τ / (gain · response),
+  Ti = τ) with conditional integration (anti-windup). "Much better" means:
+  full power until the predicted temperature approaches the target (fast
+  heat-up), no overshoot from dead time or windup, a fan switching on is
+  compensated by the feed-forward before an error builds up, and the same
+  model drives the host's model-divergence safety rule.
+
+Results on the simulated hotend (40 W, 15 J/K, 0.067 W/K, 2 s sensor
+lag; 210 °C; `kiseki-thermal/tests/control.rs`, machine numbers from
+`kiseki-machine/tests/thermal.rs` through the device and link):
+
+| | overshoot | hold band | notes |
+|---|---|---|---|
+| bang-bang ± 2 °C | 4.1 °C | 207.5..213.9 °C (6.4 °C) | machine: 207.4..214.0 |
+| model, true parameters | 0.6 °C | 0.3 °C, ± 1 °C from 100 s | machine: max 210.7, band 210.24..210.51 |
+| model, gain/τ ×1.3, dead ×1.5 | −0.3 | after 400 s 209.4..209.7 | settles ± 1 °C at 240 s |
+| model, gain/τ ×0.7, dead ×0.5 | 3.8 | after 400 s 210.2..210.6 | settles at 328 s |
+| model, gain ×1.3 / τ ×0.7; ×0.7 / ×1.3 | 1.3 / 1.8 | within ± 0.7 | |
+| part fan on at hold (+50 % loss) | – | model dips 0.07 °C; without the fan term 4.0 °C; bang-bang drops to 207.0 | machine: 210.13..210.35 |
+| bed 60 °C (220 W, 800 J/K) | model 0.2 °C, bang-bang 1.7 °C | ± 0.5 °C at 194 s | |
+
+## Calibration (model identification)
+
+`Machine::calibrate_heater(heater, target, fan)` / CLI
+`calibrate <heater> <°C> [fan]`: from a steady cold reading (5 s, ± 0.5
+°C), full power to 60 % of the way to the target, coast for half the
+heating time, hold that level with bang-bang ± 1 °C for the heating time
+(at least 60 s), then again with the fan at full. All safety rules stay
+active. Fit (`kiseki_thermal::model::fit`): for each candidate sensor
+lag, regress the temperature rate (over 4 s strides) on the duty seen
+through that first-order lag, `T − Tamb` and `f·(T − Tamb)` by least
+squares; the lag with the smallest residual wins (for a block + sensor
+plant this equation is exact). Result printed as the `control "model"`
+block to paste into the config (the host never rewrites config files).
+Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
+(lag 2.0), fan loss 0.52 (0.50) in 198 s; bed: gain 195 (183), τ 735 s
+(667). Roadmap: bean ksk-w77m.
+
+## Config
+
+`docs/config.md`, "Heaters and fans". Example: `printers/ender3-skr-mini.kdl`.
+
+## Machine and G-code
+
+* `set_temperature`, `wait_temperature(TempWait)` (hotend ± 2 °C for 3 s,
+  timeout 10 min; bed ± 1.5 °C for 5 s, 30 min), `temperatures`,
+  `set_fan`, `fans`, `can_extrude` (`min-extrude-temp`, for the extruder
+  work), `calibrate_heater`, `tool_heater` (named `hotend`, else
+  `extruder`, else the first with `min-extrude-temp`), `bed_heater`
+  (named `bed`). Heater commands work from Connected (motors released,
+  "cold state"); refused while Faulted.
+* G-code: M104/M109 (S waits only when heating, R either way), M140/M190,
+  M105 (`T:<now> /<target> B:..`), M106 S0-255 [P], M107. `printers/heat.gcode`
+  runs on the simulator (206 s machine time).
+* CLI: `temps`, `heat <h> <°C>`, `wait <h>`, `fan <f> <0..1>`,
+  `calibrate <h> <°C> [fan]`.
+
+## Simulator
+
+`kiseki_sim::SimThermal`: per heater a two-node plant (block, sensor lag),
+ADC codes through the same divider maths the host inverts plus seeded
+uniform noise (± 1 code default), fans cooling plants (a `part` fan cools
+non-bed plants; a model's named fan its heater). Fault injection:
+`channel_fault` (open, short, stalled ADC), `plants[i].detached`,
+`stuck_on`, `disconnected`, `fan_failed`; `power_cut` records the
+cut-off hook (models a bound PS-ON relay). Default plants:
+`PlantParams::hotend()` / `bed()` by `max-temp` (≤ 150 °C: bed).
+
+## STM32 firmware
+
+`adc.rs`: a thread-mode task converts every thermistor pin on ADC1 once
+per millisecond (`blocking_read`, 160.5-cycle sample time, about 11 µs per
+conversion: a short busy wait in the task, preempted by the motion
+interrupt, never inside it), calibrated by `Adc::new` (ADCAL); results go
+to sequence-numbered atomics that the motion interrupt reads through
+`Thermal::adc_read` (a stale value counts as missing). Heater and fan
+pins (held inactive from right after init, as before) are now switched by
+fw-core's PWM through `Thermal::set_heater` / `set_fan`; nothing drives
+them until a heater is configured and commanded. Panic handler and
+Katapult reboot paths unchanged (they force the same pins inactive).
+Size with thermal: text 69 724 B, data 6 656 B, bss 11 072 B (about
++3.6 KiB flash, +0.8 KiB RAM). fw-core's device state grew by about
+0.6 KiB (4 heaters, 4 fans, 4 channels).

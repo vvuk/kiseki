@@ -1,11 +1,17 @@
 ---
 # ksk-ps5w
-title: 'M4: thermal docs + hardware test queue'
+title: 'Thermal: hardware tests T1-T10 (docs done)'
 status: todo
 type: task
+priority: normal
 created_at: 2026-11-27T08:18:30Z
-updated_at: 2026-11-27T08:18:30Z
+updated_at: 2026-11-27T08:51:03Z
 parent: ksk-11g0
 ---
 
 Milestone of the thermal epic.
+
+## Progress
+- [x] docs/thermal.md (architecture, safety argument, sources, controllers, calibration), protocol.md, config.md, decisions.md (PROPOSED), host-architecture.md, board-definition.md, development.md, AGENTS.md, fw/README.md
+- [x] hardware-test-queue.md T1-T10
+- [ ] run T1-T10 on the SKR Mini E3 V3.0 and record numbers

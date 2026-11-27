@@ -12,6 +12,7 @@ Source of truth is the code; this doc explains it and records why.
 | host client, streamer, clock | `crates/kiseki-host/src/{lib,motion,clock}.rs` |
 | triggered stops: device / host relay and move | `crates/kiseki-fw-core/src/{lib,groups}.rs` / `crates/kiseki-host/src/{relay,trigger}.rs` |
 | motor enable, driver register bus: device / TMC2209 codec / host | `crates/kiseki-fw-core/src/lib.rs` / `crates/kiseki-fw-core/src/tmc_uart.rs` / `crates/kiseki-host/src/tmc2209.rs` |
+| thermal: device / host | `crates/kiseki-fw-core/src/thermal.rs` / `crates/kiseki-machine/src/thermal.rs` (design: [thermal.md](thermal.md)) |
 | dynamic (JSON) calls | `crates/kiseki-host/src/dynamic.rs` |
 | end-to-end tests | `crates/kiseki-host/tests/e2e.rs`, `tests/triggered.rs` |
 
@@ -86,7 +87,7 @@ Source of truth is the code; this doc explains it and records why.
   `0x373e167c31032d4f` since `kiseki/input/cfg` (2026-11-27; by user
   decision wire changes do not bump `PROTOCOL_VERSION` until a test version
   is tagged, the hash changes by itself), before that `0x847039bf35d41854` (11: `0x16b2c1b2be62d306`, 10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
-  `0xe238eadeee54b620`).
+  `0xe238eadeee54b620`). Thermal additions (2026-11-27, version not bumped): THERMAL_HASH.
   Up to version 11 keys were postcard-rpc's path+schema hash folded to one
   byte, which forced the renames above (and `EnqueueError::DriverUnconfigured`
   instead of `NotConfigured`); version 12 removed that coupling.
@@ -204,13 +205,20 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 | `kiseki/bootloader/enter` (key 0x1e) | `BootloaderEnter { magic }` (`BOOTLOADER_MAGIC` = 0x4B53424C) | `Result<BootloaderAck { kind: BootloaderKind, reboot_after_ms }, BootloaderError>` |
 | `kiseki/system/info` (key 0x1f) | `()` | `SystemInfo { bootloader: BootloaderKind, reset_cause: ResetCause, watchdog }` |
 
+Thermal endpoints (keys 0x28..; section "Thermal" below):
+`kiseki/thermal/info` (0x28) `()` -> `ThermalInfo`; `kiseki/heater/cfg`
+(0x29) `HeaterConfig` -> `Result<(), ThermalError>`; `kiseki/fan/cfg`
+(0x2a) `FanConfig` -> `Result<(), ThermalError>`.
+
 Topics, device -> host: `kiseki/fault` (`Fault`), `kiseki/motion/credit`
 (`Credit`), `kiseki/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
 `kiseki/trigger/fired` (`Triggered { group, tick }`), `kiseki/trigger/alive`
 (`GroupRef`), `kiseki/group/stopped` (`GroupStopped { group, tick, cause }`).
 
 Topics, host -> device (no reply): `kiseki/group/stop` (`GroupRef`, the
-relayed stop) and `kiseki/group/alive` (`GroupRef`, the relayed keepalive).
+relayed stop) and `kiseki/group/alive` (`GroupRef`, the relayed keepalive),
+`kiseki/heater/set` (0x68, `HeaterSet`), `kiseki/fan/set` (0x69, `FanSet`);
+device -> host also `kiseki/thermal/report` (0x48, `ThermalReport`).
 Topics are used so the relay is fire-and-forget; an undecodable topic body
 only counts in `bad_messages`. Semantics: [triggered-stops.md](triggered-stops.md).
 
@@ -417,6 +425,42 @@ drivers, `driver/info` = `NoBus`) are **not gated**.
 - Known gap: a driver-only reset (motor supply dips, MCU stays up) leaves
   the device believing the driver is configured; only the host's status
   check (GSTAT.reset) notices ([tmc2209.md](tmc2209.md)).
+
+## Thermal (2026-11-27, PROPOSED)
+
+Design and safety argument: [thermal.md](thermal.md). Keys chosen from
+0x28 (endpoints), 0x48 (device -> host) and 0x68 (host -> device) because
+0x15, 0x1e, 0x1f and 0x20 are taken by work in flight.
+
+- `ThermalInfo { adc_channels, adc_bits, oversample, heaters, fans,
+  report_ticks, configured }`: channel i = i-th board `thermistor`, heater
+  i = i-th `heater`, fan i = i-th `fan` (at most 4 each).
+- `ThermalReport` every `report_ticks` (250 ms): `tick`, `raw[4]` (sum of
+  `oversample` = 16 conversions, `RAW_INVALID` = 0xFFFF without a
+  conversion), `duty[4]` (applied, 0..65535), `fans_forced` bit mask.
+  Raw units only.
+- `HeaterConfig { heater, channel, rising, raw_min, raw_max, raw_hot,
+  max_duty, pwm_period_ms (10..=10000), max_jump, stuck_reports, runaway
+  { min_duty, window_ms (1000..=600000), min_rise } }`; requires
+  `raw_min < raw_hot < raw_max <= 16 x (2^bits - 1)`. `ThermalError::
+  {NoSuchOutput, NoSuchChannel, BadLimits, Active}`; `Active` = would
+  weaken a limit of a heater with duty > 0.
+- `HeaterSet { heater, duty, until }` (topic): duty cut to `max_duty`,
+  `until` to now + `HEATER_MAX_HOLD_MS` (3 s); at `until` the output goes
+  to 0 and a `HeaterDeadline` `Warning` fault is published (not latched).
+  Ignored and counted for an unconfigured heater or while faulted.
+- `FanSet { fan, duty }` (topic); `FanConfig { fan, link: Option<FanLink
+  { channel, rising, raw_on }> }`: the device runs the fan at full while
+  the channel reads at or hot-ward of `raw_on`.
+- Faults: `FaultSource::Heater(i)`; codes `OverTemp`, `SensorRange`,
+  `SensorJump`, `SensorStuck`, `HeatingStalled`, `SensorStale`
+  (`StopMotion`, latched, all heaters off; repeats while latched are not
+  republished) and `HeaterDeadline` (`Warning`). Any latched fault of
+  `StopMotion` or worse, host-loss expiry and `host_link_lost` turn every
+  heater off; fans are left as they are.
+- Sizes (unit test `thermal_messages_are_small`, incl. header):
+  report 33 B (5 CAN frames), heater set 12 B, fan set 7 B, heater config
+  38 B, info reply 14 B, error reply 5 B, fan config 10 B.
 
 ## Time
 
@@ -877,6 +921,9 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 | STM32 device tick | 8 MHz on TIM2 (32-bit, wraps every 536.9 s) | fw/kiseki-fw-stm32 |
 | `MAX_SENSORS` | 2 (PROVISIONAL) | kiseki-fw-core |
 | `MAX_GROUPS` (stop-group slots per device) | 2 (PROVISIONAL) | kiseki-fw-core |
+| thermal report rate / oversampling | 4 Hz / 16 conversions (PROPOSED) | kiseki-fw-core `thermal` |
+| `HEATER_MAX_HOLD_MS` (device cap on a heater command) | 3000 (PROPOSED) | kiseki-proto |
+| host heater deadline (`HOLD`) | 2 s after the report (PROPOSED) | kiseki-machine `thermal` |
 | TMC2209 bus baud (STM32 firmware) | 115200 (PROPOSED) | fw/kiseki-fw-stm32 `driver_bus::BAUD` |
 | `ENABLE_SETTLE` (host) | 130 ms (PROPOSED, to be measured) | kiseki-host::tmc2209 |
 | keepalive defaults (host) | 10 ms interval, 50 ms timeout (PROPOSED) | kiseki-host::trigger |

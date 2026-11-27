@@ -298,6 +298,16 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   first, so the call returned after about 1.0 s. Faster detection (device
   keepalive for moves, shorter request timeout): bean blt-ii22.
 
+### Heaters and fans (PROPOSED, 2026-11-27)
+
+Thermal reports are processed in every service pass (also in Faulted,
+for readings, with heaters held off) and inside the triggered-move wait.
+A host thermal alarm (`kiseki_thermal::monitor`) is a machine fault.
+**Every machine fault turns every heater off first** (targets 0, duty 0
+sent), then the halts; `shutdown` and `Drop` too. Heater commands work in
+Connected, Configured and Ready; Faulted refuses them until `recover`.
+Details: [thermal.md](thermal.md).
+
 ### Exit paths (PROPOSED)
 
 * `kiseki-cli --config` handles SIGINT and SIGTERM (`ctrlc` crate, MIT
