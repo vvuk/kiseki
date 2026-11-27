@@ -16,6 +16,7 @@ serial = ["bullet-link/serial", "dep:serialport"]
 bullet-fw-core.workspace = true
 bullet-proto = { workspace = true, features = ["std"] }
 bullet-link = { workspace = true, features = ["std"] }
+bullet-board.workspace = true
 thiserror.workspace = true
 serialport = { workspace = true, optional = true }
 

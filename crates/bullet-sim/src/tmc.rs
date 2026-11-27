@@ -74,6 +74,8 @@ pub enum TmcFault {
 pub struct SimTmc2209 {
     /// Bus address (MS1/MS2).
     pub address: u8,
+    /// Which driver bus of the board the chip is on (0 for the first).
+    pub bus: u8,
     /// Injected fault.
     pub fault: TmcFault,
     /// ENN driven active (from the device's enable).
@@ -107,6 +109,7 @@ impl SimTmc2209 {
         regs[usize::from(reg::PWMCONF)] = 0xC10D_0024;
         Self {
             address,
+            bus: 0,
             fault: TmcFault::None,
             enabled: false,
             regs,
@@ -127,8 +130,9 @@ impl SimTmc2209 {
 
     /// Power cycle: registers back to defaults (as after VM returns).
     pub fn power_cycle(&mut self) {
-        let keep = (self.address, self.fault, self.enabled);
+        let keep = (self.address, self.fault, self.enabled, self.bus);
         *self = Self::new(keep.0);
+        self.bus = keep.3;
         self.fault = keep.1;
         self.enabled = keep.2;
     }
@@ -221,15 +225,43 @@ impl SimTmcBus {
         }
     }
 
-    /// Run one master transaction, as the firmware does: send the datagram,
-    /// compare the echo, collect the reply for a read, validate it.
+    /// Chip `i` drives motor `i`: `(bus, address)` per motor; `None` is a
+    /// motor without a driver bus (a placeholder chip nobody addresses).
+    pub fn for_motors(motors: &[Option<(u8, u8)>]) -> Self {
+        Self {
+            chips: motors
+                .iter()
+                .map(|m| {
+                    let (bus, address) = m.unwrap_or((u8::MAX, u8::MAX));
+                    let mut c = SimTmc2209::new(address);
+                    c.bus = bus;
+                    c
+                })
+                .collect(),
+            transactions: 0,
+        }
+    }
+
+    /// [`SimTmcBus::transact_on`] bus 0.
     pub fn transact(&mut self, address: u8, op: tmc_uart::Op) -> Result<u32, DriverError> {
+        self.transact_on(0, address, op)
+    }
+
+    /// Run one master transaction on driver bus `bus`, as the firmware
+    /// does: send the datagram, compare the echo, collect the reply for a
+    /// read, validate it. Only chips on that bus see it.
+    pub fn transact_on(
+        &mut self,
+        bus: u8,
+        address: u8,
+        op: tmc_uart::Op,
+    ) -> Result<u32, DriverError> {
         self.transactions += 1;
         let d = tmc_uart::build(address, op)?;
         let bad_echo = self
             .chips
             .iter()
-            .any(|c| c.address == address && c.fault == TmcFault::BadEcho);
+            .any(|c| c.bus == bus && c.address == address && c.fault == TmcFault::BadEcho);
         let mut echo = d.bytes().to_vec();
         if bad_echo && let Some(b) = echo.first_mut() {
             *b ^= 0xFF;
@@ -237,7 +269,7 @@ impl SimTmcBus {
         tmc_uart::check_echo(d.bytes(), &echo)?;
         // Every chip sees the datagram; at most the addressed one answers.
         let mut reply = None;
-        for c in &mut self.chips {
+        for c in self.chips.iter_mut().filter(|c| c.bus == bus) {
             if let Some(r) = c.on_datagram(d.bytes()) {
                 reply = Some(r);
             }

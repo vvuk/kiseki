@@ -1,0 +1,143 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Machine errors.
+
+use crate::State;
+use bullet_host::HostError;
+
+/// Everything that can go wrong above the device protocol.
+#[derive(Debug, thiserror::Error)]
+pub enum MachineError {
+    /// The printer config does not load.
+    #[error("{0}")]
+    Config(#[from] bullet_config::Error),
+    /// A device's link could not be opened.
+    #[error("device `{device}`: cannot open {link}: {msg}")]
+    Open {
+        /// Device name.
+        device: String,
+        /// What was opened.
+        link: String,
+        /// Why not.
+        msg: String,
+    },
+    /// A device did not answer identify.
+    #[error(
+        "device `{device}` does not answer on {link} ({source}); is it powered, flashed and connected?"
+    )]
+    NoAnswer {
+        /// Device name.
+        device: String,
+        /// Link description.
+        link: String,
+        /// Underlying error.
+        source: HostError,
+    },
+    /// A device request failed.
+    #[error("device `{device}`: {source}")]
+    Device {
+        /// Device name.
+        device: String,
+        /// Underlying error.
+        source: HostError,
+    },
+    /// The firmware was built from another board definition.
+    #[error(
+        "device `{device}` runs firmware built for another board definition: device board hash {got:#018x}, \
+         `{board}` from {file} hashes to {expected:#018x}; rebuild the firmware from that board file and flash it"
+    )]
+    BoardMismatch {
+        /// Device name.
+        device: String,
+        /// Board id in the config.
+        board: String,
+        /// Board file.
+        file: String,
+        /// Hash of the loaded board file.
+        expected: u64,
+        /// Hash the device reports.
+        got: u64,
+    },
+    /// The firmware was built for another link.
+    #[error(
+        "device `{device}` firmware was built for a {got:?} link, the config uses link `{link}` ({expected:?}); rebuild the firmware for that link and flash it"
+    )]
+    LinkMismatch {
+        /// Device name.
+        device: String,
+        /// Config link name.
+        link: String,
+        /// Expected kind.
+        expected: bullet_proto::LinkKind,
+        /// Reported kind.
+        got: bullet_proto::LinkKind,
+    },
+    /// A resource the config uses is not on the device.
+    #[error("device `{device}`: {what}")]
+    MissingResource {
+        /// Device name.
+        device: String,
+        /// What is missing.
+        what: String,
+    },
+    /// The device's driver differs from the config.
+    #[error("stepper `{stepper}`: {msg}")]
+    DriverMismatch {
+        /// Stepper.
+        stepper: String,
+        /// What differs.
+        msg: String,
+    },
+    /// Driver setup failed.
+    #[error("stepper `{stepper}`: driver setup failed: {source}")]
+    DriverSetup {
+        /// Stepper.
+        stepper: String,
+        /// Underlying error.
+        source: HostError,
+    },
+    /// Operation not allowed in this state.
+    #[error("cannot {op} while the machine is {state}")]
+    State {
+        /// Operation.
+        op: &'static str,
+        /// Current state.
+        state: State,
+    },
+    /// Axes must be homed first.
+    #[error("axis {axes} not homed; home first (`home` or G28)")]
+    NotHomed {
+        /// Axis letters.
+        axes: String,
+    },
+    /// A target outside the axis limits.
+    #[error("{axis} {value} is outside the axis limits {min}..{max}")]
+    OutOfLimits {
+        /// Axis.
+        axis: bullet_config::Axis,
+        /// Requested.
+        value: f64,
+        /// Lower limit.
+        min: f64,
+        /// Upper limit.
+        max: f64,
+    },
+    /// The machine faulted (all devices halted).
+    #[error(
+        "machine faulted: {0}; all devices halted, run `recover` (M999) after fixing the cause"
+    )]
+    Faulted(String),
+    /// Homing failed.
+    #[error("homing {axis}: {msg}")]
+    Homing {
+        /// Axis.
+        axis: bullet_config::Axis,
+        /// What happened.
+        msg: String,
+    },
+    /// The move cannot be planned.
+    #[error("move: {0}")]
+    Plan(String),
+}

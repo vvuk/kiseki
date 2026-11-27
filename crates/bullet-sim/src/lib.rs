@@ -18,17 +18,91 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Motors in the simulated device.
+/// Motors in the default simulated device ([`SimResources::default`]).
 pub const SIM_MOTORS: usize = 3;
+/// Most motors a simulated device can have (a stop group's motor mask is
+/// 8 bits).
+pub const MAX_SIM_MOTORS: usize = 8;
 /// Queue depth of the simulated device.
 pub const SIM_QUEUE: usize = 16;
 /// Pin schedule depth.
 pub const SIM_PIN_SLOTS: usize = 8;
-/// Digital inputs (trigger sources) of the simulated device.
+/// Digital inputs (trigger sources) of the default simulated device.
 pub const SIM_INPUTS: usize = 2;
 
+/// What a simulated device has: its motors (each with or without a
+/// TMC2209 on a driver bus), inputs, pins and the board hash it reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimResources {
+    /// Per motor: `Some((bus, address))` of its TMC2209, or `None` for a
+    /// plain STEP/DIR driver (no register bus, not gated).
+    pub motors: Vec<Option<(u8, u8)>>,
+    /// Digital trigger inputs.
+    pub inputs: usize,
+    /// Toggle pins.
+    pub pins: u8,
+    /// Board hash reported at Identify.
+    pub board_hash: u64,
+}
+
+impl Default for SimResources {
+    /// 3 motors with a TMC2209 each at address = motor on bus 0, 2 inputs,
+    /// 4 pins, board hash 0.
+    fn default() -> Self {
+        Self {
+            motors: (0..SIM_MOTORS as u8).map(|m| Some((0, m))).collect(),
+            inputs: SIM_INPUTS,
+            pins: 4,
+            board_hash: 0,
+        }
+    }
+}
+
+impl SimResources {
+    /// The resources a firmware image built from `board` exposes: motor i
+    /// = i-th `stepper` (with its TMC2209 if the board has it on a
+    /// `uart-bus`, bus number = that bus's position among the board's
+    /// buses), inputs = `input` nodes, pins = `led` nodes, and the board
+    /// hash. Errors when the board has more than [`MAX_SIM_MOTORS`]
+    /// steppers.
+    pub fn from_board(board: &bullet_board::Board) -> Result<Self, String> {
+        use bullet_board::model::{DriverKind, ResourceKind};
+        let motors: Vec<Option<(u8, u8)>> = board
+            .steppers()
+            .map(|(_, s)| {
+                let d = s.driver.as_ref()?;
+                let u = d.uart.as_ref()?;
+                (d.kind == DriverKind::Tmc2209).then_some(())?;
+                let bus = board
+                    .buses
+                    .iter()
+                    .position(|b| b.name == u.bus)
+                    .unwrap_or(0) as u8;
+                Some((bus, u.address))
+            })
+            .collect();
+        if motors.is_empty() || motors.len() > MAX_SIM_MOTORS {
+            return Err(format!(
+                "board {} has {} steppers; the simulator takes 1..={MAX_SIM_MOTORS}",
+                board.id,
+                motors.len()
+            ));
+        }
+        Ok(Self {
+            motors,
+            inputs: board.inputs().count(),
+            pins: board
+                .resources
+                .iter()
+                .filter(|r| matches!(r.kind, ResourceKind::Led(_)))
+                .count() as u8,
+            board_hash: board.hash(),
+        })
+    }
+}
+
 /// Simulator configuration.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SimConfig {
     /// Advertised (nominal) tick rate.
     pub tick_rate_hz: u32,
@@ -44,6 +118,8 @@ pub struct SimConfig {
     pub time_scale: f64,
     /// Link kind reported at Identify.
     pub link: LinkKind,
+    /// Motors, inputs, pins and board hash.
+    pub resources: SimResources,
 }
 
 impl Default for SimConfig {
@@ -55,6 +131,7 @@ impl Default for SimConfig {
             motion_tick_ticks: 500,
             time_scale: 1.0,
             link: LinkKind::Virtual,
+            resources: SimResources::default(),
         }
     }
 }
@@ -83,6 +160,25 @@ impl SimClock {
         }
     }
 
+    /// Ground truth: the real instant at which the (running, unfrozen)
+    /// clock reads `tick`, taking the wrap nearest to now.
+    pub fn instant_of(&self, tick: Tick) -> Instant {
+        let now = self.running_now();
+        let d = f64::from(tick.wrapping_sub(now) as i32) / self.rate;
+        let base = Instant::now();
+        if d >= 0.0 {
+            base + Duration::from_secs_f64(d)
+        } else {
+            base.checked_sub(Duration::from_secs_f64(-d))
+                .unwrap_or(base)
+        }
+    }
+
+    /// True tick rate (nominal x drift x time scale), ticks per real second.
+    pub fn true_rate(&self) -> f64 {
+        self.rate
+    }
+
     fn running_now(&self) -> Tick {
         let t = self.origin.elapsed().as_secs_f64() * self.rate;
         // Truncation to u64 then wrap to u32 is the intended counter model.
@@ -103,11 +199,32 @@ impl Clock for SimClock {
 #[derive(Debug, Default, Clone)]
 pub struct SimOutputs {
     /// Net microsteps emitted per motor.
-    pub steps: [i64; SIM_MOTORS],
+    pub steps: Vec<i64>,
     /// Pin toggles: (pin, tick).
     pub toggles: Vec<(u8, Tick)>,
     /// Driver enable state per motor (`bullet/motor/enable`).
-    pub enabled: [bool; SIM_MOTORS],
+    pub enabled: Vec<bool>,
+}
+
+impl SimOutputs {
+    /// Outputs of a device with `motors` motors.
+    pub fn new(motors: usize) -> Self {
+        Self {
+            steps: vec![0; motors],
+            toggles: Vec::new(),
+            enabled: vec![false; motors],
+        }
+    }
+}
+
+/// A test-supplied input level (see [`InputSource::Custom`]).
+#[derive(Clone)]
+pub struct InputFn(pub Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl std::fmt::Debug for InputFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InputFn")
+    }
 }
 
 /// What drives a simulated digital input.
@@ -115,6 +232,9 @@ pub struct SimOutputs {
 pub enum InputSource {
     /// A fixed level set by the test.
     Level(bool),
+    /// Any level function, read at every input poll (e.g. an endstop
+    /// whose level follows the simulated toolhead position).
+    Custom(InputFn),
     /// High while a motor's net microsteps (on this or another simulated
     /// device) are at least `steps` (`above`) or at most `steps`
     /// (`!above`): an endstop or probe closing at a physical position.
@@ -149,14 +269,14 @@ struct SimInput {
     truth: Option<InputTruth>,
 }
 
-type Inputs = Arc<Mutex<[SimInput; SIM_INPUTS]>>;
+type Inputs = Arc<Mutex<Vec<SimInput>>>;
 
-fn new_inputs() -> Inputs {
+fn new_inputs(n: usize) -> Inputs {
     let i = SimInput {
         source: InputSource::Level(false),
         truth: None,
     };
-    Arc::new(Mutex::new([i.clone(), i]))
+    Arc::new(Mutex::new(vec![i; n]))
 }
 
 /// The simulated board.
@@ -167,6 +287,7 @@ pub struct SimHal {
     inputs: Inputs,
     sensor_phase: u16,
     tmc: Arc<Mutex<SimTmcBus>>,
+    resources: SimResources,
 }
 
 impl Clock for SimHal {
@@ -176,7 +297,7 @@ impl Clock for SimHal {
 }
 impl Pins for SimHal {
     fn pin_count(&self) -> u8 {
-        4
+        self.resources.pins
     }
     fn toggle(&mut self, pin: u8) {
         let now = self.clock.now();
@@ -185,7 +306,7 @@ impl Pins for SimHal {
         }
     }
     fn input_count(&self) -> u8 {
-        SIM_INPUTS as u8
+        u8::try_from(self.resources.inputs).unwrap_or(u8::MAX)
     }
     fn read_input(&mut self, input: u8) -> bool {
         let Ok(mut inputs) = self.inputs.lock() else {
@@ -197,6 +318,7 @@ impl Pins for SimHal {
         let now = self.clock.now();
         let (v, motor) = match &i.source {
             InputSource::Level(v) => (*v, None),
+            InputSource::Custom(f) => ((f.0)(), None),
             InputSource::Motor {
                 outputs,
                 clock,
@@ -240,11 +362,12 @@ impl StepOutput for SimHal {
             c.enabled = on;
         }
     }
-    /// Every simulated motor has a TMC2209 at address = motor index.
+    /// Per [`SimResources::motors`].
     fn driver(&self, motor: u8) -> Option<DriverInfo> {
-        (usize::from(motor) < SIM_MOTORS).then_some(DriverInfo {
+        let (_, address) = (*self.resources.motors.get(usize::from(motor))?)?;
+        Some(DriverInfo {
             kind: DriverKind::Tmc2209,
-            address: motor,
+            address,
             configured: false,
         })
     }
@@ -259,8 +382,8 @@ impl Sensors for SimHal {
     }
 }
 
-/// The simulated device type.
-pub type SimDevice = Device<SimHal, SIM_MOTORS, SIM_QUEUE, SIM_PIN_SLOTS>;
+/// The simulated device type with `M` motors.
+pub type SimDevice<const M: usize> = Device<SimHal, M, SIM_QUEUE, SIM_PIN_SLOTS>;
 
 /// Outgoing messages plus one grant buffer sized to the link's MTU.
 struct VecOut(Vec<Vec<u8>>, Vec<u8>);
@@ -413,8 +536,8 @@ where
         halt: Arc::default(),
         mute: Arc::default(),
         clock: SimClock::new(&cfg),
-        inputs: new_inputs(),
-        tmc: new_tmc(),
+        inputs: new_inputs(cfg.resources.inputs),
+        tmc: new_tmc(&cfg.resources),
     };
     run_with(link, cfg, outputs, stop, hooks)
 }
@@ -427,11 +550,34 @@ struct Hooks {
     tmc: Arc<Mutex<SimTmcBus>>,
 }
 
-fn new_tmc() -> Arc<Mutex<SimTmcBus>> {
-    Arc::new(Mutex::new(SimTmcBus::new(SIM_MOTORS)))
+fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
+    Arc::new(Mutex::new(SimTmcBus::for_motors(&r.motors)))
 }
 
 fn run_with<L: BlockingLink>(
+    link: L,
+    cfg: SimConfig,
+    outputs: Arc<Mutex<SimOutputs>>,
+    stop: &AtomicBool,
+    hooks: Hooks,
+) -> Result<(), SimError>
+where
+    L::Error: std::fmt::Debug,
+{
+    // The motor count is a const generic of the device core.
+    match cfg.resources.motors.len() {
+        1 => run_n::<1, L>(link, cfg, outputs, stop, hooks),
+        2 => run_n::<2, L>(link, cfg, outputs, stop, hooks),
+        3 => run_n::<3, L>(link, cfg, outputs, stop, hooks),
+        4 => run_n::<4, L>(link, cfg, outputs, stop, hooks),
+        5 => run_n::<5, L>(link, cfg, outputs, stop, hooks),
+        6 => run_n::<6, L>(link, cfg, outputs, stop, hooks),
+        7 => run_n::<7, L>(link, cfg, outputs, stop, hooks),
+        _ => run_n::<MAX_SIM_MOTORS, L>(link, cfg, outputs, stop, hooks),
+    }
+}
+
+fn run_n<const M: usize, L: BlockingLink>(
     mut link: L,
     cfg: SimConfig,
     outputs: Arc<Mutex<SimOutputs>>,
@@ -441,17 +587,23 @@ fn run_with<L: BlockingLink>(
 where
     L::Error: std::fmt::Debug,
 {
+    if let Ok(mut o) = outputs.lock() {
+        let n = cfg.resources.motors.len();
+        o.steps.resize(n, 0);
+        o.enabled.resize(n, false);
+    }
     let hal = SimHal {
         clock: hooks.clock,
         outputs,
         inputs: hooks.inputs,
         sensor_phase: 0,
         tmc: hooks.tmc.clone(),
+        resources: cfg.resources.clone(),
     };
-    let mut dev: SimDevice = Device::new(
+    let mut dev: SimDevice<M> = Device::new(
         hal,
         Config {
-            board_hash: 0,
+            board_hash: cfg.resources.board_hash,
             link: cfg.link,
             tick_rate_hz: cfg.tick_rate_hz,
             motion_tick_ticks: cfg.motion_tick_ticks,
@@ -476,8 +628,15 @@ where
         dev.poll(&mut out);
         // The driver bus runs outside `handle`, as on hardware.
         if let Some(job) = dev.take_driver_job() {
+            let bus = cfg
+                .resources
+                .motors
+                .get(usize::from(job.motor))
+                .copied()
+                .flatten()
+                .map_or(0, |(b, _)| b);
             let r = match hooks.tmc.lock() {
-                Ok(mut b) => b.transact(job.driver.address, job.op()),
+                Ok(mut b) => b.transact_on(bus, job.driver.address, job.op()),
                 Err(_) => Err(bullet_proto::DriverError::Bus),
             };
             dev.finish_driver_job(r, &mut out);
@@ -500,13 +659,13 @@ where
     L::Error: std::fmt::Debug,
 {
     let stop = Arc::new(AtomicBool::new(false));
-    let outputs = Arc::new(Mutex::new(SimOutputs::default()));
+    let outputs = Arc::new(Mutex::new(SimOutputs::new(cfg.resources.motors.len())));
     let (s2, o2) = (stop.clone(), outputs.clone());
     let clock = SimClock::new(&cfg);
     let halt = Arc::new(AtomicBool::new(false));
     let mute = Arc::new(AtomicBool::new(false));
-    let inputs = new_inputs();
-    let tmc = new_tmc();
+    let inputs = new_inputs(cfg.resources.inputs);
+    let tmc = new_tmc(&cfg.resources);
     let hooks = Hooks {
         halt: halt.clone(),
         mute: mute.clone(),

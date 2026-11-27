@@ -159,6 +159,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bullet-machine"
+version = "0.1.0"
+dependencies = [
+ "bullet-board",
+ "bullet-config",
+ "bullet-host",
+ "bullet-link",
+ "bullet-motion-eval",
+ "bullet-proto",
+ "bullet-sim",
+ "thiserror",
+]
+
+[[package]]
 name = "bullet-motion-eval"
 version = "0.1.0"
 dependencies = [
@@ -180,6 +194,7 @@ dependencies = [
 name = "bullet-sim"
 version = "0.1.0"
 dependencies = [
+ "bullet-board",
  "bullet-fw-core",
  "bullet-link",
  "bullet-proto",

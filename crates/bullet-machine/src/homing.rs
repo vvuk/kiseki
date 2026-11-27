@@ -1,0 +1,392 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Homing on the triggered-move primitive (`bullet_host::trigger`,
+//! `docs/triggered-stops.md`).
+//!
+//! Per axis, from the config's `homing` block:
+//!
+//! 1. Z with `xy-position`: move X/Y there first (both must be homed).
+//! 2. Fast approach toward the endstop at `speed`, at most 1.5 x the axis
+//!    travel. Already triggered at arm time: back off `2 x retract` and
+//!    try once more.
+//! 3. Retract `retract` mm, slow approach at `second-speed` (at most
+//!    `2 x retract`), retract again.
+//!
+//! Every motor that moves the axis is in the stop group (CoreXY X and Y:
+//! both A and B; Z: all Z motors, which stop on the same motion tick of
+//! their device). The sensor may be on another device: the host relays the
+//! stop and the keepalive. The axis position at the trigger tick is set to
+//! the homing `position` from the bit-exact mirror at that tick (the
+//! reference), not from where the motors stopped; overshoot only moves the
+//! motors further and is tracked exactly.
+//!
+//! A triggered move is queued whole (at most the device queue depth,
+//! bean blt-em7r): each approach is three segments per motor.
+
+use crate::MachineError;
+use crate::machine::Inner;
+use crate::planner::{self, Phases};
+use bullet_config::{Axis, Direction};
+use bullet_host::HostError;
+use bullet_host::trigger::{
+    MotorMove, Outcome, TriggerSource, TriggeredMove, TriggeredReport, run,
+};
+use bullet_motion_eval::ONE;
+use bullet_proto::{GroupRef, TriggerCondition};
+
+/// Group slot used for homing.
+const HOMING_GROUP: u8 = 1;
+
+/// One approach toward the endstop.
+#[derive(Debug, Clone)]
+pub struct Approach {
+    /// Speed, mm/s.
+    pub speed: f64,
+    /// Correction this approach's reference applied to the axis position,
+    /// mm (where the endstop says the axis was at the trigger minus where
+    /// the host thought it was).
+    pub shift: f64,
+    /// Travel from the start of the approach to the trigger, mm.
+    pub travel: f64,
+    /// Overshoot past the trigger point, mm (largest over the motors).
+    pub overshoot: f64,
+    /// Uncertainty of the reference, mm (clock uncertainty x speed;
+    /// zero when the sensor and motors share a device).
+    pub uncertainty: f64,
+    /// Measured stop latency (trigger to stop), s, if known.
+    pub stop_latency: Option<f64>,
+    /// Arming found the endstop already triggered (then backed off).
+    pub backed_off: bool,
+    /// Clock-quality refusals retried.
+    pub clock_retries: usize,
+}
+
+/// Result of homing one axis.
+#[derive(Debug, Clone)]
+pub struct HomingReport {
+    /// Axis.
+    pub axis: Axis,
+    /// Fast, then slow approach.
+    pub approaches: Vec<Approach>,
+    /// Shift applied to the axis position by the final reference, mm
+    /// (the difference between where the host thought the axis was and
+    /// where the endstop says it is).
+    pub correction: f64,
+}
+
+impl Inner {
+    fn homing_err(&self, axis: Axis, msg: impl Into<String>) -> MachineError {
+        MachineError::Homing {
+            axis,
+            msg: msg.into(),
+        }
+    }
+
+    pub(crate) fn home_axis(&mut self, axis: Axis) -> Result<HomingReport, MachineError> {
+        let cfg = self.cfg.clone();
+        let ac = cfg.axis(axis);
+        let h = ac
+            .homing
+            .clone()
+            .ok_or_else(|| self.homing_err(axis, "the axis has no `homing` in the config"))?;
+        let es = cfg
+            .steppers
+            .iter()
+            .find(|s| s.name == axis.name())
+            .and_then(|s| s.endstop.clone())
+            .ok_or_else(|| self.homing_err(axis, "no endstop"))?;
+        if let (Axis::Z, Some((x, y))) = (axis, h.xy) {
+            if !(self.homed[0] && self.homed[1]) {
+                return Err(
+                    self.homing_err(axis, format!("Z homes at X{x} Y{y}: home X and Y first"))
+                );
+            }
+            let cur = self.toolhead();
+            let k = cfg.kinematics;
+            self.move_toolhead(cur, [x, y, cur[2]], k.max_velocity, None)?;
+        }
+        self.homed[axis.index()] = false;
+        let dir = if h.direction == Direction::Min {
+            -1.0
+        } else {
+            1.0
+        };
+        let travel = (ac.max - ac.min) * 1.5;
+        let cond = TriggerCondition::Digital {
+            input: es.index,
+            level: es.active_high,
+            min_ticks: 0,
+        };
+        let min_us = es.min_duration_us;
+
+        let fast = self.approach(
+            axis,
+            dir * travel,
+            h.speed,
+            h.accel,
+            es.device,
+            cond,
+            min_us,
+            h.retract,
+            h.position,
+        )?;
+        self.axis_move(axis, -dir * h.retract, h.speed, h.accel)?;
+        let slow = self.approach(
+            axis,
+            dir * h.retract * 2.0,
+            h.second_speed,
+            h.accel,
+            es.device,
+            cond,
+            min_us,
+            h.retract,
+            h.position,
+        )?;
+        self.homed[axis.index()] = true;
+        // Final retract to an absolute position: overshoot does not stay
+        // in the result.
+        let cur = self.toolhead();
+        let mut to = cur;
+        to[axis.index()] = h.position - dir * h.retract;
+        self.move_toolhead(cur, to, h.speed, Some(h.accel))?;
+        let correction = slow.shift;
+        Ok(HomingReport {
+            axis,
+            correction,
+            approaches: vec![fast, slow],
+        })
+    }
+
+    /// Relative move of one axis's motors (homing: the axis need not be
+    /// homed, limits do not apply).
+    fn axis_move(
+        &mut self,
+        axis: Axis,
+        d: f64,
+        speed: f64,
+        accel: f64,
+    ) -> Result<(), MachineError> {
+        let targets: Vec<(usize, i128)> = (0..self.motors.len())
+            .map(|i| {
+                let m = &self.motors[i];
+                let r = self.kin.row(i)[axis.index()];
+                (i, m.target_for(m.mm() + r * d).1)
+            })
+            .collect();
+        let mut u = [0.0; 3];
+        u[axis.index()] = 1.0;
+        let (v, a) = self.limits(u, speed, Some(accel));
+        let prof = planner::plan(d.abs(), v, a).map_err(MachineError::Plan)?;
+        self.execute(&targets, Some(&prof), d.abs()).map(|_| ())
+    }
+
+    /// One triggered approach of `d` mm; sets the axis reference from the
+    /// trigger. Backs off once if the endstop is already triggered.
+    #[allow(clippy::too_many_arguments)]
+    fn approach(
+        &mut self,
+        axis: Axis,
+        d: f64,
+        speed: f64,
+        accel: f64,
+        sensor: usize,
+        cond: TriggerCondition,
+        min_us: f64,
+        retract: f64,
+        position: f64,
+    ) -> Result<Approach, MachineError> {
+        let mut backed_off = false;
+        let mut clock_retries = 0;
+        loop {
+            let (rep, members) = match self.triggered(axis, d, speed, accel, sensor, cond, min_us) {
+                Ok(r) => r,
+                Err(HostError::ClockQuality {
+                    device,
+                    uncertainty,
+                }) if clock_retries < 3 => {
+                    clock_retries += 1;
+                    let _ = (device, uncertainty);
+                    continue;
+                }
+                Err(e) => {
+                    let msg = format!("triggered move failed: {e}");
+                    self.fault(msg.clone());
+                    return Err(MachineError::Faulted(format!("homing {axis}: {msg}")));
+                }
+            };
+            // Track where every member stopped (checked bit-exactly).
+            for (r, &i) in rep.motors.iter().zip(&members) {
+                self.motors[i].raw = r.final_position;
+            }
+            match &rep.outcome {
+                Outcome::Triggered => {}
+                Outcome::AlreadyTriggered if !backed_off => {
+                    backed_off = true;
+                    self.axis_move(axis, -d.signum() * retract * 2.0, speed, accel)?;
+                    continue;
+                }
+                Outcome::AlreadyTriggered => {
+                    return Err(self.homing_err(
+                        axis,
+                        format!(
+                            "the endstop stays triggered after backing off {} mm: check its wiring and `trigger=`",
+                            retract * 2.0
+                        ),
+                    ));
+                }
+                Outcome::NotTriggered => {
+                    return Err(self.homing_err(
+                        axis,
+                        format!(
+                            "the endstop did not trigger within {:.1} mm: check the sensor, its wiring and the homing direction",
+                            d.abs()
+                        ),
+                    ));
+                }
+                Outcome::Fault(f) => {
+                    let msg = format!("device fault {:?} on {:?} during homing", f.code, f.source);
+                    self.fault(msg.clone());
+                    return Err(MachineError::Faulted(format!("homing {axis}: {msg}")));
+                }
+                Outcome::StopUnconfirmed(devs) => {
+                    let msg = format!(
+                        "triggered, but no stop confirmed by device(s) {}",
+                        devs.iter()
+                            .map(|&d| self.cfg.devices[d].name.clone())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    self.fault(msg.clone());
+                    return Err(MachineError::Faulted(format!("homing {axis}: {msg}")));
+                }
+                Outcome::StoppedAtDeadline => {
+                    let msg = "motors still moving at the deadline; stopped by disarm".to_string();
+                    self.fault(msg.clone());
+                    return Err(MachineError::Faulted(format!("homing {axis}: {msg}")));
+                }
+            }
+            return Ok(self.set_reference(
+                axis,
+                &rep,
+                &members,
+                position,
+                speed,
+                backed_off,
+                clock_retries,
+            ));
+        }
+    }
+
+    /// Run one triggered move of axis `axis` by `d` mm. Returns the report
+    /// and, per report motor, the machine motor index.
+    #[allow(clippy::too_many_arguments)]
+    fn triggered(
+        &mut self,
+        axis: Axis,
+        d: f64,
+        speed: f64,
+        accel: f64,
+        sensor: usize,
+        cond: TriggerCondition,
+        min_us: f64,
+    ) -> Result<(TriggeredReport, Vec<usize>), HostError> {
+        let mut u = [0.0; 3];
+        u[axis.index()] = 1.0;
+        let (v, a) = self.limits(u, speed, Some(accel));
+        let prof = planner::plan(d.abs(), v, a).map_err(HostError::Invalid)?;
+        let members = self.kin.axis_motors(axis);
+        let mut motors = Vec::new();
+        for &i in &members {
+            let m = &self.motors[i];
+            let dev = &self.devs[m.device];
+            let mt = f64::from(dev.info.caps.motion_tick_ticks.max(1));
+            let ph =
+                Phases::new(&prof, dev.clock.rate.max(1.0) / mt).map_err(HostError::Invalid)?;
+            let delta = self.kin.row(i)[axis.index()] * d * m.spm * m.sign;
+            motors.push(MotorMove {
+                device: m.device,
+                motor: m.index,
+                segments: planner::motor_segments(delta, &ph).map_err(HostError::Invalid)?,
+            });
+        }
+        let cond = match cond {
+            TriggerCondition::Digital { input, level, .. } => {
+                let rate = self.devs[sensor].clock.rate.max(1.0);
+                TriggerCondition::Digital {
+                    input,
+                    level,
+                    min_ticks: (min_us * 1e-6 * rate).round() as u32,
+                }
+            }
+        };
+        self.seq = self.seq.wrapping_add(1);
+        let mv = TriggeredMove::new(
+            GroupRef {
+                group: HOMING_GROUP,
+                seq: self.seq,
+            },
+            motors,
+            TriggerSource {
+                device: sensor,
+                condition: cond,
+            },
+        );
+        let rep = run(&mv, &mut self.devs, Some(&self.hub))?;
+        for i in 0..self.devs.len() {
+            self.last_sample[i] = std::time::Instant::now();
+        }
+        Ok((rep, members))
+    }
+
+    /// Shift the axis so that its position at the trigger tick is
+    /// `position`.
+    #[allow(clippy::too_many_arguments)]
+    fn set_reference(
+        &mut self,
+        axis: Axis,
+        rep: &TriggeredReport,
+        members: &[usize],
+        position: f64,
+        speed: f64,
+        backed_off: bool,
+        clock_retries: usize,
+    ) -> Approach {
+        let ai = axis.index();
+        let start: Vec<f64> = self.motors.iter().map(|m| m.mm()).collect();
+        let mut at: Vec<f64> = start.clone();
+        let mut overshoot = 0.0f64;
+        let mut unc = 0.0f64;
+        let mut start_mm = start.clone();
+        for (r, &i) in rep.motors.iter().zip(members) {
+            let m = &self.motors[i];
+            start_mm[i] = m.mm_at(r.start_position);
+            if let Some(p) = r.at_trigger {
+                at[i] = m.mm_at(p);
+            }
+            if let Some(o) = r.overshoot {
+                overshoot = overshoot.max((o as f64 / ONE as f64 / m.spm).abs());
+            }
+            if let Some(u) = r.at_trigger_uncertainty {
+                unc = unc.max(u / m.spm);
+            }
+        }
+        let p_trig = self.kin.toolhead_from_motors(&at);
+        let p_start = self.kin.toolhead_from_motors(&start_mm);
+        let shift = position - p_trig[ai];
+        for (i, m) in self.motors.iter_mut().enumerate() {
+            m.offset_mm += self.kin.row(i)[ai] * shift;
+        }
+        Approach {
+            speed,
+            shift,
+            travel: (p_trig[ai] - p_start[ai]).abs(),
+            overshoot,
+            uncertainty: unc,
+            stop_latency: rep.stop_latency(),
+            backed_off,
+            clock_retries,
+        }
+    }
+}
