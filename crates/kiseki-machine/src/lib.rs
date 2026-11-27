@@ -25,7 +25,7 @@ pub mod lookahead;
 mod machine;
 pub mod planner;
 pub mod thermal;
-pub use thermal::{FanStatus, HeaterStatus};
+pub use thermal::{FanStatus, HeaterStatus, HoldStats};
 mod queue;
 #[cfg(feature = "sim")]
 pub mod sim;

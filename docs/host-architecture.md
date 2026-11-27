@@ -303,7 +303,8 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
 ### Heaters and fans (PROPOSED, 2026-11-27)
 
 Thermal reports are processed in every service pass (also in Faulted,
-for readings, with heaters held off) and inside the triggered-move wait.
+for readings, with heaters held off) and inside the triggered-move wait
+(one mechanism with the periodic tasks: "Thermal with continuous motion").
 A host thermal alarm (`kiseki_thermal::monitor`) is a machine fault.
 **Every machine fault turns every heater off first** (targets 0, duty 0
 sent), then the halts; `shutdown` and `Drop` too. Heater commands work in
@@ -588,7 +589,7 @@ command thread                          motion thread ("machine-motion")
   thread `lead` before print time reaches the end of the move queued before
   it, with `ActionContext { at, now, devices }` (`at` the exact instant, for
   device-side scheduling). With nothing queued it runs at once. Used by M400;
-  meant for thermal/fan commands (other branch). G4 is a dwell item in the
+  thermal and fan commands (M104/M140/M106/M107) use it too. G4 is a dwell item in the
   queue (a rest of that length inside the run; while idle it just delays the
   next item).
 * **Faults while streaming** (same policy as single moves): a device fault
@@ -615,39 +616,48 @@ command thread                          motion thread ("machine-motion")
   real machine refuses extrusion unless the config says
   `allow-cold-extrusion #true`; simulated printers allow.
 
-### Seams for thermal support (other branch)
+### Thermal with continuous motion (implemented, PROPOSED)
 
-* **Cold-extrusion guard:** implement `ExtrusionGuard::may_extrude`
-  (hotend at or above its minimum extrusion temperature) and install it with
-  `Machine::set_extrusion_guard`; every E move is checked when queued.
-* **Heater and fan commands at print time** (M104, M140, M106, M107):
-  `Machine::queue_action(lead, f)`; `f` gets `ActionContext::at` (the
-  instant print time reaches the end of the preceding move) and the devices,
-  so it can schedule the output on the device for that tick or set it now.
-* **M109 / M190** (wait for temperature): `wait_idle()` (the queue runs to
-  its end at rest; it is a flush point), set the target, then wait on the
-  command thread (with deadlines, on the machine clock) for the thermal
-  state; the motion thread is idle meanwhile.
-* **Periodic control loop** (e.g. every 250 ms): `Machine::add_periodic(
-  interval, f)` (contract in `queue::PeriodicTask`): runs in every state
-  that can outlast the period, from one place per state: the service pass
-  (idle, Connected/Configured, queued runs after feeding, single moves,
-  enable settle, driver setup between steppers, homing moves), the
-  triggered-move wait (`kiseki_host::trigger::run_with_idle`: homing
-  approaches) and the liveness pass (Faulted, recover). `f` returns
-  `Result`; an error faults the machine (halt all, queue dropped; in
-  Faulted only logged); heaters off on error is thermal's job. Rule: no
-  blocking requests (fire-and-forget sends, replies collected later from
-  the client's events), because feeding the other devices waits for it.
-  Measured: 250 ms task, max gap 270 ms over bring-up, homing, single moves
-  and queued runs (test `periodic_task_contract`).
-* **Print-time actions** return `Result` as well (error = fault); actions
-  of moves dropped by a fault never run (same test).
-* **Cold-extrusion guard contract** (user decision: default minimum 170 °C
-  once thermal is connected): `may_extrude` is evaluated when a move is
-  queued, not when it runs. So `M104 S210` followed at once by extrusion is
-  refused unless an `M109` (flush, then wait on the command thread) made
-  the hotend hot first; slicers emit M109 before printing.
+The seams below were built for thermal support, which is now connected.
+
+* **One periodic mechanism, every state.** Thermal control (react to each
+  sensor report, about every 250 ms: controller, duty with a 2 s deadline)
+  is the first host task of every wait, then the tasks registered with
+  `Machine::add_periodic(interval, f)` (contract in `queue::PeriodicTask`).
+  The service pass runs both (idle, Connected/Configured, queued runs after
+  feeding, single moves, enable settle, driver setup, homing moves); the
+  triggered-move wait runs the same pair through
+  `kiseki_host::trigger::run_with_idle` (`queue::host_tasks`, every pass,
+  also pumping every device so reports keep arriving); recover and Faulted
+  run thermal with duty 0 only (`Inner::faulted_tasks`). An `Err` (a thermal
+  alarm, a task error) faults the machine: heaters off first, halt all,
+  homing lost, queue dropped. Never blocking: heater and fan commands are
+  topics, reports arrive on each client's own thermal queue. Measured:
+  250 ms task, max gap 270 ms over bring-up, homing, single moves and
+  queued runs (test `periodic_task_contract`).
+* **Queued vs instantaneous state.** Heater targets and fan speeds are
+  *queued* state: M104/M140/M106/M107 inside a stream go through
+  `Machine::queue_temperature` / `queue_fan` (`queue_action`): checked on
+  the command thread (name, limits; a disarmed heater is re-armed there),
+  applied on the motion thread when print time reaches their point (the
+  action gets the thermal state; nothing blocks). On a machine that is not
+  Ready (nothing can be queued) they act at once. Temperature readings are
+  *instantaneous*: M105 and the cold-extrusion guard read them now.
+* **M109 / M190**: `wait_idle()` (the queue runs to its end at rest; a
+  flush point), set the target, then wait on the command thread for the
+  thermal state while control runs on the machine threads.
+* **Cold-extrusion guard** (user decision: 170 °C, per extruder): every E
+  move is checked when queued against the extruder's heater (`extruder {
+  heater "name"; min-extrude-temp N; }`, default the heater named `hotend`,
+  minimum default the heater's `min-extrude-temp`, else 170 °C);
+  `allow-cold-extrusion #true` bypasses; a simulator without the
+  extruder's heater allows; `Machine::set_extrusion_guard` overrides (tests
+  of motion only). So `M104 S210` followed at once by extrusion is refused
+  unless an `M109` made the hotend hot first; slicers emit M109 first.
+* **Thermal fault mid-print** (device-latched or host monitor): heaters
+  off, Faulted, motion halted, the queue dropped; queued actions of
+  dropped moves (a later M106, M104) never fire; fans keep running.
+* **Print-time actions** return `Result` (error = fault).
 
 ### Segment rate and link budget (measured, simulator)
 

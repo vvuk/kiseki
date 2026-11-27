@@ -1142,3 +1142,39 @@ fn extruder_is_a_kinematics_role() {
         "mapped twice"
     ));
 }
+
+#[test]
+fn extruder_heater_and_min_extrude_temp() {
+    let base = MIN.replace("    z \"z\"\n", "    z \"z\"\n    e \"ex\"\n")
+        + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n"
+        + "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    sensor-type \"pt1000\"\n    max-temp 280\n}\n";
+    // Defaults: the heater named `hotend`, 170 °C.
+    let c = load("x-heater-default", &[("p.kdl", &base)]).unwrap();
+    let x = c.extruder.unwrap();
+    assert_eq!(
+        (x.heater.as_deref(), x.min_extrude_temp),
+        (Some("hotend"), 170.0)
+    );
+    let set = base.clone() + "extruder {\n    heater \"hotend\"\n    min-extrude-temp 190\n}\n";
+    let x = load("x-heater-set", &[("p.kdl", &set)])
+        .unwrap()
+        .extruder
+        .unwrap();
+    assert_eq!(x.min_extrude_temp, 190.0);
+    let bad = base + "extruder {\n    heater \"nozzle\"\n}\n";
+    assert!(has(
+        &errors("x-heater-bad", &[("p.kdl", &bad)]),
+        "heater `nozzle` is not configured"
+    ));
+    // No heater at all: none (extrusion refused unless allowed).
+    let bare = MIN.replace("    z \"z\"\n", "    z \"z\"\n    e \"ex\"\n")
+        + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n";
+    assert_eq!(
+        load("x-no-heater", &[("p.kdl", &bare)])
+            .unwrap()
+            .extruder
+            .unwrap()
+            .heater,
+        None
+    );
+}

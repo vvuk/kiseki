@@ -21,10 +21,15 @@ sim = ["kiseki-machine/sim"]
 [dev-dependencies]
 kiseki-machine = { workspace = true, features = ["sim"] }
 kiseki-config.workspace = true
+kiseki-sim.workspace = true
 
 [lints]
 workspace = true
 
 [[test]]
 name = "gcode"
+required-features = ["sim"]
+
+[[test]]
+name = "print"
 required-features = ["sim"]

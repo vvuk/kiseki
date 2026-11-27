@@ -84,11 +84,14 @@ pub struct ActionContext<'a> {
     /// The devices (requests are allowed; keep them short: the motion
     /// thread waits for the action).
     pub devices: &'a mut [Device<HubLink>],
+    /// The machine's thermal state (print-time heater targets and fan
+    /// speeds); `None` for periodic tasks.
+    pub(crate) thermal: Option<&'a mut crate::thermal::Thermal>,
 }
 
-/// A periodic host task ([`Machine::add_periodic`](crate::Machine::add_periodic)),
-/// the seam for thermal control (e.g. every 250 ms with a 2 s heater
-/// deadline). Contract:
+/// A periodic host task ([`Machine::add_periodic`](crate::Machine::add_periodic)).
+/// Thermal control (every sensor report, 250 ms, 2 s heater deadline) runs
+/// first in the same places by the same rules. Contract:
 ///
 /// * **Runs in every state that can last longer than its period**, from
 ///   one place per state: idle and Connected/Configured (background service
@@ -129,6 +132,7 @@ pub(crate) fn run_tasks(
                 at: now,
                 now,
                 devices: devs,
+                thermal: None,
             };
             (t.f)(&mut ctx)?;
         }
@@ -136,7 +140,41 @@ pub(crate) fn run_tasks(
     Ok(())
 }
 
+/// The host's periodic work as one hook, for waits that hold the devices
+/// borrowed (triggered approaches): pump every device (thermal reports
+/// arrive on each client's own queue), thermal control (`control`: false
+/// in Faulted, duty 0 only), then the due tasks. A thermal alarm is the
+/// error (only when controlling). Never blocks: thermal sends are
+/// fire-and-forget topics.
+pub(crate) fn host_tasks(
+    thermal: &mut crate::thermal::Thermal,
+    tasks: &mut [Periodic],
+    devs: &mut [Device<HubLink>],
+    now: Instant,
+    control: bool,
+) -> Result<(), String> {
+    for d in devs.iter_mut() {
+        let _ = d.client.pump(Duration::ZERO);
+    }
+    if let Some(a) = thermal.process(devs, control)
+        && control
+    {
+        return Err(a);
+    }
+    run_tasks(tasks, devs, now)
+}
+
 impl Inner {
+    /// Faulted (and recover, still Faulted): liveness-side host work:
+    /// thermal readings and monitoring with every heater at duty 0, and
+    /// the periodic tasks; errors are only logged.
+    pub(crate) fn faulted_tasks(&mut self) {
+        self.thermal.process(&mut self.devs, false);
+        if let Err(l) = self.run_periodic() {
+            eprintln!("machine: Faulted: {}", l.reason);
+        }
+    }
+
     /// Run the periodic tasks that are due; an error is a fault.
     pub(crate) fn run_periodic(&mut self) -> Result<(), Lost> {
         if self.periodic.is_empty() {
@@ -154,10 +192,10 @@ impl Inner {
     }
 }
 
-/// "May the extruder move now?" (the cold-extrusion guard). The thermal
-/// layer implements it (hotend at or above its minimum extrusion
-/// temperature); [`Machine::set_extrusion_guard`](crate::Machine::set_extrusion_guard)
-/// installs it.
+/// "May the extruder move now?" (the cold-extrusion guard). The machine's
+/// own guard is thermal (the extruder's heater at or above its
+/// `min-extrude-temp`); [`Machine::set_extrusion_guard`](crate::Machine::set_extrusion_guard)
+/// installs an override.
 pub trait ExtrusionGuard: Send + Sync {
     /// `Err(reason)` refuses the move (before anything is queued).
     fn may_extrude(&self) -> Result<(), String>;
@@ -782,6 +820,7 @@ impl Inner {
             at,
             now,
             devices: &mut self.devs,
+            thermal: Some(&mut self.thermal),
         };
         stats.actions += 1;
         f(&mut ctx).map_err(|e| Lost {

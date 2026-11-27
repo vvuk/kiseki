@@ -81,7 +81,7 @@ const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, micr
 const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
 const EXTRUDER_CHILDREN: &str = "max-velocity, max-accel, max-extrude-only-velocity, \
      max-extrude-only-accel, instantaneous-velocity, filament-diameter, nozzle-diameter, \
-     max-extrude-cross-section, allow-cold-extrusion";
+     max-extrude-cross-section, allow-cold-extrusion, heater, min-extrude-temp";
 const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, endstop, homing";
 const HOMING_CHILDREN: &str =
     "direction, position, speed, second-speed, second-approach, retract, accel, xy-position";
@@ -834,6 +834,22 @@ fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
             }
             "allow-cold-extrusion" => match child_bool(ctx, c) {
                 Some(b) => x.allow_cold = Some(b),
+                None => ok = false,
+            },
+            "heater" => {
+                shape(ctx, c, 1, &[], false);
+                x.heater = str_arg(ctx, c, 0, "the heater name");
+                ok &= x.heater.is_some();
+            }
+            "min-extrude-temp" => match number(ctx, c) {
+                Some(v) if (0.0..=500.0).contains(&v) => x.min_extrude_temp = Some(v),
+                Some(v) => {
+                    ctx.err(
+                        c.span().offset(),
+                        format!("`min-extrude-temp` must be 0 to 500 °C, not {}", show(v)),
+                    );
+                    ok = false;
+                }
                 None => ok = false,
             },
             "instantaneous-velocity" => match number(ctx, c) {

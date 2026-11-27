@@ -1,10 +1,11 @@
 ---
 # ksk-t92d
 title: Record decisions confirmed on 2026-11-27 in docs/decisions.md
-status: todo
+status: completed
 type: task
+priority: normal
 created_at: 2026-11-27T18:35:39Z
-updated_at: 2026-11-27T18:35:39Z
+updated_at: 2026-11-27T19:32:53Z
 ---
 
 User confirmed (2026-11-27). Move from PROPOSED to DECIDED once the branches land:
@@ -20,3 +21,9 @@ User confirmed (2026-11-27). Move from PROPOSED to DECIDED once the branches lan
 - Default CAN bit rate 1 Mbit/s.
 - Cold extrusion guard default minimum 170 C, configurable per extruder.
 - Unknown G-code on a real machine: error unless listed - ship a built-in list of harmless commands (progress, display text, object labels) that are skipped with a note; anything else unknown stops the job.
+
+
+
+## Summary of changes (2026-11-27)
+
+All items recorded in docs/decisions.md: thermal ones in "Thermal: user decisions"; device id (DECIDED, derivation details as built), default CAN bit rate 1 Mbit/s (DECIDED), CAN capacity (DECIDED), shaping and pressure advance on the host (DECIDED, not implemented: blt-8pad), cold-extrusion 170 C per extruder (DECIDED, implemented on motion with thermal), harmless unknown-command list (DECIDED). Thermal integration with continuous motion: "Thermal with continuous motion" section.

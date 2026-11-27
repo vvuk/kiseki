@@ -538,7 +538,7 @@ pub(crate) struct Inner {
     pub seg_density: Vec<f64>,
     /// Periodic host tasks (`Machine::add_periodic`).
     pub periodic: Vec<crate::queue::Periodic>,
-    /// Cold-extrusion guard (`None`: the config's `allow-cold-extrusion`).
+    /// Cold-extrusion guard override (`None`: thermal, see `may_extrude`).
     pub guard: Option<Arc<dyn ExtrusionGuard>>,
 }
 
@@ -891,8 +891,10 @@ impl Machine {
                 queue: queue.clone(),
                 periodic: Vec::new(),
                 seg_density: vec![crate::queue::model::DENSITY_PRIOR; n_motors],
-                // Simulated printers have no hotend: extrusion is allowed.
-                guard: simulated.then(|| Arc::new(AllowExtrusion) as Arc<dyn ExtrusionGuard>),
+                // Simulators without the extruder's heater allow; with
+                // one the thermal guard applies as on hardware.
+                guard: (simulated && cfg.extruder.as_ref().is_some_and(|x| x.heater.is_none()))
+                    .then(|| Arc::new(AllowExtrusion) as Arc<dyn ExtrusionGuard>),
             },
         ));
         let stop = Arc::new(AtomicBool::new(false));
@@ -1404,9 +1406,10 @@ impl Machine {
         lock(&self.inner).engine.stats.clone()
     }
 
-    /// Install the cold-extrusion guard (the thermal layer). Without one,
-    /// extrusion follows the config's `allow-cold-extrusion` (simulated
-    /// printers allow).
+    /// Override the cold-extrusion guard (tests of motion only). Without
+    /// one, `allow-cold-extrusion` allows, else the extruder's heater must
+    /// read at least its `min-extrude-temp` (simulators without the
+    /// extruder's heater allow).
     pub fn set_extrusion_guard(&self, g: Arc<dyn ExtrusionGuard>) {
         lock(&self.inner).guard = Some(g);
     }
@@ -1419,10 +1422,9 @@ impl Machine {
         s.last = None;
     }
 
-    /// Run `f` about every `interval` with the devices, while the machine
-    /// is idle (background service) and while queued motion streams (motion
-    /// thread). Seam for thermal control. Not called during homing and
-    /// single moves (`move_to`), which hold the machine for their duration.
+    /// Run `f` about every `interval` with the devices, in every machine
+    /// state, after thermal control (contract in
+    /// [`PeriodicTask`](crate::PeriodicTask)).
     pub fn add_periodic(&self, interval: Duration, f: crate::queue::PeriodicTask) {
         lock(&self.inner).periodic.push(crate::queue::Periodic {
             interval,
@@ -1855,15 +1857,12 @@ impl Inner {
                     "the move extrudes, but the printer config has no `extruder`".into(),
                 ));
             };
-            let guard = match &self.guard {
-                Some(g) => g.may_extrude(),
-                None if x.allow_cold => AllowExtrusion.may_extrude(),
-                None => Err(
-                    "no hotend temperature check is available (thermal support is not \
-                     built yet); set `allow-cold-extrusion #true` in `extruder` only with the \
-                     filament unloaded"
-                        .to_string(),
-                ),
+            let guard = if x.allow_cold {
+                AllowExtrusion.may_extrude()
+            } else if let Some(g) = &self.guard {
+                g.may_extrude()
+            } else {
+                self.thermal.may_extrude(x)
             };
             guard.map_err(|r| MachineError::Refused(format!("extrusion refused: {r}")))?;
             if !only && de > 0.0 {
@@ -2029,13 +2028,10 @@ impl Inner {
     pub(crate) fn service(&mut self, skip_events: &[usize]) -> Result<(), Lost> {
         if matches!(self.state, State::Faulted(_)) {
             let replies = self.liveness();
-            if let Err(l) = self.run_periodic() {
-                eprintln!("machine: Faulted: {}", l.reason);
-            }
             self.faulted_release_check(&replies);
             // Readings and monitoring go on; heaters stay off (no control,
-            // no heater command: liveness traffic never re-enables one).
-            self.thermal.process(&mut self.devs, false);
+            // duty 0 only: liveness traffic never re-enables one).
+            self.faulted_tasks();
             return Ok(());
         }
         self.reset_faulted_release();
@@ -2393,9 +2389,7 @@ impl Inner {
                 }
                 // The other devices must keep hearing from the host.
                 self.liveness();
-                if let Err(l) = self.run_periodic() {
-                    eprintln!("machine: recover: {}", l.reason);
-                }
+                self.faulted_tasks();
                 clk.sleep(Duration::from_millis(5));
             };
             if p.moving {
@@ -3078,6 +3072,67 @@ impl Machine {
             }
         }
         Ok(())
+    }
+
+    /// Set a heater's target at PRINT TIME (M104/M140 in a stream): checked
+    /// now (name, limits; a disarmed heater is re-armed now, on the command
+    /// thread), applied when print time reaches this point of the queue
+    /// (`queue_action`). Not Ready (nothing can be queued): at once, as
+    /// [`Machine::set_temperature`].
+    pub fn queue_temperature(&self, heater: &str, target: f64) -> Result<(), MachineError> {
+        let i = {
+            let mut g = lock(&self.inner);
+            Self::thermal_state(&g, "set a heater")?;
+            let i = g.thermal.heater(heater)?;
+            g.thermal.check_target(i, target)?;
+            if g.state != State::Ready {
+                drop(g);
+                return self.set_temperature(heater, target);
+            }
+            if target > 0.0 {
+                let name = g.dname(g.thermal.heaters[i].cfg.output.device);
+                let Inner { thermal, devs, .. } = &mut *g;
+                thermal
+                    .rearm_one(i, devs)
+                    .map_err(|e| MachineError::Device {
+                        device: name,
+                        source: e,
+                    })?;
+            }
+            i
+        };
+        self.queue_action(
+            Duration::ZERO,
+            Box::new(move |ctx| match ctx.thermal.as_deref_mut() {
+                Some(th) => th.apply_target(i, target, ctx.devices),
+                None => Err("no thermal state".into()),
+            }),
+        )
+    }
+
+    /// Set a fan at PRINT TIME (M106/M107 in a stream), duty 0..1: checked
+    /// now, applied when print time reaches this point of the queue. Not
+    /// Ready: at once, as [`Machine::set_fan`].
+    pub fn queue_fan(&self, fan: &str, duty: f64) -> Result<(), MachineError> {
+        let i = {
+            let g = lock(&self.inner);
+            Self::thermal_state(&g, "set a fan")?;
+            let i = g.thermal.fans.iter().position(|f| f.cfg.name == fan);
+            match i {
+                Some(i) if g.state == State::Ready && (0.0..=1.0).contains(&duty) => i,
+                _ => {
+                    drop(g);
+                    return self.set_fan(fan, duty);
+                }
+            }
+        };
+        self.queue_action(
+            Duration::ZERO,
+            Box::new(move |ctx| match ctx.thermal.as_deref_mut() {
+                Some(th) => th.apply_fan(i, duty, ctx.devices),
+                None => Err("no thermal state".into()),
+            }),
+        )
     }
 
     /// Every heater's state.

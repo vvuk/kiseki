@@ -436,6 +436,7 @@ version = "0.1.0"
 dependencies = [
  "kiseki-config",
  "kiseki-machine",
+ "kiseki-sim",
  "kiseki-time",
  "thiserror",
 ]

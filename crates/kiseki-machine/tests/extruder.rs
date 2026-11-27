@@ -28,6 +28,9 @@ fn up(
         },
     )
     .unwrap();
+    // Motion tests: the hotend stays cold (the cold-extrusion guard has
+    // its own tests in kiseki-gcode `tests/print.rs`).
+    m.set_extrusion_guard(Arc::new(AllowExtrusion));
     m.enable().unwrap();
     m.home(&[]).unwrap();
     (m, sim)

@@ -1277,7 +1277,7 @@ pass.
   connected to it unattended (record it in the board file).
 
 
-## Continuous motion (62-64)
+## Continuous motion (62-65)
 
 ## 62. First continuous multi-move run on real steppers
 
@@ -1301,9 +1301,9 @@ pass.
 - [ ] **Closes:** E direction and `rotation-distance` of both example
   printers.
 - **Needs:** **filament fully unloaded** (pulled out of the extruder and
-  hotend; nothing in the gears), hotend cold. Thermal support does not
-  exist yet, so the cold-extrusion guard must be off: temporarily set
-  `allow-cold-extrusion #true` in `extruder` and remove it afterwards. Do
+  hotend; nothing in the gears), hotend cold, so the cold-extrusion guard (170 °C) must be off:
+  temporarily set `allow-cold-extrusion #true` in `extruder` and remove it
+  afterwards. Do
   not do this with filament in a cold hotend: the extruder would grind it
   or jam the nozzle.
 - **Do:** put a paint mark on the extruder gear or the motor shaft (or the
@@ -1316,7 +1316,8 @@ pass.
   positive E; turn count within a quarter turn. Wrong direction: flip
   `invert-direction`; wrong count: `rotation-distance x counted/expected`.
   Final steps/mm with filament (marked 120 mm above the extruder, extrude
-  100 mm, measure the rest) only once thermal support can heat the hotend.
+  100 mm, measure the rest) with the hotend at 200 °C (`M109 S200` first,
+  guard back on).
 
 ## 64. Corner test
 
@@ -1330,3 +1331,25 @@ pass.
   lookahead; corners sharper and louder with higher values. Record the
   highest value without visible frame shake; it is a machine fact for the
   config.
+
+## 65. First heated print with continuous motion
+
+- [ ] **Closes:** thermal control during queued runs and print-time
+  thermal G-code on hardware.
+- **Needs:** #55 (first heat-up), #59 if the model controller is used, #62
+  and #63 (with filament, guard on), bed levelled, hand on the power
+  switch, never unattended.
+- **Do:** `kiseki-cli --config printers/ender3-skr-mini.kdl gcode
+  printers/test-print.gcode` (heated: bed 60 °C, hotend 205 °C, part fan
+  off/half/full on layers 0/1/2, cool-down); watch the summary lines at
+  the end. Repeat on the CoreXY with the EBB36 (hotend and extruder on CAN).
+- **Expected:** extrusion refused before M109 has heated the hotend (try
+  `G1 E1` on a cold machine first: "below `min-extrude-temp`"); no pause
+  between moves, no fault, `least queued motion` at or above 100 ms on
+  every device; the summary's `heater hotend: held 205.0 °C within ...`
+  within ± 4 °C (bang-bang, hysteresis 2) and the bed within ± 3 °C; the
+  part fan changes at the layer starts, not when the file is read (the CLI
+  reads ahead); heaters off and the fan stopped after the last move. Pull
+  the hotend thermistor plug mid-print once (second run, a few layers in):
+  the machine faults (`SensorRange`), heater LED dark at once, motion
+  stops, the fan keeps running.

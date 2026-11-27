@@ -250,6 +250,9 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
+Thermal (heaters, fans, ADC) with the motion queue depth 64
+(2026-11-27, `motion` on thermal `main`): text 77572, data 11832, bss 16456
+(about 87 KiB flash, 27.6 KiB static RAM of 144 KiB).
 Watchdog, LED patterns, bootloader endpoint (2026-11-27): text 64932,
 data 6200, bss 10592 (about 69 KiB flash, 16.4 KiB static RAM).
 As of the host-loss watchdog (protocol 9, 2026-11-27): text 64960, data

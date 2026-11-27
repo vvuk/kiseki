@@ -50,7 +50,27 @@ pub struct HeaterStatus {
     pub resolution: Option<f64>,
     /// Controller name.
     pub control: &'static str,
+    /// How well the current target is held (the last target's when the
+    /// heater is off or not settled yet); `None` before any target settled.
+    pub hold: Option<HoldStats>,
 }
+
+/// Deviation of the readings from a target once settled (the first reading
+/// within [`HOLD_SETTLED`] of it), until the target changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HoldStats {
+    /// The target, °C.
+    pub target: f64,
+    /// Lowest reading minus the target, °C.
+    pub min: f64,
+    /// Highest reading minus the target, °C.
+    pub max: f64,
+    /// Readings counted.
+    pub samples: u64,
+}
+
+/// A target counts as reached (hold statistics start) within this, °C.
+pub const HOLD_SETTLED: f64 = 1.0;
 
 /// One fan's state.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +106,41 @@ pub(crate) struct HeaterRt {
     pub record: Option<Vec<Sample>>,
     /// Calibration: the fan whose duty is recorded (index into fans).
     pub record_fan: Option<usize>,
+    /// Hold statistics of the current target (once settled), and of the
+    /// previous one.
+    hold: Option<HoldStats>,
+    prev_hold: Option<HoldStats>,
+}
+
+impl HeaterRt {
+    fn track(&mut self, temp: f64) {
+        if self.target <= 0.0 {
+            return;
+        }
+        let d = temp - self.target;
+        match &mut self.hold {
+            Some(h) => {
+                h.min = h.min.min(d);
+                h.max = h.max.max(d);
+                h.samples += 1;
+            }
+            None if d.abs() <= HOLD_SETTLED => {
+                self.hold = Some(HoldStats {
+                    target: self.target,
+                    min: d,
+                    max: d,
+                    samples: 1,
+                });
+            }
+            None => {}
+        }
+    }
+
+    fn target_changed(&mut self) {
+        if let Some(h) = self.hold.take() {
+            self.prev_hold = Some(h);
+        }
+    }
 }
 
 pub(crate) struct FanRt {
@@ -246,6 +301,8 @@ impl Thermal {
                 manual: None,
                 record: None,
                 record_fan: None,
+                hold: None,
+                prev_hold: None,
                 armed: true,
             });
         }
@@ -344,6 +401,7 @@ impl Thermal {
                     let Some(temp) = h.temp else {
                         continue;
                     };
+                    h.track(temp);
                     if let Some(rec) = h.record.as_mut() {
                         let rf = h
                             .record_fan
@@ -444,6 +502,7 @@ impl Thermal {
             h.manual = None;
             h.controller.reset();
             h.monitor.target_changed();
+            h.target_changed();
             let dev = h.cfg.output.device;
             if !failed(dev)
                 && let Some(d) = devs.get_mut(dev)
@@ -499,6 +558,77 @@ impl Thermal {
         Ok(())
     }
 
+    /// A print-time heater target (a queued M104/M140 reaching its point):
+    /// set it; off is sent at once (fire-and-forget), a new target takes
+    /// effect at the next report. Never blocks.
+    pub fn apply_target<L: BlockingLink>(
+        &mut self,
+        i: usize,
+        t: f64,
+        devs: &mut [Device<L>],
+    ) -> Result<(), String>
+    where
+        L::Error: std::fmt::Debug,
+    {
+        self.set_target(i, t).map_err(|e| e.to_string())?;
+        let h = &self.heaters[i];
+        if t == 0.0
+            && let Some(d) = devs.get_mut(h.cfg.output.device)
+        {
+            let _ = d.client.set_heater(h.cfg.output.index, 0, 0);
+        }
+        Ok(())
+    }
+
+    /// A print-time fan speed (a queued M106/M107): set and send it now
+    /// unless a heater link forces the fan on. Never blocks.
+    pub fn apply_fan<L: BlockingLink>(
+        &mut self,
+        i: usize,
+        duty: f64,
+        devs: &mut [Device<L>],
+    ) -> Result<(), String>
+    where
+        L::Error: std::fmt::Debug,
+    {
+        let f = self.fans.get_mut(i).ok_or("no such fan")?;
+        f.duty = duty.clamp(0.0, 1.0);
+        if !f.forced {
+            let want = duty16(f.duty * f.cfg.max_power);
+            if let Some(d) = devs.get_mut(f.cfg.output.device)
+                && d.client.set_fan(f.cfg.output.index, want).is_ok()
+            {
+                f.sent = Some(want);
+            }
+        }
+        Ok(())
+    }
+
+    /// The cold-extrusion guard (queue time): the extruder's heater reads
+    /// at least its `min-extrude-temp` now.
+    pub fn may_extrude(&self, x: &kiseki_config::ExtruderConfig) -> Result<(), String> {
+        let Some(name) = &x.heater else {
+            return Err(
+                "the extruder has no heater (name it with `heater` in `extruder`, or set \
+                 `allow-cold-extrusion #true` only with the filament unloaded)"
+                    .into(),
+            );
+        };
+        let h = self
+            .heaters
+            .iter()
+            .find(|h| h.cfg.name == *name)
+            .ok_or_else(|| format!("no heater `{name}`"))?;
+        match h.temp {
+            Some(t) if t >= x.min_extrude_temp => Ok(()),
+            Some(t) => Err(format!(
+                "heater `{name}` reads {t:.1} °C, below `min-extrude-temp` {:.0} °C (heat it first: M109)",
+                x.min_extrude_temp
+            )),
+            None => Err(format!("heater `{name}` has no reading yet")),
+        }
+    }
+
     /// Heater by name.
     pub fn heater(&self, name: &str) -> Result<usize, MachineError> {
         self.heaters
@@ -516,9 +646,9 @@ impl Thermal {
             })
     }
 
-    /// Set a target (0 = off), checked against the heater's limits.
-    pub fn set_target(&mut self, i: usize, t: f64) -> Result<(), MachineError> {
-        let h = &mut self.heaters[i];
+    /// Check a target against heater `i`'s limits (nothing changes).
+    pub fn check_target(&self, i: usize, t: f64) -> Result<(), MachineError> {
+        let h = &self.heaters[i];
         if !t.is_finite() || t < 0.0 {
             return Err(MachineError::Refused(format!(
                 "target {t} °C: not a temperature"
@@ -531,12 +661,20 @@ impl Thermal {
                 h.cfg.name, h.cfg.max_temp
             )));
         }
+        Ok(())
+    }
+
+    /// Set a target (0 = off), checked against the heater's limits.
+    pub fn set_target(&mut self, i: usize, t: f64) -> Result<(), MachineError> {
+        self.check_target(i, t)?;
+        let h = &mut self.heaters[i];
         if t != h.target {
             if h.target == 0.0 {
                 h.controller.reset();
             }
             h.target = t;
             h.monitor.target_changed();
+            h.target_changed();
         }
         Ok(())
     }
@@ -556,6 +694,7 @@ impl Thermal {
                 } else {
                     h.controller.name()
                 },
+                hold: h.hold.or(h.prev_hold),
             })
             .collect()
     }

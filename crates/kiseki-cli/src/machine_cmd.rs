@@ -425,6 +425,19 @@ fn run_gcode(m: &Machine, file: Option<&str>, unknown: &kiseki_gcode::UnknownPol
             fr as f64 / secs
         );
     }
+    for h in m.temperatures() {
+        let now = h.temp.map_or("--".into(), |t| format!("{t:.1} °C"));
+        let held = h.hold.map_or("never settled".into(), |x| {
+            format!(
+                "held {:.1} °C within {:+.1}/{:+.1} °C over {} readings",
+                x.target, x.min, x.max, x.samples
+            )
+        });
+        println!(
+            "  heater {}: {held}; now {now}, target {:.1} °C",
+            h.name, h.target
+        );
+    }
     match stats.error {
         Some(e) => Err(e.into()),
         None => Ok(()),

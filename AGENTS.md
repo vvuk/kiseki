@@ -27,7 +27,9 @@ moves continuously (extruder as a motion axis), slicer G-code
 tests run in deterministic virtual time (`kiseki-time`). The host daemon,
 pressure advance, input shaping, extensions and API are design only. Heaters,
 fans, thermistors and device-side thermal safety are implemented and tested
-on the simulator (`docs/thermal.md`), not yet on hardware.
+on the simulator (`docs/thermal.md`), not yet on hardware; thermal control
+runs in every machine state and heated prints run end to end on `--sim`
+(print-time M104/M106, cold-extrusion guard).
 
 ## Repo map
 

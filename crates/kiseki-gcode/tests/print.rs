@@ -1,0 +1,290 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Heated prints end to end on the simulated example printers, in virtual
+//! time, under the default policies: thermal control during continuous
+//! motion, print-time thermal G-code, the cold-extrusion guard, and a
+//! thermal fault mid-print.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use kiseki_config::{LoadOptions, PrinterConfig};
+use kiseki_gcode::Interpreter;
+use kiseki_gcode::testprint::{Heat, TestPrint, generate};
+use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::{Machine, MachineOptions, State};
+use kiseki_sim::ChannelFault;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn config(name: &str) -> PrinterConfig {
+    PrinterConfig::load(
+        root().join("printers").join(name),
+        &LoadOptions {
+            board_dirs: vec![root().join("boards")],
+        },
+    )
+    .unwrap()
+}
+
+fn up(cfg: &PrinterConfig, seed: u64, can_bus: bool) -> (Machine, SimPrinter) {
+    let (sim, links) = SimPrinter::spawn(
+        cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(seed)),
+            start: Some([150.0, 150.0, 10.0]),
+            can_bus,
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    (m, sim)
+}
+
+/// Device and output index of a heater.
+fn heater_out(cfg: &PrinterConfig, name: &str) -> (usize, usize, usize) {
+    let h = cfg.heaters.iter().find(|h| h.name == name).unwrap();
+    (
+        h.output.device,
+        usize::from(h.output.index),
+        usize::from(h.sensor.index),
+    )
+}
+
+/// The control band of a heater: its bang-bang hysteresis plus 2 °C of
+/// overshoot and sensor lag (PROPOSED test band).
+fn band(cfg: &PrinterConfig, name: &str) -> f64 {
+    let h = cfg.heaters.iter().find(|h| h.name == name).unwrap();
+    match &h.control {
+        kiseki_config::ControlConfig::BangBang { hysteresis, .. } => hysteresis + 2.0,
+        _ => 2.0,
+    }
+}
+
+fn small_print() -> String {
+    generate(&TestPrint {
+        layers: 3,
+        centre: [120.0, 120.0],
+        radius: 8.0,
+        chord: 0.4,
+        heat: Some(Heat {
+            bed: 60.0,
+            hotend: 205.0,
+        }),
+    })
+}
+
+/// Home, heat bed and hotend, wait, three layers of perimeters and infill
+/// with retractions and fan changes, cool down; asserted: temperatures held
+/// within the control band during motion, no fault (no underrun), least
+/// queued time at or above the guarantee, motors exactly on the targets,
+/// heaters off at the end.
+fn heated_print(printer: &str, can_bus: bool) {
+    let cfg = config(printer);
+    let (m, sim) = up(&cfg, 7, can_bus);
+    let prog = small_print();
+    // Drop the final M84 to check the motors against the targets.
+    let prog: String = prog
+        .lines()
+        .filter(|l| *l != "M84")
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let mut it = Interpreter::default();
+    let mut out = Vec::new();
+    let stats = it.run_timed(&m, prog.as_bytes(), |s| out.push(s.to_string()));
+    let st = m.motion_stats();
+    println!("{printer}: {stats}; {out:?}");
+    assert_eq!(stats.error, None, "{out:?}");
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(st.last_fault, None);
+    assert_eq!(it.skipped, 6, "M73 x5 and M117 skipped as harmless");
+    // Queued-time guarantee on every device.
+    let g = m.queue_options().min_queue_time.as_secs_f64();
+    for (i, b) in st.min_buffered.iter().enumerate() {
+        assert!(*b >= g, "device {i}: least queued {b} s below {g} s");
+    }
+    // Every heater held its target within its band while printing.
+    for h in m.temperatures() {
+        let hold = h.hold.unwrap_or_else(|| panic!("{} never settled", h.name));
+        let b = band(&cfg, &h.name);
+        println!("{}: {hold:?} (band {b})", h.name);
+        assert!(
+            hold.min >= -b && hold.max <= b && hold.samples > 50,
+            "{}: {hold:?} outside +-{b} °C",
+            h.name
+        );
+        assert_eq!(h.target, 0.0, "{} off at the end", h.name);
+    }
+    // Final motor positions: simulated motors = host mirror = kinematic
+    // targets of the queued pose (E included).
+    let p = m.position();
+    let host: Vec<i64> = p.motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host);
+    let q = m.queued_pose().unwrap();
+    let mut want = m.motor_targets([q[0], q[1], q[2]]);
+    let x = m.config().extruder.clone().unwrap();
+    want[x.stepper] = (q[3] * m.config().steppers[x.stepper].steps_per_mm()).round() as i64;
+    assert_eq!(host, want);
+    // Heaters off on the device (the off commands are on the wire).
+    m.clock().sleep(Duration::from_millis(300));
+    for name in ["hotend", "bed"] {
+        let (dev, out, _) = heater_out(&cfg, name);
+        assert!(
+            !sim.device(dev).thermal().lock().unwrap().heater_on[out],
+            "{name} output still on"
+        );
+    }
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn heated_print_on_the_cartesian_printer() {
+    heated_print("ender3-skr-mini.kdl", false);
+}
+
+/// CoreXY: hotend and extruder on the toolhead over the simulated CAN bus,
+/// bed on the main board.
+#[test]
+fn heated_print_on_the_corexy_printer_with_the_can_toolhead() {
+    heated_print("corexy-4z-ebb36.kdl", true);
+}
+
+/// The cold-extrusion guard: refused below `min-extrude-temp` (default
+/// 170 °C) at queue time; `allow-cold-extrusion` bypasses; the threshold
+/// is per extruder.
+#[test]
+fn cold_extrusion_is_refused_unless_allowed() {
+    let cfg = config("ender3-skr-mini.kdl");
+    assert_eq!(cfg.extruder.as_ref().unwrap().min_extrude_temp, 170.0);
+    assert_eq!(
+        cfg.extruder.as_ref().unwrap().heater.as_deref(),
+        Some("hotend")
+    );
+    let prog = "G28\nG1 Z1 F600\nM83\nG1 X20 Y20 E1 F1200\n";
+    let run = |cfg: &PrinterConfig| {
+        let (m, sim) = up(cfg, 3, false);
+        let r = Interpreter::default().run(&m, prog.as_bytes(), |_| {});
+        let e = m.queued_pose().unwrap()[3];
+        m.shutdown().unwrap();
+        drop(m);
+        sim.stop();
+        (r, e)
+    };
+    let (r, e) = run(&cfg);
+    let msg = r.unwrap_err().to_string();
+    assert!(msg.contains("min-extrude-temp"), "{msg}");
+    assert_eq!(e, 0.0);
+    let mut allow = cfg.clone();
+    allow.extruder.as_mut().unwrap().allow_cold = true;
+    assert_eq!(run(&allow).1, 1.0);
+    let mut low = cfg.clone();
+    low.extruder.as_mut().unwrap().min_extrude_temp = 15.0;
+    assert_eq!(run(&low).1, 1.0);
+}
+
+/// M104/M106 take effect at their point of the print (print time), not
+/// when the command thread reads them.
+#[test]
+fn thermal_gcode_takes_effect_at_print_time() {
+    let mut cfg = config("ender3-skr-mini.kdl");
+    cfg.extruder.as_mut().unwrap().allow_cold = true;
+    let (m, sim) = up(&cfg, 4, false);
+    let mut it = Interpreter::default();
+    for (i, l) in [
+        "G28",
+        "G1 Z5 F600",
+        "G1 X200 Y200 F1200",
+        "M106 S255",
+        "M104 S100",
+    ]
+    .iter()
+    .enumerate()
+    {
+        it.run_line(&m, l, i + 1).unwrap();
+    }
+    // The long move (about 7 s) runs: fan and target not applied yet.
+    let part = |m: &Machine| m.fans().iter().find(|f| f.name == "part").unwrap().duty;
+    let hot = |m: &Machine| {
+        m.temperatures()
+            .iter()
+            .find(|h| h.name == "hotend")
+            .unwrap()
+            .target
+    };
+    assert_eq!((part(&m), hot(&m)), (0.0, 0.0));
+    m.clock().sleep(Duration::from_secs(2));
+    assert_eq!((part(&m), hot(&m)), (0.0, 0.0), "applied before print time");
+    m.wait_idle().unwrap();
+    assert_eq!((part(&m), hot(&m)), (1.0, 100.0));
+    // M109 flushes motion, then waits with control running.
+    it.run_line(&m, "G1 X100 F3000", 6).unwrap();
+    it.run_line(&m, "M109 S60", 7).unwrap();
+    let pos = m.position().toolhead;
+    assert_eq!(pos[0], Some(100.0), "M109 waited for the queue first");
+    let t = m.temperatures();
+    let h = t.iter().find(|h| h.name == "hotend").unwrap();
+    assert!((h.temp.unwrap() - 60.0).abs() < 3.0, "{h:?}");
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}
+
+/// A device-latched thermal fault mid-print (hotend sensor shorted at a
+/// point of the print): heaters off, machine Faulted, motion halted, the
+/// queue dropped, and the queued actions after the fault never fire (the
+/// part fan, queued on after it, stays off).
+#[test]
+fn thermal_fault_mid_print_stops_everything() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let (m, sim) = up(&cfg, 5, false);
+    let (dev, out, sensor) = heater_out(&cfg, "hotend");
+    let mut it = Interpreter::default();
+    for (i, l) in ["G28", "M109 S200", "G1 Z1 F600", "M83"].iter().enumerate() {
+        it.run_line(&m, l, i + 1).unwrap();
+    }
+    // At print time after the first extruding move: the sensor shorts.
+    it.run_line(&m, "G1 X50 Y50 E1 F3000", 10).unwrap();
+    let th = sim.device(dev).thermal();
+    let th2 = th.clone();
+    m.queue_action(
+        Duration::ZERO,
+        Box::new(move |_| {
+            th2.lock().unwrap().channel_fault[sensor] = Some(ChannelFault::Short);
+            Ok(())
+        }),
+    )
+    .unwrap();
+    let rest = "G1 X150 Y50 E3 F1200\nM106 S255\nG1 X150 Y150 E3\nG1 X50 Y150 E3\nM400\n";
+    let r = it.run(&m, rest.as_bytes(), |_| {});
+    let st = m.state();
+    println!("{r:?}; {st}");
+    assert!(r.is_err(), "the print must stop");
+    let State::Faulted(reason) = st else {
+        panic!("not faulted: {st}")
+    };
+    println!("fault: {reason}");
+    // Heaters off: targets 0, device outputs low; the fan action after the
+    // fault never fired.
+    m.clock().sleep(Duration::from_millis(300));
+    assert!(m.temperatures().iter().all(|h| h.target == 0.0));
+    assert!(!th.lock().unwrap().heater_on[out]);
+    assert_eq!(
+        m.fans().iter().find(|f| f.name == "part").unwrap().duty,
+        0.0
+    );
+    // Halted short of the queued path's end (X150 Y150 / X50 Y150).
+    let phys = sim.toolhead();
+    assert!(phys[1] < 150.0 - 1.0, "{phys:?}");
+    assert!(m.queued_pose().is_err(), "queued pose errors while Faulted");
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}

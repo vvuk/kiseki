@@ -128,6 +128,8 @@ pub(crate) struct RawExtruder {
     pub nozzle_diameter: Option<f64>,
     pub max_cross_section: Option<f64>,
     pub allow_cold: Option<bool>,
+    pub heater: Option<String>,
+    pub min_extrude_temp: Option<f64>,
 }
 
 /// `x "stepper" ...` in `kinematics`.
@@ -638,11 +640,21 @@ pub struct ExtruderConfig {
     /// `4 nozzle-diameter^2`).
     pub max_cross_section: f64,
     /// Extrude without a hotend temperature check (`allow-cold-extrusion`,
-    /// default `#false`). Until a temperature-aware guard is installed
-    /// (thermal support), extrusion on real hardware is refused unless this
-    /// is set; the simulator always allows it.
+    /// default `#false`).
     pub allow_cold: bool,
+    /// The heater that melts this extruder's filament (`heater "name"`;
+    /// default the heater named `hotend` if there is one). Extrusion is
+    /// refused while it reads below `min_extrude_temp`, and without one
+    /// (unless `allow-cold-extrusion`; simulators without a hotend allow).
+    pub heater: Option<String>,
+    /// Lowest temperature that allows extrusion, °C (`min-extrude-temp`,
+    /// default the heater's own `min-extrude-temp`, else
+    /// [`MIN_EXTRUDE_TEMP_DEFAULT`]).
+    pub min_extrude_temp: f64,
 }
+
+/// Default minimum extrusion temperature, °C (user decision 2026-11-27).
+pub const MIN_EXTRUDE_TEMP_DEFAULT: f64 = 170.0;
 
 /// Default `faulted-release-timeout`: 10 minutes (user decision 2026-11-26).
 pub const FAULTED_RELEASE_DEFAULT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -1775,8 +1787,39 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             ),
         ]));
     }
+    let mut x_heater_err = None;
     let extruder = e_stepper.map(|stepper| {
         let x = raw_extruder.unwrap_or_default();
+        let heater = match &x.heater {
+            Some(n) if heaters.iter().any(|h: &HeaterConfig| h.name == *n) => Some(n.clone()),
+            Some(n) => {
+                x_heater_err = Some(x.origin.clone().unwrap_or(file_origin.clone()).diag(
+                    format!("the extruder's heater `{n}` is not configured"),
+                    Some(format!(
+                        "heaters: {}",
+                        heaters
+                            .iter()
+                            .map(|h| h.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                ));
+                None
+            }
+            None => heaters
+                .iter()
+                .any(|h| h.name == "hotend")
+                .then(|| "hotend".to_string()),
+        };
+        let min_extrude_temp = x
+            .min_extrude_temp
+            .or_else(|| {
+                heaters
+                    .iter()
+                    .find(|h| Some(&h.name) == heater.as_ref())
+                    .and_then(|h| h.min_extrude_temp)
+            })
+            .unwrap_or(MIN_EXTRUDE_TEMP_DEFAULT);
         let max_velocity = x.max_velocity.unwrap_or(50.0);
         let max_accel = x.max_accel.unwrap_or(5000.0);
         let nozzle = x.nozzle_diameter.unwrap_or(0.4);
@@ -1791,8 +1834,13 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             nozzle_diameter: nozzle,
             max_cross_section: x.max_cross_section.unwrap_or(4.0 * nozzle * nozzle),
             allow_cold: x.allow_cold.unwrap_or(false),
+            heater,
+            min_extrude_temp,
         }
     });
+    if let Some(d) = x_heater_err {
+        return Err(Error(vec![d]));
+    }
     Ok(PrinterConfig {
         machine,
         file: path.to_path_buf(),

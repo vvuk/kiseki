@@ -223,8 +223,8 @@ fn heating_program_on_the_simulator() {
 
 /// The hand-written slicer-style file: extrusion (M82, then M83), G92 for
 /// E and for X/Y, retractions, M220, G4, M400, unknown thermal and fan
-/// lines skipped under the warn policy, and the error policy stopping at
-/// the first of them.
+/// lines executed and M73 skipped under the default policy, and the error
+/// policy stopping at M73.
 #[test]
 fn small_slicer_style_print_with_extrusion() {
     let cfg = PrinterConfig::load(
@@ -256,26 +256,15 @@ fn small_slicer_style_print_with_extrusion() {
         matches!(&r, Err(GcodeError::Machine { line: 6, source }) if source.to_string().contains("M73")),
         "{r:?}"
     );
-    // Default (harmless list): M73 is skipped with a note, the heating
-    // command M140 on line 7 stops the job.
-    let mut def = Interpreter::default();
-    let mut notes = Vec::new();
-    let r = def.run(&m, prog.as_bytes(), |s| notes.push(s.to_string()));
-    assert!(
-        matches!(&r, Err(GcodeError::Machine { line: 7, source }) if source.to_string().contains("M140")),
-        "{r:?}"
-    );
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    let mut it = Interpreter {
-        unknown: kiseki_gcode::UnknownPolicy::Warn,
-        ..Interpreter::default()
-    };
+    // Default (harmless list): M73 is skipped with a note; heating, the
+    // waits and the fan lines run (the cold-extrusion guard passes after
+    // M109).
+    let mut it = Interpreter::default();
     let mut out = Vec::new();
     it.run(&m, prog.as_bytes(), |s| out.push(s.to_string()))
         .unwrap();
-    let warns = out.iter().filter(|s| s.starts_with("warning")).count();
-    // Only M73: the thermal and fan lines are implemented.
-    assert_eq!(warns, 1, "{out:?}");
+    let notes = out.iter().filter(|s| s.starts_with("note")).count();
+    assert_eq!(notes, 1, "{out:?}");
     assert_eq!(it.skipped, 1);
     // M114 after `G92 X0 Y0` at machine (52, 56): logical X20 Y20 is
     // machine (72, 76).
@@ -319,6 +308,8 @@ fn e_modes_flow_and_resets() {
     )
     .unwrap();
     let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    // Motion only: the hotend stays cold.
+    m.set_extrusion_guard(std::sync::Arc::new(kiseki_machine::AllowExtrusion));
     m.enable().unwrap();
     let prog = "G28\nG1 Z1 F600\nG1 X20 Y20 F6000\nM82\nG92 E0\n\
         G1 X30 E1.0\n\

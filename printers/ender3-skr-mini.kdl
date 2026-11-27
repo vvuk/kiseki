@@ -1,6 +1,6 @@
 // Minimal cartesian bed-slinger: Ender 3 style frame with a BigTreeTech
-// SKR Mini E3 V3.0 on USB. Motion, heaters and fans (no extruder yet:
-// printer config // BEFORE THE FIRST REAL RUN, VERIFY every value marked VERIFY below:
+// SKR Mini E3 V3.0 on USB. Motion, extruder, heaters and fans.
+// BEFORE THE FIRST REAL RUN, VERIFY every value marked VERIFY below:
 //   * endstop `trigger=`: run `machine "endstops"` with each switch open and
 //     pressed; open must read "open", pressed "TRIGGERED". If wrong, homing
 //     refuses (the switch "stays triggered") or, inverted the other way,
@@ -73,7 +73,7 @@ extruder {
     instantaneous-velocity 1        // filament speed step allowed at a corner
     filament-diameter 1.75
     nozzle-diameter 0.4
-    // allow-cold-extrusion #true   // only with the filament unloaded (no thermal support yet)
+    // allow-cold-extrusion #true   // only with the filament unloaded (cold-extrusion guard: 170 °C)
 }
 
 axis "x" {

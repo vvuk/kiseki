@@ -66,6 +66,8 @@ extruder {                             // limits; the stepper is role `e` in `ki
     filament-diameter 1.75             // default 1.75
     nozzle-diameter 0.4                // default 0.4
     max-extrude-cross-section 0.64     // mm^2 per mm of path (default 4 x nozzle^2)
+    heater "hotend"                    // the heater melting its filament (default: the one named `hotend`)
+    min-extrude-temp 170               // default: the heater's min-extrude-temp, else 170 °C
     allow-cold-extrusion #false        // default #false, see below
 }
 axis "x" {
@@ -251,10 +253,18 @@ Rules (all PROPOSED unless noted):
   X/Y/Z motion is limited so the filament stays within `max-velocity` and
   `max-accel`; extrude-only moves use the `max-extrude-only-*` pair; a move
   extruding more than `max-extrude-cross-section` mm^2 of filament per mm
-  of path is refused (catches E in mm^3). **Cold extrusion**: until a
-  temperature-aware guard is installed (thermal support, other branch), a
-  real machine refuses any E motion unless `allow-cold-extrusion #true`
-  (only with the filament unloaded); simulated printers allow it.
+  of path is refused (catches E in mm^3). **Cold extrusion** (user
+  decision: 170 °C, per extruder): an E move is refused when queued unless
+  the extruder's `heater` reads at least `min-extrude-temp` now (heat with
+  M109 first); without a heater it is refused; `allow-cold-extrusion #true`
+  bypasses (only with the filament unloaded); a simulated printer without
+  the extruder's heater allows it. A named heater that is not configured
+  is an error.
+* **Queued vs instantaneous thermal state** (G-code): heater targets and
+  fan speeds are queued state: M104/M140/M106/M107 take effect at their
+  point of the print (print time), not when the reader passes them;
+  M109/M190 flush the queue (M400), set the target and wait; temperature
+  readings (M105, the cold-extrusion guard) are instantaneous.
 * **`merge-tolerance`** (device node, microsteps 0 to 1; default 0.25 for a
   device on a CAN link (user decision 2026-11-27), 0.1 on USB/UART
   (PROPOSED)): how far a merged segment of this device's motors may deviate
@@ -335,7 +345,7 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
     min-temp 0            // colder reads as an open sensor (default 0)
     max-power 1.0         // duty cap 0..1 (default 1)
     pwm-period-ms 100     // time-proportioning period (default 100; SSR on mains: 1000)
-    min-extrude-temp 170  // for the extruder work (`Machine::can_extrude`)
+    min-extrude-temp 170  // cold-extrusion minimum of an extruder using this heater (the extruder's own wins)
     control "bang-bang" { hysteresis 2; lead 5; }  // default; `lead`: predictive switch-off, s
                                                    // (default 5 s, beds 0; set it to the sensor lag)
     // control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; response 11; ambient 22; }

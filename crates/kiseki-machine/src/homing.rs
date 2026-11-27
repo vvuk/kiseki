@@ -540,15 +540,20 @@ impl Inner {
         );
         let mut mv = mv;
         mv.abort = Some(self.abort.clone());
-        // Periodic host tasks keep running during the approach.
-        let mut tasks = std::mem::take(&mut self.periodic);
+        // Thermal control and the periodic host tasks keep running during
+        // the approach; a thermal alarm or task error ends the move (the
+        // caller faults: heaters off, halt).
         let clock = self.clock();
-        let rep =
-            kiseki_host::trigger::run_with_idle(&mv, &mut self.devs, Some(&self.hub), &mut |d| {
-                crate::queue::run_tasks(&mut tasks, d, clock.now())
-            });
-        tasks.append(&mut self.periodic);
-        self.periodic = tasks;
+        let Inner {
+            devs,
+            hub,
+            thermal,
+            periodic,
+            ..
+        } = self;
+        let rep = kiseki_host::trigger::run_with_idle(&mv, devs, Some(hub), &mut |d| {
+            crate::queue::host_tasks(thermal, periodic, d, clock.now(), true)
+        });
         let rep = rep.map_err(TrigErr::Host)?;
         for i in 0..self.devs.len() {
             self.last_sample[i] = self.clock().now();

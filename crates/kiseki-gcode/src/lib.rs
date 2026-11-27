@@ -47,6 +47,7 @@
 
 #[cfg(feature = "sim")]
 pub mod sim;
+pub mod testprint;
 
 use kiseki_config::Axis;
 use kiseki_machine::{Machine, MachineError};
@@ -699,7 +700,15 @@ impl Interpreter {
                         if bed { "bed" } else { "hotend" }
                     ))
                 })?;
-                m.set_temperature(&name, target)?;
+                // M104/M140: queued state, at the print time of this line.
+                // M109/M190: flush motion first, then set and wait here
+                // (thermal control keeps running on the machine threads).
+                if wait.is_none() {
+                    m.queue_temperature(&name, target)?;
+                } else {
+                    m.wait_idle()?;
+                    m.set_temperature(&name, target)?;
+                }
                 if let Some(any) = wait
                     && target > 0.0
                 {
@@ -737,7 +746,8 @@ impl Interpreter {
                         free.join(", ")
                     ))
                 })?;
-                m.set_fan(name, duty)?;
+                // Queued state: at the print time of this line.
+                m.queue_fan(name, duty)?;
             }
             Command::Nothing => {}
             Command::Unknown(name) => {
