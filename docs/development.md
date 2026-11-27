@@ -247,7 +247,7 @@ our own later. Current flashing steps (probe-rs, SD card): `fw/README.md`.
 | blt-32c6 | measure device sizes on thumbv6m |
 | blt-epcd | chip database (pin AFs, ADC, RAM size) |
 | blt-kfxp | remove duplicate heapless / atomic-polyfill from postcard-rpc |
-| ksk-11g0 | thermal subsystem: hardware tests ksk-ps5w (T1-T10); PS-ON binding ksk-jlm3; MAX31865/PT100 ksk-kddy; thermocouples ksk-5mk2; chamber/temperature sensors ksk-ttnj; model controller roadmap ksk-w77m; fan tach ksk-04vg; hardware fan PWM ksk-l3nj |
+| ksk-11g0 | thermal subsystem: hardware tests ksk-ps5w (#51-#60); PS-ON binding ksk-jlm3; MAX31865/PT100 ksk-kddy; thermocouples ksk-5mk2; chamber/temperature sensors ksk-ttnj; model controller roadmap ksk-w77m; fan tach ksk-04vg; hardware fan PWM ksk-l3nj |
 | blt-qxvy | host machine layer (config, bring-up, planner, homing, G-code, sim printer); follow-ups: continuous motion across moves blt-uofd, lookahead blt-03eq, shaping/PA blt-8pad, header/raw-pin trigger inputs blt-hrs4, input query blt-0wj2, faster lost-device detection blt-ii22, USB lookup by serial blt-ftxm, phase-boundary rounding blt-9vvg, per-board current limit blt-spey |
 
 Check `beans list` for the current state; this table is a snapshot.

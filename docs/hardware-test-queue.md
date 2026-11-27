@@ -1114,7 +1114,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   of a config naming that id fails. A whole passive scan of two boards
   takes well under 1 s.
 
-## Thermal (T1-T10; numbered apart so other branches' entries do not collide)
+## Thermal (51-60)
 
 All on the SKR Mini E3 V3.0 with `printers/ender3-skr-mini.kdl`
 (`$M = kiseki-cli --config printers/ender3-skr-mini.kdl machine`). Design:
@@ -1122,7 +1122,7 @@ All on the SKR Mini E3 V3.0 with `printers/ender3-skr-mini.kdl`
 heats; never leave a heating printer alone. Bean ksk-ps5w closes when all
 pass.
 
-## T1. ADC reads a known resistor and room temperature
+## 51. ADC reads a known resistor and room temperature
 
 - [ ] **Closes:** ksk-ps5w (ADC path).
 - **Needs:** firmware with this branch flashed, 24 V off (USB power is
@@ -1139,7 +1139,7 @@ pass.
   (`ADC ["TH0", "THB"]`). Readings steady to ± 0.3 °C at room
   temperature (noise).
 
-## T2. Heater output polarity with a multimeter, BEFORE connecting a heater
+## 52. Heater output polarity with a multimeter, BEFORE connecting a heater
 
 - [ ] **Closes:** ksk-ps5w (output polarity).
 - **Needs:** heater cartridge and bed DISCONNECTED (screw terminals
@@ -1155,10 +1155,10 @@ pass.
   within 0.3 s. Any voltage at boot: STOP, do not connect a heater
   (wrong active level in the board file).
 
-## T3. Sensor faults by unplugging
+## 53. Sensor faults by unplugging
 
 - [ ] **Closes:** ksk-ps5w (range rules).
-- **Needs:** T1, T2; heaters connected; printer cold.
+- **Needs:** 51, 52; heaters connected; printer cold.
 - **Do:** `$M "heat hotend 60; sleep 10; temps"`, then pull the TH0 plug
   while it heats; recover (`recover`), plug it back. Repeat shorting the
   TH0 pins with a jumper wire (sensor short) at a 60 °C target.
@@ -1168,10 +1168,10 @@ pass.
   only with the sensor back in place (else it faults again within 0.25
   s). The bed is turned off too (every heater off on any fault).
 
-## T4. Heater deadline: kill the host while heating
+## 54. Heater deadline: kill the host while heating
 
 - [ ] **Closes:** ksk-ps5w (deadline).
-- **Needs:** T2.
+- **Needs:** 52.
 - **Do:** `$M "heat hotend 80; wait hotend; sleep 600"` and, while it holds
   80 °C, `kill -KILL` the CLI from a second terminal; watch the HE0 LED
   and a stopwatch. Repeat with the USB cable pulled instead.
@@ -1180,10 +1180,10 @@ pass.
   once, the session ends), well before the 5 s host-loss timeout; the
   next bring-up reports the latched `HostLost` fault and clears it.
 
-## T5. First heat-up with a hand on the power switch
+## 55. First heat-up with a hand on the power switch
 
 - [ ] **Closes:** ksk-ps5w (first heat).
-- **Needs:** T1-T4.
+- **Needs:** 51-54.
 - **Do:** `$M "heat hotend 200; wait hotend; temps; sleep 60; temps; heat hotend 0"`
   watching the temperature with an independent thermometer (thermocouple
   on the block) if available; then the bed to 60 °C the same way.
@@ -1195,10 +1195,10 @@ pass.
   rise within the first 20 s at full power: the host faults ("not
   heating"); switch off and check the wiring.
 
-## T6. Runaway check by detaching the sensor at low temperature
+## 56. Runaway check by detaching the sensor at low temperature
 
 - [ ] **Closes:** ksk-ps5w (runaway rules).
-- **Needs:** T5. The hotend thermistor can be pulled out of its block
+- **Needs:** 55. The hotend thermistor can be pulled out of its block
   (most Ender hotends: a screw clamp).
 - **Do:** with the printer cold, pull the thermistor out of the block
   (leave it wired, in air) and run `$M "heat hotend 120"`.
@@ -1209,7 +1209,7 @@ pass.
   (`device-window`). The block must not exceed about 150 °C during the
   test (stop it with the switch otherwise).
 
-## T7. Max-temp shutdown
+## 57. Max-temp shutdown
 
 - [ ] **Closes:** ksk-ps5w (hot limit).
 - **Do:** in a copy of the config set the hotend `max-temp 100` and run
@@ -1220,7 +1220,7 @@ pass.
 - **Expected:** `OverTemp` on `Heater(1)` at 100 °C ± 1, heaters off. The
   power cut-off hook does nothing yet (no PS-ON binding: bean ksk-jlm3).
 
-## T8. ADC sampling does not disturb the motion tick
+## 58. ADC sampling does not disturb the motion tick
 
 - [ ] **Closes:** ksk-ps5w (timing).
 - **Do:** with both heaters holding temperature, run the square program
@@ -1230,7 +1230,7 @@ pass.
   about 10 % of the value without heaters (the thermal work in the
   interrupt is a few comparisons per tick plus 2 ADC loads every 15.6 ms).
 
-## T9. Calibration and the model controller
+## 59. Calibration and the model controller
 
 - [ ] **Closes:** ksk-ps5w (model controller).
 - **Do:** cold printer: `$M "calibrate hotend 220 part"` (about 4 min);
@@ -1242,7 +1242,7 @@ pass.
   and the hold within ± 1 °C; switching the part fan on dips less than
   2 °C. Record the numbers here.
 
-## T10. Heater-linked fan and panic state
+## 60. Heater-linked fan and panic state
 
 - [ ] **Closes:** ksk-ps5w (fans, panic).
 - **Do:** heat the hotend to 60 °C, then target 0 and watch the
@@ -1250,4 +1250,7 @@ pass.
   panic (fw README) and check the heater LED.
 - **Expected:** the heat-sink fan runs while the hotend is above 50 °C,
   whatever is commanded, and stops below; after the panic every heater
-  and fan output is inactive (LEDs dark).
+  and fan output is inactive (LEDs dark). Repeat with the
+  `watchdog-test` image (#44) while a heater holds 60 °C: through the IWDG
+  reset and after it the heater LED stays dark (pins inactive from init,
+  heater unconfigured).

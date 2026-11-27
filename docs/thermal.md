@@ -3,7 +3,7 @@
 Status: implemented on the simulator (device logic in `kiseki-fw-core`,
 host in `kiseki-thermal`, `kiseki-config`, `kiseki-machine`, G-code);
 STM32 firmware wired (ADC task, outputs) but **not verified on
-hardware** (`docs/hardware-test-queue.md`, T1-T10). Decisions are
+hardware** (`docs/hardware-test-queue.md`, #51-#60). Decisions are
 PROPOSED unless marked (`docs/decisions.md`, "Thermal"). Epic ksk-11g0.
 
 | concern | code |
@@ -85,8 +85,11 @@ plant).
 | heater switch shorted (stuck on) | host "stuck on": rise of 10 °C with duty 0 after a 20 s grace → machine fault; device `OverTemp` at `max-temp` calls `power_cutoff` | host + device (+ relay hook) | host 16 s at 200 °C, 24 s from cold; device at `max-temp` |
 | any other device fault (motion, protocol) | any latched fault ≥ `StopMotion` turns every heater off; commands refused until `ClearFault` | device | at once |
 | any machine fault (host side, e.g. aborted move) | `fault_lost` sends duty 0 to every heater before the halts; device deadline as backstop | host | one message; ≤ 2.25 s if lost |
-| firmware panic | panic handler forces heater and fan pins inactive (`SAFE_LEVELS`, unchanged) | firmware | at once |
-| reboot into Katapult | outputs off in one critical section before reset (unchanged; `all_off` includes heaters) | firmware | at once |
+| firmware panic | panic handler forces heater and fan pins inactive (`SAFE_LEVELS`), then the IWDG resets | firmware | at once |
+| firmware hang (executor stuck, motion tick dead, HardFault) | IWDG (fed only while the motion tick runs) resets the chip; heater and fan pins are hi-Z through the reset and driven inactive right after init; every heater starts unconfigured | firmware | IWDG timeout (~0.5 s, hardware test #44) |
+| reboot into the bootloader (1200-baud touch, `kiseki/bootloader/enter`) | fw-core turns every heater off when it accepts the request; `all_off` forces the pins inactive before the reset | device + firmware | at once |
+| host shutdown, Drop, SIGINT/SIGTERM | `Machine::shutdown` / `Drop` send duty 0 to every heater before the halts (the CLI signal handler calls `shutdown`); SIGKILL: the deadline and the USB session end | host (+ device) | at once; ≤ 2.25 s |
+| machine Faulted for a long time | while Faulted the host sends only duty 0 (no control); the liveness service keeps devices alive but never re-enables a heater; the 10 min faulted release (drivers) does not touch heaters, which are already off (test: 11 min Faulted, never on) | host | – |
 | boot, reset | heater and fan pins driven inactive right after HAL init; never on before a configured, commanded heater | firmware | – |
 | weakening limits while hot | reconfiguration of an active heater accepted only if no limit is weaker (lowering `max-temp` always allowed) | device | – |
 | hotend heat creep | heater-linked fan forced on by the device while the sensor is above `on-above` (also the host rule) | device + host | per report |
@@ -100,17 +103,22 @@ plant).
   SKR's PS-ON is kept hi-Z because its active level depends on the module).
 * A **sensor that reads plausibly but wrong** (wrong type in the config,
   degraded thermistor): no rule can see it; verify at room temperature
-  and against an independent thermometer (hardware tests T1, T5).
+  and against an independent thermometer (hardware tests #51, #55).
 * A **sensor detached from a hot block** cooling slowly while the heater
   runs below 90 % duty: the device rule needs ≥ 90 %; the host "temperature
   lost" rule covers it (30 s).
-* **Non-panic HardFaults and hangs** of the firmware with a heater phase
-  on: no watchdog on this branch (the `firmware` branch adds one; its reset
-  must keep heater pins inactive: they float until init, see
-  hardware-test-queue #20/#21).
 * **Fan failure** is not detected (no tachometer; bean ksk-04vg); the
   controller compensates a failed part fan (test), a failed heat-sink fan
   is undetected heat creep, not a fire hazard.
+
+**Faulted release** (`machine { faulted-release-timeout }`, default 10
+min): it releases the motor drivers of a machine left Faulted. Heaters
+need no release: they were turned off when the machine faulted and stay
+off while Faulted; the timeout changes nothing for them (PROPOSED).
+
+**Watchdog note**: the ADC task's busy waits are about 11 µs per channel
+per millisecond and nothing in the thermal code blocks the executor
+longer, so it cannot starve the IWDG supervisor.
 
 **Motion policy on thermal faults**: thermal faults latch with severity
 `StopMotion`: the device stops motion (drivers stay enabled so Z holds) and

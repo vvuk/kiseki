@@ -318,3 +318,55 @@ fn machine_fault_turns_heaters_off_and_homing_keeps_control() {
     m.recover().unwrap();
     m.set_temperature("hotend", 100.0).unwrap();
 }
+
+#[test]
+fn heaters_stay_off_while_faulted_through_liveness_and_release() {
+    let cfg = config("faulted-liveness", |t| t);
+    let (m, sim) = up(&cfg);
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    m.set_temperature("hotend", 200.0).unwrap();
+    m.set_temperature("bed", 60.0).unwrap();
+    m.wait_temperature("hotend", TempWait::for_heater(false))
+        .unwrap();
+    // Host-side machine fault: an aborted move.
+    std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.move_to([Some(200.0), None, None], 20.0))
+            .unwrap();
+        m.clock().sleep(Duration::from_millis(300));
+        m.abort();
+        assert!(h.join().unwrap().is_err());
+    });
+    let (_, why) = faulted_within(&m, Duration::from_secs(5));
+    println!("faulted: {why}");
+    // Through the liveness service and past the 10 min faulted release of
+    // the drivers: no heater output is ever on again, no device host-loss
+    // fault (liveness keeps the devices alive).
+    let clk = m.clock().clone();
+    let t0 = clk.now();
+    let mut on_after = None;
+    while clk.elapsed(t0) < Duration::from_secs(660) {
+        clk.sleep(Duration::from_millis(50));
+        let g = sim.device(0).thermal();
+        let g = g.lock().unwrap();
+        if (g.heater_on[0] || g.heater_on[HOTEND]) && clk.elapsed(t0) > Duration::from_millis(5) {
+            on_after.get_or_insert(clk.elapsed(t0));
+        }
+    }
+    assert_eq!(on_after, None, "a heater came back on while Faulted");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    let st = m.status();
+    assert!(st.fault_released, "drivers released by the faulted release");
+    let t = temp(&m, "hotend");
+    println!("after 11 min Faulted: hotend {t:.0} °C, every heater off, drivers released");
+    assert!(t < 120.0);
+    assert!(
+        m.temperatures()
+            .iter()
+            .all(|h| h.target == 0.0 && h.duty == 0.0)
+    );
+    // A heater command is refused until recover.
+    assert!(m.set_temperature("hotend", 100.0).is_err());
+}

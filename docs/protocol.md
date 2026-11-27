@@ -87,7 +87,7 @@ Source of truth is the code; this doc explains it and records why.
   `0x373e167c31032d4f` since `kiseki/input/cfg` (2026-11-27; by user
   decision wire changes do not bump `PROTOCOL_VERSION` until a test version
   is tagged, the hash changes by itself), before that `0x847039bf35d41854` (11: `0x16b2c1b2be62d306`, 10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
-  `0xe238eadeee54b620`). Thermal additions (2026-11-27, version not bumped): THERMAL_HASH.
+  `0xe238eadeee54b620`). With the thermal messages (2026-11-27, version not bumped): `0xff952fc271190f79`.
   Up to version 11 keys were postcard-rpc's path+schema hash folded to one
   byte, which forced the renames above (and `EnqueueError::DriverUnconfigured`
   instead of `NotConfigured`); version 12 removed that coupling.

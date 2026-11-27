@@ -14,6 +14,7 @@ device "main" board="kiseki-sim-mainboard" {
     link "usb" id="corexy-main"
 }
 device "tool" board="btt-ebb36-v1.2" {
+    jumper "PT1000" off   // NTC on TH0: the PT1000 pull-up jumper is not fitted
     // CAN by device id (`kiseki-cli devices --can can0` lists the ids on
     // the bus); the node id is assigned at every host start.
     link "can" interface="can0" id="corexy-tool"
@@ -110,4 +111,25 @@ axis "z" {
         retract 3
         xy-position 150 150     // probe over the bed centre
     }
+}
+
+// Heaters and fans: hotend, its heat-sink fan and the part fan on the
+// toolhead (the device binds each heater to a thermistor on the same
+// board), bed on the mainboard. VERIFY the sensor types against the parts
+// fitted (docs/thermal.md lists the built-in types and their sources).
+heater "hotend" output="tool:HE0" sensor="tool:TH0" {
+    sensor-type "epcos-b57560g104f"   // VERIFY the thermistor part
+    max-temp 285
+    min-extrude-temp 170
+    control "bang-bang" { hysteresis 2; }
+}
+heater "bed" output="main:HB" sensor="main:THB" {
+    sensor-type "ntc-100k-3950"       // VERIFY
+    max-temp 120
+    control "bang-bang" { hysteresis 1; }
+}
+fan "part" output="tool:FAN1"
+fan "hotend-fan" output="tool:FAN2" {
+    heater "hotend"
+    on-above 50
 }

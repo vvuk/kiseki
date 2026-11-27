@@ -68,4 +68,8 @@ input "X-STOP" pin="PC0" external-pull="up" filter="rc"
 input "Y-STOP" pin="PC1" external-pull="up" filter="rc"
 input "Z-STOP" pin="PC2" external-pull="up" filter="rc"
 
+// Bed heater output and its thermistor (placeholders like every pin here).
+heater "HB" pin="PC9" connector="HB"
+thermistor "THB" pin="PC4" pullup-ohm=4700
+
 led "STATUS" pin="PD8"

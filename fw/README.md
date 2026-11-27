@@ -68,7 +68,7 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   Heater i / fan i / ADC channel i = board order (at most 4 each).
   `power_cutoff` (stuck MOSFET) drives nothing yet (bean ksk-jlm3). Size
   of the default build: text 69 724 B, data 6 656 B, bss 11 072 B.
-  Hardware tests T1-T10.
+  Hardware tests #51-#60.
 * `kiseki-fw-core::Device` handles every message: Identify (schema hash,
   protocol version, board hash, link `Usb`, capabilities), clock, halt,
   clear-fault, `kiseki/system/info` (bootloader kind, reset cause,
