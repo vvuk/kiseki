@@ -18,3 +18,11 @@ User request 2026-11-27. First target: Ender 3 with SKR Mini E3 V3.0 over USB (e
 - CLI `print FILE`: progress line (TTY) / plain lines, p/r/c keys, Ctrl-C cancel then halt, exit codes 0/1/2/130. `gcode FILE` unchanged.
 - Tests `crates/kiseki-gcode/tests/job.rs` (7), safety tests updated for the decisions.
 - Docs: host-architecture "Print jobs", thermal, decisions, development, AGENTS.md, hardware tests 66-68. Deferred: ksk-qdwo, ksk-f4fh, ksk-bx56, ksk-mstu.
+
+Fix round (review REVIEW-job):
+- Motion ahead bounded (pause latency): the window's time limit now counts items pulled in one pass at their shortest duration (`MAX_PLANNED_AHEAD` 2 s; at least two moves always taken), and `queue_move` blocks beyond 250 ms of pending motion (`PENDING_AHEAD`; two items always fit). Worst pause latency on test-print.gcode over 60 pauses: 12.2 s before, 3.0 s after; print time unchanged (438.1 s vs 439.4 s unpaused).
+- While Pausing: cancel acts at once (stop_motion), resume drops the pending pause.
+- `Job::run` catches panics in the runner and the status callback: Failed, motion stopped, heaters and fans off.
+- Commit-time cold-extrusion fault decelerates to rest along the path first, then faults (PROPOSED detail).
+- Job files read as bytes and decoded lossily (64 KiB line cap); CLI restores the terminal on every exit path (signal exits, panics); signal during bring-up halts; stale abort doc comments fixed; decisions rows split.
+- Tests: pause bound on the test print, cancel while pausing, resume while pausing, panicking callback, non-UTF-8 file; guard test checks deceleration before the fault.

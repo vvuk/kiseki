@@ -40,6 +40,6 @@ pub use machine::{
     open_links_report, open_links_with,
 };
 pub use queue::{
-    ActionContext, AllowExtrusion, ExtrusionGuard, MotionStats, PeriodicTask, PrintAction,
-    QueueHealth, QueueOptions,
+    ActionContext, AllowExtrusion, ExtrusionGuard, MAX_PLANNED_AHEAD, MotionStats, PENDING_AHEAD,
+    PeriodicTask, PrintAction, QueueHealth, QueueOptions,
 };

@@ -539,8 +539,17 @@ command thread                          motion thread ("machine-motion")
   short enough that a new command changes speeds of most of the queue and
   that a paused input stops the toolhead within a quarter second of the
   end of the queued path. Window: 1024 moves or 2 s of planned motion
-  (the stopping distance from 300 mm/s at 3000 mm/s² is 15 mm, 300 moves of
-  0.05 mm); the command thread blocks beyond 64 pending items.
+  (`MAX_PLANNED_AHEAD`; the stopping distance from 300 mm/s at 3000 mm/s²
+  is 15 mm in 0.1 s, 300 moves of 0.05 mm); items pulled in one pass
+  count at their shortest duration (length / cruise speed) until
+  replanned, and at least two moves are always taken (a long move is
+  not committed as the last one while the next waits). The command thread
+  blocks (`queue_move`, through the clock) beyond 64 pending items or
+  250 ms of pending motion (`PENDING_AHEAD`; two items always fit). So
+  the motion queued ahead of execution stays at about 2.5 s (the window
+  used to fill to its 1024-move count: 11.5 s ahead on the test print's
+  infill); measured on `test-print.gcode`, the bound does not change the
+  print time.
 * **No-underrun invariant.** The window always ends at rest; appending
   moves only raises the backward limits, so every committed prefix stays
   feasible; the run's last move is committed only together with its stop,
@@ -741,13 +750,19 @@ M109/M190 and while paused.
   heaters (temperature, target); the heater being waited for; queue health
   (`Machine::queue_health`: motion queued ahead, committed plus planned,
   pending items, per-device buffered time at the last measurement).
-* **Pause drains:** no further line is read, queued motion (up to the
-  lookahead window, about 2 s, plus the horizon) runs to its end at rest,
+* **Pause drains:** no further line is read, queued motion (bounded as
+  above: a pause is at rest within about `MAX_PLANNED_AHEAD` 2 s + the
+  250 ms horizon + `PENDING_AHEAD` + the move under way; worst 3.0 s over
+  60 pauses on `test-print.gcode`, was 12.2 s) runs to its end at rest,
   heaters keep their targets, motors enabled. Resume reads on from the
   next line: the toolpath is the unpaused one with one extra stop (test:
   same motor positions and E as an unpaused run). Pause during an
   M109/M190 wait pauses at once (nothing queued); resume restarts the wait.
-  No park, retract or Z lift (bean for richer pause behaviour).
+  No park, retract or Z lift (bean for richer pause behaviour). While
+  Pausing, a cancel acts at once (`stop_motion`) and a resume drops the
+  pending pause (the job goes on reading; it never reaches Paused). A
+  truly fast pause (decelerate now, replay the dropped lines) is bean
+  ksk-bx56.
 * **Cancel:** `Machine::stop_motion` (shortest stop along the queued path,
   the rest and its queued actions dropped), then every heater and every
   fan without a heater link off; motors stay enabled and homed, machine
@@ -758,17 +773,21 @@ M109/M190 and while paused.
   cancel, heaters and fans off, machine Ready. Failed on a machine fault
   (including a commit-time cold-extrusion stop): the machine stays
   Faulted (the fault path turned every heater off and halted the
-  devices), not recovered. Exit codes: 0 done, 1 failed, 2 cancelled
+  devices), not recovered. A panic in the runner or in the status
+  callback ends the job Failed, stopped as for a cancel, heaters and fans
+  off. Job files are read as bytes and decoded lossily (odd bytes in
+  comments never refuse a file); a line over 64 KiB ends the job. Exit codes: 0 done, 1 failed, 2 cancelled
   (CLI: 130 when Ctrl-C cancelled).
 * **CLI** `kiseki-cli --config FILE [--sim] print FILE`: a live progress
   line on a TTY (`\r`, every 500 ms machine time; one line per state
   change), plain lines every 10 s otherwise; keys `p`/`r`/`c` on a TTY
-  (cbreak via `stty`); Ctrl-C cancels, a second halts. On real devices the
+  (cbreak via `stty`, restored on every exit: normal, signal, panic);
+  Ctrl-C cancels, a second halts. On real devices the
   CLI exits without releasing the motors (host-loss timeout). With
   `--sim` the job runs in virtual time (a pause there runs the virtual
   clock fast; use `--realtime` to watch). `gcode FILE` is unchanged.
-* Gaps: homing (G28) and a full queue are not interruptible by pause or
-  cancel until they return; the executed view lags at most 25 lines.
+* Gaps: homing (G28) is not interruptible by pause or cancel until it
+  returns (a blocked `queue_move` returns within about one move); the executed view lags at most 25 lines.
 
 ## Clock
 

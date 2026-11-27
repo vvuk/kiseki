@@ -215,6 +215,29 @@ impl ExtrusionGuard for AllowExtrusion {
     }
 }
 
+/// Most planned (uncommitted) motion the lookahead window holds: the
+/// default [`QueueOptions::window_time`]. A pause (which lets queued motion
+/// run out) ends within about this plus the commit horizon, [`PENDING_AHEAD`]
+/// and the move under way. PROPOSED 2 s: deceleration from any configured
+/// speed needs far less, so lookahead quality is unaffected.
+pub const MAX_PLANNED_AHEAD: Duration = Duration::from_secs(2);
+
+/// Most motion (at its shortest possible duration) waiting between the
+/// command thread and the window: `queue_move` blocks beyond it (and beyond
+/// [`QueueOptions::pending`] items). PROPOSED 250 ms (at 100 ms the CAN
+/// toolhead test print fell below the 100 ms device queued-time guarantee;
+/// cause not traced, bean ksk-bx56).
+pub const PENDING_AHEAD: Duration = Duration::from_millis(250);
+
+/// Shortest possible duration of a queued move or dwell, s.
+pub(crate) fn min_duration(m: &MoveSpec) -> f64 {
+    match m.kind {
+        Kind::Move if m.v_max > 0.0 => m.length / m.v_max,
+        Kind::Move => 0.0,
+        Kind::Dwell(d) => d,
+    }
+}
+
 /// Planner and streaming options (part of
 /// [`MachineOptions`](crate::MachineOptions)).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -225,7 +248,8 @@ pub struct QueueOptions {
     pub horizon: Duration,
     /// Lookahead window: at most this many uncommitted moves.
     pub window_moves: usize,
-    /// ... and at most this much planned (uncommitted) motion. PROPOSED 2 s.
+    /// ... and at most this much planned (uncommitted) motion
+    /// ([`MAX_PLANNED_AHEAD`]).
     pub window_time: Duration,
     /// Queued items the command thread may be ahead of the window
     /// (backpressure: `queue_move` blocks beyond).
@@ -262,7 +286,7 @@ impl Default for QueueOptions {
         Self {
             horizon: Duration::from_millis(250),
             window_moves: 1024,
-            window_time: Duration::from_secs(2),
+            window_time: MAX_PLANNED_AHEAD,
             pending: 64,
             gather: Duration::from_millis(20),
             period: Duration::from_millis(1),
@@ -557,6 +581,9 @@ pub(crate) struct Engine {
     stuck_since: Option<Instant>,
     /// A cold-extrusion stop found while committing (reason).
     cold: Option<String>,
+    /// A cold-extrusion fault under way: the toolhead decelerates to rest
+    /// along the path, then the machine faults with this reason.
+    cold_fault: Option<String>,
     /// A requested stop under way (full message), reported after commit.
     req_stop: Option<String>,
     pub stats: MotionStats,
@@ -680,6 +707,7 @@ impl Inner {
         self.engine.idle_until = None;
         self.engine.stuck_since = None;
         self.engine.cold = None;
+        self.engine.cold_fault = None;
         self.engine.req_stop = None;
         self.engine.stats.last_fault = Some(reason.to_string());
         let mut s = q.lock();
@@ -808,6 +836,8 @@ impl Inner {
 
     /// A cold-extrusion stop at commit time is a machine fault (user
     /// decision 2026-11-27): heaters off, devices halted, recover needed.
+    /// Raised once the toolhead has decelerated to rest along the path
+    /// (PROPOSED), not at speed.
     fn cold_fault(reason: &str) -> Lost {
         Lost {
             device: None,
@@ -904,14 +934,22 @@ impl Inner {
         let (flush, quiet) = {
             let mut s = q.lock();
             let mut pulled = false;
+            let planned: f64 = eng.plan.iter().map(|p| p.1.duration()).sum();
+            let mut pulled_time = 0.0;
             loop {
-                if eng.idle_until.is_some_and(|t| now < t) && eng.run.is_none() {
+                if eng.idle_until.is_some_and(|t| now < t) && eng.run.is_none()
+                    || eng.cold_fault.is_some()
+                {
                     break;
                 }
                 eng.idle_until = None;
-                let planned: f64 = eng.plan.iter().map(|p| p.1.duration()).sum();
+                // The plan is stale for items pulled in this pass: count
+                // them at their shortest possible duration until replanned.
+                // At least two moves are always taken: the front one is not
+                // committed as the last (planned to rest) while more waits.
                 if eng.window.len() >= self.opts.queue.window_moves
-                    || planned >= self.opts.queue.window_time.as_secs_f64()
+                    || (eng.window.len() >= 2
+                        && planned + pulled_time >= self.opts.queue.window_time.as_secs_f64())
                 {
                     break;
                 }
@@ -921,6 +959,7 @@ impl Inner {
                 pulled = true;
                 match it {
                     Item::Move(spec) => {
+                        pulled_time += min_duration(&spec);
                         if eng.run.is_none()
                             && eng.window.is_empty()
                             && let Kind::Dwell(d) = spec.kind
@@ -987,7 +1026,10 @@ impl Inner {
         }
         self.commit(eng)?;
         if let Some(r) = eng.cold.take() {
-            return Err(Self::cold_fault(&r));
+            // Nothing more runs: drop what is pending and pull no more.
+            eprintln!("machine: cold extrusion while printing: {r}; decelerating, then faulting");
+            q.lock().pending.clear();
+            eng.cold_fault = Some(r);
         }
         if let Some(m) = eng.req_stop.take() {
             self.queue_stop(q, eng, m);
@@ -1006,6 +1048,9 @@ impl Inner {
         self.service(&skip)?;
         if self.run_done(eng)? {
             eng.run = None;
+            if let Some(r) = eng.cold_fault.take() {
+                return Err(Self::cold_fault(&r));
+            }
             if eng.window.is_empty() {
                 self.set_idle(q, eng);
                 return Ok(None);
@@ -1361,9 +1406,11 @@ impl Inner {
                 && run.last_spec.is_some()
                 && let Err(r) = self.commit_guard(&spec)
             {
-                // A machine fault (raised in `step`).
+                // Bring the toolhead to rest along the queued path; the
+                // machine faults once it is at rest (`step`).
+                self.stop_window(eng);
                 eng.cold = Some(r);
-                break;
+                continue;
             }
             if eng.dirty {
                 self.replan(eng);

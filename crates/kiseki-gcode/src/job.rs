@@ -23,13 +23,20 @@
 //! to its end at rest (the lookahead plans that stop as a normal stop at a
 //! move boundary), heaters keep their targets. Resume reads on from the
 //! next line, so the toolpath is exactly the unpaused one with one extra
-//! stop. Cancel stops at once and cleanly ([`Machine::stop_motion`]: the
+//! stop. The queue holds at most about
+//! [`kiseki_machine::MAX_PLANNED_AHEAD`] (2 s) of motion ahead, so a pause
+//! ends within about that plus the commit horizon, the pending motion
+//! ([`kiseki_machine::PENDING_AHEAD`]) and the move under way. A cancel
+//! while pausing acts at once; a resume while pausing drops the pending
+//! pause (the job goes on reading without stopping).
+//!
+//! Cancel stops at once and cleanly ([`Machine::stop_motion`]: the
 //! shortest stop along the queued path), then turns every heater and fan
 //! off; the motors stay enabled and homed (the machine stays Ready).
 
 use crate::{Command, GcodeError, Interpreter, UnknownPolicy, parse_line};
 use kiseki_machine::{Machine, MachineError, QueueHealth, State, TempWait};
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -226,7 +233,8 @@ impl JobHandle {
         self.flags.resume.store(false, Ordering::SeqCst);
         self.flags.pause.store(true, Ordering::SeqCst);
     }
-    /// Request a resume (ignored unless paused or pausing).
+    /// Request a resume (ignored unless paused or pausing; while pausing it
+    /// drops the pending pause).
     pub fn resume(&self) {
         self.flags.pause.store(false, Ordering::SeqCst);
         self.flags.resume.store(true, Ordering::SeqCst);
@@ -306,9 +314,18 @@ impl Job {
     pub fn open(path: impl AsRef<std::path::Path>, opts: JobOptions) -> std::io::Result<Self> {
         let path = path.as_ref();
         let bytes = std::fs::metadata(path)?.len();
-        let lines = std::io::BufReader::new(std::fs::File::open(path)?)
-            .lines()
-            .try_fold(0usize, |n, l| l.map(|_| n + 1))?;
+        let mut lines = 0usize;
+        let mut last = b'\n';
+        for b in std::io::BufReader::new(std::fs::File::open(path)?).bytes() {
+            let b = b?;
+            if b == b'\n' {
+                lines += 1;
+            }
+            last = b;
+        }
+        if last != b'\n' {
+            lines += 1;
+        }
         let f = std::fs::File::open(path)?;
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
@@ -386,6 +403,8 @@ impl Job {
     ///   motion cleanly as a cancel does, heaters and fans off, machine
     ///   Ready; a machine fault leaves it Faulted (the fault path turned
     ///   every heater off and halted the devices), not recovered.
+    /// - A panic in the runner or in `on_status` ends the job Failed, with
+    ///   motion stopped and heaters and fans off as for an error.
     pub fn run(mut self, m: &Machine, mut on_status: impl FnMut(&JobStatus)) -> JobReport {
         let mut r = Runner {
             m,
@@ -406,7 +425,13 @@ impl Job {
             waiting: None,
             output: Vec::new(),
         };
-        let end = r.main(&mut self.input, &mut on_status);
+        let input = &mut self.input;
+        let end = match catch(|| r.main(input, &mut on_status)) {
+            Ok(f) => f,
+            // The runner or the callback panicked: stop like a failure
+            // (heaters and fans off below).
+            Err(p) => r.fail(format!("job {p}")),
+        };
         let state = match end {
             Flow::Go => {
                 r.done_set(r.read);
@@ -419,7 +444,8 @@ impl Job {
             r.all_off();
         }
         r.set_state(state);
-        r.refresh(&mut on_status, true);
+        // A panicking callback cannot undo the stop above.
+        let _ = catch(|| r.refresh(&mut on_status, true));
         JobReport {
             status: self.handle.status(),
             output: r.output,
@@ -458,18 +484,20 @@ impl Runner<'_> {
         }
         self.set_state(JobState::Running);
         self.refresh(cb, true);
-        let mut buf = String::new();
+        let mut raw = Vec::new();
         loop {
             match self.check(cb) {
                 Flow::Go => {}
                 f => return f,
             }
-            buf.clear();
-            let n = match input.read_line(&mut buf) {
+            raw.clear();
+            // Bytes, decoded lossily: comments often carry odd bytes.
+            let n = match read_line_bytes(&mut **input, &mut raw) {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) => return self.fail(m_err_io(e)),
             };
+            let buf = String::from_utf8_lossy(&raw);
             self.read.bytes += n as u64;
             self.read.lines += 1;
             let line_no = self.read.lines;
@@ -612,10 +640,34 @@ impl Runner<'_> {
         if self.flags().pause.swap(false, Ordering::SeqCst) {
             self.set_state(JobState::Pausing);
             self.refresh(cb, true);
-            let p0 = self.m.clock().now();
-            // Drain: the queued motion runs to its end at rest.
+            let clk = self.m.clock().clone();
+            let p0 = clk.now();
+            // Drain: the queued motion (bounded by the queue's
+            // `MAX_PLANNED_AHEAD`) runs to its end at rest. Cancel acts at
+            // once; resume drops the pending pause and goes on reading.
+            loop {
+                if self.flags().cancel.load(Ordering::SeqCst) {
+                    self.paused += clk.elapsed(p0);
+                    return self.cancel(cb);
+                }
+                if self.flags().resume.swap(false, Ordering::SeqCst) {
+                    self.paused += clk.elapsed(p0);
+                    self.set_state(JobState::Running);
+                    self.refresh(cb, true);
+                    return Flow::Go;
+                }
+                if let State::Faulted(r) = self.m.state() {
+                    return Flow::Fail(format!("machine faulted while pausing: {r}"));
+                }
+                if self.m.queue_health().idle {
+                    break;
+                }
+                self.refresh(cb, false);
+                clk.sleep(POLL);
+            }
+            // Idle: collect a queue stop or fault, if any.
             let r = self.m.wait_idle();
-            self.paused += self.m.clock().elapsed(p0);
+            self.paused += clk.elapsed(p0);
             if let Err(e) = r {
                 return self.fail(e.to_string());
             }
@@ -787,6 +839,43 @@ impl Runner<'_> {
             g.clone()
         };
         cb(&snap);
+    }
+}
+
+/// Longest line read, bytes: a longer one ends the job (bounds memory on
+/// a malformed file). PROPOSED 64 KiB.
+const MAX_LINE: usize = 64 * 1024;
+
+/// Read one line (with its newline) as bytes; 0 at the end.
+fn read_line_bytes(input: &mut dyn BufRead, out: &mut Vec<u8>) -> std::io::Result<usize> {
+    let n = input.take(MAX_LINE as u64 + 1).read_until(b'\n', out)?;
+    if n > MAX_LINE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("a line is longer than {MAX_LINE} bytes"),
+        ));
+    }
+    Ok(n)
+}
+
+/// Run `f`; a panic becomes `Err(message)`. The unwinding of a virtual
+/// world that ends continues.
+fn catch<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(r) => Ok(r),
+        Err(p) => {
+            let clock = kiseki_time::current();
+            if p.is::<kiseki_time::WorldShutdown>() || clock.world().is_some_and(|w| w.ending()) {
+                resume_unwind(p);
+            }
+            let msg = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".into());
+            Err(format!("panicked: {msg}"))
+        }
     }
 }
 

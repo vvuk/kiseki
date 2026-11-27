@@ -246,11 +246,12 @@ pub fn main(args: &[String]) -> Res {
         }
         (None, l)
     };
-    // SIGINT / SIGTERM: stop whatever runs (an operation, homing included,
-    // returns promptly and every device is halted), release every motor
-    // and exit with 130. Installed before bring-up: a signal during
-    // bring-up lets it finish (or fail, which releases what it touched),
-    // then the machine is shut down. A second signal exits at once.
+    // SIGINT / SIGTERM (user decision 2026-11-27): inside a print job the
+    // first one cancels the job cleanly; otherwise halt every device,
+    // heaters off, motors kept enabled, exit 130. Installed before
+    // bring-up: a signal during bring-up lets it finish (or fail, which
+    // releases what it touched), then halts. A second signal exits at
+    // once. Every exit restores the terminal.
     // SIGKILL cannot be caught: on USB the port close stops motion at once
     // and the devices' host-loss timeout releases the drivers; on CAN, pty
     // or the simulator queued segments run to their end first.
@@ -276,7 +277,7 @@ pub fn main(args: &[String]) -> Res {
             if signalled.swap(true, std::sync::atomic::Ordering::SeqCst) || virtual_time {
                 // A virtual-time printer has nothing physical to stop (and
                 // this thread is not part of its world).
-                std::process::exit(130);
+                exit(130);
             }
             let m = slot.lock().ok().and_then(|g| g.clone());
             let Some(m) = m else {
@@ -288,7 +289,7 @@ pub fn main(args: &[String]) -> Res {
             eprintln!("signal: halting every device, heaters off, motors kept enabled");
             m.halt("signal");
             eprintln!("machine {}", m.state());
-            std::process::exit(130);
+            exit(130);
         })?;
     }
     // Relay threads ask for real-time priority on real devices (config
@@ -331,9 +332,11 @@ pub fn main(args: &[String]) -> Res {
         *g = Some(m.clone());
     }
     if signalled.load(std::sync::atomic::Ordering::SeqCst) {
-        let r = m.shutdown();
-        eprintln!("machine {} ({r:?})", m.state());
-        std::process::exit(130);
+        // As any signal (decision 2026-11-27): halt, heaters off, motors
+        // as they are (normally not enabled yet at this point).
+        m.halt("signal");
+        eprintln!("machine {}", m.state());
+        exit(130);
     }
     eprintln!("machine {}", m.state());
     let mut exit_code = 0;
@@ -396,7 +399,7 @@ pub fn main(args: &[String]) -> Res {
     }
     if signalled.load(std::sync::atomic::Ordering::SeqCst) {
         // The handler shuts down and exits too; either way the code is 130.
-        std::process::exit(130);
+        exit(130);
     }
     if let Ok(mut g) = slot.lock() {
         *g = None;
@@ -406,17 +409,36 @@ pub fn main(args: &[String]) -> Res {
         s.stop();
     }
     if signalled.load(std::sync::atomic::Ordering::SeqCst) {
-        std::process::exit(130);
+        exit(130);
     }
     if r.is_ok() && exit_code != 0 {
-        std::process::exit(exit_code);
+        exit(exit_code);
     }
     r
 }
 
+/// The terminal settings to restore (`stty -g`) while [`Cbreak`] holds it.
+static SAVED_TTY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Restore the terminal (echo, cooked mode) if cbreak mode is on: on every
+/// exit path (drop, signal exits, panics).
+fn restore_tty() {
+    let saved = SAVED_TTY.lock().ok().and_then(|mut g| g.take());
+    if let (Some(s), Ok(t)) = (saved, std::fs::File::open("/dev/tty")) {
+        let _ = std::process::Command::new("stty").arg(s).stdin(t).status();
+    }
+}
+
+/// `std::process::exit` after restoring the terminal (exit runs no
+/// destructors).
+fn exit(code: i32) -> ! {
+    restore_tty();
+    std::process::exit(code)
+}
+
 /// Terminal in cbreak mode (keys without Enter, no echo; Ctrl-C still
-/// signals) while alive.
-struct Cbreak(Option<String>);
+/// signals) while alive; also restored on signal exits and panics.
+struct Cbreak;
 
 impl Cbreak {
     fn new() -> Self {
@@ -430,21 +452,27 @@ impl Cbreak {
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         });
+        if let Ok(mut g) = SAVED_TTY.lock() {
+            *g = saved;
+        }
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore_tty();
+            prev(info);
+        }));
         if let Some(t) = tty() {
             let _ = std::process::Command::new("stty")
                 .args(["-icanon", "-echo", "min", "1"])
                 .stdin(t)
                 .status();
         }
-        Self(saved)
+        Self
     }
 }
 
 impl Drop for Cbreak {
     fn drop(&mut self) {
-        if let (Some(s), Ok(t)) = (&self.0, std::fs::File::open("/dev/tty")) {
-            let _ = std::process::Command::new("stty").arg(s).stdin(t).status();
-        }
+        restore_tty();
     }
 }
 

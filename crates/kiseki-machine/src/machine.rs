@@ -517,7 +517,8 @@ pub(crate) struct Inner {
     pub seq: u8,
     pub last_sample: Vec<Instant>,
     pub clock_samples: u64,
-    /// Set by [`Machine::abort`]: operations in progress stop (fault path).
+    /// Set by [`Machine::abort`]: operations in progress stop (motion: the
+    /// fault path; a heat wait: heaters off, no fault).
     pub abort: Arc<AtomicBool>,
     /// Measured host time per segment request, for the start lead.
     pub req_cost: Duration,
@@ -1535,6 +1536,21 @@ impl Machine {
                 if s.pending.len() >= cap {
                     return None;
                 }
+                // Time backpressure: keep the motion queued ahead of the
+                // devices bounded (pause latency), see `PENDING_AHEAD`.
+                let waiting: f64 = s
+                    .pending
+                    .iter()
+                    .map(|i| match i {
+                        Item::Move(m) => crate::queue::min_duration(m),
+                        Item::Action(..) => 0.0,
+                    })
+                    .sum();
+                // Two items always fit: a long move must not be committed
+                // as the last one (planned to rest) while the next waits.
+                if s.pending.len() >= 2 && waiting >= crate::queue::PENDING_AHEAD.as_secs_f64() {
+                    return None;
+                }
                 let it = item.take()?;
                 if let Item::Move(mut m) = it {
                     m.v_junction = crate::queue::junction_for(s.last.as_ref(), &m, &cornering);
@@ -1701,9 +1717,12 @@ impl Machine {
     }
 
     /// Stop whatever operation is running (from another thread, e.g. a
-    /// signal handler): its wait loop returns promptly, the machine faults
-    /// (every device halted) and homing is lost. This includes homing at
-    /// any stage (a triggered approach is stopped and disarmed at once).
+    /// signal handler): its wait loop returns promptly. Motion, homing and
+    /// probing (a triggered approach is stopped and disarmed at once) fault
+    /// the machine (every device halted, homing lost). A heat wait
+    /// (M109/M190, [`Machine::wait_temperature`]) does not fault: the wait
+    /// ends, every heater target goes to 0 and the machine stays Ready
+    /// (user decision 2026-11-27).
     /// Without an operation running it has no effect: the flag is cleared
     /// when the next operation starts. Follow with [`Machine::shutdown`] to
     /// release the motors.
@@ -3337,7 +3356,8 @@ impl Machine {
 
     /// Wait until `heater` is within `w.tolerance` of its target for
     /// `w.window` (heating or cooling). Errors on a machine fault, an
-    /// abort (which faults the machine: every heater off), a target of 0
+    /// abort (no fault: every heater target set to 0, the machine stays
+    /// Ready; user decision 2026-11-27), a target of 0
     /// or the timeout (that heater turned off). Returns the
     /// seconds waited. Does not hold the machine: the background service
     /// keeps controlling meanwhile.

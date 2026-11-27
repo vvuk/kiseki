@@ -185,9 +185,12 @@ fn hotend_target_off_stops_queued_extrusion_cleanly() {
         .unwrap()
     };
     let t0 = clk.now();
-    // Queued at once (the window takes the pieces); M400 gets the stop.
-    lines(&m, &mut it, &["G1 E120 F60"]);
-    let r = m.wait_idle();
+    // The pieces are queued as the window takes them (about 2 s ahead):
+    // the fault reaches the queueing call or the wait after it.
+    let r = it
+        .run_line(&m, "G1 E120 F60", 1)
+        .map_err(|e| e.to_string())
+        .and_then(|_| m.wait_idle().map_err(|e| e.to_string()));
     h.join().unwrap();
     let off = off_at.lock().unwrap().unwrap();
     println!("{r:?} after {:?}", clk.elapsed(t0));
@@ -224,9 +227,10 @@ impl ExtrusionGuard for Flag {
     }
 }
 
-/// S1: the guard closing mid-print at speed: a machine fault (user
-/// decision 2026-11-27), motion halted well before the end of the queued
-/// path; after recover and homing printing can go on.
+/// S1: the guard closing mid-print at speed: the toolhead decelerates to
+/// rest along the path, then the machine faults (user decision 2026-11-27;
+/// deceleration first PROPOSED), well before the end of the queued path;
+/// after recover and homing printing can go on.
 #[test]
 fn guard_closing_at_speed_decelerates_to_rest() {
     let (m, sim) = up(15);
@@ -254,13 +258,48 @@ fn guard_closing_at_speed_decelerates_to_rest() {
         })
         .unwrap()
     };
-    // The interpreter waits for the queue at the end of its input.
-    let r = it.run(&m, prog.as_bytes(), |_| {});
+    // The interpreter waits for the queue at the end of its input; here it
+    // runs on its own thread while this one samples the toolhead.
+    let runner = {
+        let m = m.clone();
+        clk.spawn("printer", move || {
+            let r = it
+                .run(&m, prog.as_bytes(), |_| {})
+                .map_err(|e| e.to_string());
+            (r, it)
+        })
+        .unwrap()
+    };
+    let dt = 0.002;
+    let mut samples = vec![sim.toolhead()];
+    while !matches!(m.state(), State::Faulted(_)) {
+        clk.sleep(Duration::from_secs_f64(dt));
+        samples.push(sim.toolhead());
+    }
+    let (r, mut it) = runner.join().unwrap();
     h.join().unwrap();
+    // Decelerated to rest along the path before the fault: the last
+    // sampled speed while moving is far below the 100 mm/s print speed.
+    let speeds: Vec<f64> = samples
+        .windows(2)
+        .map(|w| ((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])) / dt)
+        .collect();
+    let last = speeds.iter().rev().find(|v| **v > 1e-6).copied().unwrap();
+    let top = speeds.iter().copied().fold(0.0, f64::max);
+    println!("top speed {top:.1} mm/s, last moving speed {last:.1} mm/s");
+    assert!(top > 80.0, "top {top}");
+    assert!(last < 20.0, "halted at {last} mm/s");
+    assert!(speeds.last().unwrap().abs() < 1e-9, "moving at the fault");
     let t = closed_at.lock().unwrap().unwrap();
     println!("{r:?} after {:?}", clk.elapsed(t));
     let msg = r.unwrap_err().to_string();
-    assert!(msg.contains("cold extrusion"), "{msg}");
+    // The queueing side is about 2 s ahead: the next line is refused at
+    // queue time or the commit-time fault reaches the interpreter first;
+    // either way the machine faults (commit time) once at rest.
+    assert!(
+        msg.contains("cold extrusion") || msg.contains("extrusion refused"),
+        "{msg}"
+    );
     // Stopped well before the end of the queued path (about 30 s of it).
     assert!(m.clock().elapsed(t) < Duration::from_secs(2));
     assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());

@@ -325,3 +325,179 @@ fn cold_extrusion_mid_print_fails_the_job() {
     assert!(m.temperatures().iter().all(|h| h.target == 0.0));
     down(m, sim);
 }
+
+/// The repository's slicer-style test print (8 layers: perimeters of short
+/// chords, long infill lines, about 7 min of machine time).
+fn test_print_job() -> Job {
+    Job::open(
+        root().join("printers/test-print.gcode"),
+        JobOptions {
+            status_interval: Duration::from_millis(50),
+            ..JobOptions::default()
+        },
+    )
+    .unwrap()
+}
+
+/// Pause latency: the queue holds about `MAX_PLANNED_AHEAD` of motion
+/// ahead (plus the commit horizon, `PENDING_AHEAD` and the move under
+/// way), so a pause asked anywhere in the test print is at rest within
+/// that bound. Pauses at 60 points, resumes at once; the print ends Done.
+#[test]
+fn pause_completes_within_the_queue_bound_on_the_test_print() {
+    let cfg = config();
+    let (m, sim) = up(&cfg, 13);
+    let j = test_print_job();
+    let total = j.handle().status().total_lines.unwrap();
+    let h = j.handle();
+    let mut next = 1;
+    let mut asked_at: Option<Duration> = None;
+    let mut worst = Duration::ZERO;
+    let mut pauses = 0;
+    let r = j.run(&m, |s: &JobStatus| match s.state {
+        JobState::Running if asked_at.is_none() && s.read.lines > next * total / 61 => {
+            next += 1;
+            asked_at = Some(s.elapsed);
+            h.pause();
+        }
+        JobState::Paused => {
+            if let Some(t) = asked_at.take() {
+                worst = worst.max(s.elapsed - t);
+                pauses += 1;
+                h.resume();
+            }
+        }
+        _ => {}
+    });
+    let bound = kiseki_machine::MAX_PLANNED_AHEAD
+        + m.queue_options().horizon
+        + kiseki_machine::PENDING_AHEAD
+        + Duration::from_secs(1);
+    println!(
+        "{} pauses, worst pause latency {worst:?} (bound {bound:?}), print {:?} (paused {:?})",
+        pauses, r.status.elapsed, r.status.paused
+    );
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    assert!(pauses >= 55, "{pauses}");
+    assert!(worst <= bound, "worst pause latency {worst:?} > {bound:?}");
+    down(m, sim);
+}
+
+/// A cancel while a pause runs out acts at once (no wait for the drain).
+#[test]
+fn cancel_while_pausing_takes_effect_at_once() {
+    let cfg = config();
+    let (m, sim) = up(&cfg, 14);
+    let text = program();
+    let half = text.lines().count() / 2;
+    let j = job(&text);
+    let h = j.handle();
+    let mut pausing_at: Option<Duration> = None;
+    let r = j.run(&m, |s: &JobStatus| {
+        if pausing_at.is_none() && s.state == JobState::Running && s.read.lines > half {
+            h.pause();
+        }
+        if s.state == JobState::Pausing && pausing_at.is_none() {
+            assert!(!s.queue.idle, "nothing to drain: the test proves nothing");
+            pausing_at = Some(s.elapsed);
+            h.cancel();
+        }
+        assert_ne!(s.state, JobState::Paused, "the cancel waited for the drain");
+    });
+    let t = pausing_at.unwrap();
+    println!("cancelled {:?} after the pause began", r.status.elapsed - t);
+    assert_eq!(r.status.state, JobState::Cancelled, "{:?}", r.output);
+    assert!(r.status.elapsed - t < Duration::from_millis(600));
+    assert_eq!(m.state(), State::Ready);
+    all_off(&m);
+    motors(&m, &sim);
+    down(m, sim);
+}
+
+/// A resume while a pause runs out drops the pending pause: the job never
+/// reaches Paused and ends Done without a second resume, where the
+/// unpaused run ends.
+#[test]
+fn resume_while_pausing_drops_the_pause() {
+    let (plain, want) = run_plain(7);
+    let cfg = config();
+    let (m, sim) = up(&cfg, 7);
+    let text = program();
+    let half = text.lines().count() / 2;
+    let j = job(&text);
+    let h = j.handle();
+    let (mut asked, mut pausing) = (false, false);
+    let r = j.run(&m, |s: &JobStatus| {
+        if !asked && s.state == JobState::Running && s.read.lines > half {
+            asked = true;
+            h.pause();
+        }
+        if s.state == JobState::Pausing && !pausing {
+            pausing = true;
+            h.resume();
+        }
+        assert_ne!(s.state, JobState::Paused);
+    });
+    assert!(pausing);
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    assert_eq!(motors(&m, &sim), want);
+    assert_eq!(r.interpreter.e, plain.interpreter.e);
+    down(m, sim);
+}
+
+/// A panic in the status callback (user code on a daemon's thread) ends
+/// the job Failed with motion stopped and every heater and fan off; the
+/// machine stays Ready.
+#[test]
+fn a_panicking_status_callback_fails_the_job_safely() {
+    let cfg = config();
+    let (m, sim) = up(&cfg, 15);
+    let text = program();
+    let half = text.lines().count() / 2;
+    let r = job(&text).run(&m, |s: &JobStatus| {
+        if s.read.lines > half {
+            panic!("callback bug");
+        }
+    });
+    let JobState::Failed(why) = &r.status.state else {
+        panic!("{}", r.status.state)
+    };
+    assert!(why.contains("callback bug"), "{why}");
+    assert_eq!(m.state(), State::Ready);
+    assert!(m.queue_health().idle, "{:?}", m.queue_health());
+    all_off(&m);
+    motors(&m, &sim);
+    // At rest where the queued view says.
+    let p = sim.toolhead();
+    let q = m.queued_pose().unwrap();
+    for i in 0..3 {
+        assert!((p[i] - q[i]).abs() < 0.01, "{p:?} {q:?}");
+    }
+    down(m, sim);
+}
+
+/// A file with bytes that are not UTF-8 (in a comment) prints: lines are
+/// decoded lossily, never refused.
+#[test]
+fn a_file_with_non_utf8_bytes_prints() {
+    let cfg = config();
+    let (m, sim) = up(&cfg, 16);
+    let dir = std::env::temp_dir().join(format!("kiseki-job-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("latin1.gcode");
+    let mut bytes = b"G28\n; caf\xe9 by \xff\xfe slicer\nG1 X50 Y50 F6000\n".to_vec();
+    bytes.extend_from_slice(b"G1 X60 Y60 F6000");
+    std::fs::write(&path, &bytes).unwrap();
+    let j = Job::open(&path, JobOptions::default()).unwrap();
+    assert_eq!(j.handle().status().total_lines, Some(4));
+    let r = j.run(&m, |_| {});
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    assert_eq!(r.status.done.lines, 4);
+    let p = sim.toolhead();
+    assert!(
+        (p[0] - 60.0).abs() < 0.01 && (p[1] - 60.0).abs() < 0.01,
+        "{p:?}"
+    );
+    down(m, sim);
+}
