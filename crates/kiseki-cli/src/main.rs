@@ -613,7 +613,13 @@ fn board_check(file: &str) -> Res {
                         x
                     })
                     .collect();
-                println!("  inputs ({}) {}: {}", l.name, t.len(), t.join(", "));
+                println!(
+                    "  link {}: device build hash {:016x}, inputs {}: {}",
+                    l.name,
+                    d.build_hash(),
+                    t.len(),
+                    t.join(", ")
+                );
             }
             Ok(())
         }

@@ -177,7 +177,7 @@ A `kiseki-board` crate (std; used from `build.rs`, not linked into firmware) rea
    board-derived device (`SimResources::from_board`) follows the same rule
    (0 pins). Input index (trigger
    conditions): the device's **input table** (below). Code and tests:
-   `fw/kiseki-fw-support/src/gen.rs`, `crates/kiseki-board/src/inputs.rs`.
+   `fw/kiseki-fw-support/src/tables.rs`, `crates/kiseki-board/src/inputs.rs`.
 
 ## Pulls and the input table
 
@@ -190,7 +190,9 @@ PROPOSED.
   that the firmware applies when the pin is used as an input; the board
   file gives the default and the printer config can override it per use
   (`endstop "main:Z-PROBE.2" trigger="low" pull="up"`). Both take `none`,
-  `up`, `down`; an MCU pull against the external one is refused. The old
+  `up`, `down`; in a board file an MCU pull against the external one is
+  refused (the file would contradict itself); in the printer config it is
+  allowed with a warning (see config.md). The old
   `pull="up-external"` spelling is refused with a pointer to
   `external-pull=`.
 * Defaults recorded in the shipped files: SKR `PWR-DET` and `Z-PROBE.2`
@@ -209,12 +211,21 @@ PROPOSED.
   link (`reserved_pins`: SWD, the chosen link, buses, steppers, heaters,
   fans, LEDs, outputs, on-board devices) and not already listed (aliases
   appear once). At most 32 (the width of the `kiseki/input/levels` masks).
-  The board hash plus the link reported in identify guard it. A raw pin
+  Guard: the device reports a **device build hash** in identify
+  (`DeviceInfo::board_hash` = SHA-256 over the board hash and the chosen
+  link's name, `Device::build_hash`; `kiseki-cli board check` prints it per
+  link), and bring-up compares it with the one computed from the config.
+  The exact link name is covered, not only its kind (two links of one kind
+  have different tables). **Any board-file change, or another link, means
+  reflashing the device.** A raw pin
   (`@PC14`) names the slot with that MCU pin; MCU pins the board file does
   not break out have no slot (no chip database yet; add them with a board
   file `based-on` the vendor one). A slot whose pin is a build-time spare
-  output pin (`KISEKI_SPARE_PINS`) keeps its index but is unavailable, so
-  indices never depend on that unhashed build option. SKR with USB: 23
+  output pin (`KISEKI_SPARE_PINS`) or the build-time status LED pin
+  (`KISEKI_STATUS_PIN`, boards without an `led`; an `led` is a resource and
+  so never in the table) keeps its index but is unavailable
+  (`kiseki/input/cfg` answers `Unavailable`, bring-up fails with that), so
+  indices never depend on those unhashed build options. SKR with USB: 23
   slots (6 inputs, EXP1 x7, TFT x2, Z-PROBE x2, SPI1 NSS, IO x5); EBB36
   with CAN: 7 slots (3 inputs, Probe x2, I2C x2).
 * **Run time.** Every slot boots released: input, MCU pull off. The host

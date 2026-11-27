@@ -37,6 +37,22 @@ pub struct InputSlot {
 }
 
 impl Device<'_> {
+    /// The hash a firmware image built for this device reports in
+    /// `identify` (`DeviceInfo::board_hash`): the board hash and the name
+    /// of the chosen link. The input table (and other indices) depend on
+    /// both, so a board-file change or another link means reflashing.
+    pub fn build_hash(&self) -> u64 {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"kiseki-device-hash-v1\n");
+        h.update(self.board.hash().to_be_bytes());
+        h.update(self.link.name.as_bytes());
+        let d = h.finalize();
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&d[..8]);
+        u64::from_be_bytes(b)
+    }
+
     /// The input table for this device (see the module docs).
     pub fn input_table(&self) -> Vec<InputSlot> {
         let mut v: Vec<InputSlot> = Vec::new();

@@ -439,6 +439,14 @@ pub struct EndstopConfig {
     pub min_duration_us: f64,
 }
 
+impl EndstopConfig {
+    /// Nothing pulls the line: no resistor on the board and no MCU pull.
+    /// An open switch or open-collector probe then floats (reads anything).
+    pub fn floating(&self) -> bool {
+        self.pull == Pull::None && self.external_pull == Pull::None
+    }
+}
+
 /// A stepper motor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepperConfig {
@@ -1149,15 +1157,37 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 let roles: Vec<&str> = kin
                     .map(|k| Role::of(k.kind).iter().map(|r| r.name()).collect())
                     .unwrap_or_default();
-                e.at(
-                    &s.origin,
-                    format!("stepper `{}` drives no role", s.name),
-                    Some(format!(
-                        "name it in `kinematics` under one of {}, e.g. `{} \"{}\"`",
+                // Suggest a role nobody drives yet, if there is one.
+                let missing: Vec<&str> = roles
+                    .iter()
+                    .copied()
+                    .filter(|r| {
+                        !raw_roles
+                            .iter()
+                            .any(|x| x.role == *r && !x.steppers.is_empty())
+                    })
+                    .collect();
+                let hint = if missing.is_empty() {
+                    format!(
+                        "name it in `kinematics` under one of {}, e.g. `{} \"{}\"` (several steppers per role are fine)",
                         roles.join(", "),
                         roles.first().copied().unwrap_or("x"),
                         s.name
-                    )),
+                    )
+                } else {
+                    format!(
+                        "role{} {} {} no stepper yet: e.g. `{} \"{}\"` in `kinematics`",
+                        if missing.len() > 1 { "s" } else { "" },
+                        missing.join(", "),
+                        if missing.len() > 1 { "have" } else { "has" },
+                        missing[0],
+                        s.name
+                    )
+                };
+                e.at(
+                    &s.origin,
+                    format!("stepper `{}` drives no role", s.name),
+                    Some(hint),
                 );
             }
             continue;
@@ -1368,16 +1398,21 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     }
                     let pull = es.pull.unwrap_or(slot.pull);
                     if pull.fights(slot.external_pull) {
-                        e.at(
-                            &es.input.origin,
+                        // Allowed (user: the printer config can override the
+                        // pull), but it only forms a divider: with the
+                        // STM32's ~40 kOhm internal pull against e.g. a 10K
+                        // board pull-up the open line rests at about
+                        // 3.3 V x 40 / (10 + 40) = 2.6 V, still high.
+                        warnings.push(es.input.origin.diag(
                             format!(
-                                "endstop `{}`: MCU pull `{}` works against the board's external pull `{}`",
+                                "endstop `{}`: MCU pull `{}` works against the board's pull-{} resistor: they form a divider (internal pull about 40 kOhm on STM32), so the open line only shifts toward {} and normally still reads as the board's resistor pulls it",
                                 es.input.resource,
                                 pull.as_str(),
-                                slot.external_pull.as_str()
+                                slot.external_pull.as_str(),
+                                if pull == Pull::Down { "GND" } else { "3.3 V" }
                             ),
-                            Some(format!("use `pull=\"none\"` or `pull=\"{}\"`", slot.external_pull.as_str())),
-                        );
+                            Some(format!("usually `pull=\"none\"` or `pull=\"{}\"` is meant", slot.external_pull.as_str())),
+                        ));
                     }
                     if pull == Pull::None && slot.external_pull == Pull::None {
                         warnings.push(es.input.origin.diag(

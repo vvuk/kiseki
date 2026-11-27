@@ -181,8 +181,15 @@ fn sig(s: &kiseki_board::model::Signal) -> Sig {
 }
 
 /// Build the tables for a resolved device. `spare` are board references
-/// (`"IO.1"`, `"EXP1.3"`) to header signal pins that are not used on-board.
-pub fn resources(device: &kiseki_board::Device<'_>, spare: &[&str]) -> Result<Resources, String> {
+/// (`"IO.1"`, `"EXP1.3"`) to header signal pins that are not used on-board;
+/// `status_pin` is the MCU pin of a build-time status LED
+/// (`KISEKI_STATUS_PIN`, boards without `led`). Input slots on either keep
+/// their index but are unavailable.
+pub fn resources(
+    device: &kiseki_board::Device<'_>,
+    spare: &[&str],
+    status_pin: Option<&str>,
+) -> Result<Resources, String> {
     let board = device.board;
     let mut motors = Vec::new();
     let mut pins: Vec<OutPin> = Vec::new();
@@ -286,7 +293,7 @@ pub fn resources(device: &kiseki_board::Device<'_>, spare: &[&str]) -> Result<Re
     {
         let pin = slot.pin.as_str().to_string();
         inputs.push(InPin {
-            available: !pins.iter().any(|p| p.sig.pin == pin),
+            available: !pins.iter().any(|p| p.sig.pin == pin) && status_pin != Some(pin.as_str()),
             name: slot.name,
             pin,
             external_pull: slot.external_pull,
@@ -530,7 +537,7 @@ mod tests {
     fn skr_motors_in_board_order() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
-        let r = resources(&d, &[]).unwrap();
+        let r = resources(&d, &[], None).unwrap();
         let names: Vec<&str> = r.motors.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["X", "Y", "Z", "E"]);
         let x = &r.motors[0];
@@ -550,11 +557,11 @@ mod tests {
     fn skr_has_no_pins_by_default() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
-        let r = resources(&d, &[]).unwrap();
+        let r = resources(&d, &[], None).unwrap();
         // The status LED (PD8) stays with the firmware.
         assert!(r.pins.is_empty());
         assert!(render(&r).contains("pub const PIN_COUNT: usize = 0;"));
-        let r = resources(&d, &["IO.1"]).unwrap();
+        let r = resources(&d, &["IO.1"], None).unwrap();
         // No LED, heater, fan or PS-ON pin is exposed.
         for forbidden in ["PD8", "PC8", "PC9", "PC6", "PC7", "PB15", "PC13"] {
             assert!(r.pins.iter().all(|p| p.sig.pin != forbidden));
@@ -565,7 +572,7 @@ mod tests {
     fn spare_pins_append_and_are_checked() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
-        let r = resources(&d, &["IO.1", "EXP1.3"]).unwrap();
+        let r = resources(&d, &["IO.1", "EXP1.3"], None).unwrap();
         let p: Vec<(&str, &str)> = r
             .pins
             .iter()
@@ -573,19 +580,19 @@ mod tests {
             .collect();
         assert_eq!(p, [("IO.1", "PD5"), ("EXP1.3", "PD6")]);
         // Not header pins, power pins, on-board pins, duplicates.
-        assert!(resources(&d, &["HE0"]).is_err());
-        assert!(resources(&d, &["@PD5"]).is_err());
-        assert!(resources(&d, &["EXP1.1"]).is_err());
-        assert!(resources(&d, &["SPI1.4"]).is_err()); // PA5, SPI1 bus
-        assert!(resources(&d, &["IO.1", "IO.1"]).is_err());
-        assert!(resources(&d, &["NOPE.1"]).is_err());
+        assert!(resources(&d, &["HE0"], None).is_err());
+        assert!(resources(&d, &["@PD5"], None).is_err());
+        assert!(resources(&d, &["EXP1.1"], None).is_err());
+        assert!(resources(&d, &["SPI1.4"], None).is_err()); // PA5, SPI1 bus
+        assert!(resources(&d, &["IO.1", "IO.1"], None).is_err());
+        assert!(resources(&d, &["NOPE.1"], None).is_err());
     }
 
     #[test]
     fn skr_heaters_and_fans_held_inactive() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
-        let r = resources(&d, &[]).unwrap();
+        let r = resources(&d, &[], None).unwrap();
         let held: Vec<&str> = r.held.iter().map(|p| p.sig.pin.as_str()).collect();
         // Every heater and fan in the board file is held.
         for res in &b.resources {
@@ -614,7 +621,7 @@ mod tests {
     fn skr_inputs_in_board_order() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
-        let r = resources(&d, &[]).unwrap();
+        let r = resources(&d, &[], None).unwrap();
         let v: Vec<(&str, &str)> = r
             .inputs
             .iter()
@@ -642,11 +649,24 @@ mod tests {
     }
 
     #[test]
+    fn status_pin_keeps_its_input_index_unavailable() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let plain = resources(&d, &[], None).unwrap();
+        // IO.1 is PD5: as a build-time status pin it cannot also be an input.
+        let st = resources(&d, &[], Some("PD5")).unwrap();
+        assert_eq!(plain.inputs.len(), st.inputs.len());
+        let i = st.inputs.iter().position(|p| p.pin == "PD5").unwrap();
+        assert!(!st.inputs[i].available && plain.inputs[i].available);
+        assert_eq!(st.inputs.iter().filter(|p| !p.available).count(), 1);
+    }
+
+    #[test]
     fn spare_output_pin_keeps_its_input_index_unavailable() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
-        let plain = resources(&d, &[]).unwrap();
-        let spare = resources(&d, &["IO.1"]).unwrap();
+        let plain = resources(&d, &[], None).unwrap();
+        let spare = resources(&d, &["IO.1"], None).unwrap();
         assert_eq!(plain.inputs.len(), spare.inputs.len());
         let i = spare.inputs.iter().position(|p| p.name == "IO.1").unwrap();
         assert!(!spare.inputs[i].available && plain.inputs[i].available);
@@ -678,7 +698,7 @@ mod tests {
     fn render_mentions_every_pin() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
-        let r = resources(&d, &["IO.1"]).unwrap();
+        let r = resources(&d, &["IO.1"], None).unwrap();
         let s = render(&r);
         assert!(s.contains("pub const MOTOR_COUNT: usize = 4;"));
         assert!(s.contains("[\"X\", \"Y\", \"Z\", \"E\"]"));
@@ -697,7 +717,7 @@ mod tests {
     fn skr_driver_bus() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
-        let r = resources(&d, &[]).unwrap();
+        let r = resources(&d, &[], None).unwrap();
         assert_eq!(
             r.driver_bus,
             Some(DriverBus {

@@ -171,8 +171,18 @@ impl Inner {
         {
             return Err(self.homing_err(axis, format!("Z homes at X{x} Y{y}: home X and Y first")));
         }
-        if cfg.axis(axis).endstop.is_none() {
+        let Some(es) = cfg.axis(axis).endstop.clone() else {
             return Err(self.homing_err(axis, "no endstop"));
+        };
+        // A floating input (no pull anywhere) that reads triggered is
+        // almost certainly a wiring or config mistake (e.g. an
+        // open-collector probe without a pull-up): refuse before any
+        // motion instead of backing off blind.
+        if es.floating() && self.endstop_state(axis)?.is_some_and(|e| e.2) {
+            return Err(MachineError::Refused(format!(
+                "homing {axis}: endstop {} reads triggered and nothing pulls its line (no resistor on the board, `pull=\"none\"`): a floating input; set `pull=\"up\"` (switch or open-collector probe to GND) or check the wiring",
+                es.name
+            )));
         }
         let dir = if h.direction == Direction::Min {
             -1.0
@@ -234,6 +244,11 @@ impl Inner {
         let (es, _, mut triggered) = self
             .endstop_state(axis)?
             .ok_or_else(|| self.homing_err(axis, "no endstop"))?;
+        // Position known (axis homed before this homing): the back-off is
+        // bounded by the axis limits; otherwise it is a blind move of
+        // 2 x retract away from the endstop.
+        let known = self.homed[axis.index()];
+        let here = self.toolhead()[axis.index()];
         self.homed[axis.index()] = false;
         let dir = if h.direction == Direction::Min {
             -1.0
@@ -242,9 +257,26 @@ impl Inner {
         };
         let mut backed_off = false;
         if triggered {
-            // Pressed before the approach: back off, then it must read open.
+            // Pressed before the approach (an axis resting on its switch):
+            // back off, then it must read open. Unhomed this is the one
+            // blind move of homing: 2 x retract away from the endstop.
             backed_off = true;
-            self.axis_move(axis, -dir * h.retract * 2.0, h.speed, h.accel)?;
+            let mut d = h.retract * 2.0;
+            if known {
+                let room = if dir < 0.0 {
+                    ac.max - here
+                } else {
+                    here - ac.min
+                };
+                d = d.min(room.max(0.0));
+            }
+            if d <= 0.0 {
+                return Err(self.homing_err(
+                    axis,
+                    "the endstop reads triggered at the far end of the axis: check its wiring and `trigger=`",
+                ));
+            }
+            self.axis_move(axis, -dir * d, h.speed, h.accel)?;
             *moved = true;
             self.abort_point(axis)?;
             triggered = self.endstop_state(axis)?.is_some_and(|e| e.2);
@@ -252,8 +284,7 @@ impl Inner {
                 return Err(self.homing_err(
                     axis,
                     format!(
-                        "the endstop stays triggered after backing off {} mm: check its wiring and `trigger=` (run `endstops` with the switch open and pressed)",
-                        h.retract * 2.0
+                        "the endstop stays triggered after backing off {d} mm: check its wiring and `trigger=` (run `endstops` with the switch open and pressed)"
                     ),
                 ));
             }

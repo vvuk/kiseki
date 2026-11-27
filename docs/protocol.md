@@ -186,7 +186,8 @@ a build-time spare output pin), `Armed` (the input is an armed trigger).
 Arming a trigger on an unconfigured input is `GroupError::InputNotConfigured`.
 The input index is the device's input table (board `input`s, then free
 header pins; [board-definition.md](board-definition.md), "Pulls and the
-input table"), guarded by the board hash and the reported link.
+input table"), guarded by the device build hash reported in identify
+(board hash + chosen link name).
 
 `Capabilities`: `tick_rate_hz`, `motion_tick_ticks`, `max_segment_order`,
 `motors`, `queue_depth`, `pins`, `pin_schedule_depth`, `sensors`,

@@ -241,6 +241,9 @@ pub fn main(args: &[String]) -> Res {
     for f in m.cleared_faults() {
         eprintln!("warning: {f}");
     }
+    for w in m.warnings() {
+        eprintln!("warning: {w}");
+    }
     if let Ok(mut g) = slot.lock() {
         *g = Some(m.clone());
     }
@@ -362,6 +365,12 @@ fn one(
             if s.fault_released {
                 println!("drivers released: Faulted longer than faulted-release-timeout");
             }
+            if !s.unreleased.is_empty() {
+                println!(
+                    "drivers not yet confirmed released (retried every second): {}",
+                    s.unreleased.join(", ")
+                );
+            }
             let f = |v: Option<f64>| v.map_or("?".to_string(), |v| format!("{v:.4}"));
             println!(
                 "position: X{} Y{} Z{}",
@@ -463,6 +472,11 @@ fn one(
                     if e.level_high { "high" } else { "low" },
                     if e.triggered { "TRIGGERED" } else { "open" }
                 );
+                if e.floating {
+                    println!(
+                        "  WARNING: nothing pulls this input (no board resistor, MCU pull none): an open contact floats and this reading means nothing"
+                    );
+                }
             }
         }
         h if h.starts_with('g') || h.starts_with('m') || h.starts_with('n') => {

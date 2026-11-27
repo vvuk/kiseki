@@ -100,8 +100,10 @@ Rules (all PROPOSED unless noted):
   pin the board file breaks out: a board `input` resource (`main:X-STOP`),
   a header pin (`main:EXP1.8`, `main:Z-PROBE.2`, `tool:Probe.1`) or a raw
   MCU pin that is one of those (`main:@PC14`). Refused with a clear error:
-  a pin used on-board with the chosen link (USB, SWD, HSE, buses, driver
-  UART, stepper pins, heaters, fans, LEDs, ...), an MCU pin the board file
+  a pin used on-board with the chosen link (USB, SWD, buses, driver
+  UART, stepper pins, heaters, fans, LEDs, ...; crystal pins are not
+  modelled: the board file does not name them, so only a header that
+  wrongly lists one could expose it), an MCU pin the board file
   does not break out (describe it in a board file `based-on` the vendor
   one), another resource kind, a stepper DIAG pin (not yet), and the same
   MCU pin used twice in the config (by two axes, or by an axis and
@@ -111,10 +113,16 @@ Rules (all PROPOSED unless noted):
   endstop overrides the board file's default MCU pull for that pin (board
   `pull=`, default none). The board's *external* pull resistor
   (`external-pull=`) is a fact and cannot be overridden. An MCU pull
-  against the external one (down against up) is an error; no pull at all
-  (none on the board, `pull="none"`) is a warning, because an open switch
-  or open-collector probe then floats. Bring-up sends the effective pull
-  to the device (`kiseki/input/cfg`) and verifies it; `endstops` shows it.
+  against the external one (down against up) is allowed with a warning:
+  the two only form a divider (STM32 internal pull about 40 kOhm against
+  e.g. a 10K board pull-up: the open line rests near 3.3 V x 40 / 50 =
+  2.6 V, still high), which shifts the bias and does no harm (in a board
+  file the same contradiction is an error). No pull at all (none on the
+  board, `pull="none"`) is a warning at load and again at bring-up, and
+  `endstops` marks the reading as meaningless, because an open switch or
+  open-collector probe then floats; homing refuses to start while such
+  an input reads triggered. Bring-up sends the effective pull to the
+  device (`kiseki/input/cfg`) and verifies it; `endstops` shows it.
 * **Single approach** (user decision 2026-11-26, bean ksk-wvv1):
   `second-approach #false` in `homing` leaves out the retract and slow
   second approach; the fast approach's trigger tick is the reference,

@@ -142,8 +142,13 @@ covers:
 | `kiseki-host` `tests/serial_pty.rs` | identify, clock fit and a dynamic call over a real pty with the stream framing |
 | `kiseki-host` `tests/triggered_links.rs` (4 run by default) | clean trigger over ptys, stalled and dying links, timestamp placement right after the read |
 | same file, `#[ignore]`d: `pty_relay_latency_distribution`, `pty_lost_first_stop_is_resent`, `pty_sensor_silent_stops_via_keepalive`, `pty_already_triggered_after_a_move`, `pty_error_path_stops_the_healthy_device_promptly` | real-time variants of logic covered in virtual time |
-| `kiseki-machine` `machine.rs::real_time_home_and_move_over_ptys` | whole machine, homing and a move, devices on ptys |
-| `kiseki-machine` `review2.rs::fault_from_an_earlier_session_is_reported_and_cleared_at_connect` | fault latched across sessions over ptys |
+| `kiseki-machine` `realtime.rs::real_time_home_and_move_over_ptys` | whole machine, homing and a move, devices on ptys |
+| `kiseki-machine` `realtime.rs::fault_from_an_earlier_session_is_reported_and_cleared_at_connect` | fault latched across sessions over ptys |
+
+The real-time machine tests live in their own binary (`tests/realtime.rs`),
+run one at a time, so no heavy virtual test competes with them for the CPU,
+and retry an operation the clock policy refused ("try again") at most three
+times, as a real caller would; the 250 us limit is unchanged.
 | relay unit tests in `kiseki-host/src/relay.rs`, link unit tests | real reader/writer threads, real link timing |
 
 `pty_relay_latency_distribution` is the **only** measurement of the real

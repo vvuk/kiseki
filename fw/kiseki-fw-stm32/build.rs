@@ -185,7 +185,7 @@ fn main() {
             Ok(p) => {
                 // Same on-board check as the spare pins: never a heater,
                 // fan, output, stepper, bus, link or SWD pin.
-                let s = kiseki_fw_support::r#gen::status_pin(&device, &p).unwrap_or_else(|e| {
+                let s = kiseki_fw_support::tables::status_pin(&device, &p).unwrap_or_else(|e| {
                     fail(format!("KISEKI_STATUS_PIN: board {}: {e}", board.id))
                 });
                 (s.pin, false, "KISEKI_STATUS_PIN".to_string())
@@ -211,8 +211,8 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Board hash over the resolved board model.\npub const BOARD_HASH: u64 = {:#018x};",
-        board.hash()
+        "/// Device build hash (board hash + chosen link name), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        device.build_hash()
     );
     let _ = writeln!(
         rs,
@@ -313,14 +313,17 @@ fn main() {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    let res = kiseki_fw_support::r#gen::resources(&device, &spare)
+    // A KISEKI_STATUS_PIN (board without `led`) is driven by the firmware:
+    // its input slot, if any, is unavailable (index kept).
+    let status_only = board.status_led().is_none().then_some(led_pin.as_str());
+    let res = kiseki_fw_support::tables::resources(&device, &spare, status_only)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
-    rs.push_str(&kiseki_fw_support::r#gen::render(&res));
+    rs.push_str(&kiseki_fw_support::tables::render(&res));
     // Driver register bus: interrupt binding (chip-family knowledge) and a
     // cfg so main.rs builds the bus task only when the board has one.
     println!("cargo::rustc-check-cfg=cfg(driver_bus)");
     if let Some(b) = &res.driver_bus {
-        let irq = kiseki_fw_support::r#gen::stm32g0_usart_irq(&b.periph).unwrap_or_else(|| {
+        let irq = kiseki_fw_support::tables::stm32g0_usart_irq(&b.periph).unwrap_or_else(|| {
             fail(format!(
                 "board {}: driver bus `{}` on {}: not a USART this build supports",
                 board.id, b.name, b.periph
@@ -334,7 +337,7 @@ fn main() {
         );
     }
     // The status LED belongs to the firmware (never an exposed pin).
-    let Some((led_port, led_n)) = kiseki_fw_support::r#gen::port_pin(&led_pin) else {
+    let Some((led_port, led_n)) = kiseki_fw_support::tables::port_pin(&led_pin) else {
         fail(format!("status LED pin {led_pin} is not a GPIO pin"))
     };
     let _ = writeln!(

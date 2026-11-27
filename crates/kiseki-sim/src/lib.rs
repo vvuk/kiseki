@@ -116,7 +116,7 @@ impl SimResources {
             inputs: table.len(),
             external_pulls: table.iter().map(|s| s.external_pull).collect(),
             pins: 0,
-            board_hash: board.hash(),
+            board_hash: device.build_hash(),
         })
     }
 }

@@ -30,4 +30,4 @@ The board definition must be able to specify a default pull config (up / down / 
 - Printer config: endstop on the axis (see ksk-icy8) takes any free input/header/raw pin with `pull=` override; errors for used/unbroken-out/non-input pins and pins used twice; floating-input warning.
 - Host: bring-up configures each used input with the effective pull and verifies the configured mask; `endstops` shows MCU pull (and whether board default) and board pull; reading an unconfigured endstop errors.
 - Sim: honours configuration; `InputSource::Contact` (switch to GND/V+, pulls decide the open level, floating reads low); machine sim wires endstops as the config implies, overridable (`SimOptions::wiring`).
-- CoreXY example: Z probe on `tool:Probe.1` with `pull="up"`. Tests: board, fw-core, fw-support, config, machine (tests/inputs.rs). Hardware tests 44, 45 queued.
+- CoreXY example: Z probe on `tool:Probe.1` with `pull="up"`. Tests: board, fw-core, fw-support, config, machine (tests/inputs.rs). Hardware tests 47, 48 queued.

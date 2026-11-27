@@ -831,3 +831,30 @@ fn real_boards_input_tables() {
     assert_eq!((probe.pull, probe.external_pull), (Pull::None, Pull::Up));
     assert!(d.input_slot("@PA13").unwrap_err().contains("used on-board"));
 }
+
+#[test]
+fn build_hash_covers_the_chosen_link() {
+    let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    let usb = skr.resolve(&DeviceChoices::default()).unwrap();
+    let tft = skr
+        .resolve(&DeviceChoices {
+            link: Some("tft-uart".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_ne!(usb.build_hash(), tft.build_hash());
+    assert_ne!(usb.build_hash(), skr.hash());
+    // Two links of the same kind still differ by name.
+    let b = load_text(&format!(
+        "{MINI}link \"usb2\" {{ usb dp=\"PA12\" dm=\"PA11\"; }}\n"
+    ))
+    .unwrap();
+    let a = b.resolve(&DeviceChoices::default()).unwrap();
+    let c = b
+        .resolve(&DeviceChoices {
+            link: Some("usb2".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_ne!(a.build_hash(), c.build_hash());
+}

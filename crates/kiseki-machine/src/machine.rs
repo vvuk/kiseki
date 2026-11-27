@@ -258,13 +258,35 @@ pub struct Status {
     /// (`faulted-release-timeout`); `None` when not pending (not Faulted,
     /// timeout off, or already released).
     pub release_in: Option<Duration>,
-    /// Faulted and the timeout fired: every driver was released.
+    /// Faulted and the timeout fired: every reachable device confirmed
+    /// that all its drivers are released.
     pub fault_released: bool,
     /// Faulted: since when (on the machine's clock).
     pub faulted_since: Option<Instant>,
-    /// When the faulted release ran (this fault).
+    /// When the faulted release started (the deadline).
+    pub release_started_at: Option<Instant>,
+    /// When the last device confirmed its release.
     pub fault_released_at: Option<Instant>,
+    /// Devices whose release is started but not confirmed yet (retried
+    /// every second; an unreachable device stays here).
+    pub unreleased: Vec<String>,
 }
+
+/// Faulted release of one device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DevRelease {
+    /// Not started.
+    Idle,
+    /// To be sent at the instant.
+    Pending(Instant),
+    /// Requests sent (seqs still unanswered), retry after the instant.
+    Sent(Vec<u8>, Instant),
+    /// Every driver of the device confirmed released.
+    Done,
+}
+
+/// Time a device gets to confirm its release before it is retried.
+const RELEASE_RETRY: Duration = Duration::from_secs(1);
 
 /// A motor's position.
 #[derive(Debug, Clone, PartialEq)]
@@ -342,6 +364,8 @@ pub struct EndstopStatus {
     pub pull_from_config: bool,
     /// Pull resistor fitted on the board.
     pub external_pull: kiseki_config::Pull,
+    /// No pull anywhere: the reading of an open contact is meaningless.
+    pub floating: bool,
     /// The line reads high.
     pub level_high: bool,
     /// That level means triggered (`trigger=` of the config).
@@ -388,9 +412,11 @@ pub(crate) struct Inner {
     pub last_alive: Vec<Instant>,
     /// When the machine entered Faulted (cleared when it leaves it).
     pub faulted_at: Option<Instant>,
-    /// The faulted-release timeout fired for this fault: drivers released.
-    pub fault_released: bool,
-    /// When that release ran.
+    /// The faulted-release timeout fired for this fault (release started).
+    pub release_started_at: Option<Instant>,
+    /// Per device: its faulted release.
+    pub release: Vec<DevRelease>,
+    /// When the last device confirmed.
     pub fault_released_at: Option<Instant>,
 }
 
@@ -419,6 +445,7 @@ pub struct Machine {
     service: Option<Joiner<()>>,
     clock: Clock,
     cleared_faults: Vec<ClearedFault>,
+    warnings: Vec<String>,
 }
 
 /// A fault a device still held from an earlier session, cleared by
@@ -502,6 +529,7 @@ impl Machine {
             .map_err(|e| MachineError::Refused(e.to_string()))?;
         let mut devs = Vec::new();
         let mut cleared_faults = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
         for (d, link) in cfg.devices.iter().zip(hub_links) {
             let desc = match &d.link.transport {
                 Transport::Serial { path } => path.clone(),
@@ -520,7 +548,11 @@ impl Machine {
                         source: e,
                     },
                 })?;
-            let expected = d.board.hash();
+            // Board hash plus the exact link the image was built for.
+            let expected = d
+                .board
+                .resolve(&d.choices)
+                .map_or_else(|_| d.board.hash(), |r| r.build_hash());
             if dev.info.board_hash != expected {
                 return Err(MachineError::BoardMismatch {
                     device: d.name.clone(),
@@ -585,6 +617,12 @@ impl Machine {
                 });
             }
             configure_input(&mut devs[e.device], &cfg.devices[e.device].name, e)?;
+            if e.floating() {
+                warnings.push(format!(
+                    "endstop {}:{} has no pull anywhere (no resistor on the board, `pull=\"none\"`): an open switch or open-collector probe floats; homing refuses while it reads triggered",
+                    cfg.devices[e.device].name, e.name
+                ));
+            }
         }
         let mut motors = Vec::new();
         for s in &cfg.steppers {
@@ -688,7 +726,8 @@ impl Machine {
                 req_cost: Duration::from_millis(2),
                 last_alive: vec![clock.now(); n],
                 faulted_at: None,
-                fault_released: false,
+                release_started_at: None,
+                release: vec![DevRelease::Idle; n],
                 fault_released_at: None,
             },
         ));
@@ -707,6 +746,7 @@ impl Machine {
             service,
             clock: clock.clone(),
             cleared_faults,
+            warnings,
         })
     }
 
@@ -725,6 +765,11 @@ impl Machine {
     /// connect (report them to the user).
     pub fn cleared_faults(&self) -> &[ClearedFault] {
         &self.cleared_faults
+    }
+
+    /// Bring-up warnings (e.g. an endstop input with no pull anywhere).
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// The config.
@@ -905,11 +950,16 @@ impl Machine {
                 .collect(),
             clock_samples: g.clock_samples,
             release_in: g.release_at().map(|at| at.saturating_duration_since(now)),
-            fault_released: g.fault_released,
+            fault_released: g.release_started_at.is_some() && g.fault_released_at.is_some(),
             faulted_since: g
                 .faulted_at
                 .filter(|_| matches!(g.state, State::Faulted(_))),
-            fault_released_at: g.fault_released_at.filter(|_| g.fault_released),
+            release_started_at: g.release_started_at,
+            fault_released_at: g.fault_released_at,
+            unreleased: (0..g.devs.len())
+                .filter(|&i| g.release_started_at.is_some() && g.release[i] != DevRelease::Done)
+                .map(|i| g.cfg.devices[i].name.clone())
+                .collect(),
         }
     }
 
@@ -1010,6 +1060,7 @@ impl Machine {
                     pull: es.pull,
                     pull_from_config: es.pull_from_config,
                     external_pull: es.external_pull,
+                    floating: es.floating(),
                     level_high: level,
                     triggered,
                 });
@@ -1181,22 +1232,21 @@ fn apply_host_timeout(dev: &mut Device<HubLink>, d: &DeviceConfig) -> Result<(),
 fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool) {
     let clock = lock(inner).clock();
     while !stop.load(Ordering::Relaxed) {
-        // Every 20 ms, or exactly at a pending faulted release.
+        // Every 20 ms, or exactly at a pending faulted release. The wait is
+        // computed from the last service pass (under its lock), so a busy
+        // lock can never make the loop spin without sleeping.
         let mut wait = Duration::from_millis(20);
-        if let Some(g) = inner.try_lock()
-            && let Some(at) = g.release_at()
-        {
-            wait = wait.min(at.saturating_duration_since(clock.now()));
+        if let Some(mut g) = inner.try_lock() {
+            if let Err(l) = g.service(&[]) {
+                g.fault_lost(l);
+            }
+            if let Some(at) = g.release_at() {
+                wait = wait.min(at.saturating_duration_since(clock.now()));
+            }
         }
-        if !wait.is_zero() {
-            clock.sleep(wait);
-        }
-        let Some(mut g) = inner.try_lock() else {
-            continue;
-        };
-        if let Err(l) = g.service(&[]) {
-            g.fault_lost(l);
-        }
+        // At least 1 us: progress in virtual time even at a deadline that
+        // the pass above did not reach yet.
+        clock.sleep(wait.max(Duration::from_micros(1)));
     }
 }
 
@@ -1321,12 +1371,11 @@ impl Inner {
     /// user investigates); events are discarded, nothing faults again.
     pub(crate) fn service(&mut self, skip_events: &[usize]) -> Result<(), Lost> {
         if matches!(self.state, State::Faulted(_)) {
-            self.liveness();
-            self.faulted_release_check();
+            let replies = self.liveness();
+            self.faulted_release_check(&replies);
             return Ok(());
         }
-        self.faulted_at = None;
-        self.fault_released = false;
+        self.reset_faulted_release();
         if !matches!(
             self.state,
             State::Connected | State::Configured | State::Ready
@@ -1365,7 +1414,7 @@ impl Inner {
 
     /// When the pending faulted release fires (see [`Status::release_in`]).
     pub(crate) fn release_at(&self) -> Option<Instant> {
-        if !matches!(self.state, State::Faulted(_)) || self.fault_released {
+        if !matches!(self.state, State::Faulted(_)) || self.release_started_at.is_some() {
             return None;
         }
         let t = self.cfg.machine.faulted_release?;
@@ -1375,42 +1424,117 @@ impl Inner {
     /// Faulted for `faulted-release-timeout`: release every driver on every
     /// reachable device, once per fault (user decision 2026-11-26: faults
     /// keep the drivers enabled, so a belted Z does not drop, until then).
-    fn faulted_release_check(&mut self) {
+    ///
+    /// Never waits: per device the release requests are sent
+    /// fire-and-forget and their replies picked up by later service passes
+    /// (`liveness` hands them over), so one silent device delays nobody; a
+    /// device is released only when every motor confirmed, and retried
+    /// every [`RELEASE_RETRY`] until it does.
+    fn faulted_release_check(&mut self, replies: &[(usize, VarSeq, EnableResult)]) {
         let now = self.clock().now();
         if self.faulted_at.is_none() {
             self.faulted_at = Some(now);
         }
-        let Some(at) = self.release_at() else { return };
-        if now < at {
-            return;
+        if self.release_started_at.is_none() {
+            let Some(at) = self.release_at() else { return };
+            if now < at {
+                return;
+            }
+            self.release_started_at = Some(now);
+            for i in 0..self.devs.len() {
+                let has = self.motors.iter().any(|m| m.device == i);
+                self.release[i] = if has {
+                    DevRelease::Pending(now)
+                } else {
+                    DevRelease::Done
+                };
+            }
+            eprintln!(
+                "machine: Faulted for {:?}: releasing every driver",
+                self.cfg.machine.faulted_release.unwrap_or_default()
+            );
         }
-        self.fault_released = true;
-        self.fault_released_at = Some(now);
-        let r = self.release_all();
-        eprintln!(
-            "machine: Faulted for {:?}: released every driver{}",
-            self.cfg.machine.faulted_release.unwrap_or_default(),
-            r.err()
-                .map_or(String::new(), |(d, e)| format!(" (device `{d}`: {e})"))
-        );
+        for &(i, seq, r) in replies {
+            if let DevRelease::Sent(seqs, retry) = &self.release[i] {
+                let VarSeq::Seq1(s) = seq else { continue };
+                if !seqs.contains(&s) {
+                    continue;
+                }
+                if r.is_err() {
+                    self.release[i] = DevRelease::Pending(*retry);
+                    continue;
+                }
+                let left: Vec<u8> = seqs.iter().copied().filter(|x| *x != s).collect();
+                self.release[i] = if left.is_empty() {
+                    DevRelease::Done
+                } else {
+                    DevRelease::Sent(left, *retry)
+                };
+            }
+        }
+        for i in 0..self.devs.len() {
+            let due = match &self.release[i] {
+                DevRelease::Pending(t) | DevRelease::Sent(_, t) => *t <= now,
+                _ => false,
+            };
+            if !due || self.hub.link_failed(i).is_some() {
+                continue;
+            }
+            let mut seqs = Vec::new();
+            for m in self.motors.iter().filter(|m| m.device == i) {
+                if let Ok(seq) = self.devs[i]
+                    .client
+                    .send_request::<MotorEnableEp>(&MotorEnable {
+                        motor: m.index,
+                        enable: false,
+                    })
+                {
+                    seqs.push(seq);
+                }
+            }
+            self.release[i] = DevRelease::Sent(seqs, now + RELEASE_RETRY);
+        }
+        if self.fault_released_at.is_none() && self.release.iter().all(|r| *r == DevRelease::Done) {
+            self.fault_released_at = Some(now);
+            eprintln!("machine: every driver released");
+        }
+    }
+
+    /// Forget the faulted-release state (not Faulted any more, or a new fault).
+    fn reset_faulted_release(&mut self) {
+        self.faulted_at = None;
+        self.release_started_at = None;
+        self.fault_released_at = None;
+        self.release.fill(DevRelease::Idle);
     }
 
     /// Keep every reachable device's host-loss timer fed without waiting
     /// for answers (see [`Inner::service`] in Faulted).
-    pub(crate) fn liveness(&mut self) {
+    /// Returns the motor-enable replies found among the discarded events
+    /// (the faulted release's confirmations).
+    pub(crate) fn liveness(&mut self) -> Vec<(usize, VarSeq, EnableResult)> {
         let clk = self.clock();
+        let mut replies = Vec::new();
         for i in 0..self.devs.len() {
             if self.hub.link_failed(i).is_some() {
                 continue;
             }
             let c = &mut self.devs[i].client;
             let _ = c.pump(Duration::ZERO);
-            c.drain_events();
+            for ev in c.drain_events() {
+                if let Event::Response { key, seq, body } = ev
+                    && key_matches(&key, MotorEnableEp::RESP_ID)
+                    && let Ok(r) = decode::<EnableResult>(&body)
+                {
+                    replies.push((i, seq, r));
+                }
+            }
             if clk.elapsed(self.last_alive[i]) >= kiseki_host::HOST_ALIVE_INTERVAL {
                 let _ = c.send_request::<GetClock>(&());
                 self.last_alive[i] = clk.now();
             }
         }
+        replies
     }
 
     fn sample(&mut self, i: usize) -> Result<(), Lost> {
@@ -1483,8 +1607,8 @@ impl Inner {
             self.homed = [false; 3];
             if !matches!(self.state, State::Faulted(_)) {
                 self.state = State::Faulted(l.reason.clone());
+                self.reset_faulted_release();
                 self.faulted_at = Some(self.clock().now());
-                self.fault_released = false;
             }
         }
         MachineError::Faulted(l.reason)

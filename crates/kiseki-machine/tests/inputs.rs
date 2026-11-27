@@ -84,7 +84,7 @@ fn header_pin_probe_homes_with_the_board_default_pull() {
 }
 
 #[test]
-fn npn_probe_without_pull_reads_stuck_and_homing_refuses() {
+fn floating_npn_probe_is_refused_before_any_motion() {
     let cfg = probe_config("probe-nopull", " pull=\"none\"");
     // The loader warns: nothing pulls the line.
     assert!(
@@ -92,31 +92,83 @@ fn npn_probe_without_pull_reads_stuck_and_homing_refuses() {
             .iter()
             .any(|w| w.message.contains("an open switch floats"))
     );
-    let (r, m, sim) = home_z(&cfg, NPN);
-    let err = r.unwrap_err().to_string();
+    let mut so = sim_opts([20.0, 20.0, 4.0]);
+    so.wiring[2] = Some(NPN);
+    let (m, sim) = bring_up(&cfg, &so);
+    // Bring-up repeats the warning for the input in use.
+    assert!(
+        m.warnings()
+            .iter()
+            .any(|w| w.contains("Z-PROBE.2") && w.contains("no pull anywhere")),
+        "{:?}",
+        m.warnings()
+    );
+    let before = sim.motor_steps();
+    let r = m.home(&[Axis::Z]);
+    let err = r.unwrap_err();
     println!("{err}");
-    assert!(err.contains("stays triggered"), "{err}");
+    assert!(
+        matches!(err, MachineError::Refused(ref s) if s.contains("floating input")),
+        "{err}"
+    );
+    assert_eq!(sim.motor_steps(), before, "nothing may move");
     let z = m
         .endstops()
         .unwrap()
         .into_iter()
         .find(|e| e.axis == Axis::Z)
         .unwrap();
-    assert!(!z.level_high && z.triggered, "{z:?}");
+    assert!(!z.level_high && z.triggered && z.floating, "{z:?}");
     drop(m);
     sim.stop();
 }
 
 #[test]
-fn wrong_trigger_polarity_is_caught_before_the_approach() {
+fn wrong_trigger_polarity_fails_after_one_bounded_back_off() {
     // A normally-open switch to GND with the board's pull-up reads high
     // when open; `trigger="high"` (wrong) sees it triggered all the time.
+    // The input is pulled, so homing cannot tell this from an axis resting
+    // on its switch: it backs off once (blind, 2 x retract = 4 mm on this
+    // unhomed Z) and fails before any approach.
     let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
     let cfg = config_text("polarity", &text);
-    let (r, m, sim) = home_z(&cfg, NPN);
-    let err = r.unwrap_err().to_string();
+    let z0 = {
+        let mut so = sim_opts([20.0, 20.0, 4.0]);
+        so.wiring[2] = Some(NPN);
+        let (m, sim) = bring_up(&cfg, &so);
+        let z0 = sim.toolhead()[2];
+        let err = m.home(&[Axis::Z]).unwrap_err().to_string();
+        println!("{err}");
+        assert!(
+            err.contains("stays triggered after backing off 4 mm"),
+            "{err}"
+        );
+        let moved = sim.toolhead()[2] - z0;
+        assert!((moved - 4.0).abs() < 1e-3, "back-off {moved}");
+        drop(m);
+        sim.stop();
+        z0
+    };
+    let _ = z0;
+}
+
+#[test]
+fn back_off_of_a_homed_axis_stays_inside_its_limits() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 4.0]));
+    m.home(&[Axis::Z]).unwrap();
+    m.move_to([None, None, Some(249.0)], 5.0).unwrap();
+    // The Z switch now reads triggered at the far end (a wiring fault).
+    let idx = cfg.axis(Axis::Z).endstop.as_ref().unwrap().index;
+    sim.device(0)
+        .set_input(usize::from(idx), kiseki_sim::InputSource::Level(true));
+    let z0 = sim.toolhead()[2];
+    let err = m.home(&[Axis::Z]).unwrap_err().to_string();
     println!("{err}");
-    assert!(err.contains("stays triggered"), "{err}");
+    let moved = sim.toolhead()[2] - z0;
+    // 2 x retract would be 4 mm; only 1 mm is left below position-max.
+    assert!((moved - 1.0).abs() < 1e-3, "back-off {moved}");
+    assert!(err.contains("after backing off 1 mm"), "{err}");
     drop(m);
     sim.stop();
 }

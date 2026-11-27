@@ -204,25 +204,3 @@ fn corexy_four_z_end_to_end() {
     drop(m);
     sim.stop();
 }
-
-/// Real time on purpose (see docs/development.md, "Time in tests"): the
-/// ender3 printer behind ptys (serial framing, real reader/writer threads,
-/// real clock sync), homed and moved. The other machine tests run in
-/// virtual time.
-#[test]
-fn real_time_home_and_move_over_ptys() {
-    let cfg = config("ender3-skr-mini.kdl");
-    let so = SimOptions {
-        pty: true,
-        start: Some([30.0, 25.0, 4.0]),
-        ..SimOptions::default()
-    };
-    assert!(so.clock.is_none());
-    let (m, sim) = bring_up(&cfg, &so);
-    assert!(!m.clock().is_virtual());
-    let slack = home_all(&m, &sim);
-    square_and_diagonal(&m, &sim, slack, &[[50.0, 50.0, 5.0], [120.0, 80.0, 6.0]]);
-    m.shutdown().unwrap();
-    drop(m);
-    sim.stop();
-}

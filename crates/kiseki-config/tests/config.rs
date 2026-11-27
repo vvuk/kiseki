@@ -702,7 +702,8 @@ fn endstop_inputs_and_pulls() {
     );
     // Errors: pull against the board's pull-up, input twice, not an input,
     // not broken out, bad pull word.
-    let e = errors(
+    // Against the board's resistor: allowed with a warning (a divider).
+    let c = load(
         "pull-fight",
         &[(
             "p.kdl",
@@ -711,11 +712,16 @@ fn endstop_inputs_and_pulls() {
                 "main:X-STOP\" trigger=\"high\" pull=\"down\"",
             ),
         )],
+    )
+    .unwrap();
+    assert_eq!(c.axis(Axis::X).endstop.as_ref().unwrap().pull, Pull::Down);
+    assert!(
+        c.warnings
+            .iter()
+            .any(|w| w.message.contains("they form a divider")),
+        "{:?}",
+        c.warnings
     );
-    assert!(has(
-        &e,
-        "MCU pull `down` works against the board's external pull `up`"
-    ));
     let e = errors(
         "input-twice",
         &[("p.kdl", &MIN.replace("main:Y-STOP", "main:X-STOP"))],
@@ -829,4 +835,21 @@ fn machine_settings() {
         "faulted-release-timeout 0.2 s is outside 1 s to 86400 s"
     ));
     assert!(has(&e, "unknown node `realtime` in `machine`"));
+}
+
+#[test]
+fn unmapped_stepper_hint_names_the_missing_role() {
+    let src = MIN.replace("    y \"y\"\n", "");
+    let e = errors("hint-missing", &[("p.kdl", &src)]);
+    let d = e
+        .iter()
+        .find(|d| d.message.contains("stepper `y` drives no role"))
+        .unwrap();
+    assert!(
+        d.help
+            .as_deref()
+            .unwrap()
+            .contains("role y has no stepper yet: e.g. `y \"y\"`"),
+        "{d}"
+    );
 }

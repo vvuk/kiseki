@@ -24,4 +24,4 @@ pub mod boot;
 pub mod step;
 
 #[cfg(feature = "build")]
-pub mod r#gen;
+pub mod tables;

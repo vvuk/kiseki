@@ -74,3 +74,9 @@ required-features = ["sim"]
 [[test]]
 name = "determinism"
 required-features = ["sim"]
+
+# Deliberately real-time tests (ptys, real threads): their own binary, run
+# one at a time, so no heavy virtual world shares the process with them.
+[[test]]
+name = "realtime"
+required-features = ["sim"]

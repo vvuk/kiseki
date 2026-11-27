@@ -237,13 +237,17 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   ksk-5w78): printer config `machine { faulted-release-timeout 600 }`
   (seconds, 1 to 86400, or `"off"`; default 600 s = 10 minutes). Once the
   machine has been Faulted that long, the service releases every driver on
-  every reachable device (once per fault, one log line). `recover` before
-  that cancels it (the timer starts again at the next fault).
-  The service wakes exactly at the deadline (in virtual time the release
-  instant is exact; `Status::faulted_since`, `fault_released_at`).
-  `Status::release_in` is the time left until the release, `fault_released`
-  says it happened; the CLI `status` prints both. Timing uses the
-  `kiseki-time` clock (virtual-time ready).
+  every reachable device. `recover` before that cancels it (the timer
+  starts again at the next fault). The service wakes exactly at the
+  deadline (`Status::release_started_at`). The release never waits under
+  the machine lock: per device the release requests go out fire-and-forget
+  and the next service passes pick up the replies (liveness keeps flowing,
+  `status` and `recover` stay prompt); a device counts as released only
+  when every motor confirmed, a silent or refusing device is retried every
+  1 s (`Status::unreleased` lists the ones still pending), and
+  `fault_released`/`fault_released_at` say when all confirmed.
+  `Status::release_in` is the time left before the release starts; the CLI
+  `status` prints all of it. Timing uses the `kiseki-time` clock.
 * While faulted every motion command fails with `Faulted`. The host is
   still alive, so it keeps every device whose link works hearing from it
   (liveness-only service: a fire-and-forget clock request every 250 ms,
@@ -407,8 +411,14 @@ a 1 s timeout; device-side expiry, off, disconnect, reconnect).
 
 `crates/kiseki-machine/src/homing.rs`: per axis from the config: (Z with
 `xy-position`: move there, inside the X/Y limits; needs X and Y homed),
-read the endstop (`kiseki/input/levels`): pressed -> back off 2 x retract,
-still pressed -> error before any approach; fast approach (at most the
+read the endstop (`kiseki/input/levels`): an input with no pull anywhere
+that reads triggered -> refused before any motion (floating input, almost
+always a missing pull-up); pressed -> back off 2 x retract away from the
+endstop (an axis resting on its switch), bounded by the axis limits when
+the axis was homed before, otherwise a **blind move of 2 x retract** (4 mm
+for the Ender 3 Z, 6 mm for the CoreXY Z); still pressed -> error before
+any approach. So a wrong `trigger=` on a pulled input costs one blind
+back-off, not an approach; fast approach (at most the
 axis travel + 2 x retract; already triggered at arm: back off once more),
 retract to `position -/+ retract` (absolute, limit-checked), slow approach
 (at most 2 x retract), retract again (absolute, limit-checked: overshoot

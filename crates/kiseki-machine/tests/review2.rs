@@ -11,7 +11,7 @@
 mod common;
 use common::*;
 use kiseki_config::Axis;
-use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::sim::SimPrinter;
 use kiseki_machine::*;
 use kiseki_proto::{FaultCode, HostTimeout};
 use std::time::Duration;
@@ -108,44 +108,6 @@ fn recover_clears_a_fault_the_machine_did_not_see() {
     m.home(&[Axis::X]).unwrap();
     assert_eq!(m.recover().unwrap(), State::Ready);
     assert!(m.homed()[0]);
-    m.shutdown().unwrap();
-    drop(m);
-    sim.stop();
-}
-
-#[test]
-fn fault_from_an_earlier_session_is_reported_and_cleared_at_connect() {
-    let cfg = config("ender3-skr-mini.kdl");
-    let so = SimOptions {
-        pty: true,
-        time_scale: 1.0,
-        start: Some([20.0, 20.0, 3.0]),
-        ..SimOptions::default()
-    };
-    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
-    let path = sim.pty_path(0).unwrap().to_string();
-    // Session 1 ends with HostLost latched on the device.
-    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
-    m.enable().unwrap();
-    latch_host_lost_unseen(&m);
-    assert!(m.cleared_faults().is_empty());
-    drop(m);
-    // Session 2: reported, cleared, bring-up and enable work.
-    let link = kiseki_link::serial::SerialLink::open(&path).unwrap();
-    let m = Machine::start(
-        cfg,
-        vec![MachineLink::Serial(link)],
-        MachineOptions::default(),
-    )
-    .unwrap();
-    let c = m.cleared_faults();
-    assert_eq!(c.len(), 1, "{c:?}");
-    assert_eq!(c[0].fault.code, FaultCode::HostLost);
-    let msg = c[0].to_string();
-    println!("{msg}");
-    assert!(msg.contains("HostLost") && msg.contains("previous session"));
-    m.enable().unwrap();
-    assert_eq!(m.state(), State::Ready);
     m.shutdown().unwrap();
     drop(m);
     sim.stop();
