@@ -716,19 +716,16 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
             })
         }
         "input" => {
-            shape(ctx, node, 1, &["pin", "pull", "filter", "connector"], false);
+            shape(
+                ctx,
+                node,
+                1,
+                &["pin", "external-pull", "pull", "filter", "connector"],
+                false,
+            );
             let pin = req_pin(ctx, node, "pin");
-            let pull = req(ctx, node, "pull").and_then(|e| {
-                v_enum(
-                    ctx,
-                    e,
-                    &[
-                        ("none", Pull::None),
-                        ("up-external", Pull::UpExternal),
-                        ("down-external", Pull::DownExternal),
-                    ],
-                )
-            });
+            let external_pull = req(ctx, node, "external-pull").and_then(|e| v_pull(ctx, e));
+            let pull = pulls(ctx, node, external_pull);
             let filter = match prop(node, "filter") {
                 None => Some(None),
                 Some(e) => v_enum(ctx, e, &[("rc", Filter::Rc)]).map(Some),
@@ -736,6 +733,7 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
             let connector = opt_str(ctx, node, "connector");
             ResourceKind::Input(Input {
                 pin: pin?,
+                external_pull: external_pull?,
                 pull: pull?,
                 filter: filter?,
                 connector: connector?,
@@ -840,6 +838,50 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<Device> {
     })
 }
 
+/// A `"none"` / `"up"` / `"down"` value; points the old `"up-external"`
+/// spelling at `external-pull=`.
+fn v_pull(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<Pull> {
+    let s = v_str(ctx, e)?;
+    if let Some(p) = Pull::parse(&s) {
+        return Some(p);
+    }
+    let help = match s.as_str() {
+        "up-external" | "down-external" => Some(
+            "a pull resistor on the board is `external-pull=\"up\"` (or \"down\"); `pull=` is the MCU pull",
+        ),
+        _ => None,
+    };
+    ctx.err_help(
+        e.span().offset(),
+        format!("pull `{s}` is not one of none, up, down"),
+        help,
+    );
+    None
+}
+
+/// The optional MCU `pull=` of a node (default none), refused when it
+/// works against the board's `external` pull.
+fn pulls(ctx: &mut Ctx<'_>, node: &KdlNode, external: Option<Pull>) -> Option<Pull> {
+    let Some(e) = prop(node, "pull") else {
+        return Some(Pull::None);
+    };
+    let p = v_pull(ctx, e)?;
+    if let Some(x) = external
+        && p.fights(x)
+    {
+        ctx.err(
+            e.span().offset(),
+            format!(
+                "MCU pull `{}` works against the board's external pull `{}`",
+                p.as_str(),
+                x.as_str()
+            ),
+        );
+        return None;
+    }
+    Some(p)
+}
+
 fn header(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Header> {
     shape(ctx, node, 1, &[], true);
     let mut label = None;
@@ -854,7 +896,13 @@ fn header(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Header> {
                 label = child_str(ctx, c);
             }
             "pin" => {
-                shape(ctx, c, 2, &["label", "power", "gnd", "reset"], false);
+                shape(
+                    ctx,
+                    c,
+                    2,
+                    &["label", "power", "gnd", "reset", "external-pull", "pull"],
+                    false,
+                );
                 let Some(number) = arg(ctx, c, 0, "the pin number").and_then(|e| v_int(ctx, e))
                 else {
                     ok = false;
@@ -881,14 +929,30 @@ fn header(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Header> {
                     ok = false;
                     continue;
                 }
-                if prop(c, "label").is_some() && signal.is_none() {
-                    ctx.err(c.span().offset(), "only signal pins take `label=`");
+                for p in ["label", "external-pull", "pull"] {
+                    if prop(c, p).is_some() && signal.is_none() {
+                        ctx.err(c.span().offset(), format!("only signal pins take `{p}=`"));
+                    }
                 }
                 let kind = if let Some(s) = signal {
                     let pin = v_pin(ctx, s);
                     let label = opt_str(ctx, c, "label");
-                    pin.zip(label)
-                        .map(|(pin, label)| HeaderPinKind::Signal { pin, label })
+                    let external_pull = match prop(c, "external-pull") {
+                        None => Some(Pull::None),
+                        Some(e) => v_pull(ctx, e),
+                    };
+                    let pull = pulls(ctx, c, external_pull);
+                    match (pin, label, external_pull, pull) {
+                        (Some(pin), Some(label), Some(external_pull), Some(pull)) => {
+                            Some(HeaderPinKind::Signal {
+                                pin,
+                                label,
+                                external_pull,
+                                pull,
+                            })
+                        }
+                        _ => None,
+                    }
                 } else if let Some(p) = power {
                     v_str(ctx, p).map(HeaderPinKind::Power)
                 } else {

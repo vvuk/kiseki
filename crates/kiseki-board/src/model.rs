@@ -401,7 +401,10 @@ pub struct PullupJumper {
 pub struct Input {
     /// MCU pin.
     pub pin: Pin,
-    /// External pull on the board.
+    /// Pull resistor fitted on the board (`external-pull=`): a fact.
+    pub external_pull: Pull,
+    /// Default MCU pull (`pull=`, default none): configuration, which the
+    /// printer config can override per use.
     pub pull: Pull,
     /// Input filter on the board.
     pub filter: Option<Filter>,
@@ -409,15 +412,47 @@ pub struct Input {
     pub connector: Option<String>,
 }
 
-/// `pull=` of an `input`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+/// A pull direction: `"none"`, `"up"`, `"down"`. Used both for the pull
+/// resistor fitted on the board (`external-pull=`) and for the MCU pull
+/// (`pull=`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum Pull {
     /// `"none"`.
+    #[default]
     None,
-    /// `"up-external"`.
-    UpExternal,
-    /// `"down-external"`.
-    DownExternal,
+    /// `"up"`.
+    Up,
+    /// `"down"`.
+    Down,
+}
+
+impl Pull {
+    /// The spelling in board and printer files.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Pull::None => "none",
+            Pull::Up => "up",
+            Pull::Down => "down",
+        }
+    }
+
+    /// Parses `"none"`, `"up"` or `"down"`.
+    pub fn parse(s: &str) -> Option<Pull> {
+        match s {
+            "none" => Some(Pull::None),
+            "up" => Some(Pull::Up),
+            "down" => Some(Pull::Down),
+            _ => None,
+        }
+    }
+
+    /// An MCU pull that works against an external pull (up against down).
+    pub fn fights(self, external: Pull) -> bool {
+        matches!(
+            (self, external),
+            (Pull::Up, Pull::Down) | (Pull::Down, Pull::Up)
+        )
+    }
 }
 
 /// `filter=` of an `input`.
@@ -497,6 +532,10 @@ pub enum HeaderPinKind {
         pin: Pin,
         /// Label.
         label: Option<String>,
+        /// Pull resistor fitted on the board (`external-pull=`, default none).
+        external_pull: Pull,
+        /// Default MCU pull when used as an input (`pull=`, default none).
+        pull: Pull,
     },
     /// A supply rail (`power="5V"`).
     Power(String),

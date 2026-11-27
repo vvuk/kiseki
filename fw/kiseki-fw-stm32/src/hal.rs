@@ -21,13 +21,13 @@
 
 use crate::board;
 use embassy_stm32::Peri;
-use embassy_stm32::gpio::{Input, Level, Output, Pin, Pull, Speed};
+use embassy_stm32::gpio::{Flex, Input, Level, Output, Pin, Pull, Speed};
 use embassy_stm32::peripherals::TIM2;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::Timer;
 use kiseki_fw_core::{Clock, Pins, Sensors, StepOutput};
 use kiseki_fw_support::step::{self, StepTiming};
-use kiseki_proto::{DriverInfo, DriverKind, Tick};
+use kiseki_proto::{DriverInfo, DriverKind, InputPull, Tick};
 
 /// Device tick rate: TIM2 counts at 8 MHz (64 MHz timer clock / 8).
 ///
@@ -103,23 +103,59 @@ impl OutPin {
     }
 }
 
-/// A pin configured as input with the MCU pull off: a digital input, or an
-/// `output` deliberately left hi-Z.
+/// A pin configured as input with the MCU pull off: an `output`
+/// deliberately left hi-Z (owned so nothing else can claim it).
 pub struct InPin {
-    inp: Input<'static>,
+    _inp: Input<'static>,
 }
 
 impl InPin {
     /// Configure as floating input (the board provides any pull).
     pub fn new(pin: Peri<'static, impl Pin>) -> Self {
         Self {
-            inp: Input::new(pin, Pull::None),
+            _inp: Input::new(pin, Pull::None),
         }
     }
+}
 
-    /// Electrical level (one IDR read).
-    pub fn is_high(&self) -> bool {
-        self.inp.is_high()
+/// One input-table slot: a pin the host can configure as a digital input
+/// at run time (`kiseki/input/cfg`). It boots released (input, MCU pull
+/// off). Reconfiguring rewrites the pin's PUPDR bits through Embassy's
+/// `Flex::set_as_input`; a read is one IDR read either way.
+pub struct InputSlot {
+    pin: Option<Flex<'static>>,
+}
+
+impl InputSlot {
+    /// A usable slot, released.
+    pub fn new(pin: Peri<'static, impl Pin>) -> Self {
+        let mut f = Flex::new(pin);
+        f.set_as_input(Pull::None);
+        Self { pin: Some(f) }
+    }
+
+    /// A slot whose pin this image uses otherwise (a spare output pin).
+    #[allow(dead_code)] // generated only when a spare pin is a header pin
+    pub fn unavailable() -> Self {
+        Self { pin: None }
+    }
+
+    /// Apply `pull` (`None`: released, no pull). `false` if unavailable.
+    fn configure(&mut self, pull: Option<InputPull>) -> bool {
+        let Some(f) = self.pin.as_mut() else {
+            return false;
+        };
+        f.set_as_input(match pull {
+            Some(InputPull::Up) => Pull::Up,
+            Some(InputPull::Down) => Pull::Down,
+            Some(InputPull::None) | None => Pull::None,
+        });
+        true
+    }
+
+    /// Electrical level (one IDR read); `false` if unavailable.
+    fn is_high(&self) -> bool {
+        self.pin.as_ref().is_some_and(Flex::is_high)
     }
 }
 
@@ -204,8 +240,8 @@ pub struct BoardHal {
     overrun: Option<(u8, i32)>,
     /// Status LED (firmware-owned, `status.rs`).
     status: OutPin,
-    /// Digital inputs (`Pins::read_input`).
-    inputs: [InPin; board::INPUT_COUNT],
+    /// Input table (`Pins::read_input`, `Pins::configure_input`).
+    inputs: [InputSlot; board::INPUT_COUNT],
     /// Heaters and fans, held inactive; owned here so nothing else can
     /// claim them.
     held: [OutPin; board::HELD_NAMES.len()],
@@ -223,7 +259,7 @@ impl BoardHal {
         motors: [MotorPins; board::MOTOR_COUNT],
         pins: [OutPin; board::PIN_COUNT],
         status: OutPin,
-        inputs: [InPin; board::INPUT_COUNT],
+        inputs: [InputSlot; board::INPUT_COUNT],
         held: [OutPin; board::HELD_NAMES.len()],
         hiz: [InPin; board::HIZ_NAMES.len()],
     ) -> Self {
@@ -310,7 +346,13 @@ impl Pins for BoardHal {
     fn read_input(&mut self, input: u8) -> bool {
         self.inputs
             .get(usize::from(input))
-            .is_some_and(InPin::is_high)
+            .is_some_and(InputSlot::is_high)
+    }
+
+    fn configure_input(&mut self, input: u8, pull: Option<InputPull>) -> bool {
+        self.inputs
+            .get_mut(usize::from(input))
+            .is_some_and(|s| s.configure(pull))
     }
 }
 

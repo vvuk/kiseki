@@ -64,8 +64,8 @@ stepper "E" connector="M7" {
     driver "tmc2209" { uart-bus "TMC2" address=2; sense-ohm 0.11 }
 }
 
-input "X-STOP" pin="PC0" pull="up-external" filter="rc"
-input "Y-STOP" pin="PC1" pull="up-external" filter="rc"
-input "Z-STOP" pin="PC2" pull="up-external" filter="rc"
+input "X-STOP" pin="PC0" external-pull="up" filter="rc"
+input "Y-STOP" pin="PC1" external-pull="up" filter="rc"
+input "Z-STOP" pin="PC2" external-pull="up" filter="rc"
 
 led "STATUS" pin="PD8"

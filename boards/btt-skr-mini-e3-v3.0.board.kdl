@@ -159,18 +159,19 @@ thermistor "THB" pin="PC4" pullup-ohm=4700
 
 // Endstop inputs: 10K pull-up to 3.3V, 100R series, 0.1uF to GND, TVS clamp [SCH sheet 2].
 // The connectors are 2-pin (signal, GND). E0-STOP has 3 pins and adds +5V.
-input "X-STOP" pin="PC0" pull="up-external" filter="rc"
-input "Y-STOP" pin="PC1" pull="up-external" filter="rc"
-input "Z-STOP" pin="PC2" pull="up-external" filter="rc"
-input "E0-STOP" pin="PC15" pull="up-external" filter="rc"
+input "X-STOP" pin="PC0" external-pull="up" filter="rc"
+input "Y-STOP" pin="PC1" external-pull="up" filter="rc"
+input "Z-STOP" pin="PC2" external-pull="up" filter="rc"
+input "E0-STOP" pin="PC15" external-pull="up" filter="rc"
 
 // "PWR-DET" (silkscreen "PWE-DCT"): PC12 through 100R [SCH sheet 2]. Pins: PC12, GND, NC.
-// UNVERIFIED: no pull-up is drawn on the schematic. Assume the MCU's internal pull-up is needed.
-input "PWR-DET" pin="PC12" pull="none"
+// UNVERIFIED: no pull-up is drawn on the schematic. Assume the MCU's internal pull-up is
+// needed, so it is the default MCU pull (`pull="up"`; the printer config can override it).
+input "PWR-DET" pin="PC12" external-pull="none" pull="up"
 
 // SD card detect (D9 LED, 10K) [SCH sheet 1].
 // UNVERIFIED: active level of SD-DET (the card-detect switch closes to GND?).
-input "SD-DET" pin="PC3" pull="up-external"
+input "SD-DET" pin="PC3" external-pull="up"
 
 // ---------------------------------------------------------------- Digital outputs
 
@@ -229,12 +230,12 @@ header "TFT" {
 
 // 5-pin "Z-PROBE" header J5 (BLTouch style) [SCH][PIN]. PWR is 5V, or VIN by jumper (P4/P5 area) [MAN].
 // PC14 has only a TVS clamp on the schematic, no pull-up.
-// UNVERIFIED: whether an external pull-up on PC14 is fitted. Assume none (use the internal one).
+// UNVERIFIED: whether an external pull-up on PC14 is fitted. Assume none (the internal one is the default).
 // UNVERIFIED: pin numbers. The order below is the silkscreen order from [PIN]; the
 // schematic numbering of J5 could not be read reliably.
 header "Z-PROBE" {
     pin 1 gnd=#true
-    pin 2 "PC14" label="PROBE"
+    pin 2 "PC14" label="PROBE" pull="up"   // no external pull: MCU pull-up by default
     pin 3 "PA1" label="SERVOS"
     pin 4 power="5V"
     pin 5 gnd=#true

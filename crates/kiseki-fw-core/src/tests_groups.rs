@@ -16,6 +16,7 @@ struct Mock {
     now: Tick,
     steps: [i64; 3],
     inputs: [bool; 2],
+    pulls: [Option<InputPull>; 2],
 }
 
 impl Clock for Mock {
@@ -33,6 +34,10 @@ impl Pins for Mock {
     }
     fn read_input(&mut self, i: u8) -> bool {
         self.inputs[usize::from(i)]
+    }
+    fn configure_input(&mut self, i: u8, pull: Option<InputPull>) -> bool {
+        self.pulls[usize::from(i)] = pull;
+        true
     }
 }
 impl StepOutput for Mock {
@@ -105,6 +110,13 @@ fn dev() -> Dev {
         d.motor_enable(MotorEnable {
             motor,
             enable: true,
+        })
+        .unwrap();
+    }
+    for input in 0..2 {
+        d.configure_input(InputConfig {
+            input,
+            pull: Some(InputPull::Up),
         })
         .unwrap();
     }
@@ -701,4 +713,60 @@ fn second_arm_of_an_armed_trigger_is_refused() {
     join(&mut d, G, 0b001, 0).unwrap();
     arm(&mut d, G, 0, 0, 0).unwrap();
     assert_eq!(arm(&mut d, G, 1, 5, 0), Err(GroupError::AlreadyArmed));
+}
+
+#[test]
+fn inputs_must_be_configured_before_read_or_arm() {
+    let mut d = dev();
+    let g = GroupRef { group: 0, seq: 1 };
+    let arm = |input| TriggerArm {
+        group: g,
+        condition: TriggerCondition::Digital {
+            input,
+            level: true,
+            min_ticks: 0,
+        },
+        alive_ticks: 0,
+    };
+    // Release input 1: reads mask it, arming refuses it.
+    assert_eq!(
+        d.configure_input(InputConfig {
+            input: 1,
+            pull: None
+        }),
+        Ok(None)
+    );
+    assert_eq!(d.hal_mut().pulls[1], None);
+    d.hal_mut().inputs = [true, true];
+    let l: InputLevels = reply(&mut d, InputReadEp::REQ_ID, InputReadEp::RESP_ID, &());
+    assert_eq!((l.count, l.levels, l.configured), (2, 0b01, 0b01));
+    d.hal_mut().inputs = [false, false];
+    assert_eq!(d.trigger_arm(arm(1)), Err(GroupError::InputNotConfigured));
+    assert_eq!(
+        d.configure_input(InputConfig {
+            input: 2,
+            pull: Some(InputPull::Down)
+        }),
+        Err(InputConfigError::NoSuchInput)
+    );
+    // Over the wire, and refused while armed as a trigger.
+    let r: InputConfigResult = reply(
+        &mut d,
+        InputConfigEp::REQ_ID,
+        InputConfigEp::RESP_ID,
+        &InputConfig {
+            input: 1,
+            pull: Some(InputPull::Down),
+        },
+    );
+    assert_eq!(r, Ok(Some(InputPull::Down)));
+    assert_eq!(d.hal_mut().pulls[1], Some(InputPull::Down));
+    d.trigger_arm(arm(1)).unwrap();
+    assert_eq!(
+        d.configure_input(InputConfig {
+            input: 1,
+            pull: None
+        }),
+        Err(InputConfigError::Armed)
+    );
 }

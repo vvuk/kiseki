@@ -49,7 +49,7 @@ stepper "X" connector="XM" {
         diag "PC0" jumper="X-DIAG"
     }
 }
-input "X-STOP" pin="PC0" pull="up-external" filter="rc"
+input "X-STOP" pin="PC0" external-pull="up" filter="rc"
 heater "HE0" pin="PC8" connector="E0"
 fan "FAN0" pin="PC6"
 header "EXP1" {
@@ -699,4 +699,135 @@ fn deep_nesting_is_an_error() {
         "{".repeat(100)
     ))
     .unwrap();
+}
+
+// ------------------------------------------------------------------ pulls and the input table
+
+#[test]
+fn pull_vocabulary() {
+    let b = load_text(&format!(
+        "{MINI}input \"P\" pin=\"PC12\" external-pull=\"none\" pull=\"up\"\n\
+         header \"H\" {{ pin 1 \"PD2\" pull=\"down\"; pin 2 \"PD3\" external-pull=\"up\"; }}\n"
+    ))
+    .unwrap();
+    let (_, p) = b.inputs().find(|(r, _)| r.name == "P").unwrap();
+    assert_eq!((p.external_pull, p.pull), (Pull::None, Pull::Up));
+    let (_, x) = b.inputs().next().unwrap();
+    assert_eq!((x.external_pull, x.pull), (Pull::Up, Pull::None));
+    // Old spelling points at the new property.
+    let e = errors(&format!(
+        "{MINI}input \"P\" pin=\"PC12\" pull=\"up-external\"\n"
+    ));
+    assert!(has(&e, "needs the property `external-pull=`"));
+    assert!(e.iter().any(|d| {
+        d.help
+            .as_deref()
+            .is_some_and(|h| h.contains("external-pull"))
+    }));
+    // MCU pull against the board's pull, bad words, pull on a power pin.
+    assert!(has(
+        &errors(&format!(
+            "{MINI}input \"P\" pin=\"PC12\" external-pull=\"up\" pull=\"down\"\n"
+        )),
+        "MCU pull `down` works against the board's external pull `up`"
+    ));
+    assert!(has(
+        &errors(&format!(
+            "{MINI}input \"P\" pin=\"PC12\" external-pull=\"sideways\"\n"
+        )),
+        "pull `sideways` is not one of none, up, down"
+    ));
+    assert!(has(
+        &errors(&format!(
+            "{MINI}header \"H\" {{ pin 1 gnd=#true pull=\"up\"; }}\n"
+        )),
+        "only signal pins take `pull=`"
+    ));
+}
+
+#[test]
+fn pull_defaults_are_in_the_hash() {
+    let a = load_text(&format!("{MINI}header \"H\" {{ pin 1 \"PD2\"; }}\n")).unwrap();
+    let b = load_text(&format!(
+        "{MINI}header \"H\" {{ pin 1 \"PD2\" pull=\"up\"; }}\n"
+    ))
+    .unwrap();
+    let c = load_text(&format!(
+        "{MINI}header \"H\" {{ pin 1 \"PD2\" external-pull=\"up\"; }}\n"
+    ))
+    .unwrap();
+    assert_ne!(a.hash(), b.hash());
+    assert_ne!(a.hash(), c.hash());
+    assert_ne!(b.hash(), c.hash());
+}
+
+#[test]
+fn input_table_order_and_free_pins() {
+    // EXP1.8 (PA9) is free; a second header aliasing PA9 adds nothing; a
+    // header pin on a used pin (PC8 = heater) is left out.
+    let b = load_text(&format!(
+        "{MINI}{TWO_LINKS}input \"P\" pin=\"PC12\" external-pull=\"none\"\n\
+         header \"H\" {{ pin 1 \"PA9\"; pin 2 \"PC8\"; pin 3 \"PD2\" pull=\"up\"; pin 4 \"PA11\"; }}\n"
+    ))
+    .unwrap();
+    let usb = b.resolve(&DeviceChoices::default()).unwrap();
+    let names: Vec<String> = usb.input_table().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["X-STOP", "P", "EXP1.8", "H.3"]);
+    // PA11 is used by both links, so it is never free.
+    let can = b
+        .resolve(&DeviceChoices {
+            link: Some("can".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let names: Vec<String> = can.input_table().into_iter().map(|s| s.name).collect();
+    assert_eq!(names, ["X-STOP", "P", "EXP1.8", "H.3"]);
+    // References: resource, header pin, alias, raw pin.
+    assert_eq!(usb.input_slot("X-STOP").unwrap().0, 0);
+    assert_eq!(usb.input_slot("EXP1.8").unwrap().0, 2);
+    assert_eq!(usb.input_slot("H.1").unwrap().0, 2);
+    let (i, s) = usb.input_slot("@PD2").unwrap();
+    assert_eq!((i, s.pull, s.dedicated), (3, Pull::Up, false));
+    // Errors.
+    let e = |r: &str| usb.input_slot(r).unwrap_err();
+    assert!(e("H.2").contains("used on-board"), "{}", e("H.2"));
+    assert!(e("@PE7").contains("not broken out"), "{}", e("@PE7"));
+    assert!(
+        e("HE0").contains("is a heater, not an input"),
+        "{}",
+        e("HE0")
+    );
+    assert!(e("X.step").contains("stepper step pin"), "{}", e("X.step"));
+    assert!(e("EXP1.1").contains("not a signal pin"), "{}", e("EXP1.1"));
+}
+
+#[test]
+fn real_boards_input_tables() {
+    let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    let d = skr.resolve(&DeviceChoices::default()).unwrap();
+    let t = d.input_table();
+    assert!(t.len() <= MAX_INPUTS, "{}", t.len());
+    let (_, probe) = d.input_slot("Z-PROBE.2").unwrap();
+    assert_eq!((probe.pull, probe.external_pull), (Pull::Up, Pull::None));
+    assert_eq!(
+        d.input_slot("@PC14").unwrap().0,
+        d.input_slot("Z-PROBE.2").unwrap().0
+    );
+    // USB link chosen: the TFT UART pins are free.
+    assert!(d.input_slot("TFT.2").is_ok());
+    assert!(
+        d.input_slot("SPI1.4")
+            .unwrap_err()
+            .contains("used on-board")
+    );
+    let ebb = Board::load(boards_dir().join("btt-ebb36-v1.2.board.kdl")).unwrap();
+    let d = ebb
+        .resolve(&DeviceChoices {
+            link: Some("can".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let (_, probe) = d.input_slot("Probe.1").unwrap();
+    assert_eq!((probe.pull, probe.external_pull), (Pull::None, Pull::Up));
+    assert!(d.input_slot("@PA13").unwrap_err().contains("used on-board"));
 }

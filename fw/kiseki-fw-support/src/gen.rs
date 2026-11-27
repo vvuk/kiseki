@@ -18,11 +18,17 @@
 //!   later config-named-output mechanism, so none of them is a toggle pin.
 //!   Spare pins are a device-instance choice and are NOT covered by the
 //!   board hash. PROPOSED (docs/decisions.md).
-//! * **Input `k`** (trigger conditions, `Pins::read_input`): every `input`
-//!   resource in board order (SKR: 0 X-STOP, 1 Y-STOP, 2 Z-STOP, 3 E0-STOP,
-//!   4 PWR-DET, 5 SD-DET). Covered by the board hash. The MCU pull is off for
-//!   every one: the board file's `pull` is about external parts and
-//!   `"none"` is taken literally. PROPOSED.
+//! * **Input `k`** (trigger conditions, `Pins::read_input`): the device's
+//!   input table (`kiseki_board::Device::input_table`, shared with the
+//!   host): every `input` resource in board order (SKR: 0 X-STOP, 1 Y-STOP,
+//!   2 Z-STOP, 3 E0-STOP, 4 PWR-DET, 5 SD-DET), then every free header
+//!   signal pin, at most 32. Covered by the board hash and the reported
+//!   link. Every input boots released (input, MCU pull off); the host
+//!   configures the pull of the ones it uses at run time
+//!   (`kiseki/input/cfg`). A slot whose pin is a build-time spare output
+//!   pin (`KISEKI_SPARE_PINS`) or the build-time status pin
+//!   (`KISEKI_STATUS_PIN`) keeps its index but is unavailable, so the
+//!   indices do not depend on those unhashed options. PROPOSED.
 //!
 //! * **Driver register bus** (`kiseki/driver/reg`): a stepper whose `driver`
 //!   is a `tmc2209` with `uart-bus "<bus>" address=N` reports
@@ -108,15 +114,17 @@ pub struct Resources {
     pub driver_bus: Option<DriverBus>,
 }
 
-/// One digital input.
+/// One digital input slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InPin {
-    /// Resource name (`"X-STOP"`).
+    /// Board name (`"X-STOP"`, `"Z-PROBE.2"`).
     pub name: String,
     /// MCU pin.
     pub pin: String,
-    /// Board's external pull (informational; the MCU pull stays off).
-    pub pull: Pull,
+    /// Board's external pull (informational; the host sets the MCU pull).
+    pub external_pull: Pull,
+    /// `false`: the pin is a spare output pin of this build.
+    pub available: bool,
 }
 
 /// A pin as (GPIO port index, A = 0, and pin number), e.g. `PB13` -> (1, 13).
@@ -233,11 +241,6 @@ pub fn resources(device: &kiseki_board::Device<'_>, spare: &[&str]) -> Result<Re
                     active_low: o.active_low,
                 },
             }),
-            ResourceKind::Input(i) => inputs.push(InPin {
-                name: r.name.clone(),
-                pin: i.pin.as_str().to_string(),
-                pull: i.pull,
-            }),
             _ => {}
         }
     }
@@ -274,6 +277,19 @@ pub fn resources(device: &kiseki_board::Device<'_>, spare: &[&str]) -> Result<Re
                 pin: pin.as_str().to_string(),
                 active_low: false,
             },
+        });
+    }
+    for slot in device
+        .input_table()
+        .into_iter()
+        .take(kiseki_board::MAX_INPUTS)
+    {
+        let pin = slot.pin.as_str().to_string();
+        inputs.push(InPin {
+            available: !pins.iter().any(|p| p.sig.pin == pin),
+            name: slot.name,
+            pin,
+            external_pull: slot.external_pull,
         });
     }
     if motors.len() > 255 || pins.len() > 255 || inputs.len() > 255 {
@@ -395,18 +411,23 @@ pub fn render(r: &Resources) -> String {
     );
     let _ = writeln!(
         s,
-        "/// Digital inputs (board `input`s in order); input index = position.\n\
+        "/// Input table (board `input`s, then free header pins); input index = position.\n\
          pub const INPUT_COUNT: usize = {};\n\
          /// Input names by index (for logs; never on the wire).\n\
          pub const INPUT_NAMES: [&str; INPUT_COUNT] = [{}];\n\
-         /// Takes the input pins (MCU pull off).\n\
+         /// Takes the input pins (released: input, MCU pull off; `unavailable`\n\
+         /// for a slot whose pin is a spare output pin).\n\
          macro_rules! inputs {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use inputs;",
         r.inputs.len(),
         names(r.inputs.iter().map(|p| p.name.as_str()).collect()),
         list(
             r.inputs
                 .iter()
-                .map(|p| format!("crate::hal::InPin::new($p.{})", p.pin))
+                .map(|p| if p.available {
+                    format!("crate::hal::InputSlot::new($p.{})", p.pin)
+                } else {
+                    "crate::hal::InputSlot::unavailable()".to_string()
+                })
                 .collect()
         )
     );
@@ -600,18 +621,36 @@ mod tests {
             .map(|i| (i.name.as_str(), i.pin.as_str()))
             .collect();
         assert_eq!(
-            v,
+            v[..8],
             [
                 ("X-STOP", "PC0"),
                 ("Y-STOP", "PC1"),
                 ("Z-STOP", "PC2"),
                 ("E0-STOP", "PC15"),
                 ("PWR-DET", "PC12"),
-                ("SD-DET", "PC3")
+                ("SD-DET", "PC3"),
+                ("EXP1.3", "PD6"),
+                ("EXP1.4", "PB8"),
             ]
         );
-        assert_eq!(r.inputs[0].pull, Pull::UpExternal);
-        assert!(render(&r).contains("pub const INPUT_COUNT: usize = 6;"));
+        assert_eq!(r.inputs[0].external_pull, Pull::Up);
+        let n = d.input_table().len();
+        assert!(n <= kiseki_board::MAX_INPUTS && v.len() == n);
+        assert!(v.contains(&("Z-PROBE.2", "PC14")));
+        assert!(render(&r).contains(&format!("pub const INPUT_COUNT: usize = {n};")));
+        assert!(r.inputs.iter().all(|i| i.available));
+    }
+
+    #[test]
+    fn spare_output_pin_keeps_its_input_index_unavailable() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let plain = resources(&d, &[]).unwrap();
+        let spare = resources(&d, &["IO.1"]).unwrap();
+        assert_eq!(plain.inputs.len(), spare.inputs.len());
+        let i = spare.inputs.iter().position(|p| p.name == "IO.1").unwrap();
+        assert!(!spare.inputs[i].available && plain.inputs[i].available);
+        assert!(render(&spare).contains("crate::hal::InputSlot::unavailable()"));
     }
 
     #[test]

@@ -72,12 +72,12 @@ thermistor "TH0" pin="PA3" pullup-ohm=4700 {
 }
 
 // Endstop connector: +5V, GND, PB6, PB5, PB7 [PIN]. 10K pull-ups to 3.3V, 1K series, 22nF [SCH].
-input "PB6" pin="PB6" pull="up-external" filter="rc" connector="Endstop"
-input "PB5" pin="PB5" pull="up-external" filter="rc" connector="Endstop"
-input "PB7" pin="PB7" pull="up-external" filter="rc" connector="Endstop"
+input "PB6" pin="PB6" external-pull="up" filter="rc" connector="Endstop"
+input "PB5" pin="PB5" external-pull="up" filter="rc" connector="Endstop"
+input "PB7" pin="PB7" external-pull="up" filter="rc" connector="Endstop"
 
 header "Probe" {
-    pin 1 "PB8" label="PROBE"         // 4.7K pull-up to 3.3V [SCH]
+    pin 1 "PB8" label="PROBE" external-pull="up"   // 4.7K pull-up to 3.3V [SCH]
     pin 2 gnd=#true
     pin 3 "PB9" label="SERVOS"
     pin 4 power="5V"

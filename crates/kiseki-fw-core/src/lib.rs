@@ -104,6 +104,15 @@ pub trait Pins {
     fn read_input(&mut self, _input: u8) -> bool {
         false
     }
+    /// Configure input `input` (< `input_count`) as a digital input with
+    /// MCU pull `pull` (`Some`), or release it (`None`: input without pull).
+    /// Called only from request handling, never from the motion tick.
+    /// Returns `false` when this image cannot use that pin as an input.
+    /// fw-core calls [`Pins::read_input`] only for configured inputs.
+    /// Default: not available.
+    fn configure_input(&mut self, _input: u8, _pull: Option<InputPull>) -> bool {
+        false
+    }
 }
 
 /// Step pulse generation, driver enable and driver register buses.
@@ -356,6 +365,8 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     bootloader_pending: bool,
     /// A host message with a known key arrived at least once.
     host_seen: bool,
+    /// Bit `i`: input `i` configured ([`InputConfigEp`]); all clear at boot.
+    inputs_configured: u32,
 }
 
 /// Host-loss watchdog state.
@@ -411,6 +422,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             topic_seq: 0,
             counters: Counters::default(),
             driver_job: None,
+            inputs_configured: 0,
             host: HostWatch {
                 timeout: HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS),
                 last: boot,
@@ -753,9 +765,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             self.reply(out, &hdr, GroupListEp::RESP_ID, &l);
         } else if key_matches(k, InputReadEp::REQ_ID) {
             let count = self.hal.input_count();
+            let configured = self.inputs_configured;
             let mut levels = 0u32;
             for i in 0..count.min(32) {
-                if self.hal.read_input(i) {
+                if configured & (1 << i) != 0 && self.hal.read_input(i) {
                     levels |= 1 << i;
                 }
             }
@@ -763,8 +776,20 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 out,
                 &hdr,
                 InputReadEp::RESP_ID,
-                &InputLevels { count, levels },
+                &InputLevels {
+                    count,
+                    levels,
+                    configured,
+                },
             );
+        } else if key_matches(k, InputConfigEp::REQ_ID) {
+            match decode::<InputConfig>(body) {
+                Ok(r) => {
+                    let res = self.configure_input(r);
+                    self.reply(out, &hdr, InputConfigEp::RESP_ID, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
         } else if key_matches(k, MotorEnableEp::REQ_ID) {
             match decode::<MotorEnable>(body) {
                 Ok(r) => {
@@ -1308,6 +1333,32 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         Ok(())
     }
 
+    fn input_configured(&self, input: u8) -> bool {
+        input < 32 && self.inputs_configured & (1u32 << input) != 0
+    }
+
+    fn configure_input(&mut self, r: InputConfig) -> InputConfigResult {
+        if r.input >= self.hal.input_count() || r.input >= 32 {
+            return Err(InputConfigError::NoSuchInput);
+        }
+        let armed = self.groups.iter().flatten().any(|g| {
+            g.trigger
+                .is_some_and(|t| t.input == r.input && t.fired.is_none())
+        });
+        if armed {
+            return Err(InputConfigError::Armed);
+        }
+        if !self.hal.configure_input(r.input, r.pull) {
+            return Err(InputConfigError::Unavailable);
+        }
+        let bit = 1u32 << r.input;
+        match r.pull {
+            Some(_) => self.inputs_configured |= bit,
+            None => self.inputs_configured &= !bit,
+        }
+        Ok(r.pull)
+    }
+
     fn trigger_arm(&mut self, r: TriggerArm) -> ArmResult {
         if self.fault.is_some() {
             return Err(GroupError::Faulted);
@@ -1319,6 +1370,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         } = r.condition;
         if input >= self.hal.input_count() {
             return Err(GroupError::NoSuchInput);
+        }
+        if !self.input_configured(input) {
+            return Err(GroupError::InputNotConfigured);
         }
         let min_alive = (self.cfg.tick_rate_hz / 1000).max(1);
         if min_ticks > Self::MAX_PARAM_TICKS

@@ -563,6 +563,45 @@ pub enum BootloaderError {
 /// Response of [`BootloaderEnterEp`].
 pub type BootloaderResult = Result<BootloaderAck, BootloaderError>;
 
+// ---------------------------------------------------------------- input configuration
+
+/// MCU pull resistor of a digital input.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputPull {
+    /// No MCU pull (floating unless the board pulls it).
+    None,
+    /// MCU pull-up.
+    Up,
+    /// MCU pull-down.
+    Down,
+}
+
+/// Request of [`InputConfigEp`]: make input `input` usable with `pull`
+/// (`Some`), or release it (`None`: back to input without pull, reads and
+/// arming refused). Every input boots released. RAM only.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputConfig {
+    /// Input index (< `Capabilities::inputs`).
+    pub input: u8,
+    /// Pull to apply, or `None` to release.
+    pub pull: Option<InputPull>,
+}
+
+/// Why an [`InputConfigEp`] request was rejected.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputConfigError {
+    /// No such input index.
+    NoSuchInput,
+    /// The index exists but this image cannot use the pin as an input
+    /// (it is a build-time spare output pin).
+    Unavailable,
+    /// The input is the trigger of an armed group; disarm first.
+    Armed,
+}
+
+/// Response of [`InputConfigEp`]: the setting now in force.
+pub type InputConfigResult = Result<Option<InputPull>, InputConfigError>;
+
 // ---------------------------------------------------------------- driver register bus
 
 /// Driver chip behind a motor's register bus.
@@ -745,6 +784,8 @@ pub enum GroupError {
     BadParameter,
     /// Device is faulted.
     Faulted,
+    /// The input is not configured ([`InputConfigEp`]).
+    InputNotConfigured,
 }
 
 /// Why a group's motors stopped.
@@ -801,8 +842,11 @@ pub struct GroupList {
 pub struct InputLevels {
     /// Inputs on the device (`Capabilities::inputs`).
     pub count: u8,
-    /// Bit `i` = input `i` reads high (inputs 0..32).
+    /// Bit `i` = input `i` reads high (inputs 0..32); 0 for an input that
+    /// is not configured.
     pub levels: u32,
+    /// Bit `i` = input `i` is configured ([`InputConfigEp`]).
+    pub configured: u32,
 }
 
 /// Reply to [`GroupDisarmEp`]: what happened to that arming on this device.
@@ -1039,6 +1083,8 @@ kiseki_endpoints! {
     // endpoints added in parallel work do not collide.
     0x1e BootloaderEnterEp: BootloaderEnter => BootloaderResult, "kiseki/bootloader/enter";
     0x1f SystemInfoEp: () => SystemInfo, "kiseki/system/info";
+    // 0x20: kept apart from the keys other work adds after 0x14.
+    0x20 InputConfigEp: InputConfig => InputConfigResult, "kiseki/input/cfg";
 }
 
 kiseki_topics! {

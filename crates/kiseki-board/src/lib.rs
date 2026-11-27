@@ -30,10 +30,12 @@
 #![forbid(unsafe_code)]
 
 pub mod device;
+mod inputs;
 pub mod model;
 mod parse;
 
 pub use device::{Device, DeviceChoices, parse_jumper_setting};
+pub use inputs::{InputSlot, MAX_INPUTS};
 
 use model::*;
 use parse::{Ctx, Item, Top};
