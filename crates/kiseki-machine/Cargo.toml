@@ -27,6 +27,7 @@ kiseki-thermal.workspace = true
 
 [dev-dependencies]
 kiseki-time.workspace = true
+proptest.workspace = true
 kiseki-sim = { workspace = true, features = ["serial"] }
 
 [lints]

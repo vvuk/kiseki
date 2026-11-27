@@ -1856,7 +1856,8 @@ impl Inner {
             if share > 1e-12 {
                 let d = &self.devs[self.motors[i].device];
                 let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
-                v = v.min(step_cap(d.info.caps.max_steps_per_tick) * f / share);
+                // 0.5 % below the cap: wire rounding and the clock-rate estimate.
+                v = v.min(0.995 * step_cap(d.info.caps.max_steps_per_tick) * f / share);
             }
         }
         if !(v.is_finite() && v > 0.0 && a.is_finite() && a > 0.0) {

@@ -34,6 +34,16 @@
 //! `|ΔC|/4`, about 1e-4 µstep for printer accelerations) plus the d2
 //! rounding `C(j,2) 2^-(f2+1)`.
 //!
+//! **Corners.** At a junction the toolhead's speed is continuous but its
+//! direction is not, so a motor's velocity steps there. When the step
+//! falls between two samples, the position carried into the next segment
+//! is not on the next piece's polynomial one sample back (the difference
+//! is the velocity step times the time from that sample to the corner, at
+//! most one tick). Such a difference above [`KINK_TOLERANCE`] gets its own
+//! 1-sample segment, after which the piece is exact; below it, it is
+//! spread over the segment as above. So every sample is within
+//! `KINK_TOLERANCE` (plus rounding) of the ideal.
+//!
 //! **Merging** (per motor, `tolerance` µsteps): a piece whose samples stay
 //! within `tolerance` of the open segment's polynomial extends that
 //! segment instead of starting a new one (a standing motor across many
@@ -53,6 +63,11 @@ use kiseki_motion_eval::{
 };
 use kiseki_proto::WireSegment;
 use std::collections::VecDeque;
+
+/// Largest position step (µsteps) left inside a segment where a piece
+/// starts with a velocity step between two samples; above it a 1-sample
+/// segment takes the step (see "Corners" in the module docs).
+pub const KINK_TOLERANCE: f64 = 0.01;
 
 /// Print time of a device's samples: `t(k) = t_ref + (k - k_ref) period`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -199,6 +214,8 @@ pub struct MotorGen {
     pub emitted: u64,
     /// Largest |position - ideal| at a segment end so far (µsteps).
     pub worst_end_error: f64,
+    /// 1-sample segments emitted for velocity steps.
+    pub kinks: u64,
     open: Option<Open>,
 }
 
@@ -214,6 +231,7 @@ impl MotorGen {
             cap,
             emitted: 0,
             worst_end_error: 0.0,
+            kinks: 0,
             open: None,
         }
     }
@@ -237,6 +255,24 @@ impl MotorGen {
                     continue;
                 }
                 self.close()?;
+            }
+            // A velocity step between two samples (a corner): the samples
+            // after it follow the new piece exactly, but no polynomial
+            // through the position carried in can. One 1-sample segment
+            // takes the step; the rest of the piece is then exact.
+            let back = q.a0 - q.a1 + q.a2; // q one sample before k
+            if (raw_f64(self.tail) - back).abs() > KINK_TOLERANCE && kb - k >= 2 {
+                let d1 = q.at(k) - raw_f64(self.tail);
+                let w = WireSegment {
+                    duration: 1,
+                    d1: round_grid(d1, d1_frac_bits(1)),
+                    d2: 0,
+                    d3: 0,
+                };
+                self.push(w, Some(q.at(k)))?;
+                self.kinks += 1;
+                k += 1;
+                continue;
             }
             let take = (kb - k).min(u64::from(self.max_chunk));
             self.open = Some(Open {

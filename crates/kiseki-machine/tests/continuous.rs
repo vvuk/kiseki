@@ -159,3 +159,60 @@ fn input_pause_ends_the_run_at_rest_and_resumes_with_a_new_one() {
     check_end(&m, &sim, pts[9]);
     m.shutdown().unwrap();
 }
+
+#[test]
+fn step_rate_and_segment_length_limits_hold_in_continuous_runs() {
+    // CoreXY with 256 microsteps on the belts: 1280 µsteps/mm, so the
+    // device's 8 steps per motion tick (about 159 k µsteps/s) allow 124 mm/s
+    // of belt. The axes are limited to 120 mm/s (bring-up checks that), but
+    // a diagonal move at 120 mm/s per axis turns one belt at 170 mm/s: only
+    // the planner's per-motor step limit keeps it below the device limit.
+    // The simulator faults (`Late`) on any sample above it.
+    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl")).unwrap();
+    let text = text
+        .replace(
+            "microsteps 16\n    run-current 0.8",
+            "microsteps 256\n    run-current 0.8",
+        )
+        .replace(
+            "position-max 300\n    endstop",
+            "position-max 300\n    max-velocity 120\n    endstop",
+        );
+    assert_eq!(text.matches("microsteps 256").count(), 2);
+    assert_eq!(text.matches("max-velocity 120").count(), 2);
+    let cfg = config_text("step-rate", &text);
+    let so = sim_opts([150.0, 150.0, 20.0]);
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let before = m.motion_stats();
+    let t0 = m.clock().now();
+    let mut dist = 0.0;
+    let mut prev = m.queued_pose();
+    for i in 0..12 {
+        let (x, y) = if i % 2 == 0 {
+            (250.0, 250.0)
+        } else {
+            (50.0, 50.0 + f64::from(i))
+        };
+        m.queue_move([Some(x), Some(y), None], None, 300.0).unwrap();
+        dist += ((x - prev[0]).powi(2) + (y - prev[1]).powi(2)).sqrt();
+        prev = m.queued_pose();
+    }
+    m.wait_idle().unwrap();
+    let took = m.clock().elapsed(t0).as_secs_f64();
+    assert_eq!(m.state(), State::Ready, "no Late fault");
+    let st = m.motion_stats();
+    let segs = st.per_device[0].0 - before.per_device.first().map_or(0, |p| p.0);
+    println!(
+        "{dist:.0} mm of diagonals in {took:.2} s ({:.0} mm/s average), {segs} segments",
+        dist / took
+    );
+    // Belt A at most 124 mm/s: the toolhead along the diagonal at most
+    // 124 / sqrt(2) = 88 mm/s.
+    assert!(dist / took < 88.0);
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host);
+    m.shutdown().unwrap();
+}

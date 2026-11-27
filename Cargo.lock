@@ -493,6 +493,7 @@ dependencies = [
  "kiseki-sim",
  "kiseki-thermal",
  "kiseki-time",
+ "proptest",
  "thiserror",
 ]
 
