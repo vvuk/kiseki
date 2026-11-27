@@ -38,7 +38,7 @@ fn missing_device_does_not_answer() {
     // open but nothing answers).
     let (h, _far) = kiseki_link::vlink::link_pair(sim.clock(), 255, 9);
     links[1] = MachineLink::Virtual(h);
-    let t0 = kiseki_time::now();
+    let t0 = sim.clock().now();
     match Machine::connect(cfg, links, MachineOptions::default()) {
         Err(e @ MachineError::NoAnswer { .. }) => {
             println!("{e}");
@@ -46,7 +46,7 @@ fn missing_device_does_not_answer() {
         }
         r => panic!("{r:?}"),
     }
-    let took = kiseki_time::elapsed(t0);
+    let took = sim.clock().elapsed(t0);
     println!("NoAnswer after {took:?}");
     // Device `main` connects first (drain, identify, 24 clock samples 2 ms
     // apart: about 85 ms); then `tool`: the 20 ms input drain and one
@@ -108,7 +108,7 @@ fn background_service_keeps_clocks_fresh() {
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
     let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
     let before = m.status().clock_samples;
-    kiseki_time::sleep(std::time::Duration::from_millis(1000));
+    m.clock().sleep(std::time::Duration::from_millis(1000));
     let st = m.status();
     // About one sample per device per 100 ms.
     let n = st.clock_samples - before;

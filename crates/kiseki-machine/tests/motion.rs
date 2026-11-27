@@ -150,15 +150,18 @@ fn device_vanishing_mid_move_faults_and_halts_the_others() {
     m.home(&[]).unwrap();
     let target = [Some(20.0), Some(30.0), Some(40.0)];
     let want = m.motor_targets([20.0, 30.0, 40.0]);
-    let t0 = kiseki_time::now();
+    let t0 = m.clock().now();
     let (r, muted_at) = std::thread::scope(|s| {
-        let h = kiseki_time::spawn_scoped(s, || m.move_to(target, 30.0));
-        kiseki_time::sleep(Duration::from_millis(600));
-        let at = kiseki_time::now();
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.move_to(target, 30.0))
+            .unwrap();
+        m.clock().sleep(Duration::from_millis(600));
+        let at = m.clock().now();
         sim.device(1).mute(true);
         (h.join().unwrap(), at)
     });
-    let failed_after = kiseki_time::elapsed(muted_at);
+    let failed_after = m.clock().elapsed(muted_at);
     println!(
         "move failed {:?} after the toolhead vanished: {r:?}",
         failed_after
@@ -179,10 +182,10 @@ fn device_vanishing_mid_move_faults_and_halts_the_others() {
         failed_after <= Duration::from_millis(605),
         "{failed_after:?}"
     );
-    assert!(kiseki_time::elapsed(t0) < Duration::from_secs(5));
+    assert!(m.clock().elapsed(t0) < Duration::from_secs(5));
     // The mainboard was halted: its motors stand short of the target.
     let a = sim.motor_steps();
-    kiseki_time::sleep(Duration::from_millis(200));
+    m.clock().sleep(Duration::from_millis(200));
     let b = sim.motor_steps();
     assert_eq!(a, b, "mainboard motors still moving");
     assert_ne!(a, want, "the move ran to the end");

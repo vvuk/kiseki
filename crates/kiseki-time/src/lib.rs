@@ -33,10 +33,22 @@
 //!
 //! Rules for code running in a world: block only through this crate; never
 //! hold a `std` mutex that another participant takes while blocking; spawn
-//! threads with [`Clock::spawn`]. A world whose threads are all blocked
-//! with nothing scheduled, or with only callbacks for [`STALL_LIMIT`] of
-//! virtual time, is deadlocked: every participant then panics with a
-//! message instead of hanging.
+//! threads with [`Clock::spawn`] ([`Clock::spawn_daemon`] for periodic
+//! housekeeping, which does not count for liveness).
+//!
+//! A world fails fast instead of hanging; every participant then panics
+//! with a message listing each live thread, its wait and source location:
+//! * deadlock: every non-daemon participant blocked without a deadline, at
+//!   once when nothing is scheduled, else after the stall limit
+//!   ([`STALL_LIMIT`], [`World::set_stall_limit`]) of only callbacks and
+//!   daemon wake-ups;
+//! * an optional virtual-time budget ([`World::set_time_budget`]);
+//! * a panicking scheduled callback (the world is poisoned);
+//! * the real-time watchdog: one participant held the run token for
+//!   [`WATCHDOG`] of real time ([`World::set_watchdog`]).
+//!
+//! When the thread that created a world ends, or on [`World::shutdown`],
+//! pending events are dropped and the other participants unwind silently.
 //!
 //! There is no global state: each world is its own value, so tests running
 //! in parallel in one process each have their own.
@@ -48,14 +60,21 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::panic::Location;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Virtual time a world may run only device/link callbacks, with no thread
-/// waiting on a deadline, before it is declared deadlocked.
-pub const STALL_LIMIT: Duration = Duration::from_secs(600);
+/// Default virtual time a world may run with every non-daemon participant
+/// blocked without a deadline (only callbacks and daemon wake-ups
+/// running) before it is declared deadlocked ([`World::set_stall_limit`]).
+pub const STALL_LIMIT: Duration = Duration::from_secs(60);
+
+/// Default real time one participant may hold the run token without
+/// blocking through this crate before the world fails
+/// ([`World::set_watchdog`]).
+pub const WATCHDOG: Duration = Duration::from_secs(30);
 
 /// Lock, recovering the data of a poisoned lock.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -116,19 +135,27 @@ impl Clock {
         self.now().saturating_duration_since(t)
     }
 
+    /// Whether the calling thread may block on this clock: always for
+    /// real time; for a virtual clock, when it is a participant.
+    pub fn can_block(&self) -> bool {
+        self.world.as_ref().is_none_or(|w| w.joined())
+    }
+
     /// Sleep for `d`.
+    #[track_caller]
     pub fn sleep(&self, d: Duration) {
         match &self.world {
             None => std::thread::sleep(d),
             Some(w) => {
                 let t = w.now_ns().saturating_add(dur_ns(d));
-                w.sleep_ns(t);
+                w.sleep_ns(t, Location::caller());
             }
         }
     }
 
     /// Sleep until `t` (returns at once if it passed; a virtual clock still
     /// lets other runnable participants go first).
+    #[track_caller]
     pub fn sleep_until(&self, t: Instant) {
         match &self.world {
             None => {
@@ -137,7 +164,7 @@ impl Clock {
                     std::thread::sleep(t - now);
                 }
             }
-            Some(w) => w.sleep_ns(w.ns_of(t)),
+            Some(w) => w.sleep_ns(w.ns_of(t), Location::caller()),
         }
     }
 
@@ -148,12 +175,31 @@ impl Clock {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        let name = name.into();
+        self.spawn_as(name.into(), false, f)
+    }
+
+    /// [`Clock::spawn`] for background housekeeping (periodic service
+    /// loops, link pollers): a daemon participant does not count for
+    /// liveness, so a world whose other participants are all blocked
+    /// without a deadline is deadlocked even while daemons keep ticking.
+    pub fn spawn_daemon<F, T>(&self, name: impl Into<String>, f: F) -> std::io::Result<Joiner<T>>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        self.spawn_as(name.into(), true, f)
+    }
+
+    fn spawn_as<F, T>(&self, name: String, daemon: bool, f: F) -> std::io::Result<Joiner<T>>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
         let b = std::thread::Builder::new().name(name.clone());
         match &self.world {
             None => Ok(Joiner::Real(b.spawn(f)?)),
             Some(w) => {
-                let (handle, done) = w.spawn_via(self, name, f, |body| b.spawn(body))?;
+                let (handle, done) = w.spawn_via(self, name, daemon, f, |body| b.spawn(body))?;
                 Ok(Joiner::Virtual { handle, done })
             }
         }
@@ -181,7 +227,7 @@ impl Clock {
             }),
             Some(w) => {
                 let (handle, done) =
-                    w.spawn_via(self, name, f, |body| b.spawn_scoped(scope, body))?;
+                    w.spawn_via(self, name, false, f, |body| b.spawn_scoped(scope, body))?;
                 Ok(ScopedJoiner {
                     handle,
                     done: Some(done),
@@ -215,41 +261,13 @@ impl Clock {
 /// The clock of the virtual world the calling thread most recently joined
 /// (as its creator or as a thread spawned in it) and that still exists;
 /// real time otherwise. A convenience for tests and front ends that do not
-/// hold a clock; library code takes its clock from its links.
+/// hold a clock; library code takes its clock from its links. Take it
+/// once, on a participant thread, and use that handle explicitly: there
+/// are deliberately no ambient `now`/`sleep` functions, whose silent
+/// real-time fallback on a stray thread would mix real and virtual time.
 pub fn current() -> Clock {
-    let w = CURRENT.with(|c| c.borrow().iter().rev().find_map(|(_, _, w)| w.upgrade()));
+    let w = CURRENT.with(|c| c.borrow().0.iter().rev().find_map(|(_, _, w)| w.upgrade()));
     Clock { world: w }
-}
-
-/// [`Clock::now`] of [`current`].
-pub fn now() -> Instant {
-    current().now()
-}
-
-/// [`Clock::elapsed`] of [`current`].
-pub fn elapsed(t: Instant) -> Duration {
-    current().elapsed(t)
-}
-
-/// [`Clock::sleep`] of [`current`].
-pub fn sleep(d: Duration) {
-    current().sleep(d)
-}
-
-/// [`Clock::spawn_scoped`] of [`current`] (panics if the thread cannot be
-/// created, like `std::thread::Scope::spawn`).
-#[allow(clippy::panic)]
-pub fn spawn_scoped<'scope, 'env, F, T>(
-    scope: &'scope std::thread::Scope<'scope, 'env>,
-    f: F,
-) -> ScopedJoiner<'scope, T>
-where
-    F: FnOnce() -> T + Send + 'scope,
-    T: Send + 'scope,
-{
-    current()
-        .spawn_scoped(scope, "scoped", f)
-        .unwrap_or_else(|e| panic!("cannot spawn a thread: {e}"))
 }
 
 /// A joinable thread started by [`Clock::spawn`].
@@ -269,11 +287,12 @@ pub enum Joiner<T> {
 impl<T> Joiner<T> {
     /// Wait for the thread (a virtual participant lets the world run
     /// meanwhile).
+    #[track_caller]
     pub fn join(self) -> std::thread::Result<T> {
         match self {
             Joiner::Real(h) => h.join(),
             Joiner::Virtual { handle, done } => {
-                done.wait_until(None, |d| d.then_some(()));
+                done.wait_as("join", None, |d| d.then_some(()));
                 handle.join()
             }
         }
@@ -298,9 +317,10 @@ pub struct ScopedJoiner<'scope, T> {
 impl<T> ScopedJoiner<'_, T> {
     /// Wait for the thread (a virtual participant lets the world run
     /// meanwhile).
+    #[track_caller]
     pub fn join(self) -> std::thread::Result<T> {
         if let Some(d) = &self.done {
-            d.wait_until(None, |d| d.then_some(()));
+            d.wait_as("join", None, |d| d.then_some(()));
         }
         self.handle.join()
     }
@@ -363,8 +383,19 @@ impl<T> Monitor<T> {
     /// Wait until `f` returns `Some` (it is called with the lock held,
     /// first at once and again after every wake-up) or until `deadline`
     /// (`None`: no deadline). Returns `None` on timeout.
+    #[track_caller]
     pub fn wait_until<R>(
         &self,
+        deadline: Option<Instant>,
+        f: impl FnMut(&mut T) -> Option<R>,
+    ) -> Option<R> {
+        self.wait_as("Monitor::wait_until", deadline, f)
+    }
+
+    #[track_caller]
+    fn wait_as<R>(
+        &self,
+        what: &'static str,
         deadline: Option<Instant>,
         mut f: impl FnMut(&mut T) -> Option<R>,
     ) -> Option<R> {
@@ -393,6 +424,7 @@ impl<T> Monitor<T> {
             }
             Some(w) => {
                 let dl = deadline.map(|d| w.ns_of(d));
+                let site = Location::caller();
                 loop {
                     if let Some(r) = f(&mut self.lock()) {
                         return Some(r);
@@ -401,7 +433,14 @@ impl<T> Monitor<T> {
                         return None;
                     }
                     let tid = w.current();
-                    let generation = w.prepare(tid);
+                    let generation = w.prepare(
+                        tid,
+                        Wait {
+                            what,
+                            site,
+                            deadline: dl,
+                        },
+                    );
                     {
                         let mut ws = lock(&self.waiters);
                         if ws.len() > 32 {
@@ -417,6 +456,7 @@ impl<T> Monitor<T> {
     }
 
     /// [`Monitor::wait_until`] with a timeout from now.
+    #[track_caller]
     pub fn wait_timeout<R>(
         &self,
         timeout: Duration,
@@ -445,8 +485,10 @@ impl<T> Lock<T> {
     }
 
     /// Lock, waiting as long as needed.
+    #[track_caller]
     pub fn lock(&self) -> LockGuard<'_, T> {
-        self.held.wait_until(None, |h| (!*h).then(|| *h = true));
+        self.held
+            .wait_as("Lock::lock", None, |h| (!*h).then(|| *h = true));
         LockGuard {
             lock: self,
             g: Some(lock(&self.data)),
@@ -548,11 +590,38 @@ impl Park {
     }
 }
 
+/// What a blocked participant waits on (diagnostics).
+#[derive(Clone, Copy)]
+struct Wait {
+    what: &'static str,
+    site: &'static Location<'static>,
+    deadline: Option<u64>,
+}
+
 struct Thread {
     state: ThState,
     generation: u64,
     park: Arc<Park>,
     name: String,
+    /// Background housekeeping: does not count for liveness.
+    daemon: bool,
+    wait: Option<Wait>,
+    /// Key of this thread's pending deadline event, if any.
+    wake_key: Option<(u64, u64)>,
+}
+
+impl Thread {
+    fn new(name: String, state: ThState, daemon: bool) -> Self {
+        Self {
+            state,
+            generation: 0,
+            park: Arc::default(),
+            name,
+            daemon,
+            wait: None,
+            wake_key: None,
+        }
+    }
 }
 
 struct State {
@@ -561,11 +630,20 @@ struct State {
     threads: Vec<Thread>,
     runnable: VecDeque<usize>,
     live: usize,
-    /// Pending thread wake-up events (deadlines).
+    /// Pending deadline events of non-daemon participants.
     timed: usize,
     rng: u64,
     stall_since: Option<u64>,
+    stall_limit: u64,
+    budget: Option<u64>,
+    watchdog: Option<Duration>,
+    /// Bumped at every scheduling step (the watchdog's progress signal).
+    steps: u64,
+    /// Participant holding the run token (`None`: a callback or nobody).
+    holder: Option<usize>,
     poisoned: Option<String>,
+    /// Shut down: participants unwind silently.
+    shutdown: bool,
     perturb: Option<u64>,
 }
 
@@ -576,6 +654,13 @@ impl State {
             && th.generation == g
         {
             th.state = ThState::Runnable;
+            // The wait is over: its deadline event is dead, drop it.
+            if let Some(k) = th.wake_key.take() {
+                self.events.remove(&k);
+                if !th.daemon {
+                    self.timed -= 1;
+                }
+            }
             self.runnable.push_back(t);
         }
     }
@@ -586,21 +671,84 @@ impl State {
             .is_some_and(|th| th.state == ThState::Blocked && th.generation == g)
     }
 
-    fn insert(&mut self, at: u64, ev: Event) {
+    fn insert(&mut self, at: u64, ev: Event) -> (u64, u64) {
         self.seq += 1;
-        if matches!(ev, Event::Wake(..)) {
+        let key = (at, self.seq);
+        self.events.insert(key, ev);
+        key
+    }
+
+    fn insert_wake(&mut self, t: usize, g: u64, at: u64) {
+        let key = self.insert(at, Event::Wake(t, g));
+        let th = &mut self.threads[t];
+        th.wake_key = Some(key);
+        if !th.daemon {
             self.timed += 1;
         }
-        self.events.insert((at, self.seq), ev);
+    }
+
+    fn poison(&mut self, msg: String) {
+        if self.poisoned.is_none() {
+            self.poisoned = Some(msg);
+        }
+    }
+
+    fn parks(&self) -> Vec<Arc<Park>> {
+        self.threads.iter().map(|t| t.park.clone()).collect()
+    }
+
+    /// Every live participant and what it is doing.
+    fn describe(&self, now: u64) -> String {
+        let secs = |ns: u64| ns as f64 * 1e-9;
+        let mut out = format!("at {:.6} s virtual; participants:", secs(now));
+        for th in self.threads.iter().filter(|t| t.state != ThState::Exited) {
+            out.push_str(&format!(
+                "\n  `{}`{}: ",
+                th.name,
+                if th.daemon { " (daemon)" } else { "" }
+            ));
+            match (th.state, th.wait) {
+                (ThState::Blocked, Some(w)) => {
+                    out.push_str(&format!("blocked in {} at {}", w.what, w.site));
+                    match w.deadline {
+                        Some(d) => out.push_str(&format!(" until {:.6} s", secs(d))),
+                        None => out.push_str(", no deadline"),
+                    }
+                }
+                (ThState::Blocked, None) => out.push_str("blocked"),
+                (ThState::Runnable, _) => out.push_str("runnable"),
+                (ThState::Running, _) => out.push_str("running"),
+                (ThState::Exited, _) => {}
+            }
+        }
+        out
+    }
+}
+
+/// The worlds this thread takes part in; leaving the thread (normally or
+/// by a panic) while still a participant shuts the world down.
+struct Membership(Vec<(u64, usize, Weak<World>)>);
+
+impl Drop for Membership {
+    fn drop(&mut self) {
+        for (_, tid, w) in self.0.drain(..) {
+            if let Some(w) = w.upgrade() {
+                w.end(Some(tid));
+            }
+        }
     }
 }
 
 thread_local! {
     /// (world id, participant id) of every world this thread is part of.
-    static CURRENT: RefCell<Vec<(u64, usize, std::sync::Weak<World>)>> = const { RefCell::new(Vec::new()) };
+    static CURRENT: RefCell<Membership> = const { RefCell::new(Membership(Vec::new())) };
 }
 
 static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
+
+/// The payload a participant unwinds with when its world shuts down.
+#[derive(Debug)]
+pub struct WorldShutdown;
 
 /// A virtual-time world: the scheduler behind a virtual [`Clock`]. See the
 /// crate documentation.
@@ -620,7 +768,8 @@ impl std::fmt::Debug for World {
 impl World {
     /// New world at virtual time zero with `seed` for its random numbers;
     /// the calling thread becomes its first participant (it holds the run
-    /// token). Returns the world's clock.
+    /// token). Returns the world's clock. When the calling thread ends,
+    /// the world shuts down (see [`World::shutdown`]).
     #[allow(clippy::new_ret_no_self)]
     pub fn new(seed: u64) -> Clock {
         let w = Arc::new(World {
@@ -630,22 +779,32 @@ impl World {
             st: Mutex::new(State {
                 seq: 0,
                 events: BTreeMap::new(),
-                threads: vec![Thread {
-                    state: ThState::Running,
-                    generation: 0,
-                    park: Arc::default(),
-                    name: std::thread::current().name().unwrap_or("main").to_string(),
-                }],
+                threads: vec![Thread::new(
+                    std::thread::current().name().unwrap_or("main").to_string(),
+                    ThState::Running,
+                    false,
+                )],
                 runnable: VecDeque::new(),
                 live: 1,
                 timed: 0,
                 rng: seed ^ 0x6B69_7365_6B69_0001,
                 stall_since: None,
+                stall_limit: dur_ns(STALL_LIMIT),
+                budget: None,
+                watchdog: Some(WATCHDOG),
+                steps: 0,
+                holder: Some(0),
                 poisoned: None,
+                shutdown: false,
                 perturb: None,
             }),
         });
-        CURRENT.with(|c| c.borrow_mut().push((w.id, 0, Arc::downgrade(&w))));
+        CURRENT.with(|c| c.borrow_mut().0.push((w.id, 0, Arc::downgrade(&w))));
+        let weak = Arc::downgrade(&w);
+        // Without a watchdog thread a stuck world simply is not detected.
+        let _ = std::thread::Builder::new()
+            .name("kiseki-watchdog".into())
+            .spawn(move || watchdog(&weak));
         Clock { world: Some(w) }
     }
 
@@ -671,10 +830,15 @@ impl World {
 
     /// Run `f` at virtual time `at_ns` (now, if that passed), after every
     /// event already scheduled for the same time. `f` runs on whichever
-    /// participant is dispatching and must not block.
+    /// participant is dispatching and must not block. A panic in `f`
+    /// poisons the world: every participant then panics with its message.
+    /// Ignored once the world has shut down.
     pub fn schedule(&self, at_ns: u64, f: impl FnOnce() + Send + 'static) {
         let at = at_ns.max(self.now_ns());
-        lock(&self.st).insert(at, Event::Call(Box::new(f)));
+        let mut st = lock(&self.st);
+        if !st.shutdown {
+            st.insert(at, Event::Call(Box::new(f)));
+        }
     }
 
     /// Test hook: at every hand-off between participants, the thread
@@ -683,6 +847,26 @@ impl World {
     /// Results must not change.
     pub fn set_perturbation(&self, seed: Option<u64>) {
         lock(&self.st).perturb = seed;
+    }
+
+    /// Virtual time the world may run with every non-daemon participant
+    /// blocked without a deadline (only callbacks and daemon wake-ups
+    /// running) before it is declared deadlocked; default [`STALL_LIMIT`].
+    pub fn set_stall_limit(&self, d: Duration) {
+        lock(&self.st).stall_limit = dur_ns(d);
+    }
+
+    /// Fail (panic every participant) when virtual time would pass `d`;
+    /// `None` (the default): no budget.
+    pub fn set_time_budget(&self, d: Option<Duration>) {
+        lock(&self.st).budget = d.map(dur_ns);
+    }
+
+    /// Fail when one participant holds the run token for longer than `d`
+    /// of real time (it blocks outside this crate: a real sleep, real I/O,
+    /// a `std` lock); `None` disables it. Default [`WATCHDOG`].
+    pub fn set_watchdog(&self, d: Option<Duration>) {
+        lock(&self.st).watchdog = d;
     }
 
     /// Names of the world's live participants (diagnostics).
@@ -695,10 +879,54 @@ impl World {
             .collect()
     }
 
+    /// Number of pending events (diagnostics and tests).
+    pub fn pending_events(&self) -> usize {
+        lock(&self.st).events.len()
+    }
+
+    /// End the world: drop every pending event (breaking reference cycles
+    /// through callbacks) and make every other participant unwind
+    /// silently with [`WorldShutdown`] when it next runs. Happens by
+    /// itself when the thread that created the world ends. The caller
+    /// must not block on the world afterwards.
+    pub fn shutdown(&self) {
+        self.end(None);
+    }
+
+    fn end(&self, leaving: Option<usize>) {
+        let (events, parks) = {
+            let mut st = lock(&self.st);
+            if let Some(t) = leaving
+                && let Some(th) = st.threads.get_mut(t)
+                && th.state != ThState::Exited
+            {
+                th.state = ThState::Exited;
+                st.live -= 1;
+            }
+            st.shutdown = true;
+            st.timed = 0;
+            for th in &mut st.threads {
+                th.wake_key = None;
+            }
+            (std::mem::take(&mut st.events), st.parks())
+        };
+        // Dropped outside the lock: callbacks may own world handles.
+        drop(events);
+        for p in parks {
+            p.give();
+        }
+    }
+
+    /// Whether the calling thread is a participant.
+    fn joined(&self) -> bool {
+        CURRENT.with(|c| c.borrow().0.iter().any(|(w, _, _)| *w == self.id))
+    }
+
     #[allow(clippy::panic)]
     fn current(&self) -> usize {
         let t = CURRENT.with(|c| {
             c.borrow()
+                .0
                 .iter()
                 .rev()
                 .find(|(w, _, _)| *w == self.id)
@@ -713,17 +941,25 @@ impl World {
         }
     }
 
-    fn prepare(&self, tid: usize) -> u64 {
+    fn prepare(&self, tid: usize, wait: Wait) -> u64 {
         let mut st = lock(&self.st);
         let th = &mut st.threads[tid];
         th.state = ThState::Blocked;
         th.generation += 1;
+        th.wait = Some(wait);
         th.generation
     }
 
-    fn sleep_ns(&self, at: u64) {
+    fn sleep_ns(&self, at: u64, site: &'static Location<'static>) {
         let tid = self.current();
-        let generation = self.prepare(tid);
+        let generation = self.prepare(
+            tid,
+            Wait {
+                what: "sleep",
+                site,
+                deadline: Some(at),
+            },
+        );
         self.block(tid, generation, Some(at));
     }
 
@@ -732,9 +968,11 @@ impl World {
     fn block(&self, tid: usize, generation: u64, deadline: Option<u64>) {
         let park = {
             let mut st = lock(&self.st);
-            if let Some(d) = deadline {
+            if let Some(d) = deadline
+                && !st.shutdown
+            {
                 let d = d.max(self.now_ns());
-                st.insert(d, Event::Wake(tid, generation));
+                st.insert_wake(tid, generation, d);
             }
             st.threads[tid].park.clone()
         };
@@ -746,9 +984,15 @@ impl World {
 
     #[allow(clippy::panic)]
     fn check_poison(&self) {
-        let p = lock(&self.st).poisoned.clone();
+        let (p, shutdown) = {
+            let st = lock(&self.st);
+            (st.poisoned.clone(), st.shutdown)
+        };
         if let Some(p) = p {
-            panic!("virtual world deadlocked: {p}");
+            panic!("{p}");
+        }
+        if shutdown {
+            std::panic::resume_unwind(Box::new(WorldShutdown));
         }
     }
 
@@ -777,8 +1021,9 @@ impl World {
     fn dispatch(&self) {
         loop {
             let mut st = lock(&self.st);
-            if st.poisoned.is_some() {
-                let parks: Vec<_> = st.threads.iter().map(|t| t.park.clone()).collect();
+            st.steps = st.steps.wrapping_add(1);
+            if st.poisoned.is_some() || st.shutdown {
+                let parks = st.parks();
                 drop(st);
                 for p in parks {
                     p.give();
@@ -786,52 +1031,81 @@ impl World {
                 return;
             }
             if let Some(t) = st.runnable.pop_front() {
-                st.stall_since = None;
                 let th = &mut st.threads[t];
                 th.state = ThState::Running;
-                let park = th.park.clone();
+                th.wait = None;
+                let (park, daemon) = (th.park.clone(), th.daemon);
+                if !daemon {
+                    st.stall_since = None;
+                }
+                st.holder = Some(t);
                 drop(st);
                 park.give();
                 return;
             }
+            st.holder = None;
             if st.live == 0 {
                 return;
             }
+            let now = self.now_ns();
             let Some((&key, _)) = st.events.first_key_value() else {
-                st.poisoned = Some(format!(
-                    "every participant is blocked without a deadline and nothing is scheduled (at {} ns; participants {:?})",
-                    self.now_ns(),
-                    st.threads
-                        .iter()
-                        .filter(|t| t.state != ThState::Exited)
-                        .map(|t| t.name.as_str())
-                        .collect::<Vec<_>>()
+                let d = st.describe(now);
+                st.poison(format!(
+                    "virtual world deadlocked: every participant is blocked without a deadline and nothing is scheduled, {d}"
                 ));
                 continue;
             };
+            if let Some(b) = st.budget
+                && key.0 > b
+            {
+                let d = st.describe(now);
+                st.poison(format!(
+                    "virtual world exceeded its time budget of {:?}, {d}",
+                    Duration::from_nanos(b)
+                ));
+                continue;
+            }
+            if st.timed == 0 {
+                let since = *st.stall_since.get_or_insert(key.0);
+                if key.0.saturating_sub(since) > st.stall_limit {
+                    let d = st.describe(now);
+                    let lim = Duration::from_nanos(st.stall_limit);
+                    st.poison(format!(
+                        "virtual world deadlocked: every non-daemon participant has been blocked without a deadline for {lim:?} of virtual time (stall limit; only callbacks and daemon wake-ups ran), {d}"
+                    ));
+                    continue;
+                }
+            } else {
+                st.stall_since = None;
+            }
             let Some(ev) = st.events.remove(&key) else {
                 continue;
             };
-            if key.0 > self.now_ns() {
+            if key.0 > now {
                 self.now.store(key.0, Ordering::Release);
             }
             match ev {
                 Event::Wake(t, g) => {
-                    st.timed -= 1;
+                    if let Some(th) = st.threads.get_mut(t)
+                        && th.wake_key == Some(key)
+                    {
+                        th.wake_key = None;
+                        if !th.daemon {
+                            st.timed -= 1;
+                        }
+                    }
                     st.wake(t, g);
                 }
                 Event::Call(f) => {
-                    if st.timed == 0 {
-                        let since = *st.stall_since.get_or_insert(key.0);
-                        if key.0.saturating_sub(since) > dur_ns(STALL_LIMIT) {
-                            st.poisoned = Some(format!(
-                                "no participant ran or waited on a deadline for {STALL_LIMIT:?} of virtual time"
-                            ));
-                            continue;
-                        }
-                    }
                     drop(st);
-                    f();
+                    if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+                        let mut st = lock(&self.st);
+                        let d = st.describe(self.now_ns());
+                        st.poison(format!(
+                            "virtual world poisoned: a scheduled callback panicked: {}, {d}",
+                            panic_message(p.as_ref())
+                        ));
+                    }
                 }
             }
         }
@@ -843,6 +1117,7 @@ impl World {
         self: &Arc<Self>,
         clock: &Clock,
         name: String,
+        daemon: bool,
         f: F,
         start: impl FnOnce(Box<dyn FnOnce() -> T + Send + 'a>) -> std::io::Result<H>,
     ) -> std::io::Result<(H, Arc<Monitor<bool>>)>
@@ -852,32 +1127,36 @@ impl World {
     {
         let tid = {
             let mut st = lock(&self.st);
-            st.threads.push(Thread {
-                state: ThState::Runnable,
-                generation: 0,
-                park: Arc::default(),
-                name,
-            });
+            st.threads
+                .push(Thread::new(name, ThState::Runnable, daemon));
             st.live += 1;
             st.threads.len() - 1
         };
         let done = Arc::new(Monitor::new(clock, false));
         let (w, d2) = (self.clone(), done.clone());
         let r = start(Box::new(move || {
-            CURRENT.with(|c| c.borrow_mut().push((w.id, tid, Arc::downgrade(&w))));
             let park = lock(&w.st).threads[tid].park.clone();
-            park.take();
-            w.check_poison();
             let _g = ExitGuard {
-                world: w,
+                world: w.clone(),
                 tid,
                 done: d2,
             };
+            CURRENT.with(|c| c.borrow_mut().0.push((w.id, tid, Arc::downgrade(&w))));
+            park.take();
+            w.check_poison();
             f()
         }));
         match r {
             Ok(h) => {
-                lock(&self.st).runnable.push_back(tid);
+                let mut st = lock(&self.st);
+                if st.shutdown || st.poisoned.is_some() {
+                    // Let it start, see the state and end.
+                    let p = st.threads[tid].park.clone();
+                    drop(st);
+                    p.give();
+                } else {
+                    st.runnable.push_back(tid);
+                }
                 Ok((h, done))
             }
             Err(e) => {
@@ -887,6 +1166,62 @@ impl World {
                 Err(e)
             }
         }
+    }
+}
+
+/// The text of a panic payload.
+fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = p.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = p.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "(non-string panic payload)".to_string()
+    }
+}
+
+/// Real-time watchdog of one world: fails it when no scheduling step
+/// happened for its watchdog period (a participant blocked outside this
+/// crate while holding the run token).
+fn watchdog(weak: &Weak<World>) {
+    let mut last = (u64::MAX, Instant::now());
+    loop {
+        let period = {
+            let Some(w) = weak.upgrade() else { return };
+            let st = lock(&w.st);
+            if st.poisoned.is_some() || st.shutdown {
+                return;
+            }
+            st.watchdog
+        };
+        let poll = period.map_or(Duration::from_millis(250), |p| {
+            (p / 4).clamp(Duration::from_millis(10), Duration::from_millis(250))
+        });
+        std::thread::sleep(poll);
+        let Some(w) = weak.upgrade() else { return };
+        let mut st = lock(&w.st);
+        if st.steps != last.0 {
+            last = (st.steps, Instant::now());
+            continue;
+        }
+        let Some(limit) = st.watchdog else { continue };
+        if st.live == 0 || last.1.elapsed() < limit {
+            continue;
+        }
+        let who = match st.holder.and_then(|t| st.threads.get(t)) {
+            Some(th) => format!("participant `{}`", th.name),
+            None => "a scheduled callback".to_string(),
+        };
+        let d = st.describe(w.now_ns());
+        st.poison(format!(
+            "virtual world watchdog: {who} held the run token for more than {limit:?} of real time without blocking through kiseki-time (a real sleep, real I/O, or a std lock that a blocked participant holds?), {d}"
+        ));
+        let parks = st.parks();
+        drop(st);
+        for p in parks {
+            p.give();
+        }
+        return;
     }
 }
 
@@ -902,11 +1237,13 @@ impl Drop for ExitGuard {
         self.done.notify_all();
         {
             let mut st = lock(&self.world.st);
-            st.threads[self.tid].state = ThState::Exited;
-            st.live -= 1;
+            if st.threads[self.tid].state != ThState::Exited {
+                st.threads[self.tid].state = ThState::Exited;
+                st.live -= 1;
+            }
         }
         let id = self.world.id;
-        CURRENT.with(|c| c.borrow_mut().retain(|(w, _, _)| *w != id));
+        CURRENT.with(|c| c.borrow_mut().0.retain(|(w, _, _)| *w != id));
         self.world.dispatch();
     }
 }
@@ -1015,5 +1352,225 @@ mod tests {
         );
         j.join().unwrap();
         assert_eq!(n.load(Ordering::Relaxed), 1);
+    }
+
+    /// Run `f` (which must panic) on its own thread; its panic message, or
+    /// a test failure if it neither panics nor returns within `limit` of
+    /// real time (so a regression cannot hang the suite).
+    fn fails_within(limit: Duration, f: impl FnOnce() + Send + 'static) -> String {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            let _ = tx.send(r.err().map(|p| panic_message(p.as_ref())));
+        });
+        match rx.recv_timeout(limit) {
+            Ok(Some(m)) => m,
+            Ok(None) => panic!("expected a panic, it returned"),
+            Err(_) => panic!("hung for {limit:?} instead of failing"),
+        }
+    }
+
+    #[test]
+    fn daemon_ticker_does_not_hide_a_deadlock() {
+        let m = fails_within(Duration::from_secs(20), || {
+            let c = World::new(1);
+            let c2 = c.clone();
+            let _j = c
+                .spawn_daemon("service", move || {
+                    loop {
+                        c2.sleep(Duration::from_millis(20));
+                    }
+                })
+                .unwrap();
+            let m = Monitor::new(&c, 0);
+            m.wait_until(None, |v| (*v == 1).then_some(()));
+        });
+        assert!(m.contains("virtual world deadlocked"), "{m}");
+        assert!(m.contains("`service` (daemon): blocked in sleep at"), "{m}");
+        assert!(
+            m.contains("blocked in Monitor::wait_until at crates/kiseki-time/src/lib.rs"),
+            "{m}"
+        );
+        assert!(m.contains("no deadline"), "{m}");
+    }
+
+    #[test]
+    fn time_budget_stops_a_non_daemon_ticker() {
+        let m = fails_within(Duration::from_secs(20), || {
+            let c = World::new(1);
+            c.world()
+                .unwrap()
+                .set_time_budget(Some(Duration::from_secs(10)));
+            let c2 = c.clone();
+            let _j = c
+                .spawn("ticker", move || {
+                    loop {
+                        c2.sleep(Duration::from_millis(20));
+                    }
+                })
+                .unwrap();
+            let m = Monitor::new(&c, 0);
+            m.wait_until(None, |v| (*v == 1).then_some(()));
+        });
+        assert!(m.contains("exceeded its time budget of 10s"), "{m}");
+        assert!(m.contains("`ticker`: blocked in sleep"), "{m}");
+    }
+
+    #[test]
+    fn early_wake_cancels_its_deadline() {
+        let c = World::new(4);
+        let w = c.world().unwrap().clone();
+        let m = Arc::new(Monitor::new(&c, false));
+        let m2 = m.clone();
+        w.schedule(1_000_000, move || {
+            *m2.lock() = true;
+            m2.notify_all();
+        });
+        let t0 = c.now();
+        assert_eq!(
+            m.wait_timeout(Duration::from_secs(3600), |v| v.then_some(())),
+            Some(())
+        );
+        assert_eq!(c.now() - t0, Duration::from_millis(1));
+        {
+            let st = lock(&w.st);
+            assert!(st.events.is_empty());
+            assert_eq!(st.timed, 0);
+        }
+        // An idle world does not jump to the dead deadline.
+        c.sleep(Duration::from_millis(1));
+        assert_eq!(c.now() - t0, Duration::from_millis(2));
+    }
+
+    #[test]
+    fn panicking_callback_fails_every_participant() {
+        let m = fails_within(Duration::from_secs(20), || {
+            let c = World::new(1);
+            let w = c.world().unwrap().clone();
+            let c2 = c.clone();
+            let _j = c.spawn("exits", move || drop(c2)).unwrap();
+            w.schedule(1_000_000, || panic!("callback boom"));
+            c.sleep(Duration::from_millis(10));
+        });
+        assert!(
+            m.contains("virtual world poisoned: a scheduled callback panicked: callback boom"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn panicking_participant_is_joined_with_an_error() {
+        let ok = fails_within(Duration::from_secs(20), || {
+            let c = World::new(1);
+            let c2 = c.clone();
+            let l = Arc::new(Lock::new(&c, 0));
+            let l2 = l.clone();
+            let j = c
+                .spawn("p", move || {
+                    let _g = l2.lock();
+                    c2.sleep(Duration::from_millis(1));
+                    panic!("participant boom");
+                })
+                .unwrap();
+            c.sleep(Duration::from_millis(10));
+            // The guard was released by the unwind.
+            drop(l.lock());
+            assert!(j.join().is_err());
+            panic!("done");
+        });
+        assert_eq!(ok, "done");
+    }
+
+    #[test]
+    fn creator_ending_shuts_the_world_down() {
+        struct Flag(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Flag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let g2 = gone.clone();
+        let m = fails_within(Duration::from_secs(20), move || {
+            let c = World::new(1);
+            let c2 = c.clone();
+            let f = Flag(g2);
+            let _j = c
+                .spawn_daemon("service", move || {
+                    let _f = f;
+                    loop {
+                        c2.sleep(Duration::from_millis(20));
+                    }
+                })
+                .unwrap();
+            c.sleep(Duration::from_millis(50));
+            panic!("creator boom");
+        });
+        assert_eq!(m, "creator boom");
+        let t = Instant::now();
+        while !gone.load(Ordering::Acquire) {
+            assert!(t.elapsed() < Duration::from_secs(10), "daemon still alive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn watchdog_catches_a_std_mutex_deadlock() {
+        let m = fails_within(Duration::from_secs(20), || {
+            let c = World::new(1);
+            c.world()
+                .unwrap()
+                .set_watchdog(Some(Duration::from_millis(500)));
+            let m = Arc::new(Mutex::new(0));
+            let (m1, c1) = (m.clone(), c.clone());
+            let _j1 = c
+                .spawn("holder", move || {
+                    let _g = lock(&m1);
+                    c1.sleep(Duration::from_millis(5));
+                })
+                .unwrap();
+            let (m2, c2) = (m.clone(), c.clone());
+            let _j2 = c
+                .spawn("taker", move || {
+                    let _g = lock(&m2);
+                    c2.sleep(Duration::from_millis(1));
+                })
+                .unwrap();
+            c.sleep(Duration::from_millis(1));
+            c.sleep(Duration::from_millis(10));
+        });
+        assert!(
+            m.contains("virtual world watchdog: participant `taker` held the run token"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn watchdog_catches_a_real_sleep() {
+        let m = fails_within(Duration::from_secs(20), || {
+            let c = World::new(1);
+            c.world()
+                .unwrap()
+                .set_watchdog(Some(Duration::from_millis(300)));
+            let j = c
+                .spawn("a", || std::thread::sleep(Duration::from_secs(2)))
+                .unwrap();
+            c.sleep(Duration::from_millis(10));
+            let _ = j.join();
+        });
+        assert!(
+            m.contains("virtual world watchdog: participant `a` held the run token"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn blocking_needs_a_participant() {
+        let c = World::new(1);
+        assert!(c.can_block());
+        let c2 = c.clone();
+        let r = std::thread::spawn(move || c2.can_block()).join().unwrap();
+        assert!(!r);
+        assert!(Clock::real().can_block());
     }
 }

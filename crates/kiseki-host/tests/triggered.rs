@@ -81,7 +81,7 @@ fn rig_jitter(drift_ppm: &[f64], delays: &[(Duration, Duration)], jitter: Durati
                 ..SimConfig::default()
             },
         ));
-        links.push(hub.attach(h));
+        links.push(hub.attach(h).unwrap());
     }
     let devs = links
         .into_iter()
@@ -745,12 +745,15 @@ fn rig_lossy(base: u32, drop_stops: u32) -> (Vec<Device<RigLink>>, Vec<SimHandle
             },
         ));
         if i == 0 {
-            links.push(hub.attach(Lossy {
-                inner: h,
-                drop_stops: flag.clone(),
-            }));
+            links.push(
+                hub.attach(Lossy {
+                    inner: h,
+                    drop_stops: flag.clone(),
+                })
+                .unwrap(),
+            );
         } else {
-            links.push(hub.attach(h));
+            links.push(hub.attach(h).unwrap());
         }
     }
     let devs = links
@@ -1040,12 +1043,15 @@ fn run_drop_trig(drop: u32) -> (Outcome, i64) {
             },
         ));
         if i == 1 {
-            links.push(hub.attach(SensLossy {
-                inner: h,
-                n: flag.clone(),
-            }));
+            links.push(
+                hub.attach(SensLossy {
+                    inner: h,
+                    n: flag.clone(),
+                })
+                .unwrap(),
+            );
         } else {
-            links.push(hub.attach(h));
+            links.push(hub.attach(h).unwrap());
         }
     }
     let mut devs: Vec<Device<RigLink>> = links

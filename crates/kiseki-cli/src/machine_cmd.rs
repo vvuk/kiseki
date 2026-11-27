@@ -25,8 +25,9 @@
 //!
 //! Time with `--sim`: `gcode FILE` and `machine` with COMMANDS run in
 //! virtual time (as fast as the CPU allows; the run reports machine time,
-//! wall time and the speed-up; `--seed` seeds the simulated link jitter
-//! and is otherwise irrelevant). The interactive `machine` prompt, `--pty`
+//! wall time and the speed-up). Virtual links get a USB-like 100 us delay
+//! and up to 50 us jitter each way, seeded by `--seed`, so the printed
+//! clock uncertainty is representative. The interactive `machine` prompt, `--pty`
 //! and `--realtime` run in real time (`--sim-scale` slows or speeds the
 //! simulated clocks there).
 
@@ -37,6 +38,11 @@ use kiseki_machine::{Machine, MachineOptions, State, open_links};
 use std::io::{BufRead, Write};
 
 type Res = Result<(), Box<dyn std::error::Error>>;
+
+/// Default one-way link delay of `--sim` in virtual time.
+const SIM_LINK_DELAY: std::time::Duration = std::time::Duration::from_micros(100);
+/// Default largest extra random delay per datagram of `--sim` in virtual time.
+const SIM_LINK_JITTER: std::time::Duration = std::time::Duration::from_micros(50);
 
 struct Opts {
     config: String,
@@ -146,6 +152,19 @@ pub fn main(args: &[String]) -> Res {
             pty: o.pty,
             start: o.sim_start,
             time_scale: o.sim_scale,
+            // Virtual links are otherwise ideal (zero delay and jitter),
+            // which prints a clock uncertainty of 0.0 us; a USB-like
+            // delay and jitter make the printed numbers representative.
+            delay: if virtual_time {
+                vec![SIM_LINK_DELAY]
+            } else {
+                Vec::new()
+            },
+            jitter: if virtual_time {
+                vec![SIM_LINK_JITTER]
+            } else {
+                Vec::new()
+            },
             ..SimOptions::default()
         };
         eprintln!(

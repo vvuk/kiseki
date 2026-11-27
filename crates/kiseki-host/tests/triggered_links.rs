@@ -279,11 +279,14 @@ fn rig(kinds: &[Kind]) -> Option<Rig> {
                 } else {
                     Arc::default()
                 };
-                links.push(hub.attach(DropStops {
-                    inner: host,
-                    n,
-                    stall: send_stall.clone(),
-                }));
+                links.push(
+                    hub.attach(DropStops {
+                        inner: host,
+                        n,
+                        stall: send_stall.clone(),
+                    })
+                    .unwrap(),
+                );
                 sim.push(Dev {
                     sim: Some(s),
                     stalled,
@@ -316,11 +319,14 @@ fn rig(kinds: &[Kind]) -> Option<Rig> {
                     } else {
                         Arc::default()
                     };
-                    links.push(hub.attach(DropStops {
-                        inner: host,
-                        n,
-                        stall: send_stall.clone(),
-                    }));
+                    links.push(
+                        hub.attach(DropStops {
+                            inner: host,
+                            n,
+                            stall: send_stall.clone(),
+                        })
+                        .unwrap(),
+                    );
                     sim.push(Dev {
                         sim: Some(s),
                         stalled,
@@ -918,7 +924,7 @@ fn vcan_hub_drop_with_a_partial_message() {
         return;
     };
     let mut hub = Hub::new();
-    let _l = hub.attach(CanLink::new(a, 0x150, 0x151));
+    let _l = hub.attach(CanLink::new(a, 0x150, 0x151)).unwrap();
     let first = Fragmenter::new(0x151)
         .frames(&[1u8; 20])
         .unwrap()

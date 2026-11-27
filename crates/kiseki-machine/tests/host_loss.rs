@@ -55,19 +55,19 @@ fn healthy_host_never_trips_the_timeout() {
     // The six configured steppers on `main` are energised.
     assert_eq!(on[0].iter().filter(|e| **e).count(), 6, "{on:?}");
     // Idle (only the clock service talks) for 3.5x the timeout.
-    kiseki_time::sleep(Duration::from_millis(3_500));
+    m.clock().sleep(Duration::from_millis(3_500));
     assert_eq!(m.state(), State::Ready);
     assert_eq!(enables(&sim, n), on);
     // A dwell (G4 sleeps outside the machine lock).
-    let g = kiseki_gcode_free_dwell(Duration::from_millis(3_500));
+    let g = kiseki_gcode_free_dwell(m.clock(), Duration::from_millis(3_500));
     assert!(g >= Duration::from_millis(3_500));
     assert_eq!(m.state(), State::Ready);
     assert_eq!(enables(&sim, n), on);
     // A long homing move on X (local trigger on `main`): ~3.3 s of fast
     // approach while the `tool` device takes no part.
-    let t0 = kiseki_time::now();
+    let t0 = m.clock().now();
     m.home(&[Axis::X]).unwrap();
-    let took = kiseki_time::elapsed(t0);
+    let took = m.clock().elapsed(t0);
     println!("homing X took {took:?}");
     assert!(took > Duration::from_secs(3), "{took:?}");
     assert_eq!(m.state(), State::Ready);
@@ -86,8 +86,8 @@ fn healthy_host_never_trips_the_timeout() {
 
 /// The dwell as `kiseki-gcode` runs G4: a plain sleep on the caller's
 /// thread, the machine idle.
-fn kiseki_gcode_free_dwell(d: Duration) -> Duration {
-    let t0 = kiseki_time::now();
-    kiseki_time::sleep(d);
-    kiseki_time::elapsed(t0)
+fn kiseki_gcode_free_dwell(clk: &kiseki_time::Clock, d: Duration) -> Duration {
+    let t0 = clk.now();
+    clk.sleep(d);
+    clk.elapsed(t0)
 }

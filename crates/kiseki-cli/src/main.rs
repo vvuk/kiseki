@@ -574,7 +574,7 @@ fn home_sim(delay: Duration) -> Res {
                 ..SimConfig::default()
             },
         ));
-        let mut dev = Device::connect(Client::new(hub.attach(h)), 24)?;
+        let mut dev = Device::connect(Client::new(hub.attach(h)?), 24)?;
         kiseki_host::tmc2209::setup_all(
             &mut dev.client,
             &kiseki_host::tmc2209::Settings::new(0.11, 0.5),
@@ -762,20 +762,20 @@ fn home(o: &HomeOpts) -> Res {
     });
     let motor_path = o.motor_serial.as_deref().ok_or("--motor-serial")?;
     let mut devs = vec![Device::connect(
-        Client::new(hub.attach(kiseki_link::serial::SerialLink::open(motor_path)?)),
+        Client::new(hub.attach(kiseki_link::serial::SerialLink::open(motor_path)?)?),
         24,
     )?];
     let sensor = match (&o.sensor_serial, &o.sensor_can) {
         (Some(p), _) if p == motor_path => 0,
         (Some(p), _) => {
-            let l = hub.attach(kiseki_link::serial::SerialLink::open(p)?);
+            let l = hub.attach(kiseki_link::serial::SerialLink::open(p)?)?;
             devs.push(Device::connect(Client::new(l), 24)?);
             1
         }
         #[cfg(feature = "socketcan")]
         (None, Some(ifname)) => {
             let io = kiseki_link::socketcan_io::SocketCanIo::open(ifname)?;
-            let l = hub.attach(kiseki_link::canlink::CanLink::new(io, 0x100, 0x101));
+            let l = hub.attach(kiseki_link::canlink::CanLink::new(io, 0x100, 0x101))?;
             devs.push(Device::connect(Client::new(l), 24)?);
             1
         }
@@ -859,12 +859,12 @@ fn attach_named(
             .cloned()
     };
     if let Some(p) = get(format!("--{x}-serial")) {
-        return Ok(hub.attach(kiseki_link::serial::SerialLink::open(&p)?));
+        return Ok(hub.attach(kiseki_link::serial::SerialLink::open(&p)?)?);
     }
     #[cfg(feature = "socketcan")]
     if let Some(i) = get(format!("--{x}-can")) {
         let io = kiseki_link::socketcan_io::SocketCanIo::open(&i)?;
-        return Ok(hub.attach(kiseki_link::canlink::CanLink::new(io, 0x100, 0x101)));
+        return Ok(hub.attach(kiseki_link::canlink::CanLink::new(io, 0x100, 0x101))?);
     }
     Err(format!("need --{x}-serial PATH or --{x}-can IFNAME (socketcan feature)").into())
 }

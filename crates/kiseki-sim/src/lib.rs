@@ -557,16 +557,34 @@ impl SimHandle {
         }
     }
 
-    /// Stop and join the thread.
+    /// Stop and join the thread. A virtual-time device ends at its next
+    /// motion tick; called on a participant of its world, this waits (in
+    /// virtual time) until it has, so the device is gone on return.
     pub fn stop(mut self) -> Result<(), SimError> {
         self.stop.store(true, Ordering::Relaxed);
         match self.join.take() {
             Some(j) => j.join().map_err(|_| SimError::Panicked)?,
-            None => match self.ended.lock().ok().and_then(|e| e.clone()) {
+            None => match self.wait_ended() {
                 Some(e) if !e.is_empty() => Err(SimError::Link(e)),
                 _ => Ok(()),
             },
         }
+    }
+}
+
+impl SimHandle {
+    /// The end reason of a virtual-time device, waiting for its next
+    /// motion tick when called on a participant of its world.
+    fn wait_ended(&self) -> Option<String> {
+        let get = || self.ended.lock().ok().and_then(|e| e.clone());
+        let time = &self.clock.time;
+        if time.is_virtual() && time.can_block() {
+            let until = time.now() + std::time::Duration::from_secs(1);
+            while get().is_none() && time.now() < until {
+                time.sleep(std::time::Duration::from_micros(10));
+            }
+        }
+        get()
     }
 }
 
@@ -1016,6 +1034,40 @@ pub fn spawn_pty(cfg: SimConfig) -> Result<PtySim, SimError> {
 #[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_stop_waits_for_the_device_to_end() {
+        let c = kiseki_time::World::new(1);
+        let w = c.world().cloned().unwrap();
+        let (a, b) = kiseki_link::vlink::link_pair(&c, 255, 1);
+        let h = spawn_virtual(b, SimConfig::default());
+        c.sleep(std::time::Duration::from_millis(1));
+        assert!(w.pending_events() > 0);
+        let t0 = c.now();
+        h.stop().unwrap();
+        // Ended at its next motion tick; nothing of it is left queued.
+        assert!(c.now() - t0 < std::time::Duration::from_millis(1));
+        assert_eq!(w.pending_events(), 0);
+        drop(a);
+    }
+
+    #[test]
+    fn world_is_freed_when_its_creator_ends() {
+        let weak = std::thread::spawn(|| {
+            let c = kiseki_time::World::new(1);
+            let (a, b) = kiseki_link::vlink::link_pair(&c, 255, 1);
+            // Running device: its next poll is queued in the world and
+            // holds the world through its link (dropping the handle only
+            // asks it to stop at that poll, which never runs).
+            let _h = spawn_virtual(b, SimConfig::default());
+            c.sleep(std::time::Duration::from_millis(1));
+            drop(a);
+            std::sync::Arc::downgrade(c.world().unwrap())
+        })
+        .join()
+        .unwrap();
+        assert!(weak.upgrade().is_none(), "world leaked");
+    }
 
     #[test]
     fn freeze_is_idempotent() {

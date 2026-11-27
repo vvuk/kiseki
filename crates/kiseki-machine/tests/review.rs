@@ -182,27 +182,34 @@ fn healthy_devices_halt_at_once_when_one_vanishes() {
     m.home(&[]).unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let (ret, halted) = std::thread::scope(|s| {
-        let poll = kiseki_time::spawn_scoped(s, || {
-            let mut last = sim.motor_steps();
-            let mut t = kiseki_time::now();
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                kiseki_time::sleep(Duration::from_millis(2));
-                let n = sim.motor_steps();
-                if n != last {
-                    last = n;
-                    t = kiseki_time::now();
+        let poll = m
+            .clock()
+            .spawn_scoped(s, "poll", || {
+                let mut last = sim.motor_steps();
+                let mut t = m.clock().now();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    m.clock().sleep(Duration::from_millis(2));
+                    let n = sim.motor_steps();
+                    if n != last {
+                        last = n;
+                        t = m.clock().now();
+                    }
                 }
-            }
-            t
-        });
-        let h =
-            kiseki_time::spawn_scoped(s, || m.move_to([Some(20.0), Some(30.0), Some(40.0)], 30.0));
-        kiseki_time::sleep(Duration::from_millis(600));
-        let at = kiseki_time::now();
+                t
+            })
+            .unwrap();
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || {
+                m.move_to([Some(20.0), Some(30.0), Some(40.0)], 30.0)
+            })
+            .unwrap();
+        m.clock().sleep(Duration::from_millis(600));
+        let at = m.clock().now();
         sim.device(1).mute(true);
         let r = h.join().unwrap();
-        let ret = kiseki_time::elapsed(at);
-        kiseki_time::sleep(Duration::from_millis(200));
+        let ret = m.clock().elapsed(at);
+        m.clock().sleep(Duration::from_millis(200));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(matches!(r, Err(MachineError::Faulted(_))), "{r:?}");
         (ret, poll.join().unwrap() - at)
@@ -227,31 +234,35 @@ fn abort_and_drop_halt_and_release() {
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let t = std::thread::scope(|s| {
-        let h = kiseki_time::spawn_scoped(s, || m.move_to([Some(200.0), None, None], 20.0));
-        kiseki_time::sleep(Duration::from_millis(500));
-        let at = kiseki_time::now();
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.move_to([Some(200.0), None, None], 20.0))
+            .unwrap();
+        m.clock().sleep(Duration::from_millis(500));
+        let at = m.clock().now();
         m.abort();
         let r = h.join().unwrap();
         assert!(
             matches!(r, Err(MachineError::Faulted(ref s)) if s.contains("aborted")),
             "{r:?}"
         );
-        kiseki_time::elapsed(at)
+        m.clock().elapsed(at)
     });
     println!("abort returned after {t:?}");
     // Seen at the next streaming pass, then halt round trips (0.3 ms link).
     assert!(t <= Duration::from_millis(5), "{t:?}");
     let a = sim.motor_steps();
-    kiseki_time::sleep(Duration::from_millis(100));
+    m.clock().sleep(Duration::from_millis(100));
     assert_eq!(a, sim.motor_steps(), "still moving after abort");
     m.shutdown().unwrap();
     assert!(sim.device(0).outputs().enabled.iter().all(|e| !e));
     // Drop without shutdown releases too.
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     assert!(sim.device(0).outputs().enabled.iter().take(3).all(|e| *e));
-    let t0 = kiseki_time::now();
+    let clk = m.clock().clone();
+    let t0 = clk.now();
     drop(m);
-    assert!(kiseki_time::elapsed(t0) < Duration::from_secs(2));
+    assert!(clk.elapsed(t0) < Duration::from_secs(2));
     assert!(sim.device(0).outputs().enabled.iter().all(|e| !e));
     sim.stop();
 }

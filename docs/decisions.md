@@ -60,9 +60,24 @@ discussion before the spike), no exact date.
 |---|---|---|---|
 | One `kiseki_time::Clock` handle (real or virtual) taken from the links; host code never reads the system clock or blocks directly (clippy `disallowed-methods`) | one host implementation for hardware and simulation | impl, PROPOSED | [host-architecture](host-architecture.md) |
 | Virtual time = deterministic token scheduler: host threads stay threads but run one at a time, hand-off only at clock-aware blocking points, next runner by FIFO / (time, sequence); sim devices and link deliveries are events | determinism with the real threaded host code, no second host implementation. Rejected: single-threaded host for sims (forks the hub/machine code), free-running threads with a "quiescence" detector (simultaneous events would still race) | impl, PROPOSED | [host-architecture](host-architecture.md) |
-| Host processing takes zero virtual time | exact, load-independent bounds; a configurable per-hop cost can be added when a test needs it | PROPOSED | [development](development.md) |
+| Host processing takes zero virtual time; this is a LIMITATION (host-too-slow, short start lead from real processing and scheduling-dependent relay latency cannot occur virtually; only the real-time tests cover them) | exact, load-independent bounds; a per-hop cost is bean ksk-7q0o (more than a few lines) | PROPOSED | [development](development.md) |
 | Sim devices poll at every motion tick of their own clock (no idle skipping yet) | fidelity first; skipping needs a proof of equivalence (bean) | impl | [development](development.md) |
 | CLI: `--sim` scripted runs (`gcode`, `machine "..."`) virtual by default, interactive prompt / `--pty` / `--realtime` real | fast simulation of files; real time where a human or a real link is involved | impl, PROPOSED | [development](development.md) |
+
+### Virtual-time failure detection (2026-11-27, ksk-8azq)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Deadlock rule: periodic housekeeping threads are daemons (`Clock::spawn_daemon`: machine service, hub reader/writer) and do not count for liveness; every non-daemon participant blocked without a deadline = deadlocked, at once if nothing is scheduled, else after a stall limit (default 60 s virtual, per world) of only callbacks and daemon wake-ups | a periodic sleeper made every Machine/Hub world look alive forever; the stall limit is needed because a callback (device, delivery) can still wake a thread | impl, PROPOSED | [host-architecture](host-architecture.md) |
+| Failure messages name every live participant, daemon flag, wait kind, `#[track_caller]` source location and deadline | the failing wait is found from the message alone | impl, PROPOSED | [host-architecture](host-architecture.md) |
+| Optional virtual-time budget per world, default none | a daemon-free ticker still bounded when a test asks; a default budget would fail long CLI prints | impl, PROPOSED | [host-architecture](host-architecture.md) |
+| A deadline event is removed when its wait ends early (in the scheduler state, deterministic) | stale deadlines made idle worlds jump time and kept `timed` > 0 | impl | [host-architecture](host-architecture.md) |
+| Scheduled callbacks run under `catch_unwind`; a panic poisons the world and every participant panics with its message; a participant panic only ends that thread | a callback panic lost the run token and hung | impl, PROPOSED | [host-architecture](host-architecture.md) |
+| Real-time watchdog per virtual world (default 30 s without a scheduling step, per world, none in real mode) | real sleeps, real I/O and `std` mutex deadlocks inside a world cannot be linted | impl, PROPOSED | [host-architecture](host-architecture.md) |
+| No ambient `kiseki_time::{now, sleep, elapsed, spawn_scoped}`; explicit `Clock` handles only (`current()` kept as the test convenience) | the ambient functions fell back to real time on a stray thread, mixing real and virtual instants | impl, PROPOSED | [host-architecture](host-architecture.md) |
+| `Hub::attach` returns `HostError::ClockMismatch` for a link on another clock (was `debug_assert!`) | release builds must not mix clocks | impl | [host-architecture](host-architecture.md) |
+| A world shuts down when its creating thread ends (or `World::shutdown`): pending events dropped, other participants unwind silently; virtual `SimHandle::stop` waits (virtually) until the device ended | breaks the world -> device callback -> link -> world cycle; stop is deterministic | impl, PROPOSED | [host-architecture](host-architecture.md) |
+| `--sim` virtual CLI links: 100 us delay, up to 50 us jitter each way by default | ideal links printed a 0.0 us clock uncertainty, not representative of a real link | impl, PROPOSED | [development](development.md) |
 
 ## Machine layer (2026-11-27, blt-qxvy)
 

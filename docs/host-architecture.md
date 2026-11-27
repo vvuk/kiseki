@@ -38,11 +38,21 @@ through a `kiseki_time::Clock`, taken from the links
 Clock::real() / World::new(seed) -> Clock        // real time / a new virtual world
 clock.now() -> Instant; clock.elapsed(t); clock.sleep(d); clock.sleep_until(t)
 clock.spawn(name, f) -> Joiner<T>; clock.spawn_scoped(scope, name, f)
+clock.spawn_daemon(name, f)                       // housekeeping: not counted for liveness
+clock.can_block()                                 // false on a non-participant of a virtual world
 clock.random_u64()                                // seeded in a virtual world
 Monitor<T>: lock(), notify_all(), wait_until(deadline, |t| Option<R>)
 Lock<T>: lock(), try_lock()                       // a mutex held across blocking
 World: schedule(at_ns, callback), now_ns(), set_perturbation(seed)
+World: set_stall_limit(d), set_time_budget(Option<d>), set_watchdog(Option<d>),
+       shutdown(), pending_events(), participants()
 ```
+
+There are no ambient `kiseki_time::{now, sleep, elapsed}` functions: they
+silently fell back to real time on a thread outside any world. Code takes
+an explicit `Clock` (`kiseki_time::current()` once, on a participant
+thread, is the test convenience); a stray thread using a virtual clock
+then fails loudly when it blocks ("not a participant").
 
 * **Real** is exactly the earlier behaviour: `Instant::now`, real sleeps,
   condition variables, OS threads. Real hardware, ptys, the interactive
@@ -62,6 +72,44 @@ World: schedule(at_ns, callback), now_ns(), set_perturbation(seed)
   `disallowed-methods`, part of `cargo clippy --workspace --all-targets`.
   A thread blocked on a plain `std` mutex inside a world would stall it:
   data held across blocking uses `Lock` (the machine's state does).
+  The lint list also covers `Scope::spawn`, `Builder::spawn_scoped`,
+  `JoinHandle::join`, `park`, `yield_now`, `mpsc` `recv`/`iter`,
+  `SyncSender::send` and `Barrier::wait`. A `std` mutex held across a clock
+  block cannot be linted; the watchdog below catches it.
+* **Failing fast** (PROPOSED, decisions.md "Virtual-time failure
+  detection"): a virtual world never hangs silently.
+  - *Deadlock*: participants doing periodic housekeeping (machine service
+    loop, hub reader/writer threads) are **daemons** (`spawn_daemon`) and
+    do not count for liveness. When every non-daemon participant is
+    blocked without a deadline and nothing is scheduled, the world is
+    deadlocked at once; when only callbacks (devices, link deliveries)
+    and daemon wake-ups run, it is deadlocked after the stall limit
+    (default 60 s of virtual time, `set_stall_limit`). Every participant
+    then panics with a message naming each live thread, whether it is a
+    daemon, what it is blocked in (`sleep`, `Monitor::wait_until`,
+    `Lock::lock`, `join`), its source location and its deadline.
+  - *Budget*: `set_time_budget(Some(d))` fails a world whose virtual time
+    would pass `d` (default none).
+  - *Panicking callback*: caught; the world is poisoned with its message
+    and every participant panics with it. A panicking participant just
+    ends (its `join` returns the error; `Lock` guards release).
+  - *Watchdog*: a real-time thread per world fails it (message naming the
+    token holder) when no scheduling step happened for 30 s of real time
+    (`set_watchdog`; there is none in real mode): a real sleep, real I/O
+    or a `std` lock held by a blocked participant.
+  - *Lifetime*: when the thread that created a world ends (normally or by
+    a panic), or on `World::shutdown`, pending events are dropped (this
+    breaks the cycle world -> device callback -> link -> world) and the
+    other participants unwind silently (`WorldShutdown` payload).
+  - Deadline events of a wait that ends early are removed when the wait
+    ends (deterministic: it happens in the scheduler's own state), so an
+    idle world never jumps to a stale deadline.
+* **LIMITATION: the host is infinitely fast in virtual time.** Host
+  processing takes zero virtual time, so "host too slow to feed a stream",
+  "start lead too short because of real processing", and relay latency that
+  depends on OS scheduling cannot occur in virtual runs. The real-time
+  tests (docs/development.md, "Time in tests") are the only coverage of
+  those; an optional per-hop host processing cost is bean ksk-7q0o.
 
 ## Link threads (implemented: `kiseki_host::relay::Hub`)
 

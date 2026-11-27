@@ -27,12 +27,15 @@ fn abort_interrupts_a_homing_approach() {
     // X far from its endstop: the fast approach runs for seconds.
     let (m, sim, _) = ender([200.0, 20.0, 3.0]);
     let (r, lag) = std::thread::scope(|s| {
-        let h = kiseki_time::spawn_scoped(s, || m.home(&[Axis::X]));
-        kiseki_time::sleep(Duration::from_millis(700));
-        let at = kiseki_time::now();
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.home(&[Axis::X]))
+            .unwrap();
+        m.clock().sleep(Duration::from_millis(700));
+        let at = m.clock().now();
         m.abort();
         let r = h.join().unwrap();
-        (r, kiseki_time::elapsed(at))
+        (r, m.clock().elapsed(at))
     });
     println!("abort returned after {lag:?}: {r:?}");
     assert!(
@@ -43,7 +46,7 @@ fn abort_interrupts_a_homing_approach() {
     // pumps), then the halt round trips (0.3 and 0.8 ms links).
     assert!(lag <= Duration::from_millis(5), "{lag:?}");
     let a = sim.motor_steps();
-    kiseki_time::sleep(Duration::from_millis(150));
+    m.clock().sleep(Duration::from_millis(150));
     assert_eq!(a, sim.motor_steps(), "still moving after abort");
     // Stopped well before the endstop: the axis is not homed.
     assert!(sim.toolhead()[0] > 50.0, "{}", sim.toolhead()[0]);
@@ -79,7 +82,7 @@ fn latch_host_lost_unseen(m: &Machine) {
     m.with_devices(|devs, _| {
         let c = &mut devs[0].client;
         c.host_timeout(Some(HostTimeout::Millis(1_000))).unwrap();
-        kiseki_time::sleep(Duration::from_millis(1_600));
+        m.clock().sleep(Duration::from_millis(1_600));
         c.pump(Duration::from_millis(20)).unwrap();
         c.drain_events();
     });
@@ -162,8 +165,11 @@ fn faulted_host_keeps_devices_alive() {
     // Fault the machine (abort a move): drivers stay enabled.
     m.home(&[Axis::X]).unwrap();
     std::thread::scope(|s| {
-        let h = kiseki_time::spawn_scoped(s, || m.move_to([Some(200.0), None, None], 20.0));
-        kiseki_time::sleep(Duration::from_millis(300));
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.move_to([Some(200.0), None, None], 20.0))
+            .unwrap();
+        m.clock().sleep(Duration::from_millis(300));
         m.abort();
         assert!(h.join().unwrap().is_err());
     });
@@ -171,7 +177,7 @@ fn faulted_host_keeps_devices_alive() {
     let on = sim.device(0).outputs().enabled;
     assert!(on.iter().take(3).all(|e| *e), "{on:?}");
     // Faulted but alive for 3x the host-loss timeout: nothing is released.
-    kiseki_time::sleep(Duration::from_millis(3_000));
+    m.clock().sleep(Duration::from_millis(3_000));
     assert_eq!(sim.device(0).outputs().enabled, on);
     m.with_devices(|devs, _| {
         let f = devs[0].client.clear_fault().unwrap();
@@ -204,7 +210,7 @@ fn homing_plan_is_validated_before_any_motion() {
         }
         r => panic!("{r:?}"),
     }
-    kiseki_time::sleep(Duration::from_millis(100));
+    m.clock().sleep(Duration::from_millis(100));
     assert_eq!(sim.motor_steps(), before, "moved before refusing");
     assert_eq!(m.state(), State::Ready);
     drop(m);

@@ -662,13 +662,15 @@ impl Hub {
         self.shared.clock()
     }
 
+    /// Start a relay thread: a daemon participant (periodic polling, not
+    /// progress of its own; see `kiseki_time::Clock::spawn_daemon`).
     fn spawn(&mut self, name: String, body: impl FnOnce() + Send + 'static) {
         let clock = self.shared.clock();
         // Real-time scheduling means nothing in a virtual world.
         let rt = self.cfg.rt_priority.filter(|_| !clock.is_virtual());
         let status = self.rt.clone();
         let n2 = name.clone();
-        let h = clock.spawn(name, move || {
+        let h = clock.spawn_daemon(name, move || {
             if let Some(p) = rt {
                 let r = request_realtime(p);
                 if let Ok(mut s) = status.lock() {
@@ -688,16 +690,17 @@ impl Hub {
     /// Take over a device link: start its reader thread and its priority
     /// writer thread and return the link a [`crate::Client`] for that device
     /// uses. Its index is the number of links attached before it.
-    pub fn attach<L: SplitLink>(&mut self, link: L) -> HubLink
+    /// Fails with [`HostError::ClockMismatch`] when the link's clock is not
+    /// the hub's (that of its first link).
+    pub fn attach<L: SplitLink>(&mut self, link: L) -> Result<HubLink, HostError>
     where
         L::Error: std::fmt::Debug,
     {
         let mtu = link.mtu();
         let clock = self.shared.clock.get_or_init(|| link.clock()).clone();
-        debug_assert!(
-            clock.same(&link.clock()),
-            "every link of a hub must use the same clock"
-        );
+        if !clock.same(&link.clock()) {
+            return Err(HostError::ClockMismatch);
+        }
         let (mut tx, mut rx) = link.split();
         let txf: TxFn = Box::new(move |m: &[u8]| tx.send(m).map_err(|e| format!("{e:?}")));
         let inbox = Arc::new(Inbox {
@@ -769,13 +772,13 @@ impl Hub {
                 p.drain(&mut f, &shared.log);
             }
         });
-        HubLink {
+        Ok(HubLink {
             idx,
             mtu,
             port,
             shared: self.shared.clone(),
             last_at: None,
-        }
+        })
     }
 
     /// Queue a stop of `group` for each link in `targets` on its priority
@@ -1052,14 +1055,16 @@ mod tests {
         let (_, rx) = h.split();
         let gate = Arc::new(AtomicBool::new(false));
         let log: Log = Arc::default();
-        let l = hub.attach(Fake {
-            tx: Slow {
-                delay,
-                gate: gate.clone(),
-                log: log.clone(),
-            },
-            rx,
-        });
+        let l = hub
+            .attach(Fake {
+                tx: Slow {
+                    delay,
+                    gate: gate.clone(),
+                    log: log.clone(),
+                },
+                rx,
+            })
+            .unwrap();
         (l, d, gate, log)
     }
 
@@ -1090,6 +1095,18 @@ mod tests {
             std::thread::sleep(Duration::from_micros(100));
         }
         None
+    }
+
+    #[test]
+    fn attach_refuses_a_link_on_another_clock() {
+        let a = kiseki_time::World::new(1);
+        let b = kiseki_time::World::new(2);
+        let (l1, _f1) = kiseki_link::vlink::link_pair(&a, 64, 1);
+        let (l2, _f2) = kiseki_link::vlink::link_pair(&b, 64, 2);
+        let mut hub = Hub::new();
+        let _ok = hub.attach(l1).unwrap();
+        assert!(matches!(hub.attach(l2), Err(HostError::ClockMismatch)));
+        drop(hub);
     }
 
     #[test]
@@ -1311,7 +1328,7 @@ mod tests {
         use kiseki_link::canlink::CanLink;
         let (h, mut d) = kiseki_link::mem::can_pair();
         let mut hub = Hub::new();
-        let _l = hub.attach(CanLink::new(h, 0x100, 0x101));
+        let _l = hub.attach(CanLink::new(h, 0x100, 0x101)).unwrap();
         let first = Fragmenter::new(0x101)
             .frames(&[1u8; 20])
             .unwrap()

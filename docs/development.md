@@ -80,7 +80,7 @@ picks another interface name.
 
 | `crates/kiseki-machine/tests/determinism.rs` | the same scenario (relayed homing, moves, device vanishing, recovery) three times, once with random real yields/sleeps at every thread hand-off: bit-identical traces (step logs with ticks, relay records, clock models, reports) |
 | `crates/kiseki-gcode/tests/gcode.rs` | generated 300-move program through the whole stack in virtual time (2000-move variant `--ignored`) |
-| `crates/kiseki-time/src/lib.rs` | scheduler: virtual sleeps, deterministic interleaving with perturbation, deadlock detection |
+| `crates/kiseki-time/src/lib.rs` | scheduler: virtual sleeps, deterministic interleaving with perturbation; fail-fast tests (deadlock with daemons, budget, stale deadlines, panicking callbacks and participants, watchdog, shutdown) |
 
 The simulator (`crates/kiseki-sim`) runs `kiseki-fw-core` with a
 deliberately drifting clock (default 75 ppm): on a thread in real time, or
@@ -99,26 +99,81 @@ world on the test thread, `let clock = kiseki_time::World::new(seed);`
 * host tests: `kiseki_link::vlink::link_pair(&clock, mtu, seed)` or
   `vlink::can_pair` under `CanLink::with_clock`, devices with
   `kiseki_sim::spawn_virtual`;
-* waiting in the test: `clock.sleep`, `clock.now()`, `clock.elapsed(t)`;
-  extra threads with `clock.spawn(..)` or, inside `std::thread::scope`,
-  `kiseki_time::spawn_scoped(s, ..)` joined before the scope ends
-  (`kiseki_time::{now, sleep, elapsed}` use the thread's world);
-* a custom link wrapper must forward `BlockingLink::clock` (a hub asserts
-  that all its links share one clock).
+* waiting in the test: an explicit clock, `clock.sleep`, `clock.now()`,
+  `clock.elapsed(t)` (machine tests use `m.clock()`); extra threads with
+  `clock.spawn(..)` (`clock.spawn_daemon(..)` for a periodic housekeeping
+  loop) or, inside `std::thread::scope`, `clock.spawn_scoped(s, name, ..)`
+  joined before the scope ends. There are no ambient
+  `kiseki_time::{now, sleep, elapsed}`: they fell back to real time on a
+  stray thread;
+* a custom link wrapper must forward `BlockingLink::clock` (`Hub::attach`
+  refuses a link on another clock with `HostError::ClockMismatch`).
 
 Bounds become exact: derive them from the injected drift, delay and jitter
 (host processing takes zero virtual time), never from scheduling margins;
-no serial execution, no retries for scheduler noise. A world whose threads
-all block with nothing scheduled panics ("virtual world deadlocked")
-instead of hanging.
+no serial execution, no retries for scheduler noise.
 
-Deliberately real time (real threads, ptys, real clocks): `kiseki-host`
-`tests/serial_pty.rs`, `tests/triggered_links.rs` (clean trigger over
-ptys, stalled and dying links, timestamp placement; five more variants are
-`#[ignore]`d), `kiseki-machine` `machine.rs::real_time_home_and_move_over_ptys`
-and `review2.rs::fault_from_an_earlier_session_is_reported_and_cleared_at_connect`
-(ptys), the relay unit tests in `kiseki-host/src/relay.rs` and the link
-unit tests. Those mark themselves with `#![allow(clippy::disallowed_methods)]`.
+A virtual world fails fast instead of hanging (details:
+`docs/host-architecture.md`, "Time"): deadlock (every non-daemon
+participant blocked without a deadline: at once when nothing is scheduled,
+else after the stall limit, default 60 s virtual) panics every participant
+with "virtual world deadlocked: ..." listing each thread, its wait kind,
+source location and deadline; a panicking scheduled callback poisons the
+world ("virtual world poisoned: a scheduled callback panicked: ...");
+a participant holding the run token for 30 s of real time (real sleep, real
+I/O, `std` mutex deadlock) trips the watchdog ("virtual world watchdog:
+participant `x` held the run token ..."); `World::set_time_budget` caps
+virtual time. Tests that exercise these run the failing world on a helper
+thread with a real-time timeout (`kiseki-time` `fails_within`), so a
+regression fails instead of hanging the suite.
+
+**LIMITATION: zero host processing time.** In virtual time the host is
+infinitely fast: "host too slow to feed a stream", "start lead too short
+because of real processing" and relay latency that depends on OS
+scheduling cannot happen in any virtual test. Only the real-time tests
+below exercise them; a per-hop host processing cost for the virtual model
+is bean ksk-7q0o (not implemented).
+
+Deliberately real time (real threads, ptys, real clocks), and what each
+covers:
+
+| test | covers |
+|---|---|
+| `kiseki-host` `tests/serial_pty.rs` | identify, clock fit and a dynamic call over a real pty with the stream framing |
+| `kiseki-host` `tests/triggered_links.rs` (4 run by default) | clean trigger over ptys, stalled and dying links, timestamp placement right after the read |
+| same file, `#[ignore]`d: `pty_relay_latency_distribution`, `pty_lost_first_stop_is_resent`, `pty_sensor_silent_stops_via_keepalive`, `pty_already_triggered_after_a_move`, `pty_error_path_stops_the_healthy_device_promptly` | real-time variants of logic covered in virtual time |
+| `kiseki-machine` `machine.rs::real_time_home_and_move_over_ptys` | whole machine, homing and a move, devices on ptys |
+| `kiseki-machine` `review2.rs::fault_from_an_earlier_session_is_reported_and_cleared_at_connect` | fault latched across sessions over ptys |
+| relay unit tests in `kiseki-host/src/relay.rs`, link unit tests | real reader/writer threads, real link timing |
+
+`pty_relay_latency_distribution` is the **only** measurement of the real
+relay latency distribution (OS scheduling, pty I/O). It is `#[ignore]`d;
+run it with
+
+```sh
+cargo test --release -p kiseki-host --test triggered_links \
+    pty_relay_latency_distribution -- --ignored --nocapture
+```
+
+Real-time tests mark themselves with `#![allow(clippy::disallowed_methods)]`.
+
+Virtual-time speed-up, measured once (2026-11-27, release profile:
+opt-level "s", LTO; `kiseki-cli --sim --sim-start 150,150,10`, default
+100 us link delay and 50 us jitter):
+
+| printer | idle (`machine "sleep 61"`, 60 s virtual) | 1000-move zig-zag G-code (~1750 s machine time) |
+|---|---|---|
+| ender3-skr-mini (1 device) | ~350x (0.17 s wall) | 168x (10.5 s wall) |
+| corexy-4z-ebb36 (2 devices) | ~118x (0.51 s wall) | 81x (21.6 s wall) |
+
+A dev (unoptimised) build is slower (a reviewer saw ~70x there). Where the
+time goes and ideas: bean ksk-4ynw.
+
+The virtual `--sim` CLI gives every link a 100 us delay and up to 50 us
+jitter each way (seeded by `--seed`). With ideal links the printed clock
+uncertainty was 0.0 us, which is not representative of any real link; the
+small default makes the printed numbers look like a USB link at no cost in
+virtual time. Tests choose their own links and are not affected.
 
 ## Lints policy
 

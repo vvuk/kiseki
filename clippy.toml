@@ -14,4 +14,18 @@ disallowed-methods = [
     { path = "std::sync::Condvar::wait_timeout_while", reason = "use kiseki_time::Monitor" },
     { path = "std::sync::Condvar::wait_while", reason = "use kiseki_time::Monitor" },
     { path = "std::sync::mpsc::Receiver::recv_timeout", reason = "use kiseki_time::Monitor" },
+    { path = "std::sync::mpsc::Receiver::recv", reason = "use kiseki_time::Monitor" },
+    { path = "std::sync::mpsc::Receiver::iter", reason = "blocks; use kiseki_time::Monitor" },
+    { path = "std::sync::mpsc::SyncSender::send", reason = "blocks when full; use kiseki_time::Monitor" },
+    { path = "std::sync::Barrier::wait", reason = "use kiseki_time::Monitor" },
+    { path = "std::thread::Builder::spawn_scoped", reason = "use kiseki_time::Clock::spawn_scoped" },
+    { path = "std::thread::Scope::spawn", reason = "use kiseki_time::Clock::spawn_scoped" },
+    { path = "std::thread::JoinHandle::join", reason = "use kiseki_time::Joiner::join" },
+    { path = "std::thread::ScopedJoinHandle::join", reason = "use kiseki_time::ScopedJoiner::join" },
+    { path = "std::thread::park", reason = "use kiseki_time::Monitor" },
+    { path = "std::thread::park_timeout", reason = "use kiseki_time::Monitor" },
+    { path = "std::thread::yield_now", reason = "a yield does not let a virtual world run; block through kiseki_time" },
 ]
+# Not lintable: a `std::sync::Mutex` held across a clock block (another
+# participant taking it stalls the world). The virtual world's real-time
+# watchdog (`kiseki_time::World::set_watchdog`) catches it at run time.

@@ -431,7 +431,8 @@ impl Machine {
                 #[cfg(feature = "socketcan")]
                 MachineLink::Can(c) => hub.attach(c),
             })
-            .collect();
+            .collect::<Result<_, _>>()
+            .map_err(|e| MachineError::Refused(e.to_string()))?;
         let mut devs = Vec::new();
         let mut cleared_faults = Vec::new();
         for (d, link) in cfg.devices.iter().zip(hub_links) {
@@ -624,7 +625,7 @@ impl Machine {
         let service = {
             let (inner, stop) = (inner.clone(), stop.clone());
             clock
-                .spawn("machine-service", move || service_loop(&inner, &stop))
+                .spawn_daemon("machine-service", move || service_loop(&inner, &stop))
                 .ok()
         };
         Ok(Machine {

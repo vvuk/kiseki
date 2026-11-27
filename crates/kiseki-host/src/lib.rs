@@ -43,6 +43,9 @@ pub enum HostError {
     /// Link failure.
     #[error("link: {0}")]
     Link(String),
+    /// A link's clock is not the time source of the hub it joins.
+    #[error("every link of a hub must use the same clock (real or one virtual world)")]
+    ClockMismatch,
     /// No response in time.
     #[error("timeout waiting for {0}")]
     Timeout(&'static str),

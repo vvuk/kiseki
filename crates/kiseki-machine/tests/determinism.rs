@@ -45,8 +45,11 @@ fn scenario(seed: u64, perturb: Option<u64>) -> Vec<String> {
     }
     // Fault injection: the toolhead vanishes mid-move.
     let r = std::thread::scope(|s| {
-        let h = kiseki_time::spawn_scoped(s, || m.move_to([Some(20.0), Some(30.0), None], 60.0));
-        kiseki_time::sleep(Duration::from_millis(300));
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.move_to([Some(20.0), Some(30.0), None], 60.0))
+            .unwrap();
+        m.clock().sleep(Duration::from_millis(300));
         sim.device(1).mute(true);
         h.join().unwrap()
     });
