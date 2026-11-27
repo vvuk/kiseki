@@ -96,13 +96,21 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   `unsafe`, and unmasking an NVIC line is not safe); it runs from the same
   64 MHz SYSCLK as TIM2. A tick delayed by the lock loses nothing: fw-core
   works from TIM2 time and catches up.
-* Step pulses (`kiseki-fw-support/src/step.rs`): per tick and motor, DIR
-  (then 250 ns setup) if the direction changed, then back-to-back STEP pulses
-  of 250 ns high / 250 ns low, timed by busy-waiting on TIM2 (each 250..375 ns
-  at 8 MHz). About 2.5x the TMC2209 datasheet minima (~103 ns high/low, 20 ns
-  DIR setup). **At most 8 steps per motor per tick = 160 000 steps/s per
-  motor**; a larger burst is emitted in full (position stays right) and then
+* Step pulses (`kiseki-fw-support/src/step.rs`, design in
+  `docs/motion.md` "Step output"): fw-core hands each motor's sample to the
+  HAL, which buffers it; once per poll every changed DIR is set (then
+  250 ns setup) and all motors pulse **in parallel** step slots: STEP of
+  every motor with steps left goes active in one BSRR write per GPIO port,
+  >= 250 ns, inactive, >= 250 ns (each wait timed on TIM2 from a read after
+  the write; a slot is about 1.2 us by cycle count). **At most 25 steps per
+  motor per tick = 500 000 steps/s per motor**, any number of motors at
+  once; a larger sample is emitted in full (position stays right) and then
   raises a `Late` / `StopMotion` fault on that motor (detail = step count).
+* Tick overrun: a motion interrupt body longer than its period (400
+  device ticks) on 3 consecutive ticks while a motor is busy raises
+  `Late` / `StopMotion` from `System` (detail = cost in device ticks); a
+  single long tick is only counted. A board whose STEP pins span several
+  GPIO ports is refused at build time (`docs/motion.md`).
 * ENABLE: every driver starts released (pins inactive from init); only
   `kiseki/motor/enable` energises one (fw-core calls
   `StepOutput::set_enabled`). Halt and `StopMotion` faults keep the drivers

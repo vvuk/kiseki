@@ -5,8 +5,10 @@
 //! `kiseki-fw-core` hardware traits for this chip family.
 //!
 //! * Clock: TIM2 free-running at [`TICK_HZ`].
-//! * Steppers: the board's `stepper`s ([`MotorPins`]), step bursts with
-//!   busy-waits on TIM2 (timing in `kiseki_fw_support::step`).
+//! * Steppers: the board's `stepper`s ([`MotorPins`]); the steps of every
+//!   motor for one poll are buffered and emitted together in parallel step
+//!   slots, deadline-timed on TIM2, one BSRR write per GPIO port and edge
+//!   (timing and slot words in `kiseki_fw_support::step`).
 //! * Pins: the exposed output pins ([`OutPin`]: build-chosen spare pins
 //!   only; never `led`s, heaters, fans or `output`s), toggled by fw-core's
 //!   pin schedule from the motion interrupt. The status LED is the
@@ -32,7 +34,7 @@ use embassy_stm32::peripherals::TIM2;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::Timer;
 use kiseki_fw_core::{Clock, DeviceIdentity, Pins, Sensors, StepOutput, Thermal};
-use kiseki_fw_support::step::{self, StepTiming};
+use kiseki_fw_support::step::{self, PortWords, StepPin, StepTiming};
 use kiseki_proto::{DeviceId, DriverInfo, DriverKind, FirmwareVersion, InputPull, Tick};
 
 /// Device tick rate: TIM2 counts at 8 MHz (64 MHz timer clock / 8).
@@ -67,6 +69,13 @@ impl TickTimer {
     /// Timer input clock (for the boot log).
     pub fn clock_hz(&self) -> u32 {
         self.tim.get_clock_frequency().0
+    }
+
+    /// Current counter value without a handle to the timer: lets the
+    /// motion interrupt take its start time as its very first statement,
+    /// before it has the device lock. A read of CNT has no side effects.
+    pub fn now_raw() -> Tick {
+        embassy_stm32::pac::TIM2.cnt().read()
     }
 
     /// Current counter value.
@@ -182,6 +191,29 @@ pub fn force_status_led_on() {
     write_level(port, n, high);
 }
 
+/// Write each used port's BSRR word (one store per port; a zero word
+/// changes nothing).
+fn write_words(used: &[(embassy_stm32::pac::gpio::Gpio, usize)], w: &PortWords) {
+    for (gpio, port) in used {
+        let word = w.0.get(*port).copied().unwrap_or(0);
+        gpio.bsrr()
+            .write_value(embassy_stm32::pac::gpio::regs::Bsrr(word));
+    }
+}
+
+fn gpio_block(port: u8) -> Option<embassy_stm32::pac::gpio::Gpio> {
+    use embassy_stm32::pac;
+    Some(match port {
+        0 => pac::GPIOA,
+        1 => pac::GPIOB,
+        2 => pac::GPIOC,
+        3 => pac::GPIOD,
+        4 => pac::GPIOE,
+        5 => pac::GPIOF,
+        _ => return None,
+    })
+}
+
 fn write_level(port: u8, n: u8, high: bool) {
     use embassy_stm32::pac;
     {
@@ -242,6 +274,8 @@ pub fn safe_outputs_early() {
 /// STEP, DIR and ENABLE of one stepper port.
 pub struct MotorPins {
     step: OutPin,
+    /// STEP as port and bit, for the parallel BSRR writes.
+    step_pin: StepPin,
     dir: OutPin,
     enable: OutPin,
     /// DIR state as driven (`None` until the first step).
@@ -259,7 +293,13 @@ impl MotorPins {
         enable: Peri<'static, impl Pin>,
         enable_low: bool,
     ) -> Self {
+        let step_pin = StepPin {
+            port: step.port(),
+            pin: step.pin(),
+            active_low: step_low,
+        };
         Self {
+            step_pin,
             step: OutPin::new(step, step_low),
             dir: OutPin::new(dir, dir_low),
             enable: OutPin::new(enable, enable_low),
@@ -278,6 +318,9 @@ pub struct BoardHal {
     /// First step burst above `MAX_STEPS_PER_TICK` since the last check:
     /// (motor, steps). Turned into a fault by the motion interrupt.
     overrun: Option<(u8, i32)>,
+    /// Steps handed by fw-core this poll and not yet emitted, per motor
+    /// (sign = direction); emitted by `flush_steps`.
+    pending: [i32; board::MOTOR_COUNT],
     /// Status LED (firmware-owned, `status.rs`).
     status: OutPin,
     /// Input table (`Pins::read_input`, `Pins::configure_input`).
@@ -290,6 +333,8 @@ pub struct BoardHal {
     /// Longest motion tick (interrupt body) in device ticks since the last
     /// [`BoardHal::take_tick_cost_max`].
     tick_cost_max: u32,
+    /// Consecutive-overrun logic of the motion interrupt.
+    overrun_mon: step::OverrunMonitor,
     /// The MCU's 96-bit unique id.
     uid: [u8; 12],
     /// Per ADC channel: sequence number of the last conversion taken.
@@ -312,8 +357,10 @@ impl BoardHal {
             motors,
             pins,
             overrun: None,
+            pending: [0; board::MOTOR_COUNT],
             status,
             tick_cost_max: 0,
+            overrun_mon: step::OverrunMonitor::new(),
             inputs,
             held,
             _hiz: hiz,
@@ -322,10 +369,120 @@ impl BoardHal {
         }
     }
 
-    /// Busy-wait `ticks` device ticks (bounded: TIM2 always runs).
-    fn wait(&self, ticks: u32) {
-        let start = self.clock.now();
-        while self.clock.now().wrapping_sub(start) < ticks {}
+    /// Busy-wait until the counter is `ticks` past `from` (bounded: TIM2
+    /// always runs): at least `ticks - 1` full ticks after the read that
+    /// gave `from` (it happened at an unknown phase of a tick).
+    fn wait_from(&self, from: Tick, ticks: u32) {
+        while self.clock.now().wrapping_sub(from) < ticks {}
+    }
+
+    /// Emit every buffered step: DIR of each motor whose direction changes
+    /// (then one setup time), then parallel step slots. A motor whose
+    /// buffer is empty is untouched.
+    fn emit_pending(&mut self) {
+        if self.pending.iter().all(|p| *p == 0) {
+            return;
+        }
+        let mut counts = [0u32; board::MOTOR_COUNT];
+        let mut pins = [StepPin {
+            port: 0,
+            pin: 0,
+            active_low: false,
+        }; board::MOTOR_COUNT];
+        let mut dir_changed = false;
+        let mut max = 0u32;
+        for ((m, p), (c, sp)) in self
+            .motors
+            .iter_mut()
+            .zip(self.pending.iter_mut())
+            .zip(counts.iter_mut().zip(pins.iter_mut()))
+        {
+            *sp = m.step_pin;
+            let Some(b) = step::plan(core::mem::take(p), m.forward) else {
+                continue;
+            };
+            if b.dir_change {
+                m.dir.set(b.forward);
+                m.forward = Some(b.forward);
+                dir_changed = true;
+            }
+            // The evaluator bounds a sample to 128 steps (D1_LIMIT); the cap
+            // only keeps the interrupt bounded should that ever be violated
+            // (it is then an overrun fault anyway).
+            *c = b.count.min(256);
+            max = max.max(*c);
+        }
+        // Slot words for every motor; a motor is dropped after its last
+        // pulse. Only the ports that carry a STEP pin are written.
+        let (mut on, mut off) = step::slot_words(&pins, &counts, 0);
+        let mut used = [(embassy_stm32::pac::GPIOA, 0usize); step::PORTS];
+        let mut n_used = 0;
+        for (port, w) in on.0.iter().enumerate() {
+            if *w != 0
+                && let Some(g) = gpio_block(port as u8)
+                && let Some(u) = used.get_mut(n_used)
+            {
+                *u = (g, port);
+                n_used += 1;
+            }
+        }
+        let used = used.get(..n_used).unwrap_or(&[]);
+        if dir_changed {
+            let t = self.clock.now();
+            self.wait_from(t, TIMING.dir_setup_ticks);
+        }
+        // Runs of slots with the same set of motors: between two runs the
+        // motors whose count is reached are dropped (inside a low time, which
+        // only gets longer).
+        let mut k = 0u32;
+        while k < max {
+            let next = step::next_count(&counts, k);
+            self.pulse_run(used, &on, &off, next.saturating_sub(k));
+            k = next;
+            for (c, p) in counts.iter().zip(pins.iter()) {
+                if *c == k {
+                    on.remove(*p);
+                    off.remove(*p);
+                }
+            }
+        }
+    }
+
+    /// `n` step slots with fixed edge words. Each wait is timed from a
+    /// counter read after the edge's write, so every high and low time is
+    /// at least the wait (`StepTiming`); the low time after the last pulse
+    /// is also the DIR hold time before a later DIR change. One port (the
+    /// SKR Mini E3: every STEP on GPIOB) is one store per edge.
+    fn pulse_run(
+        &self,
+        used: &[(embassy_stm32::pac::gpio::Gpio, usize)],
+        on: &PortWords,
+        off: &PortWords,
+        n: u32,
+    ) {
+        use embassy_stm32::pac::gpio::regs::Bsrr;
+        if let [(g, port)] = used {
+            let w_on = Bsrr(on.0.get(*port).copied().unwrap_or(0));
+            let w_off = Bsrr(off.0.get(*port).copied().unwrap_or(0));
+            let bsrr = g.bsrr();
+            for _ in 0..n {
+                bsrr.write_value(w_on);
+                let t = self.clock.now();
+                self.wait_from(t, TIMING.high_ticks);
+                bsrr.write_value(w_off);
+                let t = self.clock.now();
+                self.wait_from(t, TIMING.low_ticks);
+            }
+            return;
+        }
+        for _ in 0..n {
+            write_words(used, on);
+            let t = self.clock.now();
+            self.wait_from(t, TIMING.high_ticks);
+            write_words(used, off);
+            let t = self.clock.now();
+            self.wait_from(t, TIMING.low_ticks);
+        }
     }
 
     /// Safe state before a reset: every driver released, STEP idle, every
@@ -352,6 +509,18 @@ impl BoardHal {
     }
 
     /// Longest motion tick since the last call, then reset.
+    /// Record one tick's cost; true when the overrun fault must be raised
+    /// (`step::OVERRUN_FAULT_TICKS` overruns in a row while moving).
+    pub fn note_overrun(&mut self, cost: u32, period: u32, moving: bool) -> bool {
+        self.overrun_mon.tick(cost, period, moving)
+    }
+
+    /// Overrunning ticks seen while moving (saturating), for the log.
+    pub fn overruns(&self) -> u32 {
+        self.overrun_mon.singles
+    }
+
+    /// Take the largest tick cost since the last call.
     pub fn take_tick_cost_max(&mut self) -> u32 {
         core::mem::take(&mut self.tick_cost_max)
     }
@@ -427,39 +596,31 @@ impl StepOutput for BoardHal {
             })
     }
 
-    /// Emit the whole burst inside the current motion tick: DIR (+ setup
-    /// time) if it changed, then back-to-back pulses. A burst above the
-    /// limit is emitted in full and recorded as an overrun.
+    /// Buffer the sample's steps for `flush_steps`. A sample above the
+    /// limit is still emitted in full and recorded as an overrun. A second
+    /// sample for a motor before the flush (fw-core catching up after a
+    /// late tick) first emits what is buffered, so samples stay in order.
     fn step(&mut self, motor: u8, steps: i32) {
-        let Some(m) = self.motors.get(usize::from(motor)) else {
+        if steps == 0 {
             return;
-        };
-        let Some(b) = step::plan(steps, m.forward) else {
-            return;
-        };
-        if b.over_limit && self.overrun.is_none() {
+        }
+        if steps.unsigned_abs() > step::MAX_STEPS_PER_TICK && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
         }
-        if b.dir_change {
-            if let Some(m) = self.motors.get_mut(usize::from(motor)) {
-                m.dir.set(b.forward);
-                m.forward = Some(b.forward);
-            }
-            self.wait(TIMING.dir_setup_ticks);
+        if self
+            .pending
+            .get(usize::from(motor))
+            .is_some_and(|p| *p != 0)
+        {
+            self.emit_pending();
         }
-        // The evaluator bounds a sample to 128 steps (D1_LIMIT); the cap
-        // only keeps the interrupt bounded should that ever be violated
-        // (it is then an overrun fault anyway).
-        for _ in 0..b.count.min(256) {
-            if let Some(m) = self.motors.get_mut(usize::from(motor)) {
-                m.step.set(true);
-            }
-            self.wait(TIMING.high_ticks);
-            if let Some(m) = self.motors.get_mut(usize::from(motor)) {
-                m.step.set(false);
-            }
-            self.wait(TIMING.low_ticks);
+        if let Some(p) = self.pending.get_mut(usize::from(motor)) {
+            *p = steps;
         }
+    }
+
+    fn flush_steps(&mut self) {
+        self.emit_pending();
     }
 }
 

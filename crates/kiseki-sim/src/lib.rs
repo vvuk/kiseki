@@ -34,7 +34,7 @@ pub const SIM_PIN_SLOTS: usize = 8;
 /// Most microsteps per motor per motion tick the simulated step generator
 /// takes (as the STM32 firmware's `MAX_STEPS_PER_TICK`); more raises a
 /// `Late` `StopMotion` fault after the sample, like the firmware.
-pub const SIM_MAX_STEPS_PER_TICK: u8 = 8;
+pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 
 /// Digital inputs (trigger sources) of the default simulated device.
 pub const SIM_INPUTS: usize = 2;

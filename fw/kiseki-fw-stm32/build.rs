@@ -369,6 +369,23 @@ fn main() {
     let status_only = board.status_led().is_none().then_some(led_pin.as_str());
     let res = kiseki_fw_support::tables::resources(&device, &spare, status_only)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    // The parallel step slots are built and costed for STEP pins on one GPIO
+    // port (one BSRR store per edge). The multi-port loop is slower and
+    // unmeasured, so such a board is refused until it is (docs/motion.md).
+    {
+        let mut ports = res
+            .motors
+            .iter()
+            .filter_map(|m| kiseki_fw_support::tables::port_pin(&m.step.pin).map(|(p, _)| p));
+        if let Some(first) = ports.next()
+            && ports.any(|p| p != first)
+        {
+            fail(format!(
+                "board {}: STEP pins span several GPIO ports; the 25-steps-per-tick limit is only costed for one port (docs/motion.md, Step output). Put the STEP pins on one port or measure and add a lower multi-port limit first",
+                board.id
+            ));
+        }
+    }
     rs.push_str(&kiseki_fw_support::tables::render(&res));
     // Driver register bus: interrupt binding (chip-family knowledge) and a
     // cfg so main.rs builds the bus task only when the board has one.

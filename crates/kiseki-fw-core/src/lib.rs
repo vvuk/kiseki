@@ -124,7 +124,14 @@ pub trait Pins {
 /// Step pulse generation, driver enable and driver register buses.
 pub trait StepOutput {
     /// Emit `steps` microsteps on `motor` (sign = direction) for one sample.
+    /// Board code may buffer the steps and emit every motor's together in
+    /// [`StepOutput::flush_steps`]; a second `step` for the same motor
+    /// before the flush (a catch-up sample) must keep the order.
     fn step(&mut self, motor: u8, steps: i32);
+    /// Every sample of this poll has been handed to [`StepOutput::step`]:
+    /// emit what is buffered. Called once per poll after motion evaluation
+    /// and before stop groups read their inputs. Default: nothing buffered.
+    fn flush_steps(&mut self) {}
     /// Energise (`true`) or release `motor`'s driver. Called only when the
     /// state changes; every driver starts released. Default: no enable pin.
     fn set_enabled(&mut self, _motor: u8, _on: bool) {}
@@ -1859,6 +1866,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 self.raise(f);
             }
         }
+        self.hal.flush_steps();
     }
 
     fn run_thermal(&mut self, now: Tick, out: &mut impl Outbox) {

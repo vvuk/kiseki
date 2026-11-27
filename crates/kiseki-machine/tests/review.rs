@@ -312,8 +312,8 @@ fn simulator_enforces_its_step_limit() {
             kiseki_sim::SIM_MAX_STEPS_PER_TICK
         );
         let start = d.clock.tick_in(Duration::from_millis(50));
-        // 20 microsteps per motion tick, the limit is 8.
-        let seg = kiseki_host::motion::decel_to_rest(20.0, 50);
+        // 40 microsteps per motion tick, the limit is 25.
+        let seg = kiseki_host::motion::decel_to_rest(40.0, 50);
         d.client
             .request::<kiseki_proto::StartStream>(&kiseki_proto::StreamStart {
                 motor: 0,

@@ -162,8 +162,10 @@ fn input_pause_ends_the_run_at_rest_and_resumes_with_a_new_one() {
 
 #[test]
 fn step_rate_and_segment_length_limits_hold_in_continuous_runs() {
-    // CoreXY with 256 microsteps on the belts: 1280 µsteps/mm, so the
-    // device's 8 steps per motion tick (about 159 k µsteps/s) allow 124 mm/s
+    // CoreXY with 256 microsteps on the belts: 1280 µsteps/mm, so a
+    // device limit of 8 steps per motion tick (set here; the default
+    // simulator takes 25 like the STM32 firmware), about 159 k µsteps/s,
+    // allows 124 mm/s
     // of belt. The axes are limited to 120 mm/s (bring-up checks that), but
     // a diagonal move at 120 mm/s per axis turns one belt at 170 mm/s: only
     // the planner's per-motor step limit keeps it below the device limit.
@@ -181,7 +183,8 @@ fn step_rate_and_segment_length_limits_hold_in_continuous_runs() {
     assert_eq!(text.matches("microsteps 256").count(), 2);
     assert_eq!(text.matches("max-velocity 120").count(), 2);
     let cfg = config_text("step-rate", &text);
-    let so = sim_opts([150.0, 150.0, 20.0]);
+    let mut so = sim_opts([150.0, 150.0, 20.0]);
+    so.max_steps_per_tick = Some(8);
     let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
     let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
     m.enable().unwrap();

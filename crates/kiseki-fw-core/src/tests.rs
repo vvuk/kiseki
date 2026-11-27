@@ -15,6 +15,9 @@ struct Mock {
     now: Tick,
     toggles: Vec<(u8, Tick)>,
     steps: [i64; 2],
+    /// Buffered like the STM32 HAL: only `flush_steps` moves them to
+    /// `steps`, so every test also checks that poll flushes.
+    pending: [i64; 2],
 }
 
 impl Clock for Mock {
@@ -32,7 +35,12 @@ impl Pins for Mock {
 }
 impl StepOutput for Mock {
     fn step(&mut self, motor: u8, steps: i32) {
-        self.steps[usize::from(motor)] += i64::from(steps);
+        self.pending[usize::from(motor)] += i64::from(steps);
+    }
+    fn flush_steps(&mut self) {
+        for (s, p) in self.steps.iter_mut().zip(self.pending.iter_mut()) {
+            *s += core::mem::take(p);
+        }
     }
 }
 impl DeviceIdentity for Mock {}

@@ -11,7 +11,9 @@
 //! * the **SysTick exception** at [`MOTION_HZ`] runs `Device::poll`: pin
 //!   schedule, segment evaluation and step bursts, the host-loss watchdog
 //!   (so drivers are released even if the USB tasks are stuck), sensors,
-//!   Credit/Fault messages, then step-overrun faults (driver enables follow
+//!   Credit/Fault messages, then step-overrun faults and the tick-overrun
+//!   check (body longer than the period while moving: `Late` from
+//!   `System`, StopMotion) (driver enables follow
 //!   `kiseki/motor/enable` through `StepOutput::set_enabled`);
 //! * the **USB receive task** (thread mode) runs `Device::handle` for every
 //!   datagram, also under the lock;
@@ -133,6 +135,10 @@ fn supervisor_stalled() -> bool {
 }
 
 fn tick() {
+    // First statement: the start of the interrupt body for the overrun
+    // check, so everything below (liveness note, supervisor check, lock
+    // entry) is counted in the cost.
+    let start = crate::hal::TickTimer::now_raw();
     // Liveness of this interrupt for the watchdog feed (`status.rs`).
     crate::status::note_motion_tick();
     let stalled = supervisor_stalled();
@@ -140,7 +146,6 @@ fn tick() {
         if stalled {
             d.supervisor_lost();
         }
-        let start = d.hal().clock.now();
         let mut out = ChannelOutbox::new(&TX);
         d.poll(&mut out);
         if let Some((motor, steps)) = d.hal_mut().take_overrun() {
@@ -160,6 +165,24 @@ fn tick() {
         panic_test(d);
         let cost = d.hal().clock.now().wrapping_sub(start);
         d.hal_mut().note_tick_cost(cost);
+        let moving = (0..board::MOTOR_COUNT).any(|i| d.motor_busy(i as u8));
+        if d.hal_mut().note_overrun(cost, MOTION_TICK_TICKS, moving) {
+            // The interrupt body took longer than its period for
+            // `OVERRUN_FAULT_TICKS` ticks in a row while moving: SysTick
+            // keeps pending, the ticks run late and thread mode (USB,
+            // supervisor) is starved. Positions are still right (fw-core
+            // catches up), but stop: `Late`, detail = cost in device
+            // ticks of the last one. Latched once like every StopMotion
+            // fault. A single long tick does not fault (it is counted).
+            let tick = d.hal().clock.now();
+            d.raise_fault(Fault {
+                source: FaultSource::System,
+                code: FaultCode::Late,
+                severity: Severity::StopMotion,
+                tick,
+                detail: cost,
+            });
+        }
     });
 }
 

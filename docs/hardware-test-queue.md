@@ -74,7 +74,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `app at 0x08002000 (bootloader sd-card) ...`,
   `device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)`,
   `held inactive ["HB", "HE0", "FAN0", "FAN1", "FAN2"], hi-Z ["PS-ON"], inputs ["X-STOP", "Y-STOP", "Z-STOP", "E0-STOP", "PWR-DET", "SD-DET"]`,
-  `motors ["X", "Y", "Z", "E"], pins [] ([]), motion tick 20000 Hz (400 device ticks), max 160000 steps/s per motor`
+  `motors ["X", "Y", "Z", "E"], pins [] ([]), motion tick 20000 Hz (400 device ticks), max 500000 steps/s per motor`
   (`pins ["IO.1"] (["PD5"])` in an image built with `KISEKI_SPARE_PINS=IO.1`),
   and `reset cause ResetCause { power: true, ... }, watchdog IWDG 500 ms`.
   No panic. After a power cycle (no probe attached) the LED still blinks.
@@ -254,8 +254,9 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
     goes high).
   - Rising STEP edges = whole-step change of the position (P / 2^55 rounded
     towards the start, about 3 750 for this demo).
-  - STEP high >= 250 ns and low >= 250 ns (expect 250..375 ns each); no more
-    than 8 pulses per 50 us motion tick; DIR set >= 250 ns before the first
+  - STEP high >= 250 ns and low >= 250 ns (expect about 0.5 and 0.6 us
+    with the parallel step slots, #69); no more than 25 pulses per 50 us
+    motion tick; DIR set >= 250 ns before the first
     STEP edge after a change (this demo only moves forward, so DIR changes
     once at most).
   - Tick cost during the stream: estimate 80..200 ticks (10..25 us) with one
@@ -263,33 +264,33 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 14. Step-burst limit faults cleanly
 
-- [ ] **Closes:** PROPOSED decision "max 8 steps per motor per motion tick"
-  (docs/decisions.md), blt-dram.
+- [ ] **Closes:** PROPOSED decision "at most 25 steps per motor per motion
+  tick" (parallel step slots, docs/decisions.md), blt-dram, ksk-puy1.
 - **Equipment:** logic analyser on E STEP PB3 (optional). No motor on E.
-- **Do:** start a stream on motor 3 (E) whose first sample takes 9 steps
-  (`d1 = 9 << 19` at duration 100, where the wire carries 19 fractional
+- **Do:** start a stream on motor 3 (E) whose first sample takes 26 steps
+  (`d1 = 26 << 19` at duration 100, where the wire carries 19 fractional
   bits), then read the latched fault:
 
   ```sh
   T=$($CLI --serial $DEV call kiseki/clock | tr -dc 0-9)
   $CLI --serial $DEV call kiseki/motion/start \
-    "{\"motor\":3,\"seq\":0,\"start\":$(( (T + 8000000) % 4294967296 )),\"end\":false,\"segment\":{\"duration\":100,\"d1\":4718592,\"d2\":0,\"d3\":0}}"
+    "{\"motor\":3,\"seq\":0,\"start\":$(( (T + 8000000) % 4294967296 )),\"end\":false,\"segment\":{\"duration\":100,\"d1\":13631488,\"d2\":0,\"d3\":0}}"
   sleep 2
   $CLI --serial $DEV clear-fault
   ```
 
   (If `call` rejects the JSON, check the field names in `schema-out/`.)
 - **Expected:** the start call returns `Ok`; `clear-fault` prints
-  `cleared Fault { source: Motor(3), code: Late, severity: StopMotion, ..., detail: 9 }`.
-  On the analyser: exactly one burst of 9 pulses, then nothing. Since
+  `cleared Fault { source: Motor(3), code: Late, severity: StopMotion, ..., detail: 26 }`.
+  On the analyser: exactly one burst of 26 pulses, then nothing. Since
   protocol 8 the start needs `$CLI --serial $DEV driver setup 3 --current 0.3`
   and `$CLI --serial $DEV motor enable 3` first (otherwise
   `Err(DriverUnconfigured)` / `Err(MotorDisabled)`), with 12/24 V on; E
   ENABLE (PD1) stays active after the `StopMotion` fault (faults keep
   holding torque). End with `$CLI --serial $DEV motor disable 3`.
-- **Negative case:** repeat with `"d1":-4718592` (after `clear-fault`).
-  Expected the same fault with `detail: 9` (magnitude, not `4294967287`),
-  one burst of 9 pulses with E DIR (PB4) changed at least 250 ns before the
+- **Negative case:** repeat with `"d1":-13631488` (after `clear-fault`).
+  Expected the same fault with `detail: 26` (magnitude, not `4294967270`),
+  one burst of 26 pulses with E DIR (PB4) changed at least 250 ns before the
   first pulse.
 
 ## 15. A motor moves
@@ -1397,3 +1398,80 @@ pass.
   halt (fault path), heaters off, exit 130, motors stay energised until the
   device host-loss timeout (default 5 s) releases them. Outside a job: same
   as twice.
+
+## Step rate (69-73)
+
+Claims of the parallel step slots (`docs/motion.md` "Step output",
+ksk-puy1). Every number below is a cycle-count estimate, not measured.
+
+## 69. Step slot timing at the limit, one motor
+
+- [ ] **Closes:** slot length and pulse widths of the parallel step slots.
+- **Equipment:** logic analyser on X STEP PB13 and X DIR PB12 (>= 24 MS/s;
+  50 MS/s or more is better for the widths). No motor needed (VM on for
+  `driver setup`).
+- **Do:** as #14, but on motor 0 with exactly 25 steps per sample for
+  100 samples (`d1 = 25 << 19`, duration 100, then a decelerating end
+  segment, or stream a move at 500 k steps/s from `kiseki-cli`), forward
+  then backward.
+- **Expected:** 25 pulses per 50 us tick, no `Late` fault; STEP high
+  >= 250 ns (estimate about 0.5 us), low >= 250 ns (about 0.6 us), slot
+  about 1.2 us (record it: it sets `MAX_STEPS_PER_TICK`); the burst of a
+  tick ends within about 31 us of its start; DIR changes >= 250 ns before
+  the first STEP edge after a reversal and >= 250 ns after the last edge
+  before it.
+
+## 70. Four motors at 500 k steps/s at once
+
+- [ ] **Closes:** "any number of motors at once" for the parallel slots.
+- **Equipment:** logic analyser on all four STEP pins (PB13, PB10, PB0,
+  PB3) and the debug probe for the tick cost.
+- **Do:** the same 25-step stream on motors 0-3 together, the counts
+  different per motor in a second run (25, 20, 10, 1).
+- **Expected:** every motor gets exactly its count per tick (rising edges
+  per 50 us), pulses of all motors start together in each slot and a
+  motor's pulses stop after its count; the burst ends within about 31 us;
+  `motion tick max cost` at most 320 ticks (40 us; #73 has the pass rule)
+  and no tick-overrun fault; the stream's position check bit-exact.
+
+## 71. Step evenness and motor noise at high rates
+
+- [ ] **Closes:** whether the clumped steps (25 in about 30 us, then a
+  gap, every 50 us) are acceptable for noise and torque.
+- **Equipment:** a motor on X, 12/24 V, ears; optionally a microphone.
+- **Do:** run X at 100, 250 and 500 k steps/s (e.g. 1/64 or 1/256
+  microsteps to reach them at safe speeds), StealthChop and SpreadCycle.
+- **Also:** the TMC2209 datasheet maximum step frequency (about 6 MHz) is
+  not approached (bursts at about 0.8..1.3 MHz); what is unverified is
+  MicroPlyer and the motor with 25 steps bunched in 30 us then a pause.
+- **Expected:** record noise and any lost steps (home again: within one
+  full step). If clumping is audible or costs torque, raise the priority of
+  the even-spacing beans (second interrupt or timer/DMA pulse trains).
+
+## 72. Tick overrun faults safely
+
+- [ ] **Closes:** PROPOSED decision "motion tick overrun is a StopMotion
+  fault".
+- **Equipment:** debug probe.
+- **Do:** add a test build that busy-waits 60 us in the tick (once, then
+  on every tick) and start a stream on a motor.
+- **Expected:** one overrunning tick does not fault (count rises in the
+  log line); `Late` `StopMotion` from `System` only after 3 consecutive
+  overruns, detail > 400 (cost in device ticks); motion stops, drivers
+  stay enabled, USB still answers; no fault while idle.
+
+## 73. CPU headroom with USB traffic at the step limit
+
+- [ ] **Closes:** thread-mode headroom with the motion tick at its worst.
+- **Equipment:** debug probe, logic analyser (#70 setup).
+- **Do:** #70's four-motor stream while the host polls status and
+  temperatures as fast as it can (`kiseki-cli ... call` in a loop for
+  30 s), heaters configured but off.
+- **Expected:** no fault, no supervisor stall, no IWDG reset, Credit
+  keeps up (no underrun). **Pass: worst-case motion-interrupt time at 4
+  motors x 25 steps <= 40 us (320 device ticks)**: `tick_cost_max` from
+  the log, cross-checked with a spare pin toggled at interrupt entry and
+  exit on a scope or analyser. If it is more, lower
+  `MAX_STEPS_PER_TICK` until it passes (docs/motion.md budget table).
+  Also record the request round-trip time with and without the stream
+  and the overrunning-tick count.

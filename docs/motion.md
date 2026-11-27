@@ -217,6 +217,121 @@ horizon and threads: [host-architecture.md](host-architecture.md),
   terms above are the only other differences. Final positions and the
   mirror are bit-exact (every run ends with a device position check).
 
+## Step output and the step-rate limit (STM32, implemented, PROPOSED)
+
+Code: `fw/kiseki-fw-support/src/step.rs` (pure, host-tested),
+`fw/kiseki-fw-stm32/src/hal.rs` (`emit_pending`, `pulse_run`), fw-core's
+`StepOutput::flush_steps`. Bean ksk-puy1.
+
+**Where the old limit came from.** The 20 kHz SysTick motion tick
+(50 us) evaluates each motor's sample and the step output emitted each
+motor's whole-step delta as its own burst, motor after motor: DIR setup,
+then pulses of 250 ns high and 250 ns low, each wait 3 TIM2 ticks
+(250..375 ns at 8 MHz). At most 8 steps per motor per tick (160 k
+steps/s) kept 4 motors at 8 steps to about 26 us by the wait-only
+estimate. Per-step cost was set by the waits, not the driver: the
+TMC2209 needs STEP high and low >= max(tFILTSD, tCLK + 20 ns), about
+100 ns, and DIR setup/hold >= 20 ns (datasheet p. 63, `docs/tmc2209.md`).
+Everything else in the tick (pin schedule, evaluation, stop groups,
+watchdog, thermal checks, Credit/Fault messages) shares the same 50 us,
+and thread mode (USB, driver bus, supervisor) gets what is left.
+
+**Options considered** (rates per motor, 4 motors moving at once, 20 kHz
+tick, 64 MHz Cortex-M0+):
+
+| option | rate | evenness | CPU | pins / safety | verdict |
+|---|---|---|---|---|---|
+| (a) parallel bursts: all motors' pulses in shared slots, one BSRR write per port and edge | 25/tick = 500 k (slot about 1.2 us by cycle count, 30 us worst burst whatever the motor count) | as today: steps clumped at the start of each tick (jitter up to one tick) | same worst case as the old burst | any GPIO; exact position at tick end, same DIR/STEP timing rules | **chosen** |
+| (b) a second, faster timer interrupt playing per-tick counts evenly spaced | 1 M+ with even spacing | good (spacing quantised to the play-out period) | interrupt entry per edge: about 30 % of the core at 500 k x 4 motors | needs an NVIC line unmasked and priorities set: both `unsafe` (crate forbids it; needs a user decision); the device lock (critical section) would delay it | bean |
+| (c) hardware pulse trains (one-pulse/repetition counter, DMA to BSRR) | MHz | very good | almost none | SKR Mini E3 V3.0 STEP pins: PB13 TIM1_CH1N/TIM15_CH1N, PB10 TIM2_CH3 (TIM2 is the device clock), PB0 TIM1_CH2N/TIM3_CH3 (TIM3 is Embassy's time driver), PB3 TIM1_CH2/TIM2_CH2 (embassy-stm32 0.6 pin tables): no four independent timers; DMA to BSRR is board-independent but needs a timer-paced DMA stream and a sample-to-edge table | bean (with b) |
+| (d) TMC2209 `dedge` (step on both edges) | 2x whatever the generator does | same | halves edges | needs the configured gate to know `dedge` per motor and the STEP level carried across faults and resets (forcing STEP to its safe level is then a step) | bean |
+| (e) faster motion tick | scales with the tick | better (shorter clumps) | evaluation cost per tick times the rate; `D1_LIMIT` unchanged | protocol unchanged (`motion_tick_ticks`) | bean (needs tick cost measured first) |
+
+**Chosen: (a).** The simplest change that reaches the 500 k target with
+4 motors: the burst cost becomes `max(count)` slots instead of
+`sum(count)`, so the old worst-case budget now carries 3x the per-motor
+rate. fw-core hands each sample to `StepOutput::step`; the STM32 HAL
+buffers it and `flush_steps` (once per poll, after evaluation, before
+stop groups read inputs) sets every changed DIR, waits one setup time,
+then runs slots: STEP of every motor with steps left goes active in one
+BSRR write per GPIO port (one on the SKR: all four STEP pins are on
+GPIOB), wait, inactive, wait. A motor is dropped when its count is
+reached. A catch-up sample (a second sample for the same motor in one
+poll) first emits what is buffered, so samples keep their order.
+
+* Timing: each wait is read from TIM2 after the edge's write, so every
+  high and low time is at least the wait: >= 250 ns (3 ticks, at least
+  2 full ticks after the read), DIR setup >= 250 ns, and DIR hold before
+  a later change >= 250 ns (each slot ends with a low wait). Unchanged
+  margins over the datasheet's ~100 ns.
+* Slot cost by cycle count of the single-port loop (release build,
+  `llvm-objdump`): store, counter read, a 3-iteration wait of 8 cycles
+  each (one TIM2 tick), store, read, wait, loop: about 78 core cycles,
+  1.2 us at 64 MHz, assuming no flash wait-state stalls in the loop. NOT
+  MEASURED. Expected high time about 0.5 us, low about 0.6 us.
+* Limit: `MAX_STEPS_PER_TICK` = 25 (PROPOSED): 500 000 steps/s per motor
+  at 20 kHz, for any number of motors. Reported as
+  `Capabilities::max_steps_per_tick`; the simulator
+  (`SIM_MAX_STEPS_PER_TICK`) enforces the same 25; the host planner stays
+  0.05 below it as before.
+* **Whole-interrupt budget** (the 25 rests on this; only the first line is
+  from the disassembly, the rest are estimates, none measured):
+
+  | part | cost | basis |
+  |---|---|---|
+  | slot loop, 25 slots (single port) | 19..31 us | cycle count of the release loop: 48..80 cycles per slot at 64 MHz |
+  | DIR setup wait | 0.25 us | by construction |
+  | `emit_pending` setup (per-motor plan, slot words, port table, run bookkeeping) | about 5..9 us | estimate: the function is 964 bytes (`nm`), about 300..600 cycles executed |
+  | `Device::poll`: evaluating 4 motors (M0+ has no 64-bit multiply, library calls) | about 4..12 us | estimate, 1..3 us per motor |
+  | thermal sample, Credit/Fault encoding, stop groups, watchdog | about 2..5 us | estimate, not every tick |
+  | total at 4 motors x 25 steps | about 30..57 us | against the 50 us period |
+
+  The top of that range does not fit, so 25 is a claim to verify, not a
+  fact: hardware test #73 must show a worst-case motion-interrupt time
+  (`tick_cost_max`, and a toggled spare pin on a scope) of at most 40 us
+  (320 device ticks) at 4 motors x 25 steps. If it is more, the limit is
+  lowered until it is (`MAX_STEPS_PER_TICK`, then the planner follows
+  through the capability).
+* Several GPIO ports: the loop handles STEP pins on more than one port
+  correctly (each wait is still timed from a read after the last port's
+  write) but costs roughly twice per slot (indexed loads and one store per
+  port) and is not covered by the 25 above. Simplest safe rule, chosen:
+  `fw/kiseki-fw-stm32/build.rs` refuses such a board with a message until
+  the multi-port slot is measured and given its own lower limit. Both
+  boards today (SKR Mini E3 V3.0: PB13/PB10/PB0/PB3; EBB36: PD0) are one
+  port.
+* Bunching: per motor the steps are no more clumped than with the old
+  sequential bursts (same slot length); all motors now start together at
+  the tick start instead of up to ~20 us apart. The new regime only makes
+  bursts longer (up to 25 steps at roughly 0.8..1.3 MHz instantaneous,
+  then a gap). That instantaneous rate is below the TMC2209 maximum step
+  frequency, `docs/tmc2209.md` "STEP rate limit". How the driver's
+  MicroPlyer and the motor respond to bunched steps is unverified
+  (hardware test #71).
+* Bit-exactness: unchanged. Every sample's whole steps are emitted before
+  the poll ends, so the position at tick boundaries is the evaluator's.
+  An over-limit sample is still emitted in full, then faults (`Late`,
+  `Motor(i)`, detail = step count).
+* Tick overrun: new. The interrupt takes its start time as its first
+  statement (so lock entry and the liveness/supervisor checks count) and
+  compares the whole body's cost with the period. A single long tick, or
+  a catch-up poll that emits two bursts, only delays the next tick and
+  keeps positions exact (fw-core catches up), so it is counted, not
+  faulted (`OverrunMonitor`, saturating, logged with the cost line). When
+  `OVERRUN_FAULT_TICKS` = 3 ticks in a row overrun while a motor is busy,
+  thread mode is being starved and the tick raises `Late` `StopMotion`
+  from `System` (detail = cost of the last, in device ticks). Idle
+  overruns are not counted. Entry latency of a SysTick delayed by a
+  long thread-mode critical section is not measured by this (the start is
+  taken after entry); the counter is not in the status report (bean).
+* Evenness: steps of a tick come as a clump at up to ~830 k steps/s
+  then a gap. At 500 k steps/s that is 25 steps in the first ~30 us of
+  each 50 us. Its effect on motor noise and torque is a hardware test;
+  (b)/(c) are the fix if it matters.
+
+What would go further: (d) doubles any generator; (b) or (c) give even
+spacing and leave the CPU free; (e) shortens the clumps. Each is a bean.
+
 ## Bit-exactness requirement
 
 Host and device must produce identical positions for identical segments.
@@ -229,7 +344,7 @@ and must keep the property tests in `crates/kiseki-motion-eval/tests/prop.rs`
 - Per-step-timing generator design.
 - Device motion tick rate on real hardware (sim uses 20 kHz: 10 MHz / 500).
   The STM32 firmware uses 20 kHz too (8 MHz / 400, SysTick), PROPOSED; with
-  its 8-steps-per-tick burst limit that is 160 k steps/s per motor
-  (`fw/README.md`).
+  its 25-steps-per-tick parallel step limit that is 500 k steps/s per
+  motor ("Step output" above).
   The Embassy time driver tick (1 MHz on the SKR firmware) is not the
   protocol device tick; that choice is separate and open.

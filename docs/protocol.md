@@ -232,9 +232,13 @@ config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
 
 `Capabilities::max_steps_per_tick` (protocol 10) is the most microsteps
 one motor may emit in one motion tick; above it the device emits the steps
-and raises a `Late` `StopMotion` fault. STM32 firmware reports 8
-(`kiseki_fw_support::step::MAX_STEPS_PER_TICK`, 160 k steps/s at 20 kHz),
-the simulator 8 (`SIM_MAX_STEPS_PER_TICK`, enforced the same way). The
+and raises a `Late` `StopMotion` fault. STM32 firmware reports 25
+(`kiseki_fw_support::step::MAX_STEPS_PER_TICK`, 500 k steps/s at 20 kHz,
+parallel step slots: `docs/motion.md`), the simulator 25
+(`SIM_MAX_STEPS_PER_TICK`, enforced the same way). The STM32 firmware
+also raises `Late` `StopMotion` from `System` when a motion tick's body
+overruns its period on 3 consecutive ticks while a motor is busy (detail = cost in device
+ticks). The
 host planner stays 0.05 below it and refuses a move that would need more;
 bring-up refuses an axis whose `max-velocity` needs more
 (`MachineError::StepRate`).

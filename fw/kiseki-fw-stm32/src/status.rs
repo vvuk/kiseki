@@ -192,10 +192,12 @@ pub async fn run(watchdog: bool) -> ! {
             if let Some(cost) = cost {
                 frames = frames.wrapping_add(1);
                 if frames.is_multiple_of(10) {
+                    let overruns = motion::with_device(|d| d.hal().overruns()).unwrap_or(0);
                     defmt::info!(
-                        "motion tick max cost {} device ticks (period {})",
+                        "motion tick max cost {} device ticks (period {}), overrunning ticks while moving {}",
                         cost,
-                        motion::MOTION_TICK_TICKS
+                        motion::MOTION_TICK_TICKS,
+                        overruns
                     );
                 }
             }
