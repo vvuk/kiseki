@@ -99,6 +99,7 @@ dependencies = [
 name = "bullet-board"
 version = "0.1.0"
 dependencies = [
+ "bullet-kdl",
  "kdl",
  "serde",
  "serde_json",
@@ -142,6 +143,13 @@ name = "bullet-fw-support"
 version = "0.1.0"
 dependencies = [
  "bullet-board",
+]
+
+[[package]]
+name = "bullet-kdl"
+version = "0.1.0"
+dependencies = [
+ "kdl",
 ]
 
 [[package]]

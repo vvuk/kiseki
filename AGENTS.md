@@ -19,8 +19,11 @@ transport-abstract protocol (USB, CAN, later others). Status: hardware-free
 spike done (protocol, CAN framing, simulated device, bit-exact streaming;
 triggered stops with host relay, simulator only);
 first hardware bring-up (SKR Mini E3 V3.0 over USB): firmware speaks the
-protocol over USB CDC-ACM, not yet verified on hardware. The host daemon,
-config, extensions and API are design only.
+protocol over USB CDC-ACM, not yet verified on hardware. First host machine
+slice on the simulator: printer config (KDL), bring-up from it, cartesian and
+CoreXY kinematics, a rest-to-rest move planner, homing, a G-code subset
+(`bullet-cli --config printers/<x>.kdl --sim machine`). The host daemon,
+lookahead, heaters/extruders, extensions and API are design only.
 
 ## Repo map
 
@@ -32,8 +35,13 @@ config, extensions and API are design only.
 | `crates/bullet-fw-core` | no_std, no alloc, HAL-independent device logic; TMC UART datagram codec (`tmc_uart`) |
 | `crates/bullet-sim` | fw-core on a thread with a drifting simulated clock, simulated TMC2209 register files (fault injection); `bullet-sim` bin |
 | `crates/bullet-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
+| `crates/bullet-kdl` | shared strict-KDL machinery (diagnostics, did-you-mean, include/replace/remove layering) for board files and printer configs |
+| `crates/bullet-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing), validated against board files |
+| `crates/bullet-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, homing; `sim` feature: simulated printer from a config |
+| `crates/bullet-gcode` | thin motion-only G-code subset over `bullet-machine` |
 | `crates/bullet-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
-| `crates/bullet-cli` | `bullet-cli` debug tool (simulated device in-process by default) |
+| `crates/bullet-cli` | `bullet-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer |
+| `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
 | `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, one crate per chip family (`fw/bullet-fw-stm32`); boards differ only by data from the board file, read via `bullet-board` in `build.rs`; `fw/README.md` |
 | `boards/` | board definition files `<id>.board.kdl` |
 | `docs/` | agent-facing source of truth for design and decisions |
@@ -48,8 +56,8 @@ config, extensions and API are design only.
 | `docs/protocol.md` | wire protocol as implemented: header, endpoints, schema hash, link, CAN framing, streams, credit, faults, sizes |
 | `docs/motion.md` | segment format, fixed point, limits, error bounds, bit-exactness rule |
 | `docs/board-definition.md` | board file format and decisions (id from file stem, links, jumpers, device instance) and how host and firmware build use it |
-| `docs/host-architecture.md` | host daemon design (DESIGN, NOT IMPLEMENTED) |
-| `docs/config.md` | printer config and macros (DESIGN, NOT IMPLEMENTED) |
+| `docs/host-architecture.md` | host layering, machine state machine, fault policy, clock service, moves, homing (implemented); daemon design (DESIGN) |
+| `docs/config.md` | printer config: format 1 as implemented (motion); overlays, conditionals, macros (DESIGN) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
 | `docs/prior-art.md` | Prunt and printhor compared with Bullet: approaches, licensing limits, ideas, references |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |

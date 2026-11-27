@@ -1,7 +1,99 @@
 # Printer configuration and macros
 
-**DESIGN, NOT IMPLEMENTED.** Board definition files are separate and partly
-implemented: [board-definition.md](board-definition.md), `crates/bullet-board`.
+Status: the **motion part of the printer config is implemented**
+(`crates/bullet-config`, format-version 1, see "Format 1 (implemented)"
+below); includes work, conditionals, overlays, the API side and macros
+are DESIGN, NOT IMPLEMENTED. Board definition files are separate:
+[board-definition.md](board-definition.md), `crates/bullet-board`.
+
+## Format 1 (implemented, PROPOSED vocabulary)
+
+`bullet-cli --config FILE config` loads, checks and summarises a file.
+Examples: `printers/ender3-skr-mini.kdl` (cartesian, SKR Mini E3 V3.0 on
+USB), `printers/corexy-4z-ebb36.kdl` (CoreXY, four Z motors on a
+simulator-only 7-port mainboard `printers/boards/bullet-sim-mainboard`,
+Z sensor on an EBB36 on CAN). Units are mm, mm/s, mm/s^2, A unless the
+property name says otherwise.
+
+```kdl
+format-version 1
+include "common.kdl"                  // before any other node; repeatable
+remove "stepper" "z3"                 // removes a node the includes define
+
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" path="/dev/serial/by-id/..."   // serial (USB, UART) links
+    // link "can" interface="can0" node-id=1  // CAN links
+    // link "usb" sim=#true                   // simulated device
+    jumper "X-DIAG" off
+    bootloader "katapult" offset=0x2000        // optional overrides
+    flash-kib 512
+}
+kinematics "corexy" { max-velocity 300; max-accel 3000; }
+stepper "x" motor="main:X" {
+    rotation-distance 40              // required
+    full-steps-per-rotation 200       // default 200
+    microsteps 16                     // default 16, power of 2 up to 256
+    invert-direction #false           // host-side direction
+    run-current 0.8                   // required for a TMC2209 on UART
+    hold-fraction 0.5                 // default 0.5
+    max-current 1.2                   // motor rating: run-current must not exceed it
+    driver-mode "stealthchop"         // or "spreadcycle"
+    interpolate #true
+    endstop "main:X-STOP" trigger="low" min-duration-us=100
+}
+axis "x" {
+    position-min 0
+    position-max 300
+    max-velocity 300                  // default: the kinematics limit
+    max-accel 3000
+    homing {
+        direction "max"               // which end the endstop is at
+        position 300                  // axis position at the endstop (default: that end)
+        speed 60
+        second-speed 10               // default speed / 5
+        retract 5                     // default 5
+        accel 1000                    // default: the axis limit
+        xy-position 150 150           // Z only: home Z there
+    }
+}
+```
+
+Rules (all PROPOSED unless noted):
+
+* **Stepper names are axis names**: `x`, `y`, `z`, plus digits for more
+  motors on the same axis (`z1`, `z2`, ...; dual-motor X as `x1`). For
+  CoreXY, stepper `x` is motor A (moves `x + y`) and `y` motor B (`x -
+  y`). Extruders (`e...`) are refused as "not supported yet".
+* **The endstop is on the stepper named after the axis** (DECIDED form
+  `endstop "main:X-STOP" trigger="low"` from the board-definition
+  example); further motors of the axis (`z1`...) take none. Limits and
+  homing are per `axis`. Homing needs an endstop; an endstop without
+  homing is a warning.
+* **Endstops must be board `input` resources** (the firmware numbers only
+  those as trigger inputs); a header pin (`tool:Probe.1`) or raw pin is
+  refused with that explanation (bean for header/raw-pin inputs).
+* `link "usb" path=` replaces the board-definition example's `serial=`
+  (USB serial number): the host does not enumerate USB devices; the
+  `/dev/serial/by-id/` path contains the serial number.
+* CAN `node-id=N` (0..=63): host sends on `0x100 + 2N`, device on
+  `0x101 + 2N` (N = 0 is today's default pair; no CAN firmware yet).
+* Board files are looked up as `<id>.board.kdl` in the config's
+  directory, its `boards/` subdirectory, then `--boards DIR` (the CLI adds
+  `./boards`).
+* Checked against the board: device, board, link and jumper names (with
+  did-you-mean), stepper and input resources, each MCU pin used once, an
+  endstop sharing its pin with a driver DIAG through a fitted jumper
+  (error; jumper position unstated: warning), driver current only on a
+  TMC2209 with UART and sense resistor, run-current required there and at
+  most max-current, one motor per stepper, homing position inside the
+  limits, homing speed within the axis limit, CoreXY needs `x` and `y`.
+* Includes: the same whole-node replace / explicit remove rules as board
+  `based-on` (shared code in `crates/bullet-kdl`); relative to the
+  including file; cycles and depth > 16 refused; each include is a layer
+  on the earlier ones, then the file's own removes and nodes.
+* Reserved for later format versions (refused as "not supported yet"):
+  `heater`, `fan`, `extruder`, `probe`, `macro`, `led`, `neopixel`,
+  `temperature-sensor`, `input-shaper`, `pressure-advance`.
 
 ## Format
 
@@ -61,6 +153,8 @@ implemented: [board-definition.md](board-definition.md), `crates/bullet-board`.
 
 ## OPEN
 
-- Exact KDL schema for printer config.
+- Exact KDL schema for printer config beyond format 1 (heaters, fans,
+  extruders, probes, macros); format 1 vocabulary itself is PROPOSED.
+- Conditionals in the config.
 - Overlay file layout and naming.
 - Expression language (minijinja PROPOSED).

@@ -709,3 +709,86 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   3 ms each plus USB). `motion tick max cost` stays far below 696 device
   ticks (87 us). Any `Bus` error is an RX overrun: record the move speed and
   tick cost.
+
+## 36. Machine bring-up from the printer config
+
+- [ ] **Closes:** blt-a9bu (hardware check).
+- **Needs:** tests 1-3 and 26-30 passed. Motor supply on, motors
+  connected, endstops connected. Edit `printers/ender3-skr-mini.kdl`:
+  `path=` = `$DEV`; check `run-current` against the motors' rating.
+- **Do:**
+
+  ```sh
+  $CLI --config printers/ender3-skr-mini.kdl config     # summary, no errors
+  $CLI --config printers/ender3-skr-mini.kdl machine "status"
+  ```
+
+- **Expected:** `machine configured (motors released)`; status shows the
+  device's clock within about +-100 ppm and an uncertainty below 250 us
+  that stays there (the background service samples every 100 ms; the
+  `background clock samples` count grows). With firmware built from an
+  edited board file (or the EBB36's), bring-up fails with the
+  `BoardMismatch` message naming the board file and asking to reflash;
+  with the USB cable unplugged it fails with `does not answer` within
+  about 1 s.
+
+## 37. Driver setup from the config
+
+- [ ] **Closes:** blt-a9bu (driver settings from config).
+- **Needs:** test 36.
+- **Do:**
+
+  ```sh
+  $CLI --config printers/ender3-skr-mini.kdl machine "enable; sleep 1; disable"
+  $CLI --serial $DEV driver status 0     # and 1, 2
+  ```
+
+  (Bring-up configures every driver before `enable`; the second command
+  runs after the first has exited, so the drivers are still configured.)
+- **Expected:** each motor energises with a holding torque that matches
+  0.58 A (hard to turn by hand), and goes slack on `disable`. `driver
+  status` shows no errors; `driver read 0 GCONF` has `en_SpreadCycle` 0
+  (StealthChop, the default). Measured motor current (clamp meter, if
+  available) close to the configured `run-current`.
+
+## 38. Jog every axis: direction and steps per mm
+
+- [ ] **Closes:** blt-65qw (hardware check).
+- **Needs:** test 37. Put the axes mid-travel by hand first (motors
+  released). The machine refuses moves before homing, so this test homes
+  first; if homing (test 39) is not ready, use `move` of test 31 instead.
+- **Do:**
+
+  ```sh
+  $CLI --config printers/ender3-skr-mini.kdl machine "home; move X100 F3000; move X150; move Y100; move Y150; move Z20 F300; move Z10; position"
+  ```
+
+- **Expected:** X moves right (+), Y moves the bed so the nozzle goes
+  toward the back (+), Z goes up (+); a ruler shows 50.0 mm for each 50 mm
+  X/Y move and 10.0 mm for the Z move (within 0.2 mm). If an axis moves the
+  wrong way, flip its `invert-direction`; if the distance is off by a
+  factor, fix `rotation-distance`/`microsteps`. `position` prints the
+  same microsteps the moves targeted.
+
+## 39. Endstop homing from the config
+
+- [ ] **Closes:** blt-65qw (homing on hardware).
+- **Needs:** test 37, endstops wired, the DIAG jumpers removed (the config
+  says `jumper "X-DIAG" off` and so on).
+- **Do:**
+
+  ```sh
+  $CLI --config printers/ender3-skr-mini.kdl machine "home x; home y; home z; position"
+  ```
+
+  Repeat each axis 5 times from different starting points.
+- **Expected:** each axis approaches fast, backs off 5 mm (Z 2 mm),
+  approaches slowly, and ends 5 mm (Z 2 mm) from the endstop. The reported
+  reference shift of repeated homings agrees within one microstep
+  (0.0125 mm X/Y, 0.0025 mm Z); overshoot 0 and stop latency 0 (local
+  trigger). Starting with the switch pressed: one back-off, then normal
+  homing. The active level of the Ender's switches on this board is not
+  confirmed (`trigger="high"` in the example is UNVERIFIED): if homing
+  reports `stays triggered` with the switch open, the level is inverted;
+  change `trigger=` and repeat. There is no endstop query command yet, so
+  this is the check. Record the right level in the example config.

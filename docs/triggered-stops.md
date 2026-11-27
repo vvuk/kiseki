@@ -451,6 +451,14 @@ in every group path. `Halt` now additionally disarms all groups.
   ground truth (`input_truth`): sensor tick, the motor device's tick at the
   same instant, the motor's microsteps. `SimHandle::mute` makes a device
   vanish from its link while it keeps running.
+* `InputSource::Custom` drives an input from any function; the simulated
+  printer (`bullet_machine::sim`) uses it for endstops that follow the
+  simulated toolhead through the config's kinematics, and records the
+  physical toolhead at every closing (`SimPrinter::truths`).
+* Homing (`crates/bullet-machine/src/homing.rs`, see
+  [host-architecture.md](host-architecture.md), "Homing") is built on
+  `trigger::run`: one call per approach, within the queue-depth limit
+  (three segments per motor).
 * `MemLink::delay_handle` injects a per-direction delay.
 * `tests/triggered.rs` (two sim devices at +75 and -120 ppm, 0.25 time scale,
   symmetric 1.5 ms and 1.0 ms links): local trigger (stop tick = trigger

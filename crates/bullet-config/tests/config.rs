@@ -113,7 +113,7 @@ fn example_printers_load() {
     assert_eq!(
         c.devices[0].link.transport,
         Transport::Serial {
-            path: "/dev/serial/by-id/usb-Bullet_Bullet_000000000000-if00".into()
+            path: "/dev/serial/by-id/usb-Bullet_Bullet_device_000000000000000000000000-if00".into()
         }
     );
 

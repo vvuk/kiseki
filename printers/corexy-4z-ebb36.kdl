@@ -11,7 +11,7 @@
 format-version 1
 
 device "main" board="bullet-sim-mainboard" {
-    link "usb" path="/dev/serial/by-id/usb-Bullet_Bullet_000000000001-if00"
+    link "usb" path="/dev/serial/by-id/usb-Bullet_Bullet_device_000000000000000000000001-if00"
 }
 device "tool" board="btt-ebb36-v1.2" {
     link "can" interface="can0" node-id=1

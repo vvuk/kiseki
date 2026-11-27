@@ -82,6 +82,35 @@ most 2^-14.75 (6.7x margin); `decel_to_rest` leaves at most 2^-17. The device
 drops the residual at stop (`Evaluator::stop`); position is untouched, so the
 mirror stays bit-exact.
 
+## Planner: trapezoid to segments (implemented, PROPOSED)
+
+Code: `crates/bullet-machine/src/planner.rs`, tests
+`crates/bullet-machine/tests/planner.rs`.
+
+* One straight toolhead move from rest to rest: continuous symmetric
+  trapezoid (or triangle) in host seconds within the toolhead limits, each
+  axis's limit over its share of the direction, and 120 µsteps per motion
+  tick per motor (below `D1_LIMIT`).
+* Per device the phases become whole motion ticks of that device's clock:
+  `n1 = n3 = ceil(ta f)`, `nc = round(tc f)` (`f` = fitted motion ticks
+  per host second). The normalised distance advances per tick by `v(k+1)/n1`
+  (accel), `v` (cruise), `v(n3-k)/n3` (decel, `decel_to_rest`, ends at
+  rest), `v = 1/((n1+n3)/2 + 1 + nc)`. Speed and acceleration never exceed
+  the continuous plan's.
+* Cartesian and CoreXY are linear, so every motor's trajectory is its
+  travel times the same normalised profile: piecewise quadratic, **one
+  order-2 segment per phase, exactly** (a cruise longer than
+  `MAX_DURATION` is split). The only error is coefficient rounding to the
+  wire grid; the test checks every sample of cartesian and CoreXY moves
+  (incl. a triangle, Z only, CoreXY single motor) against the ideal
+  discrete profile: worst 2.7e-4 µstep, inside the per-stream bound
+  `Σ n 2^-(f1+1) + C(n,2) 2^-(f2+1)` (`rounding_bound`, 4.0e-4 there).
+* Targets are whole microsteps aimed at the middle of the microstep
+  (`n + 1/2`), so rounding can never land on the neighbour; the device's
+  whole microsteps (what it emits) then equal the kinematic target exactly.
+* Not built: lookahead and junction speeds, input shaping, pressure
+  advance (seams in the module docs; bean blt-8pad).
+
 ## Bit-exactness requirement
 
 Host and device must produce identical positions for identical segments.

@@ -115,6 +115,13 @@ probe "bltouch" input="main:EXP1.9" servo="main:Z-PROBE.3"   // header pins by n
 led "case" neopixel="main:Neopixel1" count=8
 ```
 
+Implemented as printer config format 1 (`crates/bullet-config`,
+[config.md](config.md)) with two differences from this sketch: a USB link
+is named by `path=` (the `/dev/serial/by-id/` path) rather than
+`serial=`, and an endstop must be a board `input` resource (header and raw
+pins are refused until the firmware can use them as trigger inputs).
+`heater`, `fan`, `probe` and `led` are not in format 1 yet.
+
 The host checks the following:
 * that each resource exists and has the right kind (`motor=` requires a `stepper`,
   `output=` a `heater`/`fan`/`output`, and so on);

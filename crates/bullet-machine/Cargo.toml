@@ -28,3 +28,15 @@ bullet-sim = { workspace = true, features = ["serial"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "machine"
+required-features = ["sim"]
+
+[[test]]
+name = "bringup"
+required-features = ["sim"]
+
+[[test]]
+name = "motion"
+required-features = ["sim"]

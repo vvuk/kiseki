@@ -21,7 +21,7 @@ discussion before the spike), no exact date.
 | decision | reason | status | doc |
 |---|---|---|---|
 | Host on small Linux machine; firmware on MCUs; multiple devices per host | — | impl (lib) | [overview](overview.md) |
-| Kinematics and G-code on host | — | design | [host-architecture](host-architecture.md) |
+| Kinematics and G-code on host | — | impl (first slice: cartesian, CoreXY, G-code subset) | [host-architecture](host-architecture.md) |
 | One Rust daemon; command time vs print time split at planner, print time Rust-only | Python must not jeopardise timing | design | [host-architecture](host-architecture.md) |
 | Supervisor with typed faults; queued vs immediate methods; buffer horizon | explicit error handling (Klipper weakness) | design | [host-architecture](host-architecture.md) |
 | Host does not reattach to running firmware; firmware resets on host reset | — | design | [protocol](protocol.md) |
@@ -52,7 +52,27 @@ discussion before the spike), no exact date.
 | Start on idle motor resets seq; start on busy motor = plain `BadStart` (2026-11-25) | restart after halt; no spurious faults | impl | [protocol](protocol.md) |
 | Streamer probes position when a report is overdue; derived stall timeout (2026-11-25) | lost Credit costs one probe, not an underrun | impl | [protocol](protocol.md) |
 | Halts through host; optional idempotent CAN halt broadcast (group + seq) as accelerator (2026-11-25) | speed without a second authority | host relay impl; CAN broadcast design (blt-q5qq) | [triggered-stops](triggered-stops.md) |
-| Detailed fault behaviour | — | OPEN | [host-architecture](host-architecture.md) |
+| Detailed fault behaviour | — | OPEN beyond the machine's simplest policy below | [host-architecture](host-architecture.md) |
+
+## Machine layer (2026-11-27, blt-qxvy)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Layering: `bullet-kdl` (shared strict KDL) <- `bullet-board`, `bullet-config`; `bullet-machine` (bring-up, supervisor, kinematics, planner, homing; sim printer behind feature `sim`) on `bullet-host`; `bullet-gcode` thin over `Machine`; CLI `--config` | config pure, machine = future core API, G-code one front end | PROPOSED, impl | [host-architecture](host-architecture.md) |
+| Machine states Disconnected / Connected / Configured / Ready / Faulted / Shutdown; moves and homing only in Ready; disable loses homing | explicit life cycle | PROPOSED, impl | [host-architecture](host-architecture.md) |
+| Any device fault, lost link, unanswered request or failed move faults the whole machine: halt every reachable device, lose homing, refuse motion until `recover` (clear faults, re-anchor positions, re-sync); a lost link needs a restart; a homing approach that does not trigger is not a fault | simplest safe answer; moves are synchronised across devices | PROPOSED, impl | [host-architecture](host-architecture.md) |
+| Bring-up checks board hash (= `Board::hash()` of the config's board file) and link kind and refuses with "rebuild ... and flash"; also motor/input counts, queue depth >= 4, driver kind/address | firmware must match the board file the host reads | PROPOSED, impl | [host-architecture](host-architecture.md) |
+| Bring-up releases motors left enabled by an earlier session before driver setup | setup refuses enabled motors; previous state unknown | PROPOSED, impl | [host-architecture](host-architecture.md) |
+| Background clock service samples every device every 100 ms (try-lock, idle only); operations service devices from their own wait loops; the policy re-syncs stay as backstop | keeps every model within the triggered-move and move clock policies without explicit re-syncs | PROPOSED, impl | [host-architecture](host-architecture.md) |
+| Single-move planner: rest to rest, symmetric trapezoid, per device whole motion ticks (`ceil` accel, `round` cruise), discrete profile mapped exactly to one order-2 segment per phase per motor; targets whole microsteps aimed at `n + 1/2`; 120 µsteps/tick cap | exact for linear kinematics; neighbouring microstep never reached by rounding | PROPOSED, impl | [motion](motion.md) |
+| Each move is its own stream started after the previous one ended, `lead` 100 ms ahead (pause between moves) | capability first; continuous streaming belongs with lookahead | PROPOSED, impl (bean) | [host-architecture](host-architecture.md) |
+| Motor position model: per-motor machine-frame offset; toolhead = least-squares forward kinematics of whole microsteps; homing references pure-axis motors individually, coupled motors (CoreXY) by a shift along the axis; reference = whole microstep at the trigger tick | physical position is the emitted microstep; gantry Z motors agree after homing | PROPOSED, impl | [host-architecture](host-architecture.md) |
+| Homing: fast approach <= 1.5 x travel, back off 2 x retract once if already triggered, retract, slow approach <= 2 x retract, final retract to an absolute position; Z `xy-position` needs X, Y homed | Klipper-like baseline behaviour, overshoot not kept | PROPOSED, impl | [host-architecture](host-architecture.md) |
+| Printer config format 1 vocabulary (stepper names = axis names, CoreXY `x`/`y` = A/B, endstop on the axis-named stepper, limits/homing per `axis`, `link path=` / `interface= node-id=` / `sim=#true`, board search path) | see config.md | PROPOSED, impl | [config](config.md) |
+| CAN node id N: host sends 0x100 + 2N, device 0x101 + 2N | keeps today's default pair as N = 0 | PROPOSED (no CAN firmware yet) | [config](config.md) |
+| Trigger inputs only from board `input` resources (header and raw pins refused) | the firmware numbers only those | PROPOSED (bean for more) | [config](config.md) |
+| G-code subset G0 (= G1), G1 XYZ F (mm/min, modal), G4, G28, G90/G91, M17, M18/M84, M114, M999; no macros, no extrusion | thin layer, every command one machine call | PROPOSED, impl | `crates/bullet-gcode` |
+| Simulator devices take motors (with TMC2209 bus/address), inputs, LEDs and board hash from the board file; simulated printer endstops follow the toolhead through the config's kinematics | bring-up checks and homing are physically meaningful on the sim | impl | `crates/bullet-sim`, `crates/bullet-machine/src/sim.rs` |
 
 ## Protocol and links
 

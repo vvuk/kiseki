@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-11-27T00:13:08Z
-updated_at: 2026-11-27T01:13:27Z
+updated_at: 2026-11-27T03:24:52Z
 parent: blt-ekw6
 ---
 
@@ -32,3 +32,10 @@ Recommendation: 3 (device halts on USB session change and on link
 silence > 1 s while a stream runs; host idle timeout releases, default
 e.g. 10 min, per-axis opt-out for Z). Halting is always safe; releasing
 is a printer-config decision, so it belongs to the host.
+
+
+## Decision (user, 2026-11-26)
+
+Motors are released on host loss after a timeout. The timeout is configurable and can be turned off entirely (motors then never release on host loss). Default: released.
+
+Implementation notes (proposed, not yet confirmed): the device detects host loss itself (no valid message from the host for the timeout), halts motion, then releases drivers; the host sets the timeout per device from the printer config at bring-up; the device boots with the default on.

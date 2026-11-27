@@ -109,8 +109,9 @@ only counts in `bad_messages`. Semantics: [triggered-stops.md](triggered-stops.m
 `DeviceInfo::board_hash` is the hash of the resolved board definition the
 image was built from (`bullet_board::Board::hash`, 0 for the simulator);
 `DeviceInfo::link` is the `LinkKind` (`Usb`, `Can`, `Uart`, `Virtual`) the
-image was built for. The host will compare both with the printer config
-(not implemented yet; `bullet-cli identify` prints them).
+image was built for. `bullet-machine` compares both with the printer
+config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
+"rebuild ... and flash"); `bullet-cli identify` prints them.
 
 `Capabilities`: `tick_rate_hz`, `motion_tick_ticks`, `max_segment_order`,
 `motors`, `queue_depth`, `pins`, `pin_schedule_depth`, `sensors`,
@@ -435,7 +436,7 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 | TMC2209 bus baud (STM32 firmware) | 115200 (PROPOSED) | fw/bullet-fw-stm32 `driver_bus::BAUD` |
 | `ENABLE_SETTLE` (host) | 130 ms (PROPOSED, to be measured) | bullet-host::tmc2209 |
 | keepalive defaults (host) | 10 ms interval, 50 ms timeout (PROPOSED) | bullet-host::trigger |
-| sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 3 motors (each a simulated TMC2209 at address = motor), 2 inputs, queue 16, 8 pin slots | bullet-sim |
+| sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 3 motors (each a simulated TMC2209 at address = motor), 2 inputs, 4 pins, queue 16, 8 pin slots; `SimResources::from_board` takes motors (TMC2209 bus and address), inputs, LEDs and the board hash from a board file instead (up to 8 motors) | bullet-sim |
 
 Evaluator limits are in [motion.md](motion.md).
 

@@ -11,6 +11,18 @@ cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
     -p bullet-proto -p bullet-motion-eval -p bullet-link -p bullet-fw-core   # device crates stay no_std
 cargo test -p bullet-host --test e2e -- --nocapture   # end-to-end, prints measurements
+cargo test -p bullet-machine --features sim -- --nocapture   # machine on the sim, prints skew/homing numbers
+```
+
+Run a whole printer on the simulator:
+
+```sh
+cargo run -p bullet-cli -- --config printers/ender3-skr-mini.kdl config
+cargo run -p bullet-cli -- --config printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
+    machine "home; move X100 Y100 Z10 F6000; status"
+cargo run -p bullet-cli -- --config printers/corexy-4z-ebb36.kdl --sim --pty machine   # interactive, devices on ptys
+cargo run -p bullet-cli -- --config printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
+    gcode printers/square.gcode
 ```
 
 Firmware (`fw/`, target thumbv6m-none-eabi set in `fw/.cargo/config.toml`):
@@ -51,6 +63,13 @@ picks another interface name.
 | `crates/bullet-host/tests/triggered_links.rs` | triggered stops through the hub over real link types: sim devices behind ptys (serial framing), vcan opt-in; clean trigger, latency distribution, lost stop, sensor link dies, sensor silent, stalled motor link vs healthy one, already triggered after a move, clock-sample timestamp placement |
 | `crates/bullet-host/tests/triggered.rs` | triggered stops on two sim devices with drift and injected link delay: local and relayed paths, reference vs sim ground truth, latency, keepalive loss, races |
 | `crates/bullet-board/src/tests.rs` | board file loader |
+| `crates/bullet-kdl/src/lib.rs` | did-you-mean, line/column |
+| `crates/bullet-config/tests/config.rs` | printer config: both examples, include/replace/remove, error messages with locations and suggestions |
+| `crates/bullet-machine/tests/planner.rs` | trapezoid -> order-2 segments exactly (cartesian, CoreXY) within the rounding bound, ends at rest, wire limit |
+| `crates/bullet-machine/tests/bringup.rs` | board-hash mismatch, missing device, driver not answering, state machine, background clock service |
+| `crates/bullet-machine/tests/machine.rs` | both example printers end to end on the sim: home, square, diagonal; sim motors == host == kinematic targets |
+| `crates/bullet-machine/tests/motion.rs` | cross-device start/end skew vs stated bound, device vanishing mid-move, homing outcomes, relayed 4-Z reference accuracy |
+| `crates/bullet-gcode` (`src/lib.rs`, `tests/gcode.rs`) | G-code parsing; `printers/square.gcode` on the sim |
 
 The simulator (`crates/bullet-sim`) runs `bullet-fw-core` on a thread with a
 deliberately drifting clock (default 75 ppm); tests may slow simulated time
@@ -119,5 +138,6 @@ our own later. Current flashing steps (probe-rs, SD card): `fw/README.md`.
 | blt-32c6 | measure device sizes on thumbv6m |
 | blt-epcd | chip database (pin AFs, ADC, RAM size) |
 | blt-kfxp | remove duplicate heapless / atomic-polyfill from postcard-rpc |
+| blt-qxvy | host machine layer (config, bring-up, planner, homing, G-code, sim printer); follow-ups: continuous motion across moves blt-uofd, lookahead blt-03eq, shaping/PA blt-8pad, header/raw-pin trigger inputs blt-hrs4, input query blt-0wj2, faster lost-device detection blt-ii22, USB lookup by serial blt-ftxm, phase-boundary rounding blt-9vvg, per-board current limit blt-spey |
 
 Check `beans list` for the current state; this table is a snapshot.
