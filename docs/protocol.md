@@ -1,4 +1,4 @@
-# Wire protocol (version 7, as implemented)
+# Wire protocol (version 8, as implemented)
 
 Source of truth is the code; this doc explains it and records why.
 
@@ -42,7 +42,7 @@ Source of truth is the code; this doc explains it and records why.
 - `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and every (path, key) in
   `ALL_KEYS` order. Keys are derived from path and type schema, so any type
   change changes the hash.
-- `PROTOCOL_VERSION = 7`: bumped for semantic changes the hash cannot see
+- `PROTOCOL_VERSION = 8`: bumped for semantic changes the hash cannot see
   (and with wire changes; 2 removed `Capabilities::tier`, 3 added
   `DeviceInfo::board_hash` and `DeviceInfo::link`, 4 added stop groups and
   triggers, `Capabilities::{inputs, groups}`, `EnqueueError::GroupStopped`,
@@ -55,8 +55,16 @@ Source of truth is the code; this doc explains it and records why.
   and `bullet/group/list` -> `GroupList`; 7 added `bullet/motor/enable`,
   `bullet/driver/info`, `bullet/driver/reg`, `PositionReport::enabled`,
   `EnqueueError::MotorDisabled`, and changed semantics: drivers are
-  enabled only on request, no longer while a stream exists). Schema hash
-  of version 7: `0xb2f452a5b030a9e3` (version 6 was `0xe238eadeee54b620`).
+  enabled only on request, no longer while a stream exists; 8 added
+  `bullet/driver/configured`, `DriverInfo::configured`,
+  `EnqueueError::DriverUnconfigured`, `EnableError::{NotConfigured,
+  DriverBusy}`, `GroupError::NotConfigured`, `DriverError::{MotorActive,
+  NotWritten}`, and the configuration gate). Schema hash of version 8:
+  `0xc9842e6921280995` (7: `0xb2f452a5b030a9e3`, 6: `0xe238eadeee54b620`).
+  The 1-byte-key uniqueness test had a bug in version 7 (it counted
+  postcard-rpc's standard endpoints as Bullet's) and missed nothing then;
+  fixed in 8, where it caught `EnqueueError::NotConfigured` colliding (hence
+  the name `DriverUnconfigured`).
 - At `Identify` the host rejects a hash mismatch (`HostError::SchemaMismatch`)
   or version mismatch. Small chips do not store the schema; the host looks up
   `schema-out/bullet-schema-<hash>.json` (written by `bullet-schema-dump`) for
@@ -84,6 +92,7 @@ Source of truth is the code; this doc explains it and records why.
 | `bullet/motor/enable` | `MotorEnable { motor, enable }` | `Result<EnableAck { since: Tick, enabled }, EnableError>` |
 | `bullet/driver/info` | `u8` (motor) | `Result<DriverInfo { kind: DriverKind, address }, DriverError>` |
 | `bullet/driver/reg` | `DriverReg { motor, reg, write: Option<u32> }` | `Result<u32, DriverError>` (value read, or value written) |
+| `bullet/driver/configured` | `DriverConfigured { motor, configured }` | `Result<(), DriverError>` |
 
 Topics, device -> host: `bullet/fault` (`Fault`), `bullet/motion/credit`
 (`Credit`), `bullet/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
@@ -115,14 +124,16 @@ image was built for. The host will compare both with the printer config
   init); the device never energises one on its own.
 - `bullet/motor/enable` sets the state; repeating a request is a no-op and
   returns the tick of the last change (`EnableAck::since`).
-- `StartStream` on a released motor: `EnqueueError::MotorDisabled`. The
+- `StartStream` on a released motor: `EnqueueError::MotorDisabled`
+  (`DriverUnconfigured` first if the configuration gate applies). The
   enable state does not change with streams.
 - Release while a stream runs or is queued: `EnableError::Busy` (would lose
   steps). Enable while a fault is latched: `EnableError::Faulted`; release
   is always allowed.
 - Halt and `StopMotion` faults **keep** drivers enabled (an axis that drops
   when released, such as Z on a lead screw, keeps holding). A `Shutdown`
-  fault releases every driver (none is raised today). Panic and the
+  fault releases every driver (no `Shutdown` fault is raised by any code
+  today; the path is reached only from fw-core tests). Panic and the
   bootloader reboot release all (firmware, unchanged).
 - `PositionReport::enabled` reports the state.
 - Enable-to-first-step delay is **host-side**: the host starts the first
@@ -150,11 +161,41 @@ which registers and values ([tmc2209.md](tmc2209.md)).
   `Busy`, `NoReply`, `BadCrc`, `BadReply`, `BadEcho`, `Bus`. A write's `Ok`
   only means the datagram went out; the host confirms with the chip's write
   counter (IFCNT).
-- The device does not restrict register writes while a motor moves; the
-  host must not change microstepping mid-stream (it would break the
-  position mirror).
+- Register **writes are refused while the motor is enabled or moving**
+  (`MotorActive`); reads are always allowed. Enable is refused while a
+  write to that motor is in progress (`DriverBusy`). Reconfiguring needs a
+  release first (decided 2026-11-27; current changes at standstill: bean).
 - fw-core: `Device::take_driver_job` / `finish_driver_job`; board code runs
-  the bus outside the device lock.
+  the bus outside the device lock. `Device::cancel_driver_job` drops a
+  pending or running job without a reply; the STM32 firmware calls it at
+  every USB session change so a late reply cannot reach the next session.
+  If the bus UART cannot be configured every request gets `Bus`.
+
+## Configuration gate (protocol 8, DECIDED 2026-11-27)
+
+The device requires a configuration step before a motor with a driver
+register bus can be used. Motors without a driver bus (plain STEP/DIR
+drivers, `driver/info` = `NoBus`) are **not gated**.
+
+- At boot every motor with a driver bus is unconfigured (RAM only: any
+  device reset needs setup again).
+- While unconfigured: `motor/enable` -> `EnableError::NotConfigured`,
+  `motion/start` -> `EnqueueError::DriverUnconfigured`, `group/member` ->
+  `GroupError::NotConfigured`. (Enq/end need a started stream; pin and
+  sensor requests are not motor commands.)
+- `bullet/driver/configured { configured: true }` ("configuration done") is
+  accepted only if a register write to that driver succeeded since boot or
+  since the flag last changed (`NotWritten` otherwise), and only on a
+  released, idle motor (`MotorActive`), with no write in progress (`Busy`).
+- Any successful write clears the flag: a write starts a
+  (re)configuration, "done" must follow.
+- `configured: false` ("unconfigure", e.g. the host saw GSTAT.reset)
+  releases the driver if enabled; refused while moving. A Z axis may then
+  drop: the driver's registers are in an unknown state anyway.
+- `DriverInfo::configured` reports the flag.
+- Known gap: a driver-only reset (motor supply dips, MCU stays up) leaves
+  the device believing the driver is configured; only the host's status
+  check (GSTAT.reset) notices ([tmc2209.md](tmc2209.md)).
 
 ## Time
 
@@ -364,7 +405,8 @@ case incl. the 3-byte header (unit test `group_messages_are_small`):
 `trigger/arm` 18 B; `DisarmAck` 16 B. Driver and enable messages (unit
 test `driver_messages_are_small`): `driver/reg` write 11 B, read 6 B, reply
 9 B (`Ok(u32::MAX)`) or 5 B (error); `motor/enable` 5 B, reply 10 B;
-`driver/info` reply 6 B; all at most two classic CAN frames. Device state measured on the
+`driver/info` reply 7 B; `driver/configured` 5 B, reply 4 B (`Ok`) or 5 B;
+all at most two classic CAN frames. Device state measured on the
 host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 (bean blt-32c6).
 
@@ -372,7 +414,7 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 7 | bullet-proto |
+| `PROTOCOL_VERSION` | 8 | bullet-proto |
 | `MIN_LINK_MESSAGE` | 64 B | bullet-proto |
 | `MAX_QUEUE_DEPTH` | 127 | bullet-proto |
 | `SENSOR_BATCH_LEN` | 8 (PROVISIONAL) | bullet-proto |

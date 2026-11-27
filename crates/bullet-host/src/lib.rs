@@ -113,6 +113,11 @@ pub enum HostError {
     /// Device rejected a motor enable request.
     #[error("motor enable rejected: {0:?}")]
     Enable(EnableError),
+    /// The motor's driver must be configured before this command.
+    #[error(
+        "motor {0}: driver not configured since the device started; run `bullet-cli driver setup {0} --current <A>` first"
+    )]
+    NotConfigured(u8),
     /// A driver register transaction failed.
     #[error("driver register access failed: {0:?}")]
     Driver(DriverError),
@@ -534,7 +539,16 @@ where
     /// (`tmc2209::ENABLE_SETTLE` for a TMC2209).
     pub fn enable_motor(&mut self, motor: u8, enable: bool) -> Result<EnableAck, HostError> {
         self.request::<MotorEnableEp>(&MotorEnable { motor, enable })?
-            .map_err(HostError::Enable)
+            .map_err(|e| match e {
+                EnableError::NotConfigured => HostError::NotConfigured(motor),
+                e => HostError::Enable(e),
+            })
+    }
+
+    /// Mark `motor`'s driver configured ("configuration done") or not.
+    pub fn set_driver_configured(&mut self, motor: u8, configured: bool) -> Result<(), HostError> {
+        self.request::<DriverConfiguredEp>(&DriverConfigured { motor, configured })?
+            .map_err(HostError::Driver)
     }
 
     /// What drives `motor`: `None` for a plain STEP/DIR driver without a

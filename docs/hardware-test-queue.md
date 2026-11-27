@@ -31,6 +31,27 @@ tests 15 and 27-31 (motor supply only, no motor, for 27, 29, 30).
 The defmt log (`cargo run --release` in `fw/`, or `probe-rs attach ...`) is
 needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 
+**Configuration before use (protocol 8).** The firmware refuses to enable
+or stream a motor until its TMC2209 is configured: every test that enables
+or streams a motor first runs, once per firmware boot and motor,
+
+```sh
+$CLI --serial $DEV driver setup <motor> --current 0.6
+```
+
+which needs the **12/24 V motor supply on** (the drivers' logic runs from
+it; no motor needs to be connected). On USB power alone `driver setup`
+fails with `NoReply` and enable/stream fail with "driver not configured"
+(test 28). So tests 13, 14, 22, 23-24 and every `stream`/`move` need VM.
+
+> **HAZARD: motors stay energised.** An enabled driver stays enabled until
+> `motor disable` (or a firmware reset, or a `Shutdown` fault): closing
+> `bullet-cli`, a host crash or a new USB session does **not** halt or
+> release it. End every test that enables a motor with
+> `$CLI --serial $DEV motor disable <motor>` (or `halt` + `motor disable`),
+> and keep a hand near the power switch. Idle-release policy: bean
+> blt-pqc3 (OPEN).
+
 ---
 
 ## 1. Boot through the bootloader, status LED at 1 Hz
@@ -193,8 +214,11 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 - **Equipment:** logic analyser (>= 24 MS/s) on X STEP PB13, X DIR PB12,
   X ENABLE PB14 (probe the 100 R resistor-network pads on the MCU side, or the
   TMC2209 pins), GND. USB power only; no motor, no 12/24 V.
-- **Do:** start a capture (>= 5 s), then `$CLI --serial $DEV stream` (streams
-  200 segments on motor 0 = X and checks the position bit-exactly).
+- **Do:** 12/24 V on (needed for `driver setup`, see common setup; still no
+  motor). `$CLI --serial $DEV driver setup 0 --current 0.6`, start a
+  capture (>= 5 s), then `$CLI --serial $DEV stream` (streams 200 segments
+  on motor 0 = X and checks the position bit-exactly), then
+  `$CLI --serial $DEV motor disable 0`.
 - **Observe:** pulse widths, DIR-to-STEP setup, ENABLE level over time, total
   pulse count; with the probe, the `motion tick max cost` log line during the
   stream.
@@ -235,10 +259,11 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 - **Expected:** the start call returns `Ok`; `clear-fault` prints
   `cleared Fault { source: Motor(3), code: Late, severity: StopMotion, ..., detail: 9 }`.
   On the analyser: exactly one burst of 9 pulses, then nothing. Since
-  protocol 7 the start needs `$CLI --serial $DEV motor enable 3` first
-  (otherwise it returns `Err(MotorDisabled)`); E ENABLE (PD1) stays active
-  after the `StopMotion` fault (faults keep holding torque) until
-  `motor disable 3`.
+  protocol 8 the start needs `$CLI --serial $DEV driver setup 3 --current 0.3`
+  and `$CLI --serial $DEV motor enable 3` first (otherwise
+  `Err(DriverUnconfigured)` / `Err(MotorDisabled)`), with 12/24 V on; E
+  ENABLE (PD1) stays active after the `StopMotion` fault (faults keep
+  holding torque). End with `$CLI --serial $DEV motor disable 3`.
 - **Negative case:** repeat with `"d1":-4718592` (after `clear-fault`).
   Expected the same fault with `detail: 9` (magnitude, not `4294967287`),
   one burst of 9 pulses with E DIR (PB4) changed at least 250 ns before the
@@ -250,7 +275,8 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 - **Equipment:** X motor connected, 12/24 V supply, hand near the power
   switch; carriage away from the end stops (the demo moves ~3 750 microsteps
   forward, a few mm at the default microstepping).
-- **Do:** `$CLI --serial $DEV stream`.
+- **Do:** `$CLI --serial $DEV driver setup 0 --current 0.6`, then
+  `$CLI --serial $DEV stream`, then `$CLI --serial $DEV motor disable 0`.
 - **Expected:** superseded by test 31, which configures the driver first. Run
   31 instead. If this one is run without `driver setup` the driver works on
   power-up defaults with `GCONF.I_scale_analog = 1` and VREF unconnected, so
@@ -426,6 +452,7 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   are lost (position check still passes on the host side: it only checks
   pulses; watch the motor or count with an encoder/marker); coil current
   ramp after ENABLE.
+  End with `$CLI --serial $DEV motor disable 0`.
 - **Expected:** the gap from `move` is >= 180 ms. The datasheet states no
   ENN-to-STEP time; the only related figure is StealthChop's standstill
   tuning AT#1 (<= 130 ms at standstill with run current, datasheet Rev. 1.08
@@ -452,7 +479,12 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   p. 25), bit 0 (ENN) = 1 while disabled. On the analyser: 115200 baud 8N1,
   the 4-byte request and the 8-byte reply on the same line, the reply
   starting 8 bit times (default SENDDELAY) after the request on the first
-  read; after `driver setup` (test 30) 24 bit times. Record any `BadEcho`,
+  read; after `driver setup` (test 30) 24 bit times. The first `driver
+  setup` after power-up runs its SLAVECONF write under the default
+  SENDDELAY, which the datasheet says not to use with several drivers on
+  one bus (pp. 19, 24): check that it is counted (`driver read 0 ifcnt` =
+  1 after a fresh power-up and one `driver write 0 slaveconf 0x200`); if
+  not, record it (bean blt-7gto). Record any `BadEcho`,
   `BadCrc` or `NoReply` with the motor number.
 
 ## 28. Driver bus with motor supply (VM) absent: USB power only
@@ -466,8 +498,9 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   resistors, so the echo check passes and the bus wiring is shown fine). The
   datasheet says VCC_IO "does not supply IC logic part" (p. 10); the logic is
   fed from the internal 5 V regulator off VS. `driver setup` fails the same
-  way at its first read. `motor enable` / `disable` succeed (they only drive
-  ENN). Record if instead the line is held low (echo fails: `BadEcho`), which
+  way at its first read. `motor enable 0` fails with "motor 0: driver not
+  configured ... run `bullet-cli driver setup 0`" (protocol 8 gate);
+  `motor disable 0` succeeds. Record if instead the line is held low (echo fails: `BadEcho`), which
   would mean an unpowered TMC2209 clamps PDN_UART. Then switch VM on and
   repeat test 27 without a reset: expect it to work and test 30's
   `was reset true` (GSTAT.reset after power-up).
@@ -504,9 +537,12 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   $CLI --serial $DEV driver read 0 gconf
   $CLI --serial $DEV driver read 0 chopconf
   $CLI --serial $DEV motor enable 0
-  sleep 1
-  $CLI --serial $DEV driver status 0
+  $CLI --serial $DEV driver status 0     # right away: CS_ACTUAL = IRUN
+  sleep 3
+  $CLI --serial $DEV driver status 0     # after the ramp: CS_ACTUAL = IHOLD
   $CLI --serial $DEV driver read 0 ioin
+  $CLI --serial $DEV driver setup 0 --current 1.2   # refused: motor enabled
+  $CLI --serial $DEV motor disable 0
   ```
 
 - **Expected:** `driver setup` prints `run 0.581 A, hold 0.275 A rms (sense
@@ -514,10 +550,14 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   CHOPCONF 0x14030045 IHOLD_IRUN 0x00081208; IFCNT N; was reset true`
   (vsense 1, IRUN 18, IHOLD 8; the current is rounded down) and N = previous
   IFCNT + 6; `gconf` and `chopconf` read back the same values. After enable:
-  `status ok`, `stealth true`, `standstill true`, `CS_ACTUAL` 8 (IHOLD) once
-  TPOWERDOWN (20 x 2^18 clocks, about 0.44 s) has expired, 18 (IRUN)
-  before; `ioin` bit 0 = 0 (ENN low). The motor holds (hard to turn by
-  hand). Repeat with `--current 1.2` (expect `run 1.160 A`, CHOPCONF
+  `status ok`, `stealth true`, `standstill true`; `CS_ACTUAL` 18 (IRUN)
+  right after enabling, 8 (IHOLD) after the standstill ramp: TPOWERDOWN
+  (20 x 2^18 clocks = 0.44 s at 12 MHz, p. 28) plus IHOLDDELAY 8 x 2^18
+  clocks per current step for 10 steps (18 -> 8, about 1.75 s, pp. 28 and
+  53-54), about 2.2 s in total, so after `sleep 3`; `ioin` bit 0 = 0 (ENN
+  low). The motor holds (hard to turn by hand). The second `driver setup`
+  fails with "motor 0 is enabled: release it first". Then, released,
+  repeat with `--current 1.2` (expect `run 1.160 A`, CHOPCONF
   0x14010045 = vsense 0, IHOLD_IRUN 0x00081409) and with `--spreadcycle`
   (GCONF 0x000001c4, CHOPCONF 0x14030005, `stealth false`). If measuring
   supply current, record it against the computed RMS. Note: `IHOLD_IRUN` is
@@ -532,6 +572,7 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 - **Do:**
 
   ```sh
+  $CLI --serial $DEV motor disable 0     # setup needs a released motor
   $CLI --serial $DEV driver setup 0 --current 0.6 --microsteps 16
   $CLI --serial $DEV move 0 800 2       # 800 microsteps = 50 full steps = 1/4 turn, 2 s
   $CLI --serial $DEV move 0 -800 2      # back
@@ -643,3 +684,28 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   which goes straight into a relayed trigger's reference. Record mean and
   spread in blt-yumy; a mean well above the spread justifies a calibrated
   per-link offset (or hardware timestamps) as described there.
+
+## 35. Driver bus survives motion-tick load
+
+- [ ] **Closes:** blt-7gto (UART overrun margin).
+- **Why:** the USART interrupt is masked while the motion interrupt holds
+  the device lock; one byte at 115200 baud is 87 us, so a motion tick (or a
+  USB `handle`) longer than that could overrun the RX register and fail a
+  transaction with `Bus`.
+- **Equipment:** motor supply on, X motor connected (or none), probe for
+  the `motion tick max cost` log line.
+- **Do:**
+
+  ```sh
+  $CLI --serial $DEV driver setup 0 --current 0.6
+  $CLI --serial $DEV driver setup 1 --current 0.6
+  $CLI --serial $DEV move 0 6400 10 --poll-driver 1   # 2 turns in 10 s, Y status read back to back
+  $CLI --serial $DEV move 0 -6400 2 --poll-driver 1   # faster: more steps per tick
+  $CLI --serial $DEV motor disable 0
+  ```
+
+- **Expected:** each `move` prints `motor 0 moved; N driver status reads of
+  motor 1 ok, 0 failed` (N in the hundreds: one status = two reads, about
+  3 ms each plus USB). `motion tick max cost` stays far below 696 device
+  ticks (87 us). Any `Bus` error is an RX overrun: record the move speed and
+  tick cost.

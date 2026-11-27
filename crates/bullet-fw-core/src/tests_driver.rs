@@ -37,6 +37,7 @@ impl StepOutput for Mock {
         (motor == 0).then_some(DriverInfo {
             kind: DriverKind::Tmc2209,
             address: 2,
+            configured: false,
         })
     }
 }
@@ -129,6 +130,43 @@ fn send<T: Serialize>(d: &mut Dev, out: &mut Out, key: Key, seq: u8, body: &T) {
     d.handle(&buf[..n], out);
 }
 
+/// Write one register (job run with success) and mark motor 0 configured.
+fn configure(d: &mut Dev) {
+    assert_eq!(write_reg(d, 0x00, 0x1C0), Ok(0x1C0));
+    assert_eq!(set_configured(d, 0, true), Ok(()));
+}
+
+fn write_reg(d: &mut Dev, reg: u8, value: u32) -> DriverRegResult {
+    let mut o = out();
+    send(
+        d,
+        &mut o,
+        DriverRegEp::REQ_KEY,
+        9,
+        &DriverReg {
+            motor: 0,
+            reg,
+            write: Some(value),
+        },
+    );
+    if let Some(job) = d.take_driver_job() {
+        d.finish_driver_job(Ok(job.write.unwrap_or(0)), &mut o);
+    }
+    o.one::<DriverRegResult>(DriverRegEp::RESP_KEY).1
+}
+
+fn set_configured(d: &mut Dev, motor: u8, configured: bool) -> ConfiguredResult {
+    let mut o = out();
+    send(
+        d,
+        &mut o,
+        DriverConfiguredEp::REQ_KEY,
+        1,
+        &DriverConfigured { motor, configured },
+    );
+    o.one::<ConfiguredResult>(DriverConfiguredEp::RESP_KEY).1
+}
+
 fn enable(d: &mut Dev, motor: u8, on: bool) -> EnableResult {
     let mut o = out();
     send(
@@ -164,6 +202,11 @@ fn drivers_start_released_and_start_is_refused() {
     let mut d = dev();
     assert!(!d.motor_enabled(0) && !d.motor_enabled(1));
     assert!(d.hal().enables.is_empty(), "no pin touched at boot");
+    assert_eq!(
+        start(&mut d, 0, 1000),
+        Err(EnqueueError::DriverUnconfigured)
+    );
+    configure(&mut d);
     assert_eq!(start(&mut d, 0, 1000), Err(EnqueueError::MotorDisabled));
     // Position reports the state.
     let mut o = out();
@@ -181,6 +224,7 @@ fn drivers_start_released_and_start_is_refused() {
 #[test]
 fn enable_disable_and_idempotence() {
     let mut d = dev();
+    configure(&mut d);
     assert_eq!(
         enable(&mut d, 0, true),
         Ok(EnableAck {
@@ -218,6 +262,7 @@ fn enable_disable_and_idempotence() {
 #[test]
 fn faults_keep_enable_but_refuse_new_enables_shutdown_releases() {
     let mut d = dev();
+    configure(&mut d);
     enable(&mut d, 0, true).unwrap();
     d.raise_fault(Fault {
         source: FaultSource::System,
@@ -257,6 +302,7 @@ fn driver_info() {
             Ok(DriverInfo {
                 kind: DriverKind::Tmc2209,
                 address: 2,
+                configured: false,
             }),
         ),
         (1, Err(DriverError::NoBus)),
@@ -309,7 +355,8 @@ fn driver_job_lifecycle() {
             motor: 0,
             driver: DriverInfo {
                 kind: DriverKind::Tmc2209,
-                address: 2
+                address: 2,
+                configured: false,
             },
             reg: 0x06,
             write: None,
@@ -390,4 +437,132 @@ fn default_hal_has_no_bus_and_enable_is_a_no_op() {
     .unwrap();
     d.handle(&buf[..n], &mut o);
     assert!(d.motor_enabled(0));
+}
+
+#[test]
+fn configuration_gate() {
+    let mut d = dev();
+    // Motor 0 has a driver bus: gated until configured.
+    assert_eq!(enable(&mut d, 0, true), Err(EnableError::NotConfigured));
+    assert_eq!(
+        start(&mut d, 0, 1000),
+        Err(EnqueueError::DriverUnconfigured)
+    );
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        GroupJoinEp::REQ_KEY,
+        1,
+        &GroupJoin {
+            group: GroupRef { group: 1, seq: 1 },
+            motors: 1,
+            keepalive_ticks: 0,
+        },
+    );
+    assert_eq!(
+        o.one::<JoinResult>(GroupJoinEp::RESP_KEY).1,
+        Err(GroupError::NotConfigured)
+    );
+    // Motor 1 is plain STEP/DIR: not gated.
+    assert!(enable(&mut d, 1, true).is_ok());
+    // "Done" needs a successful write first; a failed write does not count.
+    assert_eq!(
+        set_configured(&mut d, 0, true),
+        Err(DriverError::NotWritten)
+    );
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_KEY,
+        2,
+        &DriverReg {
+            motor: 0,
+            reg: 0,
+            write: Some(1),
+        },
+    );
+    d.take_driver_job().unwrap();
+    d.finish_driver_job(Err(DriverError::NoReply), &mut o);
+    assert_eq!(
+        set_configured(&mut d, 0, true),
+        Err(DriverError::NotWritten)
+    );
+    assert_eq!(set_configured(&mut d, 1, true), Err(DriverError::NoBus));
+    configure(&mut d);
+    let mut o = out();
+    send(&mut d, &mut o, DriverInfoEp::REQ_KEY, 1, &0u8);
+    assert!(
+        o.one::<DriverInfoResult>(DriverInfoEp::RESP_KEY)
+            .1
+            .unwrap()
+            .configured
+    );
+    // Enabled: writes and "done" refused, reads allowed.
+    enable(&mut d, 0, true).unwrap();
+    assert_eq!(write_reg(&mut d, 0x10, 0), Err(DriverError::MotorActive));
+    assert_eq!(
+        set_configured(&mut d, 0, true),
+        Err(DriverError::MotorActive)
+    );
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_KEY,
+        3,
+        &DriverReg {
+            motor: 0,
+            reg: 6,
+            write: None,
+        },
+    );
+    assert!(d.take_driver_job().is_some(), "read accepted while enabled");
+    d.finish_driver_job(Ok(0x2100_0000), &mut o);
+    // Moving: unconfigure refused too.
+    assert!(start(&mut d, 0, 1000).is_ok());
+    assert_eq!(
+        set_configured(&mut d, 0, false),
+        Err(DriverError::MotorActive)
+    );
+    d.halt();
+    // Unconfigure releases the driver and gates it again.
+    assert_eq!(set_configured(&mut d, 0, false), Ok(()));
+    assert!(!d.motor_enabled(0));
+    assert_eq!(enable(&mut d, 0, true), Err(EnableError::NotConfigured));
+    // A write after "done" starts a new configuration.
+    configure(&mut d);
+    assert_eq!(write_reg(&mut d, 0x10, 0), Ok(0));
+    assert_eq!(enable(&mut d, 0, true), Err(EnableError::NotConfigured));
+    assert_eq!(set_configured(&mut d, 0, true), Ok(()));
+    assert!(enable(&mut d, 0, true).is_ok());
+}
+
+#[test]
+fn enable_waits_for_a_write_in_progress_and_cancel_drops_the_reply() {
+    let mut d = dev();
+    configure(&mut d);
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_KEY,
+        5,
+        &DriverReg {
+            motor: 0,
+            reg: 0x10,
+            write: Some(0),
+        },
+    );
+    assert_eq!(enable(&mut d, 0, true), Err(EnableError::DriverBusy));
+    let job = d.take_driver_job().unwrap();
+    // Session ends while the job runs: no reply afterwards, write not counted.
+    d.cancel_driver_job();
+    d.finish_driver_job(Ok(job.write.unwrap()), &mut o);
+    assert!(o.0.is_empty());
+    assert_eq!(
+        set_configured(&mut d, 0, true),
+        Err(DriverError::NotWritten)
+    );
 }

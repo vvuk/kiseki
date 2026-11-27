@@ -33,7 +33,8 @@ fn info_and_raw_registers() {
         c.driver_info(1).unwrap(),
         Some(DriverInfo {
             kind: DriverKind::Tmc2209,
-            address: 1
+            address: 1,
+            configured: false,
         })
     );
     assert!(matches!(
@@ -77,6 +78,12 @@ fn apply_configures_and_verifies() {
     let a = tmc2209::apply(&mut MotorBus::new(&mut c, 2).unwrap(), &s2).unwrap();
     assert!(!a.was_reset);
     assert!(!a.status.stealth());
+    // apply alone does not mark the motor configured.
+    assert!(matches!(
+        c.enable_motor(2, true),
+        Err(HostError::NotConfigured(2))
+    ));
+    c.set_driver_configured(2, true).unwrap();
     // Status after enable: CS_ACTUAL follows IRUN in the simulation.
     c.enable_motor(2, true).unwrap();
     let st = tmc2209::status(&mut MotorBus::new(&mut c, 2).unwrap()).unwrap();
@@ -142,6 +149,10 @@ fn enable_gates_streams() {
         })
         .unwrap()
     };
+    assert_eq!(start(&mut c), Err(EnqueueError::DriverUnconfigured));
+    let e = c.enable_motor(0, true).unwrap_err();
+    assert!(e.to_string().contains("driver setup 0"), "{e}");
+    tmc2209::setup(&mut c, 0, &Settings::new(0.11, 0.5)).unwrap();
     assert_eq!(start(&mut c), Err(EnqueueError::MotorDisabled));
     let ack = c.enable_motor(0, true).unwrap();
     assert!(ack.enabled);
@@ -162,4 +173,62 @@ fn enable_gates_streams() {
     assert!(sim.outputs().enabled[0], "halt keeps the driver energised");
     assert!(!c.enable_motor(0, false).unwrap().enabled);
     assert!(!sim.outputs().enabled[0]);
+}
+
+#[test]
+fn setup_refuses_active_motor_and_device_refuses_writes() {
+    let (mut c, _sim, tmc) = setup();
+    let s = Settings::new(0.11, 0.5);
+    // Invalid settings: nothing touches the bus.
+    let mut bad = s;
+    bad.microsteps = 3;
+    assert!(tmc2209::setup(&mut c, 0, &bad).is_err());
+    assert_eq!(tmc.lock().unwrap().transactions, 0);
+    bad = s;
+    bad.hold_fraction = 1.5;
+    assert!(tmc2209::setup(&mut c, 0, &bad).is_err());
+    assert_eq!(tmc.lock().unwrap().transactions, 0);
+    tmc2209::setup(&mut c, 0, &s).unwrap();
+    c.enable_motor(0, true).unwrap();
+    // Host check.
+    match tmc2209::setup(&mut c, 0, &s) {
+        Err(HostError::DriverCheck(m)) => assert!(m.contains("enabled"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    // Device check, bypassing the host library.
+    assert!(matches!(
+        c.write_driver_reg(0, reg::GCONF, 0),
+        Err(HostError::Driver(DriverError::MotorActive))
+    ));
+    assert!(matches!(
+        c.set_driver_configured(0, true),
+        Err(HostError::Driver(DriverError::MotorActive))
+    ));
+    // Reads still work.
+    assert_eq!(c.read_driver_reg(0, reg::GCONF).unwrap(), 0x1C0);
+    // Done without a write is refused.
+    assert!(matches!(
+        c.set_driver_configured(1, true),
+        Err(HostError::Driver(DriverError::NotWritten))
+    ));
+}
+
+#[test]
+fn driver_reset_unconfigures() {
+    let (mut c, _sim, tmc) = setup();
+    tmc2209::setup(&mut c, 1, &Settings::new(0.11, 0.5)).unwrap();
+    c.enable_motor(1, true).unwrap();
+    tmc2209::check_status(&mut c, 1).unwrap();
+    tmc.lock().unwrap().chips[1].power_cycle();
+    let e = tmc2209::check_status(&mut c, 1).unwrap_err();
+    assert!(e.to_string().contains("driver setup 1"), "{e}");
+    let p = c
+        .request::<Position>(&GetPosition { motor: 1 })
+        .unwrap()
+        .unwrap();
+    assert!(!p.enabled, "released");
+    assert!(matches!(
+        c.enable_motor(1, true),
+        Err(HostError::NotConfigured(1))
+    ));
 }

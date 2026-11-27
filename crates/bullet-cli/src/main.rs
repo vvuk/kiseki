@@ -10,17 +10,22 @@
 //!   clock                    estimate clock offset/rate
 //!   stream                   stream a demo move on motor 0 and verify position
 //!                            (enables motor 0 first)
-//!   move <motor> <usteps> <s>  enable the motor, wait the settle time, move
-//!                            <usteps> microsteps in <s> seconds (trapezoid)
+//!   move <motor> <usteps> <s> [--poll-driver M]  enable the motor, wait the
+//!                            settle time, move <usteps> microsteps in <s>
+//!                            seconds (trapezoid); with --poll-driver, read
+//!                            driver M's status back to back during the move
 //!   motor enable|disable <motor>   energise / release a motor's driver
 //!   driver info <motor>      driver kind and bus address
 //!   driver read <motor> <reg>        read a register (name or number)
 //!   driver write <motor> <reg> <val> write a register, checked by IFCNT
-//!   driver status <motor>    GSTAT and DRV_STATUS decoded
+//!   driver status <motor>    GSTAT and DRV_STATUS decoded; a driver reset
+//!                            marks the motor unconfigured
+//!   driver unconfigure <motor>   mark unconfigured (releases the motor)
 //!   driver setup <motor> --current A [--hold F] [--microsteps N]
 //!         [--spreadcycle] [--no-interpolate] [--sense-ohm R | --board FILE]
-//!                            configure a TMC2209 from physical units and
-//!                            verify (sense resistor from the board file's
+//!                            configure a TMC2209 from physical units, verify
+//!                            and mark it configured (required before enable;
+//!                            the motor must be released) (sense resistor from the board file's
 //!                            stepper in motor order, default the SKR Mini E3 V3.0)
 //!   halt                     stop all motion (a latched fault stays latched)
 //!   clear-fault              clear the latched fault and re-arm the device
@@ -127,7 +132,11 @@ where
             let motor: u8 = arg(cmd, 1, "move <motor> <usteps> <seconds>")?;
             let usteps: f64 = arg(cmd, 2, "move <motor> <usteps> <seconds>")?;
             let secs: f64 = arg(cmd, 3, "move <motor> <usteps> <seconds>")?;
-            move_motor(c, &caps, motor, usteps, secs)?;
+            let poll = match cmd.get(4).map(String::as_str) {
+                Some("--poll-driver") => Some(arg::<u8>(cmd, 5, "--poll-driver <motor>")?),
+                _ => None,
+            };
+            move_motor(c, &caps, motor, usteps, secs, poll)?;
         }
         Some("motor") => {
             let on = match cmd.get(1).map(String::as_str) {
@@ -187,6 +196,7 @@ fn move_motor<L: BlockingLink>(
     motor: u8,
     usteps: f64,
     secs: f64,
+    poll: Option<u8>,
 ) -> Res
 where
     L::Error: std::fmt::Debug,
@@ -216,6 +226,9 @@ where
         .request::<Position>(&GetPosition { motor })?
         .map_err(|e| format!("{e:?}"))?
         .position;
+    if let Some(pm) = poll {
+        return move_polling(c, &m, motor, &segs, pm);
+    }
     let mut st = Streamer::new(motor, caps, &m, 0, p0, m.tick_in(Duration::from_millis(50)));
     let r = st.run(c, &segs, 1)?;
     let one = f64::from(1u32 << 20) * f64::from(1u32 << 20) * f64::from(1u32 << 15);
@@ -226,6 +239,72 @@ where
         r.final_report.position as f64 / one
     );
     Ok(())
+}
+
+/// Queue the whole (3-segment) move at once, then read driver status of
+/// `poll` back to back until the motor stops: checks that the driver bus
+/// survives the motion tick's load (hardware test 35).
+fn move_polling<L: BlockingLink>(
+    c: &mut Client<L>,
+    m: &ClockModel,
+    motor: u8,
+    segs: &[WireSegment],
+    poll: u8,
+) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    use bullet_host::tmc2209::{self, MotorBus};
+    let start = m.tick_in(Duration::from_millis(50));
+    let last = segs.len() - 1;
+    for (i, w) in segs.iter().enumerate() {
+        let r = if i == 0 {
+            c.request::<StartStream>(&StreamStart {
+                motor,
+                seq: 0,
+                start,
+                end: last == 0,
+                segment: *w,
+            })?
+        } else {
+            let body = EnqueueSegment {
+                motor,
+                seq: i as u8,
+                segment: *w,
+            };
+            if i == last {
+                c.request::<EnqueueEnd>(&body)?
+            } else {
+                c.request::<Enqueue>(&body)?
+            }
+        };
+        r.map_err(|e| format!("segment {i}: {e:?}"))?;
+    }
+    let (mut ok, mut errors) = (0u32, Vec::new());
+    loop {
+        match tmc2209::status(&mut MotorBus::new(c, poll)?) {
+            Ok(_) => ok += 1,
+            Err(e) => errors.push(e.to_string()),
+        }
+        let p = c
+            .request::<Position>(&GetPosition { motor })?
+            .map_err(|e| format!("{e:?}"))?;
+        if !p.moving && ok + errors.len() as u32 > 2 {
+            break;
+        }
+    }
+    println!(
+        "motor {motor} moved; {ok} driver status reads of motor {poll} ok, {} failed",
+        errors.len()
+    );
+    for e in &errors {
+        println!("  {e}");
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err("driver bus errors during motion".into())
+    }
 }
 
 /// Register by name or number (`0x6c`, `108`).
@@ -308,6 +387,7 @@ where
         }
         "status" => {
             let st = tmc2209::status(&mut MotorBus::new(c, motor)?)?;
+            let checked = tmc2209::check_status(c, motor);
             println!(
                 "motor {motor}: GSTAT {:#x} (reset {}, drv_err {}, uv_cp {}), DRV_STATUS {:#010x} (standstill {}, stealth {}, CS_ACTUAL {}, otpw {}, ot {}, s2g {}, s2vs {}, open load {})",
                 st.gstat,
@@ -324,8 +404,8 @@ where
                 st.low_side_short(),
                 st.open_load()
             );
-            match st.check() {
-                Ok(()) => println!("status ok"),
+            match checked {
+                Ok(_) => println!("status ok"),
                 Err(e) => println!("{e}"),
             }
         }
@@ -357,7 +437,7 @@ where
                 Some(r) => r,
                 None => board_sense(&board, motor)?,
             };
-            let a = tmc2209::apply(&mut MotorBus::new(c, motor)?, &s)?;
+            let a = tmc2209::setup(c, motor, &s)?;
             println!(
                 "motor {motor}: run {:.3} A, hold {:.3} A rms (sense {} ohm), {} microsteps{}, {:?}; GCONF {:#010x} CHOPCONF {:#010x} IHOLD_IRUN {:#010x}; IFCNT {}; was reset {}",
                 a.registers.run_current,
@@ -373,7 +453,11 @@ where
                 a.was_reset
             );
         }
-        _ => return Err("driver info|read|write|status|setup <motor> ...".into()),
+        "unconfigure" => {
+            c.set_driver_configured(motor, false)?;
+            println!("motor {motor}: marked unconfigured (and released)");
+        }
+        _ => return Err("driver info|read|write|status|setup|unconfigure <motor> ...".into()),
     }
     Ok(())
 }
@@ -437,6 +521,10 @@ fn home_sim(delay: Duration) -> Res {
             },
         ));
         let mut dev = Device::connect(Client::new(hub.attach(h)), 24)?;
+        bullet_host::tmc2209::setup_all(
+            &mut dev.client,
+            &bullet_host::tmc2209::Settings::new(0.11, 0.5),
+        )?;
         for m in 0..dev.info.caps.motors {
             dev.client.enable_motor(m, true)?;
         }
@@ -776,7 +864,17 @@ fn sync_toggle(args: &[String]) -> Res {
     Ok(())
 }
 
-fn main() -> Res {
+fn main() -> std::process::ExitCode {
+    match real_main() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn real_main() -> Res {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("board") {
         return match (args.get(1).map(String::as_str), args.get(2)) {

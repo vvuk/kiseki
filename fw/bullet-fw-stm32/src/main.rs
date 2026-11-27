@@ -234,9 +234,11 @@ async fn main(_spawner: Spawner) {
             cfg,
         ) {
             Ok(uart) => driver_bus::run(uart).await,
-            // Without the bus every driver request stays queued: answer
-            // nothing rather than guess (host times out).
-            Err(_) => error!("driver bus UART config failed"),
+            // Every driver request is then answered with `Bus`.
+            Err(_) => {
+                error!("driver bus UART config failed");
+                driver_bus::run_failed().await
+            }
         }
     };
     #[cfg(not(driver_bus))]

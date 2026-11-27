@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-26T19:09:17Z
-updated_at: 2026-11-27T00:12:55Z
+updated_at: 2026-11-27T01:15:05Z
 parent: blt-ekw6
 ---
 
@@ -40,3 +40,14 @@ Datasheet: TMC2209 Rev. 1.08; facts with pages in docs/tmc2209.md.
   read-back and GSTAT/DRV_STATUS checks; bullet-cli `driver info|read|write|status|setup`.
 
 Hardware check: see docs/hardware-test-queue.md #27, #28, #29, #30, #31.
+
+## Configuration gate (protocol 8, 2026-11-27)
+
+User decision: the firmware enforces configuration before use. fw-core
+gates enable / stream start / group join of motors with a driver bus until
+`bullet/driver/configured` (accepted only after a successful write; RAM
+only); writes and the flag are refused on enabled or moving motors. Host
+`tmc2209::setup` validates first, refuses active motors, checks GCONF bits,
+marks configured; `check_status` unconfigures on GSTAT.reset. Firmware:
+bounded RX flush, `Bus` replies if the UART fails, job cancelled on USB
+session change. Hardware check also #35 (bus under motion load).

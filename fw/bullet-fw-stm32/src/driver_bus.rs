@@ -51,6 +51,20 @@ pub const BAUD: u32 = 115_200;
 /// most this long before its datagram starts.
 const POLL: Duration = Duration::from_micros(500);
 
+/// Without a working UART: answer every driver request with `Bus`, so the
+/// host sees an error instead of `Busy` forever.
+pub async fn run_failed() -> ! {
+    loop {
+        if let Some(Some(_)) = motion::with_device(|d| d.take_driver_job()) {
+            motion::with_device(|d| {
+                let mut out = ChannelOutbox::new(&motion::TX);
+                d.finish_driver_job(Err(DriverError::Bus), &mut out);
+            });
+        }
+        Timer::after(POLL).await;
+    }
+}
+
 /// Run the bus forever.
 pub async fn run(mut uart: BufferedUart<'_>) -> ! {
     info!("driver bus {} at {} baud", crate::board::DRIVER_BUS, BAUD);
@@ -90,9 +104,11 @@ async fn transact(
         BAUD,
     )))
     .await;
+    // Bounded: the RX buffer is 32 bytes, so 4 reads of 16 empty it; a
+    // line that keeps chattering fails the echo check below instead.
     let mut junk = [0u8; 16];
-    while uart.read_ready().unwrap_or(false) {
-        if uart.read(&mut junk).await.is_err() {
+    for _ in 0..4 {
+        if !uart.read_ready().unwrap_or(false) || uart.read(&mut junk).await.is_err() {
             break;
         }
     }

@@ -65,6 +65,7 @@ where
     L::Error: std::fmt::Debug,
 {
     let caps = c.identify().unwrap().caps;
+    bullet_host::tmc2209::setup_all(c, &bullet_host::tmc2209::Settings::new(0.11, 0.5)).unwrap();
     for m in 0..caps.motors {
         assert!(c.enable_motor(m, true).unwrap().enabled);
     }

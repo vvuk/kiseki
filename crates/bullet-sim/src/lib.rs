@@ -245,6 +245,7 @@ impl StepOutput for SimHal {
         (usize::from(motor) < SIM_MOTORS).then_some(DriverInfo {
             kind: DriverKind::Tmc2209,
             address: motor,
+            configured: false,
         })
     }
 }

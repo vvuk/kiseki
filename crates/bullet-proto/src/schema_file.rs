@@ -86,6 +86,7 @@ impl SchemaFile {
                 ep::<MotorEnableEp>(),
                 ep::<DriverInfoEp>(),
                 ep::<DriverRegEp>(),
+                ep::<DriverConfiguredEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),

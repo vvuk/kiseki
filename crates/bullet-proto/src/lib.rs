@@ -44,7 +44,7 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// Default key width used by both sides when *sending*.
 pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
@@ -301,6 +301,10 @@ pub enum EnqueueError {
     /// [`StartStream`] on a motor whose driver is not enabled
     /// ([`MotorEnableEp`]). The device never energises a driver on its own.
     MotorDisabled,
+    /// The motor has a driver register bus and its driver has not been
+    /// configured since boot ([`DriverConfiguredEp`]). The name is chosen so the
+    /// 1-byte keys stay collision-free (the type schema feeds the key hash).
+    DriverUnconfigured,
 }
 
 /// Credit wake-up (device -> host topic). Not sent per segment: the
@@ -417,6 +421,11 @@ pub enum EnableError {
     Busy,
     /// Enable while a fault is latched; disable is always allowed.
     Faulted,
+    /// Enable of a motor with a driver register bus whose driver has not
+    /// been configured since boot ([`DriverConfiguredEp`]).
+    NotConfigured,
+    /// Enable while a driver register write to this motor is in progress.
+    DriverBusy,
 }
 
 // ---------------------------------------------------------------- driver register bus
@@ -435,6 +444,25 @@ pub struct DriverInfo {
     pub kind: DriverKind,
     /// Address on its bus (TMC2209: 0..=3).
     pub address: u8,
+    /// Marked configured ([`DriverConfiguredEp`]) since boot.
+    pub configured: bool,
+}
+
+/// Mark a motor's driver configured (`configured: true`: "configuration
+/// done") or not ([`DriverConfiguredEp`]). Until a motor with a driver bus
+/// is configured, the device refuses to enable it, start streams on it or
+/// put it in a stop group (`NotConfigured`). "Done" is accepted only if a
+/// register write to that driver succeeded since boot or since the last
+/// change of this flag, and never while the motor is enabled or moving.
+/// "Not configured" (e.g. the host saw the driver reset) also releases the
+/// driver; refused while the motor moves. RAM only: every device reset
+/// starts unconfigured.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DriverConfigured {
+    /// Motor index.
+    pub motor: u8,
+    /// New state.
+    pub configured: bool,
 }
 
 /// Read (`write: None`) or write one driver register ([`DriverRegEp`]).
@@ -472,8 +500,15 @@ pub enum DriverError {
     /// The bytes read back while transmitting differ from those sent
     /// (single-wire bus: own transmission is echoed): wiring or collision.
     BadEcho,
-    /// UART error (framing, overrun, noise) reported by the peripheral.
+    /// UART error (framing, overrun, noise) reported by the peripheral, or
+    /// the bus could not be brought up.
     Bus,
+    /// Register write or "configuration done" on a motor that is enabled
+    /// or moving; release it first (reads are allowed).
+    MotorActive,
+    /// "Configuration done" without a successful register write to the
+    /// driver since boot (or since the flag last changed).
+    NotWritten,
 }
 
 // ---------------------------------------------------------------- stop groups
@@ -567,6 +602,8 @@ pub enum GroupError {
     AlreadyArmed,
     /// A motor has a stream running or queued; join idle motors only.
     MotorBusy,
+    /// A member motor has a driver register bus and is not configured.
+    NotConfigured,
     /// A tick parameter is out of range: at or above 2^31 (unrepresentable
     /// under wrapping tick arithmetic), or an alive interval below 1 ms of
     /// device ticks (would flood the link).
@@ -719,6 +756,8 @@ pub type EnableResult = Result<EnableAck, EnableError>;
 pub type DriverInfoResult = Result<DriverInfo, DriverError>;
 /// Response of [`DriverRegEp`]: the value read, or the value written.
 pub type DriverRegResult = Result<u32, DriverError>;
+/// Response of [`DriverConfiguredEp`].
+pub type ConfiguredResult = Result<(), DriverError>;
 
 endpoints! {
     list = ENDPOINT_LIST;
@@ -739,8 +778,9 @@ endpoints! {
     | GroupDisarmEp   | GroupRef       | DisarmAck                            | "bullet/group/disarm" |
     | GroupListEp     | ()             | GroupList                            | "bullet/group/list"  |
     | MotorEnableEp   | MotorEnable    | EnableResult                         | "bullet/motor/enable" |
-    | DriverInfoEp    | u8             | DriverInfoResult                     | "bullet/driver/info" |
+    | DriverInfoEp    | u8             | DriverInfoResult                     | "bullet/motor/configured" |
     | DriverRegEp     | DriverReg      | DriverRegResult                      | "bullet/driver/reg"  |
+    | DriverConfiguredEp | DriverConfigured | ConfiguredResult                  | "bullet/driver/configured" |
 }
 
 topics! {
@@ -772,7 +812,7 @@ pub use postcard_rpc::standard_icd::WireError;
 
 /// Every Bullet key, in schema-hash order: (path, key). Request and response
 /// keys of an endpoint are listed separately with "/req" and "/resp".
-pub const ALL_KEYS: [(&str, Key); 42] = [
+pub const ALL_KEYS: [(&str, Key); 44] = [
     (Identify::PATH, Identify::REQ_KEY),
     (Identify::PATH, Identify::RESP_KEY),
     (GetClock::PATH, GetClock::REQ_KEY),
@@ -807,6 +847,8 @@ pub const ALL_KEYS: [(&str, Key); 42] = [
     (DriverInfoEp::PATH, DriverInfoEp::RESP_KEY),
     (DriverRegEp::PATH, DriverRegEp::REQ_KEY),
     (DriverRegEp::PATH, DriverRegEp::RESP_KEY),
+    (DriverConfiguredEp::PATH, DriverConfiguredEp::REQ_KEY),
+    (DriverConfiguredEp::PATH, DriverConfiguredEp::RESP_KEY),
     (FaultTopic::PATH, FaultTopic::TOPIC_KEY),
     (CreditTopic::PATH, CreditTopic::TOPIC_KEY),
     (SensorTopic::PATH, SensorTopic::TOPIC_KEY),
@@ -916,10 +958,10 @@ mod tests {
     #[test]
     fn short_keys_unique_per_direction() {
         // Host -> device: request keys. Device -> host: response + topic keys.
-        // Requests (even indices below 28) and host -> device topics (34, 35).
         // Endpoints come first (request, response), then the 6 device ->
         // host topics, then the 2 host -> device topics.
-        let n_ep = ENDPOINT_LIST.endpoints.len() * 2;
+        // (ENDPOINT_LIST also holds postcard-rpc's standard endpoints.)
+        let n_ep = ALL_KEYS.len() - 8;
         let host_to_dev: Vec<usize> = (0..n_ep)
             .step_by(2)
             .chain([ALL_KEYS.len() - 2, ALL_KEYS.len() - 1])
@@ -1138,8 +1180,27 @@ mod tests {
         let i: DriverInfoResult = Ok(DriverInfo {
             kind: DriverKind::Tmc2209,
             address: 255,
+            configured: true,
         });
-        assert_eq!(encode(&mut buf, DriverInfoEp::RESP_KEY, 0, &i).unwrap(), 6);
+        assert_eq!(encode(&mut buf, DriverInfoEp::RESP_KEY, 0, &i).unwrap(), 7);
+        let c = DriverConfigured {
+            motor: 255,
+            configured: true,
+        };
+        assert_eq!(
+            encode(&mut buf, DriverConfiguredEp::REQ_KEY, 0, &c).unwrap(),
+            5
+        );
+        let r: ConfiguredResult = Err(DriverError::NotWritten);
+        assert_eq!(
+            encode(&mut buf, DriverConfiguredEp::RESP_KEY, 0, &r).unwrap(),
+            5
+        );
+        let r: ConfiguredResult = Ok(());
+        assert_eq!(
+            encode(&mut buf, DriverConfiguredEp::RESP_KEY, 0, &r).unwrap(),
+            4
+        );
     }
 
     #[test]

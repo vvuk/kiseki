@@ -335,6 +335,8 @@ impl StepOutput for BoardHal {
             .map(|address| DriverInfo {
                 kind: DriverKind::Tmc2209,
                 address,
+                // Filled in by fw-core.
+                configured: false,
             })
     }
 

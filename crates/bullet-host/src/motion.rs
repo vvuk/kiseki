@@ -342,7 +342,10 @@ impl Streamer {
                 end: end_flag(rest.is_empty()),
                 segment: *first,
             })?
-            .map_err(HostError::Enqueue)?;
+            .map_err(|e| match e {
+                EnqueueError::DriverUnconfigured => HostError::NotConfigured(self.motor),
+                e => HostError::Enqueue(e),
+            })?;
         self.next_seq = self.next_seq.wrapping_add(1);
         let queued_at_base =
             self.depth

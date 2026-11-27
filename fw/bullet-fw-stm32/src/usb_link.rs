@@ -108,6 +108,8 @@ fn on_line_state(coding: LineCoding, dtr: bool, rts: bool, touch: &mut TouchDete
 fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
     dec.reset();
     ch.clear();
+    // A driver transaction of the old session must not answer the new one.
+    motion::with_device(|d| d.cancel_driver_job());
 }
 
 /// Receive loop: feeds the shared device.

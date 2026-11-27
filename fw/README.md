@@ -88,7 +88,15 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   reply. One transaction at a time in an Embassy task: the job is taken and
   finished under the device lock, the UART I/O runs without it. Datagram
   codec: `bullet_fw_core::tmc_uart`. Facts and citations: `docs/tmc2209.md`.
-  The drivers answer only with motor power (VM) on.
+  The drivers answer only with motor power (VM) on. If the UART cannot be
+  configured every driver request is answered with `Bus`. A USB session
+  change cancels a pending or running driver job (no stale reply).
+* Configuration gate (protocol 8, fw-core): after every boot a motor with a
+  TMC2209 refuses enable and streams until the host has configured it
+  (`bullet-cli driver setup <motor> --current A`, which needs VM on).
+  Register writes are refused while the motor is enabled or moving.
+* **Hazard:** enabled drivers stay energised until `motor disable`; closing
+  the host or a new USB session does not release them (bean blt-pqc3).
 * Pins (`bullet/pin/toggle`): the board's `led`s (SKR: pin 0 = STATUS, PD8),
   then spare header pins named at build time with
   `BULLET_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used on-board; not
@@ -171,9 +179,10 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/bullet-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/bullet-fw-stm32
 ```
 
-As of the TMC2209 driver bus and explicit enables (2026-11-26): text 61520,
-data 6168, bss 10536 bytes (`arm-none-eabi-size`), so about 66 KiB flash
-(text + data) and 16.3 KiB static RAM; the rest of the 144 KiB is stack.
+As of the configuration gate (protocol 8, 2026-11-27): text 62852, data
+6168, bss 10536 bytes (`arm-none-eabi-size`), so about 67 KiB flash (text +
+data) and 16.3 KiB static RAM; the rest of the 144 KiB is stack. Driver
+bus and explicit enables (protocol 7): text 61520, data 6168, bss 10536.
 Before (inputs and power-output holding): text 54292, data 6040, bss 10124. The 6 KiB `.data` is
 the device static (`motion::DEVICE`, initialised as `None`, which is not
 all-zero, so it is copied from flash); the device itself is mostly the four

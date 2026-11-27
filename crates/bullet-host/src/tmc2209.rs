@@ -277,6 +277,12 @@ pub fn registers(s: &Settings, chopconf_now: u32) -> Result<Registers, HostError
         cs: hold_cs(run.cs, s.hold_fraction),
     };
     let mres = mres(s.microsteps)?;
+    if !(s.hold_fraction.is_finite() && (0.0..=1.0).contains(&s.hold_fraction)) {
+        return Err(HostError::Invalid(format!(
+            "hold fraction {} outside 0..=1",
+            s.hold_fraction
+        )));
+    }
     if s.hold_delay > 15 {
         return Err(HostError::Invalid(format!(
             "hold delay {} above 15",
@@ -486,6 +492,8 @@ pub struct Applied {
 /// CHOPCONF read back equal, status check. Safe with the driver enabled
 /// or not; call it before enabling.
 pub fn apply(bus: &mut impl RegBus, s: &Settings) -> Result<Applied, HostError> {
+    // Validate every setting before the first bus transaction.
+    registers(s, 0)?;
     bus.write(reg::SLAVECONF, SENDDELAY << 8)?;
     let ioin = bus.read(reg::IOIN)?;
     let version = (ioin >> 24) as u8;
@@ -524,6 +532,16 @@ pub fn apply(bus: &mut impl RegBus, s: &Settings) -> Result<Applied, HostError> 
             )));
         }
     }
+    // The bits the UART setup depends on (p. 23), checked explicitly.
+    let g = bus.read(reg::GCONF)?;
+    if g & gconf::PDN_DISABLE == 0
+        || g & gconf::I_SCALE_ANALOG != 0
+        || g & gconf::MSTEP_REG_SELECT == 0
+    {
+        return Err(HostError::DriverCheck(format!(
+            "GCONF {g:#x}: need pdn_disable = 1, I_scale_analog = 0, mstep_reg_select = 1"
+        )));
+    }
     let st = status(bus)?;
     if st.reset() {
         return Err(HostError::DriverCheck(
@@ -537,6 +555,69 @@ pub fn apply(bus: &mut impl RegBus, s: &Settings) -> Result<Applied, HostError> 
         ifcnt: after,
         status: st,
     })
+}
+
+/// Configure `motor`'s TMC2209 and mark it configured on the device:
+/// refuses (before touching the bus) when the motor is enabled or moving,
+/// then [`apply`], then "configuration done" (`bullet/driver/configured`),
+/// which the device accepts only after a successful write.
+pub fn setup<L: BlockingLink>(
+    client: &mut Client<L>,
+    motor: u8,
+    s: &Settings,
+) -> Result<Applied, HostError>
+where
+    L::Error: std::fmt::Debug,
+{
+    registers(s, 0)?;
+    let p = client
+        .request::<bullet_proto::Position>(&bullet_proto::GetPosition { motor })?
+        .map_err(|e| HostError::Invalid(format!("motor {motor}: {e:?}")))?;
+    if p.enabled || p.moving {
+        return Err(HostError::DriverCheck(format!(
+            "motor {motor} is {}: release it first (`bullet-cli motor disable {motor}`)",
+            if p.moving { "moving" } else { "enabled" }
+        )));
+    }
+    let a = apply(&mut MotorBus::new(client, motor)?, s)?;
+    client.set_driver_configured(motor, true)?;
+    Ok(a)
+}
+
+/// [`setup`] every motor of the device that has a TMC2209 register bus
+/// with the same settings (plain STEP/DIR motors are skipped). For tests,
+/// the simulator and bench bring-up.
+pub fn setup_all<L: BlockingLink>(client: &mut Client<L>, s: &Settings) -> Result<(), HostError>
+where
+    L::Error: std::fmt::Debug,
+{
+    let motors = client.request::<bullet_proto::Identify>(&())?.caps.motors;
+    for m in 0..motors {
+        if client.driver_info(m)?.is_some() {
+            setup(client, m, s)?;
+        }
+    }
+    Ok(())
+}
+
+/// Read and check `motor`'s driver status. A set GSTAT.reset means the
+/// driver lost its configuration (motor supply dip with the MCU running):
+/// the motor is marked unconfigured on the device (which also releases it)
+/// and an error tells the user to run `driver setup` again.
+pub fn check_status<L: BlockingLink>(client: &mut Client<L>, motor: u8) -> Result<Status, HostError>
+where
+    L::Error: std::fmt::Debug,
+{
+    let st = status(&mut MotorBus::new(client, motor)?)?;
+    if st.reset() {
+        client.set_driver_configured(motor, false)?;
+        return Err(HostError::DriverCheck(format!(
+            "motor {motor}: driver reset since configuration (motor supply dip?); marked \
+             unconfigured and released, run `bullet-cli driver setup {motor} ...` again"
+        )));
+    }
+    st.check()?;
+    Ok(st)
 }
 
 #[cfg(test)]

@@ -20,6 +20,14 @@
 //! with [`Device::take_driver_job`], runs it outside any lock (the codec is
 //! in [`tmc_uart`]) and hands the result to [`Device::finish_driver_job`],
 //! which sends the reply. One job at a time; others get `Busy`.
+//!
+//! Configuration gate: a motor whose driver has a register bus
+//! ([`StepOutput::driver`] is `Some`) starts unconfigured. Until
+//! `bullet/driver/configured` marks it configured (accepted only after a
+//! successful register write), enable, stream start and group join are
+//! refused with `NotConfigured`. Register writes and the configured flag
+//! are refused while the motor is enabled or moving. Motors without a
+//! register bus are not gated.
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
@@ -216,6 +224,11 @@ struct Motor<const Q: usize> {
     enabled: bool,
     /// Tick of the last enable state change.
     enabled_since: Tick,
+    /// Driver marked configured (`bullet/driver/configured`).
+    configured: bool,
+    /// A register write to the driver succeeded since `configured` last
+    /// changed.
+    wrote: bool,
 }
 
 impl<const Q: usize> Motor<Q> {
@@ -238,6 +251,8 @@ impl<const Q: usize> Motor<Q> {
             credit_due: false,
             enabled: false,
             enabled_since: 0,
+            configured: false,
+            wrote: false,
         }
     }
 
@@ -555,6 +570,14 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
+        } else if key_matches(k, DriverConfiguredEp::REQ_KEY) {
+            match decode::<DriverConfigured>(body) {
+                Ok(r) => {
+                    let res = self.driver_configured(r);
+                    self.reply(out, &hdr, DriverConfiguredEp::RESP_KEY, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
         } else if key_matches(k, GroupDisarmEp::REQ_KEY) {
             match decode::<GroupRef>(body) {
                 Ok(r) => {
@@ -645,14 +668,37 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         Ok(())
     }
 
+    /// The motor has a driver bus and is not configured.
+    fn gated(&self, motor: u8) -> bool {
+        self.hal.driver(motor).is_some()
+            && self
+                .motors
+                .get(usize::from(motor))
+                .is_some_and(|m| !m.configured)
+    }
+
+    /// A register write job for `motor` is pending or running.
+    fn write_pending(&self, motor: u8) -> bool {
+        self.driver_job
+            .is_some_and(|p| p.job.motor == motor && p.job.write.is_some())
+    }
+
     fn motor_enable(&mut self, r: MotorEnable) -> EnableResult {
         let now = self.hal.now();
         let faulted = self.fault.is_some();
+        let gated = self.gated(r.motor);
+        let writing = self.write_pending(r.motor);
         let m = self
             .motors
             .get_mut(usize::from(r.motor))
             .ok_or(EnableError::NoSuchMotor)?;
         if r.enable != m.enabled {
+            if r.enable && gated {
+                return Err(EnableError::NotConfigured);
+            }
+            if r.enable && writing {
+                return Err(EnableError::DriverBusy);
+            }
             if r.enable && faulted {
                 return Err(EnableError::Faulted);
             }
@@ -682,16 +728,29 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn driver_info(&self, motor: u8) -> DriverInfoResult {
-        if usize::from(motor) >= M {
-            return Err(DriverError::NoSuchMotor);
-        }
-        self.hal.driver(motor).ok_or(DriverError::NoBus)
+        let m = self
+            .motors
+            .get(usize::from(motor))
+            .ok_or(DriverError::NoSuchMotor)?;
+        let mut info = self.hal.driver(motor).ok_or(DriverError::NoBus)?;
+        info.configured = m.configured;
+        Ok(info)
+    }
+
+    /// Enabled or with a stream running or queued.
+    fn motor_active(&self, motor: u8) -> bool {
+        self.motors
+            .get(usize::from(motor))
+            .is_some_and(|m| m.enabled || m.active || !m.queue.is_empty())
     }
 
     fn driver_request(&mut self, hdr: VarHeader, r: DriverReg) -> Result<(), DriverError> {
         let driver = self.driver_info(r.motor)?;
         if r.reg > 0x7F {
             return Err(DriverError::BadRegister);
+        }
+        if r.write.is_some() && self.motor_active(r.motor) {
+            return Err(DriverError::MotorActive);
         }
         if self.driver_job.is_some() {
             return Err(DriverError::Busy);
@@ -730,8 +789,59 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             return;
         };
         self.driver_job = None;
+        if result.is_ok()
+            && p.job.write.is_some()
+            && let Some(m) = self.motors.get_mut(usize::from(p.job.motor))
+        {
+            // A write starts a (re)configuration: "done" must follow.
+            m.wrote = true;
+            m.configured = false;
+        }
         let res: DriverRegResult = result;
         self.reply(out, &p.hdr, DriverRegEp::RESP_KEY, &res);
+    }
+
+    /// Drop the pending or running driver job without a reply (host
+    /// session ended: a late reply must not reach the next session). A
+    /// running job's later `finish_driver_job` is then ignored, and its
+    /// write does not count towards configuration.
+    pub fn cancel_driver_job(&mut self) {
+        self.driver_job = None;
+    }
+
+    fn driver_configured(&mut self, r: DriverConfigured) -> ConfiguredResult {
+        self.driver_info(r.motor)?;
+        let now = self.hal.now();
+        let writing = self.write_pending(r.motor);
+        let m = self
+            .motors
+            .get_mut(usize::from(r.motor))
+            .ok_or(DriverError::NoSuchMotor)?;
+        if m.active || !m.queue.is_empty() {
+            return Err(DriverError::MotorActive);
+        }
+        if r.configured {
+            if m.enabled {
+                return Err(DriverError::MotorActive);
+            }
+            if writing {
+                return Err(DriverError::Busy);
+            }
+            if !m.wrote {
+                return Err(DriverError::NotWritten);
+            }
+            m.configured = true;
+        } else {
+            m.configured = false;
+            if m.enabled {
+                // The driver is in an unknown state: release it.
+                m.enabled = false;
+                m.enabled_since = now;
+                self.hal.set_enabled(r.motor, false);
+            }
+        }
+        m.wrote = false;
+        Ok(())
     }
 
     fn configure_sensor(&mut self, r: SensorConfig) -> SensorResult {
@@ -756,6 +866,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             return Err(EnqueueError::Faulted);
         }
         self.group_gate(r.motor, r.start.is_some())?;
+        let gated = self.gated(r.motor);
         let now = self.hal.now();
         let max_order = self.cfg.max_segment_order;
         let m = self
@@ -770,6 +881,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         // running stream or latches a fault, whatever its sequence number.
         if r.start.is_some() && !idle {
             return Err(EnqueueError::BadStart);
+        }
+        if r.start.is_some() && gated {
+            return Err(EnqueueError::DriverUnconfigured);
         }
         if r.start.is_some() && !m.enabled {
             return Err(EnqueueError::MotorDisabled);
@@ -933,6 +1047,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             });
         if busy {
             return Err(GroupError::MotorBusy);
+        }
+        if (0..M.min(8)).any(|i| r.motors & (1u8 << i) != 0 && self.gated(i as u8)) {
+            return Err(GroupError::NotConfigured);
         }
         let g = self.group_slot(r.group)?;
         // A join is a fresh arming of these motors: a leftover stopped or

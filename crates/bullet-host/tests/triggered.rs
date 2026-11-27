@@ -34,6 +34,11 @@ fn enabled<L: bullet_link::BlockingLink>(mut d: Device<L>) -> Device<L>
 where
     L::Error: std::fmt::Debug,
 {
+    bullet_host::tmc2209::setup_all(
+        &mut d.client,
+        &bullet_host::tmc2209::Settings::new(0.11, 0.5),
+    )
+    .unwrap();
     for m in 0..d.info.caps.motors {
         d.client.enable_motor(m, true).unwrap();
     }
