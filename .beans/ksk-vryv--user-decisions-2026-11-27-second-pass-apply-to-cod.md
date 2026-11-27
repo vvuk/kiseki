@@ -1,10 +1,11 @@
 ---
 # ksk-vryv
 title: 'User decisions 2026-11-27 (second pass): apply to code and docs'
-status: in-progress
+status: completed
 type: task
+priority: normal
 created_at: 2026-11-27T20:45:02Z
-updated_at: 2026-11-27T20:45:02Z
+updated_at: 2026-11-27T22:46:53Z
 parent: ksk-ppoi
 ---
 
