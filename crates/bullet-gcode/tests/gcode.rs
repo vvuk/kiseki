@@ -60,9 +60,9 @@ fn square_program_on_the_simulator() {
     );
     // M84 releases and loses homing; then moves are refused again.
     it.run_line(&m, "M84", 30).unwrap();
+    it.run_line(&m, "M17", 31).unwrap();
     assert!(matches!(
-        it.run_line(&m, "M17", 31)
-            .and_then(|_| it.run_line(&m, "G1 X1", 32)),
+        it.run_line(&m, "G1 X1", 32),
         Err(GcodeError::Machine { line: 32, .. })
     ));
     assert_eq!(

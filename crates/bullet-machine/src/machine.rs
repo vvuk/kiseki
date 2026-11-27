@@ -270,6 +270,9 @@ pub struct MoveReport {
     pub motors: Vec<(usize, usize, Tick, usize, u64)>,
     /// Max wire-rounding bound over the motors, microsteps.
     pub rounding_bound: f64,
+    /// Per involved device: its clock model's uncertainty at the start
+    /// instant (the start tick's error bound for symmetric link delay).
+    pub start_uncertainty: Vec<(usize, Duration)>,
 }
 
 pub(crate) struct Inner {
@@ -1134,6 +1137,7 @@ impl Inner {
                 start_at,
                 motors: Vec::new(),
                 rounding_bound: 0.0,
+                start_uncertainty: Vec::new(),
             });
         };
         match self.execute_inner(&moving, prof) {
@@ -1175,6 +1179,10 @@ impl Inner {
         }
         // Plan per device and motor (before anything is sent).
         let start_at = Instant::now() + self.opts.lead;
+        let start_unc: Vec<(usize, Duration)> = devs
+            .iter()
+            .map(|&d| (d, self.devs[d].clock.uncertainty(start_at)))
+            .collect();
         let mut plan = Vec::new();
         let mut bound = 0.0f64;
         for &(i, target) in moving {
@@ -1309,6 +1317,7 @@ impl Inner {
                 .map(|(i, segs, _, t, n)| (*i, self.motors[*i].device, *t, segs.len(), *n))
                 .collect(),
             rounding_bound: bound,
+            start_uncertainty: start_unc,
         })
     }
 }
