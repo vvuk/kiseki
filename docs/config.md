@@ -40,6 +40,7 @@ kinematics "corexy" {
     max-velocity 300
     max-accel 3000
     square-corner-velocity 5           // cornering, mm/s (default 5; 0 = stop at corners)
+    e "extruder"                       // optional: the extruder stepper
     a "belt-a"                         // roles -> steppers (names are free)
     b "belt-b"
     z "z-left" "z-right"               // several motors per role
@@ -56,8 +57,7 @@ stepper "belt-a" motor="main:X" {
     interpolate #true
 }
 stepper "extruder" motor="tool:E" { rotation-distance 5.7; run-current 0.5; }
-extruder {
-    stepper "extruder"                 // required; its role is the extruder
+extruder {                             // limits; the stepper is role `e` in `kinematics`
     max-velocity 50                    // filament mm/s in moves with X/Y/Z (default 50)
     max-accel 5000                     // filament mm/s^2 (default 5000)
     max-extrude-only-velocity 60       // retract/unretract/priming (default max-velocity)
@@ -241,9 +241,12 @@ Rules (all PROPOSED unless noted):
   relay threads ask for `SCHED_FIFO` and fall back silently without the
   privilege; `#false` or `kiseki-cli --no-rt` turns it off; the simulator
   never asks (granting the privilege: [development.md](development.md)).
-* **Extruder** (PROPOSED vocabulary): the `extruder` node names its
-  stepper (mapped there, not in `kinematics`; a stepper mapped in both is an
-  error). E is the fourth pose coordinate, synchronised with X/Y/Z by the
+* **Extruder** (PROPOSED vocabulary): the extruder's stepper is role `e`
+  in `kinematics` (optional for every kinematics; several steppers in
+  parallel allowed, a stepper mapped twice is an error as for any role);
+  the optional `extruder` node holds its limits (defaults without it); an
+  `extruder` node without an `e` role is an error; `stepper` inside
+  `extruder` is refused with that hint. E is the fourth pose coordinate, synchronised with X/Y/Z by the
   planner (any device; the EBB36 toolhead is the normal case). A move with
   X/Y/Z motion is limited so the filament stays within `max-velocity` and
   `max-accel`; extrude-only moves use the `max-extrude-only-*` pair; a move

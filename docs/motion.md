@@ -121,7 +121,9 @@ Code: `crates/kiseki-machine/src/{lookahead,trajectory,queue}.rs`; tests
 horizon and threads: [host-architecture.md](host-architecture.md),
 "Print-time queue".
 
-* **Pose and moves.** The pose is `(x, y, z, e)` (mm; `e` filament). A move
+* **Pose and moves.** The pose is `(x, y, z, e)` (mm; `e` filament; the
+  extruder stepper(s) are role `e` in `kinematics`, any number per role as
+  for the other roles). A move
   is a straight line in pose space parametrised by the XYZ path length `s`
   (by the filament length for an extrude-only move). Its limits along its
   direction: feed, toolhead `max-velocity`/`max-accel`, each axis's limits

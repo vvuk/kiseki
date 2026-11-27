@@ -583,15 +583,37 @@ command thread                          motion thread ("machine-motion")
   `refusal_deep_in_the_queue_leaves_earlier_motion_to_end_at_rest`).
   Measured: toolhead device muted mid-queue -> fault from the next clock
   timeout (0.5 s), the mainboard halted.
-* **Cross-device synchronisation** (CoreXY with E on the CAN toolhead, 95
-  / -120 ppm, 150 / 400 us links with 40 us jitter): realised minus planned
-  instants of 2112 checkpoints within 8.8 us on each device, 8.7 us
-  between them, stated bound (sum of both models' uncertainty) about 110 us
-  (test `corexy_with_e_on_the_toolhead_stays_synchronised`).
+* **Cross-device synchronisation** (CoreXY with E on the toolhead on the
+  simulated CAN bus, found by discovery; 95 / -120 ppm, 150 / 400 us
+  latency with 40 us jitter): realised minus planned instants of 2112
+  checkpoints within 12.4 us on each device, 15.4 us between them, stated
+  bound (sum of both models' uncertainty) 81 us; 4890 bus frames in 22 s
+  (223/s, 2.8 % of 1 Mbit/s) (test
+  `corexy_with_e_on_the_toolhead_stays_synchronised`).
 * **Cold-extrusion guard.** `ExtrusionGuard::may_extrude`, installed with
   `Machine::set_extrusion_guard` (the thermal layer will); without one a
   real machine refuses extrusion unless the config says
   `allow-cold-extrusion #true`; simulated printers allow.
+
+### Seams for thermal support (other branch)
+
+* **Cold-extrusion guard:** implement `ExtrusionGuard::may_extrude`
+  (hotend at or above its minimum extrusion temperature) and install it with
+  `Machine::set_extrusion_guard`; every E move is checked when queued.
+* **Heater and fan commands at print time** (M104, M140, M106, M107):
+  `Machine::queue_action(lead, f)`; `f` gets `ActionContext::at` (the
+  instant print time reaches the end of the preceding move) and the devices,
+  so it can schedule the output on the device for that tick or set it now.
+* **M109 / M190** (wait for temperature): `wait_idle()` (the queue runs to
+  its end at rest; it is a flush point), set the target, then wait on the
+  command thread (with deadlines, on the machine clock) for the thermal
+  state; the motion thread is idle meanwhile.
+* **Periodic control loop** (e.g. every 250 ms): `Machine::add_periodic(
+  interval, f)`; `f` runs with the devices from the motion thread while a
+  run streams (after feeding the devices) and from the background service
+  while idle. During homing and single `move_to` moves (old synchronous
+  `execute`/`trigger::run` paths, which hold the machine) it does not run:
+  thermal's existing idle hook there stays the way to cover them.
 
 ### Segment rate and link budget (measured, simulator)
 
@@ -600,10 +622,15 @@ command thread                          motion thread ("machine-motion")
 | `test-print.gcode`, ender3 (average over the print) | main (USB) | 391 | 4.1 k | 800 |
 | `test-print.gcode`, CoreXY (average) | main (USB) | 621 | 6.1 k | 1270 |
 | same | tool (CAN) | 109 | 1.2 k | 229 |
+| same, all frames on the simulated CAN bus (both directions: segments, acks, credit, clock samples) | bus | | | 396/s over the planned motion, 5.0 % of 1 Mbit/s |
+| `arcs` stress file (15 laps of a 2 mm circle of 0.05 mm chords at 60 mm/s, then at 150 mm/s) | bus | | | 4880/s average over the motion, 61 % of 1 Mbit/s (the 150 mm/s half above 100 %) |
 | 0.05 mm arcs at 150 mm/s (3000 moves/s), merge 0 (rate estimated from the measured 1.0 segment per move) | tool E (CAN) | about 3000 | 31 k | 6000 + 3000 acks |
 | same, merge tolerance 0.25 µstep (0.6 per move measured) | tool E (CAN) | about 1800 | 19 k | 3600 + 1800 acks |
 | same (5.0 per move measured over 6 motors) | main (USB) | about 15 k | 150 k | (USB) |
 
+The simulated bus (`kiseki_link::membus`) counts frames but does not model
+bit timing or arbitration, so saturation does not show as delay in the
+simulation; the load figures are computed at 125 bits per frame.
 A segment message is 9 to 11 bytes (2 classic frames), its ack 1 frame.
 Classic CAN at 1 Mbit/s carries about 7400 to 9000 8-byte frames/s
 (111 to 135 bits per frame with stuffing). **Classic CAN does not keep up**

@@ -56,6 +56,45 @@ pub struct ActionContext<'a> {
     pub devices: &'a mut [Device<HubLink>],
 }
 
+/// A periodic host task ([`Machine::add_periodic`](crate::Machine::add_periodic)):
+/// called with the devices about every `interval`, by the motion thread
+/// while a run streams and by the background service otherwise, so it
+/// keeps running during prints, homing waits excepted (seam for thermal
+/// control, e.g. every 250 ms). Keep it short: motion feeding waits for it.
+pub type PeriodicTask = Box<dyn FnMut(&mut ActionContext<'_>) + Send>;
+
+pub(crate) struct Periodic {
+    pub interval: Duration,
+    pub last: Option<Instant>,
+    pub f: PeriodicTask,
+}
+
+impl Inner {
+    /// Run the periodic tasks that are due.
+    pub(crate) fn run_periodic(&mut self) {
+        if self.periodic.is_empty() {
+            return;
+        }
+        let now = self.clock().now();
+        let mut tasks = std::mem::take(&mut self.periodic);
+        for t in &mut tasks {
+            if t.last
+                .is_none_or(|l| now.saturating_duration_since(l) >= t.interval)
+            {
+                t.last = Some(now);
+                let mut ctx = ActionContext {
+                    at: now,
+                    now,
+                    devices: &mut self.devs,
+                };
+                (t.f)(&mut ctx);
+            }
+        }
+        tasks.append(&mut self.periodic);
+        self.periodic = tasks;
+    }
+}
+
 /// "May the extruder move now?" (the cold-extrusion guard). The thermal
 /// layer implements it (hotend at or above its minimum extrusion
 /// temperature); [`Machine::set_extrusion_guard`](crate::Machine::set_extrusion_guard)
@@ -575,6 +614,7 @@ impl Inner {
             .unwrap_or_default();
         self.sample_async(eng);
         self.service(&skip)?;
+        self.run_periodic();
         if self.run_done(eng)? {
             eng.run = None;
             if eng.window.is_empty() {

@@ -30,6 +30,7 @@ kinematics "corexy" {
     a "belt-a"
     b "belt-b"
     z "z-front-left" "z-rear-left" "z-rear-right" "z-front-right"
+    e "extruder"            // the extruder stepper (limits: `extruder` node)
 }
 
 stepper "belt-a" motor="main:X" {
@@ -81,7 +82,6 @@ stepper "extruder" motor="tool:E" {
     run-current 0.5
 }
 extruder {
-    stepper "extruder"
     max-velocity 30
     max-accel 5000
     max-extrude-only-velocity 60

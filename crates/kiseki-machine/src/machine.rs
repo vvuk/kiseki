@@ -533,6 +533,8 @@ pub(crate) struct Inner {
     pub engine: Engine,
     /// The queue shared with the command thread.
     pub queue: Queue,
+    /// Periodic host tasks (`Machine::add_periodic`).
+    pub periodic: Vec<crate::queue::Periodic>,
     /// Cold-extrusion guard (`None`: the config's `allow-cold-extrusion`).
     pub guard: Option<Arc<dyn ExtrusionGuard>>,
 }
@@ -883,6 +885,7 @@ impl Machine {
                 thermal,
                 engine: Engine::default(),
                 queue: queue.clone(),
+                periodic: Vec::new(),
                 // Simulated printers have no hotend: extrusion is allowed.
                 guard: simulated.then(|| Arc::new(AllowExtrusion) as Arc<dyn ExtrusionGuard>),
             },
@@ -1392,6 +1395,18 @@ impl Machine {
         s.last = None;
     }
 
+    /// Run `f` about every `interval` with the devices, while the machine
+    /// is idle (background service) and while queued motion streams (motion
+    /// thread). Seam for thermal control. Not called during homing and
+    /// single moves (`move_to`), which hold the machine for their duration.
+    pub fn add_periodic(&self, interval: Duration, f: crate::queue::PeriodicTask) {
+        lock(&self.inner).periodic.push(crate::queue::Periodic {
+            interval,
+            last: None,
+            f,
+        });
+    }
+
     fn push(&self, item: Item) -> Result<(), MachineError> {
         let cap = self.qopts.pending.max(1);
         let cornering = self.cornering;
@@ -1657,10 +1672,11 @@ fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool) {
         if let Some(mut g) = inner.try_lock() {
             // A streaming run services its devices itself (it reads their
             // acks and credit).
-            if !g.engine.running()
-                && let Err(l) = g.service(&[])
-            {
-                g.fault_lost(l);
+            if !g.engine.running() {
+                if let Err(l) = g.service(&[]) {
+                    g.fault_lost(l);
+                }
+                g.run_periodic();
             }
             if let Some(at) = g.release_at() {
                 wait = wait.min(at.saturating_duration_since(clock.now()));

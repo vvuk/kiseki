@@ -1098,3 +1098,47 @@ fn runaway_numbers_match_the_device_caps() {
     .unwrap();
     assert_eq!(c.heaters[0].runaway.device_window, 120.0);
 }
+
+#[test]
+fn extruder_is_a_kinematics_role() {
+    let ok = MIN.replace("    z \"z\"\n", "    z \"z\"\n    e \"ex\"\n")
+        + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\nextruder {\n    max-velocity 30\n}\n";
+    let c = load("extruder-ok", &[("p.kdl", &ok)]).unwrap();
+    let x = c.extruder.as_ref().unwrap();
+    assert_eq!(
+        (
+            c.steppers[x.stepper].name.as_str(),
+            x.max_velocity,
+            x.max_only_velocity
+        ),
+        ("ex", 30.0, 30.0)
+    );
+    assert_eq!(c.steppers[x.stepper].role, Role::E);
+    // The role without the node: defaults.
+    let bare = MIN.replace("    z \"z\"\n", "    z \"z\"\n    e \"ex\"\n")
+        + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n";
+    assert_eq!(
+        load("extruder-bare", &[("p.kdl", &bare)])
+            .unwrap()
+            .extruder
+            .unwrap()
+            .max_velocity,
+        50.0
+    );
+    // The node without the role; `stepper` inside the node; mapped twice.
+    let no_role = MIN.to_string() + "extruder {\n    max-velocity 30\n}\n";
+    assert!(has(
+        &errors("extruder-no-role", &[("p.kdl", &no_role)]),
+        "e \"<stepper>\""
+    ));
+    let inside = ok.replace("extruder {\n", "extruder {\n    stepper \"ex\"\n");
+    assert!(has(
+        &errors("extruder-inside", &[("p.kdl", &inside)]),
+        "mapped in `kinematics`"
+    ));
+    let twice = ok.replace("    e \"ex\"\n", "    e \"z\"\n");
+    assert!(has(
+        &errors("extruder-twice", &[("p.kdl", &twice)]),
+        "mapped twice"
+    ));
+}

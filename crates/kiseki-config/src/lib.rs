@@ -116,7 +116,7 @@ pub(crate) struct RawKinematics {
 /// `extruder { ... }` as written.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RawExtruder {
-    pub stepper: Option<(String, Origin)>,
+    pub origin: Option<Origin>,
     pub max_velocity: Option<f64>,
     pub max_accel: Option<f64>,
     pub max_only_velocity: Option<f64>,
@@ -194,8 +194,8 @@ pub enum Role {
     A,
     /// CoreXY belt motor B (`x - y`).
     B,
-    /// The extruder (filament), mapped by the `extruder` node, not by
-    /// `kinematics`.
+    /// The extruder (filament): role `e` in `kinematics` (optional, any
+    /// kinematics); its limits are in the `extruder` node.
     E,
 }
 
@@ -208,7 +208,7 @@ impl Role {
             Role::Z => "z",
             Role::A => "a",
             Role::B => "b",
-            Role::E => "extruder",
+            Role::E => "e",
         }
     }
 
@@ -1239,7 +1239,12 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     if let Some(k) = &kin {
         let allowed = Role::of(k.kind);
         for r in &raw_roles {
-            let Some(role) = allowed.iter().copied().find(|x| x.name() == r.role) else {
+            let role = if r.role == "e" {
+                Some(Role::E)
+            } else {
+                allowed.iter().copied().find(|x| x.name() == r.role)
+            };
+            let Some(role) = role else {
                 let names: Vec<&str> = allowed.iter().map(|x| x.name()).collect();
                 e.at(
                     &r.origin,
@@ -1295,29 +1300,6 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     )),
                 );
             }
-        }
-    }
-    if let Some(x) = &raw_extruder
-        && let Some((n, o)) = &x.stepper
-    {
-        if !stepper_names.contains(n) {
-            e.at(
-                o,
-                format!("extruder: no stepper named `{n}`"),
-                Some(format!(
-                    "{}steppers: {}",
-                    kiseki_kdl::did_you_mean(n, stepper_names.iter().map(String::as_str)),
-                    stepper_names.join(", ")
-                )),
-            );
-        } else if let Some(prev) = role_of.get(n) {
-            e.at(
-                o,
-                format!("stepper `{n}` drives `{prev}` in `kinematics` and the extruder"),
-                Some("each stepper drives one role".into()),
-            );
-        } else {
-            role_of.insert(n.clone(), Role::E);
         }
     }
     for s in raw_steppers {
@@ -1745,15 +1727,26 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             file_origin.diag("incomplete config".into(), None),
         ]));
     };
-    let extruder = raw_extruder.and_then(|x| {
-        let name = x.stepper.as_ref()?.0.clone();
-        let stepper = steppers
-            .iter()
-            .position(|s: &StepperConfig| s.name == name)?;
+    let e_stepper = steppers
+        .iter()
+        .position(|s: &StepperConfig| s.role == Role::E);
+    if let (Some(x), None) = (&raw_extruder, e_stepper) {
+        return Err(Error(vec![
+            x.origin.clone().unwrap_or(file_origin.clone()).diag(
+                "`extruder` but no extruder stepper".into(),
+                Some(
+                    "map the stepper that drives the filament in `kinematics`: `e \"<stepper>\"`"
+                        .into(),
+                ),
+            ),
+        ]));
+    }
+    let extruder = e_stepper.map(|stepper| {
+        let x = raw_extruder.unwrap_or_default();
         let max_velocity = x.max_velocity.unwrap_or(50.0);
         let max_accel = x.max_accel.unwrap_or(5000.0);
         let nozzle = x.nozzle_diameter.unwrap_or(0.4);
-        Some(ExtruderConfig {
+        ExtruderConfig {
             stepper,
             max_velocity,
             max_accel,
@@ -1764,7 +1757,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             nozzle_diameter: nozzle,
             max_cross_section: x.max_cross_section.unwrap_or(4.0 * nozzle * nozzle),
             allow_cold: x.allow_cold.unwrap_or(false),
-        })
+        }
     });
     Ok(PrinterConfig {
         machine,

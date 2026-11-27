@@ -129,7 +129,11 @@ fn corexy_with_e_on_the_toolhead_stays_synchronised() {
     so.drift_ppm = vec![95.0, -120.0];
     so.delay = vec![Duration::from_micros(150), Duration::from_micros(400)];
     so.jitter = vec![Duration::from_micros(40)];
+    // The toolhead on the simulated CAN bus (frames traverse its delivery
+    // model, found by discovery as on hardware).
+    so.can_bus = true;
     let (m, sim) = up(&cfg, &so, QueueOptions::default());
+    let bus0 = sim.can_bus().map(|b| b.frames()).unwrap_or(0);
     let before = m.motion_stats().sync.len();
     let t0 = m.clock().now();
     let n = print(&m, [150.0, 150.0], 20.0, 240, 4);
@@ -175,6 +179,13 @@ fn corexy_with_e_on_the_toolhead_stays_synchronised() {
         "segments per device (sent, bytes, CAN frames): {:?}",
         st.per_device
     );
+    let frames = sim.can_bus().map(|b| b.frames()).unwrap_or(0) - bus0;
+    println!(
+        "simulated CAN bus: {frames} frames in {took:.2} s ({:.0}/s, {:.1} % of 1 Mbit/s at 125 bits/frame)",
+        frames as f64 / took,
+        frames as f64 / took * 125.0 / 1e4
+    );
+    assert!(frames > 0, "the toolhead went over the simulated bus");
     assert!(s.len() > 20);
     // The models' stated uncertainty, with a floor of 2 device ticks and
     // half the injected jitter for samples the models fit since.

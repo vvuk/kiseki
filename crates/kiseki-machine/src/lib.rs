@@ -39,5 +39,6 @@ pub use machine::{
     open_links_report, open_links_with,
 };
 pub use queue::{
-    ActionContext, AllowExtrusion, ExtrusionGuard, MotionStats, PrintAction, QueueOptions,
+    ActionContext, AllowExtrusion, ExtrusionGuard, MotionStats, PeriodicTask, PrintAction,
+    QueueOptions,
 };

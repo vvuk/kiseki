@@ -305,7 +305,31 @@ pub fn main(args: &[String]) -> Res {
     }
     eprintln!("machine {}", m.state());
     let r = match o.rest[0].as_str() {
-        "gcode" => run_gcode(&m, o.rest.get(1).map(String::as_str), &o.unknown),
+        "gcode" => {
+            let bus = sim.as_ref().and_then(|s| s.can_bus());
+            let (f0, t0, p0) = (
+                bus.map(|b| b.frames()),
+                m.clock().now(),
+                m.motion_stats().planned_s,
+            );
+            let r = run_gcode(&m, o.rest.get(1).map(String::as_str), &o.unknown);
+            if let (Some(b), Some(f0)) = (bus, f0) {
+                // Every frame on the simulated bus, both directions (segments,
+                // acks, credit, clock samples). The bus does not model bit
+                // timing: the load at 1 Mbit/s is computed (125 bits per
+                // 8-byte frame incl. stuffing).
+                let n = b.frames() - f0;
+                let secs = m.clock().elapsed(t0).as_secs_f64().max(1e-9);
+                let motion = (m.motion_stats().planned_s - p0).max(1e-9);
+                println!(
+                    "  simulated CAN bus: {n} frames, {:.0}/s over the run, {:.0}/s over the planned motion ({:.1} % of classic CAN at 1 Mbit/s)",
+                    n as f64 / secs,
+                    n as f64 / motion,
+                    n as f64 / motion * 125.0 / 1e6 * 100.0
+                );
+            }
+            r
+        }
         _ => run_commands(&m, &o.rest[1..], sim.as_ref()),
     };
     if m.state() != State::Shutdown

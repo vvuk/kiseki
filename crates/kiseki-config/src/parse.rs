@@ -80,8 +80,8 @@ const DEVICE_CHILDREN: &str =
     "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate";
-const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z)";
-const EXTRUDER_CHILDREN: &str = "stepper, max-velocity, max-accel, max-extrude-only-velocity, \
+const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
+const EXTRUDER_CHILDREN: &str = "max-velocity, max-accel, max-extrude-only-velocity, \
      max-extrude-only-accel, instantaneous-velocity, filament-diameter, nozzle-diameter, \
      max-extrude-cross-section, allow-cold-extrusion";
 const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, endstop, homing";
@@ -746,7 +746,7 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
                     None => ok = false,
                 }
             }
-            r @ ("x" | "y" | "z" | "a" | "b") => {
+            r @ ("x" | "y" | "z" | "a" | "b" | "e") => {
                 shape(ctx, c, usize::MAX, &[], false);
                 let mut names = Vec::new();
                 for (i, e) in c
@@ -807,10 +807,12 @@ fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
         let n = c.name().value();
         match n {
             "stepper" => {
-                shape(ctx, c, 1, &[], false);
-                x.stepper = str_arg(ctx, c, 0, "the stepper that drives the filament")
-                    .map(|s| (s, ctx.origin(c.span().offset())));
-                ok &= x.stepper.is_some();
+                ctx.err_help(
+                    c.span().offset(),
+                    "the extruder's stepper is mapped in `kinematics`",
+                    Some("write `e \"<stepper>\"` in the `kinematics` node; `extruder` holds the limits"),
+                );
+                ok = false;
             }
             "allow-cold-extrusion" => match child_bool(ctx, c) {
                 Some(b) => x.allow_cold = Some(b),
@@ -856,14 +858,7 @@ fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
             }
         }
     }
-    if x.stepper.is_none() && !seen.iter().any(|n| n == "stepper") {
-        ctx.err_help(
-            node.span().offset(),
-            "`extruder` needs `stepper`",
-            Some("name the stepper that drives the filament, e.g. `stepper \"extruder\"`"),
-        );
-        ok = false;
-    }
+    x.origin = Some(ctx.origin(node.span().offset()));
     ok.then_some(x)
 }
 

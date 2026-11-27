@@ -216,3 +216,42 @@ fn step_rate_and_segment_length_limits_hold_in_continuous_runs() {
     assert_eq!(sim.motor_steps(), host);
     m.shutdown().unwrap();
 }
+
+/// The periodic host task (thermal control's seam) keeps running while the
+/// motion thread streams, and while idle.
+#[test]
+fn periodic_task_runs_during_queued_motion() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let cfg = config("ender3-skr-mini.kdl");
+    let (m, _sim) = bring_up_with(
+        &cfg,
+        &sim_opts([100.0, 100.0, 20.0]),
+        QueueOptions::default(),
+    );
+    let n = std::sync::Arc::new(AtomicU64::new(0));
+    let c = n.clone();
+    m.add_periodic(
+        Duration::from_millis(250),
+        Box::new(move |ctx| {
+            assert!(!ctx.devices.is_empty());
+            c.fetch_add(1, Ordering::Relaxed);
+        }),
+    );
+    let t0 = m.clock().now();
+    for p in zigzag(20) {
+        m.queue_move([Some(p[0]), Some(p[1]), None], None, 100.0)
+            .unwrap();
+    }
+    m.wait_idle().unwrap();
+    let run = m.clock().elapsed(t0).as_secs_f64();
+    let during = n.load(Ordering::Relaxed);
+    m.clock().sleep(Duration::from_secs(2));
+    let after = n.load(Ordering::Relaxed);
+    println!(
+        "periodic: {during} calls in {run:.1} s of motion, {} more in 2 s idle",
+        after - during
+    );
+    assert!(during as f64 >= run / 0.25 - 2.0, "{during} in {run}");
+    assert!(after - during >= 7);
+    m.shutdown().unwrap();
+}

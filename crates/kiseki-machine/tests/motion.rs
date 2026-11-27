@@ -335,6 +335,7 @@ fn mixed_inversion_local_reference_is_exact() {
     let (a, b) = full.split_once("// Extruder: stock").unwrap();
     let b = &b[b.find("axis \"x\" {").unwrap()..];
     let text = format!("{a}{b}")
+        .replace("    e \"extruder\"            // the extruder stepper (limits: `extruder` node)\n", "")
         .replace(
             "axis \"x\" {",
             "stepper \"z1\" motor=\"main:E\" {\n    rotation-distance 8\n    microsteps 16\n    run-current 0.58\n}\naxis \"x\" {",

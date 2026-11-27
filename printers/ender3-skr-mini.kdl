@@ -31,6 +31,7 @@ kinematics "cartesian" {
     x "x"
     y "y"
     z "z"
+    e "extruder"            // the extruder stepper (limits: `extruder` node)
 }
 
 stepper "x" motor="main:X" {
@@ -65,7 +66,6 @@ stepper "extruder" motor="main:E" {
     invert-direction #false // VERIFY: + feeds filament into the hotend
 }
 extruder {
-    stepper "extruder"
     max-velocity 50                 // filament mm/s during printing moves
     max-accel 3000
     max-extrude-only-velocity 40    // retract / unretract
