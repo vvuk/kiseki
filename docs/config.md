@@ -280,8 +280,10 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
     max-power 1.0         // duty cap 0..1 (default 1)
     pwm-period-ms 100     // time-proportioning period (default 100; SSR on mains: 1000)
     min-extrude-temp 170  // for the extruder work (`Machine::can_extrude`)
-    control "bang-bang" { hysteresis 2; }          // default
-    // control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; response 11; }
+    control "bang-bang" { hysteresis 2; lead 5; }  // default; `lead`: predictive switch-off, s
+                                                   // (default 5 s, beds 0; set it to the sensor lag)
+    // control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; response 11; ambient 22; }
+    //   recommended for hotends; `ambient`: the ambient the model refers to (calibration prints it)
     runaway {             // all optional; defaults hotend / bed (max-temp <= 150 °C)
         heating-window 20     // s: host "not heating" (60 for a bed)
         heating-rise 2        // °C
@@ -289,10 +291,10 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
         hold-time 30          // s ... for this long: "temperature lost" (60 bed)
         stuck-rise 10         // °C rise with the heater off: "stuck on"
         stuck-grace 20        // s after switching off before that rule runs (60 bed)
-        device-window 30      // s: device rule (default 1.5 x heating-window), 1..600
+        device-window 30      // s: device rule (default 1.5 x heating-window), 1..120 (device cap)
         device-rise 2         // °C, converted at the flattest point of the curve
         jump 20               // °C per 250 ms report, converted at the steepest point
-        stuck-time 60         // s of a bit-identical reading while on (0 = off)
+        stuck-time 60         // s of a bit-identical reading while on (frozen ADC), 0.25..600, cannot be off
     }
 }
 fan "part" output="main:FAN0" { max-power 1.0; }
@@ -313,6 +315,12 @@ above 150 °C. `control "model"` needs `gain`, `time-constant`,
 heater-linked fan needs both `heater` and `on-above`; it runs at full
 power while that heater is at or above the temperature (host rule; the
 device enforces it too when the heater's sensor is on the fan's device).
+The runaway numbers are checked at load against the device's own caps
+(kiseki-proto `MAX_RUNAWAY_WINDOW_MS`, `MAX_STUCK_REPORTS`,
+`MAX_JUMP_DIVISOR`: `jump` converted at the steepest point of the curve
+must stay within a quarter of full scale), with a message naming the
+rule. A device node may say `heat-without-watchdog #true` (see
+[thermal.md](thermal.md)).
 
 ## Format
 

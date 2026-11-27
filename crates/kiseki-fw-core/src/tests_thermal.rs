@@ -68,8 +68,11 @@ impl Thermal for Mock {
         2
     }
     fn set_heater(&mut self, h: u8, on: bool) {
+        // Log level changes only (fw-core also re-asserts unchanged levels).
+        if self.heater[usize::from(h)] != on || self.log.is_empty() && on {
+            self.log.push((self.now, h, on));
+        }
         self.heater[usize::from(h)] = on;
-        self.log.push((self.now, h, on));
     }
     fn fan_count(&self) -> u8 {
         2
@@ -712,4 +715,78 @@ fn bootloader_entry_turns_heaters_off() {
     assert!(o.all::<BootloaderResult>(BootloaderEnterEp::RESP_ID)[0].is_ok());
     assert!(d.bootloader_pending());
     assert!(!d.hal().heater[0]);
+}
+
+#[test]
+fn motion_stall_then_resume_keeps_heaters_off_and_fans_right() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    // Heat-sink fan linked to channel 0, forced on (hot reading).
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        FanConfigEp::REQ_ID,
+        &FanConfig {
+            fan: 1,
+            link: Some(FanLink {
+                channel: 0,
+                rising: false,
+                raw_on: 60_000,
+            }),
+        },
+    );
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 500);
+    assert!(d.hal().heater[0] && d.hal().fan[1]);
+    // The supervisor forces every pin safe (register writes behind
+    // fw-core's back) and reports the stall.
+    d.hal_mut().heater[0] = false;
+    d.hal_mut().fan[1] = false;
+    d.motion_stalled();
+    d.motion_stalled(); // repeated by a per-period caller: raised once
+    // The motion tick resumes: the heater stays off (disarmed), the
+    // forced fan is re-asserted on, within one ADC sample (15.6 ms).
+    let (f, _) = run(&mut d, 20);
+    assert_eq!(
+        f.iter()
+            .filter(|f| f.code == FaultCode::MotionStalled)
+            .count(),
+        1,
+        "{f:?}"
+    );
+    assert!(!d.hal().heater[0]);
+    assert!(d.hal().fan[1], "fan level re-asserted");
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 100);
+    assert!(!d.hal().heater[0], "stale command after the stall");
+    // A pin flipped behind fw-core's back is corrected within a sample.
+    d.hal_mut().fan[1] = false;
+    run(&mut d, 20);
+    assert!(d.hal().fan[1]);
+}
+
+#[test]
+fn supervisor_lost_is_raised_once_even_with_another_fault_latched() {
+    let mut d = dev();
+    d.raise_fault(Fault {
+        source: FaultSource::Motor(0),
+        code: FaultCode::Late,
+        severity: Severity::StopMotion,
+        tick: 0,
+        detail: 0,
+    });
+    for _ in 0..100 {
+        d.supervisor_lost();
+    }
+    let mut o = out();
+    d.poll(&mut o);
+    let f = o.all::<Fault>(FaultTopic::TOPIC_ID);
+    assert_eq!(
+        f.iter()
+            .filter(|f| f.code == FaultCode::SupervisorLost)
+            .count(),
+        1,
+        "{f:?}"
+    );
 }

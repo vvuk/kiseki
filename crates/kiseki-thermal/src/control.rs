@@ -39,35 +39,61 @@ pub trait Controller: Send + std::fmt::Debug {
 }
 
 /// Bang-bang with hysteresis: full `max_power` below `target - hysteresis`,
-/// off above `target + hysteresis`, unchanged in between.
+/// off above `target + hysteresis`, unchanged in between. With a `lead`
+/// (s) it switches off early, once `temp + rate x lead` reaches the upper
+/// edge (`rate` = rise over the last 3 s): with a sensor lagging the block
+/// by about `lead` seconds this removes most of the overshoot.
 #[derive(Debug, Clone)]
 pub struct BangBang {
     /// Half band, °C.
     pub hysteresis: f64,
+    /// Prediction horizon, s (0: classic bang-bang).
+    pub lead: f64,
     on: bool,
+    hist: std::collections::VecDeque<(f64, f64)>,
+    t: f64,
 }
 
 impl BangBang {
-    /// New, off.
+    /// New, off, classic (no lead).
     pub fn new(hysteresis: f64) -> Self {
+        Self::with_lead(hysteresis, 0.0)
+    }
+
+    /// New, off, predictive switch-off with `lead` s.
+    pub fn with_lead(hysteresis: f64, lead: f64) -> Self {
         Self {
             hysteresis,
+            lead: lead.max(0.0),
             on: false,
+            hist: std::collections::VecDeque::new(),
+            t: 0.0,
         }
     }
 }
 
 impl Controller for BangBang {
     fn update(&mut self, i: &ControlInput) -> f64 {
-        if i.temp <= i.target - self.hysteresis {
+        self.t += i.dt.max(0.0);
+        self.hist.push_back((self.t, i.temp));
+        while self.hist.front().is_some_and(|&(t, _)| self.t - t > 3.0) {
+            self.hist.pop_front();
+        }
+        let rate = match (self.hist.front(), self.hist.back()) {
+            (Some(&(t0, v0)), Some(&(t1, v1))) if t1 - t0 >= 1.0 => (v1 - v0) / (t1 - t0),
+            _ => 0.0,
+        };
+        let predicted = i.temp + rate.max(0.0) * self.lead;
+        if i.temp <= i.target - self.hysteresis && predicted < i.target + self.hysteresis {
             self.on = true;
-        } else if i.temp >= i.target + self.hysteresis {
+        } else if predicted >= i.target + self.hysteresis {
             self.on = false;
         }
         if self.on { i.max_power } else { 0.0 }
     }
     fn reset(&mut self) {
         self.on = false;
+        self.hist.clear();
     }
     fn name(&self) -> &'static str {
         "bang-bang"

@@ -1067,3 +1067,27 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
             .any(|m| m.contains("poor resolution near max-temp"))
     );
 }
+
+#[test]
+fn runaway_numbers_match_the_device_caps() {
+    let h = |r: &str| {
+        with(&format!(
+            "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {{\n    sensor-type \"epcos-b57560g104f\"\n    max-temp 285\n    runaway {{ {r} }}\n}}\n"
+        ))
+    };
+    for (r, msg) in [
+        ("device-window 121", "`device-window` must be 1..=120 s"),
+        ("stuck-time 0", "`stuck-time` above 0"),
+        ("stuck-time 601", "at most 600 s"),
+        ("jump 400", "more than a quarter of the sensor's full scale"),
+    ] {
+        let e = errors(&format!("caps-{}", r.replace(' ', "")), &[("p.kdl", &h(r))]);
+        assert!(has(&e, msg), "{r}: {e:?}");
+    }
+    let c = load(
+        "caps-ok",
+        &[("p.kdl", &h("device-window 120; stuck-time 600; jump 20"))],
+    )
+    .unwrap();
+    assert_eq!(c.heaters[0].runaway.device_window, 120.0);
+}

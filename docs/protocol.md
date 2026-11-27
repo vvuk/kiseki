@@ -87,7 +87,7 @@ Source of truth is the code; this doc explains it and records why.
   `0x373e167c31032d4f` since `kiseki/input/cfg` (2026-11-27; by user
   decision wire changes do not bump `PROTOCOL_VERSION` until a test version
   is tagged, the hash changes by itself), before that `0x847039bf35d41854` (11: `0x16b2c1b2be62d306`, 10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
-  `0xe238eadeee54b620`). With the thermal messages and the safety round (2026-11-27, version not bumped): `0xc170d1b58e707f10` (before the safety round `0xff952fc271190f79`).
+  `0xe238eadeee54b620`). With the thermal messages and the last fix round (2026-11-27, version not bumped): `0x3a942c7937fbc7a1` (safety round `0xc170d1b58e707f10`, before it `0xff952fc271190f79`).
   Up to version 11 keys were postcard-rpc's path+schema hash folded to one
   byte, which forced the renames above (and `EnqueueError::DriverUnconfigured`
   instead of `NotConfigured`); version 12 removed that coupling.
@@ -460,8 +460,10 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   `heater/set` to a disarmed heater is ignored (counted) until the next
   configuration (after `ClearFault`).
 - `ThermalInfo` also reports `watchdog` and `heat_without_watchdog`.
-- `FaultCode::SupervisorLost` (`System`, `StopMotion`): board code saw the
-  executor stall (layer 2).
+- `FaultCode::SupervisorLost` / `MotionStalled` (`System`, `StopMotion`,
+  raised once per latch): board code saw the executor / the motion tick
+  stall (layer 2); heaters disarmed.
+- `ThermalReport::armed`: bit `i` = heater `i` armed (report now 34 B).
 - `HeaterSet { heater, duty, until }` (topic): duty cut to `max_duty`,
   `until` to now + `HEATER_MAX_HOLD_MS` (3 s); at `until` the output goes
   to 0 and a `HeaterDeadline` `Warning` fault is published (not latched).
@@ -476,7 +478,7 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   `StopMotion` or worse, host-loss expiry and `host_link_lost` turn every
   heater off; fans are left as they are.
 - Sizes (unit test `thermal_messages_are_small`, incl. header):
-  report 33 B (5 CAN frames), heater set 12 B, fan set 7 B, heater config
+  report 34 B (5 CAN frames), heater set 12 B, fan set 7 B, heater config
   38 B, info reply 14 B, error reply 5 B, fan config 10 B.
 
 ## Time

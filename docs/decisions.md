@@ -148,6 +148,29 @@ discussion before the spike), no exact date.
 | Board `thermistor` optional `series-ohm` (sensor-leg series resistance; not serialised when 0, so existing board hashes stay); heater i / fan i / channel i = board order (`Board::thermal_index`) | — | PROPOSED, impl | [board-definition](board-definition.md) |
 | STM32: thermistor ADC in a thread-mode task (blocking 11 µs conversions every 1 ms, sequence-numbered atomics read from the motion interrupt); ratiometric (VREF+ = pull-up rail), ADCAL at start | never inside the 20 kHz interrupt, no `unsafe`; stale data detectable | PROPOSED, not verified on hardware (#51-#60) | `fw/README.md` |
 
+## Thermal: user decisions (2026-11-27)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Heater command deadline 2 s after the report it answers, device cap 3 s | heaters off quickly without the host | DECIDED (user), impl | [thermal](thermal.md) |
+| A thermal fault turns every heater off AND stops motion (halt everything, like any fault); fans keep running | — | DECIDED (user), impl | [thermal](thermal.md) |
+| Hardware over-temperature protection: a thermal fuse or hardware cut-off is required for unattended printing (docs); software does not enforce it | software on the same chip cannot cover a shorted switch | DECIDED (user) | [thermal](thermal.md) |
+| Host runaway rules accepted as defaults, tunable per heater | — | DECIDED (user), impl | [config](config.md) |
+| One narrowly scoped `unsafe` HardFault/default handler | — | DECIDED (user), impl | [thermal](thermal.md) |
+| No watchdog, no heating, with the build-time override (+ `heat-without-watchdog #true`) | — | DECIDED (user), impl | [thermal](thermal.md) |
+
+## Thermal: last fix round (2026-11-27)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| A motion-tick stall latches `MotionStalled` through the device (heaters disarmed; supervisor); fw-core re-asserts every heater/fan level at every ADC sample (15.6 ms) | resume after a stall must not reheat, a forced fan must not stay off | PROPOSED, impl | [thermal](thermal.md) |
+| `SupervisorLost` / `MotionStalled` raised once per latch | no fault-queue flood | PROPOSED, impl | [protocol](protocol.md) |
+| Model `ambient` configured per heater (default 22, calibration records it); consistency band tolerates ±15 °C ambient error, ratio 1.1, off near ambient | enclosures | PROPOSED, impl | [thermal](thermal.md) |
+| Model divergence includes the sensor lag; threshold 20 % from the error analysis | no false trips at a realistic 15 s lag | PROPOSED, impl | [thermal](thermal.md) |
+| Bang-bang `lead` (predictive switch-off; hotend default 5 s, bed 0); model controller recommended for hotends; no model-free reads-low check (cannot be made sound) | lag overshoot | PROPOSED, impl | [thermal](thermal.md) |
+| Runaway caps shared in kiseki-proto and checked at config load | one source of truth | PROPOSED, impl | [config](config.md) |
+| Thermal report carries the armed mask; the host re-arms a disarmed heater when a target is set | idle heaters disarmed silently by host loss | PROPOSED, impl | [protocol](protocol.md) |
+
 ## Thermal safety round (2026-11-27)
 
 | decision | reason | status | doc |

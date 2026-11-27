@@ -33,6 +33,9 @@ pub enum ControlConfig {
     BangBang {
         /// Half band, °C.
         hysteresis: f64,
+        /// Predictive switch-off horizon, s: off once `temp + rate x lead`
+        /// reaches `target + hysteresis` (`None`: 0 for a bed, else 5 s).
+        lead: Option<f64>,
     },
     /// Model-based controller with an identified model.
     Model {
@@ -48,6 +51,9 @@ pub enum ControlConfig {
         fan: Option<String>,
         /// Closed-loop time constant, s.
         response: f64,
+        /// Ambient the model refers to, °C (calibration records it;
+        /// default 22). Set it for an enclosure.
+        ambient: f64,
     },
 }
 
@@ -307,20 +313,26 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
     match kind.as_str() {
         "bang-bang" => {
             let mut h = 2.0;
+            let mut lead = None;
             for k in children(c) {
                 if !once(ctx, &mut seen, k) {
                     continue;
                 }
                 match k.name().value() {
                     "hysteresis" => h = ranged(ctx, k, 0.1, 20.0)?,
-                    _ => unknown_child(ctx, "control \"bang-bang\"", k, "hysteresis"),
+                    "lead" => lead = Some(ranged(ctx, k, 0.0, 120.0)?),
+                    _ => unknown_child(ctx, "control \"bang-bang\"", k, "hysteresis, lead"),
                 }
             }
-            Some(ControlConfig::BangBang { hysteresis: h })
+            Some(ControlConfig::BangBang {
+                hysteresis: h,
+                lead,
+            })
         }
         "model" => {
             let (mut g, mut tau, mut dead, mut fl, mut fan, mut resp) =
                 (None, None, None, 0.0, None, None);
+            let mut ambient = 22.0;
             for k in children(c) {
                 if !once(ctx, &mut seen, k) {
                     continue;
@@ -331,6 +343,7 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                     "dead-time" => dead = Some(ranged(ctx, k, 0.0, 600.0)?),
                     "fan-loss" => fl = ranged(ctx, k, 0.0, 10.0)?,
                     "response" => resp = Some(ranged(ctx, k, 1.0, 10_000.0)?),
+                    "ambient" => ambient = ranged(ctx, k, -20.0, 100.0)?,
                     "fan" => {
                         shape(ctx, k, 1, &[], false);
                         fan = Some(str_arg(ctx, k, 0, "the fan name")?);
@@ -339,7 +352,7 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                         ctx,
                         "control \"model\"",
                         k,
-                        "gain, time-constant, dead-time, fan-loss, fan, response",
+                        "gain, time-constant, dead-time, fan-loss, fan, response, ambient",
                     ),
                 }
             }
@@ -358,6 +371,7 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                 fan_loss: fl,
                 fan,
                 response: resp.unwrap_or((time_constant / 20.0).max(3.0 * dead_time)),
+                ambient,
             })
         }
         k => {
@@ -594,15 +608,23 @@ pub(crate) fn resolve(
             };
             *slot = *v;
         }
-        if !(1.0..=600.0).contains(&runaway.device_window)
+        // The device's caps (kiseki-proto), checked here so bring-up never
+        // meets a generic `BadLimits`.
+        let max_window = f64::from(kiseki_proto::MAX_RUNAWAY_WINDOW_MS) / 1000.0;
+        let max_stuck = f64::from(kiseki_proto::MAX_STUCK_REPORTS) / 4.0;
+        if !(1.0..=max_window).contains(&runaway.device_window)
             || runaway.device_rise <= 0.0
             || runaway.jump <= 0.0
             || runaway.heating_window <= 0.0
+            || !(runaway.stuck_time > 0.0 && runaway.stuck_time <= max_stuck)
         {
             e.at(
                 &h.origin,
-                format!("heater `{}`: runaway `device-window` must be 1..=600 s, `device-rise`, `jump` and `heating-window` positive", h.name),
-                None,
+                format!(
+                    "heater `{}`: runaway `device-window` must be 1..={max_window} s, `stuck-time` above 0 and at most {max_stuck} s (it cannot be off), `device-rise`, `jump` and `heating-window` positive",
+                    h.name
+                ),
+                Some("these are the device's own limits; it refuses anything else".into()),
             );
             continue;
         }
@@ -630,10 +652,10 @@ pub(crate) fn resolve(
             max_power: h.max_power,
             pwm_period_ms: h.pwm_period_ms,
             min_extrude_temp: h.min_extrude_temp,
-            control: h
-                .control
-                .clone()
-                .unwrap_or(ControlConfig::BangBang { hysteresis: 2.0 }),
+            control: h.control.clone().unwrap_or(ControlConfig::BangBang {
+                hysteresis: 2.0,
+                lead: None,
+            }),
             runaway,
             bed,
             origin: h.origin.clone(),
@@ -652,6 +674,18 @@ pub(crate) fn resolve(
                     h.name, cfg.sensor_type, pullup, h.min_temp, CHECK_ADC_BITS
                 ),
                 Some("check the sensor type and the board's pull-up (jumpers)".into()),
+            );
+            continue;
+        }
+        let jump_raw = d.max_slope(h.min_temp, max_temp) * cfg.runaway.jump;
+        if jump_raw > full / f64::from(kiseki_proto::MAX_JUMP_DIVISOR) {
+            e.at(
+                &h.origin,
+                format!(
+                    "heater `{}`: runaway `jump` {} °C is more than a quarter of the sensor's full scale at its steepest point (the device refuses it)",
+                    h.name, cfg.runaway.jump
+                ),
+                Some("lower `jump`; 20 °C per 250 ms report is the default".into()),
             );
             continue;
         }
@@ -810,7 +844,7 @@ pub(crate) fn summary(c: &crate::PrinterConfig) -> String {
             h.min_temp,
             h.max_temp,
             match &h.control {
-                ControlConfig::BangBang { hysteresis } => format!("bang-bang ±{hysteresis} °C"),
+                ControlConfig::BangBang { hysteresis, .. } => format!("bang-bang ±{hysteresis} °C"),
                 ControlConfig::Model {
                     gain,
                     time_constant,

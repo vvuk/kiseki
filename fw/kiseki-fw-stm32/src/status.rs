@@ -161,6 +161,12 @@ pub async fn run(watchdog: bool) -> ! {
                 defmt::error!("motion tick stalled: heaters, fans and drivers forced off");
                 forced = true;
             }
+            // Latch `MotionStalled` (disarms every heater, raised once): if
+            // the tick resumes, nothing heats until the host clears and
+            // re-arms; fw-core re-asserts every output level itself.
+            motion::with_device(|d| d.motion_stalled());
+        } else {
+            forced = false;
         }
         // Feed only if the motion interrupt ran since the last feed.
         if now != seen && watchdog {

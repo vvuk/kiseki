@@ -38,10 +38,37 @@ fn config(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
 const HOTEND: usize = 1; // board heater index of HE0 (HB is 0)
 const HOTEND_PLANT: usize = 0; // first config heater
 
+/// Sensor lags every detection / no-false-trip test runs at: the
+/// simulator's default and a realistic thermistor (bead in a bore, or in
+/// air when detached).
+const LAGS: [f64; 2] = [2.0, 15.0];
+
 fn up(cfg: &PrinterConfig) -> (Machine, SimPrinter) {
+    up_lag(cfg, 2.0)
+}
+
+/// The printer with every plant's sensor lag set to `lag` s.
+fn up_lag(cfg: &PrinterConfig, lag: f64) -> (Machine, SimPrinter) {
+    use kiseki_thermal::plant::PlantParams;
     let so = SimOptions {
         clock: Some(kiseki_time::World::new(4)),
         start: Some([100.0, 100.0, 60.0]),
+        plants: vec![
+            (
+                "hotend".into(),
+                PlantParams {
+                    sensor_tau: lag,
+                    ..PlantParams::hotend()
+                },
+            ),
+            (
+                "bed".into(),
+                PlantParams {
+                    sensor_tau: lag,
+                    ..PlantParams::bed()
+                },
+            ),
+        ],
         ..SimOptions::default()
     };
     let (sim, links) = SimPrinter::spawn(cfg, &so).unwrap();
@@ -183,9 +210,13 @@ fn calibration_identifies_the_hotend() {
 
 /// Heat the hotend to 200 °C, then inject `f`; returns the time to the
 /// machine fault and its reason, with the heater off afterwards.
-fn inject(test: &str, f: impl Fn(&mut kiseki_sim::SimThermal)) -> (Duration, String, f64) {
-    let cfg = config(test, |t| t);
-    let (m, sim) = up(&cfg);
+fn inject(
+    test: &str,
+    lag: f64,
+    f: impl Fn(&mut kiseki_sim::SimThermal),
+) -> (Duration, String, f64) {
+    let cfg = config(&format!("{test}-{lag}"), |t| t);
+    let (m, sim) = up_lag(&cfg, lag);
     m.set_temperature("hotend", 200.0).unwrap();
     m.wait_temperature("hotend", TempWait::for_heater(false))
         .unwrap();
@@ -203,53 +234,63 @@ fn inject(test: &str, f: impl Fn(&mut kiseki_sim::SimThermal)) -> (Duration, Str
 
 #[test]
 fn fault_injection_ends_with_heaters_off() {
-    let (dt, why, _) = inject("open", |t| t.channel_fault[0] = Some(ChannelFault::Open));
-    println!("sensor open: fault after {dt:?}: {why}");
-    assert!(dt <= Duration::from_millis(600));
-    assert!(
-        why.contains("SensorRange") || why.contains("SensorJump"),
-        "{why}"
-    );
+    for lag in LAGS {
+        let (dt, why, _) = inject("open", lag, |t| {
+            t.channel_fault[0] = Some(ChannelFault::Open)
+        });
+        println!("lag {lag}: sensor open: fault after {dt:?}: {why}");
+        assert!(dt <= Duration::from_millis(600));
+        assert!(
+            why.contains("SensorRange") || why.contains("SensorJump"),
+            "{why}"
+        );
 
-    let (dt, why, _) = inject("short", |t| t.channel_fault[0] = Some(ChannelFault::Short));
-    println!("sensor short: fault after {dt:?}: {why}");
-    assert!(dt <= Duration::from_millis(600));
+        let (dt, why, _) = inject("short", lag, |t| {
+            t.channel_fault[0] = Some(ChannelFault::Short)
+        });
+        println!("lag {lag}: sensor short: fault after {dt:?}: {why}");
+        assert!(dt <= Duration::from_millis(600));
 
-    let (dt, why, block) = inject("detached", |t| t.plants[HOTEND_PLANT].detached = true);
-    println!("sensor detached at 200 °C: fault after {dt:?} (block {block:.0} °C): {why}");
-    // Host "temperature lost" (30 s below target - 15 °C) or "not heating"
-    // (20 s at full power), device backstop 30 s.
-    assert!(dt <= Duration::from_secs(40));
-    assert!(block < 275.0 + 10.0);
+        let (dt, why, block) = inject("detached", lag, |t| t.plants[HOTEND_PLANT].detached = true);
+        println!(
+            "lag {lag}: sensor detached at 200 °C: fault after {dt:?} (block {block:.0} °C): {why}"
+        );
+        assert!(dt <= Duration::from_secs(40));
+        assert!(block < 275.0 + 10.0);
 
-    let (dt, why, _) = inject("disconnected", |t| t.disconnected[HOTEND] = true);
-    println!("heater disconnected: fault after {dt:?}: {why}");
-    assert!(dt <= Duration::from_secs(60));
+        let (dt, why, _) = inject("disconnected", lag, |t| t.disconnected[HOTEND] = true);
+        println!("lag {lag}: heater disconnected: fault after {dt:?}: {why}");
+        assert!(dt <= Duration::from_secs(60));
 
-    let (dt, why, block) = inject("stuck", |t| t.stuck_on[HOTEND] = true);
-    println!("heater stuck on at 200 °C: fault after {dt:?} (block {block:.0} °C): {why}");
-    assert!(dt <= Duration::from_secs(60));
+        let (dt, why, block) = inject("stuck", lag, |t| t.stuck_on[HOTEND] = true);
+        println!(
+            "lag {lag}: heater stuck on at 200 °C: fault after {dt:?} (block {block:.0} °C): {why}"
+        );
+        assert!(dt <= Duration::from_secs(60));
+    }
 }
 
 #[test]
 fn stuck_heater_without_target_trips_host_and_device() {
-    let cfg = config("stuck-cold", |t| t);
-    let (m, sim) = up(&cfg);
-    sim.device(0).thermal().lock().unwrap().stuck_on[HOTEND] = true;
-    let (dt, why) = faulted_within(&m, Duration::from_secs(120));
-    println!("stuck-on heater from cold: machine fault after {dt:?}: {why}");
-    assert!(why.contains("stuck on"), "{why}");
-    // The device's hot limit follows if it keeps heating, then the power
-    // cut-off hook (the sim models a bound PS-ON relay).
-    m.clock().sleep(Duration::from_secs(200));
-    let th = sim.device(0).thermal();
-    let g = th.lock().unwrap();
-    println!(
-        "  then: power cut {}, block {:.0} °C",
-        g.power_cut, g.plants[HOTEND_PLANT].block
-    );
-    assert!(g.power_cut);
-    assert!(g.plants[HOTEND_PLANT].block < 290.0);
+    for lag in LAGS {
+        let cfg = config(&format!("stuck-cold-{lag}"), |t| t);
+        let (m, sim) = up_lag(&cfg, lag);
+        sim.device(0).thermal().lock().unwrap().stuck_on[HOTEND] = true;
+        let (dt, why) = faulted_within(&m, Duration::from_secs(120));
+        println!("stuck-on heater from cold: machine fault after {dt:?}: {why}");
+        assert!(why.contains("stuck on"), "{why}");
+        // The device's hot limit follows if it keeps heating, then the power
+        // cut-off hook (the sim models a bound PS-ON relay).
+        m.clock().sleep(Duration::from_secs(200));
+        let th = sim.device(0).thermal();
+        let g = th.lock().unwrap();
+        println!(
+            "  then: power cut {}, block {:.0} °C",
+            g.power_cut, g.plants[HOTEND_PLANT].block
+        );
+        assert!(g.power_cut);
+        assert!(g.plants[HOTEND_PLANT].block < 290.0);
+    }
 }
 
 #[test]
@@ -410,19 +451,29 @@ fn corexy_hotend_heats_on_the_simulated_can_toolhead() {
     assert!(!sim.device(tool).thermal().lock().unwrap().heater_on[0]);
 }
 
-const MODEL: &str = "control \"model\" { gain 597; time-constant 224; dead-time 2; fan-loss 0.5; fan \"part\"; response 10; }";
+/// The model block for the simulated hotend at sensor lag `lag`.
+fn model_for(lag: f64) -> String {
+    format!(
+        "control \"model\" {{ gain 597; time-constant 224; dead-time {lag}; fan-loss 0.5; fan \"part\"; response {}; }}",
+        (224.0f64 / 20.0).max(3.0 * lag)
+    )
+}
 
 /// Heat `heater` to `target`, hold 60 s, detach its sensor; returns the
 /// time to the machine fault, the reason, and the block maximum.
-fn detach(test: &str, heater: &str, target: f64, model: bool) -> (Duration, String, f64) {
+fn detach(test: &str, heater: &str, target: f64, model: bool, lag: f64) -> (Duration, String, f64) {
     let cfg = config(test, |t| {
         if model {
-            t.replacen("control \"bang-bang\" { hysteresis 2; }", MODEL, 1)
+            t.replacen(
+                "control \"bang-bang\" { hysteresis 2; }",
+                &model_for(lag),
+                1,
+            )
         } else {
             t
         }
     });
-    let (m, sim) = up(&cfg);
+    let (m, sim) = up_lag(&cfg, lag);
     let bed = heater == "bed";
     let plant = if bed { 1 } else { HOTEND_PLANT };
     m.set_temperature(heater, target).unwrap();
@@ -456,28 +507,31 @@ fn detach(test: &str, heater: &str, target: f64, model: bool) -> (Duration, Stri
 #[test]
 fn detachment_worst_cases() {
     let mut rows = Vec::new();
-    for (heater, target, model, limit) in [
-        ("hotend", 200.0, false, 220.0),
-        ("hotend", 260.0, false, 280.0),
-        ("hotend", 260.0, true, 280.0),
-        ("bed", 60.0, false, 68.0),
-        ("bed", 110.0, false, 118.0),
-    ] {
-        let (t, why, max) = detach(
-            &format!("detach-{heater}-{target}-{model}"),
-            heater,
-            target,
-            model,
-        );
-        rows.push(format!(
-            "{heater} target {target} ({}): fault after {:.1} s, block max {max:.1} °C: {why}",
+    for lag in LAGS {
+        for (heater, target, model, limit) in [
+            ("hotend", 200.0, false, 225.0),
+            ("hotend", 260.0, false, 285.0),
+            ("hotend", 260.0, true, 285.0),
+            ("bed", 60.0, false, 68.0),
+            ("bed", 110.0, false, 118.0),
+        ] {
+            let (t, why, max) = detach(
+                &format!("detach-{heater}-{target}-{model}-{lag}"),
+                heater,
+                target,
+                model,
+                lag,
+            );
+            rows.push(format!(
+            "lag {lag} {heater} target {target} ({}): fault after {:.1} s, block max {max:.1} °C: {why}",
             if model { "model" } else { "bang-bang" },
             t.as_secs_f64()
         ));
-        rows.push(format!(
-            "  limit {limit}: {}",
-            if max <= limit { "ok" } else { "EXCEEDED" }
-        ));
+            rows.push(format!(
+                "  limit {limit}: {}",
+                if max <= limit { "ok" } else { "EXCEEDED" }
+            ));
+        }
     }
     for r in &rows {
         println!("detached: {r}");
@@ -489,15 +543,19 @@ fn detachment_worst_cases() {
 fn sensor_reading_low_is_caught_by_the_model() {
     // The board's pull-up is 2130 Ω but the config (board file) says
     // 4700 Ω: the reading is far too low at temperature.
-    for model in [true, false] {
-        let cfg = config(&format!("reads-low-{model}"), |t| {
+    for (lag, model) in [(2.0, true), (2.0, false), (15.0, true), (15.0, false)] {
+        let cfg = config(&format!("reads-low-{model}-{lag}"), |t| {
             if model {
-                t.replacen("control \"bang-bang\" { hysteresis 2; }", MODEL, 1)
+                t.replacen(
+                    "control \"bang-bang\" { hysteresis 2; }",
+                    &model_for(lag),
+                    1,
+                )
             } else {
                 t
             }
         });
-        let (m, sim) = up(&cfg);
+        let (m, sim) = up_lag(&cfg, lag);
         sim.device(0).thermal().lock().unwrap().spec.channels[0]
             .divider
             .pullup = 2130.0;
@@ -514,7 +572,7 @@ fn sensor_reading_low_is_caught_by_the_model() {
             }
         }
         println!(
-            "reads low ({}): block max {max:.0} °C, {}",
+            "reads low (lag {lag}, {}): block max {max:.0} °C, {}",
             if model { "model" } else { "bang-bang" },
             fault
                 .as_ref()

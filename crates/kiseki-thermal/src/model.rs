@@ -47,6 +47,8 @@ impl ThermalModel {
             && self.dead_time >= 0.0
             && self.fan_loss.is_finite()
             && self.fan_loss >= 0.0
+            && self.ambient.is_finite()
+            && (-40.0..=150.0).contains(&self.ambient)
     }
 }
 

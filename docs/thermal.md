@@ -80,8 +80,8 @@ plant).
 | loose contact, glitches | jump check: change of more than 20 °C-equivalent between reports → `SensorJump` | device | ≤ 250 ms |
 | sensor fell off the block / heater disconnected (the classic runaway) | duty ≥ 90 % for `device-window` (default 1.5 × host window: 30 s hotend, 90 s bed; device cap 120 s) without the reading moving 2 °C hot-ward → `HeatingStalled` | device | 30 s; test: block 254 °C from 200 °C at fault |
 | same, at temperature | host "falling while heating": after 5 s (bed 15 s) of continuous ≥ 90 % duty, a reading 3 °C (bed 2 °C) below its peak since → fault | host | see "Worst cases" below: hotend 200 °C target → block max 214 °C, 260 °C → 265 °C (model 269 °C); bed 60 → 62 °C, 110 → 112 °C |
-| same, from cold / heater disconnected | host "not heating" (20 s at ≥ 90 % without +2 °C), "temperature lost" (30 s more than 15 °C below a reached target), model divergence (window measures < 50 % of the predicted rise) | host | 22.5 s disconnected |
-| sensor reads low/high since calibration (wrong pull-up or type, partial contact) | model controller only: mean hold duty over 60 s (bed 120 s) more than 1.2 × (or below 1/1.2 ×) the calibrated model's → fault | host | reviewer probe (2130 Ω board vs 4700 Ω config, target 200): fault after 193 s, block max 249 °C; with bang-bang NOT detected (block holds 256 °C) |
+| same, from cold / heater disconnected | host "not heating" (20 s at ≥ 90 % without +2 °C), "temperature lost" (30 s more than 15 °C below a reached target), "falling while heating", model divergence (block + first-order sensor lag = `dead-time` run continuously; a window of max(20 s, 2 × lag) measuring < 20 % of a predicted rise ≥ 10 °C; 20 % from the error analysis: worst healthy ratio 0.26 over gain/τ ±30 %, lag ×0.5..2, both lags) | host | disconnected: 7.5 s (lag 2), 38.7 s (lag 15) |
+| sensor reads low/high since calibration (wrong pull-up or type, partial contact) | model controller only: mean hold duty over 60 s (bed 120 s) outside the model's band × 1.1, the band allowing an ambient error of ±15 °C (`AMBIENT_TOLERANCE`; off where target − (ambient + 15) < 30 °C); the model's `ambient` is configured (default 22, calibration records it) | host | 2130 Ω vs 4700 Ω, target 200: 197 s (lag 2), 574 s (lag 15); bang-bang NOT detected |
 | NaN in a reading, the controller output or its state | host fault, heaters off (not a silent zero) | host | next report |
 | ADC or its task stalls (stale value) | no new conversion in two reports → `SensorStale` | device | ≤ 500 ms |
 | ADC frozen (bit-identical raw sum while the heater is on) | `SensorStuck` after `stuck-time` (60 s; may not be off). This is a frozen-ADC check only: real ADC noise makes a detached sensor's sums differ, so it is NOT a detachment check | device | 60 s |
@@ -90,7 +90,7 @@ plant).
 | any machine fault (host side, e.g. aborted move) | `fault_lost` sends duty 0 to every heater before the halts; device deadline as backstop | host | one message; ≤ 2.25 s if lost |
 | firmware panic | panic handler forces heater and fan pins inactive (`SAFE_LEVELS`), then the IWDG resets | firmware | at once |
 | HardFault (not a panic), unhandled exception/interrupt | `HardFault` and `DefaultHandler` (the crate's only `unsafe`: signature required by cortex-m-rt, user decision) force the same safe levels, then halt; IWDG resets if running | firmware | at once |
-| motion interrupt dead (SysTick stopped, fw-core wedged) with a heater phase on | layer 1: IWDG not fed → reset; layer 2: the supervisor task sees the motion-tick counter frozen for 100 ms and forces the safe levels by register writes on every period | firmware | 100-150 ms (layer 2); ~0.5 s (IWDG) |
+| motion interrupt dead (SysTick stopped, fw-core wedged) with a heater phase on | layer 1: IWDG not fed → reset; layer 2: the supervisor task sees the motion-tick counter frozen for 100 ms, forces the safe levels by register writes on every period and latches `MotionStalled` (heaters disarmed); if the tick resumes nothing heats until the host clears and re-arms, and fw-core re-asserts every heater and fan level at every ADC sample (15.6 ms), so a forced-off heat-sink fan comes back on (fw-core test of the stall → resume sequence) | firmware + device | 100-150 ms (layer 2); ~0.5 s (IWDG) |
 | executor/supervisor stuck while the motion interrupt runs | layer 1: IWDG not fed → reset; layer 2: the motion interrupt sees the supervisor beat frozen for 300 ms → `SupervisorLost`, every heater off and disarmed | firmware + device | ≤ 350 ms; ~0.5 s (IWDG) |
 | no hardware watchdog in the image (Katapult default) | fw-core refuses `heater/cfg` (`NoWatchdog`): the board moves but cannot heat; override only at build time (`KISEKI_HEAT_WITHOUT_WATCHDOG=1`) AND in the printer config (`heat-without-watchdog #true`), with a bring-up warning | device + host | never heats |
 | reset (IWDG, button, power) with a heater connected | pins are hi-Z from reset to the first instruction of `main`, which now drives every `SAFE_LEVELS` pin inactive through the PAC before `embassy_stm32::init` (which can hang on a dead HSE); every heater starts unconfigured | firmware | reset to first instructions (µs), gate held only by the board's pull-down meanwhile (hardware test #61) |
@@ -153,6 +153,19 @@ min): it releases the motor drivers of a machine left Faulted. Heaters
 need no release: they were turned off when the machine faulted and stay
 off while Faulted; the timeout changes nothing for them (PROPOSED).
 
+**Idle heaters disarmed by the device** (host-loss expiry or a
+disconnect with nothing running raise no fault): the report carries an
+`armed` mask; the host re-arms a disarmed heater deliberately when the
+user sets a target (`Machine::set_temperature`).
+
+**False-trip probes** (`kiseki-thermal/tests/robustness.rs`, bang-bang
+and model, lag 2 s and 15 s, no alarm in any): part fan to 100 % at a
+210 °C hold; ambient step 42 → 22 °C; filament load (loss × 1.6 for
+20 s); 600 s hold incl. the bang-bang sawtooth; 150 → 250 °C step at
+saturated duty; bed 60 and 110 °C for 900 s; ambient 10, 22, 45, 60 °C
+with the model's ambient right, and 22 °C configured within ±15 °C of
+the truth.
+
 **Watchdog note**: the ADC task's busy waits are about 11 µs per channel
 per millisecond and nothing in the thermal code blocks the executor
 longer, so it cannot starve the IWDG supervisor.
@@ -176,20 +189,47 @@ longer, so it cannot starve the IWDG supervisor.
 | init hangs (dead HSE) | pins already driven inactive before init; IWDG | – |
 | same failures in an override build without IWDG | as above minus the IWDG; full hang: none | – |
 
-### Worst cases (simulator, virtual time, sensor lag 2 s)
+### Worst cases (simulator, virtual time, sensor lag 2 s and 15 s)
 
 `kiseki-machine/tests/thermal.rs::detachment_worst_cases`: sensor
-detached after 60 s at the target, bang-bang unless noted.
+detached after 60 s at the target (the detached sensor cools with the
+same lag), bang-bang (hotend `lead` 5 s, bed 0) unless noted; the model
+controller runs with `dead-time` = the lag.
 
-| heater, target | fault after | rule | block max |
-|---|---|---|---|
-| hotend 200 °C | 5.5 s | falling while heating | 214.1 °C |
-| hotend 260 °C | 5.5 s | falling while heating | 264.9 °C |
-| hotend 260 °C, model | 5.8 s | falling while heating | 269.0 °C |
-| bed 60 °C | 15.4 s | falling while heating | 62.3 °C |
-| bed 110 °C | 0.5 s | falling while heating | 111.5 °C |
+| heater, target | lag 2 s: fault after / block max | lag 15 s: fault after / block max |
+|---|---|---|
+| hotend 200 °C | 2.5 s / 206.2 °C | 6.0 s / 206.8 °C |
+| hotend 260 °C | 4.2 s / 264.2 °C | 0.5 s / 259.1 °C |
+| hotend 260 °C, model | 5.7 s / 269.0 °C | 9.9 s / 278.1 °C |
+| bed 60 °C | 7.5 s / 62.2 °C | 16.7 s / 64.2 °C |
+| bed 110 °C | 15.5 s / 112.2 °C | 12.7 s / 109.4 °C |
 
-(Before this round: hotend 260 °C, host 20.5 s, block 287.8 °C;
+All by "falling while heating". Overshoot of the target, not a fault
+(`kiseki-thermal/tests/robustness.rs::bang_bang_overshoot_table`, hotend
+step 150 -> 250 °C, `max-temp` 275):
+
+| bang-bang | lag 2 s | lag 15 s |
+|---|---|---|
+| classic (`lead 0`) | 255.6 °C | **276.2 °C (past max-temp)** |
+| `lead 5` (hotend default) | 252.1 °C | 268.8 °C |
+| `lead` = lag | 253.2 °C | 254.4 °C |
+| sensor reading 50 °C low, target 200, no model | block 252-255 °C, no fault | block 254-265 °C (classic), 269 °C with lead 5 (machine test), no fault |
+
+Decision (PROPOSED): bang-bang gets a predictive switch-off (`lead`, off
+once `temp + rate x lead` reaches the upper edge); it is meant for beds
+and first bring-up; the **model controller is the recommended hotend
+controller** (calibrate, then paste the block). A reads-low check without
+a calibrated model is **not** built: the full-power heating rate depends
+on the cartridge (30-60 W), the block and the supply voltage by a factor
+of two or more, and a rate "learned" at first heat-up is learned through
+the same possibly wrong sensor, so any threshold wide enough to avoid
+false trips misses a 50 °C error. That residual is the thermal fuse's.
+
+Reads low with the model controller (2130 Ω board pull-up, 4700 Ω in
+the config, target 200): fault after 197 s (lag 2 s, block max 249 °C),
+574 s (lag 15 s, block max 254 °C).
+
+(Earlier rounds: hotend 260 °C, host 20.5 s, block 287.8 °C;
 device-only 30 s, ~306 °C.)
 
 **Motion policy on thermal faults**: thermal faults latch with severity
@@ -348,4 +388,4 @@ pins (held inactive from right after init, as before) are now switched by
 fw-core's PWM through `Thermal::set_heater` / `set_fan`; nothing drives
 them until a heater is configured and commanded. Panic handler and
 Katapult reboot paths unchanged (they force the same pins inactive).
-Size (default build): text 76 172 B, data 6 712 B, bss 11 336 B; Katapult 76 496 B text.
+Size (default build): text 76 236 B, data 6 712 B, bss 11 336 B; Katapult 76 520 B text.

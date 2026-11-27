@@ -37,11 +37,7 @@ pub const REPORT_HZ: u32 = 4;
 pub const FAN_PWM_HZ: u32 = 100;
 /// Most fans fw-core drives.
 pub const MAX_FANS: usize = 4;
-/// Longest device runaway window (`RunawayRule::window_ms`), ms. PROPOSED.
-pub const MAX_RUNAWAY_WINDOW_MS: u32 = 120_000;
-/// Longest stuck-reading rule (`HeaterConfig::stuck_reports`): 10 min of
-/// reports. It may not be off. PROPOSED.
-pub const MAX_STUCK_REPORTS: u16 = 2_400;
+pub use kiseki_proto::{MAX_RUNAWAY_WINDOW_MS, MAX_STUCK_REPORTS};
 /// Consecutive reports without a conversion before `SensorStale`.
 const STALE_REPORTS: u8 = 2;
 
@@ -294,7 +290,7 @@ impl ThermalCore {
             && u32::from(c.raw_max) <= full
             && (10..=10_000).contains(&c.pwm_period_ms)
             && c.max_jump >= 1
-            && u32::from(c.max_jump) <= full / 4
+            && u32::from(c.max_jump) <= full / kiseki_proto::MAX_JUMP_DIVISOR
             && (1..=MAX_STUCK_REPORTS).contains(&c.stuck_reports)
             && (1_000..=MAX_RUNAWAY_WINDOW_MS).contains(&c.runaway.window_ms)
             && c.runaway.min_rise >= 1
@@ -453,16 +449,21 @@ impl ThermalCore {
         // PWM.
         let d = tick_diff(now, self.last_pwm).max(0) as u32;
         self.last_pwm = now;
+        // Levels are written on every change and re-asserted at every ADC
+        // sample (every 15.6 ms): a pin that something else forced (the
+        // supervisor's safe levels after a motion stall) can never
+        // silently stay different from what the device intends.
+        let reassert = tick_diff(now, self.next_sample) >= 0;
         for (i, h) in self.heaters.iter_mut().enumerate().take(nh) {
             let lvl = h.pwm.advance(d);
-            if lvl != h.pwm.level {
+            if lvl != h.pwm.level || reassert {
                 h.pwm.level = lvl;
                 hal.set_heater(i as u8, lvl);
             }
         }
         for (i, f) in self.fans.iter_mut().enumerate().take(nf) {
             let lvl = f.pwm.advance(d);
-            if lvl != f.pwm.level {
+            if lvl != f.pwm.level || reassert {
                 f.pwm.level = lvl;
                 hal.set_fan(i as u8, lvl);
             }
@@ -549,11 +550,18 @@ impl ThermalCore {
         for (d, h) in duty.iter_mut().zip(self.heaters.iter()) {
             *d = h.duty;
         }
+        let mut armed = 0u8;
+        for (i, h) in self.heaters.iter().enumerate().take(8) {
+            if h.armed {
+                armed |= 1 << i;
+            }
+        }
         Some(ThermalReport {
             tick: now,
             raw,
             duty,
             fans_forced: forced_mask,
+            armed,
         })
     }
 }

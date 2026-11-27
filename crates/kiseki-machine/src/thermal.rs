@@ -14,6 +14,7 @@
 
 use crate::MachineError;
 use kiseki_config::{ControlConfig, FanConfig, HeaterConfig, PrinterConfig};
+use kiseki_host::HostError;
 use kiseki_host::trigger::Device;
 use kiseki_link::BlockingLink;
 use kiseki_proto::*;
@@ -26,6 +27,10 @@ use kiseki_thermal::sensor::Divider;
 /// eight report periods, well below the device cap
 /// (`HEATER_MAX_HOLD_MS`, 3 s) and the 5 s host-loss timeout.
 pub const HOLD: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Default predictive switch-off horizon of a hotend's bang-bang, s
+/// (beds: 0). PROPOSED.
+pub const DEFAULT_LEAD_S: f64 = 5.0;
 
 /// Distance below `max-temp` a target must keep, °C. PROPOSED.
 pub const TARGET_MARGIN: f64 = 5.0;
@@ -70,6 +75,8 @@ pub(crate) struct HeaterRt {
     pub target: f64,
     pub temp: Option<f64>,
     applied: f64,
+    /// The device reports this heater armed (last report).
+    pub armed: bool,
     last_tick: Option<Tick>,
     /// Seconds of device time since the first report.
     pub time: f64,
@@ -180,8 +187,9 @@ impl Thermal {
                     source: e,
                 })?;
             let (controller, model, fan_name): (Box<dyn Controller>, _, _) = match &h.control {
-                ControlConfig::BangBang { hysteresis } => {
-                    (Box::new(BangBang::new(*hysteresis)), None, None)
+                ControlConfig::BangBang { hysteresis, lead } => {
+                    let lead = lead.unwrap_or(if h.bed { 0.0 } else { DEFAULT_LEAD_S });
+                    (Box::new(BangBang::with_lead(*hysteresis, lead)), None, None)
                 }
                 ControlConfig::Model {
                     gain,
@@ -190,13 +198,14 @@ impl Thermal {
                     fan_loss,
                     fan,
                     response,
+                    ambient,
                 } => {
                     let m = ThermalModel {
                         gain: *gain,
                         time_constant: *time_constant,
                         dead_time: *dead_time,
                         fan_loss: *fan_loss,
-                        ambient: 22.0,
+                        ambient: *ambient,
                     };
                     (
                         Box::new(ModelController::new(m, *response)),
@@ -237,6 +246,7 @@ impl Thermal {
                 manual: None,
                 record: None,
                 record_fan: None,
+                armed: true,
             });
         }
         let mut fans = Vec::new();
@@ -317,6 +327,7 @@ impl Thermal {
                     };
                     h.last_tick = Some(r.tick);
                     h.time += dt;
+                    h.armed = h.cfg.output.index < 8 && r.armed & (1 << h.cfg.output.index) != 0;
                     h.applied = f64::from(
                         r.duty
                             .get(usize::from(h.cfg.output.index))
@@ -463,6 +474,28 @@ impl Thermal {
                     source: e,
                 })?;
         }
+        Ok(())
+    }
+
+    /// Re-arm heater `i` if the device reports it disarmed (an idle heater
+    /// disarmed by a host-loss expiry or a disconnect raises no fault): a
+    /// deliberate host action when the user sets a target.
+    pub fn rearm_one<L: BlockingLink>(
+        &mut self,
+        i: usize,
+        devs: &mut [Device<L>],
+    ) -> Result<(), HostError>
+    where
+        L::Error: std::fmt::Debug,
+    {
+        let h = &mut self.heaters[i];
+        if h.armed {
+            return Ok(());
+        }
+        devs[h.cfg.output.device]
+            .client
+            .configure_heater(&h.device_cfg)?;
+        h.armed = true;
         Ok(())
     }
 

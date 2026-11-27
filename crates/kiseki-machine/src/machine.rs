@@ -2479,11 +2479,12 @@ impl Calibration {
     pub fn config_text(&self, fan: Option<&str>) -> String {
         let m = &self.model;
         format!(
-            "control \"model\" {{ gain {:.0}; time-constant {:.0}; dead-time {:.1}; fan-loss {:.2};{} }}",
+            "control \"model\" {{ gain {:.0}; time-constant {:.0}; dead-time {:.1}; fan-loss {:.2}; ambient {:.0};{} }}",
             m.gain,
             m.time_constant,
             m.dead_time,
             m.fan_loss,
+            m.ambient,
             fan.map_or(String::new(), |f| format!(" fan \"{f}\";"))
         )
     }
@@ -2508,6 +2509,17 @@ impl Machine {
         Self::thermal_state(&g, "set a heater")?;
         let i = g.thermal.heater(heater)?;
         g.thermal.set_target(i, target)?;
+        if target > 0.0 {
+            let dev = g.thermal.heaters[i].cfg.output.device;
+            let name = g.dname(dev);
+            let Inner { thermal, devs, .. } = &mut *g;
+            thermal
+                .rearm_one(i, devs)
+                .map_err(|e| MachineError::Device {
+                    device: name,
+                    source: e,
+                })?;
+        }
         if target == 0.0 {
             // Off now, not at the next report.
             let (dev, idx) = {

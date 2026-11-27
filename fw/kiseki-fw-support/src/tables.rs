@@ -327,6 +327,24 @@ pub fn resources(
             adc.len()
         ));
     }
+    // Every pin the firmware forces before init / in fault handlers must be
+    // on a port it handles (A, B, C, D, F on the G0B1): a build error,
+    // never a silently skipped pin.
+    for p in heaters
+        .iter()
+        .chain(fans.iter())
+        .map(|p| &p.sig.pin)
+        .chain(motors.iter().flat_map(|m| [&m.step.pin, &m.enable.pin]))
+    {
+        match port_pin(p) {
+            Some((0..=3 | 5, _)) => {}
+            _ => {
+                return Err(format!(
+                    "pin {p}: port not handled by the safe-level code (A, B, C, D, F)"
+                ));
+            }
+        }
+    }
     let n_heaters = heaters.len();
     let mut held = heaters;
     held.extend(fans);

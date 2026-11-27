@@ -400,6 +400,9 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     /// Bit `i`: input `i` configured ([`InputConfigEp`]); all clear at boot.
     inputs_configured: u32,
     thermal: ThermalCore,
+    /// `SupervisorLost` (bit 0) / `MotionStalled` (bit 1) raised since the
+    /// last `ClearFault`.
+    liveness_raised: u8,
 }
 
 /// Host-loss watchdog state.
@@ -457,6 +460,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             driver_job: None,
             inputs_configured: 0,
             thermal: ThermalCore::new(boot, cfg.tick_rate_hz),
+            liveness_raised: 0,
             host: HostWatch {
                 timeout: HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS),
                 last: boot,
@@ -1716,6 +1720,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Clear the latched fault (re-arm), returning it. Motion is already
     /// stopped while a fault is latched.
     pub fn clear_fault(&mut self) -> Option<Fault> {
+        self.liveness_raised = 0;
         self.fault.take()
     }
 
@@ -1896,17 +1901,30 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// interrupt watches its beat; `kiseki-fw-support::stall`). Every heater
     /// off and disarmed, `SupervisorLost` latched (once).
     pub fn supervisor_lost(&mut self) {
+        self.liveness_fault(FaultCode::SupervisorLost, 1);
+    }
+
+    /// Board code (supervisor task): the motion interrupt stalled; the
+    /// supervisor forced every pin safe. Every heater off and disarmed,
+    /// `MotionStalled` latched (once). When the motion tick resumes the
+    /// heaters stay off until the host clears the fault and re-arms them.
+    pub fn motion_stalled(&mut self) {
+        self.liveness_fault(FaultCode::MotionStalled, 2);
+    }
+
+    /// Heaters off; raise `code` once per latch (`bit` in
+    /// `liveness_raised`, cleared by `ClearFault`), whatever else is
+    /// latched: no queue flood from a per-tick caller.
+    fn liveness_fault(&mut self, code: FaultCode, bit: u8) {
         self.thermal.heaters_off(&mut self.hal);
-        if self
-            .fault
-            .is_some_and(|f| f.code == FaultCode::SupervisorLost)
-        {
+        if self.liveness_raised & bit != 0 {
             return;
         }
+        self.liveness_raised |= bit;
         let tick = self.hal.now();
         self.raise(Fault {
             source: FaultSource::System,
-            code: FaultCode::SupervisorLost,
+            code,
             severity: Severity::StopMotion,
             tick,
             detail: 0,

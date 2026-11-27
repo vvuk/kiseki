@@ -878,6 +878,15 @@ pub const MAX_WIRE_HEATERS: usize = 4;
 /// Raw value of an ADC channel without a valid conversion in a report
 /// period ([`ThermalReport::raw`]); never a valid sum.
 pub const RAW_INVALID: u16 = u16::MAX;
+/// Longest device runaway window (`RunawayRule::window_ms`), ms (device
+/// cap, also checked at config load). PROPOSED.
+pub const MAX_RUNAWAY_WINDOW_MS: u32 = 120_000;
+/// Longest stuck-reading rule (`HeaterConfig::stuck_reports`): 10 min of
+/// 250 ms reports; it may not be off (device cap, checked at config load).
+pub const MAX_STUCK_REPORTS: u16 = 2_400;
+/// Largest jump limit as a fraction of full scale: `max_jump <= full / 4`.
+pub const MAX_JUMP_DIVISOR: u32 = 4;
+
 /// Longest a heater command may hold: a `until` further out is cut to
 /// now + this (device-enforced). PROPOSED.
 pub const HEATER_MAX_HOLD_MS: u32 = 3_000;
@@ -1042,6 +1051,8 @@ pub struct ThermalReport {
     pub duty: [u16; MAX_WIRE_HEATERS],
     /// Bit `i`: fan `i` is forced on by its link.
     pub fans_forced: u8,
+    /// Bit `i`: heater `i` is armed (configured, no disarming event since).
+    pub armed: u8,
 }
 
 // ---------------------------------------------------------------- faults
@@ -1115,6 +1126,10 @@ pub enum FaultCode {
     /// Board code saw the thread-mode supervisor stall (no executor):
     /// every heater off, `StopMotion`.
     SupervisorLost,
+    /// The supervisor saw the motion interrupt stall (it forced every
+    /// heater, fan and driver pin safe): every heater off and disarmed,
+    /// `StopMotion`.
+    MotionStalled,
 }
 
 /// Fault severity, ordered from mildest.
@@ -1872,8 +1887,9 @@ mod tests {
             raw: [u16::MAX; MAX_WIRE_ADC],
             duty: [u16::MAX; MAX_WIRE_HEATERS],
             fans_forced: 255,
+            armed: 255,
         };
-        assert_eq!(encode(&mut buf, ThermalTopic::TOPIC_ID, 0, &r).unwrap(), 33);
+        assert_eq!(encode(&mut buf, ThermalTopic::TOPIC_ID, 0, &r).unwrap(), 34);
         let h = HeaterSet {
             heater: 255,
             duty: u16::MAX,

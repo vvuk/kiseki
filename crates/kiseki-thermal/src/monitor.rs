@@ -24,6 +24,15 @@
 
 use crate::model::ThermalModel;
 
+/// Ambient error the model-consistency rule tolerates, °C (configure
+/// `ambient` in the model for an enclosure warmer or colder than this).
+pub const AMBIENT_TOLERANCE: f64 = 15.0;
+/// Model divergence: a predicted rise of at least this, °C, ...
+pub const DIVERGENCE_MIN_RISE: f64 = 10.0;
+/// ... of which less than this fraction is measured, faults (from the
+/// error analysis in `tests/control.rs::divergence_error_analysis`).
+pub const DIVERGENCE_FRACTION: f64 = 0.2;
+
 /// Monitor numbers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MonitorParams {
@@ -71,7 +80,7 @@ impl MonitorParams {
             fall_grace: 5.0,
             fall_drop: 3.0,
             hold_window: 60.0,
-            hold_ratio: 1.2,
+            hold_ratio: 1.1,
         }
     }
     /// Defaults for a bed (slower).
@@ -87,7 +96,7 @@ impl MonitorParams {
             fall_grace: 15.0,
             fall_drop: 2.0,
             hold_window: 120.0,
-            hold_ratio: 1.2,
+            hold_ratio: 1.1,
         }
     }
 }
@@ -178,7 +187,9 @@ pub struct Monitor {
     low_since: Option<f64>,
     off_since: Option<f64>,
     off_min: Option<f64>,
-    model: Option<(f64, f64, f64)>,
+    /// Model divergence: (window start, measured at start, modelled
+    /// block, modelled sensor, modelled sensor at start).
+    model: Option<(f64, f64, f64, f64, f64)>,
     hard: Option<(f64, Option<f64>)>,
     hold: Option<(f64, f64, usize, f64)>,
     last_t: Option<f64>,
@@ -288,10 +299,13 @@ impl Monitor {
         } else {
             self.hard = None;
         }
-        // Model consistency at hold.
+        // Model consistency at hold. Robust to an ambient error of
+        // ±AMBIENT_TOLERANCE °C: the expected duty is a band, and the rule
+        // is off where that band is too wide (target close to ambient).
         if let Some(m) = model
             && target > 0.0
             && (temp - target).abs() <= 2.0
+            && target - (m.ambient + AMBIENT_TOLERANCE) >= 30.0
         {
             if self.hold.is_some_and(|h| (h.3 - fan).abs() > 0.05) {
                 // The fan changed: start the window over.
@@ -302,27 +316,50 @@ impl Monitor {
             *n += 1;
             if now - *t0 >= p.hold_window && *n > 0 {
                 let mean = *sum / *n as f64;
-                let expect = m.hold_duty(target, fan).max(1e-6);
-                let ratio = mean / expect;
+                let warm = ThermalModel {
+                    ambient: m.ambient + AMBIENT_TOLERANCE,
+                    ..*m
+                };
+                let cold = ThermalModel {
+                    ambient: m.ambient - AMBIENT_TOLERANCE,
+                    ..*m
+                };
+                let lo = warm.hold_duty(target, fan).max(1e-6);
+                let hi = cold.hold_duty(target, fan).max(1e-6);
                 self.hold = None;
-                if ratio > p.hold_ratio || ratio < 1.0 / p.hold_ratio {
-                    return Some(Alarm::ModelInconsistent { ratio });
+                if mean > hi * p.hold_ratio || mean < lo / p.hold_ratio {
+                    let expect = m.hold_duty(target, fan).max(1e-6);
+                    return Some(Alarm::ModelInconsistent {
+                        ratio: mean / expect,
+                    });
                 }
             }
         } else {
             self.hold = None;
         }
-        // Model divergence.
+        // Model divergence: the model (block + first-order sensor lag of
+        // `dead_time`) runs continuously on the applied duties; every
+        // window its predicted sensor change is compared with the measured
+        // one, then both modelled states are shifted onto the measurement
+        // (the block-sensor gap, i.e. the lag state, is kept).
         if let Some(m) = model {
+            let lag = m.dead_time.max(0.1);
             match self.model.as_mut() {
-                None => self.model = Some((now, temp, temp)),
-                Some((t0, start, pred)) => {
-                    *pred += dt * m.rate(*pred, duty, fan);
-                    if now - *t0 >= p.heating_window {
-                        let predicted = *pred - *start;
+                None => self.model = Some((now, temp, temp, temp, temp)),
+                Some((t0, start, block, sensor, sstart)) => {
+                    *block += dt * m.rate(*block, duty, fan);
+                    *sensor += (*block - *sensor) * (1.0 - (-dt / lag).exp());
+                    if now - *t0 >= p.heating_window.max(2.0 * lag) {
+                        let predicted = *sensor - *sstart;
                         let measured = temp - *start;
-                        self.model = Some((now, temp, temp));
-                        if (predicted >= 10.0 && measured < 0.5 * predicted)
+                        let shift = temp - *sensor;
+                        *block += shift;
+                        *sensor = temp;
+                        *t0 = now;
+                        *start = temp;
+                        *sstart = temp;
+                        if (predicted >= DIVERGENCE_MIN_RISE
+                            && measured < DIVERGENCE_FRACTION * predicted)
                             || measured - predicted >= p.stuck_rise + 0.5 * predicted.abs()
                         {
                             return Some(Alarm::ModelDivergence {
