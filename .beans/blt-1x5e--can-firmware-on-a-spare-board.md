@@ -3,8 +3,9 @@
 title: CAN firmware on a spare board
 status: todo
 type: task
+priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-26T02:39:01Z
+updated_at: 2026-11-27T20:39:23Z
 parent: blt-njl3
 ---
 
@@ -13,3 +14,7 @@ Firmware for one of the spare CAN boards using the CAN framing codec; identify, 
 - [ ] Pick board, add board definition file
 - [ ] Firmware CAN link
 - [ ] Cross-device pin toggle sync vs. the SKR board on the logic analyser
+
+
+
+Note (user, 2026-11-27): classic CAN at 1 Mbit/s only. The STM32G0 peripheral is named FDCAN but is to be run in classic mode; CAN FD stays a later option (ksk-e9zl).

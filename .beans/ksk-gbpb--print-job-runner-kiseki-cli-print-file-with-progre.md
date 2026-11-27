@@ -1,10 +1,11 @@
 ---
 # ksk-gbpb
 title: 'Print job runner: kiseki-cli print FILE with progress, pause, resume, cancel'
-status: in-progress
+status: completed
 type: feature
+priority: normal
 created_at: 2026-11-27T20:39:21Z
-updated_at: 2026-11-27T20:39:21Z
+updated_at: 2026-11-27T21:12:14Z
 parent: ksk-ppoi
 ---
 
