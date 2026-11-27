@@ -540,7 +540,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         kiseki_proto::Identity {
             protocol_version: PROTOCOL_VERSION,
             schema_hash: SCHEMA_HASH,
-            board_hash: self.cfg.board_hash,
+            build_hash: self.cfg.board_hash,
             device_id: self.hal.device_id(),
             firmware: self.hal.firmware_version(),
         }

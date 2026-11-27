@@ -15,7 +15,7 @@ fn identity() -> Identity {
     Identity {
         protocol_version: 12,
         schema_hash: 0x0102_0304_0506_0708,
-        board_hash: 0,
+        build_hash: 0,
         device_id: DeviceId::new("q0eysk1s87ex").unwrap(),
         firmware: FirmwareVersion::new("0.1.0").unwrap(),
     }
@@ -55,7 +55,7 @@ const REPLY: &[u8] = &[
     0x00, 0x01, 0x2a, // header: key 0x01, seq 0x2a
     0x0c, // protocol_version 12
     0x88, 0x8e, 0x98, 0xa8, 0xc0, 0xe0, 0x80, 0x81, 0x01, // schema_hash varint
-    0x00, // board_hash 0
+    0x00, // build_hash 0
     0x0c, b'q', b'0', b'e', b'y', b's', b'k', b'1', b's', b'8', b'7', b'e', b'x', // device id
     0x05, b'0', b'.', b'1', b'.', b'0', // firmware
 ];
@@ -180,7 +180,25 @@ fn frozen_can_discovery_subset() {
     let f = Msg::Probed { key, node: Some(3) }.to_frame();
     assert_eq!((f.id, f.bytes()), (0x703, &[0x85, 0, 1, 2, 3, 4, 5, 6][..]));
     let f = Msg::Probed { key, node: None }.to_frame();
-    assert_eq!(f.id, 0x740);
+    assert_eq!((f.id, f.bytes()), (0x740, &[0x85, 0, 1, 2, 3, 4, 5, 6][..]));
+    let f = Msg::Probed {
+        key,
+        node: Some(63),
+    }
+    .to_frame();
+    assert_eq!((f.id, f.bytes()), (0x73f, &[0x85, 0, 1, 2, 3, 4, 5, 6][..]));
+    for (scope, b1) in [(Scope::Unassigned, 0x02), (Scope::Assigned, 0x82)] {
+        let f = Msg::Query {
+            scope,
+            k: 2,
+            prefix: 0x3a00_0000_0000,
+        }
+        .to_frame();
+        assert_eq!(
+            (f.id, f.bytes()),
+            (0x7e0, &[0x02, b1, 0x3a, 0, 0, 0, 0, 0][..])
+        );
+    }
     let f = Msg::ReadId { key }.to_frame();
     assert_eq!((f.id, f.bytes()), (0x7e0, &[0x07, 0, 1, 2, 3, 4, 5, 6][..]));
     // The reply: key ++ identify datagram (seq 0), fragmented from counter

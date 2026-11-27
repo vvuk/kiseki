@@ -527,8 +527,8 @@ impl DiscoveryNode {
 
     /// Handle one frame (any id; only discovery commands act).
     /// `host_alive`: a host was heard on this node within the device's
-    /// host-loss window (with the host-loss timeout off: since the node was
-    /// assigned) — such a device refuses an unforced reset.
+    /// host-loss window (with the host-loss timeout off: since a host first
+    /// spoke after boot) — such a device refuses an unforced reset.
     pub fn on_frame(&mut self, f: &CanFrame, host_alive: bool) -> NodeEvent {
         let mut ev = NodeEvent::default();
         let Some(m) = (f.id == COMMAND_ID).then(|| Msg::from_frame(f)).flatten() else {

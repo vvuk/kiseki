@@ -60,7 +60,7 @@ pub enum MachineError {
     /// The firmware was built from another board definition.
     #[error(
         "device `{device}` runs firmware built for another board definition: device board hash {got:#018x}, \
-         `{board}` from {file} hashes to {expected:#018x}; rebuild the firmware from that board file and flash it"
+         `{board}` from {file} with its link hashes to {expected:#018x}; check the link choice (the config's `link`, the firmware's `KISEKI_LINK`), rebuild the firmware from that board file for that link and flash it"
     )]
     BoardMismatch {
         /// Device name.

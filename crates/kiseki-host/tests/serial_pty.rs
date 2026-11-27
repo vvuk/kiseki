@@ -110,7 +110,7 @@ fn stale_replies_from_an_earlier_session_are_ignored() {
         let stale = Identity {
             protocol_version: 0,
             schema_hash: 1,
-            board_hash: 0,
+            build_hash: 0,
             device_id: DeviceId::new("stale").unwrap(),
             firmware: FirmwareVersion::default(),
         };

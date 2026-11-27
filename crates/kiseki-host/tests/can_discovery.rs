@@ -210,8 +210,8 @@ fn thirty_devices_adversarial_keys_with_loss() {
     // Heavy, uniform loss (far beyond RX overflow): repeats and more
     // rounds on.
     let lossy = DiscoveryOptions {
-        tries: 4,
-        confirm: 1,
+        tries: 6,
+        confirm: 2,
         rounds: 8,
         ..DiscoveryOptions::default()
     };
@@ -613,4 +613,39 @@ fn timeouts_follow_the_bit_rate() {
     let slow = DiscoveryOptions::for_bitrate(125_000, Duration::from_millis(1));
     assert!(slow.first_reply > fast.first_reply && slow.quiet > fast.quiet);
     assert!(fast.quiet >= Duration::from_millis(1));
+}
+
+/// Default options, one lost search reply of one of two siblings: the
+/// second walk finds the device and says so (no silent miss), in both the
+/// passive scan and bring-up.
+#[test]
+fn one_lost_search_reply_is_not_a_silent_miss() {
+    for passive_mode in [true, false] {
+        let (clock, bus) = world();
+        let a = dev(&clock, &bus, "a", b"1", Some(0x1100_0000_0000));
+        let b = dev(&clock, &bus, "b", b"2", Some(0x1200_0000_0000));
+        // The first k=1 answer of device b (nibble 2 on 0x7D2) is lost.
+        let mut lost = false;
+        // Endpoints 0, 1: the devices; the host's are later ones.
+        bus.set_fault(Some(Box::new(move |f, from, to| {
+            if from == 1 && to >= 2 && f.id == 0x7d2 && f.data[1] & 0x0f == 1 && !lost {
+                lost = true;
+                return false;
+            }
+            true
+        })));
+        let s = if passive_mode {
+            passive(&clock, &bus)
+        } else {
+            up(&clock, &bus).0
+        };
+        assert_eq!(ids(&s), ["a", "b"], "{:?}", s.warnings);
+        assert!(
+            s.warnings.iter().any(|w| w.contains("missed")),
+            "{:?}",
+            s.warnings
+        );
+        a.stop().unwrap();
+        b.stop().unwrap();
+    }
 }

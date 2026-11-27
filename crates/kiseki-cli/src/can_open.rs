@@ -10,6 +10,8 @@
 //!   one device.
 //! * `--force-can-reset`: reset node ids even if another host's traffic is
 //!   seen (the guard refuses otherwise).
+//! * `--bitrate N`: the bus bit rate (default 1 Mbit/s; the interface's
+//!   own rate is set with `ip link`), for discovery timeouts.
 //! * `--can-fixed-ids` (debug/simulator only): skip discovery and use the
 //!   fixed node-0 pair 0x100/0x101, e.g. against `kiseki-sim --can IF
 //!   --tx-id 0x101 --rx-id 0x100`. Real firmware boots without a node id
@@ -24,6 +26,8 @@ pub struct CanFlags {
     pub force: bool,
     /// `--can-fixed-ids`.
     pub fixed: bool,
+    /// `--bitrate N` (bus bit rate for discovery timeouts; default 1 Mbit/s).
+    pub bitrate: Option<u32>,
 }
 
 #[cfg_attr(not(feature = "socketcan"), allow(dead_code))]
@@ -33,6 +37,11 @@ impl CanFlags {
         Self {
             force: args.iter().any(|a| a == "--force-can-reset"),
             fixed: args.iter().any(|a| a == "--can-fixed-ids"),
+            bitrate: args
+                .iter()
+                .position(|a| a == "--bitrate")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|v| v.parse().ok()),
         }
     }
 }
@@ -68,7 +77,7 @@ mod imp {
                     &kiseki_time::Clock::real(),
                     &DiscoveryOptions {
                         progress: Some(crate::devices_cmd::progress),
-                        ..DiscoveryOptions::default()
+                        ..crate::devices_cmd::options_for(f.bitrate)
                     },
                     f.force,
                     |n| {

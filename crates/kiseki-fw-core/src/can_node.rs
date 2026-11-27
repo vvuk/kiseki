@@ -174,7 +174,7 @@ mod tests {
         let id = kiseki_proto::Identity {
             protocol_version: 1,
             schema_hash: 2,
-            board_hash: 3,
+            build_hash: 3,
             device_id: kiseki_proto::DeviceId::new("x").unwrap(),
             firmware: kiseki_proto::FirmwareVersion::default(),
         };

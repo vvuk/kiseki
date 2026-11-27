@@ -265,9 +265,10 @@ pub struct Identity {
     pub protocol_version: u16,
     /// [`crate::SCHEMA_HASH`] the firmware was built with.
     pub schema_hash: u64,
-    /// Hash of the resolved board definition the firmware was built from;
-    /// 0 for a simulated device without a board.
-    pub board_hash: u64,
+    /// Device build hash: board hash plus the exact link name the firmware
+    /// was built for (`kiseki_board` `build_hash`); what "needs reflash"
+    /// depends on. 0 for a simulated device without a board.
+    pub build_hash: u64,
     /// Device id.
     pub device_id: DeviceId,
     /// Firmware version (the firmware crate's version).
@@ -291,14 +292,14 @@ pub fn decode_identity_ext(body: &[u8]) -> Result<(Identity, &[u8]), crate::Code
     }
     let (protocol_version, b) = take(body)?;
     let (schema_hash, b) = take(b)?;
-    let (board_hash, b) = take(b)?;
+    let (build_hash, b) = take(b)?;
     let (device_id, b) = take(b)?;
     let (firmware, b) = take(b)?;
     Ok((
         Identity {
             protocol_version,
             schema_hash,
-            board_hash,
+            build_hash,
             device_id,
             firmware,
         },
@@ -421,7 +422,7 @@ mod tests {
         let id = Identity {
             protocol_version: 12,
             schema_hash: 0x1234,
-            board_hash: 7,
+            build_hash: 7,
             device_id: DeviceId::new("dev").unwrap(),
             firmware: FirmwareVersion::new("0.1.0").unwrap(),
         };

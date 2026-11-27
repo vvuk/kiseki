@@ -51,8 +51,10 @@ pub struct DiscoveryOptions {
     /// what the repeats bring (an answer of one of several devices may be
     /// lost while the others arrive, which no retry would notice).
     pub confirm: u32,
-    /// Most search rounds. A further round runs only when the last one
-    /// saw a loss indicator (a known prefix that stayed silent).
+    /// Most search walks (at least 2 run: a lost answer of one of several
+    /// siblings leaves no other trace). A third or later walk runs only
+    /// when the last one saw a loss indicator (a known prefix that stayed
+    /// silent) or still found devices.
     pub rounds: u32,
     /// Reset: listen this long first (courtesy check for another host's
     /// traffic; the real guard is device-side: busy answers).
@@ -379,12 +381,22 @@ where
             let keys = self.search(scope)?;
             let new: Vec<u64> = keys.into_iter().filter(|k| !seen.contains(k)).collect();
             seen.extend(new.iter().copied());
-            if !new.is_empty() {
+            let found = !new.is_empty();
+            if r > 0 && found {
+                self.warnings.push(format!(
+                    "search walk {} found {} device(s) the earlier walk missed (a lost answer)",
+                    r + 1,
+                    new.len()
+                ));
+            }
+            if found {
                 on_round(self, new)?;
             }
-            // CAN acknowledges and retransmits; only a loss indicator
-            // (a known prefix that stayed silent) warrants another walk.
-            if !self.loss {
+            // Always a second walk: one lost answer of a device whose
+            // siblings answered leaves no loss indicator. A further walk
+            // runs only after a loss indicator (a known prefix that stayed
+            // silent) or when the last walk still found devices.
+            if r > 0 && !self.loss && !found {
                 return Ok(());
             }
             if r + 1 == rounds {
@@ -510,6 +522,7 @@ where
                 .push(format!("bus in use ({what}); reset forced"));
         }
         let start = self.clock.now();
+        let mut last_note: Option<Instant> = None;
         let mut tries = 0;
         loop {
             self.send(Msg::Reset { force })?;
@@ -520,15 +533,17 @@ where
                 let waited = self.clock.elapsed(start);
                 if waited >= self.opts.busy_wait {
                     return Err(HostError::BusInUse(format!(
-                        "devices on the CAN bus refuse the reset: their host is alive (heard within their host-loss timeout); waited {} ms. Stop the other host, or force the reset",
+                        "devices on the CAN bus refuse the reset: their host is alive (heard within their host-loss timeout); waited {} ms. Stop the other host, or force the reset; a device whose host-loss timeout is off refuses until forced (--force / --force-can-reset)",
                         waited.as_millis()
                     )));
                 }
-                self.progress(&format!(
-                    "devices report a live host; waiting for their host-loss timeout ({} of at most {} s)",
-                    waited.as_secs(),
-                    self.opts.busy_wait.as_secs()
-                ));
+                if last_note.is_none_or(|t| self.clock.elapsed(t) >= Duration::from_millis(950)) {
+                    last_note = Some(self.clock.now());
+                    self.progress(&format!(
+                        "devices report a live host; waiting for their host-loss timeout, at most {:.0} s more",
+                        (self.opts.busy_wait - waited).as_secs_f64().ceil()
+                    ));
+                }
                 self.clock.sleep(self.opts.busy_retry);
                 continue;
             }

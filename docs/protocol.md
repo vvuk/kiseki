@@ -81,7 +81,7 @@ Source of truth is the code; this doc explains it and records why.
   `kiseki/pin/toggle`, `kiseki/group/join`, `kiseki/group/alive`,
   `kiseki/group/stopped` and `kiseki/driver/info` (code had
   `kiseki/motor/configured`)). Schema hash of version 12:
-  `0x32966021a85d0a0a` since the stable identify (2026-11-26: `kiseki/identify`
+  `0xfe805e1e10418d60` since the stable identify (2026-11-26: `kiseki/identify`
   -> `Identity`, new `kiseki/describe` -> `DeviceInfo`); before that
   `0x373e167c31032d4f` since `kiseki/input/cfg` (2026-11-27; by user
   decision wire changes do not bump `PROTOCOL_VERSION` until a test version
@@ -129,9 +129,9 @@ exactly (`kiseki_proto::identity`; golden bytes pinned in
 6. **Identify request**: key `0x01` (`kiseki/identify`), empty body.
 7. **Identify reply**: key `0x01`, body `Identity`, the *core* fields in
    this order and postcard encoding: `protocol_version: u16` (varint),
-   `schema_hash: u64` (varint), `board_hash: u64` (varint), `device_id: str`
+   `schema_hash: u64` (varint), `build_hash: u64` (varint), `device_id: str`
    (length byte + <= 20 bytes), `firmware: str` (length byte + <= 12 bytes).
-   `board_hash` carries the device **build hash** (board hash + exact link
+   `build_hash` is the device **build hash** (board hash + exact link
    name, `kiseki_board` `build_hash`): what "needs reflash" depends on, so
    it is in the frozen core; bring-up compares it with the config's.
 
@@ -182,7 +182,7 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 
 | path | request | response |
 |---|---|---|
-| `kiseki/identify` (`0x01`, stable) | `()` | `Identity { protocol_version, schema_hash, board_hash, device_id, firmware }` |
+| `kiseki/identify` (`0x01`, stable) | `()` | `Identity { protocol_version, schema_hash, build_hash, device_id, firmware }` |
 | `kiseki/describe` (`0x15`) | `()` | `DeviceInfo { schema_hash, protocol_version, board_hash, link, caps }` |
 | `kiseki/clock` | `()` | `ClockSample { tick }` |
 | `kiseki/pin/toggle` | `ScheduleToggle { pin, tick }` | `Result<(), PinError>` |
@@ -214,8 +214,9 @@ relayed stop) and `kiseki/group/alive` (`GroupRef`, the relayed keepalive).
 Topics are used so the relay is fire-and-forget; an undecodable topic body
 only counts in `bad_messages`. Semantics: [triggered-stops.md](triggered-stops.md).
 
-`DeviceInfo::board_hash` is the hash of the resolved board definition the
-image was built from (`kiseki_board::Board::hash`, 0 for the simulator);
+`DeviceInfo::board_hash` (the same value as `Identity::build_hash`) is the
+device build hash the image was built from: board hash plus the exact link
+name (`kiseki_board` `build_hash`; 0 for a simulator without a board);
 `DeviceInfo::link` is the `LinkKind` (`Usb`, `Can`, `Uart`, `Virtual`) the
 image was built for. `kiseki-machine` compares both with the printer
 config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
@@ -614,8 +615,8 @@ assigned**; machine bring-up fails naming it. A probe puts the node id in
 the identifier, so two holders of one key with different nodes are seen
 (and reported) instead of colliding.
 
-**Passive scan** (`passive_scan`, `kiseki-cli devices --can IF`): one tree
-walk with scope *all*, then per key `PROBE` and `READ_ID` (no twin check:
+**Passive scan** (`passive_scan`, `kiseki-cli devices --can IF [--bitrate
+N]`): two tree walks with scope *all*, then per key `PROBE` and `READ_ID` (no twin check:
 clones merge harmlessly here). It never sends on node ids, never resets
 or assigns, and is not host traffic: a running host is undisturbed and a
 dead host's devices still time out (tested with scans every 400 ms).
@@ -644,13 +645,20 @@ Warns when two keys report the same node id.
 **Loss.** CAN acknowledges and retransmits every frame; what remains is
 receive overflow. Every search query except the root asks for a prefix
 known to exist, so no answer is a loss indicator: the query is retried
-(`tries`, 3) and another tree walk runs only after such a round (`rounds`,
-3). `confirm` (default 0) re-sends answered queries to catch a lost
-sibling answer, for buses with real loss. Probe, twin, assign and
+(`tries`, 3). A lost answer of one of several siblings leaves no such
+indicator, so every search (passive scan and bring-up) always makes a
+**second tree walk** (about 20 ms for a few devices) and warns when it
+finds devices the first missed; a third or later walk runs only after a
+loss indicator or while walks still find devices (`rounds`, at most 3).
+At bring-up this second walk is the automatic re-search before a
+configured device is reported absent. `confirm` (default 0) re-sends
+answered queries, for buses with real loss. Probe, twin, assign and
 `READ_ID` are retried the same way; a `READ_ID` reply is accepted only
 with the asked key in its first bytes (a late reply of another device is
 ignored). Tested with 30 devices and 30 % loss of every discovery answer
-(with `confirm 1`, 8 rounds) and with lost `RESET` commands.
+(with `confirm 2`, `tries 6`, 8 rounds), with a single lost search answer
+under default options (found by the second walk, with a warning), and
+with lost `RESET` commands.
 
 **Timing** (`DiscoveryOptions::for_bitrate(bitrate, device latency)`;
 frame = 135 bits; device latency 1 ms, a firmware duty): first answer
@@ -661,13 +669,14 @@ time, `can_discovery.rs` `timing_report`):
 
 | devices | 1 Mbit/s passive | 1 Mbit/s bring-up | 250 kbit/s passive | 250 kbit/s bring-up |
 |---|---|---|---|---|
-| 1 | 20 ms | 96 ms | 42 ms | 149 ms |
-| 4 | 77 ms | 193 ms | 159 ms | 348 ms |
-| 30 | 533 ms | 1.0 s | 1.1 s | 2.0 s |
-| 64 | 1.1 s | 2.0 s | 2.3 s | 4.2 s |
+| 1 | 39 ms | 101 ms | 80 ms | 162 ms |
+| 4 | 146 ms | 198 ms | 301 ms | 361 ms |
+| 30 | 1.0 s | 1.0 s | 2.1 s | 2.0 s |
+| 64 | 2.1 s | 2.1 s | 4.4 s | 4.2 s |
 
 Bring-up includes the 50 ms courtesy listen; most of the rest is the
-8-round twin check per key.
+8-round twin check per key; the passive scan's second walk doubles its
+search time (every device answers both walks).
 
 **Worked example** (bring-up). Devices A (key `3a0000000001`) and B
 (`3a7000000000`), no other host:

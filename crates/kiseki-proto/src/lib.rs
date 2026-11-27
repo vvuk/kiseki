@@ -131,8 +131,10 @@ pub struct DeviceInfo {
     pub schema_hash: u64,
     /// [`PROTOCOL_VERSION`] the firmware was built with.
     pub protocol_version: u16,
-    /// Hash of the resolved board definition the firmware was built from
-    /// (`kiseki_board::Board::hash`); 0 for a simulated device.
+    /// Device build hash the firmware was built with (board hash plus the
+    /// exact link name, `kiseki_board` `build_hash`); the same value as
+    /// [`Identity::build_hash`]. The field keeps its name here (this
+    /// message is not frozen).
     pub board_hash: u64,
     /// Link the firmware was built for.
     pub link: LinkKind,
@@ -1488,7 +1490,7 @@ mod tests {
         let id = Identity {
             protocol_version: u16::MAX,
             schema_hash: u64::MAX,
-            board_hash: u64::MAX,
+            build_hash: u64::MAX,
             device_id: DeviceId::new("a".repeat(DEVICE_ID_MAX).as_str()).unwrap(),
             firmware: FirmwareVersion::new("9".repeat(FIRMWARE_MAX).as_str()).unwrap(),
         };

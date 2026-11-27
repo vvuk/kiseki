@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! kiseki-cli devices [--by-id-dir DIR] [--usb-details]
-//!                    [--can IFNAME]... [--reset [--force]] [--sim-bus N [--sim-busy]]
+//!                    [--can IFNAME]... [--bitrate N] [--reset [--force]] [--sim-bus N [--sim-busy]]
 //! ```
 //! * USB: every `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`,
 //!   listed by name (the id is in the name; no port is opened). With
@@ -43,9 +43,9 @@ pub fn describe(id: &Identity) -> String {
         )
     };
     format!(
-        "id {}  board hash {:016x}  firmware {}  {compat}",
+        "id {}  build hash {:016x}  firmware {}  {compat}",
         id.device_id,
-        id.board_hash,
+        id.build_hash,
         if id.firmware.as_str().is_empty() {
             "?"
         } else {
@@ -112,6 +112,14 @@ fn usb(dir: &Path, details: bool) -> String {
     out
 }
 
+/// Discovery options for a bus at `bitrate` (default 1 Mbit/s).
+pub fn options_for(bitrate: Option<u32>) -> DiscoveryOptions {
+    DiscoveryOptions::for_bitrate(
+        bitrate.unwrap_or(kiseki_host::can_discovery::DEFAULT_BITRATE),
+        kiseki_host::can_discovery::DEVICE_LATENCY,
+    )
+}
+
 /// Progress output while waiting (stderr).
 pub fn progress(m: &str) {
     eprintln!("{m}");
@@ -153,7 +161,7 @@ pub fn sim_bus(o: SimBus) -> Result<String, Box<dyn std::error::Error>> {
     };
     let opts = DiscoveryOptions {
         progress: Some(progress),
-        ..DiscoveryOptions::default()
+        ..options_for(None)
     };
     let half = n.div_ceil(2);
     let mut sims: Vec<kiseki_sim::SimHandle> = (1..=half).map(spawn).collect();
@@ -226,12 +234,17 @@ pub fn sim_bus(o: SimBus) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 #[cfg(feature = "socketcan")]
-fn can(iface: &str, do_reset: bool, force: bool) -> Result<String, Box<dyn std::error::Error>> {
+fn can(
+    iface: &str,
+    do_reset: bool,
+    force: bool,
+    bitrate: Option<u32>,
+) -> Result<String, Box<dyn std::error::Error>> {
     use kiseki_link::socketcan_io::SocketCanIo;
     let clock = kiseki_time::Clock::real();
     let opts = DiscoveryOptions {
         progress: Some(progress),
-        ..DiscoveryOptions::default()
+        ..options_for(bitrate)
     };
     let mut out = String::new();
     let mut io = SocketCanIo::open_discovery(iface)?;
@@ -247,7 +260,12 @@ fn can(iface: &str, do_reset: bool, force: bool) -> Result<String, Box<dyn std::
 }
 
 #[cfg(not(feature = "socketcan"))]
-fn can(_iface: &str, _reset: bool, _force: bool) -> Result<String, Box<dyn std::error::Error>> {
+fn can(
+    _iface: &str,
+    _reset: bool,
+    _force: bool,
+    _bitrate: Option<u32>,
+) -> Result<String, Box<dyn std::error::Error>> {
     Err("--can needs the socketcan feature (cargo build -p kiseki-cli --features socketcan)".into())
 }
 
@@ -260,6 +278,7 @@ pub fn main(args: &[String]) -> Res {
     let mut do_reset = false;
     let mut force = false;
     let mut sim_busy = false;
+    let mut bitrate = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -268,6 +287,7 @@ pub fn main(args: &[String]) -> Res {
             "--can" => cans.push(it.next().ok_or("--can IFNAME")?.clone()),
             "--reset" => do_reset = true,
             "--force" => force = true,
+            "--bitrate" => bitrate = Some(it.next().ok_or("--bitrate N")?.parse::<u32>()?),
             "--sim-bus" => sim = Some(it.next().ok_or("--sim-bus N")?.parse::<usize>()?),
             "--sim-busy" => sim_busy = true,
             o => return Err(format!("devices: unknown argument `{o}`").into()),
@@ -280,7 +300,7 @@ pub fn main(args: &[String]) -> Res {
         print!("{}", usb(Path::new(&dir), details));
     }
     for c in cans {
-        print!("{}", can(&c, do_reset, force)?);
+        print!("{}", can(&c, do_reset, force, bitrate)?);
     }
     if let Some(n) = sim {
         print!(
@@ -356,7 +376,7 @@ mod tests {
         let id = Identity {
             protocol_version: PROTOCOL_VERSION,
             schema_hash: SCHEMA_HASH ^ 1,
-            board_hash: 5,
+            build_hash: 5,
             device_id: kiseki_proto::DeviceId::new("old").unwrap(),
             firmware: kiseki_proto::FirmwareVersion::new("0.0.1").unwrap(),
         };

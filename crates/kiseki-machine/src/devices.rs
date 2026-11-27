@@ -269,6 +269,15 @@ where
 mod tests {
     use super::*;
 
+    /// Frozen: the firmware's USB serial string is the device id, so udev
+    /// names the port `usb-Kiseki_Kiseki_device_<id>-if00`.
+    #[test]
+    fn frozen_usb_name_rule() {
+        let name = format!("{USB_NAME_PREFIX}q0eysk1s87ex{USB_NAME_SUFFIX}");
+        assert_eq!(name, "usb-Kiseki_Kiseki_device_q0eysk1s87ex-if00");
+        assert_eq!(usb_id_of(&name), Some("q0eysk1s87ex"));
+    }
+
     #[test]
     fn usb_names() {
         assert_eq!(

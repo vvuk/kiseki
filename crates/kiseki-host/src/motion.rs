@@ -759,7 +759,7 @@ mod tests {
             let id = Identity {
                 protocol_version: PROTOCOL_VERSION,
                 schema_hash: SCHEMA_HASH,
-                board_hash: 0,
+                build_hash: 0,
                 device_id: DeviceId::new("t").unwrap(),
                 firmware: FirmwareVersion::default(),
             };

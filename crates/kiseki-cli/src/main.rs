@@ -783,6 +783,13 @@ fn parse_home(args: &[String]) -> Result<HomeOpts, String> {
             "--sensor-id" => o.sensor_id = Some(val(&mut it, a)?),
             "--force-can-reset" => o.can.force = true,
             "--can-fixed-ids" => o.can.fixed = true,
+            "--bitrate" => {
+                o.can.bitrate = Some(
+                    val(&mut it, a)?
+                        .parse()
+                        .map_err(|_| "--bitrate: bit/s".to_string())?,
+                )
+            }
             "--motor-serial" => o.motor_serial = Some(val(&mut it, a)?),
             "--motors" => {
                 o.motors = val(&mut it, a)?
@@ -1097,6 +1104,9 @@ fn real_main() -> Res {
             "--can" => can = it.next(),
             "--id" => can_id = Some(it.next().ok_or("--id DEVICE-ID")?),
             "--force-can-reset" | "--can-fixed-ids" => {}
+            "--bitrate" => {
+                it.next().ok_or("--bitrate N")?;
+            }
             "--serial" => serial = Some(it.next().ok_or("--serial PATH")?),
             "--schema-dir" => schema_dir = it.next().ok_or("--schema-dir DIR")?,
             _ => cmd.push(a),
