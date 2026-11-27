@@ -149,7 +149,7 @@ impl DriverJob {
 
 #[derive(Debug, Clone, Copy)]
 struct PendingDriver {
-    hdr: VarHeader,
+    hdr: Header,
     job: DriverJob,
     taken: bool,
 }
@@ -350,6 +350,19 @@ struct HostWatch {
     silent: u64,
     /// Already acted on this silence.
     expired: bool,
+    /// `timeout` in device ticks (`None`: off), computed when the timeout
+    /// is set so the per-tick check has no 64-bit multiply or divide.
+    limit_ticks: Option<u64>,
+}
+
+/// Host-loss timeout in device ticks (`None`: off).
+fn host_limit_ticks(t: HostTimeout, tick_rate_hz: u32) -> Option<u64> {
+    match t {
+        HostTimeout::Millis(ms) => {
+            Some(u64::from(ms).saturating_mul(u64::from(tick_rate_hz)) / 1000)
+        }
+        HostTimeout::Off => None,
+    }
 }
 
 impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> {
@@ -385,6 +398,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 last: boot,
                 silent: 0,
                 expired: false,
+                limit_ticks: host_limit_ticks(
+                    HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS),
+                    cfg.tick_rate_hz,
+                ),
             },
         }
     }
@@ -429,7 +446,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             {
                 return Err(HostTimeoutError::OutOfRange);
             }
-            Some(t) => self.host.timeout = t,
+            Some(t) => {
+                self.host.timeout = t;
+                self.host.limit_ticks = host_limit_ticks(t, self.cfg.tick_rate_hz);
+            }
             None => {}
         }
         Ok(self.host.timeout)
@@ -441,14 +461,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         let d = u64::from(tick_diff(now, self.host.last).max(0) as u32);
         self.host.last = now;
         self.host.silent = self.host.silent.saturating_add(d);
-        let HostTimeout::Millis(ms) = self.host.timeout else {
+        let Some(limit) = self.host.limit_ticks else {
             return;
         };
-        if self.host.expired {
-            return;
-        }
-        let limit = u64::from(ms).saturating_mul(u64::from(self.cfg.tick_rate_hz)) / 1000;
-        if self.host.silent < limit {
+        if self.host.expired || self.host.silent < limit {
             return;
         }
         self.host.expired = true;
@@ -464,7 +480,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 code: FaultCode::HostLost,
                 severity: Severity::Shutdown,
                 tick: now,
-                detail: ms,
+                detail: match self.host.timeout {
+                    HostTimeout::Millis(ms) => ms,
+                    HostTimeout::Off => 0,
+                },
             });
         }
     }
@@ -542,7 +561,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         };
         let k = &hdr.key;
         let mut known = true;
-        if key_matches(k, Identify::REQ_KEY) {
+        if key_matches(k, Identify::REQ_ID) {
             let info = DeviceInfo {
                 schema_hash: SCHEMA_HASH,
                 protocol_version: PROTOCOL_VERSION,
@@ -550,29 +569,29 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 link: self.cfg.link,
                 caps: self.capabilities(),
             };
-            self.reply(out, &hdr, Identify::RESP_KEY, &info);
-        } else if key_matches(k, GetClock::REQ_KEY) {
+            self.reply(out, &hdr, Identify::RESP_ID, &info);
+        } else if key_matches(k, GetClock::REQ_ID) {
             let s = ClockSample {
                 tick: self.hal.now(),
             };
-            self.reply(out, &hdr, GetClock::RESP_KEY, &s);
-        } else if key_matches(k, ScheduleToggleEp::REQ_KEY) {
+            self.reply(out, &hdr, GetClock::RESP_ID, &s);
+        } else if key_matches(k, ScheduleToggleEp::REQ_ID) {
             match decode::<ScheduleToggle>(body) {
                 Ok(r) => {
                     let res = self.schedule_toggle(r);
-                    self.reply(out, &hdr, ScheduleToggleEp::RESP_KEY, &res);
+                    self.reply(out, &hdr, ScheduleToggleEp::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, ConfigureSensor::REQ_KEY) {
+        } else if key_matches(k, ConfigureSensor::REQ_ID) {
             match decode::<SensorConfig>(body) {
                 Ok(r) => {
                     let res = self.configure_sensor(r);
-                    self.reply(out, &hdr, ConfigureSensor::RESP_KEY, &res);
+                    self.reply(out, &hdr, ConfigureSensor::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, StartStream::REQ_KEY) {
+        } else if key_matches(k, StartStream::REQ_ID) {
             match decode::<StreamStart>(body) {
                 Ok(r) => {
                     let req = SegReq {
@@ -583,16 +602,16 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                         segment: r.segment,
                     };
                     let res = self.enqueue(req);
-                    self.reply(out, &hdr, StartStream::RESP_KEY, &res);
+                    self.reply(out, &hdr, StartStream::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, Enqueue::REQ_KEY) || key_matches(k, EnqueueEnd::REQ_KEY) {
-            let end = key_matches(k, EnqueueEnd::REQ_KEY);
+        } else if key_matches(k, Enqueue::REQ_ID) || key_matches(k, EnqueueEnd::REQ_ID) {
+            let end = key_matches(k, EnqueueEnd::REQ_ID);
             let resp = if end {
-                EnqueueEnd::RESP_KEY
+                EnqueueEnd::RESP_ID
             } else {
-                Enqueue::RESP_KEY
+                Enqueue::RESP_ID
             };
             match decode::<EnqueueSegment>(body) {
                 Ok(r) => {
@@ -608,28 +627,28 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, Position::REQ_KEY) {
+        } else if key_matches(k, Position::REQ_ID) {
             match decode::<GetPosition>(body) {
                 Ok(r) => {
                     let res = self.position(r.motor);
-                    self.reply(out, &hdr, Position::RESP_KEY, &res);
+                    self.reply(out, &hdr, Position::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, HaltEp::REQ_KEY) {
+        } else if key_matches(k, HaltEp::REQ_ID) {
             self.halt();
             let ack = HaltAck {
                 tick: self.hal.now(),
             };
-            self.reply(out, &hdr, HaltEp::RESP_KEY, &ack);
-        } else if key_matches(k, ClearFaultEp::REQ_KEY) {
+            self.reply(out, &hdr, HaltEp::RESP_ID, &ack);
+        } else if key_matches(k, ClearFaultEp::REQ_ID) {
             let cleared = self.clear_fault();
             let ack = ClearFaultAck {
                 tick: self.hal.now(),
                 cleared,
             };
-            self.reply(out, &hdr, ClearFaultEp::RESP_KEY, &ack);
-        } else if key_matches(k, GroupStopTopic::TOPIC_KEY) {
+            self.reply(out, &hdr, ClearFaultEp::RESP_ID, &ack);
+        } else if key_matches(k, GroupStopTopic::TOPIC_ID) {
             // Topics have no reply; a bad body only counts.
             match decode::<GroupRef>(body) {
                 Ok(r) => {
@@ -638,36 +657,36 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
                 Err(_) => self.count_bad(),
             }
-        } else if key_matches(k, GroupAliveTopic::TOPIC_KEY) {
+        } else if key_matches(k, GroupAliveTopic::TOPIC_ID) {
             match decode::<GroupRef>(body) {
                 Ok(r) => self.group_alive(r),
                 Err(_) => self.count_bad(),
             }
-        } else if key_matches(k, GroupJoinEp::REQ_KEY) {
+        } else if key_matches(k, GroupJoinEp::REQ_ID) {
             match decode::<GroupJoin>(body) {
                 Ok(r) => {
                     let res = self.group_join(r);
-                    self.reply(out, &hdr, GroupJoinEp::RESP_KEY, &res);
+                    self.reply(out, &hdr, GroupJoinEp::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, TriggerArmEp::REQ_KEY) {
+        } else if key_matches(k, TriggerArmEp::REQ_ID) {
             match decode::<TriggerArm>(body) {
                 Ok(r) => {
                     let res = self.trigger_arm(r);
-                    self.reply(out, &hdr, TriggerArmEp::RESP_KEY, &res);
+                    self.reply(out, &hdr, TriggerArmEp::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, GroupListEp::REQ_KEY) {
+        } else if key_matches(k, GroupListEp::REQ_ID) {
             let mut l = GroupList {
                 armings: [None; MAX_WIRE_GROUPS],
             };
             for (dst, g) in l.armings.iter_mut().zip(self.groups.iter()) {
                 *dst = g.map(|g| g.id);
             }
-            self.reply(out, &hdr, GroupListEp::RESP_KEY, &l);
-        } else if key_matches(k, InputReadEp::REQ_KEY) {
+            self.reply(out, &hdr, GroupListEp::RESP_ID, &l);
+        } else if key_matches(k, InputReadEp::REQ_ID) {
             let count = self.hal.input_count();
             let mut levels = 0u32;
             for i in 0..count.min(32) {
@@ -678,57 +697,57 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             self.reply(
                 out,
                 &hdr,
-                InputReadEp::RESP_KEY,
+                InputReadEp::RESP_ID,
                 &InputLevels { count, levels },
             );
-        } else if key_matches(k, MotorEnableEp::REQ_KEY) {
+        } else if key_matches(k, MotorEnableEp::REQ_ID) {
             match decode::<MotorEnable>(body) {
                 Ok(r) => {
                     let res = self.motor_enable(r);
-                    self.reply(out, &hdr, MotorEnableEp::RESP_KEY, &res);
+                    self.reply(out, &hdr, MotorEnableEp::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, DriverInfoEp::REQ_KEY) {
+        } else if key_matches(k, DriverInfoEp::REQ_ID) {
             match decode::<u8>(body) {
                 Ok(motor) => {
                     let res = self.driver_info(motor);
-                    self.reply(out, &hdr, DriverInfoEp::RESP_KEY, &res);
+                    self.reply(out, &hdr, DriverInfoEp::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, DriverRegEp::REQ_KEY) {
+        } else if key_matches(k, DriverRegEp::REQ_ID) {
             match decode::<DriverReg>(body) {
                 Ok(r) => {
                     // Accepted jobs are answered by `finish_driver_job`.
                     if let Err(e) = self.driver_request(hdr, r) {
                         let res: DriverRegResult = Err(e);
-                        self.reply(out, &hdr, DriverRegEp::RESP_KEY, &res);
+                        self.reply(out, &hdr, DriverRegEp::RESP_ID, &res);
                     }
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, DriverConfiguredEp::REQ_KEY) {
+        } else if key_matches(k, DriverConfiguredEp::REQ_ID) {
             match decode::<DriverConfigured>(body) {
                 Ok(r) => {
                     let res = self.driver_configured(r);
-                    self.reply(out, &hdr, DriverConfiguredEp::RESP_KEY, &res);
+                    self.reply(out, &hdr, DriverConfiguredEp::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, GroupDisarmEp::REQ_KEY) {
+        } else if key_matches(k, GroupDisarmEp::REQ_ID) {
             match decode::<GroupRef>(body) {
                 Ok(r) => {
                     let ack = self.group_disarm(r);
-                    self.reply(out, &hdr, GroupDisarmEp::RESP_KEY, &ack);
+                    self.reply(out, &hdr, GroupDisarmEp::RESP_ID, &ack);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
-        } else if key_matches(k, HostTimeoutEp::REQ_KEY) {
+        } else if key_matches(k, HostTimeoutEp::REQ_ID) {
             match decode::<HostTimeoutReq>(body) {
                 Ok(r) => {
                     let res = self.set_host_timeout(r);
-                    self.reply(out, &hdr, HostTimeoutEp::RESP_KEY, &res);
+                    self.reply(out, &hdr, HostTimeoutEp::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
@@ -749,26 +768,22 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.counters.bad_messages = self.counters.bad_messages.saturating_add(1);
     }
 
-    fn reply<T: Serialize>(&mut self, out: &mut impl Outbox, req: &VarHeader, key: Key, body: &T) {
-        let mut vk = VarKey::Key8(key);
-        vk.shrink_to(req.key.kind());
-        let hdr = VarHeader {
-            key: vk,
+    fn reply<T: Serialize>(&mut self, out: &mut impl Outbox, req: &Header, key: WireKey, body: &T) {
+        let hdr = Header {
+            key,
             seq_no: req.seq_no,
         };
         let _ = self.send_with(out, &hdr, body);
     }
 
-    fn wire_error(&mut self, out: &mut impl Outbox, req: &VarHeader, e: WireError) {
+    fn wire_error(&mut self, out: &mut impl Outbox, req: &Header, e: WireError) {
         self.counters.bad_messages = self.counters.bad_messages.saturating_add(1);
         self.reply(out, req, ERROR_KEY, &e);
     }
 
-    fn publish<T: Serialize>(&mut self, out: &mut impl Outbox, key: Key, body: &T) -> bool {
-        let mut vk = VarKey::Key8(key);
-        vk.shrink_to(KEY_KIND);
-        let hdr = VarHeader {
-            key: vk,
+    fn publish<T: Serialize>(&mut self, out: &mut impl Outbox, key: WireKey, body: &T) -> bool {
+        let hdr = Header {
+            key,
             seq_no: VarSeq::Seq1(self.topic_seq),
         };
         self.topic_seq = self.topic_seq.wrapping_add(1);
@@ -776,12 +791,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     /// Returns whether the message was handed to the outbox.
-    fn send_with<T: Serialize>(
-        &mut self,
-        out: &mut impl Outbox,
-        hdr: &VarHeader,
-        body: &T,
-    ) -> bool {
+    fn send_with<T: Serialize>(&mut self, out: &mut impl Outbox, hdr: &Header, body: &T) -> bool {
         let ok = match out.grant() {
             Ok(buf) => match encode_with_header(buf, hdr, body) {
                 Ok(n) => {
@@ -895,7 +905,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             .is_some_and(|m| m.enabled || m.active || !m.queue.is_empty())
     }
 
-    fn driver_request(&mut self, hdr: VarHeader, r: DriverReg) -> Result<(), DriverError> {
+    fn driver_request(&mut self, hdr: Header, r: DriverReg) -> Result<(), DriverError> {
         let driver = self.driver_info(r.motor)?;
         if r.reg > 0x7F {
             return Err(DriverError::BadRegister);
@@ -949,7 +959,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             m.configured = false;
         }
         let res: DriverRegResult = result;
-        self.reply(out, &p.hdr, DriverRegEp::RESP_KEY, &res);
+        self.reply(out, &p.hdr, DriverRegEp::RESP_ID, &res);
     }
 
     /// Drop the pending or running driver job without a reply (host
@@ -1441,7 +1451,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             {
                 let m = Triggered { group: g.id, tick };
                 // Retried on the next poll if the outbox is full.
-                if self.publish(out, TriggeredTopic::TOPIC_KEY, &m) {
+                if self.publish(out, TriggeredTopic::TOPIC_ID, &m) {
                     g2.report_triggered = false;
                 }
             }
@@ -1453,11 +1463,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     tick,
                     cause,
                 };
-                if self.publish(out, GroupStoppedTopic::TOPIC_KEY, &m) {
+                if self.publish(out, GroupStoppedTopic::TOPIC_ID, &m) {
                     g2.report_stopped = false;
                 }
             }
-            if g.alive_due && self.publish(out, TriggerAliveTopic::TOPIC_KEY, &g.id) {
+            if g.alive_due && self.publish(out, TriggerAliveTopic::TOPIC_ID, &g.id) {
                 g2.alive_due = false;
             }
             if let Some(slot) = self.groups.get_mut(i) {
@@ -1492,7 +1502,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     fn flush_faults(&mut self, out: &mut impl Outbox) {
         while let Some(f) = self.pending_faults.pop() {
-            let _ = self.publish(out, FaultTopic::TOPIC_KEY, &f);
+            let _ = self.publish(out, FaultTopic::TOPIC_ID, &f);
         }
     }
 
@@ -1521,7 +1531,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 };
                 // Only a Credit that went out counts as reported; otherwise
                 // it is retried on the next poll.
-                if self.publish(out, CreditTopic::TOPIC_KEY, &c)
+                if self.publish(out, CreditTopic::TOPIC_ID, &c)
                     && let Some(m) = self.motors.get_mut(i)
                 {
                     m.credit_due = false;
@@ -1631,7 +1641,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     samples: s.buf,
                 };
                 s.fill = 0;
-                let _ = self.publish(out, SensorTopic::TOPIC_KEY, &b);
+                let _ = self.publish(out, SensorTopic::TOPIC_ID, &b);
             }
             if let Some(slot) = self.sensors.get_mut(i) {
                 *slot = s;

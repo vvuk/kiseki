@@ -1,4 +1,4 @@
-# Wire protocol (version 11, as implemented)
+# Wire protocol (version 12, as implemented)
 
 Source of truth is the code; this doc explains it and records why.
 
@@ -19,17 +19,26 @@ Source of truth is the code; this doc explains it and records why.
 
 - Bodies are `postcard`. The Rust types in `kiseki-proto` (no_std) are the
   schema; there is no separate IDL.
-- Endpoints and topics are declared with `postcard-rpc` macros. Only its
-  macros, keys and header format are used. Each datagram is one
-  `postcard-rpc` `VarHeader` (1 discriminant byte + key + sequence number)
-  followed by the body.
-- Kiseki sends 1-byte keys and 1-byte sequence numbers (`KEY_KIND = Key1`),
-  so the header is 3 bytes. A unit test proves 1-byte keys are collision-free
-  per direction. Devices accept any key width and reply at the request's key
-  width, echoing its sequence number.
+- Endpoints and topics are declared with Kiseki's own macros
+  (`kiseki_endpoints!`, `kiseki_topics!` in `kiseki-proto`) that implement
+  postcard-rpc's `Endpoint`/`Topic` traits (whose 8-byte path+schema keys
+  only feed the schema hash) and assign each endpoint/topic an explicit
+  **1-byte message key** (`WireKey`) next to its declaration (protocol 12,
+  PROPOSED). An endpoint's request and response share its key (they travel
+  in opposite directions). Assignment: endpoints `0x01..`, device -> host
+  topics `0x40..`, host -> device topics `0x60..`, `0x00` the error reply.
+  A `const` assertion rejects a duplicate key within a direction at
+  compile time, so a name never changes for key reasons and adding an
+  endpoint is a deliberate key assignment.
+- Each datagram is one `Header` (1 discriminant byte + 1-byte key +
+  sequence number; the same bytes as a postcard-rpc `VarHeader` with a
+  1-byte key) followed by the body; with a 1-byte sequence number the
+  header is 3 bytes. A header with a wider key is rejected as malformed.
+  Replies echo the request's sequence number (any width).
 - `decode` rejects trailing bytes after the body.
 - Unknown key or undecodable body: device replies with the postcard-rpc
-  standard error (`ERROR_KEY`, `WireError::UnknownKey` / `DeserFailed`).
+  standard error body under `ERROR_KEY` (`0x00`; `WireError::UnknownKey` /
+  `DeserFailed`).
 - The host uses its own synchronous client (`kiseki_host::Client`), not
   postcard-rpc's tokio `HostClient`: a synchronous, link-generic client
   (no async runtime) usable over any datagram link, from tests and the
@@ -39,10 +48,12 @@ Source of truth is the code; this doc explains it and records why.
 
 ## Schema hash and version
 
-- `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and every (path, key) in
-  `ALL_KEYS` order. Keys are derived from path and type schema, so any type
-  change changes the hash.
-- `PROTOCOL_VERSION = 11`: bumped for semantic changes the hash cannot see
+- `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and, per message in
+  declaration order (endpoint request, response, then device -> host and
+  host -> device topics), its path, assigned 1-byte key and postcard-rpc
+  schema key (path + type schema). Any type, path or key change changes the
+  hash.
+- `PROTOCOL_VERSION = 12`: bumped for semantic changes the hash cannot see
   (and with wire changes; 2 removed `Capabilities::tier`, 3 added
   `DeviceInfo::board_hash` and `DeviceInfo::link`, 4 added stop groups and
   triggers, `Capabilities::{inputs, groups}`, `EnqueueError::GroupStopped`,
@@ -65,13 +76,16 @@ Source of truth is the code; this doc explains it and records why.
   `kiseki/input/levels` -> `InputLevels`; 11 renamed the project, so every
   path prefix `bullet/` became `kiseki/`, and renamed `pin/toggle` to
   `pin/schedule` and `group/alive` to `group/keepalive` (1-byte key
-  collisions created by the new prefix)). Schema hash of version 11:
-  `0x16b2c1b2be62d306` (10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
+  collisions created by the new prefix); 12 replaced hash-derived keys by
+  hand-assigned 1-byte keys and restored the natural names
+  `kiseki/pin/toggle`, `kiseki/group/join`, `kiseki/group/alive`,
+  `kiseki/group/stopped` and `kiseki/driver/info` (code had
+  `kiseki/motor/configured`)). Schema hash of version 12:
+  `0x847039bf35d41854` (11: `0x16b2c1b2be62d306`, 10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
   `0xe238eadeee54b620`).
-  The 1-byte-key uniqueness test had a bug in version 7 (it counted
-  postcard-rpc's standard endpoints as Kiseki's) and missed nothing then;
-  fixed in 8, where it caught `EnqueueError::NotConfigured` colliding (hence
-  the name `DriverUnconfigured`).
+  Up to version 11 keys were postcard-rpc's path+schema hash folded to one
+  byte, which forced the renames above (and `EnqueueError::DriverUnconfigured`
+  instead of `NotConfigured`); version 12 removed that coupling.
 - At `Identify` the host rejects a hash mismatch (`HostError::SchemaMismatch`)
   or version mismatch. Small chips do not store the schema; the host looks up
   `schema-out/kiseki-schema-<hash>.json` (written by `kiseki-schema-dump`) for
@@ -84,7 +98,7 @@ Source of truth is the code; this doc explains it and records why.
 |---|---|---|
 | `kiseki/identify` | `()` | `DeviceInfo { schema_hash, protocol_version, board_hash, link, caps }` |
 | `kiseki/clock` | `()` | `ClockSample { tick }` |
-| `kiseki/pin/schedule` | `ScheduleToggle { pin, tick }` | `Result<(), PinError>` |
+| `kiseki/pin/toggle` | `ScheduleToggle { pin, tick }` | `Result<(), PinError>` |
 | `kiseki/sensor/cfg` | `SensorConfig { sensor, interval_ticks }` | `Result<(), SensorError>` |
 | `kiseki/motion/start` | `StreamStart { motor, seq, start, end, segment }` | `Result<EnqueueAck, EnqueueError>` |
 | `kiseki/motion/enq` | `EnqueueSegment { motor, seq, segment }` | same |
@@ -92,7 +106,7 @@ Source of truth is the code; this doc explains it and records why.
 | `kiseki/motion/pos` | `GetPosition { motor }` | `Result<PositionReport, MotorError>` |
 | `kiseki/halt` | `Halt` | `HaltAck { tick }` |
 | `kiseki/fault/clear` | `ClearFault` | `ClearFaultAck { tick, cleared: Option<Fault> }` |
-| `kiseki/group/member` | `GroupJoin { group: GroupRef, motors (bit mask), keepalive_ticks }` | `Result<(), GroupError>` |
+| `kiseki/group/join` | `GroupJoin { group: GroupRef, motors (bit mask), keepalive_ticks }` | `Result<(), GroupError>` |
 | `kiseki/trigger/arm` | `TriggerArm { group: GroupRef, condition: TriggerCondition, alive_ticks }` | `Result<ArmAck { tick }, GroupError>` |
 | `kiseki/group/list` | `()` | `GroupList { armings: [Option<GroupRef>; 4] }` |
 | `kiseki/group/disarm` | `GroupRef { group, seq }` | `DisarmAck { triggered: Option<Tick>, stopped: Option<(Tick, StopCause)> }` |
@@ -104,12 +118,10 @@ Source of truth is the code; this doc explains it and records why.
 Topics, device -> host: `kiseki/fault` (`Fault`), `kiseki/motion/credit`
 (`Credit`), `kiseki/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
 `kiseki/trigger/fired` (`Triggered { group, tick }`), `kiseki/trigger/alive`
-(`GroupRef`), `kiseki/group/ended` (`GroupStopped { group, tick, cause }`;
-the path is not `.../stopped` because that collided with `group/join` (since renamed `group/member`) at
-1-byte keys).
+(`GroupRef`), `kiseki/group/stopped` (`GroupStopped { group, tick, cause }`).
 
 Topics, host -> device (no reply): `kiseki/group/stop` (`GroupRef`, the
-relayed stop) and `kiseki/group/keepalive` (`GroupRef`, the relayed keepalive).
+relayed stop) and `kiseki/group/alive` (`GroupRef`, the relayed keepalive).
 Topics are used so the relay is fire-and-forget; an undecodable topic body
 only counts in `bad_messages`. Semantics: [triggered-stops.md](triggered-stops.md).
 
@@ -182,7 +194,10 @@ yet confirmed by the user).
   happens. The device acts once per silence; the next host message re-arms
   the timer. `ClearFault` clears the fault; the drivers stay **configured**
   (the RAM flag survives; only a device reset clears it), so the host can
-  re-enable without a new setup.
+  re-enable without a new setup. A fault still latched when a host next
+  connects (the previous host went away) is reported and cleared by
+  `Machine::connect` ("device `main` held fault HostLost ... from a previous
+  session; cleared").
 - **Link disconnect** (STM32: USB unplug/bus reset, configuration, DTR
   change, i.e. every point the firmware starts a new session; simulator:
   `SimHandle::host_disconnect`): `Device::host_link_lost` stops motion at
@@ -206,9 +221,11 @@ yet confirmed by the user).
   `HOST_TIMEOUT_DEFAULT_MS` = 5000 (PROPOSED), so a board with no host
   cannot hold motors energised forever. RAM only. Sizes (unit test
   `host_timeout_messages_are_small`): set 9 B, query 4 B, reply 9 B
-  (`Millis`) or 5 B (`Off`); 1-byte keys still collision-free.
+  (`Millis`) or 5 B (`Off`).
 - **Wrap-safe timing**: `Device::poll` adds the ticks elapsed since its
-  previous call to a 64-bit silence counter, so any timeout up to 24 h works
+  previous call to a 64-bit silence counter and compares it with the
+  timeout in ticks, computed once when the timeout is set (no 64-bit
+  multiply or divide in the 20 kHz interrupt), so any timeout up to 24 h works
   across wraps of the u32 tick (8 MHz STM32: every 537 s) as long as `poll`
   runs at least once per 2^31 ticks (268 s at 8 MHz). On the STM32 `poll`
   runs in the SysTick motion interrupt (20 kHz), so the release happens
@@ -254,7 +271,7 @@ drivers, `driver/info` = `NoBus`) are **not gated**.
 - At boot every motor with a driver bus is unconfigured (RAM only: any
   device reset needs setup again).
 - While unconfigured: `motor/enable` -> `EnableError::NotConfigured`,
-  `motion/start` -> `EnqueueError::DriverUnconfigured`, `group/member` ->
+  `motion/start` -> `EnqueueError::DriverUnconfigured`, `group/join` ->
   `GroupError::NotConfigured`. (Enq/end need a started stream; pin and
   sensor requests are not motor commands.)
 - `kiseki/driver/configured { configured: true }` ("configuration done") is
@@ -482,8 +499,8 @@ wire_size_realistic -- --nocapture` prints them (re-verified 2026-11-25):
 
 `PositionReport` is 25..29 bytes (4..5 frames). Stop-group messages, worst
 case incl. the 3-byte header (unit test `group_messages_are_small`):
-`group/stop`, `group/keepalive`, `trigger/alive` 5 B (one CAN frame);
-`trigger/fired` 10 B; `group/ended` 11 B; `group/member` 11 B;
+`group/stop`, `group/alive`, `trigger/alive` 5 B (one CAN frame);
+`trigger/fired` 10 B; `group/stopped` 11 B; `group/join` 11 B;
 `trigger/arm` 18 B; `DisarmAck` 16 B. Driver and enable messages (unit
 test `driver_messages_are_small`): `driver/reg` write 11 B, read 6 B, reply
 9 B (`Ok(u32::MAX)`) or 5 B (error); `motor/enable` 5 B, reply 10 B;
@@ -497,7 +514,7 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 11 | kiseki-proto |
+| `PROTOCOL_VERSION` | 12 | kiseki-proto |
 | host-loss timeout | default 5 s, 1 s to 24 h or off (PROPOSED) | kiseki-proto `HOST_TIMEOUT_*` |
 | `HOST_ALIVE_INTERVAL` (host) | 250 ms (PROPOSED) | kiseki-host |
 | `MIN_LINK_MESSAGE` | 64 B | kiseki-proto |

@@ -328,6 +328,8 @@ pub(crate) struct Inner {
     pub abort: Arc<AtomicBool>,
     /// Measured host time per segment request, for the start lead.
     pub req_cost: Duration,
+    /// Per device: last liveness message sent while Faulted.
+    pub last_alive: Vec<Instant>,
 }
 
 /// A device problem found while servicing: which device (if known) and why.
@@ -343,6 +345,9 @@ impl From<Lost> for MachineError {
     }
 }
 
+/// Inputs `kiseki/input/levels` can report (width of its `levels` bitmask).
+pub(crate) const INPUT_LEVEL_BITS: u8 = 32;
+
 /// A printer: its devices and motion.
 pub struct Machine {
     inner: Arc<Mutex<Inner>>,
@@ -350,6 +355,28 @@ pub struct Machine {
     stop: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
     service: Option<JoinHandle<()>>,
+    cleared_faults: Vec<ClearedFault>,
+}
+
+/// A fault a device still held from an earlier session, cleared by
+/// [`Machine::connect`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClearedFault {
+    /// Device name.
+    pub device: String,
+    /// The fault as the device latched it.
+    pub fault: kiseki_proto::Fault,
+}
+
+impl std::fmt::Display for ClearedFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let x = &self.fault;
+        write!(
+            f,
+            "device `{}` held fault {:?} ({:?}, {:?}, detail {}) from a previous session; cleared",
+            self.device, x.code, x.source, x.severity, x.detail
+        )
+    }
 }
 
 impl std::fmt::Debug for Machine {
@@ -394,6 +421,7 @@ impl Machine {
             })
             .collect();
         let mut devs = Vec::new();
+        let mut cleared_faults = Vec::new();
         for (d, link) in cfg.devices.iter().zip(hub_links) {
             let desc = match &d.link.transport {
                 Transport::Serial { path } => path.clone(),
@@ -436,6 +464,20 @@ impl Machine {
                 });
             }
             let mut dev = dev;
+            // A fault latched before this session (e.g. `HostLost` after the
+            // previous host went away) would refuse every enable: report
+            // it and clear it.
+            let cleared = dev.client.clear_fault().map_err(|e| MachineError::Device {
+                device: d.name.clone(),
+                source: e,
+            })?;
+            dev.client.drain_events();
+            if let Some(f) = cleared {
+                cleared_faults.push(ClearedFault {
+                    device: d.name.clone(),
+                    fault: f,
+                });
+            }
             apply_host_timeout(&mut dev, d)?;
             devs.push(dev);
         }
@@ -463,6 +505,18 @@ impl Machine {
             }
             if let Some(e) = &s.endstop {
                 let ecaps = devs[e.device].info.caps;
+                if e.index >= INPUT_LEVEL_BITS {
+                    return Err(MachineError::MissingResource {
+                        device: cfg.devices[e.device].name.clone(),
+                        what: format!(
+                            "endstop {} is input {}: endstops must be inputs 0..{} (`kiseki/input/levels` reports {} inputs)",
+                            e.name,
+                            e.index,
+                            INPUT_LEVEL_BITS - 1,
+                            INPUT_LEVEL_BITS
+                        ),
+                    });
+                }
                 if e.index >= ecaps.inputs {
                     return Err(MachineError::MissingResource {
                         device: cfg.devices[e.device].name.clone(),
@@ -548,6 +602,7 @@ impl Machine {
             clock_samples: 0,
             abort: abort.clone(),
             req_cost: Duration::from_millis(2),
+            last_alive: vec![Instant::now(); n],
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let service = {
@@ -563,6 +618,7 @@ impl Machine {
             stop,
             abort,
             service,
+            cleared_faults,
         })
     }
 
@@ -575,6 +631,12 @@ impl Machine {
         let m = Self::connect(cfg, links, opts)?;
         m.configure()?;
         Ok(m)
+    }
+
+    /// Faults the devices held from an earlier session, cleared at
+    /// connect (report them to the user).
+    pub fn cleared_faults(&self) -> &[ClearedFault] {
+        &self.cleared_faults
     }
 
     /// The config.
@@ -800,6 +862,7 @@ impl Machine {
         }
         let mut g = lock(&self.inner);
         g.require_ready("move")?;
+        g.begin_op();
         let cur = g.toolhead();
         let mut p = cur;
         let mut unhomed = String::new();
@@ -861,6 +924,7 @@ impl Machine {
     pub fn home(&self, axes: &[Axis]) -> Result<Vec<crate::HomingReport>, MachineError> {
         let mut g = lock(&self.inner);
         g.require_ready("home")?;
+        g.begin_op();
         let axes: Vec<Axis> = if axes.is_empty() {
             Axis::ALL.to_vec()
         } else {
@@ -881,10 +945,41 @@ impl Machine {
     /// enabled), Configured (released) or Connected (a driver lost its
     /// configuration). Fails, staying faulted, if a link is lost (restart
     /// the machine) or a device does not answer. Homing stays lost.
+    ///
+    /// Not Faulted: every device is still asked for a latched fault (the
+    /// machine may not have seen it yet); if one held a fault the machine
+    /// faults and recovers as above, otherwise nothing changes.
     pub fn recover(&self) -> Result<State, MachineError> {
         let mut g = lock(&self.inner);
-        if !matches!(g.state, State::Faulted(_)) {
-            return Ok(g.state.clone());
+        match g.state {
+            State::Faulted(_) => {}
+            State::Connected | State::Configured | State::Ready => {
+                let mut found = None;
+                for i in 0..g.devs.len() {
+                    if g.hub.link_failed(i).is_some() {
+                        continue;
+                    }
+                    let dn = g.dname(i);
+                    let f = g.devs[i]
+                        .client
+                        .clear_fault()
+                        .map_err(|e| MachineError::Device {
+                            device: dn.clone(),
+                            source: e,
+                        })?;
+                    if let Some(f) = f {
+                        found.get_or_insert(format!(
+                            "device `{dn}` fault {:?} ({:?}, {:?})",
+                            f.code, f.source, f.severity
+                        ));
+                    }
+                }
+                match found {
+                    Some(reason) => g.fault(reason),
+                    None => return Ok(g.state.clone()),
+                }
+            }
+            _ => return Ok(g.state.clone()),
         }
         g.recover()?;
         Ok(g.state.clone())
@@ -910,10 +1005,12 @@ impl Machine {
     }
 
     /// Stop whatever operation is running (from another thread, e.g. a
-    /// signal handler): its wait loop returns, the machine faults (every
-    /// device halted). A triggered (homing) move in progress finishes or
-    /// times out first (at most a few seconds). Follow with
-    /// [`Machine::shutdown`] to release the motors.
+    /// signal handler): its wait loop returns promptly, the machine faults
+    /// (every device halted) and homing is lost. This includes homing at
+    /// any stage (a triggered approach is stopped and disarmed at once).
+    /// Without an operation running it has no effect: the flag is cleared
+    /// when the next operation starts. Follow with [`Machine::shutdown`] to
+    /// release the motors.
     pub fn abort(&self) {
         self.abort.store(true, Ordering::Relaxed);
     }
@@ -1071,7 +1168,12 @@ impl Inner {
         }
     }
 
-    fn dname(&self, d: usize) -> String {
+    /// An operation starts: an abort requested while idle is dropped.
+    pub(crate) fn begin_op(&mut self) {
+        self.abort.store(false, Ordering::Relaxed);
+    }
+
+    pub(crate) fn dname(&self, d: usize) -> String {
         self.cfg.devices[d].name.clone()
     }
 
@@ -1092,7 +1194,17 @@ impl Inner {
     /// error), check the hub links, and take a clock sample on every device
     /// whose last one is older than the interval. `skip_events` devices'
     /// events are left queued (an operation is reading them).
+    ///
+    /// Faulted: liveness only. Every device whose link works keeps hearing
+    /// from the host (a fire-and-forget clock request every
+    /// `HOST_ALIVE_INTERVAL`), so no device releases its drivers at its
+    /// host-loss timeout while the host is alive (Z keeps holding while the
+    /// user investigates); events are discarded, nothing faults again.
     pub(crate) fn service(&mut self, skip_events: &[usize]) -> Result<(), Lost> {
+        if matches!(self.state, State::Faulted(_)) {
+            self.liveness();
+            return Ok(());
+        }
         if !matches!(
             self.state,
             State::Connected | State::Configured | State::Ready
@@ -1127,6 +1239,23 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// Keep every reachable device's host-loss timer fed without waiting
+    /// for answers (see [`Inner::service`] in Faulted).
+    pub(crate) fn liveness(&mut self) {
+        for i in 0..self.devs.len() {
+            if self.hub.link_failed(i).is_some() {
+                continue;
+            }
+            let c = &mut self.devs[i].client;
+            let _ = c.pump(Duration::ZERO);
+            c.drain_events();
+            if self.last_alive[i].elapsed() >= kiseki_host::HOST_ALIVE_INTERVAL {
+                let _ = c.send_request::<GetClock>(&());
+                self.last_alive[i] = Instant::now();
+            }
+        }
     }
 
     fn sample(&mut self, i: usize) -> Result<(), Lost> {
@@ -1222,7 +1351,7 @@ impl Inner {
             let c = &mut self.devs[i].client;
             let t = c.timeout;
             c.timeout = t.min(Duration::from_millis(200));
-            let _ = c.wait_raw(HaltEp::RESP_KEY, seq, HaltEp::PATH);
+            let _ = c.wait_raw(HaltEp::RESP_ID, seq, HaltEp::PATH);
             c.timeout = t;
         }
     }
@@ -1282,6 +1411,8 @@ impl Inner {
                 if !p.moving || t0.elapsed() > Duration::from_secs(2) {
                     break p;
                 }
+                // The other devices must keep hearing from the host.
+                self.liveness();
                 std::thread::sleep(Duration::from_millis(5));
             };
             if p.moving {

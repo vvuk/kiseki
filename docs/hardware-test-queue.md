@@ -187,7 +187,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   ```sh
   T=$($CLI --serial $DEV call kiseki/clock | tr -dc 0-9)
   for k in 0 1 2 3 4 5 6 7; do
-    $CLI --serial $DEV call kiseki/pin/schedule \
+    $CLI --serial $DEV call kiseki/pin/toggle \
       "{\"pin\":1,\"tick\":$(( (T + 24000000 + k * 80123) % 4294967296 ))}"
   done
   $CLI --serial $DEV clock      # rate/ppm to convert ticks to seconds
@@ -413,13 +413,13 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   toggle 0.25 s later (the stream lasts about 0.5 s):
 
   ```sh
-  $CLI --serial $DEV call kiseki/pin/schedule "{"pin":1,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 8000000) % 4294967296 ))}"
+  $CLI --serial $DEV call kiseki/pin/toggle "{"pin":1,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 8000000) % 4294967296 ))}"
   sleep 1.5                                  # PD5 now high: X-STOP reads high
-  $CLI --serial $DEV call kiseki/group/member '{"group":{"group":2,"seq":0},"motors":1,"keepalive_ticks":0}'
+  $CLI --serial $DEV call kiseki/group/join '{"group":{"group":2,"seq":0},"motors":1,"keepalive_ticks":0}'
   $CLI --serial $DEV call kiseki/trigger/arm     '{"group":{"group":2,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
   $CLI --serial $DEV stream &
   sleep 0.3
-  $CLI --serial $DEV call kiseki/pin/schedule "{"pin":1,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 1600000) % 4294967296 ))}"
+  $CLI --serial $DEV call kiseki/pin/toggle "{"pin":1,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 1600000) % 4294967296 ))}"
   wait; $CLI --serial $DEV call kiseki/group/disarm '{"group":2,"seq":0}'
   ```
 
@@ -829,7 +829,12 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   device fed); after `kill -9` the motors release about 5 s later. On
   reconnect `$CLI --serial $DEV clear-fault` reports `HostLost` (severity
   `Shutdown`, detail 5000), and `motor enable 0` works without a new
-  `driver setup` (the configured flag survives).
+  `driver setup` (the configured flag survives). Repeat the `kill -9`
+  and reconnect with a machine session instead
+  (`$CLI --config printers/ender3-skr-mini.kdl machine "status"`): bring-up
+  prints `warning: device `main` held fault HostLost (System, Shutdown,
+  detail 5000) from a previous session; cleared` and continues; `enable`
+  then works.
 
 ## 41. USB unplugged mid-move: motion stops at once, release after the timeout
 
@@ -878,15 +883,23 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
   ```sh
   $CLI --config printers/ender3-skr-mini.kdl machine "home; move X200 F1200"
-  # press Ctrl-C about 2 s into the X move
+  # press Ctrl-C about 2 s into the X move; then: echo $?
   ```
 
   Repeat with `kill -TERM <pid>` from a second terminal, then with
-  `kill -KILL <pid>`.
+  `kill -KILL <pid>`. Then press Ctrl-C during a homing approach
+  (`machine "home z"`, about 2 s in; the Z approach can take ~50 s), and
+  once during bring-up (right after starting the command).
 - **Expected:** SIGINT and SIGTERM: the X motor stops within about 20 ms
   of the signal (logic analyser on X STEP, or by eye: no further travel),
   the CLI prints `signal: halting every device and releasing the motors`,
-  and every motor goes slack right after (driver ENABLE inactive). SIGKILL:
-  the move already queued runs to its end (the head reaches X200), then
-  after the host-loss timeout (5 s default) every motor goes slack and the
-  next bring-up reports the latched `HostLost` fault being cleared.
+  every motor goes slack right after (driver ENABLE inactive), exit code
+  130. During the Z homing approach: Z stops at once (not at the end of
+  the approach), the CLI exits within about 0.5 s with code 130, Z is not
+  homed. During bring-up: bring-up finishes, the machine shuts down, exit
+  130, nothing stays energised. SIGKILL (USB): the kernel closes the port,
+  DTR drops and the firmware stops the move at once (the head does not
+  reach X200) and keeps the motors energised; after the host-loss timeout
+  (5 s default) every motor goes slack, and the next bring-up warns that
+  the latched `HostLost` fault (`StopMotion`, detail 0) was cleared. (On
+  CAN the queued move would instead run to its end before the release.)

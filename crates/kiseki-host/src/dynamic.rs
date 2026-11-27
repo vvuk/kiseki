@@ -361,8 +361,8 @@ where
             "schema file keys inconsistent for {path}"
         )));
     }
-    let seq = c.send_raw_body(req_key, &body)?;
-    let resp = c.wait_raw(resp_key, seq, "dynamic call")?;
+    let seq = c.send_raw_body(kiseki_proto::WireKey(ep.request.id), &body)?;
+    let resp = c.wait_raw(kiseki_proto::WireKey(ep.response.id), seq, "dynamic call")?;
     decode_value(&ep.response.ty, &resp).map_err(|e| HostError::Invalid(e.to_string()))
 }
 

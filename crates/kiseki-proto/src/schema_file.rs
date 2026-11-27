@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 pub struct MessageEntry {
     /// Path.
     pub path: String,
-    /// Full 8-byte key.
+    /// Assigned 1-byte wire key.
+    pub id: u8,
+    /// Full 8-byte postcard-rpc schema key (path + type schema).
     pub key: [u8; 8],
     /// Type schema.
     pub ty: OwnedNamedType,
@@ -43,29 +45,30 @@ pub struct SchemaFile {
     pub topics_in: Vec<MessageEntry>,
 }
 
-fn msg<T: Schema + ?Sized>(path: &str, key: Key) -> MessageEntry {
+fn msg<T: Schema + ?Sized>(path: &str, id: WireKey, key: Key) -> MessageEntry {
     MessageEntry {
         path: path.into(),
+        id: id.0,
         key: key.to_bytes(),
         ty: T::SCHEMA.into(),
     }
 }
 
-fn ep<E: Endpoint>() -> EndpointEntry {
+fn ep<E: EndpointId>() -> EndpointEntry {
     EndpointEntry {
-        request: msg::<E::Request>(E::PATH, E::REQ_KEY),
-        response: msg::<E::Response>(E::PATH, E::RESP_KEY),
+        request: msg::<E::Request>(E::PATH, E::REQ_ID, E::REQ_KEY),
+        response: msg::<E::Response>(E::PATH, E::RESP_ID, E::RESP_KEY),
     }
 }
 
-fn tp<T: Topic>() -> MessageEntry {
-    msg::<T::Message>(T::PATH, T::TOPIC_KEY)
+fn tp<T: TopicId>() -> MessageEntry {
+    msg::<T::Message>(T::PATH, T::TOPIC_ID, T::TOPIC_KEY)
 }
 
 impl SchemaFile {
     /// Build the schema of this crate.
     pub fn current() -> Self {
-        Self {
+        let s = Self {
             schema_hash: SCHEMA_HASH,
             protocol_version: PROTOCOL_VERSION,
             endpoints: vec![
@@ -99,7 +102,9 @@ impl SchemaFile {
                 tp::<GroupStoppedTopic>(),
             ],
             topics_in: vec![tp::<GroupStopTopic>(), tp::<GroupAliveTopic>()],
-        }
+        };
+        debug_assert_eq!(s.endpoints.len(), ENDPOINTS.len());
+        s
     }
 
     /// Serialize as pretty JSON.
@@ -125,11 +130,13 @@ impl SchemaFile {
         for e in &self.endpoints {
             for m in [&e.request, &e.response] {
                 upd(m.path.as_bytes());
+                upd(&[m.id]);
                 upd(&m.key);
             }
         }
         for m in self.topics_out.iter().chain(&self.topics_in) {
             upd(m.path.as_bytes());
+            upd(&[m.id]);
             upd(&m.key);
         }
         h
@@ -150,6 +157,21 @@ mod tests {
         assert_eq!(s.recompute_hash(), SCHEMA_HASH);
         let j = s.to_json().unwrap();
         assert_eq!(SchemaFile::from_json(&j).unwrap(), s);
+        // The file lists the declarations in declaration order.
+        assert_eq!(s.endpoints.len(), ENDPOINTS.len());
+        for (e, d) in s.endpoints.iter().zip(ENDPOINTS) {
+            assert_eq!((e.request.path.as_str(), e.request.id), (d.path, d.id.0));
+        }
+        for (t, d) in s
+            .topics_out
+            .iter()
+            .zip(TOPICS_OUT)
+            .chain(s.topics_in.iter().zip(TOPICS_IN))
+        {
+            assert_eq!((t.path.as_str(), t.id), (d.path, d.id.0));
+        }
+        assert_eq!(s.topics_out.len(), TOPICS_OUT.len());
+        assert_eq!(s.topics_in.len(), TOPICS_IN.len());
         for e in &s.endpoints {
             assert_eq!(
                 Key::for_owned_schema_path(&e.request.path, &e.request.ty).to_bytes(),

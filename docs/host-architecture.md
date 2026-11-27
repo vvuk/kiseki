@@ -126,8 +126,12 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   unchanged. That covers bad numbers (NaN, infinite, non-positive feed),
   moves the planner cannot represent (too long, above a device's step
   limit, segments off target), a clock model still too poor after three
-  re-syncs (moves and homing), and a homing approach that cannot be queued
-  whole. A device that does not answer while preparing is a fault.
+  re-syncs (moves and homing), and a homing plan that cannot run (either
+  approach not queueable whole, a back-off the planner cannot represent, a
+  retract target outside the limits): homing checks its whole plan before
+  any motion. A failure after a homing stage moved the axis is a `Homing`
+  error (the axis is unhomed), never `Refused`. A device that does not
+  answer while preparing is a fault.
 * Any device fault event, a failed link (`Hub::link_failed`), a device
   that stops answering (a clock sample or request times out), a move that
   does not end exactly at the mirror's position, any error after the first
@@ -137,13 +141,25 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   culprit's reply is not awaited), loses homing, and enters
   `Faulted(reason)`. Drivers keep their enable state (a halt keeps Z
   holding).
-* While faulted every motion command fails with `Faulted`.
+* While faulted every motion command fails with `Faulted`. The host is
+  still alive, so it keeps every device whose link works hearing from it
+  (liveness-only service: a fire-and-forget clock request every 250 ms,
+  events discarded); no device releases its drivers at its host-loss
+  timeout while the user investigates. The host-loss release is for a
+  lost host only.
 * **recover** (`M999`): clears every device's fault, waits until every
   motor is idle, re-reads every position (re-anchor), re-syncs clocks and
   goes to Ready (all motors still enabled), Configured (released all if
   some were not) or Connected (a driver lost its configuration). It fails
   and stays faulted while a link is lost or a device does not answer.
-  Homing stays lost. A lost link needs a new machine (the host does not
+  Its wait for idle motors keeps the other devices alive. Homing stays
+  lost. Called while not Faulted it still asks every device for a latched
+  fault the machine has not seen: if one held a fault the machine faults
+  and recovers as above, otherwise nothing changes (homing kept).
+* **connect** reads and clears each device's latched fault (e.g.
+  `HostLost` from a previous session) and reports it
+  (`Machine::cleared_faults`; the CLI prints a warning naming the device
+  and the fault); bring-up then continues. A lost link needs a new machine (the host does not
   reattach).
 * A homing approach that simply does not trigger is **not** a fault (the
   move ended at rest): the axis stays unhomed, the machine Ready.
@@ -158,18 +174,26 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
 ### Exit paths (PROPOSED)
 
 * `kiseki-cli --config` handles SIGINT and SIGTERM (`ctrlc` crate, MIT
-  or Apache-2.0): `Machine::abort` (the running move's wait loop returns
-  and the machine halts every device), then `Machine::shutdown` (release
-  every motor), exit 130. A triggered (homing) approach in progress
-  finishes or times out first (it holds the machine for at most a few
-  seconds).
+  or Apache-2.0), installed before bring-up: `Machine::abort` (the
+  running operation returns promptly and the machine halts every device;
+  a homing approach is stopped and disarmed at once, also between homing
+  stages; the axis is left unhomed), then `Machine::shutdown` (release
+  every motor), exit code 130 always. A signal during bring-up lets it
+  finish (or fail, which releases what it touched), then shuts down and
+  exits 130. A second signal exits at once. `Machine::abort` with no
+  operation running has no effect (the flag is cleared when the next
+  operation starts).
 * Dropping a `Machine` without `shutdown` halts every device and releases
   every motor, best effort, at most 200 ms per request.
-* SIGKILL (or a crash) cannot be handled: the segments already queued on a
-  device run to their end (at most the queue depth of planned motion, all
-  of it ending at rest), the device then waits, and its host-loss timeout
-  (default 5 s) releases the drivers. A Z axis may drop then. Hardware
-  test 43.
+* SIGKILL (or a crash) cannot be handled. USB (STM32 CDC-ACM): the
+  kernel closes the port, DTR drops and the firmware stops motion at once
+  (`host_link_lost`, a `HostLost` `StopMotion` fault if something ran);
+  drivers stay enabled until the host-loss timeout (default 5 s) releases
+  them. CAN, pty and the in-memory simulator see no disconnect: the
+  segments already queued run to their end (at most the queue depth of
+  planned motion, ending at rest), then the timeout releases the drivers.
+  A Z axis may drop at the release. The next connect reports and clears
+  the latched `HostLost`. Hardware test 43.
 
 ### Clock maintenance (PROPOSED)
 

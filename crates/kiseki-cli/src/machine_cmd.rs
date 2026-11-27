@@ -135,24 +135,46 @@ pub fn main(args: &[String]) -> Res {
     } else {
         (None, open_links(&cfg)?)
     };
-    let m = std::sync::Arc::new(Machine::start(cfg, links, MachineOptions::default())?);
-    // SIGINT / SIGTERM: stop whatever runs (its wait returns, every device
-    // is halted), then release every motor and exit. SIGKILL cannot be
-    // caught: queued segments then run to their end and the devices'
-    // host-loss timeout releases the drivers.
+    // SIGINT / SIGTERM: stop whatever runs (an operation, homing included,
+    // returns promptly and every device is halted), release every motor
+    // and exit with 130. Installed before bring-up: a signal during
+    // bring-up lets it finish (or fail, which releases what it touched),
+    // then the machine is shut down. A second signal exits at once.
+    // SIGKILL cannot be caught: on USB the port close stops motion at once
+    // and the devices' host-loss timeout releases the drivers; on CAN, pty
+    // or the simulator queued segments run to their end first.
+    let signalled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let slot: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<Machine>>>> =
+        std::sync::Arc::default();
     {
-        let m = m.clone();
-        let once = std::sync::atomic::AtomicBool::new(false);
+        let (signalled, slot) = (signalled.clone(), slot.clone());
         ctrlc::set_handler(move || {
-            if once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            if signalled.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 std::process::exit(130);
             }
+            let m = slot.lock().ok().and_then(|g| g.clone());
+            let Some(m) = m else {
+                eprintln!("signal: bring-up in progress; shutting down once it ends");
+                return;
+            };
             eprintln!("signal: halting every device and releasing the motors");
             m.abort();
             let r = m.shutdown();
             eprintln!("machine {} ({r:?})", m.state());
             std::process::exit(130);
         })?;
+    }
+    let m = std::sync::Arc::new(Machine::start(cfg, links, MachineOptions::default())?);
+    for f in m.cleared_faults() {
+        eprintln!("warning: {f}");
+    }
+    if let Ok(mut g) = slot.lock() {
+        *g = Some(m.clone());
+    }
+    if signalled.load(std::sync::atomic::Ordering::SeqCst) {
+        let r = m.shutdown();
+        eprintln!("machine {} ({r:?})", m.state());
+        std::process::exit(130);
     }
     eprintln!("machine {}", m.state());
     let r = match o.rest[0].as_str() {
@@ -164,9 +186,19 @@ pub fn main(args: &[String]) -> Res {
     {
         eprintln!("shutdown: {e}");
     }
+    if signalled.load(std::sync::atomic::Ordering::SeqCst) {
+        // The handler shuts down and exits too; either way the code is 130.
+        std::process::exit(130);
+    }
+    if let Ok(mut g) = slot.lock() {
+        *g = None;
+    }
     drop(m);
     if let Some(s) = sim {
         s.stop();
+    }
+    if signalled.load(std::sync::atomic::Ordering::SeqCst) {
+        std::process::exit(130);
     }
     r
 }

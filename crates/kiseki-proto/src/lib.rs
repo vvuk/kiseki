@@ -5,21 +5,22 @@
 //! Kiseki wire protocol: the single schema shared by host and devices.
 //!
 //! All messages are `postcard`-encoded Rust types. Request/response pairs and
-//! one-way streams are declared as `postcard-rpc` endpoints and topics, which
-//! gives every message a key derived from its path *and* its type schema.
+//! one-way streams are declared as `postcard-rpc` endpoints and topics, each
+//! with a hand-assigned 1-byte message key ([`WireKey`]) next to its
+//! declaration. Keys are checked unique per direction at compile time.
 //!
 //! # Message framing on a link
 //!
-//! Each datagram on a link is one `postcard-rpc` [`VarHeader`] (1 discriminant
-//! byte + key + sequence number) followed by the postcard body. Kiseki uses
-//! 1-byte keys and 1-byte sequence numbers by default ([`KEY_KIND`],
-//! 3 header bytes in total); a unit test proves the 1-byte keys are
-//! collision-free for this schema. Devices accept any key width.
+//! Each datagram on a link is one [`Header`] (1 discriminant byte + 1-byte
+//! key + sequence number; the bytes of a postcard-rpc `VarHeader` with a
+//! 1-byte key) followed by the postcard body. With 1-byte sequence numbers
+//! the header is 3 bytes. Wider keys are rejected.
 //!
 //! # Schema hash
 //!
-//! [`SCHEMA_HASH`] is an FNV-1a-64 over every endpoint/topic path and key in
-//! a fixed order. The device reports it in [`DeviceInfo`]; the host looks up
+//! [`SCHEMA_HASH`] is an FNV-1a-64 over the protocol version and every
+//! endpoint/topic path, assigned key and postcard-rpc schema key (path + type
+//! schema) in declaration order. The device reports it in [`DeviceInfo`]; the host looks up
 //! the matching schema file (see the `std` feature and the
 //! `kiseki-schema-dump` binary). Small chips do not store the schema.
 //!
@@ -32,7 +33,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-use postcard_rpc::{TopicDirection, endpoints, topics};
+use postcard_rpc::TopicDirection;
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
 
@@ -44,10 +45,7 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 11;
-
-/// Default key width used by both sides when *sending*.
-pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
+pub const PROTOCOL_VERSION: u16 = 12;
 
 /// Smallest message size (header + body) every Kiseki link and device must
 /// accept. Every fixed-size protocol message fits in it (unit-tested); the
@@ -307,8 +305,7 @@ pub enum EnqueueError {
     /// ([`MotorEnableEp`]). The device never energises a driver on its own.
     MotorDisabled,
     /// The motor has a driver register bus and its driver has not been
-    /// configured since boot ([`DriverConfiguredEp`]). The name is chosen so the
-    /// 1-byte keys stay collision-free (the type schema feeds the key hash).
+    /// configured since boot ([`DriverConfiguredEp`]).
     DriverUnconfigured,
 }
 
@@ -818,111 +815,210 @@ pub type DriverRegResult = Result<u32, DriverError>;
 /// Response of [`DriverConfiguredEp`].
 pub type ConfiguredResult = Result<(), DriverError>;
 
-endpoints! {
-    list = ENDPOINT_LIST;
-    | EndpointTy      | RequestTy      | ResponseTy                           | Path                 |
-    | ----------      | ---------      | ----------                           | ----                 |
-    | Identify        | ()             | DeviceInfo                           | "kiseki/identify"    |
-    | GetClock        | ()             | ClockSample                          | "kiseki/clock"       |
-    | ScheduleToggleEp| ScheduleToggle | ToggleResult | "kiseki/pin/schedule" |
-    | ConfigureSensor | SensorConfig   | SensorResult | "kiseki/sensor/cfg"  |
-    | StartStream     | StreamStart    | EnqueueResult | "kiseki/motion/start" |
-    | Enqueue         | EnqueueSegment | EnqueueResult | "kiseki/motion/enq"  |
-    | EnqueueEnd      | EnqueueSegment | EnqueueResult | "kiseki/motion/end"  |
-    | Position        | GetPosition    | PositionResult | "kiseki/motion/pos"  |
-    | HaltEp          | Halt           | HaltAck                              | "kiseki/halt"        |
-    | ClearFaultEp    | ClearFault     | ClearFaultAck                        | "kiseki/fault/clear" |
-    | GroupJoinEp     | GroupJoin      | JoinResult                           | "kiseki/group/member"  |
-    | TriggerArmEp    | TriggerArm     | ArmResult                            | "kiseki/trigger/arm" |
-    | GroupDisarmEp   | GroupRef       | DisarmAck                            | "kiseki/group/disarm" |
-    | GroupListEp     | ()             | GroupList                            | "kiseki/group/list"  |
-    | InputReadEp     | ()             | InputLevels                          | "kiseki/input/levels"|
-    | MotorEnableEp   | MotorEnable    | EnableResult                         | "kiseki/motor/enable" |
-    | DriverInfoEp    | u8             | DriverInfoResult                     | "kiseki/motor/configured" |
-    | DriverRegEp     | DriverReg      | DriverRegResult                      | "kiseki/driver/reg"  |
-    | DriverConfiguredEp | DriverConfigured | ConfiguredResult                  | "kiseki/driver/configured" |
-    | HostTimeoutEp   | HostTimeoutReq | HostTimeoutResult                    | "kiseki/host/timeout" |
+/// A 1-byte message key as sent in the header. Keys are assigned by hand,
+/// next to each endpoint/topic declaration below, so they never depend on
+/// the path or type schema: an endpoint is never renamed to dodge a key
+/// collision, and adding one is a deliberate id assignment. An endpoint's
+/// request and response use the same key (they travel in opposite
+/// directions). Uniqueness per direction is checked at compile time
+/// ([`KEYS_UNIQUE`]). The type schema still feeds [`SCHEMA_HASH`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WireKey(pub u8);
+
+/// Kiseki's per-endpoint key assignment (on top of postcard-rpc's
+/// [`Endpoint`], whose 8-byte schema keys only feed the schema hash).
+pub trait EndpointId: Endpoint {
+    /// Request key (host -> device).
+    const REQ_ID: WireKey;
+    /// Response key (device -> host); equal to [`Self::REQ_ID`].
+    const RESP_ID: WireKey;
 }
 
-topics! {
-    list = TOPICS_OUT_LIST;
-    direction = TopicDirection::ToClient;
-    | TopicTy         | MessageTy      | Path                   |
-    | -------         | ---------      | ----                   |
-    | FaultTopic      | Fault          | "kiseki/fault"         |
-    | CreditTopic     | Credit         | "kiseki/motion/credit" |
-    | SensorTopic     | SensorBatch    | "kiseki/sensor/batch"  |
-    | TriggeredTopic  | Triggered      | "kiseki/trigger/fired" |
-    | TriggerAliveTopic | GroupRef     | "kiseki/trigger/alive" |
-    | GroupStoppedTopic | GroupStopped | "kiseki/group/ended" |
+/// Kiseki's per-topic key assignment.
+pub trait TopicId: Topic {
+    /// Message key.
+    const TOPIC_ID: WireKey;
 }
 
-topics! {
-    list = TOPICS_IN_LIST;
-    direction = TopicDirection::ToServer;
-    | TopicTy         | MessageTy      | Path                   |
-    | -------         | ---------      | ----                   |
-    | GroupStopTopic  | GroupRef       | "kiseki/group/stop"    |
-    | GroupAliveTopic | GroupRef       | "kiseki/group/keepalive" |
+/// One declared endpoint: path, key and postcard-rpc schema keys.
+#[derive(Debug, Clone, Copy)]
+pub struct EndpointDecl {
+    /// Path.
+    pub path: &'static str,
+    /// Assigned wire key.
+    pub id: WireKey,
+    /// Schema key of the request type (path + type schema).
+    pub req_schema: Key,
+    /// Schema key of the response type.
+    pub resp_schema: Key,
 }
 
-/// Key of the postcard-rpc standard error message (used for unknown keys
-/// and undecodable requests).
-pub const ERROR_KEY: Key = postcard_rpc::standard_icd::ERROR_KEY;
+/// One declared topic.
+#[derive(Debug, Clone, Copy)]
+pub struct TopicDecl {
+    /// Path.
+    pub path: &'static str,
+    /// Assigned wire key.
+    pub id: WireKey,
+    /// Schema key of the message type.
+    pub schema: Key,
+}
+
+macro_rules! kiseki_endpoints {
+    ($list:ident; $( $id:literal $ep:ident : $req:ty => $resp:ty, $path:literal; )*) => {
+        $(
+            #[doc = concat!("Endpoint `", $path, "` (key ", stringify!($id), ").")]
+            pub struct $ep;
+            impl Endpoint for $ep {
+                type Request = $req;
+                type Response = $resp;
+                const PATH: &'static str = $path;
+                const REQ_KEY: Key = Key::for_path::<$req>($path);
+                const RESP_KEY: Key = Key::for_path::<$resp>($path);
+            }
+            impl EndpointId for $ep {
+                const REQ_ID: WireKey = WireKey($id);
+                const RESP_ID: WireKey = WireKey($id);
+            }
+        )*
+        /// Every endpoint, in schema-hash order.
+        pub const $list: &[EndpointDecl] = &[$(EndpointDecl {
+            path: $path,
+            id: WireKey($id),
+            req_schema: <$ep as Endpoint>::REQ_KEY,
+            resp_schema: <$ep as Endpoint>::RESP_KEY,
+        }),*];
+    };
+}
+
+macro_rules! kiseki_topics {
+    ($list:ident, $dir:expr; $( $id:literal $tp:ident : $msg:ty, $path:literal; )*) => {
+        $(
+            #[doc = concat!("Topic `", $path, "` (key ", stringify!($id), ").")]
+            pub struct $tp;
+            impl Topic for $tp {
+                type Message = $msg;
+                const PATH: &'static str = $path;
+                const TOPIC_KEY: Key = Key::for_path::<$msg>($path);
+            }
+            impl TopicId for $tp {
+                const TOPIC_ID: WireKey = WireKey($id);
+            }
+        )*
+        /// Every topic of this direction, in schema-hash order.
+        pub const $list: &[TopicDecl] = &[$(TopicDecl {
+            path: $path,
+            id: WireKey($id),
+            schema: <$tp as Topic>::TOPIC_KEY,
+        }),*];
+        const _: TopicDirection = $dir;
+    };
+}
+
+// Keys: endpoints 0x01.., device -> host topics 0x40.., host -> device
+// topics 0x60..; 0x00 is the error reply. Never reuse a retired key within a
+// protocol version; the compile-time check below rejects duplicates.
+kiseki_endpoints! {
+    ENDPOINTS;
+    0x01 Identify: () => DeviceInfo, "kiseki/identify";
+    0x02 GetClock: () => ClockSample, "kiseki/clock";
+    0x03 ScheduleToggleEp: ScheduleToggle => ToggleResult, "kiseki/pin/toggle";
+    0x04 ConfigureSensor: SensorConfig => SensorResult, "kiseki/sensor/cfg";
+    0x05 StartStream: StreamStart => EnqueueResult, "kiseki/motion/start";
+    0x06 Enqueue: EnqueueSegment => EnqueueResult, "kiseki/motion/enq";
+    0x07 EnqueueEnd: EnqueueSegment => EnqueueResult, "kiseki/motion/end";
+    0x08 Position: GetPosition => PositionResult, "kiseki/motion/pos";
+    0x09 HaltEp: Halt => HaltAck, "kiseki/halt";
+    0x0a ClearFaultEp: ClearFault => ClearFaultAck, "kiseki/fault/clear";
+    0x0b GroupJoinEp: GroupJoin => JoinResult, "kiseki/group/join";
+    0x0c TriggerArmEp: TriggerArm => ArmResult, "kiseki/trigger/arm";
+    0x0d GroupDisarmEp: GroupRef => DisarmAck, "kiseki/group/disarm";
+    0x0e GroupListEp: () => GroupList, "kiseki/group/list";
+    0x0f InputReadEp: () => InputLevels, "kiseki/input/levels";
+    0x10 MotorEnableEp: MotorEnable => EnableResult, "kiseki/motor/enable";
+    0x11 DriverInfoEp: u8 => DriverInfoResult, "kiseki/driver/info";
+    0x12 DriverRegEp: DriverReg => DriverRegResult, "kiseki/driver/reg";
+    0x13 DriverConfiguredEp: DriverConfigured => ConfiguredResult, "kiseki/driver/configured";
+    0x14 HostTimeoutEp: HostTimeoutReq => HostTimeoutResult, "kiseki/host/timeout";
+}
+
+kiseki_topics! {
+    TOPICS_OUT, TopicDirection::ToClient;
+    0x40 FaultTopic: Fault, "kiseki/fault";
+    0x41 CreditTopic: Credit, "kiseki/motion/credit";
+    0x42 SensorTopic: SensorBatch, "kiseki/sensor/batch";
+    0x43 TriggeredTopic: Triggered, "kiseki/trigger/fired";
+    0x44 TriggerAliveTopic: GroupRef, "kiseki/trigger/alive";
+    0x45 GroupStoppedTopic: GroupStopped, "kiseki/group/stopped";
+}
+
+kiseki_topics! {
+    TOPICS_IN, TopicDirection::ToServer;
+    0x60 GroupStopTopic: GroupRef, "kiseki/group/stop";
+    0x61 GroupAliveTopic: GroupRef, "kiseki/group/alive";
+}
+
+/// Key of the error reply (unknown key, undecodable request); body
+/// [`WireError`].
+pub const ERROR_KEY: WireKey = WireKey(0x00);
 pub use postcard_rpc::standard_icd::WireError;
 
-/// Every Kiseki key, in schema-hash order: (path, key). Request and response
-/// keys of an endpoint are listed separately with "/req" and "/resp".
-pub const ALL_KEYS: [(&str, Key); 48] = [
-    (Identify::PATH, Identify::REQ_KEY),
-    (Identify::PATH, Identify::RESP_KEY),
-    (GetClock::PATH, GetClock::REQ_KEY),
-    (GetClock::PATH, GetClock::RESP_KEY),
-    (ScheduleToggleEp::PATH, ScheduleToggleEp::REQ_KEY),
-    (ScheduleToggleEp::PATH, ScheduleToggleEp::RESP_KEY),
-    (ConfigureSensor::PATH, ConfigureSensor::REQ_KEY),
-    (ConfigureSensor::PATH, ConfigureSensor::RESP_KEY),
-    (StartStream::PATH, StartStream::REQ_KEY),
-    (StartStream::PATH, StartStream::RESP_KEY),
-    (Enqueue::PATH, Enqueue::REQ_KEY),
-    (Enqueue::PATH, Enqueue::RESP_KEY),
-    (EnqueueEnd::PATH, EnqueueEnd::REQ_KEY),
-    (EnqueueEnd::PATH, EnqueueEnd::RESP_KEY),
-    (Position::PATH, Position::REQ_KEY),
-    (Position::PATH, Position::RESP_KEY),
-    (HaltEp::PATH, HaltEp::REQ_KEY),
-    (HaltEp::PATH, HaltEp::RESP_KEY),
-    (ClearFaultEp::PATH, ClearFaultEp::REQ_KEY),
-    (ClearFaultEp::PATH, ClearFaultEp::RESP_KEY),
-    (GroupJoinEp::PATH, GroupJoinEp::REQ_KEY),
-    (GroupJoinEp::PATH, GroupJoinEp::RESP_KEY),
-    (TriggerArmEp::PATH, TriggerArmEp::REQ_KEY),
-    (TriggerArmEp::PATH, TriggerArmEp::RESP_KEY),
-    (GroupDisarmEp::PATH, GroupDisarmEp::REQ_KEY),
-    (GroupDisarmEp::PATH, GroupDisarmEp::RESP_KEY),
-    (GroupListEp::PATH, GroupListEp::REQ_KEY),
-    (GroupListEp::PATH, GroupListEp::RESP_KEY),
-    (InputReadEp::PATH, InputReadEp::REQ_KEY),
-    (InputReadEp::PATH, InputReadEp::RESP_KEY),
-    (MotorEnableEp::PATH, MotorEnableEp::REQ_KEY),
-    (MotorEnableEp::PATH, MotorEnableEp::RESP_KEY),
-    (DriverInfoEp::PATH, DriverInfoEp::REQ_KEY),
-    (DriverInfoEp::PATH, DriverInfoEp::RESP_KEY),
-    (DriverRegEp::PATH, DriverRegEp::REQ_KEY),
-    (DriverRegEp::PATH, DriverRegEp::RESP_KEY),
-    (DriverConfiguredEp::PATH, DriverConfiguredEp::REQ_KEY),
-    (DriverConfiguredEp::PATH, DriverConfiguredEp::RESP_KEY),
-    (HostTimeoutEp::PATH, HostTimeoutEp::REQ_KEY),
-    (HostTimeoutEp::PATH, HostTimeoutEp::RESP_KEY),
-    (FaultTopic::PATH, FaultTopic::TOPIC_KEY),
-    (CreditTopic::PATH, CreditTopic::TOPIC_KEY),
-    (SensorTopic::PATH, SensorTopic::TOPIC_KEY),
-    (TriggeredTopic::PATH, TriggeredTopic::TOPIC_KEY),
-    (TriggerAliveTopic::PATH, TriggerAliveTopic::TOPIC_KEY),
-    (GroupStoppedTopic::PATH, GroupStoppedTopic::TOPIC_KEY),
-    (GroupStopTopic::PATH, GroupStopTopic::TOPIC_KEY),
-    (GroupAliveTopic::PATH, GroupAliveTopic::TOPIC_KEY),
-];
+const fn dup_in(keys: &[WireKey], start: usize, k: WireKey) -> bool {
+    let mut i = start;
+    while i < keys.len() {
+        if keys[i].0 == k.0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// All keys one direction can carry: endpoint keys, the direction's topic
+/// keys and (device -> host only) the error key.
+const fn direction_keys<const N: usize>(topics: &[TopicDecl], error: bool) -> [WireKey; N] {
+    let mut out = [ERROR_KEY; N];
+    let mut n = 0;
+    let mut i = 0;
+    while i < ENDPOINTS.len() {
+        out[n] = ENDPOINTS[i].id;
+        n += 1;
+        i += 1;
+    }
+    let mut i = 0;
+    while i < topics.len() {
+        out[n] = topics[i].id;
+        n += 1;
+        i += 1;
+    }
+    if error {
+        n += 1; // the slot already holds ERROR_KEY
+    }
+    assert!(n == N);
+    out
+}
+
+/// Keys the host sends (requests and host -> device topics).
+pub const HOST_TO_DEVICE_KEYS: [WireKey; ENDPOINTS.len() + TOPICS_IN.len()] =
+    direction_keys(TOPICS_IN, false);
+/// Keys the device sends (responses, device -> host topics, error reply).
+pub const DEVICE_TO_HOST_KEYS: [WireKey; ENDPOINTS.len() + TOPICS_OUT.len() + 1] =
+    direction_keys(TOPICS_OUT, true);
+
+const fn all_unique(keys: &[WireKey]) -> bool {
+    let mut i = 0;
+    while i < keys.len() {
+        if dup_in(keys, i + 1, keys[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Every key is unique within its direction (checked at compile time).
+pub const KEYS_UNIQUE: bool = all_unique(&HOST_TO_DEVICE_KEYS) && all_unique(&DEVICE_TO_HOST_KEYS);
+const _: () = assert!(KEYS_UNIQUE, "duplicate wire key in one direction");
 
 const fn fnv_update(mut state: u64, bytes: &[u8]) -> u64 {
     let mut i = 0;
@@ -934,19 +1030,41 @@ const fn fnv_update(mut state: u64, bytes: &[u8]) -> u64 {
     state
 }
 
+const fn fnv_msg(h: u64, path: &str, id: WireKey, schema: Key) -> u64 {
+    let h = fnv_update(h, path.as_bytes());
+    let h = fnv_update(h, &[id.0]);
+    fnv_update(h, &schema.to_bytes())
+}
+
 const fn compute_schema_hash() -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     h = fnv_update(h, &PROTOCOL_VERSION.to_le_bytes());
     let mut i = 0;
-    while i < ALL_KEYS.len() {
-        h = fnv_update(h, ALL_KEYS[i].0.as_bytes());
-        h = fnv_update(h, &ALL_KEYS[i].1.to_bytes());
+    while i < ENDPOINTS.len() {
+        let e = &ENDPOINTS[i];
+        h = fnv_msg(h, e.path, e.id, e.req_schema);
+        h = fnv_msg(h, e.path, e.id, e.resp_schema);
+        i += 1;
+    }
+    let mut i = 0;
+    while i < TOPICS_OUT.len() {
+        h = fnv_msg(
+            h,
+            TOPICS_OUT[i].path,
+            TOPICS_OUT[i].id,
+            TOPICS_OUT[i].schema,
+        );
+        i += 1;
+    }
+    let mut i = 0;
+    while i < TOPICS_IN.len() {
+        h = fnv_msg(h, TOPICS_IN[i].path, TOPICS_IN[i].id, TOPICS_IN[i].schema);
         i += 1;
     }
     h
 }
 
-/// Hash identifying this exact schema (paths + type schemas + version).
+/// Hash identifying this exact schema (paths, keys, type schemas, version).
 pub const SCHEMA_HASH: u64 = compute_schema_hash();
 
 // ---------------------------------------------------------------- codec helpers
@@ -962,32 +1080,80 @@ pub enum CodecError {
     BadBody,
 }
 
+/// Message header: discriminant byte, 1-byte key, sequence number. Same
+/// bytes as a postcard-rpc `VarHeader` with a 1-byte key; wider keys are
+/// not part of the Kiseki protocol and are rejected.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Header {
+    /// Message key.
+    pub key: WireKey,
+    /// Sequence number (any postcard-rpc width; requests are echoed).
+    pub seq_no: VarSeq,
+}
+
+impl Header {
+    /// Write into `buf`, returning the header length (`None`: too small).
+    pub fn write_to_slice(&self, buf: &mut [u8]) -> Option<usize> {
+        let mut tmp = [0u8; 6];
+        tmp[1] = self.key.0;
+        let len = match self.seq_no {
+            VarSeq::Seq1(s) => {
+                tmp[0] = VarHeader::KEY_ONE_BITS | VarHeader::SEQ_ONE_BITS;
+                tmp[2] = s;
+                3
+            }
+            VarSeq::Seq2(s) => {
+                tmp[0] = VarHeader::KEY_ONE_BITS | VarHeader::SEQ_TWO_BITS;
+                tmp[2..4].copy_from_slice(&s.to_le_bytes());
+                4
+            }
+            VarSeq::Seq4(s) => {
+                tmp[0] = VarHeader::KEY_ONE_BITS | VarHeader::SEQ_FOUR_BITS;
+                tmp[2..6].copy_from_slice(&s.to_le_bytes());
+                6
+            }
+        };
+        buf.get_mut(..len)?.copy_from_slice(&tmp[..len]);
+        Some(len)
+    }
+
+    /// Parse a header; `None` if malformed or the key is not 1 byte.
+    pub fn take_from_slice(msg: &[u8]) -> Option<(Self, &[u8])> {
+        let (h, rest) = VarHeader::take_from_slice(msg)?;
+        match h.key {
+            VarKey::Key1(k) => Some((
+                Header {
+                    key: WireKey(k.to_bytes()),
+                    seq_no: h.seq_no,
+                },
+                rest,
+            )),
+            _ => None,
+        }
+    }
+}
+
 /// Encode header + body into `buf`, returning the used prefix length.
 pub fn encode<T: Serialize + ?Sized>(
     buf: &mut [u8],
-    key: Key,
+    key: WireKey,
     seq: u8,
     body: &T,
 ) -> Result<usize, CodecError> {
-    let mut vk = VarKey::Key8(key);
-    vk.shrink_to(KEY_KIND);
-    let hdr = VarHeader {
-        key: vk,
+    let hdr = Header {
+        key,
         seq_no: VarSeq::Seq1(seq),
     };
     encode_with_header(buf, &hdr, body)
 }
 
-/// Encode with an explicit header (e.g. echoing a request's key width/seq).
+/// Encode with an explicit header (e.g. echoing a request's seq width).
 pub fn encode_with_header<T: Serialize + ?Sized>(
     buf: &mut [u8],
-    hdr: &VarHeader,
+    hdr: &Header,
     body: &T,
 ) -> Result<usize, CodecError> {
-    let hlen = match hdr.write_to_slice(buf) {
-        Some((used, _)) => used.len(),
-        None => return Err(CodecError::BufferTooSmall),
-    };
+    let hlen = hdr.write_to_slice(buf).ok_or(CodecError::BufferTooSmall)?;
     let rest = buf.get_mut(hlen..).ok_or(CodecError::BufferTooSmall)?;
     let used = postcard::to_slice(body, rest)
         .map_err(|_| CodecError::BufferTooSmall)?
@@ -996,8 +1162,8 @@ pub fn encode_with_header<T: Serialize + ?Sized>(
 }
 
 /// Split a message into header and body bytes.
-pub fn split(msg: &[u8]) -> Result<(VarHeader, &[u8]), CodecError> {
-    VarHeader::take_from_slice(msg).ok_or(CodecError::BadHeader)
+pub fn split(msg: &[u8]) -> Result<(Header, &[u8]), CodecError> {
+    Header::take_from_slice(msg).ok_or(CodecError::BadHeader)
 }
 
 /// Decode a body. Trailing bytes after the value are rejected.
@@ -1008,52 +1174,72 @@ pub fn decode<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, CodecError> {
     }
 }
 
-/// Does header key `k` match `key` (compared at the header's key width)?
-pub fn key_matches(k: &VarKey, key: Key) -> bool {
-    *k == VarKey::Key8(key)
+/// Is header key `k` the key `key`?
+pub fn key_matches(k: &WireKey, key: WireKey) -> bool {
+    *k == key
 }
 
 #[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;
-    use std::vec;
     use std::vec::Vec;
 
     #[test]
-    fn short_keys_unique_per_direction() {
-        // Host -> device: request keys. Device -> host: response + topic keys.
-        // Endpoints come first (request, response), then the 6 device ->
-        // host topics, then the 2 host -> device topics.
-        // (ENDPOINT_LIST also holds postcard-rpc's standard endpoints.)
-        let n_ep = ALL_KEYS.len() - 8;
-        let host_to_dev: Vec<usize> = (0..n_ep)
-            .step_by(2)
-            .chain([ALL_KEYS.len() - 2, ALL_KEYS.len() - 1])
-            .collect();
-        let dev_idx: Vec<usize> = (1..n_ep)
-            .step_by(2)
-            .chain(n_ep..ALL_KEYS.len() - 2)
-            .collect();
-        let mut dev_to_host: Vec<Key> = vec![ERROR_KEY; dev_idx.len() + 1];
-        for (i, idx) in dev_idx.iter().enumerate() {
-            dev_to_host[i] = ALL_KEYS[*idx].1;
+    fn keys_unique_per_direction_and_complete() {
+        // Derived from the declarations: every endpoint and topic is in
+        // its direction's key list exactly once, and the lists are unique.
+        assert_eq!(ENDPOINTS.len(), 20);
+        assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
+        assert_eq!(
+            DEVICE_TO_HOST_KEYS.len(),
+            ENDPOINTS.len() + TOPICS_OUT.len() + 1
+        );
+        for e in ENDPOINTS {
+            assert!(HOST_TO_DEVICE_KEYS.contains(&e.id));
+            assert!(DEVICE_TO_HOST_KEYS.contains(&e.id));
         }
-        let shrink = |k: Key| {
-            let mut v = VarKey::Key8(k);
-            v.shrink_to(KEY_KIND);
-            v
+        for t in TOPICS_IN {
+            assert!(HOST_TO_DEVICE_KEYS.contains(&t.id));
+        }
+        for t in TOPICS_OUT {
+            assert!(DEVICE_TO_HOST_KEYS.contains(&t.id));
+        }
+        assert!(DEVICE_TO_HOST_KEYS.contains(&ERROR_KEY));
+        let mut h: Vec<u8> = HOST_TO_DEVICE_KEYS.iter().map(|k| k.0).collect();
+        let mut d: Vec<u8> = DEVICE_TO_HOST_KEYS.iter().map(|k| k.0).collect();
+        h.sort_unstable();
+        h.dedup();
+        d.sort_unstable();
+        d.dedup();
+        assert_eq!(h.len(), HOST_TO_DEVICE_KEYS.len());
+        assert_eq!(d.len(), DEVICE_TO_HOST_KEYS.len());
+        // The duplicate check itself works.
+        assert!(!all_unique(&[WireKey(3), WireKey(4), WireKey(3)]));
+    }
+
+    #[test]
+    fn header_bytes_match_postcard_rpc() {
+        let mut a = [0u8; 8];
+        let n = Header {
+            key: WireKey(0x11),
+            seq_no: VarSeq::Seq2(0x1234),
+        }
+        .write_to_slice(&mut a)
+        .unwrap();
+        let (v, rest) = VarHeader::take_from_slice(&a[..n]).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(v.seq_no, VarSeq::Seq2(0x1234));
+        assert_eq!(a[1], 0x11);
+        // A wider (8-byte) key is rejected.
+        let wide = VarHeader {
+            key: VarKey::Key8(<Identify as Endpoint>::REQ_KEY),
+            seq_no: VarSeq::Seq1(0),
         };
-        for (i, a) in host_to_dev.iter().enumerate() {
-            for b in host_to_dev.iter().skip(i + 1) {
-                assert_ne!(shrink(ALL_KEYS[*a].1), shrink(ALL_KEYS[*b].1));
-            }
-        }
-        for (i, a) in dev_to_host.iter().enumerate() {
-            for b in dev_to_host.iter().skip(i + 1) {
-                assert_ne!(shrink(*a), shrink(*b), "collision");
-            }
-        }
+        let mut b = [0u8; 16];
+        let (used, _) = wide.write_to_slice(&mut b).unwrap();
+        let used = used.len();
+        assert!(split(&b[..used]).is_err());
     }
 
     #[test]
@@ -1069,9 +1255,9 @@ mod tests {
             },
         };
         let mut buf = [0u8; MIN_LINK_MESSAGE];
-        let n = encode(&mut buf, Enqueue::REQ_KEY, 9, &msg).unwrap();
+        let n = encode(&mut buf, Enqueue::REQ_ID, 9, &msg).unwrap();
         let (hdr, body) = split(&buf[..n]).unwrap();
-        assert!(key_matches(&hdr.key, Enqueue::REQ_KEY));
+        assert!(key_matches(&hdr.key, Enqueue::REQ_ID));
         assert_eq!(hdr.seq_no, VarSeq::Seq1(9));
         assert_eq!(decode::<EnqueueSegment>(body).unwrap(), msg);
     }
@@ -1092,14 +1278,14 @@ mod tests {
                 d3: i64::MIN,
             },
         };
-        assert!(encode(&mut buf, StartStream::REQ_KEY, 0, &worst).is_ok());
+        assert!(encode(&mut buf, StartStream::REQ_ID, 0, &worst).is_ok());
         let batch = SensorBatch {
             sensor: 255,
             first_tick: u32::MAX,
             interval_ticks: u32::MAX,
             samples: [u16::MAX; SENSOR_BATCH_LEN],
         };
-        assert!(encode(&mut buf, SensorTopic::TOPIC_KEY, 0, &batch).is_ok());
+        assert!(encode(&mut buf, SensorTopic::TOPIC_ID, 0, &batch).is_ok());
         let fault = Fault {
             source: FaultSource::Sensor(255),
             code: FaultCode::TxOverflow,
@@ -1111,7 +1297,7 @@ mod tests {
             tick: u32::MAX,
             cleared: Some(fault),
         };
-        assert!(encode(&mut buf, ClearFaultEp::RESP_KEY, 0, &cleared).is_ok());
+        assert!(encode(&mut buf, ClearFaultEp::RESP_ID, 0, &cleared).is_ok());
         let pos: PositionResult = Ok(PositionReport {
             motor: 255,
             tick: u32::MAX,
@@ -1121,7 +1307,7 @@ mod tests {
             moving: true,
             enabled: true,
         });
-        assert!(encode(&mut buf, Position::RESP_KEY, 0, &pos).is_ok());
+        assert!(encode(&mut buf, Position::RESP_ID, 0, &pos).is_ok());
         let info = DeviceInfo {
             schema_hash: u64::MAX,
             protocol_version: u16::MAX,
@@ -1142,7 +1328,7 @@ mod tests {
                 max_steps_per_tick: u8::MAX,
             },
         };
-        assert!(encode(&mut buf, Identify::RESP_KEY, 0, &info).is_ok());
+        assert!(encode(&mut buf, Identify::RESP_ID, 0, &info).is_ok());
     }
 
     #[test]
@@ -1153,7 +1339,7 @@ mod tests {
             free: MAX_QUEUE_DEPTH,
             completed: 255,
         });
-        assert!(encode(&mut buf, Enqueue::RESP_KEY, 0, &ack).unwrap() <= 6);
+        assert!(encode(&mut buf, Enqueue::RESP_ID, 0, &ack).unwrap() <= 6);
     }
 
     #[test]
@@ -1164,15 +1350,15 @@ mod tests {
             group: 255,
             seq: 255,
         };
-        let stop = encode(&mut buf, GroupStopTopic::TOPIC_KEY, 255, &r).unwrap();
-        let alive = encode(&mut buf, TriggerAliveTopic::TOPIC_KEY, 255, &r).unwrap();
+        let stop = encode(&mut buf, GroupStopTopic::TOPIC_ID, 255, &r).unwrap();
+        let alive = encode(&mut buf, TriggerAliveTopic::TOPIC_ID, 255, &r).unwrap();
         assert_eq!((stop, alive), (5, 5));
         let t = Triggered {
             group: r,
             tick: u32::MAX,
         };
         assert_eq!(
-            encode(&mut buf, TriggeredTopic::TOPIC_KEY, 0, &t).unwrap(),
+            encode(&mut buf, TriggeredTopic::TOPIC_ID, 0, &t).unwrap(),
             10
         );
         let s = GroupStopped {
@@ -1181,7 +1367,7 @@ mod tests {
             cause: StopCause::KeepaliveLost,
         };
         assert_eq!(
-            encode(&mut buf, GroupStoppedTopic::TOPIC_KEY, 0, &s).unwrap(),
+            encode(&mut buf, GroupStoppedTopic::TOPIC_ID, 0, &s).unwrap(),
             11
         );
         let j = GroupJoin {
@@ -1189,7 +1375,7 @@ mod tests {
             motors: 255,
             keepalive_ticks: u32::MAX,
         };
-        assert_eq!(encode(&mut buf, GroupJoinEp::REQ_KEY, 0, &j).unwrap(), 11);
+        assert_eq!(encode(&mut buf, GroupJoinEp::REQ_ID, 0, &j).unwrap(), 11);
         let a = TriggerArm {
             group: r,
             condition: TriggerCondition::Digital {
@@ -1199,15 +1385,12 @@ mod tests {
             },
             alive_ticks: u32::MAX,
         };
-        assert_eq!(encode(&mut buf, TriggerArmEp::REQ_KEY, 0, &a).unwrap(), 18);
+        assert_eq!(encode(&mut buf, TriggerArmEp::REQ_ID, 0, &a).unwrap(), 18);
         let d = DisarmAck {
             triggered: Some(u32::MAX),
             stopped: Some((u32::MAX, StopCause::KeepaliveLost)),
         };
-        assert_eq!(
-            encode(&mut buf, GroupDisarmEp::RESP_KEY, 0, &d).unwrap(),
-            16
-        );
+        assert_eq!(encode(&mut buf, GroupDisarmEp::RESP_ID, 0, &d).unwrap(), 16);
     }
 
     #[test]
@@ -1219,52 +1402,49 @@ mod tests {
             reg: 0x7f,
             write: Some(u32::MAX),
         };
-        assert_eq!(encode(&mut buf, DriverRegEp::REQ_KEY, 0, &w).unwrap(), 11);
+        assert_eq!(encode(&mut buf, DriverRegEp::REQ_ID, 0, &w).unwrap(), 11);
         let r = DriverReg {
             motor: 255,
             reg: 0x7f,
             write: None,
         };
-        assert_eq!(encode(&mut buf, DriverRegEp::REQ_KEY, 0, &r).unwrap(), 6);
+        assert_eq!(encode(&mut buf, DriverRegEp::REQ_ID, 0, &r).unwrap(), 6);
         let ok: DriverRegResult = Ok(u32::MAX);
-        assert_eq!(encode(&mut buf, DriverRegEp::RESP_KEY, 0, &ok).unwrap(), 9);
+        assert_eq!(encode(&mut buf, DriverRegEp::RESP_ID, 0, &ok).unwrap(), 9);
         let err: DriverRegResult = Err(DriverError::BadEcho);
-        assert_eq!(encode(&mut buf, DriverRegEp::RESP_KEY, 0, &err).unwrap(), 5);
+        assert_eq!(encode(&mut buf, DriverRegEp::RESP_ID, 0, &err).unwrap(), 5);
         let e = MotorEnable {
             motor: 255,
             enable: true,
         };
-        assert_eq!(encode(&mut buf, MotorEnableEp::REQ_KEY, 0, &e).unwrap(), 5);
+        assert_eq!(encode(&mut buf, MotorEnableEp::REQ_ID, 0, &e).unwrap(), 5);
         let a: EnableResult = Ok(EnableAck {
             since: u32::MAX,
             enabled: true,
         });
-        assert_eq!(
-            encode(&mut buf, MotorEnableEp::RESP_KEY, 0, &a).unwrap(),
-            10
-        );
+        assert_eq!(encode(&mut buf, MotorEnableEp::RESP_ID, 0, &a).unwrap(), 10);
         let i: DriverInfoResult = Ok(DriverInfo {
             kind: DriverKind::Tmc2209,
             address: 255,
             configured: true,
         });
-        assert_eq!(encode(&mut buf, DriverInfoEp::RESP_KEY, 0, &i).unwrap(), 7);
+        assert_eq!(encode(&mut buf, DriverInfoEp::RESP_ID, 0, &i).unwrap(), 7);
         let c = DriverConfigured {
             motor: 255,
             configured: true,
         };
         assert_eq!(
-            encode(&mut buf, DriverConfiguredEp::REQ_KEY, 0, &c).unwrap(),
+            encode(&mut buf, DriverConfiguredEp::REQ_ID, 0, &c).unwrap(),
             5
         );
         let r: ConfiguredResult = Err(DriverError::NotWritten);
         assert_eq!(
-            encode(&mut buf, DriverConfiguredEp::RESP_KEY, 0, &r).unwrap(),
+            encode(&mut buf, DriverConfiguredEp::RESP_ID, 0, &r).unwrap(),
             5
         );
         let r: ConfiguredResult = Ok(());
         assert_eq!(
-            encode(&mut buf, DriverConfiguredEp::RESP_KEY, 0, &r).unwrap(),
+            encode(&mut buf, DriverConfiguredEp::RESP_ID, 0, &r).unwrap(),
             4
         );
     }
@@ -1273,16 +1453,13 @@ mod tests {
     fn host_timeout_messages_are_small() {
         let mut buf = [0u8; MIN_LINK_MESSAGE];
         let set = Some(HostTimeout::Millis(HOST_TIMEOUT_MAX_MS));
-        assert_eq!(
-            encode(&mut buf, HostTimeoutEp::REQ_KEY, 0, &set).unwrap(),
-            9
-        );
+        assert_eq!(encode(&mut buf, HostTimeoutEp::REQ_ID, 0, &set).unwrap(), 9);
         let q: Option<HostTimeout> = None;
-        assert_eq!(encode(&mut buf, HostTimeoutEp::REQ_KEY, 0, &q).unwrap(), 4);
+        assert_eq!(encode(&mut buf, HostTimeoutEp::REQ_ID, 0, &q).unwrap(), 4);
         let r: HostTimeoutResult = Ok(HostTimeout::Millis(HOST_TIMEOUT_MAX_MS));
-        assert_eq!(encode(&mut buf, HostTimeoutEp::RESP_KEY, 0, &r).unwrap(), 9);
+        assert_eq!(encode(&mut buf, HostTimeoutEp::RESP_ID, 0, &r).unwrap(), 9);
         let r: HostTimeoutResult = Ok(HostTimeout::Off);
-        assert_eq!(encode(&mut buf, HostTimeoutEp::RESP_KEY, 0, &r).unwrap(), 5);
+        assert_eq!(encode(&mut buf, HostTimeoutEp::RESP_ID, 0, &r).unwrap(), 5);
     }
 
     #[test]

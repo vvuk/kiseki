@@ -56,7 +56,7 @@ fn out() -> Out {
     Out(Vec::new(), [0; BUF])
 }
 impl Out {
-    fn all<T: for<'a> serde::Deserialize<'a>>(&mut self, key: Key) -> Vec<T> {
+    fn all<T: for<'a> serde::Deserialize<'a>>(&mut self, key: WireKey) -> Vec<T> {
         let mut r = Vec::new();
         self.0.retain(|m| {
             let (h, b) = split(m).unwrap();
@@ -92,7 +92,7 @@ fn dev_at(now: Tick) -> Dev {
     )
 }
 
-fn send<T: Serialize>(d: &mut Dev, o: &mut Out, key: Key, body: &T) {
+fn send<T: Serialize>(d: &mut Dev, o: &mut Out, key: WireKey, body: &T) {
     let mut buf = [0u8; BUF];
     let n = encode(&mut buf, key, 1, body).unwrap();
     d.handle(&buf[..n], o);
@@ -100,8 +100,8 @@ fn send<T: Serialize>(d: &mut Dev, o: &mut Out, key: Key, body: &T) {
 
 fn set(d: &mut Dev, r: HostTimeoutReq) -> HostTimeoutResult {
     let mut o = out();
-    send(d, &mut o, HostTimeoutEp::REQ_KEY, &r);
-    let v = o.all::<HostTimeoutResult>(HostTimeoutEp::RESP_KEY);
+    send(d, &mut o, HostTimeoutEp::REQ_ID, &r);
+    let v = o.all::<HostTimeoutResult>(HostTimeoutEp::RESP_ID);
     assert_eq!(v.len(), 1);
     v[0]
 }
@@ -111,19 +111,19 @@ fn enable(d: &mut Dev, motor: u8) {
     send(
         d,
         &mut o,
-        MotorEnableEp::REQ_KEY,
+        MotorEnableEp::REQ_ID,
         &MotorEnable {
             motor,
             enable: true,
         },
     );
-    let v = o.all::<EnableResult>(MotorEnableEp::RESP_KEY);
+    let v = o.all::<EnableResult>(MotorEnableEp::RESP_ID);
     assert!(v[0].is_ok(), "{v:?}");
 }
 
 fn ping(d: &mut Dev) {
     let mut o = out();
-    send(d, &mut o, GetClock::REQ_KEY, &());
+    send(d, &mut o, GetClock::REQ_ID, &());
 }
 
 /// Advance `ms` of device time in steps of at most `step_ms`, polling after
@@ -138,7 +138,7 @@ fn run(d: &mut Dev, ms: u64, step_ms: u64) -> Vec<Fault> {
         d.hal_mut().now = d.hal().now.wrapping_add(ticks);
         let mut o = out();
         d.poll(&mut o);
-        faults.extend(o.all::<Fault>(FaultTopic::TOPIC_KEY));
+        faults.extend(o.all::<Fault>(FaultTopic::TOPIC_ID));
     }
     faults
 }
@@ -170,7 +170,7 @@ fn expiry_halts_and_releases_once() {
     assert!(run(&mut d, 60_000, 1_000).is_empty());
     // The host comes back: clear, re-enable works, the timer runs again.
     let mut o = out();
-    send(&mut d, &mut o, ClearFaultEp::REQ_KEY, &ClearFault);
+    send(&mut d, &mut o, ClearFaultEp::REQ_ID, &ClearFault);
     enable(&mut d, 1);
     assert!(run(&mut d, 4_000, 100).is_empty());
     assert!(d.motor_enabled(1));
@@ -291,8 +291,8 @@ fn start_long(d: &mut Dev, motor: u8) {
         },
     };
     let mut o = out();
-    send(d, &mut o, StartStream::REQ_KEY, &s);
-    let v = o.all::<EnqueueResult>(StartStream::RESP_KEY);
+    send(d, &mut o, StartStream::REQ_ID, &s);
+    let v = o.all::<EnqueueResult>(StartStream::RESP_ID);
     assert!(v[0].is_ok(), "{v:?}");
 }
 
@@ -349,4 +349,32 @@ fn link_lost_then_quick_reconnect_keeps_drivers() {
     ping(&mut d);
     assert!(run(&mut d, 4_000, 100).is_empty());
     assert!(d.motor_enabled(0));
+}
+
+#[test]
+fn limit_is_cached_in_ticks_when_set() {
+    // The per-tick check compares against a cached tick count; it must
+    // follow every change of the setting (default, set, off, set again).
+    let mut d = dev_at(0);
+    assert_eq!(
+        d.host.limit_ticks,
+        Some(u64::from(HOST_TIMEOUT_DEFAULT_MS) * 1000)
+    );
+    set(&mut d, Some(HostTimeout::Millis(1500))).unwrap();
+    assert_eq!(d.host.limit_ticks, Some(1_500_000));
+    set(&mut d, Some(HostTimeout::Off)).unwrap();
+    assert_eq!(d.host.limit_ticks, None);
+    // A refused value leaves the cache alone.
+    assert!(set(&mut d, Some(HostTimeout::Millis(1))).is_err());
+    assert_eq!(d.host.limit_ticks, None);
+    set(&mut d, Some(HostTimeout::Millis(1000))).unwrap();
+    enable(&mut d, 0);
+    assert!(run(&mut d, 990, 10).is_empty());
+    let f = run(&mut d, 20, 10);
+    assert_eq!(f.len(), 1);
+    assert_eq!((f[0].code, f[0].detail), (FaultCode::HostLost, 1000));
+    assert_eq!(
+        host_limit_ticks(HostTimeout::Millis(u32::MAX), u32::MAX),
+        Some(u64::from(u32::MAX) * u64::from(u32::MAX) / 1000)
+    );
 }

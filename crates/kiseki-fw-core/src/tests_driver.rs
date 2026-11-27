@@ -92,7 +92,7 @@ fn out() -> Out {
 impl Out {
     /// Take the only message with `key` (others, e.g. faults, are
     /// dropped); returns (seq, body).
-    fn one<T: for<'a> serde::Deserialize<'a>>(&mut self, key: Key) -> (VarSeq, T) {
+    fn one<T: for<'a> serde::Deserialize<'a>>(&mut self, key: WireKey) -> (VarSeq, T) {
         let mut found: Vec<Vec<u8>> = self
             .0
             .drain(..)
@@ -125,7 +125,7 @@ fn dev() -> Dev {
     d
 }
 
-fn send<T: Serialize>(d: &mut Dev, out: &mut Out, key: Key, seq: u8, body: &T) {
+fn send<T: Serialize>(d: &mut Dev, out: &mut Out, key: WireKey, seq: u8, body: &T) {
     let mut buf = [0u8; BUF];
     let n = encode(&mut buf, key, seq, body).unwrap();
     d.handle(&buf[..n], out);
@@ -142,7 +142,7 @@ fn write_reg(d: &mut Dev, reg: u8, value: u32) -> DriverRegResult {
     send(
         d,
         &mut o,
-        DriverRegEp::REQ_KEY,
+        DriverRegEp::REQ_ID,
         9,
         &DriverReg {
             motor: 0,
@@ -153,7 +153,7 @@ fn write_reg(d: &mut Dev, reg: u8, value: u32) -> DriverRegResult {
     if let Some(job) = d.take_driver_job() {
         d.finish_driver_job(Ok(job.write.unwrap_or(0)), &mut o);
     }
-    o.one::<DriverRegResult>(DriverRegEp::RESP_KEY).1
+    o.one::<DriverRegResult>(DriverRegEp::RESP_ID).1
 }
 
 fn set_configured(d: &mut Dev, motor: u8, configured: bool) -> ConfiguredResult {
@@ -161,11 +161,11 @@ fn set_configured(d: &mut Dev, motor: u8, configured: bool) -> ConfiguredResult 
     send(
         d,
         &mut o,
-        DriverConfiguredEp::REQ_KEY,
+        DriverConfiguredEp::REQ_ID,
         1,
         &DriverConfigured { motor, configured },
     );
-    o.one::<ConfiguredResult>(DriverConfiguredEp::RESP_KEY).1
+    o.one::<ConfiguredResult>(DriverConfiguredEp::RESP_ID).1
 }
 
 fn enable(d: &mut Dev, motor: u8, on: bool) -> EnableResult {
@@ -173,11 +173,11 @@ fn enable(d: &mut Dev, motor: u8, on: bool) -> EnableResult {
     send(
         d,
         &mut o,
-        MotorEnableEp::REQ_KEY,
+        MotorEnableEp::REQ_ID,
         1,
         &MotorEnable { motor, enable: on },
     );
-    o.one::<EnableResult>(MotorEnableEp::RESP_KEY).1
+    o.one::<EnableResult>(MotorEnableEp::RESP_ID).1
 }
 
 fn start(d: &mut Dev, motor: u8, at: Tick) -> EnqueueResult {
@@ -194,8 +194,8 @@ fn start(d: &mut Dev, motor: u8, at: Tick) -> EnqueueResult {
             d3: 0,
         },
     };
-    send(d, &mut o, StartStream::REQ_KEY, 1, &s);
-    o.one::<EnqueueResult>(StartStream::RESP_KEY).1
+    send(d, &mut o, StartStream::REQ_ID, 1, &s);
+    o.one::<EnqueueResult>(StartStream::RESP_ID).1
 }
 
 #[test]
@@ -214,11 +214,11 @@ fn drivers_start_released_and_start_is_refused() {
     send(
         &mut d,
         &mut o,
-        Position::REQ_KEY,
+        Position::REQ_ID,
         1,
         &GetPosition { motor: 0 },
     );
-    let p = o.one::<PositionResult>(Position::RESP_KEY).1.unwrap();
+    let p = o.one::<PositionResult>(Position::RESP_ID).1.unwrap();
     assert!(!p.enabled);
 }
 
@@ -310,8 +310,8 @@ fn driver_info() {
         (2, Err(DriverError::NoSuchMotor)),
     ] {
         let mut o = out();
-        send(&mut d, &mut o, DriverInfoEp::REQ_KEY, 1, &motor);
-        assert_eq!(o.one::<DriverInfoResult>(DriverInfoEp::RESP_KEY).1, want);
+        send(&mut d, &mut o, DriverInfoEp::REQ_ID, 1, &motor);
+        assert_eq!(o.one::<DriverInfoResult>(DriverInfoEp::RESP_ID).1, want);
     }
 }
 
@@ -323,7 +323,7 @@ fn driver_job_lifecycle() {
     send(
         &mut d,
         &mut o,
-        DriverRegEp::REQ_KEY,
+        DriverRegEp::REQ_ID,
         42,
         &DriverReg {
             motor: 0,
@@ -336,7 +336,7 @@ fn driver_job_lifecycle() {
     send(
         &mut d,
         &mut o,
-        DriverRegEp::REQ_KEY,
+        DriverRegEp::REQ_ID,
         43,
         &DriverReg {
             motor: 0,
@@ -344,7 +344,7 @@ fn driver_job_lifecycle() {
             write: None,
         },
     );
-    let (seq, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_KEY);
+    let (seq, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_ID);
     assert_eq!((seq, r), (VarSeq::Seq1(43), Err(DriverError::Busy)));
     // finish without take does nothing.
     d.finish_driver_job(Ok(1), &mut o);
@@ -366,13 +366,13 @@ fn driver_job_lifecycle() {
     assert_eq!(job.op(), tmc_uart::Op::Read { reg: 0x06 });
     assert_eq!(d.take_driver_job(), None, "taken once");
     d.finish_driver_job(Ok(0x2100_0000), &mut o);
-    let (seq, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_KEY);
+    let (seq, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_ID);
     assert_eq!((seq, r), (VarSeq::Seq1(42), Ok(0x2100_0000)));
     // Slot free again; a write job and an error result.
     send(
         &mut d,
         &mut o,
-        DriverRegEp::REQ_KEY,
+        DriverRegEp::REQ_ID,
         44,
         &DriverReg {
             motor: 0,
@@ -389,7 +389,7 @@ fn driver_job_lifecycle() {
         }
     );
     d.finish_driver_job(Err(DriverError::NoReply), &mut o);
-    let (_, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_KEY);
+    let (_, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_ID);
     assert_eq!(r, Err(DriverError::NoReply));
 }
 
@@ -405,7 +405,7 @@ fn driver_request_errors_reply_at_once() {
         send(
             &mut d,
             &mut o,
-            DriverRegEp::REQ_KEY,
+            DriverRegEp::REQ_ID,
             1,
             &DriverReg {
                 motor,
@@ -413,7 +413,7 @@ fn driver_request_errors_reply_at_once() {
                 write: None,
             },
         );
-        assert_eq!(o.one::<DriverRegResult>(DriverRegEp::RESP_KEY).1, Err(want));
+        assert_eq!(o.one::<DriverRegResult>(DriverRegEp::RESP_ID).1, Err(want));
     }
     assert_eq!(d.take_driver_job(), None);
 }
@@ -423,12 +423,12 @@ fn default_hal_has_no_bus_and_enable_is_a_no_op() {
     let mut d: Device<Plain, 1, 2, 0> = Device::new(Plain, cfg());
     let mut buf = [0u8; BUF];
     let mut o = out();
-    let n = encode(&mut buf, DriverInfoEp::REQ_KEY, 1, &0u8).unwrap();
+    let n = encode(&mut buf, DriverInfoEp::REQ_ID, 1, &0u8).unwrap();
     d.handle(&buf[..n], &mut o);
     assert_eq!(o.0.len(), 1);
     let n = encode(
         &mut buf,
-        MotorEnableEp::REQ_KEY,
+        MotorEnableEp::REQ_ID,
         1,
         &MotorEnable {
             motor: 0,
@@ -453,7 +453,7 @@ fn configuration_gate() {
     send(
         &mut d,
         &mut o,
-        GroupJoinEp::REQ_KEY,
+        GroupJoinEp::REQ_ID,
         1,
         &GroupJoin {
             group: GroupRef { group: 1, seq: 1 },
@@ -462,7 +462,7 @@ fn configuration_gate() {
         },
     );
     assert_eq!(
-        o.one::<JoinResult>(GroupJoinEp::RESP_KEY).1,
+        o.one::<JoinResult>(GroupJoinEp::RESP_ID).1,
         Err(GroupError::NotConfigured)
     );
     // Motor 1 is plain STEP/DIR: not gated.
@@ -476,7 +476,7 @@ fn configuration_gate() {
     send(
         &mut d,
         &mut o,
-        DriverRegEp::REQ_KEY,
+        DriverRegEp::REQ_ID,
         2,
         &DriverReg {
             motor: 0,
@@ -493,9 +493,9 @@ fn configuration_gate() {
     assert_eq!(set_configured(&mut d, 1, true), Err(DriverError::NoBus));
     configure(&mut d);
     let mut o = out();
-    send(&mut d, &mut o, DriverInfoEp::REQ_KEY, 1, &0u8);
+    send(&mut d, &mut o, DriverInfoEp::REQ_ID, 1, &0u8);
     assert!(
-        o.one::<DriverInfoResult>(DriverInfoEp::RESP_KEY)
+        o.one::<DriverInfoResult>(DriverInfoEp::RESP_ID)
             .1
             .unwrap()
             .configured
@@ -511,7 +511,7 @@ fn configuration_gate() {
     send(
         &mut d,
         &mut o,
-        DriverRegEp::REQ_KEY,
+        DriverRegEp::REQ_ID,
         3,
         &DriverReg {
             motor: 0,
@@ -548,7 +548,7 @@ fn enable_waits_for_a_write_in_progress_and_cancel_drops_the_reply() {
     send(
         &mut d,
         &mut o,
-        DriverRegEp::REQ_KEY,
+        DriverRegEp::REQ_ID,
         5,
         &DriverReg {
             motor: 0,

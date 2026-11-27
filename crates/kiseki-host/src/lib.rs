@@ -98,6 +98,10 @@ pub enum HostError {
         /// Segments in the stream.
         total: usize,
     },
+    /// The operation was aborted by the caller (abort flag set); motion it
+    /// started was stopped.
+    #[error("aborted")]
+    Aborted,
     /// The device's stream did not advance within the stall timeout.
     #[error("stream stalled at stream tick {stream_ticks}")]
     Stalled {
@@ -159,7 +163,7 @@ pub enum Event {
     /// A response that nobody was waiting for (key bytes as received, seq, body).
     Response {
         /// Header.
-        key: VarKey,
+        key: WireKey,
         /// Sequence number.
         seq: VarSeq,
         /// Raw body.
@@ -170,7 +174,7 @@ pub enum Event {
 enum Recv {
     Timeout,
     Topic,
-    Response(VarHeader, Vec<u8>, Instant),
+    Response(Header, Vec<u8>, Instant),
 }
 
 /// Longest gap between host messages to a device while a long host-side
@@ -241,18 +245,18 @@ where
     }
 
     /// Send a request without waiting; returns its seq.
-    pub fn send_request<E: Endpoint>(&mut self, req: &E::Request) -> Result<u8, HostError>
+    pub fn send_request<E: EndpointId>(&mut self, req: &E::Request) -> Result<u8, HostError>
     where
         E::Request: Serialize,
     {
         let seq = self.next_seq();
-        self.send_raw(E::REQ_KEY, seq, req)?;
+        self.send_raw(E::REQ_ID, seq, req)?;
         Ok(seq)
     }
 
     fn send_raw<T: Serialize + ?Sized>(
         &mut self,
-        key: Key,
+        key: WireKey,
         seq: u8,
         body: &T,
     ) -> Result<(), HostError> {
@@ -262,7 +266,7 @@ where
     /// Encode and send; returns the instant just before the link write.
     fn send_raw_at<T: Serialize + ?Sized>(
         &mut self,
-        key: Key,
+        key: WireKey,
         seq: u8,
         body: &T,
     ) -> Result<Instant, HostError> {
@@ -278,28 +282,25 @@ where
     }
 
     /// Publish a host -> device topic message.
-    pub fn send_topic<T: Topic>(&mut self, msg: &T::Message) -> Result<(), HostError>
+    pub fn send_topic<T: TopicId>(&mut self, msg: &T::Message) -> Result<(), HostError>
     where
         T::Message: Serialize,
     {
         let seq = self.next_seq();
-        self.send_raw(T::TOPIC_KEY, seq, msg)
+        self.send_raw(T::TOPIC_ID, seq, msg)
     }
 
     /// Send pre-encoded body bytes under `key` (used by [`dynamic`]).
-    pub fn send_raw_body(&mut self, key: Key, body: &[u8]) -> Result<u8, HostError> {
+    pub fn send_raw_body(&mut self, key: WireKey, body: &[u8]) -> Result<u8, HostError> {
         let seq = self.next_seq();
-        let mut vk = VarKey::Key8(key);
-        vk.shrink_to(KEY_KIND);
-        let hdr = VarHeader {
-            key: vk,
+        let hdr = Header {
+            key,
             seq_no: VarSeq::Seq1(seq),
         };
         let limit = self.max_message;
         let buf = self.buf.get_mut(..limit).unwrap_or_default();
         let hl = hdr
             .write_to_slice(buf)
-            .map(|(u, _)| u.len())
             .ok_or(HostError::Encode(CodecError::BufferTooSmall))?;
         let end = hl + body.len();
         buf.get_mut(hl..end)
@@ -324,22 +325,22 @@ where
             return Ok(Recv::Timeout);
         };
         let (hdr, body) = split(&buf[..n]).map_err(HostError::Encode)?;
-        if key_matches(&hdr.key, FaultTopic::TOPIC_KEY) {
+        if key_matches(&hdr.key, FaultTopic::TOPIC_ID) {
             let f = decode(body).map_err(|_| HostError::Decode("Fault"))?;
             self.push_event(Event::Fault(f));
-        } else if key_matches(&hdr.key, CreditTopic::TOPIC_KEY) {
+        } else if key_matches(&hdr.key, CreditTopic::TOPIC_ID) {
             let c = decode(body).map_err(|_| HostError::Decode("Credit"))?;
             self.push_event(Event::Credit(c));
-        } else if key_matches(&hdr.key, SensorTopic::TOPIC_KEY) {
+        } else if key_matches(&hdr.key, SensorTopic::TOPIC_ID) {
             let s = decode(body).map_err(|_| HostError::Decode("SensorBatch"))?;
             self.push_event(Event::Sensor(s));
-        } else if key_matches(&hdr.key, TriggeredTopic::TOPIC_KEY) {
+        } else if key_matches(&hdr.key, TriggeredTopic::TOPIC_ID) {
             let t = decode(body).map_err(|_| HostError::Decode("Triggered"))?;
             self.push_event(Event::Triggered(t));
-        } else if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_KEY) {
+        } else if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_ID) {
             let t = decode(body).map_err(|_| HostError::Decode("GroupStopped"))?;
             self.push_event(Event::GroupStopped(t));
-        } else if key_matches(&hdr.key, TriggerAliveTopic::TOPIC_KEY) {
+        } else if key_matches(&hdr.key, TriggerAliveTopic::TOPIC_ID) {
             let t = decode(body).map_err(|_| HostError::Decode("TriggerAlive"))?;
             self.push_event(Event::TriggerAlive(t));
         } else {
@@ -351,7 +352,7 @@ where
     /// Wait for the response with `key`/`seq`; other responses become events.
     pub fn wait_raw(
         &mut self,
-        key: Key,
+        key: WireKey,
         seq: u8,
         what: &'static str,
     ) -> Result<Vec<u8>, HostError> {
@@ -362,7 +363,7 @@ where
     /// from the link ([`BlockingLink::recv_timeout_at`]).
     pub fn wait_raw_at(
         &mut self,
-        key: Key,
+        key: WireKey,
         seq: u8,
         what: &'static str,
     ) -> Result<(Vec<u8>, Instant), HostError> {
@@ -393,13 +394,13 @@ where
     }
 
     /// Typed blocking request.
-    pub fn request<E: Endpoint>(&mut self, req: &E::Request) -> Result<E::Response, HostError>
+    pub fn request<E: EndpointId>(&mut self, req: &E::Request) -> Result<E::Response, HostError>
     where
         E::Request: Serialize,
         E::Response: DeserializeOwned,
     {
         let seq = self.send_request::<E>(req)?;
-        let body = self.wait_raw(E::RESP_KEY, seq, E::PATH)?;
+        let body = self.wait_raw(E::RESP_ID, seq, E::PATH)?;
         decode(&body).map_err(|_| HostError::Decode(E::PATH))
     }
 
@@ -408,7 +409,7 @@ where
     /// ([`BlockingLink::send_at`]: for a hub link inside the send lock, after
     /// any queued priority messages) and the instant the response was read
     /// ([`BlockingLink::recv_timeout_at`]).
-    pub fn request_timed<E: Endpoint>(
+    pub fn request_timed<E: EndpointId>(
         &mut self,
         req: &E::Request,
     ) -> Result<(E::Response, Instant, Instant), HostError>
@@ -417,8 +418,8 @@ where
         E::Response: DeserializeOwned,
     {
         let seq = self.next_seq();
-        let sent = self.send_raw_at(E::REQ_KEY, seq, req)?;
-        let (body, at) = self.wait_raw_at(E::RESP_KEY, seq, E::PATH)?;
+        let sent = self.send_raw_at(E::REQ_ID, seq, req)?;
+        let (body, at) = self.wait_raw_at(E::RESP_ID, seq, E::PATH)?;
         let r = decode(&body).map_err(|_| HostError::Decode(E::PATH))?;
         Ok((r, sent, at))
     }

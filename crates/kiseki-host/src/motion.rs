@@ -426,8 +426,8 @@ impl Streamer {
                         completed.observe(cr.completed);
                     }
                     Event::Response { key, body, .. }
-                        if key_matches(&key, Enqueue::RESP_KEY)
-                            || key_matches(&key, EnqueueEnd::RESP_KEY) =>
+                        if key_matches(&key, Enqueue::RESP_ID)
+                            || key_matches(&key, EnqueueEnd::RESP_ID) =>
                     {
                         let r: EnqueueResult =
                             decode(&body).map_err(|_| HostError::Decode("EnqueueResult"))?;
@@ -594,7 +594,7 @@ mod tests {
             free: 100,
             completed: 0,
         });
-        let n = encode(&mut buf, StartStream::RESP_KEY, 1, &ack).unwrap();
+        let n = encode(&mut buf, StartStream::RESP_ID, 1, &ack).unwrap();
         kiseki_link::Link::send(&mut dev, &buf[..n]).unwrap();
         let caps = Capabilities {
             tick_rate_hz: 1,
@@ -755,7 +755,7 @@ mod tests {
                 },
             };
             let mut buf = [0u8; 255];
-            let n = encode(&mut buf, Identify::RESP_KEY, 1, &info).unwrap();
+            let n = encode(&mut buf, Identify::RESP_ID, 1, &info).unwrap();
             kiseki_link::Link::send(&mut dev, &buf[..n]).unwrap();
             // The reply is pre-loaded, so skip the drain that would discard it.
             match c.identify_no_drain() {

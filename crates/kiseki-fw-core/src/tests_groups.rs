@@ -67,7 +67,7 @@ impl Outbox for Out {
     }
 }
 impl Out {
-    fn take<T: for<'a> serde::Deserialize<'a>>(&mut self, key: Key) -> Vec<T> {
+    fn take<T: for<'a> serde::Deserialize<'a>>(&mut self, key: WireKey) -> Vec<T> {
         let mut r = Vec::new();
         self.0.retain(|m| {
             let (h, b) = split(m).unwrap();
@@ -108,7 +108,7 @@ fn dev() -> Dev {
     d
 }
 
-fn send<T: Serialize>(d: &mut Dev, out: &mut Out, key: Key, body: &T) {
+fn send<T: Serialize>(d: &mut Dev, out: &mut Out, key: WireKey, body: &T) {
     let mut buf = [0u8; BUF];
     let n = encode(&mut buf, key, 1, body).unwrap();
     d.handle(&buf[..n], out);
@@ -116,8 +116,8 @@ fn send<T: Serialize>(d: &mut Dev, out: &mut Out, key: Key, body: &T) {
 
 fn reply<T: for<'a> serde::Deserialize<'a>>(
     d: &mut Dev,
-    key: Key,
-    resp: Key,
+    key: WireKey,
+    resp: WireKey,
     body: &impl Serialize,
 ) -> T {
     let mut o = Out::default();
@@ -135,7 +135,7 @@ fn join(d: &mut Dev, g: GroupRef, motors: u8, keepalive: u32) -> JoinResult {
         motors,
         keepalive_ticks: keepalive,
     };
-    reply(d, GroupJoinEp::REQ_KEY, GroupJoinEp::RESP_KEY, &j)
+    reply(d, GroupJoinEp::REQ_ID, GroupJoinEp::RESP_ID, &j)
 }
 
 fn arm(d: &mut Dev, g: GroupRef, input: u8, min_ticks: u32, alive: u32) -> ArmResult {
@@ -148,11 +148,11 @@ fn arm(d: &mut Dev, g: GroupRef, input: u8, min_ticks: u32, alive: u32) -> ArmRe
         },
         alive_ticks: alive,
     };
-    reply(d, TriggerArmEp::REQ_KEY, TriggerArmEp::RESP_KEY, &a)
+    reply(d, TriggerArmEp::REQ_ID, TriggerArmEp::RESP_ID, &a)
 }
 
 fn disarm(d: &mut Dev, g: GroupRef) -> DisarmAck {
-    reply(d, GroupDisarmEp::REQ_KEY, GroupDisarmEp::RESP_KEY, &g)
+    reply(d, GroupDisarmEp::REQ_ID, GroupDisarmEp::RESP_ID, &g)
 }
 
 fn start_req(motor: u8, start: Tick) -> StreamStart {
@@ -186,7 +186,7 @@ fn stream(d: &mut Dev, motor: u8, start: Tick) {
             d3: 0,
         },
     };
-    let r: EnqueueResult = reply(d, StartStream::REQ_KEY, StartStream::RESP_KEY, &s);
+    let r: EnqueueResult = reply(d, StartStream::REQ_ID, StartStream::RESP_ID, &s);
     r.unwrap();
 }
 
@@ -220,7 +220,7 @@ fn local_trigger_stops_all_members_on_the_same_tick() {
     advance(&mut d, &mut o, 1234);
     d.hal_mut().inputs[0] = true;
     advance(&mut d, &mut o, 1235);
-    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_KEY);
+    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
     assert_eq!(
         t,
         [Triggered {
@@ -228,7 +228,7 @@ fn local_trigger_stops_all_members_on_the_same_tick() {
             tick: 1235
         }]
     );
-    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_KEY);
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
     assert_eq!(
         s,
         [GroupStopped {
@@ -267,12 +267,12 @@ fn min_duration_filter_reports_first_tick_of_run() {
     advance(&mut d, &mut o, 1010);
     d.hal_mut().inputs[1] = false;
     advance(&mut d, &mut o, 1100);
-    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_KEY).is_empty());
+    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
     d.hal_mut().inputs[1] = true;
     advance(&mut d, &mut o, 1119);
-    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_KEY).is_empty());
+    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
     advance(&mut d, &mut o, 1121);
-    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_KEY);
+    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
     assert_eq!(
         t,
         [Triggered {
@@ -280,7 +280,7 @@ fn min_duration_filter_reports_first_tick_of_run() {
             tick: 1101
         }]
     );
-    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_KEY);
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
     assert_eq!(s[0].tick, 1121);
 }
 
@@ -320,28 +320,28 @@ fn relayed_stop_is_idempotent_and_ignores_stale_seq() {
     let mut d = dev();
     let mut o = Out::default();
     join(&mut d, G, 0b001, 1000).unwrap();
-    send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
+    send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &G);
     stream(&mut d, 0, 1000);
     advance(&mut d, &mut o, 1100);
     // Stale seq and unknown group: ignored.
     send(
         &mut d,
         &mut o,
-        GroupStopTopic::TOPIC_KEY,
+        GroupStopTopic::TOPIC_ID,
         &GroupRef { group: 1, seq: 6 },
     );
     send(
         &mut d,
         &mut o,
-        GroupStopTopic::TOPIC_KEY,
+        GroupStopTopic::TOPIC_ID,
         &GroupRef { group: 9, seq: 7 },
     );
     assert!(pos(&d, 0).moving);
-    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_ID, &G);
     let p = pos(&d, 0);
     assert!(!p.moving);
     assert_eq!(p.stream_ticks, 11);
-    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_KEY);
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
     assert_eq!(
         s,
         [GroupStopped {
@@ -352,8 +352,8 @@ fn relayed_stop_is_idempotent_and_ignores_stale_seq() {
     );
     // Duplicate: no second report, no fault, no reply.
     advance(&mut d, &mut o, 1105);
-    assert_eq!(o.take::<Credit>(CreditTopic::TOPIC_KEY).len(), 1);
-    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
+    assert_eq!(o.take::<Credit>(CreditTopic::TOPIC_ID).len(), 1);
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_ID, &G);
     assert!(o.0.is_empty(), "{:?}", o.0);
     assert!(d.fault().is_none());
     // Disarm after stop; a late stop after disarm is ignored too.
@@ -363,7 +363,7 @@ fn relayed_stop_is_idempotent_and_ignores_stale_seq() {
     );
     o.0.clear();
     stream(&mut d, 0, 1200);
-    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_ID, &G);
     assert!(pos(&d, 0).moving);
 }
 
@@ -372,8 +372,8 @@ fn stop_with_idle_members_is_reported() {
     let mut d = dev();
     let mut o = Out::default();
     join(&mut d, G, 0b001, 0).unwrap();
-    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
-    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_KEY);
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_ID, &G);
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
     assert_eq!(s.len(), 1);
 }
 
@@ -384,19 +384,19 @@ fn keepalive_expiry_stops_group_and_faults() {
     join(&mut d, G, 0b001, 100).unwrap();
     // No stream before the first keepalive, and no deadline running.
     let s = start_req(0, 1000);
-    let r: EnqueueResult = reply(&mut d, StartStream::REQ_KEY, StartStream::RESP_KEY, &s);
+    let r: EnqueueResult = reply(&mut d, StartStream::REQ_ID, StartStream::RESP_ID, &s);
     assert_eq!(r, Err(EnqueueError::GroupNotArmed));
     advance(&mut d, &mut o, 1000);
-    send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
+    send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &G);
     stream(&mut d, 0, 1000);
     // Renewals keep it alive (stale seq does not renew).
     for t in [1080, 1160, 1240] {
         advance(&mut d, &mut o, t);
-        send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
+        send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &G);
         send(
             &mut d,
             &mut o,
-            GroupAliveTopic::TOPIC_KEY,
+            GroupAliveTopic::TOPIC_ID,
             &GroupRef { group: 1, seq: 0 },
         );
     }
@@ -409,9 +409,9 @@ fn keepalive_expiry_stops_group_and_faults() {
         (f.code, f.source, f.detail),
         (FaultCode::KeepaliveLost, FaultSource::Group(1), 7)
     );
-    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_KEY);
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
     assert_eq!(s[0].cause, StopCause::KeepaliveLost);
-    assert_eq!(o.take::<Fault>(FaultTopic::TOPIC_KEY).len(), 1);
+    assert_eq!(o.take::<Fault>(FaultTopic::TOPIC_ID).len(), 1);
     // Faulted: no new arming until cleared, but disarm works.
     assert_eq!(join(&mut d, G, 1, 0), Err(GroupError::Faulted));
     assert_eq!(
@@ -426,21 +426,21 @@ fn alive_messages_at_interval() {
     let mut o = Out::default();
     arm(&mut d, G, 0, 0, 50).unwrap();
     advance(&mut d, &mut o, 1201);
-    let a: Vec<GroupRef> = o.take(TriggerAliveTopic::TOPIC_KEY);
+    let a: Vec<GroupRef> = o.take(TriggerAliveTopic::TOPIC_ID);
     assert_eq!(a.len(), 5); // 1000, 1050, .., 1200
     // Outbox full: the alive is kept and goes out when space returns.
     o.2 = true;
     advance(&mut d, &mut o, 1260);
     o.2 = false;
     advance(&mut d, &mut o, 1261);
-    assert_eq!(o.take::<GroupRef>(TriggerAliveTopic::TOPIC_KEY).len(), 1);
+    assert_eq!(o.take::<GroupRef>(TriggerAliveTopic::TOPIC_ID).len(), 1);
     // A trigger report that could not be sent is retried.
     o.2 = true;
     d.hal_mut().inputs[0] = true;
     advance(&mut d, &mut o, 1270);
     o.2 = false;
     advance(&mut d, &mut o, 1271);
-    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_KEY);
+    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
     assert_eq!(
         t,
         [Triggered {
@@ -456,10 +456,10 @@ fn halt_disarms_everything() {
     let mut o = Out::default();
     join(&mut d, G, 0b001, 100).unwrap();
     arm(&mut d, G, 0, 0, 10).unwrap();
-    send(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    send(&mut d, &mut o, HaltEp::REQ_ID, &Halt);
     advance(&mut d, &mut o, 2000);
     assert!(d.fault().is_none());
-    assert!(o.take::<GroupRef>(TriggerAliveTopic::TOPIC_KEY).is_empty());
+    assert!(o.take::<GroupRef>(TriggerAliveTopic::TOPIC_ID).is_empty());
 }
 
 #[test]
@@ -481,8 +481,8 @@ fn trigger_before_stream_start_discards_queue() {
 fn garbage_topic_bodies_are_counted() {
     let mut d = dev();
     let mut o = Out::default();
-    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &[1u8, 2, 3, 4]);
-    send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &());
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_ID, &[1u8, 2, 3, 4]);
+    send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &());
     assert!(o.0.is_empty());
     assert_eq!(d.counters().bad_messages, 2);
 }
@@ -493,7 +493,7 @@ fn stopped_group_blocks_new_streams_until_disarm() {
     let mut o = Out::default();
     join(&mut d, G, 0b001, 0).unwrap();
     // The stop arrives before the stream start (relay faster than enqueue).
-    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_ID, &G);
     let w = kiseki_motion_eval::Segment::from_internal(10, ONE, 0, 0);
     let s = StreamStart {
         motor: 0,
@@ -507,7 +507,7 @@ fn stopped_group_blocks_new_streams_until_disarm() {
             d3: 0,
         },
     };
-    let r: EnqueueResult = reply(&mut d, StartStream::REQ_KEY, StartStream::RESP_KEY, &s);
+    let r: EnqueueResult = reply(&mut d, StartStream::REQ_ID, StartStream::RESP_ID, &s);
     assert_eq!(r, Err(EnqueueError::GroupStopped));
     // Motors outside the group are not affected.
     stream(&mut d, 1, 1100);
@@ -521,13 +521,13 @@ fn trigger_wins_over_keepalive_expiry_in_the_same_tick() {
     let mut o = Out::default();
     join(&mut d, G, 0b001, 100).unwrap();
     arm(&mut d, G, 0, 0, 0).unwrap();
-    send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
+    send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &G);
     stream(&mut d, 0, 1000);
     advance(&mut d, &mut o, 1100); // deadline 1100: expires at 1101
     d.hal_mut().inputs[0] = true;
     advance(&mut d, &mut o, 1101);
     assert!(d.fault().is_none());
-    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_KEY);
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
     assert_eq!(s[0].cause, StopCause::LocalTrigger);
 }
 
@@ -568,12 +568,12 @@ fn fired_trigger_repeats_triggered_instead_of_alive() {
     let mut o = Out::default();
     arm(&mut d, G, 0, 0, 20).unwrap();
     advance(&mut d, &mut o, 1050);
-    assert_eq!(o.take::<GroupRef>(TriggerAliveTopic::TOPIC_KEY).len(), 3);
+    assert_eq!(o.take::<GroupRef>(TriggerAliveTopic::TOPIC_ID).len(), 3);
     d.hal_mut().inputs[0] = true;
     advance(&mut d, &mut o, 1051);
     advance(&mut d, &mut o, 1200);
-    assert!(o.take::<GroupRef>(TriggerAliveTopic::TOPIC_KEY).is_empty());
-    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_KEY);
+    assert!(o.take::<GroupRef>(TriggerAliveTopic::TOPIC_ID).is_empty());
+    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
     // First report plus one repeat per 20-tick interval.
     assert!(t.len() >= 7, "{}", t.len());
     assert!(t.iter().all(|t| t.tick == 1051));
@@ -584,7 +584,7 @@ fn fresh_join_resets_a_stale_stopped_arming() {
     let mut d = dev();
     let mut o = Out::default();
     join(&mut d, G, 0b001, 0).unwrap();
-    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_ID, &G);
     // Never disarmed; the same (group, seq) is joined again.
     join(&mut d, G, 0b001, 0).unwrap();
     arm(&mut d, G, 0, 0, 0).unwrap();
@@ -597,7 +597,7 @@ fn membership_conflicts_are_refused() {
     let mut d = dev();
     let mut o = Out::default();
     join(&mut d, G, 0b001, 0).unwrap();
-    send(&mut d, &mut o, GroupStopTopic::TOPIC_KEY, &G);
+    send(&mut d, &mut o, GroupStopTopic::TOPIC_ID, &G);
     // Motor 0 is still in a stopped, undisarmed group.
     let g2 = GroupRef { group: 2, seq: 0 };
     assert_eq!(
@@ -615,8 +615,8 @@ fn group_without_keepalive_needs_its_trigger_here() {
     join(&mut d, G, 0b001, 0).unwrap();
     let r: EnqueueResult = reply(
         &mut d,
-        StartStream::REQ_KEY,
-        StartStream::RESP_KEY,
+        StartStream::REQ_ID,
+        StartStream::RESP_ID,
         &start_req(0, 1000),
     );
     assert_eq!(r, Err(EnqueueError::GroupNotArmed));
@@ -632,7 +632,7 @@ fn rejoin_of_a_live_arming_is_refused_and_keepalive_stays() {
         let mut d = dev();
         let mut o = Out::default();
         join(&mut d, G, 0b001, 100).unwrap();
-        send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
+        send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &G);
         stream(&mut d, 0, 1000);
         advance(&mut d, &mut o, 1050);
         // A second join of the same arming (other motor, any keepalive).
@@ -656,10 +656,10 @@ fn start_gate_cases() {
     let mut d = dev();
     join(&mut d, G, 0b001, 0).unwrap();
     let s = start_req(0, 1100);
-    let r: EnqueueResult = reply(&mut d, StartStream::REQ_KEY, StartStream::RESP_KEY, &s);
+    let r: EnqueueResult = reply(&mut d, StartStream::REQ_ID, StartStream::RESP_ID, &s);
     assert_eq!(r, Err(EnqueueError::GroupNotArmed));
     arm(&mut d, G, 0, 0, 0).unwrap();
-    let r: EnqueueResult = reply(&mut d, StartStream::REQ_KEY, StartStream::RESP_KEY, &s);
+    let r: EnqueueResult = reply(&mut d, StartStream::REQ_ID, StartStream::RESP_ID, &s);
     assert!(r.is_ok(), "{r:?}");
 }
 
@@ -668,7 +668,7 @@ fn undisarmed_arming_holds_its_id_and_motors_and_is_listed() {
     let mut d = dev();
     let mut o = Out::default();
     join(&mut d, G, 0b011, 100).unwrap();
-    send(&mut d, &mut o, GroupAliveTopic::TOPIC_KEY, &G);
+    send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &G);
     stream(&mut d, 0, 1000);
     advance(&mut d, &mut o, 1010);
     // The device stays strict: a moving member is busy; with an idle
@@ -682,7 +682,7 @@ fn undisarmed_arming_holds_its_id_and_motors_and_is_listed() {
         Err(GroupError::MotorInOtherGroup)
     );
     // ... and tells the host what it holds, so the host can disarm it.
-    let l: GroupList = reply(&mut d, GroupListEp::REQ_KEY, GroupListEp::RESP_KEY, &());
+    let l: GroupList = reply(&mut d, GroupListEp::REQ_ID, GroupListEp::RESP_ID, &());
     assert_eq!(l.armings[0], Some(G));
     assert_eq!(&l.armings[1..], &[None, None, None]);
     assert_eq!(

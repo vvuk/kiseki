@@ -124,7 +124,7 @@ fn plan_with(n: usize, seed: u64, vmax: f64, dmin: u32, dmax: u32) -> Vec<WireSe
     out
 }
 
-fn enc_len<T: serde::Serialize>(key: Key, body: &T) -> usize {
+fn enc_len<T: serde::Serialize>(key: WireKey, body: &T) -> usize {
     let mut buf = [0u8; 255];
     encode(&mut buf, key, 0, body).unwrap()
 }
@@ -150,7 +150,7 @@ fn wire_size_realistic() {
             .enumerate()
             .map(|(i, w)| {
                 enc_len(
-                    Enqueue::REQ_KEY,
+                    Enqueue::REQ_ID,
                     &EnqueueSegment {
                         motor: 0,
                         seq: i as u8,
@@ -186,7 +186,7 @@ fn wire_size_realistic() {
             d3: i64::MIN,
         },
     };
-    let n = enc_len(Enqueue::REQ_KEY, &worst);
+    let n = enc_len(Enqueue::REQ_ID, &worst);
     println!(
         "wire: worst-case EnqueueSegment {n} B, {} frames",
         frames_for(n)
@@ -229,7 +229,7 @@ fn wire_size_realistic() {
             moving: true,
             enabled: true,
         });
-        let now = enc_len(Position::RESP_KEY, &r);
+        let now = enc_len(Position::RESP_ID, &r);
         let whole = (pos >> kiseki_motion_eval::FRAC_BITS) as i64;
         let frac = (pos & (one - 1)) as u64;
         let split: Result<SplitReport, MotorError> = Ok(SplitReport {
@@ -251,8 +251,8 @@ fn wire_size_realistic() {
             moving: true,
         });
         let (a, b) = (
-            enc_len(Position::RESP_KEY, &split),
-            enc_len(Position::RESP_KEY, &fixed),
+            enc_len(Position::RESP_ID, &split),
+            enc_len(Position::RESP_ID, &fixed),
         );
         println!(
             "position report [{label}]: now {now} B ({} frames); i64 whole + u64 frac varint {a} B ({} frames); + 7-byte fixed frac {b} B ({} frames)",
@@ -376,7 +376,7 @@ fn end_to_end() {
     for (i, w) in segs.iter().enumerate() {
         let n = encode(
             &mut buf,
-            Enqueue::REQ_KEY,
+            Enqueue::REQ_ID,
             i as u8,
             &EnqueueSegment {
                 motor: 0,
@@ -391,7 +391,7 @@ fn end_to_end() {
             free: caps.queue_depth,
             completed: i as u8,
         });
-        ack_frames += frames_for(encode(&mut buf, Enqueue::RESP_KEY, i as u8, &ack).unwrap());
+        ack_frames += frames_for(encode(&mut buf, Enqueue::RESP_ID, i as u8, &ack).unwrap());
     }
     let nseg = segs.len() as f64;
     println!(
@@ -553,7 +553,7 @@ fn end_to_end() {
             segment: big,
         })
         .unwrap();
-    let lost = c.wait_raw(Enqueue::RESP_KEY, seq, "lost enqueue");
+    let lost = c.wait_raw(Enqueue::RESP_ID, seq, "lost enqueue");
     assert!(matches!(lost, Err(HostError::Timeout(_))), "{lost:?}");
     inj.set(None);
     let r = c
@@ -579,7 +579,7 @@ fn end_to_end() {
     assert_eq!(caps.max_message, 255);
     assert_eq!(c.max_message(), 255);
     assert!(matches!(
-        c.send_raw_body(Identify::REQ_KEY, &[0u8; 300]),
+        c.send_raw_body(Identify::REQ_ID, &[0u8; 300]),
         Err(HostError::TooLarge { limit: 255 })
     ));
 
@@ -638,7 +638,7 @@ fn long_stream_past_2_pow_31_ticks_with_lost_credits() {
     });
     let caps = c.identify().unwrap().caps;
     let clock = sync_clock(&mut c, &caps, 10);
-    let credit = short_key(CreditTopic::TOPIC_KEY);
+    let credit = short_key(CreditTopic::TOPIC_ID);
     dev_inj.set(Some(Box::new(move |f| {
         if f.data[0] & 0xC0 == 0xC0 && f.data[3] == credit {
             Fate::Drop
@@ -667,7 +667,7 @@ fn long_stream_past_2_pow_31_ticks_with_lost_credits() {
 }
 
 /// Short-key byte a topic/response travels under (1-byte keys).
-fn short_key(k: Key) -> u8 {
+fn short_key(k: WireKey) -> u8 {
     // The encoded header is [discriminant, key byte, seq].
     let mut buf = [0u8; 8];
     encode(&mut buf, k, 0, &()).unwrap();
@@ -715,7 +715,7 @@ fn stream_restarts_lost_credit_and_dead_device() {
 
     // Every Credit from the device is lost: the streamer notices the lack of
     // progress, probes the position and still finishes (bit-exact).
-    let credit = short_key(CreditTopic::TOPIC_KEY);
+    let credit = short_key(CreditTopic::TOPIC_ID);
     dev_inj.set(Some(Box::new(move |f| {
         // Credit is a single-frame message: [hdr, mseq, varheader, key, ..].
         if f.data[0] & 0xC0 == 0xC0 && f.data[3] == credit {

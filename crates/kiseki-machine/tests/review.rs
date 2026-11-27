@@ -74,7 +74,9 @@ fn long_slow_moves_stream_under_credit() {
     println!("streamed {segs} segments per motor in {:.2} s", r.duration);
     assert!(segs > 16, "{segs}");
     assert_eq!(sim.motor_steps()[0], m.motor_targets([60.0, 0.0, 0.0])[0]);
-    // A homing approach that cannot be queued whole is refused up front.
+    // A slow approach that cannot be queued whole is refused before the
+    // fast approach runs: the whole homing plan is checked before any
+    // motion (see also review2.rs).
     let mut cfg2 = cfg.clone();
     cfg2.axes[0].homing.as_mut().unwrap().second_speed = 0.1;
     drop(m);
@@ -82,6 +84,7 @@ fn long_slow_moves_stream_under_credit() {
     let (sim, links) = SimPrinter::spawn(&cfg2, &sim_opts([20.0, 20.0, 3.0])).unwrap();
     let m = Machine::start(cfg2, links, opts).unwrap();
     m.enable().unwrap();
+    let before = sim.motor_steps();
     match m.home(&[Axis::X]) {
         Err(e @ MachineError::Refused(_)) => {
             println!("{e}");
@@ -89,6 +92,7 @@ fn long_slow_moves_stream_under_credit() {
         }
         r => panic!("{r:?}"),
     }
+    assert_eq!(sim.motor_steps(), before);
     assert_eq!(m.state(), State::Ready);
     drop(m);
     sim.stop();

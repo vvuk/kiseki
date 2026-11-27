@@ -97,7 +97,7 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   Register writes are refused while the motor is enabled or moving.
 * **Hazard:** enabled drivers stay energised until `motor disable`; closing
   the host or a new USB session does not release them (bean blt-pqc3).
-* Pins (`kiseki/pin/schedule`): the board's `led`s (SKR: pin 0 = STATUS, PD8),
+* Pins (`kiseki/pin/toggle`): the board's `led`s (SKR: pin 0 = STATUS, PD8),
   then spare header pins named at build time with
   `KISEKI_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used on-board; not
   covered by the board hash). Heaters, fans and `output`s (PS-ON) are never
@@ -384,7 +384,7 @@ charge-only one). The board can be powered from USB alone for this.
    ```sh
    cargo run -p kiseki-proto --features std --bin kiseki-schema-dump      # writes schema-out/
    cargo run -p kiseki-cli -- --serial /dev/ttyACM0 call kiseki/clock
-   cargo run -p kiseki-cli -- --serial /dev/ttyACM0 call kiseki/pin/schedule '{"pin":0,"tick":0}'
+   cargo run -p kiseki-cli -- --serial /dev/ttyACM0 call kiseki/pin/toggle '{"pin":0,"tick":0}'
    ```
 
    Expected: `{"tick":<number>}` and `{"Err":"InPast"}` (tick 0 is in the

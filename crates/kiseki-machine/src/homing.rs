@@ -116,12 +116,104 @@ impl Inner {
                 device: name,
                 source: e,
             })?;
-        let level = l.levels & (1u32 << (es.index & 31)) != 0;
+        // `connect` checked index < 32 (the width of the levels bitmask).
+        let bit = 1u32.checked_shl(u32::from(es.index)).unwrap_or(0);
+        let level = l.levels & bit != 0;
         let triggered = level == es.active_high;
         Ok(Some((es, level, triggered)))
     }
 
     pub(crate) fn home_axis(&mut self, axis: Axis) -> Result<HomingReport, MachineError> {
+        let ai = axis.index();
+        let was = self.homed[ai];
+        // The whole plan is checked before anything moves: a refusal
+        // leaves the machine unchanged (homing state included).
+        self.validate_homing(axis)?;
+        let mut moved = false;
+        match self.home_axis_run(axis, &mut moved) {
+            Ok(r) => Ok(r),
+            Err(MachineError::Refused(m)) if moved => {
+                // Not a refusal any more: the axis already moved.
+                self.homed[ai] = false;
+                Err(self.homing_err(
+                    axis,
+                    format!("{m} (after the axis had moved: the axis is not homed)"),
+                ))
+            }
+            Err(e @ MachineError::Refused(_)) => {
+                self.homed[ai] = was;
+                Err(e)
+            }
+            Err(e) => {
+                self.homed[ai] = false;
+                Err(e)
+            }
+        }
+    }
+
+    /// Check every stage of homing `axis` before any motion: config, both
+    /// triggered approaches (planned and queueable whole), the back-offs
+    /// and the retract target. Refused if anything would fail.
+    fn validate_homing(&mut self, axis: Axis) -> Result<(), MachineError> {
+        let cfg = self.cfg.clone();
+        let ac = cfg.axis(axis);
+        let h = ac
+            .homing
+            .clone()
+            .ok_or_else(|| self.homing_err(axis, "the axis has no `homing` in the config"))?;
+        if let (Axis::Z, Some((x, y))) = (axis, h.xy)
+            && !(self.homed[0] && self.homed[1])
+        {
+            return Err(self.homing_err(axis, format!("Z homes at X{x} Y{y}: home X and Y first")));
+        }
+        if !cfg
+            .steppers
+            .iter()
+            .any(|s| s.name == axis.name() && s.endstop.is_some())
+        {
+            return Err(self.homing_err(axis, "no endstop"));
+        }
+        let dir = if h.direction == Direction::Min {
+            -1.0
+        } else {
+            1.0
+        };
+        let travel = (ac.max - ac.min) + 2.0 * h.retract;
+        self.plan_triggered(axis, dir * travel, h.speed, h.accel)
+            .map_err(|m| MachineError::Refused(format!("homing {axis}: fast approach: {m}")))?;
+        self.plan_triggered(axis, dir * h.retract * 2.0, h.second_speed, h.accel)
+            .map_err(|m| MachineError::Refused(format!("homing {axis}: slow approach: {m}")))?;
+        let mut u = [0.0; 3];
+        u[axis.index()] = 1.0;
+        let (v, a) = self.limits(u, h.speed, Some(h.accel));
+        for d in [h.retract, h.retract * 2.0] {
+            planner::plan(d, v, a)
+                .map_err(|m| MachineError::Refused(format!("homing {axis}: retract: {m}")))?;
+        }
+        let to = h.position - dir * h.retract;
+        if !(to.is_finite() && to >= ac.min && to <= ac.max) {
+            return Err(MachineError::Refused(format!(
+                "homing {axis}: the retract target {to} is outside the axis limits {}..{}",
+                ac.min, ac.max
+            )));
+        }
+        Ok(())
+    }
+
+    /// Abort check between homing stages (nothing is moving).
+    fn abort_point(&mut self, axis: Axis) -> Result<(), MachineError> {
+        if self.abort.load(std::sync::atomic::Ordering::Relaxed) {
+            self.fault(format!("homing {axis}: aborted"));
+            return Err(MachineError::Faulted(format!("homing {axis}: aborted")));
+        }
+        Ok(())
+    }
+
+    fn home_axis_run(
+        &mut self,
+        axis: Axis,
+        moved: &mut bool,
+    ) -> Result<HomingReport, MachineError> {
         let cfg = self.cfg.clone();
         let ac = cfg.axis(axis);
         let h = ac
@@ -129,15 +221,12 @@ impl Inner {
             .clone()
             .ok_or_else(|| self.homing_err(axis, "the axis has no `homing` in the config"))?;
         if let (Axis::Z, Some((x, y))) = (axis, h.xy) {
-            if !(self.homed[0] && self.homed[1]) {
-                return Err(
-                    self.homing_err(axis, format!("Z homes at X{x} Y{y}: home X and Y first"))
-                );
-            }
             let cur = self.toolhead();
             let k = cfg.kinematics;
             let homed = self.homed;
             self.move_toolhead(cur, [x, y, cur[2]], k.max_velocity, None, homed)?;
+            *moved = true;
+            self.abort_point(axis)?;
         }
         let (es, _, mut triggered) = self
             .endstop_state(axis)?
@@ -153,6 +242,8 @@ impl Inner {
             // Pressed before the approach: back off, then it must read open.
             backed_off = true;
             self.axis_move(axis, -dir * h.retract * 2.0, h.speed, h.accel)?;
+            *moved = true;
+            self.abort_point(axis)?;
             triggered = self.endstop_state(axis)?.is_some_and(|e| e.2);
             if triggered {
                 return Err(self.homing_err(
@@ -187,8 +278,10 @@ impl Inner {
             min_us,
             h.retract,
             h.position,
+            moved,
         )?;
         fast.backed_off |= backed_off;
+        self.abort_point(axis)?;
         // Now the axis position is known (from the fast trigger): the
         // retract goes to an absolute, in-limits position.
         let mut check = self.homed;
@@ -197,6 +290,7 @@ impl Inner {
         let mut to = cur;
         to[axis.index()] = h.position - dir * h.retract;
         self.move_toolhead(cur, to, h.speed, Some(h.accel), check)?;
+        self.abort_point(axis)?;
         let slow = self.approach(
             axis,
             dir * h.retract * 2.0,
@@ -207,7 +301,9 @@ impl Inner {
             min_us,
             h.retract,
             h.position,
+            moved,
         )?;
+        self.abort_point(axis)?;
         self.homed[axis.index()] = true;
         // Final retract to an absolute position: overshoot does not stay
         // in the result.
@@ -261,6 +357,7 @@ impl Inner {
         min_us: f64,
         retract: f64,
         position: f64,
+        moved: &mut bool,
     ) -> Result<Approach, MachineError> {
         let mut backed_off = false;
         let mut clock_retries = 0;
@@ -276,7 +373,9 @@ impl Inner {
                         clock_retries += 1;
                         continue;
                     }
-                    // Nothing was armed or sent: a refusal, not a fault.
+                    // Nothing was armed or sent by this approach: a refusal
+                    // (turned into a homing error by `home_axis` if the
+                    // axis moved earlier).
                     return Err(MachineError::Refused(format!(
                         "homing {axis}: clock model of device `{}` too poor ({uncertainty:?}) after {clock_retries} retries; try again",
                         self.cfg.devices[device].name
@@ -288,6 +387,7 @@ impl Inner {
                     return Err(MachineError::Faulted(format!("homing {axis}: {msg}")));
                 }
             };
+            *moved = true;
             // Track where every member stopped (checked bit-exactly).
             for (r, &i) in rep.motors.iter().zip(&members) {
                 self.motors[i].raw = r.final_position;
@@ -297,6 +397,7 @@ impl Inner {
                 Outcome::AlreadyTriggered if !backed_off => {
                     backed_off = true;
                     self.axis_move(axis, -d.signum() * retract * 2.0, speed, accel)?;
+                    self.abort_point(axis)?;
                     continue;
                 }
                 Outcome::AlreadyTriggered => {
@@ -365,40 +466,9 @@ impl Inner {
         cond: TriggerCondition,
         min_us: f64,
     ) -> Result<(TriggeredReport, Vec<usize>), TrigErr> {
-        let refuse =
-            |m: String| TrigErr::Refused(MachineError::Refused(format!("homing {axis}: {m}")));
-        let mut u = [0.0; 3];
-        u[axis.index()] = 1.0;
-        let (v, a) = self.limits(u, speed, Some(accel));
-        let prof = planner::plan(d.abs(), v, a).map_err(refuse)?;
-        let members = self.kin.axis_motors(axis);
-        let mut motors = Vec::new();
-        for &i in &members {
-            let m = &self.motors[i];
-            let dev = &self.devs[m.device];
-            let mt = f64::from(dev.info.caps.motion_tick_ticks.max(1));
-            let ph = Phases::new(&prof, dev.clock.rate.max(1.0) / mt).map_err(refuse)?;
-            let delta = self.kin.row(i)[axis.index()] * d * m.spm * m.sign;
-            let segs = planner::motor_segments(
-                delta,
-                &ph,
-                crate::machine::step_cap(dev.info.caps.max_steps_per_tick),
-                self.opts.max_segment_ticks,
-            )
-            .map_err(refuse)?;
-            if segs.len() > usize::from(dev.info.caps.queue_depth) {
-                return Err(refuse(format!(
-                    "the approach needs {} segments, the device queue holds {} (triggered moves are queued whole, bean blt-em7r): raise the homing speed",
-                    segs.len(),
-                    dev.info.caps.queue_depth
-                )));
-            }
-            motors.push(MotorMove {
-                device: m.device,
-                motor: m.index,
-                segments: segs,
-            });
-        }
+        let (motors, members) = self
+            .plan_triggered(axis, d, speed, accel)
+            .map_err(|m| TrigErr::Refused(MachineError::Refused(format!("homing {axis}: {m}"))))?;
         let cond = match cond {
             TriggerCondition::Digital { input, level, .. } => {
                 let rate = self.devs[sensor].clock.rate.max(1.0);
@@ -421,11 +491,57 @@ impl Inner {
                 condition: cond,
             },
         );
+        let mut mv = mv;
+        mv.abort = Some(self.abort.clone());
         let rep = run(&mv, &mut self.devs, Some(&self.hub)).map_err(TrigErr::Host)?;
         for i in 0..self.devs.len() {
             self.last_sample[i] = std::time::Instant::now();
         }
         Ok((rep, members))
+    }
+
+    /// Plan a triggered move of `axis` by `d` mm: per member motor its
+    /// whole segment stream (which must fit the device queue), and the
+    /// machine motor indices. Sends nothing.
+    fn plan_triggered(
+        &self,
+        axis: Axis,
+        d: f64,
+        speed: f64,
+        accel: f64,
+    ) -> Result<(Vec<MotorMove>, Vec<usize>), String> {
+        let mut u = [0.0; 3];
+        u[axis.index()] = 1.0;
+        let (v, a) = self.limits(u, speed, Some(accel));
+        let prof = planner::plan(d.abs(), v, a)?;
+        let members = self.kin.axis_motors(axis);
+        let mut motors = Vec::new();
+        for &i in &members {
+            let m = &self.motors[i];
+            let dev = &self.devs[m.device];
+            let mt = f64::from(dev.info.caps.motion_tick_ticks.max(1));
+            let ph = Phases::new(&prof, dev.clock.rate.max(1.0) / mt)?;
+            let delta = self.kin.row(i)[axis.index()] * d * m.spm * m.sign;
+            let segs = planner::motor_segments(
+                delta,
+                &ph,
+                crate::machine::step_cap(dev.info.caps.max_steps_per_tick),
+                self.opts.max_segment_ticks,
+            )?;
+            if segs.len() > usize::from(dev.info.caps.queue_depth) {
+                return Err(format!(
+                    "the approach needs {} segments, the device queue holds {} (triggered moves are queued whole, bean blt-em7r): raise the homing speed",
+                    segs.len(),
+                    dev.info.caps.queue_depth
+                ));
+            }
+            motors.push(MotorMove {
+                device: m.device,
+                motor: m.index,
+                segments: segs,
+            });
+        }
+        Ok((motors, members))
     }
 
     /// Shift the axis so that its position at the trigger tick is

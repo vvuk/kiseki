@@ -19,6 +19,8 @@ use crate::{Client, Event, HostError};
 use kiseki_link::BlockingLink;
 use kiseki_motion_eval::RawPosition;
 use kiseki_proto::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// A connected device: client, identity and clock model.
@@ -168,6 +170,10 @@ pub struct TriggeredMove {
     pub settle: Duration,
     /// Clock model requirements.
     pub clock: ClockPolicy,
+    /// Abort flag: once set, [`run`] stops the group's motors, disarms and
+    /// returns [`HostError::Aborted`] (checked throughout the arming,
+    /// queuing and the wait for the trigger).
+    pub abort: Option<Arc<AtomicBool>>,
 }
 
 impl TriggeredMove {
@@ -181,6 +187,14 @@ impl TriggeredMove {
             lead: Duration::from_millis(100),
             settle: Duration::from_millis(50),
             clock: ClockPolicy::default(),
+            abort: None,
+        }
+    }
+
+    fn aborted(&self) -> Result<(), HostError> {
+        match &self.abort {
+            Some(a) if a.load(Ordering::Relaxed) => Err(HostError::Aborted),
+            _ => Ok(()),
         }
     }
 }
@@ -389,6 +403,7 @@ where
         mv.keepalive.validate()?;
     }
     ensure_clocks(mv, devs, &involved)?;
+    mv.aborted()?;
     let mut guard = Guard {
         devs,
         group: mv.group,
@@ -731,6 +746,7 @@ where
             if st.is_some_and(|s| s.alive_forwarded > 0 || s.fired.is_some()) {
                 break;
             }
+            mv.aborted()?;
             if Instant::now() >= until {
                 return Err(HostError::Timeout("first relayed keepalive"));
             }
@@ -741,6 +757,7 @@ where
     let start_at = Instant::now() + mv.lead;
     let mut end_at = start_at;
     for (m, spec) in members.iter_mut().zip(&mv.motors) {
+        mv.aborted()?;
         let d = &mut devs[m.device];
         m.start_tick = d.clock.tick_at(start_at) as u32;
         let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
@@ -783,6 +800,9 @@ where
     let hard_deadline = deadline + Duration::from_secs(2);
     let mut last_alive = Instant::now();
     loop {
+        // Abort (Ctrl-C, SIGTERM): the caller stops the members and
+        // disarms (the guard path), right away.
+        mv.aborted()?;
         if last_alive.elapsed() >= crate::HOST_ALIVE_INTERVAL {
             // Every device, also those not in this move, must keep hearing
             // from the host or its host-loss timeout expires during a long
@@ -843,7 +863,7 @@ where
 
 /// Whether a queue request was accepted. `GroupStopped` ends the queuing
 /// for that motor only if the device did report the stop of this arming
-/// (its `group/ended` precedes the reply on the link); anything else,
+/// (its `group/stopped` precedes the reply on the link); anything else,
 /// including `BadStart` (a busy motor), is an error.
 fn queued<L: BlockingLink>(
     r: EnqueueResult,

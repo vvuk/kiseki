@@ -147,14 +147,14 @@ messages; 5 and 6 added the stricter arming rules, errors and
 
 | message | kind | body | size (worst, with header) |
 |---|---|---|---|
-| `kiseki/group/member` | request -> `Result<(), GroupError>` | `GroupJoin { group: GroupRef { group, seq }, motors: u8 mask, keepalive_ticks: u32 }` | 11 B |
+| `kiseki/group/join` | request -> `Result<(), GroupError>` | `GroupJoin { group: GroupRef { group, seq }, motors: u8 mask, keepalive_ticks: u32 }` | 11 B |
 | `kiseki/trigger/arm` | request -> `Result<ArmAck { tick }, GroupError>` | `TriggerArm { group, condition: TriggerCondition, alive_ticks: u32 }` | 18 B |
 | `kiseki/group/disarm` | request -> `DisarmAck { triggered, stopped }` | `GroupRef` | 5 B / 16 B |
 | `kiseki/group/stop` | topic host -> device | `GroupRef` | 5 B (one CAN frame) |
-| `kiseki/group/keepalive` | topic host -> device | `GroupRef` | 5 B |
+| `kiseki/group/alive` | topic host -> device | `GroupRef` | 5 B |
 | `kiseki/trigger/fired` | topic device -> host | `Triggered { group, tick }` | 10 B |
 | `kiseki/trigger/alive` | topic device -> host | `GroupRef` | 5 B |
-| `kiseki/group/ended` | topic device -> host | `GroupStopped { group, tick, cause: LocalTrigger \| StopMessage \| KeepaliveLost }` | 11 B |
+| `kiseki/group/stopped` | topic device -> host | `GroupStopped { group, tick, cause: LocalTrigger \| StopMessage \| KeepaliveLost }` | 11 B |
 
 `TriggerCondition::Digital { input, level, min_ticks }` is the only condition.
 It is an enum so a sampled-sensor threshold is one more variant (blt-bt37).
@@ -190,7 +190,7 @@ groups}`.
   device ticks (`tick_rate_hz / 1000`) so the link cannot be flooded.
 * **Start gate** (`GroupNotArmed`): a member motor takes no stream start
   until its group can stop it: a group with a keepalive only after its
-  first `group/keepalive`, a group without keepalive only once its trigger is
+  first `group/alive`, a group without keepalive only once its trigger is
   armed on this device. So a keepalive of 0 cannot disable the mandatory
   keepalive of a remote-triggered group: such motors simply cannot move.
   The keepalive deadline runs from the first alive (not from the join), so
@@ -208,10 +208,10 @@ groups}`.
 * **Stop** (local trigger, `group/stop`, or keepalive expiry): once per
   arming; repeats and stops for any other (G, S) are ignored. Member motors
   stop where they are (no deceleration), queues are discarded, the stop tick
-  and cause are recorded and reported in `group/ended`. Not a fault. Motors
+  and cause are recorded and reported in `group/stopped`. Not a fault. Motors
   outside the group are untouched. A member of a stopped group rejects new
   streams with `GroupStopped` until disarm.
-* **Keepalive**: every `group/keepalive` for the (G, S) renews the deadline.
+* **Keepalive**: every `group/alive` for the (G, S) renews the deadline.
   Expiry stops the group with cause `KeepaliveLost` and raises a
   `KeepaliveLost` `StopMotion` fault (latched; stops every motor of that
   device).
@@ -237,11 +237,11 @@ groups}`.
   allocated or encoded on the relay path) and removed at disarm.
   * `trigger/fired` from the route's source: the stop is queued at once
     for every target link (each target's priority writer sends it), then
-    the message is passed on. Until a target reports `group/ended` for the
+    the message is passed on. Until a target reports `group/stopped` for the
     arming, the stop is repeated at most every 5 ms (`STOP_RESEND`): on
     every repeated `Triggered` from the sensor and by the readers' own 2 ms
     wake-up. Write errors are covered by the same repeat.
-  * `trigger/alive` becomes the prebuilt `group/keepalive` and is not passed
+  * `trigger/alive` becomes the prebuilt `group/alive` and is not passed
     on, **but only until the route's trigger was seen**; after that no
     alive is forwarded, so the motor devices' keepalive is the backstop.
   * `route_status` gives fired tick, confirmed targets, stops sent, alives
@@ -268,7 +268,7 @@ groups}`.
      the stream starts on the same link);
   5. queues the whole move on every member with one host start instant
      (`lead`, default 100 ms). `GroupStopped` is accepted only if the
-     device's `group/ended` for this arming was seen; `BadStart` and every
+     device's `group/stopped` for this arming was seen; `BadStart` and every
      other error fail the move;
   6. waits for the trigger and a stop report from every motor device, a
      fault, or the planned end plus `settle` (50 ms) with all members idle;

@@ -77,7 +77,7 @@ fn stale_replies_from_an_earlier_session_are_ignored() {
     for seq in 0..=255u8 {
         let n = encode(
             &mut buf,
-            GetClock::RESP_KEY,
+            GetClock::RESP_ID,
             seq,
             &ClockSample { tick: 0xDEAD },
         )
@@ -103,7 +103,7 @@ fn stale_replies_from_an_earlier_session_are_ignored() {
                 max_steps_per_tick: 8,
             },
         };
-        let n = encode(&mut buf, Identify::RESP_KEY, seq, &bogus).unwrap();
+        let n = encode(&mut buf, Identify::RESP_ID, seq, &bogus).unwrap();
         dev.send(&buf[..n]).unwrap();
     }
     // Now the real device starts serving the same pty.
@@ -129,7 +129,7 @@ fn event_queue_is_bounded() {
     for i in 0..kiseki_host::MAX_EVENTS + extra {
         let n = encode(
             &mut buf,
-            GetClock::RESP_KEY,
+            GetClock::RESP_ID,
             i as u8,
             &ClockSample { tick: 1 },
         )

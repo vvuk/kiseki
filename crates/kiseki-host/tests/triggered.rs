@@ -448,6 +448,47 @@ fn end_of_travel_is_not_triggered() {
 }
 
 #[test]
+fn abort_stops_the_approach_and_disarms() {
+    let _serial = serial();
+    let mut r = relayed_rig();
+    endstop(&r, 1, 0, i64::MAX);
+    // A long approach (tens of seconds) that never triggers.
+    let segs = homing_move(2_000_000);
+    let mut mv = TriggeredMove::new(
+        GroupRef { group: 1, seq: 9 },
+        members(0, &[0], &segs),
+        trigger_on(1),
+    );
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    mv.abort = Some(flag.clone());
+    let setter = {
+        let f = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            f.store(true, std::sync::atomic::Ordering::Relaxed);
+            Instant::now()
+        })
+    };
+    let r0 = run(&mv, &mut r.devs, Some(&r.hub));
+    let returned = Instant::now();
+    let set_at = setter.join().unwrap();
+    assert!(matches!(r0, Err(HostError::Aborted)), "{r0:?}");
+    let lag = returned.saturating_duration_since(set_at);
+    assert!(lag < Duration::from_millis(500), "abort took {lag:?}");
+    // Stopped and disarmed on every involved device.
+    let p = wait_idle(&mut r, 0, 0);
+    assert!(!p.moving);
+    assert!(u64::from(p.stream_ticks) < 2_000_000);
+    for d in 0..2 {
+        let l = r.devs[d].client.request::<GroupListEp>(&()).unwrap();
+        assert!(l.armings.iter().all(Option::is_none), "{l:?}");
+    }
+    for d in &mut r.devs {
+        let _ = d.client.clear_fault();
+    }
+}
+
+#[test]
 fn already_triggered_at_arm_moves_nothing() {
     let _serial = serial();
     let mut r = relayed_rig();
@@ -618,7 +659,7 @@ impl LinkTx for LossyTx {
     type Error = MemError;
     fn send(&mut self, msg: &[u8]) -> Result<(), MemError> {
         if let Ok((h, _)) = split(msg)
-            && key_matches(&h.key, GroupStopTopic::TOPIC_KEY)
+            && key_matches(&h.key, GroupStopTopic::TOPIC_ID)
         {
             let n = self.drop_stops.load(Ordering::Relaxed);
             if n > 0 {
@@ -924,7 +965,7 @@ impl kiseki_link::LinkRx for DropTrigRx {
         let r = self.inner.recv_timeout(b, t)?;
         if let Some(len) = r
             && let Ok((h, _)) = split(&b[..len])
-            && key_matches(&h.key, TriggeredTopic::TOPIC_KEY)
+            && key_matches(&h.key, TriggeredTopic::TOPIC_ID)
         {
             let n = self.n.load(Ordering::Relaxed);
             if n > 0 {

@@ -12,7 +12,7 @@
 //! * a `Triggered` for an installed (group, seq) from its source device is
 //!   answered by writing the prebuilt `group/stop` message to every target
 //!   device's link, then passed on to the client;
-//! * a trigger keepalive is forwarded as the prebuilt `group/keepalive` and not
+//! * a trigger keepalive is forwarded as the prebuilt `group/alive` and not
 //!   passed on.
 //!
 //! The relay table is built at arm time ([`Hub::install`]) and removed at
@@ -63,7 +63,7 @@ pub struct Route {
 struct RouteState {
     /// Trigger tick, once a `Triggered` was seen.
     fired: Option<Tick>,
-    /// Per target: a `group/ended` for this arming was seen.
+    /// Per target: a `group/stopped` for this arming was seen.
     confirmed: Vec<bool>,
     last_stop: Option<Instant>,
     stops_sent: u32,
@@ -77,11 +77,10 @@ impl Route {
     /// Build a route with its stop and keepalive messages encoded now.
     pub fn new(source: usize, group: GroupRef, targets: Vec<usize>) -> Result<Self, HostError> {
         let mut buf = [0u8; MIN_LINK_MESSAGE];
-        let n =
-            encode(&mut buf, GroupStopTopic::TOPIC_KEY, 0, &group).map_err(HostError::Encode)?;
+        let n = encode(&mut buf, GroupStopTopic::TOPIC_ID, 0, &group).map_err(HostError::Encode)?;
         let stop_msg = buf[..n].to_vec();
         let n =
-            encode(&mut buf, GroupAliveTopic::TOPIC_KEY, 0, &group).map_err(HostError::Encode)?;
+            encode(&mut buf, GroupAliveTopic::TOPIC_ID, 0, &group).map_err(HostError::Encode)?;
         let confirmed = vec![false; targets.len()];
         Ok(Self {
             source,
@@ -102,7 +101,7 @@ impl Route {
 pub struct RouteStatus {
     /// Trigger tick seen.
     pub fired: Option<Tick>,
-    /// Targets that confirmed the stop (`group/ended`).
+    /// Targets that confirmed the stop (`group/stopped`).
     pub confirmed: Vec<usize>,
     /// Stop messages written (all targets, all repeats).
     pub stops_sent: u32,
@@ -482,7 +481,7 @@ impl Shared {
         let Ok((hdr, body)) = split(msg) else {
             return true;
         };
-        if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_KEY) {
+        if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_ID) {
             if let Ok(s) = decode::<GroupStopped>(body)
                 && let Some(r) = self.find_one(|r| r.group == s.group)
             {
@@ -497,8 +496,8 @@ impl Shared {
             }
             return true;
         }
-        let is_trig = key_matches(&hdr.key, TriggeredTopic::TOPIC_KEY);
-        let is_alive = key_matches(&hdr.key, TriggerAliveTopic::TOPIC_KEY);
+        let is_trig = key_matches(&hdr.key, TriggeredTopic::TOPIC_ID);
+        let is_alive = key_matches(&hdr.key, TriggerAliveTopic::TOPIC_ID);
         if !is_trig && !is_alive {
             return true;
         }
@@ -781,7 +780,7 @@ impl Hub {
             Some(r) => (r.stop_msg.clone(), Some(r.alive_msg.clone())),
             None => {
                 let mut buf = [0u8; MIN_LINK_MESSAGE];
-                let n = encode(&mut buf, GroupStopTopic::TOPIC_KEY, 0, &group)
+                let n = encode(&mut buf, GroupStopTopic::TOPIC_ID, 0, &group)
                     .map_err(HostError::Encode)?;
                 (Arc::from(&buf[..n]), None)
             }
@@ -1051,14 +1050,14 @@ mod tests {
     }
 
     fn is_stop(m: &[u8]) -> bool {
-        split(m).is_ok_and(|(h, _)| key_matches(&h.key, GroupStopTopic::TOPIC_KEY))
+        split(m).is_ok_and(|(h, _)| key_matches(&h.key, GroupStopTopic::TOPIC_ID))
     }
 
     fn trigger(dev: &mut MemLink, group: GroupRef) -> Instant {
         let mut buf = [0u8; 64];
         let n = encode(
             &mut buf,
-            TriggeredTopic::TOPIC_KEY,
+            TriggeredTopic::TOPIC_ID,
             0,
             &Triggered { group, tick: 1 },
         )
@@ -1181,7 +1180,7 @@ mod tests {
 
     fn alive(dev: &mut MemLink, group: GroupRef) {
         let mut buf = [0u8; 64];
-        let n = encode(&mut buf, TriggerAliveTopic::TOPIC_KEY, 0, &group).unwrap();
+        let n = encode(&mut buf, TriggerAliveTopic::TOPIC_ID, 0, &group).unwrap();
         dev.send(&buf[..n]).unwrap();
     }
 
@@ -1221,7 +1220,7 @@ mod tests {
         // The fired route's alive was purged; never written after the stop.
         let a5 = {
             let mut b = [0u8; 64];
-            let n = encode(&mut b, GroupAliveTopic::TOPIC_KEY, 0, &groups[4]).unwrap();
+            let n = encode(&mut b, GroupAliveTopic::TOPIC_ID, 0, &groups[4]).unwrap();
             b[..n].to_vec()
         };
         assert!(!l[k..].iter().any(|(_, m)| *m == a5));

@@ -62,11 +62,7 @@ impl Outbox for Out {
 impl Out {
     /// All enqueue-family responses, in order.
     fn acks(&mut self) -> Vec<EnqueueResult> {
-        let keys = [
-            Enqueue::RESP_KEY,
-            EnqueueEnd::RESP_KEY,
-            StartStream::RESP_KEY,
-        ];
+        let keys = [Enqueue::RESP_ID, EnqueueEnd::RESP_ID, StartStream::RESP_ID];
         let mut r = Vec::new();
         self.0.retain(|m| {
             let (h, b) = split(m).unwrap();
@@ -80,7 +76,7 @@ impl Out {
         r
     }
 
-    fn take<T: for<'a> serde::Deserialize<'a>>(&mut self, key: Key) -> Vec<T> {
+    fn take<T: for<'a> serde::Deserialize<'a>>(&mut self, key: WireKey) -> Vec<T> {
         let mut r = Vec::new();
         self.0.retain(|m| {
             let (h, b) = split(m).unwrap();
@@ -121,7 +117,7 @@ fn dev() -> Dev {
     d
 }
 
-fn req<T: Serialize>(d: &mut Dev, out: &mut Out, key: Key, body: &T) {
+fn req<T: Serialize>(d: &mut Dev, out: &mut Out, key: WireKey, body: &T) {
     let mut buf = [0u8; BUF];
     let n = encode(&mut buf, key, 1, body).unwrap();
     d.handle(&buf[..n], out);
@@ -176,10 +172,10 @@ fn enq(d: &mut Dev, out: &mut Out, s: &Seg) {
         segment: s.segment,
     };
     match s.mark {
-        StreamMark::Mid => req(d, out, Enqueue::REQ_KEY, &body),
-        StreamMark::End => req(d, out, EnqueueEnd::REQ_KEY, &body),
-        StreamMark::Start(t) => req(d, out, StartStream::REQ_KEY, &start(t, false)),
-        StreamMark::StartEnd(t) => req(d, out, StartStream::REQ_KEY, &start(t, true)),
+        StreamMark::Mid => req(d, out, Enqueue::REQ_ID, &body),
+        StreamMark::End => req(d, out, EnqueueEnd::REQ_ID, &body),
+        StreamMark::Start(t) => req(d, out, StartStream::REQ_ID, &start(t, false)),
+        StreamMark::StartEnd(t) => req(d, out, StartStream::REQ_ID, &start(t, true)),
     }
 }
 
@@ -195,13 +191,13 @@ fn identify_and_clock() {
     let mut d = dev();
     let mut o = Out::default();
     d.hal_mut().now = 1234;
-    req(&mut d, &mut o, Identify::REQ_KEY, &());
-    req(&mut d, &mut o, GetClock::REQ_KEY, &());
-    let info: Vec<DeviceInfo> = o.take(Identify::RESP_KEY);
+    req(&mut d, &mut o, Identify::REQ_ID, &());
+    req(&mut d, &mut o, GetClock::REQ_ID, &());
+    let info: Vec<DeviceInfo> = o.take(Identify::RESP_ID);
     assert_eq!(info[0].schema_hash, SCHEMA_HASH);
     assert_eq!(info[0].caps.queue_depth, 4);
     assert_eq!(info[0].caps.motors, 2);
-    let c: Vec<ClockSample> = o.take(GetClock::RESP_KEY);
+    let c: Vec<ClockSample> = o.take(GetClock::RESP_ID);
     assert_eq!(c[0].tick, 1234);
 }
 
@@ -209,14 +205,14 @@ fn identify_and_clock() {
 fn unknown_and_garbage() {
     let mut d = dev();
     let mut o = Out::default();
-    req(&mut d, &mut o, FaultTopic::TOPIC_KEY, &());
+    req(&mut d, &mut o, FaultTopic::TOPIC_ID, &());
     let e: Vec<WireError> = o.take(ERROR_KEY);
     assert_eq!(e, [WireError::UnknownKey]);
     d.handle(&[], &mut o);
     d.handle(&[0xff, 0xff], &mut o);
     // Truncated body for Enqueue
     let mut buf = [0u8; 8];
-    let n = encode(&mut buf, StartStream::REQ_KEY, 0, &0u8).unwrap();
+    let n = encode(&mut buf, StartStream::REQ_ID, 0, &0u8).unwrap();
     d.handle(&buf[..n], &mut o);
     let e: Vec<WireError> = o.take(ERROR_KEY);
     assert_eq!(e, [WireError::DeserFailed]);
@@ -231,22 +227,22 @@ fn pin_toggle_scheduled() {
     req(
         &mut d,
         &mut o,
-        ScheduleToggleEp::REQ_KEY,
+        ScheduleToggleEp::REQ_ID,
         &ScheduleToggle { pin: 2, tick: 150 },
     );
     req(
         &mut d,
         &mut o,
-        ScheduleToggleEp::REQ_KEY,
+        ScheduleToggleEp::REQ_ID,
         &ScheduleToggle { pin: 9, tick: 150 },
     );
     req(
         &mut d,
         &mut o,
-        ScheduleToggleEp::REQ_KEY,
+        ScheduleToggleEp::REQ_ID,
         &ScheduleToggle { pin: 1, tick: 50 },
     );
-    let r: Vec<ToggleResult> = o.take(ScheduleToggleEp::RESP_KEY);
+    let r: Vec<ToggleResult> = o.take(ScheduleToggleEp::RESP_ID);
     assert_eq!(r, [Ok(()), Err(PinError::NoSuchPin), Err(PinError::InPast)]);
     advance(&mut d, &mut o, 149);
     assert!(d.hal().toggles.is_empty());
@@ -262,11 +258,11 @@ fn pin_schedule_full() {
         req(
             &mut d,
             &mut o,
-            ScheduleToggleEp::REQ_KEY,
+            ScheduleToggleEp::REQ_ID,
             &ScheduleToggle { pin: 0, tick: 10 },
         );
     }
-    let r: Vec<ToggleResult> = o.take(ScheduleToggleEp::RESP_KEY);
+    let r: Vec<ToggleResult> = o.take(ScheduleToggleEp::RESP_ID);
     assert_eq!(r[4], Err(PinError::ScheduleFull));
 }
 
@@ -294,11 +290,11 @@ fn motion_runs_and_credit() {
     advance(&mut d, &mut o, 100 + 20 * 10);
     assert_eq!(d.hal().steps[0], 5);
     assert!(d.fault().is_none());
-    let credits: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    let credits: Vec<Credit> = o.take(CreditTopic::TOPIC_ID);
     assert_eq!(credits.last().unwrap().completed, 2);
     assert_eq!(credits.last().unwrap().free, 4);
-    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
-    let p: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    req(&mut d, &mut o, Position::REQ_ID, &GetPosition { motor: 0 });
+    let p: Vec<PositionResult> = o.take(Position::RESP_ID);
     let p = p[0].unwrap();
     assert_eq!(p.position, 5 * P1);
     assert_eq!(p.stream_ticks, 20);
@@ -335,7 +331,7 @@ fn underrun_faults_and_stops() {
     enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, ONE));
     let _ = o.acks();
     advance(&mut d, &mut o, 10 + 5 * 10);
-    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].code, FaultCode::QueueUnderrun);
     assert_eq!(f[0].severity, Severity::StopMotion);
@@ -345,7 +341,7 @@ fn underrun_faults_and_stops() {
     let r: Vec<EnqueueResult> = o.acks();
     assert_eq!(r[0], Err(EnqueueError::Faulted));
     // Halt stops but does not clear the fault.
-    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    req(&mut d, &mut o, HaltEp::REQ_ID, &Halt);
     assert!(d.fault().is_some());
     let now = d.hal().now;
     enq(
@@ -356,12 +352,12 @@ fn underrun_faults_and_stops() {
     let r: Vec<EnqueueResult> = o.acks();
     assert_eq!(r[0], Err(EnqueueError::Faulted));
     // ClearFault re-arms and reports what was cleared.
-    req(&mut d, &mut o, ClearFaultEp::REQ_KEY, &ClearFault);
-    let c: Vec<ClearFaultAck> = o.take(ClearFaultEp::RESP_KEY);
+    req(&mut d, &mut o, ClearFaultEp::REQ_ID, &ClearFault);
+    let c: Vec<ClearFaultAck> = o.take(ClearFaultEp::RESP_ID);
     assert_eq!(c[0].cleared.map(|f| f.code), Some(FaultCode::QueueUnderrun));
     assert!(d.fault().is_none());
-    req(&mut d, &mut o, ClearFaultEp::REQ_KEY, &ClearFault);
-    let c: Vec<ClearFaultAck> = o.take(ClearFaultEp::RESP_KEY);
+    req(&mut d, &mut o, ClearFaultEp::REQ_ID, &ClearFault);
+    let c: Vec<ClearFaultAck> = o.take(ClearFaultEp::RESP_ID);
     assert_eq!(c[0].cleared, None);
     // After a fault any seq is accepted with a fresh start.
     enq(
@@ -387,7 +383,7 @@ fn sequence_gap_faults() {
             got: 2
         })
     );
-    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
     assert_eq!(f[0].code, FaultCode::SequenceGap);
     assert_eq!(f[0].detail, (1 << 16) | 2);
     // queue discarded
@@ -401,13 +397,13 @@ fn halt_discards_queue_keeps_position() {
     let mut o = Out::default();
     enq(&mut d, &mut o, &seg(0, StreamMark::Start(0), 100, ONE));
     advance(&mut d, &mut o, 95);
-    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    req(&mut d, &mut o, HaltEp::REQ_ID, &Halt);
     advance(&mut d, &mut o, 500);
     assert_eq!(d.hal().steps[0], 10);
-    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
-    let p: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    req(&mut d, &mut o, Position::REQ_ID, &GetPosition { motor: 0 });
+    let p: Vec<PositionResult> = o.take(Position::RESP_ID);
     assert_eq!(p[0].unwrap().position, 10 * P1);
-    assert!(o.take::<Fault>(FaultTopic::TOPIC_KEY).is_empty());
+    assert!(o.take::<Fault>(FaultTopic::TOPIC_ID).is_empty());
     assert!(d.fault().is_none());
 }
 
@@ -448,7 +444,7 @@ fn sensor_batches() {
     req(
         &mut d,
         &mut o,
-        ConfigureSensor::REQ_KEY,
+        ConfigureSensor::REQ_ID,
         &SensorConfig {
             sensor: 0,
             interval_ticks: 10,
@@ -457,16 +453,16 @@ fn sensor_batches() {
     req(
         &mut d,
         &mut o,
-        ConfigureSensor::REQ_KEY,
+        ConfigureSensor::REQ_ID,
         &SensorConfig {
             sensor: 1,
             interval_ticks: 10,
         },
     );
-    let r: Vec<SensorResult> = o.take(ConfigureSensor::RESP_KEY);
+    let r: Vec<SensorResult> = o.take(ConfigureSensor::RESP_ID);
     assert_eq!(r, [Ok(()), Err(SensorError::NoSuchSensor)]);
     advance(&mut d, &mut o, 200);
-    let b: Vec<SensorBatch> = o.take(SensorTopic::TOPIC_KEY);
+    let b: Vec<SensorBatch> = o.take(SensorTopic::TOPIC_ID);
     assert_eq!(b.len(), 2);
     assert_eq!(b[0].first_tick, 0);
     assert_eq!(b[0].samples[1], 10);
@@ -496,7 +492,7 @@ fn unterminated_stream_at_rest_is_underrun() {
     let mut o = Out::default();
     enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, 0));
     advance(&mut d, &mut o, 100);
-    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].code, FaultCode::QueueUnderrun);
     assert!(d.fault().is_some());
@@ -520,7 +516,7 @@ fn end_flag_is_clean_stop_and_closes_stream() {
     assert_eq!(r[3], Err(EnqueueError::BadStart));
     assert_eq!(r[4], Err(EnqueueError::BadStart));
     advance(&mut d, &mut o, 200);
-    assert!(o.take::<Fault>(FaultTopic::TOPIC_KEY).is_empty());
+    assert!(o.take::<Fault>(FaultTopic::TOPIC_ID).is_empty());
     assert!(d.fault().is_none());
     assert_eq!(d.hal().steps[0], 5);
     // The next stream needs a start tick again, and continues the seq.
@@ -549,14 +545,14 @@ fn credit_is_not_per_segment() {
     let acks: Vec<EnqueueResult> = o.acks();
     assert_eq!(acks[3].unwrap().free, 0);
     advance(&mut d, &mut o, 10 + 5 * 10 - 1); // first segment done
-    assert!(o.take::<Credit>(CreditTopic::TOPIC_KEY).is_empty());
+    assert!(o.take::<Credit>(CreditTopic::TOPIC_ID).is_empty());
     advance(&mut d, &mut o, 10 + 2 * 5 * 10 - 1); // second done: 2 free
-    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_ID);
     assert_eq!(c.len(), 1);
     assert_eq!((c[0].free, c[0].completed), (2, 2));
     enq(&mut d, &mut o, &seg(4, StreamMark::End, 5, 0));
     advance(&mut d, &mut o, 10 + 5 * 5 * 10);
-    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_ID);
     // Freed 4 slots since the ack (free=1): one wake-up at 3 free, one at
     // the stream end.
     assert_eq!(c.len(), 2, "{c:?}");
@@ -579,8 +575,8 @@ fn identify_reports_link_limit() {
         },
     );
     let mut o = Out::default();
-    req(&mut d, &mut o, Identify::REQ_KEY, &());
-    let info: Vec<DeviceInfo> = o.take(Identify::RESP_KEY);
+    req(&mut d, &mut o, Identify::REQ_ID, &());
+    let info: Vec<DeviceInfo> = o.take(Identify::RESP_ID);
     assert_eq!(info[0].caps.max_message, 1024);
 }
 
@@ -599,7 +595,7 @@ fn start_resets_sequence_after_clean_stop() {
     advance(&mut d, &mut o, 400);
     // After halt, a start with an arbitrary seq is accepted too.
     enq(&mut d, &mut o, &seg(9, StreamMark::Start(410), 50, 0));
-    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    req(&mut d, &mut o, HaltEp::REQ_ID, &Halt);
     enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(500), 5, 0));
     // Mid-stream the sequence is still enforced.
     enq(&mut d, &mut o, &seg(1, StreamMark::Start(600), 5, 0));
@@ -611,7 +607,7 @@ fn start_resets_sequence_after_clean_stop() {
     assert_eq!(r[6], Err(EnqueueError::BadStart)); // motor still busy
     assert_eq!(r[7], Err(EnqueueError::BadStart));
     // The only fault is the mid-stream gap below.
-    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].code, FaultCode::SequenceGap);
     assert_eq!(
@@ -643,15 +639,15 @@ fn end_segment_within_tolerance_is_accepted() {
     assert!(r[1].is_ok());
     advance(&mut d, &mut o, 100);
     assert!(d.fault().is_none());
-    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
-    let p: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    req(&mut d, &mut o, Position::REQ_ID, &GetPosition { motor: 0 });
+    let p: Vec<PositionResult> = o.take(Position::RESP_ID);
     let p = p[0].unwrap();
     assert!(!p.moving);
     // Position after the 4 samples is kept; the residual velocity is dropped.
     assert_eq!(p.position, 4 * i128::from(END_D1_TOLERANCE));
     advance(&mut d, &mut o, 1000);
-    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
-    let p2: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    req(&mut d, &mut o, Position::REQ_ID, &GetPosition { motor: 0 });
+    let p2: Vec<PositionResult> = o.take(Position::RESP_ID);
     assert_eq!(p2[0].unwrap().position, p.position);
 }
 
@@ -677,26 +673,26 @@ fn credit_retried_when_outbox_full() {
     }
     assert!(d.counters().tx_dropped > 0);
     d.poll(&mut o);
-    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_ID);
     assert_eq!(c.len(), 1);
     assert_eq!((c[0].free, c[0].completed), (4, 1));
     d.poll(&mut o);
-    assert!(o.take::<Credit>(CreditTopic::TOPIC_KEY).is_empty());
+    assert!(o.take::<Credit>(CreditTopic::TOPIC_ID).is_empty());
 }
 
 #[test]
 fn halt_on_idle_motors_sends_no_credit() {
     let mut d = dev();
     let mut o = Out::default();
-    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    req(&mut d, &mut o, HaltEp::REQ_ID, &Halt);
     d.poll(&mut o);
-    assert!(o.take::<Credit>(CreditTopic::TOPIC_KEY).is_empty());
+    assert!(o.take::<Credit>(CreditTopic::TOPIC_ID).is_empty());
     // A halt that stops a moving motor does report it (once).
     enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 50, 0));
     advance(&mut d, &mut o, 20);
-    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    req(&mut d, &mut o, HaltEp::REQ_ID, &Halt);
     d.poll(&mut o);
-    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_ID);
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].motor, 0);
 }
@@ -706,7 +702,7 @@ fn trailing_bytes_rejected() {
     let mut d = dev();
     let mut o = Out::default();
     let mut buf = [0u8; BUF];
-    let n = encode(&mut buf, Position::REQ_KEY, 1, &GetPosition { motor: 0 }).unwrap();
+    let n = encode(&mut buf, Position::REQ_ID, 1, &GetPosition { motor: 0 }).unwrap();
     buf[n] = 0;
     d.handle(&buf[..=n], &mut o);
     let e: Vec<WireError> = o.take(ERROR_KEY);

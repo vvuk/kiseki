@@ -9,7 +9,7 @@
 //!
 //! * **Motor `i`** is the `i`-th `stepper` resource in resolved board order.
 //!   It is fully determined by the board file, so the board hash covers it.
-//! * **Pin `j`** (scheduled toggles, `kiseki/pin/schedule`): first every `led`
+//! * **Pin `j`** (scheduled toggles, `kiseki/pin/toggle`): first every `led`
 //!   resource in board order, then the build's spare pins
 //!   (`KISEKI_SPARE_PINS`) in the order given. Only these harmless outputs are
 //!   exposed: `heater` and `fan` are safety-relevant power outputs and
