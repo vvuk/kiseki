@@ -87,7 +87,8 @@ simulator with progress, pause/resume/cancel and defined end states
 - Licence MPL-2.0. No personal names or emails in files.
 - The code is the truth. If a doc disagrees with code, fix the doc or open a bean.
   Record new decisions in `docs/decisions.md` (plus the detailed doc); mark
-  undecided items OPEN and unconfirmed ones PROPOSED.
+  undecided items OPEN, unconfirmed behaviour a user would notice PROPOSED, and
+  agent implementation details `impl` (see the header of `docs/decisions.md`).
 - Device crates are no_std, no alloc, no panics on any input; `unsafe` is forbidden.
   Sole exception (user decision): the firmware's hard-fault and default
   exception handlers, which only force pins to their safe levels and halt.
@@ -149,7 +150,8 @@ How work is done in this repo. These rules apply to every agent.
   rounds) and the strongest model for design and for safety-critical building
   and review.
 - User decisions are recorded as DECIDED in `docs/decisions.md` with the date;
-  an agent's own choices are PROPOSED until the user confirms them.
+  an agent's own choices that change user-visible behaviour are PROPOSED until
+  the user confirms them; implementation details are `impl`.
 
 ## Checks
 

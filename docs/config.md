@@ -397,8 +397,9 @@ rule. A device node may say `heat-without-watchdog #true` (see
   the config.
 - Includes use the same whole-node replace / explicit remove rules as board
   files.
-- One expression language for config conditions and macros: minijinja.
-  PROPOSED.
+- Expression language for config conditions and macros: OPEN, to be
+  compared (small typed expression language, minijinja, Rhai, Lua, macros
+  as host extensions) when macros are designed.
 - No compatibility with Klipper `printer.cfg`.
 
 ## Ownership: user files vs overlays
@@ -453,4 +454,4 @@ rule. A device node may say `heat-without-watchdog #true` (see
   macros); format 1 vocabulary itself (heaters and fans included) is PROPOSED.
 - Conditionals in the config.
 - Overlay file layout and naming.
-- Expression language (minijinja PROPOSED).
+- Expression language (undecided; see the list above).

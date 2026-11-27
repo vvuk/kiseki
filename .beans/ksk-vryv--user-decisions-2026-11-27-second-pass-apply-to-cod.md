@@ -1,7 +1,7 @@
 ---
 # ksk-vryv
 title: 'User decisions 2026-11-27 (second pass): apply to code and docs'
-status: todo
+status: in-progress
 type: task
 created_at: 2026-11-27T20:45:02Z
 updated_at: 2026-11-27T20:45:02Z
@@ -19,3 +19,15 @@ Decided by the user on 2026-11-27:
 7. CLI exit on SIGINT/SIGTERM outside a job: halt, heaters off, keep motors enabled; the device host-loss timeout decides the release (was: release all). -> job branch.
 8. Config expression/macro language: OPEN (minijinja no longer proposed; compare alternatives when macros are designed).
 9. CAN: classic CAN 1 Mbit/s only; CAN FD later option (ksk-e9zl).
+
+## Progress (decisions branch)
+
+- [x] 1. `impl` status introduced and PROPOSED rows relabelled
+- [x] 2. machine fault turns heaters off: DECIDED
+- [x] 3. done on main
+- [x] 4. done on main
+- [x] 5. `max-target` (required, strictly below `max-temp`)
+- [x] 6. merge tolerance: DECIDED
+- [x] 7. done on main
+- [x] 8. expression language OPEN
+- [x] 9. classic CAN 1 Mbit/s: DECIDED
