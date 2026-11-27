@@ -95,7 +95,7 @@ fn example_printers_load() {
     let c = PrinterConfig::load(root().join("printers/ender3-skr-mini.kdl"), &opts()).unwrap();
     println!("{}", c.summary());
     assert_eq!(c.kinematics.kind, KinematicsKind::Cartesian);
-    assert_eq!(c.steppers.len(), 3);
+    assert_eq!(c.steppers.len(), 4);
     // Only the deliberate one: the stock "100k 3950" hotend thermistor is
     // modelled by its beta value alone.
     assert!(
@@ -106,6 +106,13 @@ fn example_printers_load() {
         c.warnings
     );
     assert_eq!((c.heaters.len(), c.fans.len()), (2, 2));
+    let x = c.extruder.as_ref().unwrap();
+    assert_eq!(c.steppers[x.stepper].role, Role::E);
+    assert_eq!(
+        (x.max_only_velocity, x.max_cross_section),
+        (40.0, 4.0 * 0.4 * 0.4)
+    );
+    assert_eq!(c.kinematics.square_corner_velocity, 5.0);
     let x = &c.steppers[0];
     assert_eq!((x.motor.index, x.steps_per_mm()), (0, 80.0));
     assert_eq!(x.driver.as_ref().unwrap().sense_ohm, 0.11);

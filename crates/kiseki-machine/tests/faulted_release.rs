@@ -108,6 +108,11 @@ fn a_silent_device_does_not_delay_the_others_and_is_retried() {
             "stepper \"belt-b\" motor=\"main:Y\"",
             "stepper \"belt-b\" motor=\"tool:E\"",
         )
+        // The extruder moves to the port belt B left.
+        .replace(
+            "stepper \"extruder\" motor=\"tool:E\"",
+            "stepper \"extruder\" motor=\"main:Y\"",
+        )
         .replace(
             "node-id=1\n}",
             "node-id=1\n    host-loss-timeout \"off\"\n}",

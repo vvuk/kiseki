@@ -1,0 +1,360 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The extruder as a motion axis, cross-device synchronisation, and faults
+//! in continuous mode, on the simulator in virtual time.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+mod common;
+use common::*;
+use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::*;
+use std::sync::Arc;
+use std::time::Duration;
+
+fn up(
+    cfg: &kiseki_config::PrinterConfig,
+    so: &SimOptions,
+    q: QueueOptions,
+) -> (Machine, SimPrinter) {
+    let (sim, links) = SimPrinter::spawn(cfg, so).unwrap();
+    let m = Machine::start(
+        cfg.clone(),
+        links,
+        MachineOptions {
+            queue: q,
+            ..MachineOptions::default()
+        },
+    )
+    .unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    (m, sim)
+}
+
+/// A small print: `layers` layers of a circle perimeter of `chords` chords
+/// (with extrusion), a retraction, a Z hop travel, an unretract, and a
+/// zig-zag infill line set. Returns the moves queued.
+fn print(m: &Machine, c: [f64; 2], r: f64, chords: usize, layers: usize) -> usize {
+    let mut n = 0;
+    let mut e = m.queued_pose()[3];
+    let ex = 0.033; // filament mm per mm of path (0.4 x 0.2 mm line)
+    for layer in 0..layers {
+        let z = 0.2 + 0.2 * layer as f64;
+        let start = [c[0] + r, c[1]];
+        m.queue_move([Some(start[0]), Some(start[1]), Some(z + 0.4)], None, 150.0)
+            .unwrap();
+        m.queue_move([None, None, Some(z)], None, 10.0).unwrap();
+        e += 0.8; // unretract
+        m.queue_move([None, None, None], Some(e), 30.0).unwrap();
+        let mut p = start;
+        for i in 1..=chords {
+            let a = 2.0 * std::f64::consts::PI * i as f64 / chords as f64;
+            let q = [c[0] + r * a.cos(), c[1] + r * a.sin()];
+            e += ex * ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+            m.queue_move([Some(q[0]), Some(q[1]), None], Some(e), 80.0)
+                .unwrap();
+            p = q;
+            n += 1;
+        }
+        // Infill zig-zag inside the circle.
+        for k in 0..10 {
+            let y = c[1] - r * 0.6 + 0.12 * r * k as f64;
+            let (x0, x1) = (c[0] - r * 0.6, c[0] + r * 0.6);
+            let (a, b) = if k % 2 == 0 { (x0, x1) } else { (x1, x0) };
+            m.queue_move([Some(a), Some(y), None], None, 150.0).unwrap();
+            e += ex * (b - a).abs();
+            m.queue_move([Some(b), Some(y), None], Some(e), 100.0)
+                .unwrap();
+            n += 2;
+        }
+        e -= 0.8; // retract
+        m.queue_move([None, None, None], Some(e), 40.0).unwrap();
+        n += 4;
+    }
+    n
+}
+
+fn e_spm(m: &Machine) -> f64 {
+    let x = m.config().extruder.as_ref().unwrap();
+    m.config().steppers[x.stepper].steps_per_mm()
+}
+
+fn check_all(m: &Machine, sim: &SimPrinter) {
+    let p = m.position();
+    let host: Vec<i64> = p.motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host, "simulated motors vs host mirror");
+    let q = m.queued_pose();
+    let mut want = m.motor_targets([q[0], q[1], q[2]]);
+    let ei = m.config().extruder.as_ref().unwrap().stepper;
+    want[ei] = (q[3] * e_spm(m)).round() as i64;
+    assert_eq!(host, want, "motors vs kinematic targets (E included)");
+}
+
+#[test]
+fn cartesian_print_with_extrusion_ends_on_every_target() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let (m, sim) = up(
+        &cfg,
+        &sim_opts([100.0, 100.0, 20.0]),
+        QueueOptions::default(),
+    );
+    let t0 = m.clock().now();
+    let n = print(&m, [110.0, 110.0], 15.0, 180, 3);
+    m.wait_idle().unwrap();
+    let st = m.motion_stats();
+    println!(
+        "cartesian: {n} moves in {:.2} s, runs {}, stops {}, mean junction {:.1} mm/s, segments {:?}",
+        m.clock().elapsed(t0).as_secs_f64(),
+        st.runs,
+        st.stops,
+        st.mean_junction(),
+        st.per_device
+    );
+    assert_eq!(m.state(), State::Ready);
+    check_all(&m, &sim);
+    m.shutdown().unwrap();
+}
+
+/// CoreXY with E on the CAN toolhead: two devices with clocks drifting
+/// apart by 215 ppm. Every sample is planned on each device's own grid from
+/// its clock model; the realised instants (simulated truth) of the
+/// checkpoints must agree across the devices within the clock models'
+/// uncertainty.
+#[test]
+fn corexy_with_e_on_the_toolhead_stays_synchronised() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let mut so = sim_opts([150.0, 150.0, 20.0]);
+    so.drift_ppm = vec![95.0, -120.0];
+    so.delay = vec![Duration::from_micros(150), Duration::from_micros(400)];
+    so.jitter = vec![Duration::from_micros(40)];
+    let (m, sim) = up(&cfg, &so, QueueOptions::default());
+    let before = m.motion_stats().sync.len();
+    let t0 = m.clock().now();
+    let n = print(&m, [150.0, 150.0], 20.0, 240, 4);
+    m.wait_idle().unwrap();
+    let took = m.clock().elapsed(t0).as_secs_f64();
+    let st = m.motion_stats();
+    assert_eq!(m.state(), State::Ready);
+    check_all(&m, &sim);
+    // Realised minus planned instant per checkpoint, per device.
+    let err = |dev: usize, tick: u32, planned: std::time::Instant| {
+        let t = sim.device(dev).clock().instant_of(tick);
+        if t > planned {
+            (t - planned).as_secs_f64()
+        } else {
+            -(planned - t).as_secs_f64()
+        }
+    };
+    let mut worst: f64 = 0.0;
+    let mut worst_single: f64 = 0.0;
+    let s = &st.sync[before..];
+    for w in s.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a.0 == 0 && b.0 == 1 {
+            let (ea, eb) = (err(0, a.1, a.2), err(1, b.1, b.2));
+            worst = worst.max((ea - eb).abs());
+            worst_single = worst_single.max(ea.abs()).max(eb.abs());
+        }
+    }
+    let status = m.status();
+    let bound: f64 = status
+        .devices
+        .iter()
+        .map(|d| d.uncertainty.as_secs_f64())
+        .sum::<f64>();
+    println!(
+        "corexy + CAN toolhead E: {n} moves in {took:.2} s; {} checkpoints; worst |planned - realised| {:.2} us, cross-device skew {:.2} us (stated bound now {:.1} us)",
+        s.len(),
+        worst_single * 1e6,
+        worst * 1e6,
+        bound * 1e6
+    );
+    println!(
+        "segments per device (sent, bytes, CAN frames): {:?}",
+        st.per_device
+    );
+    assert!(s.len() > 20);
+    // The models' stated uncertainty, with a floor of 2 device ticks and
+    // half the injected jitter for samples the models fit since.
+    assert!(worst <= bound.max(2e-7) + 20e-6, "skew {worst}");
+    m.shutdown().unwrap();
+}
+
+#[test]
+fn cold_extrusion_guard_refuses_before_queueing() {
+    struct Cold;
+    impl ExtrusionGuard for Cold {
+        fn may_extrude(&self) -> Result<(), String> {
+            Err("hotend at 25 C, below 170 C".into())
+        }
+    }
+    let cfg = config("ender3-skr-mini.kdl");
+    let (m, sim) = up(
+        &cfg,
+        &sim_opts([100.0, 100.0, 20.0]),
+        QueueOptions::default(),
+    );
+    m.set_extrusion_guard(Arc::new(Cold));
+    m.queue_move([Some(50.0), None, None], None, 100.0).unwrap();
+    let r = m.queue_move([Some(60.0), None, None], Some(1.0), 100.0);
+    assert!(
+        matches!(&r, Err(MachineError::Refused(s)) if s.contains("170 C")),
+        "{r:?}"
+    );
+    m.queue_move([Some(70.0), None, None], None, 100.0).unwrap();
+    m.wait_idle().unwrap();
+    assert_eq!(m.queued_pose()[3], 0.0);
+    check_all(&m, &sim);
+    m.set_extrusion_guard(Arc::new(AllowExtrusion));
+    m.queue_move([None, None, None], Some(2.0), 20.0).unwrap();
+    m.wait_idle().unwrap();
+    check_all(&m, &sim);
+    m.shutdown().unwrap();
+}
+
+#[test]
+fn refusal_deep_in_the_queue_leaves_earlier_motion_to_end_at_rest() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let (m, sim) = up(
+        &cfg,
+        &sim_opts([100.0, 100.0, 20.0]),
+        QueueOptions::default(),
+    );
+    for i in 0..20 {
+        let x = 20.0 + 10.0 * f64::from(i % 10);
+        m.queue_move([Some(x), Some(30.0 + f64::from(i)), None], None, 100.0)
+            .unwrap();
+    }
+    // Out of the bed: refused; nothing else changes.
+    let r = m.queue_move([Some(500.0), None, None], None, 100.0);
+    assert!(matches!(r, Err(MachineError::OutOfLimits { .. })), "{r:?}");
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(m.homed(), [true; 3]);
+    check_all(&m, &sim);
+    m.shutdown().unwrap();
+}
+
+#[test]
+fn abort_mid_queue_halts_everything_and_loses_homing() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (m, sim) = up(
+        &cfg,
+        &sim_opts([150.0, 150.0, 20.0]),
+        QueueOptions::default(),
+    );
+    std::thread::scope(|s| {
+        let h = m.clock().spawn_scoped(s, "feeder", || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                print(&m, [150.0, 150.0], 30.0, 400, 5)
+            }));
+            let _ = r;
+            m.wait_idle()
+        });
+        m.clock().sleep(Duration::from_millis(1500));
+        m.abort();
+        let r = h.unwrap().join().unwrap();
+        assert!(matches!(r, Err(MachineError::Faulted(_))), "{r:?}");
+    });
+    assert!(matches!(m.state(), State::Faulted(ref s) if s.contains("aborted")));
+    assert_eq!(m.homed(), [false; 3]);
+    // Every motor stopped (the halt), the host's tracking re-anchored by
+    // recover equals the simulated motors.
+    assert_eq!(m.recover().unwrap(), State::Ready);
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host);
+    m.shutdown().unwrap();
+}
+
+#[test]
+fn device_lost_mid_queue_faults_and_halts_the_other() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (m, sim) = up(
+        &cfg,
+        &sim_opts([150.0, 150.0, 20.0]),
+        QueueOptions::default(),
+    );
+    let r = std::thread::scope(|s| {
+        let h = m.clock().spawn_scoped(s, "feeder", || {
+            for i in 0..60 {
+                let x = 50.0 + 200.0 * f64::from(i % 2);
+                if let Err(e) = m.queue_move(
+                    [Some(x), Some(50.0 + 3.0 * f64::from(i)), None],
+                    Some(f64::from(i)),
+                    120.0,
+                ) {
+                    return Err(e);
+                }
+            }
+            m.wait_idle()
+        });
+        m.clock().sleep(Duration::from_millis(1200));
+        sim.device(1).mute(true);
+        h.unwrap().join().unwrap()
+    });
+    println!("toolhead lost mid-queue: {r:?}");
+    assert!(matches!(r, Err(MachineError::Faulted(_))), "{r:?}");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    sim.device(1).mute(false);
+    assert_eq!(m.recover().unwrap(), State::Ready);
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host);
+    m.shutdown().unwrap();
+}
+
+/// Starving the devices: the motion thread stalls (a host too slow) while
+/// a run of short moves streams. The device queues hold `depth` segments;
+/// a stall shorter than what they hold is invisible, a longer one is a
+/// device underrun, which faults the machine (halt all, homing lost),
+/// never silent.
+#[test]
+fn host_stall_is_harmless_within_the_device_buffer_and_a_fault_beyond() {
+    let cfg = config("ender3-skr-mini.kdl");
+    for (stall_ms, ok) in [
+        (5u64, Some(true)),
+        (10, None),
+        (20, None),
+        (40, None),
+        (400, Some(false)),
+    ] {
+        let q = QueueOptions {
+            test_stall: Some((Duration::from_millis(300), Duration::from_millis(stall_ms))),
+            ..QueueOptions::default()
+        };
+        let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 20.0]), q);
+        // Get to the circle first (a long move would hide the stall).
+        m.move_to([Some(140.0), Some(110.0), None], 100.0).unwrap();
+        // Short chords: about 1.5 ms each at 100 mm/s.
+        let r = (|| {
+            for i in 0..1500 {
+                let a = f64::from(i) * 0.005;
+                m.queue_move(
+                    [
+                        Some(110.0 + 30.0 * a.cos()),
+                        Some(110.0 + 30.0 * a.sin()),
+                        None,
+                    ],
+                    None,
+                    100.0,
+                )?;
+            }
+            m.wait_idle()
+        })();
+        println!("stall {stall_ms} ms: {r:?}");
+        if ok.is_none() {
+            // Measured only: where the device buffer runs out.
+        } else if ok == Some(true) {
+            r.unwrap();
+            check_all(&m, &sim);
+        } else {
+            assert!(
+                matches!(&r, Err(MachineError::Faulted(s)) if s.contains("QueueUnderrun")),
+                "{r:?}"
+            );
+            assert_eq!(m.homed(), [false; 3]);
+        }
+        m.shutdown().unwrap();
+    }
+}

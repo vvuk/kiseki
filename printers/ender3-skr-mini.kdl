@@ -55,6 +55,27 @@ stepper "z" motor="main:Z" {
     invert-direction #true  // VERIFY: + moves the nozzle up
 }
 
+// Extruder: stock Ender 3 single-gear extruder (about 93 steps/mm at 16
+// microsteps).
+stepper "extruder" motor="main:E" {
+    rotation-distance 34.4  // VERIFY: mark the filament, extrude 100 mm, measure
+    microsteps 16
+    run-current 0.58        // VERIFY
+    max-current 0.8         // VERIFY
+    invert-direction #false // VERIFY: + feeds filament into the hotend
+}
+extruder {
+    stepper "extruder"
+    max-velocity 50                 // filament mm/s during printing moves
+    max-accel 3000
+    max-extrude-only-velocity 40    // retract / unretract
+    max-extrude-only-accel 3000
+    instantaneous-velocity 1        // filament speed step allowed at a corner
+    filament-diameter 1.75
+    nozzle-diameter 0.4
+    // allow-cold-extrusion #true   // only with the filament unloaded (no thermal support yet)
+}
+
 axis "x" {
     position-min 0
     position-max 235

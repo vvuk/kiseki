@@ -330,8 +330,11 @@ fn four_z_relayed_reference_accuracy() {
 /// is exact and both motors stand on the same physical microstep.
 #[test]
 fn mixed_inversion_local_reference_is_exact() {
-    let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl"))
-        .unwrap()
+    let full = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    // The second Z motor takes the extruder's port: drop the extruder.
+    let (a, b) = full.split_once("// Extruder: stock").unwrap();
+    let b = &b[b.find("axis \"x\" {").unwrap()..];
+    let text = format!("{a}{b}")
         .replace(
             "axis \"x\" {",
             "stepper \"z1\" motor=\"main:E\" {\n    rotation-distance 8\n    microsteps 16\n    run-current 0.58\n}\naxis \"x\" {",

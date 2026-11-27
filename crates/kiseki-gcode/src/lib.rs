@@ -5,19 +5,25 @@
 //! A thin G-code layer over [`kiseki_machine::Machine`].
 //!
 //! Layering (`docs/extensions-and-api.md`): G-code is one front end of the
-//! core API. Every command here maps to one machine method; this crate
-//! only parses words and keeps the modal state (absolute/relative, feed
-//! rate). No macros, no extrusion.
+//! core API. Every command maps to machine calls; this crate parses words
+//! and keeps the modal state (absolute/relative, feed rate, G92 offsets,
+//! speed and flow factors). Moves go into the machine's print-time queue
+//! and run continuously with lookahead.
 //!
 //! | G-code | meaning | machine call |
 //! |---|---|---|
-//! | `G0`/`G1 [X] [Y] [Z] [F]` | straight move (G0 = G1; F in mm/min, modal) | `move_to` |
-//! | `G4 P<ms>` / `G4 S<s>` | dwell | sleep on the machine's clock |
-//! | `G28 [X] [Y] [Z]` | home the named axes (none: all) | `home` |
-//! | `G90` / `G91` | absolute / relative XYZ | modal state |
+//! | `G0`/`G1 [X] [Y] [Z] [E] [F]` | straight move (G0 = G1; F mm/min, modal; E-only: F is the filament speed) | `queue_move` |
+//! | `G4 P<ms>` / `G4 S<s>` | dwell in print time (the toolhead stops) | `queue_dwell` |
+//! | `G21` | millimetres (the only unit) | none |
+//! | `G28 [X] [Y] [Z]` | home the named axes (none: all); flushes the queue; resets X/Y/Z offsets | `home` |
+//! | `G90` / `G91` | absolute / relative X, Y, Z and E | modal state |
+//! | `G92 [X] [Y] [Z] [E]` | set the current logical position (an offset; no motion) | modal state |
+//! | `M82` / `M83` | absolute / relative E only | modal state |
 //! | `M17` | enable motors | `enable` |
-//! | `M18`, `M84` | release motors (homing is lost) | `disable` |
-//! | `M114` | report position | `position` |
+//! | `M18`, `M84` | release motors (flushes; homing is lost) | `disable` |
+//! | `M114` | report the queued logical position | `queued_pose` |
+//! | `M220 S<pct>` / `M221 S<pct>` | speed / flow factor for later moves | modal state |
+//! | `M400` | wait until queued motion has run (print-time hook) | `wait_idle` |
 //! | `M999` | recover from a fault | `recover` |
 //! | `M104 S<°C> [T0]` | tool heater target (no wait) | `set_temperature` |
 //! | `M109 S<°C>` / `M109 R<°C>` | set and wait: `S` waits only when heating, `R` heating or cooling | `set_temperature`, `wait_temperature` |
@@ -30,8 +36,11 @@
 //! commands work before motors are enabled (cold machine).
 //!
 //! Comments (`;` to end of line, `( ... )`), line numbers (`N12`) and a
-//! trailing checksum (`*71`, not verified) are accepted. Every other word
-//! or command is an error naming the line.
+//! trailing checksum (`*71`, not verified) are accepted. Any other
+//! command (`M104`, `M117 text`, `T0`, `PRINT_START EXTRUDER=200`, ...)
+//! is handled by the [`UnknownPolicy`]: an error (the library default),
+//! warn and skip, or skip silently when listed. Bad words of a known
+//! command are always errors.
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -53,6 +62,8 @@ pub enum Command {
     Move {
         /// X, Y, Z words.
         xyz: [Option<f64>; 3],
+        /// E word.
+        e: Option<f64>,
         /// F word, mm/min.
         feed: Option<f64>,
     },
@@ -64,12 +75,29 @@ pub enum Command {
     Absolute,
     /// G91.
     Relative,
+    /// G92 (absent words keep their position).
+    SetPosition {
+        /// X, Y, Z.
+        xyz: [Option<f64>; 3],
+        /// E.
+        e: Option<f64>,
+    },
+    /// M82.
+    AbsoluteE,
+    /// M83.
+    RelativeE,
     /// M17.
     Enable,
     /// M18 / M84.
     Disable,
     /// M114.
     ReportPosition,
+    /// M220 S: speed factor, percent.
+    SpeedFactor(f64),
+    /// M221 S: flow factor, percent.
+    FlowFactor(f64),
+    /// M400.
+    WaitIdle,
     /// M999.
     Recover,
     /// M104 / M109 / M140 / M190.
@@ -91,6 +119,44 @@ pub enum Command {
         /// Duty.
         duty: f64,
     },
+    /// G21 (and other no-ops).
+    Nothing,
+    /// A command this layer does not know (its name, upper case).
+    Unknown(String),
+}
+
+/// What to do with a command this layer does not know.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UnknownPolicy {
+    /// Stop with an error (library default).
+    #[default]
+    Error,
+    /// Skip it, reporting a warning line through the output.
+    Warn,
+    /// Skip the listed commands silently (`M104`, `PRINT_START`, ...);
+    /// any other is an error.
+    Ignore(Vec<String>),
+}
+
+impl UnknownPolicy {
+    /// Parse `error`, `warn`, or `ignore=M104,M140,...`.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "error" => Ok(Self::Error),
+            "warn" => Ok(Self::Warn),
+            _ => match s.strip_prefix("ignore=") {
+                Some(l) => Ok(Self::Ignore(
+                    l.split(',')
+                        .filter(|x| !x.is_empty())
+                        .map(|x| x.trim().to_ascii_uppercase())
+                        .collect(),
+                )),
+                None => Err(format!(
+                    "unknown-command policy `{s}`: error, warn or ignore=M104,M140,..."
+                )),
+            },
+        }
+    }
 }
 
 /// A G-code problem.
@@ -168,55 +234,109 @@ fn num(letter: char, v: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{letter} needs a number, found `{v}`"))
 }
 
+/// The command word of a line: `G1`, `M104`, `T0`, or an extended name
+/// (`PRINT_START`), upper case; `None` for an empty line.
+fn command_name(s: &str) -> Option<String> {
+    let t = s.trim_start();
+    let first = t.chars().next()?;
+    if !first.is_ascii_alphabetic() {
+        return Some(
+            t.split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_uppercase(),
+        );
+    }
+    let rest = &t[first.len_utf8()..];
+    let digits: String = rest
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let after = rest.trim_start()[digits.len()..].chars().next();
+    if digits.is_empty() || after == Some('_') {
+        // An extended command (`PRINT_START`, `SET_FAN_SPEED`).
+        return Some(
+            t.split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_uppercase(),
+        );
+    }
+    Some(format!("{}{}", first.to_ascii_uppercase(), digits))
+}
+
 /// Parse one line; `Ok(None)` for an empty or comment-only line.
 pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
-    let mut w = words(&strip(line))?;
-    if w.first().is_some_and(|(c, _)| *c == 'N') {
-        w.remove(0);
+    let mut body = strip(line);
+    // Line number.
+    let t = body.trim_start();
+    if t.starts_with(['N', 'n']) && t[1..].starts_with(|c: char| c.is_ascii_digit()) {
+        let n = t[1..].chars().take_while(|c| c.is_ascii_digit()).count();
+        body = t[1 + n..].to_string();
     }
-    let Some((c, code)) = w.first().cloned() else {
+    let Some(name) = command_name(&body) else {
         return Ok(None);
     };
+    const KNOWN: &[&str] = &[
+        "G0", "G1", "G4", "G21", "G28", "G90", "G91", "G92", "M17", "M18", "M82", "M83", "M84",
+        "M114", "M220", "M221", "M400", "M999", "M104", "M109", "M140", "M190", "M105", "M106",
+        "M107",
+    ];
+    let canon = |n: &str| -> String {
+        // G01 -> G1.
+        if !n.is_char_boundary(1) {
+            return n.to_string();
+        }
+        let (l, d) = n.split_at(1);
+        match d.parse::<u32>() {
+            Ok(v) if !d.contains('.') => format!("{l}{v}"),
+            _ => n.to_string(),
+        }
+    };
+    let cname = canon(&name);
+    if !KNOWN.contains(&cname.as_str()) {
+        return Ok(Some(Command::Unknown(cname)));
+    }
+    let w = words(&body)?;
     let rest = &w[1..];
-    let cmd = format!("{c}{code}");
+    let cmd = cname;
     let only = |allowed: &str| -> Result<(), String> {
         for (l, _) in rest {
             if !allowed.contains(*l) {
-                let hint = if *l == 'E' {
-                    " (extrusion is not supported yet)"
-                } else {
-                    ""
-                };
-                return Err(format!("{cmd}: unsupported word `{l}`{hint}"));
+                return Err(format!("{cmd}: unsupported word `{l}`"));
             }
         }
         Ok(())
     };
-    let code_n = code
-        .parse::<u32>()
-        .map_err(|_| format!("unsupported command `{cmd}`"))?;
-    let r = match (c, code_n) {
-        ('G', 0 | 1) => {
-            only("XYZF")?;
+    let axes4 =
+        |rest: &[(char, String)]| -> Result<([Option<f64>; 3], Option<f64>, Option<f64>), String> {
             let mut xyz = [None; 3];
-            let mut feed = None;
+            let (mut e, mut f) = (None, None);
             for (l, v) in rest {
                 let v = num(*l, v)?;
                 match l {
                     'X' => xyz[0] = Some(v),
                     'Y' => xyz[1] = Some(v),
                     'Z' => xyz[2] = Some(v),
-                    _ => {
-                        if v <= 0.0 {
-                            return Err(format!("F must be positive, not {v}"));
-                        }
-                        feed = Some(v);
-                    }
+                    'E' => e = Some(v),
+                    _ => f = Some(v),
                 }
             }
-            Command::Move { xyz, feed }
+            Ok((xyz, e, f))
+        };
+    let r = match cmd.as_str() {
+        "G0" | "G1" => {
+            only("XYZEF")?;
+            let (xyz, e, feed) = axes4(rest)?;
+            if let Some(v) = feed
+                && v <= 0.0
+            {
+                return Err(format!("F must be positive, not {v}"));
+            }
+            Command::Move { xyz, e, feed }
         }
-        ('G', 4) => {
+        "G4" => {
             only("PS")?;
             let mut secs = 0.0f64;
             for (l, v) in rest {
@@ -233,7 +353,11 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
             }
             Command::Dwell(Duration::try_from_secs_f64(secs).map_err(|e| format!("G4: {e}"))?)
         }
-        ('G', 28) => {
+        "G21" => {
+            only("")?;
+            Command::Nothing
+        }
+        "G28" => {
             only("XYZ")?;
             Command::Home(
                 rest.iter()
@@ -241,32 +365,58 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
                     .collect(),
             )
         }
-        ('G', 90) => {
+        "G90" => {
             only("")?;
             Command::Absolute
         }
-        ('G', 91) => {
+        "G91" => {
             only("")?;
             Command::Relative
         }
-        ('M', 17) => {
+        "G92" => {
+            only("XYZE")?;
+            let (xyz, e, _) = axes4(rest)?;
+            if xyz.iter().all(Option::is_none) && e.is_none() {
+                // Bare G92: every axis to 0.
+                Command::SetPosition {
+                    xyz: [Some(0.0); 3],
+                    e: Some(0.0),
+                }
+            } else {
+                Command::SetPosition { xyz, e }
+            }
+        }
+        "M82" => Command::AbsoluteE,
+        "M83" => Command::RelativeE,
+        "M17" => {
             only("")?;
             Command::Enable
         }
-        ('M', 18 | 84) => {
-            only("")?;
-            Command::Disable
+        "M18" | "M84" => Command::Disable,
+        "M114" => Command::ReportPosition,
+        "M220" | "M221" => {
+            only("S")?;
+            let s = rest
+                .iter()
+                .find(|(l, _)| *l == 'S')
+                .ok_or(format!("{cmd} needs S<percent>"))?;
+            let v = num('S', &s.1)?;
+            if !(1.0..=1000.0).contains(&v) {
+                return Err(format!("{cmd}: S{v} outside 1..1000 %"));
+            }
+            if cmd == "M220" {
+                Command::SpeedFactor(v)
+            } else {
+                Command::FlowFactor(v)
+            }
         }
-        ('M', 114) => {
-            only("")?;
-            Command::ReportPosition
-        }
-        ('M', 999) => {
+        "M400" => Command::WaitIdle,
+        "M999" => {
             only("")?;
             Command::Recover
         }
-        ('M', n @ (104 | 109 | 140 | 190)) => {
-            let waits = n == 109 || n == 190;
+        "M104" | "M109" | "M140" | "M190" => {
+            let waits = cmd == "M109" || cmd == "M190";
             only(if waits { "SRT" } else { "ST" })?;
             let mut target = None;
             let mut any = false;
@@ -284,16 +434,17 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
             }
             let target = target.ok_or_else(|| format!("{cmd}: needs S<°C>"))?;
             Command::SetTemp {
-                bed: n >= 140,
+                bed: cmd == "M140" || cmd == "M190",
                 target,
                 wait: waits.then_some(any),
             }
         }
-        ('M', 105) => {
+        "M105" => {
             only("T")?;
             Command::ReportTemps
         }
-        ('M', n @ (106 | 107)) => {
+        "M106" | "M107" => {
+            let n = if cmd == "M106" { 106 } else { 107 };
             only(if n == 106 { "SP" } else { "P" })?;
             let mut index = None;
             let mut duty = if n == 106 { 1.0 } else { 0.0 };
@@ -308,7 +459,7 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
             }
             Command::Fan { index, duty }
         }
-        _ => return Err(format!("unsupported command `{cmd}`")),
+        _ => Command::Unknown(cmd),
     };
     Ok(Some(r))
 }
@@ -316,22 +467,71 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
 /// Modal state and execution.
 #[derive(Debug, Clone)]
 pub struct Interpreter {
-    /// G90 (true) or G91.
+    /// G90 (true) or G91 for X, Y, Z.
     pub absolute: bool,
+    /// Absolute E (M82, and G90) or relative (M83, G91).
+    pub absolute_e: bool,
     /// Feed rate, mm/min.
     pub feed: f64,
     /// Lines executed.
     pub lines: usize,
+    /// Machine position minus logical position, per x y z e (G92).
+    pub offset: [f64; 4],
+    /// M220 factor (1 = 100 %).
+    pub speed_factor: f64,
+    /// M221 factor.
+    pub flow_factor: f64,
+    /// Unknown commands.
+    pub unknown: UnknownPolicy,
+    /// Unknown commands skipped (Warn or Ignore).
+    pub skipped: usize,
+    /// Moves queued.
+    pub moves: usize,
 }
 
 impl Default for Interpreter {
-    /// Absolute, F3000 (50 mm/s).
+    /// Absolute, F3000 (50 mm/s), unknown commands are errors.
     fn default() -> Self {
         Self {
             absolute: true,
+            absolute_e: true,
             feed: 3000.0,
             lines: 0,
+            offset: [0.0; 4],
+            speed_factor: 1.0,
+            flow_factor: 1.0,
+            unknown: UnknownPolicy::Error,
+            skipped: 0,
+            moves: 0,
         }
+    }
+}
+
+impl Interpreter {
+    /// `X:.. Y:.. Z:.. E:..` as M114 reports it: the queued logical position.
+    pub fn format_position(&self, m: &Machine) -> String {
+        let q = m.queued_pose();
+        let homed = m.homed();
+        let f = |i: usize| {
+            if i == 3 || homed[i] {
+                format!("{:.4}", q[i] - self.offset[i])
+            } else {
+                "?".to_string()
+            }
+        };
+        let mut s = format!("X:{} Y:{} Z:{}", f(0), f(1), f(2));
+        if m.config().extruder.is_some() {
+            s.push_str(&format!(" E:{}", f(3)));
+        }
+        if homed != [true; 3] {
+            let un: String = Axis::ALL
+                .iter()
+                .filter(|a| !homed[a.index()])
+                .map(|a| a.name().to_uppercase())
+                .collect();
+            s.push_str(&format!(" (not homed: {un})"));
+        }
+        s
     }
 }
 
@@ -357,68 +557,93 @@ pub fn format_temps(m: &Machine) -> String {
     parts.join(" ")
 }
 
-/// `X:.. Y:.. Z:..` as M114 reports it.
+/// `X:.. Y:.. Z:..` as M114 reports it (default interpreter state).
 pub fn format_position(m: &Machine) -> String {
-    let p = m.position();
-    let f = |v: Option<f64>| v.map_or("?".to_string(), |v| format!("{v:.4}"));
-    let mut s = format!(
-        "X:{} Y:{} Z:{}",
-        f(p.toolhead[0]),
-        f(p.toolhead[1]),
-        f(p.toolhead[2])
-    );
-    if p.homed != [true; 3] {
-        let un: String = Axis::ALL
-            .iter()
-            .filter(|a| !p.homed[a.index()])
-            .map(|a| a.name().to_uppercase())
-            .collect();
-        s.push_str(&format!(" (not homed: {un})"));
-    }
-    s
+    Interpreter::default().format_position(m)
 }
 
 impl Interpreter {
-    /// Execute one command; returns text to print (M114).
+    /// Execute one command; returns text to print (M114, warnings).
     pub fn execute(&mut self, m: &Machine, c: Command) -> Result<Option<String>, MachineError> {
         match c {
-            Command::Move { xyz, feed } => {
+            Command::Move { xyz, e, feed } => {
                 if let Some(f) = feed {
                     self.feed = f;
                 }
-                let target = if self.absolute {
-                    xyz
-                } else {
-                    let p = m.position().toolhead;
-                    let mut t = [None; 3];
-                    let mut unhomed = String::new();
-                    for a in Axis::ALL {
-                        let i = a.index();
-                        if let Some(d) = xyz[i] {
-                            match p[i] {
-                                Some(c) => t[i] = Some(c + d),
-                                None => unhomed.push_str(&a.name().to_uppercase()),
-                            }
+                let q = m.queued_pose();
+                let homed = m.homed();
+                let mut target = [None; 3];
+                let mut unhomed = String::new();
+                for a in Axis::ALL {
+                    let i = a.index();
+                    if let Some(v) = xyz[i] {
+                        if self.absolute {
+                            target[i] = Some(v + self.offset[i]);
+                        } else if homed[i] {
+                            target[i] = Some(q[i] + v);
+                        } else {
+                            unhomed.push_str(&a.name().to_uppercase());
                         }
                     }
-                    if !unhomed.is_empty() {
-                        return Err(MachineError::NotHomed { axes: unhomed });
-                    }
-                    t
-                };
-                if target.iter().any(Option::is_some) {
-                    m.move_to(target, self.feed / 60.0)?;
+                }
+                if !unhomed.is_empty() {
+                    return Err(MachineError::NotHomed { axes: unhomed });
+                }
+                let has_xyz = (0..3).any(|i| target[i].is_some_and(|t| (t - q[i]).abs() > 1e-12));
+                let e_target = e.map(|v| {
+                    let delta = if self.absolute_e {
+                        v + self.offset[3] - q[3]
+                    } else {
+                        v
+                    };
+                    let flow = if has_xyz && delta > 0.0 {
+                        self.flow_factor
+                    } else {
+                        1.0
+                    };
+                    q[3] + delta * flow
+                });
+                if target.iter().any(Option::is_some) || e_target.is_some() {
+                    let speed = self.feed / 60.0 * if has_xyz { self.speed_factor } else { 1.0 };
+                    m.queue_move(target, e_target, speed)?;
+                    self.moves += 1;
                 }
             }
-            Command::Dwell(d) => m.clock().sleep(d),
+            Command::Dwell(d) => m.queue_dwell(d)?,
             Command::Home(axes) => {
                 m.home(&axes)?;
+                // Homing defines the machine frame: X/Y/Z offsets reset.
+                for i in 0..3 {
+                    self.offset[i] = 0.0;
+                }
             }
-            Command::Absolute => self.absolute = true,
-            Command::Relative => self.absolute = false,
+            Command::Absolute => {
+                self.absolute = true;
+                self.absolute_e = true;
+            }
+            Command::Relative => {
+                self.absolute = false;
+                self.absolute_e = false;
+            }
+            Command::AbsoluteE => self.absolute_e = true,
+            Command::RelativeE => self.absolute_e = false,
+            Command::SetPosition { xyz, e } => {
+                let q = m.queued_pose();
+                for i in 0..3 {
+                    if let Some(v) = xyz[i] {
+                        self.offset[i] = q[i] - v;
+                    }
+                }
+                if let Some(v) = e {
+                    self.offset[3] = q[3] - v;
+                }
+            }
             Command::Enable => m.enable()?,
             Command::Disable => m.disable()?,
-            Command::ReportPosition => return Ok(Some(format_position(m))),
+            Command::ReportPosition => return Ok(Some(self.format_position(m))),
+            Command::SpeedFactor(p) => self.speed_factor = p / 100.0,
+            Command::FlowFactor(p) => self.flow_factor = p / 100.0,
+            Command::WaitIdle => m.wait_idle()?,
             Command::Recover => {
                 m.recover()?;
             }
@@ -471,6 +696,27 @@ impl Interpreter {
                 })?;
                 m.set_fan(name, duty)?;
             }
+            Command::Nothing => {}
+            Command::Unknown(name) => {
+                return match &self.unknown {
+                    UnknownPolicy::Error => Err(MachineError::Refused(format!(
+                        "unsupported command `{name}`"
+                    ))),
+                    UnknownPolicy::Warn => {
+                        self.skipped += 1;
+                        Ok(Some(format!(
+                            "warning: skipped unsupported command `{name}`"
+                        )))
+                    }
+                    UnknownPolicy::Ignore(l) if l.iter().any(|x| *x == name) => {
+                        self.skipped += 1;
+                        Ok(None)
+                    }
+                    UnknownPolicy::Ignore(_) => Err(MachineError::Refused(format!(
+                        "unsupported command `{name}` (not in the ignore list)"
+                    ))),
+                };
+            }
         }
         Ok(None)
     }
@@ -493,8 +739,10 @@ impl Interpreter {
         })
     }
 
-    /// Run every line of `input`, stopping at the first error; output of
-    /// M114 goes to `out`.
+    /// Run every line of `input`, stopping at the first error; output
+    /// (M114, warnings) goes to `out`. On an error the motion queued before
+    /// it still runs to its end at rest (unless the machine faulted) before
+    /// this returns; at the end every queued move has run.
     pub fn run(
         &mut self,
         m: &Machine,
@@ -502,10 +750,19 @@ impl Interpreter {
         mut out: impl FnMut(&str),
     ) -> Result<usize, GcodeError> {
         for (i, line) in input.lines().enumerate() {
-            if let Some(s) = self.run_line(m, &line?, i + 1)? {
-                out(&s);
+            match self.run_line(m, &line?, i + 1) {
+                Ok(Some(s)) => out(&s),
+                Ok(None) => {}
+                Err(e) => {
+                    let _ = m.wait_idle();
+                    return Err(e);
+                }
             }
         }
+        m.wait_idle().map_err(|source| GcodeError::Machine {
+            line: self.lines,
+            source,
+        })?;
         Ok(self.lines)
     }
 }
@@ -580,6 +837,7 @@ mod tests {
             parse_line("G1 X10 Y-2.5 F6000 ; comment").unwrap(),
             Some(Command::Move {
                 xyz: [Some(10.0), Some(-2.5), None],
+                e: None,
                 feed: Some(6000.0)
             })
         );
@@ -587,6 +845,7 @@ mod tests {
             parse_line("n10 g0z5*33").unwrap(),
             Some(Command::Move {
                 xyz: [None, None, Some(5.0)],
+                e: None,
                 feed: None
             })
         );
@@ -603,7 +862,50 @@ mod tests {
         assert_eq!(parse_line("M18").unwrap(), Some(Command::Disable));
         assert_eq!(parse_line("(only a comment)").unwrap(), None);
         assert_eq!(parse_line("   ").unwrap(), None);
-        assert!(parse_line("G1 X1 E2").unwrap_err().contains("extrusion"));
+        assert_eq!(
+            parse_line("G1 X1 E2.5").unwrap(),
+            Some(Command::Move {
+                xyz: [Some(1.0), None, None],
+                e: Some(2.5),
+                feed: None
+            })
+        );
+        // Slicer lines this layer does not know parse as Unknown.
+        for (l, n) in [
+            ("M117 Printing layer 3 (of 40)", "M117"),
+            ("T0", "T0"),
+            ("PRINT_START EXTRUDER=215 BED=60", "PRINT_START"),
+            (
+                "SET_PRINT_STATS_INFO CURRENT_LAYER=2",
+                "SET_PRINT_STATS_INFO",
+            ),
+            ("N4 M73 P12 R33*90", "M73"),
+            ("G29.1", "G29.1"),
+            (
+                "EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=[[1,2]]",
+                "EXCLUDE_OBJECT_DEFINE",
+            ),
+        ] {
+            assert_eq!(
+                parse_line(l).unwrap(),
+                Some(Command::Unknown(n.into())),
+                "{l}"
+            );
+        }
+        assert_eq!(parse_line("G21").unwrap(), Some(Command::Nothing));
+        assert_eq!(parse_line("G01 X1").unwrap(), parse_line("G1 X1").unwrap());
+        assert_eq!(
+            parse_line("G92 E0").unwrap(),
+            Some(Command::SetPosition {
+                xyz: [None; 3],
+                e: Some(0.0)
+            })
+        );
+        assert_eq!(parse_line("M83").unwrap(), Some(Command::RelativeE));
+        assert_eq!(
+            parse_line("M220 S150").unwrap(),
+            Some(Command::SpeedFactor(150.0))
+        );
         assert_eq!(
             parse_line("M104 S200").unwrap(),
             Some(Command::SetTemp {
@@ -631,9 +933,8 @@ mod tests {
         assert!(parse_line("M106 S300").is_err());
         assert!(parse_line("M109").unwrap_err().contains("needs S"));
         assert!(
-            parse_line("M82")
-                .unwrap_err()
-                .contains("unsupported command `M82`")
+            UnknownPolicy::parse("ignore=m104,M140").unwrap()
+                == UnknownPolicy::Ignore(vec!["M104".into(), "M140".into()])
         );
         assert!(
             parse_line("G1 X1.2.3")

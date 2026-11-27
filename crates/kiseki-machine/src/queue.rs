@@ -100,6 +100,11 @@ pub struct QueueOptions {
     pub merge_tolerance: f64,
     /// Stop at every junction (milestone-1 behaviour; reference plans).
     pub stop_at_corners: bool,
+    /// TEST HOOK: once per machine, this long after a run's start the
+    /// motion thread stalls (sleeps holding the machine lock) for the
+    /// second duration: a host too slow to feed the devices.
+    #[doc(hidden)]
+    pub test_stall: Option<(Duration, Duration)>,
 }
 
 impl Default for QueueOptions {
@@ -113,6 +118,7 @@ impl Default for QueueOptions {
             period: Duration::from_millis(1),
             merge_tolerance: 0.0,
             stop_at_corners: false,
+            test_stall: None,
         }
     }
 }
@@ -361,6 +367,7 @@ pub(crate) struct Engine {
     run: Option<Run>,
     /// A dwell queued while idle: nothing runs before this.
     idle_until: Option<Instant>,
+    stalled: bool,
     pub stats: MotionStats,
 }
 
@@ -464,6 +471,14 @@ impl Inner {
                 *eng = std::mem::take(&mut self.engine);
             }
             return Ok(None);
+        }
+        if let (Some((after, d)), Some(r)) = (self.opts.queue.test_stall, &eng.run)
+            && !eng.stalled
+            && r.started
+            && now >= r.epoch + after
+        {
+            eng.stalled = true;
+            clk.sleep(d);
         }
         if eng.active() && self.abort.load(Ordering::Relaxed) {
             return Err(Lost {
@@ -575,8 +590,8 @@ impl Inner {
         if idle && !s.idle {
             s.idle = true;
             s.flush = false;
-            // Positions are where the motors stand.
-            s.tail = None;
+            // The queued view stays the commanded pose (the motors stand
+            // within half a microstep of it).
             drop(s);
             q.notify_all();
         }

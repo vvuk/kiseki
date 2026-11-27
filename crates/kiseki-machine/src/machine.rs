@@ -883,7 +883,8 @@ impl Machine {
                 thermal,
                 engine: Engine::default(),
                 queue: queue.clone(),
-                guard: None,
+                // Simulated printers have no hotend: extrusion is allowed.
+                guard: simulated.then(|| Arc::new(AllowExtrusion) as Arc<dyn ExtrusionGuard>),
             },
         ));
         let stop = Arc::new(AtomicBool::new(false));
@@ -1055,6 +1056,7 @@ impl Machine {
             }
         }
         g.state = State::Ready;
+        self.forget_tail();
         // Put every motor in the middle of its microstep (a physically null
         // move): from then on motors of one axis stay symmetric under
         // direction inversion (see `align`).
@@ -1219,6 +1221,7 @@ impl Machine {
             });
         }
         let homed = g.homed;
+        self.forget_tail();
         g.move_toolhead(cur, p, feed, None, homed)
     }
 
@@ -1315,6 +1318,9 @@ impl Machine {
     /// (M400; also the flush before homing and single moves). Errors when
     /// queued motion was dropped by a fault meanwhile.
     pub fn wait_idle(&self) -> Result<(), MachineError> {
+        if let State::Faulted(r) = self.state() {
+            return Err(MachineError::Faulted(r));
+        }
         let g0 = {
             let mut s = self.queue.lock();
             if s.idle && s.pending.is_empty() {
@@ -1376,6 +1382,14 @@ impl Machine {
     /// printers allow).
     pub fn set_extrusion_guard(&self, g: Arc<dyn ExtrusionGuard>) {
         lock(&self.inner).guard = Some(g);
+    }
+
+    /// The motors moved outside the queue (homing, a single move,
+    /// recovery): the queued view is where they stand.
+    fn forget_tail(&self) {
+        let mut s = self.queue.lock();
+        s.tail = None;
+        s.last = None;
     }
 
     fn push(&self, item: Item) -> Result<(), MachineError> {
@@ -1474,6 +1488,7 @@ impl Machine {
             v
         };
         let mut out = Vec::new();
+        self.forget_tail();
         for a in axes {
             out.push(g.home_axis(a)?);
         }
@@ -1521,6 +1536,7 @@ impl Machine {
             }
             _ => return Ok(g.state.clone()),
         }
+        self.forget_tail();
         g.recover()?;
         Ok(g.state.clone())
     }

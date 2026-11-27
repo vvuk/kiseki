@@ -50,7 +50,10 @@ fn square_program_on_the_simulator() {
         .run(&m, prog.as_bytes(), |s| out.push(s.to_string()))
         .unwrap();
     assert_eq!(n, 17);
-    assert_eq!(out, vec!["X:170.0000 Y:160.0000 Z:8.0000".to_string()]);
+    assert_eq!(
+        out,
+        vec!["X:170.0000 Y:160.0000 Z:8.0000 E:0.0000".to_string()]
+    );
     let phys = sim.toolhead();
     assert!(
         (phys[0] - 170.0).abs() < 1e-9
@@ -67,11 +70,13 @@ fn square_program_on_the_simulator() {
     ));
     assert_eq!(
         it.run_line(&m, "M114", 33).unwrap().unwrap(),
-        "X:? Y:? Z:? (not homed: XYZ)"
+        "X:? Y:? Z:? E:0.0000 (not homed: XYZ)"
     );
     // Parse errors name the line.
-    match it.run_line(&m, "G1 X1 E3", 34) {
-        Err(GcodeError::Parse { line: 34, msg }) => assert!(msg.contains("extrusion"), "{msg}"),
+    match it.run_line(&m, "G1 X1 Q3", 34) {
+        Err(GcodeError::Parse { line: 34, msg }) => {
+            assert!(msg.contains("unsupported word"), "{msg}")
+        }
         r => panic!("{r:?}"),
     }
     m.shutdown().unwrap();
@@ -112,9 +117,8 @@ fn generated_program(n: usize) -> String {
 }
 
 /// A long motion-only program through the whole stack in virtual time:
-/// thousands of moves, each its own stream with the ~100 ms start lead
-/// (continuous motion is bean blt-uofd), so the machine time is long; the
-/// wall-clock time is only what the CPU needs.
+/// thousands of moves streamed continuously (the zig-zag stops at its
+/// sharp corners); the wall-clock time is only what the CPU needs.
 fn long_program(n: usize) {
     let cfg = PrinterConfig::load(
         root().join("printers/ender3-skr-mini.kdl"),
@@ -145,8 +149,6 @@ fn long_program(n: usize) {
         );
     }
     assert_eq!(r.output.len(), 1);
-    // Every move pays at least the start lead.
-    assert!(r.stats.simulated.as_secs_f64() > n as f64 * 0.1);
 }
 
 /// 300 moves (about 6 minutes of machine time): in the normal suite.
@@ -217,4 +219,68 @@ fn heating_program_on_the_simulator() {
     assert!(!g.heater_on[0] && !g.heater_on[1]);
     drop(g);
     assert!(it.run_line(&m, "M104 S300", 40).is_err(), "above max-temp");
+}
+
+/// The hand-written slicer-style file: extrusion (M82, then M83), G92 for
+/// E and for X/Y, retractions, M220, G4, M400, unknown thermal and fan
+/// lines skipped under the warn policy, and the error policy stopping at
+/// the first of them.
+#[test]
+fn small_slicer_style_print_with_extrusion() {
+    let cfg = PrinterConfig::load(
+        root().join("printers/ender3-skr-mini.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("boards")],
+        },
+    )
+    .unwrap();
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(3)),
+            start: Some([30.0, 30.0, 4.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    let prog = std::fs::read_to_string(root().join("printers/small-print.gcode")).unwrap();
+    // Error policy (the default): stops at the first unknown command,
+    // nothing moved.
+    let mut strict = Interpreter::default();
+    let r = strict.run(&m, prog.as_bytes(), |_| {});
+    assert!(
+        matches!(&r, Err(GcodeError::Machine { line: 6, source }) if source.to_string().contains("M73")),
+        "{r:?}"
+    );
+    let mut it = Interpreter {
+        unknown: kiseki_gcode::UnknownPolicy::Warn,
+        ..Interpreter::default()
+    };
+    let mut out = Vec::new();
+    it.run(&m, prog.as_bytes(), |s| out.push(s.to_string()))
+        .unwrap();
+    let warns = out.iter().filter(|s| s.starts_with("warning")).count();
+    // Only M73: the thermal and fan lines are implemented.
+    assert_eq!(warns, 1, "{out:?}");
+    assert_eq!(it.skipped, 1);
+    // M114 after `G92 X0 Y0` at machine (52, 56): logical X20 Y20 is
+    // machine (72, 76).
+    let m114 = out.iter().find(|s| s.starts_with("X:")).unwrap();
+    // E (M83 from 5.0): 4 x 1.33 + 1.2 x 3 + 0.07 x 2 - 0.8 + 0.8 + 4 x 1.33 = 14.38.
+    assert_eq!(m114, "X:20.0000 Y:20.0000 Z:0.4000 E:19.3800", "{out:?}");
+    let ei = m.config().extruder.as_ref().unwrap().stepper;
+    let espm = m.config().steppers[ei].steps_per_mm();
+    let q = m.queued_pose();
+    assert!((q[3] - 18.38).abs() <= 0.5 / espm, "{q:?}");
+    let phys = sim.toolhead();
+    assert!(
+        (phys[1] - 76.0).abs() < 1e-9 && (phys[2] - 0.4).abs() < 1e-9,
+        "{phys:?}"
+    );
+    assert_eq!(sim.motor_steps()[ei], (18.38 * espm).round() as i64);
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
 }

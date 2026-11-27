@@ -73,6 +73,23 @@ stepper "z-front-right" motor="main:Z3" {
     invert-direction #true
 }
 
+// Direct-drive extruder on the EBB36 toolhead (CAN): E runs on another
+// device than X and Y and is kept in step through the clock models.
+stepper "extruder" motor="tool:E" {
+    rotation-distance 5.7
+    microsteps 16
+    run-current 0.5
+}
+extruder {
+    stepper "extruder"
+    max-velocity 30
+    max-accel 5000
+    max-extrude-only-velocity 60
+    max-extrude-only-accel 5000
+    filament-diameter 1.75
+    nozzle-diameter 0.4
+}
+
 axis "x" {
     position-min 0
     position-max 300
