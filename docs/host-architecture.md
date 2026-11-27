@@ -586,9 +586,9 @@ command thread                          motion thread ("machine-motion")
 * **Cross-device synchronisation** (CoreXY with E on the toolhead on the
   simulated CAN bus, found by discovery; 95 / -120 ppm, 150 / 400 us
   latency with 40 us jitter): realised minus planned instants of 2112
-  checkpoints within 12.4 us on each device, 15.4 us between them, stated
-  bound (sum of both models' uncertainty) 81 us; 4890 bus frames in 22 s
-  (223/s, 2.8 % of 1 Mbit/s) (test
+  checkpoints within 10.5 us on each device, 16.1 us between them, stated
+  bound (sum of both models' uncertainty) 81 us; 1604 bus frames in 22 s
+  (73/s, 0.9 % of 1 Mbit/s, with the CAN merge default) (test
   `corexy_with_e_on_the_toolhead_stays_synchronised`).
 * **Cold-extrusion guard.** `ExtrusionGuard::may_extrude`, installed with
   `Machine::set_extrusion_guard` (the thermal layer will); without one a
@@ -617,12 +617,37 @@ command thread                          motion thread ("machine-motion")
 
 ### Segment rate and link budget (measured, simulator)
 
+**After the merging and link-limit decision** (2026-11-27; test
+`can_budget_exact_and_tolerance_merging_and_link_limit`, 8 laps of a 2 mm
+circle of 0.05 mm chords at 150 mm/s, E on the toolhead on the simulated
+CAN bus):
+
+| case | E segments/s | per move | bus frames/s | of capacity |
+|---|---|---|---|---|
+| 1 Mbit/s, slicer E, merge 0, no link limit (before) | 2606 | 0.93 | 7872 | 98 % |
+| 1 Mbit/s, exact ratio, merge 0 | 26 | 0.01 | 149 | 1.9 % |
+| 1 Mbit/s, slicer E, merge 0.25 (CAN default) | 15 | 0.01 | 110 | 1.4 % |
+| 250 kbit/s, slicer E, merge 0.25 | 15 | 0.01 | 110 | 5.5 % |
+| 250 kbit/s, slicer E, merge 0, link limit 0.6 | 300 | 1.05 | 970 | 49 % (path slowed from 2800 to 286 moves/s) |
+
+Worst segment-end error vs the ideal 1.3e-4 µstep in every case; no
+underrun. **Link limit** (`QueueOptions::link_fraction`, PROPOSED 0.6): the
+planner treats link throughput as a velocity limit. Per CAN device the
+capacity is bit rate / 125 bits per frame, shared by the CAN devices of the
+bus; a segment costs 3.5 frames (2, its ack, overhead) and a move about 1.2
+segments per moving motor, except a path-only motor keeping its ratio
+(merging); `v <= length x rate / segments`, quantised down to 5 % steps so
+neighbouring moves cruise. The estimate is conservative where merging
+works and was measured at 49 % where it does not. Nothing is refused: the
+path slows instead. The simulated bus counts frames but does not model bit
+timing, so these loads are computed.
+
 | case | device | segments/s | bytes/s | classic CAN frames/s (+1 ack frame per segment) |
 |---|---|---|---|---|
 | `test-print.gcode`, ender3 (average over the print) | main (USB) | 391 | 4.1 k | 800 |
 | `test-print.gcode`, CoreXY (average) | main (USB) | 621 | 6.1 k | 1270 |
 | same | tool (CAN) | 109 | 1.2 k | 229 |
-| same, all frames on the simulated CAN bus (both directions: segments, acks, credit, clock samples) | bus | | | 396/s over the planned motion, 5.0 % of 1 Mbit/s |
+| same, all frames on the simulated CAN bus (both directions: segments, acks, credit, clock samples) | bus | | | 396/s over the planned motion, 5.0 % of 1 Mbit/s; 89/s (1.1 %) with the CAN merge default (tool 13 segments/s) |
 | `arcs` stress file (15 laps of a 2 mm circle of 0.05 mm chords at 60 mm/s, then at 150 mm/s) | bus | | | 4880/s average over the motion, 61 % of 1 Mbit/s (the 150 mm/s half above 100 %) |
 | 0.05 mm arcs at 150 mm/s (3000 moves/s), merge 0 (rate estimated from the measured 1.0 segment per move) | tool E (CAN) | about 3000 | 31 k | 6000 + 3000 acks |
 | same, merge tolerance 0.25 µstep (0.6 per move measured) | tool E (CAN) | about 1800 | 19 k | 3600 + 1800 acks |

@@ -367,3 +367,134 @@ fn host_stall_is_harmless_within_the_device_buffer_and_a_fault_beyond() {
         m.shutdown().unwrap();
     }
 }
+
+/// A 2 mm circle of 0.05 mm chords at 150 mm/s (3000 moves/s) with E on the
+/// toolhead on the simulated CAN bus. `exact_ratio`: E per move from the
+/// chord lengths actually queued (one extrusion ratio), else E rounded to 5
+/// decimals per move as a slicer writes it.
+fn arcs(
+    bitrate: u32,
+    tol: Option<f64>,
+    exact_ratio: bool,
+    fraction: f64,
+) -> (f64, u64, u64, f64, f64) {
+    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl"))
+        .unwrap()
+        .replace(
+            "link \"can\" interface=\"can0\" id=\"corexy-tool\"",
+            &format!("link \"can\" sim=#true bitrate={bitrate}"),
+        )
+        .replace("link \"usb\" path=", "link \"usb\" sim=#true //");
+    let cfg = config_text(&format!("arcs-{bitrate}-{tol:?}-{exact_ratio}"), &text);
+    let mut so = sim_opts([150.0, 150.0, 10.0]);
+    so.can_bus = true;
+    let q = QueueOptions {
+        merge_tolerance: tol,
+        link_fraction: fraction,
+        ..QueueOptions::default()
+    };
+    let (m, sim) = up(&cfg, &so, q);
+    m.move_to([Some(150.0), Some(150.0), Some(0.3)], 100.0)
+        .unwrap();
+    let before = m.motion_stats();
+    let bus0 = sim.can_bus().unwrap().frames();
+    let r = 2.0f64;
+    let n = (2.0 * std::f64::consts::PI * r / 0.05).ceil() as usize;
+    let mut e = m.queued_pose()[3];
+    let mut p = [150.0, 150.0];
+    for _ in 0..8 {
+        for i in 1..=n {
+            let a = 2.0 * std::f64::consts::PI * i as f64 / n as f64;
+            let q = [150.0 + r * a.cos() - r, 150.0 + r * a.sin()];
+            let q = if exact_ratio {
+                q
+            } else {
+                [(q[0] * 1e3).round() / 1e3, (q[1] * 1e3).round() / 1e3]
+            };
+            let len = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+            e += if exact_ratio { 0.0333 * len } else { 0.00167 };
+            m.queue_move([Some(q[0]), Some(q[1]), None], Some(e), 150.0)
+                .unwrap();
+            p = q;
+        }
+    }
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready, "no underrun");
+    check_all(&m, &sim);
+    let st = m.motion_stats();
+    let motion = st.planned_s - before.planned_s;
+    let tool = st.per_device[1].0 - before.per_device.get(1).map_or(0, |p| p.0);
+    let frames = sim.can_bus().unwrap().frames() - bus0;
+    let moves = st.moves - before.moves;
+    m.shutdown().unwrap();
+    (
+        motion,
+        tool,
+        frames,
+        moves as f64 / motion,
+        st.worst_end_error,
+    )
+}
+
+#[test]
+fn can_budget_exact_and_tolerance_merging_and_link_limit() {
+    let show = |name: &str, r: (f64, u64, u64, f64, f64)| {
+        println!(
+            "{name}: {:.2} s of motion ({:.0} moves/s), E {} segments ({:.0}/s, {:.2} per move), bus {} frames ({:.0}/s), worst segment-end error {:.1e} µstep",
+            r.0,
+            r.3,
+            r.1,
+            r.1 as f64 / r.0,
+            r.1 as f64 / (r.3 * r.0),
+            r.2,
+            r.2 as f64 / r.0,
+            r.4
+        );
+        r
+    };
+    // Off: no link limit, no tolerance: the old rate (about 1 E segment per move).
+    let raw = show(
+        "1 Mbit/s, slicer E, merge 0, no link limit",
+        arcs(1_000_000, Some(0.0), false, 0.0),
+    );
+    // Item 1: exact ratio, tolerance 0: E merges across moves with zero
+    // error (one segment per constant-acceleration stretch).
+    let exact = show(
+        "1 Mbit/s, exact ratio, merge 0",
+        arcs(1_000_000, Some(0.0), true, 0.0),
+    );
+    assert!(exact.1 * 20 < raw.1, "exact merging collapses E segments");
+    // Item 2: slicer-rounded E, the CAN default tolerance (0.25 µstep).
+    let tol = show(
+        "1 Mbit/s, slicer E, merge default (0.25 on CAN)",
+        arcs(1_000_000, None, false, 0.6),
+    );
+    assert!(tol.1 * 10 < raw.1);
+    assert!((tol.3 - raw.3).abs() < 1.0, "no slow-down needed");
+    for b in [1_000_000u32, 250_000] {
+        let r = show(
+            &format!("{} kbit/s, slicer E, merge default", b / 1000),
+            arcs(b, None, false, 0.6),
+        );
+        assert!(
+            r.2 as f64 / r.0 < 0.6 * f64::from(b) / 125.0,
+            "within the budget"
+        );
+    }
+    // Item 3: at 250 kbit/s without merging the link limit slows the path
+    // down so the bus stays within budget (no underrun either way).
+    let slow = show(
+        "250 kbit/s, slicer E, merge 0, link limit 0.6",
+        arcs(250_000, Some(0.0), false, 0.6),
+    );
+    assert!(
+        slow.3 < raw.3 * 0.7,
+        "slowed down: {} vs {} moves/s",
+        slow.3,
+        raw.3
+    );
+    assert!(
+        slow.2 as f64 / slow.0 < 0.6 * 250_000.0 / 125.0,
+        "bus load within the 60 % budget"
+    );
+}

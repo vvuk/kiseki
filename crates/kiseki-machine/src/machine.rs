@@ -1892,6 +1892,7 @@ impl Inner {
                 v = v.min(0.995 * step_cap(d.info.caps.max_steps_per_tick) * f / share);
             }
         }
+        v = v.min(self.link_limit(&m));
         if !(v.is_finite() && v > 0.0 && a.is_finite() && a > 0.0) {
             return Err(MachineError::Refused(format!(
                 "move {from:?} -> {to:?}: no usable speed ({v} mm/s, {a} mm/s^2)"
@@ -1900,6 +1901,84 @@ impl Inner {
         m.v_max = v;
         m.accel = a;
         Ok(Some(m))
+    }
+
+    /// Link throughput as a velocity limit (`QueueOptions::link_fraction`):
+    /// per CAN device, its share of the bus (bit rate / 125 bits per
+    /// frame, split among the CAN devices on the same bus, times the
+    /// fraction) allows `frames / 3` segments per second (2 frames per
+    /// segment message, 1 for its ack). A move gives each moving motor of
+    /// the device about one segment, except a motor whose motion depends on
+    /// the path distance only (E, Z) and keeps the previous move's ratio
+    /// (exactly without a merge tolerance, within 10 % with one: it merges
+    /// across moves): the move must last at least
+    /// `segments / rate`, i.e. `v <= length rate / segments`. An estimate:
+    /// acceleration phases add segments, merging removes some.
+    pub(crate) fn link_limit(&self, m: &MoveSpec) -> f64 {
+        let frac = self.opts.queue.link_fraction;
+        if frac <= 0.0 {
+            return f64::INFINITY;
+        }
+        let prev = self.queue.lock().last;
+        let bus = |d: &DeviceConfig| match &d.link.transport {
+            Transport::Can { interface, .. } => interface.clone(),
+            _ => String::new(),
+        };
+        let mut v = f64::INFINITY;
+        for (di, dc) in self.cfg.devices.iter().enumerate() {
+            let Some(br) = dc.can_bitrate else { continue };
+            let sharing = self
+                .cfg
+                .devices
+                .iter()
+                .filter(|x| x.can_bitrate.is_some() && bus(x) == bus(dc))
+                .count()
+                .max(1);
+            // 3 frames per segment (2 + its ack) and 0.5 for credit, clock
+            // samples and probes; 1.2 segments per moving motor and move
+            // (ramps where the limit itself changes the speed; measured 1.18).
+            let rate = f64::from(br) / 125.0 * frac / sharing as f64 / 3.5 / 1.2;
+            // With a merge tolerance, slicer rounding of the ratio (a few
+            // %) still merges; without, only an exactly kept ratio does.
+            let keep = if self
+                .opts
+                .queue
+                .merge_tolerance
+                .unwrap_or(dc.merge_tolerance)
+                > 0.0
+            {
+                0.1
+            } else {
+                1e-9
+            };
+            let mut n = 0.0;
+            for i in (0..self.motors.len()).filter(|&i| self.motors[i].device == di) {
+                let c = self.motor_map(i).c;
+                let g = (0..4).map(|j| c[j] * m.dir[j]).sum::<f64>();
+                if g.abs() < 1e-12 {
+                    continue;
+                }
+                let path_only = c[0] == 0.0 && c[1] == 0.0;
+                let same = prev.is_some_and(|p| {
+                    let gp = (0..4).map(|j| c[j] * p.dir[j]).sum::<f64>();
+                    (gp - g).abs() <= keep * g.abs()
+                });
+                if !(path_only && same) {
+                    n += 1.0;
+                }
+            }
+            if n > 0.0 {
+                v = v.min(m.length * rate / n);
+            }
+        }
+        // Quantised down to 5 % steps: neighbouring short moves of slightly
+        // different lengths get the same limit and cruise through instead
+        // of ramping at every move (which would add segments).
+        if v.is_finite() && v > 0.0 {
+            let step = 1.05f64.ln();
+            v = (step * (v.ln() / step).floor()).exp();
+        }
+        v
     }
 
     /// [`Inner::toolhead`] with unhomed axes as `None`.

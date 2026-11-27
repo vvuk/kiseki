@@ -44,12 +44,19 @@
 //! spread over the segment as above. So every sample is within
 //! `KINK_TOLERANCE` (plus rounding) of the ideal.
 //!
-//! **Merging** (per motor, `tolerance` µsteps): a piece whose samples stay
-//! within `tolerance` of the open segment's polynomial extends that
-//! segment instead of starting a new one (a standing motor across many
-//! moves, the extruder at constant filament speed through a polyline arc).
-//! With tolerance 0 only exact continuations (holds) merge. The deviation
-//! from the ideal stays below `2 tolerance` plus the bounds above.
+//! **Merging** (per motor, `tolerance` µsteps): the open segment takes the
+//! next piece when one quadratic — through the ideal one sample before the
+//! segment, the ideal at its middle sample and at its new last sample —
+//! stays within `tolerance` of every piece it would cover (each check is
+//! exact: the difference of two quadratics over a sample range). So a motor
+//! whose motion depends only on the path distance (the extruder at a
+//! constant extrusion ratio, Z in vase mode, a standing motor) gets one
+//! segment per constant-acceleration stretch across move boundaries, with
+//! zero error at tolerance 0 when the ratio is exactly constant; a ratio
+//! that varies by slicer rounding merges within the tolerance. The
+//! deviation from the ideal is at most `tolerance` plus the anchoring and
+//! rounding bounds above (it never accumulates: every segment ends on the
+//! ideal).
 //!
 //! **End.** The last piece of a run is never merged; it becomes a linear
 //! decel-to-rest segment onto the motor's whole-microstep target (aimed at
@@ -179,7 +186,7 @@ fn piece_quad(map: &MotorMap, p: &Piece, grid: &SampleGrid, ka: u64) -> Quad {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Open {
     /// First sample of the segment.
     k_first: u64,
@@ -189,6 +196,54 @@ struct Open {
     quad: Quad,
     /// Ideal position at its last sample.
     end_ideal: f64,
+    /// The ideal pieces it covers: (quadratic, first sample, last sample).
+    parts: Vec<(Quad, u64, u64)>,
+}
+
+/// Most pieces one merged segment may cover.
+const MAX_PARTS: usize = 256;
+
+impl Open {
+    /// The quadratic through the ideal one sample before the segment, the
+    /// ideal at its middle and at its last sample if it took `q` over
+    /// `ka..=kb`; `None` when that stays further than `tol` from any
+    /// covered piece.
+    fn fit_with(&self, q: &Quad, ka: u64, kb: u64, tol: f64) -> Option<Quad> {
+        let (first, f0, _) = self.parts.first()?;
+        let k0 = f0 - 1;
+        let a0 = first.at(k0);
+        let n = (kb - k0) as f64;
+        let m_k = k0 + (kb - k0) / 2;
+        let ideal = |k: u64| -> f64 {
+            if k >= ka {
+                return q.at(k);
+            }
+            self.parts
+                .iter()
+                .find(|(_, a, b)| k >= *a && k <= *b)
+                .map_or(q.at(k), |(p, _, _)| p.at(k))
+        };
+        let (m, ym, ye) = ((m_k - k0) as f64, ideal(m_k) - a0, q.at(kb) - a0);
+        if m < 1.0 || m >= n {
+            return None;
+        }
+        // B m + C m² = ym, B n + C n² = ye.
+        let c = (ye / n - ym / m) / (n - m);
+        let b = ym / m - c * m;
+        let cand = Quad {
+            k0,
+            a0,
+            a1: b,
+            a2: c,
+        };
+        let ok = self
+            .parts
+            .iter()
+            .map(|(p, a, b)| cand.max_diff(p, *a, *b))
+            .chain(std::iter::once(cand.max_diff(q, ka, kb)))
+            .all(|d| d <= tol);
+        ok.then_some(cand)
+    }
 }
 
 /// Why a segment could not be built (a planning error: the caller faults).
@@ -248,10 +303,13 @@ impl MotorGen {
                 let take = (kb - k).min(room);
                 if take > 0
                     && o.k_first + o.n == k
-                    && o.quad.max_diff(&q, k, k + take - 1) <= self.tolerance
+                    && o.parts.len() < MAX_PARTS
+                    && let Some(cand) = o.fit_with(&q, k, k + take - 1, self.tolerance)
                 {
                     o.n += take;
                     o.end_ideal = q.at(k + take - 1);
+                    o.quad = cand;
+                    o.parts.push((q, k, k + take - 1));
                     k += take;
                     continue;
                 }
@@ -281,6 +339,7 @@ impl MotorGen {
                 n: take,
                 quad: q,
                 end_ideal: q.at(k + take - 1),
+                parts: vec![(q, k, k + take - 1)],
             });
             k += take;
         }
@@ -366,9 +425,14 @@ impl MotorGen {
         Ok(())
     }
 
+    /// First sample of the open (not yet emitted) segment.
+    pub fn open_first(&self) -> Option<u64> {
+        self.open.as_ref().map(|o| o.k_first)
+    }
+
     /// Samples given but not emitted yet.
     pub fn open_samples(&self) -> u64 {
-        self.open.map_or(0, |o| o.n)
+        self.open.as_ref().map_or(0, |o| o.n)
     }
 }
 

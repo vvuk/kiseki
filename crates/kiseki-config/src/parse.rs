@@ -61,8 +61,7 @@ pub(crate) struct FileDoc {
 /// Named node types (can be removed).
 pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis", "heater", "fan"];
 
-pub(crate) const TOP_TYPES: &str =
-    "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan, extruder";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan, extruder";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -76,8 +75,7 @@ const NOT_YET: &[&str] = &[
     "pressure-advance",
 ];
 
-const DEVICE_CHILDREN: &str =
-    "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog";
+const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate";
 const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
@@ -350,6 +348,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
         flash_kib: None,
         host_loss_timeout: None,
         heat_without_watchdog: false,
+        merge_tolerance: None,
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -458,6 +457,20 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
             }
             "heat-without-watchdog" => match child_bool(ctx, c) {
                 Some(b) => d.heat_without_watchdog = b,
+                None => ok = false,
+            },
+            "merge-tolerance" => match number(ctx, c) {
+                Some(v) if (0.0..=1.0).contains(&v) => d.merge_tolerance = Some(v),
+                Some(v) => {
+                    ctx.err(
+                        c.span().offset(),
+                        format!(
+                            "`merge-tolerance` must be 0 to 1 microstep, not {}",
+                            show(v)
+                        ),
+                    );
+                    ok = false;
+                }
                 None => ok = false,
             },
             "host-loss-timeout" => {

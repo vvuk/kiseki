@@ -135,8 +135,13 @@ pub struct QueueOptions {
     pub gather: Duration,
     /// Motion-thread period while a run streams. PROPOSED 1 ms.
     pub period: Duration,
-    /// Per-motor merge tolerance, microsteps (`trajectory`). PROPOSED 0.
-    pub merge_tolerance: f64,
+    /// Per-motor merge tolerance override, microsteps; `None`: each
+    /// device's config `merge-tolerance` (0.25 on CAN, 0 otherwise).
+    pub merge_tolerance: Option<f64>,
+    /// Link throughput as a velocity limit: the planner keeps the
+    /// estimated segment traffic of each CAN device below this fraction of
+    /// its bus capacity (0 turns it off). PROPOSED 0.6.
+    pub link_fraction: f64,
     /// Stop at every junction (milestone-1 behaviour; reference plans).
     pub stop_at_corners: bool,
     /// TEST HOOK: once per machine, this long after a run's start the
@@ -155,7 +160,8 @@ impl Default for QueueOptions {
             pending: 64,
             gather: Duration::from_millis(20),
             period: Duration::from_millis(1),
-            merge_tolerance: 0.0,
+            merge_tolerance: None,
+            link_fraction: 0.6,
             stop_at_corners: false,
             test_stall: None,
         }
@@ -604,6 +610,7 @@ impl Inner {
             self.start_run(eng)?;
         }
         self.commit(eng)?;
+        self.close_due(eng)?;
         self.send_all(eng)?;
         self.pump_run(eng)?;
         self.fire_due(eng);
@@ -807,7 +814,10 @@ impl Inner {
                     MotorGen::new(
                         self.motor_map(i),
                         m.raw,
-                        self.opts.queue.merge_tolerance,
+                        self.opts
+                            .queue
+                            .merge_tolerance
+                            .unwrap_or(self.cfg.devices[d].merge_tolerance),
                         self.opts.max_segment_ticks,
                         cap,
                     ),
@@ -866,6 +876,36 @@ impl Inner {
         }
     }
 
+    /// Emit open (still merging) segments whose first sample is less than
+    /// half the horizon ahead: merging may span many commit batches, but a
+    /// device gets every segment at least half a horizon before it runs it.
+    fn close_due(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+        let Some(r) = &mut eng.run else { return Ok(()) };
+        let npt = pt(r.epoch, self.clock().now());
+        let limit = npt + self.opts.queue.horizon.as_secs_f64() / 2.0;
+        for rd in &mut r.devs {
+            let g = {
+                let c = &self.devs[rd.dev].clock;
+                SampleGrid {
+                    t_ref: pt(r.epoch, c.instant_at(rd.start_tick as f64)),
+                    k_ref: 1,
+                    period: rd.mt / c.rate.max(1.0),
+                }
+            };
+            for (_, m) in &mut rd.tg.motors {
+                if let Some(k) = m.open_first()
+                    && g.t(k) < limit
+                {
+                    m.close().map_err(|e| Lost {
+                        device: Some(rd.dev),
+                        reason: format!("segment generation: {}", e.0),
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Commit window moves that start within the horizon.
     fn commit(&mut self, eng: &mut Engine) -> Result<(), Lost> {
         let now = self.clock().now();
@@ -903,12 +943,6 @@ impl Inner {
         if committed_any {
             let epoch = eng.run.as_ref().map(|r| r.epoch);
             if let (Some(r), Some(epoch)) = (&mut eng.run, epoch) {
-                for rd in &mut r.devs {
-                    rd.tg.close_all().map_err(|e| Lost {
-                        device: Some(rd.dev),
-                        reason: format!("segment generation: {}", e.0),
-                    })?;
-                }
                 // A synchronisation checkpoint per device: the next sample's
                 // wire tick and the instant it is planned for.
                 for rd in &r.devs {

@@ -69,6 +69,7 @@ pub(crate) struct RawDevice {
     pub flash_kib: Option<u32>,
     pub host_loss_timeout: Option<HostLossTimeout>,
     pub heat_without_watchdog: bool,
+    pub merge_tolerance: Option<f64>,
 }
 
 /// `machine { ... }`: machine-level settings.
@@ -311,6 +312,10 @@ pub enum Chopper {
 /// Default CAN bit rate (PROPOSED): 1 Mbit/s.
 pub const DEFAULT_CAN_BITRATE: u32 = 1_000_000;
 
+/// Default `merge-tolerance` of a device on a CAN link, microsteps
+/// (user decision 2026-11-27).
+pub const MERGE_TOLERANCE_CAN: f64 = 0.25;
+
 /// How the host reaches a device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transport {
@@ -406,6 +411,13 @@ pub struct DeviceConfig {
     /// a hardware watchdog). Bring-up refuses such an image unless this is
     /// set (default `false`).
     pub heat_without_watchdog: bool,
+    /// Segment merge tolerance of this device's motors, microsteps of error
+    /// versus the ideal trajectory (`merge-tolerance`, 0 = exact merging
+    /// only). Default [`MERGE_TOLERANCE_CAN`] on CAN links, 0 otherwise.
+    pub merge_tolerance: f64,
+    /// CAN bit rate of its link (CAN devices, simulated ones included:
+    /// `bitrate=`, default [`DEFAULT_CAN_BITRATE`]); `None` for other links.
+    pub can_bitrate: Option<u32>,
     /// Where it is defined.
     pub origin: Origin,
 }
@@ -1160,6 +1172,17 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             link,
             host_loss_timeout: d.host_loss_timeout.unwrap_or_default(),
             heat_without_watchdog: d.heat_without_watchdog,
+            merge_tolerance: d.merge_tolerance.unwrap_or(if class == LinkClass::Can {
+                MERGE_TOLERANCE_CAN
+            } else {
+                0.0
+            }),
+            can_bitrate: (class == LinkClass::Can).then(|| {
+                d.link
+                    .as_ref()
+                    .and_then(|l| l.bitrate)
+                    .unwrap_or(DEFAULT_CAN_BITRATE)
+            }),
             origin,
         });
     }

@@ -359,7 +359,7 @@ fn sampled_segments_follow_the_ideal_trajectory() {
         // Every segment but the last follows the ideal within the merge
         // tolerance (twice: the extension test plus the anchoring) and the
         // rounding / boundary terms (module docs, about 1e-4).
-        assert!(worst <= 2.0 * tol + KINK_TOLERANCE + 1e-3, "worst {worst}");
+        assert!(worst <= tol + KINK_TOLERANCE + 1e-3, "worst {worst}");
         // The final one lands on the middle of the target microstep, at
         // most half a microstep from the ideal end.
         assert!(

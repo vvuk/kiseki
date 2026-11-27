@@ -255,6 +255,10 @@ Rules (all PROPOSED unless noted):
   temperature-aware guard is installed (thermal support, other branch), a
   real machine refuses any E motion unless `allow-cold-extrusion #true`
   (only with the filament unloaded); simulated printers allow it.
+* **`merge-tolerance`** (device node, microsteps 0 to 1; default 0.25 for a
+  device on a CAN link, 0 otherwise; user decision 2026-11-27): how far a
+  merged segment of this device's motors may deviate from the ideal
+  trajectory (bounded, not accumulating). 0 keeps exact merging only.
 * **Cornering**: `square-corner-velocity` is the speed of a 90° corner at
   the toolhead `max-accel`; the planner derives a junction deviation from
   it ([motion.md](motion.md), "Cornering model"). 0 stops at every corner.

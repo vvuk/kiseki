@@ -173,12 +173,32 @@ horizon and threads: [host-architecture.md](host-architecture.md),
   `sampled_segments_follow_the_ideal_trajectory`: worst 9.7e-3 µstep over
   four motors incl. E on a drifting 20 kHz grid; 160 corner segments for
   727 others).
-* **Merging.** Optional per-motor tolerance (`QueueOptions::merge_tolerance`,
-  default 0 = exact continuations only, with 1e-6 µstep of float slack): a
-  piece whose samples stay within it of the open segment's polynomial
-  extends that segment (a standing motor across moves; E at constant
-  filament speed). Deviation <= 2 x tolerance + the bounds above. Segments
-  are closed at the end of each commit batch.
+* **Merging** (user decision 2026-11-27). The open segment of a motor takes
+  the next piece when one quadratic through the ideal one sample before the
+  segment, the ideal at its middle and at its new last sample stays within
+  the tolerance of every piece it would cover (exact check per piece). Open
+  segments are emitted half a horizon (125 ms) before their first sample,
+  not at the end of each commit batch. Consequences:
+  - **Exact merging**: a motor whose motion depends only on the path
+    distance (the extruder at a constant extrusion ratio, Z in vase mode, a
+    standing motor) gets one segment per constant-acceleration stretch
+    across move boundaries, with zero error beyond wire rounding (0.05 mm
+    arcs at 150 mm/s, exact ratio: 0.01 E segments per move instead of 1).
+  - **Tolerance merging**: `merge-tolerance` per device (default 0.25 µstep
+    on CAN, 0 on USB; `QueueOptions::merge_tolerance` overrides): error vs
+    the ideal at most the tolerance plus the anchoring and rounding bounds,
+    never accumulating (every segment ends on the ideal; the mirror
+    evaluates exactly what is sent). Slicer-rounded E on the same arcs:
+    0.01 segments per move.
+  - **Why the earlier 0.25 µstep merge only removed 40 %**: segments were
+    closed at the end of every commit batch, and with 1 ms motion-thread
+    steps a batch held about three 0.05 mm moves; besides, the extension
+    test compared later pieces with the first piece's polynomial, so the
+    E ratio jitter of slicer rounding (about 1 % per chord from 3-decimal
+    coordinates) accumulated. Junction speeds did not dip (the 1.4°
+    corners are at the 150 mm/s cruise limit) and the maximum segment
+    duration was not reached. Without a tolerance the rounded ratios still
+    differ, so only an exactly constant ratio merges at 0.
 * **End.** The last piece of a run is a linear decel-to-rest segment onto
   each motor's whole-microstep target (`n + 1/2`), built like
   `decel_to_rest`; it carries the end flag.

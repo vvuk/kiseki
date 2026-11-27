@@ -19,8 +19,8 @@
 //! `--unknown` sets the policy for commands the G-code layer does not know
 //! (default `error`; `warn` skips them with a warning, for slicer files on
 //! the simulator). `--merge-tolerance U` lets a motor's segment absorb
-//! following pieces within U microsteps (default 0: exact continuations
-//! only). `--stop-at-corners` turns lookahead off (every move ends
+//! following pieces within U microsteps (default: each device's
+//! `merge-tolerance`, 0.25 on CAN, 0 on USB). `--stop-at-corners` turns lookahead off (every move ends
 //! at rest; for comparison).
 //!
 //! COMMANDS are separated by `;` (or read line by line from stdin when
@@ -67,7 +67,7 @@ struct Opts {
     no_rt: bool,
     unknown: kiseki_gcode::UnknownPolicy,
     stop_at_corners: bool,
-    merge_tolerance: f64,
+    merge_tolerance: Option<f64>,
     force_can_reset: bool,
     rest: Vec<String>,
 }
@@ -85,7 +85,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         no_rt: false,
         unknown: kiseki_gcode::UnknownPolicy::Error,
         stop_at_corners: false,
-        merge_tolerance: 0.0,
+        merge_tolerance: None,
         force_can_reset: false,
         rest: Vec::new(),
     };
@@ -108,11 +108,13 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--unknown" => o.unknown = kiseki_gcode::UnknownPolicy::parse(&val("--unknown")?)?,
             "--stop-at-corners" => o.stop_at_corners = true,
             "--merge-tolerance" => {
-                o.merge_tolerance = val("--merge-tolerance")?
-                    .parse()
-                    .ok()
-                    .filter(|v: &f64| (0.0..=1.0).contains(v))
-                    .ok_or("--merge-tolerance: microsteps, 0 to 1".to_string())?;
+                o.merge_tolerance = Some(
+                    val("--merge-tolerance")?
+                        .parse()
+                        .ok()
+                        .filter(|v: &f64| (0.0..=1.0).contains(v))
+                        .ok_or("--merge-tolerance: microsteps, 0 to 1".to_string())?,
+                );
             }
             "--sim-start" => {
                 let v = val("--sim-start")?;
