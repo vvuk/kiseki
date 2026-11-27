@@ -1,0 +1,1308 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The print-time queue: moves queued by the command thread (G-code, API)
+//! are planned with lookahead and streamed continuously, one stream per
+//! motor per *run* (from rest to rest), by the machine's motion thread.
+//! See `docs/host-architecture.md`, "Print-time queue".
+//!
+//! ```text
+//! command thread                     motion thread (print time)
+//!  queue_move / queue_dwell  ──▶ pending ──▶ window (lookahead, uncommitted)
+//!  queue_action                              │ commit moves starting before now + horizon
+//!  wait_idle (M400)                          ▼
+//!                                  pieces ─▶ per-device sample grid ─▶ per-motor segments
+//!                                            ▼
+//!                                  streams under credit (fire and forget, acks as events)
+//! ```
+//!
+//! Invariant (no underrun from a healthy host): the window always ends at
+//! rest, a committed prefix stays feasible when moves are appended (the
+//! backward pass only rises), and the last committed move of a run is
+//! committed only together with its stop, which then carries the end flag.
+//! So the devices always hold, or are about to receive, motion up to a
+//! point from which the remaining committed segments end at rest; the host
+//! only has to keep each device queue fed (it refills as soon as credit
+//! returns).
+
+use crate::lookahead::{self, Cornering, Kind, MoveSpec, Speeds, Trapezoid};
+use crate::machine::{Inner, Lost, secs, step_cap};
+use crate::trajectory::{DeviceGen, MotorGen, SampleGrid};
+use kiseki_host::Event;
+use kiseki_host::relay::HubLink;
+use kiseki_host::trigger::Device;
+use kiseki_motion_eval::{RawPosition, Segment, end_state, state_after};
+use kiseki_proto::*;
+use kiseki_time::Monitor;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+/// Something to run when print time reaches a point of the queue.
+pub type PrintAction = Box<dyn FnOnce(&mut ActionContext<'_>) + Send>;
+
+/// What a [`PrintAction`] gets.
+pub struct ActionContext<'a> {
+    /// The instant print time reaches the action's point (the end of the
+    /// move queued before it). An action called early (its `lead`) can
+    /// schedule device work for exactly this instant (`ClockModel::tick_at`).
+    pub at: Instant,
+    /// Now.
+    pub now: Instant,
+    /// The devices (requests are allowed; keep them short: the motion
+    /// thread waits for the action).
+    pub devices: &'a mut [Device<HubLink>],
+}
+
+/// "May the extruder move now?" (the cold-extrusion guard). The thermal
+/// layer implements it (hotend at or above its minimum extrusion
+/// temperature); [`Machine::set_extrusion_guard`](crate::Machine::set_extrusion_guard)
+/// installs it.
+pub trait ExtrusionGuard: Send + Sync {
+    /// `Err(reason)` refuses the move (before anything is queued).
+    fn may_extrude(&self) -> Result<(), String>;
+}
+
+/// A guard that always allows (the simulator; tests).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AllowExtrusion;
+
+impl ExtrusionGuard for AllowExtrusion {
+    fn may_extrude(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Planner and streaming options (part of
+/// [`MachineOptions`](crate::MachineOptions)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QueueOptions {
+    /// Commit horizon: a move is committed (turned into segments and sent)
+    /// once it starts less than this far ahead of the devices. Moves further
+    /// out stay replannable. PROPOSED 250 ms.
+    pub horizon: Duration,
+    /// Lookahead window: at most this many uncommitted moves.
+    pub window_moves: usize,
+    /// ... and at most this much planned (uncommitted) motion. PROPOSED 2 s.
+    pub window_time: Duration,
+    /// Queued items the command thread may be ahead of the window
+    /// (backpressure: `queue_move` blocks beyond).
+    pub pending: usize,
+    /// A run starts once its window holds `horizon` of motion, the window is
+    /// full, a flush (M400, homing) asks, or the input has been quiet this
+    /// long. PROPOSED 20 ms.
+    pub gather: Duration,
+    /// Motion-thread period while a run streams. PROPOSED 1 ms.
+    pub period: Duration,
+    /// Per-motor merge tolerance, microsteps (`trajectory`). PROPOSED 0.
+    pub merge_tolerance: f64,
+    /// Stop at every junction (milestone-1 behaviour; reference plans).
+    pub stop_at_corners: bool,
+}
+
+impl Default for QueueOptions {
+    fn default() -> Self {
+        Self {
+            horizon: Duration::from_millis(250),
+            window_moves: 1024,
+            window_time: Duration::from_secs(2),
+            pending: 64,
+            gather: Duration::from_millis(20),
+            period: Duration::from_millis(1),
+            merge_tolerance: 0.0,
+            stop_at_corners: false,
+        }
+    }
+}
+
+/// Planning and streaming statistics since connect
+/// ([`Machine::motion_stats`](crate::Machine::motion_stats)).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MotionStats {
+    /// Runs (rest to rest stream sets) started.
+    pub runs: u64,
+    /// Moves committed (dwells excluded).
+    pub moves: u64,
+    /// Dwells committed.
+    pub dwells: u64,
+    /// Moves that started from rest inside a run (a full stop).
+    pub stops: u64,
+    /// Planned motion time committed, s.
+    pub planned_s: f64,
+    /// Path length committed, mm.
+    pub distance: f64,
+    /// Largest junction (entry) speed, mm/s.
+    pub max_junction: f64,
+    /// Sum of entry speeds (for the mean), mm/s.
+    pub sum_junction: f64,
+    /// Per device: (segments sent, bytes of those messages incl. header,
+    /// classic CAN frames they need).
+    pub per_device: Vec<(u64, u64, u64)>,
+    /// Largest |device position - ideal| at a segment end, µsteps.
+    pub worst_end_error: f64,
+    /// Synchronisation checkpoints: (device, wire tick of a sample, the
+    /// host instant that sample was planned for). Tests compare them with
+    /// the simulated clocks (cross-device skew).
+    pub sync: Vec<(usize, Tick, Instant)>,
+    /// Device fault or abort while a run streamed (the last one).
+    pub last_fault: Option<String>,
+    /// Actions fired.
+    pub actions: u64,
+}
+
+impl MotionStats {
+    /// Mean junction speed, mm/s.
+    pub fn mean_junction(&self) -> f64 {
+        if self.moves == 0 {
+            0.0
+        } else {
+            self.sum_junction / self.moves as f64
+        }
+    }
+}
+
+/// An item between the command thread and the motion thread.
+pub(crate) enum Item {
+    Move(MoveSpec),
+    Action(Duration, PrintAction),
+}
+
+/// Shared between the command thread and the motion thread.
+pub(crate) struct QueueState {
+    pub pending: VecDeque<Item>,
+    /// Where the toolhead will be once everything queued has run (machine
+    /// frame, x y z e); `None`: where the motors stand.
+    pub tail: Option<[f64; 4]>,
+    /// The previous queued move (junction with the next one).
+    pub last: Option<MoveSpec>,
+    pub kicked: bool,
+    pub stop: bool,
+    pub flush: bool,
+    pub last_push: Option<Instant>,
+    /// No run, nothing in the window or pending.
+    pub idle: bool,
+    /// Bumped on every fault that dropped queued motion.
+    pub fault_gen: u64,
+    pub fault: Option<String>,
+}
+
+impl QueueState {
+    pub(crate) fn new() -> Self {
+        Self {
+            pending: VecDeque::new(),
+            tail: None,
+            last: None,
+            kicked: false,
+            stop: false,
+            flush: false,
+            last_push: None,
+            idle: true,
+            fault_gen: 0,
+            fault: None,
+        }
+    }
+}
+
+pub(crate) type Queue = Arc<Monitor<QueueState>>;
+
+struct WinItem {
+    spec: MoveSpec,
+    after: Vec<(Duration, PrintAction)>,
+}
+
+/// One motor's stream log: the segments not known to be completed, for
+/// probes and the final check (bit-exact, like `Mirror`).
+#[derive(Debug, Default)]
+struct StreamLog {
+    /// (stream tick at segment start, position at segment start, segment)
+    segs: VecDeque<(u64, RawPosition, Segment)>,
+    tail_ticks: u64,
+    tail: RawPosition,
+    /// Segments dropped from the front.
+    dropped: u64,
+}
+
+impl StreamLog {
+    fn new(p: RawPosition) -> Self {
+        Self {
+            tail: p,
+            ..Self::default()
+        }
+    }
+    fn push(&mut self, w: &WireSegment) -> Result<(), String> {
+        let s = Segment {
+            duration: w.duration,
+            d1: w.d1,
+            d2: w.d2,
+            d3: w.d3,
+        };
+        let e = end_state(self.tail, &s).map_err(|e| format!("{e:?}"))?;
+        self.segs.push_back((self.tail_ticks, self.tail, s));
+        self.tail_ticks += u64::from(s.duration);
+        self.tail = e.position;
+        Ok(())
+    }
+    /// Segments completed after `ticks` samples (absolute count).
+    fn completed_at(&self, ticks: u64) -> u64 {
+        let n = self
+            .segs
+            .iter()
+            .take_while(|(t, _, s)| t + u64::from(s.duration) <= ticks)
+            .count();
+        self.dropped + n as u64
+    }
+    fn position_at(&self, ticks: u64) -> Option<RawPosition> {
+        if ticks >= self.tail_ticks {
+            return (ticks == self.tail_ticks).then_some(self.tail);
+        }
+        let (t0, p0, s) = self
+            .segs
+            .iter()
+            .find(|(t, _, s)| ticks < t + u64::from(s.duration))?;
+        if ticks < *t0 {
+            return None;
+        }
+        state_after(*p0, s, (ticks - t0) as u32)
+            .ok()
+            .map(|x| x.position)
+    }
+    /// Stream ticks at which segment `k` (absolute index) has completed.
+    fn ticks_after(&self, k: u64) -> u64 {
+        let i = k.saturating_sub(self.dropped) as usize;
+        match self.segs.get(i) {
+            Some((t, _, s)) => t + u64::from(s.duration),
+            None => self.tail_ticks,
+        }
+    }
+    /// Forget segments completed before `k`.
+    fn trim(&mut self, k: u64) {
+        while self.dropped < k.saturating_sub(1) && self.segs.len() > 1 {
+            self.segs.pop_front();
+            self.dropped += 1;
+        }
+    }
+}
+
+/// Extends the device's wrapping 8-bit completion count (as the host
+/// `Streamer`).
+#[derive(Debug, Clone, Copy, Default)]
+struct Completions {
+    last: u8,
+    total: u64,
+}
+
+impl Completions {
+    fn observe(&mut self, c: u8) -> bool {
+        let d = c.wrapping_sub(self.last) as i8;
+        if d > 0 {
+            self.total += d as u64;
+            self.last = c;
+        }
+        d > 0
+    }
+    fn raise_to(&mut self, total: u64) {
+        if total > self.total {
+            let d = total - self.total;
+            self.last = self.last.wrapping_add(d as u8);
+            self.total = total;
+        }
+    }
+}
+
+struct RunStream {
+    motor: usize,
+    index: u8,
+    log: StreamLog,
+    sent: u64,
+    completions: Completions,
+    based: bool,
+    depth: u64,
+    last_progress: Instant,
+    last_probe: Instant,
+    end_sent: bool,
+}
+
+struct RunDev {
+    dev: usize,
+    tg: DeviceGen,
+    streams: Vec<RunStream>,
+    /// Extended device tick of sample 1.
+    start_tick: u64,
+    mt: f64,
+    /// Outstanding fire-and-forget requests: (header seq, stream slot).
+    inflight: VecDeque<(u8, usize)>,
+    done: bool,
+}
+
+struct Run {
+    epoch: Instant,
+    devs: Vec<RunDev>,
+    /// Print time at the end of the committed motion.
+    committed_end: f64,
+    /// Speed there.
+    committed_exit: f64,
+    /// The last committed move.
+    last_spec: Option<MoveSpec>,
+    /// The final stop is committed (streams carry the end flag).
+    finished_planning: bool,
+    started: bool,
+    actions: Vec<(f64, Duration, PrintAction)>,
+    end_check_since: Option<Instant>,
+}
+
+/// Motion-thread state (inside the machine lock).
+#[derive(Default)]
+pub(crate) struct Engine {
+    window: VecDeque<WinItem>,
+    plan: Vec<(Speeds, Trapezoid)>,
+    dirty: bool,
+    run: Option<Run>,
+    /// A dwell queued while idle: nothing runs before this.
+    idle_until: Option<Instant>,
+    pub stats: MotionStats,
+}
+
+impl Engine {
+    pub(crate) fn active(&self) -> bool {
+        self.run.is_some() || !self.window.is_empty()
+    }
+    pub(crate) fn running(&self) -> bool {
+        self.run.is_some()
+    }
+}
+
+fn can_frames(n: usize) -> u64 {
+    if n <= 6 {
+        1
+    } else {
+        1 + (n - 5).div_ceil(7) as u64
+    }
+}
+
+fn pt(epoch: Instant, t: Instant) -> f64 {
+    if t >= epoch {
+        (t - epoch).as_secs_f64()
+    } else {
+        -(epoch - t).as_secs_f64()
+    }
+}
+
+fn at_pt(epoch: Instant, s: f64) -> Instant {
+    if s >= 0.0 {
+        epoch + secs(s)
+    } else {
+        epoch.checked_sub(secs(-s)).unwrap_or(epoch)
+    }
+}
+
+impl Inner {
+    /// Motor `i` as an affine function of the pose.
+    pub(crate) fn motor_map(&self, i: usize) -> crate::trajectory::MotorMap {
+        let m = &self.motors[i];
+        let r = self.kin.row(i);
+        let k = m.spm * m.sign;
+        crate::trajectory::MotorMap {
+            c: [r[0] * k, r[1] * k, r[2] * k, m.e * k],
+            base: -m.offset_mm * k + 0.5,
+        }
+    }
+
+    /// One pass of the motion thread. Returns when it wants to run again
+    /// (`None`: when kicked).
+    pub(crate) fn engine_step(&mut self, q: &Queue) -> Option<Instant> {
+        let mut eng = std::mem::take(&mut self.engine);
+        let r = self.step(&mut eng, q);
+        self.engine = eng;
+        match r {
+            Ok(w) => w,
+            Err(l) => {
+                let reason = l.reason.clone();
+                self.fault_lost(l);
+                self.drop_queue(q, &reason);
+                None
+            }
+        }
+    }
+
+    /// Drop everything queued after a fault (the fault path halted the
+    /// devices).
+    pub(crate) fn drop_queue(&mut self, q: &Queue, reason: &str) {
+        let had = self.engine.active();
+        self.engine.window.clear();
+        self.engine.plan.clear();
+        self.engine.run = None;
+        self.engine.idle_until = None;
+        self.engine.stats.last_fault = Some(reason.to_string());
+        let mut s = q.lock();
+        let had = had || !s.pending.is_empty();
+        s.pending.clear();
+        s.tail = None;
+        s.last = None;
+        s.idle = true;
+        s.flush = false;
+        if had {
+            s.fault_gen += 1;
+            s.fault = Some(reason.to_string());
+        }
+        drop(s);
+        q.notify_all();
+    }
+
+    fn step(&mut self, eng: &mut Engine, q: &Queue) -> Result<Option<Instant>, Lost> {
+        let clk = self.clock();
+        let now = clk.now();
+        if !matches!(self.state, crate::State::Ready) {
+            if eng.active() || !q.lock().pending.is_empty() {
+                let reason = match &self.state {
+                    crate::State::Faulted(r) => r.clone(),
+                    s => format!("machine {s}"),
+                };
+                self.engine = std::mem::take(eng);
+                self.drop_queue(q, &reason);
+                *eng = std::mem::take(&mut self.engine);
+            }
+            return Ok(None);
+        }
+        if eng.active() && self.abort.load(Ordering::Relaxed) {
+            return Err(Lost {
+                device: None,
+                reason: "aborted".into(),
+            });
+        }
+        // Pull queued items into the window.
+        let (flush, quiet) = {
+            let mut s = q.lock();
+            let mut pulled = false;
+            loop {
+                if eng.idle_until.is_some_and(|t| now < t) && eng.run.is_none() {
+                    break;
+                }
+                eng.idle_until = None;
+                let planned: f64 = eng.plan.iter().map(|p| p.1.duration()).sum();
+                if eng.window.len() >= self.opts.queue.window_moves
+                    || planned >= self.opts.queue.window_time.as_secs_f64()
+                {
+                    break;
+                }
+                let Some(it) = s.pending.pop_front() else {
+                    break;
+                };
+                pulled = true;
+                match it {
+                    Item::Move(spec) => {
+                        if eng.run.is_none()
+                            && eng.window.is_empty()
+                            && let Kind::Dwell(d) = spec.kind
+                        {
+                            // Nothing moves: just wait.
+                            eng.idle_until = Some(now + secs(d));
+                            continue;
+                        }
+                        eng.window.push_back(WinItem {
+                            spec,
+                            after: Vec::new(),
+                        });
+                        eng.dirty = true;
+                    }
+                    Item::Action(lead, f) => {
+                        if let Some(w) = eng.window.back_mut() {
+                            w.after.push((lead, f));
+                        } else if let Some(r) = &mut eng.run {
+                            r.actions.push((r.committed_end, lead, f));
+                        } else {
+                            drop(s);
+                            self.fire(f, now, &mut eng.stats);
+                            s = q.lock();
+                        }
+                    }
+                }
+            }
+            let quiet = s
+                .last_push
+                .is_none_or(|t| clk.elapsed(t) >= self.opts.queue.gather);
+            let flush = s.flush;
+            if pulled {
+                drop(s);
+                q.notify_all();
+            }
+            (flush, quiet)
+        };
+        if eng.dirty {
+            self.replan(eng);
+        }
+        if eng.run.is_none() {
+            if eng.window.is_empty() {
+                self.set_idle(q, eng);
+                return Ok(eng.idle_until);
+            }
+            let planned: f64 = eng.plan.iter().map(|p| p.1.duration()).sum();
+            let full = eng.window.len() >= self.opts.queue.window_moves
+                || planned >= self.opts.queue.horizon.as_secs_f64();
+            if !(full || flush || quiet) {
+                let s = q.lock();
+                let at = s.last_push.map(|t| t + self.opts.queue.gather);
+                return Ok(at.or(Some(now + self.opts.queue.gather)));
+            }
+            self.start_run(eng)?;
+        }
+        self.commit(eng)?;
+        self.send_all(eng)?;
+        self.pump_run(eng)?;
+        self.fire_due(eng);
+        let skip: Vec<usize> = eng
+            .run
+            .as_ref()
+            .map(|r| r.devs.iter().map(|d| d.dev).collect())
+            .unwrap_or_default();
+        self.service(&skip)?;
+        if self.run_done(eng)? {
+            eng.run = None;
+            if eng.window.is_empty() {
+                self.set_idle(q, eng);
+                return Ok(None);
+            }
+            // Moves queued after the final stop: the next run.
+            return Ok(Some(clk.now()));
+        }
+        Ok(Some(clk.now() + self.opts.queue.period))
+    }
+
+    fn set_idle(&mut self, q: &Queue, eng: &Engine) {
+        let mut s = q.lock();
+        let idle = s.pending.is_empty() && !eng.active() && eng.idle_until.is_none();
+        if idle && !s.idle {
+            s.idle = true;
+            s.flush = false;
+            // Positions are where the motors stand.
+            s.tail = None;
+            drop(s);
+            q.notify_all();
+        }
+    }
+
+    fn fire(&mut self, f: PrintAction, at: Instant, stats: &mut MotionStats) {
+        let now = self.clock().now();
+        let mut ctx = ActionContext {
+            at,
+            now,
+            devices: &mut self.devs,
+        };
+        f(&mut ctx);
+        stats.actions += 1;
+    }
+
+    fn fire_due(&mut self, eng: &mut Engine) {
+        let Some(r) = &mut eng.run else { return };
+        let now = self.clock().now();
+        let npt = pt(r.epoch, now);
+        let mut due = Vec::new();
+        let mut i = 0;
+        while i < r.actions.len() {
+            if npt >= r.actions[i].0 - r.actions[i].1.as_secs_f64() {
+                due.push(r.actions.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        let epoch = r.epoch;
+        for (t, _, f) in due {
+            self.fire(f, at_pt(epoch, t), &mut eng.stats);
+        }
+    }
+
+    /// Lookahead over the window from the committed exit speed.
+    fn replan(&mut self, eng: &mut Engine) {
+        eng.dirty = false;
+        let entry = eng.run.as_ref().map_or(0.0, |r| r.committed_exit);
+        let specs: Vec<MoveSpec> = eng.window.iter().map(|w| w.spec).collect();
+        let sp = lookahead::plan(&specs, entry);
+        eng.plan = specs
+            .iter()
+            .zip(sp)
+            .map(|(m, s)| {
+                let tr = match m.kind {
+                    Kind::Move => Trapezoid::new(m.length, s.entry, s.exit, m.v_max, m.accel),
+                    Kind::Dwell(d) => Trapezoid {
+                        v0: 0.0,
+                        vp: 0.0,
+                        v1: 0.0,
+                        accel: 1.0,
+                        t1: 0.0,
+                        tc: d,
+                        t3: 0.0,
+                        length: 0.0,
+                    },
+                };
+                (s, tr)
+            })
+            .collect();
+    }
+
+    fn start_run(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+        let mut devs: Vec<usize> = self.motors.iter().map(|m| m.device).collect();
+        devs.sort_unstable();
+        devs.dedup();
+        for &d in &devs {
+            match self.ensure_clock(d) {
+                Ok(()) => {}
+                Err(Ok(l)) => return Err(l),
+                Err(Err(msg)) => {
+                    return Err(Lost {
+                        device: Some(d),
+                        reason: msg,
+                    });
+                }
+            }
+        }
+        for i in 0..self.motors.len() {
+            let p = self.read_position(i)?;
+            if p.moving || p.position != self.motors[i].raw {
+                return Err(Lost {
+                    device: Some(self.motors[i].device),
+                    reason: format!(
+                        "stepper `{}`: device position {} (moving {}) differs from the host's {}",
+                        self.motors[i].stepper, p.position, p.moving, self.motors[i].raw
+                    ),
+                });
+            }
+        }
+        let clk = self.clock();
+        let n_streams = self.motors.len();
+        let need = self.req_cost.saturating_mul(3 * n_streams as u32) + Duration::from_millis(20);
+        let lead = self.opts.lead.max(need);
+        let epoch = clk.now() + lead;
+        let mut rdevs = Vec::new();
+        for &d in &devs {
+            let dv = &self.devs[d];
+            let mt = f64::from(dv.info.caps.motion_tick_ticks.max(1));
+            let start_tick = dv.clock.tick_at_f64(epoch).round().max(0.0) as u64;
+            let cap = step_cap(dv.info.caps.max_steps_per_tick);
+            let depth = u64::from(dv.info.caps.queue_depth);
+            let mut motors = Vec::new();
+            let mut streams = Vec::new();
+            for (i, m) in self
+                .motors
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.device == d)
+            {
+                motors.push((
+                    i,
+                    MotorGen::new(
+                        self.motor_map(i),
+                        m.raw,
+                        self.opts.queue.merge_tolerance,
+                        self.opts.max_segment_ticks,
+                        cap,
+                    ),
+                ));
+                streams.push(RunStream {
+                    motor: i,
+                    index: m.index,
+                    log: StreamLog::new(m.raw),
+                    sent: 0,
+                    completions: Completions::default(),
+                    based: false,
+                    depth,
+                    last_progress: epoch,
+                    last_probe: epoch,
+                    end_sent: false,
+                });
+            }
+            rdevs.push(RunDev {
+                dev: d,
+                tg: DeviceGen { next_k: 1, motors },
+                streams,
+                start_tick,
+                mt,
+                inflight: VecDeque::new(),
+                done: false,
+            });
+        }
+        while eng.stats.per_device.len() < self.devs.len() {
+            eng.stats.per_device.push((0, 0, 0));
+        }
+        eng.stats.runs += 1;
+        eng.run = Some(Run {
+            epoch,
+            devs: rdevs,
+            committed_end: 0.0,
+            committed_exit: 0.0,
+            last_spec: None,
+            finished_planning: false,
+            started: false,
+            actions: Vec::new(),
+            end_check_since: None,
+        });
+        Ok(())
+    }
+
+    /// The sample grid of run device `rd` now (current clock model).
+    fn grid(&self, epoch: Instant, rd: &RunDev) -> SampleGrid {
+        let c = &self.devs[rd.dev].clock;
+        let k_ref = rd.tg.next_k;
+        let tick = rd.start_tick as f64 + (k_ref as f64 - 1.0) * rd.mt;
+        SampleGrid {
+            t_ref: pt(epoch, c.instant_at(tick)),
+            k_ref,
+            period: rd.mt / c.rate.max(1.0),
+        }
+    }
+
+    /// Commit window moves that start within the horizon.
+    fn commit(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+        let now = self.clock().now();
+        let Some(run) = &eng.run else { return Ok(()) };
+        if run.finished_planning {
+            return Ok(());
+        }
+        let npt = pt(run.epoch, now);
+        let horizon = self.opts.queue.horizon.as_secs_f64();
+        let mut committed_any = false;
+        while let Some(front) = eng.window.front() {
+            let run = eng.run.as_ref().ok_or_else(|| Lost {
+                device: None,
+                reason: "no run".into(),
+            })?;
+            let started_ok = run.started || committed_any;
+            if run.committed_end >= npt + horizon && started_ok {
+                break;
+            }
+            let _ = front;
+            if eng.dirty {
+                self.replan(eng);
+            }
+            let Some(w) = eng.window.pop_front() else {
+                break;
+            };
+            let (sp, tr) = eng.plan.remove(0);
+            let last = eng.window.is_empty();
+            self.commit_move(eng, w, sp, tr, last)?;
+            committed_any = true;
+            if last {
+                break;
+            }
+        }
+        if committed_any {
+            let epoch = eng.run.as_ref().map(|r| r.epoch);
+            if let (Some(r), Some(epoch)) = (&mut eng.run, epoch) {
+                for rd in &mut r.devs {
+                    rd.tg.close_all().map_err(|e| Lost {
+                        device: Some(rd.dev),
+                        reason: format!("segment generation: {}", e.0),
+                    })?;
+                }
+                // A synchronisation checkpoint per device: the next sample's
+                // wire tick and the instant it is planned for.
+                for rd in &r.devs {
+                    let g = self.grid(epoch, rd);
+                    let k = rd.tg.next_k;
+                    let tick = (rd.start_tick as f64 + (k as f64 - 1.0) * rd.mt) as u64;
+                    if eng.stats.sync.len() < 100_000 {
+                        eng.stats
+                            .sync
+                            .push((rd.dev, tick as u32, at_pt(epoch, g.t(k))));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_move(
+        &mut self,
+        eng: &mut Engine,
+        w: WinItem,
+        sp: Speeds,
+        tr: Trapezoid,
+        last: bool,
+    ) -> Result<(), Lost> {
+        let Some(run) = &mut eng.run else {
+            return Ok(());
+        };
+        let t0 = run.committed_end;
+        let pieces = lookahead::pieces(&w.spec, &tr, t0);
+        let st = &mut eng.stats;
+        match w.spec.kind {
+            Kind::Move => {
+                st.moves += 1;
+                st.distance += w.spec.length;
+                st.max_junction = st.max_junction.max(sp.entry);
+                st.sum_junction += sp.entry;
+                if sp.entry < lookahead::EPS && run.last_spec.is_some() {
+                    st.stops += 1;
+                }
+            }
+            Kind::Dwell(_) => st.dwells += 1,
+        }
+        st.planned_s += tr.duration();
+        let epoch = run.epoch;
+        let end_pose = w.spec.end;
+        let n = pieces.len();
+        for rd in run.devs.iter_mut() {
+            let targets: Option<Vec<RawPosition>> = last.then(|| {
+                rd.tg
+                    .motors
+                    .iter()
+                    .map(|(i, m)| {
+                        let _ = i;
+                        m.map.target(end_pose)
+                    })
+                    .collect()
+            });
+            for (j, p) in pieces.iter().enumerate() {
+                let grid = {
+                    let c = &self.devs[rd.dev].clock;
+                    let k_ref = rd.tg.next_k;
+                    let tick = rd.start_tick as f64 + (k_ref as f64 - 1.0) * rd.mt;
+                    SampleGrid {
+                        t_ref: pt(epoch, c.instant_at(tick)),
+                        k_ref,
+                        period: rd.mt / c.rate.max(1.0),
+                    }
+                };
+                let rest = if j + 1 == n { targets.as_deref() } else { None };
+                rd.tg.add(p, &grid, rest).map_err(|e| Lost {
+                    device: Some(rd.dev),
+                    reason: format!("segment generation: {}", e.0),
+                })?;
+            }
+            if last && n == 0 {
+                // A zero-length final item (cannot happen: lines have a
+                // length, dwells one piece); end at rest anyway.
+                let grid = self.grid(epoch, rd);
+                let p = lookahead::Piece {
+                    t0,
+                    duration: 0.0,
+                    origin: end_pose,
+                    dir: [0.0; 4],
+                    s0: 0.0,
+                    v: 0.0,
+                    a: 0.0,
+                };
+                rd.tg.add(&p, &grid, targets.as_deref()).map_err(|e| Lost {
+                    device: Some(rd.dev),
+                    reason: format!("segment generation: {}", e.0),
+                })?;
+            }
+        }
+        run.committed_end = t0 + tr.duration();
+        run.committed_exit = sp.exit;
+        run.last_spec = Some(w.spec);
+        for (lead, f) in w.after {
+            run.actions.push((run.committed_end, lead, f));
+        }
+        if last {
+            run.finished_planning = true;
+        }
+        Ok(())
+    }
+
+    /// Send every stream's segments as far as credit allows.
+    fn send_all(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+        let Some(run) = &mut eng.run else {
+            return Ok(());
+        };
+        if !run.started {
+            // Every stream needs its first segment before any start.
+            let ready = run
+                .devs
+                .iter()
+                .all(|rd| rd.tg.motors.iter().all(|(_, m)| !m.out.is_empty()));
+            if !ready {
+                return Ok(());
+            }
+            let mut first = true;
+            for rd in run.devs.iter_mut() {
+                for slot in 0..rd.streams.len() {
+                    let seg = rd.tg.motors[slot].1.out.pop_front().ok_or(Lost {
+                        device: Some(rd.dev),
+                        reason: "no first segment".into(),
+                    })?;
+                    let end = run.finished_planning && rd.tg.motors[slot].1.out.is_empty();
+                    let st = &mut rd.streams[slot];
+                    let body = StreamStart {
+                        motor: st.index,
+                        seq: 0,
+                        start: rd.start_tick as u32,
+                        end,
+                        segment: seg,
+                    };
+                    let dn = self.cfg.devices[rd.dev].name.clone();
+                    let c = &mut self.devs[rd.dev].client;
+                    if first {
+                        // The first start synchronously: a start already in
+                        // the past is found before anything runs.
+                        first = false;
+                        let r = c.request::<StartStream>(&body).map_err(|e| Lost {
+                            device: Some(rd.dev),
+                            reason: format!("device `{dn}`: {e}"),
+                        })?;
+                        match r {
+                            Ok(a) => {
+                                st.completions = Completions {
+                                    last: a.completed,
+                                    total: 0,
+                                };
+                                st.based = true;
+                            }
+                            Err(e) => {
+                                return Err(Lost {
+                                    device: Some(rd.dev),
+                                    reason: format!(
+                                        "device `{dn}`: stepper `{}` start rejected: {e:?}",
+                                        self.motors[st.motor].stepper
+                                    ),
+                                });
+                            }
+                        }
+                    } else {
+                        let seq = c.send_request::<StartStream>(&body).map_err(|e| Lost {
+                            device: Some(rd.dev),
+                            reason: format!("device `{dn}`: {e}"),
+                        })?;
+                        rd.inflight.push_back((seq, slot));
+                    }
+                    st.log.push(&seg).map_err(|e| Lost {
+                        device: Some(rd.dev),
+                        reason: format!("mirror: {e}"),
+                    })?;
+                    st.sent = 1;
+                    st.end_sent = end;
+                    let n = start_len(&body);
+                    let pd = &mut eng.stats.per_device[rd.dev];
+                    pd.0 += 1;
+                    pd.1 += n as u64;
+                    pd.2 += can_frames(n);
+                }
+            }
+            run.started = true;
+            if self.clock().now() > run.epoch {
+                return Err(Lost {
+                    device: None,
+                    reason: "stream starts reached the devices after the start time".into(),
+                });
+            }
+        }
+        for rd in run.devs.iter_mut() {
+            for slot in 0..rd.streams.len() {
+                loop {
+                    let st = &rd.streams[slot];
+                    if !st.based {
+                        break; // its start's ack (with the count base) first
+                    }
+                    let outstanding = st.sent - st.completions.total;
+                    if outstanding >= st.depth || st.end_sent {
+                        break;
+                    }
+                    let out = &mut rd.tg.motors[slot].1.out;
+                    let Some(seg) = out.pop_front() else { break };
+                    let end = run.finished_planning && out.is_empty();
+                    let st = &mut rd.streams[slot];
+                    let body = EnqueueSegment {
+                        motor: st.index,
+                        seq: st.sent as u8,
+                        segment: seg,
+                    };
+                    let c = &mut self.devs[rd.dev].client;
+                    let r = if end {
+                        c.send_request::<EnqueueEnd>(&body)
+                    } else {
+                        c.send_request::<Enqueue>(&body)
+                    };
+                    let seq = r.map_err(|e| Lost {
+                        device: Some(rd.dev),
+                        reason: format!("device `{}`: {e}", self.cfg.devices[rd.dev].name),
+                    })?;
+                    rd.inflight.push_back((seq, slot));
+                    st.log.push(&seg).map_err(|e| Lost {
+                        device: Some(rd.dev),
+                        reason: format!("mirror: {e}"),
+                    })?;
+                    st.sent += 1;
+                    st.end_sent = end;
+                    let n = enq_len(&body);
+                    let pd = &mut eng.stats.per_device[rd.dev];
+                    pd.0 += 1;
+                    pd.1 += n as u64;
+                    pd.2 += can_frames(n);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Acks, credit, faults; probes when credit is overdue.
+    fn pump_run(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+        let Some(run) = &mut eng.run else {
+            return Ok(());
+        };
+        let now = self.clock().now();
+        let epoch = run.epoch;
+        for rd in run.devs.iter_mut() {
+            let d = rd.dev;
+            let name = self.cfg.devices[d].name.clone();
+            let lost = |reason: String| Lost {
+                device: Some(d),
+                reason,
+            };
+            let c = &mut self.devs[d].client;
+            c.pump(Duration::ZERO)
+                .map_err(|e| lost(format!("device `{name}`: {e}")))?;
+            for ev in c.drain_events() {
+                match ev {
+                    Event::Fault(f) => {
+                        return Err(lost(format!(
+                            "device `{name}` fault {:?} on {:?} ({:?})",
+                            f.code, f.source, f.severity
+                        )));
+                    }
+                    Event::Credit(cr) => {
+                        if let Some(st) = rd.streams.iter_mut().find(|s| s.index == cr.motor)
+                            && st.based
+                            && st.completions.observe(cr.completed)
+                        {
+                            st.last_progress = now;
+                        }
+                    }
+                    Event::Response { key, seq, body }
+                        if key_matches(&key, StartStream::RESP_ID)
+                            || key_matches(&key, Enqueue::RESP_ID)
+                            || key_matches(&key, EnqueueEnd::RESP_ID) =>
+                    {
+                        let VarSeq::Seq1(s) = seq else { continue };
+                        let Some(pos) = rd.inflight.iter().position(|x| x.0 == s) else {
+                            continue;
+                        };
+                        let Some((_, slot)) = rd.inflight.remove(pos) else {
+                            continue;
+                        };
+                        let r: EnqueueResult = decode(&body)
+                            .map_err(|_| lost(format!("device `{name}`: bad enqueue reply")))?;
+                        let st = &mut rd.streams[slot];
+                        match r {
+                            Ok(a) => {
+                                if !st.based {
+                                    // The start's ack: the count base. The
+                                    // start itself completes later.
+                                    st.completions = Completions {
+                                        last: a.completed,
+                                        total: 0,
+                                    };
+                                    st.based = true;
+                                } else if st.completions.observe(a.completed) {
+                                    st.last_progress = now;
+                                }
+                            }
+                            Err(e) => {
+                                return Err(lost(format!(
+                                    "device `{name}`: stepper `{}` segment rejected: {e:?}",
+                                    self.motors[st.motor].stepper
+                                )));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Probe streams blocked on credit whose next report is overdue.
+            let grid = {
+                let c = &self.devs[d].clock;
+                let tick = rd.start_tick as f64;
+                SampleGrid {
+                    t_ref: pt(epoch, c.instant_at(tick)),
+                    k_ref: 1,
+                    period: rd.mt / c.rate.max(1.0),
+                }
+            };
+            let npt = pt(epoch, now);
+            for slot in 0..rd.streams.len() {
+                let st = &rd.streams[slot];
+                if !st.based {
+                    continue;
+                }
+                let blocked = st.sent - st.completions.total >= st.depth
+                    && !rd.tg.motors[slot].1.out.is_empty();
+                let tail_wait = st.end_sent && st.completions.total < st.sent;
+                if !(blocked || tail_wait) {
+                    continue;
+                }
+                let half = (st.depth / 2).max(1);
+                let due_tick = st.log.ticks_after(st.completions.total + half - 1);
+                let due = grid.t(due_tick) + 0.005;
+                if npt < due
+                    || now.saturating_duration_since(st.last_probe) < Duration::from_millis(5)
+                {
+                    continue;
+                }
+                let motor = st.index;
+                let rep = self.devs[d]
+                    .client
+                    .request::<kiseki_proto::Position>(&GetPosition { motor })
+                    .map_err(|e| lost(format!("device `{name}`: {e}")))?
+                    .map_err(|e| lost(format!("device `{name}`: position: {e:?}")))?;
+                let st = &mut rd.streams[slot];
+                st.last_probe = now;
+                let ticks = u64::from(rep.stream_ticks);
+                if let Some(mp) = st.log.position_at(ticks)
+                    && mp != rep.position
+                {
+                    return Err(lost(format!(
+                        "stepper `{}`: device position {} differs from the mirror's {mp} at stream tick {ticks}",
+                        self.motors[st.motor].stepper, rep.position
+                    )));
+                }
+                let before = st.completions.total;
+                st.completions.raise_to(st.log.completed_at(ticks));
+                if st.completions.total > before {
+                    st.last_progress = now;
+                }
+                if !rep.moving && st.completions.total < st.sent {
+                    return Err(lost(format!(
+                        "stepper `{}` stopped after {} of {} segments",
+                        self.motors[st.motor].stepper, st.completions.total, st.sent
+                    )));
+                }
+            }
+            for st in &mut rd.streams {
+                let k = st.completions.total;
+                st.log.trim(k);
+            }
+        }
+        Ok(())
+    }
+
+    /// The run is over once every stream sent its end and completed it:
+    /// then every motor must stand exactly on its mirror's end.
+    fn run_done(&mut self, eng: &mut Engine) -> Result<bool, Lost> {
+        let Some(run) = &mut eng.run else {
+            return Ok(false);
+        };
+        if !run.finished_planning || !run.started {
+            return Ok(false);
+        }
+        let all_sent = run.devs.iter().all(|rd| {
+            rd.streams.iter().all(|s| s.end_sent && s.based)
+                && rd.tg.motors.iter().all(|(_, m)| m.out.is_empty())
+        });
+        if !all_sent {
+            return Ok(false);
+        }
+        let now = self.clock().now();
+        let end_pt = run.committed_end;
+        if pt(run.epoch, now) < end_pt {
+            return Ok(false);
+        }
+        let since = *run.end_check_since.get_or_insert(now);
+        for rd in run.devs.iter_mut() {
+            if rd.done {
+                continue;
+            }
+            let mut all = true;
+            for st in &rd.streams {
+                let p = self.read_position(st.motor)?;
+                if p.moving {
+                    all = false;
+                    break;
+                }
+                if p.position != st.log.tail {
+                    return Err(Lost {
+                        device: Some(rd.dev),
+                        reason: format!(
+                            "stepper `{}` stopped at {} instead of {} (stream tick {})",
+                            self.motors[st.motor].stepper, p.position, st.log.tail, p.stream_ticks
+                        ),
+                    });
+                }
+            }
+            if !all {
+                if now.saturating_duration_since(since) > Duration::from_secs(2) {
+                    return Err(Lost {
+                        device: Some(rd.dev),
+                        reason: "motors still moving 2 s after the planned end".into(),
+                    });
+                }
+                return Ok(false);
+            }
+            rd.done = true;
+        }
+        // Every action left fires now (their time has passed).
+        let epoch = run.epoch;
+        let actions = std::mem::take(&mut run.actions);
+        let mut worst = eng.stats.worst_end_error;
+        for rd in &run.devs {
+            for (slot, st) in rd.streams.iter().enumerate() {
+                self.motors[st.motor].raw = st.log.tail;
+                worst = worst.max(rd.tg.motors[slot].1.worst_end_error);
+            }
+        }
+        eng.stats.worst_end_error = worst;
+        for (t, _, f) in actions {
+            self.fire(f, at_pt(epoch, t), &mut eng.stats);
+        }
+        Ok(true)
+    }
+
+    /// Instantaneous raw position of motor `i` (predicted from the run's
+    /// streams while one runs).
+    pub(crate) fn live_raw(&self, i: usize) -> RawPosition {
+        let Some(run) = &self.engine.run else {
+            return self.motors[i].raw;
+        };
+        for rd in &run.devs {
+            if let Some(st) = rd.streams.iter().find(|s| s.motor == i) {
+                let c = &self.devs[rd.dev].clock;
+                let now_tick = c.tick_at_f64(self.clock().now());
+                let k = ((now_tick - rd.start_tick as f64) / rd.mt).floor() + 1.0;
+                if k < 1.0 {
+                    return self.motors[i].raw;
+                }
+                let k = (k as u64).min(st.log.tail_ticks);
+                return st.log.position_at(k).unwrap_or(st.log.tail);
+            }
+        }
+        self.motors[i].raw
+    }
+}
+
+/// Encoded size (header included) of a stream start.
+fn start_len(body: &StreamStart) -> usize {
+    let mut buf = [0u8; 96];
+    kiseki_proto::encode(&mut buf, StartStream::REQ_ID, 0, body).unwrap_or(0)
+}
+
+/// Encoded size (header included) of an enqueue.
+fn enq_len(body: &EnqueueSegment) -> usize {
+    let mut buf = [0u8; 96];
+    kiseki_proto::encode(&mut buf, Enqueue::REQ_ID, 0, body).unwrap_or(0)
+}
+
+/// The motion thread: run [`Inner::engine_step`] whenever kicked or due.
+pub(crate) fn engine_loop(inner: &kiseki_time::Lock<Inner>, q: &Queue) {
+    let mut wake: Option<Instant> = None;
+    loop {
+        let stop = q.wait_until(wake, |s| {
+            if s.stop {
+                return Some(true);
+            }
+            if s.kicked {
+                s.kicked = false;
+                return Some(false);
+            }
+            None
+        });
+        if stop == Some(true) {
+            break;
+        }
+        let mut g = inner.lock();
+        wake = g.engine_step(q);
+    }
+}
+
+/// Planner limits of a move along `dir` (pose change per mm of path) at
+/// `feed`; `None` when the move cannot run (zero speed).
+pub(crate) fn junction_for(prev: Option<&MoveSpec>, m: &MoveSpec, c: &Cornering) -> f64 {
+    prev.map_or(0.0, |p| lookahead::junction_speed(p, m, c))
+}

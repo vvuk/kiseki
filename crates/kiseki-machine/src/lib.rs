@@ -21,12 +21,15 @@ pub mod devices;
 mod error;
 mod homing;
 pub mod kinematics;
+pub mod lookahead;
 mod machine;
 pub mod planner;
 pub mod thermal;
 pub use thermal::{FanStatus, HeaterStatus};
+mod queue;
 #[cfg(feature = "sim")]
 pub mod sim;
+pub mod trajectory;
 
 pub use error::MachineError;
 pub use homing::{Approach, HomingReport};
@@ -34,4 +37,7 @@ pub use machine::{
     Calibration, ClearedFault, DeviceStatus, EndstopStatus, Machine, MachineLink, MachineOptions,
     MotorPosition, MoveReport, OpenOptions, Position, State, Status, TempWait, can_ids, open_links,
     open_links_report, open_links_with,
+};
+pub use queue::{
+    ActionContext, AllowExtrusion, ExtrusionGuard, MotionStats, PrintAction, QueueOptions,
 };

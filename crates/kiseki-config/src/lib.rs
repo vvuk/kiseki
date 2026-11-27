@@ -108,8 +108,24 @@ pub(crate) struct RawKinematics {
     pub kind: KinematicsKind,
     pub max_velocity: Option<f64>,
     pub max_accel: Option<f64>,
+    pub square_corner_velocity: Option<f64>,
     pub roles: Vec<RawRole>,
     pub origin: Origin,
+}
+
+/// `extruder { ... }` as written.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RawExtruder {
+    pub stepper: Option<(String, Origin)>,
+    pub max_velocity: Option<f64>,
+    pub max_accel: Option<f64>,
+    pub max_only_velocity: Option<f64>,
+    pub max_only_accel: Option<f64>,
+    pub e_jump: Option<f64>,
+    pub filament_diameter: Option<f64>,
+    pub nozzle_diameter: Option<f64>,
+    pub max_cross_section: Option<f64>,
+    pub allow_cold: Option<bool>,
 }
 
 /// `x "stepper" ...` in `kinematics`.
@@ -178,6 +194,9 @@ pub enum Role {
     A,
     /// CoreXY belt motor B (`x - y`).
     B,
+    /// The extruder (filament), mapped by the `extruder` node, not by
+    /// `kinematics`.
+    E,
 }
 
 impl Role {
@@ -189,6 +208,7 @@ impl Role {
             Role::Z => "z",
             Role::A => "a",
             Role::B => "b",
+            Role::E => "extruder",
         }
     }
 
@@ -208,6 +228,7 @@ impl Role {
             Role::Z => [0.0, 0.0, 1.0],
             Role::A => [1.0, 1.0, 0.0],
             Role::B => [1.0, -1.0, 0.0],
+            Role::E => [0.0, 0.0, 0.0],
         }
     }
 
@@ -555,6 +576,50 @@ pub struct KinematicsConfig {
     pub max_velocity: f64,
     /// Toolhead acceleration limit, mm/s^2.
     pub max_accel: f64,
+    /// Cornering: the speed of a 90° corner at `max_accel`, mm/s
+    /// (`square-corner-velocity`, default
+    /// [`SQUARE_CORNER_VELOCITY_DEFAULT`]; 0 stops at every corner). The
+    /// planner turns it into a junction deviation (`docs/motion.md`).
+    pub square_corner_velocity: f64,
+}
+
+/// Default `square-corner-velocity`, mm/s (PROPOSED).
+pub const SQUARE_CORNER_VELOCITY_DEFAULT: f64 = 5.0;
+
+/// The extruder (`extruder { ... }`). Its stepper is a motion axis `e`
+/// (filament mm) synchronised with X, Y, Z by the planner.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtruderConfig {
+    /// Index of its stepper in [`PrinterConfig::steppers`] (role
+    /// [`Role::E`]).
+    pub stepper: usize,
+    /// Filament speed limit during moves with X/Y/Z motion, mm/s (default
+    /// 50).
+    pub max_velocity: f64,
+    /// Filament acceleration limit during moves with X/Y/Z motion, mm/s^2
+    /// (default 5000).
+    pub max_accel: f64,
+    /// Limits of extrude-only moves (retract, unretract, priming), mm/s
+    /// and mm/s^2 (default: `max-velocity`, `max-accel`).
+    pub max_only_velocity: f64,
+    /// See `max_only_velocity`.
+    pub max_only_accel: f64,
+    /// Largest instantaneous change of filament speed at a junction, mm/s
+    /// (default 1).
+    pub e_jump: f64,
+    /// Filament diameter, mm (default 1.75).
+    pub filament_diameter: f64,
+    /// Nozzle diameter, mm (default 0.4).
+    pub nozzle_diameter: f64,
+    /// Largest extruded cross-section (filament volume per mm of path,
+    /// mm^2) of a move with X/Y/Z motion; more is refused (default
+    /// `4 nozzle-diameter^2`).
+    pub max_cross_section: f64,
+    /// Extrude without a hotend temperature check (`allow-cold-extrusion`,
+    /// default `#false`). Until a temperature-aware guard is installed
+    /// (thermal support), extrusion on real hardware is refused unless this
+    /// is set; the simulator always allows it.
+    pub allow_cold: bool,
 }
 
 /// Default `faulted-release-timeout`: 10 minutes (user decision 2026-11-26).
@@ -599,6 +664,8 @@ pub struct PrinterConfig {
     pub heaters: Vec<HeaterConfig>,
     /// Fans.
     pub fans: Vec<FanConfig>,
+    /// The extruder, if configured.
+    pub extruder: Option<ExtruderConfig>,
     /// Problems that do not stop the config from working.
     pub warnings: Vec<Diagnostic>,
 }
@@ -843,6 +910,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_steppers = Vec::new();
     let mut raw_axes = Vec::new();
     let mut raw_kin = None;
+    let mut raw_extruder: Option<RawExtruder> = None;
     let mut machine = MachineConfig::default();
     let mut raw_heaters = Vec::new();
     let mut raw_fans = Vec::new();
@@ -862,6 +930,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Stepper(s) => raw_steppers.push(s),
             Top::Kinematics(k) => raw_kin = Some(k),
             Top::Axis(a) => raw_axes.push(a),
+            Top::Extruder(x) => raw_extruder = Some(x),
         }
     }
 
@@ -1131,6 +1200,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             kind: k.kind,
             max_velocity: k.max_velocity.unwrap_or(0.0),
             max_accel: k.max_accel.unwrap_or(0.0),
+            square_corner_velocity: k
+                .square_corner_velocity
+                .unwrap_or(SQUARE_CORNER_VELOCITY_DEFAULT),
         }),
         None => {
             e.at(
@@ -1223,6 +1295,29 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     )),
                 );
             }
+        }
+    }
+    if let Some(x) = &raw_extruder
+        && let Some((n, o)) = &x.stepper
+    {
+        if !stepper_names.contains(n) {
+            e.at(
+                o,
+                format!("extruder: no stepper named `{n}`"),
+                Some(format!(
+                    "{}steppers: {}",
+                    kiseki_kdl::did_you_mean(n, stepper_names.iter().map(String::as_str)),
+                    stepper_names.join(", ")
+                )),
+            );
+        } else if let Some(prev) = role_of.get(n) {
+            e.at(
+                o,
+                format!("stepper `{n}` drives `{prev}` in `kinematics` and the extruder"),
+                Some("each stepper drives one role".into()),
+            );
+        } else {
+            role_of.insert(n.clone(), Role::E);
         }
     }
     for s in raw_steppers {
@@ -1426,6 +1521,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             kind: KinematicsKind::Cartesian,
             max_velocity: 1.0,
             max_accel: 1.0,
+            square_corner_velocity: SQUARE_CORNER_VELOCITY_DEFAULT,
         });
         let max_velocity = a.max_velocity.unwrap_or(k.max_velocity);
         let max_accel = a.max_accel.unwrap_or(k.max_accel);
@@ -1649,6 +1745,27 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             file_origin.diag("incomplete config".into(), None),
         ]));
     };
+    let extruder = raw_extruder.and_then(|x| {
+        let name = x.stepper.as_ref()?.0.clone();
+        let stepper = steppers
+            .iter()
+            .position(|s: &StepperConfig| s.name == name)?;
+        let max_velocity = x.max_velocity.unwrap_or(50.0);
+        let max_accel = x.max_accel.unwrap_or(5000.0);
+        let nozzle = x.nozzle_diameter.unwrap_or(0.4);
+        Some(ExtruderConfig {
+            stepper,
+            max_velocity,
+            max_accel,
+            max_only_velocity: x.max_only_velocity.unwrap_or(max_velocity),
+            max_only_accel: x.max_only_accel.unwrap_or(max_accel),
+            e_jump: x.e_jump.unwrap_or(1.0),
+            filament_diameter: x.filament_diameter.unwrap_or(1.75),
+            nozzle_diameter: nozzle,
+            max_cross_section: x.max_cross_section.unwrap_or(4.0 * nozzle * nozzle),
+            allow_cold: x.allow_cold.unwrap_or(false),
+        })
+    });
     Ok(PrinterConfig {
         machine,
         file: path.to_path_buf(),
@@ -1658,6 +1775,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         axes: vec![x, y, z],
         heaters,
         fans,
+        extruder,
         warnings,
     })
 }

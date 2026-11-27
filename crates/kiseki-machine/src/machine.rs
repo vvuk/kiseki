@@ -7,7 +7,12 @@
 
 use crate::MachineError;
 use crate::kinematics::Kinematics;
+use crate::lookahead::{Cornering, MoveSpec};
 use crate::planner::{self, Phases, Profile};
+use crate::queue::{
+    AllowExtrusion, Engine, ExtrusionGuard, Item, MotionStats, PrintAction, Queue, QueueOptions,
+    QueueState,
+};
 use kiseki_config::{Axis, DeviceConfig, HostLossTimeout, LinkClass, PrinterConfig, Transport};
 use kiseki_host::motion::Mirror;
 use kiseki_host::relay::{Hub, HubConfig, HubLink};
@@ -15,7 +20,7 @@ use kiseki_host::trigger::Device;
 use kiseki_host::{Client, Event, HostError};
 use kiseki_motion_eval::{ONE, RawPosition};
 use kiseki_proto::*;
-use kiseki_time::{Clock, Joiner, Lock, LockGuard};
+use kiseki_time::{Clock, Joiner, Lock, LockGuard, Monitor};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -258,6 +263,8 @@ pub struct MachineOptions {
     /// Longest cruise segment in motion ticks (default the wire's
     /// `MAX_DURATION`); tests lower it to exercise credit streaming.
     pub max_segment_ticks: u32,
+    /// Print-time queue (planner, horizon, streaming).
+    pub queue: QueueOptions,
 }
 
 impl Default for MachineOptions {
@@ -271,6 +278,7 @@ impl Default for MachineOptions {
             settle: kiseki_host::tmc2209::ENABLE_SETTLE,
             connect_samples: 24,
             max_segment_ticks: kiseki_motion_eval::MAX_DURATION,
+            queue: QueueOptions::default(),
         }
     }
 }
@@ -289,6 +297,8 @@ pub(crate) struct Motor {
     pub raw: RawPosition,
     /// Machine-frame motor travel at device position 0 (set by homing).
     pub offset_mm: f64,
+    /// Travel per mm of filament: 1 for the extruder's stepper, else 0.
+    pub e: f64,
 }
 
 impl Motor {
@@ -519,6 +529,12 @@ pub(crate) struct Inner {
     pub fault_released_at: Option<Instant>,
     /// Heaters and fans.
     pub thermal: crate::thermal::Thermal,
+    /// The print-time queue's motion-thread state.
+    pub engine: Engine,
+    /// The queue shared with the command thread.
+    pub queue: Queue,
+    /// Cold-extrusion guard (`None`: the config's `allow-cold-extrusion`).
+    pub guard: Option<Arc<dyn ExtrusionGuard>>,
 }
 
 /// A device problem found while servicing: which device (if known) and why.
@@ -544,6 +560,10 @@ pub struct Machine {
     stop: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
     service: Option<Joiner<()>>,
+    motion: Option<Joiner<()>>,
+    queue: Queue,
+    qopts: QueueOptions,
+    cornering: Cornering,
     clock: Clock,
     cleared_faults: Vec<ClearedFault>,
     warnings: Vec<String>,
@@ -815,6 +835,11 @@ impl Machine {
                 sign: if s.invert { -1.0 } else { 1.0 },
                 raw: p.position,
                 offset_mm: 0.0,
+                e: if s.role == kiseki_config::Role::E {
+                    1.0
+                } else {
+                    0.0
+                },
             });
         }
         check_step_rates(&cfg, &kin, &devs, &motors)?;
@@ -823,6 +848,17 @@ impl Machine {
         let n = devs.len();
         let cfg = Arc::new(cfg);
         let clock = hub.clock();
+        let queue: Queue = Arc::new(Monitor::new(&clock, QueueState::new()));
+        let cornering = {
+            let k = &cfg.kinematics;
+            let mut c = Cornering::from_square_corner(
+                k.square_corner_velocity,
+                k.max_accel,
+                cfg.extruder.as_ref().map_or(1.0, |x| x.e_jump),
+            );
+            c.stop_at_corners = opts.queue.stop_at_corners;
+            c
+        };
         let inner = Arc::new(Lock::new(
             &clock,
             Inner {
@@ -845,6 +881,9 @@ impl Machine {
                 release: vec![DevRelease::Idle; n],
                 fault_released_at: None,
                 thermal,
+                engine: Engine::default(),
+                queue: queue.clone(),
+                guard: None,
             },
         ));
         let stop = Arc::new(AtomicBool::new(false));
@@ -854,12 +893,24 @@ impl Machine {
                 .spawn_daemon("machine-service", move || service_loop(&inner, &stop))
                 .ok()
         };
+        let motion = {
+            let (inner, q) = (inner.clone(), queue.clone());
+            clock
+                .spawn("machine-motion", move || {
+                    crate::queue::engine_loop(&inner, &q)
+                })
+                .ok()
+        };
         Ok(Machine {
             inner,
             cfg,
             stop,
             abort,
             service,
+            motion,
+            queue,
+            qopts: opts.queue,
+            cornering,
             clock: clock.clone(),
             cleared_faults,
             warnings,
@@ -1014,6 +1065,9 @@ impl Machine {
     /// Release every motor. Homing is lost (released motors can be moved
     /// by hand). Ready -> Configured.
     pub fn disable(&self) -> Result<(), MachineError> {
+        if self.state() == State::Ready {
+            self.wait_idle()?;
+        }
         let mut g = lock(&self.inner);
         match g.state {
             State::Configured | State::Ready => {}
@@ -1083,18 +1137,29 @@ impl Machine {
     /// Toolhead and motor positions.
     pub fn position(&self) -> Position {
         let g = lock(&self.inner);
+        // While a run streams, where the motors are now (from the streams
+        // and the clock models); otherwise where they stand.
+        let raws: Vec<RawPosition> = (0..g.motors.len()).map(|i| g.live_raw(i)).collect();
+        let mm: Vec<f64> = g
+            .motors
+            .iter()
+            .zip(&raws)
+            .map(|(m, &r)| m.mm_at(r))
+            .collect();
+        let p = g.kin.toolhead_from_motors(&mm);
         Position {
-            toolhead: g.known_toolhead(),
+            toolhead: [0, 1, 2].map(|i| g.homed[i].then_some(p[i])),
             homed: g.homed,
             motors: g
                 .motors
                 .iter()
-                .map(|m| MotorPosition {
+                .zip(&raws)
+                .map(|(m, &r)| MotorPosition {
                     stepper: m.stepper.clone(),
                     device: g.cfg.devices[m.device].name.clone(),
                     index: m.index,
-                    usteps: m.usteps(),
-                    mm: m.mm(),
+                    usteps: (r >> kiseki_motion_eval::FRAC_BITS) as i64,
+                    mm: m.mm_at(r),
                 })
                 .collect(),
         }
@@ -1122,6 +1187,8 @@ impl Machine {
                 "feed rate {feed} mm/s: must be a positive number"
             )));
         }
+        // A flush point: queued motion runs to its end first.
+        self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("move")?;
         g.begin_op();
@@ -1153,6 +1220,212 @@ impl Machine {
         }
         let homed = g.homed;
         g.move_toolhead(cur, p, feed, None, homed)
+    }
+
+    /// Queue a straight move of the toolhead to `target` (absent axes keep
+    /// their queued position) with the extruder going to `e` (machine-frame
+    /// filament mm; `None`: no extrusion) at `feed` mm/s along the path (the
+    /// filament speed for an extrude-only move), within every limit. It
+    /// returns once the move is queued: the motion thread plans it with
+    /// lookahead and streams it continuously with its neighbours
+    /// (`docs/host-architecture.md`, "Print-time queue"). Blocks while the
+    /// queue is full. A refusal (limits, not homed, bad numbers, cold
+    /// extrusion) queues nothing and leaves queued motion running to its
+    /// end at rest. One command thread is assumed.
+    pub fn queue_move(
+        &self,
+        target: [Option<f64>; 3],
+        e: Option<f64>,
+        feed: f64,
+    ) -> Result<(), MachineError> {
+        if !(feed.is_finite() && feed > 0.0) {
+            return Err(MachineError::Refused(format!(
+                "feed rate {feed} mm/s: must be a positive number"
+            )));
+        }
+        let spec = {
+            let mut g = lock(&self.inner);
+            g.require_ready("move")?;
+            if !g.engine.active() && self.queue.lock().idle {
+                g.begin_op();
+            }
+            let from = g.queued_pose();
+            let mut to = from;
+            let mut unhomed = String::new();
+            for a in Axis::ALL {
+                let i = a.index();
+                if let Some(v) = target[i] {
+                    let ac = g.cfg.axis(a);
+                    if !v.is_finite() || v < ac.min || v > ac.max {
+                        return Err(MachineError::OutOfLimits {
+                            axis: a,
+                            value: v,
+                            min: ac.min,
+                            max: ac.max,
+                        });
+                    }
+                    if !g.homed[i] && (v - from[i]).abs() > 1e-9 {
+                        unhomed.push_str(a.name());
+                    }
+                    to[i] = v;
+                }
+            }
+            if !unhomed.is_empty() {
+                return Err(MachineError::NotHomed {
+                    axes: unhomed.to_uppercase(),
+                });
+            }
+            if let Some(e) = e {
+                if !e.is_finite() || e.abs() > 1e9 {
+                    return Err(MachineError::Refused(format!("bad extruder position {e}")));
+                }
+                to[3] = e;
+            }
+            g.move_spec(from, to, feed)?
+        };
+        match spec {
+            Some(m) => self.push(Item::Move(m)),
+            None => Ok(()),
+        }
+    }
+
+    /// Queue a dwell (G4): the toolhead comes to rest at the end of the
+    /// moves queued before, stays there `d`, then continues. The command
+    /// thread does not wait.
+    pub fn queue_dwell(&self, d: Duration) -> Result<(), MachineError> {
+        let pose = {
+            let g = lock(&self.inner);
+            g.require_ready("dwell")?;
+            g.queued_pose()
+        };
+        self.push(Item::Move(MoveSpec::dwell(pose, d.as_secs_f64())))
+    }
+
+    /// Run `f` on the motion thread when print time reaches the end of the
+    /// move queued before it, `lead` early (the print-time hook; `f` gets
+    /// the exact instant in [`crate::ActionContext::at`]). With nothing
+    /// queued it runs at once. Thermal and fan commands use it to take
+    /// effect at the right point of the print; M400 uses it to wait.
+    pub fn queue_action(&self, lead: Duration, f: PrintAction) -> Result<(), MachineError> {
+        lock(&self.inner).require_ready("queue an action")?;
+        self.push(Item::Action(lead, f))
+    }
+
+    /// Wait until everything queued has run and the toolhead is at rest
+    /// (M400; also the flush before homing and single moves). Errors when
+    /// queued motion was dropped by a fault meanwhile.
+    pub fn wait_idle(&self) -> Result<(), MachineError> {
+        let g0 = {
+            let mut s = self.queue.lock();
+            if s.idle && s.pending.is_empty() {
+                return Ok(());
+            }
+            s.flush = true;
+            s.fault_gen
+        };
+        // The M400 mark goes through the print-time hook.
+        let fired = Arc::new(AtomicBool::new(false));
+        {
+            let (f, q) = (fired.clone(), self.queue.clone());
+            let mark: PrintAction = Box::new(move |_| {
+                f.store(true, Ordering::Relaxed);
+                q.notify_all();
+            });
+            let mut s = self.queue.lock();
+            s.pending.push_back(Item::Action(Duration::ZERO, mark));
+            s.kicked = true;
+            s.idle = false;
+        }
+        self.queue.notify_all();
+        loop {
+            let r = self.queue.wait_timeout(Duration::from_millis(100), |s| {
+                if s.fault_gen != g0 {
+                    return Some(Err(s.fault.clone().unwrap_or_default()));
+                }
+                (s.idle && s.pending.is_empty() && fired.load(Ordering::Relaxed)).then_some(Ok(()))
+            });
+            match r {
+                Some(Ok(())) => return Ok(()),
+                Some(Err(reason)) => return Err(MachineError::Faulted(reason)),
+                None => {
+                    if let State::Shutdown = self.state() {
+                        return Err(MachineError::State {
+                            op: "wait for queued motion",
+                            state: State::Shutdown,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where the toolhead (x, y, z, machine frame) and the extruder (e,
+    /// filament mm) will be once everything queued has run (the queued view
+    /// of `docs/config.md`; M114).
+    pub fn queued_pose(&self) -> [f64; 4] {
+        lock(&self.inner).queued_pose()
+    }
+
+    /// Planning and streaming statistics since connect.
+    pub fn motion_stats(&self) -> MotionStats {
+        lock(&self.inner).engine.stats.clone()
+    }
+
+    /// Install the cold-extrusion guard (the thermal layer). Without one,
+    /// extrusion follows the config's `allow-cold-extrusion` (simulated
+    /// printers allow).
+    pub fn set_extrusion_guard(&self, g: Arc<dyn ExtrusionGuard>) {
+        lock(&self.inner).guard = Some(g);
+    }
+
+    fn push(&self, item: Item) -> Result<(), MachineError> {
+        let cap = self.qopts.pending.max(1);
+        let cornering = self.cornering;
+        let mut item = Some(item);
+        let g0 = self.queue.lock().fault_gen;
+        loop {
+            let clk = self.clock.clone();
+            let r = self.queue.wait_timeout(Duration::from_millis(100), |s| {
+                if s.fault_gen != g0 {
+                    return Some(Err(s.fault.clone().unwrap_or_default()));
+                }
+                if s.pending.len() >= cap {
+                    return None;
+                }
+                let it = item.take()?;
+                if let Item::Move(mut m) = it {
+                    m.v_junction = crate::queue::junction_for(s.last.as_ref(), &m, &cornering);
+                    s.last = Some(m);
+                    s.tail = Some(m.end);
+                    s.pending.push_back(Item::Move(m));
+                } else {
+                    s.pending.push_back(it);
+                }
+                s.kicked = true;
+                s.idle = false;
+                s.last_push = Some(clk.now());
+                Some(Ok(()))
+            });
+            match r {
+                Some(Ok(())) => {
+                    self.queue.notify_all();
+                    return Ok(());
+                }
+                Some(Err(reason)) => return Err(MachineError::Faulted(reason)),
+                None => {
+                    let st = self.state();
+                    if st != State::Ready {
+                        return Err(match st {
+                            State::Faulted(r) => MachineError::Faulted(r),
+                            s => MachineError::State {
+                                op: "queue motion",
+                                state: s,
+                            },
+                        });
+                    }
+                }
+            }
+        }
     }
 
     /// Read every configured endstop now: its electrical level and whether
@@ -1188,6 +1461,7 @@ impl Machine {
 
     /// Home `axes` (empty: X, Y, Z in that order). See `homing`.
     pub fn home(&self, axes: &[Axis]) -> Result<Vec<crate::HomingReport>, MachineError> {
+        self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("home")?;
         g.begin_op();
@@ -1261,6 +1535,8 @@ impl Machine {
         }
         g.heaters_off();
         g.halt_all(None);
+        let q = g.queue.clone();
+        g.drop_queue(&q, "shut down");
         let r = g.release_all();
         g.state = State::Shutdown;
         g.homed = [false; 3];
@@ -1280,6 +1556,8 @@ impl Machine {
     /// release the motors.
     pub fn abort(&self) {
         self.abort.store(true, Ordering::Relaxed);
+        self.queue.lock().kicked = true;
+        self.queue.notify_all();
     }
 
     /// Per relay thread: whether its real-time priority request succeeded
@@ -1304,6 +1582,11 @@ impl Drop for Machine {
     /// (200 ms per request): halt every device and release every motor.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.queue.lock().stop = true;
+        self.queue.notify_all();
+        if let Some(h) = self.motion.take() {
+            let _ = h.join();
+        }
         if let Some(h) = self.service.take() {
             let _ = h.join();
         }
@@ -1356,7 +1639,11 @@ fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool) {
         // lock can never make the loop spin without sleeping.
         let mut wait = Duration::from_millis(20);
         if let Some(mut g) = inner.try_lock() {
-            if let Err(l) = g.service(&[]) {
+            // A streaming run services its devices itself (it reads their
+            // acks and credit).
+            if !g.engine.running()
+                && let Err(l) = g.service(&[])
+            {
                 g.fault_lost(l);
             }
             if let Some(at) = g.release_at() {
@@ -1470,6 +1757,116 @@ impl Inner {
     pub(crate) fn toolhead(&self) -> [f64; 3] {
         let mm: Vec<f64> = self.motors.iter().map(Motor::mm).collect();
         self.kin.toolhead_from_motors(&mm)
+    }
+
+    /// Toolhead and extruder (filament mm) from the motors' whole
+    /// microsteps.
+    pub(crate) fn pose(&self) -> [f64; 4] {
+        let t = self.toolhead();
+        let e = self
+            .motors
+            .iter()
+            .find(|m| m.e != 0.0)
+            .map_or(0.0, Motor::mm);
+        [t[0], t[1], t[2], e]
+    }
+
+    /// The queued view: the end of everything queued, else where the motors
+    /// stand.
+    pub(crate) fn queued_pose(&self) -> [f64; 4] {
+        self.queue.lock().tail.unwrap_or_else(|| self.pose())
+    }
+
+    /// A planned move from `from` to `to` (pose) at `feed` with every limit
+    /// along its direction; `None` for a move of zero length. Refusals:
+    /// extrusion without an extruder, the cold-extrusion guard, too much
+    /// filament per mm of path.
+    pub(crate) fn move_spec(
+        &self,
+        from: [f64; 4],
+        to: [f64; 4],
+        feed: f64,
+    ) -> Result<Option<MoveSpec>, MachineError> {
+        let Some(mut m) = MoveSpec::line(from, to, 1.0, 1.0) else {
+            return Ok(None);
+        };
+        let u = m.dir;
+        let only = m.extrude_only();
+        let de = to[3] - from[3];
+        let x = self.cfg.extruder.as_ref();
+        if de.abs() > 1e-12 {
+            let Some(x) = x else {
+                return Err(MachineError::Refused(
+                    "the move extrudes, but the printer config has no `extruder`".into(),
+                ));
+            };
+            let guard = match &self.guard {
+                Some(g) => g.may_extrude(),
+                None if x.allow_cold => AllowExtrusion.may_extrude(),
+                None => Err(
+                    "no hotend temperature check is available (thermal support is not \
+                     built yet); set `allow-cold-extrusion #true` in `extruder` only with the \
+                     filament unloaded"
+                        .to_string(),
+                ),
+            };
+            guard.map_err(|r| MachineError::Refused(format!("extrusion refused: {r}")))?;
+            if !only && de > 0.0 {
+                let area = std::f64::consts::PI * x.filament_diameter * x.filament_diameter / 4.0;
+                let cross = de * area / m.length;
+                if cross > x.max_cross_section {
+                    return Err(MachineError::Refused(format!(
+                        "the move extrudes {cross:.3} mm^2 of filament per mm of path, more than \
+                         `max-extrude-cross-section` {:.3} (E in mm of filament?)",
+                        x.max_cross_section
+                    )));
+                }
+            }
+        }
+        let k = &self.cfg.kinematics;
+        let mut v = feed;
+        let mut a = f64::INFINITY;
+        if !only {
+            v = v.min(k.max_velocity);
+            a = a.min(k.max_accel);
+            for ax in Axis::ALL {
+                let s = u[ax.index()].abs();
+                if s > 1e-12 {
+                    let c = self.cfg.axis(ax);
+                    v = v.min(c.max_velocity / s);
+                    a = a.min(c.max_accel / s);
+                }
+            }
+        }
+        if let Some(x) = x {
+            let s = u[3].abs();
+            if s > 1e-12 {
+                if only {
+                    v = v.min(x.max_only_velocity / s);
+                    a = a.min(x.max_only_accel / s);
+                } else {
+                    v = v.min(x.max_velocity / s);
+                    a = a.min(x.max_accel / s);
+                }
+            }
+        }
+        for i in 0..self.motors.len() {
+            let map = self.motor_map(i);
+            let share = (0..4).map(|j| map.c[j] * u[j]).sum::<f64>().abs();
+            if share > 1e-12 {
+                let d = &self.devs[self.motors[i].device];
+                let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
+                v = v.min(step_cap(d.info.caps.max_steps_per_tick) * f / share);
+            }
+        }
+        if !(v.is_finite() && v > 0.0 && a.is_finite() && a > 0.0) {
+            return Err(MachineError::Refused(format!(
+                "move {from:?} -> {to:?}: no usable speed ({v} mm/s, {a} mm/s^2)"
+            )));
+        }
+        m.v_max = v;
+        m.accel = a;
+        Ok(Some(m))
     }
 
     /// [`Inner::toolhead`] with unhomed axes as `None`.
@@ -1708,7 +2105,7 @@ impl Inner {
     /// Bring `d`'s clock model within the move policy (age, uncertainty).
     /// A device that does not answer is `Err(Ok(lost))`; a model that stays
     /// too poor is `Err(Err(refusal))` (nothing was sent).
-    fn ensure_clock(&mut self, d: usize) -> Result<(), Result<Lost, String>> {
+    pub(crate) fn ensure_clock(&mut self, d: usize) -> Result<(), Result<Lost, String>> {
         // Check, then up to 3 re-syncs each followed by a check (the last
         // re-sync used to go unchecked: a model it made good was refused).
         for i in 0..=3 {
@@ -1807,7 +2204,7 @@ impl Inner {
         first.map_or(Ok(()), Err)
     }
 
-    fn read_position(&mut self, i: usize) -> Result<PositionReport, Lost> {
+    pub(crate) fn read_position(&mut self, i: usize) -> Result<PositionReport, Lost> {
         let (d, m) = (self.motors[i].device, self.motors[i].index);
         let dn = self.dname(d);
         let lost = |reason: String| Lost {
@@ -1980,11 +2377,13 @@ impl Inner {
         let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
         let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         let mm = self.kin.motors_from_toolhead(to);
+        // The extruder does not move with the toolhead (its row is zero).
         let targets: Vec<(usize, RawPosition)> = self
             .motors
             .iter()
             .zip(mm)
             .enumerate()
+            .filter(|(_, (m, _))| m.e == 0.0)
             .map(|(i, (m, v))| (i, m.target_for(v).1))
             .collect();
         if !dist.is_finite() {

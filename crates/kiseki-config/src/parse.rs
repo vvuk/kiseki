@@ -9,7 +9,7 @@
 use crate::HostLossTimeout;
 use crate::{
     Bootloader, Chopper, Direction, KinematicsKind, Origin, RawAxis, RawDevice, RawEndstop,
-    RawHoming, RawKinematics, RawLink, RawMachine, RawRole, RawStepper, Ref,
+    RawExtruder, RawHoming, RawKinematics, RawLink, RawMachine, RawRole, RawStepper, Ref,
 };
 use kiseki_board::model::Pull;
 use kiseki_kdl::kdl::{KdlEntry, KdlNode, KdlValue};
@@ -25,6 +25,7 @@ pub(crate) enum Top {
     Axis(RawAxis),
     Heater(crate::thermal::RawHeater),
     Fan(crate::thermal::RawFan),
+    Extruder(RawExtruder),
 }
 
 /// A top-level node with its identity and origin.
@@ -61,12 +62,11 @@ pub(crate) struct FileDoc {
 pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis", "heater", "fan"];
 
 pub(crate) const TOP_TYPES: &str =
-    "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan";
+    "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan, extruder";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
 const NOT_YET: &[&str] = &[
-    "extruder",
     "probe",
     "macro",
     "led",
@@ -80,8 +80,10 @@ const DEVICE_CHILDREN: &str =
     "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate";
-const KIN_CHILDREN: &str =
-    "max-velocity, max-accel, and the roles (cartesian: x, y, z; corexy: a, b, z)";
+const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z)";
+const EXTRUDER_CHILDREN: &str = "stepper, max-velocity, max-accel, max-extrude-only-velocity, \
+     max-extrude-only-accel, instantaneous-velocity, filament-diameter, nozzle-diameter, \
+     max-extrude-cross-section, allow-cold-extrusion";
 const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, endstop, homing";
 const HOMING_CHILDREN: &str =
     "direction, position, speed, second-speed, second-approach, retract, accel, xy-position";
@@ -201,6 +203,10 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
             let f = crate::thermal::fan(ctx, node, name.clone())?;
             ("fan", Some(name), Top::Fan(f))
         }
+        "extruder" => {
+            shape(ctx, node, 0, &[], true);
+            ("extruder", None, Top::Extruder(extruder(ctx, node)?))
+        }
         t if NOT_YET.contains(&t) => {
             ctx.err_help(
                 node.name().span().offset(),
@@ -249,7 +255,11 @@ fn show(v: f64) -> String {
 fn range(name: &str) -> (f64, f64) {
     match name {
         "rotation-distance" => (0.001, 10_000.0),
-        "max-velocity" | "speed" | "second-speed" => (0.0, 10_000.0),
+        "max-velocity" | "speed" | "second-speed" | "max-extrude-only-velocity" => (0.0, 10_000.0),
+        "square-corner-velocity" | "instantaneous-velocity" => (0.0, 1_000.0),
+        "filament-diameter" | "nozzle-diameter" => (0.01, 10.0),
+        "max-extrude-cross-section" => (0.0, 100.0),
+        "max-extrude-only-accel" => (0.0, 10_000_000.0),
         "max-accel" | "accel" => (0.0, 10_000_000.0),
         "run-current" | "max-current" => (0.0, 10.0),
         "retract" => (0.0, 1_000.0),
@@ -700,6 +710,7 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
         kind: KinematicsKind::Cartesian,
         max_velocity: None,
         max_accel: None,
+        square_corner_velocity: None,
         roles: Vec::new(),
         origin: ctx.origin(node.span().offset()),
     };
@@ -717,6 +728,23 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
             "max-accel" => {
                 k.max_accel = positive(ctx, c);
                 ok &= k.max_accel.is_some();
+            }
+            "square-corner-velocity" => {
+                // 0 is allowed: stop at every corner.
+                match number(ctx, c) {
+                    Some(v) if (0.0..=1_000.0).contains(&v) => k.square_corner_velocity = Some(v),
+                    Some(v) => {
+                        ctx.err(
+                            c.span().offset(),
+                            format!(
+                                "`square-corner-velocity` must be 0 to 1000 mm/s, not {}",
+                                show(v)
+                            ),
+                        );
+                        ok = false;
+                    }
+                    None => ok = false,
+                }
             }
             r @ ("x" | "y" | "z" | "a" | "b") => {
                 shape(ctx, c, usize::MAX, &[], false);
@@ -766,6 +794,77 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
     }
     k.kind = kind?;
     ok.then_some(k)
+}
+
+fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
+    let mut x = RawExtruder::default();
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        let n = c.name().value();
+        match n {
+            "stepper" => {
+                shape(ctx, c, 1, &[], false);
+                x.stepper = str_arg(ctx, c, 0, "the stepper that drives the filament")
+                    .map(|s| (s, ctx.origin(c.span().offset())));
+                ok &= x.stepper.is_some();
+            }
+            "allow-cold-extrusion" => match child_bool(ctx, c) {
+                Some(b) => x.allow_cold = Some(b),
+                None => ok = false,
+            },
+            "instantaneous-velocity" => match number(ctx, c) {
+                Some(v) if (0.0..=1_000.0).contains(&v) => x.e_jump = Some(v),
+                Some(v) => {
+                    ctx.err(
+                        c.span().offset(),
+                        format!(
+                            "`instantaneous-velocity` must be 0 to 1000 mm/s, not {}",
+                            show(v)
+                        ),
+                    );
+                    ok = false;
+                }
+                None => ok = false,
+            },
+            "max-velocity"
+            | "max-accel"
+            | "max-extrude-only-velocity"
+            | "max-extrude-only-accel"
+            | "filament-diameter"
+            | "nozzle-diameter"
+            | "max-extrude-cross-section" => {
+                let v = positive(ctx, c);
+                ok &= v.is_some();
+                let slot = match n {
+                    "max-velocity" => &mut x.max_velocity,
+                    "max-accel" => &mut x.max_accel,
+                    "max-extrude-only-velocity" => &mut x.max_only_velocity,
+                    "max-extrude-only-accel" => &mut x.max_only_accel,
+                    "filament-diameter" => &mut x.filament_diameter,
+                    "nozzle-diameter" => &mut x.nozzle_diameter,
+                    _ => &mut x.max_cross_section,
+                };
+                *slot = v;
+            }
+            _ => {
+                unknown_child(ctx, "extruder", c, EXTRUDER_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    if x.stepper.is_none() && !seen.iter().any(|n| n == "stepper") {
+        ctx.err_help(
+            node.span().offset(),
+            "`extruder` needs `stepper`",
+            Some("name the stepper that drives the filament, e.g. `stepper \"extruder\"`"),
+        );
+        ok = false;
+    }
+    ok.then_some(x)
 }
 
 fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
