@@ -12,7 +12,7 @@ blocked_by:
     - blt-dram
 ---
 
-Fixed-rate forward-differencing step generator on the board's stepper drivers (TMC2209 UART config as needed). bullet-cli stream moves an axis, and the position check stays bit-exact against the host mirror.
+Fixed-rate forward-differencing step generator on the board's stepper drivers (TMC2209 UART config as needed). kiseki-cli stream moves an axis, and the position check stays bit-exact against the host mirror.
 
 - [x] StepOutput impl (step/dir/enable)
 - [ ] Driver configuration minimal path (moved to blt-7gto, TMC2209 UART clean-room)
@@ -21,11 +21,11 @@ Fixed-rate forward-differencing step generator on the board's stepper drivers (T
 
 ## Summary of Changes (firmware; hardware verification pending)
 
-- New fw/bullet-fw-support crate (host-testable): `step` (no_std): TMC2209
+- New fw/kiseki-fw-support crate (host-testable): `step` (no_std): TMC2209
   timing constants (250 ns high/low/DIR setup, ~2.5x datasheet minima),
   busy-wait lengths on the device tick, burst planning, MAX_STEPS_PER_TICK = 8
   (160 k steps/s per motor at 20 kHz); `gen` (feature build): board -> motors
-  (stepper order) and exposed pins (leds, then BULLET_SPARE_PINS), rendered
+  (stepper order) and exposed pins (leds, then KISEKI_SPARE_PINS), rendered
   into board.rs. 9 host tests incl. the SKR board file.
 - build.rs generates MOTOR_COUNT/NAMES, PIN_COUNT/NAMES, motor_pins!/out_pins!.
 - hal.rs: MotorPins/OutPin with active levels; StepOutput emits DIR + burst
@@ -40,7 +40,7 @@ Fixed-rate forward-differencing step generator on the board's stepper drivers (T
 - Heaters and fans held inactive from boot, `output`s hi-Z (PS-ON: new bean),
   panic handler forces enables/STEP/heaters/fans inactive (no IWDG: would
   survive into the bootloader). Overrun fault detail is the step magnitude
-  (`step::overrun_detail`, tested). BULLET_STATUS_PIN checked against on-board
+  (`step::overrun_detail`, tested). KISEKI_STATUS_PIN checked against on-board
   pins (tested). Removed unused `StepTiming::burst_ticks`; kept the
   `count.min(256)` clamp: unreachable only by the evaluator's D1_LIMIT
   contract, which the firmware cannot check locally.

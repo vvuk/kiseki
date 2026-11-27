@@ -20,11 +20,11 @@ Toggle a pin at host-chosen device ticks and measure real timing error against t
 ## Summary of Changes (firmware; hardware verification pending)
 
 - Exposed pins: board `led`s (SKR: pin 0 = STATUS, PD8) plus build-chosen
-  spare header pins (`BULLET_SPARE_PINS=IO.1` -> pin 1 = PD5). Heaters, fans
+  spare header pins (`KISEKI_SPARE_PINS=IO.1` -> pin 1 = PD5). Heaters, fans
   and `output`s are never exposed. 8 schedule slots.
 - fw-core's pin schedule runs inside the 20 kHz SysTick interrupt, so an edge
   is 0..50 us late plus latency; this misses the 25 us placeholder target by
   design until blt-ek1u (TIM2 compare). Status LED blink stops at the first
   host toggle of it.
-- Test procedure with a concrete bullet-cli `call` sequence: test 11 in
-  docs/hardware-test-queue.md (no bullet-cli change needed).
+- Test procedure with a concrete kiseki-cli `call` sequence: test 11 in
+  docs/hardware-test-queue.md (no kiseki-cli change needed).

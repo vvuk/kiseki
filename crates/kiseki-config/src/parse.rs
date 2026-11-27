@@ -1,0 +1,781 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! One printer-config file: KDL text to raw top-level items. Only the shape
+//! and local value ranges of each node are checked here; references to
+//! devices and board resources are checked after all includes are resolved.
+
+use crate::HostLossTimeout;
+use crate::{
+    Bootloader, Chopper, Direction, KinematicsKind, Origin, RawAxis, RawDevice, RawEndstop,
+    RawHoming, RawKinematics, RawLink, RawStepper, Ref,
+};
+use kiseki_kdl::kdl::{KdlEntry, KdlNode, KdlValue};
+use kiseki_kdl::*;
+
+/// A top-level node after parsing.
+#[derive(Clone, Debug)]
+pub(crate) enum Top {
+    Device(RawDevice),
+    Stepper(RawStepper),
+    Kinematics(RawKinematics),
+    Axis(RawAxis),
+}
+
+/// A top-level node with its identity and origin.
+#[derive(Clone, Debug)]
+pub(crate) struct Item {
+    pub ty: &'static str,
+    pub name: Option<String>,
+    pub top: Top,
+    pub offset: usize,
+    pub origin: Origin,
+}
+
+impl Keyed for Item {
+    fn ty(&self) -> &str {
+        self.ty
+    }
+    fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+    fn offset(&self) -> usize {
+        self.offset
+    }
+}
+
+/// One parsed file.
+#[derive(Debug, Default)]
+pub(crate) struct FileDoc {
+    pub includes: Vec<(String, usize)>,
+    pub items: Vec<Item>,
+    pub removes: Vec<Remove>,
+}
+
+/// Named node types (can be removed).
+pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis"];
+
+pub(crate) const TOP_TYPES: &str =
+    "format-version, include, remove, device, stepper, kinematics, axis";
+
+/// Top-level node types of the planned vocabulary that this format version
+/// does not have yet (reported as such rather than as typos).
+const NOT_YET: &[&str] = &[
+    "heater",
+    "fan",
+    "extruder",
+    "probe",
+    "macro",
+    "led",
+    "neopixel",
+    "temperature-sensor",
+    "input-shaper",
+    "pressure-advance",
+];
+
+const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout";
+const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
+     invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, endstop";
+const KIN_CHILDREN: &str = "max-velocity, max-accel";
+const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, homing";
+const HOMING_CHILDREN: &str =
+    "direction, position, speed, second-speed, retract, accel, xy-position";
+
+pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
+    let Some(doc) = parse_document(ctx) else {
+        return FileDoc::default();
+    };
+    let mut out = FileDoc::default();
+    let mut format_version_seen = false;
+    for (i, node) in doc.nodes().iter().enumerate() {
+        let off = node.span().offset();
+        let ty = node.name().value();
+        if node.ty().is_some() {
+            ctx.err(off, "type annotations are not used in this file format");
+        }
+        match ty {
+            "format-version" => {
+                shape(ctx, node, 1, &[], false);
+                if format_version_seen {
+                    ctx.err(off, "duplicate `format-version`");
+                }
+                format_version_seen = true;
+                if let Some(e) = arg(ctx, node, 0, "the format version") {
+                    match e.value().as_integer() {
+                        Some(1) => {}
+                        _ => ctx.err_help(
+                            e.span().offset(),
+                            "unsupported format-version",
+                            Some("this build understands `format-version 1`"),
+                        ),
+                    }
+                }
+            }
+            "include" => {
+                shape(ctx, node, 1, &[], false);
+                let only_before = doc.nodes()[..i]
+                    .iter()
+                    .all(|n| matches!(n.name().value(), "format-version" | "include"));
+                if !only_before {
+                    ctx.err_help(
+                        off,
+                        "`include` must come before every node except `format-version`",
+                        Some("an included file is the base this file builds on; move the line up"),
+                    );
+                }
+                if let Some(p) = str_arg(ctx, node, 0, "the file to include") {
+                    if p.is_empty() {
+                        ctx.err(off, "empty include path");
+                    } else {
+                        out.includes.push((p, off));
+                    }
+                }
+            }
+            "remove" => {
+                if let Some(r) = parse_remove(ctx, node, NAMED_TYPES) {
+                    out.removes.push(r);
+                }
+            }
+            _ => {
+                if let Some(item) = parse_top(ctx, node) {
+                    out.items.push(item);
+                }
+            }
+        }
+    }
+    if !format_version_seen {
+        ctx.err_help(
+            0,
+            "missing `format-version`",
+            Some("start the file with `format-version 1`"),
+        );
+    }
+    out
+}
+
+fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
+    let off = node.span().offset();
+    let raw_ty = node.name().value();
+    let origin = ctx.origin(off);
+    let (ty, name, top) = match raw_ty {
+        "device" => {
+            shape(ctx, node, 1, &["board"], true);
+            let name = name_arg(ctx, node)?;
+            let d = device(ctx, node, name.clone())?;
+            ("device", Some(name), Top::Device(d))
+        }
+        "stepper" => {
+            shape(ctx, node, 1, &["motor"], true);
+            let name = name_arg(ctx, node)?;
+            let s = stepper(ctx, node, name.clone())?;
+            ("stepper", Some(name), Top::Stepper(s))
+        }
+        "kinematics" => {
+            shape(ctx, node, 1, &[], true);
+            ("kinematics", None, Top::Kinematics(kinematics(ctx, node)?))
+        }
+        "axis" => {
+            shape(ctx, node, 1, &[], true);
+            let name = name_arg(ctx, node)?;
+            let a = axis(ctx, node, name.clone())?;
+            ("axis", Some(name), Top::Axis(a))
+        }
+        t if NOT_YET.contains(&t) => {
+            ctx.err_help(
+                node.name().span().offset(),
+                format!("`{t}` is not supported yet (printer config format-version 1)"),
+                Some(
+                    "this format covers devices, steppers, endstops, kinematics, axes and homing; \
+                     heaters, fans, extruders, probes and macros come later",
+                ),
+            );
+            return None;
+        }
+        t => {
+            ctx.err_help(
+                node.name().span().offset(),
+                format!("unknown node `{t}`"),
+                Some(format!(
+                    "{}top-level nodes are: {TOP_TYPES}",
+                    did_you_mean(t, TOP_TYPES.split(", "))
+                )),
+            );
+            return None;
+        }
+    };
+    Some(Item {
+        ty,
+        name,
+        top,
+        offset: off,
+        origin,
+    })
+}
+
+// ------------------------------------------------------------------ values
+
+/// A number for messages: plain, or in exponent form when very large or
+/// very small.
+fn show(v: f64) -> String {
+    if v != 0.0 && (v.abs() >= 1e7 || v.abs() < 1e-3) {
+        format!("{v:e}")
+    } else {
+        format!("{v}")
+    }
+}
+
+/// Sane ranges (min exclusive for positives, max inclusive) per value.
+fn range(name: &str) -> (f64, f64) {
+    match name {
+        "rotation-distance" => (0.001, 10_000.0),
+        "max-velocity" | "speed" | "second-speed" => (0.0, 10_000.0),
+        "max-accel" | "accel" => (0.0, 10_000_000.0),
+        "run-current" | "max-current" => (0.0, 10.0),
+        "retract" => (0.0, 1_000.0),
+        _ => (-100_000.0, 100_000.0),
+    }
+}
+
+fn positive(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
+    let v = child_f64(ctx, c)?;
+    let n = c.name().value();
+    let (lo, hi) = range(n);
+    if v <= 0.0 || v < lo || v > hi {
+        ctx.err(
+            c.span().offset(),
+            format!(
+                "`{n}` must be a positive number up to {hi}{}, not {}",
+                if lo > 0.0 {
+                    format!(" and at least {lo}")
+                } else {
+                    String::new()
+                },
+                show(v)
+            ),
+        );
+        return None;
+    }
+    Some(v)
+}
+
+fn number(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
+    let v = child_f64(ctx, c)?;
+    let (lo, hi) = range(c.name().value());
+    if !(lo..=hi).contains(&v) {
+        ctx.err(
+            c.span().offset(),
+            format!("`{}` {} is outside {lo}..={hi}", c.name().value(), show(v)),
+        );
+        return None;
+    }
+    Some(v)
+}
+
+fn child_bool(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<bool> {
+    shape(ctx, c, 1, &[], false);
+    let e = arg(ctx, c, 0, "#true or #false")?;
+    v_bool(ctx, e)
+}
+
+fn reference(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<Ref> {
+    let s = v_str(ctx, e)?;
+    let origin = ctx.origin(e.span().offset());
+    match s.split_once(':') {
+        Some((d, r)) if !d.is_empty() && !r.is_empty() => Some(Ref {
+            device: d.to_string(),
+            resource: r.to_string(),
+            origin,
+        }),
+        _ => {
+            ctx.err_help(
+                e.span().offset(),
+                format!("`{s}` is not a reference"),
+                Some(
+                    "references are `<device>:<resource>`, e.g. \"main:X\", \"main:EXP1.8\" or \
+                     \"main:@PB9\"",
+                ),
+            );
+            None
+        }
+    }
+}
+
+// ------------------------------------------------------------------ nodes
+
+fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> {
+    let board = match req(ctx, node, "board") {
+        Some(e) => {
+            let o = ctx.origin(e.span().offset());
+            v_str(ctx, e).map(|b| (b, o))
+        }
+        None => None,
+    };
+    let mut d = RawDevice {
+        name,
+        board: (String::new(), Origin::default()),
+        link: None,
+        jumpers: Vec::new(),
+        bootloader: None,
+        flash_kib: None,
+        host_loss_timeout: None,
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        let cn = c.name().value();
+        if cn != "jumper" && !once(ctx, &mut seen, c) {
+            continue;
+        }
+        match cn {
+            "link" => {
+                shape(ctx, c, 1, &["path", "interface", "node-id", "sim"], false);
+                let lname = str_arg(ctx, c, 0, "the board link name (\"usb\", \"can\", ...)");
+                let path = opt_str(ctx, c, "path");
+                let iface = opt_str(ctx, c, "interface");
+                let node_id = match prop(c, "node-id") {
+                    None => Some(None),
+                    Some(e) => v_int::<u8>(ctx, e).map(Some),
+                };
+                let sim = opt_bool(ctx, c, "sim");
+                match (lname, path, iface, node_id, sim) {
+                    (Some(lname), Some(path), Some(interface), Some(node_id), Some(sim)) => {
+                        d.link = Some(RawLink {
+                            name: lname,
+                            path,
+                            interface,
+                            node_id,
+                            sim,
+                            origin: ctx.origin(c.span().offset()),
+                        });
+                    }
+                    _ => ok = false,
+                }
+            }
+            "jumper" => {
+                let text = c.to_string();
+                match kiseki_board::parse_jumper_setting(text.trim()) {
+                    Ok((j, fitted)) => {
+                        if d.jumpers.iter().any(|(n, _, _)| *n == j) {
+                            ctx.err(c.span().offset(), format!("jumper `{j}` set twice"));
+                        }
+                        d.jumpers.push((j, fitted, ctx.origin(c.span().offset())));
+                    }
+                    Err(e) => {
+                        ctx.err_help(
+                            c.span().offset(),
+                            format!("jumper setting: {e}"),
+                            Some("write `jumper \"X-DIAG\" on` or `jumper \"X-DIAG\" off`"),
+                        );
+                        ok = false;
+                    }
+                }
+            }
+            "bootloader" => {
+                shape(ctx, c, 1, &["offset"], false);
+                let kind = str_arg(ctx, c, 0, "the bootloader kind");
+                d.bootloader = match (kind.as_deref(), prop(c, "offset")) {
+                    (Some("none"), None) => Some(Bootloader::None),
+                    (Some(k), Some(e)) if k != "none" => {
+                        v_int::<u32>(ctx, e).map(|offset| Bootloader::Kind {
+                            kind: k.to_string(),
+                            offset,
+                        })
+                    }
+                    (Some("none"), Some(e)) => {
+                        ctx.err(e.span().offset(), "`bootloader \"none\"` takes no offset");
+                        None
+                    }
+                    (Some(k), _) => {
+                        ctx.err_help(
+                            c.span().offset(),
+                            format!("bootloader \"{k}\" needs `offset=`"),
+                            Some("write `bootloader \"none\"` if there is no bootloader"),
+                        );
+                        None
+                    }
+                    (None, _) => None,
+                };
+                ok &= d.bootloader.is_some();
+            }
+            "flash-kib" => {
+                shape(ctx, c, 1, &[], false);
+                d.flash_kib =
+                    arg(ctx, c, 0, "the flash size in KiB").and_then(|e| v_pos_u32(ctx, e));
+                ok &= d.flash_kib.is_some();
+            }
+            "host-loss-timeout" => {
+                shape(ctx, c, 1, &[], false);
+                d.host_loss_timeout = arg(ctx, c, 0, "the timeout in seconds, or \"off\"")
+                    .and_then(|e| host_loss_timeout(ctx, e));
+                ok &= d.host_loss_timeout.is_some();
+            }
+            _ => {
+                unknown_child(ctx, "device", c, DEVICE_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    d.board = board?;
+    ok.then_some(d)
+}
+
+/// `host-loss-timeout`: seconds (1 to 86400) or `"off"`.
+fn host_loss_timeout(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<HostLossTimeout> {
+    use kiseki_proto::{HOST_TIMEOUT_MAX_MS, HOST_TIMEOUT_MIN_MS};
+    let help = Some(
+        "write seconds, e.g. `host-loss-timeout 5`, or `host-loss-timeout \"off\"` to never release",
+    );
+    if let KdlValue::String(s) = e.value() {
+        if s == "off" {
+            return Some(HostLossTimeout::Off);
+        }
+        ctx.err_help(
+            e.span().offset(),
+            format!("expected seconds or \"off\", found \"{s}\""),
+            help,
+        );
+        return None;
+    }
+    let secs = v_finite(ctx, e)?;
+    let ms = (secs * 1000.0).round();
+    if !(f64::from(HOST_TIMEOUT_MIN_MS)..=f64::from(HOST_TIMEOUT_MAX_MS)).contains(&ms) {
+        ctx.err_help(
+            e.span().offset(),
+            format!(
+                "host-loss-timeout {secs} s is outside {} s to {} s (shorter would trip on ordinary gaps in host traffic)",
+                HOST_TIMEOUT_MIN_MS / 1000,
+                HOST_TIMEOUT_MAX_MS / 1000
+            ),
+            help,
+        );
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some(HostLossTimeout::Millis(ms as u32))
+}
+
+fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper> {
+    let motor = match req(ctx, node, "motor") {
+        Some(e) => reference(ctx, e),
+        None => None,
+    };
+    let mut s = RawStepper {
+        name,
+        motor: None,
+        rotation_distance: None,
+        full_steps: 200,
+        microsteps: 16,
+        invert: false,
+        run_current: None,
+        hold_fraction: 0.5,
+        max_current: None,
+        chopper: Chopper::StealthChop,
+        interpolate: true,
+        endstop: None,
+        origin: ctx.origin(node.span().offset()),
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        let off = c.span().offset();
+        match c.name().value() {
+            "rotation-distance" => {
+                s.rotation_distance = positive(ctx, c);
+                ok &= s.rotation_distance.is_some();
+            }
+            "full-steps-per-rotation" => {
+                shape(ctx, c, 1, &[], false);
+                match arg(ctx, c, 0, "full steps per rotation").and_then(|e| v_pos_u32(ctx, e)) {
+                    Some(v) if v <= 100_000 => s.full_steps = v,
+                    Some(v) => {
+                        ctx.err(off, format!("full-steps-per-rotation {v} is above 100000"));
+                        ok = false;
+                    }
+                    None => ok = false,
+                }
+            }
+            "microsteps" => {
+                shape(ctx, c, 1, &[], false);
+                match arg(ctx, c, 0, "the microstep count").and_then(|e| v_int::<u16>(ctx, e)) {
+                    Some(v) if v.is_power_of_two() && v <= 256 => s.microsteps = v,
+                    Some(v) => {
+                        ctx.err_help(
+                            off,
+                            format!("microsteps {v} is not supported"),
+                            Some("use a power of two from 1 to 256"),
+                        );
+                        ok = false;
+                    }
+                    None => ok = false,
+                }
+            }
+            "invert-direction" => match child_bool(ctx, c) {
+                Some(b) => s.invert = b,
+                None => ok = false,
+            },
+            "run-current" => {
+                s.run_current = positive(ctx, c);
+                ok &= s.run_current.is_some();
+            }
+            "max-current" => {
+                s.max_current = positive(ctx, c);
+                ok &= s.max_current.is_some();
+            }
+            "hold-fraction" => match number(ctx, c) {
+                Some(v) if (0.0..=1.0).contains(&v) => s.hold_fraction = v,
+                Some(v) => {
+                    ctx.err(off, format!("hold-fraction {v} is not in 0..=1"));
+                    ok = false;
+                }
+                None => ok = false,
+            },
+            "driver-mode" => {
+                shape(ctx, c, 1, &[], false);
+                match arg(ctx, c, 0, "the driver mode").and_then(|e| {
+                    v_enum(
+                        ctx,
+                        e,
+                        &[
+                            ("stealthchop", Chopper::StealthChop),
+                            ("spreadcycle", Chopper::SpreadCycle),
+                        ],
+                    )
+                }) {
+                    Some(m) => s.chopper = m,
+                    None => ok = false,
+                }
+            }
+            "interpolate" => match child_bool(ctx, c) {
+                Some(b) => s.interpolate = b,
+                None => ok = false,
+            },
+            "endstop" => {
+                shape(ctx, c, 1, &["trigger", "min-duration-us"], false);
+                let input = arg(ctx, c, 0, "the input reference").and_then(|e| reference(ctx, e));
+                let trig = match req(ctx, c, "trigger") {
+                    Some(e) => v_enum(ctx, e, &[("high", true), ("low", false)]),
+                    None => None,
+                };
+                let dur = match prop(c, "min-duration-us") {
+                    None => Some(0.0),
+                    Some(e) => match v_finite(ctx, e) {
+                        Some(v) if (0.0..=100_000.0).contains(&v) => Some(v),
+                        Some(v) => {
+                            ctx.err(
+                                e.span().offset(),
+                                format!("min-duration-us {v} is not in 0..=100000"),
+                            );
+                            None
+                        }
+                        None => None,
+                    },
+                };
+                match (input, trig, dur) {
+                    (Some(input), Some(active_high), Some(min_us)) => {
+                        s.endstop = Some(RawEndstop {
+                            input,
+                            active_high,
+                            min_duration_us: min_us,
+                        });
+                    }
+                    _ => ok = false,
+                }
+            }
+            _ => {
+                unknown_child(ctx, "stepper", c, STEPPER_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    if s.rotation_distance.is_none() && !seen.iter().any(|n| n == "rotation-distance") {
+        ctx.err_help(
+            node.span().offset(),
+            format!("stepper `{}` needs `rotation-distance`", s.name),
+            Some("millimetres of travel per motor rotation, e.g. `rotation-distance 40` for a GT2 belt on a 20-tooth pulley"),
+        );
+        ok = false;
+    }
+    s.motor = Some(motor?);
+    ok.then_some(s)
+}
+
+fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
+    let kind = arg(ctx, node, 0, "the kinematics (\"cartesian\" or \"corexy\")").and_then(|e| {
+        v_enum(
+            ctx,
+            e,
+            &[
+                ("cartesian", KinematicsKind::Cartesian),
+                ("corexy", KinematicsKind::CoreXy),
+            ],
+        )
+    });
+    let mut k = RawKinematics {
+        kind: KinematicsKind::Cartesian,
+        max_velocity: None,
+        max_accel: None,
+        origin: ctx.origin(node.span().offset()),
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        match c.name().value() {
+            "max-velocity" => {
+                k.max_velocity = positive(ctx, c);
+                ok &= k.max_velocity.is_some();
+            }
+            "max-accel" => {
+                k.max_accel = positive(ctx, c);
+                ok &= k.max_accel.is_some();
+            }
+            _ => {
+                unknown_child(ctx, "kinematics", c, KIN_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    for need in ["max-velocity", "max-accel"] {
+        if !seen.iter().any(|n| n == need) {
+            ctx.err_help(
+                node.span().offset(),
+                format!("`kinematics` needs `{need}`"),
+                Some("toolhead limits in mm/s and mm/s^2, e.g. `max-velocity 300` and `max-accel 3000`"),
+            );
+            ok = false;
+        }
+    }
+    k.kind = kind?;
+    ok.then_some(k)
+}
+
+fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
+    let mut a = RawAxis {
+        name,
+        min: None,
+        max: None,
+        max_velocity: None,
+        max_accel: None,
+        homing: None,
+        origin: ctx.origin(node.span().offset()),
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        match c.name().value() {
+            "position-min" => {
+                a.min = number(ctx, c);
+                ok &= a.min.is_some();
+            }
+            "position-max" => {
+                a.max = number(ctx, c);
+                ok &= a.max.is_some();
+            }
+            "max-velocity" => {
+                a.max_velocity = positive(ctx, c);
+                ok &= a.max_velocity.is_some();
+            }
+            "max-accel" => {
+                a.max_accel = positive(ctx, c);
+                ok &= a.max_accel.is_some();
+            }
+            "homing" => {
+                shape(ctx, c, 0, &[], true);
+                a.homing = homing(ctx, c);
+                ok &= a.homing.is_some();
+            }
+            _ => {
+                unknown_child(ctx, "axis", c, AXIS_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    for need in ["position-min", "position-max"] {
+        if !seen.iter().any(|n| n == need) {
+            ctx.err(
+                node.span().offset(),
+                format!("axis `{}` needs `{need}` (mm)", a.name),
+            );
+            ok = false;
+        }
+    }
+    ok.then_some(a)
+}
+
+fn homing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawHoming> {
+    let mut h = RawHoming {
+        direction: None,
+        position: None,
+        speed: None,
+        second_speed: None,
+        retract: None,
+        accel: None,
+        xy: None,
+        origin: ctx.origin(node.span().offset()),
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        match c.name().value() {
+            "direction" => {
+                shape(ctx, c, 1, &[], false);
+                h.direction = arg(ctx, c, 0, "\"min\" or \"max\"").and_then(|e| {
+                    v_enum(ctx, e, &[("min", Direction::Min), ("max", Direction::Max)])
+                });
+                ok &= h.direction.is_some();
+            }
+            "position" => {
+                h.position = number(ctx, c);
+                ok &= h.position.is_some();
+            }
+            "speed" => {
+                h.speed = positive(ctx, c);
+                ok &= h.speed.is_some();
+            }
+            "second-speed" => {
+                h.second_speed = positive(ctx, c);
+                ok &= h.second_speed.is_some();
+            }
+            "retract" => {
+                h.retract = positive(ctx, c);
+                ok &= h.retract.is_some();
+            }
+            "accel" => {
+                h.accel = positive(ctx, c);
+                ok &= h.accel.is_some();
+            }
+            "xy-position" => {
+                shape(ctx, c, 2, &[], false);
+                let x = arg(ctx, c, 0, "the X position").and_then(|e| v_finite(ctx, e));
+                let y = arg(ctx, c, 1, "the Y position").and_then(|e| v_finite(ctx, e));
+                match (x, y) {
+                    (Some(x), Some(y)) => h.xy = Some((x, y)),
+                    _ => ok = false,
+                }
+            }
+            _ => {
+                unknown_child(ctx, "homing", c, HOMING_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    for need in ["direction", "speed"] {
+        if !seen.iter().any(|n| n == need) {
+            ctx.err(node.span().offset(), format!("`homing` needs `{need}`"));
+            ok = false;
+        }
+    }
+    ok.then_some(h)
+}

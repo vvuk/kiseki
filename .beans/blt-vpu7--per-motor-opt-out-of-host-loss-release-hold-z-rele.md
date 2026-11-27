@@ -8,4 +8,4 @@ updated_at: 2026-11-27T03:51:16Z
 parent: blt-ekw6
 ---
 
-Protocol 9 releases every driver of a device on host-loss timeout. Some printers want an unbraked Z (lead screw, heavy bed) to keep holding while X/Y release. Design a per-motor (or per-axis in the printer config) opt-out: device-side mask set with bullet/host/timeout or a separate request; config vocabulary on the stepper; interaction with 'off'. Deferred by the user decision of 2026-11-27 (blt-pqc3).
+Protocol 9 releases every driver of a device on host-loss timeout. Some printers want an unbraked Z (lead screw, heavy bed) to keep holding while X/Y release. Design a per-motor (or per-axis in the printer config) opt-out: device-side mask set with kiseki/host/timeout or a separate request; config vocabulary on the stepper; interaction with 'off'. Deferred by the user decision of 2026-11-27 (blt-pqc3).

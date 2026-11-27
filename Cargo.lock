@@ -91,141 +91,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bullet-board"
-version = "0.1.0"
-dependencies = [
- "bullet-kdl",
- "kdl",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "bullet-cli"
-version = "0.1.0"
-dependencies = [
- "bullet-board",
- "bullet-config",
- "bullet-gcode",
- "bullet-host",
- "bullet-link",
- "bullet-machine",
- "bullet-proto",
- "bullet-sim",
- "ctrlc",
- "serde_json",
-]
-
-[[package]]
-name = "bullet-config"
-version = "0.1.0"
-dependencies = [
- "bullet-board",
- "bullet-kdl",
- "bullet-proto",
-]
-
-[[package]]
-name = "bullet-fw-core"
-version = "0.1.0"
-dependencies = [
- "bullet-motion-eval",
- "bullet-proto",
- "serde",
-]
-
-[[package]]
-name = "bullet-gcode"
-version = "0.1.0"
-dependencies = [
- "bullet-config",
- "bullet-machine",
- "thiserror",
-]
-
-[[package]]
-name = "bullet-host"
-version = "0.1.0"
-dependencies = [
- "bullet-link",
- "bullet-motion-eval",
- "bullet-proto",
- "bullet-sim",
- "postcard",
- "postcard-schema",
- "proptest",
- "serde",
- "serde_json",
- "serialport",
- "thiserror",
- "thread-priority",
-]
-
-[[package]]
-name = "bullet-kdl"
-version = "0.1.0"
-dependencies = [
- "kdl",
-]
-
-[[package]]
-name = "bullet-link"
-version = "0.1.0"
-dependencies = [
- "nix 0.26.4",
- "proptest",
- "serialport",
- "socketcan",
- "thiserror",
-]
-
-[[package]]
-name = "bullet-machine"
-version = "0.1.0"
-dependencies = [
- "bullet-board",
- "bullet-config",
- "bullet-host",
- "bullet-link",
- "bullet-motion-eval",
- "bullet-proto",
- "bullet-sim",
- "thiserror",
-]
-
-[[package]]
-name = "bullet-motion-eval"
-version = "0.1.0"
-dependencies = [
- "proptest",
-]
-
-[[package]]
-name = "bullet-proto"
-version = "0.1.0"
-dependencies = [
- "postcard",
- "postcard-rpc",
- "postcard-schema",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "bullet-sim"
-version = "0.1.0"
-dependencies = [
- "bullet-board",
- "bullet-fw-core",
- "bullet-link",
- "bullet-proto",
- "serialport",
- "thiserror",
-]
-
-[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -514,6 +379,141 @@ dependencies = [
  "miette",
  "num-traits",
  "winnow 0.7.15",
+]
+
+[[package]]
+name = "kiseki-board"
+version = "0.1.0"
+dependencies = [
+ "kdl",
+ "kiseki-kdl",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "kiseki-cli"
+version = "0.1.0"
+dependencies = [
+ "ctrlc",
+ "kiseki-board",
+ "kiseki-config",
+ "kiseki-gcode",
+ "kiseki-host",
+ "kiseki-link",
+ "kiseki-machine",
+ "kiseki-proto",
+ "kiseki-sim",
+ "serde_json",
+]
+
+[[package]]
+name = "kiseki-config"
+version = "0.1.0"
+dependencies = [
+ "kiseki-board",
+ "kiseki-kdl",
+ "kiseki-proto",
+]
+
+[[package]]
+name = "kiseki-fw-core"
+version = "0.1.0"
+dependencies = [
+ "kiseki-motion-eval",
+ "kiseki-proto",
+ "serde",
+]
+
+[[package]]
+name = "kiseki-gcode"
+version = "0.1.0"
+dependencies = [
+ "kiseki-config",
+ "kiseki-machine",
+ "thiserror",
+]
+
+[[package]]
+name = "kiseki-host"
+version = "0.1.0"
+dependencies = [
+ "kiseki-link",
+ "kiseki-motion-eval",
+ "kiseki-proto",
+ "kiseki-sim",
+ "postcard",
+ "postcard-schema",
+ "proptest",
+ "serde",
+ "serde_json",
+ "serialport",
+ "thiserror",
+ "thread-priority",
+]
+
+[[package]]
+name = "kiseki-kdl"
+version = "0.1.0"
+dependencies = [
+ "kdl",
+]
+
+[[package]]
+name = "kiseki-link"
+version = "0.1.0"
+dependencies = [
+ "nix 0.26.4",
+ "proptest",
+ "serialport",
+ "socketcan",
+ "thiserror",
+]
+
+[[package]]
+name = "kiseki-machine"
+version = "0.1.0"
+dependencies = [
+ "kiseki-board",
+ "kiseki-config",
+ "kiseki-host",
+ "kiseki-link",
+ "kiseki-motion-eval",
+ "kiseki-proto",
+ "kiseki-sim",
+ "thiserror",
+]
+
+[[package]]
+name = "kiseki-motion-eval"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
+name = "kiseki-proto"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "postcard-rpc",
+ "postcard-schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kiseki-sim"
+version = "0.1.0"
+dependencies = [
+ "kiseki-board",
+ "kiseki-fw-core",
+ "kiseki-link",
+ "kiseki-proto",
+ "serialport",
+ "thiserror",
 ]
 
 [[package]]

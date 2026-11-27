@@ -136,10 +136,10 @@ turns it into the local path.
 
 ## As implemented
 
-Code: `bullet-proto` (types), `bullet-fw-core/src/{lib,groups}.rs` (device),
-`bullet-host/src/relay.rs` (relay hub), `bullet-host/src/trigger.rs`
-(triggered move), `bullet-sim` (inputs), tests `bullet-fw-core/src/tests_groups.rs`
-and `bullet-host/tests/triggered.rs`. Protocol 6 (4 introduced the
+Code: `kiseki-proto` (types), `kiseki-fw-core/src/{lib,groups}.rs` (device),
+`kiseki-host/src/relay.rs` (relay hub), `kiseki-host/src/trigger.rs`
+(triggered move), `kiseki-sim` (inputs), tests `kiseki-fw-core/src/tests_groups.rs`
+and `kiseki-host/tests/triggered.rs`. Protocol 6 (4 introduced the
 messages; 5 and 6 added the stricter arming rules, errors and
 `group/list` after two reviews).
 
@@ -147,14 +147,14 @@ messages; 5 and 6 added the stricter arming rules, errors and
 
 | message | kind | body | size (worst, with header) |
 |---|---|---|---|
-| `bullet/group/member` | request -> `Result<(), GroupError>` | `GroupJoin { group: GroupRef { group, seq }, motors: u8 mask, keepalive_ticks: u32 }` | 11 B |
-| `bullet/trigger/arm` | request -> `Result<ArmAck { tick }, GroupError>` | `TriggerArm { group, condition: TriggerCondition, alive_ticks: u32 }` | 18 B |
-| `bullet/group/disarm` | request -> `DisarmAck { triggered, stopped }` | `GroupRef` | 5 B / 16 B |
-| `bullet/group/stop` | topic host -> device | `GroupRef` | 5 B (one CAN frame) |
-| `bullet/group/alive` | topic host -> device | `GroupRef` | 5 B |
-| `bullet/trigger/fired` | topic device -> host | `Triggered { group, tick }` | 10 B |
-| `bullet/trigger/alive` | topic device -> host | `GroupRef` | 5 B |
-| `bullet/group/ended` | topic device -> host | `GroupStopped { group, tick, cause: LocalTrigger \| StopMessage \| KeepaliveLost }` | 11 B |
+| `kiseki/group/member` | request -> `Result<(), GroupError>` | `GroupJoin { group: GroupRef { group, seq }, motors: u8 mask, keepalive_ticks: u32 }` | 11 B |
+| `kiseki/trigger/arm` | request -> `Result<ArmAck { tick }, GroupError>` | `TriggerArm { group, condition: TriggerCondition, alive_ticks: u32 }` | 18 B |
+| `kiseki/group/disarm` | request -> `DisarmAck { triggered, stopped }` | `GroupRef` | 5 B / 16 B |
+| `kiseki/group/stop` | topic host -> device | `GroupRef` | 5 B (one CAN frame) |
+| `kiseki/group/keepalive` | topic host -> device | `GroupRef` | 5 B |
+| `kiseki/trigger/fired` | topic device -> host | `Triggered { group, tick }` | 10 B |
+| `kiseki/trigger/alive` | topic device -> host | `GroupRef` | 5 B |
+| `kiseki/group/ended` | topic device -> host | `GroupStopped { group, tick, cause: LocalTrigger \| StopMessage \| KeepaliveLost }` | 11 B |
 
 `TriggerCondition::Digital { input, level, min_ticks }` is the only condition.
 It is an enum so a sampled-sensor threshold is one more variant (blt-bt37).
@@ -182,7 +182,7 @@ groups}`.
   arming (members already joined, or alive seen) is `AlreadyJoined`, so it
   cannot change the keepalive of moving motors; a second arm of an armed
   trigger is `AlreadyArmed`. Arming a trigger on a leftover slot is
-  `GroupBusy`. `bullet/group/list` reports the armings held, so the host
+  `GroupBusy`. `kiseki/group/list` reports the armings held, so the host
   can disarm leftovers.
 * **Parameter bounds** (`BadParameter`): `keepalive_ticks`, `alive_ticks`
   and `min_ticks` must be below 2^31 (wrapping tick arithmetic compares
@@ -190,7 +190,7 @@ groups}`.
   device ticks (`tick_rate_hz / 1000`) so the link cannot be flooded.
 * **Start gate** (`GroupNotArmed`): a member motor takes no stream start
   until its group can stop it: a group with a keepalive only after its
-  first `group/alive`, a group without keepalive only once its trigger is
+  first `group/keepalive`, a group without keepalive only once its trigger is
   armed on this device. So a keepalive of 0 cannot disable the mandatory
   keepalive of a remote-triggered group: such motors simply cannot move.
   The keepalive deadline runs from the first alive (not from the join), so
@@ -211,7 +211,7 @@ groups}`.
   and cause are recorded and reported in `group/ended`. Not a fault. Motors
   outside the group are untouched. A member of a stopped group rejects new
   streams with `GroupStopped` until disarm.
-* **Keepalive**: every `group/alive` for the (G, S) renews the deadline.
+* **Keepalive**: every `group/keepalive` for the (G, S) renews the deadline.
   Expiry stops the group with cause `KeepaliveLost` and raises a
   `KeepaliveLost` `StopMotion` fault (latched; stops every motor of that
   device).
@@ -230,7 +230,7 @@ groups}`.
 
 ### Host
 
-* `relay::Hub`: per device link (any `bullet_link::SplitLink`: in-memory,
+* `relay::Hub`: per device link (any `kiseki_link::SplitLink`: in-memory,
   serial/pty, CAN) one reader thread and one priority writer thread; see
   "Relay over real links" below. Routes are built once at arm time
   (`Arc<Route>` with the encoded stop and alive messages; nothing is
@@ -241,7 +241,7 @@ groups}`.
     arming, the stop is repeated at most every 5 ms (`STOP_RESEND`): on
     every repeated `Triggered` from the sensor and by the readers' own 2 ms
     wake-up. Write errors are covered by the same repeat.
-  * `trigger/alive` becomes the prebuilt `group/alive` and is not passed
+  * `trigger/alive` becomes the prebuilt `group/keepalive` and is not passed
     on, **but only until the route's trigger was seen**; after that no
     alive is forwarded, so the motor devices' keepalive is the backstop.
   * `route_status` gives fired tick, confirmed targets, stops sent, alives
@@ -258,7 +258,7 @@ groups}`.
      <= 1 s and uncertainty <= 250 µs, else re-sync 8 samples, up to 3
      times, then `HostError::ClockQuality`);
   3. recovery: lists the armings every involved device holds
-     (`bullet/group/list`) and disarms them; runs are serialised over the
+     (`kiseki/group/list`) and disarms them; runs are serialised over the
      devices, so any arming found is a leftover whose disarm was lost
      (reported in `recovered`). The device itself stays strict;
   3b. reads each member's position (must be idle) and builds its mirror;
@@ -445,17 +445,17 @@ in every group path. `Halt` now additionally disarms all groups.
 
 ### Simulator and tests
 
-* `bullet-sim`: 2 inputs per device, `InputSource::Level` or
+* `kiseki-sim`: 2 inputs per device, `InputSource::Level` or
   `InputSource::Motor` (high when a motor of this or another sim device has
   emitted at least / at most N microsteps). The first high read records
   ground truth (`input_truth`): sensor tick, the motor device's tick at the
   same instant, the motor's microsteps. `SimHandle::mute` makes a device
   vanish from its link while it keeps running.
 * `InputSource::Custom` drives an input from any function; the simulated
-  printer (`bullet_machine::sim`) uses it for endstops that follow the
+  printer (`kiseki_machine::sim`) uses it for endstops that follow the
   simulated toolhead through the config's kinematics, and records the
   physical toolhead at every closing (`SimPrinter::truths`).
-* Homing (`crates/bullet-machine/src/homing.rs`, see
+* Homing (`crates/kiseki-machine/src/homing.rs`, see
   [host-architecture.md](host-architecture.md), "Homing") is built on
   `trigger::run`: one call per approach, within the queue-depth limit
   (three segments per motor).

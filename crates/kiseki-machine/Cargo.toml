@@ -1,0 +1,50 @@
+[package]
+name = "kiseki-machine"
+description = "Kiseki host machine layer: bring-up from a printer config, supervision, kinematics, single-move planner, homing; optional simulated printer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# A simulated printer built from a printer config (kiseki-sim devices).
+sim = ["dep:kiseki-sim"]
+socketcan = ["kiseki-link/socketcan", "kiseki-host/socketcan"]
+
+[dependencies]
+kiseki-config.workspace = true
+kiseki-board.workspace = true
+kiseki-host.workspace = true
+kiseki-proto = { workspace = true, features = ["std"] }
+kiseki-link = { workspace = true, features = ["std", "serial"] }
+kiseki-motion-eval.workspace = true
+kiseki-sim = { workspace = true, features = ["serial"], optional = true }
+thiserror.workspace = true
+
+[dev-dependencies]
+kiseki-sim = { workspace = true, features = ["serial"] }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "machine"
+required-features = ["sim"]
+
+[[test]]
+name = "bringup"
+required-features = ["sim"]
+
+[[test]]
+name = "motion"
+required-features = ["sim"]
+
+[[test]]
+name = "host_loss"
+required-features = ["sim"]
+
+[[test]]
+name = "review"
+required-features = ["sim"]

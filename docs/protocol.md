@@ -1,36 +1,36 @@
-# Wire protocol (version 10, as implemented)
+# Wire protocol (version 11, as implemented)
 
 Source of truth is the code; this doc explains it and records why.
 
 | concern | code |
 |---|---|
-| types, endpoints, topics, schema hash, codec | `crates/bullet-proto/src/lib.rs` |
-| schema file dump/load | `crates/bullet-proto/src/schema_file.rs`, bin `bullet-schema-dump` |
-| `Link` trait | `crates/bullet-link/src/lib.rs` |
-| CAN framing | `crates/bullet-link/src/can.rs`, `canlink.rs`, `socketcan_io.rs` |
-| device side | `crates/bullet-fw-core/src/lib.rs` |
-| host client, streamer, clock | `crates/bullet-host/src/{lib,motion,clock}.rs` |
-| triggered stops: device / host relay and move | `crates/bullet-fw-core/src/{lib,groups}.rs` / `crates/bullet-host/src/{relay,trigger}.rs` |
-| motor enable, driver register bus: device / TMC2209 codec / host | `crates/bullet-fw-core/src/lib.rs` / `crates/bullet-fw-core/src/tmc_uart.rs` / `crates/bullet-host/src/tmc2209.rs` |
-| dynamic (JSON) calls | `crates/bullet-host/src/dynamic.rs` |
-| end-to-end tests | `crates/bullet-host/tests/e2e.rs`, `tests/triggered.rs` |
+| types, endpoints, topics, schema hash, codec | `crates/kiseki-proto/src/lib.rs` |
+| schema file dump/load | `crates/kiseki-proto/src/schema_file.rs`, bin `kiseki-schema-dump` |
+| `Link` trait | `crates/kiseki-link/src/lib.rs` |
+| CAN framing | `crates/kiseki-link/src/can.rs`, `canlink.rs`, `socketcan_io.rs` |
+| device side | `crates/kiseki-fw-core/src/lib.rs` |
+| host client, streamer, clock | `crates/kiseki-host/src/{lib,motion,clock}.rs` |
+| triggered stops: device / host relay and move | `crates/kiseki-fw-core/src/{lib,groups}.rs` / `crates/kiseki-host/src/{relay,trigger}.rs` |
+| motor enable, driver register bus: device / TMC2209 codec / host | `crates/kiseki-fw-core/src/lib.rs` / `crates/kiseki-fw-core/src/tmc_uart.rs` / `crates/kiseki-host/src/tmc2209.rs` |
+| dynamic (JSON) calls | `crates/kiseki-host/src/dynamic.rs` |
+| end-to-end tests | `crates/kiseki-host/tests/e2e.rs`, `tests/triggered.rs` |
 
 ## Encoding and header
 
-- Bodies are `postcard`. The Rust types in `bullet-proto` (no_std) are the
+- Bodies are `postcard`. The Rust types in `kiseki-proto` (no_std) are the
   schema; there is no separate IDL.
 - Endpoints and topics are declared with `postcard-rpc` macros. Only its
   macros, keys and header format are used. Each datagram is one
   `postcard-rpc` `VarHeader` (1 discriminant byte + key + sequence number)
   followed by the body.
-- Bullet sends 1-byte keys and 1-byte sequence numbers (`KEY_KIND = Key1`),
+- Kiseki sends 1-byte keys and 1-byte sequence numbers (`KEY_KIND = Key1`),
   so the header is 3 bytes. A unit test proves 1-byte keys are collision-free
   per direction. Devices accept any key width and reply at the request's key
   width, echoing its sequence number.
 - `decode` rejects trailing bytes after the body.
 - Unknown key or undecodable body: device replies with the postcard-rpc
   standard error (`ERROR_KEY`, `WireError::UnknownKey` / `DeserFailed`).
-- The host uses its own synchronous client (`bullet_host::Client`), not
+- The host uses its own synchronous client (`kiseki_host::Client`), not
   postcard-rpc's tokio `HostClient`: a synchronous, link-generic client
   (no async runtime) usable over any datagram link, from tests and the
   simulator. OPEN whether the daemon keeps it.
@@ -42,7 +42,7 @@ Source of truth is the code; this doc explains it and records why.
 - `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and every (path, key) in
   `ALL_KEYS` order. Keys are derived from path and type schema, so any type
   change changes the hash.
-- `PROTOCOL_VERSION = 10`: bumped for semantic changes the hash cannot see
+- `PROTOCOL_VERSION = 11`: bumped for semantic changes the hash cannot see
   (and with wire changes; 2 removed `Capabilities::tier`, 3 added
   `DeviceInfo::board_hash` and `DeviceInfo::link`, 4 added stop groups and
   triggers, `Capabilities::{inputs, groups}`, `EnqueueError::GroupStopped`,
@@ -52,83 +52,86 @@ Source of truth is the code; this doc explains it and records why.
   `group/join` to `group/member` (1-byte key collision), and changed
   semantics: a fired trigger repeats `Triggered` instead of alive, disarm
   while moving stops; 6 added `GroupError::{AlreadyJoined, AlreadyArmed}`
-  and `bullet/group/list` -> `GroupList`; 7 added `bullet/motor/enable`,
-  `bullet/driver/info`, `bullet/driver/reg`, `PositionReport::enabled`,
+  and `kiseki/group/list` -> `GroupList`; 7 added `kiseki/motor/enable`,
+  `kiseki/driver/info`, `kiseki/driver/reg`, `PositionReport::enabled`,
   `EnqueueError::MotorDisabled`, and changed semantics: drivers are
   enabled only on request, no longer while a stream exists; 8 added
-  `bullet/driver/configured`, `DriverInfo::configured`,
+  `kiseki/driver/configured`, `DriverInfo::configured`,
   `EnqueueError::DriverUnconfigured`, `EnableError::{NotConfigured,
   DriverBusy}`, `GroupError::NotConfigured`, `DriverError::{MotorActive,
-  NotWritten}`, and the configuration gate; 9 added `bullet/host/timeout`,
+  NotWritten}`, and the configuration gate; 9 added `kiseki/host/timeout`,
   `HostTimeout`, `HostTimeoutError`, `FaultCode::HostLost` and the
   host-loss watchdog; 10 added `Capabilities::max_steps_per_tick` and
-  `bullet/input/levels` -> `InputLevels`). Schema hash of version 10:
-  `0x05ec709907db5e5a` (9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
+  `kiseki/input/levels` -> `InputLevels`; 11 renamed the project, so every
+  path prefix `bullet/` became `kiseki/`, and renamed `pin/toggle` to
+  `pin/schedule` and `group/alive` to `group/keepalive` (1-byte key
+  collisions created by the new prefix)). Schema hash of version 11:
+  `0x16b2c1b2be62d306` (10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
   `0xe238eadeee54b620`).
   The 1-byte-key uniqueness test had a bug in version 7 (it counted
-  postcard-rpc's standard endpoints as Bullet's) and missed nothing then;
+  postcard-rpc's standard endpoints as Kiseki's) and missed nothing then;
   fixed in 8, where it caught `EnqueueError::NotConfigured` colliding (hence
   the name `DriverUnconfigured`).
 - At `Identify` the host rejects a hash mismatch (`HostError::SchemaMismatch`)
   or version mismatch. Small chips do not store the schema; the host looks up
-  `schema-out/bullet-schema-<hash>.json` (written by `bullet-schema-dump`) for
-  dynamic calls (`bullet-cli call`).
+  `schema-out/kiseki-schema-<hash>.json` (written by `kiseki-schema-dump`) for
+  dynamic calls (`kiseki-cli call`).
 - Capability negotiation is via `Capabilities` in the `Identify` reply.
 
 ## Endpoints (host -> device request, device reply)
 
 | path | request | response |
 |---|---|---|
-| `bullet/identify` | `()` | `DeviceInfo { schema_hash, protocol_version, board_hash, link, caps }` |
-| `bullet/clock` | `()` | `ClockSample { tick }` |
-| `bullet/pin/toggle` | `ScheduleToggle { pin, tick }` | `Result<(), PinError>` |
-| `bullet/sensor/cfg` | `SensorConfig { sensor, interval_ticks }` | `Result<(), SensorError>` |
-| `bullet/motion/start` | `StreamStart { motor, seq, start, end, segment }` | `Result<EnqueueAck, EnqueueError>` |
-| `bullet/motion/enq` | `EnqueueSegment { motor, seq, segment }` | same |
-| `bullet/motion/end` | `EnqueueSegment` | same |
-| `bullet/motion/pos` | `GetPosition { motor }` | `Result<PositionReport, MotorError>` |
-| `bullet/halt` | `Halt` | `HaltAck { tick }` |
-| `bullet/fault/clear` | `ClearFault` | `ClearFaultAck { tick, cleared: Option<Fault> }` |
-| `bullet/group/member` | `GroupJoin { group: GroupRef, motors (bit mask), keepalive_ticks }` | `Result<(), GroupError>` |
-| `bullet/trigger/arm` | `TriggerArm { group: GroupRef, condition: TriggerCondition, alive_ticks }` | `Result<ArmAck { tick }, GroupError>` |
-| `bullet/group/list` | `()` | `GroupList { armings: [Option<GroupRef>; 4] }` |
-| `bullet/group/disarm` | `GroupRef { group, seq }` | `DisarmAck { triggered: Option<Tick>, stopped: Option<(Tick, StopCause)> }` |
-| `bullet/motor/enable` | `MotorEnable { motor, enable }` | `Result<EnableAck { since: Tick, enabled }, EnableError>` |
-| `bullet/driver/info` | `u8` (motor) | `Result<DriverInfo { kind: DriverKind, address }, DriverError>` |
-| `bullet/driver/reg` | `DriverReg { motor, reg, write: Option<u32> }` | `Result<u32, DriverError>` (value read, or value written) |
-| `bullet/driver/configured` | `DriverConfigured { motor, configured }` | `Result<(), DriverError>` |
+| `kiseki/identify` | `()` | `DeviceInfo { schema_hash, protocol_version, board_hash, link, caps }` |
+| `kiseki/clock` | `()` | `ClockSample { tick }` |
+| `kiseki/pin/schedule` | `ScheduleToggle { pin, tick }` | `Result<(), PinError>` |
+| `kiseki/sensor/cfg` | `SensorConfig { sensor, interval_ticks }` | `Result<(), SensorError>` |
+| `kiseki/motion/start` | `StreamStart { motor, seq, start, end, segment }` | `Result<EnqueueAck, EnqueueError>` |
+| `kiseki/motion/enq` | `EnqueueSegment { motor, seq, segment }` | same |
+| `kiseki/motion/end` | `EnqueueSegment` | same |
+| `kiseki/motion/pos` | `GetPosition { motor }` | `Result<PositionReport, MotorError>` |
+| `kiseki/halt` | `Halt` | `HaltAck { tick }` |
+| `kiseki/fault/clear` | `ClearFault` | `ClearFaultAck { tick, cleared: Option<Fault> }` |
+| `kiseki/group/member` | `GroupJoin { group: GroupRef, motors (bit mask), keepalive_ticks }` | `Result<(), GroupError>` |
+| `kiseki/trigger/arm` | `TriggerArm { group: GroupRef, condition: TriggerCondition, alive_ticks }` | `Result<ArmAck { tick }, GroupError>` |
+| `kiseki/group/list` | `()` | `GroupList { armings: [Option<GroupRef>; 4] }` |
+| `kiseki/group/disarm` | `GroupRef { group, seq }` | `DisarmAck { triggered: Option<Tick>, stopped: Option<(Tick, StopCause)> }` |
+| `kiseki/motor/enable` | `MotorEnable { motor, enable }` | `Result<EnableAck { since: Tick, enabled }, EnableError>` |
+| `kiseki/driver/info` | `u8` (motor) | `Result<DriverInfo { kind: DriverKind, address }, DriverError>` |
+| `kiseki/driver/reg` | `DriverReg { motor, reg, write: Option<u32> }` | `Result<u32, DriverError>` (value read, or value written) |
+| `kiseki/driver/configured` | `DriverConfigured { motor, configured }` | `Result<(), DriverError>` |
 
-Topics, device -> host: `bullet/fault` (`Fault`), `bullet/motion/credit`
-(`Credit`), `bullet/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
-`bullet/trigger/fired` (`Triggered { group, tick }`), `bullet/trigger/alive`
-(`GroupRef`), `bullet/group/ended` (`GroupStopped { group, tick, cause }`;
+Topics, device -> host: `kiseki/fault` (`Fault`), `kiseki/motion/credit`
+(`Credit`), `kiseki/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
+`kiseki/trigger/fired` (`Triggered { group, tick }`), `kiseki/trigger/alive`
+(`GroupRef`), `kiseki/group/ended` (`GroupStopped { group, tick, cause }`;
 the path is not `.../stopped` because that collided with `group/join` (since renamed `group/member`) at
 1-byte keys).
 
-Topics, host -> device (no reply): `bullet/group/stop` (`GroupRef`, the
-relayed stop) and `bullet/group/alive` (`GroupRef`, the relayed keepalive).
+Topics, host -> device (no reply): `kiseki/group/stop` (`GroupRef`, the
+relayed stop) and `kiseki/group/keepalive` (`GroupRef`, the relayed keepalive).
 Topics are used so the relay is fire-and-forget; an undecodable topic body
 only counts in `bad_messages`. Semantics: [triggered-stops.md](triggered-stops.md).
 
 `DeviceInfo::board_hash` is the hash of the resolved board definition the
-image was built from (`bullet_board::Board::hash`, 0 for the simulator);
+image was built from (`kiseki_board::Board::hash`, 0 for the simulator);
 `DeviceInfo::link` is the `LinkKind` (`Usb`, `Can`, `Uart`, `Virtual`) the
-image was built for. `bullet-machine` compares both with the printer
+image was built for. `kiseki-machine` compares both with the printer
 config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
-"rebuild ... and flash"); `bullet-cli identify` prints them.
+"rebuild ... and flash"); `kiseki-cli identify` prints them.
 
 `Capabilities::max_steps_per_tick` (protocol 10) is the most microsteps
 one motor may emit in one motion tick; above it the device emits the steps
 and raises a `Late` `StopMotion` fault. STM32 firmware reports 8
-(`bullet_fw_support::step::MAX_STEPS_PER_TICK`, 160 k steps/s at 20 kHz),
+(`kiseki_fw_support::step::MAX_STEPS_PER_TICK`, 160 k steps/s at 20 kHz),
 the simulator 8 (`SIM_MAX_STEPS_PER_TICK`, enforced the same way). The
 host planner stays 0.05 below it and refuses a move that would need more;
 bring-up refuses an axis whose `max-velocity` needs more
 (`MachineError::StepRate`).
 
-`bullet/input/levels` (protocol 10) -> `InputLevels { count, levels }`:
+`kiseki/input/levels` (protocol 10) -> `InputLevels { count, levels }`:
 bit `i` = input `i` reads high now. For checking endstop polarity
-(`bullet-cli ... machine "endstops"`).
+(`kiseki-cli ... machine "endstops"`).
 
 `Capabilities`: `tick_rate_hz`, `motion_tick_ticks`, `max_segment_order`,
 `motors`, `queue_depth`, `pins`, `pin_schedule_depth`, `sensors`,
@@ -140,7 +143,7 @@ bit `i` = input `i` reads high now. For checking endstop polarity
 
 - Every driver starts **released** (ENABLE inactive from the first GPIO
   init); the device never energises one on its own.
-- `bullet/motor/enable` sets the state; repeating a request is a no-op and
+- `kiseki/motor/enable` sets the state; repeating a request is a no-op and
   returns the tick of the last change (`EnableAck::since`).
 - `StartStream` on a released motor: `EnqueueError::MotorDisabled`
   (`DriverUnconfigured` first if the configuration gate applies). The
@@ -156,7 +159,7 @@ bit `i` = input `i` reads high now. For checking endstop polarity
 - `PositionReport::enabled` reports the state.
 - Enable-to-first-step delay is **host-side**: the host starts the first
   segment at least the driver's settle time after `EnableAck::since`
-  (`bullet_host::tmc2209::ENABLE_SETTLE`, 130 ms, from the StealthChop AT#1
+  (`kiseki_host::tmc2209::ENABLE_SETTLE`, 130 ms, from the StealthChop AT#1
   figure; the datasheet states no ENN-to-STEP time; TO BE MEASURED,
   hardware test 26). The device does not enforce it.
 - Host loss releases them after a timeout (protocol 9, below).
@@ -193,7 +196,7 @@ yet confirmed by the user).
   (>= 1 s); the release follows at the timeout. The `KeepaliveLost` fault
   is latched first and stays the latched fault; the `HostLost` fault is
   still published.
-- **Setting**: `bullet/host/timeout` request `Option<HostTimeout>` (`None`
+- **Setting**: `kiseki/host/timeout` request `Option<HostTimeout>` (`None`
   queries, `Some` sets) -> `Result<HostTimeout, HostTimeoutError>`, the
   setting now in force. `HostTimeout::{Off, Millis(u32)}`. Bounds
   (PROPOSED): `HOST_TIMEOUT_MIN_MS` = 1000 (ten times the host's 100 ms
@@ -220,10 +223,10 @@ yet confirmed by the user).
 The device exposes a chip-agnostic register bus per motor; the host decides
 which registers and values ([tmc2209.md](tmc2209.md)).
 
-- `bullet/driver/info` (motor) -> `DriverInfo { kind, address }`;
+- `kiseki/driver/info` (motor) -> `DriverInfo { kind, address }`;
   `NoBus` for a plain STEP/DIR driver. Kinds: `Tmc2209`. From the board
   file (`driver "tmc2209" { uart-bus "TMC" address=N }`).
-- `bullet/driver/reg` reads (`write: None`) or writes one register. The
+- `kiseki/driver/reg` reads (`write: None`) or writes one register. The
   device runs one transaction at a time; a second request while one is in
   progress gets `Busy` at once. The reply to an accepted request comes when
   the bus transaction finishes (milliseconds; inside the host's request
@@ -254,7 +257,7 @@ drivers, `driver/info` = `NoBus`) are **not gated**.
   `motion/start` -> `EnqueueError::DriverUnconfigured`, `group/member` ->
   `GroupError::NotConfigured`. (Enq/end need a started stream; pin and
   sensor requests are not motor commands.)
-- `bullet/driver/configured { configured: true }` ("configuration done") is
+- `kiseki/driver/configured { configured: true }` ("configuration done") is
   accepted only if a register write to that driver succeeded since boot or
   since the flag last changed (`NotWritten` otherwise), and only on a
   released, idle motor (`MotorActive`), with no write in progress (`Busy`).
@@ -304,7 +307,7 @@ in-memory bus splits into its channel ends).
 
 ### Stream framing (USB CDC-ACM, UART, pty) (PROVISIONAL)
 
-`bullet_link::cobs`, no_std. Decided 2026-11-26: the USB link is a standard
+`kiseki_link::cobs`, no_std. Decided 2026-11-26: the USB link is a standard
 CDC-ACM serial interface (plain serial port on every host OS, and the
 1200-baud-open reboot convention, blt-0fv4), so datagrams need framing on the
 byte stream. Each datagram is one frame:
@@ -385,8 +388,8 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
 
 ## Streams (per motor)
 
-- First segment: `bullet/motion/start` with absolute device `start` tick.
-  Middle: `bullet/motion/enq`. Last: `bullet/motion/end`, or `start` with
+- First segment: `kiseki/motion/start` with absolute device `start` tick.
+  Middle: `kiseki/motion/enq`. Last: `kiseki/motion/end`, or `start` with
   `end: true` for a one-segment stream. The stream position is carried by the
   key, not a body byte.
 - Sequence: per-motor wrapping `u8`, must be previous + 1. A gap raises a
@@ -419,7 +422,7 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
   unambiguous) and rejects others at identify (`HostError::QueueDepth`).
 - Every enqueue reply carries `free` and `completed` (wrapping u8, segments
   completed since boot).
-- `bullet/motion/credit` is only a wake-up, not per segment: sent when free
+- `kiseki/motion/credit` is only a wake-up, not per segment: sent when free
   slots grew by >= depth/2 since the last ack/Credit, or when the motor stops
   (end, halt, fault). A failed send is retried on the next poll.
 
@@ -428,7 +431,7 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
 `motion::Streamer` (`run`, `timing`):
 - `window` = shortest run time of depth/2 consecutive segments. The host
   predicts the device stream tick from the clock model and probes
-  `bullet/motion/pos` once it is `slack = window/4` (clamped 5 ms..1 s) past
+  `kiseki/motion/pos` once it is `slack = window/4` (clamped 5 ms..1 s) past
   when the next report was due. Completions are inferred from the probe, so a
   lost Credit costs one probe, not an underrun.
 - Stall: 5 x window (>= 200 ms) without the stream tick advancing, counted
@@ -449,14 +452,14 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
   < Shutdown`.
 - Severity >= `StopMotion`: all motors stop, scheduled toggles discarded,
   first such fault latched; motion and pin requests then return `Faulted`.
-- `bullet/halt`: stop all motion, discard queues and toggles, disarm every
+- `kiseki/halt`: stop all motion, discard queues and toggles, disarm every
   stop group and trigger; a latched fault stays latched so a halt cannot
   mask it. `Halt` stays its own request; it is not "stop group 0" (see
   [triggered-stops.md](triggered-stops.md)).
-- `bullet/group/disarm` of an arming whose motors still move stops them.
+- `kiseki/group/disarm` of an arming whose motors still move stops them.
 - A trigger stop is not a fault: the group's motors stop, their queues are
   discarded, and they take no new stream until the group is disarmed.
-- `bullet/fault/clear`: re-arm, returns the cleared fault.
+- `kiseki/fault/clear`: re-arm, returns the cleared fault.
 - After a halt the host re-anchors: reads position and starts a new stream
   from it (design rule; the start-resets-sequence behaviour supports it, no
   host-side recovery logic exists yet).
@@ -468,7 +471,7 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
 
 ## Measured sizes
 
-Measured averages, not guarantees. `cargo test -p bullet-host --test e2e
+Measured averages, not guarantees. `cargo test -p kiseki-host --test e2e
 wire_size_realistic -- --nocapture` prints them (re-verified 2026-11-25):
 
 | profile | avg bytes | max bytes | avg frames | max frames |
@@ -479,7 +482,7 @@ wire_size_realistic -- --nocapture` prints them (re-verified 2026-11-25):
 
 `PositionReport` is 25..29 bytes (4..5 frames). Stop-group messages, worst
 case incl. the 3-byte header (unit test `group_messages_are_small`):
-`group/stop`, `group/alive`, `trigger/alive` 5 B (one CAN frame);
+`group/stop`, `group/keepalive`, `trigger/alive` 5 B (one CAN frame);
 `trigger/fired` 10 B; `group/ended` 11 B; `group/member` 11 B;
 `trigger/arm` 18 B; `DisarmAck` 16 B. Driver and enable messages (unit
 test `driver_messages_are_small`): `driver/reg` write 11 B, read 6 B, reply
@@ -494,22 +497,22 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 10 | bullet-proto |
-| host-loss timeout | default 5 s, 1 s to 24 h or off (PROPOSED) | bullet-proto `HOST_TIMEOUT_*` |
-| `HOST_ALIVE_INTERVAL` (host) | 250 ms (PROPOSED) | bullet-host |
-| `MIN_LINK_MESSAGE` | 64 B | bullet-proto |
-| `MAX_QUEUE_DEPTH` | 127 | bullet-proto |
-| `SENSOR_BATCH_LEN` | 8 (PROVISIONAL) | bullet-proto |
-| CAN `MAX_MESSAGE` | 255 B | bullet-link::can |
-| `SERIAL_MTU` (host side of stream links) | 4096 B | bullet-link::serial |
-| USB `MAX_MESSAGE` (STM32 firmware receive limit) | 512 B | fw/bullet-fw-stm32 |
-| STM32 device tick | 8 MHz on TIM2 (32-bit, wraps every 536.9 s) | fw/bullet-fw-stm32 |
-| `MAX_SENSORS` | 2 (PROVISIONAL) | bullet-fw-core |
-| `MAX_GROUPS` (stop-group slots per device) | 2 (PROVISIONAL) | bullet-fw-core |
-| TMC2209 bus baud (STM32 firmware) | 115200 (PROPOSED) | fw/bullet-fw-stm32 `driver_bus::BAUD` |
-| `ENABLE_SETTLE` (host) | 130 ms (PROPOSED, to be measured) | bullet-host::tmc2209 |
-| keepalive defaults (host) | 10 ms interval, 50 ms timeout (PROPOSED) | bullet-host::trigger |
-| sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 3 motors (each a simulated TMC2209 at address = motor), 2 inputs, 4 pins, queue 16, 8 pin slots; `SimResources::from_board` takes motors (TMC2209 bus and address), inputs, LEDs and the board hash from a board file instead (up to 8 motors) | bullet-sim |
+| `PROTOCOL_VERSION` | 11 | kiseki-proto |
+| host-loss timeout | default 5 s, 1 s to 24 h or off (PROPOSED) | kiseki-proto `HOST_TIMEOUT_*` |
+| `HOST_ALIVE_INTERVAL` (host) | 250 ms (PROPOSED) | kiseki-host |
+| `MIN_LINK_MESSAGE` | 64 B | kiseki-proto |
+| `MAX_QUEUE_DEPTH` | 127 | kiseki-proto |
+| `SENSOR_BATCH_LEN` | 8 (PROVISIONAL) | kiseki-proto |
+| CAN `MAX_MESSAGE` | 255 B | kiseki-link::can |
+| `SERIAL_MTU` (host side of stream links) | 4096 B | kiseki-link::serial |
+| USB `MAX_MESSAGE` (STM32 firmware receive limit) | 512 B | fw/kiseki-fw-stm32 |
+| STM32 device tick | 8 MHz on TIM2 (32-bit, wraps every 536.9 s) | fw/kiseki-fw-stm32 |
+| `MAX_SENSORS` | 2 (PROVISIONAL) | kiseki-fw-core |
+| `MAX_GROUPS` (stop-group slots per device) | 2 (PROVISIONAL) | kiseki-fw-core |
+| TMC2209 bus baud (STM32 firmware) | 115200 (PROPOSED) | fw/kiseki-fw-stm32 `driver_bus::BAUD` |
+| `ENABLE_SETTLE` (host) | 130 ms (PROPOSED, to be measured) | kiseki-host::tmc2209 |
+| keepalive defaults (host) | 10 ms interval, 50 ms timeout (PROPOSED) | kiseki-host::trigger |
+| sim defaults | 10 MHz tick, 500 ticks/motion tick, 75 ppm drift, start tick 0xC000_0000, 3 motors (each a simulated TMC2209 at address = motor), 2 inputs, 4 pins, queue 16, 8 pin slots; `SimResources::from_board` takes motors (TMC2209 bus and address), inputs, LEDs and the board hash from a board file instead (up to 8 motors) | kiseki-sim |
 
 Evaluator limits are in [motion.md](motion.md).
 

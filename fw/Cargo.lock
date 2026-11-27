@@ -96,81 +96,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bullet-board"
-version = "0.1.0"
-dependencies = [
- "bullet-kdl",
- "kdl",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "bullet-fw-core"
-version = "0.1.0"
-dependencies = [
- "bullet-motion-eval",
- "bullet-proto",
- "serde",
-]
-
-[[package]]
-name = "bullet-fw-stm32"
-version = "0.1.0"
-dependencies = [
- "bullet-board",
- "bullet-fw-core",
- "bullet-fw-support",
- "bullet-link",
- "bullet-proto",
- "cortex-m",
- "cortex-m-rt",
- "defmt 1.2.0",
- "defmt-rtt",
- "embassy-executor",
- "embassy-futures",
- "embassy-stm32",
- "embassy-sync",
- "embassy-time",
- "embassy-usb",
- "embedded-io-async 0.7.0",
-]
-
-[[package]]
-name = "bullet-fw-support"
-version = "0.1.0"
-dependencies = [
- "bullet-board",
-]
-
-[[package]]
-name = "bullet-kdl"
-version = "0.1.0"
-dependencies = [
- "kdl",
-]
-
-[[package]]
-name = "bullet-link"
-version = "0.1.0"
-
-[[package]]
-name = "bullet-motion-eval"
-version = "0.1.0"
-
-[[package]]
-name = "bullet-proto"
-version = "0.1.0"
-dependencies = [
- "postcard",
- "postcard-rpc",
- "postcard-schema",
- "serde",
-]
-
-[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -856,6 +781,81 @@ dependencies = [
  "miette",
  "num-traits",
  "winnow",
+]
+
+[[package]]
+name = "kiseki-board"
+version = "0.1.0"
+dependencies = [
+ "kdl",
+ "kiseki-kdl",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "kiseki-fw-core"
+version = "0.1.0"
+dependencies = [
+ "kiseki-motion-eval",
+ "kiseki-proto",
+ "serde",
+]
+
+[[package]]
+name = "kiseki-fw-stm32"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "defmt 1.2.0",
+ "defmt-rtt",
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-stm32",
+ "embassy-sync",
+ "embassy-time",
+ "embassy-usb",
+ "embedded-io-async 0.7.0",
+ "kiseki-board",
+ "kiseki-fw-core",
+ "kiseki-fw-support",
+ "kiseki-link",
+ "kiseki-proto",
+]
+
+[[package]]
+name = "kiseki-fw-support"
+version = "0.1.0"
+dependencies = [
+ "kiseki-board",
+]
+
+[[package]]
+name = "kiseki-kdl"
+version = "0.1.0"
+dependencies = [
+ "kdl",
+]
+
+[[package]]
+name = "kiseki-link"
+version = "0.1.0"
+
+[[package]]
+name = "kiseki-motion-eval"
+version = "0.1.0"
+
+[[package]]
+name = "kiseki-proto"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "postcard-rpc",
+ "postcard-schema",
+ "serde",
 ]
 
 [[package]]

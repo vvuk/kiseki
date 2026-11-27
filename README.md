@@ -1,6 +1,6 @@
-# Bullet
+# Kiseki
 
-Bullet is a new 3D-printer control stack written in Rust: firmware for the
+Kiseki is a new 3D-printer control stack written in Rust: firmware for the
 printer's microcontroller boards plus a host program on a small Linux machine
 (e.g. a Raspberry Pi). The host does all planning; the boards execute timed
 motion and I/O. The feature baseline is Klipper/Kalico; the design and code
@@ -19,7 +19,7 @@ Early. Not usable for printing yet.
 - First host machine slice, on the simulator only: printer config (KDL),
   bring-up from it, cartesian and CoreXY kinematics, a rest-to-rest move
   planner, homing and a motion-only G-code subset
-  (`cargo run -p bullet-cli -- --config printers/ender3-skr-mini.kdl --sim machine`).
+  (`cargo run -p kiseki-cli -- --config printers/ender3-skr-mini.kdl --sim machine`).
 - Not started: the host daemon, lookahead, heaters/extruders, web and
   touchscreen front ends.
 
@@ -38,29 +38,29 @@ Tests that need a virtual CAN interface skip themselves if `vcan0` is absent.
 The CLI starts a simulated device in-process when no CAN interface is given:
 
 ```sh
-cargo run -p bullet-cli -- identify          # device info and schema check
-cargo run -p bullet-cli -- clock             # estimate the device clock
-cargo run -p bullet-cli -- stream            # stream a demo move and verify position
-cargo run -p bullet-proto --features std --bin bullet-schema-dump   # writes schema-out/
-cargo run -p bullet-cli -- call bullet/motion/pos '{"motor":0}'      # call by name via schema file
-cargo run -p bullet-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl
+cargo run -p kiseki-cli -- identify          # device info and schema check
+cargo run -p kiseki-cli -- clock             # estimate the device clock
+cargo run -p kiseki-cli -- stream            # stream a demo move and verify position
+cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # writes schema-out/
+cargo run -p kiseki-cli -- call kiseki/motion/pos '{"motor":0}'      # call by name via schema file
+cargo run -p kiseki-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl
 ```
 
 Over a (virtual) CAN bus, with the simulator as a separate process:
 
 ```sh
 sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0
-cargo run -p bullet-sim --features socketcan -- --can vcan0 &
-cargo run -p bullet-cli --features socketcan -- --can vcan0 stream
+cargo run -p kiseki-sim --features socketcan -- --can vcan0 &
+cargo run -p kiseki-cli --features socketcan -- --can vcan0 stream
 ```
 
 Over a serial port (a USB CDC-ACM board, see `fw/README.md`), or the simulator
 on a pty:
 
 ```sh
-cargo run -p bullet-sim --features serial -- --pty      # prints the pty path, e.g. /dev/pts/7
-cargo run -p bullet-cli -- --serial /dev/pts/7 identify
-cargo run -p bullet-cli -- --serial /dev/ttyACM0 clock  # a real board
+cargo run -p kiseki-sim --features serial -- --pty      # prints the pty path, e.g. /dev/pts/7
+cargo run -p kiseki-cli -- --serial /dev/pts/7 identify
+cargo run -p kiseki-cli -- --serial /dev/ttyACM0 clock  # a real board
 ```
 
 ## Documentation

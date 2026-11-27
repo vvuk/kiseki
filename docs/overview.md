@@ -1,6 +1,6 @@
 # Overview
 
-What Bullet is, why it exists, how it is split, and the vocabulary used in the
+What Kiseki is, why it exists, how it is split, and the vocabulary used in the
 other docs. Decisions are indexed in [decisions.md](decisions.md).
 
 ## What
@@ -70,7 +70,7 @@ they run the same integer arithmetic. Details: [motion.md](motion.md),
 - **Host time**: the host owns time. It keeps a clock model per device
   (offset + rate, least squares over `GetClock` exchanges) and converts host
   time to each device's ticks. A clock model is required for every device.
-  Code: `crates/bullet-host/src/clock.rs`.
+  Code: `crates/kiseki-host/src/clock.rs`.
 - **Host-internal** (DESIGN): command time (sequential, Python may run) and
   print time (Rust-only dedicated threads), split at the planner.
 
@@ -80,15 +80,15 @@ Cross-device sync target: 25 us, a placeholder, not measured.
 
 | term | meaning |
 |---|---|
-| device | one microcontroller running Bullet firmware, reached over one link |
-| link | point-to-point transport carrying reliable ordered datagrams (`bullet_link::Link`) |
+| device | one microcontroller running Kiseki firmware, reached over one link |
+| link | point-to-point transport carrying reliable ordered datagrams (`kiseki_link::Link`) |
 | tick / device tick | one count of the device's free-running counter (`Capabilities::tick_rate_hz`) |
 | motion tick | the evaluator sample period, `Capabilities::motion_tick_ticks` device ticks |
 | segment | one polynomial piece of one motor's trajectory, `WireSegment` |
 | stream | a run of segments on one motor from a start segment to an end segment |
 | credit | free slots in a motor's device queue; the host never sends more |
 | mirror | host copy of a motor's evaluator state, bit-exact with the device |
-| fault | typed device error (`bullet_proto::Fault`); `StopMotion` and above latch |
+| fault | typed device error (`kiseki_proto::Fault`); `StopMotion` and above latch |
 | halt | stop motion now, discard queues; does not clear a fault |
 | clear-fault | re-arm a faulted device |
 | schema hash | FNV-1a-64 identifying the exact protocol schema (`SCHEMA_HASH`) |

@@ -16,7 +16,7 @@
 - Python is required on the host; a Python-free build exists for core
   testing.
 
-Reason: Klipper extensions reach into internals; Bullet extensions get a
+Reason: Klipper extensions reach into internals; Kiseki extensions get a
 declared API instead.
 
 ## API layers

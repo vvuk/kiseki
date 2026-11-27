@@ -1,0 +1,732 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+extern crate std;
+use super::*;
+use kiseki_motion_eval::ONE;
+
+const BUF: usize = 255;
+const P1: i128 = ONE as i128;
+use std::vec::Vec;
+
+#[derive(Default, Debug)]
+struct Mock {
+    now: Tick,
+    toggles: Vec<(u8, Tick)>,
+    steps: [i64; 2],
+}
+
+impl Clock for Mock {
+    fn now(&self) -> Tick {
+        self.now
+    }
+}
+impl Pins for Mock {
+    fn pin_count(&self) -> u8 {
+        4
+    }
+    fn toggle(&mut self, pin: u8) {
+        self.toggles.push((pin, self.now));
+    }
+}
+impl StepOutput for Mock {
+    fn step(&mut self, motor: u8, steps: i32) {
+        self.steps[usize::from(motor)] += i64::from(steps);
+    }
+}
+impl Sensors for Mock {
+    fn sensor_count(&self) -> u8 {
+        1
+    }
+    fn read(&mut self, _s: u8) -> u16 {
+        self.now as u16
+    }
+}
+
+struct Out(Vec<Vec<u8>>, [u8; BUF]);
+impl Default for Out {
+    fn default() -> Self {
+        Self(Vec::new(), [0; BUF])
+    }
+}
+impl Outbox for Out {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        Ok(&mut self.1)
+    }
+    fn commit(&mut self, len: usize) {
+        self.0.push(self.1[..len].to_vec());
+    }
+}
+
+impl Out {
+    /// All enqueue-family responses, in order.
+    fn acks(&mut self) -> Vec<EnqueueResult> {
+        let keys = [
+            Enqueue::RESP_KEY,
+            EnqueueEnd::RESP_KEY,
+            StartStream::RESP_KEY,
+        ];
+        let mut r = Vec::new();
+        self.0.retain(|m| {
+            let (h, b) = split(m).unwrap();
+            if keys.iter().any(|k| key_matches(&h.key, *k)) {
+                r.push(decode::<EnqueueResult>(b).unwrap());
+                false
+            } else {
+                true
+            }
+        });
+        r
+    }
+
+    fn take<T: for<'a> serde::Deserialize<'a>>(&mut self, key: Key) -> Vec<T> {
+        let mut r = Vec::new();
+        self.0.retain(|m| {
+            let (h, b) = split(m).unwrap();
+            if key_matches(&h.key, key) {
+                r.push(decode::<T>(b).unwrap());
+                false
+            } else {
+                true
+            }
+        });
+        r
+    }
+}
+
+type Dev = Device<Mock, 2, 4, 4>;
+
+/// A device with every motor enabled (streams need an enabled driver).
+fn dev() -> Dev {
+    let mut d: Dev = Device::new(
+        Mock::default(),
+        Config {
+            board_hash: 0,
+            link: LinkKind::Virtual,
+            tick_rate_hz: 1_000_000,
+            motion_tick_ticks: 10,
+            max_segment_order: 3,
+            max_message: BUF as u16,
+            max_steps_per_tick: 8,
+        },
+    );
+    for motor in 0..2 {
+        d.motor_enable(MotorEnable {
+            motor,
+            enable: true,
+        })
+        .unwrap();
+    }
+    d
+}
+
+fn req<T: Serialize>(d: &mut Dev, out: &mut Out, key: Key, body: &T) {
+    let mut buf = [0u8; BUF];
+    let n = encode(&mut buf, key, 1, body).unwrap();
+    d.handle(&buf[..n], out);
+}
+
+/// Test-side stream position of a segment (selects the endpoint).
+#[derive(Clone, Copy, Debug)]
+enum StreamMark {
+    Mid,
+    End,
+    Start(Tick),
+    StartEnd(Tick),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Seg {
+    motor: u8,
+    seq: u8,
+    mark: StreamMark,
+    segment: WireSegment,
+}
+
+/// A constant-velocity segment; `d1` in internal (Q.55) units.
+fn seg(seq: u8, mark: StreamMark, duration: u32, d1: i64) -> Seg {
+    let w = kiseki_motion_eval::Segment::from_internal(duration, d1, 0, 0);
+    Seg {
+        motor: 0,
+        seq,
+        mark,
+        segment: WireSegment {
+            duration,
+            d1: w.d1,
+            d2: 0,
+            d3: 0,
+        },
+    }
+}
+
+/// Send a segment on the endpoint its mark selects (responses are
+/// collected, in order, by `Out::acks`).
+fn enq(d: &mut Dev, out: &mut Out, s: &Seg) {
+    let body = EnqueueSegment {
+        motor: s.motor,
+        seq: s.seq,
+        segment: s.segment,
+    };
+    let start = |start, end| StreamStart {
+        motor: s.motor,
+        seq: s.seq,
+        start,
+        end,
+        segment: s.segment,
+    };
+    match s.mark {
+        StreamMark::Mid => req(d, out, Enqueue::REQ_KEY, &body),
+        StreamMark::End => req(d, out, EnqueueEnd::REQ_KEY, &body),
+        StreamMark::Start(t) => req(d, out, StartStream::REQ_KEY, &start(t, false)),
+        StreamMark::StartEnd(t) => req(d, out, StartStream::REQ_KEY, &start(t, true)),
+    }
+}
+
+fn advance(d: &mut Dev, out: &mut Out, to: Tick) {
+    while d.hal().now != to {
+        d.hal_mut().now = d.hal().now.wrapping_add(1);
+        d.poll(out);
+    }
+}
+
+#[test]
+fn identify_and_clock() {
+    let mut d = dev();
+    let mut o = Out::default();
+    d.hal_mut().now = 1234;
+    req(&mut d, &mut o, Identify::REQ_KEY, &());
+    req(&mut d, &mut o, GetClock::REQ_KEY, &());
+    let info: Vec<DeviceInfo> = o.take(Identify::RESP_KEY);
+    assert_eq!(info[0].schema_hash, SCHEMA_HASH);
+    assert_eq!(info[0].caps.queue_depth, 4);
+    assert_eq!(info[0].caps.motors, 2);
+    let c: Vec<ClockSample> = o.take(GetClock::RESP_KEY);
+    assert_eq!(c[0].tick, 1234);
+}
+
+#[test]
+fn unknown_and_garbage() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(&mut d, &mut o, FaultTopic::TOPIC_KEY, &());
+    let e: Vec<WireError> = o.take(ERROR_KEY);
+    assert_eq!(e, [WireError::UnknownKey]);
+    d.handle(&[], &mut o);
+    d.handle(&[0xff, 0xff], &mut o);
+    // Truncated body for Enqueue
+    let mut buf = [0u8; 8];
+    let n = encode(&mut buf, StartStream::REQ_KEY, 0, &0u8).unwrap();
+    d.handle(&buf[..n], &mut o);
+    let e: Vec<WireError> = o.take(ERROR_KEY);
+    assert_eq!(e, [WireError::DeserFailed]);
+    assert!(d.counters().bad_messages >= 3);
+}
+
+#[test]
+fn pin_toggle_scheduled() {
+    let mut d = dev();
+    let mut o = Out::default();
+    d.hal_mut().now = 100;
+    req(
+        &mut d,
+        &mut o,
+        ScheduleToggleEp::REQ_KEY,
+        &ScheduleToggle { pin: 2, tick: 150 },
+    );
+    req(
+        &mut d,
+        &mut o,
+        ScheduleToggleEp::REQ_KEY,
+        &ScheduleToggle { pin: 9, tick: 150 },
+    );
+    req(
+        &mut d,
+        &mut o,
+        ScheduleToggleEp::REQ_KEY,
+        &ScheduleToggle { pin: 1, tick: 50 },
+    );
+    let r: Vec<ToggleResult> = o.take(ScheduleToggleEp::RESP_KEY);
+    assert_eq!(r, [Ok(()), Err(PinError::NoSuchPin), Err(PinError::InPast)]);
+    advance(&mut d, &mut o, 149);
+    assert!(d.hal().toggles.is_empty());
+    advance(&mut d, &mut o, 150);
+    assert_eq!(d.hal().toggles, [(2, 150)]);
+}
+
+#[test]
+fn pin_schedule_full() {
+    let mut d = dev();
+    let mut o = Out::default();
+    for _ in 0..5 {
+        req(
+            &mut d,
+            &mut o,
+            ScheduleToggleEp::REQ_KEY,
+            &ScheduleToggle { pin: 0, tick: 10 },
+        );
+    }
+    let r: Vec<ToggleResult> = o.take(ScheduleToggleEp::RESP_KEY);
+    assert_eq!(r[4], Err(PinError::ScheduleFull));
+}
+
+#[test]
+fn motion_runs_and_credit() {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(100), 10, ONE / 2));
+    enq(&mut d, &mut o, &seg(1, StreamMark::End, 10, 0));
+    let acks: Vec<EnqueueResult> = o.acks();
+    assert_eq!(
+        acks[0],
+        Ok(EnqueueAck {
+            free: 3,
+            completed: 0
+        })
+    );
+    assert_eq!(
+        acks[1],
+        Ok(EnqueueAck {
+            free: 2,
+            completed: 0
+        })
+    );
+    advance(&mut d, &mut o, 100 + 20 * 10);
+    assert_eq!(d.hal().steps[0], 5);
+    assert!(d.fault().is_none());
+    let credits: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    assert_eq!(credits.last().unwrap().completed, 2);
+    assert_eq!(credits.last().unwrap().free, 4);
+    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
+    let p: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    let p = p[0].unwrap();
+    assert_eq!(p.position, 5 * P1);
+    assert_eq!(p.stream_ticks, 20);
+    assert_eq!(p.last_completed_seq, Some(1));
+    assert!(!p.moving);
+}
+
+#[test]
+fn queue_full_and_bad_start() {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::Mid, 10, 0));
+    for s in 0..5 {
+        let mark = if s == 0 {
+            StreamMark::Start(10)
+        } else {
+            StreamMark::Mid
+        };
+        enq(&mut d, &mut o, &seg(s, mark, 10, 0));
+    }
+    enq(&mut d, &mut o, &seg(4, StreamMark::Start(10), 10, 0));
+    let r: Vec<EnqueueResult> = o.acks();
+    assert_eq!(r[0], Err(EnqueueError::BadStart));
+    assert!(r[1..5].iter().all(Result::is_ok));
+    assert_eq!(r[5], Err(EnqueueError::QueueFull));
+    assert_eq!(r[6], Err(EnqueueError::BadStart));
+    assert!(d.fault().is_none());
+}
+
+#[test]
+fn underrun_faults_and_stops() {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, ONE));
+    let _ = o.acks();
+    advance(&mut d, &mut o, 10 + 5 * 10);
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].code, FaultCode::QueueUnderrun);
+    assert_eq!(f[0].severity, Severity::StopMotion);
+    assert_eq!(f[0].source, FaultSource::Motor(0));
+    assert!(d.fault().is_some());
+    enq(&mut d, &mut o, &seg(1, StreamMark::Mid, 5, ONE));
+    let r: Vec<EnqueueResult> = o.acks();
+    assert_eq!(r[0], Err(EnqueueError::Faulted));
+    // Halt stops but does not clear the fault.
+    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    assert!(d.fault().is_some());
+    let now = d.hal().now;
+    enq(
+        &mut d,
+        &mut o,
+        &seg(77, StreamMark::StartEnd(now + 5), 5, 0),
+    );
+    let r: Vec<EnqueueResult> = o.acks();
+    assert_eq!(r[0], Err(EnqueueError::Faulted));
+    // ClearFault re-arms and reports what was cleared.
+    req(&mut d, &mut o, ClearFaultEp::REQ_KEY, &ClearFault);
+    let c: Vec<ClearFaultAck> = o.take(ClearFaultEp::RESP_KEY);
+    assert_eq!(c[0].cleared.map(|f| f.code), Some(FaultCode::QueueUnderrun));
+    assert!(d.fault().is_none());
+    req(&mut d, &mut o, ClearFaultEp::REQ_KEY, &ClearFault);
+    let c: Vec<ClearFaultAck> = o.take(ClearFaultEp::RESP_KEY);
+    assert_eq!(c[0].cleared, None);
+    // After a fault any seq is accepted with a fresh start.
+    enq(
+        &mut d,
+        &mut o,
+        &seg(77, StreamMark::StartEnd(now + 5), 5, 0),
+    );
+    let r: Vec<EnqueueResult> = o.acks();
+    assert!(r[0].is_ok());
+}
+
+#[test]
+fn sequence_gap_faults() {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, 0));
+    enq(&mut d, &mut o, &seg(2, StreamMark::Mid, 5, 0));
+    let r: Vec<EnqueueResult> = o.acks();
+    assert_eq!(
+        r[1],
+        Err(EnqueueError::SequenceGap {
+            expected: 1,
+            got: 2
+        })
+    );
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    assert_eq!(f[0].code, FaultCode::SequenceGap);
+    assert_eq!(f[0].detail, (1 << 16) | 2);
+    // queue discarded
+    advance(&mut d, &mut o, 200);
+    assert_eq!(d.hal().steps[0], 0);
+}
+
+#[test]
+fn halt_discards_queue_keeps_position() {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(0), 100, ONE));
+    advance(&mut d, &mut o, 95);
+    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    advance(&mut d, &mut o, 500);
+    assert_eq!(d.hal().steps[0], 10);
+    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
+    let p: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    assert_eq!(p[0].unwrap().position, 10 * P1);
+    assert!(o.take::<Fault>(FaultTopic::TOPIC_KEY).is_empty());
+    assert!(d.fault().is_none());
+}
+
+#[test]
+fn bad_segments_rejected() {
+    let mut d = dev();
+    let mut o = Out::default();
+    let mut s = seg(0, StreamMark::Start(10), 0, 0);
+    enq(&mut d, &mut o, &s);
+    s.segment = WireSegment {
+        duration: 10,
+        d1: i64::MAX,
+        d2: 0,
+        d3: 0,
+    };
+    enq(&mut d, &mut o, &s);
+    s.motor = 7;
+    enq(&mut d, &mut o, &s);
+    d.hal_mut().now = 100;
+    let s2 = seg(0, StreamMark::Start(50), 10, 0);
+    enq(&mut d, &mut o, &s2);
+    let r: Vec<EnqueueResult> = o.acks();
+    assert_eq!(
+        r,
+        [
+            Err(EnqueueError::BadSegment),
+            Err(EnqueueError::BadSegment),
+            Err(EnqueueError::NoSuchMotor),
+            Err(EnqueueError::StartInPast)
+        ]
+    );
+}
+
+#[test]
+fn sensor_batches() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(
+        &mut d,
+        &mut o,
+        ConfigureSensor::REQ_KEY,
+        &SensorConfig {
+            sensor: 0,
+            interval_ticks: 10,
+        },
+    );
+    req(
+        &mut d,
+        &mut o,
+        ConfigureSensor::REQ_KEY,
+        &SensorConfig {
+            sensor: 1,
+            interval_ticks: 10,
+        },
+    );
+    let r: Vec<SensorResult> = o.take(ConfigureSensor::RESP_KEY);
+    assert_eq!(r, [Ok(()), Err(SensorError::NoSuchSensor)]);
+    advance(&mut d, &mut o, 200);
+    let b: Vec<SensorBatch> = o.take(SensorTopic::TOPIC_KEY);
+    assert_eq!(b.len(), 2);
+    assert_eq!(b[0].first_tick, 0);
+    assert_eq!(b[0].samples[1], 10);
+    assert_eq!(b[1].first_tick, 80);
+}
+
+#[test]
+fn tick_wraparound() {
+    let mut d = dev();
+    let mut o = Out::default();
+    d.hal_mut().now = u32::MAX - 50;
+    enq(
+        &mut d,
+        &mut o,
+        &seg(0, StreamMark::Start(u32::MAX - 20), 10, ONE),
+    );
+    enq(&mut d, &mut o, &seg(1, StreamMark::End, 1, 0));
+    advance(&mut d, &mut o, 200);
+    assert_eq!(d.hal().steps[0], 10);
+    assert!(d.fault().is_none());
+}
+
+#[test]
+fn unterminated_stream_at_rest_is_underrun() {
+    // Before the End flag existed, running dry at rest was a clean stop.
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, 0));
+    advance(&mut d, &mut o, 100);
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].code, FaultCode::QueueUnderrun);
+    assert!(d.fault().is_some());
+}
+
+#[test]
+fn end_flag_is_clean_stop_and_closes_stream() {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, ONE));
+    // End segment that would still be moving: rejected.
+    enq(&mut d, &mut o, &seg(1, StreamMark::End, 5, ONE));
+    enq(&mut d, &mut o, &seg(1, StreamMark::End, 5, 0));
+    // Stream closed: neither Mid nor a new Start until it finishes.
+    enq(&mut d, &mut o, &seg(2, StreamMark::Mid, 5, 0));
+    enq(&mut d, &mut o, &seg(2, StreamMark::Start(500), 5, 0));
+    let r: Vec<EnqueueResult> = o.acks();
+    assert!(r[0].is_ok());
+    assert_eq!(r[1], Err(EnqueueError::EndNotAtRest));
+    assert!(r[2].is_ok());
+    assert_eq!(r[3], Err(EnqueueError::BadStart));
+    assert_eq!(r[4], Err(EnqueueError::BadStart));
+    advance(&mut d, &mut o, 200);
+    assert!(o.take::<Fault>(FaultTopic::TOPIC_KEY).is_empty());
+    assert!(d.fault().is_none());
+    assert_eq!(d.hal().steps[0], 5);
+    // The next stream needs a start tick again, and continues the seq.
+    enq(&mut d, &mut o, &seg(2, StreamMark::End, 5, 0));
+    enq(&mut d, &mut o, &seg(2, StreamMark::StartEnd(300), 5, 0));
+    let r: Vec<EnqueueResult> = o.acks();
+    assert_eq!(r[0], Err(EnqueueError::BadStart));
+    assert!(r[1].is_ok());
+    advance(&mut d, &mut o, 400);
+    assert!(d.fault().is_none());
+}
+
+#[test]
+fn credit_is_not_per_segment() {
+    // Depth 4: host fills the queue, then the device wakes it once two slots
+    // came free, and once when the stream ends.
+    let mut d = dev();
+    let mut o = Out::default();
+    for s in 0..4u8 {
+        let mark = match s {
+            0 => StreamMark::Start(10),
+            _ => StreamMark::Mid,
+        };
+        enq(&mut d, &mut o, &seg(s, mark, 5, 0));
+    }
+    let acks: Vec<EnqueueResult> = o.acks();
+    assert_eq!(acks[3].unwrap().free, 0);
+    advance(&mut d, &mut o, 10 + 5 * 10 - 1); // first segment done
+    assert!(o.take::<Credit>(CreditTopic::TOPIC_KEY).is_empty());
+    advance(&mut d, &mut o, 10 + 2 * 5 * 10 - 1); // second done: 2 free
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    assert_eq!(c.len(), 1);
+    assert_eq!((c[0].free, c[0].completed), (2, 2));
+    enq(&mut d, &mut o, &seg(4, StreamMark::End, 5, 0));
+    advance(&mut d, &mut o, 10 + 5 * 5 * 10);
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    // Freed 4 slots since the ack (free=1): one wake-up at 3 free, one at
+    // the stream end.
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert_eq!((c[1].free, c[1].completed), (4, 5));
+    assert!(d.fault().is_none());
+}
+
+#[test]
+fn identify_reports_link_limit() {
+    let mut d = Dev::new(
+        Mock::default(),
+        Config {
+            board_hash: 0,
+            link: LinkKind::Virtual,
+            tick_rate_hz: 1,
+            motion_tick_ticks: 1,
+            max_segment_order: 3,
+            max_message: 1024,
+            max_steps_per_tick: 8,
+        },
+    );
+    let mut o = Out::default();
+    req(&mut d, &mut o, Identify::REQ_KEY, &());
+    let info: Vec<DeviceInfo> = o.take(Identify::RESP_KEY);
+    assert_eq!(info[0].caps.max_message, 1024);
+}
+
+#[test]
+fn start_resets_sequence_after_clean_stop() {
+    let mut d = dev();
+    let mut o = Out::default();
+    // Two consecutive one-segment streams, both numbered from 0.
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(10), 5, 0));
+    advance(&mut d, &mut o, 100);
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(110), 5, 0));
+    advance(&mut d, &mut o, 200);
+    // Continuing the numbering is just as valid.
+    enq(&mut d, &mut o, &seg(1, StreamMark::Start(210), 5, 0));
+    enq(&mut d, &mut o, &seg(2, StreamMark::End, 5, 0));
+    advance(&mut d, &mut o, 400);
+    // After halt, a start with an arbitrary seq is accepted too.
+    enq(&mut d, &mut o, &seg(9, StreamMark::Start(410), 50, 0));
+    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(500), 5, 0));
+    // Mid-stream the sequence is still enforced.
+    enq(&mut d, &mut o, &seg(1, StreamMark::Start(600), 5, 0));
+    // A busy-motor start with a wrong seq is rejected the same way, no fault.
+    enq(&mut d, &mut o, &seg(42, StreamMark::StartEnd(600), 5, 0));
+    enq(&mut d, &mut o, &seg(7, StreamMark::End, 5, 0));
+    let r = o.acks();
+    assert!(r[..6].iter().all(Result::is_ok), "{r:?}");
+    assert_eq!(r[6], Err(EnqueueError::BadStart)); // motor still busy
+    assert_eq!(r[7], Err(EnqueueError::BadStart));
+    // The only fault is the mid-stream gap below.
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_KEY);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].code, FaultCode::SequenceGap);
+    assert_eq!(
+        r[8],
+        Err(EnqueueError::SequenceGap {
+            expected: 1,
+            got: 7
+        })
+    );
+}
+
+#[test]
+fn end_segment_within_tolerance_is_accepted() {
+    use kiseki_motion_eval::{END_D1_TOLERANCE, FRAC_BITS, d1_frac_bits};
+    let mut d = dev();
+    let mut o = Out::default();
+    // Residual next delta of exactly the tolerance, and one wire unit above.
+    // seg() takes internal units; one wire quantum for 4 ticks:
+    let quantum = 1i64 << (FRAC_BITS - d1_frac_bits(4));
+    let tol = END_D1_TOLERANCE;
+    enq(
+        &mut d,
+        &mut o,
+        &seg(0, StreamMark::StartEnd(10), 4, tol + quantum),
+    );
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(10), 4, tol));
+    let r = o.acks();
+    assert_eq!(r[0], Err(EnqueueError::EndNotAtRest));
+    assert!(r[1].is_ok());
+    advance(&mut d, &mut o, 100);
+    assert!(d.fault().is_none());
+    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
+    let p: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    let p = p[0].unwrap();
+    assert!(!p.moving);
+    // Position after the 4 samples is kept; the residual velocity is dropped.
+    assert_eq!(p.position, 4 * i128::from(END_D1_TOLERANCE));
+    advance(&mut d, &mut o, 1000);
+    req(&mut d, &mut o, Position::REQ_KEY, &GetPosition { motor: 0 });
+    let p2: Vec<PositionResult> = o.take(Position::RESP_KEY);
+    assert_eq!(p2[0].unwrap().position, p.position);
+}
+
+/// Outbox that refuses everything.
+struct FullOut;
+impl Outbox for FullOut {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        Err(OutboxFull)
+    }
+    fn commit(&mut self, _len: usize) {}
+}
+
+#[test]
+fn credit_retried_when_outbox_full() {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(10), 5, 0));
+    let _ = o.acks();
+    // Stream ends while the outbox is full: the stream-end Credit is kept.
+    while d.hal().now != 100 {
+        d.hal_mut().now += 1;
+        d.poll(&mut FullOut);
+    }
+    assert!(d.counters().tx_dropped > 0);
+    d.poll(&mut o);
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    assert_eq!(c.len(), 1);
+    assert_eq!((c[0].free, c[0].completed), (4, 1));
+    d.poll(&mut o);
+    assert!(o.take::<Credit>(CreditTopic::TOPIC_KEY).is_empty());
+}
+
+#[test]
+fn halt_on_idle_motors_sends_no_credit() {
+    let mut d = dev();
+    let mut o = Out::default();
+    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    d.poll(&mut o);
+    assert!(o.take::<Credit>(CreditTopic::TOPIC_KEY).is_empty());
+    // A halt that stops a moving motor does report it (once).
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 50, 0));
+    advance(&mut d, &mut o, 20);
+    req(&mut d, &mut o, HaltEp::REQ_KEY, &Halt);
+    d.poll(&mut o);
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_KEY);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].motor, 0);
+}
+
+#[test]
+fn trailing_bytes_rejected() {
+    let mut d = dev();
+    let mut o = Out::default();
+    let mut buf = [0u8; BUF];
+    let n = encode(&mut buf, Position::REQ_KEY, 1, &GetPosition { motor: 0 }).unwrap();
+    buf[n] = 0;
+    d.handle(&buf[..=n], &mut o);
+    let e: Vec<WireError> = o.take(ERROR_KEY);
+    assert_eq!(e, [WireError::DeserFailed]);
+}
+
+/// RAM budget report (run with `--nocapture`). Sizes are for the host
+/// target; Cortex-M0 has the same i64 alignment (8) so they are close.
+#[test]
+fn size_report() {
+    use core::mem::size_of;
+    let q = size_of::<Option<Queued>>();
+    let motor = size_of::<Motor<8>>();
+    let dev = size_of::<Device<Mock, 3, 8, 4>>() - size_of::<Mock>();
+    std::println!(
+        "fw-core sizes: queue slot {q} B, Motor<Q=8> {motor} B (base {} B + {q} B/slot), Device<3 motors,Q=8,P=4> {dev} B (excl. HAL), Evaluator {} B, Fault {} B",
+        size_of::<Motor<0>>(),
+        size_of::<Evaluator>(),
+        size_of::<Fault>()
+    );
+    assert_eq!(size_of::<Motor<16>>() - size_of::<Motor<8>>(), 8 * q);
+    assert!(dev < 2048, "Device grew past 2 KiB: {dev}");
+}

@@ -1,0 +1,43 @@
+[package]
+name = "kiseki-fw-stm32"
+description = "Kiseki device firmware for STM32 boards (Embassy)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# Exactly one chip feature. It must match the board file's `mcu` (checked by
+# build.rs); Cargo cannot derive features from the board file.
+default = ["stm32g0b1re"]
+stm32g0b1re = ["embassy-stm32/stm32g0b1re"]
+# The 256 KiB G0B1 can run its flash as one or two banks (DUAL_BANK option
+# byte); embassy-stm32 needs the choice. It only affects the flash driver,
+# which is unused; the address range is the same either way.
+stm32g0b1rc = ["embassy-stm32/stm32g0b1rc", "embassy-stm32/single-bank"]
+
+# Hardware test only (docs/hardware-test-queue.md): panic in the motion
+# tick 0.1 s after a driver is enabled, to check the panic safe state.
+panic-test = []
+
+[dependencies]
+embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "time-driver-tim3", "unstable-pac"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-1_000_000"] }
+embedded-io-async = "0.7.0"
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = { version = "0.7.5", features = ["set-vtor", "set-sp"] }
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
+embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"] }
+embassy-sync = "0.8.0"
+embassy-futures = "0.1.2"
+kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
+kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
+kiseki-link = { path = "../../crates/kiseki-link", default-features = false }
+kiseki-fw-support = { path = "../kiseki-fw-support" }
+
+[build-dependencies]
+kiseki-board = { path = "../../crates/kiseki-board" }
+kiseki-fw-support = { path = "../kiseki-fw-support", features = ["build"] }

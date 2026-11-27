@@ -1,0 +1,994 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `kiseki-cli` — talk to a Kiseki device.
+//!
+//! ```text
+//! kiseki-cli [--serial PATH | --can IFNAME] [--schema-dir DIR] <command>
+//!   identify                 identify + schema check
+//!   clock                    estimate clock offset/rate
+//!   stream                   stream a demo move on motor 0 and verify position
+//!                            (enables motor 0 first)
+//!   move <motor> <usteps> <s> [--poll-driver M]  enable the motor, wait the
+//!                            settle time, move <usteps> microsteps in <s>
+//!                            seconds (trapezoid); with --poll-driver, read
+//!                            driver M's status back to back during the move
+//!   motor enable|disable <motor>   energise / release a motor's driver
+//!                            (the device releases every driver once it hears
+//!                            nothing from a host for its host-loss timeout,
+//!                            default 5 s: after the CLI exits, unless
+//!                            `host-timeout off` was set first)
+//!   host-timeout [off|<seconds>]   query or set the device's host-loss
+//!                            timeout (1 s to 86400 s, or off = never release;
+//!                            RAM only, a device reset restores 5 s)
+//!   driver info <motor>      driver kind and bus address
+//!   driver read <motor> <reg>        read a register (name or number)
+//!   driver write <motor> <reg> <val> write a register, checked by IFCNT
+//!   driver status <motor>    GSTAT and DRV_STATUS decoded; a driver reset
+//!                            marks the motor unconfigured
+//!   driver unconfigure <motor>   mark unconfigured (releases the motor)
+//!   driver setup <motor> --current A [--hold F] [--microsteps N]
+//!         [--spreadcycle] [--no-interpolate] [--sense-ohm R | --board FILE]
+//!                            configure a TMC2209 from physical units, verify
+//!                            and mark it configured (required before enable;
+//!                            the motor must be released) (sense resistor from the board file's
+//!                            stepper in motor order, default the SKR Mini E3 V3.0)
+//!   halt                     stop all motion (a latched fault stays latched)
+//!   clear-fault              clear the latched fault and re-arm the device
+//!   call <path> <json>       call an endpoint by name using the schema file
+//!   board check <file>       load a board definition file and print a summary
+//!   home-sim [ms-delay]      triggered stop on two simulated devices (motors on
+//!                            one, endstop on the other, host-relayed stop), with
+//!                            the given link delay in ms (default 1)
+//!   home --sensor-serial PATH | --sensor-can IFNAME   --motor-serial PATH
+//!         --motors 0[,1..] --distance USTEPS --speed USTEPS_PER_S
+//!         [--input N] [--level high|low] [--accel USTEPS_PER_S2]
+//!         [--keepalive-ms T] [--rt-priority P]
+//!                            triggered move on real devices: the motors on the
+//!                            motor device move up to USTEPS (sign = direction)
+//!                            until input N on the sensor device reaches the
+//!                            level; the host relays the stop. Same path for
+//!                            both = trigger local to one device.
+//!   sync-toggle --a-serial PATH | --a-can IFNAME  --b-serial PATH | --b-can IFNAME
+//!         --pin-a N --pin-b M [--count K] [--period-ms T]
+//!                            toggle pin N on device A and pin M on device B at
+//!                            the same host instant (each device's clock model),
+//!                            K times, T ms apart: the edge offset on a logic
+//!                            analyser is the cross-device clock error, incl.
+//!                            link-delay asymmetry (hardware-test-queue #34)
+//! ```
+//!
+//! Whole printer from a printer config (see `machine_cmd.rs`):
+//!
+//! ```text
+//! kiseki-cli --config FILE [--boards DIR] config
+//! kiseki-cli --config FILE [--sim [--pty] [--sim-start X,Y,Z]] machine [CMD; CMD; ...]
+//! kiseki-cli --config FILE [--sim [--pty]] gcode FILE|-
+//! ```
+//! Without `--serial` or `--can`, a simulated device is started in-process on
+//! the in-memory CAN bus. `--serial` opens a USB CDC-ACM device (e.g.
+//! `/dev/ttyACM0`) or the pty printed by `kiseki-sim --pty`. `--can` needs the
+//! `socketcan` feature and a running `kiseki-sim --can IFNAME` (or a real
+//! device).
+#![forbid(unsafe_code)]
+
+mod machine_cmd;
+
+use kiseki_host::Client;
+use kiseki_host::clock::ClockModel;
+use kiseki_host::motion::{Streamer, segment_from_poly};
+use kiseki_link::BlockingLink;
+use kiseki_proto::*;
+use std::time::{Duration, Instant};
+
+type Res = Result<(), Box<dyn std::error::Error>>;
+
+fn run<L: BlockingLink>(c: &mut Client<L>, cmd: &[String], schema_dir: &str) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    let info = c.identify()?;
+    let caps = info.caps;
+    match cmd.first().map(String::as_str) {
+        Some("identify") | None => {
+            println!("{info:#?}");
+            println!(
+                "schema hash {:016x}, board hash {:016x}, link {:?}, max message {} (client uses {})",
+                info.schema_hash,
+                info.board_hash,
+                info.link,
+                caps.max_message,
+                c.max_message()
+            );
+        }
+        Some("clock") => {
+            let mut m = ClockModel::new(caps.tick_rate_hz);
+            for _ in 0..50 {
+                let t0 = Instant::now();
+                let s = c.request::<GetClock>(&())?;
+                m.add(t0, s.tick, Instant::now());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!(
+                "rate {:.1} Hz ({:+.2} ppm), max residual {:.0} ticks",
+                m.rate,
+                m.ppm(),
+                m.max_residual()
+            );
+        }
+        Some("stream") => {
+            let mut m = ClockModel::new(caps.tick_rate_hz);
+            for _ in 0..20 {
+                let t0 = Instant::now();
+                let s = c.request::<GetClock>(&())?;
+                m.add(t0, s.tick, Instant::now());
+            }
+            let mut segs: Vec<WireSegment> = (0..200)
+                .map(|i| segment_from_poly(0.25 * f64::from(i % 4), 0.0, 0.0, 50))
+                .collect();
+            segs.push(WireSegment {
+                duration: 10,
+                d1: 0,
+                d2: 0,
+                d3: 0,
+            });
+            enable_and_settle(c, 0)?;
+            let pos = c
+                .request::<Position>(&GetPosition { motor: 0 })?
+                .map_err(|e| format!("{e:?}"))?
+                .position;
+            let mut st = Streamer::new(0, &caps, &m, 0, pos, m.tick_in(Duration::from_millis(30)));
+            let r = st.run(c, &segs, 25)?;
+            println!(
+                "streamed {} segments, {} checks, final position {} (bit-exact)",
+                r.sent, r.checks, r.final_report.position
+            );
+        }
+        Some("move") => {
+            let motor: u8 = arg(cmd, 1, "move <motor> <usteps> <seconds>")?;
+            let usteps: f64 = arg(cmd, 2, "move <motor> <usteps> <seconds>")?;
+            let secs: f64 = arg(cmd, 3, "move <motor> <usteps> <seconds>")?;
+            let poll = match cmd.get(4).map(String::as_str) {
+                Some("--poll-driver") => Some(arg::<u8>(cmd, 5, "--poll-driver <motor>")?),
+                _ => None,
+            };
+            move_motor(c, &caps, motor, usteps, secs, poll)?;
+        }
+        Some("motor") => {
+            let on = match cmd.get(1).map(String::as_str) {
+                Some("enable") => true,
+                Some("disable") => false,
+                _ => return Err("motor enable|disable <motor>".into()),
+            };
+            let motor: u8 = arg(cmd, 2, "motor enable|disable <motor>")?;
+            println!("{:?}", c.enable_motor(motor, on)?);
+            if on {
+                match c.host_timeout(None)? {
+                    HostTimeout::Millis(ms) => println!(
+                        "note: the device releases every driver {} s after the last host message (host-loss timeout); \
+                         run `kiseki-cli host-timeout off` first to keep the motor energised after this command exits",
+                        f64::from(ms) / 1000.0
+                    ),
+                    HostTimeout::Off => println!(
+                        "note: host-loss timeout is off: the motor stays energised until released or the device resets"
+                    ),
+                }
+            }
+        }
+        Some("host-timeout") => {
+            let set = match cmd.get(1).map(String::as_str) {
+                None => None,
+                Some("off") => Some(HostTimeout::Off),
+                Some(v) => {
+                    let secs: f64 = v
+                        .parse()
+                        .ok()
+                        .filter(|s: &f64| s.is_finite() && *s >= 0.0)
+                        .ok_or("usage: host-timeout [off|<seconds>]")?;
+                    Some(HostTimeout::Millis(
+                        (secs * 1000.0).round().min(f64::from(u32::MAX)) as u32,
+                    ))
+                }
+            };
+            match c.host_timeout(set)? {
+                HostTimeout::Off => {
+                    println!("host-loss timeout: off (drivers are never released on host loss)")
+                }
+                HostTimeout::Millis(ms) => println!(
+                    "host-loss timeout: {} s (motion stops and every driver is released after that long without a host message)",
+                    f64::from(ms) / 1000.0
+                ),
+            }
+        }
+        Some("driver") => driver_cmd(c, cmd)?,
+        Some("halt") => println!("{:?}", c.halt()?),
+        Some("clear-fault") => match c.clear_fault()? {
+            Some(f) => println!("cleared {f:?}"),
+            None => println!("no fault was latched"),
+        },
+        Some("call") => {
+            let path = cmd.get(1).ok_or("call <path> <json>")?;
+            let args: serde_json::Value =
+                serde_json::from_str(cmd.get(2).map_or("null", String::as_str))?;
+            let schema =
+                kiseki_host::load_schema(std::path::Path::new(schema_dir), info.schema_hash)?;
+            println!("{}", kiseki_host::dynamic::call(c, &schema, path, &args)?);
+        }
+        Some(other) => return Err(format!("unknown command {other}").into()),
+    }
+    Ok(())
+}
+
+fn arg<T: std::str::FromStr>(cmd: &[String], i: usize, usage: &str) -> Result<T, String> {
+    cmd.get(i)
+        .and_then(|a| a.parse().ok())
+        .ok_or_else(|| format!("usage: {usage}"))
+}
+
+/// Enable `motor` (if not already) and wait the driver settle time.
+fn enable_and_settle<L: BlockingLink>(c: &mut Client<L>, motor: u8) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    let was = c
+        .request::<Position>(&GetPosition { motor })?
+        .map_err(|e| format!("{e:?}"))?
+        .enabled;
+    c.enable_motor(motor, true)?;
+    if !was {
+        std::thread::sleep(kiseki_host::tmc2209::ENABLE_SETTLE);
+    }
+    Ok(())
+}
+
+/// Accelerate for a quarter, cruise for half, decelerate for a quarter of
+/// `secs`, covering `usteps` microsteps (rounded to the wire grid).
+fn move_motor<L: BlockingLink>(
+    c: &mut Client<L>,
+    caps: &Capabilities,
+    motor: u8,
+    usteps: f64,
+    secs: f64,
+    poll: Option<u8>,
+) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    use kiseki_host::motion::decel_to_rest;
+    let hz = f64::from(caps.tick_rate_hz) / f64::from(caps.motion_tick_ticks.max(1));
+    let total = (secs * hz).round();
+    if !(total >= 8.0 && total < f64::from(1u32 << 24)) || !usteps.is_finite() {
+        return Err(format!("move: {secs} s is {total} motion ticks (need 8 .. 2^24)").into());
+    }
+    let q = (total / 4.0).round() as u32;
+    let cruise = total as u32 - 2 * q;
+    let v = usteps / (f64::from(q) + f64::from(cruise));
+    let segs = vec![
+        segment_from_poly(0.0, v / f64::from(q), 0.0, q),
+        segment_from_poly(v, 0.0, 0.0, cruise),
+        decel_to_rest(v, q),
+    ];
+    enable_and_settle(c, motor)?;
+    let mut m = ClockModel::new(caps.tick_rate_hz);
+    for _ in 0..20 {
+        let t0 = Instant::now();
+        let s = c.request::<GetClock>(&())?;
+        m.add(t0, s.tick, Instant::now());
+    }
+    let p0 = c
+        .request::<Position>(&GetPosition { motor })?
+        .map_err(|e| format!("{e:?}"))?
+        .position;
+    if let Some(pm) = poll {
+        return move_polling(c, &m, motor, &segs, pm);
+    }
+    let mut st = Streamer::new(motor, caps, &m, 0, p0, m.tick_in(Duration::from_millis(50)));
+    let r = st.run(c, &segs, 1)?;
+    let one = f64::from(1u32 << 20) * f64::from(1u32 << 20) * f64::from(1u32 << 15);
+    println!(
+        "motor {motor}: moved {:.3} microsteps in {secs} s (peak {:.4} usteps/tick), final position {:.3} (bit-exact)",
+        (r.final_report.position - p0) as f64 / one,
+        v,
+        r.final_report.position as f64 / one
+    );
+    Ok(())
+}
+
+/// Queue the whole (3-segment) move at once, then read driver status of
+/// `poll` back to back until the motor stops: checks that the driver bus
+/// survives the motion tick's load (hardware test 35).
+fn move_polling<L: BlockingLink>(
+    c: &mut Client<L>,
+    m: &ClockModel,
+    motor: u8,
+    segs: &[WireSegment],
+    poll: u8,
+) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    use kiseki_host::tmc2209::{self, MotorBus};
+    let start = m.tick_in(Duration::from_millis(50));
+    let last = segs.len() - 1;
+    for (i, w) in segs.iter().enumerate() {
+        let r = if i == 0 {
+            c.request::<StartStream>(&StreamStart {
+                motor,
+                seq: 0,
+                start,
+                end: last == 0,
+                segment: *w,
+            })?
+        } else {
+            let body = EnqueueSegment {
+                motor,
+                seq: i as u8,
+                segment: *w,
+            };
+            if i == last {
+                c.request::<EnqueueEnd>(&body)?
+            } else {
+                c.request::<Enqueue>(&body)?
+            }
+        };
+        r.map_err(|e| format!("segment {i}: {e:?}"))?;
+    }
+    let (mut ok, mut errors) = (0u32, Vec::new());
+    loop {
+        match tmc2209::status(&mut MotorBus::new(c, poll)?) {
+            Ok(_) => ok += 1,
+            Err(e) => errors.push(e.to_string()),
+        }
+        let p = c
+            .request::<Position>(&GetPosition { motor })?
+            .map_err(|e| format!("{e:?}"))?;
+        if !p.moving && ok + errors.len() as u32 > 2 {
+            break;
+        }
+    }
+    println!(
+        "motor {motor} moved; {ok} driver status reads of motor {poll} ok, {} failed",
+        errors.len()
+    );
+    for e in &errors {
+        println!("  {e}");
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err("driver bus errors during motion".into())
+    }
+}
+
+/// Register by name or number (`0x6c`, `108`).
+fn parse_reg(s: &str) -> Result<u8, String> {
+    use kiseki_host::tmc2209::reg;
+    let named = [
+        ("gconf", reg::GCONF),
+        ("gstat", reg::GSTAT),
+        ("ifcnt", reg::IFCNT),
+        ("slaveconf", reg::SLAVECONF),
+        ("ioin", reg::IOIN),
+        ("ihold_irun", reg::IHOLD_IRUN),
+        ("tpowerdown", reg::TPOWERDOWN),
+        ("chopconf", reg::CHOPCONF),
+        ("drv_status", reg::DRV_STATUS),
+    ];
+    let l = s.to_ascii_lowercase();
+    if let Some((_, r)) = named.iter().find(|(n, _)| *n == l) {
+        return Ok(*r);
+    }
+    parse_u32(s)
+        .ok()
+        .and_then(|v| u8::try_from(v).ok())
+        .ok_or_else(|| {
+            format!(
+                "register `{s}`: a name ({}) or a number",
+                named.map(|n| n.0).join(", ")
+            )
+        })
+}
+
+fn parse_u32(s: &str) -> Result<u32, String> {
+    let r = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(h) => u32::from_str_radix(&h.replace('_', ""), 16),
+        None => s.replace('_', "").parse(),
+    };
+    r.map_err(|e| format!("`{s}`: {e}"))
+}
+
+/// Sense resistor of the `motor`-th stepper (board order) in a board file.
+fn board_sense(file: &str, motor: u8) -> Result<f64, String> {
+    let b = kiseki_board::Board::load(file).map_err(|e| format!("{file}: {e}"))?;
+    let st = b
+        .resources
+        .iter()
+        .filter_map(|r| match &r.kind {
+            kiseki_board::model::ResourceKind::Stepper(s) => Some(s),
+            _ => None,
+        })
+        .nth(usize::from(motor))
+        .ok_or_else(|| format!("{file}: no stepper {motor}"))?;
+    st.driver
+        .as_ref()
+        .and_then(|d| d.sense_ohm)
+        .ok_or_else(|| format!("{file}: stepper {motor} has no driver sense-ohm"))
+}
+
+fn driver_cmd<L: BlockingLink>(c: &mut Client<L>, cmd: &[String]) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    use kiseki_host::tmc2209::{self, Chopper, MotorBus, Settings};
+    let sub = cmd.get(1).map(String::as_str).unwrap_or("");
+    let motor: u8 = arg(cmd, 2, "driver info|read|write|status|setup <motor> ...")?;
+    match sub {
+        "info" => match c.driver_info(motor)? {
+            Some(i) => println!("motor {motor}: {:?} at address {}", i.kind, i.address),
+            None => println!("motor {motor}: no driver register bus"),
+        },
+        "read" => {
+            let r = parse_reg(cmd.get(3).ok_or("driver read <motor> <reg>")?)?;
+            let v = c.read_driver_reg(motor, r)?;
+            println!("motor {motor} reg {r:#04x} = {v:#010x} ({v})");
+        }
+        "write" => {
+            let r = parse_reg(cmd.get(3).ok_or("driver write <motor> <reg> <value>")?)?;
+            let v = parse_u32(cmd.get(4).ok_or("driver write <motor> <reg> <value>")?)?;
+            let n = tmc2209::write_checked(&mut MotorBus::new(c, motor)?, r, v)?;
+            println!("motor {motor} reg {r:#04x} <- {v:#010x}, IFCNT now {n}");
+        }
+        "status" => {
+            let st = tmc2209::status(&mut MotorBus::new(c, motor)?)?;
+            let checked = tmc2209::check_status(c, motor);
+            println!(
+                "motor {motor}: GSTAT {:#x} (reset {}, drv_err {}, uv_cp {}), DRV_STATUS {:#010x} (standstill {}, stealth {}, CS_ACTUAL {}, otpw {}, ot {}, s2g {}, s2vs {}, open load {})",
+                st.gstat,
+                st.reset(),
+                st.drv_err(),
+                st.uv_cp(),
+                st.drv_status,
+                st.standstill(),
+                st.stealth(),
+                st.cs_actual(),
+                st.overtemperature_warning(),
+                st.overtemperature(),
+                st.short_to_ground(),
+                st.low_side_short(),
+                st.open_load()
+            );
+            match checked {
+                Ok(_) => println!("status ok"),
+                Err(e) => println!("{e}"),
+            }
+        }
+        "setup" => {
+            let mut current = None;
+            let mut sense = None;
+            let mut board = "boards/btt-skr-mini-e3-v3.0.board.kdl".to_string();
+            let mut s = Settings::new(0.0, 0.0);
+            let mut it = cmd.iter().skip(3);
+            while let Some(a) = it.next() {
+                let mut val = |n: &str| {
+                    it.next()
+                        .cloned()
+                        .ok_or_else(|| format!("{n} needs a value"))
+                };
+                match a.as_str() {
+                    "--current" => current = Some(val("--current")?.parse::<f64>()?),
+                    "--hold" => s.hold_fraction = val("--hold")?.parse()?,
+                    "--microsteps" => s.microsteps = val("--microsteps")?.parse()?,
+                    "--sense-ohm" => sense = Some(val("--sense-ohm")?.parse::<f64>()?),
+                    "--board" => board = val("--board")?,
+                    "--spreadcycle" => s.chopper = Chopper::SpreadCycle,
+                    "--no-interpolate" => s.interpolate = false,
+                    other => return Err(format!("driver setup: unknown option {other}").into()),
+                }
+            }
+            s.run_current = current.ok_or("driver setup needs --current <A rms>")?;
+            s.sense_ohm = match sense {
+                Some(r) => r,
+                None => board_sense(&board, motor)?,
+            };
+            let a = tmc2209::setup(c, motor, &s)?;
+            println!(
+                "motor {motor}: run {:.3} A, hold {:.3} A rms (sense {} ohm), {} microsteps{}, {:?}; GCONF {:#010x} CHOPCONF {:#010x} IHOLD_IRUN {:#010x}; IFCNT {}; was reset {}",
+                a.registers.run_current,
+                a.registers.hold_current,
+                s.sense_ohm,
+                s.microsteps,
+                if s.interpolate { " (interpolated)" } else { "" },
+                s.chopper,
+                a.registers.gconf,
+                a.registers.chopconf,
+                a.registers.ihold_irun,
+                a.ifcnt,
+                a.was_reset
+            );
+        }
+        "unconfigure" => {
+            c.set_driver_configured(motor, false)?;
+            println!("motor {motor}: marked unconfigured (and released)");
+        }
+        _ => return Err("driver info|read|write|status|setup|unconfigure <motor> ...".into()),
+    }
+    Ok(())
+}
+
+/// `board check <file>`: load, resolve and validate a board file.
+fn board_check(file: &str) -> Res {
+    match kiseki_board::Board::load(file) {
+        Ok(b) => {
+            println!(
+                "{}: {} ({} {})",
+                b.id, b.info.name, b.info.vendor, b.info.revision
+            );
+            println!("  hash      {:016x}", b.hash());
+            let m = &b.mcu;
+            let hse = m
+                .hse_hz
+                .map_or("internal".to_string(), |h| format!("HSE {h} Hz"));
+            println!(
+                "  mcu       {}, {} KiB flash, app at +{:#x}, {hse}",
+                m.chip,
+                m.flash_kib,
+                m.app_offset()
+            );
+            let links: Vec<&str> = b.links.iter().map(|l| l.name.as_str()).collect();
+            println!("  links     {} (default {})", links.join(", "), links[0]);
+            let buses: Vec<&str> = b.buses.iter().map(|x| x.name.as_str()).collect();
+            println!("  buses     {}", buses.join(", "));
+            for r in &b.resources {
+                let pin = r.kind.pin().map_or(String::new(), |p| format!(" {p}"));
+                println!("  {:<13} {}{pin}", r.kind.node_type(), r.name);
+            }
+            println!("  jumpers   {}, shared {}", b.jumpers.len(), b.shared.len());
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            Err(format!("{} error(s) in {file}", e.0.len()).into())
+        }
+    }
+}
+
+/// Home motor 0 of a simulated mainboard against an endstop on a simulated
+/// toolhead (input closes at 2000 µsteps), relayed through the host.
+fn home_sim(delay: Duration) -> Res {
+    use kiseki_host::motion::decel_to_rest;
+    use kiseki_host::relay::Hub;
+    use kiseki_host::trigger::{Device, MotorMove, TriggerSource, TriggeredMove, run};
+    use kiseki_sim::{InputSource, SimConfig};
+    let mut hub = Hub::new();
+    let mut sims = Vec::new();
+    let mut devs = Vec::new();
+    for drift in [75.0, -120.0] {
+        let (h, d) = kiseki_link::mem::link_pair(255);
+        h.delay_handle().set(delay);
+        d.delay_handle().set(delay);
+        sims.push(kiseki_sim::spawn(
+            d,
+            SimConfig {
+                drift_ppm: drift,
+                ..SimConfig::default()
+            },
+        ));
+        let mut dev = Device::connect(Client::new(hub.attach(h)), 24)?;
+        kiseki_host::tmc2209::setup_all(
+            &mut dev.client,
+            &kiseki_host::tmc2209::Settings::new(0.11, 0.5),
+        )?;
+        for m in 0..dev.info.caps.motors {
+            dev.client.enable_motor(m, true)?;
+        }
+        devs.push(dev);
+    }
+    sims[1].set_input(
+        0,
+        InputSource::Motor {
+            outputs: sims[0].outputs_handle(),
+            clock: sims[0].clock(),
+            motor: 0,
+            steps: 2000,
+            above: true,
+        },
+    );
+    let segs = vec![
+        segment_from_poly(0.0, 0.01, 0.0, 100),
+        segment_from_poly(1.0, 0.0, 0.0, 3900),
+        decel_to_rest(1.0, 100),
+    ];
+    let mv = TriggeredMove::new(
+        GroupRef { group: 1, seq: 1 },
+        vec![MotorMove {
+            device: 0,
+            motor: 0,
+            segments: segs,
+        }],
+        TriggerSource {
+            device: 1,
+            condition: TriggerCondition::Digital {
+                input: 0,
+                level: true,
+                min_ticks: 0,
+            },
+        },
+    );
+    let rep = run(&mv, &mut devs, Some(&hub))?;
+    println!("{rep:#?}");
+    if let Some(l) = rep.stop_latency() {
+        println!("stop latency {:.3} ms", l * 1e3);
+    }
+    let one = f64::from(1u32 << 20) * f64::from(1u32 << 20) * f64::from(1u32 << 15);
+    for m in &rep.motors {
+        println!(
+            "motor {}/{}: at trigger {:.3} usteps, final {:.3}, overshoot {:.3}",
+            m.device,
+            m.motor,
+            m.at_trigger.map_or(f64::NAN, |p| p as f64 / one),
+            m.final_position as f64 / one,
+            m.overshoot.map_or(f64::NAN, |p| p as f64 / one)
+        );
+    }
+    drop(devs);
+    drop(hub);
+    for s in sims {
+        let _ = s.stop();
+    }
+    Ok(())
+}
+
+/// Options of `home`.
+#[derive(Debug, Default)]
+struct HomeOpts {
+    sensor_serial: Option<String>,
+    sensor_can: Option<String>,
+    motor_serial: Option<String>,
+    motors: Vec<u8>,
+    distance: f64,
+    speed: f64,
+    accel: Option<f64>,
+    input: u8,
+    level: bool,
+    keepalive: Option<Duration>,
+    rt_priority: Option<u8>,
+}
+
+fn parse_home(args: &[String]) -> Result<HomeOpts, String> {
+    let mut o = HomeOpts {
+        level: true,
+        ..HomeOpts::default()
+    };
+    let mut it = args.iter();
+    let val = |it: &mut std::slice::Iter<'_, String>, n: &str| -> Result<String, String> {
+        it.next()
+            .cloned()
+            .ok_or_else(|| format!("{n} needs a value"))
+    };
+    let num = |s: String, n: &str| -> Result<f64, String> {
+        s.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("{n}: bad number {s}"))
+    };
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--sensor-serial" => o.sensor_serial = Some(val(&mut it, a)?),
+            "--sensor-can" => o.sensor_can = Some(val(&mut it, a)?),
+            "--motor-serial" => o.motor_serial = Some(val(&mut it, a)?),
+            "--motors" => {
+                o.motors = val(&mut it, a)?
+                    .split(',')
+                    .map(|m| {
+                        m.trim()
+                            .parse()
+                            .map_err(|_| format!("--motors: bad index {m}"))
+                    })
+                    .collect::<Result<_, _>>()?
+            }
+            "--distance" => o.distance = num(val(&mut it, a)?, a)?,
+            "--speed" => o.speed = num(val(&mut it, a)?, a)?,
+            "--accel" => o.accel = Some(num(val(&mut it, a)?, a)?),
+            "--input" => {
+                o.input = val(&mut it, a)?
+                    .parse()
+                    .map_err(|_| "--input: bad index".to_string())?
+            }
+            "--level" => {
+                o.level = match val(&mut it, a)?.as_str() {
+                    "high" | "1" => true,
+                    "low" | "0" => false,
+                    l => return Err(format!("--level: {l} (high|low)")),
+                }
+            }
+            "--keepalive-ms" => {
+                o.keepalive = Some(Duration::from_secs_f64(num(val(&mut it, a)?, a)? / 1e3))
+            }
+            "--rt-priority" => {
+                o.rt_priority = Some(
+                    val(&mut it, a)?
+                        .parse()
+                        .map_err(|_| "--rt-priority: 1..=99".to_string())?,
+                )
+            }
+            other => return Err(format!("home: unknown option {other}")),
+        }
+    }
+    if o.motor_serial.is_none() || (o.sensor_serial.is_none() == o.sensor_can.is_none()) {
+        return Err("home: need --motor-serial and one of --sensor-serial / --sensor-can".into());
+    }
+    if o.motors.is_empty() || o.distance == 0.0 || o.speed <= 0.0 {
+        return Err("home: need --motors, a nonzero --distance and a positive --speed".into());
+    }
+    Ok(o)
+}
+
+/// Trapezoid from rest to rest over `distance` µsteps at up to `speed`
+/// µsteps/s (ramps at `accel`, default reaching `speed` in 0.1 s), in the
+/// device's motion ticks.
+fn home_segments(caps: &Capabilities, o: &HomeOpts) -> Result<Vec<WireSegment>, String> {
+    use kiseki_host::motion::decel_to_rest;
+    let hz = f64::from(caps.tick_rate_hz) / f64::from(caps.motion_tick_ticks.max(1));
+    let v = o.speed / hz * o.distance.signum();
+    let accel = o.accel.unwrap_or(o.speed / 0.1);
+    if accel <= 0.0 {
+        return Err("home: --accel must be positive".into());
+    }
+    let ramp = ((o.speed / accel) * hz).ceil().max(1.0);
+    let cruise = (o.distance.abs() / v.abs() - ramp).round();
+    // One segment each; the evaluator takes durations up to 2^24.
+    let max = f64::from(1u32 << 24);
+    if cruise < 1.0 || cruise > max || ramp > max {
+        return Err(format!(
+            "home: {} usteps at {} usteps/s does not fit a ramp of {ramp} motion ticks plus a cruise (need a longer distance or a higher accel)",
+            o.distance, o.speed
+        ));
+    }
+    let (ramp, cruise) = (ramp as u32, cruise as u32);
+    Ok(vec![
+        segment_from_poly(0.0, v / f64::from(ramp), 0.0, ramp),
+        segment_from_poly(v, 0.0, 0.0, cruise),
+        decel_to_rest(v, ramp),
+    ])
+}
+
+/// `home`: a triggered move across two real devices (see the usage).
+fn home(o: &HomeOpts) -> Res {
+    use kiseki_host::relay::{Hub, HubConfig};
+    use kiseki_host::trigger::{Device, Keepalive, MotorMove, TriggerSource, TriggeredMove, run};
+    let mut hub = Hub::with_config(HubConfig {
+        rt_priority: o.rt_priority,
+    });
+    let motor_path = o.motor_serial.as_deref().ok_or("--motor-serial")?;
+    let mut devs = vec![Device::connect(
+        Client::new(hub.attach(kiseki_link::serial::SerialLink::open(motor_path)?)),
+        24,
+    )?];
+    let sensor = match (&o.sensor_serial, &o.sensor_can) {
+        (Some(p), _) if p == motor_path => 0,
+        (Some(p), _) => {
+            let l = hub.attach(kiseki_link::serial::SerialLink::open(p)?);
+            devs.push(Device::connect(Client::new(l), 24)?);
+            1
+        }
+        #[cfg(feature = "socketcan")]
+        (None, Some(ifname)) => {
+            let io = kiseki_link::socketcan_io::SocketCanIo::open(ifname)?;
+            let l = hub.attach(kiseki_link::canlink::CanLink::new(io, 0x100, 0x101));
+            devs.push(Device::connect(Client::new(l), 24)?);
+            1
+        }
+        #[cfg(not(feature = "socketcan"))]
+        (None, Some(_)) => return Err("--sensor-can needs the socketcan feature".into()),
+        (None, None) => return Err("no sensor device".into()),
+    };
+    for (n, r) in hub.rt_status() {
+        if let Err(e) = r {
+            println!("note: {n}: real-time scheduling refused ({e}); running normally");
+        }
+    }
+    let caps = devs[0].info.caps;
+    let segs = home_segments(&caps, o)?;
+    for &m in &o.motors {
+        enable_and_settle(&mut devs[0].client, m)?;
+    }
+    let mut mv = TriggeredMove::new(
+        GroupRef { group: 1, seq: 1 },
+        o.motors
+            .iter()
+            .map(|&motor| MotorMove {
+                device: 0,
+                motor,
+                segments: segs.clone(),
+            })
+            .collect(),
+        TriggerSource {
+            device: sensor,
+            condition: TriggerCondition::Digital {
+                input: o.input,
+                level: o.level,
+                min_ticks: 0,
+            },
+        },
+    );
+    if let Some(t) = o.keepalive {
+        mv.keepalive = Keepalive {
+            interval: t / 5,
+            timeout: t,
+        };
+    }
+    let rep = run(&mv, &mut devs, (sensor != 0).then_some(&hub))?;
+    println!("{rep:#?}");
+    if let Some(l) = rep.stop_latency() {
+        println!("stop latency {:.3} ms", l * 1e3);
+    }
+    for r in hub.relay_log() {
+        if let Some(s) = r.sent() {
+            println!(
+                "host relay: Triggered read -> stop written {:.3} ms",
+                s.duration_since(r.received).as_secs_f64() * 1e3
+            );
+        }
+    }
+    let one = f64::from(1u32 << 20) * f64::from(1u32 << 20) * f64::from(1u32 << 15);
+    for m in &rep.motors {
+        println!(
+            "motor {}/{}: at trigger {:.3} usteps, final {:.3}, overshoot {:.3}",
+            m.device,
+            m.motor,
+            m.at_trigger.map_or(f64::NAN, |p| p as f64 / one),
+            m.final_position as f64 / one,
+            m.overshoot.map_or(f64::NAN, |p| p as f64 / one)
+        );
+    }
+    println!("motors left enabled (kiseki-cli --serial {motor_path} motor disable N to release)");
+    Ok(())
+}
+
+/// Attach `--X-serial PATH` or `--X-can IFNAME` (from `args`) to `hub`.
+fn attach_named(
+    hub: &mut kiseki_host::relay::Hub,
+    args: &[String],
+    x: &str,
+) -> Result<kiseki_host::relay::HubLink, Box<dyn std::error::Error>> {
+    let get = |k: String| {
+        args.iter()
+            .position(|a| *a == k)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    if let Some(p) = get(format!("--{x}-serial")) {
+        return Ok(hub.attach(kiseki_link::serial::SerialLink::open(&p)?));
+    }
+    #[cfg(feature = "socketcan")]
+    if let Some(i) = get(format!("--{x}-can")) {
+        let io = kiseki_link::socketcan_io::SocketCanIo::open(&i)?;
+        return Ok(hub.attach(kiseki_link::canlink::CanLink::new(io, 0x100, 0x101)));
+    }
+    Err(format!("need --{x}-serial PATH or --{x}-can IFNAME (socketcan feature)").into())
+}
+
+/// `sync-toggle`: see the usage.
+fn sync_toggle(args: &[String]) -> Res {
+    use kiseki_host::relay::Hub;
+    use kiseki_host::trigger::Device;
+    let num = |k: &str, d: Option<u64>| -> Result<u64, String> {
+        match args
+            .iter()
+            .position(|a| a == k)
+            .and_then(|i| args.get(i + 1))
+        {
+            Some(v) => v.parse().map_err(|_| format!("{k}: bad number {v}")),
+            None => d.ok_or_else(|| format!("sync-toggle: need {k}")),
+        }
+    };
+    let pins = [
+        u8::try_from(num("--pin-a", None)?)?,
+        u8::try_from(num("--pin-b", None)?)?,
+    ];
+    let count = num("--count", Some(20))?;
+    let period = Duration::from_millis(num("--period-ms", Some(200))?);
+    let mut hub = Hub::new();
+    let la = attach_named(&mut hub, args, "a")?;
+    let lb = attach_named(&mut hub, args, "b")?;
+    let mut devs = [
+        Device::connect(Client::new(la), 24)?,
+        Device::connect(Client::new(lb), 24)?,
+    ];
+    println!(
+        "round, host-predicted uncertainty A, B (us); measure edge B - edge A on the analyser"
+    );
+    for k in 0..count {
+        for d in devs.iter_mut() {
+            d.sync_clock(8, Duration::from_millis(2))?;
+        }
+        let at = Instant::now() + period / 2;
+        let mut u = [0.0; 2];
+        for (i, d) in devs.iter_mut().enumerate() {
+            let tick = d.clock.tick_at(at) as u32;
+            u[i] = d.clock.uncertainty(at).as_secs_f64() * 1e6;
+            d.client
+                .request::<ScheduleToggleEp>(&ScheduleToggle { pin: pins[i], tick })?
+                .map_err(|e| format!("device {i}: {e:?}"))?;
+        }
+        println!("{k}, {:.1}, {:.1}", u[0], u[1]);
+        std::thread::sleep(period);
+    }
+    Ok(())
+}
+
+fn main() -> std::process::ExitCode {
+    match real_main() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn real_main() -> Res {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--config") {
+        return machine_cmd::main(&args);
+    }
+    if args.first().map(String::as_str) == Some("board") {
+        return match (args.get(1).map(String::as_str), args.get(2)) {
+            (Some("check"), Some(f)) => board_check(f),
+            _ => Err("usage: kiseki-cli board check <file>".into()),
+        };
+    }
+    if args.first().map(String::as_str) == Some("sync-toggle") {
+        return sync_toggle(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("home") {
+        return home(&parse_home(&args[1..])?);
+    }
+    if args.first().map(String::as_str) == Some("home-sim") {
+        let ms: f64 = args.get(1).map_or(Ok(1.0), |a| a.parse())?;
+        return home_sim(Duration::from_secs_f64(ms / 1e3));
+    }
+    let mut can = None;
+    let mut serial = None;
+    let mut schema_dir = "schema-out".to_string();
+    let mut cmd = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--can" => can = it.next(),
+            "--serial" => serial = Some(it.next().ok_or("--serial PATH")?),
+            "--schema-dir" => schema_dir = it.next().ok_or("--schema-dir DIR")?,
+            _ => cmd.push(a),
+        }
+    }
+    if let Some(path) = serial {
+        let link = kiseki_link::serial::SerialLink::open(&path)?;
+        return run(&mut Client::new(link), &cmd, &schema_dir);
+    }
+    match can {
+        None => {
+            let (h, d) = kiseki_link::mem::can_pair();
+            let sim = kiseki_sim::spawn(
+                kiseki_link::canlink::CanLink::new(d, 0x101, 0x100),
+                kiseki_sim::SimConfig::default(),
+            );
+            let mut c = Client::new(kiseki_link::canlink::CanLink::new(h, 0x100, 0x101));
+            let r = run(&mut c, &cmd, &schema_dir);
+            let s = sim.stop();
+            r?;
+            Ok(s?)
+        }
+        #[cfg(feature = "socketcan")]
+        Some(ifname) => {
+            let io = kiseki_link::socketcan_io::SocketCanIo::open(&ifname)?;
+            run(
+                &mut Client::new(kiseki_link::canlink::CanLink::new(io, 0x100, 0x101)),
+                &cmd,
+                &schema_dir,
+            )
+        }
+        #[cfg(not(feature = "socketcan"))]
+        Some(_) => Err("--can needs the socketcan feature".into()),
+    }
+}

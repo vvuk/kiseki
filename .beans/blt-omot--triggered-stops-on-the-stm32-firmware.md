@@ -19,7 +19,7 @@ fw-core has stop groups, triggers and keepalive (docs/triggered-stops.md). The S
 
 ## Summary of Changes (firmware; hardware verification pending)
 
-- bullet-fw-support gen: `inputs` from board `input` resources in order (SKR:
+- kiseki-fw-support gen: `inputs` from board `input` resources in order (SKR:
   X-STOP, Y-STOP, Z-STOP, E0-STOP, PWR-DET, SD-DET), rendered as
   `inputs!`/INPUT_COUNT/INPUT_NAMES; tested against the SKR file.
 - hal.rs: `InPin` (embassy `Input`, Pull::None), `Pins::input_count` /

@@ -1,0 +1,28 @@
+[package]
+name = "kiseki-sim"
+description = "Runs kiseki-fw-core as a Linux thread/process with a simulated clock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+socketcan = ["kiseki-link/socketcan"]
+serial = ["kiseki-link/serial", "dep:serialport"]
+
+[dependencies]
+kiseki-fw-core.workspace = true
+kiseki-proto = { workspace = true, features = ["std"] }
+kiseki-link = { workspace = true, features = ["std"] }
+kiseki-board.workspace = true
+thiserror.workspace = true
+serialport = { workspace = true, optional = true }
+
+[[bin]]
+name = "kiseki-sim"
+path = "src/bin/sim.rs"
+
+[lints]
+workspace = true

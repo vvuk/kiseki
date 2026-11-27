@@ -1,0 +1,340 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Reads the board definition file and generates `memory.x` and `board.rs`.
+//!
+//! The board file is `KISEKI_BOARD` (a path, relative paths are taken from
+//! the repository root), defaulting to the SKR Mini E3 V3.0.
+
+use kiseki_board::model::{Bootloader, LinkKind};
+use kiseki_board::{Board, DeviceChoices};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+const DEFAULT_BOARD: &str = "boards/btt-skr-mini-e3-v3.0.board.kdl";
+
+/// Chips this crate has a Cargo feature for.
+const CHIP_FEATURES: &[&str] = &["stm32g0b1re", "stm32g0b1rc"];
+
+/// RAM origin and size in KiB per chip. Temporary: this belongs in the chip
+/// database (bean blt-epcd).
+fn chip_ram(chip: &str) -> Option<(u32, u32)> {
+    match chip {
+        // STM32G0B1xx: 144 KiB SRAM (128 KiB with parity enabled; parity off here).
+        "STM32G0B1RE" | "STM32G0B1RC" => Some((0x2000_0000, 144)),
+        _ => None,
+    }
+}
+
+fn fail(msg: impl AsRef<str>) -> ! {
+    eprintln!("\nerror: {}\n", msg.as_ref());
+    std::process::exit(1);
+}
+
+fn main() {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let repo = manifest.join("../..");
+    println!("cargo:rerun-if-env-changed=KISEKI_BOARD");
+    println!("cargo:rerun-if-changed=build.rs");
+    let board_path = match std::env::var("KISEKI_BOARD") {
+        Ok(p) if Path::new(&p).is_absolute() => PathBuf::from(p),
+        Ok(p) => repo.join(p),
+        Err(_) => repo.join(DEFAULT_BOARD),
+    };
+    // Bases live next to the file; watch the whole directory.
+    if let Some(dir) = board_path.parent() {
+        println!("cargo:rerun-if-changed={}", dir.display());
+    }
+    let board = Board::load(&board_path).unwrap_or_else(|e| {
+        fail(format!(
+            "board file {} does not load:\n{e}",
+            board_path.display()
+        ))
+    });
+    if board.info.simulated {
+        fail(format!(
+            "board file {} is marked `simulated #true`: it describes no real hardware \
+             (simulator only) and cannot be built as firmware",
+            board_path.display()
+        ));
+    }
+    // Device-instance choices (a firmware image is built for one instance).
+    for v in ["KISEKI_LINK", "KISEKI_BOOTLOADER", "KISEKI_FLASH_KIB"] {
+        println!("cargo:rerun-if-env-changed={v}");
+    }
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let choices = DeviceChoices {
+        link: env("KISEKI_LINK"),
+        bootloader: env("KISEKI_BOOTLOADER").map(|v| parse_bootloader(&v)),
+        flash_kib: env("KISEKI_FLASH_KIB").map(|v| {
+            v.parse()
+                .unwrap_or_else(|_| fail(format!("KISEKI_FLASH_KIB={v} is not a number")))
+        }),
+        jumpers: Default::default(),
+    };
+    let device = board
+        .resolve(&choices)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    let mcu = &device.mcu;
+
+    // Chip feature must agree with the board file.
+    let enabled: Vec<&str> = CHIP_FEATURES
+        .iter()
+        .copied()
+        .filter(|f| std::env::var_os(format!("CARGO_FEATURE_{}", f.to_uppercase())).is_some())
+        .collect();
+    let want = mcu.chip.to_lowercase();
+    match enabled.as_slice() {
+        [one] if *one == want => {}
+        [] => fail("no chip feature enabled; enable exactly one of the stm32* features"),
+        _ => fail(format!(
+            "chip feature mismatch: board {} has mcu \"{}\" but the enabled chip feature(s) are {:?}.\n\
+             Build with `--no-default-features --features {want}`{}.",
+            board.id,
+            mcu.chip,
+            enabled,
+            if CHIP_FEATURES.contains(&want.as_str()) {
+                ""
+            } else {
+                " (this crate has no such feature yet; add one)"
+            }
+        )),
+    }
+
+    // memory.x
+    let offset = mcu.app_offset();
+    // kiseki-board has checked the layout (kiseki_board::check_flash); stay
+    // checked here anyway so a bad value can never wrap.
+    let flash_len = mcu
+        .flash_kib
+        .checked_mul(1024)
+        .and_then(|f| f.checked_sub(offset))
+        .filter(|l| *l > 0)
+        .unwrap_or_else(|| {
+            fail(format!(
+                "flash-kib {} / offset {offset:#x} do not fit",
+                mcu.flash_kib
+            ))
+        });
+    let Some((ram_origin, ram_kib)) = chip_ram(&mcu.chip) else {
+        fail(format!(
+            "no RAM size known for {} (add it to chip_ram in build.rs)",
+            mcu.chip
+        ))
+    };
+    // Katapult reads its bootloader request from the last 8 bytes of RAM
+    // (docs/katapult-interface.md). For a Katapult build those bytes become
+    // their own region holding only `boot::KATAPULT_REQUEST_SLOT` (matched
+    // by its symbol name, so no `#[link_section]` and no `unsafe`), and RAM
+    // (and so the stack) ends below them. The ASSERTs fail the link if the
+    // static is not placed exactly there.
+    let katapult = matches!(&mcu.bootloader, Bootloader::Kind { kind, .. } if kind == "katapult");
+    let ram_len = ram_kib * 1024;
+    let (ram_len, bootreq) = if katapult {
+        let Some(slot) = kiseki_fw_support::boot::katapult_slot_addr(ram_origin, ram_len) else {
+            fail("RAM too small for the Katapult request slot")
+        };
+        let n = kiseki_fw_support::boot::KATAPULT_SLOT_BYTES;
+        (
+            ram_len - n,
+            format!(
+                "  BOOTREQ : ORIGIN = {slot:#010x}, LENGTH = {n} /* Katapult request slot */\n}}\n\
+                 SECTIONS\n{{\n  .kiseki_bootreq {slot:#010x} (NOLOAD) : ALIGN(4)\n  {{\n    \
+                 KEEP(*(.bss.*KATAPULT_REQUEST_SLOT*))\n  }} > BOOTREQ\n}}\n\
+                 ASSERT(ADDR(.kiseki_bootreq) == {slot:#010x}, \"Katapult slot misplaced\");\n\
+                 ASSERT(SIZEOF(.kiseki_bootreq) == {n}, \"KATAPULT_REQUEST_SLOT not placed in the Katapult slot\");\n"
+            ),
+        )
+    } else {
+        (ram_len, "}\n".to_string())
+    };
+    let memory_x = format!(
+        "/* Generated by build.rs from {} */\n\
+         MEMORY\n{{\n  FLASH : ORIGIN = {:#010x}, LENGTH = {flash_len:#x} /* {} KiB - {offset:#x} bootloader */\n  \
+         RAM   : ORIGIN = {ram_origin:#010x}, LENGTH = {ram_len:#x}\n{bootreq}",
+        board.id,
+        0x0800_0000u32 + offset,
+        mcu.flash_kib,
+    );
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default());
+    write(&out.join("memory.x"), &memory_x);
+    println!("cargo:rustc-link-search={}", out.display());
+    println!("cargo:rustc-link-arg-bins=--nmagic");
+    println!("cargo:rustc-link-arg-bins=-Tlink.x");
+    println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
+
+    // Clock: PLL to 64 MHz SYSCLK from a 4 MHz PLL input (VCO 128 MHz, R /2).
+    // The PLL settings are firmware policy per chip family, not board data.
+    let src_hz = mcu.hse_hz.unwrap_or(16_000_000);
+    let pll_m = src_hz / 4_000_000;
+    if !src_hz.is_multiple_of(4_000_000) || !(1..=8).contains(&pll_m) {
+        fail(format!(
+            "clock source {src_hz} Hz is not supported yet (need a multiple of 4 MHz, 4..=32 MHz)"
+        ));
+    }
+
+    // Status LED.
+    let (led_pin, led_active_low, led_note) = match board.status_led() {
+        Some((r, o)) => (
+            o.pin.to_string(),
+            o.active_low,
+            format!("led \"{}\"", r.name),
+        ),
+        None => match std::env::var("KISEKI_STATUS_PIN") {
+            Ok(p) => {
+                // Same on-board check as the spare pins: never a heater,
+                // fan, output, stepper, bus, link or SWD pin.
+                let s = kiseki_fw_support::r#gen::status_pin(&device, &p).unwrap_or_else(|e| {
+                    fail(format!("KISEKI_STATUS_PIN: board {}: {e}", board.id))
+                });
+                (s.pin, false, "KISEKI_STATUS_PIN".to_string())
+            }
+            Err(_) => fail(format!(
+                "board {} has no `led`; set KISEKI_STATUS_PIN=<pin> to choose a blink pin",
+                board.id
+            )),
+        },
+    };
+    println!("cargo:rerun-if-env-changed=KISEKI_STATUS_PIN");
+
+    let mut rs = String::new();
+    let _ = writeln!(
+        rs,
+        "// Generated by build.rs from {}.",
+        board_path.display()
+    );
+    let _ = writeln!(
+        rs,
+        "/// Board id (file stem).\npub const BOARD_ID: &str = {:?};",
+        board.id
+    );
+    let _ = writeln!(
+        rs,
+        "/// Board hash over the resolved board model.\npub const BOARD_HASH: u64 = {:#018x};",
+        board.hash()
+    );
+    let _ = writeln!(
+        rs,
+        "/// MCU named in the board file.\npub const CHIP: &str = {:?};",
+        mcu.chip
+    );
+    let _ = writeln!(
+        rs,
+        "/// External crystal, if any.\npub const HSE_HZ: Option<u32> = {:?};",
+        mcu.hse_hz
+    );
+    let _ = writeln!(
+        rs,
+        "/// PLL input divider (M) for a 4 MHz PLL input.\npub const PLL_M: u8 = {pll_m};"
+    );
+    let _ = writeln!(
+        rs,
+        "/// Application start in flash.\npub const APP_ORIGIN: u32 = {:#010x};",
+        0x0800_0000u32 + offset
+    );
+    let boot = match &mcu.bootloader {
+        Bootloader::None => "none".to_string(),
+        Bootloader::Kind { kind, .. } => kind.clone(),
+    };
+    let _ = writeln!(
+        rs,
+        "/// Chosen host link.\npub const LINK: &str = {:?};",
+        device.link.name
+    );
+    let _ = writeln!(
+        rs,
+        "/// Bootloader kind.\npub const BOOTLOADER: &str = {boot:?};"
+    );
+    let _ = writeln!(
+        rs,
+        "/// The 1200-baud touch reboots into Katapult (bootloader kind `katapult`).\npub const KATAPULT: bool = {katapult};"
+    );
+    // Link pins. Only USB is brought up so far; other links fail the build
+    // here rather than producing an image that cannot talk.
+    match &device.link.kind {
+        LinkKind::Usb { dp, dm } => {
+            let _ = writeln!(
+                rs,
+                "/// Takes the USB D+ and D- pins out of the peripherals.\nmacro_rules! usb_pins {{ ($p:ident) => {{ ($p.{dp}, $p.{dm}) }}; }}\npub(crate) use usb_pins;"
+            );
+        }
+        LinkKind::Can { .. } | LinkKind::Uart(_) => fail(format!(
+            "link \"{}\" of board {}: only USB links are implemented in kiseki-fw-stm32 so far",
+            device.link.name, board.id
+        )),
+    }
+    let _ = writeln!(
+        rs,
+        "/// Status LED pin name ({led_note}).\npub const STATUS_LED_PIN: &str = {led_pin:?};"
+    );
+    // Motors and exposed output pins (kiseki_fw_support::gen holds the
+    // index rules and their tests).
+    println!("cargo:rerun-if-env-changed=KISEKI_SPARE_PINS");
+    let spare_env = env("KISEKI_SPARE_PINS").unwrap_or_default();
+    let spare: Vec<&str> = spare_env
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let res = kiseki_fw_support::r#gen::resources(&device, &spare)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    rs.push_str(&kiseki_fw_support::r#gen::render(&res));
+    // Driver register bus: interrupt binding (chip-family knowledge) and a
+    // cfg so main.rs builds the bus task only when the board has one.
+    println!("cargo::rustc-check-cfg=cfg(driver_bus)");
+    if let Some(b) = &res.driver_bus {
+        let irq = kiseki_fw_support::r#gen::stm32g0_usart_irq(&b.periph).unwrap_or_else(|| {
+            fail(format!(
+                "board {}: driver bus `{}` on {}: not a USART this build supports",
+                board.id, b.name, b.periph
+            ))
+        });
+        println!("cargo::rustc-cfg=driver_bus");
+        let _ = writeln!(
+            rs,
+            "embassy_stm32::bind_interrupts!(pub struct DriverIrqs {{ {irq} => embassy_stm32::usart::BufferedInterruptHandler<embassy_stm32::peripherals::{}>; }});",
+            b.periph
+        );
+    }
+    // A status LED that is not one of the exposed pins (KISEKI_STATUS_PIN on
+    // a board without `led`) is driven on its own.
+    let separate = if res.status_led.is_some() {
+        "None".to_string()
+    } else {
+        format!("Some(crate::hal::OutPin::new($p.{led_pin}, {led_active_low}))")
+    };
+    let _ = writeln!(
+        rs,
+        "/// The status LED when it is not among the exposed pins.\nmacro_rules! separate_status_led {{ ($p:ident) => {{ {separate} }}; }}\npub(crate) use separate_status_led;"
+    );
+    write(&out.join("board.rs"), &rs);
+}
+
+/// `KISEKI_BOOTLOADER`: `none` or `<kind>@<offset>` (offset decimal or 0x hex).
+fn parse_bootloader(v: &str) -> Bootloader {
+    if v == "none" {
+        return Bootloader::None;
+    }
+    let parsed = v.split_once('@').and_then(|(kind, off)| {
+        let offset = match off.strip_prefix("0x") {
+            Some(h) => u32::from_str_radix(h, 16).ok(),
+            None => off.parse().ok(),
+        }?;
+        Some(Bootloader::Kind {
+            kind: kind.to_string(),
+            offset,
+        })
+    });
+    parsed.unwrap_or_else(|| {
+        fail(format!(
+            "KISEKI_BOOTLOADER={v}: expected `none` or `<kind>@<offset>`, e.g. `katapult@0x2000`"
+        ))
+    })
+}
+
+fn write(path: &Path, text: &str) {
+    if let Err(e) = std::fs::write(path, text) {
+        fail(format!("cannot write {}: {e}", path.display()));
+    }
+}

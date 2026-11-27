@@ -43,11 +43,11 @@ Implementation notes (proposed, not yet confirmed): the device detects host loss
 ## Todo
 
 - [x] Device-side watchdog in fw-core (expiry halts + releases, `HostLost` fault; link disconnect stops motion at once, releases at the timeout)
-- [x] Wire: `bullet/host/timeout` (protocol 9), bounds 1 s..24 h or off, boot default 5 s
+- [x] Wire: `kiseki/host/timeout` (protocol 9), bounds 1 s..24 h or off, boot default 5 s
 - [x] Simulator hook (`SimHandle::host_disconnect`), STM32 firmware calls `host_link_lost` at every USB session change
 - [x] Printer config `host-loss-timeout`, applied and verified at machine bring-up
 - [x] Host liveness gaps fixed (driver setup, triggered-move wait, streamer long segments)
-- [x] bullet-cli `host-timeout [off|<s>]`, release note after `motor enable`
+- [x] kiseki-cli `host-timeout [off|<s>]`, release note after `motor enable`
 - [x] Docs (protocol, decisions, tmc2209, config, host-architecture, hardware-test-queue 40-42)
 - [ ] Hardware check: test 40 (host killed, release timed)
 - [ ] Hardware check: test 41 (USB unplugged mid-move)
@@ -56,12 +56,12 @@ Implementation notes (proposed, not yet confirmed): the device detects host loss
 
 ## Summary of Changes (2026-11-27, sim only)
 
-- bullet-proto (protocol 9, schema hash 0x8c3d3c7ab6a09f90): `bullet/host/timeout` request `Option<HostTimeout>` (None = query) -> `Result<HostTimeout, HostTimeoutError>`; `HostTimeout::{Off, Millis}`; `HOST_TIMEOUT_{DEFAULT,MIN,MAX}_MS` = 5000 / 1000 / 86 400 000; `FaultCode::HostLost`. Set 9 B, query 4 B, reply 9 / 5 B; 1-byte keys collision-free.
-- bullet-fw-core: watchdog in `poll` with a 64-bit silence counter (wrap-safe for any timeout as long as poll runs every < 2^31 ticks); any message with a known key restarts it; expiry halts and releases all, latching `HostLost` `Shutdown` (detail = ms) if anything moved or was enabled; `Device::host_link_lost` stops motion at once (`HostLost` `StopMotion`, detail 0), drivers stay until the timeout counted from the last host message; configured flags untouched. Tests: `tests_host.rs` (11).
-- bullet-sim: `SimHandle::host_disconnect`.
-- fw/bullet-fw-stm32: `new_session` (USB configured, disconnect, DTR change) calls `host_link_lost`; the timer runs in the SysTick motion interrupt. Size: text 64960, data 6192, bss 10560 (was 62852 / 6168 / 10536).
-- bullet-host: `Client::host_timeout`; `HOST_ALIVE_INTERVAL` 250 ms fire-and-forget clock requests in the streamer and in the triggered-move wait (to every device). Tests: `tests/host_loss.rs` (7).
-- bullet-config: device child `host-loss-timeout <seconds>|"off"`, default 5 s, bounds checked; summary shows it.
-- bullet-machine: bring-up sets and verifies it per device; a service pass between driver setups. Test `tests/host_loss.rs` (idle, dwell, long homing with an uninvolved device, 1 s timeout).
-- bullet-cli: `host-timeout [off|<seconds>]`; `motor enable` prints when the device will release.
+- kiseki-proto (protocol 9, schema hash 0x8c3d3c7ab6a09f90): `kiseki/host/timeout` request `Option<HostTimeout>` (None = query) -> `Result<HostTimeout, HostTimeoutError>`; `HostTimeout::{Off, Millis}`; `HOST_TIMEOUT_{DEFAULT,MIN,MAX}_MS` = 5000 / 1000 / 86 400 000; `FaultCode::HostLost`. Set 9 B, query 4 B, reply 9 / 5 B; 1-byte keys collision-free.
+- kiseki-fw-core: watchdog in `poll` with a 64-bit silence counter (wrap-safe for any timeout as long as poll runs every < 2^31 ticks); any message with a known key restarts it; expiry halts and releases all, latching `HostLost` `Shutdown` (detail = ms) if anything moved or was enabled; `Device::host_link_lost` stops motion at once (`HostLost` `StopMotion`, detail 0), drivers stay until the timeout counted from the last host message; configured flags untouched. Tests: `tests_host.rs` (11).
+- kiseki-sim: `SimHandle::host_disconnect`.
+- fw/kiseki-fw-stm32: `new_session` (USB configured, disconnect, DTR change) calls `host_link_lost`; the timer runs in the SysTick motion interrupt. Size: text 64960, data 6192, bss 10560 (was 62852 / 6168 / 10536).
+- kiseki-host: `Client::host_timeout`; `HOST_ALIVE_INTERVAL` 250 ms fire-and-forget clock requests in the streamer and in the triggered-move wait (to every device). Tests: `tests/host_loss.rs` (7).
+- kiseki-config: device child `host-loss-timeout <seconds>|"off"`, default 5 s, bounds checked; summary shows it.
+- kiseki-machine: bring-up sets and verifies it per device; a service pass between driver setups. Test `tests/host_loss.rs` (idle, dwell, long homing with an uninvolved device, 1 s timeout).
+- kiseki-cli: `host-timeout [off|<seconds>]`; `motor enable` prints when the device will release.
 - Follow-up: per-motor hold, blt-vpu7.

@@ -11,7 +11,7 @@ blocked_by:
     - blt-afx2
 ---
 
-Decided 2026-11-25: assume the Katapult bootloader for now, so the user can switch printers between Klipper and Bullet firmware quickly. This only affects flashing. We never speak Klipper's or Katapult's protocol; flashing is done with Katapult's own flashtool once the board is back in the bootloader. The bootloader may be replaced with our own later.
+Decided 2026-11-25: assume the Katapult bootloader for now, so the user can switch printers between Klipper and Kiseki firmware quickly. This only affects flashing. We never speak Klipper's or Katapult's protocol; flashing is done with Katapult's own flashtool once the board is back in the bootloader. The bootloader may be replaced with our own later.
 
 Firmware needs a low-level way to reboot into the bootloader:
 - USB: opening the CDC serial port at 1200 baud triggers it (implies the USB link presents a CDC-ACM interface).
@@ -21,10 +21,10 @@ Firmware needs a low-level way to reboot into the bootloader:
 Entering Katapult from the application relies on Katapult's documented bootloader-request convention (a signature left in RAM across a reset, or double reset). Take that from Katapult's documentation as an interface fact; do not copy its code (clean-room, MPL-2.0).
 
 - [x] Confirm Katapult's entry convention and app offset for STM32G0B1 from its docs (docs/katapult-interface.md)
-- [x] Device instance sets bootloader "katapult" offset=...; build inputs default to it (BULLET_BOOTLOADER=katapult@0x2000; board file keeps the shipped sd-card)
+- [x] Device instance sets bootloader "katapult" offset=...; build inputs default to it (KISEKI_BOOTLOADER=katapult@0x2000; board file keeps the shipped sd-card)
 - [x] Reboot-to-bootloader on 1200 baud open (USB)
 - [ ] Reboot-to-bootloader on magic CAN frame
-- [ ] Protocol endpoint + bullet-cli command
+- [ ] Protocol endpoint + kiseki-cli command
 - [x] fw/README: flashing with Katapult flashtool over USB (CAN: Katapult has no CAN on G0; still owed for CAN boards)
 - [ ] Tested on the SKR Mini E3 (user). hardware check: see docs/hardware-test-queue.md #16-#19
 
@@ -33,9 +33,9 @@ Entering Katapult from the application relies on Katapult's documented bootloade
 - Interface facts in `docs/katapult-interface.md` (request 0x5984E3FA6CA1589B
   in the last 8 bytes of RAM + system reset; app offset 0x2000 or 0x1000 on G0;
   USB 1d50:6177). AGENTS.md records the narrow user-granted exception.
-- `fw/bullet-fw-support/src/boot.rs`: touch detector (DTR falls at 1200 baud)
+- `fw/kiseki-fw-support/src/boot.rs`: touch detector (DTR falls at 1200 baud)
   and request constants, host-tested.
-- `fw/bullet-fw-stm32/src/boot.rs`: `reboot_to_bootloader()`; outputs off,
+- `fw/kiseki-fw-stm32/src/boot.rs`: `reboot_to_bootloader()`; outputs off,
   request written, `SCB::sys_reset`, all in one critical section. No `unsafe`:
   `build.rs` places the static in a `BOOTREQ` region by symbol name, with
   linker ASSERTs. Only in `katapult` builds; other kinds ignore the touch.

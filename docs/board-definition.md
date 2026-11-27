@@ -1,7 +1,7 @@
 # Board definition files
 
-Status: **format 1, implemented** by `crates/bullet-board` (bean `blt-6k02`).
-`bullet-cli board check <file>` loads a file and prints a summary or the errors.
+Status: **format 1, implemented** by `crates/kiseki-board` (bean `blt-6k02`).
+`kiseki-cli board check <file>` loads a file and prints a summary or the errors.
 Examples: `boards/btt-skr-mini-e3-v3.0.board.kdl` and `boards/btt-ebb36-v1.2.board.kdl`.
 
 ## Goals
@@ -115,7 +115,7 @@ probe "bltouch" input="main:EXP1.9" servo="main:Z-PROBE.3"   // header pins by n
 led "case" neopixel="main:Neopixel1" count=8
 ```
 
-Implemented as printer config format 1 (`crates/bullet-config`,
+Implemented as printer config format 1 (`crates/kiseki-config`,
 [config.md](config.md)) with two differences from this sketch: a USB link
 is named by `path=` (the `/dev/serial/by-id/` path) rather than
 `serial=`, and an endstop must be a board `input` resource (header and raw
@@ -132,7 +132,7 @@ The host checks the following:
 
 ## How the firmware build uses it
 
-A `bullet-board` crate (std; used from `build.rs`, not linked into firmware) reads the file in
+A `kiseki-board` crate (std; used from `build.rs`, not linked into firmware) reads the file in
 `build.rs` and generates the following:
 
 1. **Chip selection.** The build checks that the `mcu` name matches the
@@ -151,7 +151,7 @@ A `bullet-board` crate (std; used from `build.rs`, not linked into firmware) rea
    peripheral function.
    Implemented (STM32 firmware, PROPOSED): steppers whose `driver` is
    `"tmc2209"` with `uart-bus "<bus>" address=N` report `DriverInfo {
-   Tmc2209, N }` (`bullet/driver/info`) and get the driver register bus. All
+   Tmc2209, N }` (`kiseki/driver/info`) and get the driver register bus. All
    of them must share one `uart-bus`, which must have both `tx` and `rx` and
    `mode "single-wire-resistor"`: TX joins the driver line through a
    resistor, RX taps it directly, so the USART runs full duplex and the MCU
@@ -167,11 +167,11 @@ A `bullet-board` crate (std; used from `build.rs`, not linked into firmware) rea
    the host configures resources by **index**. Names never go over the wire.
    Implemented so far (STM32 firmware, PROPOSED): motor index = order of the
    `stepper` nodes; toggle-pin index = `led` nodes in order, then the build's
-   spare header pins (`BULLET_SPARE_PINS`, not in the board hash). Heaters,
+   spare header pins (`KISEKI_SPARE_PINS`, not in the board hash). Heaters,
    fans and `output`s are not exposed as toggle pins; heaters and fans are
    held inactive from boot, `output`s are left hi-Z. Input index (trigger
    conditions) = `input` nodes in order, MCU pull off. Code and tests:
-   `fw/bullet-fw-support/src/gen.rs`.
+   `fw/kiseki-fw-support/src/gen.rs`.
 
 Steppers get their timer or motion-tick binding from firmware policy, not from the
 board file.
@@ -305,10 +305,10 @@ remove "fan" "FAN2"
   does not have is an error, so a stale `remove` is noticed when the base changes.
 * A base may itself have a base. Cycles are an error.
 * The board hash is taken over the resolved result, not the file text. It is
-  the first 8 bytes (big-endian u64) of SHA-256 over `"bullet-board-hash-v1\n"`
+  the first 8 bytes (big-endian u64) of SHA-256 over `"kiseki-board-hash-v1\n"`
   followed by the compact JSON serialization of the resolved model in
-  `bullet-board` (board id included; comments, whitespace, number spelling and
-  property order do not matter). See the `bullet-board` crate docs.
+  `kiseki-board` (board id included; comments, whitespace, number spelling and
+  property order do not matter). See the `kiseki-board` crate docs.
 * Resolved order: base nodes in base order, a replaced node keeps its base
   position, new nodes are appended in file order.
 * `based-on "<id>"` is looked up as `<id>.board.kdl` in the search path (by
@@ -362,11 +362,11 @@ Decided 2026-11-25.
 * **Pin conflicts are checked against the chosen link.** Pins of links that were
   not chosen are free, and can be used through the raw-pin escape. The board file
   on its own is checked with link-to-link overlaps allowed and every other
-  overlap an error. `bullet-board` implements this as
+  overlap an error. `kiseki-board` implements this as
   `Board::resolve(&DeviceChoices { link, bootloader, flash_kib, jumpers })`,
   which returns the overridden MCU, the chosen link and the reserved-pin set
   (non-chosen links' pins are left out). The firmware scaffold takes these
-  choices from `BULLET_LINK`, `BULLET_BOOTLOADER` and `BULLET_FLASH_KIB` (see
+  choices from `KISEKI_LINK`, `KISEKI_BOOTLOADER` and `KISEKI_FLASH_KIB` (see
   `fw/README.md`) until the printer config is parsed.
 
 ## Jumper shorthand

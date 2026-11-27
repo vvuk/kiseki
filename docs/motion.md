@@ -1,8 +1,8 @@
 # Motion representation
 
-Code: `crates/bullet-motion-eval/src/lib.rs` (canonical, no_std, shared by
+Code: `crates/kiseki-motion-eval/src/lib.rs` (canonical, no_std, shared by
 host and device; its crate docs hold the full error analysis). Host helpers:
-`crates/bullet-host/src/motion.rs` (`segment_from_poly`, `decel_to_rest`,
+`crates/kiseki-host/src/motion.rs` (`segment_from_poly`, `decel_to_rest`,
 `Mirror`, `Streamer`).
 
 ## Decisions
@@ -84,8 +84,8 @@ mirror stays bit-exact.
 
 ## Planner: trapezoid to segments (implemented, PROPOSED)
 
-Code: `crates/bullet-machine/src/planner.rs`, tests
-`crates/bullet-machine/tests/planner.rs`.
+Code: `crates/kiseki-machine/src/planner.rs`, tests
+`crates/kiseki-machine/tests/planner.rs`.
 
 * One straight toolhead move from rest to rest: continuous symmetric
   trapezoid (or triangle) in host seconds within the toolhead limits, each
@@ -118,7 +118,7 @@ Code: `crates/bullet-machine/src/planner.rs`, tests
 
 Host and device must produce identical positions for identical segments.
 Any change to the evaluator is a protocol change (bump `PROTOCOL_VERSION`)
-and must keep the property tests in `crates/bullet-motion-eval/tests/prop.rs`
+and must keep the property tests in `crates/kiseki-motion-eval/tests/prop.rs`
 (loop vs closed form) and the e2e mirror checks passing.
 
 ## OPEN

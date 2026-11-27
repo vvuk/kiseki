@@ -1,17 +1,17 @@
 // Flying-gantry CoreXY with four Z motors on the mainboard and the Z
 // sensor on a BigTreeTech EBB36 toolhead on CAN. The mainboard here is the
-// simulator-only `bullet-sim-mainboard` (printers/boards/), which has the
+// simulator-only `kiseki-sim-mainboard` (printers/boards/), which has the
 // seven driver ports this layout needs.
 //
-// Run it on the simulator:  bullet-cli --config printers/corexy-4z-ebb36.kdl --sim machine
+// Run it on the simulator:  kiseki-cli --config printers/corexy-4z-ebb36.kdl --sim machine
 //
 // The Z sensor (an inductive probe or a switch) is wired to the EBB36's
 // endstop connector input PB6: trigger inputs must be board `input`
 // resources, so the "Probe" header pin is not usable as one yet.
 format-version 1
 
-device "main" board="bullet-sim-mainboard" {
-    link "usb" path="/dev/serial/by-id/usb-Bullet_Bullet_device_000000000000000000000001-if00"
+device "main" board="kiseki-sim-mainboard" {
+    link "usb" path="/dev/serial/by-id/usb-Kiseki_Kiseki_device_000000000000000000000001-if00"
 }
 device "tool" board="btt-ebb36-v1.2" {
     link "can" interface="can0" node-id=1

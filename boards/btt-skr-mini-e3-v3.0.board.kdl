@@ -1,5 +1,5 @@
 // Board definition: BigTreeTech SKR Mini E3 V3.0
-// Format: Bullet board definition, proposal draft (docs/board-definition.md). KDL v2.
+// Format: Kiseki board definition, proposal draft (docs/board-definition.md). KDL v2.
 //
 // Describes what is soldered on the board and how its connectors are
 // labelled. It says nothing about what the printer connects to them.

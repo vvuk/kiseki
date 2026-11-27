@@ -7,21 +7,21 @@ it names, and tick the bean's matching "hardware check" line. When a test
 fails, open a bug bean and link it here.
 
 Board: BTT SKR Mini E3 V3.0 (STM32G0B1) in the Ender 3, firmware
-`fw/bullet-fw-stm32` (see `fw/README.md` for building and flashing).
+`fw/kiseki-fw-stm32` (see `fw/README.md` for building and flashing).
 
 ## Common setup
 
 From the repository root unless noted:
 
 ```sh
-# Firmware (default board file). Add BULLET_SPARE_PINS=IO.1 for test 11
+# Firmware (default board file). Add KISEKI_SPARE_PINS=IO.1 for test 11
 # (exposes header I/O pin 1 = PD5 as pin 1, next to the status LED as pin 0).
 (cd fw && cargo build --release)
 # Host tools and the schema file `call` needs:
-cargo build -p bullet-cli
-cargo run -p bullet-proto --features std --bin bullet-schema-dump   # writes schema-out/
-CLI=target/debug/bullet-cli
-DEV=$(ls /dev/serial/by-id/usb-Bullet_Bullet_device_*-if00)
+cargo build -p kiseki-cli
+cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # writes schema-out/
+CLI=target/debug/kiseki-cli
+DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00)
 ```
 
 Equipment: debug probe (SWD), logic analyser (>= 24 MS/s, 3.3 V logic),
@@ -47,9 +47,9 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 > **HAZARD: motors stay energised for 5 s after the host goes quiet.**
 > Since protocol 9 the device releases every driver once it has heard
 > nothing from a host for its host-loss timeout (default 5 s at every
-> boot): after `bullet-cli` exits, an enabled motor is released about 5 s
+> boot): after `kiseki-cli` exits, an enabled motor is released about 5 s
 > later, and a USB unplug or port close stops motion at once and releases
-> 5 s later (tests 40-42 check this). Between two `bullet-cli` invocations
+> 5 s later (tests 40-42 check this). Between two `kiseki-cli` invocations
 > a motor therefore holds only if the next one starts within 5 s. A test
 > that needs it to hold longer runs `$CLI --serial $DEV host-timeout off`
 > first (RAM only; a reset restores 5 s), and then the old rule applies:
@@ -69,7 +69,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   first and jumps to `0x0800_2000`.
 - **Observe:** red Status LED D16; defmt log.
 - **Expected:** LED 0.5 s on / 0.5 s off. Log starts with
-  `bullet-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash ...`,
+  `kiseki-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash ...`,
   `app at 0x08002000 (bootloader sd-card) ...`,
   `device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)`,
   `held inactive ["HB", "HE0", "FAN0", "FAN1", "FAN2"], hi-Z ["PS-ON"], inputs ["X-STOP", "Y-STOP", "Z-STOP", "E0-STOP", "PWR-DET", "SD-DET"]`,
@@ -86,7 +86,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Expected:** marking `STM32G0B1RET6` (512 KiB) or `STM32G0B1RCT6`
   (256 KiB). The first words are a vector table (initial SP `0x2000xxxx`,
   reset vector `0x0800xxxx` below `0x08002000`), i.e. a bootloader occupies the
-  first 8 KiB. If it is RCT6, rebuild with `BULLET_FLASH_KIB=256` and fix the
+  first 8 KiB. If it is RCT6, rebuild with `KISEKI_FLASH_KIB=256` and fix the
   board file (`mcu "STM32G0B1RC"`, `flash-kib 256`). If the board has Katapult
   instead of the stock SD-card bootloader, note its offset (blt-0fv4).
 
@@ -97,7 +97,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Do:** plug in; `dmesg | tail`; `lsusb | grep 1209:0001`;
   `ls -l /dev/serial/by-id/`.
 - **Expected:** `cdc_acm ...: ttyACM0: USB ACM device`; `ID 1209:0001`;
-  `usb-Bullet_Bullet_device_<24 hex digits>-if00 -> ../../ttyACM0`. The hex
+  `usb-Kiseki_Kiseki_device_<24 hex digits>-if00 -> ../../ttyACM0`. The hex
   digits equal the `serial` in the boot log. Log shows `USB configured`.
 
 ## 4. USB clock stability (HSI48 + CRS)
@@ -113,23 +113,23 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 5. Identify
 
-- [ ] **Closes:** blt-afx2 ("bullet-cli identify ... work on hardware").
+- [ ] **Closes:** blt-afx2 ("kiseki-cli identify ... work on hardware").
 - **Do:** `$CLI --serial $DEV identify`; compare with
-  `cargo run -p bullet-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl`.
+  `cargo run -p kiseki-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl`.
 - **Expected:** schema hash accepted (no mismatch error), `protocol_version`
   equal to the host's, `board_hash` equal to `board check`'s, `link: Usb`, and
   caps `tick_rate_hz: 8000000`, `motion_tick_ticks: 400`,
   `max_segment_order: 3`, `motors: 4`, `queue_depth: 32`, `pins: 1` (2 with
-  `BULLET_SPARE_PINS=IO.1`), `pin_schedule_depth: 8`, `sensors: 0`, `inputs: 6`, `groups:` fw-core's
+  `KISEKI_SPARE_PINS=IO.1`), `pin_schedule_depth: 8`, `sensors: 0`, `inputs: 6`, `groups:` fw-core's
   `MAX_GROUPS`,
   `max_message: 512`.
 
 ## 6. Call by name
 
 - [ ] **Closes:** blt-afx2 ("call-by-name work on hardware").
-- **Do:** `$CLI --serial $DEV call bullet/clock` and
-  `$CLI --serial $DEV call bullet/motion/pos '{"motor":0}'` and
-  `$CLI --serial $DEV call bullet/motion/pos '{"motor":4}'`.
+- **Do:** `$CLI --serial $DEV call kiseki/clock` and
+  `$CLI --serial $DEV call kiseki/motion/pos '{"motor":0}'` and
+  `$CLI --serial $DEV call kiseki/motion/pos '{"motor":4}'`.
 - **Expected:** `{"tick":<n>}`; an `Ok` position report for motor 0 with
   `position` 0 and `moving: false`; `{"Err":"NoSuchMotor"}` for motor 4.
 
@@ -144,7 +144,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 ## 8. TIM2 tick rate against the host over a long interval
 
 - [ ] **Closes:** blt-wqu8 (rate plausibility).
-- **Do:** `$CLI --serial $DEV call bullet/clock; date +%s.%N`, wait 10
+- **Do:** `$CLI --serial $DEV call kiseki/clock; date +%s.%N`, wait 10
   minutes, repeat. Rate = delta ticks / delta seconds (add 2^32 if the tick
   wrapped; it wraps every 537 s, so wait less than that or count wraps).
 - **Expected:** within ~100 ppm of 8 000 000 and consistent with test 7's ppm
@@ -178,16 +178,16 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 - [ ] **Closes:** blt-8ygf ("Logic analyser capture").
 - **Equipment:** logic analyser on header IO pin 1 (PD5) and GND; firmware
-  built with `BULLET_SPARE_PINS=IO.1` (pin index 1). Pin 0 (status LED, PD8)
+  built with `KISEKI_SPARE_PINS=IO.1` (pin index 1). Pin 0 (status LED, PD8)
   works too but has to be probed on the LED's resistor.
 - **Do:** start a capture (>= 10 s, >= 24 MS/s), then schedule 8 toggles
   3 s ahead, spaced 80 123 device ticks (10.015 375 ms; deliberately not a
   multiple of the 400-tick motion tick, so the phase walks):
 
   ```sh
-  T=$($CLI --serial $DEV call bullet/clock | tr -dc 0-9)
+  T=$($CLI --serial $DEV call kiseki/clock | tr -dc 0-9)
   for k in 0 1 2 3 4 5 6 7; do
-    $CLI --serial $DEV call bullet/pin/toggle \
+    $CLI --serial $DEV call kiseki/pin/schedule \
       "{\"pin\":1,\"tick\":$(( (T + 24000000 + k * 80123) % 4294967296 ))}"
   done
   $CLI --serial $DEV clock      # rate/ppm to convert ticks to seconds
@@ -231,7 +231,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Expected:**
   - `stream` prints `streamed 201 segments, N checks, final position P (bit-exact)`.
   - ENABLE (active low) goes low when `stream` enables motor 0
-    (`bullet/motor/enable`, protocol 7), about 130 ms (`ENABLE_SETTLE`)
+    (`kiseki/motor/enable`, protocol 7), about 130 ms (`ENABLE_SETTLE`)
     before the first STEP, and **stays low** after the stream ends (explicit
     enable; release it with `$CLI --serial $DEV motor disable 0`, then it
     goes high).
@@ -254,8 +254,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   bits), then read the latched fault:
 
   ```sh
-  T=$($CLI --serial $DEV call bullet/clock | tr -dc 0-9)
-  $CLI --serial $DEV call bullet/motion/start \
+  T=$($CLI --serial $DEV call kiseki/clock | tr -dc 0-9)
+  $CLI --serial $DEV call kiseki/motion/start \
     "{\"motor\":3,\"seq\":0,\"start\":$(( (T + 8000000) % 4294967296 )),\"end\":false,\"segment\":{\"duration\":100,\"d1\":4718592,\"d2\":0,\"d3\":0}}"
   sleep 2
   $CLI --serial $DEV clear-fault
@@ -294,43 +294,43 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 - [ ] **Closes:** blt-0fv4 ("Tested on the SKR Mini E3").
 - **Setup:** Katapult installed on the board (STM32G0B1, USB, 8 KiB offset);
-  Bullet built with `BULLET_BOOTLOADER=katapult@0x2000` and flashed (by
+  Kiseki built with `KISEKI_BOOTLOADER=katapult@0x2000` and flashed (by
   Katapult's flashtool, the SD card or the probe). Commands: `fw/README.md`,
   "Flash with Katapult".
 - **Do:** start a motor stream or toggle a pin first if possible (so outputs
   are active), then `stty -F $DEV 1200`; `sleep 2; lsusb; ls /dev/serial/by-id/`.
-- **Expected:** the Bullet device disappears and a 1d50:6177 (Katapult)
+- **Expected:** the Kiseki device disappears and a 1d50:6177 (Katapult)
   device appears; driver enables released and pins off before the reset (logic
   analyser on ENABLE/STEP and the toggled pin). Write down Katapult's
   `/dev/serial/by-id` name in `docs/katapult-interface.md` (currently
-  uncertain). A Bullet image built for `sd-card` must log "bootloader request
+  uncertain). A Kiseki image built for `sd-card` must log "bootloader request
   ignored" and stay enumerated.
 
-## 17. Katapult's flashtool flashes Bullet
+## 17. Katapult's flashtool flashes Kiseki
 
 - [ ] **Closes:** blt-0fv4.
 - **Do:** with the board in Katapult (test 16):
-  `python3 flashtool.py -d <katapult dev> -f fw/bullet.bin`.
-- **Expected:** flashtool reports success, the board restarts into Bullet
-  (`usb-Bullet_Bullet_device_*` appears, `$CLI --serial $DEV identify` works,
+  `python3 flashtool.py -d <katapult dev> -f fw/kiseki.bin`.
+- **Expected:** flashtool reports success, the board restarts into Kiseki
+  (`usb-Kiseki_Kiseki_device_*` appears, `$CLI --serial $DEV identify` works,
   status LED blinks).
 
-## 18. Round trip Bullet -> Klipper -> Bullet
+## 18. Round trip Kiseki -> Klipper -> Kiseki
 
 - [ ] **Closes:** blt-0fv4.
-- **Do:** touch Bullet into Katapult (test 16), flash `klipper.bin` with
+- **Do:** touch Kiseki into Katapult (test 16), flash `klipper.bin` with
   flashtool; then from Klipper: `python3 flashtool.py -d <klipper dev> -f
-  fw/bullet.bin` (flashtool reboots Klipper into Katapult by itself).
+  fw/kiseki.bin` (flashtool reboots Klipper into Katapult by itself).
 - **Expected:** Klipper runs after the first flash (its USB device appears);
-  Bullet runs after the second, `identify` works.
+  Kiseki runs after the second, `identify` works.
 
 ## 19. No accidental bootloader entry in normal use
 
 - [ ] **Closes:** blt-0fv4.
 - **Do:** run `identify` and `stream` ten times in a row; open and close the
-  port with `stty -F $DEV 115200` and with `bullet-cli`; unplug and replug USB;
+  port with `stty -F $DEV 115200` and with `kiseki-cli`; unplug and replug USB;
   run `stty -F $DEV 1200 -hupcl` (port closed without dropping DTR).
-- **Expected:** the board never leaves Bullet (no 1d50:6177 in `lsusb`, the
+- **Expected:** the board never leaves Kiseki (no 1d50:6177 in `lsusb`, the
   same `/dev/serial/by-id` entry throughout).
 
 ## 20. Heater and fan gates from reset through boot; ENN before init
@@ -343,11 +343,11 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   PB11, PB1, PD1). **No heater or fan connected**; 12/24 V on so the MOSFET
   indicator LEDs show the gate state too.
 - **Do:** trigger on NRST rising (or power-on); capture 2 s through the
-  bootloader and Bullet's init. Repeat with an SD-card-less power cycle and
+  bootloader and Kiseki's init. Repeat with an SD-card-less power cycle and
   with a probe reset.
 - **Observe:** each pin's level from reset until the boot log's
   `held inactive ...` line, and after.
-- **Expected:** after Bullet's init every heater/fan pin is driven low
+- **Expected:** after Kiseki's init every heater/fan pin is driven low
   (inactive; a high MCU pin turns the load on). Before it (bootloader, reset
   state: analog/hi-Z) the level is set by the board: record whether the
   gate buffers' inputs float, read low (pull-down) or glitch, and whether
@@ -389,8 +389,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   pin already reads low:
 
   ```sh
-  $CLI --serial $DEV call bullet/trigger/arm     '{"group":{"group":1,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
-  $CLI --serial $DEV call bullet/group/disarm '{"group":1,"seq":0}'
+  $CLI --serial $DEV call kiseki/trigger/arm     '{"group":{"group":1,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
+  $CLI --serial $DEV call kiseki/group/disarm '{"group":1,"seq":0}'
   ```
 
   `{"Err":"AlreadyTriggered"}` = the pin reads low; `{"Ok":...}` = high (then
@@ -405,7 +405,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 - [ ] **Closes:** blt-omot ("local stop latency measured").
 - **Equipment:** logic analyser on X-STOP (PC0, the connector signal), X STEP
-  PB13, X ENABLE PB14; firmware built with `BULLET_SPARE_PINS=IO.1`; a wire
+  PB13, X ENABLE PB14; firmware built with `KISEKI_SPARE_PINS=IO.1`; a wire
   from header IO pin 1 (PD5) to the X-STOP signal pin (the board's 10 k
   pull-up holds it high; PD5 drives it low on the first toggle). No motor.
 - **Do:** set PD5 low-active trigger: join motor 0 to group 2, arm X-STOP at
@@ -413,14 +413,14 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   toggle 0.25 s later (the stream lasts about 0.5 s):
 
   ```sh
-  $CLI --serial $DEV call bullet/pin/toggle "{"pin":1,"tick":$(( ($($CLI --serial $DEV call bullet/clock | tr -dc 0-9) + 8000000) % 4294967296 ))}"
+  $CLI --serial $DEV call kiseki/pin/schedule "{"pin":1,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 8000000) % 4294967296 ))}"
   sleep 1.5                                  # PD5 now high: X-STOP reads high
-  $CLI --serial $DEV call bullet/group/member '{"group":{"group":2,"seq":0},"motors":1,"keepalive_ticks":0}'
-  $CLI --serial $DEV call bullet/trigger/arm     '{"group":{"group":2,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
+  $CLI --serial $DEV call kiseki/group/member '{"group":{"group":2,"seq":0},"motors":1,"keepalive_ticks":0}'
+  $CLI --serial $DEV call kiseki/trigger/arm     '{"group":{"group":2,"seq":0},"condition":{"Digital":{"input":0,"level":false,"min_ticks":0}},"alive_ticks":0}'
   $CLI --serial $DEV stream &
   sleep 0.3
-  $CLI --serial $DEV call bullet/pin/toggle "{"pin":1,"tick":$(( ($($CLI --serial $DEV call bullet/clock | tr -dc 0-9) + 1600000) % 4294967296 ))}"
-  wait; $CLI --serial $DEV call bullet/group/disarm '{"group":2,"seq":0}'
+  $CLI --serial $DEV call kiseki/pin/schedule "{"pin":1,"tick":$(( ($($CLI --serial $DEV call kiseki/clock | tr -dc 0-9) + 1600000) % 4294967296 ))}"
+  wait; $CLI --serial $DEV call kiseki/group/disarm '{"group":2,"seq":0}'
   ```
 
   (The first toggle drives PD5 high from its inactive low, so X-STOP is high
@@ -451,7 +451,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `$CLI --serial $DEV move 0 1600 2` (enables, sleeps `ENABLE_SETTLE` =
   130 ms, then starts 50 ms ahead). Then measure the minimum the driver
   needs: build a host-side experiment by hand with
-  `motor enable 0` followed immediately by `call bullet/motion/start` with a
+  `motor enable 0` followed immediately by `call kiseki/motion/start` with a
   start tick 1, 5, 20 ms after the `EnableAck.since` tick, in StealthChop and
   in SpreadCycle (`driver setup 0 ... --spreadcycle`).
 - **Observe:** ENABLE falling to first STEP rising; whether the first steps
@@ -464,7 +464,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   tuning AT#1 (<= 130 ms at standstill with run current, datasheet Rev. 1.08
   section 6.1, p. 38), which is what `ENABLE_SETTLE` uses. Record the
   shortest gap at which no step is lost, per chopper mode, in bean blt-p0ew;
-  shorten `bullet_host::tmc2209::ENABLE_SETTLE` if the data allow
+  shorten `kiseki_host::tmc2209::ENABLE_SETTLE` if the data allow
   (decision "enable settle is host-side", docs/decisions.md).
 
 ## 27. Driver bus: echo, IOIN and VERSION of all four TMC2209s
@@ -505,7 +505,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   datasheet says VCC_IO "does not supply IC logic part" (p. 10); the logic is
   fed from the internal 5 V regulator off VS. `driver setup` fails the same
   way at its first read. `motor enable 0` fails with "motor 0: driver not
-  configured ... run `bullet-cli driver setup 0`" (protocol 8 gate);
+  configured ... run `kiseki-cli driver setup 0`" (protocol 8 gate);
   `motor disable 0` succeeds. Record if instead the line is held low (echo fails: `BadEcho`), which
   would mean an unpowered TMC2209 clamps PDN_UART. Then switch VM on and
   repeat test 27 without a reset: expect it to work and test 30's
@@ -598,7 +598,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 ## 32. Relayed stop latency on real links
 
 - [ ] **Closes:** blt-omot ("relayed path"), blt-c2gb ("hardware check").
-- **Needs:** a second Bullet device carrying the endstop: the CAN toolhead
+- **Needs:** a second Kiseki device carrying the endstop: the CAN toolhead
   (EBB36 or similar) behind the USB-CAN adapter once its firmware exists, or
   a second board on USB. The SKR carries the motors (Z, or X for a bench
   test without the printer moving into anything).
@@ -610,7 +610,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   pin) mid-move:
 
   ```sh
-  # sensor on CAN (bullet-cli built with --features socketcan; can0 up at 1 Mbit/s):
+  # sensor on CAN (kiseki-cli built with --features socketcan; can0 up at 1 Mbit/s):
   $CLI home --sensor-can can0 --motor-serial $DEV --motors 0 --input 0 --level low \
       --distance -8000 --speed 4000
   # or sensor on a second USB device:
@@ -666,8 +666,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 - [ ] **Closes:** blt-yumy ("measured on hardware").
 - **Needs:** the SKR on USB and the toolhead behind the USB-CAN adapter
-  (or any two Bullet devices), each with a spare output pin (SKR: header IO
-  pin 1 = PD5 with `BULLET_SPARE_PINS=IO.1`; on the toolhead a free pin
+  (or any two Kiseki devices), each with a spare output pin (SKR: header IO
+  pin 1 = PD5 with `KISEKI_SPARE_PINS=IO.1`; on the toolhead a free pin
   exposed the same way).
 - **Equipment:** logic analyser only, one channel on each spare pin, common
   ground.
@@ -822,7 +822,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   Start the stopwatch when the command returns; push the carriage by hand
   every second. Then with a machine session:
   `$CLI --config printers/ender3-skr-mini.kdl machine "home x; sleep 30"`
-  and `kill -9` the `bullet-cli` process during the `sleep`.
+  and `kill -9` the `kiseki-cli` process during the `sleep`.
 - **Expected:** the carriage holds torque for about 5 s after the CLI
   exits, then can be pushed (release at 5 s +- 0.1 s; record the time).
   During the `sleep 30` nothing releases (the clock service keeps the

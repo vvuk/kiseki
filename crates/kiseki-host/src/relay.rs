@@ -1,0 +1,1317 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The host-relayed stop path (see `docs/triggered-stops.md`).
+//!
+//! A [`Hub`] owns one reader thread per device link. Each reader blocks on
+//! its link and hands every datagram to that device's [`HubLink`] (which a
+//! normal [`crate::Client`] uses), except that it acts on the relay table
+//! first, without going through any higher layer:
+//!
+//! * a `Triggered` for an installed (group, seq) from its source device is
+//!   answered by writing the prebuilt `group/stop` message to every target
+//!   device's link, then passed on to the client;
+//! * a trigger keepalive is forwarded as the prebuilt `group/keepalive` and not
+//!   passed on.
+//!
+//! The relay table is built at arm time ([`Hub::install`]) and removed at
+//! disarm ([`Hub::remove`]). Every relayed stop is timestamped
+//! ([`RelayRecord`]).
+//!
+//! Writes: each link has a send half behind a mutex, a small priority queue
+//! for prebuilt stop/alive messages and its own priority writer thread. A
+//! reader never writes: it posts the stop to each target's priority queue
+//! (no I/O, no waiting) and goes on. Whoever takes a link's send lock next,
+//! its priority writer or a client sending bulk traffic, first writes what
+//! is queued there. So a stop waits behind at most the one message already
+//! being written on *its own* link, and a slow, stalled or dead link only
+//! delays its own writer (every send half is bounded by its link's write
+//! timeout). See `docs/triggered-stops.md`, "Relay over real links".
+//!
+//! Threads can optionally ask for real-time scheduling
+//! ([`HubConfig::rt_priority`]); without the privilege they run normally.
+
+use crate::HostError;
+use kiseki_link::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
+use kiseki_proto::*;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+type TxFn = Box<dyn FnMut(&[u8]) -> Result<(), String> + Send>;
+
+/// One relay route: what to do when device `source` reports on `group`.
+/// Built once at arm time; the readers share it through an `Arc`, so the
+/// relay path neither allocates nor encodes.
+#[derive(Debug)]
+pub struct Route {
+    /// Device (hub link index) the trigger is on.
+    pub source: usize,
+    /// The arming.
+    pub group: GroupRef,
+    /// Devices whose motors are in the group (never `source`).
+    pub targets: Vec<usize>,
+    stop_msg: Arc<[u8]>,
+    alive_msg: Arc<[u8]>,
+    state: Mutex<RouteState>,
+}
+
+#[derive(Debug, Default)]
+struct RouteState {
+    /// Trigger tick, once a `Triggered` was seen.
+    fired: Option<Tick>,
+    /// Per target: a `group/ended` for this arming was seen.
+    confirmed: Vec<bool>,
+    last_stop: Option<Instant>,
+    stops_sent: u32,
+    alive_forwarded: u32,
+}
+
+/// Minimum spacing of repeated stop messages to one route's targets.
+pub const STOP_RESEND: Duration = Duration::from_millis(5);
+
+impl Route {
+    /// Build a route with its stop and keepalive messages encoded now.
+    pub fn new(source: usize, group: GroupRef, targets: Vec<usize>) -> Result<Self, HostError> {
+        let mut buf = [0u8; MIN_LINK_MESSAGE];
+        let n =
+            encode(&mut buf, GroupStopTopic::TOPIC_KEY, 0, &group).map_err(HostError::Encode)?;
+        let stop_msg = buf[..n].to_vec();
+        let n =
+            encode(&mut buf, GroupAliveTopic::TOPIC_KEY, 0, &group).map_err(HostError::Encode)?;
+        let confirmed = vec![false; targets.len()];
+        Ok(Self {
+            source,
+            group,
+            targets,
+            stop_msg: stop_msg.into(),
+            alive_msg: buf[..n].to_vec().into(),
+            state: Mutex::new(RouteState {
+                confirmed,
+                ..RouteState::default()
+            }),
+        })
+    }
+}
+
+/// Relay state of one route, from [`Hub::route_status`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteStatus {
+    /// Trigger tick seen.
+    pub fired: Option<Tick>,
+    /// Targets that confirmed the stop (`group/ended`).
+    pub confirmed: Vec<usize>,
+    /// Stop messages written (all targets, all repeats).
+    pub stops_sent: u32,
+    /// Keepalives forwarded.
+    pub alive_forwarded: u32,
+}
+
+/// A stop the relay forwarded (the first one of an arming).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayRecord {
+    /// The arming.
+    pub group: GroupRef,
+    /// Trigger tick reported by the source device.
+    pub trigger_tick: Tick,
+    /// When the reader received the `Triggered` (taken right after the read).
+    pub received: Instant,
+    /// When the stop was queued for every target.
+    pub queued: Instant,
+    /// Per target (in [`Route::targets`] order): when the stop was written
+    /// to that target's link (`None`: not yet, or the write failed).
+    pub written: Vec<Option<Instant>>,
+}
+
+impl RelayRecord {
+    /// When the last target's stop was written, if all were.
+    pub fn sent(&self) -> Option<Instant> {
+        self.written
+            .iter()
+            .try_fold(self.queued, |a, w| w.map(|w| a.max(w)))
+    }
+}
+
+/// Most messages waiting in one link's priority queue. Only prebuilt stop
+/// and alive messages go there, at most one copy of each (so at most one
+/// alive per route). Stops are strictly ahead of alives: a stop goes in
+/// front of every queued alive, purges its own route's alive, and when the
+/// queue is full evicts the oldest alive. A stop is dropped only when the
+/// queue holds `PRIO_QUEUE` stops (counted); an alive is dropped when the
+/// queue is full (counted).
+pub const PRIO_QUEUE: usize = 8;
+
+/// Most datagrams a reader keeps for its client before dropping the oldest
+/// (counted in [`HubLink::dropped`]), like the client's own event queue.
+pub const INBOX: usize = crate::MAX_EVENTS;
+
+/// A prebuilt message waiting for a link's priority writer.
+struct Prio {
+    msg: Arc<[u8]>,
+    stop: bool,
+    posted: Instant,
+    /// (relay log index, target position) to stamp when written.
+    record: Option<(usize, usize)>,
+}
+
+/// Write-side counters of one hub link, from [`Hub::link_stats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinkWriteStats {
+    /// Priority (stop/alive) messages written.
+    pub prio_written: u64,
+    /// Priority messages whose write failed.
+    pub prio_failed: u64,
+    /// Alives dropped (queue full) or evicted by a stop.
+    pub alive_dropped: u64,
+    /// Stops dropped because the queue held only stops.
+    pub stop_dropped: u64,
+    /// Longest time a priority message waited between queueing and the
+    /// end of its write.
+    pub prio_max_wait: Duration,
+    /// Client (normal) messages written.
+    pub normal_written: u64,
+}
+
+/// Lock, recovering the data of a poisoned lock (the guarded state of
+/// queues and counters stays usable when a holder panicked).
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Datagrams from a reader to its client: bounded, oldest dropped.
+#[derive(Default)]
+struct Inbox {
+    q: Mutex<InboxState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct InboxState {
+    items: VecDeque<(Vec<u8>, Instant)>,
+    /// Set when the link failed; reported after the queued items.
+    err: Option<String>,
+    dropped: u64,
+}
+
+impl Inbox {
+    fn push(&self, m: Vec<u8>, at: Instant) {
+        let mut q = lock(&self.q);
+        if q.items.len() >= INBOX {
+            q.items.pop_front();
+            q.dropped += 1;
+        }
+        q.items.push_back((m, at));
+        drop(q);
+        self.cv.notify_one();
+    }
+
+    fn fail(&self, e: String) {
+        let mut q = lock(&self.q);
+        q.err.get_or_insert(e);
+        drop(q);
+        self.cv.notify_all();
+    }
+
+    fn pop(&self, timeout: Duration) -> Result<Option<(Vec<u8>, Instant)>, String> {
+        let q = lock(&self.q);
+        let (mut q, _) = self
+            .cv
+            .wait_timeout_while(q, timeout, |q| q.items.is_empty() && q.err.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = q.items.pop_front() {
+            return Ok(Some(m));
+        }
+        match &q.err {
+            Some(e) => Err(e.clone()),
+            None => Ok(None),
+        }
+    }
+}
+
+/// One device link's write side.
+struct Port {
+    tx: Mutex<TxFn>,
+    prio: Mutex<VecDeque<Prio>>,
+    wake: Condvar,
+    stats: Mutex<LinkWriteStats>,
+    inbox: Arc<Inbox>,
+    /// Why the link is unusable (link error, or a link thread died).
+    failed: Mutex<Option<String>>,
+}
+
+impl Port {
+    /// Mark the link failed: sends error, the client sees the error after
+    /// the datagrams already received.
+    fn fail(&self, why: String) {
+        lock(&self.failed).get_or_insert_with(|| why.clone());
+        self.inbox.fail(why);
+    }
+
+    fn failed(&self) -> Option<String> {
+        lock(&self.failed).clone()
+    }
+
+    /// Queue a stop for this link; never blocks on I/O. `alive`: the
+    /// route's alive, purged from the queue (it is never sent after the
+    /// stop).
+    fn post_stop(
+        &self,
+        msg: &Arc<[u8]>,
+        alive: Option<&Arc<[u8]>>,
+        record: Option<(usize, usize)>,
+    ) {
+        let mut q = lock(&self.prio);
+        if let Some(a) = alive {
+            q.retain(|p| !Arc::ptr_eq(&p.msg, a));
+        }
+        if let Some(p) = q.iter_mut().find(|p| Arc::ptr_eq(&p.msg, msg)) {
+            // Already waiting: one write serves both.
+            if p.record.is_none() {
+                p.record = record;
+            }
+            return;
+        }
+        let mut evicted = false;
+        if q.len() >= PRIO_QUEUE {
+            match q.iter().position(|p| !p.stop) {
+                Some(i) => {
+                    q.remove(i);
+                    evicted = true;
+                }
+                None => {
+                    drop(q);
+                    lock(&self.stats).stop_dropped += 1;
+                    return;
+                }
+            }
+        }
+        // Behind the stops already queued (FIFO among stops), ahead of
+        // every alive.
+        let at = q.iter().position(|p| !p.stop).unwrap_or(q.len());
+        q.insert(
+            at,
+            Prio {
+                msg: msg.clone(),
+                stop: true,
+                posted: Instant::now(),
+                record,
+            },
+        );
+        drop(q);
+        if evicted {
+            lock(&self.stats).alive_dropped += 1;
+        }
+        self.wake.notify_one();
+    }
+
+    /// Queue an alive (at most one copy per message, i.e. per route).
+    fn post_alive(&self, msg: &Arc<[u8]>) {
+        let mut q = lock(&self.prio);
+        if q.iter().any(|p| Arc::ptr_eq(&p.msg, msg)) {
+            return;
+        }
+        if q.len() >= PRIO_QUEUE {
+            drop(q);
+            lock(&self.stats).alive_dropped += 1;
+            return;
+        }
+        q.push_back(Prio {
+            msg: msg.clone(),
+            stop: false,
+            posted: Instant::now(),
+            record: None,
+        });
+        drop(q);
+        self.wake.notify_one();
+    }
+
+    /// Write everything queued, with the send lock (`f`) held.
+    fn drain(&self, f: &mut TxFn, log: &Mutex<Vec<RelayRecord>>) {
+        loop {
+            let Some(p) = lock(&self.prio).pop_front() else {
+                return;
+            };
+            // A lost or failed write is covered by the resend until the
+            // target confirms, and by the device keepalive.
+            let ok = f(&p.msg).is_ok();
+            let done = Instant::now();
+            {
+                let mut s = lock(&self.stats);
+                if ok {
+                    s.prio_written += 1;
+                } else {
+                    s.prio_failed += 1;
+                }
+                s.prio_max_wait = s.prio_max_wait.max(done.duration_since(p.posted));
+            }
+            if ok
+                && let Some((i, t)) = p.record
+                && let Some(w) = lock(log).get_mut(i).and_then(|r| r.written.get_mut(t))
+            {
+                *w = Some(done);
+            }
+            if !ok {
+                // The link took nothing within its write timeout: do not
+                // spend another timeout per queued message. Stops come back
+                // with the 5 ms resend; alives with the next interval.
+                let n = {
+                    let mut q = lock(&self.prio);
+                    let n = q.len();
+                    q.clear();
+                    n
+                };
+                lock(&self.stats).prio_failed += n as u64;
+                return;
+            }
+        }
+    }
+
+    fn has_prio(&self) -> bool {
+        !lock(&self.prio).is_empty()
+    }
+}
+
+/// Marks its link failed when a link thread ends other than by hub
+/// shutdown (error return, poisoned lock, panic).
+struct ThreadWatch {
+    port: Arc<Port>,
+    shared: Arc<Shared>,
+    what: &'static str,
+}
+
+impl Drop for ThreadWatch {
+    fn drop(&mut self) {
+        if !self.shared.stop.load(Ordering::Relaxed) {
+            let why = if std::thread::panicking() {
+                format!("{} thread panicked", self.what)
+            } else {
+                format!("{} thread ended", self.what)
+            };
+            self.port.fail(why);
+        }
+    }
+}
+
+struct Shared {
+    ports: Mutex<Vec<Arc<Port>>>,
+    routes: Mutex<Vec<Arc<Route>>>,
+    enabled: AtomicBool,
+    stop: AtomicBool,
+    log: Mutex<Vec<RelayRecord>>,
+    alive_forwarded: AtomicU64,
+}
+
+impl Shared {
+    fn port(&self, i: usize) -> Option<Arc<Port>> {
+        self.ports.lock().ok().and_then(|t| t.get(i).cloned())
+    }
+
+    /// Queue `route`'s stop for link `i` (its priority writer sends it).
+    fn post_stop(&self, i: usize, route: &Route, record: Option<(usize, usize)>) {
+        if let Some(p) = self.port(i) {
+            p.post_stop(&route.stop_msg, Some(&route.alive_msg), record);
+        }
+    }
+
+    fn find(&self, pred: impl Fn(&Route) -> bool) -> Vec<Arc<Route>> {
+        self.routes
+            .lock()
+            .map(|r| r.iter().filter(|x| pred(x)).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The first matching route (one `Arc` clone, no allocation).
+    fn find_one(&self, pred: impl Fn(&Route) -> bool) -> Option<Arc<Route>> {
+        self.routes
+            .lock()
+            .ok()
+            .and_then(|r| r.iter().find(|x| pred(x)).cloned())
+    }
+
+    /// Queue the stop for every unconfirmed target of `route` if the last
+    /// send is older than [`STOP_RESEND`] (or `force`). `record`: relay log
+    /// index whose per-target write times to fill in.
+    fn send_stop(&self, route: &Route, force: bool, record: Option<usize>) {
+        let targets: Vec<usize> = {
+            let Ok(mut st) = route.state.lock() else {
+                return;
+            };
+            let now = Instant::now();
+            if !force
+                && st
+                    .last_stop
+                    .is_some_and(|t| now.duration_since(t) < STOP_RESEND)
+            {
+                return;
+            }
+            let t: Vec<usize> = route
+                .targets
+                .iter()
+                .zip(&st.confirmed)
+                .filter(|(_, c)| !**c)
+                .map(|(t, _)| *t)
+                .collect();
+            if t.is_empty() {
+                return;
+            }
+            st.last_stop = Some(now);
+            st.stops_sent = st.stops_sent.saturating_add(t.len() as u32);
+            t
+        };
+        for t in targets {
+            let pos = route.targets.iter().position(|x| *x == t);
+            self.post_stop(t, route, record.zip(pos));
+        }
+    }
+
+    /// Periodic work of every reader: repeat unconfirmed stops.
+    fn resend_due(&self) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
+        for r in self.find(|r| r.state.lock().is_ok_and(|s| s.fired.is_some())) {
+            self.send_stop(&r, false, None);
+        }
+    }
+
+    /// Relay step. Returns whether the datagram is passed on to the client.
+    fn inspect(&self, source: usize, msg: &[u8], received: Instant) -> bool {
+        let Ok((hdr, body)) = split(msg) else {
+            return true;
+        };
+        if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_KEY) {
+            if let Ok(s) = decode::<GroupStopped>(body)
+                && let Some(r) = self.find_one(|r| r.group == s.group)
+            {
+                {
+                    if let Ok(mut st) = r.state.lock()
+                        && let Some(i) = r.targets.iter().position(|t| *t == source)
+                        && let Some(c) = st.confirmed.get_mut(i)
+                    {
+                        *c = true;
+                    }
+                }
+            }
+            return true;
+        }
+        let is_trig = key_matches(&hdr.key, TriggeredTopic::TOPIC_KEY);
+        let is_alive = key_matches(&hdr.key, TriggerAliveTopic::TOPIC_KEY);
+        if !is_trig && !is_alive {
+            return true;
+        }
+        let (group, tick) = if is_trig {
+            match decode::<Triggered>(body) {
+                Ok(t) => (t.group, Some(t.tick)),
+                Err(_) => return true,
+            }
+        } else {
+            match decode::<GroupRef>(body) {
+                Ok(g) => (g, None),
+                Err(_) => return true,
+            }
+        };
+        if !self.enabled.load(Ordering::Relaxed) {
+            return is_trig;
+        }
+        let Some(route) = self.find_one(|r| r.source == source && r.group == group) else {
+            return is_trig;
+        };
+        match tick {
+            Some(trigger_tick) => {
+                let first = route
+                    .state
+                    .lock()
+                    .map(|mut s| s.fired.replace(trigger_tick).is_none())
+                    .unwrap_or(false);
+                // The first Triggered goes out at once; repeats (the device
+                // repeats it until disarm) are rate-limited.
+                let record = if first {
+                    self.log.lock().ok().map(|mut l| {
+                        l.push(RelayRecord {
+                            group,
+                            trigger_tick,
+                            received,
+                            queued: received,
+                            written: vec![None; route.targets.len()],
+                        });
+                        l.len() - 1
+                    })
+                } else {
+                    None
+                };
+                self.send_stop(&route, first, record);
+                if let Some(i) = record
+                    && let Ok(mut l) = self.log.lock()
+                    && let Some(r) = l.get_mut(i)
+                {
+                    r.queued = Instant::now();
+                }
+                first
+            }
+            None => {
+                // Never keep a fired group alive: once the trigger was seen
+                // the motor devices only hear stops, and their keepalive
+                // timeout is the backstop if every stop is lost.
+                let fired = route.state.lock().map_or(true, |s| s.fired.is_some());
+                if !fired {
+                    for &t in &route.targets {
+                        if let Some(p) = self.port(t) {
+                            p.post_alive(&route.alive_msg);
+                        }
+                    }
+                    if let Ok(mut s) = route.state.lock() {
+                        s.alive_forwarded = s.alive_forwarded.saturating_add(1);
+                    }
+                    self.alive_forwarded.fetch_add(1, Ordering::Relaxed);
+                }
+                false
+            }
+        }
+    }
+}
+
+/// Per thread name: whether its real-time request succeeded.
+pub type RtStatus = Vec<(String, Result<(), String>)>;
+
+/// Hub options.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HubConfig {
+    /// Ask for `SCHED_FIFO` at this priority (1..=99) for every reader and
+    /// priority writer thread. Best effort: without the privilege
+    /// (`CAP_SYS_NICE` or an `rtprio` limit) the threads run normally and
+    /// [`Hub::rt_status`] says why. `None` (default): normal scheduling.
+    pub rt_priority: Option<u8>,
+}
+
+/// Reader threads, per-link priority writers and relay table for a set of
+/// device links. The index a link gets from [`Hub::attach`] is the device
+/// index used in [`Route`]s (and by [`crate::trigger`]).
+pub struct Hub {
+    shared: Arc<Shared>,
+    cfg: HubConfig,
+    threads: Vec<JoinHandle<()>>,
+    rt: Arc<Mutex<RtStatus>>,
+}
+
+impl std::fmt::Debug for Hub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hub")
+            .field("threads", &self.threads.len())
+            .finish()
+    }
+}
+
+impl Default for Hub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// How long a reader blocks on its link before checking for shutdown and
+/// due stop resends.
+const READER_WAIT: Duration = Duration::from_millis(2);
+/// How long an idle priority writer sleeps before checking for shutdown.
+const WRITER_WAIT: Duration = Duration::from_millis(50);
+
+/// Ask for `SCHED_FIFO` at `prio` for the calling thread.
+fn request_realtime(prio: u8) -> Result<(), String> {
+    use thread_priority::*;
+    let p = ThreadPriorityValue::try_from(prio).map_err(|e| format!("priority {prio}: {e}"))?;
+    set_thread_priority_and_policy(
+        thread_native_id(),
+        ThreadPriority::Crossplatform(p),
+        ThreadSchedulePolicy::Realtime(RealtimeThreadSchedulePolicy::Fifo),
+    )
+    .map_err(|e| format!("{e:?}"))
+}
+
+impl Hub {
+    /// Empty hub, normal scheduling.
+    pub fn new() -> Self {
+        Self::with_config(HubConfig::default())
+    }
+
+    /// Empty hub with options.
+    pub fn with_config(cfg: HubConfig) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                ports: Mutex::new(Vec::new()),
+                routes: Mutex::new(Vec::new()),
+                enabled: AtomicBool::new(true),
+                stop: AtomicBool::new(false),
+                log: Mutex::new(Vec::new()),
+                alive_forwarded: AtomicU64::new(0),
+            }),
+            cfg,
+            threads: Vec::new(),
+            rt: Arc::default(),
+        }
+    }
+
+    /// Per thread: whether the real-time request succeeded (empty when
+    /// [`HubConfig::rt_priority`] is `None`).
+    pub fn rt_status(&self) -> RtStatus {
+        self.rt.lock().map(|r| r.clone()).unwrap_or_default()
+    }
+
+    fn spawn(&mut self, name: String, body: impl FnOnce() + Send + 'static) {
+        let rt = self.cfg.rt_priority;
+        let status = self.rt.clone();
+        let n2 = name.clone();
+        let h = std::thread::Builder::new().name(name).spawn(move || {
+            if let Some(p) = rt {
+                let r = request_realtime(p);
+                if let Ok(mut s) = status.lock() {
+                    s.push((n2, r));
+                }
+            }
+            body();
+        });
+        // Spawning only fails when the system is out of threads; the link
+        // then simply has no reader/writer, which its client sees as
+        // silence (timeouts).
+        if let Ok(h) = h {
+            self.threads.push(h);
+        }
+    }
+
+    /// Take over a device link: start its reader thread and its priority
+    /// writer thread and return the link a [`crate::Client`] for that device
+    /// uses. Its index is the number of links attached before it.
+    pub fn attach<L: SplitLink>(&mut self, link: L) -> HubLink
+    where
+        L::Error: std::fmt::Debug,
+    {
+        let mtu = link.mtu();
+        let (mut tx, mut rx) = link.split();
+        let txf: TxFn = Box::new(move |m: &[u8]| tx.send(m).map_err(|e| format!("{e:?}")));
+        let inbox = Arc::new(Inbox::default());
+        let port = Arc::new(Port {
+            tx: Mutex::new(txf),
+            prio: Mutex::new(VecDeque::new()),
+            wake: Condvar::new(),
+            stats: Mutex::default(),
+            inbox: inbox.clone(),
+            failed: Mutex::new(None),
+        });
+        let idx = match self.shared.ports.lock() {
+            Ok(mut t) => {
+                t.push(port.clone());
+                t.len() - 1
+            }
+            Err(_) => 0,
+        };
+        let shared = self.shared.clone();
+        let watch = ThreadWatch {
+            port: port.clone(),
+            shared: shared.clone(),
+            what: "reader",
+        };
+        self.spawn(format!("kiseki-rx{idx}"), move || {
+            let _watch = watch;
+            let mut buf = vec![0u8; mtu];
+            while !shared.stop.load(Ordering::Relaxed) {
+                shared.resend_due();
+                match rx.recv_timeout(&mut buf, READER_WAIT) {
+                    Ok(Some(n)) => {
+                        // As close to the read as this layer gets: clock
+                        // samples use this instant, not the client's.
+                        let at = Instant::now();
+                        let m = buf.get(..n).unwrap_or_default();
+                        if shared.inspect(idx, m, at) {
+                            // The client may be gone; the relay keeps going.
+                            inbox.push(m.to_vec(), at);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        _watch.port.fail(format!("{e:?}"));
+                        return;
+                    }
+                }
+            }
+        });
+        let shared = self.shared.clone();
+        let p = port.clone();
+        let watch = ThreadWatch {
+            port: port.clone(),
+            shared: shared.clone(),
+            what: "priority writer",
+        };
+        self.spawn(format!("kiseki-tx{idx}"), move || {
+            let _watch = watch;
+            while !shared.stop.load(Ordering::Relaxed) {
+                {
+                    let q = lock(&p.prio);
+                    let (q, _) = p
+                        .wake
+                        .wait_timeout_while(q, WRITER_WAIT, |q| {
+                            q.is_empty() && !shared.stop.load(Ordering::Relaxed)
+                        })
+                        .unwrap_or_else(|e| e.into_inner());
+                    if q.is_empty() {
+                        continue;
+                    }
+                }
+                // A poisoned send lock means a send panicked mid-write: the
+                // link's state is unknown; end (the watch fails the link).
+                let Ok(mut f) = p.tx.lock() else { return };
+                p.drain(&mut f, &shared.log);
+            }
+        });
+        HubLink {
+            idx,
+            mtu,
+            port,
+            shared: self.shared.clone(),
+            last_at: None,
+        }
+    }
+
+    /// Queue a stop of `group` for each link in `targets` on its priority
+    /// path (no waiting on any link). Used on error paths to stop members
+    /// before any blocking request. Uses the installed route's prebuilt
+    /// stop (purging its alive) if there is one.
+    pub fn post_stop(&self, group: GroupRef, targets: &[usize]) -> Result<(), HostError> {
+        let route = self.shared.find_one(|r| r.group == group);
+        let (stop, alive) = match &route {
+            Some(r) => (r.stop_msg.clone(), Some(r.alive_msg.clone())),
+            None => {
+                let mut buf = [0u8; MIN_LINK_MESSAGE];
+                let n = encode(&mut buf, GroupStopTopic::TOPIC_KEY, 0, &group)
+                    .map_err(HostError::Encode)?;
+                (Arc::from(&buf[..n]), None)
+            }
+        };
+        for &t in targets {
+            if let Some(p) = self.shared.port(t) {
+                p.post_stop(&stop, alive.as_ref(), None);
+            }
+        }
+        Ok(())
+    }
+
+    /// Why link `idx` failed, if it did (link error or a link thread died).
+    pub fn link_failed(&self, idx: usize) -> Option<String> {
+        self.shared.port(idx).and_then(|p| p.failed())
+    }
+
+    /// Write-side counters of link `idx`.
+    pub fn link_stats(&self, idx: usize) -> Option<LinkWriteStats> {
+        self.shared.port(idx).map(|p| *lock(&p.stats))
+    }
+
+    /// Install a route (replacing one for the same source and group id).
+    pub fn install(&self, route: Route) {
+        if let Ok(mut r) = self.shared.routes.lock() {
+            r.retain(|x| !(x.source == route.source && x.group.group == route.group.group));
+            r.push(Arc::new(route));
+        }
+    }
+
+    /// Relay state of the route for `group`, if installed.
+    pub fn route_status(&self, group: GroupRef) -> Option<RouteStatus> {
+        let r = self.shared.find(|r| r.group == group).into_iter().next()?;
+        let s = r.state.lock().ok()?;
+        Some(RouteStatus {
+            fired: s.fired,
+            confirmed: r
+                .targets
+                .iter()
+                .zip(&s.confirmed)
+                .filter(|(_, c)| **c)
+                .map(|(t, _)| *t)
+                .collect(),
+            stops_sent: s.stops_sent,
+            alive_forwarded: s.alive_forwarded,
+        })
+    }
+
+    /// Remove the route for `group` (any source).
+    pub fn remove(&self, group: GroupRef) {
+        if let Ok(mut r) = self.shared.routes.lock() {
+            r.retain(|x| x.group != group);
+        }
+    }
+
+    /// Stops forwarded so far.
+    pub fn relay_log(&self) -> Vec<RelayRecord> {
+        self.shared
+            .log
+            .lock()
+            .map(|l| l.clone())
+            .unwrap_or_default()
+    }
+
+    /// Keepalives forwarded so far.
+    pub fn alive_forwarded(&self) -> u64 {
+        self.shared.alive_forwarded.load(Ordering::Relaxed)
+    }
+
+    /// Test hook: `false` stops all relaying (as if the host's print-time
+    /// side died) while the links stay up.
+    pub fn set_relay_enabled(&self, on: bool) {
+        self.shared.enabled.store(on, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        if let Ok(ports) = self.shared.ports.lock() {
+            for p in ports.iter() {
+                // Taking the queue lock orders this after a writer's check.
+                drop(p.prio.lock());
+                p.wake.notify_all();
+            }
+        }
+        // Each thread ends within its wait, or its link's write timeout.
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+/// A device's link as seen through a [`Hub`].
+pub struct HubLink {
+    idx: usize,
+    mtu: usize,
+    port: Arc<Port>,
+    shared: Arc<Shared>,
+    last_at: Option<Instant>,
+}
+
+impl std::fmt::Debug for HubLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubLink").field("idx", &self.idx).finish()
+    }
+}
+
+impl HubLink {
+    /// Device index of this link in its hub.
+    pub fn index(&self) -> usize {
+        self.idx
+    }
+
+    /// Datagrams dropped (oldest first) because the client did not read
+    /// [`INBOX`] of them.
+    pub fn dropped(&self) -> u64 {
+        lock(&self.port.inbox.q).dropped
+    }
+
+    /// Take the send lock, write queued priority messages, then `msg`;
+    /// returns the instant right before `msg`'s own write.
+    fn send_inner(&mut self, msg: &[u8]) -> Result<Instant, String> {
+        if let Some(e) = self.port.failed() {
+            return Err(format!("link failed: {e}"));
+        }
+        let mut f = self.port.tx.lock().map_err(|_| {
+            self.port.fail("send panicked".into());
+            "link failed: send panicked".to_string()
+        })?;
+        // Queued stops/alives go first.
+        if self.port.has_prio() {
+            self.port.drain(&mut f, &self.shared.log);
+        }
+        let at = Instant::now();
+        f(msg)?;
+        lock(&self.port.stats).normal_written += 1;
+        Ok(at)
+    }
+
+    fn pop(&mut self, buf: &mut [u8], timeout: Duration) -> Result<Option<usize>, String> {
+        let Some((m, at)) = self.port.inbox.pop(timeout)? else {
+            return Ok(None);
+        };
+        self.last_at = Some(at);
+        copy_out(buf, &m)
+    }
+}
+
+impl Link for HubLink {
+    type Error = String;
+    fn mtu(&self) -> usize {
+        self.mtu
+    }
+    fn send(&mut self, msg: &[u8]) -> Result<(), String> {
+        self.send_inner(msg).map(|_| ())
+    }
+    fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, String> {
+        self.pop(buf, Duration::ZERO)
+    }
+}
+
+impl BlockingLink for HubLink {
+    fn recv_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<Option<usize>, String> {
+        self.pop(buf, timeout)
+    }
+
+    fn recv_timeout_at(
+        &mut self,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<Option<(usize, Instant)>, String> {
+        Ok(self.pop(buf, timeout)?.zip(self.last_at))
+    }
+
+    /// The instant is taken with the send lock held, after any queued
+    /// priority messages were written, right before this message's write.
+    fn send_at(&mut self, msg: &[u8]) -> Result<Instant, String> {
+        self.send_inner(msg)
+    }
+}
+
+fn copy_out(buf: &mut [u8], m: &[u8]) -> Result<Option<usize>, String> {
+    let dst = buf
+        .get_mut(..m.len())
+        .ok_or_else(|| format!("buffer too small for {} bytes", m.len()))?;
+    dst.copy_from_slice(m);
+    Ok(Some(m.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiseki_link::mem::{MemError, MemLink, MemRx, link_pair};
+
+    /// Writes taking `delay` each, or blocking while `gate` is closed.
+    struct Slow {
+        delay: Duration,
+        gate: Arc<AtomicBool>,
+        log: Log,
+    }
+    impl LinkTx for Slow {
+        type Error = MemError;
+        fn send(&mut self, m: &[u8]) -> Result<(), MemError> {
+            let t0 = Instant::now();
+            while self.gate.load(Ordering::Relaxed) && t0.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            // Test marker: a 1 ns delay makes stop writes panic.
+            if self.delay == Duration::from_nanos(1) && is_stop(m) {
+                panic!("injected writer panic");
+            }
+            std::thread::sleep(self.delay);
+            if let Ok(mut l) = self.log.lock() {
+                l.push((Instant::now(), m.to_vec()));
+            }
+            Ok(())
+        }
+    }
+    struct Fake {
+        tx: Slow,
+        rx: MemRx,
+    }
+    impl Link for Fake {
+        type Error = MemError;
+        fn mtu(&self) -> usize {
+            255
+        }
+        fn send(&mut self, m: &[u8]) -> Result<(), MemError> {
+            self.tx.send(m)
+        }
+        fn try_recv(&mut self, b: &mut [u8]) -> Result<Option<usize>, MemError> {
+            self.rx.recv_timeout(b, Duration::ZERO)
+        }
+    }
+    impl BlockingLink for Fake {
+        fn recv_timeout(&mut self, b: &mut [u8], t: Duration) -> Result<Option<usize>, MemError> {
+            self.rx.recv_timeout(b, t)
+        }
+    }
+    impl SplitLink for Fake {
+        type Tx = Slow;
+        type Rx = MemRx;
+        fn split(self) -> (Slow, MemRx) {
+            (self.tx, self.rx)
+        }
+    }
+
+    type Log = Arc<Mutex<Vec<(Instant, Vec<u8>)>>>;
+
+    /// A hub link with the given write behaviour; returns the device end
+    /// (to inject device -> host messages), the gate and the write log.
+    fn fake(hub: &mut Hub, delay: Duration) -> (HubLink, MemLink, Arc<AtomicBool>, Log) {
+        let (h, d) = link_pair(255);
+        let (_, rx) = h.split();
+        let gate = Arc::new(AtomicBool::new(false));
+        let log: Log = Arc::default();
+        let l = hub.attach(Fake {
+            tx: Slow {
+                delay,
+                gate: gate.clone(),
+                log: log.clone(),
+            },
+            rx,
+        });
+        (l, d, gate, log)
+    }
+
+    fn is_stop(m: &[u8]) -> bool {
+        split(m).is_ok_and(|(h, _)| key_matches(&h.key, GroupStopTopic::TOPIC_KEY))
+    }
+
+    fn trigger(dev: &mut MemLink, group: GroupRef) -> Instant {
+        let mut buf = [0u8; 64];
+        let n = encode(
+            &mut buf,
+            TriggeredTopic::TOPIC_KEY,
+            0,
+            &Triggered { group, tick: 1 },
+        )
+        .unwrap();
+        let t = Instant::now();
+        dev.send(&buf[..n]).unwrap();
+        t
+    }
+
+    fn first_stop(log: &Log, wait: Duration) -> Option<Instant> {
+        let t0 = Instant::now();
+        while t0.elapsed() < wait {
+            if let Some((t, _)) = log.lock().unwrap().iter().find(|(_, m)| is_stop(m)) {
+                return Some(*t);
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        None
+    }
+
+    #[test]
+    fn a_blocked_link_does_not_delay_the_stop_to_another() {
+        let mut hub = Hub::new();
+        let (_l0, _d0, _, log0) = fake(&mut hub, Duration::ZERO);
+        let (_l1, _d1, gate1, log1) = fake(&mut hub, Duration::ZERO);
+        let (_l2, mut d2, _, _) = fake(&mut hub, Duration::ZERO);
+        let g = GroupRef { group: 1, seq: 1 };
+        // Target 1 listed first: a sequential relay would wait on it.
+        hub.install(Route::new(2, g, vec![1, 0]).unwrap());
+        gate1.store(true, Ordering::Relaxed);
+        let t = trigger(&mut d2, g);
+        let s0 = first_stop(&log0, Duration::from_secs(1)).expect("no stop on link 0");
+        let lat = s0.duration_since(t);
+        assert!(
+            lat < Duration::from_millis(5),
+            "healthy link waited {lat:?}"
+        );
+        assert!(first_stop(&log1, Duration::from_millis(50)).is_none());
+        gate1.store(false, Ordering::Relaxed);
+        assert!(first_stop(&log1, Duration::from_secs(1)).is_some());
+        let rec = &hub.relay_log()[0];
+        assert!(rec.written[1].is_some_and(|w| w >= s0));
+        assert!(hub.link_stats(1).unwrap().prio_max_wait >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn a_stop_waits_behind_at_most_one_bulk_message() {
+        const MSG: Duration = Duration::from_millis(20);
+        let mut hub = Hub::new();
+        let (mut l0, _d0, _, log0) = fake(&mut hub, MSG);
+        let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
+        let g = GroupRef { group: 2, seq: 1 };
+        hub.install(Route::new(1, g, vec![0]).unwrap());
+        let busy = Arc::new(AtomicBool::new(true));
+        let b2 = busy.clone();
+        // A client streaming bulk messages back to back on link 0.
+        let bulk = std::thread::spawn(move || {
+            while b2.load(Ordering::Relaxed) {
+                l0.send(&[0xAA; 200]).unwrap();
+            }
+        });
+        let mut worst = Duration::ZERO;
+        for i in 0..5 {
+            std::thread::sleep(MSG / 3 + MSG * i / 7);
+            let before = log0.lock().unwrap().len();
+            let t = trigger(&mut d1, GroupRef { group: 2, seq: 1 });
+            let s = loop {
+                let l = log0.lock().unwrap();
+                if let Some((k, (w, _))) = l
+                    .iter()
+                    .enumerate()
+                    .skip(before)
+                    .find(|(_, (_, m))| is_stop(m))
+                {
+                    // Bulk messages completed between the trigger and
+                    // the stop: only the one in flight.
+                    assert!(k - before <= 1, "stop behind {} messages", k - before);
+                    break *w;
+                }
+                drop(l);
+                assert!(t.elapsed() < Duration::from_secs(1));
+                std::thread::sleep(Duration::from_micros(100));
+            };
+            worst = worst.max(s.duration_since(t));
+            // Next round: a fresh arming (the route resends otherwise).
+            hub.remove(GroupRef { group: 2, seq: 1 });
+            hub.install(Route::new(1, g, vec![0]).unwrap());
+        }
+        busy.store(false, Ordering::Relaxed);
+        bulk.join().unwrap();
+        // One in-flight message (MSG) plus the stop's own write (MSG).
+        assert!(
+            worst <= MSG * 2 + Duration::from_millis(5),
+            "worst {worst:?}"
+        );
+    }
+
+    #[test]
+    fn realtime_request_degrades_gracefully() {
+        let mut hub = Hub::with_config(HubConfig {
+            rt_priority: Some(10),
+        });
+        let (_l0, _d0, _, log0) = fake(&mut hub, Duration::ZERO);
+        let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
+        let g = GroupRef { group: 3, seq: 1 };
+        hub.install(Route::new(1, g, vec![0]).unwrap());
+        trigger(&mut d1, g);
+        assert!(first_stop(&log0, Duration::from_secs(1)).is_some());
+        // Granted or refused (no privilege), but asked on all four threads
+        // (each records its result when it starts).
+        let t0 = Instant::now();
+        while hub.rt_status().len() < 4 && t0.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let st = hub.rt_status();
+        assert_eq!(st.len(), 4, "{st:?}");
+        println!("{st:?}");
+        assert!(Hub::new().rt_status().is_empty());
+    }
+
+    fn alive(dev: &mut MemLink, group: GroupRef) {
+        let mut buf = [0u8; 64];
+        let n = encode(&mut buf, TriggerAliveTopic::TOPIC_KEY, 0, &group).unwrap();
+        dev.send(&buf[..n]).unwrap();
+    }
+
+    /// Review scenario: a stalled link with 12 routes' alives waiting must
+    /// still get a stop next (the old queue dropped the new stop when full
+    /// and the stop reached the link only via a resend after 9 alives).
+    #[test]
+    fn a_stop_is_never_dropped_or_queued_behind_alives() {
+        let mut hub = Hub::new();
+        let (_l0, _d0, gate0, log0) = fake(&mut hub, Duration::ZERO);
+        let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
+        let groups: Vec<GroupRef> = (1..=12).map(|g| GroupRef { group: g, seq: 1 }).collect();
+        for &g in &groups {
+            hub.install(Route::new(1, g, vec![0]).unwrap());
+        }
+        gate0.store(true, Ordering::Relaxed);
+        for &g in &groups {
+            alive(&mut d1, g);
+        }
+        // All 12 alives seen by the relay (one is in flight, blocked).
+        let t0 = Instant::now();
+        while hub.alive_forwarded() < 12 {
+            assert!(t0.elapsed() < Duration::from_secs(1));
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        trigger(&mut d1, groups[4]);
+        std::thread::sleep(Duration::from_millis(5));
+        let st = hub.link_stats(0).unwrap();
+        assert_eq!(st.stop_dropped, 0, "{st:?}");
+        gate0.store(false, Ordering::Relaxed);
+        assert!(first_stop(&log0, Duration::from_secs(1)).is_some());
+        let l = log0.lock().unwrap();
+        let k = l.iter().position(|(_, m)| is_stop(m)).unwrap();
+        // Only the alive that was already being written is ahead of it.
+        assert_eq!(k, 1, "stop written after {k} messages");
+        // The fired route's alive was purged; never written after the stop.
+        let a5 = {
+            let mut b = [0u8; 64];
+            let n = encode(&mut b, GroupAliveTopic::TOPIC_KEY, 0, &groups[4]).unwrap();
+            b[..n].to_vec()
+        };
+        assert!(!l[k..].iter().any(|(_, m)| *m == a5));
+        drop(l);
+        let st = hub.link_stats(0).unwrap();
+        assert!(st.alive_dropped >= 3, "{st:?}");
+    }
+
+    #[test]
+    fn a_full_queue_of_stops_drops_only_further_stops() {
+        let mut hub = Hub::new();
+        let (_l0, _d0, gate0, _log0) = fake(&mut hub, Duration::ZERO);
+        let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
+        gate0.store(true, Ordering::Relaxed);
+        for g in 1..=(PRIO_QUEUE as u8 + 3) {
+            let g = GroupRef { group: g, seq: 1 };
+            hub.install(Route::new(1, g, vec![0]).unwrap());
+            trigger(&mut d1, g);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        // One in flight + PRIO_QUEUE queued; the rest dropped (and resent).
+        let st = hub.link_stats(0).unwrap();
+        assert!(st.stop_dropped >= 2, "{st:?}");
+        gate0.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_dead_writer_fails_the_link() {
+        let mut hub = Hub::new();
+        let (mut l0, _d0, _, _) = fake(&mut hub, Duration::from_nanos(1));
+        let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
+        let g = GroupRef { group: 7, seq: 1 };
+        hub.install(Route::new(1, g, vec![0]).unwrap());
+        trigger(&mut d1, g);
+        let t0 = Instant::now();
+        while hub.link_failed(0).is_none() {
+            assert!(
+                t0.elapsed() < Duration::from_secs(1),
+                "failure not observed"
+            );
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        println!("{:?}", hub.link_failed(0));
+        let mut buf = [0u8; 64];
+        assert!(
+            l0.recv_timeout(&mut buf, Duration::from_millis(10))
+                .is_err()
+        );
+        assert!(l0.send(&[1, 2, 3]).is_err());
+        assert!(hub.link_failed(1).is_none());
+    }
+
+    #[test]
+    fn the_client_inbox_is_bounded() {
+        let mut hub = Hub::new();
+        let (mut l0, mut d0, _, _) = fake(&mut hub, Duration::ZERO);
+        for i in 0..INBOX + 10 {
+            d0.send(&(i as u32).to_le_bytes()).unwrap();
+        }
+        let t0 = Instant::now();
+        while l0.dropped() < 10 {
+            assert!(t0.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut buf = [0u8; 64];
+        let n = l0.recv_timeout(&mut buf, Duration::ZERO).unwrap().unwrap();
+        // Oldest dropped: the first one left is number 10.
+        assert_eq!(&buf[..n], &10u32.to_le_bytes());
+    }
+
+    #[test]
+    fn a_can_message_cut_off_mid_way_does_not_hold_the_reader() {
+        use kiseki_link::can::{CanFrameIo, Fragmenter};
+        use kiseki_link::canlink::CanLink;
+        let (h, mut d) = kiseki_link::mem::can_pair();
+        let mut hub = Hub::new();
+        let _l = hub.attach(CanLink::new(h, 0x100, 0x101));
+        let first = Fragmenter::new(0x101)
+            .frames(&[1u8; 20])
+            .unwrap()
+            .next()
+            .unwrap();
+        d.try_send_frame(&first).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let t0 = Instant::now();
+        drop(hub);
+        assert!(
+            t0.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            t0.elapsed()
+        );
+    }
+}

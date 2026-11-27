@@ -1,5 +1,5 @@
 // Board definition: BigTreeTech EBB36 CAN V1.2 (toolhead board)
-// Format: Bullet board definition, proposal draft (docs/board-definition.md). KDL v2.
+// Format: Kiseki board definition, proposal draft (docs/board-definition.md). KDL v2.
 // Checked less thoroughly than the SKR Mini E3 file: the pin map comes from the
 // vendor pinout image and one schematic sheet.
 //

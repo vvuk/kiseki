@@ -1,0 +1,352 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Host-loss watchdog (`kiseki/host/timeout`).
+extern crate std;
+use super::*;
+use std::vec::Vec;
+
+const BUF: usize = 255;
+/// Mock tick rate: 1 MHz, so one u32 wrap every ~4295 s.
+const HZ: u32 = 1_000_000;
+
+#[derive(Default, Debug)]
+struct Mock {
+    now: Tick,
+    enables: Vec<(u8, bool)>,
+}
+
+impl Clock for Mock {
+    fn now(&self) -> Tick {
+        self.now
+    }
+}
+impl Pins for Mock {
+    fn pin_count(&self) -> u8 {
+        1
+    }
+    fn toggle(&mut self, _pin: u8) {}
+}
+impl StepOutput for Mock {
+    fn step(&mut self, _motor: u8, _steps: i32) {}
+    fn set_enabled(&mut self, motor: u8, on: bool) {
+        self.enables.push((motor, on));
+    }
+}
+impl Sensors for Mock {
+    fn sensor_count(&self) -> u8 {
+        0
+    }
+    fn read(&mut self, _s: u8) -> u16 {
+        0
+    }
+}
+
+struct Out(Vec<Vec<u8>>, [u8; BUF]);
+impl Outbox for Out {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        Ok(&mut self.1)
+    }
+    fn commit(&mut self, len: usize) {
+        self.0.push(self.1[..len].to_vec());
+    }
+}
+fn out() -> Out {
+    Out(Vec::new(), [0; BUF])
+}
+impl Out {
+    fn all<T: for<'a> serde::Deserialize<'a>>(&mut self, key: Key) -> Vec<T> {
+        let mut r = Vec::new();
+        self.0.retain(|m| {
+            let (h, b) = split(m).unwrap();
+            if key_matches(&h.key, key) {
+                r.push(decode::<T>(b).unwrap());
+                false
+            } else {
+                true
+            }
+        });
+        r
+    }
+}
+
+type Dev = Device<Mock, 2, 4, 2>;
+
+fn dev_at(now: Tick) -> Dev {
+    let hal = Mock {
+        now,
+        ..Mock::default()
+    };
+    Device::new(
+        hal,
+        Config {
+            board_hash: 0,
+            link: LinkKind::Virtual,
+            tick_rate_hz: HZ,
+            motion_tick_ticks: 10,
+            max_segment_order: 3,
+            max_message: BUF as u16,
+            max_steps_per_tick: 8,
+        },
+    )
+}
+
+fn send<T: Serialize>(d: &mut Dev, o: &mut Out, key: Key, body: &T) {
+    let mut buf = [0u8; BUF];
+    let n = encode(&mut buf, key, 1, body).unwrap();
+    d.handle(&buf[..n], o);
+}
+
+fn set(d: &mut Dev, r: HostTimeoutReq) -> HostTimeoutResult {
+    let mut o = out();
+    send(d, &mut o, HostTimeoutEp::REQ_KEY, &r);
+    let v = o.all::<HostTimeoutResult>(HostTimeoutEp::RESP_KEY);
+    assert_eq!(v.len(), 1);
+    v[0]
+}
+
+fn enable(d: &mut Dev, motor: u8) {
+    let mut o = out();
+    send(
+        d,
+        &mut o,
+        MotorEnableEp::REQ_KEY,
+        &MotorEnable {
+            motor,
+            enable: true,
+        },
+    );
+    let v = o.all::<EnableResult>(MotorEnableEp::RESP_KEY);
+    assert!(v[0].is_ok(), "{v:?}");
+}
+
+fn ping(d: &mut Dev) {
+    let mut o = out();
+    send(d, &mut o, GetClock::REQ_KEY, &());
+}
+
+/// Advance `ms` of device time in steps of at most `step_ms`, polling after
+/// each; returns every fault published.
+fn run(d: &mut Dev, ms: u64, step_ms: u64) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    let mut left = ms;
+    while left > 0 {
+        let s = left.min(step_ms);
+        left -= s;
+        let ticks = (s * u64::from(HZ) / 1000) as u32;
+        d.hal_mut().now = d.hal().now.wrapping_add(ticks);
+        let mut o = out();
+        d.poll(&mut o);
+        faults.extend(o.all::<Fault>(FaultTopic::TOPIC_KEY));
+    }
+    faults
+}
+
+#[test]
+fn boots_with_default_and_query_reports_it() {
+    let mut d = dev_at(7);
+    assert_eq!(
+        d.host_timeout(),
+        HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS)
+    );
+    assert_eq!(set(&mut d, None), Ok(HostTimeout::Millis(5_000)));
+}
+
+#[test]
+fn expiry_halts_and_releases_once() {
+    let mut d = dev_at(100);
+    enable(&mut d, 1);
+    assert!(run(&mut d, 4_990, 10).is_empty());
+    assert!(d.motor_enabled(1));
+    let f = run(&mut d, 20, 10);
+    assert!(!d.motor_enabled(1));
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].code, FaultCode::HostLost);
+    assert_eq!(f[0].severity, Severity::Shutdown);
+    assert_eq!(f[0].detail, 5_000);
+    assert_eq!(d.fault().map(|f| f.code), Some(FaultCode::HostLost));
+    // Acted on once: no further faults while the silence continues.
+    assert!(run(&mut d, 60_000, 1_000).is_empty());
+    // The host comes back: clear, re-enable works, the timer runs again.
+    let mut o = out();
+    send(&mut d, &mut o, ClearFaultEp::REQ_KEY, &ClearFault);
+    enable(&mut d, 1);
+    assert!(run(&mut d, 4_000, 100).is_empty());
+    assert!(d.motor_enabled(1));
+    assert_eq!(run(&mut d, 1_100, 100).len(), 1);
+    assert!(!d.motor_enabled(1));
+}
+
+#[test]
+fn idle_expiry_is_silent() {
+    let mut d = dev_at(0);
+    assert!(run(&mut d, 10_000, 100).is_empty());
+    assert_eq!(d.fault(), None);
+    assert!(d.hal().enables.is_empty());
+}
+
+#[test]
+fn traffic_keeps_it_alive() {
+    let mut d = dev_at(0xFFFF_0000);
+    enable(&mut d, 0);
+    for _ in 0..30 {
+        assert!(run(&mut d, 4_900, 100).is_empty());
+        ping(&mut d);
+    }
+    assert!(d.motor_enabled(0));
+}
+
+#[test]
+fn unknown_key_does_not_count_as_host() {
+    let mut d = dev_at(0);
+    enable(&mut d, 0);
+    for _ in 0..6 {
+        run(&mut d, 1_000, 100);
+        let mut o = out();
+        d.handle(&[0x00, 0xEE, 0x01], &mut o); // 1-byte key nobody uses
+        d.handle(&[0xFF], &mut o); // bad header
+    }
+    assert!(!d.motor_enabled(0));
+}
+
+#[test]
+fn off_never_releases() {
+    let mut d = dev_at(0);
+    assert_eq!(set(&mut d, Some(HostTimeout::Off)), Ok(HostTimeout::Off));
+    enable(&mut d, 0);
+    // 3 h of silence, several tick wraps at 1 MHz.
+    assert!(run(&mut d, 3 * 3_600_000, 100_000).is_empty());
+    assert!(d.motor_enabled(0));
+    // Turning it back on counts from the set (a host message).
+    assert_eq!(
+        set(&mut d, Some(HostTimeout::Millis(2_000))),
+        Ok(HostTimeout::Millis(2_000))
+    );
+    assert!(run(&mut d, 1_900, 100).is_empty());
+    assert_eq!(run(&mut d, 200, 100).len(), 1);
+    assert!(!d.motor_enabled(0));
+}
+
+#[test]
+fn bounds() {
+    let mut d = dev_at(0);
+    for bad in [
+        0,
+        1,
+        HOST_TIMEOUT_MIN_MS - 1,
+        HOST_TIMEOUT_MAX_MS + 1,
+        u32::MAX,
+    ] {
+        assert_eq!(
+            set(&mut d, Some(HostTimeout::Millis(bad))),
+            Err(HostTimeoutError::OutOfRange)
+        );
+    }
+    assert_eq!(
+        d.host_timeout(),
+        HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS)
+    );
+    for ok in [HOST_TIMEOUT_MIN_MS, HOST_TIMEOUT_MAX_MS] {
+        assert_eq!(
+            set(&mut d, Some(HostTimeout::Millis(ok))),
+            Ok(HostTimeout::Millis(ok))
+        );
+    }
+}
+
+#[test]
+fn long_timeouts_work_across_wraps() {
+    // 24 h at 1 MHz is ~20 wraps of the u32 tick; start just before one.
+    let mut d = dev_at(u32::MAX - 1_000);
+    let ms = HOST_TIMEOUT_MAX_MS;
+    set(&mut d, Some(HostTimeout::Millis(ms))).unwrap();
+    enable(&mut d, 0);
+    assert!(run(&mut d, u64::from(ms) - 1_000, 100_000).is_empty());
+    assert!(d.motor_enabled(0));
+    assert_eq!(run(&mut d, 2_000, 100).len(), 1);
+    assert!(!d.motor_enabled(0));
+    // One hour on a fast 8 MHz-like scale is covered by the same counter:
+    // 1 h at 1 MHz already wraps once.
+    let mut d = dev_at(0x8000_0000);
+    set(&mut d, Some(HostTimeout::Millis(3_600_000))).unwrap();
+    enable(&mut d, 1);
+    assert!(run(&mut d, 3_599_000, 60_000).is_empty());
+    assert!(d.motor_enabled(1));
+    assert_eq!(run(&mut d, 2_000, 100).len(), 1);
+}
+
+fn start_long(d: &mut Dev, motor: u8) {
+    let now = d.hal().now;
+    let s = StreamStart {
+        motor,
+        seq: 0,
+        start: now.wrapping_add(100),
+        end: false,
+        segment: WireSegment {
+            duration: 1_000_000,
+            d1: 0,
+            d2: 0,
+            d3: 0,
+        },
+    };
+    let mut o = out();
+    send(d, &mut o, StartStream::REQ_KEY, &s);
+    let v = o.all::<EnqueueResult>(StartStream::RESP_KEY);
+    assert!(v[0].is_ok(), "{v:?}");
+}
+
+#[test]
+fn silence_mid_move_stops_and_releases() {
+    let mut d = dev_at(1_000);
+    enable(&mut d, 0);
+    start_long(&mut d, 0);
+    run(&mut d, 1_000, 10);
+    assert!(d.motor_busy(0));
+    let f = run(&mut d, 4_100, 10);
+    assert!(!d.motor_busy(0) && !d.motor_enabled(0));
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].severity, Severity::Shutdown);
+}
+
+#[test]
+fn link_lost_stops_motion_now_and_releases_later() {
+    let mut d = dev_at(1_000);
+    enable(&mut d, 0);
+    enable(&mut d, 1);
+    start_long(&mut d, 0);
+    run(&mut d, 500, 10);
+    assert!(d.motor_busy(0));
+    d.host_link_lost();
+    assert!(!d.motor_busy(0));
+    assert!(d.motor_enabled(0) && d.motor_enabled(1));
+    let f = run(&mut d, 10, 10);
+    assert_eq!(f.len(), 1);
+    assert_eq!(
+        (f[0].code, f[0].severity, f[0].detail),
+        (FaultCode::HostLost, Severity::StopMotion, 0)
+    );
+    // The timer counts from the last host message, not from the disconnect.
+    assert!(run(&mut d, 4_400, 100).is_empty());
+    assert!(d.motor_enabled(0));
+    let f = run(&mut d, 200, 100);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].severity, Severity::Shutdown);
+    assert!(!d.motor_enabled(0) && !d.motor_enabled(1));
+    // The first latched fault (the disconnect) stays latched.
+    assert_eq!(d.fault().map(|f| f.severity), Some(Severity::StopMotion));
+}
+
+#[test]
+fn link_lost_then_quick_reconnect_keeps_drivers() {
+    let mut d = dev_at(1_000);
+    enable(&mut d, 0);
+    d.host_link_lost();
+    // Idle: no fault for a disconnect without motion.
+    assert!(run(&mut d, 2_000, 100).is_empty());
+    assert_eq!(d.fault(), None);
+    // A new host speaks within the timeout.
+    ping(&mut d);
+    assert!(run(&mut d, 4_000, 100).is_empty());
+    assert!(d.motor_enabled(0));
+}

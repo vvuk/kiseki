@@ -1,0 +1,124 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Bring-up checks against the config, and the state machine.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+mod common;
+use common::*;
+use kiseki_machine::sim::SimPrinter;
+use kiseki_machine::*;
+
+#[test]
+fn board_hash_mismatch_says_reflash() {
+    let _s = serial();
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let mut so = sim_opts([150.0, 150.0, 10.0]);
+    so.board_hash = vec![None, Some(0x0123_4567_89ab_cdef)];
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    match Machine::connect(cfg.clone(), links, MachineOptions::default()) {
+        Err(e @ MachineError::BoardMismatch { .. }) => {
+            let msg = e.to_string();
+            println!("{msg}");
+            assert!(msg.contains("device `tool`"));
+            assert!(msg.contains("0x0123456789abcdef"));
+            assert!(msg.contains("btt-ebb36-v1.2"));
+            assert!(msg.contains("rebuild the firmware"));
+        }
+        r => panic!("{r:?}"),
+    }
+    sim.stop();
+}
+
+#[test]
+fn missing_device_does_not_answer() {
+    let _s = serial();
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (sim, mut links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
+    // Device `tool` unplugged: its link leads nowhere (the far end stays
+    // open but nothing answers).
+    let (h, _far) = kiseki_link::mem::link_pair(255);
+    links[1] = MachineLink::Mem(h);
+    let t0 = std::time::Instant::now();
+    match Machine::connect(cfg, links, MachineOptions::default()) {
+        Err(e @ MachineError::NoAnswer { .. }) => {
+            println!("{e}");
+            assert!(e.to_string().contains("device `tool` does not answer"));
+        }
+        r => panic!("{r:?}"),
+    }
+    assert!(t0.elapsed() < std::time::Duration::from_secs(3));
+    sim.stop();
+}
+
+#[test]
+fn driver_not_answering_fails_setup() {
+    let _s = serial();
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
+    // Stepper z2 is main motor 4.
+    sim.device(0).tmc().lock().unwrap().chips[4].fault = kiseki_sim::TmcFault::NoReply;
+    let m = Machine::connect(cfg, links, MachineOptions::default()).unwrap();
+    assert_eq!(m.state(), State::Connected);
+    match m.configure() {
+        Err(e @ MachineError::DriverSetup { .. }) => {
+            println!("{e}");
+            assert!(e.to_string().contains("stepper `z2`"));
+        }
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(m.state(), State::Connected);
+    // Not configured: enable is refused by the machine (and the device
+    // would refuse it too).
+    assert!(matches!(m.enable(), Err(MachineError::State { .. })));
+    sim.device(0).tmc().lock().unwrap().chips[4].fault = kiseki_sim::TmcFault::None;
+    m.configure().unwrap();
+    m.enable().unwrap();
+    // Registers as the config says: z2's run current 0.6 A, x's SpreadCycle.
+    let t = sim.device(0).tmc();
+    let t = t.lock().unwrap();
+    assert_ne!(
+        t.chips[0].raw(kiseki_host::tmc2209::reg::GCONF) & (1 << 2),
+        0,
+        "x SpreadCycle"
+    );
+    assert_eq!(
+        t.chips[2].raw(kiseki_host::tmc2209::reg::GCONF) & (1 << 2),
+        0,
+        "z StealthChop"
+    );
+    drop(t);
+    assert!(sim.device(0).outputs().enabled.iter().take(6).all(|e| *e));
+    // Unused motor E (index 6) stays released and unconfigured.
+    assert!(!sim.device(0).outputs().enabled[6]);
+    m.shutdown().unwrap();
+    assert!(sim.device(0).outputs().enabled.iter().all(|e| !e));
+    assert!(matches!(m.enable(), Err(MachineError::State { .. })));
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn background_service_keeps_clocks_fresh() {
+    let _s = serial();
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    let before = m.status().clock_samples;
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    let st = m.status();
+    // About one sample per device per 100 ms.
+    let n = st.clock_samples - before;
+    assert!((10..=25).contains(&n), "{n} samples in 1 s");
+    for d in &st.devices {
+        assert!(
+            d.uncertainty < std::time::Duration::from_millis(5) && d.samples >= 30, // usually < 250 us; slow round-trip bursts lift it (seen ~1 ms), the move policy re-syncs then
+            "{d:?}"
+        );
+        assert!(d.link_failed.is_none());
+    }
+    println!("{st:#?}");
+    drop(m);
+    sim.stop();
+}

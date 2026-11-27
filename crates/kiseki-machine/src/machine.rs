@@ -1,0 +1,1857 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The machine: devices from a printer config, their supervision, and
+//! motion in toolhead space.
+
+use crate::MachineError;
+use crate::kinematics::Kinematics;
+use crate::planner::{self, Phases, Profile};
+use kiseki_config::{Axis, DeviceConfig, HostLossTimeout, LinkClass, PrinterConfig, Transport};
+use kiseki_host::motion::Mirror;
+use kiseki_host::relay::{Hub, HubConfig, HubLink};
+use kiseki_host::trigger::Device;
+use kiseki_host::{Client, Event, HostError};
+use kiseki_motion_eval::{ONE, RawPosition};
+use kiseki_proto::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Machine life cycle (see `docs/host-architecture.md`, "Machine").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    /// No device connected yet.
+    Disconnected,
+    /// Every device identified and checked against the config; clocks
+    /// synchronised. Drivers not configured.
+    Connected,
+    /// Drivers configured; motors released.
+    Configured,
+    /// Motors enabled (holding); moves and homing allowed.
+    Ready,
+    /// A device fault, link loss or failed move: every reachable device
+    /// was halted, homing is lost. Needs [`Machine::recover`].
+    Faulted(String),
+    /// Halted and released by [`Machine::shutdown`]; final.
+    Shutdown,
+}
+
+impl std::fmt::Display for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            State::Disconnected => f.write_str("disconnected"),
+            State::Connected => f.write_str("connected (drivers not configured)"),
+            State::Configured => f.write_str("configured (motors released)"),
+            State::Ready => f.write_str("ready (motors enabled)"),
+            State::Faulted(r) => write!(f, "faulted ({r})"),
+            State::Shutdown => f.write_str("shut down"),
+        }
+    }
+}
+
+/// A device link, as opened from the config or provided by a simulator.
+pub enum MachineLink {
+    /// In-memory link (simulator).
+    Mem(kiseki_link::mem::MemLink),
+    /// Serial port or pty (USB CDC-ACM, UART, `kiseki-sim --pty`).
+    Serial(kiseki_link::serial::SerialLink),
+    /// SocketCAN.
+    #[cfg(feature = "socketcan")]
+    Can(kiseki_link::canlink::CanLink<kiseki_link::socketcan_io::SocketCanIo>),
+}
+
+impl std::fmt::Debug for MachineLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            MachineLink::Mem(_) => "MachineLink::Mem",
+            MachineLink::Serial(_) => "MachineLink::Serial",
+            #[cfg(feature = "socketcan")]
+            MachineLink::Can(_) => "MachineLink::Can",
+        })
+    }
+}
+
+/// CAN ids of node `id`: (host sends, device sends). PROPOSED.
+pub fn can_ids(node_id: u8) -> (u32, u32) {
+    let base = 0x100 + 2 * u32::from(node_id);
+    (base, base + 1)
+}
+
+/// Open every device's link as the config says. Devices with
+/// `Transport::Sim` cannot be opened here (use `sim::SimPrinter`).
+pub fn open_links(cfg: &PrinterConfig) -> Result<Vec<MachineLink>, MachineError> {
+    if let Some(d) = cfg.devices.iter().find(|d| d.board.info.simulated) {
+        return Err(MachineError::Open {
+            device: d.name.clone(),
+            link: d.link.transport.to_string(),
+            msg: format!(
+                "board `{}` is marked `simulated #true` (no real hardware): use it only with the simulator (`--sim`)",
+                d.board.id
+            ),
+        });
+    }
+    cfg.devices
+        .iter()
+        .map(|d| match &d.link.transport {
+            Transport::Serial { path } => kiseki_link::serial::SerialLink::open(path)
+                .map(MachineLink::Serial)
+                .map_err(|e| MachineError::Open {
+                    device: d.name.clone(),
+                    link: path.clone(),
+                    msg: e.to_string(),
+                }),
+            #[cfg(feature = "socketcan")]
+            Transport::Can { interface, node_id } => {
+                let (tx, rx) = can_ids(*node_id);
+                kiseki_link::socketcan_io::SocketCanIo::open(interface)
+                    .map(|io| MachineLink::Can(kiseki_link::canlink::CanLink::new(io, tx, rx)))
+                    .map_err(|e| MachineError::Open {
+                        device: d.name.clone(),
+                        link: interface.clone(),
+                        msg: format!("{e:?}"),
+                    })
+            }
+            #[cfg(not(feature = "socketcan"))]
+            Transport::Can { interface, .. } => Err(MachineError::Open {
+                device: d.name.clone(),
+                link: interface.clone(),
+                msg: "this build has no SocketCAN support (feature `socketcan`)".into(),
+            }),
+            Transport::Sim => Err(MachineError::Open {
+                device: d.name.clone(),
+                link: "sim".into(),
+                msg: "`sim=#true` devices need the simulator (`--sim`)".into(),
+            }),
+        })
+        .collect()
+}
+
+/// Options.
+#[derive(Debug, Clone, Copy)]
+pub struct MachineOptions {
+    /// Time from planning a move to its start on every device (covers
+    /// sending the segments to every motor). PROPOSED 100 ms.
+    pub lead: Duration,
+    /// Clock sample interval of the background clock service (and during
+    /// moves). PROPOSED 100 ms: with the 64-sample window that is 6.4 s of
+    /// history, and a model is never older than the 1 s the triggered-move
+    /// policy asks for.
+    pub clock_interval: Duration,
+    /// Re-sync when a model is older than this or worse than
+    /// `max_uncertainty` before a move (normally the service keeps it
+    /// fresh; this is the backstop).
+    pub max_age: Duration,
+    /// See `max_age`.
+    pub max_uncertainty: Duration,
+    /// Hub (link threads) options.
+    pub hub: HubConfig,
+    /// Driver settle time after enable (TMC2209: `ENABLE_SETTLE`).
+    pub settle: Duration,
+    /// Clock samples at connect.
+    pub connect_samples: usize,
+    /// Longest cruise segment in motion ticks (default the wire's
+    /// `MAX_DURATION`); tests lower it to exercise credit streaming.
+    pub max_segment_ticks: u32,
+}
+
+impl Default for MachineOptions {
+    fn default() -> Self {
+        Self {
+            lead: Duration::from_millis(100),
+            clock_interval: Duration::from_millis(100),
+            max_age: Duration::from_secs(1),
+            max_uncertainty: Duration::from_micros(250),
+            hub: HubConfig::default(),
+            settle: kiseki_host::tmc2209::ENABLE_SETTLE,
+            connect_samples: 24,
+            max_segment_ticks: kiseki_motion_eval::MAX_DURATION,
+        }
+    }
+}
+
+/// One motor as the machine tracks it.
+#[derive(Debug, Clone)]
+pub(crate) struct Motor {
+    pub stepper: String,
+    pub device: usize,
+    pub index: u8,
+    /// Microsteps per mm of motor travel.
+    pub spm: f64,
+    /// -1 for `invert-direction`.
+    pub sign: f64,
+    /// Device position (bit-exact with the device).
+    pub raw: RawPosition,
+    /// Machine-frame motor travel at device position 0 (set by homing).
+    pub offset_mm: f64,
+}
+
+impl Motor {
+    /// Machine-frame travel (mm) of the microstep the motor physically
+    /// stands on at device position `raw`. Position convention: the host's
+    /// continuous position is `c = raw - 1/2` (microstep `n` is the device
+    /// range `[n, n+1)`, its middle `n + 1/2` is host position `n`); the
+    /// device emits a step when the whole part of `raw` changes, so the
+    /// motor stands on `floor(raw) = round(c)`, which is symmetric under
+    /// direction inversion (`round(-c) = -round(c)`) once every motor sits
+    /// mid-step (`Inner::align`, run at enable). See
+    /// `docs/host-architecture.md`, "Position convention".
+    pub fn mm_at(&self, raw: RawPosition) -> f64 {
+        let n = (raw >> kiseki_motion_eval::FRAC_BITS) as i64;
+        self.sign * n as f64 / self.spm + self.offset_mm
+    }
+    /// Microsteps the motor stands at (the device's whole microsteps).
+    pub fn usteps(&self) -> i64 {
+        (self.raw >> kiseki_motion_eval::FRAC_BITS) as i64
+    }
+    /// Machine-frame travel at the whole microstep it stands at.
+    pub fn mm(&self) -> f64 {
+        self.sign * self.usteps() as f64 / self.spm + self.offset_mm
+    }
+    /// Device target (microstep `n`, aimed at its middle so wire rounding
+    /// cannot land on the neighbour) for machine-frame travel `mm`.
+    pub fn target_for(&self, mm: f64) -> (i64, RawPosition) {
+        let n = ((mm - self.offset_mm) * self.spm * self.sign).round() as i64;
+        (n, i128::from(n) * i128::from(ONE) + i128::from(ONE / 2))
+    }
+}
+
+/// Per-device status.
+#[derive(Debug, Clone)]
+pub struct DeviceStatus {
+    /// Name.
+    pub name: String,
+    /// Board id.
+    pub board: String,
+    /// Clock rate error vs nominal, ppm.
+    pub ppm: f64,
+    /// Clock model uncertainty now.
+    pub uncertainty: Duration,
+    /// Clock samples in the model.
+    pub samples: usize,
+    /// Link failure, if any.
+    pub link_failed: Option<String>,
+}
+
+/// Machine status.
+#[derive(Debug, Clone)]
+pub struct Status {
+    /// State.
+    pub state: State,
+    /// Homed axes (X, Y, Z).
+    pub homed: [bool; 3],
+    /// Toolhead position per axis; `None` for an axis that is not homed.
+    pub position: [Option<f64>; 3],
+    /// Devices.
+    pub devices: Vec<DeviceStatus>,
+    /// Background clock samples taken since connect.
+    pub clock_samples: u64,
+}
+
+/// A motor's position.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MotorPosition {
+    /// Stepper name.
+    pub stepper: String,
+    /// Device name.
+    pub device: String,
+    /// Device motor index.
+    pub index: u8,
+    /// Whole microsteps.
+    pub usteps: i64,
+    /// Machine-frame travel, mm.
+    pub mm: f64,
+}
+
+/// Where the machine is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Position {
+    /// Toolhead X, Y, Z (mm), from the motors' whole microsteps; `None`
+    /// for an axis that is not homed.
+    pub toolhead: [Option<f64>; 3],
+    /// Homed axes.
+    pub homed: [bool; 3],
+    /// Motors.
+    pub motors: Vec<MotorPosition>,
+}
+
+/// One endstop as read now ([`Machine::endstops`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndstopStatus {
+    /// Axis it homes.
+    pub axis: Axis,
+    /// Device name.
+    pub device: String,
+    /// Board input name.
+    pub input: String,
+    /// The line reads high.
+    pub level_high: bool,
+    /// That level means triggered (`trigger=` of the config).
+    pub triggered: bool,
+}
+
+/// Result of one move.
+#[derive(Debug, Clone)]
+pub struct MoveReport {
+    /// Toolhead distance, mm.
+    pub distance: f64,
+    /// Planned duration, s.
+    pub duration: f64,
+    /// The common host start instant.
+    pub start_at: Instant,
+    /// Per motor: (machine motor index, device, device start tick,
+    /// segments, motion ticks).
+    pub motors: Vec<(usize, usize, Tick, usize, u64)>,
+    /// Max wire-rounding bound over the motors, microsteps.
+    pub rounding_bound: f64,
+    /// Per involved device: its clock model's uncertainty at the start
+    /// instant (the start tick's error bound for symmetric link delay).
+    pub start_uncertainty: Vec<(usize, Duration)>,
+}
+
+pub(crate) struct Inner {
+    pub cfg: Arc<PrinterConfig>,
+    pub kin: Kinematics,
+    pub opts: MachineOptions,
+    // Devices before the hub: their clients hold hub links.
+    pub devs: Vec<Device<HubLink>>,
+    pub hub: Hub,
+    pub motors: Vec<Motor>,
+    pub state: State,
+    pub homed: [bool; 3],
+    pub seq: u8,
+    pub last_sample: Vec<Instant>,
+    pub clock_samples: u64,
+    /// Set by [`Machine::abort`]: operations in progress stop (fault path).
+    pub abort: Arc<AtomicBool>,
+    /// Measured host time per segment request, for the start lead.
+    pub req_cost: Duration,
+}
+
+/// A device problem found while servicing: which device (if known) and why.
+#[derive(Debug, Clone)]
+pub(crate) struct Lost {
+    pub device: Option<usize>,
+    pub reason: String,
+}
+
+impl From<Lost> for MachineError {
+    fn from(l: Lost) -> Self {
+        MachineError::Faulted(l.reason)
+    }
+}
+
+/// A printer: its devices and motion.
+pub struct Machine {
+    inner: Arc<Mutex<Inner>>,
+    cfg: Arc<PrinterConfig>,
+    stop: Arc<AtomicBool>,
+    abort: Arc<AtomicBool>,
+    service: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for Machine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Machine")
+            .field("config", &self.cfg.file)
+            .finish()
+    }
+}
+
+fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Machine {
+    /// Connect every device (`links[i]` is device `i` of the config) and
+    /// check it against the config: identify (schema hash, protocol
+    /// version), board hash, link kind, motor and input counts, driver
+    /// kind and address; then synchronise clocks and start the background
+    /// clock service. Ends in [`State::Connected`].
+    pub fn connect(
+        cfg: PrinterConfig,
+        links: Vec<MachineLink>,
+        opts: MachineOptions,
+    ) -> Result<Machine, MachineError> {
+        if links.len() != cfg.devices.len() {
+            return Err(MachineError::Refused(format!(
+                "{} links for {} devices",
+                links.len(),
+                cfg.devices.len()
+            )));
+        }
+        let kin = Kinematics::from_config(&cfg).map_err(MachineError::Refused)?;
+        let mut hub = Hub::with_config(opts.hub);
+        let hub_links: Vec<HubLink> = links
+            .into_iter()
+            .map(|l| match l {
+                MachineLink::Mem(m) => hub.attach(m),
+                MachineLink::Serial(s) => hub.attach(s),
+                #[cfg(feature = "socketcan")]
+                MachineLink::Can(c) => hub.attach(c),
+            })
+            .collect();
+        let mut devs = Vec::new();
+        for (d, link) in cfg.devices.iter().zip(hub_links) {
+            let desc = match &d.link.transport {
+                Transport::Serial { path } => path.clone(),
+                Transport::Can { interface, node_id } => format!("{interface} node {node_id}"),
+                Transport::Sim => "the simulator".into(),
+            };
+            let dev =
+                Device::connect(Client::new(link), opts.connect_samples).map_err(|e| match e {
+                    HostError::Timeout(_) | HostError::Link(_) => MachineError::NoAnswer {
+                        device: d.name.clone(),
+                        link: desc.clone(),
+                        source: e,
+                    },
+                    e => MachineError::Device {
+                        device: d.name.clone(),
+                        source: e,
+                    },
+                })?;
+            let expected = d.board.hash();
+            if dev.info.board_hash != expected {
+                return Err(MachineError::BoardMismatch {
+                    device: d.name.clone(),
+                    board: d.board.id.clone(),
+                    file: d.board_file.display().to_string(),
+                    expected,
+                    got: dev.info.board_hash,
+                });
+            }
+            let want = match d.link.kind {
+                LinkClass::Usb => LinkKind::Usb,
+                LinkClass::Can => LinkKind::Can,
+                LinkClass::Uart => LinkKind::Uart,
+            };
+            if dev.info.link != want {
+                return Err(MachineError::LinkMismatch {
+                    device: d.name.clone(),
+                    link: d.link.name.clone(),
+                    expected: want,
+                    got: dev.info.link,
+                });
+            }
+            let mut dev = dev;
+            apply_host_timeout(&mut dev, d)?;
+            devs.push(dev);
+        }
+        let mut motors = Vec::new();
+        for s in &cfg.steppers {
+            let caps = devs[s.motor.device].info.caps;
+            let dname = &cfg.devices[s.motor.device].name;
+            if s.motor.index >= caps.motors {
+                return Err(MachineError::MissingResource {
+                    device: dname.clone(),
+                    what: format!(
+                        "stepper `{}` uses motor {} ({}), the device has {} motors",
+                        s.name, s.motor.index, s.motor.name, caps.motors
+                    ),
+                });
+            }
+            if caps.queue_depth < 4 || caps.groups < 1 {
+                return Err(MachineError::MissingResource {
+                    device: dname.clone(),
+                    what: format!(
+                        "queue depth {} and {} stop groups; need at least 4 and 1",
+                        caps.queue_depth, caps.groups
+                    ),
+                });
+            }
+            if let Some(e) = &s.endstop {
+                let ecaps = devs[e.device].info.caps;
+                if e.index >= ecaps.inputs {
+                    return Err(MachineError::MissingResource {
+                        device: cfg.devices[e.device].name.clone(),
+                        what: format!(
+                            "endstop {} is input {}, the device has {} inputs",
+                            e.name, e.index, ecaps.inputs
+                        ),
+                    });
+                }
+            }
+            let info = devs[s.motor.device]
+                .client
+                .driver_info(s.motor.index)
+                .map_err(|e| MachineError::Device {
+                    device: dname.clone(),
+                    source: e,
+                })?;
+            match (&s.driver, info) {
+                (Some(want), Some(got)) => {
+                    if got.kind != DriverKind::Tmc2209 || got.address != want.address {
+                        return Err(MachineError::DriverMismatch {
+                            stepper: s.name.clone(),
+                            msg: format!(
+                                "device reports {:?} at address {}, the board file says TMC2209 at {}",
+                                got.kind, got.address, want.address
+                            ),
+                        });
+                    }
+                }
+                (None, None) => {}
+                (Some(_), None) => {
+                    return Err(MachineError::DriverMismatch {
+                        stepper: s.name.clone(),
+                        msg: "the device has no driver register bus for this motor".into(),
+                    });
+                }
+                (None, Some(_)) => {
+                    return Err(MachineError::DriverMismatch {
+                        stepper: s.name.clone(),
+                        msg: "the device has a driver register bus the config does not configure"
+                            .into(),
+                    });
+                }
+            }
+            let p = devs[s.motor.device]
+                .client
+                .request::<kiseki_proto::Position>(&GetPosition {
+                    motor: s.motor.index,
+                })
+                .map_err(|e| MachineError::Device {
+                    device: dname.clone(),
+                    source: e,
+                })?
+                .map_err(|e| MachineError::Device {
+                    device: dname.clone(),
+                    source: HostError::Invalid(format!("{e:?}")),
+                })?;
+            motors.push(Motor {
+                stepper: s.name.clone(),
+                device: s.motor.device,
+                index: s.motor.index,
+                spm: s.steps_per_mm(),
+                sign: if s.invert { -1.0 } else { 1.0 },
+                raw: p.position,
+                offset_mm: 0.0,
+            });
+        }
+        check_step_rates(&cfg, &kin, &devs, &motors)?;
+        let abort = Arc::new(AtomicBool::new(false));
+        let n = devs.len();
+        let cfg = Arc::new(cfg);
+        let inner = Arc::new(Mutex::new(Inner {
+            cfg: cfg.clone(),
+            kin,
+            opts,
+            devs,
+            hub,
+            motors,
+            state: State::Connected,
+            homed: [false; 3],
+            seq: 0,
+            last_sample: vec![Instant::now(); n],
+            clock_samples: 0,
+            abort: abort.clone(),
+            req_cost: Duration::from_millis(2),
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let service = {
+            let (inner, stop) = (inner.clone(), stop.clone());
+            std::thread::Builder::new()
+                .name("machine-service".into())
+                .spawn(move || service_loop(&inner, &stop))
+                .ok()
+        };
+        Ok(Machine {
+            inner,
+            cfg,
+            stop,
+            abort,
+            service,
+        })
+    }
+
+    /// [`Machine::connect`] then [`Machine::configure`].
+    pub fn start(
+        cfg: PrinterConfig,
+        links: Vec<MachineLink>,
+        opts: MachineOptions,
+    ) -> Result<Machine, MachineError> {
+        let m = Self::connect(cfg, links, opts)?;
+        m.configure()?;
+        Ok(m)
+    }
+
+    /// The config.
+    pub fn config(&self) -> &PrinterConfig {
+        &self.cfg
+    }
+
+    /// Configure every driver from the config (TMC2209 setup, verified,
+    /// then "configured" on the device). Motors left enabled by an earlier
+    /// session are released first. Connected -> Configured.
+    pub fn configure(&self) -> Result<(), MachineError> {
+        let mut g = lock(&self.inner);
+        match g.state {
+            State::Connected | State::Configured => {}
+            ref s => {
+                return Err(MachineError::State {
+                    op: "configure drivers",
+                    state: s.clone(),
+                });
+            }
+        }
+        let cfg = g.cfg.clone();
+        for s in &cfg.steppers {
+            let Some(d) = &s.driver else { continue };
+            // The service thread is locked out meanwhile: keep every
+            // device's host-loss timer fed between driver setups.
+            if let Err(l) = g.service(&[]) {
+                return Err(g.fault_lost(l));
+            }
+            let dname = cfg.devices[s.motor.device].name.clone();
+            let c = &mut g.devs[s.motor.device].client;
+            let p = c
+                .request::<kiseki_proto::Position>(&GetPosition {
+                    motor: s.motor.index,
+                })
+                .map_err(|e| MachineError::Device {
+                    device: dname.clone(),
+                    source: e,
+                })?;
+            if p.is_ok_and(|p| p.enabled) {
+                c.enable_motor(s.motor.index, false)
+                    .map_err(|e| MachineError::Device {
+                        device: dname.clone(),
+                        source: e,
+                    })?;
+            }
+            let settings = kiseki_host::tmc2209::Settings {
+                sense_ohm: d.sense_ohm,
+                run_current: d.run_current,
+                hold_fraction: d.hold_fraction,
+                microsteps: s.microsteps,
+                interpolate: d.interpolate,
+                chopper: match d.chopper {
+                    kiseki_config::Chopper::StealthChop => {
+                        kiseki_host::tmc2209::Chopper::StealthChop
+                    }
+                    kiseki_config::Chopper::SpreadCycle => {
+                        kiseki_host::tmc2209::Chopper::SpreadCycle
+                    }
+                },
+                ..kiseki_host::tmc2209::Settings::new(d.sense_ohm, d.run_current)
+            };
+            kiseki_host::tmc2209::setup(c, s.motor.index, &settings).map_err(|e| {
+                MachineError::DriverSetup {
+                    stepper: s.name.clone(),
+                    source: e,
+                }
+            })?;
+        }
+        g.state = State::Configured;
+        Ok(())
+    }
+
+    /// Energise every motor and wait the driver settle time.
+    /// Configured -> Ready.
+    pub fn enable(&self) -> Result<(), MachineError> {
+        let mut g = lock(&self.inner);
+        match g.state {
+            State::Configured | State::Ready => {}
+            ref s => {
+                return Err(MachineError::State {
+                    op: "enable motors",
+                    state: s.clone(),
+                });
+            }
+        }
+        let cfg = g.cfg.clone();
+        let mut changed = false;
+        for i in 0..g.motors.len() {
+            let (d, m) = (g.motors[i].device, g.motors[i].index);
+            let was = g.devs[d]
+                .client
+                .request::<kiseki_proto::Position>(&GetPosition { motor: m })
+                .ok()
+                .and_then(Result::ok)
+                .is_some_and(|p| p.enabled);
+            if let Err(e) = g.devs[d].client.enable_motor(m, true) {
+                // Refused part way: release what was enabled, stay put.
+                let _ = g.release_all();
+                return Err(MachineError::Device {
+                    device: cfg.devices[d].name.clone(),
+                    source: e,
+                });
+            }
+            changed |= !was;
+        }
+        if changed {
+            let settle = g.opts.settle;
+            let t0 = Instant::now();
+            while t0.elapsed() < settle {
+                std::thread::sleep(Duration::from_millis(20));
+                if let Err(l) = g.service(&[]) {
+                    return Err(g.fault_lost(l));
+                }
+            }
+        }
+        g.state = State::Ready;
+        // Put every motor in the middle of its microstep (a physically null
+        // move): from then on motors of one axis stay symmetric under
+        // direction inversion (see `align`).
+        g.align()?;
+        Ok(())
+    }
+
+    /// Release every motor. Homing is lost (released motors can be moved
+    /// by hand). Ready -> Configured.
+    pub fn disable(&self) -> Result<(), MachineError> {
+        let mut g = lock(&self.inner);
+        match g.state {
+            State::Configured | State::Ready => {}
+            ref s => {
+                return Err(MachineError::State {
+                    op: "disable motors",
+                    state: s.clone(),
+                });
+            }
+        }
+        g.release_all().map_err(|(d, e)| MachineError::Device {
+            device: d,
+            source: e,
+        })?;
+        g.homed = [false; 3];
+        g.state = State::Configured;
+        Ok(())
+    }
+
+    /// Current state.
+    pub fn state(&self) -> State {
+        lock(&self.inner).state.clone()
+    }
+
+    /// Homed axes.
+    pub fn homed(&self) -> [bool; 3] {
+        lock(&self.inner).homed
+    }
+
+    /// Status (state, position, clocks).
+    pub fn status(&self) -> Status {
+        let g = lock(&self.inner);
+        let now = Instant::now();
+        Status {
+            state: g.state.clone(),
+            homed: g.homed,
+            position: g.known_toolhead(),
+            devices: g
+                .devs
+                .iter()
+                .enumerate()
+                .map(|(i, d)| DeviceStatus {
+                    name: g.cfg.devices[i].name.clone(),
+                    board: g.cfg.devices[i].board.id.clone(),
+                    ppm: d.clock.ppm(),
+                    uncertainty: d.clock.uncertainty(now),
+                    samples: d.clock.len(),
+                    link_failed: g.hub.link_failed(i),
+                })
+                .collect(),
+            clock_samples: g.clock_samples,
+        }
+    }
+
+    /// Toolhead and motor positions.
+    pub fn position(&self) -> Position {
+        let g = lock(&self.inner);
+        Position {
+            toolhead: g.known_toolhead(),
+            homed: g.homed,
+            motors: g
+                .motors
+                .iter()
+                .map(|m| MotorPosition {
+                    stepper: m.stepper.clone(),
+                    device: g.cfg.devices[m.device].name.clone(),
+                    index: m.index,
+                    usteps: m.usteps(),
+                    mm: m.mm(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The motor microsteps a toolhead position maps to (what a move to
+    /// `p` ends at), per motor in config order.
+    pub fn motor_targets(&self, p: [f64; 3]) -> Vec<i64> {
+        let g = lock(&self.inner);
+        let mm = g.kin.motors_from_toolhead(p);
+        g.motors
+            .iter()
+            .zip(mm)
+            .map(|(m, v)| m.target_for(v).0)
+            .collect()
+    }
+
+    /// Move the toolhead in a straight line to `target` (absent axes keep
+    /// their position) at `feed` mm/s (capped by the limits), from rest to
+    /// rest. Every moved axis must be homed and the target inside the axis
+    /// limits.
+    pub fn move_to(&self, target: [Option<f64>; 3], feed: f64) -> Result<MoveReport, MachineError> {
+        if !(feed.is_finite() && feed > 0.0) {
+            return Err(MachineError::Refused(format!(
+                "feed rate {feed} mm/s: must be a positive number"
+            )));
+        }
+        let mut g = lock(&self.inner);
+        g.require_ready("move")?;
+        let cur = g.toolhead();
+        let mut p = cur;
+        let mut unhomed = String::new();
+        for a in Axis::ALL {
+            let i = a.index();
+            if let Some(v) = target[i] {
+                let ac = g.cfg.axis(a);
+                if !v.is_finite() || v < ac.min || v > ac.max {
+                    return Err(MachineError::OutOfLimits {
+                        axis: a,
+                        value: v,
+                        min: ac.min,
+                        max: ac.max,
+                    });
+                }
+                if !g.homed[i] && (v - cur[i]).abs() > 1e-9 {
+                    unhomed.push_str(a.name());
+                }
+                p[i] = v;
+            }
+        }
+        if !unhomed.is_empty() {
+            return Err(MachineError::NotHomed {
+                axes: unhomed.to_uppercase(),
+            });
+        }
+        let homed = g.homed;
+        g.move_toolhead(cur, p, feed, None, homed)
+    }
+
+    /// Read every configured endstop now: its electrical level and whether
+    /// that counts as triggered (`trigger=`). Use it with the switch open
+    /// and pressed to verify the polarity before the first homing. Works
+    /// in every state from Connected (no motion).
+    pub fn endstops(&self) -> Result<Vec<EndstopStatus>, MachineError> {
+        let mut g = lock(&self.inner);
+        if matches!(g.state, State::Disconnected | State::Shutdown) {
+            return Err(MachineError::State {
+                op: "read endstops",
+                state: g.state.clone(),
+            });
+        }
+        let mut out = Vec::new();
+        for a in Axis::ALL {
+            if let Some((es, level, triggered)) = g.endstop_state(a)? {
+                out.push(EndstopStatus {
+                    axis: a,
+                    device: g.cfg.devices[es.device].name.clone(),
+                    input: es.name.clone(),
+                    level_high: level,
+                    triggered,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Home `axes` (empty: X, Y, Z in that order). See `homing`.
+    pub fn home(&self, axes: &[Axis]) -> Result<Vec<crate::HomingReport>, MachineError> {
+        let mut g = lock(&self.inner);
+        g.require_ready("home")?;
+        let axes: Vec<Axis> = if axes.is_empty() {
+            Axis::ALL.to_vec()
+        } else {
+            let mut v = axes.to_vec();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let mut out = Vec::new();
+        for a in axes {
+            out.push(g.home_axis(a)?);
+        }
+        Ok(out)
+    }
+
+    /// After a fault: clear every device's fault, re-read every motor's
+    /// position (re-anchor), and go back to Ready (all motors still
+    /// enabled), Configured (released) or Connected (a driver lost its
+    /// configuration). Fails, staying faulted, if a link is lost (restart
+    /// the machine) or a device does not answer. Homing stays lost.
+    pub fn recover(&self) -> Result<State, MachineError> {
+        let mut g = lock(&self.inner);
+        if !matches!(g.state, State::Faulted(_)) {
+            return Ok(g.state.clone());
+        }
+        g.recover()?;
+        Ok(g.state.clone())
+    }
+
+    /// Halt every device and release every motor; the machine is then
+    /// shut down (final). Errors are collected, not fatal: every device is
+    /// tried.
+    pub fn shutdown(&self) -> Result<(), MachineError> {
+        let mut g = lock(&self.inner);
+        if g.state == State::Shutdown {
+            return Ok(());
+        }
+        g.halt_all(None);
+        let r = g.release_all();
+        g.state = State::Shutdown;
+        g.homed = [false; 3];
+        self.stop.store(true, Ordering::Relaxed);
+        r.map_err(|(d, e)| MachineError::Device {
+            device: d,
+            source: e,
+        })
+    }
+
+    /// Stop whatever operation is running (from another thread, e.g. a
+    /// signal handler): its wait loop returns, the machine faults (every
+    /// device halted). A triggered (homing) move in progress finishes or
+    /// times out first (at most a few seconds). Follow with
+    /// [`Machine::shutdown`] to release the motors.
+    pub fn abort(&self) {
+        self.abort.store(true, Ordering::Relaxed);
+    }
+
+    /// TEST AND DIAGNOSTIC HOOK, not part of the machine API: run `f` with
+    /// the raw device clients and the hub while the machine is locked.
+    /// Anything sent here bypasses the state machine and position tracking.
+    #[doc(hidden)]
+    pub fn with_devices<R>(&self, f: impl FnOnce(&mut [Device<HubLink>], &Hub) -> R) -> R {
+        let mut g = lock(&self.inner);
+        let Inner { devs, hub, .. } = &mut *g;
+        f(devs, hub)
+    }
+}
+
+impl Drop for Machine {
+    /// Stops the service thread, then best effort and bounded in time
+    /// (200 ms per request): halt every device and release every motor.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.service.take() {
+            let _ = h.join();
+        }
+        let mut g = lock(&self.inner);
+        if g.state != State::Shutdown {
+            for d in g.devs.iter_mut() {
+                d.client.timeout = Duration::from_millis(200);
+            }
+            g.halt_all(None);
+            let _ = g.release_all();
+            g.state = State::Shutdown;
+        }
+    }
+}
+
+/// Set the device's host-loss timeout from the config and check the
+/// device's answer.
+fn apply_host_timeout(dev: &mut Device<HubLink>, d: &DeviceConfig) -> Result<(), MachineError> {
+    let want = match d.host_loss_timeout {
+        HostLossTimeout::Off => HostTimeout::Off,
+        HostLossTimeout::Millis(ms) => HostTimeout::Millis(ms),
+    };
+    let got = dev
+        .client
+        .host_timeout(Some(want))
+        .map_err(|e| MachineError::Device {
+            device: d.name.clone(),
+            source: e,
+        })?;
+    if got != want {
+        return Err(MachineError::Device {
+            device: d.name.clone(),
+            source: HostError::Protocol(format!(
+                "host-loss timeout set to {want:?}, device reports {got:?}"
+            )),
+        });
+    }
+    Ok(())
+}
+
+/// Background service: keeps every clock model fresh, notices device
+/// faults and failed links while the machine is idle (an operation in
+/// progress holds the lock and services the devices itself).
+fn service_loop(inner: &Mutex<Inner>, stop: &AtomicBool) {
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(20));
+        let Ok(mut g) = inner.try_lock() else {
+            continue;
+        };
+        if let Err(l) = g.service(&[]) {
+            g.fault_lost(l);
+        }
+    }
+}
+
+/// Bring-up check: every axis's configured velocity must be reachable
+/// within each moving motor's device step limit.
+fn check_step_rates(
+    cfg: &PrinterConfig,
+    kin: &Kinematics,
+    devs: &[Device<HubLink>],
+    motors: &[Motor],
+) -> Result<(), MachineError> {
+    for ax in Axis::ALL {
+        let ac = cfg.axis(ax);
+        let v = ac.max_velocity.min(cfg.kinematics.max_velocity);
+        for (i, m) in motors.iter().enumerate() {
+            let share = kin.row(i)[ax.index()].abs();
+            if share == 0.0 {
+                continue;
+            }
+            let d = &devs[m.device];
+            // The fitted clock rate (a simulator may run slower than nominal).
+            let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
+            let limit = step_cap(d.info.caps.max_steps_per_tick) * f;
+            let need = v * m.spm * share;
+            if need > limit {
+                return Err(MachineError::StepRate {
+                    stepper: m.stepper.clone(),
+                    device: cfg.devices[m.device].name.clone(),
+                    axis: ax,
+                    need,
+                    limit,
+                    max_velocity: limit / (m.spm * share),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Microsteps per motion tick the planner uses for a device limit: a margin
+/// below it (a fractional position can add one step in a sample), and
+/// below the wire's 127.
+pub(crate) fn step_cap(max_steps_per_tick: u8) -> f64 {
+    (f64::from(max_steps_per_tick) - 0.05).clamp(0.5, 120.0)
+}
+
+/// Seconds to a Duration, saturating (never panics).
+pub(crate) fn secs(s: f64) -> Duration {
+    Duration::try_from_secs_f64(s.max(0.0)).unwrap_or(Duration::from_secs(u32::MAX.into()))
+}
+
+/// One motor's stream in a move.
+struct Stream {
+    motor: usize,
+    segs: Vec<WireSegment>,
+    mirror: Mirror,
+    start_tick: Tick,
+    ticks: u64,
+    /// Next segment to send.
+    next: usize,
+    /// Free device queue slots as last reported.
+    free: usize,
+    depth: usize,
+    last_probe: Instant,
+}
+
+/// A move checked and planned, nothing sent yet.
+struct Prepared {
+    devs: Vec<usize>,
+    streams: Vec<Stream>,
+    bound: f64,
+}
+
+impl Inner {
+    pub(crate) fn require_ready(&self, op: &'static str) -> Result<(), MachineError> {
+        match &self.state {
+            State::Ready => Ok(()),
+            State::Faulted(r) => Err(MachineError::Faulted(r.clone())),
+            s => Err(MachineError::State {
+                op,
+                state: s.clone(),
+            }),
+        }
+    }
+
+    fn dname(&self, d: usize) -> String {
+        self.cfg.devices[d].name.clone()
+    }
+
+    /// Toolhead from the motors' whole microsteps (every axis, homed or
+    /// not; internal).
+    pub(crate) fn toolhead(&self) -> [f64; 3] {
+        let mm: Vec<f64> = self.motors.iter().map(Motor::mm).collect();
+        self.kin.toolhead_from_motors(&mm)
+    }
+
+    /// [`Inner::toolhead`] with unhomed axes as `None`.
+    pub(crate) fn known_toolhead(&self) -> [Option<f64>; 3] {
+        let p = self.toolhead();
+        [0, 1, 2].map(|i| self.homed[i].then_some(p[i]))
+    }
+
+    /// One service pass: pump every device's events (a fault is an
+    /// error), check the hub links, and take a clock sample on every device
+    /// whose last one is older than the interval. `skip_events` devices'
+    /// events are left queued (an operation is reading them).
+    pub(crate) fn service(&mut self, skip_events: &[usize]) -> Result<(), Lost> {
+        if !matches!(
+            self.state,
+            State::Connected | State::Configured | State::Ready
+        ) {
+            return Ok(());
+        }
+        for i in 0..self.devs.len() {
+            let lost = |reason: String| Lost {
+                device: Some(i),
+                reason,
+            };
+            if let Some(e) = self.hub.link_failed(i) {
+                return Err(lost(format!("device `{}` link lost: {e}", self.dname(i))));
+            }
+            if !skip_events.contains(&i) {
+                let name = self.dname(i);
+                let d = &mut self.devs[i];
+                d.client
+                    .pump(Duration::ZERO)
+                    .map_err(|e| lost(format!("device `{name}`: {e}")))?;
+                for ev in d.client.drain_events() {
+                    if let Event::Fault(f) = ev {
+                        return Err(lost(format!(
+                            "device `{name}` fault {:?} ({:?}, {:?})",
+                            f.code, f.source, f.severity
+                        )));
+                    }
+                }
+            }
+            if self.last_sample[i].elapsed() >= self.opts.clock_interval {
+                self.sample(i)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn sample(&mut self, i: usize) -> Result<(), Lost> {
+        let d = &mut self.devs[i];
+        match d.client.clock_sample() {
+            Ok((t0, tick, t1)) => {
+                d.clock.add(t0, tick, t1);
+                self.last_sample[i] = Instant::now();
+                self.clock_samples += 1;
+                Ok(())
+            }
+            Err(e) => Err(Lost {
+                device: Some(i),
+                reason: format!(
+                    "device `{}` stopped answering ({e})",
+                    self.cfg.devices[i].name
+                ),
+            }),
+        }
+    }
+
+    /// Bring `d`'s clock model within the move policy (age, uncertainty).
+    /// A device that does not answer is `Err(Ok(lost))`; a model that stays
+    /// too poor is `Err(Err(refusal))` (nothing was sent).
+    fn ensure_clock(&mut self, d: usize) -> Result<(), Result<Lost, String>> {
+        for _ in 0..3 {
+            let now = Instant::now();
+            let c = &self.devs[d].clock;
+            if c.age(now) <= self.opts.max_age && c.uncertainty(now) <= self.opts.max_uncertainty {
+                return Ok(());
+            }
+            let name = self.dname(d);
+            self.devs[d]
+                .sync_clock(8, Duration::from_millis(2))
+                .map_err(|e| {
+                    Ok(Lost {
+                        device: Some(d),
+                        reason: format!("device `{name}`: clock sync: {e}"),
+                    })
+                })?;
+            self.last_sample[d] = Instant::now();
+        }
+        let u = self.devs[d].clock.uncertainty(Instant::now());
+        Err(Err(format!(
+            "device `{}`: clock model too poor ({u:?} after 3 re-syncs, limit {:?}); try again",
+            self.dname(d),
+            self.opts.max_uncertainty
+        )))
+    }
+
+    /// Enter [`State::Faulted`]: halt every reachable device, lose homing.
+    pub(crate) fn fault(&mut self, reason: String) {
+        self.fault_lost(Lost {
+            device: None,
+            reason,
+        });
+    }
+
+    /// [`Inner::fault`] for a known culprit: the healthy devices are halted
+    /// first and only their replies are awaited. Returns the error to hand
+    /// back.
+    pub(crate) fn fault_lost(&mut self, l: Lost) -> MachineError {
+        if !matches!(self.state, State::Shutdown) {
+            self.halt_all(l.device);
+            self.homed = [false; 3];
+            if !matches!(self.state, State::Faulted(_)) {
+                self.state = State::Faulted(l.reason.clone());
+            }
+        }
+        MachineError::Faulted(l.reason)
+    }
+
+    /// Halt: post the request to every device whose link works (the
+    /// `culprit`, if known, last), then collect the replies of the others
+    /// (at most 200 ms each); the culprit's reply is not awaited.
+    pub(crate) fn halt_all(&mut self, culprit: Option<usize>) {
+        let mut order: Vec<usize> = (0..self.devs.len())
+            .filter(|&i| Some(i) != culprit)
+            .collect();
+        order.extend(culprit);
+        let mut sent = Vec::new();
+        for i in order {
+            if self.hub.link_failed(i).is_none()
+                && let Ok(seq) = self.devs[i].client.send_request::<HaltEp>(&Halt)
+            {
+                sent.push((i, seq));
+            }
+        }
+        for (i, seq) in sent {
+            if Some(i) == culprit {
+                continue;
+            }
+            let c = &mut self.devs[i].client;
+            let t = c.timeout;
+            c.timeout = t.min(Duration::from_millis(200));
+            let _ = c.wait_raw(HaltEp::RESP_KEY, seq, HaltEp::PATH);
+            c.timeout = t;
+        }
+    }
+
+    pub(crate) fn release_all(&mut self) -> Result<(), (String, HostError)> {
+        let mut first = None;
+        for i in 0..self.motors.len() {
+            let (d, m) = (self.motors[i].device, self.motors[i].index);
+            if self.hub.link_failed(d).is_some() {
+                continue;
+            }
+            if let Err(e) = self.devs[d].client.enable_motor(m, false) {
+                first.get_or_insert((self.dname(d), e));
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    fn read_position(&mut self, i: usize) -> Result<PositionReport, Lost> {
+        let (d, m) = (self.motors[i].device, self.motors[i].index);
+        let dn = self.dname(d);
+        let lost = |reason: String| Lost {
+            device: Some(d),
+            reason,
+        };
+        self.devs[d]
+            .client
+            .request::<kiseki_proto::Position>(&GetPosition { motor: m })
+            .map_err(|e| lost(format!("device `{dn}`: {e}")))?
+            .map_err(|e| lost(format!("device `{dn}`: position: {e:?}")))
+    }
+
+    fn recover(&mut self) -> Result<(), MachineError> {
+        for i in 0..self.devs.len() {
+            if let Some(e) = self.hub.link_failed(i) {
+                return Err(MachineError::Faulted(format!(
+                    "device `{}` link lost ({e}): restart the machine",
+                    self.dname(i)
+                )));
+            }
+            let dn = self.dname(i);
+            self.devs[i]
+                .client
+                .clear_fault()
+                .map_err(|e| MachineError::Device {
+                    device: dn.clone(),
+                    source: e,
+                })?;
+            self.devs[i].client.drain_events();
+        }
+        let mut enabled = 0;
+        let mut configured = true;
+        for i in 0..self.motors.len() {
+            let t0 = Instant::now();
+            let p = loop {
+                let p = self.read_position(i)?;
+                if !p.moving || t0.elapsed() > Duration::from_secs(2) {
+                    break p;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            if p.moving {
+                return Err(MachineError::Faulted(format!(
+                    "stepper `{}` still moving after the halt",
+                    self.motors[i].stepper
+                )));
+            }
+            self.motors[i].raw = p.position;
+            enabled += usize::from(p.enabled);
+            let (d, m) = (self.motors[i].device, self.motors[i].index);
+            if let Ok(Some(info)) = self.devs[d].client.driver_info(m) {
+                configured &= info.configured;
+            }
+        }
+        for i in 0..self.devs.len() {
+            self.devs[i]
+                .sync_clock(8, Duration::from_millis(2))
+                .map_err(|e| MachineError::Device {
+                    device: self.cfg.devices[i].name.clone(),
+                    source: e,
+                })?;
+            self.last_sample[i] = Instant::now();
+        }
+        self.abort.store(false, Ordering::Relaxed);
+        self.homed = [false; 3];
+        self.state = if !configured {
+            State::Connected
+        } else if enabled == self.motors.len() {
+            State::Ready
+        } else {
+            self.release_all().map_err(|(d, e)| MachineError::Device {
+                device: d,
+                source: e,
+            })?;
+            State::Configured
+        };
+        if self.state == State::Ready {
+            self.align()?;
+        }
+        Ok(())
+    }
+
+    /// Move every motor that is not in the middle of its microstep there
+    /// (`n + 1/2`, staying in the same microstep: no step is emitted). The
+    /// device starts at position 0, the edge of a microstep, where a motor
+    /// and its inverted twin would round apart by one microstep on their
+    /// first move.
+    pub(crate) fn align(&mut self) -> Result<(), MachineError> {
+        let half = RawPosition::from(ONE / 2);
+        let targets: Vec<(usize, RawPosition)> = (0..self.motors.len())
+            .filter_map(|i| {
+                let r = self.motors[i].raw;
+                let mid =
+                    ((r >> kiseki_motion_eval::FRAC_BITS) << kiseki_motion_eval::FRAC_BITS) + half;
+                (r != mid).then_some((i, mid))
+            })
+            .collect();
+        if targets.is_empty() {
+            return Ok(());
+        }
+        // Half a microstep over 4 ms (or one tick) per motor.
+        let prof = Profile {
+            distance: 0.0,
+            peak: 0.0,
+            accel: 0.0,
+            ta: 0.002,
+            tc: 0.0,
+        };
+        self.execute_raw(&targets, &prof, true).map(|_| ())
+    }
+
+    /// Limits for a straight move along unit direction `u`: toolhead
+    /// limits, each axis's limit over its share, and each moving motor's
+    /// device step limit (`Capabilities::max_steps_per_tick`).
+    pub(crate) fn limits(&self, u: [f64; 3], feed: f64, accel: Option<f64>) -> (f64, f64) {
+        let k = &self.cfg.kinematics;
+        let mut v = feed.min(k.max_velocity);
+        let mut a = accel.unwrap_or(k.max_accel).min(k.max_accel);
+        for ax in Axis::ALL {
+            let s = u[ax.index()].abs();
+            if s > 1e-12 {
+                let c = self.cfg.axis(ax);
+                v = v.min(c.max_velocity / s);
+                a = a.min(c.max_accel / s);
+            }
+        }
+        for (i, m) in self.motors.iter().enumerate() {
+            let r = self.kin.row(i);
+            let share = (r[0] * u[0] + r[1] * u[1] + r[2] * u[2]).abs();
+            if share > 1e-12 {
+                let d = &self.devs[m.device];
+                let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
+                v = v.min(step_cap(d.info.caps.max_steps_per_tick) * f / (m.spm * share));
+            }
+        }
+        (v, a)
+    }
+
+    /// Straight toolhead move from `from` to `to` (mm). Axes flagged in
+    /// `check` must end inside their limits (`OutOfLimits`, nothing sent).
+    pub(crate) fn move_toolhead(
+        &mut self,
+        from: [f64; 3],
+        to: [f64; 3],
+        feed: f64,
+        accel: Option<f64>,
+        check: [bool; 3],
+    ) -> Result<MoveReport, MachineError> {
+        for a in Axis::ALL {
+            let i = a.index();
+            let c = self.cfg.axis(a);
+            if check[i] && !(to[i] >= c.min - 1e-9 && to[i] <= c.max + 1e-9) {
+                return Err(MachineError::OutOfLimits {
+                    axis: a,
+                    value: to[i],
+                    min: c.min,
+                    max: c.max,
+                });
+            }
+        }
+        let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let mm = self.kin.motors_from_toolhead(to);
+        let targets: Vec<(usize, RawPosition)> = self
+            .motors
+            .iter()
+            .zip(mm)
+            .enumerate()
+            .map(|(i, (m, v))| (i, m.target_for(v).1))
+            .collect();
+        if !dist.is_finite() {
+            return Err(MachineError::Refused(format!("bad target {to:?}")));
+        }
+        if dist < 1e-9 {
+            return self.execute(&targets, None, 0.0);
+        }
+        let u = [d[0] / dist, d[1] / dist, d[2] / dist];
+        let (v, a) = self.limits(u, feed, accel);
+        let prof = planner::plan(dist, v, a).map_err(MachineError::Refused)?;
+        self.execute(&targets, Some(&prof), dist)
+    }
+
+    /// Run motor targets with one profile on every device, from one host
+    /// start instant. Motors whose whole microstep does not change stay
+    /// idle. Refusals (nothing sent) leave the machine as it was; any
+    /// failure after the first segment was sent faults the machine.
+    pub(crate) fn execute(
+        &mut self,
+        targets: &[(usize, RawPosition)],
+        prof: Option<&Profile>,
+        distance: f64,
+    ) -> Result<MoveReport, MachineError> {
+        let moving: Vec<(usize, RawPosition)> = targets
+            .iter()
+            .copied()
+            .filter(|&(i, t)| {
+                t >> kiseki_motion_eval::FRAC_BITS
+                    != self.motors[i].raw >> kiseki_motion_eval::FRAC_BITS
+            })
+            .collect();
+        let Some(prof) = prof.filter(|_| !moving.is_empty()) else {
+            return Ok(MoveReport {
+                distance: 0.0,
+                duration: 0.0,
+                start_at: Instant::now(),
+                motors: Vec::new(),
+                rounding_bound: 0.0,
+                start_uncertainty: Vec::new(),
+            });
+        };
+        let mut r = self.execute_raw(&moving, prof, false)?;
+        r.distance = distance;
+        Ok(r)
+    }
+
+    /// [`Inner::execute`] without the "same microstep" filter (`align`
+    /// moves within one microstep).
+    fn execute_raw(
+        &mut self,
+        moving: &[(usize, RawPosition)],
+        prof: &Profile,
+        align: bool,
+    ) -> Result<MoveReport, MachineError> {
+        let p = match self.prepare(moving, prof, align) {
+            Ok(p) => p,
+            Err(Ok(lost)) => return Err(self.fault_lost(lost)),
+            Err(Err(e)) => return Err(e),
+        };
+        match self.run(p, prof) {
+            Ok(r) => Ok(r),
+            Err(lost) => Err(self.fault_lost(lost)),
+        }
+    }
+
+    /// Everything that can refuse a move, before anything is sent.
+    /// `Err(Ok(lost))`: a device problem (fault); `Err(Err(e))`: a refusal.
+    fn prepare(
+        &mut self,
+        moving: &[(usize, RawPosition)],
+        prof: &Profile,
+        align: bool,
+    ) -> Result<Prepared, Result<Lost, MachineError>> {
+        let mut devs: Vec<usize> = moving.iter().map(|&(i, _)| self.motors[i].device).collect();
+        devs.sort_unstable();
+        devs.dedup();
+        let mut streams = Vec::new();
+        let mut bound = 0.0f64;
+        for &(i, target) in moving {
+            let m = &self.motors[i];
+            let d = &self.devs[m.device];
+            let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
+            let f = d.clock.rate.max(1.0) / mt;
+            let ph = if align {
+                let n = (prof.ta * f).ceil().clamp(1.0, 1000.0) as u32;
+                Phases {
+                    n1: n,
+                    nc: 0,
+                    n3: n,
+                }
+            } else {
+                Phases::new(prof, f).map_err(|e| Err(MachineError::Refused(e)))?
+            };
+            let delta = (target - m.raw) as f64 / ONE as f64;
+            let segs = planner::motor_segments(
+                delta,
+                &ph,
+                step_cap(d.info.caps.max_steps_per_tick),
+                self.opts.max_segment_ticks,
+            )
+            .map_err(|e| {
+                Err(MachineError::Refused(format!(
+                    "stepper `{}`: {e}",
+                    m.stepper
+                )))
+            })?;
+            let mut mirror = Mirror::new(m.raw);
+            for s in &segs {
+                mirror.push(s).map_err(|e| {
+                    Err(MachineError::Refused(format!(
+                        "stepper `{}`: {e}",
+                        m.stepper
+                    )))
+                })?;
+            }
+            if mirror.end_position() >> kiseki_motion_eval::FRAC_BITS
+                != target >> kiseki_motion_eval::FRAC_BITS
+            {
+                return Err(Err(MachineError::Refused(format!(
+                    "stepper `{}`: segments end off target (wire rounding)",
+                    m.stepper
+                ))));
+            }
+            bound = bound.max(planner::rounding_bound(&segs));
+            let depth = usize::from(d.info.caps.queue_depth);
+            streams.push(Stream {
+                motor: i,
+                ticks: ph.total(),
+                segs,
+                mirror,
+                start_tick: 0,
+                next: 0,
+                free: depth,
+                depth,
+                last_probe: Instant::now(),
+            });
+        }
+        for &d in &devs {
+            self.ensure_clock(d)
+                .map_err(|e| e.map_err(MachineError::Refused))?;
+        }
+        // The device must stand where the host thinks it is.
+        for &(i, _) in moving {
+            let p = self.read_position(i).map_err(Ok)?;
+            if p.moving || p.position != self.motors[i].raw {
+                return Err(Ok(Lost {
+                    device: Some(self.motors[i].device),
+                    reason: format!(
+                        "stepper `{}`: device position {} (moving {}) differs from the host's {}",
+                        self.motors[i].stepper, p.position, p.moving, self.motors[i].raw
+                    ),
+                }));
+            }
+        }
+        Ok(Prepared {
+            devs,
+            streams,
+            bound,
+        })
+    }
+
+    /// Send one segment of stream `k`; `Ok(false)` if the queue was full.
+    fn send_next(&mut self, st: &mut Stream) -> Result<bool, Lost> {
+        let (d, motor) = (self.motors[st.motor].device, self.motors[st.motor].index);
+        let dn = self.dname(d);
+        let lost = |reason: String| Lost {
+            device: Some(d),
+            reason,
+        };
+        let k = st.next;
+        let w = st.segs[k];
+        let last = k + 1 == st.segs.len();
+        let c = &mut self.devs[d].client;
+        let r = if k == 0 {
+            c.request::<StartStream>(&StreamStart {
+                motor,
+                seq: 0,
+                start: st.start_tick,
+                end: last,
+                segment: w,
+            })
+        } else {
+            let body = EnqueueSegment {
+                motor,
+                seq: k as u8,
+                segment: w,
+            };
+            if last {
+                c.request::<EnqueueEnd>(&body)
+            } else {
+                c.request::<Enqueue>(&body)
+            }
+        }
+        .map_err(|e| lost(format!("device `{dn}`: {e}")))?;
+        match r {
+            Ok(a) => {
+                st.free = usize::from(a.free);
+                st.next += 1;
+                Ok(true)
+            }
+            Err(EnqueueError::QueueFull) => {
+                st.free = 0;
+                Ok(false)
+            }
+            Err(e) => Err(lost(format!(
+                "device `{dn}`: stepper `{}` segment {k} rejected: {e:?}",
+                self.motors[st.motor].stepper
+            ))),
+        }
+    }
+
+    /// Send and supervise the planned streams. Every error is a fault.
+    fn run(&mut self, p: Prepared, prof: &Profile) -> Result<MoveReport, Lost> {
+        let Prepared {
+            devs,
+            mut streams,
+            bound,
+        } = p;
+        // Lead: the configured one, or longer when this many requests need
+        // it at the measured cost per request.
+        let up_front: usize = streams.iter().map(|s| s.segs.len().min(s.depth)).sum();
+        let need = self.req_cost.saturating_mul(3 * up_front as u32) + Duration::from_millis(20);
+        let mut lead = self.opts.lead.max(need);
+        let mut start_at;
+        let mut tries = 0;
+        loop {
+            start_at = Instant::now() + lead;
+            for st in streams.iter_mut() {
+                let d = &self.devs[self.motors[st.motor].device];
+                st.start_tick = d.clock.tick_at(start_at) as u32;
+            }
+            // Starts first, so a start already in the past is found before
+            // any motor can run.
+            match self.try_first_start(&mut streams[0]) {
+                Ok(true) => break,
+                Ok(false) if tries < 3 => {
+                    // Nothing runs yet: start later.
+                    tries += 1;
+                    lead *= 2;
+                }
+                Ok(false) => {
+                    return Err(Lost {
+                        device: None,
+                        reason: "could not send the move before its start time".into(),
+                    });
+                }
+                Err(l) => return Err(l),
+            }
+        }
+        let t_send = Instant::now();
+        let mut sent = 1usize;
+        for st in streams.iter_mut().skip(1) {
+            if !self.send_next(st)? {
+                return Err(Lost {
+                    device: None,
+                    reason: "queue full at stream start".into(),
+                });
+            }
+            sent += 1;
+        }
+        // Fill every queue as far as credit allows.
+        for st in streams.iter_mut() {
+            while st.next < st.segs.len() && st.free > 0 {
+                if !self.send_next(st)? {
+                    break;
+                }
+                sent += 1;
+            }
+        }
+        if Instant::now() > start_at {
+            return Err(Lost {
+                device: None,
+                reason: "segments reached the devices after the start time".into(),
+            });
+        }
+        // Per request cost (EWMA) for the next lead.
+        let per = t_send.elapsed() / (sent as u32).max(1);
+        self.req_cost = (self.req_cost * 3 + per) / 4;
+        let end_at = streams
+            .iter()
+            .map(|st| {
+                let d = &self.devs[self.motors[st.motor].device];
+                let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
+                start_at + secs(st.ticks as f64 * mt / d.clock.rate.max(1.0))
+            })
+            .max()
+            .unwrap_or(start_at);
+        // Supervise: events, credit, remaining segments, clocks.
+        loop {
+            if self.abort.load(Ordering::Relaxed) {
+                return Err(Lost {
+                    device: None,
+                    reason: "aborted".into(),
+                });
+            }
+            for &d in &devs {
+                let name = self.dname(d);
+                let c = &mut self.devs[d].client;
+                c.pump(Duration::from_millis(1)).map_err(|e| Lost {
+                    device: Some(d),
+                    reason: format!("device `{name}`: {e}"),
+                })?;
+                for ev in c.drain_events() {
+                    match ev {
+                        Event::Fault(f) => {
+                            return Err(Lost {
+                                device: Some(d),
+                                reason: format!(
+                                    "device `{name}` fault {:?} on {:?}",
+                                    f.code, f.source
+                                ),
+                            });
+                        }
+                        Event::Credit(cr) => {
+                            for st in streams.iter_mut() {
+                                let m = &self.motors[st.motor];
+                                if m.device == d && m.index == cr.motor {
+                                    st.free = usize::from(cr.free);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for st in streams.iter_mut() {
+                if st.next >= st.segs.len() {
+                    continue;
+                }
+                if st.free == 0 && st.last_probe.elapsed() > Duration::from_millis(50) {
+                    // Credit lost or late: count completions from the
+                    // device's stream tick.
+                    st.last_probe = Instant::now();
+                    let rep = self.read_position(st.motor)?;
+                    let done = st.mirror.completed_at(u64::from(rep.stream_ticks));
+                    st.free = st.depth.saturating_sub(st.next.saturating_sub(done));
+                }
+                while st.next < st.segs.len() && st.free > 0 {
+                    if !self.send_next(st)? {
+                        break;
+                    }
+                }
+            }
+            self.service(&devs)?;
+            let all_sent = streams.iter().all(|s| s.next >= s.segs.len());
+            if all_sent && Instant::now() >= end_at {
+                break;
+            }
+        }
+        // Every motor idle at exactly the mirror's end.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        for st in &streams {
+            loop {
+                let p = self.read_position(st.motor)?;
+                if !p.moving {
+                    if p.position != st.mirror.end_position() {
+                        return Err(Lost {
+                            device: Some(self.motors[st.motor].device),
+                            reason: format!(
+                                "stepper `{}` stopped at {} instead of {} (stream tick {})",
+                                self.motors[st.motor].stepper,
+                                p.position,
+                                st.mirror.end_position(),
+                                p.stream_ticks
+                            ),
+                        });
+                    }
+                    self.motors[st.motor].raw = p.position;
+                    break;
+                }
+                if Instant::now() > deadline {
+                    return Err(Lost {
+                        device: Some(self.motors[st.motor].device),
+                        reason: format!(
+                            "stepper `{}` still moving 2 s after the planned end",
+                            self.motors[st.motor].stepper
+                        ),
+                    });
+                }
+                self.service(&devs)?;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        Ok(MoveReport {
+            distance: prof.distance,
+            duration: prof.duration(),
+            start_at,
+            motors: streams
+                .iter()
+                .map(|s| {
+                    (
+                        s.motor,
+                        self.motors[s.motor].device,
+                        s.start_tick,
+                        s.segs.len(),
+                        s.ticks,
+                    )
+                })
+                .collect(),
+            rounding_bound: bound,
+            start_uncertainty: devs
+                .iter()
+                .map(|&d| (d, self.devs[d].clock.uncertainty(start_at)))
+                .collect(),
+        })
+    }
+
+    /// The first stream's start: `Ok(false)` if its start is already in
+    /// the past (nothing runs).
+    fn try_first_start(&mut self, st: &mut Stream) -> Result<bool, Lost> {
+        let (d, motor) = (self.motors[st.motor].device, self.motors[st.motor].index);
+        let dn = self.dname(d);
+        let w = st.segs[0];
+        let r = self.devs[d]
+            .client
+            .request::<StartStream>(&StreamStart {
+                motor,
+                seq: 0,
+                start: st.start_tick,
+                end: st.segs.len() == 1,
+                segment: w,
+            })
+            .map_err(|e| Lost {
+                device: Some(d),
+                reason: format!("device `{dn}`: {e}"),
+            })?;
+        match r {
+            Ok(a) => {
+                st.free = usize::from(a.free);
+                st.next = 1;
+                Ok(true)
+            }
+            Err(EnqueueError::StartInPast) => Ok(false),
+            Err(e) => Err(Lost {
+                device: Some(d),
+                reason: format!(
+                    "device `{dn}`: stepper `{}` start rejected: {e:?}",
+                    self.motors[st.motor].stepper
+                ),
+            }),
+        }
+    }
+}

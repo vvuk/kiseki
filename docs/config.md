@@ -1,17 +1,17 @@
 # Printer configuration and macros
 
 Status: implemented: format-version 1 with devices, steppers, endstops,
-kinematics, axes, homing and `include`/`remove` (`crates/bullet-config`,
+kinematics, axes, homing and `include`/`remove` (`crates/kiseki-config`,
 "Format 1" below). DESIGN, NOT IMPLEMENTED: conditionals, overlays,
 configuring through the API, macros, heaters/fans/extruders. Board definition files are separate:
-[board-definition.md](board-definition.md), `crates/bullet-board`.
+[board-definition.md](board-definition.md), `crates/kiseki-board`.
 
 ## Format 1 (implemented, PROPOSED vocabulary)
 
-`bullet-cli --config FILE config` loads, checks and summarises a file.
+`kiseki-cli --config FILE config` loads, checks and summarises a file.
 Examples: `printers/ender3-skr-mini.kdl` (cartesian, SKR Mini E3 V3.0 on
 USB), `printers/corexy-4z-ebb36.kdl` (CoreXY, four Z motors on a
-simulator-only 7-port mainboard `printers/boards/bullet-sim-mainboard`,
+simulator-only 7-port mainboard `printers/boards/kiseki-sim-mainboard`,
 Z sensor on an EBB36 on CAN). Units are mm, mm/s, mm/s^2, A unless the
 property name says otherwise.
 
@@ -98,7 +98,7 @@ Rules (all PROPOSED unless noted):
   most max-current, one motor per stepper, homing position inside the
   limits, homing speed within the axis limit, CoreXY needs `x` and `y`.
 * Includes: the same whole-node replace / explicit remove rules as board
-  `based-on` (shared code in `crates/bullet-kdl`); relative to the
+  `based-on` (shared code in `crates/kiseki-kdl`); relative to the
   including file; cycles and depth > 16 refused; each include is a layer
   on the earlier ones, then the file's own removes and nodes.
 * Value ranges (refused outside): `rotation-distance` 0.001..10000 mm,
@@ -158,7 +158,7 @@ Rules (all PROPOSED unless noted):
   once at its start. It is evaluated command by command, and each command sees
   variable and printer state as it is at that moment, including changes made by
   earlier commands in the same macro. (Klipper expands the whole template
-  against a snapshot taken when the macro starts; Bullet does not.)
+  against a snapshot taken when the macro starts; Kiseki does not.)
 - **Queued versus instantaneous state** (decided 2026-11-25). Motion state
   (position, velocity, acceleration and the like) has two views:
   - *Queued* (the default): the state once everything queued before this

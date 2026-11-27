@@ -1,0 +1,19 @@
+[package]
+name = "kiseki-gcode"
+description = "Thin G-code reader for the Kiseki machine layer: a motion-only subset (G0/G1 XYZ F, G4, G28, G90/G91, M17/M18/M84, M114, M999)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+kiseki-config.workspace = true
+kiseki-machine.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+kiseki-machine = { workspace = true, features = ["sim"] }
+
+[lints]
+workspace = true

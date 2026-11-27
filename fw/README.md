@@ -1,4 +1,4 @@
-# Bullet device firmware
+# Kiseki device firmware
 
 A separate Cargo workspace (its own `Cargo.toml`, `Cargo.lock`, `target/` and
 `.cargo/config.toml` with `target = "thumbv6m-none-eabi"`), so the host
@@ -11,30 +11,30 @@ affected.
 fw/
   Cargo.toml             workspace + size-tuned release profile
   .cargo/config.toml     target thumbv6m-none-eabi, probe-rs runner, DEFMT_LOG
-  bullet-fw-stm32/       one firmware crate per chip family (Embassy HAL)
+  kiseki-fw-stm32/       one firmware crate per chip family (Embassy HAL)
     build.rs             board file -> memory.x + board.rs (constants, pin tables)
     src/main.rs          clocks, pins, USB device setup, task wiring
     src/motion.rs        shared Device (critical-section mutex), SysTick motion tick
-    src/usb_link.rs      CDC-ACM + stream framing <-> bullet-fw-core Device
+    src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core Device
     src/hal.rs           fw-core traits: TIM2 clock, step/dir/enable, output pins, driver info
     src/driver_bus.rs    TMC2209 single-wire UART (USART4 on the SKR), outside the device lock
     src/boot.rs          reboot into Katapult (1200-baud touch)
-  bullet-fw-support/     host-testable: step timing, 1200-baud touch rule (no_std), board -> resource
+  kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule (no_std), board -> resource
                          tables (feature `build`, used by build.rs)
 ```
 
-Host tests: `cargo test -p bullet-fw-support --features build --target x86_64-unknown-linux-gnu`.
+Host tests: `cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu`.
 
-One crate per **chip family** (`bullet-fw-stm32`, later e.g. `bullet-fw-rp2040`),
+One crate per **chip family** (`kiseki-fw-stm32`, later e.g. `kiseki-fw-rp2040`),
 not per board: boards differ in data, and the data comes from the board file
-(`BULLET_BOARD`) through `bullet-board` in `build.rs`. The chip is a Cargo
+(`KISEKI_BOARD`) through `kiseki-board` in `build.rs`. The chip is a Cargo
 feature (`stm32g0b1re`, `stm32g0b1rc`, ...) because Cargo features cannot be set
 from a build script; the build fails if the feature disagrees with the board
-file's `mcu`. HAL-independent logic stays in `crates/bullet-fw-core`.
+file's `mcu`. HAL-independent logic stays in `crates/kiseki-fw-core`.
 
 ## Status
 
-Talks the Bullet protocol over USB, generates step pulses for the board's
+Talks the Kiseki protocol over USB, generates step pulses for the board's
 steppers and runs scheduled pin toggles. **Nothing here has run on hardware
 yet**; the owed tests are in `docs/hardware-test-queue.md`.
 
@@ -43,17 +43,17 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   start-of-frame packets (the PLL cannot make 48 MHz alongside a 64 MHz
   SYSCLK from its 128 MHz VCO, and this works on crystal-less boards too).
 * USB: a standard CDC-ACM serial device (`/dev/ttyACM*` on Linux) on the
-  board file's `link "usb"` pins. Each Bullet datagram is one frame of the
+  board file's `link "usb"` pins. Each Kiseki datagram is one frame of the
   stream framing (COBS, zero delimiters, CRC-16; `docs/protocol.md`). The
   device accepts messages up to 512 bytes (`usb_link::MAX_MESSAGE`, reported
   as `max_message`). Line-coding and DTR/RTS changes reach
   `usb_link::on_line_state`: closing the port while it is set to 1200 baud
   reboots into Katapult in a `katapult` build (see "Flash with Katapult").
 * USB ids: VID 0x1209 / PID 0x0001, the pid.codes **test** id, a placeholder
-  for private testing only (bean blt-pq1s). Manufacturer "Bullet", product
-  "Bullet device", serial number = the MCU's 96-bit unique id as 24 hex
+  for private testing only (bean blt-pq1s). Manufacturer "Kiseki", product
+  "Kiseki device", serial number = the MCU's 96-bit unique id as 24 hex
   digits (what a printer config's `link "usb" serial="..."` will match).
-* `bullet-fw-core::Device` handles every message: Identify (schema hash,
+* `kiseki-fw-core::Device` handles every message: Identify (schema hash,
   protocol version, board hash, link `Usb`, capabilities), clock, halt,
   clear-fault, and typed errors for everything else.
 * Device clock: TIM2, 32-bit, free-running at 8 MHz (64 MHz / 8), 125 ns per
@@ -69,7 +69,7 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   `unsafe`, and unmasking an NVIC line is not safe); it runs from the same
   64 MHz SYSCLK as TIM2. A tick delayed by the lock loses nothing: fw-core
   works from TIM2 time and catches up.
-* Step pulses (`bullet-fw-support/src/step.rs`): per tick and motor, DIR
+* Step pulses (`kiseki-fw-support/src/step.rs`): per tick and motor, DIR
   (then 250 ns setup) if the direction changed, then back-to-back STEP pulses
   of 250 ns high / 250 ns low, timed by busy-waiting on TIM2 (each 250..375 ns
   at 8 MHz). About 2.5x the TMC2209 datasheet minima (~103 ns high/low, 20 ns
@@ -77,29 +77,29 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   motor**; a larger burst is emitted in full (position stays right) and then
   raises a `Late` / `StopMotion` fault on that motor (detail = step count).
 * ENABLE: every driver starts released (pins inactive from init); only
-  `bullet/motor/enable` energises one (fw-core calls
+  `kiseki/motor/enable` energises one (fw-core calls
   `StepOutput::set_enabled`). Halt and `StopMotion` faults keep the drivers
   enabled; a stream start on a released motor is refused (`MotorDisabled`).
   Panic and the Katapult reboot release all, as before.
-* Driver register bus (`bullet/driver/reg`, `driver_bus.rs`): built when the
+* Driver register bus (`kiseki/driver/reg`, `driver_bus.rs`): built when the
   board file has TMC2209s on a `uart-bus` (`cfg(driver_bus)`). SKR: USART4,
   TX PC10 / RX PC11, full duplex at 115200 baud; the MCU reads back its own
   bytes (the line is shared through resistors) and checks them, then the
   reply. One transaction at a time in an Embassy task: the job is taken and
   finished under the device lock, the UART I/O runs without it. Datagram
-  codec: `bullet_fw_core::tmc_uart`. Facts and citations: `docs/tmc2209.md`.
+  codec: `kiseki_fw_core::tmc_uart`. Facts and citations: `docs/tmc2209.md`.
   The drivers answer only with motor power (VM) on. If the UART cannot be
   configured every driver request is answered with `Bus`. A USB session
   change cancels a pending or running driver job (no stale reply).
 * Configuration gate (protocol 8, fw-core): after every boot a motor with a
   TMC2209 refuses enable and streams until the host has configured it
-  (`bullet-cli driver setup <motor> --current A`, which needs VM on).
+  (`kiseki-cli driver setup <motor> --current A`, which needs VM on).
   Register writes are refused while the motor is enabled or moving.
 * **Hazard:** enabled drivers stay energised until `motor disable`; closing
   the host or a new USB session does not release them (bean blt-pqc3).
-* Pins (`bullet/pin/toggle`): the board's `led`s (SKR: pin 0 = STATUS, PD8),
+* Pins (`kiseki/pin/schedule`): the board's `led`s (SKR: pin 0 = STATUS, PD8),
   then spare header pins named at build time with
-  `BULLET_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used on-board; not
+  `KISEKI_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used on-board; not
   covered by the board hash). Heaters, fans and `output`s (PS-ON) are never
   exposed. 8 schedule slots. A toggle fires at the first motion tick at or
   after its tick, so 0..50 us late (compare-channel timing: bean blt-ek1u).
@@ -122,10 +122,10 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   watchdog. `--features panic-test` builds an image that panics 0.1 s after
   a driver is enabled (hardware test #22 only).
 * There is no enable-to-first-step delay in the firmware: the host waits
-  its settle time (`bullet_host::tmc2209::ENABLE_SETTLE`) after the enable
+  its settle time (`kiseki_host::tmc2209::ENABLE_SETTLE`) after the enable
   before the first step (hardware test 26).
 * Sensors: none yet (`NoSuchSensor`). The TMC2209s must be configured by the
-  host (`bullet-cli driver setup <motor> --current A`) before a motor moves
+  host (`kiseki-cli driver setup <motor> --current A`) before a motor moves
   properly: VREF is unconnected on the SKR, so the power-up default current
   is undefined.
 * The status LED blinks at 1 Hz (liveness) until the host toggles pin 0;
@@ -139,8 +139,8 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
 ```sh
 cd fw
 cargo build --release                                  # SKR Mini E3 V3.0, STM32G0B1RE
-BULLET_BOARD=boards/other.board.kdl cargo build --release   # another board (path from repo root)
-BULLET_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-features --features stm32g0b1rc
+KISEKI_BOARD=boards/other.board.kdl cargo build --release   # another board (path from repo root)
+KISEKI_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-features --features stm32g0b1rc
                                                        # a board file whose mcu is "STM32G0B1RC"
 ```
 
@@ -150,14 +150,14 @@ read by `build.rs`:
 
 | variable | default | meaning |
 |---|---|---|
-| `BULLET_BOARD` | `boards/btt-skr-mini-e3-v3.0.board.kdl` | board file (relative to the repo root) |
-| `BULLET_LINK` | first `link` in the board file | link to build; only `usb` links are implemented (others fail the build) |
-| `BULLET_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
-| `BULLET_FLASH_KIB` | board file | total flash in KiB |
-| `BULLET_STATUS_PIN` | board's `led` | blink pin, only used when the board has no `led`; must not be a pin used on-board (checked like spare pins) |
-| `BULLET_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins after the `led`s |
+| `KISEKI_BOARD` | `boards/btt-skr-mini-e3-v3.0.board.kdl` | board file (relative to the repo root) |
+| `KISEKI_LINK` | first `link` in the board file | link to build; only `usb` links are implemented (others fail the build) |
+| `KISEKI_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
+| `KISEKI_FLASH_KIB` | board file | total flash in KiB |
+| `KISEKI_STATUS_PIN` | board's `led` | blink pin, only used when the board has no `led`; must not be a pin used on-board (checked like spare pins) |
+| `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins after the `led`s |
 
-For an RC part: `BULLET_FLASH_KIB=256 cargo build --release`.
+For an RC part: `KISEKI_FLASH_KIB=256 cargo build --release`.
 
 Exactly one chip feature must be enabled. With none, or with two, the build
 stops inside `stm32-metapac`'s build script (a panic, not our message): that
@@ -170,13 +170,13 @@ choice. It only affects the (unused) flash driver; the address range is the
 same. The 512 KiB RE is dual-bank only and needs no such feature.
 
 The bootloader offset must be a multiple of 2 KiB (the G0 flash page; see
-`bullet_board::APP_ALIGN`) and below the flash size; both are checked by
-`bullet-board` for the board file and for the `BULLET_*` overrides.
+`kiseki_board::APP_ALIGN`) and below the flash size; both are checked by
+`kiseki-board` for the board file and for the `KISEKI_*` overrides.
 
-The ELF is `fw/target/thumbv6m-none-eabi/release/bullet-fw-stm32`. Size:
+The ELF is `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`. Size:
 
 ```sh
-arm-none-eabi-size target/thumbv6m-none-eabi/release/bullet-fw-stm32
+arm-none-eabi-size target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
 As of the host-loss watchdog (protocol 9, 2026-11-27): text 64960, data
@@ -193,7 +193,7 @@ bss 4352.
 The flash region in the generated `memory.x` is `0x0800_0000 + bootloader
 offset` with length `flash-kib * 1024 - offset`. For the SKR Mini E3 V3.0 that
 is `0x0800_2000`, length `0x7e000`. **If the chip on your board is an
-STM32G0B1RCT6 (256 KiB)**, build with `BULLET_FLASH_KIB=256`, or change
+STM32G0B1RCT6 (256 KiB)**, build with `KISEKI_FLASH_KIB=256`, or change
 `flash-kib 256` in the board file (and, to be exact, `mcu "STM32G0B1RC"` plus
 `--no-default-features --features stm32g0b1rc`; that combination is verified to
 build). The RE and RC differ only
@@ -208,7 +208,7 @@ available). Power the board (USB or 12/24 V). Then:
 cd fw
 cargo run --release
 # same as:
-probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/bullet-fw-stm32
+probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
 This writes only the sectors from `0x0800_2000` up, so the stock SD-card
@@ -223,7 +223,7 @@ What you should see:
 * defmt output in the terminal, like (serial and timestamps differ):
 
   ```
-  0.000000 INFO  bullet-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash 693aa29fb886fe2c, serial 2E0019000F50533135363620
+  0.000000 INFO  kiseki-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash 4ff523eacb76c37f, serial 2E0019000F50533135363620
   0.000000 INFO  app at 0x08002000 (bootloader sd-card), link usb, clock HSE -> 64 MHz, status LED PD8
   0.000000 INFO  device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)
   0.3xxxxx INFO  USB configured
@@ -231,11 +231,11 @@ What you should see:
 
   `USB configured` appears once the board is plugged into a host (with a
   data cable). The board hash must match
-  `cargo run -p bullet-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl`
+  `cargo run -p kiseki-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl`
   run from the repository root.
 * A panic prints its message over defmt and probe-rs exits with an error.
 
-Use `probe-rs attach --chip STM32G0B1RE target/thumbv6m-none-eabi/release/bullet-fw-stm32`
+Use `probe-rs attach --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32`
 to reconnect to running firmware without reflashing.
 
 ## Flash without a probe (stock SD-card bootloader)
@@ -243,7 +243,7 @@ to reconnect to running firmware without reflashing.
 ```sh
 cd fw
 cargo build --release
-arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/bullet-fw-stm32 firmware.bin
+arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 firmware.bin
 # or: llvm-objcopy -O binary ... / rust-objcopy -O binary ... (cargo-binutils)
 ```
 
@@ -257,7 +257,7 @@ use the USB check below.
 
 To go back to stock firmware, flash the vendor's `firmware.bin` the same way.
 
-## Flash with Katapult (switching between Klipper and Bullet)
+## Flash with Katapult (switching between Klipper and Kiseki)
 
 **Every command in this section is untested on hardware** (tests 16-19 in
 `docs/hardware-test-queue.md`). Katapult interface facts and their sources:
@@ -267,39 +267,39 @@ Prerequisite: Katapult is installed on the board (built for STM32G0B1, USB,
 with the same application offset, `0x2000` here), and Katapult's
 `scripts/flashtool.py` is on the host (below as `flashtool.py`).
 
-Build Bullet for Katapult. The bootloader kind must be `katapult`: only then
+Build Kiseki for Katapult. The bootloader kind must be `katapult`: only then
 does the 1200-baud touch reboot into it, and the build reserves the last 8
 bytes of RAM for Katapult's request (`boot.rs`; `memory.x` gets a `BOOTREQ`
 region and RAM ends 8 bytes early):
 
 ```sh
 cd fw
-BULLET_BOOTLOADER=katapult@0x2000 cargo build --release
-arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/bullet-fw-stm32 bullet.bin
+KISEKI_BOOTLOADER=katapult@0x2000 cargo build --release
+arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki.bin
 ```
 
-**Klipper -> Bullet.** Klipper firmware: flashtool does the reboot itself.
+**Klipper -> Kiseki.** Klipper firmware: flashtool does the reboot itself.
 
 ```sh
-python3 flashtool.py -d /dev/serial/by-id/usb-Klipper_<...>-if00 -f fw/bullet.bin
+python3 flashtool.py -d /dev/serial/by-id/usb-Klipper_<...>-if00 -f fw/kiseki.bin
 ```
 
-**Bullet -> Bullet (update) or Bullet -> Klipper.** Flashtool does not
-recognise Bullet's USB id, so do the 1200-baud touch by hand: open the port,
+**Kiseki -> Kiseki (update) or Kiseki -> Klipper.** Flashtool does not
+recognise Kiseki's USB id, so do the 1200-baud touch by hand: open the port,
 set 1200 baud, close it (DTR drops on close because `hupcl` is on by default):
 
 ```sh
-DEV=$(ls /dev/serial/by-id/usb-Bullet_Bullet_device_*-if00)
-stty -F "$DEV" 1200            # Bullet turns all outputs off and resets into Katapult
+DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00)
+stty -F "$DEV" 1200            # Kiseki turns all outputs off and resets into Katapult
 sleep 2
 ls /dev/serial/by-id/          # Katapult's entry (USB id 1d50:6177; name not confirmed)
-python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/bullet.bin
+python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki.bin
 # or, back to Klipper:
 python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f ~/klipper/out/klipper.bin
 ```
 
 `lsusb | grep 1d50:6177` confirms Katapult is running. If `stty` returns but
-the Bullet device stays (no re-enumeration), check the boot log line `app at
+the Kiseki device stays (no re-enumeration), check the boot log line `app at
 ... (bootloader katapult)`: an image built for another kind logs
 "bootloader request ignored" instead. A double press of the reset button also
 enters Katapult when it was built with that option.
@@ -309,7 +309,7 @@ Rules (decided 2026-11-26, PROPOSED):
 * Trigger: DTR falls (port closed) while the line coding is 1200 baud.
   Opening at 1200 and staying open, setting 1200 while closed, a USB
   disconnect, and any other baud rate do nothing. The host's `SerialLink`
-  never uses 1200 (`bullet_link::serial::DEFAULT_BAUD`). A plain terminal
+  never uses 1200 (`kiseki_link::serial::DEFAULT_BAUD`). A plain terminal
   (`cat`, `screen`) opened on the port right after `stty ... 1200` inherits
   1200 baud and would trigger it when closed.
 * Before the reset, in one critical section: every driver enable released,
@@ -326,7 +326,7 @@ charge-only one). The board can be powered from USB alone for this.
 1. Find the serial device:
 
    ```sh
-   ls -l /dev/serial/by-id/          # usb-Bullet_Bullet_device_<serial>-if00 -> ../../ttyACM0
+   ls -l /dev/serial/by-id/          # usb-Kiseki_Kiseki_device_<serial>-if00 -> ../../ttyACM0
    # or: dmesg | tail                # "cdc_acm ...: ttyACM0: USB ACM device"
    # or: lsusb | grep 1209:0001
    ```
@@ -337,17 +337,17 @@ charge-only one). The board can be powered from USB alone for this.
 2. From the repository root, identify the device:
 
    ```sh
-   cargo run -p bullet-cli -- --serial /dev/serial/by-id/usb-Bullet_Bullet_device_*-if00 identify
+   cargo run -p kiseki-cli -- --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00 identify
    ```
 
    Expected (hashes from this tree; your `schema_hash` is whatever the current
-   `bullet-proto` gives, and it must match the host's or identify fails):
+   `kiseki-proto` gives, and it must match the host's or identify fails):
 
    ```
    DeviceInfo {
        schema_hash: ...,
-       protocol_version: 4,
-       board_hash: 7582551729511005740,
+       protocol_version: 11,
+       board_hash: 5761550789633295231,
        link: Usb,
        caps: Capabilities {
            tick_rate_hz: 8000000,
@@ -361,16 +361,16 @@ charge-only one). The board can be powered from USB alone for this.
            max_message: 512,
        },
    }
-   schema hash ..., board hash 693aa29fb886fe2c, link Usb, max message 512 (client uses 512)
+   schema hash ..., board hash 4ff523eacb76c37f, link Usb, max message 512 (client uses 512)
    ```
 
-   `board hash` must equal the one `bullet-cli board check` prints for the
+   `board hash` must equal the one `kiseki-cli board check` prints for the
    board file the image was built from.
 
 3. Clock sync (50 samples, 5 ms apart):
 
    ```sh
-   cargo run -p bullet-cli -- --serial /dev/ttyACM0 clock
+   cargo run -p kiseki-cli -- --serial /dev/ttyACM0 clock
    ```
 
    Expected: `rate 8000xxx.x Hz (+N.NN ppm), max residual M ticks`. The rate
@@ -382,9 +382,9 @@ charge-only one). The board can be powered from USB alone for this.
 4. Call an endpoint by name (needs the schema file for the device's hash):
 
    ```sh
-   cargo run -p bullet-proto --features std --bin bullet-schema-dump      # writes schema-out/
-   cargo run -p bullet-cli -- --serial /dev/ttyACM0 call bullet/clock
-   cargo run -p bullet-cli -- --serial /dev/ttyACM0 call bullet/pin/toggle '{"pin":0,"tick":0}'
+   cargo run -p kiseki-proto --features std --bin kiseki-schema-dump      # writes schema-out/
+   cargo run -p kiseki-cli -- --serial /dev/ttyACM0 call kiseki/clock
+   cargo run -p kiseki-cli -- --serial /dev/ttyACM0 call kiseki/pin/schedule '{"pin":0,"tick":0}'
    ```
 
    Expected: `{"tick":<number>}` and `{"Err":"InPast"}` (tick 0 is in the
@@ -395,8 +395,8 @@ Without hardware, the same host path (serial port, stream framing) runs
 against the simulator on a pty:
 
 ```sh
-cargo run -p bullet-sim --features serial -- --pty      # prints e.g. /dev/pts/7
-cargo run -p bullet-cli -- --serial /dev/pts/7 identify # in another terminal
+cargo run -p kiseki-sim --features serial -- --pty      # prints e.g. /dev/pts/7
+cargo run -p kiseki-cli -- --serial /dev/pts/7 identify # in another terminal
 ```
 
 ### Troubleshooting
@@ -410,7 +410,7 @@ cargo run -p bullet-cli -- --serial /dev/pts/7 identify # in another terminal
 * **`dmesg` shows "device descriptor read error"**: USB clock or pins wrong,
   or a marginal cable/hub; try a direct port.
 * **LED does not blink at 1 Hz after an SD-card flash**: the image was linked
-  for another offset (`BULLET_BOOTLOADER`), or the board's chip has a
+  for another offset (`KISEKI_BOOTLOADER`), or the board's chip has a
   different flash size (see above).
 * **`Permission denied` on `/dev/ttyACM0`**: add yourself to the `dialout`
   (Debian/Ubuntu) or `uucp` (Arch) group and log in again.
@@ -418,7 +418,7 @@ cargo run -p bullet-cli -- --serial /dev/pts/7 identify # in another terminal
   devices for a few seconds (it sends AT commands; the framing drops them as
   bad frames). Wait, or stop/mask ModemManager.
 * **`schema hash mismatch`**: the firmware was built from a different
-  `bullet-proto` than the host. Rebuild and reflash the firmware from this
+  `kiseki-proto` than the host. Rebuild and reflash the firmware from this
   tree.
 * **`protocol version mismatch`**: same cause as above.
 * **`clock` rate far from 8 MHz** (e.g. 7.98 or 16 MHz): the timer clock is

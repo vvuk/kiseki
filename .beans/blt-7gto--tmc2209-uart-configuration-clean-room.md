@@ -23,9 +23,9 @@ Must be written clean-room from the Trinamic TMC2209 datasheet only (datagram fo
 Datasheet: TMC2209 Rev. 1.08; facts with pages in docs/tmc2209.md.
 
 - Split (PROPOSED): the device exposes a generic per-motor driver register
-  bus (protocol 7: `bullet/driver/info`, `bullet/driver/reg`); the host
-  (`bullet_host::tmc2209`) computes and verifies the registers.
-- `bullet_fw_core::tmc_uart`: no_std datagram codec (write, read request,
+  bus (protocol 7: `kiseki/driver/info`, `kiseki/driver/reg`); the host
+  (`kiseki_host::tmc2209`) computes and verifies the registers.
+- `kiseki_fw_core::tmc_uart`: no_std datagram codec (write, read request,
   reply validation, CRC8 per datasheet 4.2, echo check, timeouts); tested
   against an independent serial-formula CRC.
 - fw-core: one driver job at a time (`take_driver_job` / `finish_driver_job`),
@@ -37,7 +37,7 @@ Datasheet: TMC2209 Rev. 1.08; facts with pages in docs/tmc2209.md.
   wrong address, bad echo, dropped writes).
 - Host: current/vsense/CS from the datasheet formula (worked examples),
   microsteps, interpolation, StealthChop/SpreadCycle; apply with IFCNT,
-  read-back and GSTAT/DRV_STATUS checks; bullet-cli `driver info|read|write|status|setup`.
+  read-back and GSTAT/DRV_STATUS checks; kiseki-cli `driver info|read|write|status|setup`.
 
 Hardware check: see docs/hardware-test-queue.md #27, #28, #29, #30, #31.
 
@@ -45,7 +45,7 @@ Hardware check: see docs/hardware-test-queue.md #27, #28, #29, #30, #31.
 
 User decision: the firmware enforces configuration before use. fw-core
 gates enable / stream start / group join of motors with a driver bus until
-`bullet/driver/configured` (accepted only after a successful write; RAM
+`kiseki/driver/configured` (accepted only after a successful write; RAM
 only); writes and the flag are refused on enabled or moving motors. Host
 `tmc2209::setup` validates first, refuses active motors, checks GCONF bits,
 marks configured; `check_status` unconfigures on GSTAT.reset. Firmware:

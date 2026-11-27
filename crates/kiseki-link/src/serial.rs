@@ -1,0 +1,448 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A [`Link`] over a serial port (USB CDC-ACM, UART adapter) or a pty, using
+//! the [`cobs`](crate::cobs) framing (host-side, std).
+//!
+//! [`SerialLink`] splits ([`SplitLink`]) into a [`SerialTx`] and a
+//! [`SerialRx`] on two descriptors of the same open port, so one thread can
+//! block on receive while others send. The port is put in non-blocking mode,
+//! so a write waits at most [`SerialTx::write_timeout`] even when the device
+//! stops reading (a blocking tty write would wait for buffer space forever).
+use crate::cobs::{self, Decoder, FrameError};
+use crate::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
+use serialport::{SerialPort, TTYPort};
+use std::collections::VecDeque;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::time::{Duration, Instant};
+
+/// Largest message the host side of a serial link sends or accepts. A host
+/// buffer size only: the effective limit is the smaller of this and the
+/// device's `Capabilities::max_message`.
+pub const SERIAL_MTU: usize = 4096;
+
+/// Baud rate requested when opening a port. Ignored by USB CDC-ACM devices
+/// (and by Kiseki firmware), used by real UARTs. Never 1200: by convention
+/// opening a CDC-ACM port at 1200 baud asks the device to reboot into its
+/// bootloader.
+pub const DEFAULT_BAUD: u32 = 115_200;
+
+/// Errors of [`SerialLink`].
+#[derive(Debug, thiserror::Error)]
+pub enum SerialLinkError {
+    /// Opening or configuring the port failed.
+    #[error("serial: {0}")]
+    Serial(#[from] serialport::Error),
+    /// Read or write failed.
+    #[error("serial I/O: {0}")]
+    Io(#[from] std::io::Error),
+    /// Message longer than [`SERIAL_MTU`].
+    #[error("message too long for the serial link")]
+    TooLong,
+    /// Receive buffer too small.
+    #[error("receive buffer too small for {0} bytes")]
+    BufferTooSmall(usize),
+    /// The port took no more data within the write timeout; `written` bytes
+    /// of the frame went out (the receiver drops the partial frame: every
+    /// frame starts with a delimiter).
+    #[error("serial write timed out after {written} bytes")]
+    WriteTimeout {
+        /// Bytes of the frame written.
+        written: usize,
+    },
+}
+
+/// Counters kept by [`SerialLink`] (each half keeps its own).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SerialLinkStats {
+    /// Frames sent.
+    pub frames_tx: u64,
+    /// Writes that timed out.
+    pub tx_timeouts: u64,
+    /// Frames received intact.
+    pub frames_rx: u64,
+    /// Frames dropped: longer than the buffer.
+    pub overflow: u64,
+    /// Frames dropped: not valid COBS.
+    pub malformed: u64,
+    /// Frames dropped: CRC mismatch.
+    pub crc: u64,
+}
+
+const DEC: usize = cobs::decoder_capacity(SERIAL_MTU);
+
+/// Default [`SerialTx::write_timeout`].
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Datagram link over a byte stream.
+pub struct SerialLink {
+    tx: SerialTx,
+    rx: SerialRx,
+}
+
+/// Sending half of a [`SerialLink`].
+pub struct SerialTx {
+    port: TTYPort,
+    buf: Vec<u8>,
+    frames_tx: u64,
+    tx_timeouts: u64,
+    /// Longest a send waits for the port to take the frame.
+    pub write_timeout: Duration,
+}
+
+/// Receiving half of a [`SerialLink`].
+pub struct SerialRx {
+    port: TTYPort,
+    dec: Box<Decoder<DEC>>,
+    rx: VecDeque<Vec<u8>>,
+    chunk: Vec<u8>,
+    stats: SerialLinkStats,
+}
+
+impl std::fmt::Debug for SerialLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SerialLink")
+            .field("port", &self.rx.port.name())
+            .field("stats", &self.stats())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SerialTx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SerialTx")
+            .field("port", &self.port.name())
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SerialRx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SerialRx")
+            .field("port", &self.port.name())
+            .field("stats", &self.stats)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SerialLink {
+    /// Open the serial device at `path` (e.g. `/dev/ttyACM0`).
+    pub fn open(path: &str) -> Result<Self, SerialLinkError> {
+        let port = serialport::new(path, DEFAULT_BAUD)
+            .timeout(Duration::from_millis(10))
+            .open_native()?;
+        Self::new(port)
+    }
+
+    /// Use an already open port (e.g. one side of a pty pair). Discards
+    /// anything already buffered in the port and switches it to
+    /// non-blocking mode.
+    pub fn new(port: TTYPort) -> Result<Self, SerialLinkError> {
+        let _ = port.clear(serialport::ClearBuffer::All);
+        // O_NONBLOCK is a property of the open file, shared by both halves:
+        // reads still wait in poll (serialport's timeout), and writes return
+        // what fits instead of blocking.
+        let fd = port.as_raw_fd();
+        let fl =
+            nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_GETFL).map_err(std::io::Error::from)?;
+        let fl = nix::fcntl::OFlag::from_bits_truncate(fl) | nix::fcntl::OFlag::O_NONBLOCK;
+        nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_SETFL(fl)).map_err(std::io::Error::from)?;
+        let txp = port.try_clone_native()?;
+        Ok(Self {
+            tx: SerialTx {
+                port: txp,
+                buf: vec![0; cobs::max_frame_len(SERIAL_MTU)],
+                frames_tx: 0,
+                tx_timeouts: 0,
+                write_timeout: WRITE_TIMEOUT,
+            },
+            rx: SerialRx {
+                port,
+                dec: Box::new(Decoder::new(SERIAL_MTU)),
+                rx: VecDeque::new(),
+                chunk: vec![0; 4096],
+                stats: SerialLinkStats::default(),
+            },
+        })
+    }
+
+    /// Statistics so far.
+    pub fn stats(&self) -> SerialLinkStats {
+        SerialLinkStats {
+            frames_tx: self.tx.frames_tx,
+            tx_timeouts: self.tx.tx_timeouts,
+            ..self.rx.stats
+        }
+    }
+
+    /// Longest a send waits for the port (default [`WRITE_TIMEOUT`]).
+    pub fn set_write_timeout(&mut self, t: Duration) {
+        self.tx.write_timeout = t;
+    }
+}
+
+impl SerialTx {
+    /// Frames sent and writes timed out so far.
+    pub fn stats(&self) -> SerialLinkStats {
+        SerialLinkStats {
+            frames_tx: self.frames_tx,
+            tx_timeouts: self.tx_timeouts,
+            ..SerialLinkStats::default()
+        }
+    }
+}
+
+impl LinkTx for SerialTx {
+    type Error = SerialLinkError;
+
+    fn send(&mut self, msg: &[u8]) -> Result<(), SerialLinkError> {
+        if msg.len() > SERIAL_MTU {
+            return Err(SerialLinkError::TooLong);
+        }
+        let n = cobs::encode(msg, &mut self.buf).map_err(|_| SerialLinkError::TooLong)?;
+        let frame = self.buf.get(..n).unwrap_or(&[]);
+        let deadline = Instant::now() + self.write_timeout;
+        let mut done = 0;
+        while let Some(rest) = frame.get(done..).filter(|r| !r.is_empty()) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.tx_timeouts += 1;
+                return Err(SerialLinkError::WriteTimeout { written: done });
+            }
+            // Waits in poll for room (at most `left`), then writes what fits.
+            self.port.set_timeout(left)?;
+            match self.port.write(rest) {
+                Ok(k) => done += k,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+                    ) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        // No flush: tcdrain would wait for the device to take the bytes,
+        // unbounded on a stalled device, and the data is already queued.
+        self.frames_tx += 1;
+        Ok(())
+    }
+}
+
+impl SerialRx {
+    /// Receive statistics so far.
+    pub fn stats(&self) -> SerialLinkStats {
+        self.stats
+    }
+
+    /// Read what is available within `timeout` and decode it.
+    fn fill(&mut self, timeout: Duration) -> Result<(), SerialLinkError> {
+        // serialport treats a zero timeout as "poll once".
+        self.port.set_timeout(timeout)?;
+        let n = match self.port.read(&mut self.chunk) {
+            Ok(0) => {
+                return Err(std::io::Error::from(ErrorKind::UnexpectedEof).into());
+            }
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => 0,
+            Err(e) if e.kind() == ErrorKind::Interrupted => 0,
+            Err(e) => return Err(e.into()),
+        };
+        for &b in self.chunk.get(..n).unwrap_or(&[]) {
+            match self.dec.push(b) {
+                Some(Ok(m)) => {
+                    self.stats.frames_rx += 1;
+                    self.rx.push_back(m.to_vec());
+                }
+                Some(Err(FrameError::Overflow)) => self.stats.overflow += 1,
+                Some(Err(FrameError::Malformed)) => self.stats.malformed += 1,
+                Some(Err(FrameError::Crc)) => self.stats.crc += 1,
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, buf: &mut [u8]) -> Result<Option<usize>, SerialLinkError> {
+        let Some(m) = self.rx.pop_front() else {
+            return Ok(None);
+        };
+        let dst = buf
+            .get_mut(..m.len())
+            .ok_or(SerialLinkError::BufferTooSmall(m.len()))?;
+        dst.copy_from_slice(&m);
+        Ok(Some(m.len()))
+    }
+}
+
+impl LinkRx for SerialRx {
+    type Error = SerialLinkError;
+
+    fn recv_timeout(
+        &mut self,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<Option<usize>, SerialLinkError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if !self.rx.is_empty() {
+                return self.take(buf);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.fill(left)?;
+            if self.rx.is_empty() && left.is_zero() {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+impl Link for SerialLink {
+    type Error = SerialLinkError;
+
+    fn mtu(&self) -> usize {
+        SERIAL_MTU
+    }
+
+    fn send(&mut self, msg: &[u8]) -> Result<(), SerialLinkError> {
+        self.tx.send(msg)
+    }
+
+    fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, SerialLinkError> {
+        self.rx.recv_timeout(buf, Duration::ZERO)
+    }
+}
+
+impl BlockingLink for SerialLink {
+    fn recv_timeout(
+        &mut self,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<Option<usize>, SerialLinkError> {
+        self.rx.recv_timeout(buf, timeout)
+    }
+}
+
+impl SplitLink for SerialLink {
+    type Tx = SerialTx;
+    type Rx = SerialRx;
+    fn split(self) -> (SerialTx, SerialRx) {
+        (self.tx, self.rx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair() -> (SerialLink, SerialLink) {
+        let (m, s) = serialport::TTYPort::pair().unwrap();
+        (SerialLink::new(m).unwrap(), SerialLink::new(s).unwrap())
+    }
+
+    #[test]
+    fn datagrams_cross_a_pty_both_ways() {
+        let (mut a, mut b) = pair();
+        let mut buf = vec![0u8; SERIAL_MTU];
+        let big: Vec<u8> = (0..SERIAL_MTU).map(|i| (i % 7) as u8).collect();
+        for m in [&b"hello"[..], &[0, 0, 0], &[], &big] {
+            a.send(m).unwrap();
+            let n = b
+                .recv_timeout(&mut buf, Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert_eq!(&buf[..n], m);
+        }
+        b.send(b"back").unwrap();
+        let n = a
+            .recv_timeout(&mut buf, Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..n], b"back");
+        assert_eq!(
+            b.recv_timeout(&mut buf, Duration::from_millis(20)).unwrap(),
+            None
+        );
+        assert!(a.send(&vec![1; SERIAL_MTU + 1]).is_err());
+    }
+
+    #[test]
+    fn garbage_before_a_frame_is_skipped() {
+        let (m, s) = serialport::TTYPort::pair().unwrap();
+        let mut raw: Box<dyn SerialPort> = Box::new(m);
+        let mut b = SerialLink::new(s).unwrap();
+        raw.write_all(&[1, 2, 3, 0, 9, 9, 9]).unwrap();
+        let mut f = vec![0u8; 64];
+        let n = cobs::encode(b"x", &mut f).unwrap();
+        raw.write_all(&f[..n]).unwrap();
+        let mut buf = [0u8; 64];
+        let n = b
+            .recv_timeout(&mut buf, Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..n], b"x");
+        assert!(b.stats().malformed + b.stats().crc >= 1);
+    }
+
+    #[test]
+    fn halves_work_from_two_threads() {
+        let (a, mut b) = pair();
+        let (mut tx, mut rx) = a.split();
+        let reader = std::thread::spawn(move || {
+            let mut buf = vec![0u8; SERIAL_MTU];
+            let mut got = Vec::new();
+            while got.len() < 50 {
+                if let Some(n) = rx.recv_timeout(&mut buf, Duration::from_secs(2)).unwrap() {
+                    got.push(buf[..n].to_vec());
+                }
+            }
+            got
+        });
+        let mut buf = vec![0u8; 64];
+        for i in 0..50u8 {
+            b.send(&[i; 10]).unwrap();
+            tx.send(&[i]).unwrap();
+            let n = b
+                .recv_timeout(&mut buf, Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert_eq!(&buf[..n], &[i]);
+        }
+        let got = reader.join().unwrap();
+        assert!(got.iter().enumerate().all(|(i, m)| m == &[i as u8; 10]));
+    }
+
+    #[test]
+    fn write_to_a_peer_that_stops_reading_times_out() {
+        let (mut a, b) = pair();
+        a.set_write_timeout(Duration::from_millis(50));
+        let big = vec![7u8; SERIAL_MTU];
+        let t0 = Instant::now();
+        let mut err = None;
+        for _ in 0..1000 {
+            if let Err(e) = a.send(&big) {
+                err = Some(e);
+                break;
+            }
+        }
+        let e = err.expect("the pty buffer never filled");
+        assert!(matches!(e, SerialLinkError::WriteTimeout { .. }), "{e:?}");
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        assert_eq!(a.stats().tx_timeouts, 1);
+        // The peer drains; a partial frame is dropped, the next one arrives.
+        let (mut tx, _rx) = a.split();
+        let mut b = b;
+        let mut buf = vec![0u8; SERIAL_MTU];
+        let drain = std::thread::spawn(move || {
+            let mut last = Vec::new();
+            while let Ok(Some(n)) = b.recv_timeout(&mut buf, Duration::from_millis(300)) {
+                last = buf[..n].to_vec();
+            }
+            last
+        });
+        tx.write_timeout = Duration::from_secs(5);
+        tx.send(b"after").unwrap();
+        assert_eq!(drain.join().unwrap(), b"after");
+    }
+}

@@ -20,7 +20,7 @@ Device::poll currently runs an unbounded catch-up loop, left on purpose for the 
 
 ## Summary of Changes (firmware; hardware verification pending)
 
-- fw/bullet-fw-stm32/src/motion.rs: the Device lives in a critical-section
+- fw/kiseki-fw-stm32/src/motion.rs: the Device lives in a critical-section
   mutex (`embassy_sync::blocking_mutex::Mutex<CriticalSectionRawMutex, RefCell<Option<Device>>>`;
   M0+ has no CAS). SysTick at 20 kHz (reload 3199 at 64 MHz) runs
   `Device::poll`, then turns a step overrun into a `Late`/`StopMotion` fault

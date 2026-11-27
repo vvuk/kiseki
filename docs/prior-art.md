@@ -1,6 +1,6 @@
 # Prior art: Prunt and printhor
 
-Study of two MIT-licensed motion-control projects against Bullet's plans,
+Study of two MIT-licensed motion-control projects against Kiseki's plans,
 done 2026-11-25. Approaches only; no code was copied. Source marks:
 **[code]** read in source, **[docs]** from their docs/README/site,
 **[inf]** our inference.
@@ -178,7 +178,7 @@ squashed PR on 2026-11-25); 233 stars.
 
 ## Comparison
 
-| topic | Prunt | printhor | Bullet plan |
+| topic | Prunt | printhor | Kiseki plan |
 |---|---|---|---|
 | split | Linux host plans + samples; MCU steps | single MCU | Linux host plans; MCUs evaluate segments and step |
 | language | Ada/SPARK, patched GCC | Rust, Embassy | Rust, Embassy |
@@ -202,25 +202,25 @@ squashed PR on 2026-11-25); 233 stars.
 
 ### Relevant now
 1. **Stopped fallback per planned batch** (Prunt `planner.ads` header, "Execution_Block
-   with a stopped fallback plan"; separate `Pause_Planner`). Confirms Bullet's
+   with a stopped fallback plan"; separate `Pause_Planner`). Confirms Kiseki's
    "release only motion planned to rest". Worth writing into
    host-architecture.md as the concrete mechanism: plan in batches, each with a
    to-rest tail; pause is a separately planned decel. Cost: doc now, design
    with the planner.
 2. **Device-side condition-stopped moves for homing/probing** (Prunt "loop
    moves", `prunt-modules.ads:36-83`: hardware repeats motion until a switch
-   state, host then learns the stop position). Bullet's protocol has no
+   state, host then learns the stop position). Kiseki's protocol has no
    trigger-stop yet; it affects wire types (a stream that a pin/sensor edge
    ends, reporting position at trigger). Decide before the protocol firms up.
    Cost: medium. Bean created.
 3. **Shaping and PA on the host before segment fitting.** Prunt applies
    shapers and PA to sampled axis positions on the host, then transforms to
-   motors. Bullet sends polynomials, so shaping must happen in the host
+   motors. Kiseki sends polynomials, so shaping must happen in the host
    before fitting per-motor segments (shaped path is no longer the planned
    polynomial). Choose the representation (analytic sum of shifted
    polynomials vs sample-and-refit) when designing the planner. Bean created.
 4. **Per-module versioned config schemas with partial, all-or-nothing patches**
-   (Prunt `prunt-config.ads`, web API). Matches Bullet's transactional config
+   (Prunt `prunt-config.ads`, web API). Matches Kiseki's transactional config
    plans; per-section schema version is a cheap addition to adopt in the KDL
    schema design.
 5. **Scenario integration tests as data files** (Prunt
@@ -229,7 +229,7 @@ squashed PR on 2026-11-25); 233 stars.
 
 ### Later
 - Crackle-limited profiles and certified corner blends (Prunt). Large cost;
-  revisit when host planner quality matters. Note: Bullet's order-3 wire
+  revisit when host planner quality matters. Note: Kiseki's order-3 wire
   segments can carry 5th-order motion only by piecewise approximation;
   error bound needs analysis then.
 - PCHIP junction accelerations + quintic blends (printhor) as a simpler
@@ -241,31 +241,31 @@ squashed PR on 2026-11-25); 233 stars.
   variant for small chips (printhor `motion_step_plan.rs`). Our forward
   differencing already covers this.
 
-## Where Bullet differs, and whether that is challenged
+## Where Kiseki differs, and whether that is challenged
 
 - **Polynomial segments vs sampled positions.** Prunt ships a position per
   50 µs cycle over a dedicated 6 Mb/s UART to one board. That would not fit
-  classic CAN at 1 Mbit/s for several motors; Bullet's compressed segments
+  classic CAN at 1 Mbit/s for several motors; Kiseki's compressed segments
   are the right call for our transport goals. Prunt's choice buys simplicity
-  (arbitrary shaping/kinematics on the host, trivial device) — Bullet pays
+  (arbitrary shaping/kinematics on the host, trivial device) — Kiseki pays
   instead in fitting error and the bit-exact mirror. Not a challenge, but
   shaping/PA make the fitting step mandatory and non-trivial (idea 3).
-- **Same motion tick.** Prunt's 50 µs = Bullet sim's 20 kHz motion tick;
+- **Same motion tick.** Prunt's 50 µs = Kiseki sim's 20 kHz motion tick;
   mild evidence that rate is sensible.
 - **Host real-time.** Prunt pins its step generator to an isolated core and
-  needs the host to feed the board continuously. Bullet's print-time threads
+  needs the host to feed the board continuously. Kiseki's print-time threads
   face the same; the buffer horizon and credit scheme reduce but do not
   remove host jitter risk. Supports deciding a target horizon early.
 - **Multi-board, third-party boards, CAN.** Neither project does this;
-  no prior art to lean on. Risk stays with Bullet.
+  no prior art to lean on. Risk stays with Kiseki.
 - **Python extensions / macros.** Neither has scripting; Prunt manages with
   compiled modules plus a schema-driven UI. Not a challenge, but shows a
   complete printer without macros is viable.
 - **Integer fixed point.** printhor offers f32/f64/decimal backends; Prunt
-  uses f64 with proofs. Bullet's integer canonical position is stricter than
+  uses f64 with proofs. Kiseki's integer canonical position is stricter than
   both and needed for the mirror; no challenge.
 - **Single MCU (printhor).** Its 100 Hz micro-segments with linear rate
-  ramps show the limits of planning on small MCUs; supports Bullet's host
+  ramps show the limits of planning on small MCUs; supports Kiseki's host
   planning.
 
 ## Useful references (non-GPL)

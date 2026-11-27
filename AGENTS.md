@@ -9,7 +9,7 @@ You do not need to use `beans` to track exploratory work or exploratory discussi
 actual work, either current or future. The result of an exploration may be to create a bean to track that future
 work, but the exploration itself does not need to be tracked.
 
-## What Bullet is
+## What Kiseki is
 
 A new 3D-printer firmware + host control stack in Rust, with Klipper/Kalico as
 the feature baseline. A host daemon on a small Linux machine does G-code,
@@ -22,27 +22,27 @@ first hardware bring-up (SKR Mini E3 V3.0 over USB): firmware speaks the
 protocol over USB CDC-ACM, not yet verified on hardware. First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and
 CoreXY kinematics, a rest-to-rest move planner, homing, a G-code subset
-(`bullet-cli --config printers/<x>.kdl --sim machine`). The host daemon,
+(`kiseki-cli --config printers/<x>.kdl --sim machine`). The host daemon,
 lookahead, heaters/extruders, extensions and API are design only.
 
 ## Repo map
 
 | path | contents |
 |---|---|
-| `crates/bullet-proto` | no_std wire types = the schema; endpoints/topics, `SCHEMA_HASH`, codec; `bullet-schema-dump` bin |
-| `crates/bullet-motion-eval` | no_std canonical integer segment evaluator shared by host and device |
-| `crates/bullet-link` | `Link` trait, CAN framing codec, stream framing codec (COBS + CRC, for USB CDC-ACM/UART), in-memory links, SocketCAN I/O, serial/pty `SerialLink` |
-| `crates/bullet-fw-core` | no_std, no alloc, HAL-independent device logic; TMC UART datagram codec (`tmc_uart`) |
-| `crates/bullet-sim` | fw-core on a thread with a drifting simulated clock, simulated TMC2209 register files (fault injection); `bullet-sim` bin |
-| `crates/bullet-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
-| `crates/bullet-kdl` | shared strict-KDL machinery (diagnostics, did-you-mean, include/replace/remove layering) for board files and printer configs |
-| `crates/bullet-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing), validated against board files |
-| `crates/bullet-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, homing; `sim` feature: simulated printer from a config |
-| `crates/bullet-gcode` | thin motion-only G-code subset over `bullet-machine` |
-| `crates/bullet-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
-| `crates/bullet-cli` | `bullet-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer |
+| `crates/kiseki-proto` | no_std wire types = the schema; endpoints/topics, `SCHEMA_HASH`, codec; `kiseki-schema-dump` bin |
+| `crates/kiseki-motion-eval` | no_std canonical integer segment evaluator shared by host and device |
+| `crates/kiseki-link` | `Link` trait, CAN framing codec, stream framing codec (COBS + CRC, for USB CDC-ACM/UART), in-memory links, SocketCAN I/O, serial/pty `SerialLink` |
+| `crates/kiseki-fw-core` | no_std, no alloc, HAL-independent device logic; TMC UART datagram codec (`tmc_uart`) |
+| `crates/kiseki-sim` | fw-core on a thread with a drifting simulated clock, simulated TMC2209 register files (fault injection); `kiseki-sim` bin |
+| `crates/kiseki-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
+| `crates/kiseki-kdl` | shared strict-KDL machinery (diagnostics, did-you-mean, include/replace/remove layering) for board files and printer configs |
+| `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing), validated against board files |
+| `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, homing; `sim` feature: simulated printer from a config |
+| `crates/kiseki-gcode` | thin motion-only G-code subset over `kiseki-machine` |
+| `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
+| `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
-| `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, one crate per chip family (`fw/bullet-fw-stm32`); boards differ only by data from the board file, read via `bullet-board` in `build.rs`; `fw/README.md` |
+| `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, one crate per chip family (`fw/kiseki-fw-stm32`); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/README.md` |
 | `boards/` | board definition files `<id>.board.kdl` |
 | `docs/` | agent-facing source of truth for design and decisions |
 | `.beans/` | work tracking (beans); completed beans carry change summaries |
@@ -59,7 +59,7 @@ lookahead, heaters/extruders, extensions and API are design only.
 | `docs/host-architecture.md` | host layering, machine state machine, fault policy, clock service, moves, homing (implemented); daemon design (DESIGN) |
 | `docs/config.md` | printer config: format 1 as implemented (motion); overlays, conditionals, macros (DESIGN) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
-| `docs/prior-art.md` | Prunt and printhor compared with Bullet: approaches, licensing limits, ideas, references |
+| `docs/prior-art.md` | Prunt and printhor compared with Kiseki: approaches, licensing limits, ideas, references |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
@@ -90,7 +90,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
-    -p bullet-proto -p bullet-motion-eval -p bullet-link -p bullet-fw-core
+    -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core
 (cd fw && cargo build --release)
 ```
 

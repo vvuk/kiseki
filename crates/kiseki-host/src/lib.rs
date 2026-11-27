@@ -1,0 +1,636 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Kiseki host library.
+//!
+//! * [`Client`] — postcard-rpc style request/response + topic handling over
+//!   any [`Link`] (synchronous; our own client rather than postcard-rpc's
+//!   tokio `HostClient`, so the host does not depend on an async runtime and
+//!   works over any datagram link, including the CAN framing).
+//! * [`clock`] — per-device offset/rate estimation and tick conversion.
+//! * [`motion`] — segment streaming under credit, and the bit-exact position
+//!   mirror using the shared evaluator.
+//! * [`relay`] — per-link reader threads with the host-relayed stop path
+//!   for triggered stops.
+//! * [`trigger`] — triggered moves (homing, probing) across devices.
+//! * [`tmc2209`] — TMC2209 settings from physical units, applied and
+//!   verified over the device's driver register bus.
+//! * [`dynamic`] — call an endpoint by name with JSON values using only a
+//!   dumped schema file.
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod clock;
+pub mod dynamic;
+pub mod motion;
+pub mod relay;
+pub mod tmc2209;
+pub mod trigger;
+
+use kiseki_link::BlockingLink;
+use kiseki_proto::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// Host-side errors.
+#[derive(Debug, thiserror::Error)]
+pub enum HostError {
+    /// Link failure.
+    #[error("link: {0}")]
+    Link(String),
+    /// No response in time.
+    #[error("timeout waiting for {0}")]
+    Timeout(&'static str),
+    /// Encoding failed.
+    #[error("encode: {0:?}")]
+    Encode(CodecError),
+    /// Response body did not decode.
+    #[error("decode of {0} failed")]
+    Decode(&'static str),
+    /// Device returned a protocol-level error.
+    #[error("device wire error: {0:?}")]
+    Wire(WireError),
+    /// Schema hash mismatch.
+    #[error("schema hash mismatch: device {device:#018x}, host {host:#018x}")]
+    SchemaMismatch {
+        /// Reported by device.
+        device: u64,
+        /// Built into host.
+        host: u64,
+    },
+    /// Protocol version mismatch.
+    #[error("protocol version mismatch: device {0}, host {PROTOCOL_VERSION}")]
+    VersionMismatch(u16),
+    /// Schema file problem.
+    #[error("schema: {0}")]
+    Schema(String),
+    /// Device rejected a motion request.
+    #[error("enqueue rejected: {0:?}")]
+    Enqueue(EnqueueError),
+    /// Device reported a fault.
+    #[error("device fault: {0:?}")]
+    Fault(Fault),
+    /// Mirror and device disagree.
+    #[error("position mismatch: device {device}, mirror {mirror} at stream tick {stream_ticks}")]
+    PositionMismatch {
+        /// Device position.
+        device: i128,
+        /// Host mirror.
+        mirror: i128,
+        /// Stream tick.
+        stream_ticks: u32,
+    },
+    /// Device violated the protocol (e.g. inconsistent credit).
+    #[error("protocol violation: {0}")]
+    Protocol(String),
+    /// Invalid argument / segment.
+    #[error("invalid: {0}")]
+    Invalid(String),
+    /// The device's stream stopped before all segments completed, without
+    /// a fault (e.g. halted by another client).
+    #[error("stream stopped after {completed} of {total} segments")]
+    StreamStopped {
+        /// Segments completed.
+        completed: usize,
+        /// Segments in the stream.
+        total: usize,
+    },
+    /// The device's stream did not advance within the stall timeout.
+    #[error("stream stalled at stream tick {stream_ticks}")]
+    Stalled {
+        /// Last reported stream tick.
+        stream_ticks: u32,
+    },
+    /// The device advertises a queue depth the streamer cannot use.
+    #[error("unsupported queue depth {0} (need 2..={max})", max = MAX_QUEUE_DEPTH)]
+    QueueDepth(u16),
+    /// Device rejected a stop-group or trigger request.
+    #[error("group request rejected: {0:?}")]
+    Group(GroupError),
+    /// Device rejected a motor enable request.
+    #[error("motor enable rejected: {0:?}")]
+    Enable(EnableError),
+    /// The motor's driver must be configured before this command.
+    #[error(
+        "motor {0}: driver not configured since the device started; run `kiseki-cli driver setup {0} --current <A>` first"
+    )]
+    NotConfigured(u8),
+    /// A driver register transaction failed.
+    #[error("driver register access failed: {0:?}")]
+    Driver(DriverError),
+    /// Driver configuration or status check failed (see `tmc2209`).
+    #[error("driver: {0}")]
+    DriverCheck(String),
+    /// A device's clock model is too old or too poor for a triggered move,
+    /// even after re-syncing.
+    #[error("clock model of device {device} too poor: uncertainty {uncertainty:?}")]
+    ClockQuality {
+        /// Device index.
+        device: usize,
+        /// Estimated uncertainty after re-sync.
+        uncertainty: std::time::Duration,
+    },
+    /// Message larger than the link/device limit.
+    #[error("message does not fit the {limit}-byte link/device limit")]
+    TooLarge {
+        /// Effective limit in bytes.
+        limit: usize,
+    },
+}
+
+/// Asynchronous messages from the device.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// Fault topic.
+    Fault(Fault),
+    /// Credit topic.
+    Credit(Credit),
+    /// Sensor topic.
+    Sensor(SensorBatch),
+    /// A trigger fired.
+    Triggered(Triggered),
+    /// A trigger's keepalive (normally consumed by [`relay`]).
+    TriggerAlive(GroupRef),
+    /// A stop group's motors stopped.
+    GroupStopped(GroupStopped),
+    /// A response that nobody was waiting for (key bytes as received, seq, body).
+    Response {
+        /// Header.
+        key: VarKey,
+        /// Sequence number.
+        seq: VarSeq,
+        /// Raw body.
+        body: Vec<u8>,
+    },
+}
+
+enum Recv {
+    Timeout,
+    Topic,
+    Response(VarHeader, Vec<u8>, Instant),
+}
+
+/// Longest gap between host messages to a device while a long host-side
+/// wait runs (the streamer waiting on a long segment, a triggered move
+/// waiting for its trigger): a fire-and-forget clock request is sent at
+/// this interval so the device's host-loss timeout (at least
+/// `HOST_TIMEOUT_MIN_MS`, 1 s) never expires under a healthy host. Its
+/// reply becomes an ignored [`Event::Response`]. PROPOSED.
+pub const HOST_ALIVE_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Most events kept; older ones are dropped (counted in
+/// [`Client::events_dropped`]) when nobody drains the queue.
+pub const MAX_EVENTS: usize = 1024;
+
+/// How long the link must stay quiet before [`Client::identify`] sends its
+/// request (stale input from an earlier session is discarded first).
+pub const DRAIN_QUIET: Duration = Duration::from_millis(20);
+/// Upper bound on that drain.
+pub const DRAIN_MAX: Duration = Duration::from_millis(500);
+
+/// A connection to one device over one link.
+pub struct Client<L> {
+    link: L,
+    seq: u8,
+    max_message: usize,
+    /// Reused tx/rx buffer, sized to the link MTU.
+    buf: Vec<u8>,
+    events: VecDeque<Event>,
+    events_dropped: u64,
+    /// Timeout for single requests.
+    pub timeout: Duration,
+}
+
+impl<L: BlockingLink> Client<L>
+where
+    L::Error: std::fmt::Debug,
+{
+    /// Wrap a link.
+    pub fn new(link: L) -> Self {
+        Self {
+            max_message: link.mtu(),
+            buf: vec![0; link.mtu()],
+            link,
+            // Random start per session: a stale reply left from an earlier
+            // session (same key, small seq) is unlikely to match.
+            seq: random_u8(),
+            events: VecDeque::new(),
+            events_dropped: 0,
+            timeout: Duration::from_millis(500),
+        }
+    }
+
+    /// The link.
+    pub fn link(&self) -> &L {
+        &self.link
+    }
+
+    /// Largest message (header + body) this client will send: the link's
+    /// MTU, lowered to the device's receive limit once [`Client::identify`]
+    /// has run. Callers sizing batches or variable-size messages use this.
+    pub fn max_message(&self) -> usize {
+        self.max_message
+    }
+
+    fn next_seq(&mut self) -> u8 {
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
+    }
+
+    /// Send a request without waiting; returns its seq.
+    pub fn send_request<E: Endpoint>(&mut self, req: &E::Request) -> Result<u8, HostError>
+    where
+        E::Request: Serialize,
+    {
+        let seq = self.next_seq();
+        self.send_raw(E::REQ_KEY, seq, req)?;
+        Ok(seq)
+    }
+
+    fn send_raw<T: Serialize + ?Sized>(
+        &mut self,
+        key: Key,
+        seq: u8,
+        body: &T,
+    ) -> Result<(), HostError> {
+        self.send_raw_at(key, seq, body).map(|_| ())
+    }
+
+    /// Encode and send; returns the instant just before the link write.
+    fn send_raw_at<T: Serialize + ?Sized>(
+        &mut self,
+        key: Key,
+        seq: u8,
+        body: &T,
+    ) -> Result<Instant, HostError> {
+        let limit = self.max_message;
+        let buf = self.buf.get_mut(..limit).unwrap_or_default();
+        let n = encode(buf, key, seq, body).map_err(|e| match e {
+            CodecError::BufferTooSmall => HostError::TooLarge { limit },
+            e => HostError::Encode(e),
+        })?;
+        self.link
+            .send_at(&buf[..n])
+            .map_err(|e| HostError::Link(format!("{e:?}")))
+    }
+
+    /// Publish a host -> device topic message.
+    pub fn send_topic<T: Topic>(&mut self, msg: &T::Message) -> Result<(), HostError>
+    where
+        T::Message: Serialize,
+    {
+        let seq = self.next_seq();
+        self.send_raw(T::TOPIC_KEY, seq, msg)
+    }
+
+    /// Send pre-encoded body bytes under `key` (used by [`dynamic`]).
+    pub fn send_raw_body(&mut self, key: Key, body: &[u8]) -> Result<u8, HostError> {
+        let seq = self.next_seq();
+        let mut vk = VarKey::Key8(key);
+        vk.shrink_to(KEY_KIND);
+        let hdr = VarHeader {
+            key: vk,
+            seq_no: VarSeq::Seq1(seq),
+        };
+        let limit = self.max_message;
+        let buf = self.buf.get_mut(..limit).unwrap_or_default();
+        let hl = hdr
+            .write_to_slice(buf)
+            .map(|(u, _)| u.len())
+            .ok_or(HostError::Encode(CodecError::BufferTooSmall))?;
+        let end = hl + body.len();
+        buf.get_mut(hl..end)
+            .ok_or(HostError::TooLarge { limit })?
+            .copy_from_slice(body);
+        self.link
+            .send(&buf[..end])
+            .map_err(|e| HostError::Link(format!("{e:?}")))?;
+        Ok(seq)
+    }
+
+    /// Receive and classify one message (topics become events; responses
+    /// are returned).
+    fn recv_one(&mut self, timeout: Duration) -> Result<Recv, HostError> {
+        // Receive buffer: whatever the link can deliver (sized at creation).
+        let buf = &mut self.buf;
+        let Some((n, at)) = self
+            .link
+            .recv_timeout_at(buf, timeout)
+            .map_err(|e| HostError::Link(format!("{e:?}")))?
+        else {
+            return Ok(Recv::Timeout);
+        };
+        let (hdr, body) = split(&buf[..n]).map_err(HostError::Encode)?;
+        if key_matches(&hdr.key, FaultTopic::TOPIC_KEY) {
+            let f = decode(body).map_err(|_| HostError::Decode("Fault"))?;
+            self.push_event(Event::Fault(f));
+        } else if key_matches(&hdr.key, CreditTopic::TOPIC_KEY) {
+            let c = decode(body).map_err(|_| HostError::Decode("Credit"))?;
+            self.push_event(Event::Credit(c));
+        } else if key_matches(&hdr.key, SensorTopic::TOPIC_KEY) {
+            let s = decode(body).map_err(|_| HostError::Decode("SensorBatch"))?;
+            self.push_event(Event::Sensor(s));
+        } else if key_matches(&hdr.key, TriggeredTopic::TOPIC_KEY) {
+            let t = decode(body).map_err(|_| HostError::Decode("Triggered"))?;
+            self.push_event(Event::Triggered(t));
+        } else if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_KEY) {
+            let t = decode(body).map_err(|_| HostError::Decode("GroupStopped"))?;
+            self.push_event(Event::GroupStopped(t));
+        } else if key_matches(&hdr.key, TriggerAliveTopic::TOPIC_KEY) {
+            let t = decode(body).map_err(|_| HostError::Decode("TriggerAlive"))?;
+            self.push_event(Event::TriggerAlive(t));
+        } else {
+            return Ok(Recv::Response(hdr, body.to_vec(), at));
+        }
+        Ok(Recv::Topic)
+    }
+
+    /// Wait for the response with `key`/`seq`; other responses become events.
+    pub fn wait_raw(
+        &mut self,
+        key: Key,
+        seq: u8,
+        what: &'static str,
+    ) -> Result<Vec<u8>, HostError> {
+        self.wait_raw_at(key, seq, what).map(|(b, _)| b)
+    }
+
+    /// [`Client::wait_raw`], also returning when the response was read
+    /// from the link ([`BlockingLink::recv_timeout_at`]).
+    pub fn wait_raw_at(
+        &mut self,
+        key: Key,
+        seq: u8,
+        what: &'static str,
+    ) -> Result<(Vec<u8>, Instant), HostError> {
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(HostError::Timeout(what));
+            }
+            let Recv::Response(hdr, body, at) = self.recv_one(left)? else {
+                continue;
+            };
+            if hdr.seq_no == VarSeq::Seq1(seq) {
+                if key_matches(&hdr.key, key) {
+                    return Ok((body, at));
+                }
+                if key_matches(&hdr.key, ERROR_KEY) {
+                    let e = decode(&body).map_err(|_| HostError::Decode("WireError"))?;
+                    return Err(HostError::Wire(e));
+                }
+            }
+            self.push_event(Event::Response {
+                key: hdr.key,
+                seq: hdr.seq_no,
+                body,
+            });
+        }
+    }
+
+    /// Typed blocking request.
+    pub fn request<E: Endpoint>(&mut self, req: &E::Request) -> Result<E::Response, HostError>
+    where
+        E::Request: Serialize,
+        E::Response: DeserializeOwned,
+    {
+        let seq = self.send_request::<E>(req)?;
+        let body = self.wait_raw(E::RESP_KEY, seq, E::PATH)?;
+        decode(&body).map_err(|_| HostError::Decode(E::PATH))
+    }
+
+    /// Typed blocking request, timed for clock sampling: returns the
+    /// response, the instant right before the request's own write
+    /// ([`BlockingLink::send_at`]: for a hub link inside the send lock, after
+    /// any queued priority messages) and the instant the response was read
+    /// ([`BlockingLink::recv_timeout_at`]).
+    pub fn request_timed<E: Endpoint>(
+        &mut self,
+        req: &E::Request,
+    ) -> Result<(E::Response, Instant, Instant), HostError>
+    where
+        E::Request: Serialize,
+        E::Response: DeserializeOwned,
+    {
+        let seq = self.next_seq();
+        let sent = self.send_raw_at(E::REQ_KEY, seq, req)?;
+        let (body, at) = self.wait_raw_at(E::RESP_KEY, seq, E::PATH)?;
+        let r = decode(&body).map_err(|_| HostError::Decode(E::PATH))?;
+        Ok((r, sent, at))
+    }
+
+    /// Take one clock sample: `(sent, tick, received)` for
+    /// [`clock::ClockModel::add`].
+    pub fn clock_sample(&mut self) -> Result<(Instant, Tick, Instant), HostError> {
+        let (s, t0, t1) = self.request_timed::<GetClock>(&())?;
+        Ok((t0, s.tick, t1))
+    }
+
+    /// Process whatever is waiting (up to `timeout` for the first message).
+    pub fn pump(&mut self, timeout: Duration) -> Result<(), HostError> {
+        let mut t = timeout;
+        loop {
+            match self.recv_one(t)? {
+                Recv::Timeout => break,
+                Recv::Topic => {}
+                Recv::Response(hdr, body, _) => self.push_event(Event::Response {
+                    key: hdr.key,
+                    seq: hdr.seq_no,
+                    body,
+                }),
+            }
+            t = Duration::ZERO;
+        }
+        Ok(())
+    }
+
+    fn push_event(&mut self, e: Event) {
+        if self.events.len() >= MAX_EVENTS {
+            self.events.pop_front();
+            self.events_dropped += 1;
+        }
+        self.events.push_back(e);
+    }
+
+    /// Events dropped because the queue held [`MAX_EVENTS`].
+    pub fn events_dropped(&self) -> u64 {
+        self.events_dropped
+    }
+
+    /// Discard all input until the link has been quiet for `quiet` (at most
+    /// `max` in total). Removes replies and topics left over from an earlier
+    /// session on the same device.
+    pub fn drain_input(&mut self, quiet: Duration, max: Duration) -> Result<usize, HostError> {
+        let end = Instant::now() + max;
+        let mut n = 0;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(n);
+            }
+            match self
+                .link
+                .recv_timeout(&mut self.buf, quiet.min(left))
+                .map_err(|e| HostError::Link(format!("{e:?}")))?
+            {
+                Some(_) => n += 1,
+                None => return Ok(n),
+            }
+        }
+    }
+
+    /// Queued events, without removing them.
+    pub fn peek_events(&self) -> impl Iterator<Item = &Event> {
+        self.events.iter()
+    }
+
+    /// Next queued event.
+    pub fn next_event(&mut self) -> Option<Event> {
+        self.events.pop_front()
+    }
+
+    /// Drain queued events.
+    pub fn drain_events(&mut self) -> Vec<Event> {
+        self.events.drain(..).collect()
+    }
+
+    /// Identify and check the schema hash and protocol version.
+    pub fn identify(&mut self) -> Result<DeviceInfo, HostError> {
+        self.drain_input(DRAIN_QUIET, DRAIN_MAX)?;
+        self.identify_no_drain()
+    }
+
+    /// [`Client::identify`] without the initial drain.
+    pub(crate) fn identify_no_drain(&mut self) -> Result<DeviceInfo, HostError> {
+        let info = self.request::<Identify>(&())?;
+        if info.schema_hash != SCHEMA_HASH {
+            return Err(HostError::SchemaMismatch {
+                device: info.schema_hash,
+                host: SCHEMA_HASH,
+            });
+        }
+        if info.protocol_version != PROTOCOL_VERSION {
+            return Err(HostError::VersionMismatch(info.protocol_version));
+        }
+        if !(2..=MAX_QUEUE_DEPTH).contains(&info.caps.queue_depth) {
+            return Err(HostError::QueueDepth(info.caps.queue_depth));
+        }
+        if usize::from(info.caps.max_message) < MIN_LINK_MESSAGE {
+            return Err(HostError::Protocol(format!(
+                "device max_message {} below {MIN_LINK_MESSAGE}",
+                info.caps.max_message
+            )));
+        }
+        self.max_message = self.link.mtu().min(usize::from(info.caps.max_message));
+        Ok(info)
+    }
+
+    /// Halt: stop all motion, discard queues and scheduled toggles. Does not
+    /// clear a latched fault.
+    pub fn halt(&mut self) -> Result<HaltAck, HostError> {
+        self.request::<HaltEp>(&Halt)
+    }
+
+    /// Clear the latched fault and re-arm the device; returns what was
+    /// cleared.
+    pub fn clear_fault(&mut self) -> Result<Option<Fault>, HostError> {
+        Ok(self.request::<ClearFaultEp>(&ClearFault)?.cleared)
+    }
+
+    /// Energise (`true`) or release a motor's driver. Before the first step
+    /// after an enable leave the driver's settle time from `EnableAck::since`
+    /// (`tmc2209::ENABLE_SETTLE` for a TMC2209).
+    pub fn enable_motor(&mut self, motor: u8, enable: bool) -> Result<EnableAck, HostError> {
+        self.request::<MotorEnableEp>(&MotorEnable { motor, enable })?
+            .map_err(|e| match e {
+                EnableError::NotConfigured => HostError::NotConfigured(motor),
+                e => HostError::Enable(e),
+            })
+    }
+
+    /// Set (`Some`) or query (`None`) the device's host-loss timeout;
+    /// returns the setting in force. `Invalid` if the device rejects the
+    /// value (outside `HOST_TIMEOUT_MIN_MS..=HOST_TIMEOUT_MAX_MS`).
+    pub fn host_timeout(&mut self, set: Option<HostTimeout>) -> Result<HostTimeout, HostError> {
+        self.request::<HostTimeoutEp>(&set)?.map_err(|e| {
+            HostError::Invalid(format!(
+                "host-loss timeout {set:?} rejected ({e:?}); allowed {HOST_TIMEOUT_MIN_MS}..={HOST_TIMEOUT_MAX_MS} ms or off"
+            ))
+        })
+    }
+
+    /// Levels of every digital input now (protocol 10).
+    pub fn read_inputs(&mut self) -> Result<InputLevels, HostError> {
+        self.request::<InputReadEp>(&())
+    }
+
+    /// Mark `motor`'s driver configured ("configuration done") or not.
+    pub fn set_driver_configured(&mut self, motor: u8, configured: bool) -> Result<(), HostError> {
+        self.request::<DriverConfiguredEp>(&DriverConfigured { motor, configured })?
+            .map_err(HostError::Driver)
+    }
+
+    /// What drives `motor`: `None` for a plain STEP/DIR driver without a
+    /// register bus.
+    pub fn driver_info(&mut self, motor: u8) -> Result<Option<DriverInfo>, HostError> {
+        match self.request::<DriverInfoEp>(&motor)? {
+            Ok(i) => Ok(Some(i)),
+            Err(DriverError::NoBus) => Ok(None),
+            Err(e) => Err(HostError::Driver(e)),
+        }
+    }
+
+    /// Read driver register `reg` of `motor`.
+    pub fn read_driver_reg(&mut self, motor: u8, reg: u8) -> Result<u32, HostError> {
+        self.request::<DriverRegEp>(&DriverReg {
+            motor,
+            reg,
+            write: None,
+        })?
+        .map_err(HostError::Driver)
+    }
+
+    /// Write driver register `reg` of `motor`. Success only means the
+    /// datagram went out; check the chip's write counter to know it arrived.
+    pub fn write_driver_reg(&mut self, motor: u8, reg: u8, value: u32) -> Result<(), HostError> {
+        self.request::<DriverRegEp>(&DriverReg {
+            motor,
+            reg,
+            write: Some(value),
+        })?
+        .map(|_| ())
+        .map_err(HostError::Driver)
+    }
+}
+
+/// Resolve a device's schema file from a directory by hash, verifying it.
+pub fn load_schema(dir: &std::path::Path, hash: u64) -> Result<schema_file::SchemaFile, HostError> {
+    let p = dir.join(schema_file::SchemaFile::file_name(hash));
+    let s = std::fs::read_to_string(&p)
+        .map_err(|e| HostError::Schema(format!("{}: {e}", p.display())))?;
+    let f = schema_file::SchemaFile::from_json(&s).map_err(|e| HostError::Schema(e.to_string()))?;
+    if f.schema_hash != hash || f.recompute_hash() != hash {
+        return Err(HostError::Schema(format!(
+            "{} does not match hash {hash:#x}",
+            p.display()
+        )));
+    }
+    Ok(f)
+}
+
+/// A random byte from the std hasher's per-process random keys (no extra
+/// dependency; quality is irrelevant here).
+fn random_u8() -> u8 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    h.finish().to_le_bytes()[0]
+}

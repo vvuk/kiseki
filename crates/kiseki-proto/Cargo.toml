@@ -1,0 +1,28 @@
+[package]
+name = "kiseki-proto"
+description = "Kiseki wire protocol: shared message types and postcard-rpc endpoint/topic definitions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Host-side helpers: schema dump (JSON), owned schema types.
+std = ["postcard/use-std", "postcard-schema/use-std", "dep:serde_json", "serde/std"]
+
+[dependencies]
+serde.workspace = true
+postcard.workspace = true
+postcard-rpc.workspace = true
+postcard-schema.workspace = true
+serde_json = { workspace = true, optional = true }
+
+[[bin]]
+name = "kiseki-schema-dump"
+path = "src/bin/schema_dump.rs"
+required-features = ["std"]
+
+[lints]
+workspace = true

@@ -1,7 +1,7 @@
-# Katapult external interface (facts for Bullet)
+# Katapult external interface (facts for Kiseki)
 
-Bullet firmware can hand a board back to the Katapult bootloader so that
-Katapult's own flashtool can flash it (blt-0fv4). Bullet never speaks the
+Kiseki firmware can hand a board back to the Katapult bootloader so that
+Katapult's own flashtool can flash it (blt-0fv4). Kiseki never speaks the
 Katapult or Klipper protocol; it only needs the facts below.
 
 Katapult is GPL-3.0. By a narrow exception granted by the project owner
@@ -28,7 +28,7 @@ file because the README does not say; **uncertain** = not confirmed.
 | Katapult validates an application only by the first word at the application address being neither 0 nor 0xFFFFFFFF (the initial stack pointer) | `src/generic/armcm_canboot.c` | src |
 
 Consequence for the application: it must not keep anything (stack, data) in
-the last 8 bytes of RAM at the moment it writes the request. Bullet reserves
+the last 8 bytes of RAM at the moment it writes the request. Kiseki reserves
 them in a Katapult build (see `fw/README.md`).
 
 ## Application offset on STM32G0B1
@@ -36,7 +36,7 @@ them in a Katapult build (see `fw/README.md`).
 | fact | source | basis |
 |---|---|---|
 | Katapult on STM32G0 can be built with an 8 KiB (`0x2000`) or 4 KiB (`0x1000`) bootloader; the application then starts at `0x0800_2000` or `0x0800_1000` | `src/stm32/Kconfig` | src |
-| Which of the two is the default for G0 | — | **uncertain**; the README says to match the application offset Katapult was built with. Bullet uses `0x2000` (the SKR Mini E3 V3.0 stock layout) and lets `BULLET_BOOTLOADER=katapult@0x1000` override it |
+| Which of the two is the default for G0 | — | **uncertain**; the README says to match the application offset Katapult was built with. Kiseki uses `0x2000` (the SKR Mini E3 V3.0 stock layout) and lets `KISEKI_BOOTLOADER=katapult@0x1000` override it |
 
 ## USB enumeration
 
@@ -53,7 +53,7 @@ them in a Katapult build (see `fw/README.md`).
 | CAN is supported on STM32 F-series, RP2040 and RP2350 only, so not on the G0B1 | README | doc |
 | CAN flashing: `flashtool.py -i can0 -q` lists nodes, `flashtool.py -i can0 -f <bin> -u <uuid>` flashes | README | doc |
 
-Bullet's CAN reboot request (blt-0fv4, not implemented) is our own design and
+Kiseki's CAN reboot request (blt-0fv4, not implemented) is our own design and
 does not use Katapult's CAN messages.
 
 ## Flashtool
@@ -62,14 +62,14 @@ does not use Katapult's CAN messages.
 |---|---|---|
 | `python3 flashtool.py -d <serial device> [-b <baud>] -f <file.bin>` flashes over USB/UART; `-f` defaults to `~/klipper/out/klipper.bin`; `-b` defaults to 250000 and only matters for UART | README | doc |
 | `-r` requests the bootloader and exits; `-s` reports status without flashing; `-v` verbose | README (`-r`), `scripts/flashtool.py` (`-s`, `-v`) | doc + src |
-| Over USB, flashtool performs the 1200-baud touch itself (open at 1200 baud, DTR up, DTR down, close) **only** for a device that it recognises as Klipper (Klipper's USB id or manufacturer string). For any other device, `-r` instead writes a Klipper-protocol request, which Bullet ignores. It then waits a few seconds for the device to re-enumerate as Katapult | `scripts/flashtool.py` | src |
+| Over USB, flashtool performs the 1200-baud touch itself (open at 1200 baud, DTR up, DTR down, close) **only** for a device that it recognises as Klipper (Klipper's USB id or manufacturer string). For any other device, `-r` instead writes a Klipper-protocol request, which Kiseki ignores. It then waits a few seconds for the device to re-enumerate as Katapult | `scripts/flashtool.py` | src |
 
-Consequence: with Bullet running, the touch is done by hand (`stty`, see
+Consequence: with Kiseki running, the touch is done by hand (`stty`, see
 `fw/README.md`), then flashtool is pointed at the Katapult device.
 
-## What Bullet relies on
+## What Kiseki relies on
 
-1. The 1200-baud touch is Bullet's own trigger (a widespread CDC-ACM
+1. The 1200-baud touch is Kiseki's own trigger (a widespread CDC-ACM
    convention, not a Katapult requirement).
 2. On it, a Katapult build writes `0x5984E3FA6CA1589B` to the last 8 bytes of
    RAM and performs a system reset.

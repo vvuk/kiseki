@@ -2,12 +2,12 @@
 # See: https://github.com/hmans/beans
 project:
     # Human-readable project name (displayed in the UI)
-    name: bullet
+    name: kiseki
 beans:
     # Directory where bean files are stored
     path: .beans
     # Prefix for bean IDs (e.g., "myproject-abc1")
-    prefix: blt-
+    prefix: ksk-
     # Length of the random ID suffix
     id_length: 4
     # Default status for new beans

@@ -27,7 +27,7 @@ docs/hardware-test-queue.md #20, #26.
 
 ## Summary of Changes (2026-11-26, in progress until the hardware checks)
 
-- Protocol 7: `bullet/motor/enable` (`MotorEnable` -> `EnableAck { since, enabled }`
+- Protocol 7: `kiseki/motor/enable` (`MotorEnable` -> `EnableAck { since, enabled }`
   / `EnableError::{NoSuchMotor, Busy, Faulted}`), `PositionReport::enabled`,
   `EnqueueError::MotorDisabled`.
 - Drivers start released; the device never enables on its own. Halt and

@@ -1,9 +1,9 @@
 # Host architecture
 
-Status: partly implemented. `crates/bullet-host` (client, clock model,
+Status: partly implemented. `crates/kiseki-host` (client, clock model,
 streamer, mirror, dynamic calls, relay hub, triggered moves) and the first
-machine slice (`crates/bullet-config`, `crates/bullet-machine`,
-`crates/bullet-gcode`, `bullet-cli --config`) exist; the sections "Link
+machine slice (`crates/kiseki-config`, `crates/kiseki-machine`,
+`crates/kiseki-gcode`, `kiseki-cli --config`) exist; the sections "Link
 threads", "Layering (implemented)" and "Machine (implemented)" describe
 code. Everything else is the agreed direction for the host daemon (DESIGN):
 no daemon process, no object model, no API server, no Python, no
@@ -27,10 +27,10 @@ lookahead planner yet.
 - Python per-move hooks are allowed upstream of the planner, batched
   ([extensions-and-api.md](extensions-and-api.md)).
 
-## Link threads (implemented: `bullet_host::relay::Hub`)
+## Link threads (implemented: `kiseki_host::relay::Hub`)
 
 - Every device link is split into a send and a receive half
-  (`bullet_link::SplitLink`, all link types). Per link the hub runs a
+  (`kiseki_link::SplitLink`, all link types). Per link the hub runs a
   **reader thread** (blocks on receive, timestamps each datagram right after
   the read, runs the stop/keepalive relay table, hands the rest to that
   device's `Client`) and a **priority writer thread** (writes queued
@@ -54,35 +54,35 @@ lookahead planner yet.
 ## Layering (implemented, PROPOSED)
 
 ```
- bullet-cli --config (front end)      bullet-gcode (G-code subset -> Machine calls)
+ kiseki-cli --config (front end)      kiseki-gcode (G-code subset -> Machine calls)
                       \                /
-                bullet-machine::Machine            -- core API of the machine
+                kiseki-machine::Machine            -- core API of the machine
                   | bring-up, supervisor, state, positions, homing
                   | kinematics -> planner -> per-motor segments
-                bullet-host (Client, Hub, trigger::run, tmc2209, clock)
+                kiseki-host (Client, Hub, trigger::run, tmc2209, clock)
                   |
                 links (serial, CAN, in-memory simulator)
 
- bullet-config (printer config, validated against bullet-board files)
- bullet-kdl (shared strict-KDL machinery of both file formats)
+ kiseki-config (printer config, validated against kiseki-board files)
+ kiseki-kdl (shared strict-KDL machinery of both file formats)
 ```
 
-* `bullet-config` is pure (files in, typed config out), no I/O to devices.
-* `bullet-machine` is the core of the planned daemon: every G-code
+* `kiseki-config` is pure (files in, typed config out), no I/O to devices.
+* `kiseki-machine` is the core of the planned daemon: every G-code
   command maps to one `Machine` method (`move_to`, `home`, `enable`,
   `disable`, `position`, `recover`, `shutdown`), so the future API layer
   calls the same methods. Its kinematics and planner modules are pure
   functions (tested without devices).
-* `bullet-gcode` keeps only modal state (G90/G91, F) and parses words.
-* The simulator printer (`bullet_machine::sim`, feature `sim`) builds
-  `bullet-sim` devices from the config's board files.
+* `kiseki-gcode` keeps only modal state (G90/G91, F) and parses words.
+* The simulator printer (`kiseki_machine::sim`, feature `sim`) builds
+  `kiseki-sim` devices from the config's board files.
 * Command time vs print time: today one caller thread runs commands
   synchronously and the machine streams a move under its lock; there is
   no queue between them yet (each command waits for its move to finish).
 
 ## Machine (implemented)
 
-Code: `crates/bullet-machine/src/{machine,homing,planner,kinematics}.rs`.
+Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
 
 ### State machine
 
@@ -157,7 +157,7 @@ Code: `crates/bullet-machine/src/{machine,homing,planner,kinematics}.rs`.
 
 ### Exit paths (PROPOSED)
 
-* `bullet-cli --config` handles SIGINT and SIGTERM (`ctrlc` crate, MIT
+* `kiseki-cli --config` handles SIGINT and SIGTERM (`ctrlc` crate, MIT
   or Apache-2.0): `Machine::abort` (the running move's wait loop returns
   and the machine halts every device), then `Machine::shutdown` (release
   every motor), exit 130. A triggered (homing) approach in progress
@@ -202,7 +202,7 @@ not involve. Sources of traffic, and the gaps found and fixed:
 * Driver setup (`Machine::configure`, holds the lock for the TMC setup of
   every stepper): **gap**, a device waited for all other devices'
   setups. Fixed: a service pass between steppers.
-* Triggered moves (homing; `bullet_host::trigger::run`, holds the lock for
+* Triggered moves (homing; `kiseki_host::trigger::run`, holds the lock for
   the whole approach): **gap**, the wait loop only received, so with a
   local trigger no device heard from the host for the whole move (a 3 s
   homing approach tripped a 1 s timeout on both devices in the machine
@@ -217,10 +217,10 @@ not involve. Sources of traffic, and the gaps found and fixed:
   drivers enabled; the devices release them at their timeout.
   `Machine::shutdown` releases at once.
 
-Tests: `crates/bullet-machine/tests/host_loss.rs` (1 s timeout on both
+Tests: `crates/kiseki-machine/tests/host_loss.rs` (1 s timeout on both
 devices of the CoreXY example: 3.5 s idle, 3.5 s dwell, a 4.5 s homing
 of X with the toolhead device uninvolved; no fault, nothing released),
-`crates/bullet-host/tests/host_loss.rs` (streamer over a 3 s segment with
+`crates/kiseki-host/tests/host_loss.rs` (streamer over a 3 s segment with
 a 1 s timeout; device-side expiry, off, disconnect, reconnect).
 
 ### Position convention (PROPOSED)
@@ -278,9 +278,9 @@ a 1 s timeout; device-side expiry, off, disconnect, reconnect).
 
 ### Homing (implemented)
 
-`crates/bullet-machine/src/homing.rs`: per axis from the config: (Z with
+`crates/kiseki-machine/src/homing.rs`: per axis from the config: (Z with
 `xy-position`: move there, inside the X/Y limits; needs X and Y homed),
-read the endstop (`bullet/input/levels`): pressed -> back off 2 x retract,
+read the endstop (`kiseki/input/levels`): pressed -> back off 2 x retract,
 still pressed -> error before any approach; fast approach (at most the
 axis travel + 2 x retract; already triggered at arm: back off once more),
 retract to `position -/+ retract` (absolute, limit-checked), slow approach
@@ -317,7 +317,7 @@ extension objects). Object state is published generically to the API layer.
 ## Supervisor and faults
 
 - A supervisor owns device lifecycles and receives typed faults (from
-  devices: `bullet_proto::Fault`; plus host-side faults such as clock loss or
+  devices: `kiseki_proto::Fault`; plus host-side faults such as clock loss or
   position mismatch).
 - Halts go through the host; an optional idempotent CAN broadcast (group
   number + sequence) accelerates them.
@@ -344,7 +344,7 @@ cleanly. Horizon length: OPEN.
 
 The host owns time. Each device has a clock model (required, no fallback);
 host time converts to each device's tick counter
-(`crates/bullet-host/src/clock.rs`). Cross-device sync target 25 us is a
+(`crates/kiseki-host/src/clock.rs`). Cross-device sync target 25 us is a
 placeholder.
 
 ## Builds
@@ -357,7 +357,7 @@ placeholder.
 
 - Where lookahead, junction blending, input shaping and pressure advance
   sit (bean blt-8pad); the planner seams are described in
-  `crates/bullet-machine/src/planner.rs`.
+  `crates/kiseki-machine/src/planner.rs`.
 - Command queue between command time and print time (moves are
   synchronous today).
 - Performance targets (step rate, host CPU, CAN bandwidth). The author has
@@ -365,6 +365,6 @@ placeholder.
   limits; no numbers set.
 - Where the host gets chip capability data (see bean blt-epcd and
   [board-definition.md](board-definition.md)).
-- Whether the daemon keeps the synchronous `bullet_host::Client`. With the
+- Whether the daemon keeps the synchronous `kiseki_host::Client`. With the
   hub, a `Client` is only the request/response and event side of one link;
   several planner-side threads sharing one device link is not designed yet.

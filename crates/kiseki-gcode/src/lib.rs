@@ -1,0 +1,469 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A thin G-code layer over [`kiseki_machine::Machine`].
+//!
+//! Layering (`docs/extensions-and-api.md`): G-code is one front end of the
+//! core API. Every command here maps to one machine method; this crate
+//! only parses words and keeps the modal state (absolute/relative, feed
+//! rate). No macros, no extrusion.
+//!
+//! | G-code | meaning | machine call |
+//! |---|---|---|
+//! | `G0`/`G1 [X] [Y] [Z] [F]` | straight move (G0 = G1; F in mm/min, modal) | `move_to` |
+//! | `G4 P<ms>` / `G4 S<s>` | dwell | sleep |
+//! | `G28 [X] [Y] [Z]` | home the named axes (none: all) | `home` |
+//! | `G90` / `G91` | absolute / relative XYZ | modal state |
+//! | `M17` | enable motors | `enable` |
+//! | `M18`, `M84` | release motors (homing is lost) | `disable` |
+//! | `M114` | report position | `position` |
+//! | `M999` | recover from a fault | `recover` |
+//!
+//! Comments (`;` to end of line, `( ... )`), line numbers (`N12`) and a
+//! trailing checksum (`*71`, not verified) are accepted. Every other word
+//! or command is an error naming the line.
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+use kiseki_config::Axis;
+use kiseki_machine::{Machine, MachineError};
+use std::io::BufRead;
+use std::time::Duration;
+
+/// Longest G4 dwell accepted, seconds (one hour).
+pub const MAX_DWELL_S: f64 = 3600.0;
+
+/// One parsed command.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// G0/G1.
+    Move {
+        /// X, Y, Z words.
+        xyz: [Option<f64>; 3],
+        /// F word, mm/min.
+        feed: Option<f64>,
+    },
+    /// G4.
+    Dwell(Duration),
+    /// G28 with the named axes (empty: all).
+    Home(Vec<Axis>),
+    /// G90.
+    Absolute,
+    /// G91.
+    Relative,
+    /// M17.
+    Enable,
+    /// M18 / M84.
+    Disable,
+    /// M114.
+    ReportPosition,
+    /// M999.
+    Recover,
+}
+
+/// A G-code problem.
+#[derive(Debug, thiserror::Error)]
+pub enum GcodeError {
+    /// The line does not parse.
+    #[error("line {line}: {msg}")]
+    Parse {
+        /// 1-based line number.
+        line: usize,
+        /// What is wrong.
+        msg: String,
+    },
+    /// The machine refused or failed.
+    #[error("line {line}: {source}")]
+    Machine {
+        /// 1-based line number.
+        line: usize,
+        /// Error.
+        source: MachineError,
+    },
+    /// Reading the input failed.
+    #[error("read: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+fn strip(line: &str) -> String {
+    let mut out = String::new();
+    let mut paren = false;
+    for c in line.chars() {
+        match c {
+            ';' if !paren => break,
+            '(' => paren = true,
+            ')' => paren = false,
+            '*' if !paren => break,
+            c if !paren => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Split into words (`G1`, `X10.5`); letters are case-insensitive, spaces
+/// between words are optional.
+fn words(s: &str) -> Result<Vec<(char, String)>, String> {
+    let mut out: Vec<(char, String)> = Vec::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        if !c.is_ascii_alphabetic() {
+            return Err(format!("unexpected `{c}`"));
+        }
+        let mut num = String::new();
+        while let Some(&d) = chars.peek() {
+            if d.is_ascii_digit() || d == '.' || d == '-' || d == '+' {
+                num.push(d);
+                chars.next();
+            } else if d.is_whitespace() && num.is_empty() {
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        out.push((c.to_ascii_uppercase(), num));
+    }
+    Ok(out)
+}
+
+fn num(letter: char, v: &str) -> Result<f64, String> {
+    v.parse::<f64>()
+        .ok()
+        .filter(|f| f.is_finite())
+        .ok_or_else(|| format!("{letter} needs a number, found `{v}`"))
+}
+
+/// Parse one line; `Ok(None)` for an empty or comment-only line.
+pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
+    let mut w = words(&strip(line))?;
+    if w.first().is_some_and(|(c, _)| *c == 'N') {
+        w.remove(0);
+    }
+    let Some((c, code)) = w.first().cloned() else {
+        return Ok(None);
+    };
+    let rest = &w[1..];
+    let cmd = format!("{c}{code}");
+    let only = |allowed: &str| -> Result<(), String> {
+        for (l, _) in rest {
+            if !allowed.contains(*l) {
+                let hint = if *l == 'E' {
+                    " (extrusion is not supported yet)"
+                } else {
+                    ""
+                };
+                return Err(format!("{cmd}: unsupported word `{l}`{hint}"));
+            }
+        }
+        Ok(())
+    };
+    let code_n = code
+        .parse::<u32>()
+        .map_err(|_| format!("unsupported command `{cmd}`"))?;
+    let r = match (c, code_n) {
+        ('G', 0 | 1) => {
+            only("XYZF")?;
+            let mut xyz = [None; 3];
+            let mut feed = None;
+            for (l, v) in rest {
+                let v = num(*l, v)?;
+                match l {
+                    'X' => xyz[0] = Some(v),
+                    'Y' => xyz[1] = Some(v),
+                    'Z' => xyz[2] = Some(v),
+                    _ => {
+                        if v <= 0.0 {
+                            return Err(format!("F must be positive, not {v}"));
+                        }
+                        feed = Some(v);
+                    }
+                }
+            }
+            Command::Move { xyz, feed }
+        }
+        ('G', 4) => {
+            only("PS")?;
+            let mut secs = 0.0f64;
+            for (l, v) in rest {
+                let v = num(*l, v)?;
+                if v < 0.0 {
+                    return Err("G4: negative dwell".into());
+                }
+                secs += if *l == 'P' { v / 1000.0 } else { v };
+            }
+            if secs > MAX_DWELL_S {
+                return Err(format!(
+                    "G4: dwell of {secs} s is longer than the {MAX_DWELL_S} s allowed"
+                ));
+            }
+            Command::Dwell(Duration::try_from_secs_f64(secs).map_err(|e| format!("G4: {e}"))?)
+        }
+        ('G', 28) => {
+            only("XYZ")?;
+            Command::Home(
+                rest.iter()
+                    .filter_map(|(l, _)| Axis::parse(&l.to_string()))
+                    .collect(),
+            )
+        }
+        ('G', 90) => {
+            only("")?;
+            Command::Absolute
+        }
+        ('G', 91) => {
+            only("")?;
+            Command::Relative
+        }
+        ('M', 17) => {
+            only("")?;
+            Command::Enable
+        }
+        ('M', 18 | 84) => {
+            only("")?;
+            Command::Disable
+        }
+        ('M', 114) => {
+            only("")?;
+            Command::ReportPosition
+        }
+        ('M', 999) => {
+            only("")?;
+            Command::Recover
+        }
+        _ => return Err(format!("unsupported command `{cmd}`")),
+    };
+    Ok(Some(r))
+}
+
+/// Modal state and execution.
+#[derive(Debug, Clone)]
+pub struct Interpreter {
+    /// G90 (true) or G91.
+    pub absolute: bool,
+    /// Feed rate, mm/min.
+    pub feed: f64,
+    /// Lines executed.
+    pub lines: usize,
+}
+
+impl Default for Interpreter {
+    /// Absolute, F3000 (50 mm/s).
+    fn default() -> Self {
+        Self {
+            absolute: true,
+            feed: 3000.0,
+            lines: 0,
+        }
+    }
+}
+
+/// `X:.. Y:.. Z:..` as M114 reports it.
+pub fn format_position(m: &Machine) -> String {
+    let p = m.position();
+    let f = |v: Option<f64>| v.map_or("?".to_string(), |v| format!("{v:.4}"));
+    let mut s = format!(
+        "X:{} Y:{} Z:{}",
+        f(p.toolhead[0]),
+        f(p.toolhead[1]),
+        f(p.toolhead[2])
+    );
+    if p.homed != [true; 3] {
+        let un: String = Axis::ALL
+            .iter()
+            .filter(|a| !p.homed[a.index()])
+            .map(|a| a.name().to_uppercase())
+            .collect();
+        s.push_str(&format!(" (not homed: {un})"));
+    }
+    s
+}
+
+impl Interpreter {
+    /// Execute one command; returns text to print (M114).
+    pub fn execute(&mut self, m: &Machine, c: Command) -> Result<Option<String>, MachineError> {
+        match c {
+            Command::Move { xyz, feed } => {
+                if let Some(f) = feed {
+                    self.feed = f;
+                }
+                let target = if self.absolute {
+                    xyz
+                } else {
+                    let p = m.position().toolhead;
+                    let mut t = [None; 3];
+                    let mut unhomed = String::new();
+                    for a in Axis::ALL {
+                        let i = a.index();
+                        if let Some(d) = xyz[i] {
+                            match p[i] {
+                                Some(c) => t[i] = Some(c + d),
+                                None => unhomed.push_str(&a.name().to_uppercase()),
+                            }
+                        }
+                    }
+                    if !unhomed.is_empty() {
+                        return Err(MachineError::NotHomed { axes: unhomed });
+                    }
+                    t
+                };
+                if target.iter().any(Option::is_some) {
+                    m.move_to(target, self.feed / 60.0)?;
+                }
+            }
+            Command::Dwell(d) => std::thread::sleep(d),
+            Command::Home(axes) => {
+                m.home(&axes)?;
+            }
+            Command::Absolute => self.absolute = true,
+            Command::Relative => self.absolute = false,
+            Command::Enable => m.enable()?,
+            Command::Disable => m.disable()?,
+            Command::ReportPosition => return Ok(Some(format_position(m))),
+            Command::Recover => {
+                m.recover()?;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Parse and execute one line (`line_no` for messages).
+    pub fn run_line(
+        &mut self,
+        m: &Machine,
+        line: &str,
+        line_no: usize,
+    ) -> Result<Option<String>, GcodeError> {
+        let Some(c) = parse_line(line).map_err(|msg| GcodeError::Parse { line: line_no, msg })?
+        else {
+            return Ok(None);
+        };
+        self.lines += 1;
+        self.execute(m, c).map_err(|source| GcodeError::Machine {
+            line: line_no,
+            source,
+        })
+    }
+
+    /// Run every line of `input`, stopping at the first error; output of
+    /// M114 goes to `out`.
+    pub fn run(
+        &mut self,
+        m: &Machine,
+        input: impl BufRead,
+        mut out: impl FnMut(&str),
+    ) -> Result<usize, GcodeError> {
+        for (i, line) in input.lines().enumerate() {
+            if let Some(s) = self.run_line(m, &line?, i + 1)? {
+                out(&s);
+            }
+        }
+        Ok(self.lines)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_subset() {
+        assert_eq!(
+            parse_line("G1 X10 Y-2.5 F6000 ; comment").unwrap(),
+            Some(Command::Move {
+                xyz: [Some(10.0), Some(-2.5), None],
+                feed: Some(6000.0)
+            })
+        );
+        assert_eq!(
+            parse_line("n10 g0z5*33").unwrap(),
+            Some(Command::Move {
+                xyz: [None, None, Some(5.0)],
+                feed: None
+            })
+        );
+        assert_eq!(
+            parse_line("G28 X Z").unwrap(),
+            Some(Command::Home(vec![Axis::X, Axis::Z]))
+        );
+        assert_eq!(parse_line("G28").unwrap(), Some(Command::Home(vec![])));
+        assert_eq!(
+            parse_line("G4 P250").unwrap(),
+            Some(Command::Dwell(Duration::from_millis(250)))
+        );
+        assert_eq!(parse_line("M84").unwrap(), Some(Command::Disable));
+        assert_eq!(parse_line("M18").unwrap(), Some(Command::Disable));
+        assert_eq!(parse_line("(only a comment)").unwrap(), None);
+        assert_eq!(parse_line("   ").unwrap(), None);
+        assert!(parse_line("G1 X1 E2").unwrap_err().contains("extrusion"));
+        assert!(
+            parse_line("M104 S200")
+                .unwrap_err()
+                .contains("unsupported command `M104`")
+        );
+        assert!(
+            parse_line("G1 X1.2.3")
+                .unwrap_err()
+                .contains("X needs a number")
+        );
+        assert!(
+            parse_line("G1 F0")
+                .unwrap_err()
+                .contains("F must be positive")
+        );
+        assert!(
+            parse_line("G90 X1")
+                .unwrap_err()
+                .contains("unsupported word")
+        );
+    }
+
+    #[test]
+    fn hostile_lines_never_panic() {
+        for l in [
+            "G4 S99999999999999999999999",
+            "G4 P1e30",
+            "G4 S1e308 S1e308",
+            "G4 P18446744073709551615999",
+            "G4 S3600.0001",
+            "G1 X1e400 F1",
+            "G1 X-0 F0.0000000000000000000000000000000000000001",
+            "G1 X.5.5",
+            "G1 X+",
+            "G28 X Y Z A",
+            "N",
+            "*",
+            "(",
+            "G1 X5 (unterminated",
+            "G\u{e9}",
+            "G\u{661}",
+        ] {
+            let _ = parse_line(l);
+        }
+        assert!(parse_line("G4 S3601").unwrap_err().contains("longer than"));
+        assert!(parse_line("G4 P1e30").is_err());
+        assert_eq!(
+            parse_line("G4 S3600").unwrap(),
+            Some(Command::Dwell(Duration::from_secs(3600)))
+        );
+        // Random lines over the G-code alphabet (xorshift, fixed seed).
+        let alpha: Vec<char> = "GMXYZFPSNEgmxyzfpsn0123456789.-+ ;()*\t\u{0}e\u{e9}"
+            .chars()
+            .collect();
+        let mut x = 88_172_645_463_325_252u64;
+        let mut next = |m: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % m as u64) as usize
+        };
+        for _ in 0..20_000 {
+            let n = next(30);
+            let line: String = (0..n).map(|_| alpha[next(alpha.len())]).collect();
+            let _ = parse_line(&line);
+        }
+    }
+}

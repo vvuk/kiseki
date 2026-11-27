@@ -1,0 +1,15 @@
+[package]
+name = "kiseki-fw-support"
+description = "Host-testable pieces of the Kiseki firmware: step-pulse timing arithmetic (no_std) and, with feature `build`, the board file -> firmware resource mapping used by build.rs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# std + kiseki-board: resource mapping and code generation for build.rs.
+build = ["dep:kiseki-board"]
+
+[dependencies]
+kiseki-board = { path = "../../crates/kiseki-board", optional = true }
