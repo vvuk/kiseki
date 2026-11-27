@@ -87,6 +87,7 @@ impl SchemaFile {
                 ep::<DriverInfoEp>(),
                 ep::<DriverRegEp>(),
                 ep::<DriverConfiguredEp>(),
+                ep::<HostTimeoutEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),

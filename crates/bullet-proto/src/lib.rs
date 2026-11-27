@@ -44,7 +44,7 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 
 /// Default key width used by both sides when *sending*.
 pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
@@ -428,6 +428,44 @@ pub enum EnableError {
     DriverBusy,
 }
 
+// ---------------------------------------------------------------- host-loss watchdog
+
+/// Host-loss timeout a device boots with: 5 s. PROPOSED.
+pub const HOST_TIMEOUT_DEFAULT_MS: u32 = 5_000;
+/// Smallest accepted host-loss timeout: 1 s, ten times the host's 100 ms
+/// idle clock-sampling interval, so ordinary gaps in traffic (a busy host,
+/// a USB re-enumeration hiccup, a slow driver register transaction) never
+/// trip it. PROPOSED.
+pub const HOST_TIMEOUT_MIN_MS: u32 = 1_000;
+/// Largest accepted host-loss timeout: 24 h. Longer is [`HostTimeout::Off`].
+pub const HOST_TIMEOUT_MAX_MS: u32 = 86_400_000;
+
+/// Host-loss watchdog setting ([`HostTimeoutEp`]). When no valid message
+/// from the host arrived for the timeout, the device stops all motion and
+/// releases every driver, latching [`FaultCode::HostLost`] (severity
+/// `Shutdown`) if anything was moving or enabled. Every device boots with
+/// [`HOST_TIMEOUT_DEFAULT_MS`]; RAM only.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostTimeout {
+    /// Never release on host loss (motion still stops on a link disconnect).
+    Off,
+    /// Timeout in milliseconds, [`HOST_TIMEOUT_MIN_MS`]..=[`HOST_TIMEOUT_MAX_MS`].
+    Millis(u32),
+}
+
+/// Why a [`HostTimeoutEp`] set was rejected.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostTimeoutError {
+    /// Outside [`HOST_TIMEOUT_MIN_MS`]..=[`HOST_TIMEOUT_MAX_MS`].
+    OutOfRange,
+}
+
+/// Request of [`HostTimeoutEp`]: `Some` sets, `None` only queries.
+pub type HostTimeoutReq = Option<HostTimeout>;
+
+/// Response of [`HostTimeoutEp`]: the setting now in force.
+pub type HostTimeoutResult = Result<HostTimeout, HostTimeoutError>;
+
 // ---------------------------------------------------------------- driver register bus
 
 /// Driver chip behind a motor's register bus.
@@ -706,6 +744,12 @@ pub enum FaultCode {
     /// configured timeout; the group's motors were stopped. `detail` =
     /// `seq` of the group.
     KeepaliveLost,
+    /// The host went away. Severity `StopMotion`, `detail` 0: the link
+    /// reported a disconnect (USB port closed, DTR dropped) while motion
+    /// ran; motion stopped, drivers stay enabled. Severity `Shutdown`,
+    /// `detail` = timeout in ms: no message from the host for the
+    /// [`HostTimeout`]; motion stopped and every driver was released.
+    HostLost,
 }
 
 /// Fault severity, ordered from mildest.
@@ -781,6 +825,7 @@ endpoints! {
     | DriverInfoEp    | u8             | DriverInfoResult                     | "bullet/motor/configured" |
     | DriverRegEp     | DriverReg      | DriverRegResult                      | "bullet/driver/reg"  |
     | DriverConfiguredEp | DriverConfigured | ConfiguredResult                  | "bullet/driver/configured" |
+    | HostTimeoutEp   | HostTimeoutReq | HostTimeoutResult                    | "bullet/host/timeout" |
 }
 
 topics! {
@@ -812,7 +857,7 @@ pub use postcard_rpc::standard_icd::WireError;
 
 /// Every Bullet key, in schema-hash order: (path, key). Request and response
 /// keys of an endpoint are listed separately with "/req" and "/resp".
-pub const ALL_KEYS: [(&str, Key); 44] = [
+pub const ALL_KEYS: [(&str, Key); 46] = [
     (Identify::PATH, Identify::REQ_KEY),
     (Identify::PATH, Identify::RESP_KEY),
     (GetClock::PATH, GetClock::REQ_KEY),
@@ -849,6 +894,8 @@ pub const ALL_KEYS: [(&str, Key); 44] = [
     (DriverRegEp::PATH, DriverRegEp::RESP_KEY),
     (DriverConfiguredEp::PATH, DriverConfiguredEp::REQ_KEY),
     (DriverConfiguredEp::PATH, DriverConfiguredEp::RESP_KEY),
+    (HostTimeoutEp::PATH, HostTimeoutEp::REQ_KEY),
+    (HostTimeoutEp::PATH, HostTimeoutEp::RESP_KEY),
     (FaultTopic::PATH, FaultTopic::TOPIC_KEY),
     (CreditTopic::PATH, CreditTopic::TOPIC_KEY),
     (SensorTopic::PATH, SensorTopic::TOPIC_KEY),
@@ -1201,6 +1248,22 @@ mod tests {
             encode(&mut buf, DriverConfiguredEp::RESP_KEY, 0, &r).unwrap(),
             4
         );
+    }
+
+    #[test]
+    fn host_timeout_messages_are_small() {
+        let mut buf = [0u8; MIN_LINK_MESSAGE];
+        let set = Some(HostTimeout::Millis(HOST_TIMEOUT_MAX_MS));
+        assert_eq!(
+            encode(&mut buf, HostTimeoutEp::REQ_KEY, 0, &set).unwrap(),
+            9
+        );
+        let q: Option<HostTimeout> = None;
+        assert_eq!(encode(&mut buf, HostTimeoutEp::REQ_KEY, 0, &q).unwrap(), 4);
+        let r: HostTimeoutResult = Ok(HostTimeout::Millis(HOST_TIMEOUT_MAX_MS));
+        assert_eq!(encode(&mut buf, HostTimeoutEp::RESP_KEY, 0, &r).unwrap(), 9);
+        let r: HostTimeoutResult = Ok(HostTimeout::Off);
+        assert_eq!(encode(&mut buf, HostTimeoutEp::RESP_KEY, 0, &r).unwrap(), 5);
     }
 
     #[test]

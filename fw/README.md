@@ -179,9 +179,10 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/bullet-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/bullet-fw-stm32
 ```
 
-As of the configuration gate (protocol 8, 2026-11-27): text 62852, data
-6168, bss 10536 bytes (`arm-none-eabi-size`), so about 67 KiB flash (text +
-data) and 16.3 KiB static RAM; the rest of the 144 KiB is stack. Driver
+As of the host-loss watchdog (protocol 9, 2026-11-27): text 64960, data
+6192, bss 10560 bytes (`arm-none-eabi-size`), so about 69 KiB flash (text +
+data) and 16.4 KiB static RAM; the rest of the 144 KiB is stack.
+Configuration gate (protocol 8): text 62852, data 6168, bss 10536. Driver
 bus and explicit enables (protocol 7): text 61520, data 6168, bss 10536.
 Before (inputs and power-output holding): text 54292, data 6040, bss 10124. The 6 KiB `.data` is
 the device static (`motion::DEVICE`, initialised as `None`, which is not

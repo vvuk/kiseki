@@ -173,6 +173,14 @@ enum Recv {
     Response(VarHeader, Vec<u8>, Instant),
 }
 
+/// Longest gap between host messages to a device while a long host-side
+/// wait runs (the streamer waiting on a long segment, a triggered move
+/// waiting for its trigger): a fire-and-forget clock request is sent at
+/// this interval so the device's host-loss timeout (at least
+/// `HOST_TIMEOUT_MIN_MS`, 1 s) never expires under a healthy host. Its
+/// reply becomes an ignored [`Event::Response`]. PROPOSED.
+pub const HOST_ALIVE_INTERVAL: Duration = Duration::from_millis(250);
+
 /// Most events kept; older ones are dropped (counted in
 /// [`Client::events_dropped`]) when nobody drains the queue.
 pub const MAX_EVENTS: usize = 1024;
@@ -542,6 +550,17 @@ where
                 EnableError::NotConfigured => HostError::NotConfigured(motor),
                 e => HostError::Enable(e),
             })
+    }
+
+    /// Set (`Some`) or query (`None`) the device's host-loss timeout;
+    /// returns the setting in force. `Invalid` if the device rejects the
+    /// value (outside `HOST_TIMEOUT_MIN_MS..=HOST_TIMEOUT_MAX_MS`).
+    pub fn host_timeout(&mut self, set: Option<HostTimeout>) -> Result<HostTimeout, HostError> {
+        self.request::<HostTimeoutEp>(&set)?.map_err(|e| {
+            HostError::Invalid(format!(
+                "host-loss timeout {set:?} rejected ({e:?}); allowed {HOST_TIMEOUT_MIN_MS}..={HOST_TIMEOUT_MAX_MS} ms or off"
+            ))
+        })
     }
 
     /// Mark `motor`'s driver configured ("configuration done") or not.

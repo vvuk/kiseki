@@ -9,8 +9,9 @@
 //! interrupts). Two contexts use it:
 //!
 //! * the **SysTick exception** at [`MOTION_HZ`] runs `Device::poll`: pin
-//!   schedule, segment evaluation and step bursts, sensors, Credit/Fault
-//!   messages, then step-overrun faults (driver enables follow
+//!   schedule, segment evaluation and step bursts, the host-loss watchdog
+//!   (so drivers are released even if the USB tasks are stuck), sensors,
+//!   Credit/Fault messages, then step-overrun faults (driver enables follow
 //!   `bullet/motor/enable` through `StepOutput::set_enabled`);
 //! * the **USB receive task** (thread mode) runs `Device::handle` for every
 //!   datagram, also under the lock;

@@ -6,11 +6,12 @@
 //! and local value ranges of each node are checked here; references to
 //! devices and board resources are checked after all includes are resolved.
 
+use crate::HostLossTimeout;
 use crate::{
     Bootloader, Chopper, Direction, KinematicsKind, Origin, RawAxis, RawDevice, RawEndstop,
     RawHoming, RawKinematics, RawLink, RawStepper, Ref,
 };
-use bullet_kdl::kdl::{KdlEntry, KdlNode};
+use bullet_kdl::kdl::{KdlEntry, KdlNode, KdlValue};
 use bullet_kdl::*;
 
 /// A top-level node after parsing.
@@ -73,7 +74,7 @@ const NOT_YET: &[&str] = &[
     "pressure-advance",
 ];
 
-const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib";
+const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, endstop";
 const KIN_CHILDREN: &str = "max-velocity, max-accel";
@@ -276,6 +277,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
         jumpers: Vec::new(),
         bootloader: None,
         flash_kib: None,
+        host_loss_timeout: None,
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -361,6 +363,12 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                     arg(ctx, c, 0, "the flash size in KiB").and_then(|e| v_pos_u32(ctx, e));
                 ok &= d.flash_kib.is_some();
             }
+            "host-loss-timeout" => {
+                shape(ctx, c, 1, &[], false);
+                d.host_loss_timeout = arg(ctx, c, 0, "the timeout in seconds, or \"off\"")
+                    .and_then(|e| host_loss_timeout(ctx, e));
+                ok &= d.host_loss_timeout.is_some();
+            }
             _ => {
                 unknown_child(ctx, "device", c, DEVICE_CHILDREN);
                 ok = false;
@@ -369,6 +377,41 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
     }
     d.board = board?;
     ok.then_some(d)
+}
+
+/// `host-loss-timeout`: seconds (1 to 86400) or `"off"`.
+fn host_loss_timeout(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<HostLossTimeout> {
+    use bullet_proto::{HOST_TIMEOUT_MAX_MS, HOST_TIMEOUT_MIN_MS};
+    let help = Some(
+        "write seconds, e.g. `host-loss-timeout 5`, or `host-loss-timeout \"off\"` to never release",
+    );
+    if let KdlValue::String(s) = e.value() {
+        if s == "off" {
+            return Some(HostLossTimeout::Off);
+        }
+        ctx.err_help(
+            e.span().offset(),
+            format!("expected seconds or \"off\", found \"{s}\""),
+            help,
+        );
+        return None;
+    }
+    let secs = v_finite(ctx, e)?;
+    let ms = (secs * 1000.0).round();
+    if !(f64::from(HOST_TIMEOUT_MIN_MS)..=f64::from(HOST_TIMEOUT_MAX_MS)).contains(&ms) {
+        ctx.err_help(
+            e.span().offset(),
+            format!(
+                "host-loss-timeout {secs} s is outside {} s to {} s (shorter would trip on ordinary gaps in host traffic)",
+                HOST_TIMEOUT_MIN_MS / 1000,
+                HOST_TIMEOUT_MAX_MS / 1000
+            ),
+            help,
+        );
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some(HostLossTimeout::Millis(ms as u32))
 }
 
 fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper> {

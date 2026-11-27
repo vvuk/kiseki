@@ -1,4 +1,4 @@
-# Wire protocol (version 8, as implemented)
+# Wire protocol (version 9, as implemented)
 
 Source of truth is the code; this doc explains it and records why.
 
@@ -42,7 +42,7 @@ Source of truth is the code; this doc explains it and records why.
 - `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and every (path, key) in
   `ALL_KEYS` order. Keys are derived from path and type schema, so any type
   change changes the hash.
-- `PROTOCOL_VERSION = 8`: bumped for semantic changes the hash cannot see
+- `PROTOCOL_VERSION = 9`: bumped for semantic changes the hash cannot see
   (and with wire changes; 2 removed `Capabilities::tier`, 3 added
   `DeviceInfo::board_hash` and `DeviceInfo::link`, 4 added stop groups and
   triggers, `Capabilities::{inputs, groups}`, `EnqueueError::GroupStopped`,
@@ -59,8 +59,11 @@ Source of truth is the code; this doc explains it and records why.
   `bullet/driver/configured`, `DriverInfo::configured`,
   `EnqueueError::DriverUnconfigured`, `EnableError::{NotConfigured,
   DriverBusy}`, `GroupError::NotConfigured`, `DriverError::{MotorActive,
-  NotWritten}`, and the configuration gate). Schema hash of version 8:
-  `0xc9842e6921280995` (7: `0xb2f452a5b030a9e3`, 6: `0xe238eadeee54b620`).
+  NotWritten}`, and the configuration gate; 9 added `bullet/host/timeout`,
+  `HostTimeout`, `HostTimeoutError`, `FaultCode::HostLost` and the
+  host-loss watchdog). Schema hash of version 9: `0x8c3d3c7ab6a09f90`
+  (8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
+  `0xe238eadeee54b620`).
   The 1-byte-key uniqueness test had a bug in version 7 (it counted
   postcard-rpc's standard endpoints as Bullet's) and missed nothing then;
   fixed in 8, where it caught `EnqueueError::NotConfigured` colliding (hence
@@ -133,8 +136,8 @@ config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
   is always allowed.
 - Halt and `StopMotion` faults **keep** drivers enabled (an axis that drops
   when released, such as Z on a lead screw, keeps holding). A `Shutdown`
-  fault releases every driver (no `Shutdown` fault is raised by any code
-  today; the path is reached only from fw-core tests). Panic and the
+  fault releases every driver (raised today only by the host-loss
+  watchdog, below). Panic and the
   bootloader reboot release all (firmware, unchanged).
 - `PositionReport::enabled` reports the state.
 - Enable-to-first-step delay is **host-side**: the host starts the first
@@ -142,8 +145,61 @@ config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
   (`bullet_host::tmc2209::ENABLE_SETTLE`, 130 ms, from the StealthChop AT#1
   figure; the datasheet states no ENN-to-STEP time; TO BE MEASURED,
   hardware test 26). The device does not enforce it.
-- Policy for idle release (motors energised forever if the host dies) is
-  OPEN (blt-pqc3).
+- Host loss releases them after a timeout (protocol 9, below).
+
+## Host-loss watchdog (protocol 9)
+
+User decision (DECIDED 2026-11-27, blt-pqc3): motors are released on host
+loss after a timeout; the timeout is configurable and can be turned off
+(never released); default on. The details below are PROPOSED (built, not
+yet confirmed by the user).
+
+- **Detection on the device** (fw-core, so the simulator and the STM32
+  firmware behave the same): every message from the host whose header
+  parses and whose key is known (any request or host -> device topic)
+  restarts the timer. Unknown keys and unparseable datagrams do not count.
+- **Expiry**: the device halts (motion, pin schedule, stop groups) and
+  releases every driver. If anything was moving or enabled it latches a
+  `HostLost` fault (`FaultSource::System`, severity `Shutdown`, `detail` =
+  timeout in ms) so a returning host sees why; idle and released, nothing
+  happens. The device acts once per silence; the next host message re-arms
+  the timer. `ClearFault` clears the fault; the drivers stay **configured**
+  (the RAM flag survives; only a device reset clears it), so the host can
+  re-enable without a new setup.
+- **Link disconnect** (STM32: USB unplug/bus reset, configuration, DTR
+  change, i.e. every point the firmware starts a new session; simulator:
+  `SimHandle::host_disconnect`): `Device::host_link_lost` stops motion at
+  once (a `HostLost` `StopMotion` fault, `detail` 0, if a stream or pin
+  schedule ran) and leaves drivers enabled. The timer is not reset: it
+  keeps counting from the last host message, so a host that does not come
+  back loses the drivers at the timeout, while a quick replug or reconnect
+  does not drop an unbraked Z. PROPOSED.
+- **Ordering with stop groups**: a homing move with a remote sensor stops
+  on the group keepalive (50 ms default) long before the host-loss timeout
+  (>= 1 s); the release follows at the timeout. The `KeepaliveLost` fault
+  is latched first and stays the latched fault; the `HostLost` fault is
+  still published.
+- **Setting**: `bullet/host/timeout` request `Option<HostTimeout>` (`None`
+  queries, `Some` sets) -> `Result<HostTimeout, HostTimeoutError>`, the
+  setting now in force. `HostTimeout::{Off, Millis(u32)}`. Bounds
+  (PROPOSED): `HOST_TIMEOUT_MIN_MS` = 1000 (ten times the host's 100 ms
+  idle clock sampling, so ordinary gaps never trip it),
+  `HOST_TIMEOUT_MAX_MS` = 86 400 000 (24 h; longer is `Off`); others get
+  `OutOfRange` and the setting is unchanged. Every boot starts at
+  `HOST_TIMEOUT_DEFAULT_MS` = 5000 (PROPOSED), so a board with no host
+  cannot hold motors energised forever. RAM only. Sizes (unit test
+  `host_timeout_messages_are_small`): set 9 B, query 4 B, reply 9 B
+  (`Millis`) or 5 B (`Off`); 1-byte keys still collision-free.
+- **Wrap-safe timing**: `Device::poll` adds the ticks elapsed since its
+  previous call to a 64-bit silence counter, so any timeout up to 24 h works
+  across wraps of the u32 tick (8 MHz STM32: every 537 s) as long as `poll`
+  runs at least once per 2^31 ticks (268 s at 8 MHz). On the STM32 `poll`
+  runs in the SysTick motion interrupt (20 kHz), so the release happens
+  even when the USB tasks are stuck.
+- **Host side**: the printer config sets it per device
+  (`host-loss-timeout`, [config.md](config.md)); `Machine::connect` sets it
+  on each device and checks the reply. Liveness while the host is healthy:
+  see [host-architecture.md](host-architecture.md).
 
 ## Driver register bus (protocol 7, PROPOSED)
 
@@ -415,6 +471,7 @@ case incl. the 3-byte header (unit test `group_messages_are_small`):
 test `driver_messages_are_small`): `driver/reg` write 11 B, read 6 B, reply
 9 B (`Ok(u32::MAX)`) or 5 B (error); `motor/enable` 5 B, reply 10 B;
 `driver/info` reply 7 B; `driver/configured` 5 B, reply 4 B (`Ok`) or 5 B;
+`host/timeout` set 9 B, query 4 B, reply 9 B or 5 B;
 all at most two classic CAN frames. Device state measured on the
 host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 (bean blt-32c6).
@@ -423,7 +480,9 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 8 | bullet-proto |
+| `PROTOCOL_VERSION` | 9 | bullet-proto |
+| host-loss timeout | default 5 s, 1 s to 24 h or off (PROPOSED) | bullet-proto `HOST_TIMEOUT_*` |
+| `HOST_ALIVE_INTERVAL` (host) | 250 ms (PROPOSED) | bullet-host |
 | `MIN_LINK_MESSAGE` | 64 B | bullet-proto |
 | `MAX_QUEUE_DEPTH` | 127 | bullet-proto |
 | `SENSOR_BATCH_LEN` | 8 (PROVISIONAL) | bullet-proto |

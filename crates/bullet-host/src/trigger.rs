@@ -781,7 +781,19 @@ where
     let mut stopped: Vec<usize> = Vec::new();
     let deadline = end_at + mv.settle;
     let hard_deadline = deadline + Duration::from_secs(2);
+    let mut last_alive = Instant::now();
     loop {
+        if last_alive.elapsed() >= crate::HOST_ALIVE_INTERVAL {
+            // Every device, also those not in this move, must keep hearing
+            // from the host or its host-loss timeout expires during a long
+            // triggered move. Fire and forget (the reply becomes an ignored
+            // event): a device that stopped answering must not delay or
+            // abort the wait, its loss is handled by the keepalive.
+            for d in devs.iter_mut() {
+                let _ = d.client.send_request::<GetClock>(&());
+            }
+            last_alive = Instant::now();
+        }
         for &d in motor_devs.iter().chain(std::iter::once(&sensor)) {
             devs[d].client.pump(Duration::from_micros(500))?;
             for ev in devs[d].client.drain_events() {

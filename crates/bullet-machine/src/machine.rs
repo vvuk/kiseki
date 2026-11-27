@@ -8,7 +8,7 @@
 use crate::MachineError;
 use crate::kinematics::Kinematics;
 use crate::planner::{self, Phases, Profile};
-use bullet_config::{Axis, LinkClass, PrinterConfig, Transport};
+use bullet_config::{Axis, DeviceConfig, HostLossTimeout, LinkClass, PrinterConfig, Transport};
 use bullet_host::motion::Mirror;
 use bullet_host::relay::{Hub, HubConfig, HubLink};
 use bullet_host::trigger::Device;
@@ -381,6 +381,8 @@ impl Machine {
                     got: dev.info.link,
                 });
             }
+            let mut dev = dev;
+            apply_host_timeout(&mut dev, d)?;
             devs.push(dev);
         }
         let mut motors = Vec::new();
@@ -538,6 +540,9 @@ impl Machine {
         let cfg = g.cfg.clone();
         for s in &cfg.steppers {
             let Some(d) = &s.driver else { continue };
+            // The service thread is locked out meanwhile: keep every
+            // device's host-loss timer fed between driver setups.
+            g.service(&[]).map_err(MachineError::Faulted)?;
             let dname = cfg.devices[s.motor.device].name.clone();
             let c = &mut g.devs[s.motor.device].client;
             let p = c
@@ -820,6 +825,31 @@ impl Drop for Machine {
             g.halt_all();
         }
     }
+}
+
+/// Set the device's host-loss timeout from the config and check the
+/// device's answer.
+fn apply_host_timeout(dev: &mut Device<HubLink>, d: &DeviceConfig) -> Result<(), MachineError> {
+    let want = match d.host_loss_timeout {
+        HostLossTimeout::Off => HostTimeout::Off,
+        HostLossTimeout::Millis(ms) => HostTimeout::Millis(ms),
+    };
+    let got = dev
+        .client
+        .host_timeout(Some(want))
+        .map_err(|e| MachineError::Device {
+            device: d.name.clone(),
+            source: e,
+        })?;
+    if got != want {
+        return Err(MachineError::Device {
+            device: d.name.clone(),
+            source: HostError::Protocol(format!(
+                "host-loss timeout set to {want:?}, device reports {got:?}"
+            )),
+        });
+    }
+    Ok(())
 }
 
 /// Background service: keeps every clock model fresh, notices device

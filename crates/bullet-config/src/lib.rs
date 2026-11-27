@@ -62,6 +62,7 @@ pub(crate) struct RawDevice {
     pub jumpers: Vec<(String, bool, Origin)>,
     pub bootloader: Option<Bootloader>,
     pub flash_kib: Option<u32>,
+    pub host_loss_timeout: Option<HostLossTimeout>,
 }
 
 #[derive(Clone, Debug)]
@@ -249,8 +250,36 @@ pub struct DeviceConfig {
     pub choices: DeviceChoices,
     /// The chosen link.
     pub link: LinkConfig,
+    /// Host-loss timeout the host sets on the device at bring-up
+    /// (`host-loss-timeout`; default 5 s).
+    pub host_loss_timeout: HostLossTimeout,
     /// Where it is defined.
     pub origin: Origin,
+}
+
+/// `host-loss-timeout` of a device: after this long without a message
+/// from the host the device stops motion and releases its drivers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostLossTimeout {
+    /// `host-loss-timeout "off"`: never release on host loss.
+    Off,
+    /// Timeout in milliseconds (1 s to 24 h).
+    Millis(u32),
+}
+
+impl Default for HostLossTimeout {
+    fn default() -> Self {
+        Self::Millis(bullet_proto::HOST_TIMEOUT_DEFAULT_MS)
+    }
+}
+
+impl std::fmt::Display for HostLossTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str("off"),
+            Self::Millis(ms) => write!(f, "{} s", f64::from(*ms) / 1000.0),
+        }
+    }
 }
 
 /// A stepper port on a device.
@@ -439,12 +468,13 @@ impl PrinterConfig {
         for d in &self.devices {
             let _ = writeln!(
                 s,
-                "  device {}: board {} (hash {:016x}), link {} {:?}",
+                "  device {}: board {} (hash {:016x}), link {} {:?}, host-loss timeout {}",
                 d.name,
                 d.board.id,
                 d.board.hash(),
                 d.link.name,
-                d.link.transport
+                d.link.transport,
+                d.host_loss_timeout
             );
         }
         for st in &self.steppers {
@@ -808,6 +838,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             board_file: file,
             choices,
             link,
+            host_loss_timeout: d.host_loss_timeout.unwrap_or_default(),
             origin,
         });
     }

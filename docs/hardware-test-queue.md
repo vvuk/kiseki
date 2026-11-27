@@ -44,13 +44,19 @@ it; no motor needs to be connected). On USB power alone `driver setup`
 fails with `NoReply` and enable/stream fail with "driver not configured"
 (test 28). So tests 13, 14, 22, 23-24 and every `stream`/`move` need VM.
 
-> **HAZARD: motors stay energised.** An enabled driver stays enabled until
-> `motor disable` (or a firmware reset, or a `Shutdown` fault): closing
-> `bullet-cli`, a host crash or a new USB session does **not** halt or
-> release it. End every test that enables a motor with
-> `$CLI --serial $DEV motor disable <motor>` (or `halt` + `motor disable`),
-> and keep a hand near the power switch. Idle-release policy: bean
-> blt-pqc3 (OPEN).
+> **HAZARD: motors stay energised for 5 s after the host goes quiet.**
+> Since protocol 9 the device releases every driver once it has heard
+> nothing from a host for its host-loss timeout (default 5 s at every
+> boot): after `bullet-cli` exits, an enabled motor is released about 5 s
+> later, and a USB unplug or port close stops motion at once and releases
+> 5 s later (tests 40-42 check this). Between two `bullet-cli` invocations
+> a motor therefore holds only if the next one starts within 5 s. A test
+> that needs it to hold longer runs `$CLI --serial $DEV host-timeout off`
+> first (RAM only; a reset restores 5 s), and then the old rule applies:
+> the motor stays energised until `motor disable`, a reset or a `Shutdown`
+> fault. End every test that enables a motor with
+> `$CLI --serial $DEV motor disable <motor>`, and keep a hand near the
+> power switch.
 
 ---
 
@@ -792,3 +798,67 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   reports `stays triggered` with the switch open, the level is inverted;
   change `trigger=` and repeat. There is no endstop query command yet, so
   this is the check. Record the right level in the example config.
+
+## 40. Host process killed with motors enabled: release after the timeout
+
+- [ ] **Closes:** blt-pqc3 (hardware check: release on host loss).
+- **Needs:** test 31 (X motor configured and moving), 12/24 V on, stopwatch
+  or phone video; defmt log optional.
+- **Do:**
+
+  ```sh
+  $CLI --serial $DEV host-timeout          # expect 5 s (boot default)
+  $CLI --serial $DEV driver setup 0 --current 0.6
+  $CLI --serial $DEV motor enable 0        # prints the 5 s release note
+  ```
+
+  Start the stopwatch when the command returns; push the carriage by hand
+  every second. Then with a machine session:
+  `$CLI --config printers/ender3-skr-mini.kdl machine "home x; sleep 30"`
+  and `kill -9` the `bullet-cli` process during the `sleep`.
+- **Expected:** the carriage holds torque for about 5 s after the CLI
+  exits, then can be pushed (release at 5 s +- 0.1 s; record the time).
+  During the `sleep 30` nothing releases (the clock service keeps the
+  device fed); after `kill -9` the motors release about 5 s later. On
+  reconnect `$CLI --serial $DEV clear-fault` reports `HostLost` (severity
+  `Shutdown`, detail 5000), and `motor enable 0` works without a new
+  `driver setup` (the configured flag survives).
+
+## 41. USB unplugged mid-move: motion stops at once, release after the timeout
+
+- [ ] **Closes:** blt-pqc3 (hardware check: disconnect stops motion).
+- **Needs:** test 40; carriage in the middle of X.
+- **Do:** `$CLI --serial $DEV move 0 32000 20` (10 turns in 20 s; reduce
+  if the axis is short) and pull the USB cable after about 2 s. Repeat
+  with Ctrl-C of the CLI instead of unplugging (the port closes, DTR
+  drops). Repeat once more and plug the cable back in within 2 s, then run
+  `$CLI --serial $DEV clear-fault` at once.
+- **Expected:** the carriage stops within one motion tick of the unplug
+  (no visible coast; on the logic analyser STEP stops within 1 ms of the
+  USB disconnect) and keeps holding; about 5 s after the last host message
+  it releases. With Ctrl-C: the same (DTR drop is a session change).
+  With the quick replug: it stops, still holds after reconnecting, and
+  `clear-fault` reports `HostLost` with severity `StopMotion`, detail 0;
+  the motor stays energised as long as a host keeps talking. Note: a board
+  powered from USB alone resets on unplug; the TMC2209s then have no logic
+  supply anyway; this test needs the 12/24 V supply powering the board.
+
+## 42. Host-loss timeout off and other values
+
+- [ ] **Closes:** blt-pqc3 (hardware check: setting).
+- **Do:**
+
+  ```sh
+  $CLI --serial $DEV host-timeout 0.5      # rejected (minimum 1 s)
+  $CLI --serial $DEV host-timeout 2        # 2 s
+  $CLI --serial $DEV motor enable 0        # releases ~2 s after exit
+  $CLI --serial $DEV host-timeout off
+  $CLI --serial $DEV motor enable 0        # stays energised
+  ```
+
+  Leave it for 10 minutes (more than one 537 s wrap of the device tick),
+  then `$CLI --serial $DEV motor disable 0`. Reset the board (or replug a
+  USB-powered one) and run `$CLI --serial $DEV host-timeout`.
+- **Expected:** 0.5 is refused with the allowed range; with 2 s the
+  release comes after about 2 s; with `off` the motor holds for the whole
+  10 minutes; after a reset the timeout is 5 s again.

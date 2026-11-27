@@ -103,13 +103,21 @@ fn on_line_state(coding: LineCoding, dtr: bool, rts: bool, touch: &mut TouchDete
     touch.update(coding.data_rate(), dtr)
 }
 
-/// Start a new host session: forget partial input and replies queued for
-/// the previous one (its sequence numbers could match the new session's).
+/// Start a new host session (USB configured, bus reset/unplug, DTR
+/// change): forget partial input and replies queued for the previous one
+/// (its sequence numbers could match the new session's) and stop the old
+/// session's motion.
 fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
     dec.reset();
     ch.clear();
     // A driver transaction of the old session must not answer the new one.
-    motion::with_device(|d| d.cancel_driver_job());
+    // The host of the old session is gone: stop its motion now (drivers
+    // stay enabled; fw-core's host-loss timer, run from the motion
+    // interrupt, releases them if no host speaks within the timeout).
+    motion::with_device(|d| {
+        d.cancel_driver_job();
+        d.host_link_lost();
+    });
 }
 
 /// Receive loop: feeds the shared device.

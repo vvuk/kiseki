@@ -416,6 +416,7 @@ pub struct SimHandle {
     stop: Arc<AtomicBool>,
     halt: Arc<AtomicBool>,
     mute: Arc<AtomicBool>,
+    disconnect: Arc<AtomicBool>,
     clock: SimClock,
     outputs: Arc<Mutex<SimOutputs>>,
     inputs: Inputs,
@@ -487,6 +488,12 @@ impl SimHandle {
         self.halt.store(true, Ordering::Relaxed);
     }
 
+    /// Test hook: the link reports a host disconnect (as a USB port close
+    /// or DTR drop would): `Device::host_link_lost`.
+    pub fn host_disconnect(&self) {
+        self.disconnect.store(true, Ordering::Relaxed);
+    }
+
     /// Test hook: freeze the device clock where it is (`true`) or let it
     /// run again (`false`; it jumps to real time). While frozen nothing is
     /// sampled but requests are still answered.
@@ -535,6 +542,7 @@ where
     let hooks = Hooks {
         halt: Arc::default(),
         mute: Arc::default(),
+        disconnect: Arc::default(),
         clock: SimClock::new(&cfg),
         inputs: new_inputs(cfg.resources.inputs),
         tmc: new_tmc(&cfg.resources),
@@ -545,6 +553,7 @@ where
 struct Hooks {
     halt: Arc<AtomicBool>,
     mute: Arc<AtomicBool>,
+    disconnect: Arc<AtomicBool>,
     clock: SimClock,
     inputs: Inputs,
     tmc: Arc<Mutex<SimTmcBus>>,
@@ -625,6 +634,9 @@ where
         if hooks.halt.swap(false, Ordering::Relaxed) {
             dev.halt();
         }
+        if hooks.disconnect.swap(false, Ordering::Relaxed) {
+            dev.host_link_lost();
+        }
         dev.poll(&mut out);
         // The driver bus runs outside `handle`, as on hardware.
         if let Some(job) = dev.take_driver_job() {
@@ -664,11 +676,13 @@ where
     let clock = SimClock::new(&cfg);
     let halt = Arc::new(AtomicBool::new(false));
     let mute = Arc::new(AtomicBool::new(false));
+    let disconnect = Arc::new(AtomicBool::new(false));
     let inputs = new_inputs(cfg.resources.inputs);
     let tmc = new_tmc(&cfg.resources);
     let hooks = Hooks {
         halt: halt.clone(),
         mute: mute.clone(),
+        disconnect: disconnect.clone(),
         clock: clock.clone(),
         inputs: inputs.clone(),
         tmc: tmc.clone(),
@@ -678,6 +692,7 @@ where
         stop,
         halt,
         mute,
+        disconnect,
         clock,
         outputs,
         inputs,

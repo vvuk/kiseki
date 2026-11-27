@@ -371,6 +371,7 @@ impl Streamer {
         let mut force_probe = false;
         let mut force_probe_err = false;
         let mut last_probe = Instant::now();
+        let mut last_alive = Instant::now();
         let start_ext = self.start_extended();
         // A stall is counted from the start instant.
         let mut last_advance = Instant::now() + timing.lead;
@@ -405,6 +406,12 @@ impl Streamer {
                     checks += 1;
                 }
                 continue;
+            }
+            if last_alive.elapsed() >= crate::HOST_ALIVE_INTERVAL {
+                // Keep the device's host-loss timer fed during long
+                // segments (no enqueue or probe may be due for seconds).
+                c.send_request::<GetClock>(&())?;
+                last_alive = Instant::now();
             }
             c.pump(if pending.is_some() {
                 Duration::from_micros(200)

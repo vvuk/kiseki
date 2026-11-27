@@ -156,6 +156,45 @@ Code: `crates/bullet-machine/src/{machine,homing,planner,kinematics}.rs`.
 * With the 64-sample window that is 6.4 s of history (lower-RTT half
   used).
 
+### Host liveness and the device host-loss timeout (PROPOSED, 2026-11-27)
+
+Every device releases its drivers after its host-loss timeout without a
+host message (protocol 9, [protocol.md](protocol.md) "Host-loss
+watchdog"; default 5 s, minimum 1 s). The printer config sets it per
+device (`host-loss-timeout`, [config.md](config.md)); `Machine::connect`
+sets it on each device right after identify and checks the reply. A
+healthy host must keep **every** device fed, also those an operation does
+not involve. Sources of traffic, and the gaps found and fixed:
+
+* Idle, `sleep`, G4 dwell, a blocked stdin read in the interactive CLI:
+  the background clock service (a clock request to every device every
+  100 ms; it runs whenever the machine lock is free). Nothing to fix.
+* Moves (`execute`): the wait loop runs the service pass for all devices.
+  Nothing to fix.
+* Driver setup (`Machine::configure`, holds the lock for the TMC setup of
+  every stepper): **gap**, a device waited for all other devices'
+  setups. Fixed: a service pass between steppers.
+* Triggered moves (homing; `bullet_host::trigger::run`, holds the lock for
+  the whole approach): **gap**, the wait loop only received, so with a
+  local trigger no device heard from the host for the whole move (a 3 s
+  homing approach tripped a 1 s timeout on both devices in the machine
+  test). Fixed: a fire-and-forget clock request to every device every
+  `HOST_ALIVE_INTERVAL` (250 ms) during the wait.
+* Streaming (`motion::Streamer`, also the raw CLI `move`/`stream`):
+  **gap**, during a long segment nothing may be due for seconds. Fixed:
+  the same 250 ms fire-and-forget clock request.
+* `Machine::connect` itself: devices connected later delay the earlier
+  ones only by their identify and clock sampling (well under 1 s).
+* Dropping the `Machine` (host exits) halts every device but leaves the
+  drivers enabled; the devices release them at their timeout.
+  `Machine::shutdown` releases at once.
+
+Tests: `crates/bullet-machine/tests/host_loss.rs` (1 s timeout on both
+devices of the CoreXY example: 3.5 s idle, 3.5 s dwell, a 4.5 s homing
+of X with the toolhead device uninvolved; no fault, nothing released),
+`crates/bullet-host/tests/host_loss.rs` (streamer over a 3 s segment with
+a 1 s timeout; device-side expiry, off, disconnect, reconnect).
+
 ### Moves (single move to rest, PROPOSED)
 
 * `move_to` plans a straight toolhead move from rest to rest

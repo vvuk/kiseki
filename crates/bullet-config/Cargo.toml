@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 bullet-kdl.workspace = true
 bullet-board.workspace = true
+bullet-proto.workspace = true
 
 [lints]
 workspace = true

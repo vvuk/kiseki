@@ -28,6 +28,22 @@
 //! refused with `NotConfigured`. Register writes and the configured flag
 //! are refused while the motor is enabled or moving. Motors without a
 //! register bus are not gated.
+//!
+//! Host-loss watchdog ([`HostTimeout`], `bullet/host/timeout`): every
+//! request or topic from the host with a known key restarts it. When it
+//! expires, the device halts (motion, pin schedule, stop groups) and
+//! releases every driver, latching a `HostLost` fault (severity
+//! `Shutdown`) if anything was moving or enabled. The device boots with
+//! [`HOST_TIMEOUT_DEFAULT_MS`]; `Off` disables it. Board code reports a
+//! link disconnect (USB port closed, DTR dropped) with
+//! [`Device::host_link_lost`]: motion stops at once (a `StopMotion`
+//! `HostLost` fault if any ran), drivers stay enabled until the timeout,
+//! so a quick reconnect does not drop an unbraked axis. The timer counts
+//! elapsed ticks in 64 bits inside [`Device::poll`], so any timeout up to
+//! [`HOST_TIMEOUT_MAX_MS`] works across tick wraps as long as `poll` runs
+//! at least once per 2^31 ticks (268 s at 8 MHz); it runs every motion
+//! tick. The driver-configured flags are not touched: they stay set until
+//! the device resets.
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
@@ -59,6 +75,8 @@ mod tests;
 mod tests_driver;
 #[cfg(test)]
 mod tests_groups;
+#[cfg(test)]
+mod tests_host;
 
 /// Maximum sensors handled by fw-core. PROVISIONAL.
 pub const MAX_SENSORS: usize = 2;
@@ -315,6 +333,19 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     topic_seq: u8,
     counters: Counters,
     driver_job: Option<PendingDriver>,
+    host: HostWatch,
+}
+
+/// Host-loss watchdog state.
+#[derive(Debug, Clone, Copy)]
+struct HostWatch {
+    timeout: HostTimeout,
+    /// Tick up to which `silent` is counted.
+    last: Tick,
+    /// Device ticks since the last host message (64-bit: never wraps).
+    silent: u64,
+    /// Already acted on this silence.
+    expired: bool,
 }
 
 impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> {
@@ -332,6 +363,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 "group slots must fit GroupList"
             );
         }
+        let boot = hal.now();
         Self {
             hal,
             cfg,
@@ -344,6 +376,92 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             topic_seq: 0,
             counters: Counters::default(),
             driver_job: None,
+            host: HostWatch {
+                timeout: HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS),
+                last: boot,
+                silent: 0,
+                expired: false,
+            },
+        }
+    }
+
+    /// Current host-loss timeout setting.
+    pub fn host_timeout(&self) -> HostTimeout {
+        self.host.timeout
+    }
+
+    /// Board code: the link to the host reported a disconnect or a session
+    /// change (USB port closed, DTR dropped, bus reset). Stops all motion at
+    /// once (latching a `StopMotion` `HostLost` fault, `detail` 0, if a
+    /// stream or pin schedule was running) and leaves the drivers enabled:
+    /// the host-loss timer keeps counting from the last host message and
+    /// releases them if no host speaks within the timeout.
+    pub fn host_link_lost(&mut self) {
+        let busy = self.motors.iter().any(|m| m.active || !m.queue.is_empty())
+            || self.pins.iter().any(Option::is_some);
+        self.halt();
+        if busy {
+            let tick = self.hal.now();
+            self.raise(Fault {
+                source: FaultSource::System,
+                code: FaultCode::HostLost,
+                severity: Severity::StopMotion,
+                tick,
+                detail: 0,
+            });
+        }
+    }
+
+    fn host_heard(&mut self) {
+        self.host.last = self.hal.now();
+        self.host.silent = 0;
+        self.host.expired = false;
+    }
+
+    fn set_host_timeout(&mut self, r: HostTimeoutReq) -> HostTimeoutResult {
+        match r {
+            Some(HostTimeout::Millis(ms))
+                if !(HOST_TIMEOUT_MIN_MS..=HOST_TIMEOUT_MAX_MS).contains(&ms) =>
+            {
+                return Err(HostTimeoutError::OutOfRange);
+            }
+            Some(t) => self.host.timeout = t,
+            None => {}
+        }
+        Ok(self.host.timeout)
+    }
+
+    /// Host-loss watchdog: count the ticks since the last call, act once
+    /// when the silence reaches the timeout.
+    fn run_host_watch(&mut self, now: Tick) {
+        let d = u64::from(tick_diff(now, self.host.last).max(0) as u32);
+        self.host.last = now;
+        self.host.silent = self.host.silent.saturating_add(d);
+        let HostTimeout::Millis(ms) = self.host.timeout else {
+            return;
+        };
+        if self.host.expired {
+            return;
+        }
+        let limit = u64::from(ms).saturating_mul(u64::from(self.cfg.tick_rate_hz)) / 1000;
+        if self.host.silent < limit {
+            return;
+        }
+        self.host.expired = true;
+        let busy = self
+            .motors
+            .iter()
+            .any(|m| m.enabled || m.active || !m.queue.is_empty())
+            || self.pins.iter().any(Option::is_some);
+        self.halt();
+        if busy {
+            self.raise(Fault {
+                source: FaultSource::System,
+                code: FaultCode::HostLost,
+                severity: Severity::Shutdown,
+                tick: now,
+                detail: ms,
+            });
         }
     }
 
@@ -418,6 +536,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             return;
         };
         let k = &hdr.key;
+        let mut known = true;
         if key_matches(k, Identify::REQ_KEY) {
             let info = DeviceInfo {
                 schema_hash: SCHEMA_HASH,
@@ -586,8 +705,21 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
+        } else if key_matches(k, HostTimeoutEp::REQ_KEY) {
+            match decode::<HostTimeoutReq>(body) {
+                Ok(r) => {
+                    let res = self.set_host_timeout(r);
+                    self.reply(out, &hdr, HostTimeoutEp::RESP_KEY, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
         } else {
+            known = false;
             self.wire_error(out, &hdr, WireError::UnknownKey);
+        }
+        if known {
+            // Any message from the host with a known key: it is alive.
+            self.host_heard();
         }
         // Faults and group reports raised while handling go out right away.
         self.flush_faults(out);
@@ -1353,6 +1485,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.run_pins(now);
         self.run_motion(now);
         self.run_groups(now);
+        self.run_host_watch(now);
         self.run_sensors(now, out);
         // Group reports first: a Triggered is the most urgent message.
         self.flush_group_reports(out);

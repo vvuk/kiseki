@@ -384,3 +384,32 @@ fn errors_have_locations_and_suggestions() {
     assert!(e[0].location.is_some());
     assert!(has(&e, "KDL v2 syntax"));
 }
+
+#[test]
+fn host_loss_timeout() {
+    let c = load("hlt-default", &[("p.kdl", MIN)]).unwrap();
+    assert_eq!(
+        c.devices[0].host_loss_timeout,
+        HostLossTimeout::Millis(5_000)
+    );
+    let with = |v: &str| {
+        MIN.replace(
+            "    jumper \"X-DIAG\" off\n",
+            &format!("    jumper \"X-DIAG\" off\n    host-loss-timeout {v}\n"),
+        )
+    };
+    let c = load("hlt-secs", &[("p.kdl", &with("2.5"))]).unwrap();
+    assert_eq!(
+        c.devices[0].host_loss_timeout,
+        HostLossTimeout::Millis(2_500)
+    );
+    let c = load("hlt-off", &[("p.kdl", &with("\"off\""))]).unwrap();
+    assert_eq!(c.devices[0].host_loss_timeout, HostLossTimeout::Off);
+    assert!(c.summary().contains("host-loss timeout off"));
+    let e = errors("hlt-small", &[("p.kdl", &with("0.5"))]);
+    assert!(has(&e, "outside 1 s to 86400 s"));
+    let e = errors("hlt-big", &[("p.kdl", &with("100000"))]);
+    assert!(has(&e, "outside 1 s to 86400 s"));
+    let e = errors("hlt-word", &[("p.kdl", &with("\"never\""))]);
+    assert!(has(&e, "expected seconds or \"off\""));
+}

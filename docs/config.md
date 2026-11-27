@@ -27,6 +27,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     jumper "X-DIAG" off
     bootloader "katapult" offset=0x2000        // optional overrides
     flash-kib 512
+    host-loss-timeout 5                // seconds (1 to 86400) or "off"; default 5
 }
 kinematics "corexy" { max-velocity 300; max-accel 3000; }
 stepper "x" motor="main:X" {
@@ -77,6 +78,15 @@ Rules (all PROPOSED unless noted):
   `/dev/serial/by-id/` path contains the serial number.
 * CAN `node-id=N` (0..=63): host sends on `0x100 + 2N`, device on
   `0x101 + 2N` (N = 0 is today's default pair; no CAN firmware yet).
+* `host-loss-timeout` (per device, PROPOSED 2026-11-27): after this many
+  seconds without a message from the host the device stops motion and
+  releases every driver (user decision: release on host loss, configurable,
+  can be off, default on). `"off"` = never release (an unbraked Z keeps
+  holding when the host dies, but so does everything else). 1 s minimum
+  (ordinary traffic gaps), 24 h maximum. Applied and verified at machine
+  bring-up; the device boots with 5 s whatever the config says, so the
+  setting is in force only while a host has set it since the last reset.
+  Per motor (hold Z, release X/Y): not yet, bean blt-vpu7.
 * Board files are looked up as `<id>.board.kdl` in the config's
   directory, its `boards/` subdirectory, then `--boards DIR` (the CLI adds
   `./boards`).

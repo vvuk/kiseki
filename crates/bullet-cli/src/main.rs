@@ -15,6 +15,13 @@
 //!                            seconds (trapezoid); with --poll-driver, read
 //!                            driver M's status back to back during the move
 //!   motor enable|disable <motor>   energise / release a motor's driver
+//!                            (the device releases every driver once it hears
+//!                            nothing from a host for its host-loss timeout,
+//!                            default 5 s: after the CLI exits, unless
+//!                            `host-timeout off` was set first)
+//!   host-timeout [off|<seconds>]   query or set the device's host-loss
+//!                            timeout (1 s to 86400 s, or off = never release;
+//!                            RAM only, a device reset restores 5 s)
 //!   driver info <motor>      driver kind and bus address
 //!   driver read <motor> <reg>        read a register (name or number)
 //!   driver write <motor> <reg> <val> write a register, checked by IFCNT
@@ -156,6 +163,43 @@ where
             };
             let motor: u8 = arg(cmd, 2, "motor enable|disable <motor>")?;
             println!("{:?}", c.enable_motor(motor, on)?);
+            if on {
+                match c.host_timeout(None)? {
+                    HostTimeout::Millis(ms) => println!(
+                        "note: the device releases every driver {} s after the last host message (host-loss timeout); \
+                         run `bullet-cli host-timeout off` first to keep the motor energised after this command exits",
+                        f64::from(ms) / 1000.0
+                    ),
+                    HostTimeout::Off => println!(
+                        "note: host-loss timeout is off: the motor stays energised until released or the device resets"
+                    ),
+                }
+            }
+        }
+        Some("host-timeout") => {
+            let set = match cmd.get(1).map(String::as_str) {
+                None => None,
+                Some("off") => Some(HostTimeout::Off),
+                Some(v) => {
+                    let secs: f64 = v
+                        .parse()
+                        .ok()
+                        .filter(|s: &f64| s.is_finite() && *s >= 0.0)
+                        .ok_or("usage: host-timeout [off|<seconds>]")?;
+                    Some(HostTimeout::Millis(
+                        (secs * 1000.0).round().min(f64::from(u32::MAX)) as u32,
+                    ))
+                }
+            };
+            match c.host_timeout(set)? {
+                HostTimeout::Off => {
+                    println!("host-loss timeout: off (drivers are never released on host loss)")
+                }
+                HostTimeout::Millis(ms) => println!(
+                    "host-loss timeout: {} s (motion stops and every driver is released after that long without a host message)",
+                    f64::from(ms) / 1000.0
+                ),
+            }
         }
         Some("driver") => driver_cmd(c, cmd)?,
         Some("halt") => println!("{:?}", c.halt()?),
