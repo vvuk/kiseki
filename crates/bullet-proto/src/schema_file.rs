@@ -83,6 +83,9 @@ impl SchemaFile {
                 ep::<TriggerArmEp>(),
                 ep::<GroupDisarmEp>(),
                 ep::<GroupListEp>(),
+                ep::<MotorEnableEp>(),
+                ep::<DriverInfoEp>(),
+                ep::<DriverRegEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),

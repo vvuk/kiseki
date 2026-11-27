@@ -7,9 +7,12 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod tmc;
+pub use tmc::{SimTmc2209, SimTmcBus, TmcFault};
+
 use bullet_fw_core::{Clock, Config, Device, Outbox, OutboxFull, Pins, Sensors, StepOutput};
 use bullet_link::BlockingLink;
-use bullet_proto::{LinkKind, Tick};
+use bullet_proto::{DriverInfo, DriverKind, LinkKind, Tick};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -103,6 +106,8 @@ pub struct SimOutputs {
     pub steps: [i64; SIM_MOTORS],
     /// Pin toggles: (pin, tick).
     pub toggles: Vec<(u8, Tick)>,
+    /// Driver enable state per motor (`bullet/motor/enable`).
+    pub enabled: [bool; SIM_MOTORS],
 }
 
 /// What drives a simulated digital input.
@@ -161,6 +166,7 @@ pub struct SimHal {
     outputs: Arc<Mutex<SimOutputs>>,
     inputs: Inputs,
     sensor_phase: u16,
+    tmc: Arc<Mutex<SimTmcBus>>,
 }
 
 impl Clock for SimHal {
@@ -222,6 +228,25 @@ impl StepOutput for SimHal {
             *s += i64::from(steps);
         }
     }
+    fn set_enabled(&mut self, motor: u8, on: bool) {
+        if let Ok(mut o) = self.outputs.lock()
+            && let Some(e) = o.enabled.get_mut(usize::from(motor))
+        {
+            *e = on;
+        }
+        if let Ok(mut t) = self.tmc.lock()
+            && let Some(c) = t.chips.get_mut(usize::from(motor))
+        {
+            c.enabled = on;
+        }
+    }
+    /// Every simulated motor has a TMC2209 at address = motor index.
+    fn driver(&self, motor: u8) -> Option<DriverInfo> {
+        (usize::from(motor) < SIM_MOTORS).then_some(DriverInfo {
+            kind: DriverKind::Tmc2209,
+            address: motor,
+        })
+    }
 }
 impl Sensors for SimHal {
     fn sensor_count(&self) -> u8 {
@@ -270,6 +295,7 @@ pub struct SimHandle {
     clock: SimClock,
     outputs: Arc<Mutex<SimOutputs>>,
     inputs: Inputs,
+    tmc: Arc<Mutex<SimTmcBus>>,
     join: Option<JoinHandle<Result<(), SimError>>>,
 }
 
@@ -317,6 +343,11 @@ impl SimHandle {
             .lock()
             .ok()
             .and_then(|i| i.get(input).and_then(|i| i.truth))
+    }
+
+    /// The simulated TMC2209 bus (inspect registers, inject faults).
+    pub fn tmc(&self) -> Arc<Mutex<SimTmcBus>> {
+        self.tmc.clone()
     }
 
     /// Test hook: the device vanishes from the link (`true`): everything it
@@ -382,6 +413,7 @@ where
         mute: Arc::default(),
         clock: SimClock::new(&cfg),
         inputs: new_inputs(),
+        tmc: new_tmc(),
     };
     run_with(link, cfg, outputs, stop, hooks)
 }
@@ -391,6 +423,11 @@ struct Hooks {
     mute: Arc<AtomicBool>,
     clock: SimClock,
     inputs: Inputs,
+    tmc: Arc<Mutex<SimTmcBus>>,
+}
+
+fn new_tmc() -> Arc<Mutex<SimTmcBus>> {
+    Arc::new(Mutex::new(SimTmcBus::new(SIM_MOTORS)))
 }
 
 fn run_with<L: BlockingLink>(
@@ -408,6 +445,7 @@ where
         outputs,
         inputs: hooks.inputs,
         sensor_phase: 0,
+        tmc: hooks.tmc.clone(),
     };
     let mut dev: SimDevice = Device::new(
         hal,
@@ -435,6 +473,14 @@ where
             dev.halt();
         }
         dev.poll(&mut out);
+        // The driver bus runs outside `handle`, as on hardware.
+        if let Some(job) = dev.take_driver_job() {
+            let r = match hooks.tmc.lock() {
+                Ok(mut b) => b.transact(job.driver.address, job.op()),
+                Err(_) => Err(bullet_proto::DriverError::Bus),
+            };
+            dev.finish_driver_job(r, &mut out);
+        }
         if muted {
             out.0.clear();
         }
@@ -459,11 +505,13 @@ where
     let halt = Arc::new(AtomicBool::new(false));
     let mute = Arc::new(AtomicBool::new(false));
     let inputs = new_inputs();
+    let tmc = new_tmc();
     let hooks = Hooks {
         halt: halt.clone(),
         mute: mute.clone(),
         clock: clock.clone(),
         inputs: inputs.clone(),
+        tmc: tmc.clone(),
     };
     let join = std::thread::spawn(move || run_with(link, cfg, o2, &s2, hooks));
     SimHandle {
@@ -473,6 +521,7 @@ where
         clock,
         outputs,
         inputs,
+        tmc,
         join: Some(join),
     }
 }

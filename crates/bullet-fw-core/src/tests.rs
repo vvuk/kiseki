@@ -97,8 +97,9 @@ impl Out {
 
 type Dev = Device<Mock, 2, 4, 4>;
 
+/// A device with every motor enabled (streams need an enabled driver).
 fn dev() -> Dev {
-    Device::new(
+    let mut d: Dev = Device::new(
         Mock::default(),
         Config {
             board_hash: 0,
@@ -108,7 +109,15 @@ fn dev() -> Dev {
             max_segment_order: 3,
             max_message: BUF as u16,
         },
-    )
+    );
+    for motor in 0..2 {
+        d.motor_enable(MotorEnable {
+            motor,
+            enable: true,
+        })
+        .unwrap();
+    }
+    d
 }
 
 fn req<T: Serialize>(d: &mut Dev, out: &mut Out, key: Key, body: &T) {

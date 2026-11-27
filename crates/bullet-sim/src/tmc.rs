@@ -1,0 +1,311 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Simulated TMC2209 drivers on one single-wire UART bus.
+//!
+//! A register file per chip with the reset defaults and access rules of the
+//! TMC2209 datasheet Rev. 1.08 chapter 5 (pp. 22-37), driven by the real
+//! datagram codec (`bullet_fw_core::tmc_uart`), so the host's register code
+//! is exercised end to end. It models what host code can observe over the
+//! bus; it does not model the motor.
+//!
+//! Modelled: write-only registers read back 0 (the datasheet does not say
+//! what such a read returns; host code must not rely on it), `IFCNT` counts
+//! accepted writes (wraps at 256), `GSTAT` is write-1-to-clear with `reset`
+//! set after power-up, `IOIN` reports VERSION 0x21 and ENN, `DRV_STATUS`
+//! reports standstill and `CS_ACTUAL` (IRUN when enabled, 0 when not).
+//! Faults are injected per chip ([`TmcFault`]).
+
+use bullet_fw_core::tmc_uart::{self, Request};
+use bullet_proto::DriverError;
+
+/// Register addresses (datasheet section 5, p. 22 onwards).
+pub mod reg {
+    /// GCONF.
+    pub const GCONF: u8 = 0x00;
+    /// GSTAT.
+    pub const GSTAT: u8 = 0x01;
+    /// IFCNT.
+    pub const IFCNT: u8 = 0x02;
+    /// SLAVECONF.
+    pub const SLAVECONF: u8 = 0x03;
+    /// IOIN.
+    pub const IOIN: u8 = 0x06;
+    /// IHOLD_IRUN.
+    pub const IHOLD_IRUN: u8 = 0x10;
+    /// TPOWERDOWN.
+    pub const TPOWERDOWN: u8 = 0x11;
+    /// TPWMTHRS.
+    pub const TPWMTHRS: u8 = 0x13;
+    /// CHOPCONF.
+    pub const CHOPCONF: u8 = 0x6C;
+    /// DRV_STATUS.
+    pub const DRV_STATUS: u8 = 0x6F;
+    /// PWMCONF.
+    pub const PWMCONF: u8 = 0x70;
+}
+
+/// Injectable bus faults of one simulated chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TmcFault {
+    /// Behaves.
+    #[default]
+    None,
+    /// No motor supply: the chip's logic is off (it runs from the internal
+    /// regulator fed by VS, datasheet p. 10), so it never answers or counts.
+    Unpowered,
+    /// Accepts writes but never sends a read reply.
+    NoReply,
+    /// Read replies carry a wrong CRC.
+    BadCrc,
+    /// Read replies carry a wrong master address byte (valid CRC).
+    WrongAddress,
+    /// The bytes read back by the master differ from those sent
+    /// (collision) on every transaction to this chip.
+    BadEcho,
+    /// Write datagrams are lost on the wire (the chip neither applies nor
+    /// counts them); reads work. What `IFCNT` checking is for.
+    DropWrites,
+}
+
+/// One simulated chip.
+#[derive(Debug, Clone)]
+pub struct SimTmc2209 {
+    /// Bus address (MS1/MS2).
+    pub address: u8,
+    /// Injected fault.
+    pub fault: TmcFault,
+    /// ENN driven active (from the device's enable).
+    pub enabled: bool,
+    regs: [u32; 128],
+    ifcnt: u8,
+    /// Every accepted write, in order (register, value).
+    pub writes: Vec<(u8, u32)>,
+}
+
+/// Is `reg` readable? (R, RW and R+WC registers in the register map.)
+fn readable(r: u8) -> bool {
+    matches!(
+        r,
+        0x00..=0x02 | 0x05..=0x07 | 0x12 | 0x41 | 0x6A..=0x6C | 0x6F..=0x72
+    )
+}
+
+impl SimTmc2209 {
+    /// A chip at `address`, just powered up.
+    pub fn new(address: u8) -> Self {
+        let mut regs = [0u32; 128];
+        // GCONF: I_scale_analog = 1, multistep_filt = 1 (p. 23); OTP bits 0.
+        regs[usize::from(reg::GCONF)] = 0x0000_0101;
+        // GSTAT.reset after power-up (p. 24).
+        regs[usize::from(reg::GSTAT)] = 0x1;
+        // IHOLD_IRUN: IRUN 31, IHOLD 16 / IHOLDDELAY 1 (OTP 0, p. 26/28).
+        regs[usize::from(reg::IHOLD_IRUN)] = (1 << 16) | (31 << 8) | 16;
+        regs[usize::from(reg::TPOWERDOWN)] = 20;
+        regs[usize::from(reg::CHOPCONF)] = 0x1000_0053;
+        regs[usize::from(reg::PWMCONF)] = 0xC10D_0024;
+        Self {
+            address,
+            fault: TmcFault::None,
+            enabled: false,
+            regs,
+            ifcnt: 0,
+            writes: Vec::new(),
+        }
+    }
+
+    /// Raw register content (whatever was last written, or the default).
+    pub fn raw(&self, r: u8) -> u32 {
+        self.regs.get(usize::from(r)).copied().unwrap_or(0)
+    }
+
+    /// IFCNT.
+    pub fn ifcnt(&self) -> u8 {
+        self.ifcnt
+    }
+
+    /// Power cycle: registers back to defaults (as after VM returns).
+    pub fn power_cycle(&mut self) {
+        let keep = (self.address, self.fault, self.enabled);
+        *self = Self::new(keep.0);
+        self.fault = keep.1;
+        self.enabled = keep.2;
+    }
+
+    fn read(&self, r: u8) -> u32 {
+        if !readable(r) {
+            return 0;
+        }
+        match r {
+            reg::IFCNT => u32::from(self.ifcnt),
+            // VERSION 0x21 (p. 25), ENN (bit 0: 1 = disabled), others 0.
+            reg::IOIN => (0x21 << 24) | u32::from(!self.enabled),
+            reg::DRV_STATUS => {
+                let irun = (self.raw(reg::IHOLD_IRUN) >> 8) & 0x1F;
+                let cs = if self.enabled { irun } else { 0 };
+                let stealth = self.raw(reg::GCONF) & (1 << 2) == 0;
+                (1 << 31) | (u32::from(stealth) << 30) | (cs << 16)
+            }
+            _ => self.raw(r),
+        }
+    }
+
+    fn write(&mut self, r: u8, v: u32) {
+        self.ifcnt = self.ifcnt.wrapping_add(1);
+        self.writes.push((r, v));
+        match r {
+            reg::GSTAT => {
+                let g = self.raw(reg::GSTAT) & !(v & 0x7);
+                self.regs[usize::from(reg::GSTAT)] = g;
+            }
+            reg::IFCNT | reg::IOIN | reg::DRV_STATUS => {}
+            _ => {
+                if let Some(x) = self.regs.get_mut(usize::from(r)) {
+                    *x = v;
+                }
+            }
+        }
+    }
+
+    /// Handle one master datagram seen on the bus; the read reply, if this
+    /// chip sends one.
+    fn on_datagram(&mut self, bytes: &[u8]) -> Option<[u8; tmc_uart::REPLY_LEN]> {
+        if self.fault == TmcFault::Unpowered {
+            return None;
+        }
+        match tmc_uart::parse_request(bytes)? {
+            Request::Write {
+                address,
+                reg,
+                value,
+            } if address == self.address => {
+                if self.fault != TmcFault::DropWrites {
+                    self.write(reg, value);
+                }
+                None
+            }
+            Request::Read { address, reg } if address == self.address => {
+                let mut r = tmc_uart::build_reply(reg, self.read(reg));
+                match self.fault {
+                    TmcFault::NoReply => return None,
+                    TmcFault::BadCrc => r[7] ^= 0x01,
+                    TmcFault::WrongAddress => {
+                        r[1] = self.address;
+                        r[7] = tmc_uart::crc8(&r[..7]);
+                    }
+                    _ => {}
+                }
+                Some(r)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// All simulated chips on the bus.
+#[derive(Debug, Clone)]
+pub struct SimTmcBus {
+    /// Chips; chip `i` drives motor `i` at address `i`.
+    pub chips: Vec<SimTmc2209>,
+    /// Transactions run.
+    pub transactions: u64,
+}
+
+impl SimTmcBus {
+    /// `n` chips at addresses 0..n.
+    pub fn new(n: usize) -> Self {
+        Self {
+            chips: (0..n).map(|i| SimTmc2209::new(i as u8)).collect(),
+            transactions: 0,
+        }
+    }
+
+    /// Run one master transaction, as the firmware does: send the datagram,
+    /// compare the echo, collect the reply for a read, validate it.
+    pub fn transact(&mut self, address: u8, op: tmc_uart::Op) -> Result<u32, DriverError> {
+        self.transactions += 1;
+        let d = tmc_uart::build(address, op)?;
+        let bad_echo = self
+            .chips
+            .iter()
+            .any(|c| c.address == address && c.fault == TmcFault::BadEcho);
+        let mut echo = d.bytes().to_vec();
+        if bad_echo && let Some(b) = echo.first_mut() {
+            *b ^= 0xFF;
+        }
+        tmc_uart::check_echo(d.bytes(), &echo)?;
+        // Every chip sees the datagram; at most the addressed one answers.
+        let mut reply = None;
+        for c in &mut self.chips {
+            if let Some(r) = c.on_datagram(d.bytes()) {
+                reply = Some(r);
+            }
+        }
+        match op {
+            tmc_uart::Op::Write { value, .. } => Ok(value),
+            tmc_uart::Op::Read { reg } => match reply {
+                Some(r) => tmc_uart::parse_reply(reg, &r),
+                None => Err(DriverError::NoReply),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tmc_uart::Op;
+
+    #[test]
+    fn defaults_ifcnt_and_faults() {
+        let mut b = SimTmcBus::new(2);
+        assert_eq!(b.transact(1, Op::Read { reg: reg::IOIN }), Ok(0x2100_0001));
+        assert_eq!(
+            b.transact(0, Op::Read { reg: reg::CHOPCONF }),
+            Ok(0x1000_0053)
+        );
+        assert_eq!(b.transact(0, Op::Read { reg: reg::GSTAT }), Ok(1));
+        b.transact(
+            0,
+            Op::Write {
+                reg: reg::GSTAT,
+                value: 7,
+            },
+        )
+        .unwrap();
+        assert_eq!(b.transact(0, Op::Read { reg: reg::GSTAT }), Ok(0));
+        assert_eq!(b.transact(0, Op::Read { reg: reg::IFCNT }), Ok(1));
+        assert_eq!(b.transact(1, Op::Read { reg: reg::IFCNT }), Ok(0));
+        // Write-only reads 0.
+        assert_eq!(
+            b.transact(
+                0,
+                Op::Read {
+                    reg: reg::IHOLD_IRUN
+                }
+            ),
+            Ok(0)
+        );
+        // Nobody at address 3.
+        assert_eq!(
+            b.transact(3, Op::Read { reg: 0 }),
+            Err(DriverError::NoReply)
+        );
+        for (f, e) in [
+            (TmcFault::Unpowered, DriverError::NoReply),
+            (TmcFault::NoReply, DriverError::NoReply),
+            (TmcFault::BadCrc, DriverError::BadCrc),
+            (TmcFault::WrongAddress, DriverError::BadReply),
+            (TmcFault::BadEcho, DriverError::BadEcho),
+        ] {
+            b.chips[1].fault = f;
+            assert_eq!(b.transact(1, Op::Read { reg: reg::IOIN }), Err(e), "{f:?}");
+        }
+        // Unpowered chips do not count writes.
+        b.chips[1].fault = TmcFault::Unpowered;
+        b.transact(1, Op::Write { reg: 0, value: 0 }).unwrap();
+        b.chips[1].fault = TmcFault::None;
+        assert_eq!(b.transact(1, Op::Read { reg: reg::IFCNT }), Ok(0));
+    }
+}

@@ -54,8 +54,20 @@ fn setup_cfg(
     let inj = h.injector();
     let dev_inj = d.injector();
     let sim = spawn(CanLink::new(d, DEV_TX, HOST_TX), cfg);
-    let c = Client::new(CanLink::new(h, HOST_TX, DEV_TX));
+    let mut c = Client::new(CanLink::new(h, HOST_TX, DEV_TX));
+    enable_all(&mut c);
     (c, sim, inj, dev_inj)
+}
+
+/// Streams need enabled drivers: energise every motor.
+fn enable_all<L: bullet_link::BlockingLink>(c: &mut Client<L>)
+where
+    L::Error: std::fmt::Debug,
+{
+    let caps = c.identify().unwrap().caps;
+    for m in 0..caps.motors {
+        assert!(c.enable_motor(m, true).unwrap().enabled);
+    }
 }
 
 fn sync_clock(c: &mut Client<CanLink<MemCan>>, caps: &Capabilities, n: usize) -> ClockModel {
@@ -214,6 +226,7 @@ fn wire_size_realistic() {
             last_completed_seq: Some(200),
             position: pos,
             moving: true,
+            enabled: true,
         });
         let now = enc_len(Position::RESP_KEY, &r);
         let whole = (pos >> bullet_motion_eval::FRAC_BITS) as i64;

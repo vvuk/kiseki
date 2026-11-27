@@ -1,10 +1,11 @@
 ---
 # blt-p0ew
 title: Motor enable as a protocol concept
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-11-26T19:09:17Z
-updated_at: 2026-11-26T19:09:17Z
+updated_at: 2026-11-26T23:54:59Z
 parent: blt-ekw6
 ---
 

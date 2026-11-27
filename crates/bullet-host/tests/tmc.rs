@@ -1,0 +1,165 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! TMC2209 configuration and motor enable against the simulator's driver
+//! bus (register file behind the real datagram codec).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use bullet_host::tmc2209::{self, Chopper, MotorBus, Settings, reg};
+use bullet_host::{Client, HostError};
+use bullet_link::mem::{MemLink, link_pair};
+use bullet_proto::*;
+use bullet_sim::{SimHandle, SimTmcBus, TmcFault, spawn};
+use std::sync::{Arc, Mutex};
+
+fn setup() -> (Client<MemLink>, SimHandle, Arc<Mutex<SimTmcBus>>) {
+    let (h, d) = link_pair(255);
+    let sim = spawn(d, bullet_sim::SimConfig::default());
+    let tmc = sim.tmc();
+    let mut c = Client::new(h);
+    c.identify().unwrap();
+    (c, sim, tmc)
+}
+
+fn fault(t: &Arc<Mutex<SimTmcBus>>, motor: usize, f: TmcFault) {
+    t.lock().unwrap().chips[motor].fault = f;
+}
+
+#[test]
+fn info_and_raw_registers() {
+    let (mut c, _sim, tmc) = setup();
+    assert_eq!(
+        c.driver_info(1).unwrap(),
+        Some(DriverInfo {
+            kind: DriverKind::Tmc2209,
+            address: 1
+        })
+    );
+    assert!(matches!(
+        c.driver_info(9),
+        Err(HostError::Driver(DriverError::NoSuchMotor))
+    ));
+    // IOIN: VERSION 0x21, ENN high (disabled).
+    assert_eq!(c.read_driver_reg(0, reg::IOIN).unwrap(), 0x2100_0001);
+    assert_eq!(c.read_driver_reg(0, reg::IFCNT).unwrap(), 0);
+    let n = tmc2209::write_checked(&mut MotorBus::new(&mut c, 0).unwrap(), reg::GCONF, 0x1C0);
+    assert_eq!(n.unwrap(), 1);
+    assert_eq!(c.read_driver_reg(0, reg::GCONF).unwrap(), 0x1C0);
+    assert_eq!(tmc.lock().unwrap().chips[0].raw(reg::GCONF), 0x1C0);
+    // Other chips on the bus did not count it.
+    assert_eq!(c.read_driver_reg(1, reg::IFCNT).unwrap(), 0);
+    assert!(matches!(
+        c.read_driver_reg(0, 0x80),
+        Err(HostError::Driver(DriverError::BadRegister))
+    ));
+}
+
+#[test]
+fn apply_configures_and_verifies() {
+    let (mut c, _sim, tmc) = setup();
+    let s = Settings::new(0.11, 0.8);
+    let a = tmc2209::apply(&mut MotorBus::new(&mut c, 2).unwrap(), &s).unwrap();
+    assert!(a.was_reset, "fresh chip reports GSTAT.reset");
+    assert_eq!(a.ifcnt, 6, "SLAVECONF + 5 writes");
+    let t = tmc.lock().unwrap();
+    let chip = &t.chips[2];
+    assert_eq!(chip.raw(reg::SLAVECONF), 0x200);
+    assert_eq!(chip.raw(reg::GCONF), 0x1C0);
+    assert_eq!(chip.raw(reg::CHOPCONF), 0x1403_0045);
+    assert_eq!(chip.raw(reg::IHOLD_IRUN), 0x0008_190C);
+    assert_eq!(chip.raw(reg::GSTAT), 0);
+    assert!((a.registers.run_current - 0.7955).abs() < 1e-3);
+    drop(t);
+    // Applying again: no reset reported now, SpreadCycle.
+    let mut s2 = s;
+    s2.chopper = Chopper::SpreadCycle;
+    let a = tmc2209::apply(&mut MotorBus::new(&mut c, 2).unwrap(), &s2).unwrap();
+    assert!(!a.was_reset);
+    assert!(!a.status.stealth());
+    // Status after enable: CS_ACTUAL follows IRUN in the simulation.
+    c.enable_motor(2, true).unwrap();
+    let st = tmc2209::status(&mut MotorBus::new(&mut c, 2).unwrap()).unwrap();
+    assert_eq!(st.cs_actual(), 25);
+    st.check().unwrap();
+}
+
+#[test]
+fn apply_reports_bus_faults() {
+    let (mut c, _sim, tmc) = setup();
+    let s = Settings::new(0.11, 0.8);
+    for (f, want) in [
+        (TmcFault::Unpowered, DriverError::NoReply),
+        (TmcFault::NoReply, DriverError::NoReply),
+        (TmcFault::BadCrc, DriverError::BadCrc),
+        (TmcFault::WrongAddress, DriverError::BadReply),
+        (TmcFault::BadEcho, DriverError::BadEcho),
+    ] {
+        fault(&tmc, 0, f);
+        match tmc2209::apply(&mut MotorBus::new(&mut c, 0).unwrap(), &s) {
+            Err(HostError::Driver(e)) => assert_eq!(e, want, "{f:?}"),
+            other => panic!("{f:?}: {other:?}"),
+        }
+    }
+    // Lost writes are caught by IFCNT.
+    fault(&tmc, 0, TmcFault::DropWrites);
+    match tmc2209::apply(&mut MotorBus::new(&mut c, 0).unwrap(), &s) {
+        Err(HostError::DriverCheck(m)) => assert!(m.contains("IFCNT"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    fault(&tmc, 0, TmcFault::None);
+    tmc2209::apply(&mut MotorBus::new(&mut c, 0).unwrap(), &s).unwrap();
+    // The other chips were never disturbed.
+    assert_eq!(tmc.lock().unwrap().chips[1].ifcnt(), 0);
+}
+
+#[test]
+fn power_cycle_is_seen_as_reset() {
+    let (mut c, _sim, tmc) = setup();
+    let s = Settings::new(0.11, 0.5);
+    tmc2209::apply(&mut MotorBus::new(&mut c, 0).unwrap(), &s).unwrap();
+    tmc.lock().unwrap().chips[0].power_cycle();
+    let a = tmc2209::apply(&mut MotorBus::new(&mut c, 0).unwrap(), &s).unwrap();
+    assert!(a.was_reset);
+}
+
+#[test]
+fn enable_gates_streams() {
+    let (mut c, sim, tmc) = setup();
+    let start = |c: &mut Client<MemLink>| {
+        let now = c.request::<GetClock>(&()).unwrap().tick;
+        c.request::<StartStream>(&StreamStart {
+            motor: 0,
+            seq: 0,
+            start: now.wrapping_add(1_000_000),
+            end: true,
+            segment: WireSegment {
+                duration: 10,
+                d1: 0,
+                d2: 0,
+                d3: 0,
+            },
+        })
+        .unwrap()
+    };
+    assert_eq!(start(&mut c), Err(EnqueueError::MotorDisabled));
+    let ack = c.enable_motor(0, true).unwrap();
+    assert!(ack.enabled);
+    assert!(sim.outputs().enabled[0]);
+    assert!(tmc.lock().unwrap().chips[0].enabled);
+    assert_eq!(c.read_driver_reg(0, reg::IOIN).unwrap() & 1, 0, "ENN low");
+    let p = c
+        .request::<Position>(&GetPosition { motor: 0 })
+        .unwrap()
+        .unwrap();
+    assert!(p.enabled);
+    assert!(start(&mut c).is_ok());
+    assert!(matches!(
+        c.enable_motor(0, false),
+        Err(HostError::Enable(EnableError::Busy))
+    ));
+    c.halt().unwrap();
+    assert!(sim.outputs().enabled[0], "halt keeps the driver energised");
+    assert!(!c.enable_motor(0, false).unwrap().enabled);
+    assert!(!sim.outputs().enabled[0]);
+}

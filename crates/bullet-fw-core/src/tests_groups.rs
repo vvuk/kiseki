@@ -97,6 +97,13 @@ fn dev() -> Dev {
         },
     );
     d.hal_mut().now = 1000;
+    for motor in 0..3 {
+        d.motor_enable(MotorEnable {
+            motor,
+            enable: true,
+        })
+        .unwrap();
+    }
     d
 }
 

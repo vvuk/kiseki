@@ -1,0 +1,393 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Motor enable and the driver register bus.
+extern crate std;
+use super::*;
+use std::vec::Vec;
+
+const BUF: usize = 255;
+
+#[derive(Default, Debug)]
+struct Mock {
+    now: Tick,
+    /// (motor, on) for every `set_enabled` call.
+    enables: Vec<(u8, bool)>,
+}
+
+impl Clock for Mock {
+    fn now(&self) -> Tick {
+        self.now
+    }
+}
+impl Pins for Mock {
+    fn pin_count(&self) -> u8 {
+        0
+    }
+    fn toggle(&mut self, _pin: u8) {}
+}
+impl StepOutput for Mock {
+    fn step(&mut self, _motor: u8, _steps: i32) {}
+    fn set_enabled(&mut self, motor: u8, on: bool) {
+        self.enables.push((motor, on));
+    }
+    fn driver(&self, motor: u8) -> Option<DriverInfo> {
+        // Motor 0 has a TMC2209 at address 2; motor 1 is plain STEP/DIR.
+        (motor == 0).then_some(DriverInfo {
+            kind: DriverKind::Tmc2209,
+            address: 2,
+        })
+    }
+}
+impl Sensors for Mock {
+    fn sensor_count(&self) -> u8 {
+        0
+    }
+    fn read(&mut self, _s: u8) -> u16 {
+        0
+    }
+}
+
+/// A HAL that keeps every default method.
+#[derive(Default, Debug)]
+struct Plain;
+impl Clock for Plain {
+    fn now(&self) -> Tick {
+        0
+    }
+}
+impl Pins for Plain {
+    fn pin_count(&self) -> u8 {
+        0
+    }
+    fn toggle(&mut self, _pin: u8) {}
+}
+impl StepOutput for Plain {
+    fn step(&mut self, _motor: u8, _steps: i32) {}
+}
+impl Sensors for Plain {
+    fn sensor_count(&self) -> u8 {
+        0
+    }
+    fn read(&mut self, _s: u8) -> u16 {
+        0
+    }
+}
+
+struct Out(Vec<Vec<u8>>, [u8; BUF]);
+impl Outbox for Out {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        Ok(&mut self.1)
+    }
+    fn commit(&mut self, len: usize) {
+        self.0.push(self.1[..len].to_vec());
+    }
+}
+fn out() -> Out {
+    Out(Vec::new(), [0; BUF])
+}
+
+impl Out {
+    /// Take the only message with `key` (others, e.g. faults, are
+    /// dropped); returns (seq, body).
+    fn one<T: for<'a> serde::Deserialize<'a>>(&mut self, key: Key) -> (VarSeq, T) {
+        let mut found: Vec<Vec<u8>> = self
+            .0
+            .drain(..)
+            .filter(|m| key_matches(&split(m).unwrap().0.key, key))
+            .collect();
+        assert_eq!(found.len(), 1, "expected one message");
+        let m = found.remove(0);
+        let (h, b) = split(&m).unwrap();
+        (h.seq_no, decode::<T>(b).unwrap())
+    }
+}
+
+type Dev = Device<Mock, 2, 4, 0>;
+
+fn cfg() -> Config {
+    Config {
+        board_hash: 0,
+        link: LinkKind::Virtual,
+        tick_rate_hz: 1_000_000,
+        motion_tick_ticks: 10,
+        max_segment_order: 3,
+        max_message: BUF as u16,
+    }
+}
+
+fn dev() -> Dev {
+    let mut d = Device::new(Mock::default(), cfg());
+    d.hal_mut().now = 500;
+    d
+}
+
+fn send<T: Serialize>(d: &mut Dev, out: &mut Out, key: Key, seq: u8, body: &T) {
+    let mut buf = [0u8; BUF];
+    let n = encode(&mut buf, key, seq, body).unwrap();
+    d.handle(&buf[..n], out);
+}
+
+fn enable(d: &mut Dev, motor: u8, on: bool) -> EnableResult {
+    let mut o = out();
+    send(
+        d,
+        &mut o,
+        MotorEnableEp::REQ_KEY,
+        1,
+        &MotorEnable { motor, enable: on },
+    );
+    o.one::<EnableResult>(MotorEnableEp::RESP_KEY).1
+}
+
+fn start(d: &mut Dev, motor: u8, at: Tick) -> EnqueueResult {
+    let mut o = out();
+    let s = StreamStart {
+        motor,
+        seq: 0,
+        start: at,
+        end: false,
+        segment: WireSegment {
+            duration: 10,
+            d1: 0,
+            d2: 0,
+            d3: 0,
+        },
+    };
+    send(d, &mut o, StartStream::REQ_KEY, 1, &s);
+    o.one::<EnqueueResult>(StartStream::RESP_KEY).1
+}
+
+#[test]
+fn drivers_start_released_and_start_is_refused() {
+    let mut d = dev();
+    assert!(!d.motor_enabled(0) && !d.motor_enabled(1));
+    assert!(d.hal().enables.is_empty(), "no pin touched at boot");
+    assert_eq!(start(&mut d, 0, 1000), Err(EnqueueError::MotorDisabled));
+    // Position reports the state.
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        Position::REQ_KEY,
+        1,
+        &GetPosition { motor: 0 },
+    );
+    let p = o.one::<PositionResult>(Position::RESP_KEY).1.unwrap();
+    assert!(!p.enabled);
+}
+
+#[test]
+fn enable_disable_and_idempotence() {
+    let mut d = dev();
+    assert_eq!(
+        enable(&mut d, 0, true),
+        Ok(EnableAck {
+            since: 500,
+            enabled: true
+        })
+    );
+    d.hal_mut().now = 700;
+    // Repeating keeps the original tick and does not touch the pin again.
+    assert_eq!(
+        enable(&mut d, 0, true),
+        Ok(EnableAck {
+            since: 500,
+            enabled: true
+        })
+    );
+    assert_eq!(d.hal().enables, [(0, true)]);
+    assert!(start(&mut d, 0, 1000).is_ok());
+    // Busy motor cannot be released.
+    assert_eq!(enable(&mut d, 0, false), Err(EnableError::Busy));
+    assert_eq!(enable(&mut d, 7, true), Err(EnableError::NoSuchMotor));
+    // Halt stops the stream but keeps the driver energised (Z must hold).
+    d.halt();
+    assert!(d.motor_enabled(0));
+    assert_eq!(
+        enable(&mut d, 0, false),
+        Ok(EnableAck {
+            since: 700,
+            enabled: false
+        })
+    );
+    assert_eq!(d.hal().enables, [(0, true), (0, false)]);
+}
+
+#[test]
+fn faults_keep_enable_but_refuse_new_enables_shutdown_releases() {
+    let mut d = dev();
+    enable(&mut d, 0, true).unwrap();
+    d.raise_fault(Fault {
+        source: FaultSource::System,
+        code: FaultCode::Late,
+        severity: Severity::StopMotion,
+        tick: 0,
+        detail: 0,
+    });
+    assert!(d.motor_enabled(0), "StopMotion keeps holding torque");
+    assert_eq!(enable(&mut d, 1, true), Err(EnableError::Faulted));
+    // Disable is always allowed.
+    assert!(enable(&mut d, 0, false).is_ok());
+    enable(&mut d, 0, true).unwrap_err();
+    d.clear_fault();
+    enable(&mut d, 0, true).unwrap();
+    enable(&mut d, 1, true).unwrap();
+    d.raise_fault(Fault {
+        source: FaultSource::System,
+        code: FaultCode::Late,
+        severity: Severity::Shutdown,
+        tick: 0,
+        detail: 0,
+    });
+    assert!(!d.motor_enabled(0) && !d.motor_enabled(1));
+    assert_eq!(
+        &d.hal().enables[d.hal().enables.len() - 2..],
+        &[(0, false), (1, false)]
+    );
+}
+
+#[test]
+fn driver_info() {
+    let mut d = dev();
+    for (motor, want) in [
+        (
+            0u8,
+            Ok(DriverInfo {
+                kind: DriverKind::Tmc2209,
+                address: 2,
+            }),
+        ),
+        (1, Err(DriverError::NoBus)),
+        (2, Err(DriverError::NoSuchMotor)),
+    ] {
+        let mut o = out();
+        send(&mut d, &mut o, DriverInfoEp::REQ_KEY, 1, &motor);
+        assert_eq!(o.one::<DriverInfoResult>(DriverInfoEp::RESP_KEY).1, want);
+    }
+}
+
+#[test]
+fn driver_job_lifecycle() {
+    let mut d = dev();
+    let mut o = out();
+    // Not answered right away.
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_KEY,
+        42,
+        &DriverReg {
+            motor: 0,
+            reg: 0x06,
+            write: None,
+        },
+    );
+    assert!(o.0.is_empty(), "no reply before the job finishes");
+    // A second request while one is pending is Busy, with its own seq.
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_KEY,
+        43,
+        &DriverReg {
+            motor: 0,
+            reg: 0x02,
+            write: None,
+        },
+    );
+    let (seq, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_KEY);
+    assert_eq!((seq, r), (VarSeq::Seq1(43), Err(DriverError::Busy)));
+    // finish without take does nothing.
+    d.finish_driver_job(Ok(1), &mut o);
+    assert!(o.0.is_empty());
+    let job = d.take_driver_job().unwrap();
+    assert_eq!(
+        job,
+        DriverJob {
+            motor: 0,
+            driver: DriverInfo {
+                kind: DriverKind::Tmc2209,
+                address: 2
+            },
+            reg: 0x06,
+            write: None,
+        }
+    );
+    assert_eq!(job.op(), tmc_uart::Op::Read { reg: 0x06 });
+    assert_eq!(d.take_driver_job(), None, "taken once");
+    d.finish_driver_job(Ok(0x2100_0000), &mut o);
+    let (seq, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_KEY);
+    assert_eq!((seq, r), (VarSeq::Seq1(42), Ok(0x2100_0000)));
+    // Slot free again; a write job and an error result.
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_KEY,
+        44,
+        &DriverReg {
+            motor: 0,
+            reg: 0x10,
+            write: Some(0x1F10),
+        },
+    );
+    let job = d.take_driver_job().unwrap();
+    assert_eq!(
+        job.op(),
+        tmc_uart::Op::Write {
+            reg: 0x10,
+            value: 0x1F10
+        }
+    );
+    d.finish_driver_job(Err(DriverError::NoReply), &mut o);
+    let (_, r) = o.one::<DriverRegResult>(DriverRegEp::RESP_KEY);
+    assert_eq!(r, Err(DriverError::NoReply));
+}
+
+#[test]
+fn driver_request_errors_reply_at_once() {
+    let mut d = dev();
+    for (motor, reg, want) in [
+        (1u8, 0u8, DriverError::NoBus),
+        (5, 0, DriverError::NoSuchMotor),
+        (0, 0x80, DriverError::BadRegister),
+    ] {
+        let mut o = out();
+        send(
+            &mut d,
+            &mut o,
+            DriverRegEp::REQ_KEY,
+            1,
+            &DriverReg {
+                motor,
+                reg,
+                write: None,
+            },
+        );
+        assert_eq!(o.one::<DriverRegResult>(DriverRegEp::RESP_KEY).1, Err(want));
+    }
+    assert_eq!(d.take_driver_job(), None);
+}
+
+#[test]
+fn default_hal_has_no_bus_and_enable_is_a_no_op() {
+    let mut d: Device<Plain, 1, 2, 0> = Device::new(Plain, cfg());
+    let mut buf = [0u8; BUF];
+    let mut o = out();
+    let n = encode(&mut buf, DriverInfoEp::REQ_KEY, 1, &0u8).unwrap();
+    d.handle(&buf[..n], &mut o);
+    assert_eq!(o.0.len(), 1);
+    let n = encode(
+        &mut buf,
+        MotorEnableEp::REQ_KEY,
+        1,
+        &MotorEnable {
+            motor: 0,
+            enable: true,
+        },
+    )
+    .unwrap();
+    d.handle(&buf[..n], &mut o);
+    assert!(d.motor_enabled(0));
+}

@@ -29,6 +29,17 @@ use std::time::{Duration, Instant};
 /// all of them at once would make them compete with each other for CPUs.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Streams need enabled drivers: energise every motor of `d`.
+fn enabled<L: bullet_link::BlockingLink>(mut d: Device<L>) -> Device<L>
+where
+    L::Error: std::fmt::Debug,
+{
+    for m in 0..d.info.caps.motors {
+        d.client.enable_motor(m, true).unwrap();
+    }
+    d
+}
+
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -67,7 +78,7 @@ fn rig(drift_ppm: &[f64], delays: &[(Duration, Duration)]) -> Rig {
     }
     let devs = links
         .into_iter()
-        .map(|l| Device::connect(Client::new(l), 24).unwrap())
+        .map(|l| enabled(Device::connect(Client::new(l), 24).unwrap()))
         .collect();
     Rig { devs, sims, hub }
 }
@@ -677,7 +688,7 @@ fn rig_lossy(base: u32, drop_stops: u32) -> (Vec<Device<RigLink>>, Vec<SimHandle
     }
     let devs = links
         .into_iter()
-        .map(|l| Device::connect(Client::new(l), 24).unwrap())
+        .map(|l| enabled(Device::connect(Client::new(l), 24).unwrap()))
         .collect();
     (devs, sims, hub)
 }
@@ -874,7 +885,7 @@ fn asymmetric_link_bias_is_half_the_asymmetry_and_not_covered() {
             ..SimConfig::default()
         },
     );
-    let mut dev = Device::connect(Client::new(h), 24).unwrap();
+    let mut dev = enabled(Device::connect(Client::new(h), 24).unwrap());
     // Under load the bound can grow past the bias; sample until the model
     // is as good as a triggered move requires.
     for _ in 0..20 {
@@ -985,7 +996,7 @@ fn run_drop_trig(drop: u32) -> (Outcome, i64) {
     }
     let mut devs: Vec<Device<RigLink>> = links
         .into_iter()
-        .map(|l| Device::connect(Client::new(l), 24).unwrap())
+        .map(|l| enabled(Device::connect(Client::new(l), 24).unwrap()))
         .collect();
     lossy_endstop(&sims, 2000);
     flag.store(drop, Ordering::Relaxed);

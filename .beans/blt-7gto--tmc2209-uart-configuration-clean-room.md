@@ -1,10 +1,11 @@
 ---
 # blt-7gto
 title: TMC2209 UART configuration (clean-room)
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-11-26T19:09:17Z
-updated_at: 2026-11-26T19:09:17Z
+updated_at: 2026-11-26T23:54:59Z
 parent: blt-ekw6
 ---
 

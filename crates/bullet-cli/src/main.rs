@@ -8,7 +8,20 @@
 //! bullet-cli [--serial PATH | --can IFNAME] [--schema-dir DIR] <command>
 //!   identify                 identify + schema check
 //!   clock                    estimate clock offset/rate
-//!   stream                   stream a demo move and verify position
+//!   stream                   stream a demo move on motor 0 and verify position
+//!                            (enables motor 0 first)
+//!   move <motor> <usteps> <s>  enable the motor, wait the settle time, move
+//!                            <usteps> microsteps in <s> seconds (trapezoid)
+//!   motor enable|disable <motor>   energise / release a motor's driver
+//!   driver info <motor>      driver kind and bus address
+//!   driver read <motor> <reg>        read a register (name or number)
+//!   driver write <motor> <reg> <val> write a register, checked by IFCNT
+//!   driver status <motor>    GSTAT and DRV_STATUS decoded
+//!   driver setup <motor> --current A [--hold F] [--microsteps N]
+//!         [--spreadcycle] [--no-interpolate] [--sense-ohm R | --board FILE]
+//!                            configure a TMC2209 from physical units and
+//!                            verify (sense resistor from the board file's
+//!                            stepper in motor order, default the SKR Mini E3 V3.0)
 //!   halt                     stop all motion (a latched fault stays latched)
 //!   clear-fault              clear the latched fault and re-arm the device
 //!   call <path> <json>       call an endpoint by name using the schema file
@@ -82,6 +95,7 @@ where
                 d2: 0,
                 d3: 0,
             });
+            enable_and_settle(c, 0)?;
             let pos = c
                 .request::<Position>(&GetPosition { motor: 0 })?
                 .map_err(|e| format!("{e:?}"))?
@@ -93,6 +107,22 @@ where
                 r.sent, r.checks, r.final_report.position
             );
         }
+        Some("move") => {
+            let motor: u8 = arg(cmd, 1, "move <motor> <usteps> <seconds>")?;
+            let usteps: f64 = arg(cmd, 2, "move <motor> <usteps> <seconds>")?;
+            let secs: f64 = arg(cmd, 3, "move <motor> <usteps> <seconds>")?;
+            move_motor(c, &caps, motor, usteps, secs)?;
+        }
+        Some("motor") => {
+            let on = match cmd.get(1).map(String::as_str) {
+                Some("enable") => true,
+                Some("disable") => false,
+                _ => return Err("motor enable|disable <motor>".into()),
+            };
+            let motor: u8 = arg(cmd, 2, "motor enable|disable <motor>")?;
+            println!("{:?}", c.enable_motor(motor, on)?);
+        }
+        Some("driver") => driver_cmd(c, cmd)?,
         Some("halt") => println!("{:?}", c.halt()?),
         Some("clear-fault") => match c.clear_fault()? {
             Some(f) => println!("cleared {f:?}"),
@@ -107,6 +137,227 @@ where
             println!("{}", bullet_host::dynamic::call(c, &schema, path, &args)?);
         }
         Some(other) => return Err(format!("unknown command {other}").into()),
+    }
+    Ok(())
+}
+
+fn arg<T: std::str::FromStr>(cmd: &[String], i: usize, usage: &str) -> Result<T, String> {
+    cmd.get(i)
+        .and_then(|a| a.parse().ok())
+        .ok_or_else(|| format!("usage: {usage}"))
+}
+
+/// Enable `motor` (if not already) and wait the driver settle time.
+fn enable_and_settle<L: BlockingLink>(c: &mut Client<L>, motor: u8) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    let was = c
+        .request::<Position>(&GetPosition { motor })?
+        .map_err(|e| format!("{e:?}"))?
+        .enabled;
+    c.enable_motor(motor, true)?;
+    if !was {
+        std::thread::sleep(bullet_host::tmc2209::ENABLE_SETTLE);
+    }
+    Ok(())
+}
+
+/// Accelerate for a quarter, cruise for half, decelerate for a quarter of
+/// `secs`, covering `usteps` microsteps (rounded to the wire grid).
+fn move_motor<L: BlockingLink>(
+    c: &mut Client<L>,
+    caps: &Capabilities,
+    motor: u8,
+    usteps: f64,
+    secs: f64,
+) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    use bullet_host::motion::decel_to_rest;
+    let hz = f64::from(caps.tick_rate_hz) / f64::from(caps.motion_tick_ticks.max(1));
+    let total = (secs * hz).round();
+    if !(total >= 8.0 && total < f64::from(1u32 << 24)) || !usteps.is_finite() {
+        return Err(format!("move: {secs} s is {total} motion ticks (need 8 .. 2^24)").into());
+    }
+    let q = (total / 4.0).round() as u32;
+    let cruise = total as u32 - 2 * q;
+    let v = usteps / (f64::from(q) + f64::from(cruise));
+    let segs = vec![
+        segment_from_poly(0.0, v / f64::from(q), 0.0, q),
+        segment_from_poly(v, 0.0, 0.0, cruise),
+        decel_to_rest(v, q),
+    ];
+    enable_and_settle(c, motor)?;
+    let mut m = ClockModel::new(caps.tick_rate_hz);
+    for _ in 0..20 {
+        let t0 = Instant::now();
+        let s = c.request::<GetClock>(&())?;
+        m.add(t0, s.tick, Instant::now());
+    }
+    let p0 = c
+        .request::<Position>(&GetPosition { motor })?
+        .map_err(|e| format!("{e:?}"))?
+        .position;
+    let mut st = Streamer::new(motor, caps, &m, 0, p0, m.tick_in(Duration::from_millis(50)));
+    let r = st.run(c, &segs, 1)?;
+    let one = f64::from(1u32 << 20) * f64::from(1u32 << 20) * f64::from(1u32 << 15);
+    println!(
+        "motor {motor}: moved {:.3} microsteps in {secs} s (peak {:.4} usteps/tick), final position {:.3} (bit-exact)",
+        (r.final_report.position - p0) as f64 / one,
+        v,
+        r.final_report.position as f64 / one
+    );
+    Ok(())
+}
+
+/// Register by name or number (`0x6c`, `108`).
+fn parse_reg(s: &str) -> Result<u8, String> {
+    use bullet_host::tmc2209::reg;
+    let named = [
+        ("gconf", reg::GCONF),
+        ("gstat", reg::GSTAT),
+        ("ifcnt", reg::IFCNT),
+        ("slaveconf", reg::SLAVECONF),
+        ("ioin", reg::IOIN),
+        ("ihold_irun", reg::IHOLD_IRUN),
+        ("tpowerdown", reg::TPOWERDOWN),
+        ("chopconf", reg::CHOPCONF),
+        ("drv_status", reg::DRV_STATUS),
+    ];
+    let l = s.to_ascii_lowercase();
+    if let Some((_, r)) = named.iter().find(|(n, _)| *n == l) {
+        return Ok(*r);
+    }
+    parse_u32(s)
+        .ok()
+        .and_then(|v| u8::try_from(v).ok())
+        .ok_or_else(|| {
+            format!(
+                "register `{s}`: a name ({}) or a number",
+                named.map(|n| n.0).join(", ")
+            )
+        })
+}
+
+fn parse_u32(s: &str) -> Result<u32, String> {
+    let r = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(h) => u32::from_str_radix(&h.replace('_', ""), 16),
+        None => s.replace('_', "").parse(),
+    };
+    r.map_err(|e| format!("`{s}`: {e}"))
+}
+
+/// Sense resistor of the `motor`-th stepper (board order) in a board file.
+fn board_sense(file: &str, motor: u8) -> Result<f64, String> {
+    let b = bullet_board::Board::load(file).map_err(|e| format!("{file}: {e}"))?;
+    let st = b
+        .resources
+        .iter()
+        .filter_map(|r| match &r.kind {
+            bullet_board::model::ResourceKind::Stepper(s) => Some(s),
+            _ => None,
+        })
+        .nth(usize::from(motor))
+        .ok_or_else(|| format!("{file}: no stepper {motor}"))?;
+    st.driver
+        .as_ref()
+        .and_then(|d| d.sense_ohm)
+        .ok_or_else(|| format!("{file}: stepper {motor} has no driver sense-ohm"))
+}
+
+fn driver_cmd<L: BlockingLink>(c: &mut Client<L>, cmd: &[String]) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    use bullet_host::tmc2209::{self, Chopper, MotorBus, Settings};
+    let sub = cmd.get(1).map(String::as_str).unwrap_or("");
+    let motor: u8 = arg(cmd, 2, "driver info|read|write|status|setup <motor> ...")?;
+    match sub {
+        "info" => match c.driver_info(motor)? {
+            Some(i) => println!("motor {motor}: {:?} at address {}", i.kind, i.address),
+            None => println!("motor {motor}: no driver register bus"),
+        },
+        "read" => {
+            let r = parse_reg(cmd.get(3).ok_or("driver read <motor> <reg>")?)?;
+            let v = c.read_driver_reg(motor, r)?;
+            println!("motor {motor} reg {r:#04x} = {v:#010x} ({v})");
+        }
+        "write" => {
+            let r = parse_reg(cmd.get(3).ok_or("driver write <motor> <reg> <value>")?)?;
+            let v = parse_u32(cmd.get(4).ok_or("driver write <motor> <reg> <value>")?)?;
+            let n = tmc2209::write_checked(&mut MotorBus::new(c, motor)?, r, v)?;
+            println!("motor {motor} reg {r:#04x} <- {v:#010x}, IFCNT now {n}");
+        }
+        "status" => {
+            let st = tmc2209::status(&mut MotorBus::new(c, motor)?)?;
+            println!(
+                "motor {motor}: GSTAT {:#x} (reset {}, drv_err {}, uv_cp {}), DRV_STATUS {:#010x} (standstill {}, stealth {}, CS_ACTUAL {}, otpw {}, ot {}, s2g {}, s2vs {}, open load {})",
+                st.gstat,
+                st.reset(),
+                st.drv_err(),
+                st.uv_cp(),
+                st.drv_status,
+                st.standstill(),
+                st.stealth(),
+                st.cs_actual(),
+                st.overtemperature_warning(),
+                st.overtemperature(),
+                st.short_to_ground(),
+                st.low_side_short(),
+                st.open_load()
+            );
+            match st.check() {
+                Ok(()) => println!("status ok"),
+                Err(e) => println!("{e}"),
+            }
+        }
+        "setup" => {
+            let mut current = None;
+            let mut sense = None;
+            let mut board = "boards/btt-skr-mini-e3-v3.0.board.kdl".to_string();
+            let mut s = Settings::new(0.0, 0.0);
+            let mut it = cmd.iter().skip(3);
+            while let Some(a) = it.next() {
+                let mut val = |n: &str| {
+                    it.next()
+                        .cloned()
+                        .ok_or_else(|| format!("{n} needs a value"))
+                };
+                match a.as_str() {
+                    "--current" => current = Some(val("--current")?.parse::<f64>()?),
+                    "--hold" => s.hold_fraction = val("--hold")?.parse()?,
+                    "--microsteps" => s.microsteps = val("--microsteps")?.parse()?,
+                    "--sense-ohm" => sense = Some(val("--sense-ohm")?.parse::<f64>()?),
+                    "--board" => board = val("--board")?,
+                    "--spreadcycle" => s.chopper = Chopper::SpreadCycle,
+                    "--no-interpolate" => s.interpolate = false,
+                    other => return Err(format!("driver setup: unknown option {other}").into()),
+                }
+            }
+            s.run_current = current.ok_or("driver setup needs --current <A rms>")?;
+            s.sense_ohm = match sense {
+                Some(r) => r,
+                None => board_sense(&board, motor)?,
+            };
+            let a = tmc2209::apply(&mut MotorBus::new(c, motor)?, &s)?;
+            println!(
+                "motor {motor}: run {:.3} A, hold {:.3} A rms (sense {} ohm), {} microsteps{}, {:?}; GCONF {:#010x} CHOPCONF {:#010x} IHOLD_IRUN {:#010x}; IFCNT {}; was reset {}",
+                a.registers.run_current,
+                a.registers.hold_current,
+                s.sense_ohm,
+                s.microsteps,
+                if s.interpolate { " (interpolated)" } else { "" },
+                s.chopper,
+                a.registers.gconf,
+                a.registers.chopconf,
+                a.registers.ihold_irun,
+                a.ifcnt,
+                a.was_reset
+            );
+        }
+        _ => return Err("driver info|read|write|status|setup <motor> ...".into()),
     }
     Ok(())
 }
@@ -169,7 +420,11 @@ fn home_sim(delay: Duration) -> Res {
                 ..SimConfig::default()
             },
         ));
-        devs.push(Device::connect(Client::new(hub.attach(h)), 24)?);
+        let mut dev = Device::connect(Client::new(hub.attach(h)), 24)?;
+        for m in 0..dev.info.caps.motors {
+            dev.client.enable_motor(m, true)?;
+        }
+        devs.push(dev);
     }
     sims[1].set_input(
         0,

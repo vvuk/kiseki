@@ -425,6 +425,7 @@ mod tests {
             last_completed_seq: None,
             position: i128::MIN + 1,
             moving: true,
+            enabled: false,
         });
         rt(p);
     }

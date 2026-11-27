@@ -14,6 +14,8 @@
 //! * [`relay`] — per-link reader threads with the host-relayed stop path
 //!   for triggered stops.
 //! * [`trigger`] — triggered moves (homing, probing) across devices.
+//! * [`tmc2209`] — TMC2209 settings from physical units, applied and
+//!   verified over the device's driver register bus.
 //! * [`dynamic`] — call an endpoint by name with JSON values using only a
 //!   dumped schema file.
 #![forbid(unsafe_code)]
@@ -23,6 +25,7 @@ pub mod clock;
 pub mod dynamic;
 pub mod motion;
 pub mod relay;
+pub mod tmc2209;
 pub mod trigger;
 
 use bullet_link::BlockingLink;
@@ -107,6 +110,15 @@ pub enum HostError {
     /// Device rejected a stop-group or trigger request.
     #[error("group request rejected: {0:?}")]
     Group(GroupError),
+    /// Device rejected a motor enable request.
+    #[error("motor enable rejected: {0:?}")]
+    Enable(EnableError),
+    /// A driver register transaction failed.
+    #[error("driver register access failed: {0:?}")]
+    Driver(DriverError),
+    /// Driver configuration or status check failed (see `tmc2209`).
+    #[error("driver: {0}")]
+    DriverCheck(String),
     /// A device's clock model is too old or too poor for a triggered move,
     /// even after re-syncing.
     #[error("clock model of device {device} too poor: uncertainty {uncertainty:?}")]
@@ -466,6 +478,46 @@ where
     /// cleared.
     pub fn clear_fault(&mut self) -> Result<Option<Fault>, HostError> {
         Ok(self.request::<ClearFaultEp>(&ClearFault)?.cleared)
+    }
+
+    /// Energise (`true`) or release a motor's driver. Before the first step
+    /// after an enable leave the driver's settle time from `EnableAck::since`
+    /// (`tmc2209::ENABLE_SETTLE` for a TMC2209).
+    pub fn enable_motor(&mut self, motor: u8, enable: bool) -> Result<EnableAck, HostError> {
+        self.request::<MotorEnableEp>(&MotorEnable { motor, enable })?
+            .map_err(HostError::Enable)
+    }
+
+    /// What drives `motor`: `None` for a plain STEP/DIR driver without a
+    /// register bus.
+    pub fn driver_info(&mut self, motor: u8) -> Result<Option<DriverInfo>, HostError> {
+        match self.request::<DriverInfoEp>(&motor)? {
+            Ok(i) => Ok(Some(i)),
+            Err(DriverError::NoBus) => Ok(None),
+            Err(e) => Err(HostError::Driver(e)),
+        }
+    }
+
+    /// Read driver register `reg` of `motor`.
+    pub fn read_driver_reg(&mut self, motor: u8, reg: u8) -> Result<u32, HostError> {
+        self.request::<DriverRegEp>(&DriverReg {
+            motor,
+            reg,
+            write: None,
+        })?
+        .map_err(HostError::Driver)
+    }
+
+    /// Write driver register `reg` of `motor`. Success only means the
+    /// datagram went out; check the chip's write counter to know it arrived.
+    pub fn write_driver_reg(&mut self, motor: u8, reg: u8, value: u32) -> Result<(), HostError> {
+        self.request::<DriverRegEp>(&DriverReg {
+            motor,
+            reg,
+            write: Some(value),
+        })?
+        .map(|_| ())
+        .map_err(HostError::Driver)
     }
 }
 

@@ -44,7 +44,7 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 7;
 
 /// Default key width used by both sides when *sending*.
 pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
@@ -298,6 +298,9 @@ pub enum EnqueueError {
     /// group without keepalive whose trigger is not armed on this device.
     /// Stream starts are refused until then.
     GroupNotArmed,
+    /// [`StartStream`] on a motor whose driver is not enabled
+    /// ([`MotorEnableEp`]). The device never energises a driver on its own.
+    MotorDisabled,
 }
 
 /// Credit wake-up (device -> host topic). Not sent per segment: the
@@ -339,6 +342,8 @@ pub struct PositionReport {
     pub position: i128,
     /// True if a stream is active.
     pub moving: bool,
+    /// True if the motor's driver is enabled ([`MotorEnableEp`]).
+    pub enabled: bool,
 }
 
 /// Motor error for non-enqueue requests.
@@ -374,6 +379,101 @@ pub struct ClearFaultAck {
     pub tick: Tick,
     /// The fault that was latched, if any.
     pub cleared: Option<Fault>,
+}
+
+// ---------------------------------------------------------------- motor enable
+
+/// Request: energise (`enable: true`) or release a motor's driver
+/// ([`MotorEnableEp`]). Drivers start released at boot; the device never
+/// enables one on its own. Halt and `StopMotion` faults leave the enable
+/// state alone (an axis that falls when released, such as Z, keeps holding);
+/// a `Shutdown` fault releases every driver.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotorEnable {
+    /// Motor index.
+    pub motor: u8,
+    /// Desired state.
+    pub enable: bool,
+}
+
+/// Successful [`MotorEnableEp`].
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnableAck {
+    /// Device tick at which the driver's enable state last changed (for an
+    /// enable: when it became active; the host leaves its settle time from
+    /// here before the first step).
+    pub since: Tick,
+    /// State after the request.
+    pub enabled: bool,
+}
+
+/// Why a [`MotorEnableEp`] was rejected.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnableError {
+    /// No such motor.
+    NoSuchMotor,
+    /// Disable of a motor with a stream running or queued (would lose
+    /// steps); halt it or wait for the end first.
+    Busy,
+    /// Enable while a fault is latched; disable is always allowed.
+    Faulted,
+}
+
+// ---------------------------------------------------------------- driver register bus
+
+/// Driver chip behind a motor's register bus.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverKind {
+    /// Trinamic TMC2209 on a single-wire UART.
+    Tmc2209,
+}
+
+/// Reply to [`DriverInfoEp`]: what sits behind a motor's register bus.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DriverInfo {
+    /// Chip.
+    pub kind: DriverKind,
+    /// Address on its bus (TMC2209: 0..=3).
+    pub address: u8,
+}
+
+/// Read (`write: None`) or write one driver register ([`DriverRegEp`]).
+/// The device frames the bus transaction (TMC2209: datagram, CRC, reply
+/// check); the host decides which registers and values.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DriverReg {
+    /// Motor index.
+    pub motor: u8,
+    /// Register address (TMC2209: 0..=0x7F, without the write bit).
+    pub reg: u8,
+    /// Value to write, or `None` to read.
+    pub write: Option<u32>,
+}
+
+/// Why a driver request failed.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverError {
+    /// No such motor.
+    NoSuchMotor,
+    /// The motor has no driver register bus (plain STEP/DIR driver).
+    NoBus,
+    /// Register address out of range for the chip.
+    BadRegister,
+    /// Another driver transaction is in progress; retry.
+    Busy,
+    /// No (complete) reply within the timeout. On a TMC2209 this is also
+    /// what an unpowered driver looks like: its logic runs from the motor
+    /// supply.
+    NoReply,
+    /// Reply CRC wrong.
+    BadCrc,
+    /// Reply framing wrong (sync, master address or register mismatch).
+    BadReply,
+    /// The bytes read back while transmitting differ from those sent
+    /// (single-wire bus: own transmission is echoed): wiring or collision.
+    BadEcho,
+    /// UART error (framing, overrun, noise) reported by the peripheral.
+    Bus,
 }
 
 // ---------------------------------------------------------------- stop groups
@@ -613,6 +713,12 @@ pub type PositionResult = Result<PositionReport, MotorError>;
 pub type JoinResult = Result<(), GroupError>;
 /// Response of [`TriggerArmEp`].
 pub type ArmResult = Result<ArmAck, GroupError>;
+/// Response of [`MotorEnableEp`].
+pub type EnableResult = Result<EnableAck, EnableError>;
+/// Response of [`DriverInfoEp`].
+pub type DriverInfoResult = Result<DriverInfo, DriverError>;
+/// Response of [`DriverRegEp`]: the value read, or the value written.
+pub type DriverRegResult = Result<u32, DriverError>;
 
 endpoints! {
     list = ENDPOINT_LIST;
@@ -632,6 +738,9 @@ endpoints! {
     | TriggerArmEp    | TriggerArm     | ArmResult                            | "bullet/trigger/arm" |
     | GroupDisarmEp   | GroupRef       | DisarmAck                            | "bullet/group/disarm" |
     | GroupListEp     | ()             | GroupList                            | "bullet/group/list"  |
+    | MotorEnableEp   | MotorEnable    | EnableResult                         | "bullet/motor/enable" |
+    | DriverInfoEp    | u8             | DriverInfoResult                     | "bullet/driver/info" |
+    | DriverRegEp     | DriverReg      | DriverRegResult                      | "bullet/driver/reg"  |
 }
 
 topics! {
@@ -663,7 +772,7 @@ pub use postcard_rpc::standard_icd::WireError;
 
 /// Every Bullet key, in schema-hash order: (path, key). Request and response
 /// keys of an endpoint are listed separately with "/req" and "/resp".
-pub const ALL_KEYS: [(&str, Key); 36] = [
+pub const ALL_KEYS: [(&str, Key); 42] = [
     (Identify::PATH, Identify::REQ_KEY),
     (Identify::PATH, Identify::RESP_KEY),
     (GetClock::PATH, GetClock::REQ_KEY),
@@ -692,6 +801,12 @@ pub const ALL_KEYS: [(&str, Key); 36] = [
     (GroupDisarmEp::PATH, GroupDisarmEp::RESP_KEY),
     (GroupListEp::PATH, GroupListEp::REQ_KEY),
     (GroupListEp::PATH, GroupListEp::RESP_KEY),
+    (MotorEnableEp::PATH, MotorEnableEp::REQ_KEY),
+    (MotorEnableEp::PATH, MotorEnableEp::RESP_KEY),
+    (DriverInfoEp::PATH, DriverInfoEp::REQ_KEY),
+    (DriverInfoEp::PATH, DriverInfoEp::RESP_KEY),
+    (DriverRegEp::PATH, DriverRegEp::REQ_KEY),
+    (DriverRegEp::PATH, DriverRegEp::RESP_KEY),
     (FaultTopic::PATH, FaultTopic::TOPIC_KEY),
     (CreditTopic::PATH, CreditTopic::TOPIC_KEY),
     (SensorTopic::PATH, SensorTopic::TOPIC_KEY),
@@ -793,22 +908,28 @@ pub fn key_matches(k: &VarKey, key: Key) -> bool {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+    use std::vec;
+    use std::vec::Vec;
 
     #[test]
     fn short_keys_unique_per_direction() {
         // Host -> device: request keys. Device -> host: response + topic keys.
         // Requests (even indices below 28) and host -> device topics (34, 35).
-        let host_to_dev = [
-            0usize, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 34, 35,
-        ];
-        let mut dev_to_host: [Key; 21] = [ERROR_KEY; 21];
-        for (i, idx) in [
-            1usize, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 28, 29, 30, 31, 32, 33,
-        ]
-        .iter()
-        .enumerate()
-        {
+        // Endpoints come first (request, response), then the 6 device ->
+        // host topics, then the 2 host -> device topics.
+        let n_ep = ENDPOINT_LIST.endpoints.len() * 2;
+        let host_to_dev: Vec<usize> = (0..n_ep)
+            .step_by(2)
+            .chain([ALL_KEYS.len() - 2, ALL_KEYS.len() - 1])
+            .collect();
+        let dev_idx: Vec<usize> = (1..n_ep)
+            .step_by(2)
+            .chain(n_ep..ALL_KEYS.len() - 2)
+            .collect();
+        let mut dev_to_host: Vec<Key> = vec![ERROR_KEY; dev_idx.len() + 1];
+        for (i, idx) in dev_idx.iter().enumerate() {
             dev_to_host[i] = ALL_KEYS[*idx].1;
         }
         let shrink = |k: Key| {
@@ -891,6 +1012,7 @@ mod tests {
             last_completed_seq: Some(255),
             position: i128::MIN,
             moving: true,
+            enabled: true,
         });
         assert!(encode(&mut buf, Position::RESP_KEY, 0, &pos).is_ok());
         let info = DeviceInfo {
@@ -978,6 +1100,46 @@ mod tests {
             encode(&mut buf, GroupDisarmEp::RESP_KEY, 0, &d).unwrap(),
             16
         );
+    }
+
+    #[test]
+    fn driver_messages_are_small() {
+        // Worst cases incl. the 3-byte header. Two classic CAN frames at most.
+        let mut buf = [0u8; MIN_LINK_MESSAGE];
+        let w = DriverReg {
+            motor: 255,
+            reg: 0x7f,
+            write: Some(u32::MAX),
+        };
+        assert_eq!(encode(&mut buf, DriverRegEp::REQ_KEY, 0, &w).unwrap(), 11);
+        let r = DriverReg {
+            motor: 255,
+            reg: 0x7f,
+            write: None,
+        };
+        assert_eq!(encode(&mut buf, DriverRegEp::REQ_KEY, 0, &r).unwrap(), 6);
+        let ok: DriverRegResult = Ok(u32::MAX);
+        assert_eq!(encode(&mut buf, DriverRegEp::RESP_KEY, 0, &ok).unwrap(), 9);
+        let err: DriverRegResult = Err(DriverError::BadEcho);
+        assert_eq!(encode(&mut buf, DriverRegEp::RESP_KEY, 0, &err).unwrap(), 5);
+        let e = MotorEnable {
+            motor: 255,
+            enable: true,
+        };
+        assert_eq!(encode(&mut buf, MotorEnableEp::REQ_KEY, 0, &e).unwrap(), 5);
+        let a: EnableResult = Ok(EnableAck {
+            since: u32::MAX,
+            enabled: true,
+        });
+        assert_eq!(
+            encode(&mut buf, MotorEnableEp::RESP_KEY, 0, &a).unwrap(),
+            10
+        );
+        let i: DriverInfoResult = Ok(DriverInfo {
+            kind: DriverKind::Tmc2209,
+            address: 255,
+        });
+        assert_eq!(encode(&mut buf, DriverInfoEp::RESP_KEY, 0, &i).unwrap(), 6);
     }
 
     #[test]

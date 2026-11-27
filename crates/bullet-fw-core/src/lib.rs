@@ -12,6 +12,14 @@
 //!
 //! No allocation, no panics on any input: every error is a typed protocol
 //! response or a [`Fault`] message.
+//!
+//! Motor drivers start released; only `bullet/motor/enable` energises one
+//! ([`StepOutput::set_enabled`]). Driver register requests
+//! (`bullet/driver/reg`) are not answered inside [`Device::handle`]: the bus
+//! transaction is slow (milliseconds of UART), so board code takes the job
+//! with [`Device::take_driver_job`], runs it outside any lock (the codec is
+//! in [`tmc_uart`]) and hands the result to [`Device::finish_driver_job`],
+//! which sends the reply. One job at a time; others get `Busy`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
@@ -32,12 +40,15 @@ use serde::Serialize;
 
 mod groups;
 mod ring;
+pub mod tmc_uart;
 pub use groups::MAX_GROUPS;
 use groups::{Group, Trigger};
 pub use ring::Ring;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_driver;
 #[cfg(test)]
 mod tests_groups;
 
@@ -69,10 +80,52 @@ pub trait Pins {
     }
 }
 
-/// Step pulse generation.
+/// Step pulse generation, driver enable and driver register buses.
 pub trait StepOutput {
     /// Emit `steps` microsteps on `motor` (sign = direction) for one sample.
     fn step(&mut self, motor: u8, steps: i32);
+    /// Energise (`true`) or release `motor`'s driver. Called only when the
+    /// state changes; every driver starts released. Default: no enable pin.
+    fn set_enabled(&mut self, _motor: u8, _on: bool) {}
+    /// The register bus behind `motor`'s driver, if any. Default: none
+    /// (plain STEP/DIR driver).
+    fn driver(&self, _motor: u8) -> Option<DriverInfo> {
+        None
+    }
+}
+
+/// A driver register transaction for board code to run
+/// ([`Device::take_driver_job`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DriverJob {
+    /// Motor index.
+    pub motor: u8,
+    /// Driver chip and bus address (from [`StepOutput::driver`]).
+    pub driver: DriverInfo,
+    /// Register address (checked: <= 0x7F).
+    pub reg: u8,
+    /// Value to write, or `None` to read.
+    pub write: Option<u32>,
+}
+
+impl DriverJob {
+    /// As a [`tmc_uart::Op`].
+    pub fn op(&self) -> tmc_uart::Op {
+        match self.write {
+            Some(value) => tmc_uart::Op::Write {
+                reg: self.reg,
+                value,
+            },
+            None => tmc_uart::Op::Read { reg: self.reg },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingDriver {
+    hdr: VarHeader,
+    job: DriverJob,
+    taken: bool,
 }
 
 /// Raw sensors.
@@ -159,6 +212,10 @@ struct Motor<const Q: usize> {
     reported_free: u16,
     /// A Credit wake-up is due.
     credit_due: bool,
+    /// Driver energised.
+    enabled: bool,
+    /// Tick of the last enable state change.
+    enabled_since: Tick,
 }
 
 impl<const Q: usize> Motor<Q> {
@@ -179,6 +236,8 @@ impl<const Q: usize> Motor<Q> {
             last_completed_seq: None,
             reported_free: Q as u16,
             credit_due: false,
+            enabled: false,
+            enabled_since: 0,
         }
     }
 
@@ -240,6 +299,7 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     pending_faults: Ring<Fault, 4>,
     topic_seq: u8,
     counters: Counters,
+    driver_job: Option<PendingDriver>,
 }
 
 impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> {
@@ -268,6 +328,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             pending_faults: Ring::new(),
             topic_seq: 0,
             counters: Counters::default(),
+            driver_job: None,
         }
     }
 
@@ -298,6 +359,14 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.motors
             .get(usize::from(motor))
             .is_some_and(|m| m.active || !m.queue.is_empty())
+    }
+
+    /// Whether `motor`'s driver is enabled. `false` for a motor that does
+    /// not exist.
+    pub fn motor_enabled(&self, motor: u8) -> bool {
+        self.motors
+            .get(usize::from(motor))
+            .is_some_and(|m| m.enabled)
     }
 
     /// Raise a fault detected by board code (for example a step burst the
@@ -459,6 +528,33 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 *dst = g.map(|g| g.id);
             }
             self.reply(out, &hdr, GroupListEp::RESP_KEY, &l);
+        } else if key_matches(k, MotorEnableEp::REQ_KEY) {
+            match decode::<MotorEnable>(body) {
+                Ok(r) => {
+                    let res = self.motor_enable(r);
+                    self.reply(out, &hdr, MotorEnableEp::RESP_KEY, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
+        } else if key_matches(k, DriverInfoEp::REQ_KEY) {
+            match decode::<u8>(body) {
+                Ok(motor) => {
+                    let res = self.driver_info(motor);
+                    self.reply(out, &hdr, DriverInfoEp::RESP_KEY, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
+        } else if key_matches(k, DriverRegEp::REQ_KEY) {
+            match decode::<DriverReg>(body) {
+                Ok(r) => {
+                    // Accepted jobs are answered by `finish_driver_job`.
+                    if let Err(e) = self.driver_request(hdr, r) {
+                        let res: DriverRegResult = Err(e);
+                        self.reply(out, &hdr, DriverRegEp::RESP_KEY, &res);
+                    }
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
         } else if key_matches(k, GroupDisarmEp::REQ_KEY) {
             match decode::<GroupRef>(body) {
                 Ok(r) => {
@@ -549,6 +645,95 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         Ok(())
     }
 
+    fn motor_enable(&mut self, r: MotorEnable) -> EnableResult {
+        let now = self.hal.now();
+        let faulted = self.fault.is_some();
+        let m = self
+            .motors
+            .get_mut(usize::from(r.motor))
+            .ok_or(EnableError::NoSuchMotor)?;
+        if r.enable != m.enabled {
+            if r.enable && faulted {
+                return Err(EnableError::Faulted);
+            }
+            if !r.enable && (m.active || !m.queue.is_empty()) {
+                return Err(EnableError::Busy);
+            }
+            m.enabled = r.enable;
+            m.enabled_since = now;
+            self.hal.set_enabled(r.motor, r.enable);
+        }
+        Ok(EnableAck {
+            since: m.enabled_since,
+            enabled: m.enabled,
+        })
+    }
+
+    /// Release every driver (a `Shutdown` fault). Motion is already stopped.
+    fn release_all(&mut self) {
+        let now = self.hal.now();
+        for (i, m) in self.motors.iter_mut().enumerate() {
+            if m.enabled {
+                m.enabled = false;
+                m.enabled_since = now;
+                self.hal.set_enabled(i as u8, false);
+            }
+        }
+    }
+
+    fn driver_info(&self, motor: u8) -> DriverInfoResult {
+        if usize::from(motor) >= M {
+            return Err(DriverError::NoSuchMotor);
+        }
+        self.hal.driver(motor).ok_or(DriverError::NoBus)
+    }
+
+    fn driver_request(&mut self, hdr: VarHeader, r: DriverReg) -> Result<(), DriverError> {
+        let driver = self.driver_info(r.motor)?;
+        if r.reg > 0x7F {
+            return Err(DriverError::BadRegister);
+        }
+        if self.driver_job.is_some() {
+            return Err(DriverError::Busy);
+        }
+        self.driver_job = Some(PendingDriver {
+            hdr,
+            job: DriverJob {
+                motor: r.motor,
+                driver,
+                reg: r.reg,
+                write: r.write,
+            },
+            taken: false,
+        });
+        Ok(())
+    }
+
+    /// Take the pending driver register job, if one is waiting. The job
+    /// keeps the slot (further requests get `Busy`) until
+    /// [`Device::finish_driver_job`]. Board code runs the bus transaction
+    /// without holding the device.
+    pub fn take_driver_job(&mut self) -> Option<DriverJob> {
+        let p = self.driver_job.as_mut()?;
+        if p.taken {
+            return None;
+        }
+        p.taken = true;
+        Some(p.job)
+    }
+
+    /// Finish the taken driver job: send its reply (the value read, or for
+    /// a write the value written) and free the slot. Does nothing without a
+    /// taken job.
+    pub fn finish_driver_job(&mut self, result: Result<u32, DriverError>, out: &mut impl Outbox) {
+        let Some(p) = self.driver_job.filter(|p| p.taken) else {
+            return;
+        };
+        self.driver_job = None;
+        let res: DriverRegResult = result;
+        self.reply(out, &p.hdr, DriverRegEp::RESP_KEY, &res);
+    }
+
     fn configure_sensor(&mut self, r: SensorConfig) -> SensorResult {
         let n = usize::from(self.hal.sensor_count()).min(MAX_SENSORS);
         let s = self
@@ -585,6 +770,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         // running stream or latches a fault, whatever its sequence number.
         if r.start.is_some() && !idle {
             return Err(EnqueueError::BadStart);
+        }
+        if r.start.is_some() && !m.enabled {
+            return Err(EnqueueError::MotorDisabled);
         }
         if let Some(exp) = m.expected_seq
             && !restart
@@ -670,6 +858,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             last_completed_seq: m.last_completed_seq,
             position: m.eval.position(),
             moving: m.active,
+            enabled: m.enabled,
         })
     }
 
@@ -1024,6 +1213,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             if self.fault.is_none() {
                 self.fault = Some(f);
             }
+        }
+        if f.severity >= Severity::Shutdown {
+            self.release_all();
         }
         if self.pending_faults.push(f).is_err() {
             self.counters.tx_dropped = self.counters.tx_dropped.saturating_add(1);
