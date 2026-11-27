@@ -1,0 +1,519 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Heaters and fans in the machine: device configuration from the printer
+//! config, the control loop (once per device thermal report), host-side
+//! runaway monitoring, status, waits and calibration support.
+//!
+//! The device does the safety it can without temperatures
+//! (`kiseki-fw-core::thermal`); this layer converts raw readings with the
+//! sensor model, runs the controller and sends every output as a duty with
+//! a deadline [`HOLD`] after the report it answers (device tick), so the
+//! heater stops on its own when this loop stops.
+
+use crate::MachineError;
+use kiseki_config::{ControlConfig, FanConfig, HeaterConfig, PrinterConfig};
+use kiseki_host::trigger::Device;
+use kiseki_link::BlockingLink;
+use kiseki_proto::*;
+use kiseki_thermal::control::{BangBang, ControlInput, Controller, ModelController};
+use kiseki_thermal::model::{Sample, ThermalModel};
+use kiseki_thermal::monitor::{Alarm, Monitor, MonitorParams};
+use kiseki_thermal::sensor::Divider;
+
+/// Deadline of a heater command after the report it answers. PROPOSED:
+/// eight report periods, well below the device cap
+/// (`HEATER_MAX_HOLD_MS`, 3 s) and the 5 s host-loss timeout.
+pub const HOLD: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Distance below `max-temp` a target must keep, °C. PROPOSED.
+pub const TARGET_MARGIN: f64 = 5.0;
+
+/// One heater's state, for status output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeaterStatus {
+    /// Config name.
+    pub name: String,
+    /// Temperature, °C (`None`: no valid reading yet, or sensor fault).
+    pub temp: Option<f64>,
+    /// Target, °C (0 = off).
+    pub target: f64,
+    /// Duty the device applies now, 0..1.
+    pub duty: f64,
+    /// Resolution at the current temperature, °C per ADC code.
+    pub resolution: Option<f64>,
+    /// Controller name.
+    pub control: &'static str,
+}
+
+/// One fan's state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FanStatus {
+    /// Config name.
+    pub name: String,
+    /// Commanded duty, 0..1.
+    pub duty: f64,
+    /// Running at full power because of its heater link (host or device).
+    pub forced: bool,
+}
+
+pub(crate) struct HeaterRt {
+    pub cfg: HeaterConfig,
+    divider: Divider,
+    controller: Box<dyn Controller>,
+    model: Option<ThermalModel>,
+    model_fan: Option<usize>,
+    monitor: Monitor,
+    pub target: f64,
+    pub temp: Option<f64>,
+    applied: f64,
+    last_tick: Option<Tick>,
+    /// Seconds of device time since the first report.
+    pub time: f64,
+    /// Calibration: a fixed duty instead of the controller.
+    pub manual: Option<f64>,
+    /// Calibration: samples recorded per report.
+    pub record: Option<Vec<Sample>>,
+    /// Calibration: the fan whose duty is recorded (index into fans).
+    pub record_fan: Option<usize>,
+}
+
+pub(crate) struct FanRt {
+    pub cfg: FanConfig,
+    pub duty: f64,
+    /// Host-side link forced it on.
+    pub forced: bool,
+    device_forced: bool,
+    sent: Option<u16>,
+}
+
+/// Thermal side of the machine.
+pub(crate) struct Thermal {
+    pub heaters: Vec<HeaterRt>,
+    pub fans: Vec<FanRt>,
+    /// Per device: its tick rate (for deadlines).
+    rates: Vec<u32>,
+    /// An alarm not yet turned into a machine fault.
+    pub alarm: Option<String>,
+}
+
+fn duty16(d: f64) -> u16 {
+    (d.clamp(0.0, 1.0) * 65_535.0).round() as u16
+}
+
+impl Thermal {
+    /// Read every device's thermal resources, check them against the
+    /// config and configure every heater and linked fan.
+    pub fn connect<L: BlockingLink>(
+        cfg: &PrinterConfig,
+        devs: &mut [Device<L>],
+    ) -> Result<Thermal, MachineError>
+    where
+        L::Error: std::fmt::Debug,
+    {
+        let mut infos: Vec<Option<ThermalInfo>> = vec![None; devs.len()];
+        let mut need = vec![false; devs.len()];
+        for h in &cfg.heaters {
+            need[h.output.device] = true;
+        }
+        for f in &cfg.fans {
+            need[f.output.device] = true;
+        }
+        for (i, d) in devs.iter_mut().enumerate() {
+            if !need[i] {
+                continue;
+            }
+            let info = d.client.thermal_info().map_err(|e| MachineError::Device {
+                device: cfg.devices[i].name.clone(),
+                source: e,
+            })?;
+            infos[i] = Some(info);
+        }
+        let missing = |dev: usize, what: String| MachineError::MissingResource {
+            device: cfg.devices[dev].name.clone(),
+            what,
+        };
+        let mut heaters = Vec::new();
+        for h in &cfg.heaters {
+            let dev = h.output.device;
+            let Some(info) = infos[dev] else { continue };
+            if h.output.index >= info.heaters || h.sensor.index >= info.adc_channels {
+                return Err(missing(
+                    dev,
+                    format!(
+                        "heater `{}` uses heater {} and ADC channel {}; the device has {} heaters and {} channels",
+                        h.name, h.output.index, h.sensor.index, info.heaters, info.adc_channels
+                    ),
+                ));
+            }
+            let divider = h.divider(info.adc_bits, info.oversample);
+            let per_s = f64::from(devs[dev].info.caps.tick_rate_hz.max(1))
+                / f64::from(info.report_ticks.max(1));
+            let dc = device_config(h, &divider, per_s);
+            devs[dev]
+                .client
+                .configure_heater(&dc)
+                .map_err(|e| MachineError::Device {
+                    device: cfg.devices[dev].name.clone(),
+                    source: e,
+                })?;
+            let (controller, model, fan_name): (Box<dyn Controller>, _, _) = match &h.control {
+                ControlConfig::BangBang { hysteresis } => {
+                    (Box::new(BangBang::new(*hysteresis)), None, None)
+                }
+                ControlConfig::Model {
+                    gain,
+                    time_constant,
+                    dead_time,
+                    fan_loss,
+                    fan,
+                    response,
+                } => {
+                    let m = ThermalModel {
+                        gain: *gain,
+                        time_constant: *time_constant,
+                        dead_time: *dead_time,
+                        fan_loss: *fan_loss,
+                        ambient: 22.0,
+                    };
+                    (
+                        Box::new(ModelController::new(m, *response)),
+                        Some(m),
+                        fan.clone(),
+                    )
+                }
+            };
+            let r = &h.runaway;
+            let monitor = Monitor::new(MonitorParams {
+                heating_window: r.heating_window,
+                heating_rise: r.heating_rise,
+                heating_duty: 0.9,
+                hold_band: r.hold_band,
+                hold_time: r.hold_time,
+                stuck_rise: r.stuck_rise,
+                stuck_grace: r.stuck_grace,
+            });
+            heaters.push(HeaterRt {
+                cfg: h.clone(),
+                divider,
+                controller,
+                model,
+                model_fan: fan_name.and_then(|n| cfg.fans.iter().position(|f| f.name == n)),
+                monitor,
+                target: 0.0,
+                temp: None,
+                applied: 0.0,
+                last_tick: None,
+                time: 0.0,
+                manual: None,
+                record: None,
+                record_fan: None,
+            });
+        }
+        let mut fans = Vec::new();
+        for f in &cfg.fans {
+            let dev = f.output.device;
+            let Some(info) = infos[dev] else { continue };
+            if f.output.index >= info.fans {
+                return Err(missing(
+                    dev,
+                    format!(
+                        "fan `{}` is fan {}; the device has {} fans",
+                        f.name, f.output.index, info.fans
+                    ),
+                ));
+            }
+            // Device-side fallback when the heater's sensor is on the
+            // fan's device.
+            let link = f.heater.as_ref().and_then(|(hn, t)| {
+                let h = heaters.iter().find(|h| h.cfg.name == *hn)?;
+                (h.cfg.sensor.device == dev).then(|| FanLink {
+                    channel: h.cfg.sensor.index,
+                    rising: h.divider.rising(),
+                    raw_on: h.divider.raw(*t).round() as u16,
+                })
+            });
+            devs[dev]
+                .client
+                .configure_fan(&kiseki_proto::FanConfig {
+                    fan: f.output.index,
+                    link,
+                })
+                .map_err(|e| MachineError::Device {
+                    device: cfg.devices[dev].name.clone(),
+                    source: e,
+                })?;
+            fans.push(FanRt {
+                cfg: f.clone(),
+                duty: 0.0,
+                forced: false,
+                device_forced: false,
+                sent: None,
+            });
+        }
+        Ok(Thermal {
+            heaters,
+            fans,
+            rates: devs.iter().map(|d| d.info.caps.tick_rate_hz).collect(),
+            alarm: None,
+        })
+    }
+
+    /// Process every pending report: temperatures, monitor, control and the
+    /// outputs. `control`: false while faulted (heaters stay off; readings
+    /// and monitoring go on). Returns the first new alarm.
+    pub fn process<L: BlockingLink>(
+        &mut self,
+        devs: &mut [Device<L>],
+        control: bool,
+    ) -> Option<String>
+    where
+        L::Error: std::fmt::Debug,
+    {
+        let mut new_alarm = None;
+        for (dev, d) in devs.iter_mut().enumerate() {
+            let reports = d.client.take_thermal();
+            let rate = f64::from(self.rates.get(dev).copied().unwrap_or(1).max(1));
+            for r in reports {
+                for h in self
+                    .heaters
+                    .iter_mut()
+                    .filter(|h| h.cfg.output.device == dev)
+                {
+                    let raw = r.raw.get(usize::from(h.cfg.sensor.index)).copied();
+                    let dt = match h.last_tick {
+                        Some(t) => f64::from(r.tick.wrapping_sub(t)) / rate,
+                        None => 0.0,
+                    };
+                    h.last_tick = Some(r.tick);
+                    h.time += dt;
+                    h.applied = f64::from(
+                        r.duty
+                            .get(usize::from(h.cfg.output.index))
+                            .copied()
+                            .unwrap_or(0),
+                    ) / 65_535.0;
+                    h.temp = raw
+                        .filter(|&v| v != RAW_INVALID)
+                        .map(|v| h.divider.temperature(f64::from(v)));
+                    let fan = h
+                        .model_fan
+                        .and_then(|i| self.fans.get(i))
+                        .map_or(0.0, |f| if f.forced { 1.0 } else { f.duty });
+                    let Some(temp) = h.temp else {
+                        continue;
+                    };
+                    if let Some(rec) = h.record.as_mut() {
+                        let rf = h
+                            .record_fan
+                            .and_then(|i| self.fans.get(i))
+                            .map_or(fan, |f| if f.forced { 1.0 } else { f.duty });
+                        rec.push(Sample {
+                            t: h.time,
+                            temp,
+                            u: h.applied,
+                            fan: rf,
+                        });
+                    }
+                    if let Some(a) = h.monitor.update(
+                        h.time,
+                        temp,
+                        h.target,
+                        h.applied,
+                        h.cfg.max_power,
+                        fan,
+                        h.model.as_ref(),
+                    ) {
+                        new_alarm.get_or_insert(format!("heater `{}`: {a}", h.cfg.name));
+                        if matches!(a, Alarm::StuckOn { .. }) {
+                            h.target = 0.0;
+                        }
+                    }
+                    let duty = if !control {
+                        0.0
+                    } else if let Some(m) = h.manual {
+                        m.clamp(0.0, h.cfg.max_power)
+                    } else if h.target > 0.0 {
+                        h.controller.update(&ControlInput {
+                            dt: if dt > 0.0 { dt } else { 0.25 },
+                            temp,
+                            target: h.target,
+                            fan,
+                            max_power: h.cfg.max_power,
+                        })
+                    } else {
+                        0.0
+                    };
+                    let until = r.tick.wrapping_add((HOLD.as_secs_f64() * rate) as u32);
+                    let _ = d.client.set_heater(h.cfg.output.index, duty16(duty), until);
+                }
+                // Fans: device-forced state and host-side links.
+                for f in self.fans.iter_mut() {
+                    if f.cfg.output.device != dev {
+                        continue;
+                    }
+                    f.device_forced =
+                        f.cfg.output.index < 8 && r.fans_forced & (1 << f.cfg.output.index) != 0;
+                    f.forced = f.cfg.heater.as_ref().is_some_and(|(hn, t)| {
+                        self.heaters
+                            .iter()
+                            .find(|h| h.cfg.name == *hn)
+                            .is_some_and(|h| h.temp.is_none_or(|v| v >= *t))
+                    });
+                    let want = duty16(if f.forced {
+                        1.0
+                    } else {
+                        f.duty * f.cfg.max_power
+                    });
+                    if f.sent != Some(want) {
+                        let _ = d.client.set_fan(f.cfg.output.index, want);
+                        f.sent = Some(want);
+                    }
+                }
+            }
+        }
+        if let Some(a) = &new_alarm {
+            self.alarm.get_or_insert(a.clone());
+        }
+        new_alarm
+    }
+
+    /// Every heater off now (targets 0, duty 0 sent; the device's
+    /// deadline is the backstop for a lost message).
+    pub fn all_off<L: BlockingLink>(
+        &mut self,
+        devs: &mut [Device<L>],
+        failed: &dyn Fn(usize) -> bool,
+    ) where
+        L::Error: std::fmt::Debug,
+    {
+        for h in &mut self.heaters {
+            h.target = 0.0;
+            h.manual = None;
+            h.controller.reset();
+            h.monitor.target_changed();
+            let dev = h.cfg.output.device;
+            if !failed(dev)
+                && let Some(d) = devs.get_mut(dev)
+            {
+                let _ = d.client.set_heater(h.cfg.output.index, 0, 0);
+            }
+        }
+    }
+
+    /// Heater by name.
+    pub fn heater(&self, name: &str) -> Result<usize, MachineError> {
+        self.heaters
+            .iter()
+            .position(|h| h.cfg.name == name)
+            .ok_or_else(|| {
+                MachineError::Refused(format!(
+                    "no heater `{name}` (heaters: {})",
+                    self.heaters
+                        .iter()
+                        .map(|h| h.cfg.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })
+    }
+
+    /// Set a target (0 = off), checked against the heater's limits.
+    pub fn set_target(&mut self, i: usize, t: f64) -> Result<(), MachineError> {
+        let h = &mut self.heaters[i];
+        if !t.is_finite() || t < 0.0 {
+            return Err(MachineError::Refused(format!(
+                "target {t} °C: not a temperature"
+            )));
+        }
+        let max = h.cfg.max_temp - TARGET_MARGIN;
+        if t > max {
+            return Err(MachineError::Refused(format!(
+                "heater `{}`: target {t} °C is above {max} °C (max-temp {} - {TARGET_MARGIN})",
+                h.cfg.name, h.cfg.max_temp
+            )));
+        }
+        if t != h.target {
+            if h.target == 0.0 {
+                h.controller.reset();
+            }
+            h.target = t;
+            h.monitor.target_changed();
+        }
+        Ok(())
+    }
+
+    /// Status of every heater.
+    pub fn status(&self) -> Vec<HeaterStatus> {
+        self.heaters
+            .iter()
+            .map(|h| HeaterStatus {
+                name: h.cfg.name.clone(),
+                temp: h.temp,
+                target: h.target,
+                duty: h.applied,
+                resolution: h.temp.map(|t| h.divider.resolution(t)),
+                control: if h.manual.is_some() {
+                    "calibration"
+                } else {
+                    h.controller.name()
+                },
+            })
+            .collect()
+    }
+
+    /// Status of every fan.
+    pub fn fan_status(&self) -> Vec<FanStatus> {
+        self.fans
+            .iter()
+            .map(|f| FanStatus {
+                name: f.cfg.name.clone(),
+                duty: f.duty,
+                forced: f.forced || f.device_forced,
+            })
+            .collect()
+    }
+}
+
+/// The device-side configuration of heater `h`: every limit converted to
+/// raw units with its divider (PROPOSED numbers in docs/thermal.md).
+pub(crate) fn device_config(
+    h: &HeaterConfig,
+    d: &Divider,
+    reports_per_s: f64,
+) -> kiseki_proto::HeaterConfig {
+    let r = |t: f64| d.raw(t);
+    let clamp16 = |v: f64| v.round().clamp(0.0, 65_534.0) as u16;
+    let (cold, hot, beyond) = (r(h.min_temp), r(h.max_temp), r(h.max_temp + 40.0));
+    let rising = d.rising();
+    // Valid range: the cold limit at min-temp, the hot side 40 °C past
+    // max-temp (a reading between max-temp and there is OverTemp, beyond
+    // it a shorted/open sensor).
+    let (raw_min, raw_max) = if rising {
+        (clamp16(cold), clamp16(beyond))
+    } else {
+        (clamp16(beyond), clamp16(cold))
+    };
+    let rw = &h.runaway;
+    let jump = d.max_slope(h.min_temp, h.max_temp) * rw.jump;
+    let rise = d.min_slope(h.min_temp, h.max_temp) * rw.device_rise;
+    kiseki_proto::HeaterConfig {
+        heater: h.output.index,
+        channel: h.sensor.index,
+        rising,
+        raw_min,
+        raw_max,
+        raw_hot: clamp16(hot),
+        max_duty: duty16(h.max_power),
+        pwm_period_ms: h.pwm_period_ms,
+        max_jump: clamp16(jump.max(f64::from(d.oversample))),
+        stuck_reports: (rw.stuck_time * reports_per_s).round().clamp(0.0, 65_535.0) as u16,
+        runaway: RunawayRule {
+            min_duty: duty16(0.9 * h.max_power).max(1),
+            window_ms: (rw.device_window * 1000.0).round() as u32,
+            // At least one ADC code: below that the rule would see noise.
+            min_rise: clamp16(rise.max(f64::from(d.oversample))),
+        },
+    }
+}

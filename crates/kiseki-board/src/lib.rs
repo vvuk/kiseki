@@ -226,6 +226,22 @@ impl Board {
         })
     }
 
+    /// Firmware index of a `heater` / `fan` / `thermistor` resource: its
+    /// position among the resources of that node type in resolved board
+    /// order (heater i, fan i, ADC channel i).
+    pub fn thermal_index(&self, name: &str) -> Option<u8> {
+        let r = self.resource(name)?;
+        let ty = r.kind.node_type();
+        if !matches!(ty, "heater" | "fan" | "thermistor") {
+            return None;
+        }
+        self.resources
+            .iter()
+            .filter(|x| x.kind.node_type() == ty)
+            .position(|x| x.name == name)
+            .and_then(|i| u8::try_from(i).ok())
+    }
+
     /// The inputs in firmware input order.
     pub fn inputs(&self) -> impl Iterator<Item = (&Resource, &Input)> {
         self.resources.iter().filter_map(|r| match &r.kind {

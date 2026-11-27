@@ -154,6 +154,10 @@ pub enum MachineError {
     /// Refused before anything was sent; the machine is unchanged.
     #[error("refused (nothing was sent, machine unchanged): {0}")]
     Refused(String),
+    /// A heater wait or calibration did not complete (the machine is not
+    /// faulted by it; the heater keeps its target unless stated).
+    #[error("{0}")]
+    Thermal(String),
     /// An axis's configured speed needs more steps per motion tick than a
     /// device can emit.
     #[error(

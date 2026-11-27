@@ -23,6 +23,8 @@ pub(crate) enum Top {
     Stepper(RawStepper),
     Kinematics(RawKinematics),
     Axis(RawAxis),
+    Heater(crate::thermal::RawHeater),
+    Fan(crate::thermal::RawFan),
 }
 
 /// A top-level node with its identity and origin.
@@ -56,16 +58,14 @@ pub(crate) struct FileDoc {
 }
 
 /// Named node types (can be removed).
-pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis"];
+pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis", "heater", "fan"];
 
 pub(crate) const TOP_TYPES: &str =
-    "format-version, include, remove, machine, device, stepper, kinematics, axis";
+    "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
 const NOT_YET: &[&str] = &[
-    "heater",
-    "fan",
     "extruder",
     "probe",
     "macro",
@@ -188,13 +188,25 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
             let a = axis(ctx, node, name.clone())?;
             ("axis", Some(name), Top::Axis(a))
         }
+        "heater" => {
+            shape(ctx, node, 1, &["output", "sensor"], true);
+            let name = name_arg(ctx, node)?;
+            let h = crate::thermal::heater(ctx, node, name.clone())?;
+            ("heater", Some(name), Top::Heater(h))
+        }
+        "fan" => {
+            shape(ctx, node, 1, &["output"], true);
+            let name = name_arg(ctx, node)?;
+            let f = crate::thermal::fan(ctx, node, name.clone())?;
+            ("fan", Some(name), Top::Fan(f))
+        }
         t if NOT_YET.contains(&t) => {
             ctx.err_help(
                 node.name().span().offset(),
                 format!("`{t}` is not supported yet (printer config format-version 1)"),
                 Some(
-                    "this format covers devices, steppers, endstops, kinematics, axes and homing; \
-                     heaters, fans, extruders, probes and macros come later",
+                    "this format covers devices, steppers, endstops, kinematics, axes, homing, \
+                     heaters and fans; extruders, probes and macros come later",
                 ),
             );
             return None;
@@ -285,7 +297,7 @@ fn child_bool(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<bool> {
     v_bool(ctx, e)
 }
 
-fn reference(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<Ref> {
+pub(crate) fn reference(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<Ref> {
     let s = v_str(ctx, e)?;
     let origin = ctx.origin(e.span().offset());
     match s.split_once(':') {

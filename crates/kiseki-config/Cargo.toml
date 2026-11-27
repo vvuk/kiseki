@@ -11,6 +11,7 @@ license.workspace = true
 kiseki-kdl.workspace = true
 kiseki-board.workspace = true
 kiseki-proto.workspace = true
+kiseki-thermal.workspace = true
 
 [lints]
 workspace = true

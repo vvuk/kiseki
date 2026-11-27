@@ -495,6 +495,73 @@ fn one(
                 }
             }
         }
+        "temps" => {
+            for h in m.temperatures() {
+                println!(
+                    "heater {}: {} -> target {:.1} °C, duty {:.0} %, {}{}",
+                    h.name,
+                    h.temp.map_or("no reading".into(), |t| format!("{t:.1} °C")),
+                    h.target,
+                    h.duty * 100.0,
+                    h.control,
+                    h.resolution
+                        .map_or(String::new(), |r| format!(", {r:.2} °C/ADC code here"))
+                );
+            }
+            for f in m.fans() {
+                println!(
+                    "fan {}: {:.0} %{}",
+                    f.name,
+                    f.duty * 100.0,
+                    if f.forced {
+                        " (forced on by its heater link)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+        }
+        "heat" => {
+            let (Some(h), Some(t)) = (w.next(), w.next().and_then(|v| v.parse::<f64>().ok()))
+            else {
+                return Err("heat <heater> <°C> (0 = off)".into());
+            };
+            m.set_temperature(h, t)?;
+        }
+        "wait" => {
+            let h = w.next().ok_or("wait <heater>")?;
+            let bed = m
+                .config()
+                .heaters
+                .iter()
+                .find(|x| x.name == h)
+                .is_some_and(|x| x.bed);
+            let s = m.wait_temperature(h, kiseki_machine::TempWait::for_heater(bed))?;
+            println!("heater {h} at temperature after {s:.1} s");
+        }
+        "fan" => {
+            let (Some(f), Some(d)) = (w.next(), w.next().and_then(|v| v.parse::<f64>().ok()))
+            else {
+                return Err("fan <name> <0..1>".into());
+            };
+            m.set_fan(f, d)?;
+        }
+        "calibrate" => {
+            let (Some(h), Some(t)) = (w.next(), w.next().and_then(|v| v.parse::<f64>().ok()))
+            else {
+                return Err("calibrate <heater> <°C> [fan]".into());
+            };
+            let fan = w.next();
+            println!("calibrating heater {h} towards {t} °C (several minutes; keep watching it)");
+            let c = m.calibrate_heater(h, t, fan)?;
+            println!(
+                "done in {:.0} s ({} samples, rms {:.3} °C/s); put this in heater \"{h}\":\n    {}",
+                c.seconds,
+                c.samples,
+                c.rms,
+                c.config_text(fan)
+            );
+        }
         h if h.starts_with('g') || h.starts_with('m') || h.starts_with('n') => {
             if c.trim_start().to_ascii_uppercase().starts_with('G') {
                 ensure_enabled(m)?;
@@ -505,7 +572,7 @@ fn one(
         }
         other => {
             return Err(format!(
-                "unknown command `{other}` (status, endstops, home, move, position, enable, disable, recover, shutdown, sleep, quit, or G-code)"
+                "unknown command `{other}` (status, endstops, home, move, position, enable, disable, recover, shutdown, sleep, temps, heat, wait, fan, calibrate, quit, or G-code)"
             )
             .into());
         }

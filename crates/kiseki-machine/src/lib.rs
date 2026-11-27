@@ -23,13 +23,15 @@ mod homing;
 pub mod kinematics;
 mod machine;
 pub mod planner;
+pub mod thermal;
+pub use thermal::{FanStatus, HeaterStatus};
 #[cfg(feature = "sim")]
 pub mod sim;
 
 pub use error::MachineError;
 pub use homing::{Approach, HomingReport};
 pub use machine::{
-    ClearedFault, DeviceStatus, EndstopStatus, Machine, MachineLink, MachineOptions, MotorPosition,
-    MoveReport, OpenOptions, Position, State, Status, can_ids, open_links, open_links_report,
-    open_links_with,
+    Calibration, ClearedFault, DeviceStatus, EndstopStatus, Machine, MachineLink, MachineOptions,
+    MotorPosition, MoveReport, OpenOptions, Position, State, Status, TempWait, can_ids, open_links,
+    open_links_report, open_links_with,
 };

@@ -417,6 +417,7 @@ dependencies = [
  "kiseki-board",
  "kiseki-kdl",
  "kiseki-proto",
+ "kiseki-thermal",
 ]
 
 [[package]]
@@ -490,6 +491,7 @@ dependencies = [
  "kiseki-motion-eval",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-thermal",
  "kiseki-time",
  "thiserror",
 ]

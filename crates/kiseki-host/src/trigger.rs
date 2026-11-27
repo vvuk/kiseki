@@ -321,6 +321,22 @@ pub fn run<L: BlockingLink>(
 where
     L::Error: std::fmt::Debug,
 {
+    run_with_idle(mv, devs, hub, &mut |_| {})
+}
+
+/// [`run`], calling `idle` with every device from the wait for the trigger
+/// at the host liveness interval (`HOST_ALIVE_INTERVAL`, 250 ms): the
+/// machine's thermal control keeps running during a long homing approach.
+/// `idle` must not block.
+pub fn run_with_idle<L: BlockingLink>(
+    mv: &TriggeredMove,
+    devs: &mut [Device<L>],
+    hub: Option<&Hub>,
+    idle: &mut dyn FnMut(&mut [Device<L>]),
+) -> Result<TriggeredReport, HostError>
+where
+    L::Error: std::fmt::Debug,
+{
     let sensor = mv.trigger.device;
     if sensor >= devs.len() || mv.motors.iter().any(|m| m.device >= devs.len()) {
         return Err(HostError::Invalid("device index out of range".into()));
@@ -413,7 +429,15 @@ where
         hub,
         armed: true,
     };
-    let res = arm_and_move(mv, guard.devs, hub, &mut members, &motor_devs, &remote);
+    let res = arm_and_move(
+        mv,
+        guard.devs,
+        hub,
+        &mut members,
+        &motor_devs,
+        &remote,
+        idle,
+    );
     if res.is_err() {
         // Never leave a started move running: stop before disarming.
         guard.stop_members();
@@ -677,6 +701,7 @@ fn arm_and_move<L: BlockingLink>(
     members: &mut [Member],
     motor_devs: &[usize],
     remote: &[usize],
+    idle: &mut dyn FnMut(&mut [Device<L>]),
 ) -> Result<Wait, HostError>
 where
     L::Error: std::fmt::Debug,
@@ -820,6 +845,7 @@ where
             for d in devs.iter_mut() {
                 let _ = d.client.send_request::<GetClock>(&());
             }
+            idle(devs);
             last_alive = clk.now();
         }
         for &d in motor_devs.iter().chain(std::iter::once(&sensor)) {

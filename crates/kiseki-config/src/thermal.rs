@@ -1,0 +1,840 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `heater` and `fan` nodes (docs/config.md, "Heaters and fans"):
+//! parsing, resolution against the board files and validation, including
+//! the sensor-resolution warnings.
+
+use crate::{Errs, Origin, Ref, parse};
+use kiseki_board::model::ResourceKind;
+use kiseki_kdl::kdl::KdlNode;
+use kiseki_kdl::*;
+use kiseki_thermal::sensor::{Curve, Divider};
+
+/// ADC resolution assumed for config-time checks (the device reports its
+/// own at bring-up, which the machine uses).
+pub const CHECK_ADC_BITS: u8 = 12;
+/// Conversions per report assumed for config-time checks.
+pub const CHECK_OVERSAMPLE: u8 = 16;
+/// Warn when one ADC code is worth more than this many °C at `max-temp`.
+pub const RESOLUTION_WARN_C: f64 = 1.0;
+
+const HEATER_CHILDREN: &str = "sensor-type, min-temp, max-temp, max-power, pwm-period-ms, \
+     min-extrude-temp, control, runaway";
+const FAN_CHILDREN: &str = "max-power, heater, on-above";
+const RUNAWAY_CHILDREN: &str = "heating-window, heating-rise, hold-band, hold-time, stuck-rise, \
+     stuck-grace, device-window, device-rise, jump, stuck-time";
+
+/// How a heater is controlled.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ControlConfig {
+    /// Bang-bang with hysteresis (°C, half band).
+    BangBang {
+        /// Half band, °C.
+        hysteresis: f64,
+    },
+    /// Model-based controller with an identified model.
+    Model {
+        /// °C rise at full power.
+        gain: f64,
+        /// s.
+        time_constant: f64,
+        /// s.
+        dead_time: f64,
+        /// Fraction of extra loss at full fan.
+        fan_loss: f64,
+        /// The fan whose duty enters the model.
+        fan: Option<String>,
+        /// Closed-loop time constant, s.
+        response: f64,
+    },
+}
+
+/// Runaway rule numbers (host rules in °C, device rule converted to raw
+/// units by the machine).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunawayConfig {
+    /// Host "not heating" window, s.
+    pub heating_window: f64,
+    /// Host "not heating" rise, °C.
+    pub heating_rise: f64,
+    /// Host "temperature lost" band, °C.
+    pub hold_band: f64,
+    /// Host "temperature lost" time, s.
+    pub hold_time: f64,
+    /// Host "stuck on" rise, °C.
+    pub stuck_rise: f64,
+    /// Host "stuck on" settling time, s.
+    pub stuck_grace: f64,
+    /// Device runaway window, s (backstop; longer than the host's).
+    pub device_window: f64,
+    /// Device runaway rise, °C (converted at the least sensitive point).
+    pub device_rise: f64,
+    /// Device jump limit per report, °C (converted at the most sensitive
+    /// point).
+    pub jump: f64,
+    /// Device stuck-reading time, s (0 = off).
+    pub stuck_time: f64,
+}
+
+impl RunawayConfig {
+    fn defaults(bed: bool) -> Self {
+        let m = if bed {
+            kiseki_thermal::monitor::MonitorParams::bed()
+        } else {
+            kiseki_thermal::monitor::MonitorParams::hotend()
+        };
+        Self {
+            heating_window: m.heating_window,
+            heating_rise: m.heating_rise,
+            hold_band: m.hold_band,
+            hold_time: m.hold_time,
+            stuck_rise: m.stuck_rise,
+            stuck_grace: m.stuck_grace,
+            device_window: m.heating_window * 1.5,
+            device_rise: 2.0,
+            jump: 20.0,
+            stuck_time: 60.0,
+        }
+    }
+}
+
+/// A board resource on a device: (device index, firmware index, name).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThermalRef {
+    /// Device index in the config.
+    pub device: usize,
+    /// Firmware index (heater, fan or ADC channel).
+    pub index: u8,
+    /// Board resource name.
+    pub name: String,
+}
+
+/// A heater.
+#[derive(Clone, Debug)]
+pub struct HeaterConfig {
+    /// Name (`"hotend"`, `"bed"`).
+    pub name: String,
+    /// Output (board `heater`).
+    pub output: ThermalRef,
+    /// Sensor (board `thermistor`), on the same device.
+    pub sensor: ThermalRef,
+    /// Sensor type as written.
+    pub sensor_type: String,
+    /// Sensor curve.
+    pub curve: Curve,
+    /// Effective pull-up, Ω (jumpers applied).
+    pub pullup: f64,
+    /// Series resistance in the sensor leg, Ω.
+    pub series: f64,
+    /// Below: sensor fault (open NTC reads very cold). °C.
+    pub min_temp: f64,
+    /// Hard limit, °C; targets must stay below.
+    pub max_temp: f64,
+    /// Largest duty, 0..1.
+    pub max_power: f64,
+    /// Time-proportioning period, ms.
+    pub pwm_period_ms: u16,
+    /// Extrusion allowed from this temperature (extruder heaters).
+    pub min_extrude_temp: Option<f64>,
+    /// Control.
+    pub control: ControlConfig,
+    /// Runaway numbers.
+    pub runaway: RunawayConfig,
+    /// Defaults were those of a bed (`max-temp` <= 150 °C).
+    pub bed: bool,
+    /// Where.
+    pub origin: Origin,
+}
+
+impl HeaterConfig {
+    /// The divider for a device ADC (`bits`, conversions per report).
+    pub fn divider(&self, bits: u8, oversample: u8) -> Divider {
+        Divider {
+            curve: self.curve.clone(),
+            pullup: self.pullup,
+            series: self.series,
+            bits,
+            oversample,
+        }
+    }
+}
+
+/// A fan.
+#[derive(Clone, Debug)]
+pub struct FanConfig {
+    /// Name.
+    pub name: String,
+    /// Output (board `fan`).
+    pub output: ThermalRef,
+    /// Largest duty, 0..1.
+    pub max_power: f64,
+    /// Heater-linked: on at full power while this heater is at or above
+    /// the temperature (host rule; the device enforces it too when the
+    /// heater's sensor is on the fan's device).
+    pub heater: Option<(String, f64)>,
+    /// Where.
+    pub origin: Origin,
+}
+
+// ------------------------------------------------------------------ raw
+
+#[derive(Clone, Debug)]
+pub(crate) struct RawHeater {
+    name: String,
+    output: Option<Ref>,
+    sensor: Option<Ref>,
+    sensor_type: Option<(String, Curve)>,
+    min_temp: f64,
+    max_temp: Option<f64>,
+    max_power: f64,
+    pwm_period_ms: u16,
+    min_extrude_temp: Option<f64>,
+    control: Option<ControlConfig>,
+    runaway: Vec<(String, f64, Origin)>,
+    origin: Origin,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RawFan {
+    name: String,
+    output: Option<Ref>,
+    max_power: f64,
+    heater: Option<String>,
+    on_above: Option<f64>,
+    origin: Origin,
+}
+
+fn ranged(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
+    let v = child_f64(ctx, c)?;
+    if !(lo..=hi).contains(&v) {
+        ctx.err(
+            c.span().offset(),
+            format!("`{}` {v} is outside {lo}..={hi}", c.name().value()),
+        );
+        return None;
+    }
+    Some(v)
+}
+
+fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<(String, Curve)> {
+    let kind = str_arg(ctx, c, 0, "the sensor type")?;
+    let off = c.span().offset();
+    let num = |ctx: &mut Ctx<'_>, key: &str| -> Option<f64> {
+        let e = req(ctx, c, key)?;
+        let v = v_finite(ctx, e)?;
+        if v <= 0.0 && key != "c" {
+            ctx.err(e.span().offset(), format!("`{key}` must be positive"));
+            return None;
+        }
+        Some(v)
+    };
+    let curve = match kind.as_str() {
+        "beta" => {
+            shape(ctx, c, 1, &["r25", "beta"], false);
+            Curve::Beta {
+                r0: num(ctx, "r25")?,
+                t0: 25.0,
+                beta: num(ctx, "beta")?,
+            }
+        }
+        "steinhart-hart" => {
+            shape(ctx, c, 1, &["a", "b", "c"], false);
+            Curve::SteinhartHart {
+                a: num(ctx, "a")?,
+                b: num(ctx, "b")?,
+                c: num(ctx, "c")?,
+            }
+        }
+        "points" => {
+            shape(ctx, c, 1, &[], true);
+            let mut pts = Vec::new();
+            for p in children(c) {
+                if p.name().value() != "point" {
+                    unknown_child(ctx, "sensor-type \"points\"", p, "point");
+                    continue;
+                }
+                shape(ctx, p, 2, &[], false);
+                let t = arg(ctx, p, 0, "the temperature (°C)").and_then(|e| v_finite(ctx, e));
+                let r = arg(ctx, p, 1, "the resistance (Ω)").and_then(|e| v_finite(ctx, e));
+                if let (Some(t), Some(r)) = (t, r) {
+                    pts.push((t, r));
+                }
+            }
+            if pts.len() != 3 {
+                ctx.err_help(
+                    off,
+                    format!("`points` needs exactly 3 `point`s, got {}", pts.len()),
+                    Some("e.g. `point 25 100000; point 150 1655; point 250 227.8` (°C, Ω), spread over the range you print in"),
+                );
+                return None;
+            }
+            match Curve::steinhart_hart_from([pts[0], pts[1], pts[2]]) {
+                Ok(c) => c,
+                Err(m) => {
+                    ctx.err(off, m);
+                    return None;
+                }
+            }
+        }
+        name => {
+            shape(ctx, c, 1, &[], false);
+            match Curve::builtin(name) {
+                Some(c) => c,
+                None => {
+                    ctx.err_help(
+                        off,
+                        format!("unknown sensor type `{name}`"),
+                        Some(format!(
+                            "{}built in: {}; or \"beta\" r25= beta=, \"steinhart-hart\" a= b= c=, \"points\" {{ point T R; ... }}",
+                            did_you_mean(name, Curve::BUILTIN.iter().copied()),
+                            Curve::BUILTIN.join(", ")
+                        )),
+                    );
+                    return None;
+                }
+            }
+        }
+    };
+    Some((kind, curve))
+}
+
+fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
+    shape(ctx, c, 1, &[], true);
+    let kind = str_arg(ctx, c, 0, "the control kind (\"bang-bang\" or \"model\")")?;
+    let mut seen = Vec::new();
+    match kind.as_str() {
+        "bang-bang" => {
+            let mut h = 2.0;
+            for k in children(c) {
+                if !once(ctx, &mut seen, k) {
+                    continue;
+                }
+                match k.name().value() {
+                    "hysteresis" => h = ranged(ctx, k, 0.1, 20.0)?,
+                    _ => unknown_child(ctx, "control \"bang-bang\"", k, "hysteresis"),
+                }
+            }
+            Some(ControlConfig::BangBang { hysteresis: h })
+        }
+        "model" => {
+            let (mut g, mut tau, mut dead, mut fl, mut fan, mut resp) =
+                (None, None, None, 0.0, None, None);
+            for k in children(c) {
+                if !once(ctx, &mut seen, k) {
+                    continue;
+                }
+                match k.name().value() {
+                    "gain" => g = Some(ranged(ctx, k, 1.0, 5000.0)?),
+                    "time-constant" => tau = Some(ranged(ctx, k, 1.0, 100_000.0)?),
+                    "dead-time" => dead = Some(ranged(ctx, k, 0.0, 600.0)?),
+                    "fan-loss" => fl = ranged(ctx, k, 0.0, 10.0)?,
+                    "response" => resp = Some(ranged(ctx, k, 1.0, 10_000.0)?),
+                    "fan" => {
+                        shape(ctx, k, 1, &[], false);
+                        fan = Some(str_arg(ctx, k, 0, "the fan name")?);
+                    }
+                    _ => unknown_child(
+                        ctx,
+                        "control \"model\"",
+                        k,
+                        "gain, time-constant, dead-time, fan-loss, fan, response",
+                    ),
+                }
+            }
+            let (Some(gain), Some(time_constant), Some(dead_time)) = (g, tau, dead) else {
+                ctx.err_help(
+                    c.span().offset(),
+                    "control \"model\" needs `gain`, `time-constant` and `dead-time`",
+                    Some("run the heater calibration (`calibrate <heater> <temp>`) and copy its result here"),
+                );
+                return None;
+            };
+            Some(ControlConfig::Model {
+                gain,
+                time_constant,
+                dead_time,
+                fan_loss: fl,
+                fan,
+                response: resp.unwrap_or((time_constant / 20.0).max(3.0 * dead_time)),
+            })
+        }
+        k => {
+            ctx.err_help(
+                c.span().offset(),
+                format!("unknown control `{k}`"),
+                Some("use \"bang-bang\" or \"model\""),
+            );
+            None
+        }
+    }
+}
+
+pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawHeater> {
+    let output = req(ctx, node, "output").and_then(|e| parse::reference(ctx, e));
+    let sensor = req(ctx, node, "sensor").and_then(|e| parse::reference(ctx, e));
+    let mut h = RawHeater {
+        name,
+        output,
+        sensor,
+        sensor_type: None,
+        min_temp: 0.0,
+        max_temp: None,
+        max_power: 1.0,
+        pwm_period_ms: 100,
+        min_extrude_temp: None,
+        control: None,
+        runaway: Vec::new(),
+        origin: ctx.origin(node.span().offset()),
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        match c.name().value() {
+            "sensor-type" => {
+                h.sensor_type = sensor_type(ctx, c);
+                ok &= h.sensor_type.is_some();
+            }
+            "min-temp" => match ranged(ctx, c, -100.0, 100.0) {
+                Some(v) => h.min_temp = v,
+                None => ok = false,
+            },
+            "max-temp" => {
+                h.max_temp = ranged(ctx, c, 30.0, 500.0);
+                ok &= h.max_temp.is_some();
+            }
+            "max-power" => match ranged(ctx, c, 0.0, 1.0) {
+                Some(v) if v > 0.0 => h.max_power = v,
+                _ => ok = false,
+            },
+            "pwm-period-ms" => match ranged(ctx, c, 10.0, 10_000.0) {
+                Some(v) => h.pwm_period_ms = v.round() as u16,
+                None => ok = false,
+            },
+            "min-extrude-temp" => {
+                h.min_extrude_temp = ranged(ctx, c, 0.0, 500.0);
+                ok &= h.min_extrude_temp.is_some();
+            }
+            "control" => {
+                h.control = control(ctx, c);
+                ok &= h.control.is_some();
+            }
+            "runaway" => {
+                shape(ctx, c, 0, &[], true);
+                let mut s2 = Vec::new();
+                for k in children(c) {
+                    if !once(ctx, &mut s2, k) {
+                        continue;
+                    }
+                    let n = k.name().value();
+                    if !RUNAWAY_CHILDREN.split(", ").any(|x| x == n) {
+                        unknown_child(ctx, "runaway", k, RUNAWAY_CHILDREN);
+                        ok = false;
+                        continue;
+                    }
+                    match ranged(ctx, k, 0.0, 3600.0) {
+                        Some(v) => {
+                            h.runaway
+                                .push((n.to_string(), v, ctx.origin(k.span().offset())))
+                        }
+                        None => ok = false,
+                    }
+                }
+            }
+            _ => {
+                unknown_child(ctx, "heater", c, HEATER_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    if h.sensor_type.is_none() && !seen.iter().any(|s| s == "sensor-type") {
+        ctx.err_help(
+            node.span().offset(),
+            format!("heater `{}` needs `sensor-type`", h.name),
+            Some(format!("built in: {}", Curve::BUILTIN.join(", "))),
+        );
+        ok = false;
+    }
+    if h.max_temp.is_none() && !seen.iter().any(|s| s == "max-temp") {
+        ctx.err_help(
+            node.span().offset(),
+            format!("heater `{}` needs `max-temp`", h.name),
+            Some("the hard limit in °C (the device shuts the heater down at it), e.g. `max-temp 285`"),
+        );
+        ok = false;
+    }
+    ok.then_some(h)
+}
+
+pub(crate) fn fan(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawFan> {
+    let output = req(ctx, node, "output").and_then(|e| parse::reference(ctx, e));
+    let mut f = RawFan {
+        name,
+        output,
+        max_power: 1.0,
+        heater: None,
+        on_above: None,
+        origin: ctx.origin(node.span().offset()),
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        match c.name().value() {
+            "max-power" => match ranged(ctx, c, 0.0, 1.0) {
+                Some(v) if v > 0.0 => f.max_power = v,
+                _ => ok = false,
+            },
+            "heater" => {
+                shape(ctx, c, 1, &[], false);
+                f.heater = str_arg(ctx, c, 0, "the heater name");
+                ok &= f.heater.is_some();
+            }
+            "on-above" => {
+                f.on_above = ranged(ctx, c, 0.0, 500.0);
+                ok &= f.on_above.is_some();
+            }
+            _ => {
+                unknown_child(ctx, "fan", c, FAN_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    if f.heater.is_some() != f.on_above.is_some() {
+        ctx.err_help(
+            node.span().offset(),
+            format!("fan `{}`: `heater` and `on-above` go together", f.name),
+            Some("a heater-linked fan: `heater \"hotend\"; on-above 50`"),
+        );
+        ok = false;
+    }
+    ok.then_some(f)
+}
+
+// ------------------------------------------------------------------ resolve
+
+/// Resolve heaters and fans against the devices' boards.
+pub(crate) fn resolve(
+    devices: &[crate::DeviceConfig],
+    find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
+    claim: &mut dyn FnMut(&mut Errs, &Origin, usize, &str, String),
+    raw_heaters: Vec<RawHeater>,
+    raw_fans: Vec<RawFan>,
+    e: &mut Errs,
+    warnings: &mut Vec<kiseki_kdl::Diagnostic>,
+) -> (Vec<HeaterConfig>, Vec<FanConfig>) {
+    let mut heaters = Vec::new();
+    for h in raw_heaters {
+        let (Some(o), Some(s), Some((st, curve)), Some(max_temp)) =
+            (&h.output, &h.sensor, h.sensor_type.clone(), h.max_temp)
+        else {
+            continue;
+        };
+        let Some(out) = lookup(devices, find_dev, e, o, "heater") else {
+            continue;
+        };
+        let Some(sen) = lookup(devices, find_dev, e, s, "thermistor") else {
+            continue;
+        };
+        if out.device != sen.device {
+            e.at(
+                &s.origin,
+                format!(
+                    "heater `{}`: output and sensor are on different devices (`{}`, `{}`)",
+                    h.name, o.device, s.device
+                ),
+                Some("the device binds every heater to a sensor it reads itself, so its safety checks need no host; use a thermistor on the heater's board".into()),
+            );
+            continue;
+        }
+        let board = &devices[out.device].board;
+        let user = format!("heater `{}`", h.name);
+        for r in [&out, &sen] {
+            if let Some(p) = board.resource(&r.name).and_then(|x| x.kind.pin()) {
+                claim(e, &h.origin, out.device, p.as_str(), user.clone());
+            }
+        }
+        let Some(ResourceKind::Thermistor(th)) = board.resource(&sen.name).map(|r| &r.kind) else {
+            continue;
+        };
+        let mut pullup = f64::from(th.pullup_ohm);
+        for j in &th.jumpers {
+            match devices[out.device].choices.jumpers.get(&j.name) {
+                Some(true) => pullup = f64::from(j.pullup_ohm),
+                Some(false) => {}
+                None => warnings.push(h.origin.diag(
+                    format!(
+                        "heater `{}`: jumper `{}` changes the pull-up of `{}` ({} Ω fitted, {} Ω not); its position is not stated, assuming not fitted",
+                        h.name, j.name, sen.name, j.pullup_ohm, th.pullup_ohm
+                    ),
+                    Some(format!("state it in the device: `jumper \"{}\" on` or `off`", j.name)),
+                )),
+            }
+        }
+        let bed = max_temp <= 150.0;
+        let mut runaway = RunawayConfig::defaults(bed);
+        for (k, v, _) in &h.runaway {
+            let slot = match k.as_str() {
+                "heating-window" => &mut runaway.heating_window,
+                "heating-rise" => &mut runaway.heating_rise,
+                "hold-band" => &mut runaway.hold_band,
+                "hold-time" => &mut runaway.hold_time,
+                "stuck-rise" => &mut runaway.stuck_rise,
+                "stuck-grace" => &mut runaway.stuck_grace,
+                "device-window" => &mut runaway.device_window,
+                "device-rise" => &mut runaway.device_rise,
+                "jump" => &mut runaway.jump,
+                _ => &mut runaway.stuck_time,
+            };
+            *slot = *v;
+        }
+        if !(1.0..=600.0).contains(&runaway.device_window)
+            || runaway.device_rise <= 0.0
+            || runaway.jump <= 0.0
+            || runaway.heating_window <= 0.0
+        {
+            e.at(
+                &h.origin,
+                format!("heater `{}`: runaway `device-window` must be 1..=600 s, `device-rise`, `jump` and `heating-window` positive", h.name),
+                None,
+            );
+            continue;
+        }
+        if max_temp <= h.min_temp + 10.0 {
+            e.at(
+                &h.origin,
+                format!(
+                    "heater `{}`: max-temp {max_temp} must be at least 10 °C above min-temp {}",
+                    h.name, h.min_temp
+                ),
+                None,
+            );
+            continue;
+        }
+        let cfg = HeaterConfig {
+            name: h.name.clone(),
+            output: out,
+            sensor: sen,
+            sensor_type: st,
+            curve,
+            pullup,
+            series: f64::from(th.series_ohm),
+            min_temp: h.min_temp,
+            max_temp,
+            max_power: h.max_power,
+            pwm_period_ms: h.pwm_period_ms,
+            min_extrude_temp: h.min_extrude_temp,
+            control: h
+                .control
+                .clone()
+                .unwrap_or(ControlConfig::BangBang { hysteresis: 2.0 }),
+            runaway,
+            bed,
+            origin: h.origin.clone(),
+        };
+        // Resolution and range checks on the divider.
+        let d = cfg.divider(CHECK_ADC_BITS, CHECK_OVERSAMPLE);
+        let full = d.raw_full();
+        let hot = d.raw(max_temp);
+        let cold = d.raw(h.min_temp);
+        let margin = d.raw(max_temp + 40.0);
+        if (hot - cold).abs() < 64.0 || (margin - hot).abs() < 1.0 || hot <= 0.0 || hot >= full {
+            e.at(
+                &h.origin,
+                format!(
+                    "heater `{}`: sensor `{}` with a {} Ω pull-up cannot tell {} °C from {max_temp} °C on a {}-bit ADC",
+                    h.name, cfg.sensor_type, pullup, h.min_temp, CHECK_ADC_BITS
+                ),
+                Some("check the sensor type and the board's pull-up (jumpers)".into()),
+            );
+            continue;
+        }
+        let res = d.resolution(max_temp);
+        if res > RESOLUTION_WARN_C {
+            warnings.push(h.origin.diag(
+                format!(
+                    "heater `{}`: poor resolution near max-temp: {res:.2} °C per ADC code at {max_temp} °C (sensor `{}`, {} Ω pull-up, {}-bit ADC)",
+                    h.name, cfg.sensor_type, pullup, CHECK_ADC_BITS
+                ),
+                Some("readings and control get coarse up there; a sensor with a lower resistance at temperature (PT1000) or a smaller pull-up resolves better".into()),
+            ));
+        }
+        if matches!(cfg.curve, Curve::Beta { .. }) && max_temp > 150.0 {
+            warnings.push(h.origin.diag(
+                format!(
+                    "heater `{}`: a beta-only sensor model is exact only near its reference temperatures; expect several °C error at {max_temp} °C",
+                    h.name
+                ),
+                Some("prefer a datasheet table type or `sensor-type \"points\"` with three measured points".into()),
+            ));
+        }
+        heaters.push(cfg);
+    }
+    let names: Vec<String> = heaters.iter().map(|h| h.name.clone()).collect();
+    let mut fans = Vec::new();
+    for f in raw_fans {
+        let Some(o) = &f.output else { continue };
+        let Some(out) = lookup(devices, find_dev, e, o, "fan") else {
+            continue;
+        };
+        if let Some(p) = devices[out.device]
+            .board
+            .resource(&out.name)
+            .and_then(|x| x.kind.pin())
+        {
+            claim(
+                e,
+                &f.origin,
+                out.device,
+                p.as_str(),
+                format!("fan `{}`", f.name),
+            );
+        }
+        let heater = match (&f.heater, f.on_above) {
+            (Some(h), Some(t)) => {
+                if !names.contains(h) {
+                    e.at(
+                        &f.origin,
+                        format!("fan `{}`: no heater named `{h}`", f.name),
+                        Some(format!(
+                            "{}heaters: {}",
+                            did_you_mean(h, names.iter().map(String::as_str)),
+                            names.join(", ")
+                        )),
+                    );
+                    continue;
+                }
+                Some((h.clone(), t))
+            }
+            _ => None,
+        };
+        fans.push(FanConfig {
+            name: f.name.clone(),
+            output: out,
+            max_power: f.max_power,
+            heater,
+            origin: f.origin.clone(),
+        });
+    }
+    let fan_names: Vec<String> = fans.iter().map(|f| f.name.clone()).collect();
+    for h in &heaters {
+        if let ControlConfig::Model {
+            fan: Some(fname), ..
+        } = &h.control
+            && !fan_names.contains(fname)
+        {
+            e.at(
+                &h.origin,
+                format!(
+                    "heater `{}`: control \"model\" names fan `{fname}`, which does not exist",
+                    h.name
+                ),
+                Some(format!("fans: {}", fan_names.join(", "))),
+            );
+        }
+    }
+    (heaters, fans)
+}
+
+fn lookup(
+    devices: &[crate::DeviceConfig],
+    find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
+    e: &mut Errs,
+    r: &Ref,
+    ty: &str,
+) -> Option<ThermalRef> {
+    let di = find_dev(e, r)?;
+    let board = &devices[di].board;
+    let names: Vec<&str> = board
+        .resources
+        .iter()
+        .filter(|x| x.kind.node_type() == ty)
+        .map(|x| x.name.as_str())
+        .collect();
+    let Some(res) = board.resource(&r.resource) else {
+        e.at(
+            &r.origin,
+            format!("board `{}` has no {ty} `{}`", board.id, r.resource),
+            Some(format!(
+                "{}{ty}s on this board: {}",
+                did_you_mean(&r.resource, names.iter().copied()),
+                names.join(", ")
+            )),
+        );
+        return None;
+    };
+    if res.kind.node_type() != ty {
+        e.at(
+            &r.origin,
+            format!(
+                "`{}:{}` is a {}, not a {ty}",
+                r.device,
+                r.resource,
+                res.kind.node_type()
+            ),
+            None,
+        );
+        return None;
+    }
+    Some(ThermalRef {
+        device: di,
+        index: board.thermal_index(&res.name)?,
+        name: res.name.clone(),
+    })
+}
+
+/// Summary lines for heaters and fans.
+pub(crate) fn summary(c: &crate::PrinterConfig) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    for h in &c.heaters {
+        let d = h.divider(CHECK_ADC_BITS, CHECK_OVERSAMPLE);
+        let _ = writeln!(
+            s,
+            "  heater {}: {}:{} (heater {}), sensor {}:{} (ADC {}) {} on {} Ω pull-up, {}..{} °C, {}, {:.2} °C/code at max-temp",
+            h.name,
+            c.devices[h.output.device].name,
+            h.output.name,
+            h.output.index,
+            c.devices[h.sensor.device].name,
+            h.sensor.name,
+            h.sensor.index,
+            h.sensor_type,
+            h.pullup,
+            h.min_temp,
+            h.max_temp,
+            match &h.control {
+                ControlConfig::BangBang { hysteresis } => format!("bang-bang ±{hysteresis} °C"),
+                ControlConfig::Model {
+                    gain,
+                    time_constant,
+                    dead_time,
+                    ..
+                } => {
+                    format!("model (gain {gain}, tau {time_constant} s, dead {dead_time} s)")
+                }
+            },
+            d.resolution(h.max_temp)
+        );
+    }
+    for f in &c.fans {
+        let _ = writeln!(
+            s,
+            "  fan {}: {}:{} (fan {}){}",
+            f.name,
+            c.devices[f.output.device].name,
+            f.output.name,
+            f.output.index,
+            f.heater.as_ref().map_or(String::new(), |(h, t)| format!(
+                ", on with heater {h} above {t} °C"
+            ))
+        );
+    }
+    s
+}

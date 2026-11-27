@@ -67,6 +67,11 @@ pub struct SimOptions {
     pub can_bus: bool,
     /// Discovery timing on the simulated bus.
     pub discovery: kiseki_host::can_discovery::DiscoveryOptions,
+    /// Thermal plant per config heater name (default: a bed plant for a
+    /// heater whose `max-temp` is at most 150 °C, else a hotend plant).
+    pub plants: Vec<(String, kiseki_thermal::plant::PlantParams)>,
+    /// ADC noise, uniform ± codes.
+    pub adc_noise: f64,
 }
 
 /// The physical endstop behind an axis's input.
@@ -153,6 +158,8 @@ impl Default for SimOptions {
             wiring: [None; 3],
             can_bus: false,
             discovery: kiseki_host::can_discovery::DiscoveryOptions::default(),
+            plants: Vec::new(),
+            adc_noise: 1.0,
         }
     }
 }
@@ -279,6 +286,7 @@ impl SimPrinter {
                 device_id: sim_device_id(d),
                 // Deterministic per device position: distinct discovery keys.
                 unique_id: format!("sim-uid-{i}").into_bytes(),
+                thermal: thermal_spec(cfg, i, opts),
                 ..SimConfig::default()
             };
             let cycle = |v: &[Duration]| {
@@ -500,5 +508,95 @@ impl SimPrinter {
         for p in self.ptys {
             let _ = p.handle.stop();
         }
+    }
+}
+
+/// The simulated thermal hardware of device `dev`: every board
+/// `thermistor` an ADC channel (the divider of the heater using it, else a
+/// 100k NTC on its pull-up at ambient), every board `heater` an output
+/// heating the plant of the config heater on it, every board `fan` an
+/// output; a fan cools the plants of the heaters whose model names it, and
+/// a fan named `part` cools every non-bed plant.
+pub fn thermal_spec(
+    cfg: &PrinterConfig,
+    dev: usize,
+    opts: &SimOptions,
+) -> kiseki_sim::SimThermalSpec {
+    use kiseki_board::model::ResourceKind;
+    use kiseki_thermal::plant::PlantParams;
+    use kiseki_thermal::sensor::{Curve, Divider};
+    let board = &cfg.devices[dev].board;
+    let heaters: Vec<&kiseki_config::HeaterConfig> = cfg
+        .heaters
+        .iter()
+        .filter(|h| h.output.device == dev)
+        .collect();
+    let plants: Vec<PlantParams> = heaters
+        .iter()
+        .map(|h| {
+            opts.plants
+                .iter()
+                .find(|(n, _)| *n == h.name)
+                .map(|(_, p)| *p)
+                .unwrap_or(if h.bed {
+                    PlantParams::bed()
+                } else {
+                    PlantParams::hotend()
+                })
+        })
+        .collect();
+    let mut channels = Vec::new();
+    let mut outs = Vec::new();
+    let mut fans = Vec::new();
+    for r in &board.resources {
+        match &r.kind {
+            ResourceKind::Thermistor(t) => {
+                let user = heaters.iter().position(|h| h.sensor.name == r.name);
+                let divider = match user {
+                    Some(p) => heaters[p].divider(12, 1),
+                    None => Divider {
+                        curve: Curve::builtin("ntc-100k-3950")
+                            .unwrap_or(Curve::Platinum { r0: 1000.0 }),
+                        pullup: f64::from(t.pullup_ohm),
+                        series: 0.0,
+                        bits: 12,
+                        oversample: 1,
+                    },
+                };
+                channels.push(kiseki_sim::SimChannelSpec {
+                    divider,
+                    plant: user,
+                });
+            }
+            ResourceKind::Heater(_) => {
+                outs.push(heaters.iter().position(|h| h.output.name == r.name));
+            }
+            ResourceKind::Fan(_) => {
+                let name = cfg
+                    .fans
+                    .iter()
+                    .find(|f| f.output.device == dev && f.output.name == r.name)
+                    .map(|f| f.name.clone());
+                let cools = heaters
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, h)| {
+                        let named = matches!(&h.control, kiseki_config::ControlConfig::Model { fan: Some(f), .. } if Some(f) == name.as_ref());
+                        named || (name.as_deref() == Some("part") && !h.bed)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                fans.push(cools);
+            }
+            _ => {}
+        }
+    }
+    kiseki_sim::SimThermalSpec {
+        plants,
+        channels,
+        heaters: outs,
+        fans,
+        noise_codes: opts.adc_noise,
+        seed: opts.seed ^ 0x7e57 ^ dev as u64,
     }
 }

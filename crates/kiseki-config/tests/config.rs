@@ -96,7 +96,16 @@ fn example_printers_load() {
     println!("{}", c.summary());
     assert_eq!(c.kinematics.kind, KinematicsKind::Cartesian);
     assert_eq!(c.steppers.len(), 3);
-    assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    // Only the deliberate one: the stock "100k 3950" hotend thermistor is
+    // modelled by its beta value alone.
+    assert!(
+        c.warnings
+            .iter()
+            .all(|w| w.message.contains("beta-only sensor model")),
+        "{:?}",
+        c.warnings
+    );
+    assert_eq!((c.heaters.len(), c.fans.len()), (2, 2));
     let x = &c.steppers[0];
     assert_eq!((x.motor.index, x.steps_per_mm()), (0, 80.0));
     assert_eq!(x.driver.as_ref().unwrap().sense_ohm, 0.11);
@@ -342,11 +351,8 @@ fn errors_have_locations_and_suggestions() {
     let e = errors("misc", &[("p.kdl", &src)]);
     assert!(has(&e, "already used by stepper `x`"));
     assert!(has(&e, "stepper `left` drives no role"));
-    let e = errors(
-        "heater",
-        &[("p.kdl", &format!("{MIN}heater \"hotend\" {{}}\n"))],
-    );
-    assert!(has(&e, "`heater` is not supported yet"));
+    let e = errors("probe", &[("p.kdl", &format!("{MIN}probe \"p\" {{}}\n"))]);
+    assert!(has(&e, "`probe` is not supported yet"));
 
     // Links.
     let e = errors(
@@ -962,4 +968,102 @@ fn link_ids() {
     )
     .unwrap();
     assert_eq!(c.devices[0].link.device_id.as_deref(), Some("s1"));
+}
+
+// ------------------------------------------------------------------ heaters and fans
+
+fn with(extra: &str) -> String {
+    format!("{MIN}\n{extra}")
+}
+
+#[test]
+fn heaters_and_fans_resolve() {
+    let text = with(
+        r#"
+heater "hotend" output="main:HE0" sensor="main:TH0" {
+    sensor-type "epcos-b57560g104f"
+    max-temp 285
+    control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; }
+}
+heater "bed" output="main:HB" sensor="main:THB" {
+    sensor-type "points" { point 25 100000; point 60 24161; point 100 6369; }
+    max-temp 110
+}
+fan "part" output="main:FAN0"
+fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; }
+"#,
+    );
+    let c = load("heaters_ok", &[("p.kdl", &text)]).unwrap();
+    assert_eq!(c.heaters.len(), 2);
+    let h = &c.heaters[0];
+    // HB comes first in the board file: heater index 0; HE0 is 1.
+    assert_eq!((h.output.index, h.sensor.index), (1, 0));
+    assert_eq!(h.pullup, 4700.0);
+    assert!(!h.bed && c.heaters[1].bed);
+    assert!(matches!(h.control, ControlConfig::Model { .. }));
+    assert_eq!(c.fans[1].heater, Some(("hotend".into(), 50.0)));
+    assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+}
+
+#[test]
+fn heater_errors_are_explained() {
+    let e = errors(
+        "heater_errors",
+        &[(
+            "p.kdl",
+            &with(
+                r#"
+heater "hotend" output="main:HE0" sensor="main:TH0" {
+    sensor-type "epcos-b57560"
+}
+heater "h2" output="main:TH0" sensor="main:THB" {
+    sensor-type "pt1000"
+    max-temp 200
+    control "model" { gain 3; }
+}
+fan "f" output="main:FAN9" { heater "nope"; }
+"#,
+            ),
+        )],
+    );
+    assert!(has(&e, "unknown sensor type `epcos-b57560`"));
+    assert!(has(&e, "did you mean `epcos-b57560g104f`"));
+    assert!(has(&e, "needs `max-temp`"));
+    assert!(has(&e, "needs `gain`, `time-constant` and `dead-time`"));
+    assert!(has(&e, "`heater` and `on-above` go together"));
+    // A sensor on another device than its heater, a pin used twice.
+    let e = errors(
+        "heater_errors2",
+        &[(
+            "p.kdl",
+            &with(
+                r#"
+heater "a" output="main:HE0" sensor="main:TH0" { sensor-type "pt1000"; max-temp 250; }
+heater "b" output="main:HE0" sensor="other:TH0" { sensor-type "pt1000"; max-temp 250; }
+fan "x" output="main:HE0"
+"#,
+            ),
+        )],
+    );
+    assert!(has(&e, "no device named `other`"));
+    assert!(has(&e, "is a heater, not a fan"));
+}
+
+#[test]
+fn poor_resolution_is_a_warning() {
+    let text = with(
+        r#"
+heater "hotend" output="main:HE0" sensor="main:TH0" {
+    sensor-type "semitec-104nt-4-r025h43g"
+    max-temp 350
+}
+"#,
+    );
+    let c = load("resolution", &[("p.kdl", &text)]).unwrap();
+    let w: Vec<String> = c.warnings.iter().map(|d| d.message.clone()).collect();
+    println!("{w:?}");
+    assert!(
+        w.iter()
+            .any(|m| m.contains("poor resolution near max-temp"))
+    );
 }

@@ -383,8 +383,19 @@ pub struct Thermistor {
     pub pin: Pin,
     /// Pull-up resistor in ohms.
     pub pullup_ohm: u32,
+    /// Resistance in series with the sensor, inside the divider (between
+    /// the ADC node and the sensor), in ohms; 0 if none. A resistor between
+    /// the divider node and the ADC pin carries no DC current and is not
+    /// this. Not serialised when 0 (board hashes of files without it stay
+    /// unchanged).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub series_ohm: u32,
     /// Jumpers that change the pull-up (each child declares its jumper).
     pub jumpers: Vec<PullupJumper>,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 /// `jumper "<name>" pullup-ohm=` under a thermistor.

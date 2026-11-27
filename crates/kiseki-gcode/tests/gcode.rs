@@ -162,3 +162,59 @@ fn generated_program_in_virtual_time() {
 fn long_generated_program_in_virtual_time() {
     long_program(2000);
 }
+
+#[test]
+fn heating_program_on_the_simulator() {
+    let cfg = PrinterConfig::load(
+        root().join("printers/ender3-skr-mini.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("boards")],
+        },
+    )
+    .unwrap();
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(2)),
+            start: Some([30.0, 30.0, 4.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    let mut it = Interpreter::default();
+    // Heaters work on a cold machine with motors released.
+    it.run_line(&m, "M104 S50", 1).unwrap();
+    it.run_line(&m, "M17", 2).unwrap();
+    let prog = std::fs::read_to_string(root().join("printers/heat.gcode")).unwrap();
+    let mut out = Vec::new();
+    let t0 = m.clock().now();
+    it.run(&m, prog.as_bytes(), |s| out.push(s.to_string()))
+        .unwrap();
+    println!(
+        "heat.gcode: {:?} machine time; {out:?}",
+        m.clock().elapsed(t0)
+    );
+    assert_eq!(out.len(), 2);
+    assert!(
+        out[0].starts_with("T:20") && out[0].contains("/205.0 B:"),
+        "{}",
+        out[0]
+    );
+    assert!(
+        out[1].contains("/0.0") && !out[1].contains("/205"),
+        "{}",
+        out[1]
+    );
+    // The off command is on the wire (link delay 0.2 ms).
+    m.clock().sleep(std::time::Duration::from_millis(5));
+    let th = sim.device(0).thermal();
+    let g = th.lock().unwrap();
+    assert!(
+        g.plants[0].sensor > 195.0,
+        "hotend kept hot through the moves"
+    );
+    assert!(!g.heater_on[0] && !g.heater_on[1]);
+    drop(g);
+    assert!(it.run_line(&m, "M104 S300", 40).is_err(), "above max-temp");
+}

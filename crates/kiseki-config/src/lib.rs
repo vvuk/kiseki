@@ -23,6 +23,8 @@
 #![forbid(unsafe_code)]
 
 mod parse;
+pub mod thermal;
+pub use thermal::{ControlConfig, FanConfig, HeaterConfig, RunawayConfig, ThermalRef};
 
 pub use kiseki_board::model::Bootloader;
 pub use kiseki_kdl::{Diagnostic, Error, Origin};
@@ -587,6 +589,10 @@ pub struct PrinterConfig {
     pub kinematics: KinematicsConfig,
     /// Axes in X, Y, Z order.
     pub axes: Vec<AxisConfig>,
+    /// Heaters.
+    pub heaters: Vec<HeaterConfig>,
+    /// Fans.
+    pub fans: Vec<FanConfig>,
     /// Problems that do not stop the config from working.
     pub warnings: Vec<Diagnostic>,
 }
@@ -707,6 +713,7 @@ impl PrinterConfig {
                 ))
             );
         }
+        s.push_str(&thermal::summary(self));
         for w in &self.warnings {
             let _ = writeln!(s, "{}", w.to_string().replace(": error: ", ": warning: "));
         }
@@ -831,6 +838,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_axes = Vec::new();
     let mut raw_kin = None;
     let mut machine = MachineConfig::default();
+    let mut raw_heaters = Vec::new();
+    let mut raw_fans = Vec::new();
     for it in items {
         match it.top {
             Top::Machine(m) => {
@@ -841,6 +850,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     machine.realtime_priority = r;
                 }
             }
+            Top::Heater(h) => raw_heaters.push(h),
+            Top::Fan(f) => raw_fans.push(f),
             Top::Device(d) => raw_devices.push((d, it.origin)),
             Top::Stepper(s) => raw_steppers.push(s),
             Top::Kinematics(k) => raw_kin = Some(k),
@@ -1613,6 +1624,16 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             None => {}
         }
     }
+    let mut find = find_dev;
+    let (heaters, fans) = thermal::resolve(
+        &devices,
+        &mut find,
+        &mut claim,
+        raw_heaters,
+        raw_fans,
+        &mut e,
+        &mut warnings,
+    );
     if !e.0.is_empty() {
         return Err(Error(e.0));
     }
@@ -1628,6 +1649,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         steppers,
         kinematics,
         axes: vec![x, y, z],
+        heaters,
+        fans,
         warnings,
     })
 }

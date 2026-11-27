@@ -693,9 +693,13 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
             }
         }
         "thermistor" => {
-            shape(ctx, node, 1, &["pin", "pullup-ohm"], true);
+            shape(ctx, node, 1, &["pin", "pullup-ohm", "series-ohm"], true);
             let pin = req_pin(ctx, node, "pin");
             let pullup = req(ctx, node, "pullup-ohm").and_then(|e| v_pos_u32(ctx, e));
+            let series = match prop(node, "series-ohm") {
+                None => Some(0),
+                Some(e) => v_pos_u32(ctx, e),
+            };
             let mut jumpers = Vec::new();
             for c in children(node) {
                 if c.name().value() != "jumper" {
@@ -712,6 +716,7 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
             ResourceKind::Thermistor(Thermistor {
                 pin: pin?,
                 pullup_ohm: pullup?,
+                series_ohm: series?,
                 jumpers,
             })
         }

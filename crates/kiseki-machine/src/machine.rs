@@ -367,6 +367,8 @@ pub struct Status {
     /// Devices whose release is started but not confirmed yet (retried
     /// every second; an unreachable device stays here).
     pub unreleased: Vec<String>,
+    /// Heaters.
+    pub heaters: Vec<crate::HeaterStatus>,
 }
 
 /// Faulted release of one device.
@@ -515,6 +517,8 @@ pub(crate) struct Inner {
     pub release: Vec<DevRelease>,
     /// When the last device confirmed.
     pub fault_released_at: Option<Instant>,
+    /// Heaters and fans.
+    pub thermal: crate::thermal::Thermal,
 }
 
 /// A device problem found while servicing: which device (if known) and why.
@@ -814,6 +818,7 @@ impl Machine {
             });
         }
         check_step_rates(&cfg, &kin, &devs, &motors)?;
+        let thermal = crate::thermal::Thermal::connect(&cfg, &mut devs)?;
         let abort = Arc::new(AtomicBool::new(false));
         let n = devs.len();
         let cfg = Arc::new(cfg);
@@ -839,6 +844,7 @@ impl Machine {
                 release_started_at: None,
                 release: vec![DevRelease::Idle; n],
                 fault_released_at: None,
+                thermal,
             },
         ));
         let stop = Arc::new(AtomicBool::new(false));
@@ -1070,6 +1076,7 @@ impl Machine {
                 .filter(|&i| g.release_started_at.is_some() && g.release[i] != DevRelease::Done)
                 .map(|i| g.cfg.devices[i].name.clone())
                 .collect(),
+            heaters: g.thermal.status(),
         }
     }
 
@@ -1252,6 +1259,7 @@ impl Machine {
         if g.state == State::Shutdown {
             return Ok(());
         }
+        g.heaters_off();
         g.halt_all(None);
         let r = g.release_all();
         g.state = State::Shutdown;
@@ -1304,6 +1312,7 @@ impl Drop for Machine {
             for d in g.devs.iter_mut() {
                 d.client.timeout = Duration::from_millis(200);
             }
+            g.heaters_off();
             g.halt_all(None);
             let _ = g.release_all();
             g.state = State::Shutdown;
@@ -1483,9 +1492,13 @@ impl Inner {
         if matches!(self.state, State::Faulted(_)) {
             let replies = self.liveness();
             self.faulted_release_check(&replies);
+            // Readings and monitoring go on; heaters stay off (no control,
+            // no heater command: liveness traffic never re-enables one).
+            self.thermal.process(&mut self.devs, false);
             return Ok(());
         }
         self.reset_faulted_release();
+        self.thermal_pass()?;
         if !matches!(
             self.state,
             State::Connected | State::Configured | State::Ready
@@ -1618,6 +1631,32 @@ impl Inner {
         self.release.fill(DevRelease::Idle);
     }
 
+    /// Thermal reports: control, outputs, host-side runaway rules. An
+    /// alarm faults the machine (every heater off).
+    pub(crate) fn thermal_pass(&mut self) -> Result<(), Lost> {
+        if !matches!(
+            self.state,
+            State::Connected | State::Configured | State::Ready
+        ) {
+            return Ok(());
+        }
+        match self.thermal.process(&mut self.devs, true) {
+            Some(reason) => Err(Lost {
+                device: None,
+                reason,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Every heater off now (any machine fault, shutdown).
+    pub(crate) fn heaters_off(&mut self) {
+        let Inner {
+            thermal, devs, hub, ..
+        } = self;
+        thermal.all_off(devs, &|i| hub.link_failed(i).is_some());
+    }
+
     /// Keep every reachable device's host-loss timer fed without waiting
     /// for answers (see [`Inner::service`] in Faulted).
     /// Returns the motor-enable replies found among the discarded events
@@ -1713,6 +1752,8 @@ impl Inner {
     /// back.
     pub(crate) fn fault_lost(&mut self, l: Lost) -> MachineError {
         if !matches!(self.state, State::Shutdown) {
+            // Heaters off on ANY machine fault, before the halts.
+            self.heaters_off();
             self.halt_all(l.device);
             self.homed = [false; 3];
             if !matches!(self.state, State::Faulted(_)) {
@@ -1836,6 +1877,7 @@ impl Inner {
         }
         self.abort.store(false, Ordering::Relaxed);
         self.homed = [false; 3];
+        self.thermal.alarm = None;
         self.state = if !configured {
             State::Connected
         } else if enabled == self.motors.len() {
@@ -2381,5 +2423,366 @@ impl Inner {
                 ),
             }),
         }
+    }
+}
+
+/// How [`Machine::wait_temperature`] decides a heater has arrived.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TempWait {
+    /// Within ± this of the target, °C.
+    pub tolerance: f64,
+    /// Continuously for this long.
+    pub window: Duration,
+    /// Give up (error, target kept) after this long.
+    pub timeout: Duration,
+}
+
+impl TempWait {
+    /// Defaults (PROPOSED): hotend ±2 °C for 3 s, at most 10 min; bed
+    /// (`max-temp` <= 150 °C) ±1.5 °C for 5 s, at most 30 min.
+    pub fn for_heater(bed: bool) -> Self {
+        if bed {
+            Self {
+                tolerance: 1.5,
+                window: Duration::from_secs(5),
+                timeout: Duration::from_secs(1800),
+            }
+        } else {
+            Self {
+                tolerance: 2.0,
+                window: Duration::from_secs(3),
+                timeout: Duration::from_secs(600),
+            }
+        }
+    }
+}
+
+/// Result of [`Machine::calibrate_heater`].
+#[derive(Debug, Clone)]
+pub struct Calibration {
+    /// Fitted model.
+    pub model: kiseki_thermal::model::ThermalModel,
+    /// Rate residual, °C/s.
+    pub rms: f64,
+    /// Duration of the run, s.
+    pub seconds: f64,
+    /// Samples used.
+    pub samples: usize,
+}
+
+impl Calibration {
+    /// The `control "model"` block to put in the printer config.
+    pub fn config_text(&self, fan: Option<&str>) -> String {
+        let m = &self.model;
+        format!(
+            "control \"model\" {{ gain {:.0}; time-constant {:.0}; dead-time {:.1}; fan-loss {:.2};{} }}",
+            m.gain,
+            m.time_constant,
+            m.dead_time,
+            m.fan_loss,
+            fan.map_or(String::new(), |f| format!(" fan \"{f}\";"))
+        )
+    }
+}
+
+impl Machine {
+    fn thermal_state(g: &Inner, op: &'static str) -> Result<(), MachineError> {
+        match &g.state {
+            State::Connected | State::Configured | State::Ready => Ok(()),
+            State::Faulted(r) => Err(MachineError::Faulted(r.clone())),
+            s => Err(MachineError::State {
+                op,
+                state: s.clone(),
+            }),
+        }
+    }
+
+    /// Set a heater's target, °C (0 = off). Works in Connected, Configured
+    /// and Ready (no motors needed). Refused at or above `max-temp - 5`.
+    pub fn set_temperature(&self, heater: &str, target: f64) -> Result<(), MachineError> {
+        let mut g = lock(&self.inner);
+        Self::thermal_state(&g, "set a heater")?;
+        let i = g.thermal.heater(heater)?;
+        g.thermal.set_target(i, target)?;
+        if target == 0.0 {
+            // Off now, not at the next report.
+            let (dev, idx) = {
+                let h = &g.thermal.heaters[i].cfg.output;
+                (h.device, h.index)
+            };
+            if g.hub.link_failed(dev).is_none() {
+                let _ = g.devs[dev].client.set_heater(idx, 0, 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Every heater's state.
+    pub fn temperatures(&self) -> Vec<crate::HeaterStatus> {
+        lock(&self.inner).thermal.status()
+    }
+
+    /// Every fan's state.
+    pub fn fans(&self) -> Vec<crate::FanStatus> {
+        lock(&self.inner).thermal.fan_status()
+    }
+
+    /// Set a fan, duty 0..1 (scaled by its `max-power`). A heater-linked
+    /// fan runs at full power while its heater is hot whatever is set.
+    pub fn set_fan(&self, fan: &str, duty: f64) -> Result<(), MachineError> {
+        if !(0.0..=1.0).contains(&duty) {
+            return Err(MachineError::Refused(format!(
+                "fan duty {duty}: must be 0..1"
+            )));
+        }
+        let mut g = lock(&self.inner);
+        Self::thermal_state(&g, "set a fan")?;
+        let names: Vec<String> = g.thermal.fans.iter().map(|f| f.cfg.name.clone()).collect();
+        let f = g
+            .thermal
+            .fans
+            .iter_mut()
+            .find(|f| f.cfg.name == fan)
+            .ok_or_else(|| {
+                MachineError::Refused(format!("no fan `{fan}` (fans: {})", names.join(", ")))
+            })?;
+        f.duty = duty;
+        Ok(())
+    }
+
+    /// Whether `heater` is hot enough to extrude (`min-extrude-temp`;
+    /// heaters without one: always false). For the extruder work.
+    pub fn can_extrude(&self, heater: &str) -> Result<bool, MachineError> {
+        let g = lock(&self.inner);
+        let i = g.thermal.heater(heater)?;
+        let h = &g.thermal.heaters[i];
+        Ok(match (h.cfg.min_extrude_temp, h.temp) {
+            (Some(min), Some(t)) => t >= min,
+            _ => false,
+        })
+    }
+
+    /// The heater that G-code addresses as the tool (M104/M109): the one
+    /// named `hotend`, else `extruder`, else the first with
+    /// `min-extrude-temp`. PROPOSED.
+    pub fn tool_heater(&self) -> Option<String> {
+        let c = &self.cfg;
+        ["hotend", "extruder"]
+            .iter()
+            .find_map(|n| c.heaters.iter().find(|h| h.name == *n))
+            .or_else(|| c.heaters.iter().find(|h| h.min_extrude_temp.is_some()))
+            .map(|h| h.name.clone())
+    }
+
+    /// The heater G-code addresses as the bed (M140/M190): named `bed`.
+    pub fn bed_heater(&self) -> Option<String> {
+        self.cfg
+            .heaters
+            .iter()
+            .find(|h| h.name == "bed")
+            .map(|h| h.name.clone())
+    }
+
+    /// Wait until `heater` is within `w.tolerance` of its target for
+    /// `w.window` (heating or cooling). Errors on a machine fault, an
+    /// abort, a target of 0 or the timeout (target kept). Returns the
+    /// seconds waited. Does not hold the machine: the background service
+    /// keeps controlling meanwhile.
+    pub fn wait_temperature(&self, heater: &str, w: TempWait) -> Result<f64, MachineError> {
+        let clk = self.clock.clone();
+        let t0 = clk.now();
+        self.abort.store(false, Ordering::Relaxed);
+        let mut inside: Option<Instant> = None;
+        loop {
+            {
+                let g = lock(&self.inner);
+                Self::thermal_state(&g, "wait for a heater")?;
+                let i = g.thermal.heater(heater)?;
+                let h = &g.thermal.heaters[i];
+                if h.target <= 0.0 {
+                    return Err(MachineError::Thermal(format!(
+                        "heater `{heater}` has no target to wait for"
+                    )));
+                }
+                let ok = h.temp.is_some_and(|t| (t - h.target).abs() <= w.tolerance);
+                if ok {
+                    let s = *inside.get_or_insert(clk.now());
+                    if clk.elapsed(s) >= w.window {
+                        return Ok(clk.elapsed(t0).as_secs_f64());
+                    }
+                } else {
+                    inside = None;
+                }
+                if clk.elapsed(t0) >= w.timeout {
+                    return Err(MachineError::Thermal(format!(
+                        "heater `{heater}` did not reach {:.1} °C ± {} within {:?} (now {}); target kept",
+                        h.target,
+                        w.tolerance,
+                        w.timeout,
+                        h.temp.map_or("no reading".into(), |t| format!("{t:.1} °C"))
+                    )));
+                }
+            }
+            if self.abort.swap(false, Ordering::Relaxed) {
+                return Err(MachineError::Thermal(format!(
+                    "wait for heater `{heater}` aborted"
+                )));
+            }
+            clk.sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Identify `heater`'s thermal model (docs/thermal.md, "Calibration"):
+    /// from a cold, steady heater, full power to 60 % of the way to
+    /// `target`, coast half that time, hold that level with bang-bang
+    /// (±1 °C) for the heating time (at least 60 s), then again with `fan`
+    /// at full (if given); then fit. The device safety rules and the host
+    /// monitor stay active throughout. Leaves the heater off.
+    pub fn calibrate_heater(
+        &self,
+        heater: &str,
+        target: f64,
+        fan: Option<&str>,
+    ) -> Result<Calibration, MachineError> {
+        let i = {
+            let mut g = lock(&self.inner);
+            Self::thermal_state(&g, "calibrate a heater")?;
+            let i = g.thermal.heater(heater)?;
+            let max = g.thermal.heaters[i].cfg.max_temp - crate::thermal::TARGET_MARGIN;
+            if !(target > 0.0 && target <= max) {
+                return Err(MachineError::Refused(format!(
+                    "calibration target {target} °C: must be in 0..={max}"
+                )));
+            }
+            if let Some(f) = fan
+                && !g.thermal.fans.iter().any(|x| x.cfg.name == f)
+            {
+                return Err(MachineError::Refused(format!("no fan `{f}`")));
+            }
+            g.thermal.set_target(i, 0.0)?;
+            i
+        };
+        let r = self.calibrate_run(i, target, fan);
+        let mut g = lock(&self.inner);
+        let h = &mut g.thermal.heaters[i];
+        h.manual = None;
+        h.record_fan = None;
+        let rec = h.record.take().unwrap_or_default();
+        if let Some(f) = fan
+            && let Some(x) = g.thermal.fans.iter_mut().find(|x| x.cfg.name == f)
+        {
+            x.duty = 0.0;
+        }
+        let (amb, secs) = r?;
+        let fit = kiseki_thermal::model::fit(&rec, amb, 15.0).map_err(MachineError::Thermal)?;
+        Ok(Calibration {
+            model: fit.model,
+            rms: fit.rms,
+            seconds: secs,
+            samples: rec.len(),
+        })
+    }
+
+    fn calibrate_run(
+        &self,
+        i: usize,
+        target: f64,
+        fan: Option<&str>,
+    ) -> Result<(f64, f64), MachineError> {
+        let clk = self.clock.clone();
+        let read = |m: &Machine| -> Result<Option<f64>, MachineError> {
+            let g = lock(&m.inner);
+            Self::thermal_state(&g, "calibrate a heater")?;
+            Ok(g.thermal.heaters[i].temp)
+        };
+        // Ambient: a steady reading over 5 s.
+        let mut samples = Vec::new();
+        let t0 = clk.now();
+        while clk.elapsed(t0) < Duration::from_secs(5) {
+            clk.sleep(Duration::from_millis(250));
+            if let Some(t) = read(self)? {
+                samples.push(t);
+            }
+        }
+        let (lo, hi) = samples
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), &t| (a.min(t), b.max(t)));
+        if samples.len() < 10 || hi - lo > 1.0 {
+            return Err(MachineError::Thermal(
+                "calibration needs a steady reading to start from (let the heater cool down)"
+                    .into(),
+            ));
+        }
+        let amb = samples.iter().sum::<f64>() / samples.len() as f64;
+        let level = amb + 0.6 * (target - amb);
+        {
+            let mut g = lock(&self.inner);
+            let fi = fan.and_then(|f| g.thermal.fans.iter().position(|x| x.cfg.name == f));
+            let h = &mut g.thermal.heaters[i];
+            h.record = Some(Vec::new());
+            h.record_fan = fi;
+            h.manual = Some(1.0);
+        }
+        let set = |m: &Machine, d: f64| {
+            let mut g = lock(&m.inner);
+            g.thermal.heaters[i].manual = Some(d);
+        };
+        let start = clk.now();
+        let limit = Duration::from_secs(3600);
+        // Heat.
+        loop {
+            clk.sleep(Duration::from_millis(250));
+            if read(self)?.is_some_and(|t| t >= level) {
+                break;
+            }
+            if clk.elapsed(start) > limit {
+                return Err(MachineError::Thermal(format!(
+                    "calibration: {level:.0} °C not reached in an hour at full power"
+                )));
+            }
+        }
+        let heat = clk.elapsed(start);
+        // Coast.
+        set(self, 0.0);
+        let c0 = clk.now();
+        while clk.elapsed(c0) < heat / 2 {
+            clk.sleep(Duration::from_millis(250));
+            read(self)?;
+        }
+        // Hold, fan off then (optionally) on.
+        let hold = heat.max(Duration::from_secs(60));
+        let phases: &[bool] = if fan.is_some() {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &with_fan in phases {
+            if let Some(f) = fan {
+                let mut g = lock(&self.inner);
+                if let Some(x) = g.thermal.fans.iter_mut().find(|x| x.cfg.name == f) {
+                    x.duty = if with_fan { 1.0 } else { 0.0 };
+                }
+            }
+            let mut bb = kiseki_thermal::control::BangBang::new(1.0);
+            let p0 = clk.now();
+            while clk.elapsed(p0) < hold {
+                clk.sleep(Duration::from_millis(250));
+                let Some(t) = read(self)? else { continue };
+                let max = lock(&self.inner).thermal.heaters[i].cfg.max_power;
+                let d = kiseki_thermal::control::Controller::update(
+                    &mut bb,
+                    &kiseki_thermal::control::ControlInput {
+                        dt: 0.25,
+                        temp: t,
+                        target: level,
+                        fan: 0.0,
+                        max_power: max,
+                    },
+                );
+                set(self, d);
+            }
+        }
+        set(self, 0.0);
+        Ok((amb, clk.elapsed(start).as_secs_f64()))
     }
 }

@@ -1,5 +1,5 @@
 // Minimal cartesian bed-slinger: Ender 3 style frame with a BigTreeTech
-// SKR Mini E3 V3.0 on USB. Motion only (no heaters, fans or extruder yet:
+// SKR Mini E3 V3.0 on USB. Motion, heaters and fans (no extruder yet:
 // printer config // BEFORE THE FIRST REAL RUN, VERIFY every value marked VERIFY below:
 //   * endstop `trigger=`: run `machine "endstops"` with each switch open and
 //     pressed; open must read "open", pressed "TRIGGERED". If wrong, homing
@@ -92,4 +92,28 @@ axis "z" {
         second-speed 1
         retract 2
     }
+}
+
+// Heaters and fans. VERIFY before the first heat-up (docs/hardware-test-
+// queue.md, thermal section): the sensor type (stock Creality parts are
+// sold as "100k NTC 3950"; a known part such as the EPCOS B57560G104F or a
+// Semitec 104NT-4 is more accurate: use its type), the readings at room
+// temperature (`machine "temps"`) and the heater output with a multimeter.
+heater "hotend" output="main:HE0" sensor="main:TH0" {
+    sensor-type "ntc-100k-3950"   // VERIFY the thermistor part
+    max-temp 275                  // hard limit: the device shuts down at it
+    min-temp 0                    // colder reads as an open sensor
+    min-extrude-temp 170
+    control "bang-bang" { hysteresis 2; }
+    // control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; }
+}
+heater "bed" output="main:HB" sensor="main:THB" {
+    sensor-type "ntc-100k-3950"   // VERIFY
+    max-temp 120
+    control "bang-bang" { hysteresis 1; }
+}
+fan "part" output="main:FAN0"
+fan "hotend-fan" output="main:FAN1" {
+    heater "hotend"
+    on-above 50                   // heat-sink fan: on whenever the hotend is warm
 }

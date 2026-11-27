@@ -19,6 +19,15 @@
 //! | `M18`, `M84` | release motors (homing is lost) | `disable` |
 //! | `M114` | report position | `position` |
 //! | `M999` | recover from a fault | `recover` |
+//! | `M104 S<°C> [T0]` | tool heater target (no wait) | `set_temperature` |
+//! | `M109 S<°C>` / `M109 R<°C>` | set and wait: `S` waits only when heating, `R` heating or cooling | `set_temperature`, `wait_temperature` |
+//! | `M140 S<°C>` / `M190 S|R<°C>` | bed, as M104 / M109 | same |
+//! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
+//! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th fan without a heater link, default the fan named `part` | `set_fan` |
+//!
+//! The tool heater is the one named `hotend` (else `extruder`, else the
+//! first with `min-extrude-temp`), the bed the one named `bed`. Heater
+//! commands work before motors are enabled (cold machine).
 //!
 //! Comments (`;` to end of line, `( ... )`), line numbers (`N12`) and a
 //! trailing checksum (`*71`, not verified) are accepted. Every other word
@@ -63,6 +72,25 @@ pub enum Command {
     ReportPosition,
     /// M999.
     Recover,
+    /// M104 / M109 / M140 / M190.
+    SetTemp {
+        /// Bed (M140/M190) rather than the tool heater.
+        bed: bool,
+        /// Target, °C.
+        target: f64,
+        /// Wait: `None` no, `Some(false)` only when heating (S), `Some(true)`
+        /// either direction (R).
+        wait: Option<bool>,
+    },
+    /// M105.
+    ReportTemps,
+    /// M106 / M107: fan (P index), duty 0..1.
+    Fan {
+        /// `P` word.
+        index: Option<u8>,
+        /// Duty.
+        duty: f64,
+    },
 }
 
 /// A G-code problem.
@@ -237,6 +265,49 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
             only("")?;
             Command::Recover
         }
+        ('M', n @ (104 | 109 | 140 | 190)) => {
+            let waits = n == 109 || n == 190;
+            only(if waits { "SRT" } else { "ST" })?;
+            let mut target = None;
+            let mut any = false;
+            for (l, v) in rest {
+                let x = num(*l, v)?;
+                match l {
+                    'S' => target = Some(x),
+                    'R' => {
+                        target = Some(x);
+                        any = true;
+                    }
+                    _ if x != 0.0 => return Err(format!("{cmd}: only tool T0 exists")),
+                    _ => {}
+                }
+            }
+            let target = target.ok_or_else(|| format!("{cmd}: needs S<°C>"))?;
+            Command::SetTemp {
+                bed: n >= 140,
+                target,
+                wait: waits.then_some(any),
+            }
+        }
+        ('M', 105) => {
+            only("T")?;
+            Command::ReportTemps
+        }
+        ('M', n @ (106 | 107)) => {
+            only(if n == 106 { "SP" } else { "P" })?;
+            let mut index = None;
+            let mut duty = if n == 106 { 1.0 } else { 0.0 };
+            for (l, v) in rest {
+                let x = num(*l, v)?;
+                match l {
+                    'S' if (0.0..=255.0).contains(&x) => duty = x / 255.0,
+                    'S' => return Err(format!("{cmd}: S must be 0..255")),
+                    _ if (0.0..=255.0).contains(&x) && x.fract() == 0.0 => index = Some(x as u8),
+                    _ => return Err(format!("{cmd}: P must be a fan number")),
+                }
+            }
+            Command::Fan { index, duty }
+        }
         _ => return Err(format!("unsupported command `{cmd}`")),
     };
     Ok(Some(r))
@@ -262,6 +333,28 @@ impl Default for Interpreter {
             lines: 0,
         }
     }
+}
+
+/// M105 reply text: `T:<now> /<target> B:<now> /<target>`, then every
+/// other heater by name.
+pub fn format_temps(m: &Machine) -> String {
+    let tool = m.tool_heater();
+    let bed = m.bed_heater();
+    let mut parts = Vec::new();
+    let mut rest = Vec::new();
+    for h in m.temperatures() {
+        let now = h.temp.map_or("--".to_string(), |t| format!("{t:.1}"));
+        let s = format!("{now} /{:.1}", h.target);
+        if Some(&h.name) == tool.as_ref() {
+            parts.insert(0, format!("T:{s}"));
+        } else if Some(&h.name) == bed.as_ref() {
+            parts.push(format!("B:{s}"));
+        } else {
+            rest.push(format!("{}:{s}", h.name));
+        }
+    }
+    parts.extend(rest);
+    parts.join(" ")
 }
 
 /// `X:.. Y:.. Z:..` as M114 reports it.
@@ -328,6 +421,55 @@ impl Interpreter {
             Command::ReportPosition => return Ok(Some(format_position(m))),
             Command::Recover => {
                 m.recover()?;
+            }
+            Command::SetTemp { bed, target, wait } => {
+                let name = if bed { m.bed_heater() } else { m.tool_heater() };
+                let name = name.ok_or_else(|| {
+                    MachineError::Refused(format!(
+                        "no {} heater in the config (a heater named `{}`)",
+                        if bed { "bed" } else { "tool" },
+                        if bed { "bed" } else { "hotend" }
+                    ))
+                })?;
+                m.set_temperature(&name, target)?;
+                if let Some(any) = wait
+                    && target > 0.0
+                {
+                    let now = m
+                        .temperatures()
+                        .into_iter()
+                        .find(|h| h.name == name)
+                        .and_then(|h| h.temp);
+                    let w = kiseki_machine::TempWait::for_heater(bed);
+                    if any || now.is_none_or(|t| t < target - w.tolerance) {
+                        m.wait_temperature(&name, w)?;
+                    }
+                }
+            }
+            Command::ReportTemps => return Ok(Some(format_temps(m))),
+            Command::Fan { index, duty } => {
+                let cfg = m.config();
+                let free: Vec<&str> = cfg
+                    .fans
+                    .iter()
+                    .filter(|f| f.heater.is_none())
+                    .map(|f| f.name.as_str())
+                    .collect();
+                let name = match index {
+                    Some(i) => free.get(usize::from(i)).copied(),
+                    None => free
+                        .iter()
+                        .copied()
+                        .find(|n| *n == "part")
+                        .or(free.first().copied()),
+                };
+                let name = name.ok_or_else(|| {
+                    MachineError::Refused(format!(
+                        "no such fan (fans without a heater link: {})",
+                        free.join(", ")
+                    ))
+                })?;
+                m.set_fan(name, duty)?;
             }
         }
         Ok(None)
@@ -462,10 +604,36 @@ mod tests {
         assert_eq!(parse_line("(only a comment)").unwrap(), None);
         assert_eq!(parse_line("   ").unwrap(), None);
         assert!(parse_line("G1 X1 E2").unwrap_err().contains("extrusion"));
+        assert_eq!(
+            parse_line("M104 S200").unwrap(),
+            Some(Command::SetTemp {
+                bed: false,
+                target: 200.0,
+                wait: None
+            })
+        );
+        assert_eq!(
+            parse_line("M190 R60").unwrap(),
+            Some(Command::SetTemp {
+                bed: true,
+                target: 60.0,
+                wait: Some(true)
+            })
+        );
+        assert_eq!(
+            parse_line("M106 S127.5").unwrap(),
+            Some(Command::Fan {
+                index: None,
+                duty: 0.5
+            })
+        );
+        assert!(parse_line("M104 S200 T1").unwrap_err().contains("T0"));
+        assert!(parse_line("M106 S300").is_err());
+        assert!(parse_line("M109").unwrap_err().contains("needs S"));
         assert!(
-            parse_line("M104 S200")
+            parse_line("M82")
                 .unwrap_err()
-                .contains("unsupported command `M104`")
+                .contains("unsupported command `M82`")
         );
         assert!(
             parse_line("G1 X1.2.3")
