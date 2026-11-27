@@ -85,6 +85,7 @@ dependencies = [
 name = "bullet-board"
 version = "0.1.0"
 dependencies = [
+ "bullet-kdl",
  "kdl",
  "serde",
  "serde_json",
@@ -102,6 +103,14 @@ dependencies = [
  "bullet-proto",
  "bullet-sim",
  "serde_json",
+]
+
+[[package]]
+name = "bullet-config"
+version = "0.1.0"
+dependencies = [
+ "bullet-board",
+ "bullet-kdl",
 ]
 
 [[package]]
@@ -129,6 +138,13 @@ dependencies = [
  "serialport",
  "thiserror",
  "thread-priority",
+]
+
+[[package]]
+name = "bullet-kdl"
+version = "0.1.0"
+dependencies = [
+ "kdl",
 ]
 
 [[package]]

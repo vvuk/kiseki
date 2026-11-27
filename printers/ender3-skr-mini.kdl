@@ -1,0 +1,74 @@
+// Minimal cartesian bed-slinger: Ender 3 style frame with a BigTreeTech
+// SKR Mini E3 V3.0 on USB. Motion only (no heaters, fans or extruder yet:
+// printer config format-version 1).
+//
+// Run it on the simulator:  bullet-cli --config printers/ender3-skr-mini.kdl --sim machine
+// On hardware, set `path=` to the board's serial device first.
+format-version 1
+
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" path="/dev/serial/by-id/usb-Bullet_Bullet_000000000000-if00"
+    // The endstop inputs share their pins with the drivers' DIAG outputs
+    // through these jumpers; mechanical endstops need them removed.
+    jumper "X-DIAG" off
+    jumper "Y-DIAG" off
+    jumper "Z-DIAG" off
+}
+
+kinematics "cartesian" {
+    max-velocity 200        // mm/s
+    max-accel 2000          // mm/s^2
+}
+
+stepper "x" motor="main:X" {
+    rotation-distance 40    // mm per rotation: GT2 belt, 20-tooth pulley
+    microsteps 16
+    run-current 0.58        // A RMS
+    endstop "main:X-STOP" trigger="high"
+}
+stepper "y" motor="main:Y" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.58
+    endstop "main:Y-STOP" trigger="high"
+}
+stepper "z" motor="main:Z" {
+    rotation-distance 8     // T8 lead screw
+    microsteps 16
+    run-current 0.58
+    invert-direction #true
+    endstop "main:Z-STOP" trigger="high"
+}
+
+axis "x" {
+    position-min 0
+    position-max 235
+    homing {
+        direction "min"
+        speed 50
+        second-speed 5
+        retract 5
+    }
+}
+axis "y" {
+    position-min 0
+    position-max 235
+    homing {
+        direction "min"
+        speed 50
+        second-speed 5
+        retract 5
+    }
+}
+axis "z" {
+    position-min 0
+    position-max 250
+    max-velocity 5
+    max-accel 100
+    homing {
+        direction "min"
+        speed 5
+        second-speed 1
+        retract 2
+    }
+}

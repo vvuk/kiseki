@@ -40,7 +40,6 @@ use parse::{Ctx, Item, Top};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// Largest accepted `flash-kib` (16 MiB).
@@ -88,113 +87,9 @@ fn show_dir(d: &Path) -> String {
 /// The suffix every board file name carries.
 pub const FILE_SUFFIX: &str = ".board.kdl";
 
-// ------------------------------------------------------------------ errors
-
-/// One problem in a board file.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Diagnostic {
-    /// The file the problem is in.
-    pub file: PathBuf,
-    /// 1-based line and column, if the problem has a location.
-    pub location: Option<(usize, usize)>,
-    /// What is wrong.
-    pub message: String,
-    /// How to fix it.
-    pub help: Option<String>,
-}
-
-impl Diagnostic {
-    pub(crate) fn at(
-        file: &Path,
-        src: &str,
-        offset: usize,
-        message: String,
-        help: Option<String>,
-    ) -> Self {
-        Diagnostic {
-            file: file.to_path_buf(),
-            location: Some(line_col(src, offset)),
-            message,
-            help,
-        }
-    }
-
-    fn file(file: &Path, message: String, help: Option<String>) -> Self {
-        Diagnostic {
-            file: file.to_path_buf(),
-            location: None,
-            message,
-            help,
-        }
-    }
-}
-
-fn line_col(src: &str, offset: usize) -> (usize, usize) {
-    let mut off = offset.min(src.len());
-    while !src.is_char_boundary(off) {
-        off -= 1;
-    }
-    let before = &src[..off];
-    let line = before.matches('\n').count() + 1;
-    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
-    (line, col)
-}
-
-impl fmt::Display for Diagnostic {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.file.display())?;
-        if let Some((l, c)) = self.location {
-            write!(f, ":{l}:{c}")?;
-        }
-        write!(f, ": error: {}", self.message)?;
-        if let Some(h) = &self.help {
-            write!(f, "\n  help: {h}")?;
-        }
-        Ok(())
-    }
-}
-
-/// All problems found while loading a board.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(pub Vec<Diagnostic>);
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, d) in self.0.iter().enumerate() {
-            if i > 0 {
-                writeln!(f)?;
-            }
-            write!(f, "{d}")?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for Error {}
+pub use bullet_kdl::{Diagnostic, Error, Origin};
 
 // ------------------------------------------------------------------ model
-
-/// Where a node was defined.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Origin {
-    /// File.
-    pub file: PathBuf,
-    /// 1-based line.
-    pub line: usize,
-    /// 1-based column.
-    pub column: usize,
-}
-
-impl Origin {
-    fn diag(&self, message: String, help: Option<String>) -> Diagnostic {
-        Diagnostic {
-            file: self.file.clone(),
-            location: Some((self.line, self.column)),
-            message,
-            help,
-        }
-    }
-}
 
 /// A resolved, validated board definition.
 #[derive(Clone, Debug, Serialize)]
@@ -299,6 +194,42 @@ impl Board {
     /// The resource with this name.
     pub fn resource(&self, name: &str) -> Option<&Resource> {
         self.resources.iter().find(|r| r.name == name)
+    }
+
+    /// Firmware motor index of stepper `name`: its position among the
+    /// `stepper` nodes in resolved order (docs/board-definition.md).
+    pub fn motor_index(&self, name: &str) -> Option<u8> {
+        self.resources
+            .iter()
+            .filter(|r| matches!(r.kind, ResourceKind::Stepper(_)))
+            .position(|r| r.name == name)
+            .and_then(|i| u8::try_from(i).ok())
+    }
+
+    /// Firmware input index of input `name`: its position among the
+    /// `input` nodes in resolved order.
+    pub fn input_index(&self, name: &str) -> Option<u8> {
+        self.resources
+            .iter()
+            .filter(|r| matches!(r.kind, ResourceKind::Input(_)))
+            .position(|r| r.name == name)
+            .and_then(|i| u8::try_from(i).ok())
+    }
+
+    /// The steppers in firmware motor order.
+    pub fn steppers(&self) -> impl Iterator<Item = (&Resource, &Stepper)> {
+        self.resources.iter().filter_map(|r| match &r.kind {
+            ResourceKind::Stepper(s) => Some((r, s)),
+            _ => None,
+        })
+    }
+
+    /// The inputs in firmware input order.
+    pub fn inputs(&self) -> impl Iterator<Item = (&Resource, &Input)> {
+        self.resources.iter().filter_map(|r| match &r.kind {
+            ResourceKind::Input(i) => Some((r, i)),
+            _ => None,
+        })
     }
 
     /// The bus with this node type (`"spi-bus"`, ...) and name.
@@ -408,13 +339,20 @@ struct Placed {
     origin: Origin,
 }
 
-fn origin(file: &Path, src: &str, offset: usize) -> Origin {
-    let (line, column) = line_col(src, offset);
-    Origin {
-        file: file.to_path_buf(),
-        line,
-        column,
+impl bullet_kdl::Keyed for Placed {
+    fn ty(&self) -> &str {
+        self.item.ty
     }
+    fn name(&self) -> Option<&str> {
+        self.item.name.as_deref()
+    }
+    fn offset(&self) -> usize {
+        self.item.offset
+    }
+}
+
+fn origin(file: &Path, src: &str, offset: usize) -> Origin {
+    Origin::new(file, src, offset)
 }
 
 fn resolve(
@@ -430,40 +368,9 @@ fn resolve(
             None,
         )])
     })?;
-    let mut ctx = Ctx {
-        file: path,
-        src: &src,
-        errors: Vec::new(),
-    };
+    let mut ctx = Ctx::new(path, &src);
     let doc = parse::parse_file(&mut ctx);
-    // Duplicate (type, name) within one file, removes included.
-    let mut keys: HashMap<(String, Option<String>), usize> = HashMap::new();
-    for it in &doc.items {
-        if keys
-            .insert((it.ty.to_string(), it.name.clone()), it.offset)
-            .is_some()
-        {
-            let what = it
-                .name
-                .as_ref()
-                .map_or(it.ty.to_string(), |n| format!("{} \"{n}\"", it.ty));
-            ctx.err(it.offset, format!("duplicate {what} in this file"));
-        }
-    }
-    for r in &doc.removes {
-        if keys
-            .insert((r.ty.clone(), Some(r.name.clone())), r.offset)
-            .is_some()
-        {
-            ctx.err(
-                r.offset,
-                format!(
-                    "{} \"{}\" is both defined and removed in this file",
-                    r.ty, r.name
-                ),
-            );
-        }
-    }
+    bullet_kdl::check_duplicates(&mut ctx, &doc.items, &doc.removes);
     if doc.based_on.is_none()
         && let Some(r) = doc.removes.first()
     {
@@ -502,35 +409,17 @@ fn resolve(
         result = resolve(&base_path, base, search, stack)?;
         stack.pop();
     }
-    for r in &doc.removes {
-        let pos = result
-            .iter()
-            .position(|p| p.item.ty == r.ty && p.item.name.as_deref() == Some(r.name.as_str()));
-        match pos {
-            Some(i) => {
-                result.remove(i);
-            }
-            None => ctx.err_help(
-                r.offset,
-                format!(
-                    "cannot remove {} \"{}\": the base has no such node",
-                    r.ty, r.name
-                ),
-                Some("a stale `remove` usually means the base changed; delete this line"),
-            ),
-        }
-    }
-    for item in doc.items {
-        let o = origin(path, &src, item.offset);
-        let pos = result
-            .iter()
-            .position(|p| p.item.ty == item.ty && p.item.name == item.name);
-        let placed = Placed { item, origin: o };
-        match pos {
-            Some(i) => result[i] = placed,
-            None => result.push(placed),
-        }
-    }
+    bullet_kdl::apply_layer(
+        &mut ctx,
+        &mut result,
+        &doc.removes,
+        doc.items,
+        |item| {
+            let origin = origin(path, &src, item.offset);
+            Placed { item, origin }
+        },
+        "the base",
+    );
     if ctx.errors.is_empty() {
         Ok(result)
     } else {

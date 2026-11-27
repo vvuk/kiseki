@@ -5,38 +5,10 @@
 //! One file: KDL text to typed top-level items. No cross-file or
 //! cross-node checks happen here, only the shape of each node.
 
-use crate::Diagnostic;
 use crate::model::*;
-use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
-use std::path::Path;
-
-/// Collects diagnostics for one file.
-pub(crate) struct Ctx<'s> {
-    pub file: &'s Path,
-    pub src: &'s str,
-    pub errors: Vec<Diagnostic>,
-}
-
-impl Ctx<'_> {
-    pub fn err(&mut self, offset: usize, message: impl Into<String>) {
-        self.err_help(offset, message, None::<String>);
-    }
-
-    pub fn err_help(
-        &mut self,
-        offset: usize,
-        message: impl Into<String>,
-        help: Option<impl Into<String>>,
-    ) {
-        self.errors.push(Diagnostic::at(
-            self.file,
-            self.src,
-            offset,
-            message.into(),
-            help.map(Into::into),
-        ));
-    }
-}
+pub(crate) use bullet_kdl::Ctx;
+use bullet_kdl::kdl::{KdlEntry, KdlNode};
+use bullet_kdl::*;
 
 /// A top-level node after parsing.
 #[derive(Clone, Debug)]
@@ -57,14 +29,6 @@ pub(crate) struct Item {
     /// `None` for `board` and `mcu`, which are identified by type alone.
     pub name: Option<String>,
     pub top: Top,
-    pub offset: usize,
-}
-
-/// `remove "<type>" "<name>"`.
-#[derive(Clone, Debug)]
-pub(crate) struct Remove {
-    pub ty: String,
-    pub name: String,
     pub offset: usize,
 }
 
@@ -103,82 +67,9 @@ const TOP_TYPES: &str = "format-version, based-on, remove, board, mcu, link, uar
      i2c-bus, stepper, heater, fan, thermistor, input, output, led, neopixel, eeprom, sd-card, \
      accelerometer, rtd, header, jumper, shared";
 
-/// Maximum `{` nesting accepted. The kdl crate's parser is recursive and
-/// overflows the stack on very deep input, so this is checked before parsing.
-pub(crate) const MAX_DEPTH: usize = 32;
-
-/// Returns the offset of the first `{` (or nested `/*`) deeper than
-/// [`MAX_DEPTH`]. Skips quoted strings and comments; braces inside raw
-/// strings are counted, which can only make the check stricter.
-fn too_deep(src: &str) -> Option<usize> {
-    let b = src.as_bytes();
-    let (mut i, mut depth, mut comment) = (0usize, 0usize, 0usize);
-    while i < b.len() {
-        let two = b.get(i..i + 2);
-        if comment > 0 {
-            if two == Some(b"*/") {
-                comment -= 1;
-                i += 2;
-                continue;
-            }
-            if two == Some(b"/*") {
-                comment += 1;
-                if comment > MAX_DEPTH {
-                    return Some(i);
-                }
-                i += 2;
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        match b[i] {
-            b'"' => {
-                i += 1;
-                while i < b.len() && b[i] != b'"' {
-                    i += if b[i] == b'\\' { 2 } else { 1 };
-                }
-            }
-            b'/' if two == Some(b"//") => {
-                while i < b.len() && b[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if two == Some(b"/*") => {
-                comment = 1;
-                i += 1;
-            }
-            b'{' => {
-                depth += 1;
-                if depth > MAX_DEPTH {
-                    return Some(i);
-                }
-            }
-            b'}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
 pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
-    if let Some(off) = too_deep(ctx.src) {
-        ctx.err(off, format!("nesting deeper than {MAX_DEPTH} levels"));
+    let Some(doc) = parse_document(ctx) else {
         return FileDoc::default();
-    }
-    let doc = match KdlDocument::parse_v2(ctx.src) {
-        Ok(d) => d,
-        Err(e) => {
-            for d in e.diagnostics {
-                let msg = d
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "KDL syntax error".into());
-                ctx.err_help(d.span.offset(), format!("KDL v2 syntax: {msg}"), d.help);
-            }
-            return FileDoc::default();
-        }
     };
     let mut out = FileDoc::default();
     let mut format_version_seen = false;
@@ -187,7 +78,7 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
         let off = node.span().offset();
         let ty = node.name().value();
         if node.ty().is_some() {
-            ctx.err(off, "type annotations are not used in board files");
+            ctx.err(off, "type annotations are not used in this file format");
         }
         match ty {
             "format-version" => {
@@ -238,23 +129,8 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
                 }
             }
             "remove" => {
-                shape(ctx, node, 2, &[], false);
-                let t = str_arg(ctx, node, 0, "the node type");
-                let n = str_arg(ctx, node, 1, "the node name");
-                if let (Some(t), Some(n)) = (t, n) {
-                    if NAMED_TYPES.contains(&t.as_str()) {
-                        out.removes.push(Remove {
-                            ty: t,
-                            name: n,
-                            offset: off,
-                        });
-                    } else {
-                        ctx.err_help(
-                            off,
-                            format!("cannot remove nodes of type `{t}`"),
-                            Some("only named nodes (stepper, heater, header, ...) can be removed"),
-                        );
-                    }
+                if let Some(r) = parse_remove(ctx, node, NAMED_TYPES) {
+                    out.removes.push(r);
                 }
             }
             _ => {
@@ -312,7 +188,10 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
                 ctx.err_help(
                     node.name().span().offset(),
                     format!("unknown node `{raw_ty}`"),
-                    Some(format!("top-level nodes are: {TOP_TYPES}")),
+                    Some(format!(
+                        "{}top-level nodes are: {TOP_TYPES}",
+                        did_you_mean(raw_ty, TOP_TYPES.split(", "))
+                    )),
                 );
                 return None;
             };
@@ -364,184 +243,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
 
 // ------------------------------------------------------------------ shape
 
-/// Checks argument count (`max_args`, `usize::MAX` = don't check), that every
-/// property is in `props` and appears once, and whether children are allowed.
-fn shape(ctx: &mut Ctx<'_>, node: &KdlNode, max_args: usize, props: &[&str], children: bool) {
-    let what = node.name().value();
-    let mut seen: Vec<&str> = Vec::new();
-    let mut nargs = 0usize;
-    for e in node.entries() {
-        let off = e.span().offset();
-        if e.ty().is_some() {
-            ctx.err(off, "type annotations are not used in board files");
-        }
-        match e.name() {
-            None => {
-                nargs += 1;
-                if max_args != usize::MAX && nargs > max_args {
-                    ctx.err(
-                        off,
-                        format!(
-                            "`{what}` takes {max_args} argument{}",
-                            if max_args == 1 { "" } else { "s" }
-                        ),
-                    );
-                }
-            }
-            Some(k) => {
-                let k = k.value();
-                if !props.contains(&k) {
-                    let help = if props.is_empty() {
-                        format!("`{what}` takes no properties")
-                    } else {
-                        format!("`{what}` properties are: {}", props.join(", "))
-                    };
-                    ctx.err_help(
-                        off,
-                        format!("unknown property `{k}` on `{what}`"),
-                        Some(help),
-                    );
-                } else if seen.contains(&k) {
-                    ctx.err(off, format!("duplicate property `{k}`"));
-                } else {
-                    seen.push(k);
-                }
-            }
-        }
-    }
-    if !children && node.children().is_some_and(|c| !c.nodes().is_empty()) {
-        ctx.err(node.span().offset(), format!("`{what}` takes no children"));
-    }
-}
-
-fn children(node: &KdlNode) -> &[KdlNode] {
-    node.children().map_or(&[], |c| c.nodes())
-}
-
-fn unknown_child(ctx: &mut Ctx<'_>, parent: &str, child: &KdlNode, allowed: &str) {
-    ctx.err_help(
-        child.name().span().offset(),
-        format!("unknown node `{}` in `{parent}`", child.name().value()),
-        Some(format!("`{parent}` children are: {allowed}")),
-    );
-}
-
-/// Reports a child that appears more than once, returns true if it is new.
-fn once(ctx: &mut Ctx<'_>, seen: &mut Vec<String>, child: &KdlNode) -> bool {
-    let n = child.name().value().to_string();
-    if seen.contains(&n) {
-        ctx.err(child.span().offset(), format!("duplicate `{n}`"));
-        false
-    } else {
-        seen.push(n);
-        true
-    }
-}
-
-fn missing(ctx: &mut Ctx<'_>, node: &KdlNode, child: &str) {
-    ctx.err(
-        node.span().offset(),
-        format!("`{}` needs a `{child}` child", node.name().value()),
-    );
-}
-
 // ------------------------------------------------------------------ values
-
-fn arg<'a>(ctx: &mut Ctx<'_>, node: &'a KdlNode, i: usize, what: &str) -> Option<&'a KdlEntry> {
-    let e = node.entries().iter().filter(|e| e.name().is_none()).nth(i);
-    if e.is_none() {
-        ctx.err(
-            node.span().offset(),
-            format!(
-                "`{}` needs {what} as argument {}",
-                node.name().value(),
-                i + 1
-            ),
-        );
-    }
-    e
-}
-
-fn prop<'a>(node: &'a KdlNode, key: &str) -> Option<&'a KdlEntry> {
-    node.entries()
-        .iter()
-        .find(|e| e.name().is_some_and(|n| n.value() == key))
-}
-
-fn req<'a>(ctx: &mut Ctx<'_>, node: &'a KdlNode, key: &str) -> Option<&'a KdlEntry> {
-    let e = prop(node, key);
-    if e.is_none() {
-        ctx.err(
-            node.span().offset(),
-            format!("`{}` needs the property `{key}=`", node.name().value()),
-        );
-    }
-    e
-}
-
-fn v_str(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<String> {
-    match e.value() {
-        KdlValue::String(s) => Some(s.clone()),
-        v => {
-            ctx.err(e.span().offset(), format!("expected a string, found `{v}`"));
-            None
-        }
-    }
-}
-
-fn v_int<T: TryFrom<i128>>(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<T> {
-    match e.value() {
-        KdlValue::Integer(i) => match T::try_from(*i) {
-            Ok(v) => Some(v),
-            Err(_) => {
-                ctx.err(e.span().offset(), format!("{i} is out of range here"));
-                None
-            }
-        },
-        v => {
-            ctx.err(
-                e.span().offset(),
-                format!("expected an integer, found `{v}`"),
-            );
-            None
-        }
-    }
-}
-
-fn v_pos_u32(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<u32> {
-    let v = v_int::<u32>(ctx, e)?;
-    if v == 0 {
-        ctx.err(e.span().offset(), "must be positive, not 0");
-        return None;
-    }
-    Some(v)
-}
-
-fn v_f64(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<f64> {
-    match e.value() {
-        KdlValue::Float(f) => Some(*f),
-        #[allow(clippy::cast_precision_loss)]
-        KdlValue::Integer(i) => Some(*i as f64),
-        v => {
-            ctx.err(e.span().offset(), format!("expected a number, found `{v}`"));
-            None
-        }
-    }
-}
-
-fn v_bool(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<bool> {
-    match e.value() {
-        KdlValue::Bool(b) => Some(*b),
-        v => {
-            ctx.err_help(
-                e.span().offset(),
-                format!("expected #true or #false, found `{v}`"),
-                Some("KDL v2 booleans are written `#true` / `#false`"),
-            );
-            None
-        }
-    }
-}
 
 fn v_pin(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<Pin> {
     let s = v_str(ctx, e)?;
@@ -556,19 +258,9 @@ fn v_pin(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<Pin> {
     p
 }
 
-fn str_arg(ctx: &mut Ctx<'_>, node: &KdlNode, i: usize, what: &str) -> Option<String> {
-    let e = arg(ctx, node, i, what)?;
-    v_str(ctx, e)
-}
-
 fn pin_arg(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Pin> {
     let e = arg(ctx, node, 0, "an MCU pin")?;
     v_pin(ctx, e)
-}
-
-fn req_str(ctx: &mut Ctx<'_>, node: &KdlNode, key: &str) -> Option<String> {
-    let e = req(ctx, node, key)?;
-    v_str(ctx, e)
 }
 
 fn req_pin(ctx: &mut Ctx<'_>, node: &KdlNode, key: &str) -> Option<Pin> {
@@ -576,62 +268,11 @@ fn req_pin(ctx: &mut Ctx<'_>, node: &KdlNode, key: &str) -> Option<Pin> {
     v_pin(ctx, e)
 }
 
-/// `Some(None)` if absent, `None` on a bad value.
-fn opt_str(ctx: &mut Ctx<'_>, node: &KdlNode, key: &str) -> Option<Option<String>> {
-    match prop(node, key) {
-        None => Some(None),
-        Some(e) => v_str(ctx, e).map(Some),
-    }
-}
-
 fn opt_pin(ctx: &mut Ctx<'_>, node: &KdlNode, key: &str) -> Option<Option<Pin>> {
     match prop(node, key) {
         None => Some(None),
         Some(e) => v_pin(ctx, e).map(Some),
     }
-}
-
-fn opt_bool(ctx: &mut Ctx<'_>, node: &KdlNode, key: &str) -> Option<bool> {
-    match prop(node, key) {
-        None => Some(false),
-        Some(e) => v_bool(ctx, e),
-    }
-}
-
-/// A single-argument child value (`name "..."`).
-fn child_str(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<String> {
-    shape(ctx, c, 1, &[], false);
-    str_arg(ctx, c, 0, "a string")
-}
-
-/// Names may not contain `.`, `:` or `@`, which the reference syntax uses.
-fn name_arg(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<String> {
-    let e = arg(ctx, node, 0, "a name")?;
-    let s = v_str(ctx, e)?;
-    if s.is_empty() || s.contains(['.', ':', '@']) {
-        ctx.err_help(
-            e.span().offset(),
-            format!("invalid name `{s}`"),
-            Some("names are non-empty and may not contain `.`, `:` or `@`"),
-        );
-        return None;
-    }
-    Some(s)
-}
-
-/// Parses the enum value of `e` from `options`.
-fn v_enum<T: Copy>(ctx: &mut Ctx<'_>, e: &KdlEntry, options: &[(&str, T)]) -> Option<T> {
-    let s = v_str(ctx, e)?;
-    let found = options.iter().find(|(k, _)| *k == s).map(|(_, v)| *v);
-    if found.is_none() {
-        let names: Vec<String> = options.iter().map(|(k, _)| format!("\"{k}\"")).collect();
-        ctx.err_help(
-            e.span().offset(),
-            format!("unknown value \"{s}\""),
-            Some(format!("expected one of {}", names.join(", "))),
-        );
-    }
-    found
 }
 
 // ------------------------------------------------------------------ nodes
@@ -1262,4 +903,16 @@ fn header(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Header> {
         }
     }
     ok.then_some(Header { label, pins })
+}
+
+impl Keyed for Item {
+    fn ty(&self) -> &str {
+        self.ty
+    }
+    fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+    fn offset(&self) -> usize {
+        self.offset
+    }
 }

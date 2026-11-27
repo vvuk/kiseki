@@ -1,0 +1,103 @@
+// Flying-gantry CoreXY with four Z motors on the mainboard and the Z
+// sensor on a BigTreeTech EBB36 toolhead on CAN. The mainboard here is the
+// simulator-only `bullet-sim-mainboard` (printers/boards/), which has the
+// seven driver ports this layout needs.
+//
+// Run it on the simulator:  bullet-cli --config printers/corexy-4z-ebb36.kdl --sim machine
+//
+// The Z sensor (an inductive probe or a switch) is wired to the EBB36's
+// endstop connector input PB6: trigger inputs must be board `input`
+// resources, so the "Probe" header pin is not usable as one yet.
+format-version 1
+
+device "main" board="bullet-sim-mainboard" {
+    link "usb" path="/dev/serial/by-id/usb-Bullet_Bullet_000000000001-if00"
+}
+device "tool" board="btt-ebb36-v1.2" {
+    link "can" interface="can0" node-id=1
+}
+
+kinematics "corexy" {
+    max-velocity 300
+    max-accel 3000
+}
+
+// CoreXY: stepper `x` is motor A (moves x + y), stepper `y` motor B (x - y).
+stepper "x" motor="main:X" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.8
+    hold-fraction 0.5
+    max-current 1.2
+    driver-mode "spreadcycle"
+    endstop "main:X-STOP" trigger="low"
+}
+stepper "y" motor="main:Y" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.8
+    max-current 1.2
+    driver-mode "spreadcycle"
+    endstop "main:Y-STOP" trigger="low"
+}
+
+// Four Z motors, one per gantry corner; the gantry homes on the toolhead's
+// sensor, and all four stop on the same motion tick.
+stepper "z" motor="main:Z0" {
+    rotation-distance 8
+    microsteps 16
+    run-current 0.6
+    endstop "tool:PB6" trigger="low" min-duration-us=100
+}
+stepper "z1" motor="main:Z1" {
+    rotation-distance 8
+    microsteps 16
+    run-current 0.6
+    invert-direction #true
+}
+stepper "z2" motor="main:Z2" {
+    rotation-distance 8
+    microsteps 16
+    run-current 0.6
+}
+stepper "z3" motor="main:Z3" {
+    rotation-distance 8
+    microsteps 16
+    run-current 0.6
+    invert-direction #true
+}
+
+axis "x" {
+    position-min 0
+    position-max 300
+    homing {
+        direction "max"
+        speed 60
+        second-speed 10
+        retract 5
+    }
+}
+axis "y" {
+    position-min 0
+    position-max 300
+    homing {
+        direction "max"
+        speed 60
+        second-speed 10
+        retract 5
+    }
+}
+axis "z" {
+    position-min 0
+    position-max 250
+    max-velocity 15
+    max-accel 200
+    homing {
+        direction "min"
+        position 0
+        speed 8
+        second-speed 2
+        retract 3
+        xy-position 150 150     // probe over the bed centre
+    }
+}
