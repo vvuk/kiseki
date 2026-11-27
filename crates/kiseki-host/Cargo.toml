@@ -28,6 +28,7 @@ kiseki-fw-core.workspace = true
 postcard = { workspace = true, features = ["use-std"] }
 kiseki-sim = { workspace = true, features = ["serial"] }
 kiseki-link = { workspace = true, features = ["serial"] }
+kiseki-thermal.workspace = true
 proptest.workspace = true
 serialport.workspace = true
 

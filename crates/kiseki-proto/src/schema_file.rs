@@ -96,6 +96,9 @@ impl SchemaFile {
                 ep::<SystemInfoEp>(),
                 ep::<InputConfigEp>(),
                 ep::<Describe>(),
+                ep::<ThermalInfoEp>(),
+                ep::<HeaterConfigEp>(),
+                ep::<FanConfigEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),
@@ -104,8 +107,14 @@ impl SchemaFile {
                 tp::<TriggeredTopic>(),
                 tp::<TriggerAliveTopic>(),
                 tp::<GroupStoppedTopic>(),
+                tp::<ThermalTopic>(),
             ],
-            topics_in: vec![tp::<GroupStopTopic>(), tp::<GroupAliveTopic>()],
+            topics_in: vec![
+                tp::<GroupStopTopic>(),
+                tp::<GroupAliveTopic>(),
+                tp::<HeaterSetTopic>(),
+                tp::<FanSetTopic>(),
+            ],
         };
         debug_assert_eq!(s.endpoints.len(), ENDPOINTS.len());
         s

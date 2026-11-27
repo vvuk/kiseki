@@ -8,11 +8,13 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod can;
+pub mod thermal;
 pub mod tmc;
+pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
 pub use tmc::{SimTmc2209, SimTmcBus, TmcFault};
 
 use kiseki_fw_core::{
-    Clock, Config, Device, DeviceIdentity, Outbox, OutboxFull, Pins, Sensors, StepOutput,
+    Clock, Config, Device, DeviceIdentity, Outbox, OutboxFull, Pins, Sensors, StepOutput, Thermal,
 };
 use kiseki_link::BlockingLink;
 use kiseki_proto::{DriverInfo, DriverKind, InputPull, LinkKind, Tick};
@@ -159,6 +161,8 @@ pub struct SimConfig {
     /// CAN twin-check nonce; `None`: random per boot (seeded in a virtual
     /// world).
     pub nonce: Option<u32>,
+    /// Thermal hardware (ADC channels, heaters, fans, plants).
+    pub thermal: SimThermalSpec,
 }
 
 /// Device id of a simulated device unless configured.
@@ -180,6 +184,7 @@ impl Default for SimConfig {
             unique_id: Vec::new(),
             discovery_key: None,
             nonce: None,
+            thermal: SimThermalSpec::default(),
         }
     }
 }
@@ -370,6 +375,68 @@ pub struct SimHal {
     record_steps: bool,
     device_id: kiseki_proto::DeviceId,
     unique_id: Vec<u8>,
+    thermal: Arc<Mutex<SimThermal>>,
+    therm_last: Tick,
+    therm_secs: f64,
+    tick_rate: f64,
+}
+
+impl SimHal {
+    /// The thermal hardware advanced to now.
+    fn thermal_now(&mut self) -> Option<std::sync::MutexGuard<'_, SimThermal>> {
+        let now = self.clock.now();
+        let d = now.wrapping_sub(self.therm_last);
+        self.therm_last = now;
+        self.therm_secs += f64::from(d) / self.tick_rate;
+        let t = self.therm_secs;
+        let mut g = self.thermal.lock().ok()?;
+        g.advance(t);
+        Some(g)
+    }
+}
+
+impl Thermal for SimHal {
+    fn adc_count(&self) -> u8 {
+        self.thermal
+            .lock()
+            .map(|t| t.spec.channels.len() as u8)
+            .unwrap_or(0)
+    }
+    fn adc_read(&mut self, ch: u8) -> Option<u16> {
+        self.thermal_now()?.convert(usize::from(ch))
+    }
+    fn heater_count(&self) -> u8 {
+        self.thermal
+            .lock()
+            .map(|t| t.spec.heaters.len() as u8)
+            .unwrap_or(0)
+    }
+    fn set_heater(&mut self, h: u8, on: bool) {
+        if let Some(mut t) = self.thermal_now()
+            && let Some(x) = t.heater_on.get_mut(usize::from(h))
+        {
+            *x = on;
+        }
+    }
+    fn fan_count(&self) -> u8 {
+        self.thermal
+            .lock()
+            .map(|t| t.spec.fans.len() as u8)
+            .unwrap_or(0)
+    }
+    fn set_fan(&mut self, f: u8, on: bool) {
+        if let Some(mut t) = self.thermal_now()
+            && let Some(x) = t.fan_on.get_mut(usize::from(f))
+        {
+            *x = on;
+        }
+    }
+    fn power_cutoff(&mut self) {
+        if let Some(mut t) = self.thermal_now() {
+            t.power_cut = true;
+            t.cutoffs += 1;
+        }
+    }
 }
 
 impl DeviceIdentity for SimHal {
@@ -550,6 +617,7 @@ pub struct SimHandle {
     outputs: Arc<Mutex<SimOutputs>>,
     inputs: Inputs,
     tmc: Arc<Mutex<SimTmcBus>>,
+    thermal: Arc<Mutex<SimThermal>>,
     join: Option<kiseki_time::Joiner<Result<(), SimError>>>,
     /// Virtual-time device: set when it ended (`""`: stopped, else the
     /// link error).
@@ -620,6 +688,11 @@ impl SimHandle {
     /// The simulated TMC2209 bus (inspect registers, inject faults).
     pub fn tmc(&self) -> Arc<Mutex<SimTmcBus>> {
         self.tmc.clone()
+    }
+
+    /// The simulated thermal hardware (plants, outputs, fault injection).
+    pub fn thermal(&self) -> Arc<Mutex<SimThermal>> {
+        self.thermal.clone()
     }
 
     /// Test hook: the device vanishes from the link (`true`): everything it
@@ -716,6 +789,7 @@ where
         tmc: new_tmc(&cfg.resources),
         host_alive: Arc::default(),
         identity: Arc::default(),
+        thermal: Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone()))),
     };
     run_with(link, cfg, outputs, stop, hooks)
 }
@@ -733,6 +807,7 @@ struct Hooks {
     /// The identify reply datagram for CAN identity-by-key, from the
     /// state-free `Device::identity` (set when the device is built).
     identity: Arc<Mutex<Vec<u8>>>,
+    thermal: Arc<Mutex<SimThermal>>,
 }
 
 fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
@@ -797,6 +872,10 @@ impl<const M: usize> CoreN<M> {
             record_steps: cfg.record_steps,
             device_id: cfg.device_id,
             unique_id: cfg.unique_id.clone(),
+            thermal: hooks.thermal.clone(),
+            therm_last: hooks.clock.now(),
+            therm_secs: 0.0,
+            tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
         };
         let dev: SimDevice<M> = Device::new(
             hal,
@@ -934,6 +1013,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let disconnect = Arc::new(AtomicBool::new(false));
     let inputs = new_inputs(&cfg.resources);
     let tmc = new_tmc(&cfg.resources);
+    let thermal = Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone())));
     let hooks = Hooks {
         halt: halt.clone(),
         mute: mute.clone(),
@@ -943,6 +1023,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         tmc: tmc.clone(),
         host_alive: Arc::default(),
         identity: Arc::default(),
+        thermal: thermal.clone(),
     };
     Parts {
         handle: SimHandle {
@@ -954,6 +1035,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             outputs,
             inputs,
             tmc,
+            thermal,
             join: None,
             ended: Arc::default(),
         },

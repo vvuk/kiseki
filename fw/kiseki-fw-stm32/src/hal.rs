@@ -25,7 +25,7 @@ use embassy_stm32::gpio::{Flex, Input, Level, Output, Pin, Pull, Speed};
 use embassy_stm32::peripherals::TIM2;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::Timer;
-use kiseki_fw_core::{Clock, DeviceIdentity, Pins, Sensors, StepOutput};
+use kiseki_fw_core::{Clock, DeviceIdentity, Pins, Sensors, StepOutput, Thermal};
 use kiseki_fw_support::step::{self, StepTiming};
 use kiseki_proto::{DeviceId, DriverInfo, DriverKind, FirmwareVersion, InputPull, Tick};
 
@@ -444,3 +444,6 @@ impl Sensors for BoardHal {
         0
     }
 }
+
+/// Thermal I/O: not wired yet (heaters and fans stay held inactive).
+impl Thermal for BoardHal {}

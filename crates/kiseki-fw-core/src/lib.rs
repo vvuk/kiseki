@@ -65,6 +65,9 @@ use serde::Serialize;
 pub mod can_node;
 mod groups;
 mod ring;
+pub mod thermal;
+pub use thermal::Thermal;
+use thermal::ThermalCore;
 pub mod tmc_uart;
 pub use groups::MAX_GROUPS;
 use groups::{Group, Trigger};
@@ -78,6 +81,8 @@ mod tests_driver;
 mod tests_groups;
 #[cfg(test)]
 mod tests_host;
+#[cfg(test)]
+mod tests_thermal;
 
 /// Maximum sensors handled by fw-core. PROVISIONAL.
 pub const MAX_SENSORS: usize = 2;
@@ -199,8 +204,8 @@ pub trait DeviceIdentity {
 }
 
 /// Everything a board provides.
-pub trait Hal: Clock + Pins + StepOutput + Sensors + DeviceIdentity {}
-impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity> Hal for T {}
+pub trait Hal: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal {}
+impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal> Hal for T {}
 
 /// Outgoing message sink full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,6 +399,7 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     host_seen: bool,
     /// Bit `i`: input `i` configured ([`InputConfigEp`]); all clear at boot.
     inputs_configured: u32,
+    thermal: ThermalCore,
 }
 
 /// Host-loss watchdog state.
@@ -450,6 +456,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             counters: Counters::default(),
             driver_job: None,
             inputs_configured: 0,
+            thermal: ThermalCore::new(boot, cfg.tick_rate_hz),
             host: HostWatch {
                 timeout: HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS),
                 last: boot,
@@ -486,7 +493,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// that cannot be entered from the application and while any motor
     /// stream runs or is queued (the host halts first: a reboot must never
     /// be the way motion stops). Accepted: halt (pin schedule, groups),
-    /// release every driver, then board code resets.
+    /// release every driver, every heater off, then board code resets.
     fn enter_bootloader(&mut self, r: BootloaderEnter) -> BootloaderResult {
         if r.magic != BOOTLOADER_MAGIC {
             return Err(BootloaderError::BadMagic);
@@ -499,6 +506,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         }
         self.halt();
         self.release_all();
+        // Heaters off before the reset (the bootloader leaves the pins in
+        // their reset state; the firmware forces them off once more).
+        self.thermal.heaters_off(&mut self.hal);
         self.bootloader_pending = true;
         Ok(BootloaderAck {
             kind: self.cfg.bootloader,
@@ -519,8 +529,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// releases them if no host speaks within the timeout.
     pub fn host_link_lost(&mut self) {
         let busy = self.motors.iter().any(|m| m.active || !m.queue.is_empty())
-            || self.pins.iter().any(Option::is_some);
+            || self.pins.iter().any(Option::is_some)
+            || self.thermal.any_active();
         self.halt();
+        // No host to refresh heater deadlines: off now.
+        self.thermal.heaters_off(&mut self.hal);
         if busy {
             let tick = self.hal.now();
             self.raise(Fault {
@@ -586,8 +599,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             .motors
             .iter()
             .any(|m| m.enabled || m.active || !m.queue.is_empty())
-            || self.pins.iter().any(Option::is_some);
+            || self.pins.iter().any(Option::is_some)
+            || self.thermal.any_active();
         self.halt();
+        self.thermal.heaters_off(&mut self.hal);
         if busy {
             self.raise(Fault {
                 source: FaultSource::System,
@@ -876,6 +891,39 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     self.reply(out, &hdr, GroupDisarmEp::RESP_ID, &ack);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
+        } else if key_matches(k, ThermalInfoEp::REQ_ID) {
+            let info = self.thermal.info(&self.hal);
+            self.reply(out, &hdr, ThermalInfoEp::RESP_ID, &info);
+        } else if key_matches(k, HeaterConfigEp::REQ_ID) {
+            match decode::<HeaterConfig>(body) {
+                Ok(r) => {
+                    let res = self.thermal.configure(&self.hal, r);
+                    self.reply(out, &hdr, HeaterConfigEp::RESP_ID, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
+        } else if key_matches(k, FanConfigEp::REQ_ID) {
+            match decode::<FanConfig>(body) {
+                Ok(r) => {
+                    let res = self.thermal.fan_config(&self.hal, r);
+                    self.reply(out, &hdr, FanConfigEp::RESP_ID, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
+        } else if key_matches(k, HeaterSetTopic::TOPIC_ID) {
+            match decode::<HeaterSet>(body) {
+                Ok(r) => {
+                    let now = self.hal.now();
+                    let faulted = self.fault.is_some();
+                    self.thermal.heater_set(&self.hal, r, now, faulted);
+                }
+                Err(_) => self.count_bad(),
+            }
+        } else if key_matches(k, FanSetTopic::TOPIC_ID) {
+            match decode::<FanSet>(body) {
+                Ok(r) => self.thermal.fan_set(&self.hal, r),
+                Err(_) => self.count_bad(),
             }
         } else if key_matches(k, HostTimeoutEp::REQ_ID) {
             match decode::<HostTimeoutReq>(body) {
@@ -1666,6 +1714,8 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 m.stop();
             }
             self.pins = [None; P];
+            // Any latched fault: every heater off.
+            self.thermal.heaters_off(&mut self.hal);
             if self.fault.is_none() {
                 self.fault = Some(f);
             }
@@ -1693,6 +1743,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.run_motion(now);
         self.run_groups(now);
         self.run_host_watch(now);
+        self.run_thermal(now, out);
         self.run_sensors(now, out);
         // Group reports first: a Triggered is the most urgent message.
         self.flush_group_reports(out);
@@ -1790,6 +1841,43 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 self.raise(f);
             }
         }
+    }
+
+    fn run_thermal(&mut self, now: Tick, out: &mut impl Outbox) {
+        let mut faults = [None; MAX_WIRE_HEATERS + 1];
+        let report = self.thermal.run(&mut self.hal, now, &mut faults);
+        for (heater, code, detail) in faults.into_iter().flatten() {
+            let severity = if code == FaultCode::HeaterDeadline {
+                Severity::Warning
+            } else {
+                Severity::StopMotion
+            };
+            if code == FaultCode::OverTemp {
+                // The heater may be stuck on: cut power by other means too
+                // (again on every report while it persists).
+                self.hal.power_cutoff();
+            }
+            if severity >= Severity::StopMotion && self.fault.is_some() {
+                // Already latched (heaters are off): no repeat every report.
+                continue;
+            }
+            self.raise(Fault {
+                source: FaultSource::Heater(heater),
+                code,
+                severity,
+                tick: now,
+                detail,
+            });
+        }
+        if let Some(r) = report {
+            let _ = self.publish(out, ThermalTopic::TOPIC_ID, &r);
+        }
+    }
+
+    /// Thermal commands refused since boot (unconfigured heater, latched
+    /// fault, bad index).
+    pub fn thermal_refused(&self) -> u32 {
+        self.thermal.refused
     }
 
     fn run_sensors(&mut self, now: Tick, out: &mut impl Outbox) {

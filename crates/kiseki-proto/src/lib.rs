@@ -869,6 +869,169 @@ pub struct DisarmAck {
     pub stopped: Option<(Tick, StopCause)>,
 }
 
+// ---------------------------------------------------------------- thermal
+
+/// Most ADC channels a [`ThermalReport`] carries.
+pub const MAX_WIRE_ADC: usize = 4;
+/// Most heaters a device can have ([`ThermalReport::duty`]).
+pub const MAX_WIRE_HEATERS: usize = 4;
+/// Raw value of an ADC channel without a valid conversion in a report
+/// period ([`ThermalReport::raw`]); never a valid sum.
+pub const RAW_INVALID: u16 = u16::MAX;
+/// Longest a heater command may hold: a `until` further out is cut to
+/// now + this (device-enforced). PROPOSED.
+pub const HEATER_MAX_HOLD_MS: u32 = 3_000;
+
+/// Reply to [`ThermalInfoEp`]: the device's thermal resources.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThermalInfo {
+    /// ADC channels (board `thermistor`s in order).
+    pub adc_channels: u8,
+    /// ADC resolution in bits (one conversion: 0..2^bits - 1).
+    pub adc_bits: u8,
+    /// Conversions summed per channel per report: a raw value is the sum
+    /// of this many conversions (`<= 65535 / (2^bits - 1)`).
+    pub oversample: u8,
+    /// Heaters (board `heater`s in order).
+    pub heaters: u8,
+    /// Fans (board `fan`s in order).
+    pub fans: u8,
+    /// Device ticks between two [`ThermalReport`]s.
+    pub report_ticks: u32,
+    /// Bit `i`: heater `i` is configured ([`HeaterConfigEp`]).
+    pub configured: u8,
+}
+
+/// Device-side heating runaway rule ([`HeaterConfig::runaway`]): while the
+/// applied duty is at least `min_duty`, the reading must move at least
+/// `min_rise` raw units in the heating direction within every `window_ms`,
+/// else [`FaultCode::HeatingStalled`].
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunawayRule {
+    /// Duty (0..=65535) at or above which the window runs.
+    pub min_duty: u16,
+    /// Window, ms (1 000..=600 000).
+    pub window_ms: u32,
+    /// Required movement, raw units (>= 1).
+    pub min_rise: u16,
+}
+
+/// Bind a heater to its sensor channel with limits in raw ADC units
+/// ([`HeaterConfigEp`]). The host computes every number from its sensor
+/// model, so the device needs no temperature maths. Until a heater is
+/// configured every command for it is refused. While the heater is
+/// active (duty > 0) a new configuration is accepted only if no limit is
+/// weaker (same channel and direction; hot limit not hotter; range not
+/// wider; `max_duty` not higher; jump, stuck and runaway rules not
+/// looser).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaterConfig {
+    /// Heater index.
+    pub heater: u8,
+    /// ADC channel of its sensor.
+    pub channel: u8,
+    /// Raw values grow with temperature (PT1000 on a pull-up); `false`
+    /// for an NTC.
+    pub rising: bool,
+    /// Below: [`FaultCode::SensorRange`].
+    pub raw_min: u16,
+    /// Above: [`FaultCode::SensorRange`].
+    pub raw_max: u16,
+    /// At or hot-ward of it: [`FaultCode::OverTemp`]. Strictly inside
+    /// `raw_min..raw_max`.
+    pub raw_hot: u16,
+    /// Largest duty accepted (0..=65535); higher commands are cut.
+    pub max_duty: u16,
+    /// Time-proportioning period, ms (10..=10 000).
+    pub pwm_period_ms: u16,
+    /// Largest change between two reports, raw units (>= 1).
+    pub max_jump: u16,
+    /// Reports with a bit-identical reading while on before
+    /// [`FaultCode::SensorStuck`]; 0 = rule off.
+    pub stuck_reports: u16,
+    /// Heating runaway rule.
+    pub runaway: RunawayRule,
+}
+
+/// Why a heater or fan request was refused.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThermalError {
+    /// No such heater or fan.
+    NoSuchOutput,
+    /// No such ADC channel.
+    NoSuchChannel,
+    /// Inconsistent or out-of-range limits.
+    BadLimits,
+    /// The heater is active and the new configuration would weaken a
+    /// limit; turn it off first.
+    Active,
+}
+
+/// Response of [`HeaterConfigEp`] and [`FanConfigEp`].
+pub type ThermalResult = Result<(), ThermalError>;
+
+/// Heater command (host -> device topic [`HeaterSetTopic`], no reply):
+/// apply `duty` until device tick `until`, then 0. `until` is cut to now +
+/// [`HEATER_MAX_HOLD_MS`]. Ignored (counted) for an unconfigured heater or
+/// while a fault is latched; the effect is visible in [`ThermalReport`].
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaterSet {
+    /// Heater index.
+    pub heater: u8,
+    /// Duty 0..=65535 (cut to `max_duty`).
+    pub duty: u16,
+    /// Deadline (device tick).
+    pub until: Tick,
+}
+
+/// Fan command (host -> device topic [`FanSetTopic`]). Fans are not
+/// safety-gated and have no deadline.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanSet {
+    /// Fan index.
+    pub fan: u8,
+    /// Duty 0..=65535.
+    pub duty: u16,
+}
+
+/// Device-side heater-linked fan ([`FanConfigEp`]): the fan runs at full
+/// duty, whatever the host commands, while ADC channel `channel` reads at
+/// or hot-ward of `raw_on`.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanLink {
+    /// ADC channel.
+    pub channel: u8,
+    /// Raw values grow with temperature.
+    pub rising: bool,
+    /// Threshold, raw units.
+    pub raw_on: u16,
+}
+
+/// Configure a fan's device-side link (`None`: no link).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanConfig {
+    /// Fan index.
+    pub fan: u8,
+    /// Link.
+    pub link: Option<FanLink>,
+}
+
+/// Thermal report (device -> host topic [`ThermalTopic`]), every
+/// `ThermalInfo::report_ticks`: raw readings, never temperatures.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThermalReport {
+    /// Device tick of the last conversion in the sums.
+    pub tick: Tick,
+    /// Per ADC channel: sum of `oversample` conversions, or
+    /// [`RAW_INVALID`]; channels beyond `adc_channels` are 0.
+    pub raw: [u16; MAX_WIRE_ADC],
+    /// Per heater: the duty applied now (after limits; 0 when off,
+    /// expired, faulted or unconfigured).
+    pub duty: [u16; MAX_WIRE_HEATERS],
+    /// Bit `i`: fan `i` is forced on by its link.
+    pub fans_forced: u8,
+}
+
 // ---------------------------------------------------------------- faults
 
 /// Where a fault originated.
@@ -886,6 +1049,8 @@ pub enum FaultSource {
     Sensor(u8),
     /// A stop group (group id).
     Group(u8),
+    /// A heater (heater index, `kiseki/heater/cfg`); thermal faults.
+    Heater(u8),
 }
 
 /// What happened.
@@ -911,6 +1076,30 @@ pub enum FaultCode {
     /// `detail` = timeout in ms: no message from the host for the
     /// [`HostTimeout`]; motion stopped and every driver was released.
     HostLost,
+    /// The heater's bound sensor read at or beyond its hot limit
+    /// (`HeaterConfig::raw_hot`, the max temperature). `detail` = raw value.
+    /// Severity `StopMotion`; heaters off, power cut-off hook called.
+    OverTemp,
+    /// The bound sensor read outside its plausible range (open or shorted
+    /// sensor, broken wire). `detail` = raw value, bit 31 set if above
+    /// `raw_max` (else below `raw_min`).
+    SensorRange,
+    /// The bound sensor's reading changed by more than `max_jump` between
+    /// two reports (loose contact). `detail` = `previous << 16 | new`.
+    SensorJump,
+    /// The bound sensor's reading stayed bit-identical for `stuck_reports`
+    /// reports while the heater was on. `detail` = raw value.
+    SensorStuck,
+    /// Heating runaway: the heater ran at or above the rule's duty for the
+    /// rule's window without the reading moving `min_rise` in the heating
+    /// direction (sensor off the block, heater disconnected). `detail` =
+    /// raw value.
+    HeatingStalled,
+    /// No ADC conversion for the bound channel in two consecutive reports.
+    SensorStale,
+    /// A heater's command deadline passed without a fresh command: the
+    /// output went to 0. Severity `Warning` (not latched). `detail` = 0.
+    HeaterDeadline,
 }
 
 /// Fault severity, ordered from mildest.
@@ -963,6 +1152,8 @@ pub type DriverInfoResult = Result<DriverInfo, DriverError>;
 pub type DriverRegResult = Result<u32, DriverError>;
 /// Response of [`DriverConfiguredEp`].
 pub type ConfiguredResult = Result<(), DriverError>;
+/// Request of [`FanConfigEp`].
+pub type FanConfigReq = FanConfig;
 
 /// A 1-byte message key as sent in the header. Keys are assigned by hand,
 /// next to each endpoint/topic declaration below, so they never depend on
@@ -1098,6 +1289,10 @@ kiseki_endpoints! {
     // 0x20: kept apart from the keys other work adds after 0x14.
     0x20 InputConfigEp: InputConfig => InputConfigResult, "kiseki/input/cfg";
     0x15 Describe: () => DeviceInfo, "kiseki/describe";
+    // Thermal (0x28..; other ranges are taken by work in flight).
+    0x28 ThermalInfoEp: () => ThermalInfo, "kiseki/thermal/info";
+    0x29 HeaterConfigEp: HeaterConfig => ThermalResult, "kiseki/heater/cfg";
+    0x2a FanConfigEp: FanConfigReq => ThermalResult, "kiseki/fan/cfg";
 }
 
 kiseki_topics! {
@@ -1108,12 +1303,15 @@ kiseki_topics! {
     0x43 TriggeredTopic: Triggered, "kiseki/trigger/fired";
     0x44 TriggerAliveTopic: GroupRef, "kiseki/trigger/alive";
     0x45 GroupStoppedTopic: GroupStopped, "kiseki/group/stopped";
+    0x48 ThermalTopic: ThermalReport, "kiseki/thermal/report";
 }
 
 kiseki_topics! {
     TOPICS_IN, TopicDirection::ToServer;
     0x60 GroupStopTopic: GroupRef, "kiseki/group/stop";
     0x61 GroupAliveTopic: GroupRef, "kiseki/group/alive";
+    0x68 HeaterSetTopic: HeaterSet, "kiseki/heater/set";
+    0x69 FanSetTopic: FanSet, "kiseki/fan/set";
 }
 
 /// Key of the error reply (unknown key, undecodable request); body
@@ -1347,7 +1545,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 24);
+        assert_eq!(ENDPOINTS.len(), 27);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -1647,6 +1845,72 @@ mod tests {
         assert_eq!(encode(&mut buf, HostTimeoutEp::RESP_ID, 0, &r).unwrap(), 9);
         let r: HostTimeoutResult = Ok(HostTimeout::Off);
         assert_eq!(encode(&mut buf, HostTimeoutEp::RESP_ID, 0, &r).unwrap(), 5);
+    }
+
+    #[test]
+    fn thermal_messages_are_small() {
+        // Worst cases incl. the 3-byte header.
+        let mut buf = [0u8; MIN_LINK_MESSAGE];
+        let r = ThermalReport {
+            tick: u32::MAX,
+            raw: [u16::MAX; MAX_WIRE_ADC],
+            duty: [u16::MAX; MAX_WIRE_HEATERS],
+            fans_forced: 255,
+        };
+        assert_eq!(encode(&mut buf, ThermalTopic::TOPIC_ID, 0, &r).unwrap(), 33);
+        let h = HeaterSet {
+            heater: 255,
+            duty: u16::MAX,
+            until: u32::MAX,
+        };
+        assert_eq!(
+            encode(&mut buf, HeaterSetTopic::TOPIC_ID, 0, &h).unwrap(),
+            12
+        );
+        let f = FanSet {
+            fan: 255,
+            duty: u16::MAX,
+        };
+        assert_eq!(encode(&mut buf, FanSetTopic::TOPIC_ID, 0, &f).unwrap(), 7);
+        let c = HeaterConfig {
+            heater: 255,
+            channel: 255,
+            rising: true,
+            raw_min: u16::MAX,
+            raw_max: u16::MAX,
+            raw_hot: u16::MAX,
+            max_duty: u16::MAX,
+            pwm_period_ms: u16::MAX,
+            max_jump: u16::MAX,
+            stuck_reports: u16::MAX,
+            runaway: RunawayRule {
+                min_duty: u16::MAX,
+                window_ms: u32::MAX,
+                min_rise: u16::MAX,
+            },
+        };
+        assert_eq!(encode(&mut buf, HeaterConfigEp::REQ_ID, 0, &c).unwrap(), 38);
+        let i = ThermalInfo {
+            adc_channels: 255,
+            adc_bits: 255,
+            oversample: 255,
+            heaters: 255,
+            fans: 255,
+            report_ticks: u32::MAX,
+            configured: 255,
+        };
+        assert_eq!(encode(&mut buf, ThermalInfoEp::RESP_ID, 0, &i).unwrap(), 14);
+        let e: ThermalResult = Err(ThermalError::Active);
+        assert_eq!(encode(&mut buf, HeaterConfigEp::RESP_ID, 0, &e).unwrap(), 5);
+        let fc = FanConfig {
+            fan: 255,
+            link: Some(FanLink {
+                channel: 255,
+                rising: true,
+                raw_on: u16::MAX,
+            }),
+        };
+        assert_eq!(encode(&mut buf, FanConfigEp::REQ_ID, 0, &fc).unwrap(), 10);
     }
 
     #[test]

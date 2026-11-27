@@ -448,6 +448,7 @@ dependencies = [
  "kiseki-motion-eval",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-thermal",
  "kiseki-time",
  "postcard",
  "postcard-schema",
@@ -519,10 +520,15 @@ dependencies = [
  "kiseki-fw-core",
  "kiseki-link",
  "kiseki-proto",
+ "kiseki-thermal",
  "kiseki-time",
  "serialport",
  "thiserror",
 ]
+
+[[package]]
+name = "kiseki-thermal"
+version = "0.1.0"
 
 [[package]]
 name = "kiseki-time"

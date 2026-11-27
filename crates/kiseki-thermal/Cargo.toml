@@ -1,0 +1,13 @@
+[package]
+name = "kiseki-thermal"
+description = "Kiseki thermal maths: temperature sensor models (NTC, PT1000) and ADC dividers, heater controllers (bang-bang, model-based), thermal model identification, a simulated thermal plant, host-side runaway monitor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

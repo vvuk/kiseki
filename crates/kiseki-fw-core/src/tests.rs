@@ -36,6 +36,7 @@ impl StepOutput for Mock {
     }
 }
 impl DeviceIdentity for Mock {}
+impl Thermal for Mock {}
 impl Sensors for Mock {
     fn sensor_count(&self) -> u8 {
         1
@@ -738,7 +739,8 @@ fn size_report() {
         size_of::<Fault>()
     );
     assert_eq!(size_of::<Motor<16>>() - size_of::<Motor<8>>(), 8 * q);
-    assert!(dev < 2048, "Device grew past 2 KiB: {dev}");
+    // Thermal state (4 heaters, 4 fans, 4 channels) added about 0.6 KiB.
+    assert!(dev < 3072, "Device grew past 3 KiB: {dev}");
 }
 
 // ------------------------------------------------------------ bootloader / system info

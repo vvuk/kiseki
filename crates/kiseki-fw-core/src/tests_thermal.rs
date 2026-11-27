@@ -1,0 +1,555 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Thermal I/O and device-side thermal safety.
+extern crate std;
+use super::*;
+use std::vec::Vec;
+
+const BUF: usize = 255;
+const HZ: u32 = 1_000_000;
+/// One report period at 1 MHz.
+const REPORT: u32 = HZ / thermal::REPORT_HZ;
+
+#[derive(Default, Debug)]
+struct Mock {
+    now: Tick,
+    /// Per channel: the conversion returned (None: stalled).
+    adc: [Option<u16>; 2],
+    heater: [bool; 2],
+    fan: [bool; 2],
+    /// (tick, heater, on) on every change.
+    log: Vec<(Tick, u8, bool)>,
+    cutoffs: u32,
+}
+
+impl Clock for Mock {
+    fn now(&self) -> Tick {
+        self.now
+    }
+}
+impl Pins for Mock {
+    fn pin_count(&self) -> u8 {
+        0
+    }
+    fn toggle(&mut self, _pin: u8) {}
+}
+impl StepOutput for Mock {
+    fn step(&mut self, _motor: u8, _steps: i32) {}
+}
+impl Sensors for Mock {
+    fn sensor_count(&self) -> u8 {
+        0
+    }
+    fn read(&mut self, _s: u8) -> u16 {
+        0
+    }
+}
+impl DeviceIdentity for Mock {}
+impl Thermal for Mock {
+    fn adc_count(&self) -> u8 {
+        2
+    }
+    fn adc_read(&mut self, ch: u8) -> Option<u16> {
+        self.adc[usize::from(ch)]
+    }
+    fn heater_count(&self) -> u8 {
+        2
+    }
+    fn set_heater(&mut self, h: u8, on: bool) {
+        self.heater[usize::from(h)] = on;
+        self.log.push((self.now, h, on));
+    }
+    fn fan_count(&self) -> u8 {
+        2
+    }
+    fn set_fan(&mut self, f: u8, on: bool) {
+        self.fan[usize::from(f)] = on;
+    }
+    fn power_cutoff(&mut self) {
+        self.cutoffs += 1;
+    }
+}
+
+struct Out(Vec<Vec<u8>>, [u8; BUF]);
+impl Outbox for Out {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        Ok(&mut self.1)
+    }
+    fn commit(&mut self, len: usize) {
+        self.0.push(self.1[..len].to_vec());
+    }
+}
+fn out() -> Out {
+    Out(Vec::new(), [0; BUF])
+}
+impl Out {
+    fn all<T: for<'a> serde::Deserialize<'a>>(&mut self, key: WireKey) -> Vec<T> {
+        let mut r = Vec::new();
+        self.0.retain(|m| {
+            let (h, b) = split(m).unwrap();
+            if key_matches(&h.key, key) {
+                r.push(decode::<T>(b).unwrap());
+                false
+            } else {
+                true
+            }
+        });
+        r
+    }
+}
+
+type Dev = Device<Mock, 1, 4, 2>;
+
+fn dev() -> Dev {
+    let hal = Mock {
+        now: 0xFFF0_0000, // wraps during the tests
+        adc: [Some(3000), Some(3000)],
+        ..Mock::default()
+    };
+    dev_with(hal, BootloaderKind::Simulated)
+}
+
+fn dev_with(hal: Mock, bootloader: BootloaderKind) -> Dev {
+    Device::new(
+        hal,
+        Config {
+            board_hash: 0,
+            link: LinkKind::Virtual,
+            tick_rate_hz: HZ,
+            motion_tick_ticks: 50,
+            max_segment_order: 3,
+            max_message: BUF as u16,
+            max_steps_per_tick: 8,
+            bootloader,
+            reset_cause: ResetCause::default(),
+            watchdog: false,
+        },
+    )
+}
+
+fn send<T: Serialize>(d: &mut Dev, o: &mut Out, key: WireKey, body: &T) {
+    let mut buf = [0u8; BUF];
+    let n = encode(&mut buf, key, 1, body).unwrap();
+    d.handle(&buf[..n], o);
+}
+
+/// NTC-like limits around a reading of 3000 per conversion (48 000 raw):
+/// hotter = lower.
+fn cfg(heater: u8) -> HeaterConfig {
+    HeaterConfig {
+        heater,
+        channel: heater,
+        rising: false,
+        raw_min: 1_000,
+        raw_max: 64_000,
+        raw_hot: 8_000,
+        max_duty: u16::MAX,
+        pwm_period_ms: 100,
+        max_jump: 4_000,
+        stuck_reports: 0,
+        runaway: RunawayRule {
+            min_duty: 60_000,
+            window_ms: 10_000,
+            min_rise: 300,
+        },
+    }
+}
+
+fn configure(d: &mut Dev, c: HeaterConfig) -> ThermalResult {
+    let mut o = out();
+    send(d, &mut o, HeaterConfigEp::REQ_ID, &c);
+    o.all::<ThermalResult>(HeaterConfigEp::RESP_ID)[0]
+}
+
+fn set(d: &mut Dev, heater: u8, duty: u16, hold_ms: u32) {
+    let mut o = out();
+    let until = d.hal().now.wrapping_add(hold_ms * (HZ / 1000));
+    send(
+        d,
+        &mut o,
+        HeaterSetTopic::TOPIC_ID,
+        &HeaterSet {
+            heater,
+            duty,
+            until,
+        },
+    );
+}
+
+/// Advance in 50-tick motion ticks for `ms`, keeping the host alive every
+/// 100 ms; returns faults and reports.
+fn run(d: &mut Dev, ms: u32) -> (Vec<Fault>, Vec<ThermalReport>) {
+    let mut o = out();
+    let steps = ms * (HZ / 1000) / 50;
+    for i in 0..steps {
+        d.hal_mut().now = d.hal().now.wrapping_add(50);
+        if i % 2000 == 0 {
+            send(d, &mut o, GetClock::REQ_ID, &());
+        }
+        d.poll(&mut o);
+    }
+    let f = o.all::<Fault>(FaultTopic::TOPIC_ID);
+    let r = o.all::<ThermalReport>(ThermalTopic::TOPIC_ID);
+    (f, r)
+}
+
+/// Keep heater 0 commanded at `duty` for `ms`, re-sending every 250 ms.
+fn hold(d: &mut Dev, duty: u16, ms: u32) -> (Vec<Fault>, Vec<ThermalReport>) {
+    let mut faults = Vec::new();
+    let mut reports = Vec::new();
+    for _ in 0..ms / 250 {
+        set(d, 0, duty, 2000);
+        let (f, r) = run(d, 250);
+        faults.extend(f);
+        reports.extend(r);
+    }
+    (faults, reports)
+}
+
+#[test]
+fn info_and_reports_raw_sums() {
+    let mut d = dev();
+    let mut o = out();
+    send(&mut d, &mut o, ThermalInfoEp::REQ_ID, &());
+    let i = o.all::<ThermalInfo>(ThermalInfoEp::RESP_ID)[0];
+    assert_eq!(
+        (i.adc_channels, i.adc_bits, i.oversample, i.heaters, i.fans),
+        (2, 12, 16, 2, 2)
+    );
+    assert_eq!(i.report_ticks, REPORT);
+    assert_eq!(i.configured, 0);
+    let (_, r) = run(&mut d, 1000);
+    assert_eq!(r.len(), 4);
+    assert_eq!(r[1].raw[0], 48_000);
+    assert_eq!(r[1].raw[2], 0);
+}
+
+#[test]
+fn unconfigured_heater_is_refused() {
+    let mut d = dev();
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 500);
+    assert!(d.hal().log.is_empty());
+    assert_eq!(d.thermal_refused(), 1);
+}
+
+#[test]
+fn bad_configurations_are_refused() {
+    let mut d = dev();
+    let mut c = cfg(0);
+    c.raw_hot = 500; // outside min..max
+    assert_eq!(configure(&mut d, c), Err(ThermalError::BadLimits));
+    let mut c = cfg(0);
+    c.raw_max = 65_521; // above 16 x 4095
+    assert_eq!(configure(&mut d, c), Err(ThermalError::BadLimits));
+    let mut c = cfg(0);
+    c.runaway.window_ms = 700_000;
+    assert_eq!(configure(&mut d, c), Err(ThermalError::BadLimits));
+    let mut c = cfg(0);
+    c.channel = 2;
+    assert_eq!(configure(&mut d, c), Err(ThermalError::NoSuchChannel));
+    assert_eq!(configure(&mut d, cfg(3)), Err(ThermalError::NoSuchOutput));
+    assert_eq!(configure(&mut d, cfg(0)), Ok(()));
+}
+
+#[test]
+fn duty_is_time_proportioned_and_ends_at_the_deadline() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    let t0 = d.hal().now;
+    set(&mut d, 0, 65_535 / 4, 1000);
+    let (f, _) = run(&mut d, 1500);
+    // On 25 % of each 100 ms period, in motion-tick steps.
+    let log = &d.hal().log;
+    let on_ticks: u32 = log
+        .chunks(2)
+        .filter(|c| c.len() == 2 && c[0].2 && !c[1].2)
+        .map(|c| c[1].0.wrapping_sub(c[0].0))
+        .sum();
+    assert!((249_000..=251_000).contains(&on_ticks), "{on_ticks}");
+    // Off from the deadline on (1 s after the command), and a warning.
+    let last = *log.last().unwrap();
+    assert!(!last.2);
+    assert!(last.0.wrapping_sub(t0) <= 1_000_050);
+    assert!(!d.hal().heater[0]);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].code, FaultCode::HeaterDeadline);
+    assert_eq!(f[0].severity, Severity::Warning);
+    assert!(d.fault().is_none());
+}
+
+#[test]
+fn deadline_is_cut_to_the_max_hold() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    set(&mut d, 0, u16::MAX, 60_000);
+    let (_, r) = run(&mut d, 2900);
+    assert!(r.last().unwrap().duty[0] > 0);
+    let (f, r) = run(&mut d, 200);
+    assert_eq!(r.last().map(|r| r.duty[0]), Some(0));
+    assert_eq!(f[0].code, FaultCode::HeaterDeadline);
+    // A deadline already in the past turns it off at once.
+    set(&mut d, 0, u16::MAX, 0);
+    run(&mut d, 10);
+    assert!(!d.hal().heater[0]);
+}
+
+#[test]
+fn over_temperature_latches_cuts_power_and_refuses_until_cleared() {
+    let mut d = dev();
+    let mut c = cfg(0);
+    c.max_jump = 60_000; // the step below is not a contact glitch here
+    configure(&mut d, c).unwrap();
+    hold(&mut d, u16::MAX, 500);
+    assert!(d.hal().log.iter().any(|e| e.2));
+    // 450 per conversion = 7200 raw: hotter than raw_hot 8000.
+    d.hal_mut().adc[0] = Some(450);
+    let (f, _) = hold(&mut d, u16::MAX, 1000);
+    let ot: Vec<_> = f.iter().filter(|f| f.code == FaultCode::OverTemp).collect();
+    assert_eq!(ot.len(), 1, "{f:?}");
+    assert_eq!(ot[0].source, FaultSource::Heater(0));
+    assert_eq!(ot[0].severity, Severity::StopMotion);
+    assert!(d.fault().is_some());
+    assert!(!d.hal().heater[0]);
+    assert!(d.hal().cutoffs >= 1);
+    // Commands refused while latched.
+    let n = d.thermal_refused();
+    hold(&mut d, u16::MAX, 500);
+    assert!(d.thermal_refused() > n);
+    assert!(!d.hal().heater[0]);
+    // Cleared and cold again: works.
+    d.hal_mut().adc[0] = Some(3000);
+    d.clear_fault();
+    let (f, _) = hold(&mut d, u16::MAX, 500);
+    assert!(f.is_empty(), "{f:?}");
+    assert!(d.hal().heater[0]);
+}
+
+#[test]
+fn open_and_shorted_sensors_trip_the_range_check() {
+    for (adc, above) in [(4095u16, true), (0u16, false)] {
+        let mut d = dev();
+        configure(&mut d, cfg(0)).unwrap();
+        hold(&mut d, u16::MAX, 500);
+        d.hal_mut().adc[0] = Some(adc);
+        let (f, _) = hold(&mut d, u16::MAX, 500);
+        assert_eq!(f[0].code, FaultCode::SensorRange, "{f:?}");
+        assert_eq!(f[0].detail >> 31 == 1, above);
+        assert!(!d.hal().heater[0]);
+    }
+}
+
+#[test]
+fn jumps_and_stuck_readings_fault() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    hold(&mut d, 1000, 500);
+    d.hal_mut().adc[0] = Some(3000 - 300); // -4800 raw in one report
+    let (f, _) = hold(&mut d, 1000, 500);
+    assert_eq!(f[0].code, FaultCode::SensorJump, "{f:?}");
+    assert_eq!(f[0].detail, (48_000 << 16) | 43_200);
+
+    let mut d = dev();
+    let mut c = cfg(0);
+    c.stuck_reports = 8;
+    configure(&mut d, c).unwrap();
+    // Identical readings with the heater off: not a fault.
+    run(&mut d, 3000);
+    assert!(d.fault().is_none());
+    let (f, _) = hold(&mut d, 1000, 2500);
+    assert_eq!(f[0].code, FaultCode::SensorStuck, "{f:?}");
+}
+
+#[test]
+fn heating_without_rise_is_a_runaway() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    // Rising reading (temperature up = raw down 100 per report at 16x):
+    // no fault over 20 s at full duty.
+    for i in 0..80u16 {
+        d.hal_mut().adc[0] = Some(3000 - i * 7);
+        let (f, _) = hold(&mut d, u16::MAX, 250);
+        assert!(f.is_empty(), "{f:?}");
+    }
+    // Detached sensor: reading stays. Fault one 10 s window after the
+    // last 300-raw movement (at most 3 reports before the rise stopped).
+    let (f, _) = hold(&mut d, u16::MAX, 9000);
+    assert!(f.is_empty(), "{f:?}");
+    let (f, _) = hold(&mut d, u16::MAX, 1500);
+    assert_eq!(f[0].code, FaultCode::HeatingStalled, "{f:?}");
+    assert!(!d.hal().heater[0]);
+    // Below the rule's duty the window does not run.
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    let (f, _) = hold(&mut d, 30_000, 20_000);
+    assert!(f.is_empty(), "{f:?}");
+}
+
+#[test]
+fn stalled_adc_faults() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    hold(&mut d, 1000, 500);
+    d.hal_mut().adc[0] = None;
+    let (f, r) = hold(&mut d, 1000, 750);
+    assert_eq!(r[0].raw[0], RAW_INVALID);
+    assert_eq!(f[0].code, FaultCode::SensorStale, "{f:?}");
+}
+
+#[test]
+fn host_loss_and_disconnect_turn_heaters_off() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    assert!(d.hal().heater[0]);
+    d.host_link_lost();
+    assert!(!d.hal().heater[0]);
+    assert_eq!(d.fault().unwrap().code, FaultCode::HostLost);
+
+    // Host timeout with the deadline kept fresh but no other message:
+    // the heater topic counts as host traffic, so use a bare poll loop.
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        HostTimeoutEp::REQ_ID,
+        &Some(HostTimeout::Millis(1000)),
+    );
+    set(&mut d, 0, u16::MAX, 3000);
+    for _ in 0..(1100 * 1000 / 50) {
+        d.hal_mut().now = d.hal().now.wrapping_add(50);
+        d.poll(&mut o);
+    }
+    assert!(!d.hal().heater[0]);
+    let f = d.fault().unwrap();
+    assert_eq!(
+        (f.code, f.severity),
+        (FaultCode::HostLost, Severity::Shutdown)
+    );
+}
+
+#[test]
+fn any_latched_fault_turns_heaters_off() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    assert!(d.hal().heater[0]);
+    d.raise_fault(Fault {
+        source: FaultSource::Motor(0),
+        code: FaultCode::Late,
+        severity: Severity::StopMotion,
+        tick: 0,
+        detail: 0,
+    });
+    assert!(!d.hal().heater[0]);
+}
+
+#[test]
+fn limits_cannot_be_weakened_while_active() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    let mut hotter = cfg(0);
+    hotter.raw_hot = 7_000; // NTC: lower = hotter
+    assert_eq!(configure(&mut d, hotter), Err(ThermalError::Active));
+    let mut wider = cfg(0);
+    wider.raw_max = 65_000;
+    assert_eq!(configure(&mut d, wider), Err(ThermalError::Active));
+    let mut slower = cfg(0);
+    slower.runaway.window_ms = 20_000;
+    assert_eq!(configure(&mut d, slower), Err(ThermalError::Active));
+    let mut chan = cfg(0);
+    chan.channel = 1;
+    assert_eq!(configure(&mut d, chan), Err(ThermalError::Active));
+    // Lowering the max temperature (stricter) is always allowed.
+    let mut cooler = cfg(0);
+    cooler.raw_hot = 9_000;
+    assert_eq!(configure(&mut d, cooler), Ok(()));
+    // Idle: anything valid.
+    set(&mut d, 0, 0, 2000);
+    run(&mut d, 10);
+    assert_eq!(configure(&mut d, hotter), Ok(()));
+}
+
+#[test]
+fn linked_fan_is_forced_on_while_hot() {
+    let mut d = dev();
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        FanConfigEp::REQ_ID,
+        &FanConfig {
+            fan: 1,
+            link: Some(FanLink {
+                channel: 0,
+                rising: false,
+                raw_on: 40_000,
+            }),
+        },
+    );
+    assert_eq!(o.all::<ThermalResult>(FanConfigEp::RESP_ID)[0], Ok(()));
+    let (_, r) = run(&mut d, 500);
+    assert_eq!(r[1].fans_forced, 0);
+    assert!(!d.hal().fan[1]);
+    d.hal_mut().adc[0] = Some(2000); // 32 000 raw: hotter than 40 000
+    let (_, r) = run(&mut d, 500);
+    assert_eq!(r[1].fans_forced, 2);
+    assert!(d.hal().fan[1]);
+    // A host command for half duty does not stop the forced fan.
+    send(
+        &mut d,
+        &mut o,
+        FanSetTopic::TOPIC_ID,
+        &FanSet { fan: 1, duty: 0 },
+    );
+    run(&mut d, 100);
+    assert!(d.hal().fan[1]);
+    // Unforced fan follows the command.
+    send(
+        &mut d,
+        &mut o,
+        FanSetTopic::TOPIC_ID,
+        &FanSet {
+            fan: 0,
+            duty: u16::MAX,
+        },
+    );
+    run(&mut d, 20);
+    assert!(d.hal().fan[0]);
+}
+
+#[test]
+fn bootloader_entry_turns_heaters_off() {
+    let mut d = dev_with(
+        Mock {
+            now: 1000,
+            adc: [Some(3000), Some(3000)],
+            ..Mock::default()
+        },
+        BootloaderKind::Katapult,
+    );
+    configure(&mut d, cfg(0)).unwrap();
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    assert!(d.hal().heater[0]);
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        BootloaderEnterEp::REQ_ID,
+        &BootloaderEnter {
+            magic: BOOTLOADER_MAGIC,
+        },
+    );
+    assert!(o.all::<BootloaderResult>(BootloaderEnterEp::RESP_ID)[0].is_ok());
+    assert!(d.bootloader_pending());
+    assert!(!d.hal().heater[0]);
+}

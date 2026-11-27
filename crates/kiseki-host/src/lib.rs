@@ -215,6 +215,9 @@ pub const DRAIN_QUIET: Duration = Duration::from_millis(20);
 /// Upper bound on that drain.
 pub const DRAIN_MAX: Duration = Duration::from_millis(500);
 
+/// Thermal reports a [`Client`] keeps until taken (4 Hz: 16 s).
+pub const MAX_THERMAL_REPORTS: usize = 64;
+
 /// A connection to one device over one link.
 pub struct Client<L> {
     link: L,
@@ -224,6 +227,9 @@ pub struct Client<L> {
     buf: Vec<u8>,
     events: VecDeque<Event>,
     events_dropped: u64,
+    /// Thermal reports, kept apart from [`Event`]s so that operations
+    /// draining events (moves, homing) never lose them.
+    thermal: VecDeque<ThermalReport>,
     clock: Clock,
     identity: Option<Identity>,
     /// Timeout for single requests.
@@ -249,6 +255,7 @@ where
             events: VecDeque::new(),
             events_dropped: 0,
             identity: None,
+            thermal: VecDeque::new(),
             timeout: Duration::from_millis(500),
         }
     }
@@ -377,6 +384,12 @@ where
         } else if key_matches(&hdr.key, GroupStoppedTopic::TOPIC_ID) {
             let t = decode(body).map_err(|_| HostError::Decode("GroupStopped"))?;
             self.push_event(Event::GroupStopped(t));
+        } else if key_matches(&hdr.key, ThermalTopic::TOPIC_ID) {
+            let r = decode(body).map_err(|_| HostError::Decode("ThermalReport"))?;
+            if self.thermal.len() >= MAX_THERMAL_REPORTS {
+                self.thermal.pop_front();
+            }
+            self.thermal.push_back(r);
         } else if key_matches(&hdr.key, TriggerAliveTopic::TOPIC_ID) {
             let t = decode(body).map_err(|_| HostError::Decode("TriggerAlive"))?;
             self.push_event(Event::TriggerAlive(t));
@@ -635,6 +648,44 @@ where
                     "input {input}: configuration {pull:?} rejected ({e:?})"
                 ))
             })
+    }
+
+    /// Take the thermal reports received so far (oldest first; at most
+    /// [`MAX_THERMAL_REPORTS`] are kept).
+    pub fn take_thermal(&mut self) -> Vec<ThermalReport> {
+        self.thermal.drain(..).collect()
+    }
+
+    /// The device's thermal resources.
+    pub fn thermal_info(&mut self) -> Result<ThermalInfo, HostError> {
+        self.request::<ThermalInfoEp>(&())
+    }
+
+    /// Bind a heater to its sensor and limits.
+    pub fn configure_heater(&mut self, c: &HeaterConfig) -> Result<(), HostError> {
+        self.request::<HeaterConfigEp>(c)?.map_err(|e| {
+            HostError::Invalid(format!("heater {} configuration refused: {e:?}", c.heater))
+        })
+    }
+
+    /// Set a fan's device-side heater link.
+    pub fn configure_fan(&mut self, c: &FanConfig) -> Result<(), HostError> {
+        self.request::<FanConfigEp>(c)?
+            .map_err(|e| HostError::Invalid(format!("fan {} configuration refused: {e:?}", c.fan)))
+    }
+
+    /// Heater command (fire and forget): `duty` until device tick `until`.
+    pub fn set_heater(&mut self, heater: u8, duty: u16, until: Tick) -> Result<(), HostError> {
+        self.send_topic::<HeaterSetTopic>(&HeaterSet {
+            heater,
+            duty,
+            until,
+        })
+    }
+
+    /// Fan command (fire and forget).
+    pub fn set_fan(&mut self, fan: u8, duty: u16) -> Result<(), HostError> {
+        self.send_topic::<FanSetTopic>(&FanSet { fan, duty })
     }
 
     /// Levels of every digital input now (protocol 10). Unconfigured
