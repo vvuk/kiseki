@@ -89,8 +89,9 @@ Code: `crates/bullet-machine/src/planner.rs`, tests
 
 * One straight toolhead move from rest to rest: continuous symmetric
   trapezoid (or triangle) in host seconds within the toolhead limits, each
-  axis's limit over its share of the direction, and 120 µsteps per motion
-  tick per motor (below `D1_LIMIT`).
+  axis's limit over its share of the direction, and each moving motor's
+  device step limit (`Capabilities::max_steps_per_tick` minus 0.05; at most
+  120, below `D1_LIMIT`). A move that would still exceed it is refused.
 * Per device the phases become whole motion ticks of that device's clock:
   `n1 = n3 = ceil(ta f)`, `nc = round(tc f)` (`f` = fitted motion ticks
   per host second). The normalised distance advances per tick by `v(k+1)/n1`
@@ -108,6 +109,8 @@ Code: `crates/bullet-machine/src/planner.rs`, tests
 * Targets are whole microsteps aimed at the middle of the microstep
   (`n + 1/2`), so rounding can never land on the neighbour; the device's
   whole microsteps (what it emits) then equal the kinematic target exactly.
+  See host-architecture.md, "Position convention" (motors aligned mid-step
+  at enable).
 * Not built: lookahead and junction speeds, input shaping, pressure
   advance (seams in the module docs; bean blt-8pad).
 

@@ -27,6 +27,11 @@ pub const MAX_SIM_MOTORS: usize = 8;
 pub const SIM_QUEUE: usize = 16;
 /// Pin schedule depth.
 pub const SIM_PIN_SLOTS: usize = 8;
+/// Most microsteps per motor per motion tick the simulated step generator
+/// takes (as the STM32 firmware's `MAX_STEPS_PER_TICK`); more raises a
+/// `Late` `StopMotion` fault after the sample, like the firmware.
+pub const SIM_MAX_STEPS_PER_TICK: u8 = 8;
+
 /// Digital inputs (trigger sources) of the default simulated device.
 pub const SIM_INPUTS: usize = 2;
 
@@ -120,6 +125,8 @@ pub struct SimConfig {
     pub link: LinkKind,
     /// Motors, inputs, pins and board hash.
     pub resources: SimResources,
+    /// Step limit per motor per motion tick (reported and enforced).
+    pub max_steps_per_tick: u8,
 }
 
 impl Default for SimConfig {
@@ -132,6 +139,7 @@ impl Default for SimConfig {
             time_scale: 1.0,
             link: LinkKind::Virtual,
             resources: SimResources::default(),
+            max_steps_per_tick: SIM_MAX_STEPS_PER_TICK,
         }
     }
 }
@@ -288,6 +296,9 @@ pub struct SimHal {
     sensor_phase: u16,
     tmc: Arc<Mutex<SimTmcBus>>,
     resources: SimResources,
+    max_steps: u8,
+    /// First sample above `max_steps` since the last check: (motor, steps).
+    overrun: Option<(u8, i32)>,
 }
 
 impl Clock for SimHal {
@@ -344,6 +355,9 @@ impl Pins for SimHal {
 }
 impl StepOutput for SimHal {
     fn step(&mut self, motor: u8, steps: i32) {
+        if steps.unsigned_abs() > u32::from(self.max_steps) && self.overrun.is_none() {
+            self.overrun = Some((motor, steps));
+        }
         if let Ok(mut o) = self.outputs.lock()
             && let Some(s) = o.steps.get_mut(usize::from(motor))
         {
@@ -608,6 +622,8 @@ where
         sensor_phase: 0,
         tmc: hooks.tmc.clone(),
         resources: cfg.resources.clone(),
+        max_steps: cfg.max_steps_per_tick,
+        overrun: None,
     };
     let mut dev: SimDevice<M> = Device::new(
         hal,
@@ -619,6 +635,7 @@ where
             max_segment_order: 3,
             // The receive limit is the link's: 255 on CAN, more elsewhere.
             max_message: u16::try_from(link.mtu()).unwrap_or(u16::MAX),
+            max_steps_per_tick: cfg.max_steps_per_tick,
         },
     );
     let mut buf = vec![0u8; link.mtu()];
@@ -638,6 +655,17 @@ where
             dev.host_link_lost();
         }
         dev.poll(&mut out);
+        if let Some((motor, steps)) = dev.hal_mut().overrun.take() {
+            // As the firmware: all steps were emitted, then the fault.
+            let tick = dev.hal().clock.now();
+            dev.raise_fault(bullet_proto::Fault {
+                source: bullet_proto::FaultSource::Motor(motor),
+                code: bullet_proto::FaultCode::Late,
+                severity: bullet_proto::Severity::StopMotion,
+                tick,
+                detail: steps.unsigned_abs(),
+            });
+        }
         // The driver bus runs outside `handle`, as on hardware.
         if let Some(job) = dev.take_driver_job() {
             let bus = cfg

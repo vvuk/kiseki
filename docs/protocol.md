@@ -1,4 +1,4 @@
-# Wire protocol (version 9, as implemented)
+# Wire protocol (version 10, as implemented)
 
 Source of truth is the code; this doc explains it and records why.
 
@@ -42,7 +42,7 @@ Source of truth is the code; this doc explains it and records why.
 - `SCHEMA_HASH`: FNV-1a-64 over `PROTOCOL_VERSION` and every (path, key) in
   `ALL_KEYS` order. Keys are derived from path and type schema, so any type
   change changes the hash.
-- `PROTOCOL_VERSION = 9`: bumped for semantic changes the hash cannot see
+- `PROTOCOL_VERSION = 10`: bumped for semantic changes the hash cannot see
   (and with wire changes; 2 removed `Capabilities::tier`, 3 added
   `DeviceInfo::board_hash` and `DeviceInfo::link`, 4 added stop groups and
   triggers, `Capabilities::{inputs, groups}`, `EnqueueError::GroupStopped`,
@@ -61,8 +61,9 @@ Source of truth is the code; this doc explains it and records why.
   DriverBusy}`, `GroupError::NotConfigured`, `DriverError::{MotorActive,
   NotWritten}`, and the configuration gate; 9 added `bullet/host/timeout`,
   `HostTimeout`, `HostTimeoutError`, `FaultCode::HostLost` and the
-  host-loss watchdog). Schema hash of version 9: `0x8c3d3c7ab6a09f90`
-  (8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
+  host-loss watchdog; 10 added `Capabilities::max_steps_per_tick` and
+  `bullet/input/levels` -> `InputLevels`). Schema hash of version 10:
+  `0x05ec709907db5e5a` (9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
   `0xe238eadeee54b620`).
   The 1-byte-key uniqueness test had a bug in version 7 (it counted
   postcard-rpc's standard endpoints as Bullet's) and missed nothing then;
@@ -115,6 +116,19 @@ image was built from (`bullet_board::Board::hash`, 0 for the simulator);
 image was built for. `bullet-machine` compares both with the printer
 config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
 "rebuild ... and flash"); `bullet-cli identify` prints them.
+
+`Capabilities::max_steps_per_tick` (protocol 10) is the most microsteps
+one motor may emit in one motion tick; above it the device emits the steps
+and raises a `Late` `StopMotion` fault. STM32 firmware reports 8
+(`bullet_fw_support::step::MAX_STEPS_PER_TICK`, 160 k steps/s at 20 kHz),
+the simulator 8 (`SIM_MAX_STEPS_PER_TICK`, enforced the same way). The
+host planner stays 0.05 below it and refuses a move that would need more;
+bring-up refuses an axis whose `max-velocity` needs more
+(`MachineError::StepRate`).
+
+`bullet/input/levels` (protocol 10) -> `InputLevels { count, levels }`:
+bit `i` = input `i` reads high now. For checking endstop polarity
+(`bullet-cli ... machine "endstops"`).
 
 `Capabilities`: `tick_rate_hz`, `motion_tick_ticks`, `max_segment_order`,
 `motors`, `queue_depth`, `pins`, `pin_schedule_depth`, `sensors`,
@@ -480,7 +494,7 @@ host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending
 
 | constant | value | where |
 |---|---|---|
-| `PROTOCOL_VERSION` | 9 | bullet-proto |
+| `PROTOCOL_VERSION` | 10 | bullet-proto |
 | host-loss timeout | default 5 s, 1 s to 24 h or off (PROPOSED) | bullet-proto `HOST_TIMEOUT_*` |
 | `HOST_ALIVE_INTERVAL` (host) | 250 ms (PROPOSED) | bullet-host |
 | `MIN_LINK_MESSAGE` | 64 B | bullet-proto |

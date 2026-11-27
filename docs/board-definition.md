@@ -41,7 +41,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | node | args / props | children | notes |
 |---|---|---|---|
 | `format-version` R | `1` | | |
-| `board` R | none (the board id is the file stem) | `name` R, `vendor` R, `revision` R, `constrained` O (see below) | |
+| `board` R | none (the board id is the file stem) | `name` R, `vendor` R, `revision` R, `constrained` O (see below), `simulated` O (`#true`: simulator-only board; the firmware build and real host links refuse it; not in the hash when absent) | |
 | `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=`, `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
 | `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
 | `uart-bus`/`spi-bus`/`i2c-bus` | name | `uart "<periph>" tx= rx=` (as above), `spi "<periph>" sck= miso= mosi=`, `i2c "<periph>" scl= sda=`; `mode` O (`uart-bus` only: `"single-wire"`\|`"single-wire-resistor"`) | only buses that the board wiring dedicates to something |

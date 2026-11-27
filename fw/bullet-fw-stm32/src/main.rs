@@ -156,6 +156,7 @@ async fn main(_spawner: Spawner) {
             motion_tick_ticks: motion::MOTION_TICK_TICKS,
             max_segment_order: 3,
             max_message: usb_link::MAX_MESSAGE as u16,
+            max_steps_per_tick: bullet_fw_support::step::MAX_STEPS_PER_TICK as u8,
         },
     );
     match cortex_m::Peripherals::take() {

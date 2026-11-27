@@ -279,6 +279,7 @@ fn opt_pin(ctx: &mut Ctx<'_>, node: &KdlNode, key: &str) -> Option<Option<Pin>> 
 
 fn board(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<BoardInfo> {
     let (mut name, mut vendor, mut revision, mut constrained) = (None, None, None, Some(false));
+    let mut simulated = Some(false);
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
@@ -292,7 +293,16 @@ fn board(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<BoardInfo> {
                 shape(ctx, c, 1, &[], false);
                 constrained = arg(ctx, c, 0, "#true or #false").and_then(|e| v_bool(ctx, e));
             }
-            _ => unknown_child(ctx, "board", c, "name, vendor, revision, constrained"),
+            "simulated" => {
+                shape(ctx, c, 1, &[], false);
+                simulated = arg(ctx, c, 0, "#true or #false").and_then(|e| v_bool(ctx, e));
+            }
+            _ => unknown_child(
+                ctx,
+                "board",
+                c,
+                "name, vendor, revision, constrained, simulated",
+            ),
         }
     }
     for (v, n) in [
@@ -309,6 +319,7 @@ fn board(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<BoardInfo> {
         vendor: vendor?,
         revision: revision?,
         constrained: constrained?,
+        simulated: simulated?,
     })
 }
 

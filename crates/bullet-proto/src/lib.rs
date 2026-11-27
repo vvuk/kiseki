@@ -44,7 +44,7 @@ pub mod schema_file;
 
 /// Protocol version carried in [`DeviceInfo`]; bumped on incompatible
 /// changes that the schema hash would not catch (semantics). PROVISIONAL.
-pub const PROTOCOL_VERSION: u16 = 9;
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// Default key width used by both sides when *sending*.
 pub const KEY_KIND: VarKeyKind = VarKeyKind::Key1;
@@ -117,6 +117,11 @@ pub struct Capabilities {
     /// Largest message the device accepts (header + body) on the link this
     /// reply came over. At least [`MIN_LINK_MESSAGE`].
     pub max_message: u16,
+    /// Most microsteps one motor may emit in one motion tick (one
+    /// evaluator sample). A segment that needs more raises a `Late`
+    /// `StopMotion` fault on the device; the host plans below it.
+    /// (protocol 10)
+    pub max_steps_per_tick: u8,
 }
 
 /// Response to [`Identify`].
@@ -698,6 +703,16 @@ pub struct GroupList {
     pub armings: [Option<GroupRef>; MAX_WIRE_GROUPS],
 }
 
+/// Reply to [`InputReadEp`]: the level of every digital input now
+/// (protocol 10), so a user can check an endstop's polarity before homing.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputLevels {
+    /// Inputs on the device (`Capabilities::inputs`).
+    pub count: u8,
+    /// Bit `i` = input `i` reads high (inputs 0..32).
+    pub levels: u32,
+}
+
 /// Reply to [`GroupDisarmEp`]: what happened to that arming on this device.
 /// Disarming an arming the device does not hold returns all `None`.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
@@ -821,6 +836,7 @@ endpoints! {
     | TriggerArmEp    | TriggerArm     | ArmResult                            | "bullet/trigger/arm" |
     | GroupDisarmEp   | GroupRef       | DisarmAck                            | "bullet/group/disarm" |
     | GroupListEp     | ()             | GroupList                            | "bullet/group/list"  |
+    | InputReadEp     | ()             | InputLevels                          | "bullet/input/levels"|
     | MotorEnableEp   | MotorEnable    | EnableResult                         | "bullet/motor/enable" |
     | DriverInfoEp    | u8             | DriverInfoResult                     | "bullet/motor/configured" |
     | DriverRegEp     | DriverReg      | DriverRegResult                      | "bullet/driver/reg"  |
@@ -857,7 +873,7 @@ pub use postcard_rpc::standard_icd::WireError;
 
 /// Every Bullet key, in schema-hash order: (path, key). Request and response
 /// keys of an endpoint are listed separately with "/req" and "/resp".
-pub const ALL_KEYS: [(&str, Key); 46] = [
+pub const ALL_KEYS: [(&str, Key); 48] = [
     (Identify::PATH, Identify::REQ_KEY),
     (Identify::PATH, Identify::RESP_KEY),
     (GetClock::PATH, GetClock::REQ_KEY),
@@ -886,6 +902,8 @@ pub const ALL_KEYS: [(&str, Key); 46] = [
     (GroupDisarmEp::PATH, GroupDisarmEp::RESP_KEY),
     (GroupListEp::PATH, GroupListEp::REQ_KEY),
     (GroupListEp::PATH, GroupListEp::RESP_KEY),
+    (InputReadEp::PATH, InputReadEp::REQ_KEY),
+    (InputReadEp::PATH, InputReadEp::RESP_KEY),
     (MotorEnableEp::PATH, MotorEnableEp::REQ_KEY),
     (MotorEnableEp::PATH, MotorEnableEp::RESP_KEY),
     (DriverInfoEp::PATH, DriverInfoEp::REQ_KEY),
@@ -1121,6 +1139,7 @@ mod tests {
                 inputs: 255,
                 groups: 255,
                 max_message: u16::MAX,
+                max_steps_per_tick: u8::MAX,
             },
         };
         assert!(encode(&mut buf, Identify::RESP_KEY, 0, &info).is_ok());

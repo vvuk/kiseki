@@ -38,6 +38,8 @@ pub struct SimOptions {
     pub pty: bool,
     /// Report this board hash instead of the board file's (per device).
     pub board_hash: Vec<Option<u64>>,
+    /// Step limit per motor per motion tick (default the simulator's 8).
+    pub max_steps_per_tick: Option<u8>,
 }
 
 impl Default for SimOptions {
@@ -49,6 +51,7 @@ impl Default for SimOptions {
             start: None,
             pty: false,
             board_hash: Vec::new(),
+            max_steps_per_tick: None,
         }
     }
 }
@@ -150,6 +153,9 @@ impl SimPrinter {
                     LinkClass::Uart => LinkKind::Uart,
                 },
                 resources: res,
+                max_steps_per_tick: opts
+                    .max_steps_per_tick
+                    .unwrap_or(bullet_sim::SIM_MAX_STEPS_PER_TICK),
                 ..SimConfig::default()
             };
             if opts.pty {

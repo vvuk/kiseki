@@ -31,6 +31,9 @@ use bullet_machine::{Machine, MachineError};
 use std::io::BufRead;
 use std::time::Duration;
 
+/// Longest G4 dwell accepted, seconds (one hour).
+pub const MAX_DWELL_S: f64 = 3600.0;
+
 /// One parsed command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -184,15 +187,20 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
         }
         ('G', 4) => {
             only("PS")?;
-            let mut d = Duration::ZERO;
+            let mut secs = 0.0f64;
             for (l, v) in rest {
                 let v = num(*l, v)?;
                 if v < 0.0 {
                     return Err("G4: negative dwell".into());
                 }
-                d += Duration::from_secs_f64(if *l == 'P' { v / 1000.0 } else { v });
+                secs += if *l == 'P' { v / 1000.0 } else { v };
             }
-            Command::Dwell(d)
+            if secs > MAX_DWELL_S {
+                return Err(format!(
+                    "G4: dwell of {secs} s is longer than the {MAX_DWELL_S} s allowed"
+                ));
+            }
+            Command::Dwell(Duration::try_from_secs_f64(secs).map_err(|e| format!("G4: {e}"))?)
         }
         ('G', 28) => {
             only("XYZ")?;
@@ -256,9 +264,12 @@ impl Default for Interpreter {
 /// `X:.. Y:.. Z:..` as M114 reports it.
 pub fn format_position(m: &Machine) -> String {
     let p = m.position();
+    let f = |v: Option<f64>| v.map_or("?".to_string(), |v| format!("{v:.4}"));
     let mut s = format!(
-        "X:{:.4} Y:{:.4} Z:{:.4}",
-        p.toolhead[0], p.toolhead[1], p.toolhead[2]
+        "X:{} Y:{} Z:{}",
+        f(p.toolhead[0]),
+        f(p.toolhead[1]),
+        f(p.toolhead[2])
     );
     if p.homed != [true; 3] {
         let un: String = Axis::ALL
@@ -283,11 +294,21 @@ impl Interpreter {
                     xyz
                 } else {
                     let p = m.position().toolhead;
-                    [
-                        xyz[0].map(|d| p[0] + d),
-                        xyz[1].map(|d| p[1] + d),
-                        xyz[2].map(|d| p[2] + d),
-                    ]
+                    let mut t = [None; 3];
+                    let mut unhomed = String::new();
+                    for a in Axis::ALL {
+                        let i = a.index();
+                        if let Some(d) = xyz[i] {
+                            match p[i] {
+                                Some(c) => t[i] = Some(c + d),
+                                None => unhomed.push_str(&a.name().to_uppercase()),
+                            }
+                        }
+                    }
+                    if !unhomed.is_empty() {
+                        return Err(MachineError::NotHomed { axes: unhomed });
+                    }
+                    t
                 };
                 if target.iter().any(Option::is_some) {
                     m.move_to(target, self.feed / 60.0)?;
@@ -398,5 +419,51 @@ mod tests {
                 .unwrap_err()
                 .contains("unsupported word")
         );
+    }
+
+    #[test]
+    fn hostile_lines_never_panic() {
+        for l in [
+            "G4 S99999999999999999999999",
+            "G4 P1e30",
+            "G4 S1e308 S1e308",
+            "G4 P18446744073709551615999",
+            "G4 S3600.0001",
+            "G1 X1e400 F1",
+            "G1 X-0 F0.0000000000000000000000000000000000000001",
+            "G1 X.5.5",
+            "G1 X+",
+            "G28 X Y Z A",
+            "N",
+            "*",
+            "(",
+            "G1 X5 (unterminated",
+            "G\u{e9}",
+            "G\u{661}",
+        ] {
+            let _ = parse_line(l);
+        }
+        assert!(parse_line("G4 S3601").unwrap_err().contains("longer than"));
+        assert!(parse_line("G4 P1e30").is_err());
+        assert_eq!(
+            parse_line("G4 S3600").unwrap(),
+            Some(Command::Dwell(Duration::from_secs(3600)))
+        );
+        // Random lines over the G-code alphabet (xorshift, fixed seed).
+        let alpha: Vec<char> = "GMXYZFPSNEgmxyzfpsn0123456789.-+ ;()*\t\u{0}e\u{e9}"
+            .chars()
+            .collect();
+        let mut x = 88_172_645_463_325_252u64;
+        let mut next = |m: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % m as u64) as usize
+        };
+        for _ in 0..20_000 {
+            let n = next(30);
+            let line: String = (0..n).map(|_| alpha[next(alpha.len())]).collect();
+            let _ = parse_line(&line);
+        }
     }
 }

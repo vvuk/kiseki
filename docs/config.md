@@ -1,9 +1,9 @@
 # Printer configuration and macros
 
-Status: the **motion part of the printer config is implemented**
-(`crates/bullet-config`, format-version 1, see "Format 1 (implemented)"
-below); includes work, conditionals, overlays, the API side and macros
-are DESIGN, NOT IMPLEMENTED. Board definition files are separate:
+Status: implemented: format-version 1 with devices, steppers, endstops,
+kinematics, axes, homing and `include`/`remove` (`crates/bullet-config`,
+"Format 1" below). DESIGN, NOT IMPLEMENTED: conditionals, overlays,
+configuring through the API, macros, heaters/fans/extruders. Board definition files are separate:
 [board-definition.md](board-definition.md), `crates/bullet-board`.
 
 ## Format 1 (implemented, PROPOSED vocabulary)
@@ -101,6 +101,18 @@ Rules (all PROPOSED unless noted):
   `based-on` (shared code in `crates/bullet-kdl`); relative to the
   including file; cycles and depth > 16 refused; each include is a layer
   on the earlier ones, then the file's own removes and nodes.
+* Value ranges (refused outside): `rotation-distance` 0.001..10000 mm,
+  velocities and homing speeds up to 10000 mm/s, accelerations up to 1e7
+  mm/s^2, currents up to 10 A, `retract` up to 1000 mm, positions within
+  +-100000 mm, `full-steps-per-rotation` up to 100000. `run-current` must
+  not exceed the TMC2209's full scale with the board's sense resistor
+  (`0.325 V / (R + 0.02 Ohm) / sqrt 2`, 1.768 A for 0.11 Ohm). A Z homing
+  `xy-position` must lie inside the X and Y limits.
+* Errors of a device whose board or link does not resolve are reported
+  once, not again for every stepper that refers to it.
+* A board file with `simulated #true` (in `board { }`) describes no real
+  hardware: the firmware build refuses it and the host refuses it on a
+  real link (only `--sim` uses it).
 * Reserved for later format versions (refused as "not supported yet"):
   `heater`, `fan`, `extruder`, `probe`, `macro`, `led`, `neopixel`,
   `temperature-sensor`, `input-shaper`, `pressure-advance`.

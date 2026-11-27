@@ -215,12 +215,44 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
 
 // ------------------------------------------------------------------ values
 
+/// A number for messages: plain, or in exponent form when very large or
+/// very small.
+fn show(v: f64) -> String {
+    if v != 0.0 && (v.abs() >= 1e7 || v.abs() < 1e-3) {
+        format!("{v:e}")
+    } else {
+        format!("{v}")
+    }
+}
+
+/// Sane ranges (min exclusive for positives, max inclusive) per value.
+fn range(name: &str) -> (f64, f64) {
+    match name {
+        "rotation-distance" => (0.001, 10_000.0),
+        "max-velocity" | "speed" | "second-speed" => (0.0, 10_000.0),
+        "max-accel" | "accel" => (0.0, 10_000_000.0),
+        "run-current" | "max-current" => (0.0, 10.0),
+        "retract" => (0.0, 1_000.0),
+        _ => (-100_000.0, 100_000.0),
+    }
+}
+
 fn positive(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
     let v = child_f64(ctx, c)?;
-    if v <= 0.0 {
+    let n = c.name().value();
+    let (lo, hi) = range(n);
+    if v <= 0.0 || v < lo || v > hi {
         ctx.err(
             c.span().offset(),
-            format!("`{}` must be positive, not {v}", c.name().value()),
+            format!(
+                "`{n}` must be a positive number up to {hi}{}, not {}",
+                if lo > 0.0 {
+                    format!(" and at least {lo}")
+                } else {
+                    String::new()
+                },
+                show(v)
+            ),
         );
         return None;
     }
@@ -228,7 +260,16 @@ fn positive(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
 }
 
 fn number(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
-    child_f64(ctx, c)
+    let v = child_f64(ctx, c)?;
+    let (lo, hi) = range(c.name().value());
+    if !(lo..=hi).contains(&v) {
+        ctx.err(
+            c.span().offset(),
+            format!("`{}` {} is outside {lo}..={hi}", c.name().value(), show(v)),
+        );
+        return None;
+    }
+    Some(v)
 }
 
 fn child_bool(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<bool> {
@@ -449,7 +490,11 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
             "full-steps-per-rotation" => {
                 shape(ctx, c, 1, &[], false);
                 match arg(ctx, c, 0, "full steps per rotation").and_then(|e| v_pos_u32(ctx, e)) {
-                    Some(v) => s.full_steps = v,
+                    Some(v) if v <= 100_000 => s.full_steps = v,
+                    Some(v) => {
+                        ctx.err(off, format!("full-steps-per-rotation {v} is above 100000"));
+                        ok = false;
+                    }
                     None => ok = false,
                 }
             }

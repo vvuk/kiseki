@@ -158,10 +158,27 @@ impl Phases {
     }
 }
 
-/// The segments of one motor travelling `delta` microsteps over `ph`:
-/// accel, cruise (split at `MAX_DURATION`), decel to rest; all order <= 2.
-pub fn motor_segments(delta: f64, ph: &Phases) -> Result<Vec<WireSegment>, String> {
+/// The segments of one motor travelling `delta` microsteps over `ph`
+/// (refused above `max_per_tick` microsteps per motion tick):
+/// accel, cruise (split into pieces of at most `max_chunk` ticks, at most
+/// `MAX_DURATION`), decel to rest; all order <= 2.
+pub fn motor_segments(
+    delta: f64,
+    ph: &Phases,
+    max_per_tick: f64,
+    max_chunk: u32,
+) -> Result<Vec<WireSegment>, String> {
+    let max_chunk = max_chunk.clamp(1, MAX_DURATION);
     let v = delta * ph.peak();
+    if !v.is_finite() {
+        return Err(format!("bad travel {delta}"));
+    }
+    if v.abs() > max_per_tick {
+        return Err(format!(
+            "{:.2} microsteps per motion tick exceeds the device's limit {max_per_tick:.2}",
+            v.abs()
+        ));
+    }
     if v.abs() >= (D1_LIMIT / ONE) as f64 {
         return Err(format!(
             "{v:.1} microsteps per motion tick exceeds the wire limit {}",
@@ -174,7 +191,7 @@ pub fn motor_segments(delta: f64, ph: &Phases) -> Result<Vec<WireSegment>, Strin
     out.push(segment_from_poly(a / 2.0, a, 0.0, ph.n1));
     let mut left = ph.nc;
     while left > 0 {
-        let n = left.min(MAX_DURATION);
+        let n = left.min(max_chunk);
         out.push(segment_from_poly(v, 0.0, 0.0, n));
         left -= n;
     }

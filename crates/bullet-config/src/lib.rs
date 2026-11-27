@@ -215,6 +215,24 @@ pub enum Transport {
     Sim,
 }
 
+impl std::fmt::Display for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Transport::Serial { path } => write!(f, "serial {path}"),
+            Transport::Can { interface, node_id } => write!(f, "CAN {interface} node {node_id}"),
+            Transport::Sim => f.write_str("simulated"),
+        }
+    }
+}
+
+/// Largest RMS current a TMC2209 drives with sense resistor `sense_ohm`:
+/// full scale (CS 31, vsense 0, VFS 0.325 V) over (R_sense + 0.02 Ohm),
+/// divided by sqrt 2 (datasheet Rev. 1.08 section 9, p. 53; VSRTL p. 78;
+/// see docs/tmc2209.md). 1.77 A for 0.11 Ohm.
+pub fn tmc2209_max_current(sense_ohm: f64) -> f64 {
+    0.325 / (sense_ohm + 0.020) / std::f64::consts::SQRT_2
+}
+
 /// The link a device instance uses.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkConfig {
@@ -468,7 +486,7 @@ impl PrinterConfig {
         for d in &self.devices {
             let _ = writeln!(
                 s,
-                "  device {}: board {} (hash {:016x}), link {} {:?}, host-loss timeout {}",
+                "  device {}: board {} (hash {:016x}), link {} ({}), host-loss timeout {}",
                 d.name,
                 d.board.id,
                 d.board.hash(),
@@ -654,8 +672,10 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     }
 
-    // Devices.
+    // Devices. Names of devices that failed to resolve are remembered so
+    // their references do not cascade into "no device named" errors.
     let mut devices: Vec<DeviceConfig> = Vec::new();
+    let failed_devices: Vec<String> = raw_devices.iter().map(|(d, _)| d.name.clone()).collect();
     for (d, origin) in raw_devices {
         let (bid, bo) = &d.board;
         let file = match find_board(bid, &config_dir, opts) {
@@ -852,7 +872,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let dev_names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
     let find_dev = |e: &mut Errs, r: &Ref| -> Option<usize> {
         let i = devices.iter().position(|d| d.name == r.device);
-        if i.is_none() {
+        if i.is_none() && !failed_devices.contains(&r.device) {
             e.at(
                 &r.origin,
                 format!("no device named `{}`", r.device),
@@ -980,6 +1000,17 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         Some("e.g. `run-current 0.8`; check the motor's rating".into()),
                     ),
                     Some(i) => {
+                        let hw = tmc2209_max_current(sense);
+                        if i > hw {
+                            e.at(
+                                &s.origin,
+                                format!(
+                                    "stepper `{}`: run-current {i} A is above the TMC2209's {hw:.3} A with the board's {sense} Ohm sense resistor",
+                                    s.name
+                                ),
+                                None,
+                            );
+                        }
                         if let Some(m) = s.max_current
                             && i > m
                         {
@@ -1207,6 +1238,23 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             max_accel,
             homing,
         });
+    }
+    if let (Some(z), Some(x), Some(y)) = (&axes[2], &axes[0], &axes[1])
+        && let Some(h) = &z.homing
+        && let Some((px, py)) = h.xy
+    {
+        for (v, c, n) in [(px, x, "X"), (py, y, "Y")] {
+            if !(c.min..=c.max).contains(&v) {
+                e.at(
+                    &file_origin,
+                    format!(
+                        "axis Z: homing xy-position {n} {v} is outside the {n} limits {}..{}",
+                        c.min, c.max
+                    ),
+                    None,
+                );
+            }
+        }
     }
     for ax in Axis::ALL {
         let has_stepper = steppers.iter().any(|s| s.axis == ax);

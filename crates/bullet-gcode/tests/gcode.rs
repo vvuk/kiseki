@@ -67,7 +67,7 @@ fn square_program_on_the_simulator() {
     ));
     assert_eq!(
         it.run_line(&m, "M114", 33).unwrap().unwrap(),
-        "X:170.0000 Y:160.0000 Z:8.0000 (not homed: XYZ)"
+        "X:? Y:? Z:? (not homed: XYZ)"
     );
     // Parse errors name the line.
     match it.run_line(&m, "G1 X1 E3", 34) {

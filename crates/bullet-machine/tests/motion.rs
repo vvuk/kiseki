@@ -246,6 +246,17 @@ fn homing_outcomes() {
     sim.stop();
 }
 
+/// Physical travel of every Z motor (sign-corrected microsteps): the
+/// motors of one gantry must agree exactly.
+fn z_steps(cfg: &bullet_config::PrinterConfig, sim: &bullet_machine::sim::SimPrinter) -> Vec<i64> {
+    cfg.steppers
+        .iter()
+        .zip(sim.motor_steps())
+        .filter(|(s, _)| s.axis == Axis::Z)
+        .map(|(s, n)| if s.invert { -n } else { n })
+        .collect()
+}
+
 #[test]
 fn four_z_relayed_reference_accuracy() {
     let _s = serial();
@@ -262,10 +273,10 @@ fn four_z_relayed_reference_accuracy() {
         let slow = &r[0].approaches[1];
         // After the final retract host and physics see the same motors:
         // their difference is the reference error.
-        let err = m.position().toolhead[2] - sim.toolhead()[2];
-        let bound = slow.uncertainty + 1.0 / zspm + slow.speed * 1e-4;
+        let err = m.position().toolhead[2].unwrap() - sim.toolhead()[2];
+        let zs = z_steps(&cfg, &sim);
         println!(
-            "Z home {k}: reference error {:+.2} um ({:+.2} usteps), stated uncertainty {:.3} um, latency {:.2} ms, overshoot {:.2} um",
+            "Z home {k}: reference error {:+.2} um ({:+.2} usteps), stated uncertainty {:.3} um, latency {:.2} ms, overshoot {:.2} um, Z motors {zs:?}",
             err * 1e3,
             err * zspm,
             slow.uncertainty * 1e3,
@@ -276,14 +287,47 @@ fn four_z_relayed_reference_accuracy() {
             slow.stop_latency.unwrap() > 0.002,
             "relayed: about 2.5 ms of injected delay"
         );
-        assert!(err.abs() <= bound, "error {err} > {bound}");
+        // Under one microstep (the trigger sample quantises to a step)
+        // plus the clock error's travel.
+        assert!(
+            err.abs() * zspm < 1.0 + slow.uncertainty * zspm,
+            "error {err}"
+        );
+        // Two of the four motors are inverted: all four agree physically.
+        assert!(zs.iter().all(|z| *z == zs[0]), "{zs:?}");
         worst = worst.max(err.abs());
-        // All four Z motors stopped together and agree.
-        let zs: Vec<f64> = m.position().motors[2..6].iter().map(|x| x.mm).collect();
-        assert!(zs.iter().all(|z| (z - zs[0]).abs() < 1e-9), "{zs:?}");
         m.move_to([None, None, Some(4.0 + k as f64)], 10.0).unwrap();
+        let zs = z_steps(&cfg, &sim);
+        assert!(zs.iter().all(|z| *z == zs[0]), "after a move: {zs:?}");
     }
     println!("worst Z reference error {:.2} um", worst * 1e3);
+    drop(m);
+    sim.stop();
+}
+
+/// Two Z motors, one inverted, homed on a local endstop: the reference
+/// is exact and both motors stand on the same physical microstep.
+#[test]
+fn mixed_inversion_local_reference_is_exact() {
+    let _s = serial();
+    let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl"))
+        .unwrap()
+        .replace(
+            "axis \"x\" {",
+            "stepper \"z1\" motor=\"main:E\" {\n    rotation-distance 8\n    microsteps 16\n    run-current 0.58\n}\naxis \"x\" {",
+        );
+    let cfg = config_text("mixed-z", &text);
+    let zspm = spm(&cfg, Axis::Z);
+    let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 3.0]));
+    m.home(&[]).unwrap();
+    for z in [2.0, 7.3, 0.4, 11.0] {
+        let err = m.position().toolhead[2].unwrap() - sim.toolhead()[2];
+        let zs = z_steps(&cfg, &sim);
+        println!("Z {z}: error {:+.3} usteps, motors {zs:?}", err * zspm);
+        assert!(err.abs() * zspm < 1e-9, "error {err}");
+        assert_eq!(zs[0], zs[1], "inverted and plain Z motor apart");
+        m.move_to([None, None, Some(z)], 5.0).unwrap();
+    }
     drop(m);
     sim.stop();
 }

@@ -87,6 +87,7 @@ fn dev_at(now: Tick) -> Dev {
             motion_tick_ticks: 10,
             max_segment_order: 3,
             max_message: BUF as u16,
+            max_steps_per_tick: 8,
         },
     )
 }

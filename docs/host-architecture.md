@@ -120,13 +120,23 @@ Code: `crates/bullet-machine/src/{machine,homing,planner,kinematics}.rs`.
 
 ### Faults (simplest safe policy, PROPOSED)
 
+* **Refused vs faulted.** Everything that can be decided before the first
+  segment is sent is a **refusal** (`MachineError::Refused`, `OutOfLimits`,
+  `NotHomed`, `StepRate`, `State`): nothing was sent, state and homing are
+  unchanged. That covers bad numbers (NaN, infinite, non-positive feed),
+  moves the planner cannot represent (too long, above a device's step
+  limit, segments off target), a clock model still too poor after three
+  re-syncs (moves and homing), and a homing approach that cannot be queued
+  whole. A device that does not answer while preparing is a fault.
 * Any device fault event, a failed link (`Hub::link_failed`), a device
   that stops answering (a clock sample or request times out), a move that
-  does not end exactly at the mirror's position, or any error while a move
-  is being sent: **the machine faults**. It sends `halt` to every reachable
-  device first (all requests out, then the replies), loses homing, and
-  enters `Faulted(reason)`. Drivers keep their enable state (a halt keeps
-  Z holding).
+  does not end exactly at the mirror's position, any error after the first
+  segment was sent, or `Machine::abort`: **the machine faults**. It posts
+  `halt` to every reachable device, the culprit (if known) last, then
+  collects the replies of the healthy ones (at most 200 ms each; the
+  culprit's reply is not awaited), loses homing, and enters
+  `Faulted(reason)`. Drivers keep their enable state (a halt keeps Z
+  holding).
 * While faulted every motion command fails with `Faulted`.
 * **recover** (`M999`): clears every device's fault, waits until every
   motor is idle, re-reads every position (re-anchor), re-syncs clocks and
@@ -138,10 +148,28 @@ Code: `crates/bullet-machine/src/{machine,homing,planner,kinematics}.rs`.
 * A homing approach that simply does not trigger is **not** a fault (the
   move ended at rest): the axis stays unhomed, the machine Ready.
 * Measured on the simulator: a device that vanishes mid-move (muted) is
-  noticed by its next clock sample's timeout, about 1 s after it vanished
-  (0.5 s request timeout plus up to one sample interval); the other
-  devices are halted at once then. Faster detection (device keepalive for
-  moves, shorter request timeout): bean.
+  noticed by its next clock sample's timeout: 0.5 s request timeout plus
+  up to one 100 ms sample interval after it vanished (504 ms measured);
+  the other devices are halted at that moment and `move_to` returns right
+  after (503 ms). Before the fix the dead device's halt reply was awaited
+  first, so the call returned after about 1.0 s. Faster detection (device
+  keepalive for moves, shorter request timeout): bean blt-ii22.
+
+### Exit paths (PROPOSED)
+
+* `bullet-cli --config` handles SIGINT and SIGTERM (`ctrlc` crate, MIT
+  or Apache-2.0): `Machine::abort` (the running move's wait loop returns
+  and the machine halts every device), then `Machine::shutdown` (release
+  every motor), exit 130. A triggered (homing) approach in progress
+  finishes or times out first (it holds the machine for at most a few
+  seconds).
+* Dropping a `Machine` without `shutdown` halts every device and releases
+  every motor, best effort, at most 200 ms per request.
+* SIGKILL (or a crash) cannot be handled: the segments already queued on a
+  device run to their end (at most the queue depth of planned motion, all
+  of it ending at rest), the device then waits, and its host-loss timeout
+  (default 5 s) releases the drivers. A Z axis may drop then. Hardware
+  test 43.
 
 ### Clock maintenance (PROPOSED)
 
@@ -195,16 +223,47 @@ of X with the toolhead device uninvolved; no fault, nothing released),
 `crates/bullet-host/tests/host_loss.rs` (streamer over a 3 s segment with
 a 1 s timeout; device-side expiry, off, disconnect, reconnect).
 
+### Position convention (PROPOSED)
+
+* The host's continuous motor position is `c = raw - 1/2` microsteps:
+  microstep `n` is the device range `[n, n+1)` and its middle `n + 1/2` is
+  host position `n`. Move targets are whole `n` (device `n + 1/2`), so wire
+  rounding (< 1e-3 µstep) never reaches a neighbouring microstep.
+* The device emits a step whenever the whole part of `raw` changes, so a
+  motor physically stands on `floor(raw) = round(c)`. Positions, the
+  toolhead and homing references use that microstep.
+* `round(-c) = -round(c)`, so a motor and its direction-inverted twin
+  (gantry Z motors) stand on mirrored microsteps, **provided they start
+  mid-step**. A device boots at `raw = 0`, the edge of a microstep (`c =
+  -1/2`, a rounding tie), where the first move split an inverted and a
+  plain motor by one microstep (found in review: +0.5 µstep constant
+  homing error with two of four Z motors inverted, physical Z motors 2
+  µsteps apart). Hence **`enable` (and recover) aligns** every motor to
+  the middle of its microstep with a half-step move that emits no step.
+  Measured after the fix: 0.0 µstep reference error and identical
+  physical Z motors, relayed (4 Z, two inverted) and local (two Z, one
+  inverted).
+
 ### Moves (single move to rest, PROPOSED)
 
 * `move_to` plans a straight toolhead move from rest to rest
   (`docs/motion.md`, "Planner"), maps it through the kinematics to every
-  motor's integer microstep target (aimed at the middle of the microstep),
-  builds each motor's 3 order-2 segments per device (phase lengths in that
-  device's motion ticks from its fitted clock rate), checks they fit the
-  queue, and sends every motor's whole move with one host start instant
-  (`lead`, 100 ms ahead) converted to each device's tick through its clock
-  model. It then services the devices until the planned end and checks
+  motor's microstep target, builds each motor's order-2 segments per
+  device (phase lengths in that device's motion ticks from its fitted
+  clock rate; speed capped by each moving motor's device step limit,
+  `Capabilities::max_steps_per_tick`), and sends them with one host start
+  instant converted to each device's tick through its clock model.
+* The lead is `lead` (100 ms) or more: 3 x the measured cost per request x
+  the requests sent up front + 20 ms. Every motor's start goes out first;
+  if the very first start is already in the past (nothing runs yet) the
+  move is retried with twice the lead (3 times); a later start or segment
+  arriving late faults.
+* Segments beyond the device queue (a slow, long move) are fed under
+  credit while the move runs: each ack and `Credit` topic gives the free
+  slots, a position probe every 50 ms counts completions when credit is
+  overdue, `QueueFull` only waits. Triggered (homing) moves stay limited
+  to the queue (bean blt-em7r) and are refused up front when longer.
+* The machine then services the devices until the planned end and checks
   every motor stopped exactly at its mirror end position (bit-exact).
 * Consecutive moves each start after the previous one ended (a new stream
   on idle motors): there is a pause of about `lead` between moves. A
@@ -220,27 +279,35 @@ a 1 s timeout; device-side expiry, off, disconnect, reconnect).
 ### Homing (implemented)
 
 `crates/bullet-machine/src/homing.rs`: per axis from the config: (Z with
-`xy-position`: move there; needs X and Y homed), fast approach (at most
-1.5 x travel; already triggered: back off 2 x retract once), retract, slow
-approach (at most 2 x retract), retract to `position -/+ retract`
-(absolute, so overshoot does not stay). Each approach is one
+`xy-position`: move there, inside the X/Y limits; needs X and Y homed),
+read the endstop (`bullet/input/levels`): pressed -> back off 2 x retract,
+still pressed -> error before any approach; fast approach (at most the
+axis travel + 2 x retract; already triggered at arm: back off once more),
+retract to `position -/+ retract` (absolute, limit-checked), slow approach
+(at most 2 x retract), retract again (absolute, limit-checked: overshoot
+does not stay). Only the approaches and the back-off before the axis is
+known move outside the soft limits. **Before the first homing on real
+hardware verify the endstop polarity with `endstops` (switch open and
+pressed) and the direction with a short move**: a wrong direction or a
+dead sensor drives the axis into its far end for up to travel + 2 x
+retract at homing speed. Each approach is one
 `trigger::run` with every motor of the axis in the stop group (CoreXY:
 both A and B for X or Y; Z: all Z motors, stopping on one motion tick of
 their device) and the sensor on any device (host relay with keepalive
-when it is another one). The reference is each motor's whole microstep at
-the trigger tick (mirror); motors that move only this axis (cartesian,
+when it is another one). The reference is the microstep each motor stands on at
+the trigger tick (mirror; "Position convention"); motors that move only this axis (cartesian,
 every gantry Z motor) are referenced individually, coupled ones (CoreXY)
-by a shift along the axis. ClockQuality refusals are retried 3 times.
+by a shift along the axis. ClockQuality refusals are retried 3 times,
+then refused (not a fault).
 Outcomes: `NotTriggered` -> `Homing` error ("did not trigger within N
 mm"), already triggered after backing off -> `Homing` error ("stays
 triggered"), `Fault`, `StopUnconfirmed`, `StoppedAtDeadline` and any
 triggered-move error -> machine fault. Measured (simulator): local
 endstops reference error 0 µsteps; relayed toolhead Z probe with 1.0 /
 1.5 ms links: stop latency 2.7 to 2.8 ms, stated uncertainty 0.10 to 0.13
-µm, error vs simulated truth +0.5 µstep (1.25 µm) every time, which is
-the simulated gantry's quantisation (the mean of four motors, two
-inverted, rounding in opposite directions), inside the stated bound
-(uncertainty + 1 µstep + one tick of travel).
+µm, error vs simulated truth 0.0 µstep with all four Z motors on the same
+physical microstep (the earlier +0.5 µstep was the boot-origin bug under
+"Position convention", not simulator modelling).
 
 ## Object model
 

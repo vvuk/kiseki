@@ -108,6 +108,7 @@ fn dev() -> Dev {
             motion_tick_ticks: 10,
             max_segment_order: 3,
             max_message: BUF as u16,
+            max_steps_per_tick: 8,
         },
     );
     for motor in 0..2 {
@@ -574,6 +575,7 @@ fn identify_reports_link_limit() {
             motion_tick_ticks: 1,
             max_segment_order: 3,
             max_message: 1024,
+            max_steps_per_tick: 8,
         },
     );
     let mut o = Out::default();

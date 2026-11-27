@@ -94,6 +94,7 @@ fn dev() -> Dev {
             motion_tick_ticks: MT,
             max_segment_order: 3,
             max_message: BUF as u16,
+            max_steps_per_tick: 8,
         },
     );
     d.hal_mut().now = 1000;

@@ -21,6 +21,7 @@ bullet-sim.workspace = true
 bullet-proto = { workspace = true, features = ["std"] }
 bullet-link = { workspace = true, features = ["std", "serial"] }
 serde_json.workspace = true
+ctrlc = { version = "3.4", features = ["termination"] }
 
 [[bin]]
 name = "bullet-cli"

@@ -60,6 +60,11 @@ pub struct BoardInfo {
     pub revision: String,
     /// Board is short of flash or RAM (`constrained #true`).
     pub constrained: bool,
+    /// Not a real board: for the simulator only (`simulated #true`). The
+    /// firmware build refuses it, the host refuses it on a real link. Left
+    /// out of the serialization when false, so existing board hashes stay.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub simulated: bool,
 }
 
 /// The `mcu` node.

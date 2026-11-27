@@ -608,6 +608,7 @@ mod tests {
             inputs: 0,
             groups: 0,
             max_message: 255,
+            max_steps_per_tick: 8,
         };
         let clock = crate::clock::ClockModel::new(1);
         let mut st = Streamer::new(0, &caps, &clock, 0, 0, 0);
@@ -750,6 +751,7 @@ mod tests {
                     inputs: 0,
                     groups: 0,
                     max_message: 255,
+                    max_steps_per_tick: 8,
                 },
             };
             let mut buf = [0u8; 255];

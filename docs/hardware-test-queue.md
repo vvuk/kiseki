@@ -727,12 +727,18 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   ```sh
   $CLI --config printers/ender3-skr-mini.kdl config     # summary, no errors
   $CLI --config printers/ender3-skr-mini.kdl machine "status"
+  $CLI --config printers/ender3-skr-mini.kdl machine "endstops"   # all switches open
+  $CLI --config printers/ender3-skr-mini.kdl machine "sleep 5; endstops"   # hold X pressed, then Y, then Z
   ```
 
 - **Expected:** `machine configured (motors released)`; status shows the
   device's clock within about +-100 ppm and an uncertainty below 250 us
   that stays there (the background service samples every 100 ms; the
-  `background clock samples` count grows). With firmware built from an
+  `background clock samples` count grows). `endstops` prints each switch
+  `open` when open and `TRIGGERED` while pressed; if it is the other way
+  round, flip that stepper's `trigger=` in the config **before any
+  homing** (`trigger` VERIFY lines). This is the polarity check the
+  homing tests rely on. With firmware built from an
   edited board file (or the EBB36's), bring-up fails with the
   `BoardMismatch` message naming the board file and asking to reflash;
   with the USB cable unplugged it fails with `does not answer` within
@@ -784,6 +790,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Do:**
 
   ```sh
+  $CLI --config printers/ender3-skr-mini.kdl machine "endstops"   # every switch reads open (test 36)
   $CLI --config printers/ender3-skr-mini.kdl machine "home x; home y; home z; position"
   ```
 
@@ -862,3 +869,24 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Expected:** 0.5 is refused with the allowed range; with 2 s the
   release comes after about 2 s; with `off` the motor holds for the whole
   10 minutes; after a reset the timeout is 5 s again.
+
+## 43. Ctrl-C (SIGINT) and SIGTERM mid-move
+
+- [ ] **Closes:** blt-qxvy review item 8 (exit paths).
+- **Needs:** tests 36-39. Head mid-travel, homed.
+- **Do:**
+
+  ```sh
+  $CLI --config printers/ender3-skr-mini.kdl machine "home; move X200 F1200"
+  # press Ctrl-C about 2 s into the X move
+  ```
+
+  Repeat with `kill -TERM <pid>` from a second terminal, then with
+  `kill -KILL <pid>`.
+- **Expected:** SIGINT and SIGTERM: the X motor stops within about 20 ms
+  of the signal (logic analyser on X STEP, or by eye: no further travel),
+  the CLI prints `signal: halting every device and releasing the motors`,
+  and every motor goes slack right after (driver ENABLE inactive). SIGKILL:
+  the move already queued runs to its end (the head reaches X200), then
+  after the host-loss timeout (5 s default) every motor goes slack and the
+  next bring-up reports the latched `HostLost` fault being cleared.

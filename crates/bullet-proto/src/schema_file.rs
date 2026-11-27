@@ -83,6 +83,7 @@ impl SchemaFile {
                 ep::<TriggerArmEp>(),
                 ep::<GroupDisarmEp>(),
                 ep::<GroupListEp>(),
+                ep::<InputReadEp>(),
                 ep::<MotorEnableEp>(),
                 ep::<DriverInfoEp>(),
                 ep::<DriverRegEp>(),

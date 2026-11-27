@@ -14,9 +14,13 @@ Early. Not usable for printing yet.
   running in a simulator, clock synchronisation, and bit-exact motion
   streaming are implemented and tested on a PC.
 - Starting: first hardware bring-up on an Ender 3 with a BTT SKR Mini E3
-  V3.0 board over USB. Device firmware lives in `fw/` (Embassy; currently a
-  boot scaffold). See `fw/README.md` for building and flashing.
-- Not started: G-code, kinematics, the host daemon, configuration, web and
+  V3.0 board over USB. Device firmware lives in `fw/` (Embassy), not yet
+  verified on hardware. See `fw/README.md` for building and flashing.
+- First host machine slice, on the simulator only: printer config (KDL),
+  bring-up from it, cartesian and CoreXY kinematics, a rest-to-rest move
+  planner, homing and a motion-only G-code subset
+  (`cargo run -p bullet-cli -- --config printers/ender3-skr-mini.kdl --sim machine`).
+- Not started: the host daemon, lookahead, heaters/extruders, web and
   touchscreen front ends.
 
 ## Build and test

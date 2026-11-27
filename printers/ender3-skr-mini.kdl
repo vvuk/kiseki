@@ -1,16 +1,20 @@
 // Minimal cartesian bed-slinger: Ender 3 style frame with a BigTreeTech
 // SKR Mini E3 V3.0 on USB. Motion only (no heaters, fans or extruder yet:
-// printer config format-version 1).
-//
-// Run it on the simulator:  bullet-cli --config printers/ender3-skr-mini.kdl --sim machine
-// On hardware, set `path=` to the board's serial device first.
+// printer config // BEFORE THE FIRST REAL RUN, VERIFY every value marked VERIFY below:
+//   * endstop `trigger=`: run `machine "endstops"` with each switch open and
+//     pressed; open must read "open", pressed "TRIGGERED". If wrong, homing
+//     refuses (the switch "stays triggered") or, inverted the other way,
+//     the axis drives into its far end for up to travel + 10 mm.
+//   * `invert-direction`: jog a few mm after homing X/Y by hand position
+//     (hardware test 38); a wrong direction homes away from the endstop
+//     into the other end of the axis.
+//   * `run-current` against the motor's rated current (and `max-current`
+//     to the rating): too high overheats motor and driver.
 format-version 1
 
 device "main" board="btt-skr-mini-e3-v3.0" {
-    // The board's serial device: `ls /dev/serial/by-id/` (the name ends in
-    // the MCU unique id).
-    // The board's serial device (`ls /dev/serial/by-id/`; the name ends in
-    // the MCU unique id).
+    // VERIFY: the board's serial device (`ls /dev/serial/by-id/`; the name
+    // ends in the MCU unique id).
     link "usb" path="/dev/serial/by-id/usb-Bullet_Bullet_device_000000000000000000000000-if00"
     // The endstop inputs share their pins with the drivers' DIAG outputs
     // through these jumpers; mechanical endstops need them removed.
@@ -27,23 +31,26 @@ kinematics "cartesian" {
 stepper "x" motor="main:X" {
     rotation-distance 40    // mm per rotation: GT2 belt, 20-tooth pulley
     microsteps 16
-    run-current 0.58        // A RMS
-    // UNVERIFIED: the switch's active level on this wiring; if homing
-    // says the endstop "stays triggered" with the switch open, use "low".
-    endstop "main:X-STOP" trigger="high"
+    run-current 0.58        // VERIFY: A RMS, below the motor's rating
+    max-current 0.8         // VERIFY: the motor's rated current
+    invert-direction #false // VERIFY: + moves the head right
+    endstop "main:X-STOP" trigger="high"   // VERIFY polarity with `endstops`
 }
 stepper "y" motor="main:Y" {
     rotation-distance 40
     microsteps 16
-    run-current 0.58
-    endstop "main:Y-STOP" trigger="high"
+    run-current 0.58        // VERIFY
+    max-current 0.8         // VERIFY
+    invert-direction #false // VERIFY: + moves the bed so the nozzle goes back
+    endstop "main:Y-STOP" trigger="high"   // VERIFY polarity with `endstops`
 }
 stepper "z" motor="main:Z" {
     rotation-distance 8     // T8 lead screw
     microsteps 16
-    run-current 0.58
-    invert-direction #true
-    endstop "main:Z-STOP" trigger="high"
+    run-current 0.58        // VERIFY
+    max-current 0.8         // VERIFY
+    invert-direction #true  // VERIFY: + moves the nozzle up
+    endstop "main:Z-STOP" trigger="high"   // VERIFY polarity with `endstops`
 }
 
 axis "x" {

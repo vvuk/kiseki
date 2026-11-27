@@ -137,7 +137,26 @@ pub enum MachineError {
         /// What happened.
         msg: String,
     },
-    /// The move cannot be planned.
-    #[error("move: {0}")]
-    Plan(String),
+    /// Refused before anything was sent; the machine is unchanged.
+    #[error("refused (nothing was sent, machine unchanged): {0}")]
+    Refused(String),
+    /// An axis's configured speed needs more steps per motion tick than a
+    /// device can emit.
+    #[error(
+        "stepper `{stepper}` on device `{device}`: axis {axis} at its max-velocity needs {need:.0} microsteps/s, the device emits at most {limit:.0}; lower the axis max-velocity to {max_velocity:.1} mm/s or below, or use fewer microsteps"
+    )]
+    StepRate {
+        /// Stepper.
+        stepper: String,
+        /// Device name.
+        device: String,
+        /// Axis.
+        axis: bullet_config::Axis,
+        /// Microsteps per second needed.
+        need: f64,
+        /// Device limit, microsteps per second.
+        limit: f64,
+        /// Largest reachable axis velocity, mm/s.
+        max_velocity: f64,
+    },
 }

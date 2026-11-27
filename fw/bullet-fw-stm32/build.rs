@@ -52,6 +52,13 @@ fn main() {
             board_path.display()
         ))
     });
+    if board.info.simulated {
+        fail(format!(
+            "board file {} is marked `simulated #true`: it describes no real hardware \
+             (simulator only) and cannot be built as firmware",
+            board_path.display()
+        ));
+    }
     // Device-instance choices (a firmware image is built for one instance).
     for v in ["BULLET_LINK", "BULLET_BOOTLOADER", "BULLET_FLASH_KIB"] {
         println!("cargo:rerun-if-env-changed={v}");

@@ -365,7 +365,7 @@ fn errors_have_locations_and_suggestions() {
             "homing { direction \"min\"; speed 500; position 300; }\n}\naxis \"y\"",
         );
     let e = errors("values", &[("p.kdl", &src)]);
-    assert!(has(&e, "`rotation-distance` must be positive"));
+    assert!(has(&e, "`rotation-distance` must be a positive number"));
     assert!(has(&e, "microsteps 12 is not supported"));
     assert!(has(&e, "unknown value \"up\""));
     let src = MIN.replace(
@@ -412,4 +412,144 @@ fn host_loss_timeout() {
     assert!(has(&e, "outside 1 s to 86400 s"));
     let e = errors("hlt-word", &[("p.kdl", &with("\"never\""))]);
     assert!(has(&e, "expected seconds or \"off\""));
+}
+
+#[test]
+fn review_checks() {
+    // Insane ranges.
+    let e = errors("ranges", &[("p.kdl", &MIN.replace("rotation-distance 40", "rotation-distance 1e-300").replace("position-max 200\n    homing { direction \"min\"; speed 20; }\n}\naxis \"y\"", "position-max 1e300\n    homing { direction \"min\"; speed 20; }\n}\naxis \"y\""))]);
+    assert!(has(
+        &e,
+        "`rotation-distance` must be a positive number up to 10000 and at least 0.001"
+    ));
+    assert!(has(&e, "`position-max` 1e300 is outside -100000..=100000"));
+    // Run current above what the driver can do with the board's 0.11 Ohm.
+    let e = errors(
+        "hw-current",
+        &[(
+            "p.kdl",
+            &MIN.replacen("run-current 0.5", "run-current 2.0", 1),
+        )],
+    );
+    assert!(has(&e, "above the TMC2209's 1.768 A"), "{e:?}");
+    assert!((tmc2209_max_current(0.11) - 1.768).abs() < 1e-3);
+    // xy-position for Z homing outside the X/Y limits.
+    let e = errors(
+        "xy",
+        &[(
+            "p.kdl",
+            &MIN.replace(
+                "homing { direction \"min\"; speed 5; }",
+                "homing { direction \"min\"; speed 5; xy-position 1500 -150; }",
+            ),
+        )],
+    );
+    assert!(has(&e, "xy-position X 1500 is outside the X limits 0..200"));
+    assert!(has(&e, "xy-position Y -150 is outside the Y limits 0..200"));
+    // A bad link does not cascade into "no device named" for every stepper.
+    let e = errors(
+        "cascade",
+        &[(
+            "p.kdl",
+            &MIN.replace("link \"usb\" sim=#true", "link \"usbb\" sim=#true"),
+        )],
+    );
+    assert!(has(&e, "has no link `usbb`"));
+    assert!(!has(&e, "no device named"), "{e:?}");
+    // The simulator-only board is marked and the summary prints the link plainly.
+    let c = PrinterConfig::load(root().join("printers/corexy-4z-ebb36.kdl"), &opts()).unwrap();
+    assert!(c.devices[0].board.info.simulated);
+    assert!(!c.devices[1].board.info.simulated);
+    let sum = c.summary();
+    assert!(sum.contains("link can (CAN can0 node 1)"), "{sum}");
+    assert!(!sum.contains("Serial {"), "{sum}");
+}
+
+#[test]
+fn mutated_configs_never_panic() {
+    // Cheap fuzz: random edits of the example configs must give errors or
+    // a config, never a panic.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-fuzz");
+    std::fs::create_dir_all(&dir).unwrap();
+    let toks = [
+        "\"",
+        "{",
+        "}",
+        "#true",
+        "#nan",
+        "#inf",
+        "-#inf",
+        "0",
+        "-1",
+        "1e400",
+        "99999999999999999999",
+        "\\",
+        "/*",
+        "*/",
+        "//",
+        ";",
+        "=",
+        "include",
+        "remove",
+        "stepper",
+        "axis",
+        "main:X",
+        "\n",
+        " ",
+        "r#\"",
+        "\"#",
+        "\u{0}",
+        "\u{e9}",
+        "z9",
+        "-0",
+        "1_000",
+        "0x10",
+        "microsteps",
+        "1e-300",
+    ];
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = |m: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % m.max(1) as u64) as usize
+    };
+    for which in [
+        "printers/ender3-skr-mini.kdl",
+        "printers/corexy-4z-ebb36.kdl",
+    ] {
+        let src: Vec<char> = std::fs::read_to_string(root().join(which))
+            .unwrap()
+            .chars()
+            .collect();
+        for _ in 0..150 {
+            let mut b = src.clone();
+            for _ in 0..(1 + next(4)) {
+                let p = next(b.len());
+                match next(4) {
+                    0 => {
+                        b.remove(p);
+                    }
+                    1 => {
+                        for (k, c) in toks[next(toks.len())].chars().enumerate() {
+                            b.insert((p + k).min(b.len()), c);
+                        }
+                    }
+                    2 => {
+                        let q = next(b.len());
+                        b.swap(p, q);
+                    }
+                    _ => {
+                        let e = (p + next(40)).min(b.len());
+                        b.drain(p..e);
+                    }
+                }
+            }
+            let f = dir.join("p.kdl");
+            std::fs::write(&f, b.into_iter().collect::<String>()).unwrap();
+            let mut o = opts();
+            o.board_dirs.push(root().join("printers/boards"));
+            let _ = PrinterConfig::load(&f, &o);
+        }
+    }
 }

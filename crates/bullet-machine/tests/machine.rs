@@ -53,7 +53,7 @@ fn bring_up(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
 
 /// The host's toolhead is within one microstep of `t`.
 fn near(m: &Machine, t: [f64; 3]) {
-    let p = m.position().toolhead;
+    let p = m.position().toolhead.map(|v| v.unwrap());
     for a in Axis::ALL {
         let one = 1.0 / spm(m.config(), a) + 1e-9;
         assert!(
@@ -86,16 +86,16 @@ fn check_at(m: &Machine, sim: &SimPrinter, t: [f64; 3], slack: [f64; 3]) {
         // The motor grid is offset by the (fractional) homing reference.
         let one = 1.0 / spm(m.config(), a) + 1e-9;
         assert!(
-            (p.toolhead[i] - t[i]).abs() <= one,
+            (p.toolhead[i].unwrap() - t[i]).abs() <= one,
             "{a}: host {} vs target {}",
-            p.toolhead[i],
+            p.toolhead[i].unwrap(),
             t[i]
         );
         assert!(
-            (phys[i] - p.toolhead[i]).abs() <= slack[i],
+            (phys[i] - p.toolhead[i].unwrap()).abs() <= slack[i],
             "{a}: physical {} vs host {} (slack {})",
             phys[i],
-            p.toolhead[i],
+            p.toolhead[i].unwrap(),
             slack[i]
         );
     }

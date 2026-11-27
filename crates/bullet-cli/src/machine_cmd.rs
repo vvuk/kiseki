@@ -12,13 +12,15 @@
 //! ```
 //!
 //! COMMANDS are separated by `;` (or read line by line from stdin when
-//! none are given): `status`, `home [x] [y] [z]`, `move X.. Y.. Z.. [F..]`
+//! none are given): `status`, `endstops` (level and triggered state of
+//! every endstop: check the polarity with the switch open and pressed
+//! before the first homing), `home [x] [y] [z]`, `move X.. Y.. Z.. [F..]`
 //! (absolute, F in mm/min), `enable`, `disable`, `position`, `recover`,
 //! `shutdown`, `sleep <s>`, or any G-code line of the supported subset
 //! (`G1 X10 F3000`, `G28`, `M114`, ...). The machine is enabled before the
 //! first command that needs it. `--sim` simulates every device (in memory,
 //! or behind ptys with `--pty`); devices with `sim=#true` in the config
-//! need it.
+//! need it. SIGINT/SIGTERM halt every device and release the motors.
 
 use bullet_config::{Axis, LoadOptions, PrinterConfig, Transport};
 use bullet_gcode::{Interpreter, format_position};
@@ -133,7 +135,25 @@ pub fn main(args: &[String]) -> Res {
     } else {
         (None, open_links(&cfg)?)
     };
-    let m = Machine::start(cfg, links, MachineOptions::default())?;
+    let m = std::sync::Arc::new(Machine::start(cfg, links, MachineOptions::default())?);
+    // SIGINT / SIGTERM: stop whatever runs (its wait returns, every device
+    // is halted), then release every motor and exit. SIGKILL cannot be
+    // caught: queued segments then run to their end and the devices'
+    // host-loss timeout releases the drivers.
+    {
+        let m = m.clone();
+        let once = std::sync::atomic::AtomicBool::new(false);
+        ctrlc::set_handler(move || {
+            if once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::process::exit(130);
+            }
+            eprintln!("signal: halting every device and releasing the motors");
+            m.abort();
+            let r = m.shutdown();
+            eprintln!("machine {} ({r:?})", m.state());
+            std::process::exit(130);
+        })?;
+    }
     eprintln!("machine {}", m.state());
     let r = match o.rest[0].as_str() {
         "gcode" => run_gcode(&m, o.rest.get(1).map(String::as_str)),
@@ -221,9 +241,12 @@ fn one(
             let s = m.status();
             println!("state: {}", s.state);
             println!("homed: {}", homed(s.homed));
+            let f = |v: Option<f64>| v.map_or("?".to_string(), |v| format!("{v:.4}"));
             println!(
-                "position: X{:.4} Y{:.4} Z{:.4}",
-                s.position[0], s.position[1], s.position[2]
+                "position: X{} Y{} Z{}",
+                f(s.position[0]),
+                f(s.position[1]),
+                f(s.position[2])
             );
             for d in &s.devices {
                 println!(
@@ -295,11 +318,24 @@ fn one(
         }
         "quit" | "exit" => return Ok(true),
         "sleep" => {
-            let s: f64 = w
+            let secs: f64 = w
                 .next()
                 .and_then(|v| v.parse().ok())
-                .ok_or("sleep <seconds>")?;
-            std::thread::sleep(std::time::Duration::from_secs_f64(s.max(0.0)));
+                .filter(|v: &f64| v.is_finite() && (0.0..=3600.0).contains(v))
+                .ok_or("sleep <seconds>, 0..=3600")?;
+            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+        }
+        "endstops" => {
+            for e in m.endstops()? {
+                println!(
+                    "endstop {} ({}:{}): {} -> {}",
+                    e.axis,
+                    e.device,
+                    e.input,
+                    if e.level_high { "high" } else { "low" },
+                    if e.triggered { "TRIGGERED" } else { "open" }
+                );
+            }
         }
         h if h.starts_with('g') || h.starts_with('m') || h.starts_with('n') => {
             if c.trim_start().to_ascii_uppercase().starts_with('G') {
@@ -311,7 +347,7 @@ fn one(
         }
         other => {
             return Err(format!(
-                "unknown command `{other}` (status, home, move, position, enable, disable, recover, shutdown, sleep, quit, or G-code)"
+                "unknown command `{other}` (status, endstops, home, move, position, enable, disable, recover, shutdown, sleep, quit, or G-code)"
             )
             .into());
         }

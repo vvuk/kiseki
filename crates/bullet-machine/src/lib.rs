@@ -28,6 +28,6 @@ pub mod sim;
 pub use error::MachineError;
 pub use homing::{Approach, HomingReport};
 pub use machine::{
-    DeviceStatus, Machine, MachineLink, MachineOptions, MotorPosition, MoveReport, Position, State,
-    Status, can_ids, open_links,
+    DeviceStatus, EndstopStatus, Machine, MachineLink, MachineOptions, MotorPosition, MoveReport,
+    Position, State, Status, can_ids, open_links,
 };

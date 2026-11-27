@@ -100,6 +100,7 @@ fn stale_replies_from_an_earlier_session_are_ignored() {
                 inputs: 0,
                 groups: 0,
                 max_message: 64,
+                max_steps_per_tick: 8,
             },
         };
         let n = encode(&mut buf, Identify::RESP_KEY, seq, &bogus).unwrap();

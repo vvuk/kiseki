@@ -439,6 +439,7 @@ fn build(id: String, items: Vec<Placed>) -> Result<Board, Error> {
             vendor: String::new(),
             revision: String::new(),
             constrained: false,
+            simulated: false,
         },
         mcu: Mcu {
             chip: String::new(),

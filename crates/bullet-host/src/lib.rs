@@ -563,6 +563,11 @@ where
         })
     }
 
+    /// Levels of every digital input now (protocol 10).
+    pub fn read_inputs(&mut self) -> Result<InputLevels, HostError> {
+        self.request::<InputReadEp>(&())
+    }
+
     /// Mark `motor`'s driver configured ("configuration done") or not.
     pub fn set_driver_configured(&mut self, motor: u8, configured: bool) -> Result<(), HostError> {
         self.request::<DriverConfiguredEp>(&DriverConfigured { motor, configured })?

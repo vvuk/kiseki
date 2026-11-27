@@ -59,7 +59,7 @@ fn check_move(
         let start = (m0[i] * spm[i]).round() as i128 * i128::from(ONE);
         let target = (m1[i] * spm[i]).round() as i128 * i128::from(ONE) + i128::from(ONE / 2);
         let delta = (target - start) as f64 / ONE as f64;
-        let segs = motor_segments(delta, &ph).unwrap();
+        let segs = motor_segments(delta, &ph, 120.0, bullet_motion_eval::MAX_DURATION).unwrap();
         assert!(segs.len() <= 3, "{} segments", segs.len());
         assert!(segs.iter().all(|s| s.d3 == 0), "order <= 2");
         let mut mirror = Mirror::new(start);
@@ -160,6 +160,6 @@ fn wire_limit_is_refused() {
         nc: 0,
         n3: 1,
     };
-    assert!(motor_segments(300.0, &ph).is_err());
-    assert!(motor_segments(200.0, &ph).is_ok());
+    assert!(motor_segments(300.0, &ph, 127.0, 1000).is_err());
+    assert!(motor_segments(200.0, &ph, 127.0, 1000).is_ok());
 }

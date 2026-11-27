@@ -199,6 +199,10 @@ pub struct Config {
     /// [`MIN_LINK_MESSAGE`] in the report (a smaller link cannot carry the
     /// protocol).
     pub max_message: u16,
+    /// Most microsteps per motor per motion tick the board's step
+    /// generator emits on time, reported at Identify
+    /// (`Capabilities::max_steps_per_tick`); enforcing it is board code.
+    pub max_steps_per_tick: u8,
 }
 
 /// Any of the three enqueue requests, normalised.
@@ -524,6 +528,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             inputs: self.hal.input_count(),
             groups: MAX_GROUPS as u8,
             max_message: self.cfg.max_message.max(MIN_LINK_MESSAGE as u16),
+            max_steps_per_tick: self.cfg.max_steps_per_tick,
         }
     }
 
@@ -662,6 +667,20 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 *dst = g.map(|g| g.id);
             }
             self.reply(out, &hdr, GroupListEp::RESP_KEY, &l);
+        } else if key_matches(k, InputReadEp::REQ_KEY) {
+            let count = self.hal.input_count();
+            let mut levels = 0u32;
+            for i in 0..count.min(32) {
+                if self.hal.read_input(i) {
+                    levels |= 1 << i;
+                }
+            }
+            self.reply(
+                out,
+                &hdr,
+                InputReadEp::RESP_KEY,
+                &InputLevels { count, levels },
+            );
         } else if key_matches(k, MotorEnableEp::REQ_KEY) {
             match decode::<MotorEnable>(body) {
                 Ok(r) => {

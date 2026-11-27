@@ -11,6 +11,7 @@ board {
     name "Bullet simulated 7-motor mainboard"
     vendor "Bullet (simulation only)"
     revision "1"
+    simulated #true
 }
 
 mcu "STM32G0B1RE" {
