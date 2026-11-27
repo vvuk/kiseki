@@ -395,6 +395,10 @@ pub(crate) enum DevRelease {
 }
 
 /// Time a device gets to confirm its release before it is retried.
+/// Longest piece of a move that feeds filament (the commit-time
+/// cold-extrusion guard checks at least this often). PROPOSED 1 s.
+pub(crate) const EXTRUDE_PIECE: Duration = Duration::from_secs(1);
+
 const RELEASE_RETRY: Duration = Duration::from_secs(1);
 
 /// A motor's position.
@@ -848,13 +852,19 @@ impl Machine {
             });
         }
         check_step_rates(&cfg, &kin, &devs, &motors)?;
-        let thermal = crate::thermal::Thermal::connect(&cfg, &mut devs)?;
+        let mut thermal = crate::thermal::Thermal::connect(&cfg, &mut devs)?;
         let abort = Arc::new(AtomicBool::new(false));
         let n = devs.len();
         let n_motors = motors.len();
         let cfg = Arc::new(cfg);
         let clock = hub.clock();
         let queue: Queue = Arc::new(Monitor::new(&clock, QueueState::new()));
+        let health = Arc::new(crate::health::Health::new(&clock));
+        // Watched from now on: a service thread that fails to start
+        // leaves the heaters unpowered (fail-safe).
+        health.service_started.store(true, Ordering::Relaxed);
+        health.service_beat();
+        thermal.health = Some(health.clone());
         let cornering = {
             let k = &cfg.kinematics;
             let mut c = Cornering::from_square_corner(
@@ -899,19 +909,19 @@ impl Machine {
         ));
         let stop = Arc::new(AtomicBool::new(false));
         let service = {
-            let (inner, stop) = (inner.clone(), stop.clone());
+            let (inner, stop, h) = (inner.clone(), stop.clone(), health.clone());
             clock
-                .spawn_daemon("machine-service", move || service_loop(&inner, &stop))
+                .spawn_daemon("machine-service", move || service_loop(&inner, &stop, &h))
                 .ok()
         };
         let motion = {
-            let (inner, q) = (inner.clone(), queue.clone());
+            let (inner, q, h) = (inner.clone(), queue.clone(), health.clone());
             // The relay threads' real-time request, never in a virtual world
             // (`hub_cfg` is already off for simulated links).
             let rt = hub_cfg.rt_priority.filter(|_| !clock.is_virtual());
             clock
                 .spawn("machine-motion", move || {
-                    crate::queue::engine_loop(&inner, &q, rt)
+                    crate::queue::engine_loop(&inner, &q, rt, &h)
                 })
                 .ok()
         };
@@ -1259,9 +1269,10 @@ impl Machine {
                 "feed rate {feed} mm/s: must be a positive number"
             )));
         }
-        let spec = {
+        let (spec, g0) = {
             let mut g = lock(&self.inner);
             g.require_ready("move")?;
+            let g0 = self.queue.lock().fault_gen;
             if !g.engine.active() && self.queue.lock().idle {
                 g.begin_op();
             }
@@ -1297,24 +1308,50 @@ impl Machine {
                 }
                 to[3] = e;
             }
-            g.move_spec(from, to, feed)?
+            (g.move_spec(from, to, feed)?, g0)
         };
-        match spec {
-            Some(m) => self.push(Item::Move(m)),
-            None => Ok(()),
+        let Some(m) = spec else { return Ok(()) };
+        // A long move that feeds filament is queued in pieces of at most
+        // `EXTRUDE_PIECE` (same line and limits, full speed across the
+        // joins): the commit-time cold-extrusion guard then checks again
+        // at least that often while it runs.
+        let de = m.end[3] - m.start[3];
+        let n = if de > 1e-12 && m.kind == crate::lookahead::Kind::Move {
+            (m.length / m.v_max / EXTRUDE_PIECE.as_secs_f64())
+                .ceil()
+                .clamp(1.0, 1e6) as usize
+        } else {
+            1
+        };
+        if n == 1 {
+            return self.push(Item::Move(m), g0);
         }
+        let mut from = m.start;
+        for k in 1..=n {
+            let to = if k == n {
+                m.end
+            } else {
+                m.pose_at(m.length * k as f64 / n as f64)
+            };
+            if let Some(mut p) = MoveSpec::line(from, to, m.v_max, m.accel) {
+                p.dir = m.dir;
+                self.push(Item::Move(p), g0)?;
+            }
+            from = to;
+        }
+        Ok(())
     }
 
     /// Queue a dwell (G4): the toolhead comes to rest at the end of the
     /// moves queued before, stays there `d`, then continues. The command
     /// thread does not wait.
     pub fn queue_dwell(&self, d: Duration) -> Result<(), MachineError> {
-        let pose = {
+        let (pose, g0) = {
             let g = lock(&self.inner);
             g.require_ready("dwell")?;
-            g.queued_pose()
+            (g.queued_pose(), self.queue.lock().fault_gen)
         };
-        self.push(Item::Move(MoveSpec::dwell(pose, d.as_secs_f64())))
+        self.push(Item::Move(MoveSpec::dwell(pose, d.as_secs_f64())), g0)
     }
 
     /// Run `f` on the motion thread when print time reaches the end of the
@@ -1323,19 +1360,30 @@ impl Machine {
     /// queued it runs at once. Thermal and fan commands use it to take
     /// effect at the right point of the print; M400 uses it to wait.
     pub fn queue_action(&self, lead: Duration, f: PrintAction) -> Result<(), MachineError> {
-        lock(&self.inner).require_ready("queue an action")?;
-        self.push(Item::Action(lead, f))
+        // The Ready check and the fault generation are read together under
+        // the machine lock (every fault bumps the generation under it): an
+        // item checked before a fault can never be queued after it.
+        let g0 = {
+            let g = lock(&self.inner);
+            g.require_ready("queue an action")?;
+            self.queue.lock().fault_gen
+        };
+        self.push(Item::Action(lead, f), g0)
     }
 
     /// Wait until everything queued has run and the toolhead is at rest
     /// (M400; also the flush before homing and single moves). Errors when
     /// queued motion was dropped by a fault meanwhile.
     pub fn wait_idle(&self) -> Result<(), MachineError> {
-        if let State::Faulted(r) = self.state() {
-            return Err(MachineError::Faulted(r));
-        }
         let g0 = {
+            let g = lock(&self.inner);
+            if let State::Faulted(r) = &g.state {
+                return Err(MachineError::Faulted(r.clone()));
+            }
             let mut s = self.queue.lock();
+            if let Some(m) = s.stopped.take() {
+                return Err(MachineError::Thermal(m));
+            }
             if s.idle && s.pending.is_empty() {
                 return Ok(());
             }
@@ -1360,21 +1408,22 @@ impl Machine {
         loop {
             let r = self.queue.wait_timeout(Duration::from_millis(100), |s| {
                 if s.fault_gen != g0 {
-                    return Some(Err(s.fault.clone().unwrap_or_default()));
+                    return Some(Err(s.gen_error()));
                 }
                 (s.idle && s.pending.is_empty() && fired.load(Ordering::Relaxed)).then_some(Ok(()))
             });
             match r {
-                Some(Ok(())) => return Ok(()),
-                Some(Err(reason)) => return Err(MachineError::Faulted(reason)),
-                None => {
-                    if let State::Shutdown = self.state() {
+                Some(r) => return r,
+                None => match self.state() {
+                    State::Shutdown => {
                         return Err(MachineError::State {
                             op: "wait for queued motion",
                             state: State::Shutdown,
                         });
                     }
-                }
+                    State::Faulted(r) => return Err(MachineError::Faulted(r)),
+                    _ => {}
+                },
             }
         }
     }
@@ -1433,16 +1482,20 @@ impl Machine {
         });
     }
 
-    fn push(&self, item: Item) -> Result<(), MachineError> {
+    /// Queue `item` unless a fault (or a queue stop) happened since the
+    /// fault generation `g0` was read (with the Ready check).
+    fn push(&self, item: Item, g0: u64) -> Result<(), MachineError> {
         let cap = self.qopts.pending.max(1);
         let cornering = self.cornering;
         let mut item = Some(item);
-        let g0 = self.queue.lock().fault_gen;
         loop {
             let clk = self.clock.clone();
             let r = self.queue.wait_timeout(Duration::from_millis(100), |s| {
+                if let Some(m) = s.stopped.take() {
+                    return Some(Err(MachineError::Thermal(m)));
+                }
                 if s.fault_gen != g0 {
-                    return Some(Err(s.fault.clone().unwrap_or_default()));
+                    return Some(Err(s.gen_error()));
                 }
                 if s.pending.len() >= cap {
                     return None;
@@ -1466,7 +1519,7 @@ impl Machine {
                     self.queue.notify_all();
                     return Ok(());
                 }
-                Some(Err(reason)) => return Err(MachineError::Faulted(reason)),
+                Some(Err(e)) => return Err(e),
                 None => {
                     let st = self.state();
                     if st != State::Ready {
@@ -1577,6 +1630,14 @@ impl Machine {
             }
             _ => return Ok(g.state.clone()),
         }
+        // Nothing queued before the fault survives it (a pending item or a
+        // window the motion thread has not dropped yet).
+        let q = g.queue.clone();
+        let reason = match &g.state {
+            State::Faulted(r) => r.clone(),
+            s => s.to_string(),
+        };
+        g.drop_queue(&q, &reason);
         self.forget_tail();
         g.recover()?;
         Ok(g.state.clone())
@@ -1688,9 +1749,13 @@ fn apply_host_timeout(dev: &mut Device<HubLink>, d: &DeviceConfig) -> Result<(),
 /// Background service: keeps every clock model fresh, notices device
 /// faults and failed links while the machine is idle (an operation in
 /// progress holds the lock and services the devices itself).
-fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool) {
-    let clock = lock(inner).clock();
+fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool, health: &crate::health::Health) {
+    // Any end of this thread stops heater duty (`Health::check`).
+    let _exit = crate::health::ExitFlag(&health.service_dead);
+    // Never block on the machine lock in this thread (its heartbeat).
+    let clock = health.clock().clone();
     while !stop.load(Ordering::Relaxed) {
+        health.service_beat();
         // Every 20 ms, or exactly at a pending faulted release. The wait is
         // computed from the last service pass (under its lock), so a busy
         // lock can never make the loop spin without sleeping.
@@ -1698,10 +1763,17 @@ fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool) {
         if let Some(mut g) = inner.try_lock() {
             // A streaming run services its devices itself (it reads their
             // acks and credit).
-            if !g.engine.running()
-                && let Err(l) = g.service(&[])
-            {
-                g.fault_lost(l);
+            let r = crate::health::catch(|| {
+                if !g.engine.running()
+                    && let Err(l) = g.service(&[])
+                {
+                    g.fault_lost(l);
+                }
+            });
+            if let Err(p) = r {
+                // A bug in a service pass (thermal, a periodic task, the
+                // supervision): fault, heaters off first.
+                g.fault(format!("service thread {p}"));
             }
             if let Some(at) = g.release_at() {
                 wait = wait.min(at.saturating_duration_since(clock.now()));
@@ -2299,6 +2371,19 @@ impl Inner {
                 self.reset_faulted_release();
                 self.faulted_at = Some(self.clock().now());
             }
+            // Every fault, under the machine lock: pending items are
+            // dropped, queue callers and waiters get the error, the motion
+            // thread drops its window at its next pass.
+            let mut s = self.queue.lock();
+            s.pending.clear();
+            s.tail = None;
+            s.last = None;
+            s.stopped = None;
+            s.fault_gen += 1;
+            s.fault = Some(l.reason.clone());
+            s.kicked = true;
+            drop(s);
+            self.queue.notify_all();
         }
         MachineError::Faulted(l.reason)
     }
@@ -3208,7 +3293,8 @@ impl Machine {
 
     /// Wait until `heater` is within `w.tolerance` of its target for
     /// `w.window` (heating or cooling). Errors on a machine fault, an
-    /// abort, a target of 0 or the timeout (target kept). Returns the
+    /// abort (which faults the machine: every heater off), a target of 0
+    /// or the timeout (that heater turned off). Returns the
     /// seconds waited. Does not hold the machine: the background service
     /// keeps controlling meanwhile.
     pub fn wait_temperature(&self, heater: &str, w: TempWait) -> Result<f64, MachineError> {
@@ -3237,19 +3323,26 @@ impl Machine {
                     inside = None;
                 }
                 if clk.elapsed(t0) >= w.timeout {
-                    return Err(MachineError::Thermal(format!(
-                        "heater `{heater}` did not reach {:.1} °C ± {} within {:?} (now {}); target kept",
+                    let msg = format!(
+                        "heater `{heater}` did not reach {:.1} °C ± {} within {:?} (now {}); heater turned off",
                         h.target,
                         w.tolerance,
                         w.timeout,
                         h.temp.map_or("no reading".into(), |t| format!("{t:.1} °C"))
-                    )));
+                    );
+                    drop(g);
+                    // Not reachable: nothing waits for it any more (an
+                    // unattended job stops here). PROPOSED.
+                    let _ = self.set_temperature(heater, 0.0);
+                    return Err(MachineError::Thermal(msg));
                 }
             }
             if self.abort.swap(false, Ordering::Relaxed) {
-                return Err(MachineError::Thermal(format!(
-                    "wait for heater `{heater}` aborted"
-                )));
+                // Abort semantics as everywhere: a machine fault (every
+                // heater off first, devices halted, homing lost).
+                let reason = format!("wait for heater `{heater}` aborted");
+                lock(&self.inner).fault(reason.clone());
+                return Err(MachineError::Faulted(reason));
             }
             clk.sleep(Duration::from_millis(100));
         }

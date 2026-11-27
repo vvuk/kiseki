@@ -553,6 +553,17 @@ command thread                          motion thread ("machine-motion")
   Input pauses: the queued path is committed as time passes and ends at
   rest; the streams end cleanly; the next move starts a new run with a lead
   (test `input_pause_ends_the_run_at_rest_and_resumes_with_a_new_one`).
+* **Faults, stops, watchdog.** Every fault bumps the queue's fault
+  generation and drops pending items under the machine lock; queue calls
+  read the generation together with their Ready check, so nothing checked
+  before a fault is queued after it, and `recover` also drops the window.
+  A panic on the motion thread (a print action included) is a fault. A
+  commit-time cold-extrusion refusal is not a fault: the window is cut to
+  the shortest stop along the path, pending items are dropped and the next
+  queue call or M400 gets `MachineError::Thermal("extrusion stopped …")`
+  once (`docs/thermal.md`). The no-progress watchdog (10 s, PROPOSED)
+  faults when queued motion does not stream; while motion is queued the
+  motion thread passes at least every second.
 * **Queue-time guarantee (PROPOSED 100 ms, `QueueOptions::min_queue_time`).**
   The binding margin is not the horizon but what each device still holds:
   per motor its queue (64 segments, STM32 and simulator) of which the host

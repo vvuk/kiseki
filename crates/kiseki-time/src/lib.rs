@@ -884,6 +884,13 @@ impl World {
         lock(&self.st).events.len()
     }
 
+    /// Whether the world is poisoned or shut down: its participants are
+    /// unwinding (code that catches panics must let these continue).
+    pub fn ending(&self) -> bool {
+        let st = lock(&self.st);
+        st.poisoned.is_some() || st.shutdown
+    }
+
     /// End the world: drop every pending event (breaking reference cycles
     /// through callbacks) and make every other participant unwind
     /// silently with [`WorldShutdown`] when it next runs. Happens by

@@ -1,0 +1,382 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Host-side heater and queue safety on the simulated Ender 3, in virtual
+//! time (`docs/thermal.md`, "Host thread health" and "Cold extrusion"):
+//! panics in host threads, the no-progress watchdog, the commit-time
+//! cold-extrusion stop, abort during M109, a heater disarmed while heating,
+//! and no stale queued item after recover.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use kiseki_config::{LoadOptions, PrinterConfig};
+use kiseki_gcode::Interpreter;
+use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::{ExtrusionGuard, Machine, MachineError, MachineOptions, State};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+fn config() -> PrinterConfig {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    PrinterConfig::load(
+        root.join("printers/ender3-skr-mini.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root.join("boards")],
+        },
+    )
+    .unwrap()
+}
+
+fn up_with(seed: u64, opts: MachineOptions) -> (Arc<Machine>, SimPrinter) {
+    let cfg = config();
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(seed)),
+            start: Some([150.0, 150.0, 10.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, opts).unwrap();
+    m.enable().unwrap();
+    (Arc::new(m), sim)
+}
+
+fn up(seed: u64) -> (Arc<Machine>, SimPrinter) {
+    up_with(seed, MachineOptions::default())
+}
+
+fn lines(m: &Machine, it: &mut Interpreter, ls: &[&str]) {
+    for (i, l) in ls.iter().enumerate() {
+        it.run_line(m, l, i + 1).unwrap();
+    }
+}
+
+fn end(m: Arc<Machine>, sim: SimPrinter) {
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}
+
+fn targets(m: &Machine) -> Vec<f64> {
+    m.temperatures().iter().map(|h| h.target).collect()
+}
+
+fn hotend_on(sim: &SimPrinter) -> bool {
+    let cfg = config();
+    let h = cfg.heaters.iter().find(|h| h.name == "hotend").unwrap();
+    sim.device(h.output.device)
+        .thermal()
+        .lock()
+        .unwrap()
+        .heater_on[usize::from(h.output.index)]
+}
+
+/// The hotend's output never on during `secs`.
+fn stays_off(m: &Machine, sim: &SimPrinter, secs: u64) {
+    for _ in 0..secs * 10 {
+        assert!(!hotend_on(sim), "hotend output on");
+        m.clock().sleep(Duration::from_millis(100));
+    }
+}
+
+/// M1: a panic in a print-time action (the motion thread) faults the
+/// machine: heaters off, queue dropped, the waiter gets the error; heat
+/// stays off.
+#[test]
+fn motion_thread_panic_faults_and_turns_heaters_off() {
+    let (m, sim) = up(11);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28", "M109 S200"]);
+    m.queue_move([Some(50.0), Some(50.0), None], None, 100.0)
+        .unwrap();
+    m.queue_action(Duration::ZERO, Box::new(|_| panic!("injected bug")))
+        .unwrap();
+    let t0 = m.clock().now();
+    let r = m.wait_idle();
+    println!("wait_idle after {:?}: {r:?}", m.clock().elapsed(t0));
+    assert!(matches!(r, Err(MachineError::Faulted(ref s)) if s.contains("injected bug")));
+    assert!(m.clock().elapsed(t0) < Duration::from_secs(5));
+    assert!(matches!(m.state(), State::Faulted(ref s) if s.contains("panicked")));
+    assert!(targets(&m).iter().all(|&t| t == 0.0));
+    m.clock().sleep(Duration::from_millis(300));
+    stays_off(&m, &sim, 20);
+    // M109 does not hang either.
+    assert!(it.run_line(&m, "M109 S200", 9).is_err());
+    end(m, sim);
+}
+
+/// M1: a panicking periodic task (the service thread) faults the machine
+/// with every heater off.
+#[test]
+fn service_thread_panic_faults_and_turns_heaters_off() {
+    let (m, sim) = up(12);
+    m.set_temperature("hotend", 200.0).unwrap();
+    m.clock().sleep(Duration::from_secs(20));
+    let arm = Arc::new(AtomicBool::new(false));
+    let a = arm.clone();
+    m.add_periodic(
+        Duration::from_millis(50),
+        Box::new(move |_| {
+            if a.load(Ordering::Relaxed) {
+                panic!("periodic bug");
+            }
+            Ok(())
+        }),
+    );
+    arm.store(true, Ordering::Relaxed);
+    m.clock().sleep(Duration::from_millis(200));
+    let st = m.state();
+    println!("{st}");
+    assert!(matches!(st, State::Faulted(ref s) if s.contains("periodic bug")));
+    assert!(targets(&m).iter().all(|&t| t == 0.0));
+    m.clock().sleep(Duration::from_millis(300));
+    stays_off(&m, &sim, 10);
+    end(m, sim);
+}
+
+/// M1 (c): motion in the window that never starts (a gather wait far
+/// beyond any sane setting stands in for an engine bug) trips the host
+/// watchdog: a fault, not a silent hang.
+#[test]
+fn no_progress_watchdog_faults() {
+    let mut o = MachineOptions::default();
+    o.queue.gather = Duration::from_secs(120);
+    let (m, sim) = up_with(13, o);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28", "G1 X8 F3000"]);
+    let t0 = m.clock().now();
+    // (no M400: a flush would start the run)
+    while !matches!(m.state(), State::Faulted(_)) && m.clock().elapsed(t0) < Duration::from_secs(20)
+    {
+        m.clock().sleep(Duration::from_millis(100));
+    }
+    let st = m.state();
+    assert!(
+        matches!(st, State::Faulted(ref s) if s.contains("no motion progress")),
+        "{st}"
+    );
+    let dt = m.clock().elapsed(t0);
+    assert!(dt < Duration::from_secs(13), "{dt:?}");
+    end(m, sim);
+}
+
+/// S1: the target set to 0 during a 120 s extrude-only move: extrusion
+/// stops within the guard's bound (1 s pieces + the 250 ms horizon),
+/// cleanly (Ready, still homed, position consistent: a new move runs).
+#[test]
+fn hotend_target_off_stops_queued_extrusion_cleanly() {
+    let (m, sim) = up(14);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28", "G1 Z5 F600", "M109 S200", "M83"]);
+    let clk = m.clock().clone();
+    let off_at = Arc::new(std::sync::Mutex::new(None));
+    let h = {
+        let (m, off_at, clk2) = (m.clone(), off_at.clone(), clk.clone());
+        clk.spawn("cooler", move || {
+            clk2.sleep(Duration::from_secs(5));
+            *off_at.lock().unwrap() = Some(clk2.now());
+            m.set_temperature("hotend", 0.0).unwrap();
+        })
+        .unwrap()
+    };
+    let t0 = clk.now();
+    // Queued at once (the window takes the pieces); M400 gets the stop.
+    lines(&m, &mut it, &["G1 E120 F60"]);
+    let r = m.wait_idle();
+    h.join().unwrap();
+    let off = off_at.lock().unwrap().unwrap();
+    println!("{r:?} after {:?}", clk.elapsed(t0));
+    let msg = r.unwrap_err().to_string();
+    assert!(msg.contains("extrusion stopped"), "{msg}");
+    assert!(msg.contains("min-extrude-temp"), "{msg}");
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(m.homed(), [true; 3]);
+    let e = m.queued_pose().unwrap()[3];
+    let ran = off.saturating_duration_since(t0).as_secs_f64();
+    println!("extruded {e:.3} mm; target off after {ran:.3} s of the move");
+    assert!(e < ran + 1.6, "extruded {e} mm, {ran} s before the stop");
+    assert!(e > ran - 1.0, "extruded {e} mm, {ran} s before the stop");
+    // Still consistent: a travel move runs (the run start checks every
+    // motor's device position against the host's).
+    lines(&m, &mut it, &["G1 X20 Y20 F6000"]);
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    end(m, sim);
+}
+
+struct Flag(Arc<AtomicBool>);
+
+impl ExtrusionGuard for Flag {
+    fn may_extrude(&self) -> Result<(), String> {
+        if self.0.load(Ordering::Relaxed) {
+            Ok(())
+        } else {
+            Err("test guard closed".into())
+        }
+    }
+}
+
+/// S1: the guard closing mid-print at speed: the toolhead decelerates to
+/// rest along the path (no fault, homing kept), the rest is dropped, the
+/// next queue call reports it once, and printing can go on.
+#[test]
+fn guard_closing_at_speed_decelerates_to_rest() {
+    let (m, sim) = up(15);
+    let open = Arc::new(AtomicBool::new(true));
+    m.set_extrusion_guard(Arc::new(Flag(open.clone())));
+    let mut it = Interpreter::default();
+    lines(
+        &m,
+        &mut it,
+        &["G28", "G1 Z1 F600", "M83", "G1 X50 Y50 F6000"],
+    );
+    let mut prog = String::new();
+    for i in 0..30 {
+        let x = if i % 2 == 0 { 150 } else { 50 };
+        prog.push_str(&format!("G1 X{x} Y{} E2 F6000\n", 50 + i * 2));
+    }
+    let clk = m.clock().clone();
+    let closed_at = Arc::new(std::sync::Mutex::new(None));
+    let h = {
+        let (open, closed_at, c) = (open.clone(), closed_at.clone(), clk.clone());
+        clk.spawn("closer", move || {
+            c.sleep(Duration::from_secs(3));
+            *closed_at.lock().unwrap() = Some(c.now());
+            open.store(false, Ordering::Relaxed);
+        })
+        .unwrap()
+    };
+    // The interpreter waits for the queue at the end of its input.
+    let r = it.run(&m, prog.as_bytes(), |_| {});
+    h.join().unwrap();
+    let t = closed_at.lock().unwrap().unwrap();
+    println!("{r:?} after {:?}", clk.elapsed(t));
+    let msg = r.unwrap_err().to_string();
+    assert!(msg.contains("extrusion stopped"), "{msg}");
+    // At rest well before the end of the queued path (about 30 s of it).
+    assert!(m.clock().elapsed(t) < Duration::from_secs(2));
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(m.homed(), [true; 3]);
+    let y = m.position().toolhead[1].unwrap();
+    assert!(y < 70.0, "y {y}");
+    let steps = sim.motor_steps();
+    m.clock().sleep(Duration::from_secs(1));
+    assert_eq!(steps, sim.motor_steps(), "still moving");
+    open.store(true, Ordering::Relaxed);
+    lines(&m, &mut it, &["G1 X100 Y100 E1 F6000"]);
+    m.wait_idle().unwrap();
+    assert_eq!(m.state(), State::Ready);
+    end(m, sim);
+}
+
+/// S2: abort during M109 faults the machine with every heater off.
+#[test]
+fn abort_during_m109_turns_heaters_off() {
+    let (m, sim) = up(16);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28"]);
+    let clk = m.clock().clone();
+    let h = {
+        let (m, c) = (m.clone(), clk.clone());
+        clk.spawn("aborter", move || {
+            c.sleep(Duration::from_secs(10));
+            m.abort();
+        })
+        .unwrap()
+    };
+    let r = it.run_line(&m, "M109 S200", 2);
+    h.join().unwrap();
+    println!("{r:?}");
+    assert!(r.unwrap_err().to_string().contains("aborted"));
+    assert!(matches!(m.state(), State::Faulted(ref s) if s.contains("aborted")));
+    assert!(targets(&m).iter().all(|&t| t == 0.0));
+    m.clock().sleep(Duration::from_millis(300));
+    stays_off(&m, &sim, 10);
+    end(m, sim);
+}
+
+/// S3: the device disarms a heater without a fault (a host disconnect as
+/// the device sees it, heater idle) after M104 was queued (and re-armed);
+/// when print time applies the target the host faults at the next
+/// reports instead of waiting for the "not heating" rule.
+#[test]
+fn heater_disarmed_under_a_queued_target_faults_at_once() {
+    let (m, sim) = up(17);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28", "G4 P3000", "M104 S200"]);
+    let dev = config()
+        .heaters
+        .iter()
+        .find(|h| h.name == "hotend")
+        .unwrap()
+        .output
+        .device;
+    sim.device(dev).host_disconnect();
+    let t = m.clock().now();
+    let reason = loop {
+        if let State::Faulted(r) = m.state() {
+            break r;
+        }
+        assert!(m.clock().elapsed(t) < Duration::from_secs(10), "no fault");
+        m.clock().sleep(Duration::from_millis(10));
+    };
+    let dt = m.clock().elapsed(t);
+    println!("fault after {dt:?}: {reason}");
+    assert!(reason.contains("disarmed"), "{reason}");
+    // The dwell (3 s) then at most two reports.
+    assert!(dt < Duration::from_millis(3700), "{dt:?}");
+    assert!(targets(&m).iter().all(|&t| t == 0.0));
+    end(m, sim);
+}
+
+/// S4: items queued before a fault never run after recover (here the
+/// window is still gathering when a periodic task faults the machine and
+/// recover follows at once).
+#[test]
+fn nothing_queued_before_a_fault_runs_after_recover() {
+    let mut o = MachineOptions::default();
+    o.queue.gather = Duration::from_secs(5);
+    let (m, sim) = up_with(18, o);
+    let mut it = Interpreter::default();
+    lines(&m, &mut it, &["G28"]);
+    let fail = Arc::new(AtomicBool::new(false));
+    let f = fail.clone();
+    m.add_periodic(
+        Duration::from_millis(10),
+        Box::new(move |_| {
+            if f.load(Ordering::Relaxed) {
+                Err("injected".into())
+            } else {
+                Ok(())
+            }
+        }),
+    );
+    let steps = sim.motor_steps();
+    m.queue_move([Some(15.0), None, None], None, 50.0).unwrap();
+    let fired = Arc::new(AtomicBool::new(false));
+    let fd = fired.clone();
+    m.queue_action(
+        Duration::ZERO,
+        Box::new(move |_| {
+            fd.store(true, Ordering::Relaxed);
+            Ok(())
+        }),
+    )
+    .unwrap();
+    fail.store(true, Ordering::Relaxed);
+    m.clock().sleep(Duration::from_millis(100));
+    assert!(matches!(m.state(), State::Faulted(_)));
+    fail.store(false, Ordering::Relaxed);
+    let st = m.recover().unwrap();
+    println!("recovered: {st}");
+    m.clock().sleep(Duration::from_secs(10));
+    assert!(!fired.load(Ordering::Relaxed), "a stale action fired");
+    assert_eq!(steps, sim.motor_steps(), "a stale move ran");
+    end(m, sim);
+}

@@ -97,6 +97,13 @@ pub(crate) struct HeaterRt {
     applied: f64,
     /// The device reports this heater armed (last report).
     pub armed: bool,
+    /// Reports still to skip for the disarm rule after a re-arm (a report
+    /// sent before the configuration may arrive after it).
+    rearm_grace: u8,
+    /// The highest target this heater was lowered from since it last
+    /// rose (the commit-time cold-extrusion rule: lowered from at least
+    /// `min-extrude-temp` to below it).
+    pub lowered_from: Option<f64>,
     last_tick: Option<Tick>,
     /// Seconds of device time since the first report.
     pub time: f64,
@@ -162,7 +169,14 @@ pub(crate) struct Thermal {
     pub alarm: Option<String>,
     /// Warnings found at bring-up (e.g. heating without a watchdog).
     pub notices: Vec<String>,
+    /// Liveness of the machine's supervising threads: no heater duty is
+    /// sent unless they are alive (`None`: nothing to watch).
+    pub health: Option<std::sync::Arc<crate::health::Health>>,
 }
+
+/// Reports skipped by the disarm rule after a re-arm (reports queued
+/// before the configuration reply still show the heater disarmed).
+const REARM_GRACE: u8 = 2;
 
 fn duty16(d: f64) -> u16 {
     (d.clamp(0.0, 1.0) * 65_535.0).round() as u16
@@ -304,6 +318,8 @@ impl Thermal {
                 hold: None,
                 prev_hold: None,
                 armed: true,
+                rearm_grace: 0,
+                lowered_from: None,
             });
         }
         let mut fans = Vec::new();
@@ -353,6 +369,7 @@ impl Thermal {
             rates: devs.iter().map(|d| d.info.caps.tick_rate_hz).collect(),
             alarm: None,
             notices,
+            health: None,
         })
     }
 
@@ -367,7 +384,14 @@ impl Thermal {
     where
         L::Error: std::fmt::Debug,
     {
-        let mut new_alarm = None;
+        // No duty without live supervising threads: a dead or stuck thread
+        // is an alarm (a machine fault) and every heater gets duty 0.
+        let mut new_alarm = if control {
+            self.health.as_ref().and_then(|h| h.check().err())
+        } else {
+            None
+        };
+        let control = control && new_alarm.is_none();
         for (dev, d) in devs.iter_mut().enumerate() {
             let reports = d.client.take_thermal();
             let rate = f64::from(self.rates.get(dev).copied().unwrap_or(1).max(1));
@@ -385,6 +409,22 @@ impl Thermal {
                     h.last_tick = Some(r.tick);
                     h.time += dt;
                     h.armed = h.cfg.output.index < 8 && r.armed & (1 << h.cfg.output.index) != 0;
+                    if h.rearm_grace > 0 {
+                        h.rearm_grace -= 1;
+                    } else if control
+                        && !h.armed
+                        && (h.target > 0.0 || h.manual.is_some_and(|m| m > 0.0))
+                    {
+                        // The device dropped the heater (host-loss expiry,
+                        // disconnect, a one-shot liveness fault) while the
+                        // host wants heat: fault now, not at "not heating".
+                        new_alarm.get_or_insert(format!(
+                            "heater `{}`: disarmed by the device while heating (target {:.1} °C)",
+                            h.cfg.name, h.target
+                        ));
+                        h.target = 0.0;
+                        h.manual = None;
+                    }
                     h.applied = f64::from(
                         r.duty
                             .get(usize::from(h.cfg.output.index))
@@ -523,7 +563,7 @@ impl Thermal {
     where
         L::Error: std::fmt::Debug,
     {
-        for h in &self.heaters {
+        for h in &mut self.heaters {
             let dev = h.cfg.output.device;
             devs[dev]
                 .client
@@ -532,6 +572,8 @@ impl Thermal {
                     device: names[dev].clone(),
                     source: e,
                 })?;
+            h.armed = true;
+            h.rearm_grace = REARM_GRACE;
         }
         Ok(())
     }
@@ -555,6 +597,7 @@ impl Thermal {
             .client
             .configure_heater(&h.device_cfg)?;
         h.armed = true;
+        h.rearm_grace = REARM_GRACE;
         Ok(())
     }
 
@@ -629,6 +672,28 @@ impl Thermal {
         }
     }
 
+    /// The cold-extrusion guard at commit time: [`Thermal::may_extrude`],
+    /// and a target lowered from at least `min-extrude-temp` to below it
+    /// (M104 S0 included) stops queued extrusion once print time reaches
+    /// it, before the reading falls (a heater never heated may sit at a
+    /// low `min-extrude-temp` with target 0).
+    pub fn may_keep_extruding(&self, x: &kiseki_config::ExtruderConfig) -> Result<(), String> {
+        self.may_extrude(x)?;
+        let name = x.heater.as_deref().unwrap_or_default();
+        match self.heaters.iter().find(|h| h.cfg.name == name) {
+            Some(h)
+                if h.target < x.min_extrude_temp
+                    && h.lowered_from.is_some_and(|f| f >= x.min_extrude_temp) =>
+            {
+                Err(format!(
+                    "heater `{name}` target {:.1} °C is below `min-extrude-temp` {:.0} °C",
+                    h.target, x.min_extrude_temp
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Heater by name.
     pub fn heater(&self, name: &str) -> Result<usize, MachineError> {
         self.heaters
@@ -672,6 +737,13 @@ impl Thermal {
             if h.target == 0.0 {
                 h.controller.reset();
             }
+            h.lowered_from = if t < h.target {
+                Some(h.lowered_from.map_or(h.target, |f| f.max(h.target)))
+            } else if h.lowered_from.is_some_and(|f| t >= f) {
+                None
+            } else {
+                h.lowered_from
+            };
             h.target = t;
             h.monitor.target_changed();
             h.target_changed();

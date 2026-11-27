@@ -1275,6 +1275,11 @@ pass.
   the init hang (the firmware drives them inactive before init). Any gate
   high during reset: the board has no pull-down; do not leave a heater
   connected to it unattended (record it in the board file).
+- **Also measure:** the time from reset release to the gates being driven
+  (scope: NRST and a `SAFE_LEVELS` pin with a pull-up for the test, or a
+  spare GPIO toggled by `safe_outputs_early`). Estimate: ~2.6 ms at the
+  16 MHz reset clock (cortex-m-rt copies `.data` and zeroes `.bss` before
+  `main`); record the measured value in `docs/thermal.md`.
 
 
 ## Continuous motion (62-65)

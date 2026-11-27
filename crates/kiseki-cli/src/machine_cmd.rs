@@ -273,11 +273,10 @@ pub fn main(args: &[String]) -> Res {
     }
     mopts.queue.stop_at_corners = o.stop_at_corners;
     mopts.queue.merge_tolerance = o.merge_tolerance;
+    // The cold-extrusion guard is the library's: the extruder's heater
+    // (simulated too) must be hot; only a config without an extruder
+    // heater on the simulator, or `allow-cold-extrusion #true`, bypasses.
     let m = std::sync::Arc::new(Machine::start(cfg, links, mopts)?);
-    if simulated {
-        // No hotend on the simulator (also with --pty).
-        m.set_extrusion_guard(std::sync::Arc::new(kiseki_machine::AllowExtrusion));
-    }
     if mopts.hub.rt_priority.is_some() {
         let refused: Vec<String> = m
             .rt_status()

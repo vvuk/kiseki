@@ -19,6 +19,7 @@
 
 pub mod devices;
 mod error;
+mod health;
 mod homing;
 pub mod kinematics;
 pub mod lookahead;

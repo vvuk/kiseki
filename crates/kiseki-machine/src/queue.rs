@@ -73,6 +73,10 @@ pub mod model {
 /// device (see [`PeriodicTask`] for the rule).
 pub type PrintAction = Box<dyn FnOnce(&mut ActionContext<'_>) -> Result<(), String> + Send>;
 
+/// The host-side no-progress watchdog's limit ([`Inner::watchdog`]).
+/// PROPOSED.
+pub const STALL_LIMIT: Duration = Duration::from_secs(10);
+
 /// What a [`PrintAction`] gets.
 pub struct ActionContext<'a> {
     /// The instant print time reaches the action's point (the end of the
@@ -134,7 +138,7 @@ pub(crate) fn run_tasks(
                 devices: devs,
                 thermal: None,
             };
-            (t.f)(&mut ctx)?;
+            crate::health::catch(|| (t.f)(&mut ctx)).map_err(|p| format!("task {p}"))??;
         }
     }
     Ok(())
@@ -345,9 +349,22 @@ pub(crate) struct QueueState {
     /// Bumped on every fault that dropped queued motion.
     pub fault_gen: u64,
     pub fault: Option<String>,
+    /// The motion thread stopped the queue without a fault (cold-extrusion
+    /// stop, [`Inner::cold_stop`]): reported once, to the next or the
+    /// waiting queue call.
+    pub stopped: Option<String>,
 }
 
 impl QueueState {
+    /// The error for a caller that saw the fault generation change: a queue
+    /// stop (taken: reported once) or the fault.
+    pub(crate) fn gen_error(&mut self) -> crate::MachineError {
+        match self.stopped.take() {
+            Some(m) => crate::MachineError::Thermal(m),
+            None => crate::MachineError::Faulted(self.fault.clone().unwrap_or_default()),
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             pending: VecDeque::new(),
@@ -360,6 +377,7 @@ impl QueueState {
             idle: true,
             fault_gen: 0,
             fault: None,
+            stopped: None,
         }
     }
 }
@@ -367,6 +385,8 @@ impl QueueState {
 pub(crate) type Queue = Arc<Monitor<QueueState>>;
 
 struct WinItem {
+    /// Part of a cold-extrusion stop: committed without the guard.
+    exempt: bool,
     spec: MoveSpec,
     after: Vec<(Duration, PrintAction)>,
 }
@@ -526,6 +546,10 @@ pub(crate) struct Engine {
     idle_until: Option<Instant>,
     stalled: bool,
     last_step: Option<Instant>,
+    /// No-progress watchdog: since when work is queued but nothing runs.
+    stuck_since: Option<Instant>,
+    /// A cold-extrusion stop found while committing (reason).
+    cold: Option<String>,
     pub stats: MotionStats,
 }
 
@@ -581,6 +605,12 @@ impl Inner {
         let r = self.step(&mut eng, q);
         self.engine = eng;
         match r {
+            // With motion queued, pass at least every second (the
+            // no-progress watchdog runs in the pass).
+            Ok(w) if self.engine.active() => {
+                let cap = self.clock().now() + Duration::from_secs(1);
+                Some(w.map_or(cap, |w| w.min(cap)))
+            }
             Ok(w) => w,
             Err(l) => {
                 let reason = l.reason.clone();
@@ -599,10 +629,13 @@ impl Inner {
         self.engine.plan.clear();
         self.engine.run = None;
         self.engine.idle_until = None;
+        self.engine.stuck_since = None;
+        self.engine.cold = None;
         self.engine.stats.last_fault = Some(reason.to_string());
         let mut s = q.lock();
         let had = had || !s.pending.is_empty();
         s.pending.clear();
+        s.stopped = None;
         s.tail = None;
         s.last = None;
         s.idle = true;
@@ -611,6 +644,138 @@ impl Inner {
             s.fault_gen += 1;
             s.fault = Some(reason.to_string());
         }
+        drop(s);
+        q.notify_all();
+    }
+
+    /// Host-side no-progress watchdog (`docs/host-architecture.md`,
+    /// "Print-time queue"): motion is in the window but no run streams it
+    /// (and no dwell waits), or a run's print time is far past its
+    /// committed end, for [`STALL_LIMIT`]: a fault. Legitimate waits are
+    /// not work in the window: M109/M190 wait on the command thread with
+    /// the queue idle, an idle G4 is `idle_until`, a G4 inside a run is
+    /// committed motion.
+    fn watchdog(&self, eng: &mut Engine, now: Instant) -> Result<(), Lost> {
+        let waiting = eng.run.is_none() && !eng.window.is_empty() && eng.idle_until.is_none();
+        let overdue = eng.run.as_ref().is_some_and(|r| {
+            r.started && pt(r.epoch, now) > r.committed_end + STALL_LIMIT.as_secs_f64()
+        });
+        if !(waiting || overdue) {
+            eng.stuck_since = None;
+            return Ok(());
+        }
+        let since = *eng.stuck_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= STALL_LIMIT {
+            return Err(Lost {
+                device: None,
+                reason: format!(
+                    "no motion progress for {} s with motion queued (host watchdog)",
+                    STALL_LIMIT.as_secs()
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// The cold-extrusion guard at commit time (`docs/thermal.md`,
+    /// "Cold extrusion"): a move that feeds filament (E increases) needs
+    /// the extruder's heater at or above `min-extrude-temp`, reading and
+    /// target. Retractions and moves without E pass (the queue-time guard
+    /// checked them).
+    pub(crate) fn commit_guard(&self, m: &MoveSpec) -> Result<(), String> {
+        if m.kind != Kind::Move || m.end[3] - m.start[3] <= 1e-12 {
+            return Ok(());
+        }
+        let Some(x) = self.cfg.extruder.as_ref() else {
+            return Ok(());
+        };
+        if x.allow_cold {
+            Ok(())
+        } else if let Some(g) = &self.guard {
+            g.may_extrude()
+        } else {
+            self.thermal.may_keep_extruding(x)
+        }
+    }
+
+    /// Replace the window by the shortest stop along it: from the committed
+    /// exit speed, decelerate at each move's acceleration; the move where
+    /// the speed reaches 0 is cut there (its actions dropped), everything
+    /// after it dropped. The kept moves are committed without the guard
+    /// (they feed at most the stopping distance's filament).
+    fn stop_window(&mut self, eng: &mut Engine) {
+        let v0 = eng.run.as_ref().map_or(0.0, |r| r.committed_exit);
+        let mut v2 = v0 * v0;
+        let mut kept = VecDeque::new();
+        while v2 > 1e-12 {
+            let Some(mut w) = eng.window.pop_front() else {
+                break;
+            };
+            if !matches!(w.spec.kind, Kind::Move) {
+                // The plan is at rest before a dwell.
+                break;
+            }
+            w.exempt = true;
+            let cap = 2.0 * w.spec.accel * w.spec.length;
+            if v2 >= cap {
+                v2 -= cap;
+                kept.push_back(w);
+                continue;
+            }
+            let l = (v2 / (2.0 * w.spec.accel) * 1.0001 + 1e-6).min(w.spec.length);
+            if l < w.spec.length {
+                if let Some(mut t) = MoveSpec::line(w.spec.start, w.spec.pose_at(l), 1.0, 1.0) {
+                    t.v_max = w.spec.v_max;
+                    t.accel = w.spec.accel;
+                    t.v_junction = w.spec.v_junction;
+                    w.spec = t;
+                    w.after.clear();
+                    kept.push_back(w);
+                }
+            } else {
+                kept.push_back(w);
+            }
+            break;
+        }
+        if kept.is_empty() {
+            // At rest already: end the run's streams with a zero dwell.
+            let pose = eng
+                .run
+                .as_ref()
+                .and_then(|r| r.last_spec)
+                .map_or_else(|| self.pose(), |m| m.end);
+            kept.push_back(WinItem {
+                exempt: true,
+                spec: MoveSpec::dwell(pose, 0.0),
+                after: Vec::new(),
+            });
+        }
+        eng.window = kept;
+        eng.plan.clear();
+        eng.dirty = true;
+    }
+
+    /// The queue part of a cold-extrusion stop: drop what is pending, keep
+    /// the machine Ready and homed, and report `reason` once to the
+    /// command thread (its waiting or next queue call).
+    fn cold_stop(&mut self, q: &Queue, eng: &Engine, reason: &str) {
+        let msg = format!(
+            "extrusion stopped: {reason}; the toolhead was brought to rest and the rest of the \
+             queue was dropped"
+        );
+        eprintln!("machine: {msg}");
+        let end = eng
+            .window
+            .back()
+            .map(|w| w.spec)
+            .or_else(|| eng.run.as_ref().and_then(|r| r.last_spec));
+        let mut s = q.lock();
+        s.pending.clear();
+        s.tail = end.map(|m| m.end);
+        s.last = end;
+        s.stopped = Some(msg.clone());
+        s.fault = Some(msg);
+        s.fault_gen += 1;
         drop(s);
         q.notify_all();
     }
@@ -674,6 +839,7 @@ impl Inner {
                             continue;
                         }
                         eng.window.push_back(WinItem {
+                            exempt: false,
                             spec,
                             after: Vec::new(),
                         });
@@ -705,6 +871,19 @@ impl Inner {
         if eng.dirty {
             self.replan(eng);
         }
+        self.watchdog(eng, now)?;
+        if eng.run.is_none()
+            && let Some(w) = eng.window.front()
+            && !w.exempt
+            && let Err(r) = self.commit_guard(&w.spec)
+        {
+            // Nothing streams yet: drop the queue before starting.
+            eng.window.clear();
+            eng.plan.clear();
+            self.cold_stop(q, eng, &r);
+            self.set_idle(q, eng);
+            return Ok(None);
+        }
         if eng.run.is_none() {
             if eng.window.is_empty() {
                 self.set_idle(q, eng);
@@ -721,6 +900,9 @@ impl Inner {
             self.start_run(eng)?;
         }
         self.commit(eng)?;
+        if let Some(r) = eng.cold.take() {
+            self.cold_stop(q, eng, &r);
+        }
         self.close_due(eng)?;
         self.send_all(eng)?;
         self.measure_buffer(eng);
@@ -823,7 +1005,8 @@ impl Inner {
             thermal: Some(&mut self.thermal),
         };
         stats.actions += 1;
-        f(&mut ctx).map_err(|e| Lost {
+        let r = crate::health::catch(|| f(&mut ctx)).unwrap_or_else(Err);
+        r.map_err(|e| Lost {
             device: None,
             reason: format!("print-time action: {e}"),
         })
@@ -1082,7 +1265,17 @@ impl Inner {
             if run.committed_end >= npt + horizon && started_ok {
                 break;
             }
-            let _ = front;
+            let (spec, exempt) = (front.spec, front.exempt);
+            if !exempt
+                && run.last_spec.is_some()
+                && let Err(r) = self.commit_guard(&spec)
+            {
+                // Bring the toolhead to rest along the queued path, then
+                // stop (the queue part follows in `step`).
+                self.stop_window(eng);
+                eng.cold = Some(r);
+                continue;
+            }
             if eng.dirty {
                 self.replan(eng);
             }
@@ -1629,7 +1822,15 @@ fn enq_len(body: &EnqueueSegment) -> usize {
 }
 
 /// The motion thread: run [`Inner::engine_step`] whenever kicked or due.
-pub(crate) fn engine_loop(inner: &kiseki_time::Lock<Inner>, q: &Queue, rt: Option<u8>) {
+pub(crate) fn engine_loop(
+    inner: &kiseki_time::Lock<Inner>,
+    q: &Queue,
+    rt: Option<u8>,
+    health: &crate::health::Health,
+) {
+    // Any end of this thread (a panic outside the catch below included)
+    // stops heater duty (`Health::check`).
+    let _exit = crate::health::ExitFlag(&health.motion_dead);
     // The same real-time request as the relay threads (real machines only).
     if let Some(p) = rt
         && let Err(e) = kiseki_host::relay::request_realtime(p)
@@ -1652,7 +1853,19 @@ pub(crate) fn engine_loop(inner: &kiseki_time::Lock<Inner>, q: &Queue, rt: Optio
             break;
         }
         let mut g = inner.lock();
-        wake = g.engine_step(q);
+        wake = match crate::health::catch(|| g.engine_step(q)) {
+            Ok(w) => w,
+            Err(p) => {
+                // A bug in planning, streaming or an action: fault (heaters
+                // off first, every device halted), drop the queue (waiters
+                // get the error).
+                let reason = format!("motion thread {p}");
+                g.engine = Engine::default();
+                g.fault(reason.clone());
+                g.drop_queue(q, &reason);
+                None
+            }
+        };
     }
 }
 
