@@ -80,3 +80,7 @@ required-features = ["sim"]
 [[test]]
 name = "realtime"
 required-features = ["sim"]
+
+[[test]]
+name = "identity"
+required-features = ["sim"]

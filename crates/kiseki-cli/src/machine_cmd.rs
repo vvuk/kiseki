@@ -34,7 +34,7 @@
 use kiseki_config::{Axis, LoadOptions, PrinterConfig, Transport};
 use kiseki_gcode::{Interpreter, format_position};
 use kiseki_machine::sim::{SimOptions, SimPrinter};
-use kiseki_machine::{Machine, MachineOptions, State, open_links};
+use kiseki_machine::{Machine, MachineOptions, State};
 use std::io::{BufRead, Write};
 
 type Res = Result<(), Box<dyn std::error::Error>>;
@@ -54,6 +54,7 @@ struct Opts {
     realtime: bool,
     seed: u64,
     no_rt: bool,
+    force_can_reset: bool,
     rest: Vec<String>,
 }
 
@@ -68,6 +69,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         realtime: false,
         seed: 1,
         no_rt: false,
+        force_can_reset: false,
         rest: Vec::new(),
     };
     let mut it = args.iter();
@@ -79,6 +81,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             "--sim" => o.sim = true,
             "--pty" => o.pty = true,
             "--realtime" => o.realtime = true,
+            "--force-can-reset" => o.force_can_reset = true,
             "--seed" => {
                 o.seed = val("--seed")?
                     .parse()
@@ -183,7 +186,17 @@ pub fn main(args: &[String]) -> Res {
         }
         (Some(s), l)
     } else {
-        (None, open_links(&cfg)?)
+        let (l, notes) = kiseki_machine::open_links_with(
+            &cfg,
+            &kiseki_machine::OpenOptions {
+                force_can_reset: o.force_can_reset,
+                ..Default::default()
+            },
+        )?;
+        for n in notes {
+            eprintln!("note: {n}");
+        }
+        (None, l)
     };
     // SIGINT / SIGTERM: stop whatever runs (an operation, homing included,
     // returns promptly and every device is halted), release every motor

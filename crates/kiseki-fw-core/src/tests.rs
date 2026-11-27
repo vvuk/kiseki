@@ -35,6 +35,7 @@ impl StepOutput for Mock {
         self.steps[usize::from(motor)] += i64::from(steps);
     }
 }
+impl DeviceIdentity for Mock {}
 impl Sensors for Mock {
     fn sensor_count(&self) -> u8 {
         1
@@ -195,8 +196,15 @@ fn identify_and_clock() {
     let mut o = Out::default();
     d.hal_mut().now = 1234;
     req(&mut d, &mut o, Identify::REQ_ID, &());
+    req(&mut d, &mut o, Describe::REQ_ID, &());
     req(&mut d, &mut o, GetClock::REQ_ID, &());
-    let info: Vec<DeviceInfo> = o.take(Identify::RESP_ID);
+    let id: Vec<kiseki_proto::Identity> = o.take(Identify::RESP_ID);
+    assert_eq!(id[0].schema_hash, SCHEMA_HASH);
+    assert_eq!(id[0].protocol_version, PROTOCOL_VERSION);
+    // The mock has no UID: the default id.
+    assert_eq!(id[0].device_id.as_str(), "unset");
+    assert_eq!(id[0].firmware.as_str(), env!("CARGO_PKG_VERSION"));
+    let info: Vec<DeviceInfo> = o.take(Describe::RESP_ID);
     assert_eq!(info[0].schema_hash, SCHEMA_HASH);
     assert_eq!(info[0].caps.queue_depth, 4);
     assert_eq!(info[0].caps.motors, 2);
@@ -581,8 +589,8 @@ fn identify_reports_link_limit() {
         },
     );
     let mut o = Out::default();
-    req(&mut d, &mut o, Identify::REQ_ID, &());
-    let info: Vec<DeviceInfo> = o.take(Identify::RESP_ID);
+    req(&mut d, &mut o, Describe::REQ_ID, &());
+    let info: Vec<DeviceInfo> = o.take(Describe::RESP_ID);
     assert_eq!(info[0].caps.max_message, 1024);
 }
 
@@ -851,4 +859,25 @@ fn host_active_follows_traffic() {
     let mut o = Out::default();
     req(&mut d, &mut o, GetClock::REQ_ID, &());
     assert!(d.host_active());
+}
+
+#[test]
+fn identity_defaults_derive_from_the_unique_id() {
+    struct U;
+    impl DeviceIdentity for U {
+        fn unique_id(&self) -> &[u8] {
+            &[0u8; 12]
+        }
+    }
+    assert_eq!(U.device_id().as_str(), "q0eysk1s87ex");
+    struct O;
+    impl DeviceIdentity for O {
+        fn unique_id(&self) -> &[u8] {
+            &[1]
+        }
+        fn device_id(&self) -> DeviceId {
+            DeviceId::new("toolhead").unwrap()
+        }
+    }
+    assert_eq!(O.device_id().as_str(), "toolhead");
 }

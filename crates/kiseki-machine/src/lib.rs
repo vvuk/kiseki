@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod devices;
 mod error;
 mod homing;
 pub mod kinematics;
@@ -29,5 +30,6 @@ pub use error::MachineError;
 pub use homing::{Approach, HomingReport};
 pub use machine::{
     ClearedFault, DeviceStatus, EndstopStatus, Machine, MachineLink, MachineOptions, MotorPosition,
-    MoveReport, Position, State, Status, can_ids, open_links,
+    MoveReport, OpenOptions, Position, State, Status, can_ids, open_links, open_links_report,
+    open_links_with,
 };

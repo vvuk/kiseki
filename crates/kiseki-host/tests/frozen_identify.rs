@@ -1,0 +1,148 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Golden bytes of the frozen surface (docs/protocol.md, "Identify: the
+//! stable part"): what any Kiseki host and firmware, of any version, must
+//! produce and accept to identify each other. If one of these changes,
+//! old firmware can no longer be told to reflash: do not change them.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use kiseki_link::can::Fragmenter;
+use kiseki_proto::*;
+
+fn identity() -> Identity {
+    Identity {
+        protocol_version: 12,
+        schema_hash: 0x0102_0304_0506_0708,
+        board_hash: 0,
+        device_id: DeviceId::new("q0eysk1s87ex").unwrap(),
+        firmware: FirmwareVersion::new("0.1.0").unwrap(),
+    }
+}
+
+/// Header byte 0: postcard-rpc `VarHeader` discriminant with a 1-byte key
+/// and a 1-byte sequence number.
+const HDR_KEY1_SEQ1: u8 = 0x00;
+
+#[test]
+fn identify_request_datagram() {
+    let mut b = [0u8; 8];
+    let n = encode(&mut b, Identify::REQ_ID, 0x2a, &()).unwrap();
+    assert_eq!(&b[..n], &[HDR_KEY1_SEQ1, 0x01, 0x2a]);
+    // Wider sequence numbers parse too (a device echoes the width).
+    let h = Header {
+        key: Identify::REQ_ID,
+        seq_no: VarSeq::Seq2(0x1234),
+    };
+    let n = h.write_to_slice(&mut b).unwrap();
+    assert_eq!(&b[..n], &[0x10, 0x01, 0x34, 0x12]);
+    let h = Header {
+        key: Identify::REQ_ID,
+        seq_no: VarSeq::Seq4(0x1234_5678),
+    };
+    let n = h.write_to_slice(&mut b).unwrap();
+    assert_eq!(&b[..n], &[0x20, 0x01, 0x78, 0x56, 0x34, 0x12]);
+}
+
+fn reply() -> Vec<u8> {
+    let mut b = [0u8; 64];
+    let n = encode(&mut b, Identify::RESP_ID, 0x2a, &identity()).unwrap();
+    b[..n].to_vec()
+}
+
+const REPLY: &[u8] = &[
+    0x00, 0x01, 0x2a, // header: key 0x01, seq 0x2a
+    0x0c, // protocol_version 12
+    0x88, 0x8e, 0x98, 0xa8, 0xc0, 0xe0, 0x80, 0x81, 0x01, // schema_hash varint
+    0x00, // board_hash 0
+    0x0c, b'q', b'0', b'e', b'y', b's', b'k', b'1', b's', b'8', b'7', b'e', b'x', // device id
+    0x05, b'0', b'.', b'1', b'.', b'0', // firmware
+];
+
+#[test]
+fn identify_reply_datagram() {
+    assert_eq!(reply(), REPLY);
+    let (h, body) = split(REPLY).unwrap();
+    assert_eq!(h.key, Identify::RESP_ID);
+    assert_eq!(identity::decode_identity(body).unwrap(), identity());
+}
+
+#[test]
+fn identify_reply_cobs_frame() {
+    let mut out = [0u8; 80];
+    let n = kiseki_link::cobs::encode(REPLY, &mut out).unwrap();
+    let crc = kiseki_link::cobs::crc16(REPLY);
+    // 0x00 delimiter, COBS(msg ++ crc_le), 0x00 delimiter.
+    let mut want = vec![0x00];
+    let mut body = REPLY.to_vec();
+    body.extend(crc.to_le_bytes());
+    // COBS by hand: each zero becomes the distance to the next zero.
+    let mut block = Vec::new();
+    for &x in &body {
+        if x == 0 {
+            want.push(block.len() as u8 + 1);
+            want.append(&mut block);
+        } else {
+            block.push(x);
+        }
+    }
+    want.push(block.len() as u8 + 1);
+    want.append(&mut block);
+    want.push(0x00);
+    assert_eq!(&out[..n], &want[..]);
+    assert_eq!(crc, 0xf38a, "CRC-16/CCITT-FALSE of the golden reply");
+}
+
+#[test]
+fn identify_reply_can_fragments() {
+    let mut f = Fragmenter::new(0x101);
+    let frames: Vec<Vec<u8>> = f
+        .frames(REPLY)
+        .unwrap()
+        .map(|fr| fr.bytes().to_vec())
+        .collect();
+    let n = REPLY.len() as u8;
+    let mut want = vec![[&[0x80, 0x00, n][..], &REPLY[..5]].concat()];
+    for (ctr, (i, c)) in (1u8..).zip(REPLY[5..].chunks(7).enumerate()) {
+        let last = 5 + 7 * (i + 1) >= REPLY.len();
+        want.push([&[ctr | if last { 0x40 } else { 0 }][..], c].concat());
+    }
+    assert_eq!(frames, want);
+    assert_eq!(frames.len(), 5);
+    assert_eq!(frames[0], [0x80, 0x00, 33, 0x00, 0x01, 0x2a, 0x0c, 0x88]);
+}
+
+/// A device answers an identify whatever the sequence-number width the
+/// request used, echoing it.
+#[test]
+fn device_echoes_the_sequence_width() {
+    use kiseki_link::BlockingLink;
+    let clock = kiseki_time::World::new(1);
+    let (mut h, d) = kiseki_link::vlink::link_pair(&clock, 255, 1);
+    let sim = kiseki_sim::spawn_virtual(d, kiseki_sim::SimConfig::default());
+    for seq in [
+        VarSeq::Seq1(7),
+        VarSeq::Seq2(0x1234),
+        VarSeq::Seq4(0x1234_5678),
+    ] {
+        let mut b = [0u8; 16];
+        let n = Header {
+            key: Identify::REQ_ID,
+            seq_no: seq,
+        }
+        .write_to_slice(&mut b)
+        .unwrap();
+        kiseki_link::Link::send(&mut h, &b[..n]).unwrap();
+        let mut r = [0u8; 255];
+        let n = h
+            .recv_timeout(&mut r, std::time::Duration::from_secs(1))
+            .unwrap()
+            .unwrap();
+        let (hdr, body) = split(&r[..n]).unwrap();
+        assert_eq!((hdr.key, hdr.seq_no), (Identify::RESP_ID, seq));
+        assert!(identity::decode_identity(body).is_ok());
+    }
+    drop(h);
+    let _ = sim.stop();
+}

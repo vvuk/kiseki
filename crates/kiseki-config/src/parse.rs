@@ -336,22 +336,31 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
         }
         match cn {
             "link" => {
-                shape(ctx, c, 1, &["path", "interface", "node-id", "sim"], false);
+                shape(
+                    ctx,
+                    c,
+                    1,
+                    &["path", "interface", "id", "node-id", "sim"],
+                    false,
+                );
                 let lname = str_arg(ctx, c, 0, "the board link name (\"usb\", \"can\", ...)");
                 let path = opt_str(ctx, c, "path");
                 let iface = opt_str(ctx, c, "interface");
-                let node_id = match prop(c, "node-id") {
-                    None => Some(None),
-                    Some(e) => v_int::<u8>(ctx, e).map(Some),
-                };
+                let id = opt_str(ctx, c, "id");
+                if let Some(e) = prop(c, "node-id") {
+                    ctx.err(
+                        e.span().offset(),
+                        "`node-id=` is not used: a CAN device is named by its device id, `id=\"...\"` (node ids are assigned at every host start; `kiseki-cli devices --can <interface>` lists the ids)",
+                    );
+                }
                 let sim = opt_bool(ctx, c, "sim");
-                match (lname, path, iface, node_id, sim) {
-                    (Some(lname), Some(path), Some(interface), Some(node_id), Some(sim)) => {
+                match (lname, path, iface, id, sim) {
+                    (Some(lname), Some(path), Some(interface), Some(id), Some(sim)) => {
                         d.link = Some(RawLink {
                             name: lname,
                             path,
                             interface,
-                            node_id,
+                            id,
                             sim,
                             origin: ctx.origin(c.span().offset()),
                         });

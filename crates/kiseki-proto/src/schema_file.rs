@@ -95,6 +95,7 @@ impl SchemaFile {
                 ep::<BootloaderEnterEp>(),
                 ep::<SystemInfoEp>(),
                 ep::<InputConfigEp>(),
+                ep::<Describe>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),

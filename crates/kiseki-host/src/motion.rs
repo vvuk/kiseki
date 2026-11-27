@@ -756,7 +756,16 @@ mod tests {
                 },
             };
             let mut buf = [0u8; 255];
-            let n = encode(&mut buf, Identify::RESP_ID, 1, &info).unwrap();
+            let id = Identity {
+                protocol_version: PROTOCOL_VERSION,
+                schema_hash: SCHEMA_HASH,
+                board_hash: 0,
+                device_id: DeviceId::new("t").unwrap(),
+                firmware: FirmwareVersion::default(),
+            };
+            let n = encode(&mut buf, Identify::RESP_ID, 1, &id).unwrap();
+            kiseki_link::Link::send(&mut dev, &buf[..n]).unwrap();
+            let n = encode(&mut buf, Describe::RESP_ID, 2, &info).unwrap();
             kiseki_link::Link::send(&mut dev, &buf[..n]).unwrap();
             // The reply is pre-loaded, so skip the drain that would discard it.
             match c.identify_no_drain() {

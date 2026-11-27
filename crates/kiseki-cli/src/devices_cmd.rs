@@ -1,0 +1,272 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `kiseki-cli devices`: list Kiseki devices and their ids — the tool to
+//! find the `id=` for a printer config.
+//!
+//! ```text
+//! kiseki-cli devices [--by-id-dir DIR] [--usb-details]
+//!                    [--can IFNAME]... [--reset [--force]] [--sim-bus N]
+//! ```
+//! * USB: every `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`,
+//!   listed by name (the id is in the name; no port is opened). With
+//!   `--usb-details` each port is opened and asked for its stable identity
+//!   (board hash, firmware, compatibility); a port a running host holds
+//!   then fails to open or is disturbed, so only use it with no host
+//!   running.
+//! * `--can IFNAME` (socketcan feature): **passive** scan: every device's
+//!   id, board hash, firmware compatibility and current node id (or
+//!   `-`), read by discovery key; nothing on the bus changes, a running
+//!   host is not disturbed. `--reset` first resets every node id (refused
+//!   if another host's traffic is seen, unless `--force`).
+//! * `--sim-bus N`: the same on an in-memory bus in virtual time with N
+//!   simulated devices, the first half of them assigned by an earlier
+//!   (simulated) host.
+
+use kiseki_host::can_discovery::{BusScan, DiscoveryOptions, bring_up, passive_scan, reset};
+use kiseki_proto::{Identity, PROTOCOL_VERSION, SCHEMA_HASH};
+use std::fmt::Write as _;
+use std::path::Path;
+use std::time::Duration;
+
+type Res = Result<(), Box<dyn std::error::Error>>;
+
+/// One line about an identity: id, board hash, firmware, compatibility.
+pub fn describe(id: &Identity) -> String {
+    let compat = if id.schema_hash == SCHEMA_HASH && id.protocol_version == PROTOCOL_VERSION {
+        "compatible".to_string()
+    } else {
+        format!(
+            "INCOMPATIBLE (protocol {}, schema {:016x}; host protocol {PROTOCOL_VERSION}, schema {SCHEMA_HASH:016x}): reflash",
+            id.protocol_version, id.schema_hash
+        )
+    };
+    format!(
+        "id {}  board hash {:016x}  firmware {}  {compat}",
+        id.device_id,
+        id.board_hash,
+        if id.firmware.as_str().is_empty() {
+            "?"
+        } else {
+            id.firmware.as_str()
+        }
+    )
+}
+
+/// The report for one bus scan.
+pub fn bus_report(label: &str, s: &BusScan) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "{label}: {} device(s)", s.devices.len());
+    for d in &s.devices {
+        let line = match &d.identity {
+            Ok(i) => describe(i),
+            Err(e) => format!("no identity: {e}"),
+        };
+        let node = d.node.map_or("-".to_string(), |n| n.to_string());
+        let _ = writeln!(out, "  key {:012x}  node {node:>2}  {line}", d.key);
+    }
+    for k in &s.collisions {
+        let _ = writeln!(
+            out,
+            "  key {k:012x}  SEVERAL DEVICES share this key (identical UIDs?): not usable"
+        );
+    }
+    for w in &s.warnings {
+        let _ = writeln!(out, "  warning: {w}");
+    }
+    out
+}
+
+fn usb(dir: &Path, details: bool) -> String {
+    let mut out = String::new();
+    let all = match kiseki_machine::devices::try_list_usb_in(dir) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = writeln!(out, "USB ({}): {e}", dir.display());
+            return out;
+        }
+    };
+    let _ = writeln!(out, "USB ({}): {} device(s)", dir.display(), all.len());
+    for (id, path) in all {
+        if !details {
+            let _ = writeln!(out, "  id {id}  {}", path.display());
+            continue;
+        }
+        let line = match kiseki_link::serial::SerialLink::open(&path.to_string_lossy()) {
+            Err(e) => format!("id {id}  cannot open: {e}"),
+            Ok(l) => {
+                let mut c = kiseki_host::Client::new(l);
+                c.timeout = Duration::from_millis(500);
+                match c.identify_stable() {
+                    Ok(i) if i.device_id.as_str() != id => {
+                        format!("{}  (USB serial says `{id}`)", describe(&i))
+                    }
+                    Ok(i) => describe(&i),
+                    Err(e) => format!("id {id}  no answer: {e}"),
+                }
+            }
+        };
+        let _ = writeln!(out, "  {line}  {}", path.display());
+    }
+    out
+}
+
+/// A virtual-time bus with `n` simulated devices (ids `sim-1`..); the
+/// first half assigned by an earlier simulated host. Passive scan, after
+/// a reset with `do_reset`.
+pub fn sim_bus(n: usize, do_reset: bool) -> Result<String, Box<dyn std::error::Error>> {
+    use kiseki_link::membus::MemCanBus;
+    let clock = kiseki_time::World::new(1);
+    let bus = MemCanBus::new(&clock, 1);
+    bus.set_latency(Duration::from_micros(200), Duration::from_micros(100));
+    let spawn = |i: usize| {
+        kiseki_sim::spawn_can_virtual(
+            bus.endpoint(),
+            &clock,
+            kiseki_sim::SimConfig {
+                device_id: kiseki_proto::DeviceId::new(&format!("sim-{i}")).unwrap_or_default(),
+                unique_id: format!("cli-sim-{i}").into_bytes(),
+                link: kiseki_proto::LinkKind::Can,
+                ..kiseki_sim::SimConfig::default()
+            },
+        )
+    };
+    let opts = DiscoveryOptions::default();
+    let half = n.div_ceil(2);
+    let mut sims: Vec<kiseki_sim::SimHandle> = (1..=half).map(spawn).collect();
+    let earlier = bring_up(&mut bus.endpoint(), &clock, &opts, false, |node| {
+        let (tx, rx) = kiseki_link::can_discovery::node_ids(node);
+        Ok(kiseki_link::canlink::CanLink::with_clock(
+            bus.endpoint(),
+            tx,
+            rx,
+            clock.clone(),
+        ))
+    })?;
+    drop(earlier);
+    sims.extend((half + 1..=n).map(spawn));
+    let mut out = String::new();
+    if do_reset {
+        for w in reset(&mut bus.endpoint(), &clock, &opts, false)? {
+            let _ = writeln!(out, "note: {w}");
+        }
+        let _ = writeln!(out, "node ids reset");
+    }
+    let t0 = clock.now();
+    let s = passive_scan(&mut bus.endpoint(), &clock, &opts)?;
+    let took = clock.elapsed(t0);
+    for h in sims {
+        h.stop()?;
+    }
+    out += &bus_report(
+        &format!(
+            "simulated CAN bus (passive scan, {:.0} ms bus time)",
+            took.as_secs_f64() * 1e3
+        ),
+        &s,
+    );
+    Ok(out)
+}
+
+#[cfg(feature = "socketcan")]
+fn can(iface: &str, do_reset: bool, force: bool) -> Result<String, Box<dyn std::error::Error>> {
+    use kiseki_link::socketcan_io::SocketCanIo;
+    let clock = kiseki_time::Clock::real();
+    let opts = DiscoveryOptions::default();
+    let mut out = String::new();
+    let mut io = SocketCanIo::open(iface)?;
+    if do_reset {
+        for w in reset(&mut io, &clock, &opts, force)? {
+            let _ = writeln!(out, "note: {w}");
+        }
+        let _ = writeln!(out, "{iface}: node ids reset");
+    }
+    let s = passive_scan(&mut io, &clock, &opts)?;
+    out += &bus_report(&format!("CAN {iface} (passive scan)"), &s);
+    Ok(out)
+}
+
+#[cfg(not(feature = "socketcan"))]
+fn can(_iface: &str, _reset: bool, _force: bool) -> Result<String, Box<dyn std::error::Error>> {
+    Err("--can needs the socketcan feature (cargo build -p kiseki-cli --features socketcan)".into())
+}
+
+/// `devices` with its arguments (after the word `devices`).
+pub fn main(args: &[String]) -> Res {
+    let mut dir = kiseki_machine::devices::USB_BY_ID_DIR.to_string();
+    let mut details = false;
+    let mut cans = Vec::new();
+    let mut sim = None;
+    let mut do_reset = false;
+    let mut force = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--by-id-dir" => dir = it.next().ok_or("--by-id-dir DIR")?.clone(),
+            "--usb-details" => details = true,
+            "--can" => cans.push(it.next().ok_or("--can IFNAME")?.clone()),
+            "--reset" => do_reset = true,
+            "--force" => force = true,
+            "--sim-bus" => sim = Some(it.next().ok_or("--sim-bus N")?.parse::<usize>()?),
+            o => return Err(format!("devices: unknown argument `{o}`").into()),
+        }
+    }
+    if force && !do_reset {
+        return Err("--force only goes with --reset".into());
+    }
+    if sim.is_none() {
+        print!("{}", usb(Path::new(&dir), details));
+    }
+    for c in cans {
+        print!("{}", can(&c, do_reset, force)?);
+    }
+    if let Some(n) = sim {
+        print!("{}", sim_bus(n, do_reset)?);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sim_bus_passive_shows_assigned_and_unassigned() {
+        let r = sim_bus(4, false).unwrap();
+        println!("{r}");
+        assert!(r.contains("4 device(s)"), "{r}");
+        for i in 1..=4 {
+            assert!(r.contains(&format!("id sim-{i} ")), "{r}");
+        }
+        assert_eq!(r.matches("  compatible").count(), 4, "{r}");
+        assert_eq!(r.matches("node  -").count(), 2, "{r}");
+        let r = sim_bus(4, true).unwrap();
+        println!("{r}");
+        assert!(r.contains("node ids reset"), "{r}");
+        assert_eq!(r.matches("node  -").count(), 4, "{r}");
+    }
+
+    #[test]
+    fn incompatible_firmware_is_named() {
+        let id = Identity {
+            protocol_version: PROTOCOL_VERSION,
+            schema_hash: SCHEMA_HASH ^ 1,
+            board_hash: 5,
+            device_id: kiseki_proto::DeviceId::new("old").unwrap(),
+            firmware: kiseki_proto::FirmwareVersion::new("0.0.1").unwrap(),
+        };
+        let d = describe(&id);
+        assert!(
+            d.contains("id old") && d.contains("INCOMPATIBLE") && d.contains("reflash"),
+            "{d}"
+        );
+    }
+
+    #[test]
+    fn usb_listing_by_name_and_missing_dir() {
+        let r = usb(Path::new("/nonexistent-kiseki-dir"), false);
+        assert!(r.contains("0 device(s)"), "{r}");
+    }
+}

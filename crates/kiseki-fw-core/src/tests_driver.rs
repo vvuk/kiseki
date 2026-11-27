@@ -41,6 +41,7 @@ impl StepOutput for Mock {
         })
     }
 }
+impl DeviceIdentity for Mock {}
 impl Sensors for Mock {
     fn sensor_count(&self) -> u8 {
         0
@@ -67,6 +68,7 @@ impl Pins for Plain {
 impl StepOutput for Plain {
     fn step(&mut self, _motor: u8, _steps: i32) {}
 }
+impl DeviceIdentity for Plain {}
 impl Sensors for Plain {
     fn sensor_count(&self) -> u8 {
         0

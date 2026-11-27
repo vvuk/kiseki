@@ -1,0 +1,292 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Finding a printer's devices by device id: USB under
+//! `/dev/serial/by-id` (the device id is the USB serial number), CAN by
+//! discovery at every start (`kiseki_host::can_discovery`).
+
+use crate::MachineError;
+use kiseki_config::{PrinterConfig, Transport};
+use kiseki_host::can_discovery::{BusScan, DiscoveryOptions, bring_up};
+use kiseki_link::BlockingLink;
+use kiseki_link::mem::BlockingCanIo;
+use kiseki_time::Clock;
+use std::path::{Path, PathBuf};
+
+/// Where udev links USB serial devices by their identity.
+pub const USB_BY_ID_DIR: &str = "/dev/serial/by-id";
+/// Name prefix udev gives a Kiseki device (manufacturer `Kiseki`, product
+/// `Kiseki device`, then the serial number = device id).
+pub const USB_NAME_PREFIX: &str = "usb-Kiseki_Kiseki_device_";
+/// Suffix of the CDC-ACM interface.
+pub const USB_NAME_SUFFIX: &str = "-if00";
+
+/// The device id in a `/dev/serial/by-id` entry name, if it is a Kiseki
+/// device.
+pub fn usb_id_of(name: &str) -> Option<&str> {
+    name.strip_prefix(USB_NAME_PREFIX)?
+        .strip_suffix(USB_NAME_SUFFIX)
+        .filter(|s| !s.is_empty())
+}
+
+/// Every Kiseki USB device in `dir`: (device id, path), sorted by id. A
+/// missing directory is an empty list (udev creates it only while some
+/// USB serial device is present); any other error (permissions) is
+/// returned.
+pub fn try_list_usb_in(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
+    };
+    let mut v = Vec::new();
+    for e in rd {
+        let e = e.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+        if let Ok(name) = e.file_name().into_string()
+            && let Some(id) = usb_id_of(&name)
+        {
+            v.push((id.to_string(), e.path()));
+        }
+    }
+    v.sort();
+    Ok(v)
+}
+
+/// The path of the Kiseki USB device with id `id` in `dir`.
+pub fn find_usb_in(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    let all = try_list_usb_in(dir)?;
+    let hits: Vec<&PathBuf> = all
+        .iter()
+        .filter(|(i, _)| i == id)
+        .map(|(_, p)| p)
+        .collect();
+    match hits.as_slice() {
+        [p] => Ok((*p).clone()),
+        [] => {
+            let found: Vec<&str> = all.iter().map(|(i, _)| i.as_str()).collect();
+            Err(format!(
+                "no Kiseki USB device with id `{id}` in {} (found: {}); is it plugged in and flashed?",
+                dir.display(),
+                if found.is_empty() {
+                    "none".into()
+                } else {
+                    found.join(", ")
+                }
+            ))
+        }
+        _ => Err(format!("{} USB devices have id `{id}`", hits.len())),
+    }
+}
+
+/// A configured device expected on a bus: (device index, name, id).
+pub type Wanted<'a> = (usize, &'a str, &'a str);
+
+/// Per configured device (index) its node id, and notes.
+pub type Resolved = (Vec<(usize, u8)>, Vec<String>);
+
+/// Per configured device (index) its node link, and notes.
+pub type OpenedBus<L> = (Vec<(usize, L)>, Vec<String>);
+
+/// The configured devices on CAN interface `interface`.
+pub fn can_wanted<'a>(cfg: &'a PrinterConfig, interface: &str) -> Vec<Wanted<'a>> {
+    cfg.devices
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| match &d.link.transport {
+            Transport::Can { interface: f, id } if f == interface => {
+                Some((i, d.name.as_str(), id.as_str()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Match a bus scan against the configured devices of `interface`:
+/// per configured device (in config order) its node id, plus notes
+/// (devices not in the config, scan warnings).
+pub fn resolve_can(
+    want: &[Wanted<'_>],
+    interface: &str,
+    s: &BusScan,
+) -> Result<Resolved, MachineError> {
+    let mut notes: Vec<String> = s
+        .warnings
+        .iter()
+        .map(|w| format!("{interface}: {w}"))
+        .collect();
+    if !s.collisions.is_empty() {
+        // Two devices with one key (identical UIDs: clones, or a hash
+        // coincidence) would share a node id and corrupt the bus.
+        return Err(MachineError::Open {
+            device: want.iter().map(|w| w.1).collect::<Vec<_>>().join("`, `"),
+            link: format!("CAN {interface}"),
+            msg: format!(
+                "{} discovery key(s) are held by more than one device ({}); these devices were not assigned a node id. \
+                 Two boards with the same chip UID (clones) or the same KISEKI_DEVICE_ID on a chip without a usable UID: \
+                 give them distinct ids, or remove one",
+                s.collisions.len(),
+                s.collisions
+                    .iter()
+                    .map(|k| format!("{k:012x}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        });
+    }
+    let mut out = Vec::new();
+    for &(i, name, id) in want {
+        match s.with_id(id).as_slice() {
+            [d] => match d.node {
+                Some(n) => out.push((i, n)),
+                None => {
+                    return Err(MachineError::Open {
+                        device: name.into(),
+                        link: format!("CAN {interface}"),
+                        msg: format!("device `{id}` has no node id"),
+                    });
+                }
+            },
+            [] => {
+                return Err(MachineError::Open {
+                    device: name.into(),
+                    link: format!("CAN {interface}"),
+                    msg: format!(
+                        "no device with id `{id}` on the bus (found: {}); is it powered, flashed and wired?",
+                        s.id_list()
+                    ),
+                });
+            }
+            many => {
+                return Err(MachineError::Open {
+                    device: name.into(),
+                    link: format!("CAN {interface}"),
+                    msg: format!(
+                        "{} devices on the bus have id `{id}`: give each a unique id (KISEKI_DEVICE_ID) and reflash",
+                        many.len()
+                    ),
+                });
+            }
+        }
+    }
+    for d in &s.devices {
+        match &d.identity {
+            Ok(idn) if !want.iter().any(|w| w.2 == idn.device_id.as_str()) => notes.push(format!(
+                "{interface}: device `{}` (node {}) is not in the config; ignored",
+                idn.device_id,
+                d.node.map_or("-".into(), |n| n.to_string())
+            )),
+            Err(e) => notes.push(format!(
+                "{interface}: key {:012x} did not identify: {e}",
+                d.key
+            )),
+            Ok(_) => {}
+        }
+    }
+    Ok((out, notes))
+}
+
+/// Discover CAN interface `interface` through the host's endpoint `io`,
+/// then open a node link for every wanted device on it with `open`
+/// (the host's link on node `n`'s ids). Returns (device index, link) in
+/// config order and notes.
+#[allow(clippy::too_many_arguments)]
+pub fn open_can_bus<IO, L, F>(
+    want: &[Wanted<'_>],
+    interface: &str,
+    io: &mut IO,
+    clock: &Clock,
+    opts: &DiscoveryOptions,
+    force: bool,
+    mut open: F,
+) -> Result<OpenedBus<L>, MachineError>
+where
+    IO: BlockingCanIo,
+    IO::Error: std::fmt::Debug,
+    L: BlockingLink,
+    L::Error: std::fmt::Debug,
+    F: FnMut(u8) -> Result<L, String>,
+{
+    let names: Vec<&str> = want.iter().map(|w| w.1).collect();
+    let first = names.join("`, `");
+    let (s, mut kept) =
+        bring_up(io, clock, opts, force, &mut open).map_err(|e| MachineError::Open {
+            device: first.clone(),
+            link: format!("CAN {interface}"),
+            msg: match e {
+                kiseki_host::HostError::BusInUse(m) => m,
+                e => format!("discovery failed: {e}"),
+            },
+        })?;
+    let (nodes, notes) = resolve_can(want, interface, &s)?;
+    let mut links = Vec::new();
+    for (i, node) in nodes {
+        let name = want.iter().find(|w| w.0 == i).map_or("", |w| w.1);
+        let pos = kept.iter().position(|(n, _)| *n == node);
+        let l = match pos {
+            Some(p) => kept.swap_remove(p).1,
+            None => open(node).map_err(|msg| MachineError::Open {
+                device: name.into(),
+                link: format!("CAN {interface} node {node}"),
+                msg,
+            })?,
+        };
+        links.push((i, l));
+    }
+    Ok((links, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usb_names() {
+        assert_eq!(
+            usb_id_of("usb-Kiseki_Kiseki_device_q0eysk1s87ex-if00"),
+            Some("q0eysk1s87ex")
+        );
+        assert_eq!(usb_id_of("usb-Kiseki_Kiseki_device_-if00"), None);
+        assert_eq!(usb_id_of("usb-Other_thing_123-if00"), None);
+        assert_eq!(usb_id_of("usb-Kiseki_Kiseki_device_abc-if02"), None);
+    }
+
+    #[test]
+    fn find_in_a_directory() {
+        let dir = std::env::temp_dir().join(format!("kiseki-byid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in [
+            "usb-Kiseki_Kiseki_device_main-if00",
+            "usb-Kiseki_Kiseki_device_tool-2-if00",
+            "usb-Vendor_Other_123-if00",
+        ] {
+            std::fs::write(dir.join(n), b"").unwrap();
+        }
+        let l = try_list_usb_in(&dir).unwrap();
+        assert_eq!(
+            l.iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(),
+            ["main", "tool-2"]
+        );
+        assert_eq!(
+            find_usb_in(&dir, "tool-2").unwrap(),
+            dir.join("usb-Kiseki_Kiseki_device_tool-2-if00")
+        );
+        let e = find_usb_in(&dir, "nope").unwrap_err();
+        assert!(
+            e.contains("no Kiseki USB device with id `nope`") && e.contains("found: main, tool-2"),
+            "{e}"
+        );
+        // Unreadable directory: an error, not "found: none".
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&dir).is_err() {
+            // (root can read it anyway; then this check does not apply)
+            let e = find_usb_in(&dir, "x").unwrap_err();
+            assert!(e.contains("cannot read"), "{e}");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(find_usb_in(&dir, "x").unwrap_err().contains("found: none"));
+    }
+}

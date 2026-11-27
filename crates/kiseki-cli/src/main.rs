@@ -43,10 +43,18 @@
 //!   clear-fault              clear the latched fault and re-arm the device
 //!   call <path> <json>       call an endpoint by name using the schema file
 //!   board check <file>       load a board definition file and print a summary
+//!   devices [--by-id-dir DIR] [--usb-details] [--can IFNAME]... [--reset [--force]] [--sim-bus N]
+//!                            list Kiseki devices (the id to put in a printer
+//!                            config): USB ones by their /dev/serial/by-id
+//!                            name (--usb-details opens them); CAN ones by a
+//!                            passive scan (changes nothing; id, board hash,
+//!                            firmware compatibility, current node id);
+//!                            --reset first resets every node id (refused
+//!                            while another host is active unless --force)
 //!   home-sim [ms-delay]      triggered stop on two simulated devices (motors on
 //!                            one, endstop on the other, host-relayed stop), with
 //!                            the given link delay in ms (default 1)
-//!   home --sensor-serial PATH | --sensor-can IFNAME   --motor-serial PATH
+//!   home --sensor-serial PATH | --sensor-can IFNAME [--sensor-id ID]   --motor-serial PATH
 //!         --motors 0[,1..] --distance USTEPS --speed USTEPS_PER_S
 //!         [--input N] [--level high|low] [--accel USTEPS_PER_S2]
 //!         [--keepalive-ms T] [--rt-priority P]
@@ -55,7 +63,7 @@
 //!                            until input N on the sensor device reaches the
 //!                            level; the host relays the stop. Same path for
 //!                            both = trigger local to one device.
-//!   sync-toggle --a-serial PATH | --a-can IFNAME  --b-serial PATH | --b-can IFNAME
+//!   sync-toggle --a-serial PATH | --a-can IFNAME [--a-id ID]  --b-serial PATH | --b-can IFNAME [--b-id ID]
 //!         --pin-a N --pin-b M [--count K] [--period-ms T]
 //!                            toggle pin N on device A and pin M on device B at
 //!                            the same host instant (each device's clock model),
@@ -68,9 +76,18 @@
 //!
 //! ```text
 //! kiseki-cli --config FILE [--boards DIR] config
-//! kiseki-cli --config FILE [--sim [--pty] [--sim-start X,Y,Z]] machine [CMD; CMD; ...]
+//! kiseki-cli --config FILE [--sim [--pty] [--sim-start X,Y,Z]] [--force-can-reset] machine [CMD; CMD; ...]
 //! kiseki-cli --config FILE [--sim [--pty]] gcode FILE|-
 //! ```
+//! `--can IFNAME [--id ID]` brings the bus up as a host does (guard, reset
+//! node ids, discovery; `--force-can-reset` overrides the guard) and talks
+//! to the device with that id, or to the only device on the bus. Every
+//! CAN-using command does the same (`home --sensor-can IF [--sensor-id ID]`,
+//! `sync-toggle --a-can IF [--a-id ID]`). `--can-fixed-ids` (debug,
+//! simulator only) skips discovery and uses the fixed node-0 pair
+//! 0x100/0x101, e.g. against `kiseki-sim --can IF --tx-id 0x101 --rx-id
+//! 0x100`; real firmware never answers there.
+//!
 //! Without `--serial` or `--can`, a simulated device is started in-process on
 //! the in-memory CAN bus. `--serial` opens a USB CDC-ACM device (e.g.
 //! `/dev/ttyACM0`) or the pty printed by `kiseki-sim --pty`. `--can` needs the
@@ -78,6 +95,8 @@
 //! device).
 #![forbid(unsafe_code)]
 
+mod can_open;
+mod devices_cmd;
 mod machine_cmd;
 
 use kiseki_host::Client;
@@ -97,6 +116,9 @@ where
     let caps = info.caps;
     match cmd.first().map(String::as_str) {
         Some("identify") | None => {
+            if let Some(id) = c.identity() {
+                println!("{}", devices_cmd::describe(id));
+            }
             println!("{info:#?}");
             println!(
                 "schema hash {:016x}, board hash {:016x}, link {:?}, max message {} (client uses {})",
@@ -724,6 +746,8 @@ fn home_sim(delay: Duration) -> Res {
 struct HomeOpts {
     sensor_serial: Option<String>,
     sensor_can: Option<String>,
+    sensor_id: Option<String>,
+    can: can_open::CanFlags,
     motor_serial: Option<String>,
     motors: Vec<u8>,
     distance: f64,
@@ -756,6 +780,9 @@ fn parse_home(args: &[String]) -> Result<HomeOpts, String> {
         match a.as_str() {
             "--sensor-serial" => o.sensor_serial = Some(val(&mut it, a)?),
             "--sensor-can" => o.sensor_can = Some(val(&mut it, a)?),
+            "--sensor-id" => o.sensor_id = Some(val(&mut it, a)?),
+            "--force-can-reset" => o.can.force = true,
+            "--can-fixed-ids" => o.can.fixed = true,
             "--motor-serial" => o.motor_serial = Some(val(&mut it, a)?),
             "--motors" => {
                 o.motors = val(&mut it, a)?
@@ -854,8 +881,8 @@ fn home(o: &HomeOpts) -> Res {
         }
         #[cfg(feature = "socketcan")]
         (None, Some(ifname)) => {
-            let io = kiseki_link::socketcan_io::SocketCanIo::open(ifname)?;
-            let l = hub.attach(kiseki_link::canlink::CanLink::new(io, 0x100, 0x101))?;
+            let link = can_open::CanBuses::default().open(ifname, o.sensor_id.as_deref(), o.can)?;
+            let l = hub.attach(link)?;
             devs.push(Device::connect(Client::new(l), 24)?);
             1
         }
@@ -930,9 +957,11 @@ fn home(o: &HomeOpts) -> Res {
     Ok(())
 }
 
-/// Attach `--X-serial PATH` or `--X-can IFNAME` (from `args`) to `hub`.
+/// Attach `--X-serial PATH` or `--X-can IFNAME [--X-id ID]` (from `args`)
+/// to `hub`; CAN devices are found by discovery (`can_open`).
 fn attach_named(
     hub: &mut kiseki_host::relay::Hub,
+    #[cfg(feature = "socketcan")] buses: &mut can_open::CanBuses,
     args: &[String],
     x: &str,
 ) -> Result<kiseki_host::relay::HubLink, Box<dyn std::error::Error>> {
@@ -947,10 +976,14 @@ fn attach_named(
     }
     #[cfg(feature = "socketcan")]
     if let Some(i) = get(format!("--{x}-can")) {
-        let io = kiseki_link::socketcan_io::SocketCanIo::open(&i)?;
-        return Ok(hub.attach(kiseki_link::canlink::CanLink::new(io, 0x100, 0x101))?);
+        let id = get(format!("--{x}-id"));
+        let link = buses.open(&i, id.as_deref(), can_open::CanFlags::from_args(args))?;
+        return Ok(hub.attach(link)?);
     }
-    Err(format!("need --{x}-serial PATH or --{x}-can IFNAME (socketcan feature)").into())
+    Err(
+        format!("need --{x}-serial PATH or --{x}-can IFNAME [--{x}-id ID] (socketcan feature)")
+            .into(),
+    )
 }
 
 /// `sync-toggle`: see the usage.
@@ -974,8 +1007,22 @@ fn sync_toggle(args: &[String]) -> Res {
     let count = num("--count", Some(20))?;
     let period = Duration::from_millis(num("--period-ms", Some(200))?);
     let mut hub = Hub::new();
-    let la = attach_named(&mut hub, args, "a")?;
-    let lb = attach_named(&mut hub, args, "b")?;
+    #[cfg(feature = "socketcan")]
+    let mut buses = can_open::CanBuses::default();
+    let la = attach_named(
+        &mut hub,
+        #[cfg(feature = "socketcan")]
+        &mut buses,
+        args,
+        "a",
+    )?;
+    let lb = attach_named(
+        &mut hub,
+        #[cfg(feature = "socketcan")]
+        &mut buses,
+        args,
+        "b",
+    )?;
     let mut devs = [
         Device::connect(Client::new(la), 24)?,
         Device::connect(Client::new(lb), 24)?,
@@ -1018,6 +1065,9 @@ fn real_main() -> Res {
     if args.iter().any(|a| a == "--config") {
         return machine_cmd::main(&args);
     }
+    if args.first().map(String::as_str) == Some("devices") {
+        return devices_cmd::main(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("board") {
         return match (args.get(1).map(String::as_str), args.get(2)) {
             (Some("check"), Some(f)) => board_check(f),
@@ -1035,6 +1085,9 @@ fn real_main() -> Res {
         return home_sim(Duration::from_secs_f64(ms / 1e3));
     }
     let mut can = None;
+    let mut can_id: Option<String> = None;
+    #[cfg_attr(not(feature = "socketcan"), allow(unused_variables))]
+    let can_flags = can_open::CanFlags::from_args(&args);
     let mut serial = None;
     let mut schema_dir = "schema-out".to_string();
     let mut cmd = Vec::new();
@@ -1042,10 +1095,15 @@ fn real_main() -> Res {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--can" => can = it.next(),
+            "--id" => can_id = Some(it.next().ok_or("--id DEVICE-ID")?),
+            "--force-can-reset" | "--can-fixed-ids" => {}
             "--serial" => serial = Some(it.next().ok_or("--serial PATH")?),
             "--schema-dir" => schema_dir = it.next().ok_or("--schema-dir DIR")?,
             _ => cmd.push(a),
         }
+    }
+    if can_id.is_some() && can.is_none() {
+        return Err("--id needs --can IFNAME".into());
     }
     if let Some(path) = serial {
         let link = kiseki_link::serial::SerialLink::open(&path)?;
@@ -1066,12 +1124,10 @@ fn real_main() -> Res {
         }
         #[cfg(feature = "socketcan")]
         Some(ifname) => {
-            let io = kiseki_link::socketcan_io::SocketCanIo::open(&ifname)?;
-            run(
-                &mut Client::new(kiseki_link::canlink::CanLink::new(io, 0x100, 0x101)),
-                &cmd,
-                &schema_dir,
-            )
+            // Bring the bus up and talk to the device with this id (or the
+            // only one); `--can-fixed-ids`: the fixed node-0 pair (debug).
+            let link = can_open::CanBuses::default().open(&ifname, can_id.as_deref(), can_flags)?;
+            run(&mut Client::new(link), &cmd, &schema_dir)
         }
         #[cfg(not(feature = "socketcan"))]
         Some(_) => Err("--can needs the socketcan feature".into()),

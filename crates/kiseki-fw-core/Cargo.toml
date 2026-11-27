@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 kiseki-proto.workspace = true
 kiseki-motion-eval.workspace = true
+kiseki-link.workspace = true
 serde.workspace = true
 
 [lints]

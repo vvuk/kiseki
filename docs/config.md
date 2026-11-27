@@ -25,9 +25,10 @@ machine {                              // optional, machine-level settings
     realtime-priority #true            // relay threads ask for SCHED_FIFO; default #true
 }
 device "main" board="btt-skr-mini-e3-v3.0" {
-    link "usb" path="/dev/serial/by-id/..."   // serial (USB, UART) links
-    // link "can" interface="can0" node-id=1  // CAN links
-    // link "usb" sim=#true                   // simulated device
+    link "usb" id="q0eysk1s87ex"              // USB by device id
+    // link "usb" path="/dev/serial/by-id/..."  // serial (USB, UART) by path [id="..." to check]
+    // link "can" interface="can0" id="toolhead" // CAN by device id
+    // link "usb" sim=#true [id="..."]          // simulated device
     jumper "X-DIAG" off
     bootloader "katapult" offset=0x2000        // optional overrides
     flash-kib 512
@@ -138,11 +139,92 @@ Rules (all PROPOSED unless noted):
   relay threads ask for `SCHED_FIFO` and fall back silently without the
   privilege; `#false` or `kiseki-cli --no-rt` turns it off; the simulator
   never asks (granting the privilege: [development.md](development.md)).
-* `link "usb" path=` replaces the board-definition example's `serial=`
-  (USB serial number): the host does not enumerate USB devices; the
-  `/dev/serial/by-id/` path contains the serial number.
-* CAN `node-id=N` (0..=63): host sends on `0x100 + 2N`, device on
-  `0x101 + 2N` (N = 0 is today's default pair; no CAN firmware yet).
+* Devices are named by their **device id** (DECIDED 2026-11-26; the id is
+  the USB serial number and is returned by the stable identify, see
+  protocol.md "Identify: the stable part"). `kiseki-cli devices [--can
+  can0]` lists the ids present (passive: it changes nothing on the bus).
+  * USB: `id="<id>"` finds `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`
+    (bean blt-ftxm); or `path=` (any serial path, also UART), optionally
+    with `id=` to check. UART takes `path=`.
+  * CAN: `interface="can0" id="<id>"`, both required. Node ids are not
+    user-facing: the host resets and assigns them by discovery at every
+    start (protocol.md "CAN discovery"); it refuses when another host is
+    active on the bus unless `--force-can-reset`. Two devices with the
+    same `id=` are a config error. `node-id=` is refused with that
+    explanation. No debug override is kept (the fixed node-0 pair stays
+    available in `kiseki-cli --can` / `kiseki-sim --tx-id` only).
+  * Whenever `id=` is given (always for CAN and USB-by-id), bring-up checks
+    the identified device reports that id (`MachineError::IdMismatch`).
+    A configured CAN id that discovery did not find, or found twice, is a
+    bring-up error naming the device and listing the ids found; CAN devices
+    not in the config are listed as notes and ignored.
+  * Simulated devices report `id=` if given, else the device name.
+* **Steppers have free names** (user decision 2026-11-26, bean ksk-icy8).
+  The `kinematics` node maps roles to steppers: cartesian `x`, `y`, `z`;
+  CoreXY `a`, `b`, `z`. Each role takes one or more stepper names (several
+  motors in parallel: `z "z-left" "z-right"`, dual X `x "x1" "x2"`); every
+  role of the kinematics is required, every stepper must be mapped exactly
+  once. Errors: unknown stepper (with did-you-mean), a stepper mapped twice,
+  a missing role (with a suggestion), a role the kinematics does not have
+  (CoreXY has no `x` role), a stepper that drives no role.
+* **CoreXY sign convention**: with motor travel in mm of belt, `a = x + y`
+  and `b = x - y`. In words: moving the head toward +X turns both A and B
+  forward by the same amount; moving toward +Y turns A forward and B
+  backward; running A alone moves the head diagonally toward +X+Y, B
+  alone toward +X-Y. "Forward" is the motor's positive direction after
+  `invert-direction`. A machine built as the mirror image swaps the two
+  names, or inverts one motor (check with a short jog after homing).
+* **Endstops belong to the axis**, not to a motor (on CoreXY the X endstop
+  is not "on" motor A): `axis "x" { endstop ... }`. An `endstop` inside a
+  `stepper` is refused with that hint. Per-motor settings (mechanics,
+  driver) stay on `stepper`; limits, homing and the trigger input on
+  `axis`. One endstop per axis; several Z motors home together on it and
+  stop on the same motion tick. Room is left, not built, for per-motor Z
+  endstops (one input per Z stepper) and per-stepper DIAG inputs for
+  sensorless homing. Homing needs an endstop; an endstop without homing is
+  a warning.
+* **Trigger inputs** (user decision 2026-11-26, bean blt-hrs4): any free
+  pin the board file breaks out: a board `input` resource (`main:X-STOP`),
+  a header pin (`main:EXP1.8`, `main:Z-PROBE.2`, `tool:Probe.1`) or a raw
+  MCU pin that is one of those (`main:@PC14`). Refused with a clear error:
+  a pin used on-board with the chosen link (USB, SWD, buses, driver
+  UART, stepper pins, heaters, fans, LEDs, ...; crystal pins are not
+  modelled: the board file does not name them, so only a header that
+  wrongly lists one could expose it), an MCU pin the board file
+  does not break out (describe it in a board file `based-on` the vendor
+  one), another resource kind, a stepper DIAG pin (not yet), and the same
+  MCU pin used twice in the config (by two axes, or by an axis and
+  another use). The device numbers these pins in its input table (see
+  [board-definition.md](board-definition.md)).
+* **Pull** (user decision 2026-11-26): `pull="up"|"down"|"none"` on the
+  endstop overrides the board file's default MCU pull for that pin (board
+  `pull=`, default none). The board's *external* pull resistor
+  (`external-pull=`) is a fact and cannot be overridden. An MCU pull
+  against the external one (down against up) is allowed with a warning:
+  the two only form a divider (STM32 internal pull about 40 kOhm against
+  e.g. a 10K board pull-up: the open line rests near 3.3 V x 40 / 50 =
+  2.6 V, still high), which shifts the bias and does no harm (in a board
+  file the same contradiction is an error). No pull at all (none on the
+  board, `pull="none"`) is a warning at load and again at bring-up, and
+  `endstops` marks the reading as meaningless, because an open switch or
+  open-collector probe then floats; homing refuses to start while such
+  an input reads triggered. Bring-up sends the effective pull to the
+  device (`kiseki/input/cfg`) and verifies it; `endstops` shows it.
+* **Single approach** (user decision 2026-11-26, bean ksk-wvv1):
+  `second-approach #false` in `homing` leaves out the retract and slow
+  second approach; the fast approach's trigger tick is the reference,
+  followed by the final retract (pre-check and back-off as before). Default
+  `#true`. `second-speed` together with `#false` is an error. The whole
+  homing plan is still validated before any motion.
+* **`machine` node** (optional, at most once): `faulted-release-timeout`
+  (bean ksk-5w78; user decision 2026-11-26: default 600 s = 10 minutes):
+  after the machine has been Faulted that long, every driver on every
+  reachable device is released; `recover` before that cancels it; `status`
+  shows the pending release; `"off"` keeps the drivers enabled until the
+  user acts. `realtime-priority` (bean ksk-56x5, default `#true`): the
+  relay threads ask for `SCHED_FIFO` and fall back silently without the
+  privilege; `#false` or `kiseki-cli --no-rt` turns it off; the simulator
+  never asks (granting the privilege: [development.md](development.md)).
 * `host-loss-timeout` (per device, PROPOSED 2026-11-27): after this many
   seconds without a message from the host the device stops motion and
   releases every driver (user decision: release on host loss, configurable,

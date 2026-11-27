@@ -105,7 +105,16 @@ fn stale_replies_from_an_earlier_session_are_ignored() {
                 max_steps_per_tick: 8,
             },
         };
-        let n = encode(&mut buf, Identify::RESP_ID, seq, &bogus).unwrap();
+        let n = encode(&mut buf, Describe::RESP_ID, seq, &bogus).unwrap();
+        dev.send(&buf[..n]).unwrap();
+        let stale = Identity {
+            protocol_version: 0,
+            schema_hash: 1,
+            board_hash: 0,
+            device_id: DeviceId::new("stale").unwrap(),
+            firmware: FirmwareVersion::default(),
+        };
+        let n = encode(&mut buf, Identify::RESP_ID, seq, &stale).unwrap();
         dev.send(&buf[..n]).unwrap();
     }
     // Now the real device starts serving the same pty.

@@ -61,7 +61,14 @@ pub struct SimOptions {
     /// expects ([`EndstopWiring::expected`]). Tests set a different wiring
     /// to check that pull or polarity mistakes show up.
     pub wiring: [Option<EndstopWiring>; 3],
+    /// Put every CAN device on one in-memory CAN bus, found by discovery
+    /// and its device id as on hardware (instead of a point-to-point
+    /// in-memory link per device). Ignored with `pty`.
+    pub can_bus: bool,
+    /// Discovery timing on the simulated bus.
+    pub discovery: kiseki_host::can_discovery::DiscoveryOptions,
 }
+
 
 /// The physical endstop behind an axis's input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +116,26 @@ impl EndstopWiring {
     }
 }
 
+/// The device id a simulated device reports: the config's `id=`, else
+/// the device name made into a valid id, else `sim`.
+pub fn sim_device_id(d: &kiseki_config::DeviceConfig) -> kiseki_proto::DeviceId {
+    if let Some(id) = &d.link.device_id
+        && let Ok(id) = kiseki_proto::identity::parse_device_id(id)
+    {
+        return id;
+    }
+    let s: String = d
+        .name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .take(kiseki_proto::DEVICE_ID_MAX)
+        .collect();
+    kiseki_proto::identity::parse_device_id(s.trim_matches('-')).unwrap_or_else(|_| {
+        kiseki_proto::DeviceId::new(kiseki_sim::DEFAULT_SIM_ID).unwrap_or_default()
+    })
+}
+
 impl Default for SimOptions {
     fn default() -> Self {
         Self {
@@ -125,6 +152,8 @@ impl Default for SimOptions {
             board_hash: Vec::new(),
             max_steps_per_tick: None,
             wiring: [None; 3],
+            can_bus: false,
+            discovery: kiseki_host::can_discovery::DiscoveryOptions::default(),
         }
     }
 }
@@ -182,6 +211,8 @@ pub struct SimPrinter {
     phys: Arc<Phys>,
     truths: Arc<Mutex<Vec<TriggerTruth>>>,
     clock: kiseki_time::Clock,
+    bus: Option<kiseki_link::membus::MemCanBus>,
+    notes: Vec<String>,
 }
 
 impl std::fmt::Debug for SimPrinter {
@@ -209,6 +240,21 @@ impl SimPrinter {
         let mut ptys = Vec::new();
         let mut links = Vec::new();
         let mut delays = Vec::new();
+        let mut slots: Vec<Option<MachineLink>> = Vec::new();
+        let clock = opts.clock.clone().unwrap_or_default();
+        // Not with `pty` (devices are then indexed by pty).
+        let bus = (opts.can_bus
+            && !opts.pty
+            && cfg.devices.iter().any(|d| d.link.kind == LinkClass::Can))
+        .then(|| {
+            let b = kiseki_link::membus::MemCanBus::new(&clock, opts.seed);
+            b.set_latency(
+                opts.delay.first().copied().unwrap_or_default(),
+                opts.jitter.first().copied().unwrap_or_default(),
+            );
+            b
+        });
+        let mut on_bus: Vec<(usize, &str, String)> = Vec::new();
         for (i, d) in cfg.devices.iter().enumerate() {
             let mut res = SimResources::from_device(&d.board.resolve(&d.choices)?)?;
             if let Some(Some(h)) = opts.board_hash.get(i) {
@@ -231,6 +277,9 @@ impl SimPrinter {
                     .max_steps_per_tick
                     .unwrap_or(kiseki_sim::SIM_MAX_STEPS_PER_TICK),
                 record_steps: opts.record_steps,
+                device_id: sim_device_id(d),
+                // Deterministic per device position: distinct discovery keys.
+                unique_id: format!("sim-uid-{i}").into_bytes(),
                 ..SimConfig::default()
             };
             let cycle = |v: &[Duration]| {
@@ -242,11 +291,16 @@ impl SimPrinter {
             };
             let delay = cycle(&opts.delay).unwrap_or(Duration::ZERO);
             let delay_up = cycle(&opts.delay_up).unwrap_or(delay);
-            if opts.pty {
+            if let (Some(bus), LinkClass::Can) = (&bus, d.link.kind) {
+                on_bus.push((i, d.name.as_str(), sc.device_id.to_string()));
+                sims.push(kiseki_sim::spawn_can_virtual(bus.endpoint(), &clock, sc));
+                slots.push(None);
+                delays.push(None);
+            } else if opts.pty {
                 let p = kiseki_sim::spawn_pty(sc).map_err(|e| e.to_string())?;
                 let l = kiseki_link::serial::SerialLink::open(&p.path)
                     .map_err(|e| format!("{}: {e}", p.path))?;
-                links.push(MachineLink::Serial(l));
+                slots.push(Some(MachineLink::Serial(l)));
                 delays.push(None);
                 // The handle is moved out; the pty pair stays open in `ptys`.
                 ptys.push(p);
@@ -268,7 +322,7 @@ impl SimPrinter {
                     dl.jitter_handle().set(j);
                     delays.push(Some((dh, du)));
                     sims.push(kiseki_sim::spawn_virtual(dl, sc));
-                    links.push(MachineLink::Virtual(h));
+                    slots.push(Some(MachineLink::Virtual(h)));
                 } else {
                     let (h, dl) = link_pair(mtu);
                     let (dh, du) = (h.delay_handle(), dl.delay_handle());
@@ -276,10 +330,41 @@ impl SimPrinter {
                     du.set(delay_up);
                     delays.push(Some((dh, du)));
                     sims.push(kiseki_sim::spawn(dl, sc));
-                    links.push(MachineLink::Mem(h));
+                    slots.push(Some(MachineLink::Mem(h)));
                 }
             }
         }
+        let mut notes = Vec::new();
+        if let Some(bus) = &bus {
+            let want: Vec<crate::devices::Wanted<'_>> = on_bus
+                .iter()
+                .map(|(i, n, id)| (*i, *n, id.as_str()))
+                .collect();
+            let mut host = bus.endpoint();
+            let (found, n) = crate::devices::open_can_bus(
+                &want,
+                "sim-can",
+                &mut host,
+                &clock,
+                &opts.discovery,
+                false,
+                |node| {
+                    let (tx, rx) = crate::can_ids(node);
+                    Ok(kiseki_link::canlink::CanLink::with_clock(
+                        bus.endpoint(),
+                        tx,
+                        rx,
+                        clock.clone(),
+                    ))
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            notes = n;
+            for (i, l) in found {
+                slots[i] = Some(MachineLink::MemCan(l));
+            }
+        }
+        links.extend(slots.into_iter().flatten());
         let handles: Vec<&SimHandle> = if opts.pty {
             ptys.iter().map(|p| &p.handle).collect()
         } else {
@@ -302,7 +387,6 @@ impl SimPrinter {
             .collect();
         let phys = Arc::new(Phys { outs, motors, kin });
         let truths: Arc<Mutex<Vec<TriggerTruth>>> = Arc::default();
-        let clock = opts.clock.clone().unwrap_or_default();
         for ac in &cfg.axes {
             let (Some(es), Some(h)) = (&ac.endstop, &ac.homing) else {
                 continue;
@@ -353,9 +437,22 @@ impl SimPrinter {
                 phys,
                 truths,
                 clock,
+                bus,
+                notes,
             },
             links,
         ))
+    }
+
+    /// The simulated CAN bus (with [`SimOptions::can_bus`]): attach more
+    /// endpoints (another device, a second host) to it.
+    pub fn can_bus(&self) -> Option<&kiseki_link::membus::MemCanBus> {
+        self.bus.as_ref()
+    }
+
+    /// Notes from bring-up (discovery warnings, devices not in the config).
+    pub fn notes(&self) -> &[String] {
+        &self.notes
     }
 
     /// Simulator handle of device `i`.

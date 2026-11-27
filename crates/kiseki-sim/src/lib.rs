@@ -7,10 +7,13 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod can;
 pub mod tmc;
 pub use tmc::{SimTmc2209, SimTmcBus, TmcFault};
 
-use kiseki_fw_core::{Clock, Config, Device, Outbox, OutboxFull, Pins, Sensors, StepOutput};
+use kiseki_fw_core::{
+    Clock, Config, Device, DeviceIdentity, Outbox, OutboxFull, Pins, Sensors, StepOutput,
+};
 use kiseki_link::BlockingLink;
 use kiseki_proto::{DriverInfo, DriverKind, InputPull, LinkKind, Tick};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -145,7 +148,21 @@ pub struct SimConfig {
     /// Record every step sample with its tick ([`SimOutputs::step_log`];
     /// determinism tests).
     pub record_steps: bool,
+    /// Device id reported at identify (default [`DEFAULT_SIM_ID`]).
+    pub device_id: kiseki_proto::DeviceId,
+    /// Simulated chip unique id (feeds the CAN discovery key; give two
+    /// simulated devices different ones, even with the same id).
+    pub unique_id: Vec<u8>,
+    /// Use this CAN discovery key instead of the one derived from
+    /// `unique_id` and `device_id` (tests: adversarial or colliding keys).
+    pub discovery_key: Option<u64>,
+    /// CAN twin-check nonce; `None`: random per boot (seeded in a virtual
+    /// world).
+    pub nonce: Option<u32>,
 }
+
+/// Device id of a simulated device unless configured.
+pub const DEFAULT_SIM_ID: &str = "sim";
 
 impl Default for SimConfig {
     fn default() -> Self {
@@ -159,6 +176,10 @@ impl Default for SimConfig {
             resources: SimResources::default(),
             max_steps_per_tick: SIM_MAX_STEPS_PER_TICK,
             record_steps: false,
+            device_id: kiseki_proto::DeviceId::new(DEFAULT_SIM_ID).unwrap_or_default(),
+            unique_id: Vec::new(),
+            discovery_key: None,
+            nonce: None,
         }
     }
 }
@@ -347,6 +368,17 @@ pub struct SimHal {
     overrun: Option<(u8, i32)>,
     /// Record every step sample in [`SimOutputs::step_log`].
     record_steps: bool,
+    device_id: kiseki_proto::DeviceId,
+    unique_id: Vec<u8>,
+}
+
+impl DeviceIdentity for SimHal {
+    fn unique_id(&self) -> &[u8] {
+        &self.unique_id
+    }
+    fn device_id(&self) -> kiseki_proto::DeviceId {
+        self.device_id
+    }
 }
 
 impl Clock for SimHal {
@@ -755,6 +787,8 @@ impl<const M: usize> CoreN<M> {
             max_steps: cfg.max_steps_per_tick,
             overrun: None,
             record_steps: cfg.record_steps,
+            device_id: cfg.device_id,
+            unique_id: cfg.unique_id.clone(),
         };
         let dev: SimDevice<M> = Device::new(
             hal,
@@ -931,6 +965,70 @@ where
     handle
 }
 
+fn can_link<IO>(
+    io: IO,
+    cfg: &SimConfig,
+    hooks: &Hooks,
+    time: &kiseki_time::Clock,
+) -> can::CanDeviceLink<IO>
+where
+    IO: kiseki_link::mem::BlockingCanIo,
+    IO::Error: std::fmt::Debug,
+{
+    let key = cfg
+        .discovery_key
+        .unwrap_or_else(|| kiseki_proto::identity::discovery_key(&cfg.unique_id, &cfg.device_id));
+    // Per boot random, as firmware takes it from entropy (seeded in a
+    // virtual world).
+    let nonce = cfg.nonce.unwrap_or_else(|| time.random_u64() as u32);
+    can::CanDeviceLink::new(io, key, nonce, hooks.disconnect.clone(), time.clone())
+}
+
+/// Spawn a simulated CAN device on its own thread on frame I/O `io` (a
+/// bus endpoint or SocketCAN), real time: it boots unassigned and answers
+/// discovery (key from [`SimConfig::unique_id`] and
+/// [`SimConfig::device_id`]); a reset or forget is a host disconnect.
+#[allow(clippy::panic)]
+pub fn spawn_can<IO>(io: IO, cfg: SimConfig) -> SimHandle
+where
+    IO: kiseki_link::mem::BlockingCanIo + Send + 'static,
+    IO::Error: std::fmt::Debug,
+{
+    let time = kiseki_time::Clock::real();
+    let Parts {
+        mut handle,
+        hooks,
+        stop,
+    } = parts(&cfg, &time);
+    let link = can_link(io, &cfg, &hooks, &time);
+    let o2 = handle.outputs.clone();
+    let join = time
+        .spawn("kiseki-sim-can", move || {
+            run_with(link, cfg, o2, &stop, hooks)
+        })
+        .unwrap_or_else(|e| panic!("cannot spawn the simulator thread: {e}"));
+    handle.join = Some(join);
+    handle
+}
+
+/// [`spawn_can`] on an endpoint of a virtual-time bus
+/// (`kiseki_link::membus::MemCanBus` in a world): the device is an event
+/// handler of `clock`'s world, like [`spawn_virtual`]. With a real clock
+/// it falls back to [`spawn_can`].
+pub fn spawn_can_virtual<IO>(io: IO, clock: &kiseki_time::Clock, cfg: SimConfig) -> SimHandle
+where
+    IO: kiseki_link::mem::BlockingCanIo + kiseki_link::vlink::VirtualIo + Send + 'static,
+    IO::Error: std::fmt::Debug,
+{
+    if !clock.is_virtual() {
+        return spawn_can(io, cfg);
+    }
+    // The link is built with the device's own hooks, so a reset reaches it.
+    spawn_virtual_with(cfg, clock, |cfg, hooks, time| {
+        can_link(io, cfg, hooks, time)
+    })
+}
+
 /// A device driven by virtual-time events instead of a thread.
 struct Virt<L> {
     core: Box<dyn Core>,
@@ -1009,14 +1107,34 @@ where
     L::Error: std::fmt::Debug,
 {
     let time = link.clock();
-    let Some(world) = time.world().cloned() else {
+    if !time.is_virtual() {
         return spawn(link, cfg);
+    }
+    spawn_virtual_with(cfg, &time, |_, _, _| link)
+}
+
+/// [`spawn_virtual`] with the link built from the device's config and
+/// hooks (`clock` must be virtual).
+fn spawn_virtual_with<L>(
+    cfg: SimConfig,
+    clock: &kiseki_time::Clock,
+    make: impl FnOnce(&SimConfig, &Hooks, &kiseki_time::Clock) -> L,
+) -> SimHandle
+where
+    L: BlockingLink + kiseki_link::vlink::VirtualIo + Send + 'static,
+    L::Error: std::fmt::Debug,
+{
+    let time = clock.clone();
+    let Some(world) = time.world().cloned() else {
+        // Callers check; a handle without a device is all that is left.
+        return parts(&cfg, &time).handle;
     };
     let Parts {
         mut handle,
         hooks,
         stop,
     } = parts(&cfg, &time);
+    let link = make(&cfg, &hooks, &time);
     let mtu = kiseki_link::Link::mtu(&link);
     let mt = u64::from(cfg.motion_tick_ticks.max(1));
     let rate = handle.clock.true_rate().max(1.0);

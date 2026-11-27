@@ -120,8 +120,8 @@ fn example_printers_load() {
     );
     assert_eq!(
         c.devices[0].link.transport,
-        Transport::Serial {
-            path: "/dev/serial/by-id/usb-Kiseki_Kiseki_device_000000000000000000000000-if00".into()
+        Transport::UsbId {
+            id: "replace-with-your-id".into()
         }
     );
 
@@ -134,7 +134,14 @@ fn example_printers_load() {
         c.devices[1].link.transport,
         Transport::Can {
             interface: "can0".into(),
-            node_id: 1
+            id: "corexy-tool".into()
+        }
+    );
+    assert_eq!(c.devices[1].link.device_id.as_deref(), Some("corexy-tool"));
+    assert_eq!(
+        c.devices[0].link.transport,
+        Transport::UsbId {
+            id: "corexy-main".into()
         }
     );
     let zs: Vec<&StepperConfig> = c.steppers.iter().filter(|s| s.role == Role::Z).collect();
@@ -488,7 +495,10 @@ fn review_checks() {
     assert!(c.devices[0].board.info.simulated);
     assert!(!c.devices[1].board.info.simulated);
     let sum = c.summary();
-    assert!(sum.contains("link can (CAN can0 node 1)"), "{sum}");
+    assert!(
+        sum.contains("link can (CAN can0 device `corexy-tool`)"),
+        "{sum}"
+    );
     assert!(!sum.contains("Serial {"), "{sum}");
 }
 
@@ -852,4 +862,102 @@ fn unmapped_stepper_hint_names_the_missing_role() {
             .contains("role y has no stepper yet: e.g. `y \"y\"`"),
         "{d}"
     );
+}
+
+#[test]
+fn link_ids() {
+    let ebb = |link: &str| {
+        format!("{MIN}\ndevice \"tool\" board=\"btt-ebb36-v1.2\" {{\n    {link}\n}}\n")
+    };
+    // CAN by id.
+    let c = load(
+        "can-id",
+        &[(
+            "p.kdl",
+            &ebb("link \"can\" interface=\"can0\" id=\"tool-1\""),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        c.devices[1].link.transport,
+        Transport::Can {
+            interface: "can0".into(),
+            id: "tool-1".into()
+        }
+    );
+    // node-id is rejected with a pointer to id=.
+    let e = errors(
+        "node-id",
+        &[("p.kdl", &ebb("link \"can\" interface=\"can0\" node-id=1"))],
+    );
+    assert!(has(&e, "`node-id=` is not used"), "{e:?}");
+    // CAN without id.
+    let e = errors(
+        "can-noid",
+        &[("p.kdl", &ebb("link \"can\" interface=\"can0\""))],
+    );
+    assert!(has(&e, "needs `interface=` and `id=`"), "{e:?}");
+    // Bad ids.
+    for bad in ["Tool", "a_b", "-x", "abcdefghijklmnopqrstu"] {
+        let e = errors(
+            "bad-id",
+            &[(
+                "p.kdl",
+                &ebb(&format!("link \"can\" interface=\"can0\" id=\"{bad}\"")),
+            )],
+        );
+        assert!(has(&e, &format!("`id=\"{bad}\"`")), "{bad}: {e:?}");
+    }
+    // USB by id, by path, by path with an id to verify.
+    let usb = |link: &str| MIN.replace("link \"usb\" sim=#true", link);
+    let c = load("usb-id", &[("p.kdl", &usb("link \"usb\" id=\"main\""))]).unwrap();
+    assert_eq!(
+        c.devices[0].link.transport,
+        Transport::UsbId { id: "main".into() }
+    );
+    let c = load(
+        "usb-path-id",
+        &[(
+            "p.kdl",
+            &usb("link \"usb\" path=\"/dev/ttyACM0\" id=\"main\""),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        c.devices[0].link.transport,
+        Transport::Serial {
+            path: "/dev/ttyACM0".into()
+        }
+    );
+    assert_eq!(c.devices[0].link.device_id.as_deref(), Some("main"));
+    let e = errors("usb-none", &[("p.kdl", &usb("link \"usb\""))]);
+    assert!(
+        has(&e, "needs `path=` (the serial device) or `id=`"),
+        "{e:?}"
+    );
+    // The same id on two devices.
+    let e = errors(
+        "dup-id",
+        &[(
+            "p.kdl",
+            &format!(
+                "{}\ndevice \"tool2\" board=\"btt-ebb36-v1.2\" {{\n    link \"can\" interface=\"can0\" id=\"tool-1\"\n}}\n",
+                ebb("link \"can\" interface=\"can0\" id=\"tool-1\"")
+            ),
+        )],
+    );
+    assert!(
+        has(
+            &e,
+            "device `tool2` has `id=\"tool-1\"`, already used by device `tool`"
+        ),
+        "{e:?}"
+    );
+    // A simulated device may carry an id.
+    let c = load(
+        "sim-id",
+        &[("p.kdl", &usb("link \"usb\" sim=#true id=\"s1\""))],
+    )
+    .unwrap();
+    assert_eq!(c.devices[0].link.device_id.as_deref(), Some("s1"));
 }

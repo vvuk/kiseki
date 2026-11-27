@@ -20,8 +20,14 @@ use std::time::Duration;
 fn cfg_1s() -> kiseki_config::PrinterConfig {
     let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl"))
         .unwrap()
-        .replace("node-id=1\n}", "node-id=1\n    host-loss-timeout 1\n}")
-        .replace("-if00\"\n}", "-if00\"\n    host-loss-timeout 1\n}");
+        .replace(
+            "id=\"corexy-tool\"\n}",
+            "id=\"corexy-tool\"\n    host-loss-timeout 1\n}",
+        )
+        .replace(
+            "id=\"corexy-main\"\n}",
+            "id=\"corexy-main\"\n    host-loss-timeout 1\n}",
+        );
     let cfg = config_text("host-loss", &text);
     assert!(
         cfg.devices

@@ -43,6 +43,20 @@ pub enum MachineError {
         /// Underlying error.
         source: HostError,
     },
+    /// The device on a link reports another device id than the config.
+    #[error(
+        "device `{device}`: the device on {link} reports id `{got}`, the config says `{expected}`; fix `id=` or connect the right device"
+    )]
+    IdMismatch {
+        /// Device name.
+        device: String,
+        /// Link description.
+        link: String,
+        /// Configured id.
+        expected: String,
+        /// Reported id.
+        got: String,
+    },
     /// The firmware was built from another board definition.
     #[error(
         "device `{device}` runs firmware built for another board definition: device board hash {got:#018x}, \

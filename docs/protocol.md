@@ -81,24 +81,93 @@ Source of truth is the code; this doc explains it and records why.
   `kiseki/pin/toggle`, `kiseki/group/join`, `kiseki/group/alive`,
   `kiseki/group/stopped` and `kiseki/driver/info` (code had
   `kiseki/motor/configured`)). Schema hash of version 12:
-  `0x373e167c31032d4f` since `kiseki/input/cfg` (2026-11-27; version not
-  bumped by user decision until a test version is tagged; before it
-  `0x847039bf35d41854`) (11: `0x16b2c1b2be62d306`, 10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
+  `SCHEMA_HASH_PLACEHOLDER` since the stable identify (2026-11-26: `kiseki/identify`
+  -> `Identity`, new `kiseki/describe` -> `DeviceInfo`); before that
+  `0x373e167c31032d4f` since `kiseki/input/cfg` (2026-11-27; by user
+  decision wire changes do not bump `PROTOCOL_VERSION` until a test version
+  is tagged, the hash changes by itself), before that `0x847039bf35d41854` (11: `0x16b2c1b2be62d306`, 10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
   `0xe238eadeee54b620`).
   Up to version 11 keys were postcard-rpc's path+schema hash folded to one
   byte, which forced the renames above (and `EnqueueError::DriverUnconfigured`
   instead of `NotConfigured`); version 12 removed that coupling.
 - At `Identify` the host rejects a hash mismatch (`HostError::SchemaMismatch`)
-  or version mismatch. Small chips do not store the schema; the host looks up
+  or version mismatch, naming the device id and firmware version it read
+  from the stable identify ("device `x` runs incompatible firmware ...:
+  reflash it"). Small chips do not store the schema; the host looks up
   `schema-out/kiseki-schema-<hash>.json` (written by `kiseki-schema-dump`) for
   dynamic calls (`kiseki-cli call`).
-- Capability negotiation is via `Capabilities` in the `Identify` reply.
+- Capability negotiation is via `Capabilities` in the `Describe` reply.
+
+## Identify: the stable part (DECIDED 2026-11-26, layout PROPOSED)
+
+So a host can always say which device it reached and that its firmware
+needs reflashing, whatever the schema hash, this surface is **frozen**:
+every Kiseki host and firmware, of any version, produces and accepts it
+exactly (`kiseki_proto::identity`; golden bytes pinned in
+`crates/kiseki-host/tests/frozen_identify.rs`):
+
+1. **Message header** as encoded: postcard-rpc's `VarHeader`. Byte 0 is the
+   discriminant: key width 1 byte, and sequence number width 1, 2 or 4
+   bytes (`0x00`, `0x10`, `0x20`); byte 1 the key; then the sequence number
+   little endian. A device accepts any of the three widths and echoes the
+   request's width in its reply. Hosts send 1-byte sequence numbers. Wider
+   keys are not part of Kiseki and are rejected.
+2. **Stream framing** (USB CDC-ACM, UART): `0x00 COBS(message ++
+   crc16_le(message)) 0x00`, CRC-16/CCITT-FALSE (below).
+3. **CAN fragmentation** (below) on the node's id pair, and the identity
+   reply on `0x7E2` with the same fragmentation.
+4. **Identify request**: key `0x01` (`kiseki/identify`), empty body.
+5. **Identify reply**: key `0x01`, body `Identity`, the *core* fields in
+   this order and postcard encoding: `protocol_version: u16` (varint),
+   `schema_hash: u64` (varint), `board_hash: u64` (varint), `device_id: str`
+   (length byte + <= 20 bytes), `firmware: str` (length byte + <= 12 bytes).
+
+Example (`frozen_identify.rs`): request `00 01 2a`; reply `00 01 2a 0c 88
+8e 98 a8 c0 e0 80 81 01 00 0c "q0eysk1s87ex" 05 "0.1.0"` (33 bytes, five
+CAN frames, the first `80 00 21 00 01 2a 0c 88`).
+
+**Extensions.** The core never grows or changes. Later versions may append
+*optional* fields after it; `decode_identity_ext` returns the bytes after
+the core and `take_optional` reads each extension, giving `None` when an
+older device's reply ends early. An older host ignores trailing bytes. So
+new host / old device and old host / new device both work (tested). The
+largest core reply is 3 + 57 = 60 bytes; every message must fit
+`MIN_LINK_MESSAGE` (64), so extensions get at most 4 bytes
+(`IDENTITY_EXTENSION_BUDGET`). Anything larger belongs in `kiseki/describe`.
+
+Everything else, including `LinkKind` and `Capabilities`, comes from
+`kiseki/describe` (`0x15`) after the hash matched. `Client::identify` does
+both; `Client::identify_stable` only the first.
+
+### Device id
+
+1..=20 characters of `a-z`, `0-9`, `-`, not starting or ending with `-`.
+Default: derived from the MCU unique id (STM32 96-bit UID): the top 60 bits
+of `hash64(uid)` (FNV-1a-64 then the SplitMix64 finaliser) as 12 base-32
+characters from `0123456789abcdefghjkmnpqrstvwxyz` (no `i l o u`), e.g.
+`q0eysk1s87ex` for an all-zero UID. Collision chance for `n` devices
+about `n^2 / 2^61` (1e-15 for 50). Hashing rather than truncating because
+STM32 UIDs are structured (lot, wafer, x/y) and differ in few bits.
+Override at firmware build time: `KISEKI_DEVICE_ID=<id>` (validated by the
+build script). The firmware uses the same string as the USB serial number,
+so the port shows as `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`.
+Simulated devices take the config's `id=`, else the device name, or
+`kiseki-sim --id`.
+
+The UID is taken as its 12 bytes in memory order from the UID base
+address (STM32: `UID[31:0]` at the lowest address, little endian; what
+`embassy_stm32::uid::uid()` returns). The derivation and the discovery key
+are **frozen once firmware ships**: changing either renames every device
+and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
+`fcv1wa6xwhgt`; all-zero UID -> `q0eysk1s87ex`, discovery key
+`76c8d8cb67e5`.
 
 ## Endpoints (host -> device request, device reply)
 
 | path | request | response |
 |---|---|---|
-| `kiseki/identify` | `()` | `DeviceInfo { schema_hash, protocol_version, board_hash, link, caps }` |
+| `kiseki/identify` (`0x01`, stable) | `()` | `Identity { protocol_version, schema_hash, board_hash, device_id, firmware }` |
+| `kiseki/describe` (`0x15`) | `()` | `DeviceInfo { schema_hash, protocol_version, board_hash, link, caps }` |
 | `kiseki/clock` | `()` | `ClockSample { tick }` |
 | `kiseki/pin/toggle` | `ScheduleToggle { pin, tick }` | `Result<(), PinError>` |
 | `kiseki/sensor/cfg` | `SensorConfig { sensor, interval_ticks }` | `Result<(), SensorError>` |
@@ -366,7 +435,7 @@ transmit queue and is retried until `send_timeout`, default 100 ms; the
 in-memory bus splits into its channel ends).
 `MemLink::delay_handle` injects a per-direction delivery delay for tests.
 
-### Stream framing (USB CDC-ACM, UART, pty) (PROVISIONAL)
+### Stream framing (USB CDC-ACM, UART, pty) (FROZEN: part of the identify surface)
 
 `kiseki_link::cobs`, no_std. Decided 2026-11-26: the USB link is a standard
 CDC-ACM serial interface (plain serial port on every host OS, and the
@@ -408,7 +477,7 @@ byte stream. Each datagram is one frame:
 - No request retry: a lost frame costs the 500 ms request timeout with the
   request's effect unknown (policy: bean, low priority).
 
-### CAN framing (PROVISIONAL)
+### CAN framing (FROZEN: part of the identify surface)
 
 Classic 8-byte frames, our own split/reassembly (not ISO-TP). CAN is a plain
 transport; a native CAN fast path is deferred. Frame byte 0:
@@ -435,9 +504,167 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
   (`Client::identify`) drains stale input and checks identity; a device
   reset is otherwise noticed by the host's supervision, not by the framing.
 - Max message 255 bytes (`MAX_MESSAGE`); this is the CAN link MTU.
-- Default ids in CLI/sim: host sends on 0x100, device on 0x101.
+- A device boots without a node id; discovery assigns one at every host
+  start (below). `kiseki-cli --can IF` without `--id` and `kiseki-sim --can
+  IF --tx-id .. --rx-id ..` use a fixed pair (node 0: 0x100 / 0x101) for
+  debugging.
 - USB-CAN bridge boards forward at the CAN frame level; the host does framing
   and talks to every device directly (decided 2026-11-25).
+
+### CAN identifier map (PROPOSED)
+
+11-bit ids; a lower id wins arbitration. `kiseki_link::can_discovery`.
+
+| ids | use | priority |
+|---|---|---|
+| `0x000` | stop broadcast (reserved, bean blt-q5qq) | highest |
+| `0x001..=0x0FF` | reserved: future time-critical broadcasts | high |
+| `0x100 + 2N` | host -> node `N`, `N` in `0..=63` | normal |
+| `0x101 + 2N` | node `N` -> host | normal |
+| `0x180..=0x6FF` | unassigned (reserved) | |
+| `0x700 + N` | probe reply: the device holds node `N` | low |
+| `0x740` | probe reply: the device holds no node id | low |
+| `0x741..=0x7CF` | unassigned (reserved) | |
+| `0x7D0..=0x7DF` | search and twin-check replies, id = `0x7D0 + nibble` | low |
+| `0x7E0` | discovery command (host) | low |
+| `0x7E1` | assignment acknowledgement (device) | low |
+| `0x7E2` | identity by key (device; CAN fragmentation) | low |
+| `0x7E3..=0x7EF` | reserved for discovery | low |
+| `0x7F0` | reboot-to-bootloader request (reserved, bean blt-0fv4) | lowest |
+| `0x7F1..=0x7FF` | reserved | |
+
+### CAN discovery (DECIDED 2026-11-26/27, protocol PROPOSED)
+
+User decisions: CAN devices are named by device id, node ids are assigned
+at every host start (2026-11-26); listing devices is **passive** and
+resetting node ids is a separate, explicit broadcast (2026-11-27).
+
+Each device has a 48-bit **discovery key**: `hash64(uid ‖ 0xff ‖ device id)
+>> 16` (`kiseki_proto::identity::discovery_key`). Two devices with the same
+id but different chips have different keys; two with the same UID *and*
+id (clones) share one and are caught by the twin check. Each device also
+draws a 32-bit random **nonce** at boot (firmware: from entropy).
+
+Commands on `0x7E0` (byte 0 the opcode; keys big-endian, 6 bytes):
+
+| command | bytes | who answers, where, with what |
+|---|---|---|
+| `RESET` | `[01]` | nobody; every device drops its node id (and stops motion, as for a host disconnect) |
+| `QUERY` | `[02, scope<<7 \| k, prefix(6)]` | devices in scope (0: unassigned only, 1: all) whose key starts with the first `k` nibbles (`k` 0..=11, other bits 0): on `0x7D0 + nibble k`, `[82, same byte 1, prefix(6)]` |
+| `ASSIGN` | `[03, N, key(6)]` | the key's device takes node `N` (always restarting the node framing): on `0x7E1`, `[83, N, key(6)]` |
+| `FORGET` | `[04, N]` | nobody; the device on node `N` drops it |
+| `PROBE` | `[05, 00, key(6)]` | the key's device: on `0x700 + N` (its node) or `0x740` (none), `[85, 00, key(6)]` |
+| `TWIN` | `[06, r, key(6)]` | every device with the key: on `0x7D0 + nibble r of its nonce` (r 0..=7), `[86, r, key(6)]` |
+| `READ_ID` | `[07, 00, key(6)]` | the key's device: its identify reply datagram (header + `Identity`, sequence 0) on `0x7E2`, CAN-fragmented |
+
+**Why it is collision-safe.** Two transmitters of *different* data under
+the *same* id corrupt each other (bit errors, error frames, error passive,
+bus-off). Every answer that several devices may send at once (search
+reply, probe reply, twin reply) carries only an **echo of the command**,
+identical for all of them with a fixed DLC; what differs between them (next
+nibble, node id, nonce nibble) is in the **identifier**, resolved by
+arbitration without error. Identical frames started together merge into
+one on the wire; started apart they are copies; the host keeps sets.
+Per-device data (the assignment ack, the identity) is requested by full key
+only after the twin check showed one holder. The probe deliberately puts
+the node id in the identifier: two devices sharing a key but holding
+different nodes answer on different ids (and are reported) instead of
+corrupting each other. Two holders of one key with the same node (or both
+none) send identical probe frames; the twin check separates them by nonce
+(8 rounds, 32 bits: a miss needs equal nonces, 2^-32). A key held by more
+than one device is **never assigned or used**: the scan lists it as a
+collision and machine bring-up **fails** naming it (two boards with
+identical UIDs, e.g. clones, or a 2^-48 hash coincidence). A firmware
+without entropy (nonce constant) cannot tell clones apart; that is a
+requirement on the CAN firmware (bean ksk-11xe).
+
+**Passive scan** (`kiseki_host::can_discovery::passive_scan`, `kiseki-cli
+devices --can IF`): search with scope *all* (assigned devices answer too);
+per key a probe (node id or none), the twin check, and `READ_ID` (the
+device id of an unassigned device can be shown: no node id needed). Sends
+nothing on node ids and changes no state, so a running host is not
+disturbed.
+
+**Bring-up** (`bring_up`, first step of every machine start, `kiseki-cli
+--can`): (1) guard: listen 150 ms; frames on node ids (0x100..0x17F) or
+another host's discovery commands → refuse ("the CAN bus is in use ...
+refusing to reset node ids") unless forced (`--force-can-reset`,
+`OpenOptions::force_can_reset`); (2) `RESET` and a settle; (3) search with
+scope *unassigned*; per new key the twin check then `ASSIGN N` (next free
+node), retried, and more than one acknowledgement is a collision (the node
+is forgotten again); rounds until a round finds nothing new (assigned
+devices fall silent); a key found again after assignment means the device
+reset during discovery and is assigned the same node again; (4) the stable
+identify on each node's id pair (a second answer there is also a
+collision); those links are kept for the session. Bring-up never reuses
+existing assignments (bean ksk-xav1). `kiseki-cli devices --can IF
+--reset [--force]` sends only steps 1 and 2.
+
+**Loss.** Every search query except the root asks for a prefix known to
+exist, so no answer means loss: it is retried (`tries`, 3) and, once
+answered, repeated (`confirm`, 1) to pick up a sibling's answer lost while
+others arrived. A device missed in one round is found by the next
+(`rounds`, 6). A prefix that stays silent, and a search that hits the round
+limit still finding devices, are reported as warnings. Twin, probe, assign
+and `READ_ID` are retried the same way. Tested with 30 devices and 30 %
+loss of every discovery answer (seeded, virtual time).
+
+**Timing** (`DiscoveryOptions::for_bitrate(bitrate, device_latency)`; the
+default is 500 kbit/s, 2 ms): frame = 135 bits; first answer within
+4 latency + 20 frames, quiet 1 latency + 3 frames, identity 4 latency + 30
+frames, settle 4 latency + 4 frames, guard 150 ms. All waits use the bus's
+`kiseki_time::Clock`.
+
+**Worked example** (bring-up). Devices A (key `3a0000000001`) and B
+(`3a7000000000`), no other host:
+
+```
+host  (listen 150 ms: silence)
+host  RESET                              0x7E0 [01]
+host  QUERY unassigned k=0               0x7E0 [02 00 000000000000]
+A,B   reply nibble 3 (identical frames)  0x7D3 [82 00 000000000000]
+host  (repeat once: same answer)
+host  QUERY k=1 prefix 3                 0x7E0 [02 01 300000000000]
+A,B   reply nibble a (identical)         0x7DA [82 01 300000000000]
+host  QUERY k=2 prefix 3a                0x7E0 [02 02 3a0000000000]
+A     reply nibble 0                     0x7D0 [82 02 3a0000000000]
+B     reply nibble 7 (after A: arbitration) 0x7D7 [82 02 3a0000000000]
+host  ... k=3..11 down the 0 branch: A's key, then the 7 branch: B's key
+host  TWIN r=0..7 key A                  0x7E0 [06 0r 3a0000000001]
+A     one nibble per round               0x7Dx [86 0r 3a0000000001]
+host  ASSIGN N=0 key A                   0x7E0 [03 00 3a0000000001]
+A     ack                                0x7E1 [83 00 3a0000000001]
+host  TWIN, ASSIGN N=1 for B; B acks
+host  QUERY k=0 (round 2): no answer -> done
+host  identify on 0x100 (A) and 0x102 (B) with the normal framing
+```
+
+A passive scan of the same bus afterwards: `QUERY all` (byte 1 `0x80 | k`)
+down to both keys, then per key `PROBE` (A answers on `0x700`, B on
+`0x701`), `TWIN`, and `READ_ID` (A's identity in five frames on `0x7E2`).
+
+**Situations.**
+
+- Device resets mid-session: it boots unassigned and never talks on its
+  old node id (`CanNode::frames` yields nothing without a node id). The
+  host sees the link go silent (supervision fault); a passive scan shows it
+  unassigned; a new bring-up assigns it again. Re-assignment inside a
+  running session is not implemented (bean ksk-bzol).
+- Host restart with stale assignments: bring-up resets them. Assignments
+  do not expire with the host-loss timer.
+- Another host on the bus: bring-up refuses (guard) unless forced; a
+  discovery command seen during any scan is reported as a warning. One
+  host per bus is supported.
+- Duplicate device ids: both found (different keys) and reported; a
+  configured duplicate id is a bring-up error. Duplicate `id=` in the
+  config is a config error.
+- Hot-plug after start: the device stays silent (no node id, no query)
+  and disturbs nothing; a passive scan lists it unassigned; the next host
+  start assigns it (adding it to a running session: bean ksk-xmio).
+- On the bus but not in the config: assigned, identified, listed as a note.
+- In the config but absent: bring-up error naming the device and id and
+  listing the ids found.
+- More than 64 devices: the rest stay unassigned, with a warning.
 
 ## Message size
 

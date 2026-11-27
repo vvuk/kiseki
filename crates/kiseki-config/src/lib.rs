@@ -51,7 +51,7 @@ pub(crate) struct RawLink {
     pub name: String,
     pub path: Option<String>,
     pub interface: Option<String>,
-    pub node_id: Option<u8>,
+    pub id: Option<String>,
     pub sim: bool,
     pub origin: Origin,
 }
@@ -291,13 +291,19 @@ pub enum Transport {
         /// Device path (`/dev/serial/by-id/...`).
         path: String,
     },
-    /// SocketCAN.
+    /// A Kiseki USB device found by its device id (its USB serial number)
+    /// under `/dev/serial/by-id`.
+    UsbId {
+        /// Device id.
+        id: String,
+    },
+    /// SocketCAN; the node id is assigned at every host start by
+    /// discovery (`kiseki_host::can_discovery`).
     Can {
         /// Interface (`can0`).
         interface: String,
-        /// Node id: the host sends on `0x100 + 2 * id`, the device on
-        /// `0x101 + 2 * id` (PROPOSED; id 0 is the default pair).
-        node_id: u8,
+        /// Device id.
+        id: String,
     },
     /// A simulated device (`sim=#true`, or every device with `--sim`).
     Sim,
@@ -307,7 +313,8 @@ impl std::fmt::Display for Transport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Transport::Serial { path } => write!(f, "serial {path}"),
-            Transport::Can { interface, node_id } => write!(f, "CAN {interface} node {node_id}"),
+            Transport::UsbId { id } => write!(f, "USB device `{id}`"),
+            Transport::Can { interface, id } => write!(f, "CAN {interface} device `{id}`"),
             Transport::Sim => f.write_str("simulated"),
         }
     }
@@ -330,6 +337,9 @@ pub struct LinkConfig {
     pub kind: LinkClass,
     /// How the host reaches it.
     pub transport: Transport,
+    /// Device id the device must report (`id=`): always set for CAN and
+    /// USB-by-id, optional with `path=` and for simulated devices.
+    pub device_id: Option<String>,
 }
 
 /// Physical layer class of a link (what the device reports at identify).
@@ -834,6 +844,28 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     // their references do not cascade into "no device named" errors.
     let mut devices: Vec<DeviceConfig> = Vec::new();
     let failed_devices: Vec<String> = raw_devices.iter().map(|(d, _)| d.name.clone()).collect();
+    // One device id names one physical device.
+    {
+        let mut seen: Vec<(&str, &str)> = Vec::new();
+        for (d, _) in &raw_devices {
+            if let Some(l) = &d.link
+                && let Some(id) = &l.id
+            {
+                if let Some((_, other)) = seen.iter().find(|(i, _)| i == id) {
+                    e.at(
+                        &l.origin,
+                        format!(
+                            "device `{}` has `id=\"{id}\"`, already used by device `{other}`",
+                            d.name
+                        ),
+                        Some("every device has its own id; `kiseki-cli devices` lists them".into()),
+                    );
+                } else {
+                    seen.push((id.as_str(), d.name.as_str()));
+                }
+            }
+        }
+    }
     for (d, origin) in raw_devices {
         let (bid, bo) = &d.board;
         let file = match find_board(bid, &config_dir, opts) {
@@ -929,6 +961,15 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             BoardLinkKind::Uart(_) => LinkClass::Uart,
         };
         let lo = d.link.as_ref().map_or(origin.clone(), |l| l.origin.clone());
+        if let Some(Some(id)) = d.link.as_ref().map(|l| &l.id)
+            && let Err(err) = kiseki_proto::identity::parse_device_id(id)
+        {
+            e.at(
+                &lo,
+                format!("`id=\"{id}\"`: {err}"),
+                Some("device ids are 1 to 20 characters of a-z, 0-9 and -; `kiseki-cli devices` lists them".into()),
+            );
+        }
         let transport = match &d.link {
             Some(l) if l.sim => {
                 if l.path.is_some() || l.interface.is_some() {
@@ -938,20 +979,23 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             }
             Some(l) => match class {
                 LinkClass::Usb | LinkClass::Uart => {
-                    if l.interface.is_some() || l.node_id.is_some() {
+                    if l.interface.is_some() {
                         e.at(
                             &lo,
-                            format!("link `{}` is a serial link: it takes `path=`, not `interface=` or `node-id=`", l.name),
+                            format!("link `{}` is a serial link: it takes `path=` or `id=`, not `interface=`", l.name),
                             None,
                         );
                     }
-                    match &l.path {
-                        Some(p) => Some(Transport::Serial { path: p.clone() }),
-                        None => {
+                    match (&l.path, &l.id) {
+                        (Some(p), _) => Some(Transport::Serial { path: p.clone() }),
+                        (None, Some(id)) if class == LinkClass::Usb => {
+                            Some(Transport::UsbId { id: id.clone() })
+                        }
+                        _ => {
                             e.at(
                                 &lo,
-                                format!("link `{}` needs `path=` (the serial device)", l.name),
-                                Some("e.g. `link \"usb\" path=\"/dev/serial/by-id/usb-Kiseki_...\"`, or `sim=#true`".into()),
+                                format!("link `{}` needs `path=` (the serial device){}", l.name, if class == LinkClass::Usb { " or `id=` (the device id)" } else { "" }),
+                                Some("e.g. `link \"usb\" id=\"q0eysk1s87ex\"`, `link \"usb\" path=\"/dev/serial/by-id/usb-Kiseki_Kiseki_device_q0eysk1s87ex-if00\"`, or `sim=#true`".into()),
                             );
                             None
                         }
@@ -959,22 +1003,18 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 }
                 LinkClass::Can => {
                     if l.path.is_some() {
-                        e.at(&lo, format!("link `{}` is a CAN link: it takes `interface=` and `node-id=`, not `path=`", l.name), None);
+                        e.at(&lo, format!("link `{}` is a CAN link: it takes `interface=` and `id=`, not `path=`", l.name), None);
                     }
-                    match (&l.interface, l.node_id) {
-                        (Some(i), Some(n)) if n < 64 => Some(Transport::Can {
+                    match (&l.interface, &l.id) {
+                        (Some(i), Some(id)) => Some(Transport::Can {
                             interface: i.clone(),
-                            node_id: n,
+                            id: id.clone(),
                         }),
-                        (Some(_), Some(n)) => {
-                            e.at(&lo, format!("node-id {n} is not in 0..=63"), None);
-                            None
-                        }
                         _ => {
                             e.at(
                                 &lo,
-                                format!("link `{}` needs `interface=` and `node-id=`", l.name),
-                                Some("e.g. `link \"can\" interface=\"can0\" node-id=0`".into()),
+                                format!("link `{}` needs `interface=` and `id=` (the device id)", l.name),
+                                Some("e.g. `link \"can\" interface=\"can0\" id=\"q0eysk1s87ex\"`; `kiseki-cli devices --can can0` lists the ids on a bus".into()),
                             );
                             None
                         }
@@ -1009,6 +1049,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             name: blink.name.clone(),
             kind: class,
             transport,
+            device_id: d.link.as_ref().and_then(|l| l.id.clone()),
         };
         devices.push(DeviceConfig {
             name: d.name.clone(),

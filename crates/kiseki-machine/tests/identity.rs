@@ -1,0 +1,134 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Device identity at bring-up: CAN devices on one simulated bus found by
+//! discovery and their device id, USB device checked by id, mismatches,
+//! absent and extra devices.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+mod common;
+use common::*;
+use kiseki_config::Axis;
+use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::*;
+
+/// The CoreXY example plus a second EBB36 on the same CAN bus.
+fn two_can() -> kiseki_config::PrinterConfig {
+    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl")).unwrap()
+        + "\ndevice \"tool2\" board=\"btt-ebb36-v1.2\" {\n    link \"can\" interface=\"can0\" id=\"corexy-tool-2\"\n}\n";
+    config_text("two-can", &text)
+}
+
+fn bus_opts() -> SimOptions {
+    SimOptions {
+        can_bus: true,
+        ..sim_opts([150.0, 150.0, 10.0])
+    }
+}
+
+#[test]
+fn corexy_toolhead_found_by_id_on_the_can_bus_and_homes() {
+    let cfg = two_can();
+    let (sim, links) = SimPrinter::spawn(&cfg, &bus_opts()).unwrap();
+    assert!(sim.notes().is_empty(), "{:?}", sim.notes());
+    assert!(matches!(links[1], MachineLink::MemCan(_)));
+    assert!(matches!(links[2], MachineLink::MemCan(_)));
+    assert!(matches!(links[0], MachineLink::Virtual(_)));
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    // Z homes on the toolhead's probe input, over CAN.
+    m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
+    assert_eq!(m.homed(), [true, true, true]);
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn configured_id_must_match_the_reported_id() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
+    // The host's config expects another id for the USB device.
+    let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl"))
+        .unwrap()
+        .replace("id=\"corexy-main\"", "id=\"other-main\"");
+    let host_cfg = config_text("id-mismatch", &text);
+    match Machine::connect(host_cfg, links, MachineOptions::default()) {
+        Err(e @ MachineError::IdMismatch { .. }) => {
+            let msg = e.to_string();
+            println!("{msg}");
+            assert!(msg.contains("device `main`"));
+            assert!(msg.contains("reports id `corexy-main`"));
+            assert!(msg.contains("config says `other-main`"));
+        }
+        r => panic!("{r:?}"),
+    }
+    sim.stop();
+}
+
+#[test]
+fn absent_and_extra_can_devices() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (sim, links) = SimPrinter::spawn(&cfg, &bus_opts()).unwrap();
+    drop(links);
+    let bus = sim.can_bus().unwrap().clone();
+    // A device on the bus that the config does not name.
+    let extra = kiseki_sim::spawn_can_virtual(
+        bus.endpoint(),
+        sim.clock(),
+        kiseki_sim::SimConfig {
+            device_id: kiseki_proto::DeviceId::new("stranger").unwrap(),
+            unique_id: b"x".to_vec(),
+            link: kiseki_proto::LinkKind::Can,
+            ..Default::default()
+        },
+    );
+    let clock = sim.clock().clone();
+    let open = |n| {
+        let (tx, rx) = can_ids(n);
+        Ok(kiseki_link::canlink::CanLink::with_clock(
+            bus.endpoint(),
+            tx,
+            rx,
+            clock.clone(),
+        ))
+    };
+    let d = bus_opts().discovery;
+    // Configured and present, plus the stranger: listed, ignored.
+    let (found, notes) = devices::open_can_bus(
+        &[(1, "tool", "corexy-tool")],
+        "can0",
+        &mut bus.endpoint(),
+        &clock,
+        &d,
+        false,
+        open,
+    )
+    .unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("device `stranger`") && n.contains("not in the config")),
+        "{notes:?}"
+    );
+    // Configured but absent: a clear error naming the id and what is there.
+    let e = devices::open_can_bus(
+        &[(1, "tool", "corexy-tool"), (2, "ghost", "no-such-id")],
+        "can0",
+        &mut bus.endpoint(),
+        &clock,
+        &d,
+        false,
+        open,
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    println!("{e}");
+    assert!(e.contains("device `ghost`"), "{e}");
+    assert!(e.contains("no device with id `no-such-id`"), "{e}");
+    assert!(e.contains("corexy-tool") && e.contains("stranger"), "{e}");
+    extra.stop().unwrap();
+    sim.stop();
+}

@@ -34,6 +34,7 @@ impl StepOutput for Mock {
         self.enables.push((motor, on));
     }
 }
+impl DeviceIdentity for Mock {}
 impl Sensors for Mock {
     fn sensor_count(&self) -> u8 {
         0

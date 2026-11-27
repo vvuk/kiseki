@@ -1,0 +1,456 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Device identity and the stable identify message.
+//!
+//! # The stable part of the wire
+//!
+//! A host must be able to tell *which* device it reached and *that* its
+//! firmware is incompatible even when the schema hashes differ. So one
+//! exchange never changes, whatever else does:
+//!
+//! * the message header format ([`crate::Header`]: discriminant byte, 1-byte
+//!   key, sequence number),
+//! * the request: key `0x01` ([`crate::Identify`]) with an empty body,
+//! * the response: key `0x01` with an [`Identity`] body, whose five fields
+//!   keep their order and postcard encoding forever. Later protocol versions
+//!   may only *append* fields; a host decodes the prefix it knows and
+//!   ignores the rest ([`decode_identity`]).
+//!
+//! Everything else (capabilities, link kind, every other endpoint) is read
+//! with [`crate::Describe`] only after the schema hash matched.
+//!
+//! # Device id
+//!
+//! A short, typeable, stable name: 1..=[`DEVICE_ID_MAX`] characters from
+//! `a-z`, `0-9` and `-`, not starting or ending with `-`. By default the
+//! firmware derives it from the MCU unique id ([`derive_device_id`]: 12
+//! base-32 characters, 60 bits of a hash of the UID); a build can override
+//! it (`KISEKI_DEVICE_ID`). The same string is the USB serial number, so
+//! `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00` shows it, and it
+//! names CAN devices in the printer config.
+//!
+//! Collisions of derived ids: 60 random-looking bits; for `n` devices the
+//! chance that any two share an id is about `n² / 2^61` (1e-15 for 50
+//! devices). STM32 UIDs are distinct per chip but highly structured (lot,
+//! wafer, x/y), which is why they are hashed rather than truncated.
+
+use postcard_schema::Schema;
+use postcard_schema::schema::{DataModelType, NamedType};
+use serde::{Deserialize, Serialize};
+
+/// Longest device id, in bytes.
+pub const DEVICE_ID_MAX: usize = 20;
+/// Longest firmware version string, in bytes.
+pub const FIRMWARE_MAX: usize = 12;
+/// Length of a derived (UID-based) device id.
+pub const DERIVED_ID_LEN: usize = 12;
+/// Largest encoded identify response (header + [`Identity`] with every
+/// field at its maximum): fits [`crate::MIN_LINK_MESSAGE`].
+pub const IDENTITY_MAX_MESSAGE: usize = crate::MIN_LINK_MESSAGE;
+
+/// A short string of at most `N` bytes (`N` <= 255), encoded like `str`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ShortStr<const N: usize> {
+    len: u8,
+    buf: [u8; N],
+}
+
+impl<const N: usize> ShortStr<N> {
+    /// `None` if longer than `N` bytes.
+    pub fn new(s: &str) -> Option<Self> {
+        Self::from_bytes(s.as_bytes())
+    }
+
+    /// From UTF-8 bytes; `None` if longer than `N` or not UTF-8.
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        core::str::from_utf8(b).ok()?;
+        let len = u8::try_from(b.len())
+            .ok()
+            .filter(|&l| usize::from(l) <= N)?;
+        let mut buf = [0u8; N];
+        buf.get_mut(..b.len())?.copy_from_slice(b);
+        Some(Self { len, buf })
+    }
+
+    /// The string.
+    pub fn as_str(&self) -> &str {
+        let b = self.buf.get(..usize::from(self.len)).unwrap_or(&[]);
+        core::str::from_utf8(b).unwrap_or("")
+    }
+}
+
+impl<const N: usize> Default for ShortStr<N> {
+    fn default() -> Self {
+        Self {
+            len: 0,
+            buf: [0; N],
+        }
+    }
+}
+
+impl<const N: usize> core::fmt::Debug for ShortStr<N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl<const N: usize> core::fmt::Display for ShortStr<N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl<const N: usize> Serialize for ShortStr<N> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de, const N: usize> Deserialize<'de> for ShortStr<N> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V<const N: usize>;
+        impl<const N: usize> serde::de::Visitor<'_> for V<N> {
+            type Value = ShortStr<N>;
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, "a string of at most {N} bytes")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                ShortStr::new(v).ok_or_else(|| E::custom("string too long"))
+            }
+        }
+        d.deserialize_str(V::<N>)
+    }
+}
+
+impl<const N: usize> Schema for ShortStr<N> {
+    const SCHEMA: &'static NamedType = &NamedType {
+        name: "ShortStr",
+        ty: &DataModelType::String,
+    };
+}
+
+/// A device id (see the module docs). The type does not enforce the
+/// charset (a device may send anything); [`is_valid_device_id`] does.
+pub type DeviceId = ShortStr<DEVICE_ID_MAX>;
+/// Firmware version string (crate version of the firmware image).
+pub type FirmwareVersion = ShortStr<FIRMWARE_MAX>;
+
+/// Why a device id is not acceptable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceIdError {
+    /// Empty.
+    Empty,
+    /// Longer than [`DEVICE_ID_MAX`].
+    TooLong,
+    /// A character outside `a-z`, `0-9`, `-`.
+    BadChar,
+    /// Starts or ends with `-`.
+    Dash,
+}
+
+impl core::fmt::Display for DeviceIdError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            DeviceIdError::Empty => "device id is empty",
+            DeviceIdError::TooLong => "device id is longer than 20 characters",
+            DeviceIdError::BadChar => "device id may only contain a-z, 0-9 and -",
+            DeviceIdError::Dash => "device id may not start or end with -",
+        })
+    }
+}
+
+/// Check a device id string (`const`: usable in a firmware build script and
+/// in a `const` assertion).
+pub const fn check_device_id(b: &[u8]) -> Result<(), DeviceIdError> {
+    if b.is_empty() {
+        return Err(DeviceIdError::Empty);
+    }
+    if b.len() > DEVICE_ID_MAX {
+        return Err(DeviceIdError::TooLong);
+    }
+    if b[0] == b'-' || b[b.len() - 1] == b'-' {
+        return Err(DeviceIdError::Dash);
+    }
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') {
+            return Err(DeviceIdError::BadChar);
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Whether `s` is a valid device id.
+pub fn is_valid_device_id(s: &str) -> bool {
+    check_device_id(s.as_bytes()).is_ok()
+}
+
+/// A valid device id from `s`.
+pub fn parse_device_id(s: &str) -> Result<DeviceId, DeviceIdError> {
+    check_device_id(s.as_bytes())?;
+    DeviceId::new(s).ok_or(DeviceIdError::TooLong)
+}
+
+/// Base-32 alphabet of derived ids: digits and lowercase letters without
+/// `i`, `l`, `o`, `u` (Crockford's set), so ids read back unambiguously.
+pub const ID_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+
+/// 64-bit hash used for ids and discovery keys: FNV-1a-64 followed by the
+/// SplitMix64 finaliser (FNV alone mixes the last bytes poorly).
+pub const fn hash64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        i += 1;
+    }
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
+/// The default device id of a chip with unique id `uid`: the top 60 bits of
+/// [`hash64`] as [`DERIVED_ID_LEN`] base-32 characters.
+pub fn derive_device_id(uid: &[u8]) -> DeviceId {
+    let h = hash64(uid);
+    let mut out = [0u8; DERIVED_ID_LEN];
+    for (i, c) in out.iter_mut().enumerate() {
+        let shift = 59u32.saturating_sub(5 * i as u32 + 4);
+        let v = ((h >> 4) >> shift) & 31;
+        *c = ID_ALPHABET.get(v as usize).copied().unwrap_or(b'0');
+    }
+    DeviceId::from_bytes(&out).unwrap_or_default()
+}
+
+/// Width of a CAN discovery key, bits.
+pub const DISCOVERY_KEY_BITS: u32 = 48;
+
+/// The CAN discovery key of a device: 48 bits of [`hash64`] over the chip's
+/// unique id (or, without one, a per-instance salt) followed by the device
+/// id. The UID makes two devices with the *same* id (a duplicated override)
+/// still have different keys, so discovery finds both and the host can
+/// report the duplicate.
+pub fn discovery_key(uid: &[u8], id: &DeviceId) -> u64 {
+    let mut buf = [0u8; 64 + DEVICE_ID_MAX + 1];
+    let u = uid.len().min(64);
+    let mut n = 0;
+    for (d, s) in buf.iter_mut().zip(uid.iter().take(u)) {
+        *d = *s;
+        n += 1;
+    }
+    if let Some(b) = buf.get_mut(n) {
+        *b = 0xff; // separator: uid and id cannot run into each other
+    }
+    n += 1;
+    let idb = id.as_str().as_bytes();
+    if let Some(d) = buf.get_mut(n..n + idb.len()) {
+        d.copy_from_slice(idb);
+        n += idb.len();
+    }
+    hash64(buf.get(..n).unwrap_or(&[])) >> (64 - DISCOVERY_KEY_BITS)
+}
+
+/// Response to [`crate::Identify`]: the stable part of the protocol (see
+/// the module docs). Field order and encoding are frozen.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    /// [`crate::PROTOCOL_VERSION`] the firmware was built with.
+    pub protocol_version: u16,
+    /// [`crate::SCHEMA_HASH`] the firmware was built with.
+    pub schema_hash: u64,
+    /// Hash of the resolved board definition the firmware was built from;
+    /// 0 for a simulated device without a board.
+    pub board_hash: u64,
+    /// Device id.
+    pub device_id: DeviceId,
+    /// Firmware version (the firmware crate's version).
+    pub firmware: FirmwareVersion,
+}
+
+/// Decode an identify response body: the frozen core field by field,
+/// ignoring whatever a newer device appended after it.
+pub fn decode_identity(body: &[u8]) -> Result<Identity, crate::CodecError> {
+    decode_identity_ext(body).map(|(v, _rest)| v)
+}
+
+/// [`decode_identity`], also returning the bytes after the core: where
+/// optional extension fields live. Read each with [`take_optional`], in
+/// order; an older device simply has fewer (or none).
+pub fn decode_identity_ext(body: &[u8]) -> Result<(Identity, &[u8]), crate::CodecError> {
+    fn take<'a, T: serde::Deserialize<'a>>(
+        b: &'a [u8],
+    ) -> Result<(T, &'a [u8]), crate::CodecError> {
+        postcard::take_from_bytes(b).map_err(|_| crate::CodecError::BadBody)
+    }
+    let (protocol_version, b) = take(body)?;
+    let (schema_hash, b) = take(b)?;
+    let (board_hash, b) = take(b)?;
+    let (device_id, b) = take(b)?;
+    let (firmware, b) = take(b)?;
+    Ok((
+        Identity {
+            protocol_version,
+            schema_hash,
+            board_hash,
+            device_id,
+            firmware,
+        },
+        b,
+    ))
+}
+
+/// Read one optional extension field: `None` if the reply ended (an older
+/// device), an error if bytes are there but do not decode.
+pub fn take_optional<'a, T: serde::Deserialize<'a>>(
+    rest: &'a [u8],
+) -> Result<(Option<T>, &'a [u8]), crate::CodecError> {
+    if rest.is_empty() {
+        return Ok((None, rest));
+    }
+    postcard::take_from_bytes(rest)
+        .map(|(v, r)| (Some(v), r))
+        .map_err(|_| crate::CodecError::BadBody)
+}
+
+/// Bytes left in [`crate::MIN_LINK_MESSAGE`] for identity extensions
+/// after the 3-byte header and the largest frozen core (57 bytes). The
+/// core never grows; extensions must stay within this, anything larger
+/// belongs in `kiseki/describe`.
+pub const IDENTITY_EXTENSION_BUDGET: usize = crate::MIN_LINK_MESSAGE - 3 - IDENTITY_CORE_MAX;
+/// Largest encoded frozen core: u16 (3) + 2 x u64 (10 + 10) + id (1 + 20)
+/// + firmware (1 + 12).
+pub const IDENTITY_CORE_MAX: usize = 3 + 10 + 10 + 1 + DEVICE_ID_MAX + 1 + FIRMWARE_MAX;
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::collections::HashSet;
+    use std::string::String;
+
+    #[test]
+    fn id_validation() {
+        assert!(is_valid_device_id("toolhead"));
+        assert!(is_valid_device_id("a"));
+        assert!(is_valid_device_id("ebb36-1"));
+        assert!(is_valid_device_id(&"a".repeat(DEVICE_ID_MAX)));
+        assert_eq!(check_device_id(b""), Err(DeviceIdError::Empty));
+        assert_eq!(
+            check_device_id("a".repeat(DEVICE_ID_MAX + 1).as_bytes()),
+            Err(DeviceIdError::TooLong)
+        );
+        assert_eq!(check_device_id(b"Tool"), Err(DeviceIdError::BadChar));
+        assert_eq!(check_device_id(b"a_b"), Err(DeviceIdError::BadChar));
+        assert_eq!(check_device_id(b"a b"), Err(DeviceIdError::BadChar));
+        assert_eq!(check_device_id(b"-a"), Err(DeviceIdError::Dash));
+        assert_eq!(check_device_id(b"a-"), Err(DeviceIdError::Dash));
+        assert!(parse_device_id("x1").is_ok());
+    }
+
+    #[test]
+    fn derived_ids_are_valid_stable_and_distinct() {
+        let a = derive_device_id(&[1, 2, 3]);
+        assert_eq!(a, derive_device_id(&[1, 2, 3]));
+        assert_eq!(a.as_str().len(), DERIVED_ID_LEN);
+        assert!(is_valid_device_id(a.as_str()));
+        // Golden value: the id of a UID must never change between builds.
+        assert_eq!(derive_device_id(&[0u8; 12]).as_str(), "q0eysk1s87ex");
+        // Structured UIDs (as STM32: lot / wafer / x,y counting up) give
+        // distinct ids.
+        let mut seen = HashSet::new();
+        for x in 0..64u8 {
+            for y in 0..64u8 {
+                let uid = [x, 0, y, 0, 7, 1, b'L', b'O', b'T', b'1', b'2', b'3'];
+                assert!(seen.insert(String::from(derive_device_id(&uid).as_str())));
+            }
+        }
+    }
+
+    /// Golden vectors: the id derivation and the discovery key are frozen
+    /// once firmware ships (a change renames every user's devices and
+    /// invalidates their configs). The UID is taken as the 12 bytes in
+    /// memory order from the UID base address (STM32: UID[31:0] at the
+    /// lowest address, little endian; `embassy_stm32::uid::uid()`), so a
+    /// UID register dump of `03020100 07060504 0b0a0908` is the slice
+    /// `00 01 .. 0b`.
+    #[test]
+    fn golden_vectors() {
+        let uid: [u8; 12] = core::array::from_fn(|i| i as u8);
+        assert_eq!(derive_device_id(&uid).as_str(), "fcv1wa6xwhgt");
+        assert_eq!(derive_device_id(&[0u8; 12]).as_str(), "q0eysk1s87ex");
+        let id = DeviceId::new("q0eysk1s87ex").unwrap();
+        assert_eq!(discovery_key(&[0u8; 12], &id), 0x76c8_d8cb_67e5);
+        assert_eq!(
+            discovery_key(&uid, &derive_device_id(&uid)),
+            0xdcc2_228d_85c9
+        );
+    }
+
+    #[test]
+    fn discovery_key_separates_duplicate_ids() {
+        let id = DeviceId::new("same").unwrap();
+        let a = discovery_key(&[1], &id);
+        let b = discovery_key(&[2], &id);
+        assert_ne!(a, b);
+        assert!(a < 1 << DISCOVERY_KEY_BITS);
+        assert_eq!(a, discovery_key(&[1], &id));
+    }
+
+    #[test]
+    fn short_str_roundtrip_and_limits() {
+        let id = DeviceId::new("abc").unwrap();
+        let mut buf = [0u8; 32];
+        let b = postcard::to_slice(&id, &mut buf).unwrap();
+        assert_eq!(b, &[3, b'a', b'b', b'c']);
+        let back: DeviceId = postcard::from_bytes(b).unwrap();
+        assert_eq!(back, id);
+        assert!(DeviceId::new(&"a".repeat(21)).is_none());
+        let long = postcard::to_slice("a".repeat(21).as_str(), &mut buf).unwrap();
+        assert!(postcard::from_bytes::<DeviceId>(long).is_err());
+    }
+
+    #[test]
+    fn identity_prefix_tolerates_appended_fields() {
+        let id = Identity {
+            protocol_version: 12,
+            schema_hash: 0x1234,
+            board_hash: 7,
+            device_id: DeviceId::new("dev").unwrap(),
+            firmware: FirmwareVersion::new("0.1.0").unwrap(),
+        };
+        let mut buf = [0u8; 64];
+        let n = postcard::to_slice(&id, &mut buf).unwrap().len();
+        // A future device appends a field.
+        buf[n] = 0x55;
+        assert_eq!(decode_identity(&buf[..n + 1]).unwrap(), id);
+        // Old host, new device and new host, old device: a "version 2"
+        // reply with one extension field (`uptime_s: u32`).
+        let mut v2 = [0u8; 64];
+        let m = postcard::to_slice(&(id, 4000u32), &mut v2).unwrap().len();
+        assert_eq!(decode_identity(&v2[..m]).unwrap(), id); // old host
+        let (core, rest) = decode_identity_ext(&v2[..m]).unwrap(); // new host
+        let (up, rest) = take_optional::<u32>(rest).unwrap();
+        assert_eq!((core, up, rest.len()), (id, Some(4000), 0));
+        let (core, rest) = decode_identity_ext(&buf[..n]).unwrap(); // new host, old device
+        assert_eq!((core, take_optional::<u32>(rest).unwrap().0), (id, None));
+        // A truncated core is an error, not a short identity.
+        assert!(decode_identity(&buf[..n - 1]).is_err());
+        assert_eq!(IDENTITY_CORE_MAX, 57);
+        assert_eq!(IDENTITY_EXTENSION_BUDGET, 4);
+        // Frozen encoding: version, hash, board hash as varints, then the
+        // two strings.
+        assert_eq!(
+            &buf[..n],
+            &[
+                12, 0xb4, 0x24, 7, 3, b'd', b'e', b'v', 5, b'0', b'.', b'1', b'.', b'0'
+            ]
+        );
+    }
+}

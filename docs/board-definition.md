@@ -92,11 +92,11 @@ board's resources as `<device>:<resource>`, or to a sub-part as
 
 ```kdl
 device "main" board="btt-skr-mini-e3-v3.0" {
-    link "usb" serial="2E0019000F5053..."   // which physical board this is
+    link "usb" id="q0eysk1s87ex"   // which physical board this is (device id)
     jumper "X-DIAG" off              // shorthand for fitted=#false
 }
 device "tool" board="btt-ebb36-v1.2" {
-    link "can" node-id=0x10
+    link "can" interface="can0" id="toolhead"
 }
 
 stepper "x" motor="main:X" {
@@ -418,7 +418,8 @@ Decided 2026-11-25.
   other (USB and CAN both on PA11/PA12, with no jumper), because a firmware image
   is built with exactly one of them.
 * **The device instance in the printer config picks one**: `link "can"
-  node-id=0x10` or `link "usb" serial="..."`. With no `link` given, the first
+  interface="can0" id="..."` or `link "usb" id="..."` (device id; see
+  config.md). With no `link` given, the first
   one listed in the board file is used.
 * **The firmware build is per device instance.** It reads the board file plus that
   instance's choices (link, and any `bootloader` or `flash-kib` override) and builds

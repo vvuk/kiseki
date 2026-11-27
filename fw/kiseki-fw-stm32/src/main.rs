@@ -33,7 +33,7 @@ use embassy_stm32::rcc::{
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{bind_interrupts, peripherals, usb};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
-use kiseki_fw_core::{Config as CoreConfig, Device};
+use kiseki_fw_core::{Config as CoreConfig, Device, DeviceIdentity};
 use kiseki_proto::LinkKind;
 
 mod board {
@@ -105,14 +105,13 @@ async fn main(_spawner: Spawner) {
     // is in its reset state (analog, hi-Z).
     let held = board::hold_power_outputs!(p);
     let hiz = board::hiz_outputs!(p);
-    let serial = embassy_stm32::uid::uid_hex();
     info!(
-        "kiseki-fw-stm32 {} on {} ({}), board hash {=u64:016x}, serial {}",
+        "kiseki-fw-stm32 {} on {} ({}), board hash {=u64:016x}, UID {}",
         env!("CARGO_PKG_VERSION"),
         board::BOARD_ID,
         board::CHIP,
         board::BOARD_HASH,
-        serial
+        embassy_stm32::uid::uid_hex()
     );
     info!(
         "app at {=u32:#010x} (bootloader {}), link {}, clock {} 64 MHz, status LED {}",
@@ -151,6 +150,17 @@ async fn main(_spawner: Spawner) {
         held,
         hiz,
     );
+    // The device id: USB serial number and identify (see kiseki_proto::identity).
+    let device_id = hal.device_id();
+    info!(
+        "device id {} ({})",
+        device_id.as_str(),
+        if board::DEVICE_ID_OVERRIDE.is_some() {
+            "KISEKI_DEVICE_ID"
+        } else {
+            "from the UID"
+        }
+    );
     info!(
         "held inactive {=[?]}, hi-Z {=[?]}, inputs {=[?]}",
         board::HELD_NAMES,
@@ -188,15 +198,16 @@ async fn main(_spawner: Spawner) {
         None => error!("core peripherals already taken: no motion interrupt"),
     }
 
-    // USB device: CDC-ACM, strings identify the board; the MCU unique id is
-    // the serial number (what the printer config's `link "usb" serial=`
-    // matches).
+    // USB device: CDC-ACM, strings identify the board; the device id is
+    // the serial number, so /dev/serial/by-id shows
+    // `usb-Kiseki_Kiseki_device_<id>-if00` (what the printer config's
+    // `link "usb" id=` finds).
     let (dp, dm) = board::usb_pins!(p);
     let driver = usb::Driver::new(p.USB, Irqs, dp, dm);
     let mut usb_config = embassy_usb::Config::new(USB_VID, USB_PID);
     usb_config.manufacturer = Some("Kiseki");
     usb_config.product = Some("Kiseki device");
-    usb_config.serial_number = Some(serial);
+    usb_config.serial_number = Some(device_id.as_str());
     usb_config.max_power = 100;
     usb_config.max_packet_size_0 = 64;
 

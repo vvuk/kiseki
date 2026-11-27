@@ -122,7 +122,9 @@ pub struct Capabilities {
     pub max_steps_per_tick: u8,
 }
 
-/// Response to [`Identify`].
+/// Response to [`Describe`]: everything the host checks and uses after
+/// [`Identify`] matched. Unlike [`Identity`] this may change with the
+/// schema.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceInfo {
     /// [`SCHEMA_HASH`] the firmware was built with.
@@ -137,6 +139,12 @@ pub struct DeviceInfo {
     /// Capabilities.
     pub caps: Capabilities,
 }
+
+pub mod identity;
+pub use identity::{
+    DEVICE_ID_MAX, DeviceId, FIRMWARE_MAX, FirmwareVersion, IDENTITY_MAX_MESSAGE, Identity,
+    ShortStr,
+};
 
 // ---------------------------------------------------------------- clock
 
@@ -1059,7 +1067,9 @@ macro_rules! kiseki_topics {
 // protocol version; the compile-time check below rejects duplicates.
 kiseki_endpoints! {
     ENDPOINTS;
-    0x01 Identify: () => DeviceInfo, "kiseki/identify";
+    // 0x01 is the stable identify (see `identity`): its key, request and
+    // response layout never change, whatever the schema.
+    0x01 Identify: () => Identity, "kiseki/identify";
     0x02 GetClock: () => ClockSample, "kiseki/clock";
     0x03 ScheduleToggleEp: ScheduleToggle => ToggleResult, "kiseki/pin/toggle";
     0x04 ConfigureSensor: SensorConfig => SensorResult, "kiseki/sensor/cfg";
@@ -1085,6 +1095,7 @@ kiseki_endpoints! {
     0x1f SystemInfoEp: () => SystemInfo, "kiseki/system/info";
     // 0x20: kept apart from the keys other work adds after 0x14.
     0x20 InputConfigEp: InputConfig => InputConfigResult, "kiseki/input/cfg";
+    0x15 Describe: () => DeviceInfo, "kiseki/describe";
 }
 
 kiseki_topics! {
@@ -1334,7 +1345,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 23);
+        assert_eq!(ENDPOINTS.len(), 24);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -1473,7 +1484,16 @@ mod tests {
                 max_steps_per_tick: u8::MAX,
             },
         };
-        assert!(encode(&mut buf, Identify::RESP_ID, 0, &info).is_ok());
+        assert!(encode(&mut buf, Describe::RESP_ID, 0, &info).is_ok());
+        let id = Identity {
+            protocol_version: u16::MAX,
+            schema_hash: u64::MAX,
+            board_hash: u64::MAX,
+            device_id: DeviceId::new("a".repeat(DEVICE_ID_MAX).as_str()).unwrap(),
+            firmware: FirmwareVersion::new("9".repeat(FIRMWARE_MAX).as_str()).unwrap(),
+        };
+        let n = encode(&mut buf, Identify::RESP_ID, 0, &id).unwrap();
+        assert!(n <= IDENTITY_MAX_MESSAGE, "{n}");
         let all = ResetCause {
             power: true,
             pin: true,

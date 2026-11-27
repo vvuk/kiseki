@@ -9,6 +9,9 @@
 //!   CAN frames, with loss detection and resync.
 //! * [`cobs`] — a pure `no_std` codec framing datagrams on a byte stream
 //!   (USB CDC-ACM, UART, pty): COBS, zero delimiters, CRC-16.
+//! * [`can_discovery`] — the CAN identifier map and node discovery
+//!   (device-side state machine, frame codec).
+//! * `membus` (std) — an in-memory multi-node CAN bus.
 //! * `mem` (std) — in-memory loopback transports in real time.
 //! * `vlink` (std) — in-memory links in a virtual-time world
 //!   (`kiseki_time::World`): seeded delays and jitter, delivery as
@@ -25,8 +28,14 @@ pub mod can;
 #[warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub mod cobs;
 
+#[warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+pub mod can_discovery;
+
 #[cfg(feature = "std")]
 pub mod mem;
+
+#[cfg(feature = "std")]
+pub mod membus;
 
 #[cfg(feature = "std")]
 pub mod vlink;

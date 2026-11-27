@@ -43,4 +43,5 @@ kiseki-fw-support = { path = "../kiseki-fw-support" }
 
 [build-dependencies]
 kiseki-board = { path = "../../crates/kiseki-board" }
+kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
 kiseki-fw-support = { path = "../kiseki-fw-support", features = ["build"] }

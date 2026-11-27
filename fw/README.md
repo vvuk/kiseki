@@ -199,6 +199,7 @@ read by `build.rs`:
 | `KISEKI_LINK` | first `link` in the board file | link to build; only `usb` links are implemented (others fail the build) |
 | `KISEKI_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
 | `KISEKI_FLASH_KIB` | board file | total flash in KiB |
+| `KISEKI_DEVICE_ID` | derived from the MCU UID (12 base-32 characters) | device id: USB serial number and identify; 1 to 20 of `a-z 0-9 -` (checked); for boards whose UID is unusable or for readable names |
 | `KISEKI_STATUS_PIN` | board's first `led` | status LED pin, only used when the board has no `led`; must not be a pin used on-board (checked like spare pins) |
 | `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins 0, 1, ... (the only host pins) |
 | `KISEKI_WATCHDOG` | `on`, but `off` for bootloader `katapult` | `on`/`off`: independent watchdog (see Status) |
@@ -393,13 +394,16 @@ charge-only one). The board can be powered from USB alone for this.
 1. Find the serial device:
 
    ```sh
-   ls -l /dev/serial/by-id/          # usb-Kiseki_Kiseki_device_<serial>-if00 -> ../../ttyACM0
+   ls -l /dev/serial/by-id/          # usb-Kiseki_Kiseki_device_<device id>-if00 -> ../../ttyACM0
+   # or: cargo run -p kiseki-cli -- devices
    # or: dmesg | tail                # "cdc_acm ...: ttyACM0: USB ACM device"
    # or: lsusb | grep 1209:0001
    ```
 
-   Use the `/dev/serial/by-id/...` path; it contains the MCU unique id and
-   does not change when other devices are plugged in.
+   Use the `/dev/serial/by-id/...` path, or in a printer config just
+   `link "usb" id="<device id>"`; the id is derived from the MCU unique id
+   (or `KISEKI_DEVICE_ID`) and does not change when other devices are
+   plugged in.
 
 2. From the repository root, identify the device:
 

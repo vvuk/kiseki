@@ -45,6 +45,7 @@ impl StepOutput for Mock {
         self.steps[usize::from(motor)] += i64::from(steps);
     }
 }
+impl DeviceIdentity for Mock {}
 impl Sensors for Mock {
     fn sensor_count(&self) -> u8 {
         0

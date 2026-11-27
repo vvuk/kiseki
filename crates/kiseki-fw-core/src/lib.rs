@@ -62,6 +62,7 @@ use kiseki_motion_eval::{Evaluator, Segment, end_state, ends_at_rest, validate};
 use kiseki_proto::*;
 use serde::Serialize;
 
+pub mod can_node;
 mod groups;
 mod ring;
 pub mod tmc_uart;
@@ -171,9 +172,35 @@ pub trait Sensors {
     fn read(&mut self, sensor: u8) -> u16;
 }
 
+/// Who the device is (reported by the stable `kiseki/identify`). Every
+/// method has a default, so a board only overrides what it has.
+pub trait DeviceIdentity {
+    /// The MCU's unique id (STM32: the 96-bit UID), empty if the chip has
+    /// none. Feeds the default [`DeviceIdentity::device_id`] and the CAN
+    /// discovery key.
+    fn unique_id(&self) -> &[u8] {
+        &[]
+    }
+    /// The device id: by default derived from [`DeviceIdentity::unique_id`]
+    /// (`kiseki_proto::identity::derive_device_id`), or `"unset"` without
+    /// one. Boards return a build-time override (`KISEKI_DEVICE_ID`) here.
+    fn device_id(&self) -> DeviceId {
+        let uid = self.unique_id();
+        if uid.is_empty() {
+            DeviceId::new("unset").unwrap_or_default()
+        } else {
+            identity::derive_device_id(uid)
+        }
+    }
+    /// Firmware version string; default the fw-core crate version.
+    fn firmware_version(&self) -> FirmwareVersion {
+        FirmwareVersion::new(env!("CARGO_PKG_VERSION")).unwrap_or_default()
+    }
+}
+
 /// Everything a board provides.
-pub trait Hal: Clock + Pins + StepOutput + Sensors {}
-impl<T: Clock + Pins + StepOutput + Sensors> Hal for T {}
+pub trait Hal: Clock + Pins + StepOutput + Sensors + DeviceIdentity {}
+impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity> Hal for T {}
 
 /// Outgoing message sink full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -639,6 +666,15 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         let k = &hdr.key;
         let mut known = true;
         if key_matches(k, Identify::REQ_ID) {
+            let id = kiseki_proto::Identity {
+                protocol_version: PROTOCOL_VERSION,
+                schema_hash: SCHEMA_HASH,
+                board_hash: self.cfg.board_hash,
+                device_id: self.hal.device_id(),
+                firmware: self.hal.firmware_version(),
+            };
+            self.reply(out, &hdr, Identify::RESP_ID, &id);
+        } else if key_matches(k, Describe::REQ_ID) {
             let info = DeviceInfo {
                 schema_hash: SCHEMA_HASH,
                 protocol_version: PROTOCOL_VERSION,
@@ -646,7 +682,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 link: self.cfg.link,
                 caps: self.capabilities(),
             };
-            self.reply(out, &hdr, Identify::RESP_ID, &info);
+            self.reply(out, &hdr, Describe::RESP_ID, &info);
         } else if key_matches(k, GetClock::REQ_ID) {
             let s = ClockSample {
                 tick: self.hal.now(),

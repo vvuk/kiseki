@@ -25,9 +25,9 @@ use embassy_stm32::gpio::{Flex, Input, Level, Output, Pin, Pull, Speed};
 use embassy_stm32::peripherals::TIM2;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::Timer;
-use kiseki_fw_core::{Clock, Pins, Sensors, StepOutput};
+use kiseki_fw_core::{Clock, DeviceIdentity, Pins, Sensors, StepOutput};
 use kiseki_fw_support::step::{self, StepTiming};
-use kiseki_proto::{DriverInfo, DriverKind, InputPull, Tick};
+use kiseki_proto::{DeviceId, DriverInfo, DriverKind, FirmwareVersion, InputPull, Tick};
 
 /// Device tick rate: TIM2 counts at 8 MHz (64 MHz timer clock / 8).
 ///
@@ -250,6 +250,8 @@ pub struct BoardHal {
     /// Longest motion tick (interrupt body) in device ticks since the last
     /// [`BoardHal::take_tick_cost_max`].
     tick_cost_max: u32,
+    /// The MCU's 96-bit unique id.
+    uid: [u8; 12],
 }
 
 impl BoardHal {
@@ -273,6 +275,7 @@ impl BoardHal {
             inputs,
             held,
             _hiz: hiz,
+            uid: embassy_stm32::uid::uid(),
         }
     }
 
@@ -414,6 +417,22 @@ impl StepOutput for BoardHal {
             }
             self.wait(TIMING.low_ticks);
         }
+    }
+}
+
+impl DeviceIdentity for BoardHal {
+    fn unique_id(&self) -> &[u8] {
+        &self.uid
+    }
+    fn device_id(&self) -> DeviceId {
+        // The build script validated the override.
+        match board::DEVICE_ID_OVERRIDE.and_then(DeviceId::new) {
+            Some(id) => id,
+            None => kiseki_proto::identity::derive_device_id(&self.uid),
+        }
+    }
+    fn firmware_version(&self) -> FirmwareVersion {
+        FirmwareVersion::new(env!("CARGO_PKG_VERSION")).unwrap_or_default()
     }
 }
 

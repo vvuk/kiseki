@@ -16,6 +16,7 @@ use kiseki_host::{Client, Event, HostError};
 use kiseki_motion_eval::{ONE, RawPosition};
 use kiseki_proto::*;
 use kiseki_time::{Clock, Joiner, Lock, LockGuard};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -60,6 +61,8 @@ pub enum MachineLink {
     Virtual(kiseki_link::vlink::VirtualLink),
     /// Serial port or pty (USB CDC-ACM, UART, `kiseki-sim --pty`).
     Serial(kiseki_link::serial::SerialLink),
+    /// A node on an in-memory CAN bus (simulator, real time).
+    MemCan(kiseki_link::canlink::CanLink<kiseki_link::membus::MemBusEnd>),
     /// SocketCAN.
     #[cfg(feature = "socketcan")]
     Can(kiseki_link::canlink::CanLink<kiseki_link::socketcan_io::SocketCanIo>),
@@ -71,21 +74,50 @@ impl std::fmt::Debug for MachineLink {
             MachineLink::Mem(_) => "MachineLink::Mem",
             MachineLink::Virtual(_) => "MachineLink::Virtual",
             MachineLink::Serial(_) => "MachineLink::Serial",
+            MachineLink::MemCan(_) => "MachineLink::MemCan",
             #[cfg(feature = "socketcan")]
             MachineLink::Can(_) => "MachineLink::Can",
         })
     }
 }
 
-/// CAN ids of node `id`: (host sends, device sends). PROPOSED.
+/// CAN ids of node `id`: (host sends, device sends). Node ids are
+/// assigned by discovery at every start (`kiseki_link::can_discovery`).
 pub fn can_ids(node_id: u8) -> (u32, u32) {
-    let base = 0x100 + 2 * u32::from(node_id);
-    (base, base + 1)
+    kiseki_link::can_discovery::node_ids(node_id)
 }
 
 /// Open every device's link as the config says. Devices with
 /// `Transport::Sim` cannot be opened here (use `sim::SimPrinter`).
 pub fn open_links(cfg: &PrinterConfig) -> Result<Vec<MachineLink>, MachineError> {
+    open_links_report(cfg).map(|(l, _)| l)
+}
+
+/// [`open_links`], also returning notes (CAN devices not in the config,
+/// discovery warnings). USB devices given by `id=` are looked up under
+/// `/dev/serial/by-id`; CAN devices are discovered on each interface
+/// (node ids assigned now) and matched by id.
+pub fn open_links_report(
+    cfg: &PrinterConfig,
+) -> Result<(Vec<MachineLink>, Vec<String>), MachineError> {
+    open_links_with(cfg, &OpenOptions::default())
+}
+
+/// How [`open_links_with`] opens links.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OpenOptions {
+    /// Reset CAN node ids even if another host's traffic is seen on the
+    /// bus (`kiseki-cli --force-can-reset`).
+    pub force_can_reset: bool,
+    /// CAN discovery timing.
+    pub discovery: kiseki_host::can_discovery::DiscoveryOptions,
+}
+
+/// [`open_links_report`] with options.
+pub fn open_links_with(
+    cfg: &PrinterConfig,
+    #[cfg_attr(not(feature = "socketcan"), allow(unused_variables))] opts: &OpenOptions,
+) -> Result<(Vec<MachineLink>, Vec<String>), MachineError> {
     if let Some(d) = cfg.devices.iter().find(|d| d.board.info.simulated) {
         return Err(MachineError::Open {
             device: d.name.clone(),
@@ -96,9 +128,58 @@ pub fn open_links(cfg: &PrinterConfig) -> Result<Vec<MachineLink>, MachineError>
             ),
         });
     }
-    cfg.devices
+    #[cfg_attr(not(feature = "socketcan"), allow(unused_mut))]
+    let mut notes = Vec::new();
+    #[cfg_attr(not(feature = "socketcan"), allow(unused_mut))]
+    let mut can: Vec<Option<MachineLink>> = cfg.devices.iter().map(|_| None).collect();
+    #[cfg(feature = "socketcan")]
+    {
+        let mut ifaces: Vec<&str> = Vec::new();
+        for d in &cfg.devices {
+            if let Transport::Can { interface, .. } = &d.link.transport
+                && !ifaces.contains(&interface.as_str())
+            {
+                ifaces.push(interface);
+            }
+        }
+        for iface in ifaces {
+            let open_err = |e: String| MachineError::Open {
+                device: crate::devices::can_wanted(cfg, iface)
+                    .iter()
+                    .map(|w| w.1)
+                    .collect::<Vec<_>>()
+                    .join("`, `"),
+                link: format!("CAN {iface}"),
+                msg: e,
+            };
+            let mut io = kiseki_link::socketcan_io::SocketCanIo::open(iface)
+                .map_err(|e| open_err(format!("{e:?}")))?;
+            let want = crate::devices::can_wanted(cfg, iface);
+            let (links, n) = crate::devices::open_can_bus(
+                &want,
+                iface,
+                &mut io,
+                &Clock::real(),
+                &opts.discovery,
+                opts.force_can_reset,
+                |node| {
+                    let (tx, rx) = can_ids(node);
+                    kiseki_link::socketcan_io::SocketCanIo::open(iface)
+                        .map(|io| kiseki_link::canlink::CanLink::new(io, tx, rx))
+                        .map_err(|e| format!("{e:?}"))
+                },
+            )?;
+            notes.extend(n);
+            for (i, l) in links {
+                can[i] = Some(MachineLink::Can(l));
+            }
+        }
+    }
+    let links = cfg
+        .devices
         .iter()
-        .map(|d| match &d.link.transport {
+        .zip(&mut can)
+        .map(|(d, slot)| match &d.link.transport {
             Transport::Serial { path } => kiseki_link::serial::SerialLink::open(path)
                 .map(MachineLink::Serial)
                 .map_err(|e| MachineError::Open {
@@ -106,30 +187,42 @@ pub fn open_links(cfg: &PrinterConfig) -> Result<Vec<MachineLink>, MachineError>
                     link: path.clone(),
                     msg: e.to_string(),
                 }),
-            #[cfg(feature = "socketcan")]
-            Transport::Can { interface, node_id } => {
-                let (tx, rx) = can_ids(*node_id);
-                kiseki_link::socketcan_io::SocketCanIo::open(interface)
-                    .map(|io| MachineLink::Can(kiseki_link::canlink::CanLink::new(io, tx, rx)))
-                    .map_err(|e| MachineError::Open {
+            Transport::UsbId { id } => {
+                crate::devices::find_usb_in(Path::new(crate::devices::USB_BY_ID_DIR), id)
+                    .and_then(|p| {
+                        kiseki_link::serial::SerialLink::open(&p.to_string_lossy())
+                            .map_err(|e| format!("{}: {e}", p.display()))
+                    })
+                    .map(MachineLink::Serial)
+                    .map_err(|msg| MachineError::Open {
                         device: d.name.clone(),
-                        link: interface.clone(),
-                        msg: format!("{e:?}"),
+                        link: format!("USB device `{id}`"),
+                        msg,
                     })
             }
-            #[cfg(not(feature = "socketcan"))]
-            Transport::Can { interface, .. } => Err(MachineError::Open {
+            #[cfg(feature = "socketcan")]
+            Transport::Can { interface, .. } => slot.take().ok_or_else(|| MachineError::Open {
                 device: d.name.clone(),
                 link: interface.clone(),
-                msg: "this build has no SocketCAN support (feature `socketcan`)".into(),
+                msg: "not found by discovery".into(),
             }),
+            #[cfg(not(feature = "socketcan"))]
+            Transport::Can { interface, .. } => {
+                let _ = slot; // filled by discovery only with SocketCAN
+                Err(MachineError::Open {
+                    device: d.name.clone(),
+                    link: interface.clone(),
+                    msg: "this build has no SocketCAN support (feature `socketcan`)".into(),
+                })
+            }
             Transport::Sim => Err(MachineError::Open {
                 device: d.name.clone(),
                 link: "sim".into(),
                 msg: "`sim=#true` devices need the simulator (`--sim`)".into(),
             }),
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((links, notes))
 }
 
 /// Options.
@@ -522,6 +615,7 @@ impl Machine {
                 MachineLink::Mem(m) => hub.attach(m),
                 MachineLink::Virtual(v) => hub.attach(v),
                 MachineLink::Serial(s) => hub.attach(s),
+                MachineLink::MemCan(c) => hub.attach(c),
                 #[cfg(feature = "socketcan")]
                 MachineLink::Can(c) => hub.attach(c),
             })
@@ -533,7 +627,8 @@ impl Machine {
         for (d, link) in cfg.devices.iter().zip(hub_links) {
             let desc = match &d.link.transport {
                 Transport::Serial { path } => path.clone(),
-                Transport::Can { interface, node_id } => format!("{interface} node {node_id}"),
+                Transport::UsbId { id } => format!("USB device `{id}`"),
+                Transport::Can { interface, id } => format!("CAN {interface} device `{id}`"),
                 Transport::Sim => "the simulator".into(),
             };
             let dev =
@@ -548,6 +643,17 @@ impl Machine {
                         source: e,
                     },
                 })?;
+            if let Some(want) = &d.link.device_id
+                && let Some(got) = dev.client.identity()
+                && got.device_id.as_str() != want
+            {
+                return Err(MachineError::IdMismatch {
+                    device: d.name.clone(),
+                    link: desc.clone(),
+                    expected: want.clone(),
+                    got: got.device_id.to_string(),
+                });
+            }
             // Board hash plus the exact link the image was built for.
             let expected = d
                 .board

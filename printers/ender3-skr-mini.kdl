@@ -13,9 +13,10 @@
 format-version 1
 
 device "main" board="btt-skr-mini-e3-v3.0" {
-    // VERIFY: the board's serial device (`ls /dev/serial/by-id/`; the name
-    // ends in the MCU unique id).
-    link "usb" path="/dev/serial/by-id/usb-Kiseki_Kiseki_device_000000000000000000000000-if00"
+    // VERIFY: put your board's device id here (`kiseki-cli devices` lists
+    // it; it is also the end of its /dev/serial/by-id name). The id below
+    // is a PLACEHOLDER.
+    link "usb" id="replace-with-your-id"
     // The endstop inputs share their pins with the drivers' DIAG outputs
     // through these jumpers; mechanical endstops need them removed.
     jumper "X-DIAG" off

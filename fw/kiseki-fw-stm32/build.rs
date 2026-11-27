@@ -209,6 +209,21 @@ fn main() {
         "/// Board id (file stem).\npub const BOARD_ID: &str = {:?};",
         board.id
     );
+    // Device id override (otherwise derived from the MCU UID at run time).
+    println!("cargo:rerun-if-env-changed=KISEKI_DEVICE_ID");
+    let device_id = env("KISEKI_DEVICE_ID");
+    if let Some(id) = &device_id
+        && let Err(e) = kiseki_proto::identity::check_device_id(id.as_bytes())
+    {
+        fail(format!(
+            "KISEKI_DEVICE_ID={id:?}: {e} (1 to {} characters of a-z, 0-9 and -)",
+            kiseki_proto::DEVICE_ID_MAX
+        ));
+    }
+    let _ = writeln!(
+        rs,
+        "/// Device id set at build time (`KISEKI_DEVICE_ID`); `None`: derived\n/// from the MCU UID.\npub const DEVICE_ID_OVERRIDE: Option<&str> = {device_id:?};"
+    );
     let _ = writeln!(
         rs,
         "/// Device build hash (board hash + chosen link name), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",

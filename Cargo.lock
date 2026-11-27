@@ -423,6 +423,7 @@ dependencies = [
 name = "kiseki-fw-core"
 version = "0.1.0"
 dependencies = [
+ "kiseki-link",
  "kiseki-motion-eval",
  "kiseki-proto",
  "serde",

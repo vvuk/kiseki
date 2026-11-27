@@ -187,10 +187,30 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
  any state --shutdown--> Shutdown (final: halt, release all motors)
 ```
 
+* **open links** (`open_links_report`, before connect; `devices.rs`):
+  `path=` opens that serial port; USB `id=` finds
+  `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`; for each CAN
+  interface, **bring-up discovery** (`kiseki_host::can_discovery::bring_up`:
+  guard listen, refused if another host is active unless
+  `OpenOptions::force_can_reset` / `--force-can-reset`; reset every node
+  id; prefix search; twin check; assign node ids; stable identify of every
+  node) and matching of the configured ids: an absent or duplicated
+  configured id, or a discovery key held by two devices, is an error naming
+  it and listing the ids found; devices not in the config are returned as
+  notes. Discovery timeouts run on the bus's clock (virtual in the
+  simulator). The node links that read the
+  identity are kept for the session (a fresh link would restart the CAN
+  framing counters). The simulator does the same on an in-memory CAN bus
+  (`SimOptions::can_bus`). Device reset mid-session: the device falls
+  silent (it has no node id), the machine faults on link loss; re-running
+  discovery (a new bring-up) assigns it again. Re-assignment inside
+  `recover` is not implemented (bean ksk-bzol).
 * **connect** (`Machine::connect`): opens every device link behind one
   relay hub (`Hub`, reader + priority writer thread per link), identifies
-  (schema hash, protocol version, queue depth), then checks against the
-  config: **board hash** (`DeviceInfo::board_hash` must equal
+  (stable identify: schema hash, protocol version, device id; then
+  `kiseki/describe`: queue depth, capabilities), then checks against the
+  config: **device id** (when the config gives `id=`: `IdMismatch`),
+  **board hash** (`DeviceInfo::board_hash` must equal
   `Board::hash()` of the board file the config names; mismatch:
   `BoardMismatch`, "rebuild the firmware from that board file and flash
   it"), link kind (`LinkMismatch`), every used motor and input index exists

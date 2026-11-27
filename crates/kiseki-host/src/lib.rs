@@ -21,6 +21,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod can_discovery;
 pub mod clock;
 pub mod dynamic;
 pub mod motion;
@@ -58,17 +59,31 @@ pub enum HostError {
     /// Device returned a protocol-level error.
     #[error("device wire error: {0:?}")]
     Wire(WireError),
-    /// Schema hash mismatch.
-    #[error("schema hash mismatch: device {device:#018x}, host {host:#018x}")]
+    /// Schema hash mismatch (read from the stable identify).
+    #[error(
+        "device {who} runs incompatible firmware (schema hash {device:#018x}, host {host:#018x}): reflash it"
+    )]
     SchemaMismatch {
         /// Reported by device.
         device: u64,
         /// Built into host.
         host: u64,
+        /// The device: `` `id` (firmware version) ``.
+        who: String,
     },
+    /// A CAN bus is in use by another host: node ids not reset.
+    #[error("{0}")]
+    BusInUse(String),
     /// Protocol version mismatch.
-    #[error("protocol version mismatch: device {0}, host {PROTOCOL_VERSION}")]
-    VersionMismatch(u16),
+    #[error(
+        "device `{id}` runs incompatible firmware (protocol version {version}, host {PROTOCOL_VERSION}): reflash it"
+    )]
+    VersionMismatch {
+        /// Reported by the device.
+        version: u16,
+        /// Device id.
+        id: String,
+    },
     /// Schema file problem.
     #[error("schema: {0}")]
     Schema(String),
@@ -210,6 +225,7 @@ pub struct Client<L> {
     events: VecDeque<Event>,
     events_dropped: u64,
     clock: Clock,
+    identity: Option<Identity>,
     /// Timeout for single requests.
     pub timeout: Duration,
 }
@@ -232,8 +248,14 @@ where
             clock,
             events: VecDeque::new(),
             events_dropped: 0,
+            identity: None,
             timeout: Duration::from_millis(500),
         }
+    }
+
+    /// Take the link back (e.g. after reading the identity).
+    pub fn into_link(self) -> L {
+        self.link
     }
 
     /// The time source (the link's): every timestamp, timeout and sleep
@@ -520,18 +542,39 @@ where
         self.identify_no_drain()
     }
 
+    /// The stable identify only ([`Identity`]: protocol version, schema
+    /// hash, board hash, device id, firmware), readable from any Kiseki
+    /// firmware whatever its schema. No compatibility check.
+    pub fn identify_stable(&mut self) -> Result<Identity, HostError> {
+        let seq = self.send_request::<Identify>(&())?;
+        let body = self.wait_raw(Identify::RESP_ID, seq, Identify::PATH)?;
+        let id = identity::decode_identity(&body).map_err(|_| HostError::Decode(Identify::PATH))?;
+        self.identity = Some(id);
+        Ok(id)
+    }
+
+    /// The identity read by the last identify, if any.
+    pub fn identity(&self) -> Option<&Identity> {
+        self.identity.as_ref()
+    }
+
     /// [`Client::identify`] without the initial drain.
     pub(crate) fn identify_no_drain(&mut self) -> Result<DeviceInfo, HostError> {
-        let info = self.request::<Identify>(&())?;
-        if info.schema_hash != SCHEMA_HASH {
+        let id = self.identify_stable()?;
+        if id.schema_hash != SCHEMA_HASH {
             return Err(HostError::SchemaMismatch {
-                device: info.schema_hash,
+                device: id.schema_hash,
                 host: SCHEMA_HASH,
+                who: format!("`{}` (firmware {})", id.device_id, id.firmware),
             });
         }
-        if info.protocol_version != PROTOCOL_VERSION {
-            return Err(HostError::VersionMismatch(info.protocol_version));
+        if id.protocol_version != PROTOCOL_VERSION {
+            return Err(HostError::VersionMismatch {
+                version: id.protocol_version,
+                id: id.device_id.to_string(),
+            });
         }
+        let info = self.request::<Describe>(&())?;
         if !(2..=MAX_QUEUE_DEPTH).contains(&info.caps.queue_depth) {
             return Err(HostError::QueueDepth(info.caps.queue_depth));
         }

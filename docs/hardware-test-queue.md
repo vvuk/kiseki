@@ -100,8 +100,9 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Do:** plug in; `dmesg | tail`; `lsusb | grep 1209:0001`;
   `ls -l /dev/serial/by-id/`.
 - **Expected:** `cdc_acm ...: ttyACM0: USB ACM device`; `ID 1209:0001`;
-  `usb-Kiseki_Kiseki_device_<24 hex digits>-if00 -> ../../ttyACM0`. The hex
-  digits equal the `serial` in the boot log. Log shows `USB configured`.
+  `usb-Kiseki_Kiseki_device_<device id>-if00 -> ../../ttyACM0`. The device
+  id (12 base-32 characters from the UID, or `KISEKI_DEVICE_ID`) equals the
+  `device id` in the boot log (see test 44). Log shows `USB configured`.
 
 ## 4. USB clock stability (HSI48 + CRS)
 
@@ -634,8 +635,9 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   pin) mid-move:
 
   ```sh
-  # sensor on CAN (kiseki-cli built with --features socketcan; can0 up at 1 Mbit/s):
-  $CLI home --sensor-can can0 --motor-serial $DEV --motors 0 --input 0 --level low \
+  # sensor on CAN (kiseki-cli built with --features socketcan; can0 up at 1 Mbit/s;
+  # the toolhead is found by discovery: --sensor-id <its id>, or alone on the bus):
+  $CLI home --sensor-can can0 --sensor-id <toolhead id> --motor-serial $DEV --motors 0 --input 0 --level low \
       --distance -8000 --speed 4000
   # or sensor on a second USB device:
   $CLI home --sensor-serial $DEV2 --motor-serial $DEV --motors 0 --input 0 --level low \
@@ -673,7 +675,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   no error on the host).
 
   ```sh
-  $CLI home --sensor-can can0 --motor-serial $DEV --motors 0 --input 0 --level low \
+  $CLI home --sensor-can can0 --sensor-id <toolhead id> --motor-serial $DEV --motors 0 --input 0 --level low \
       --distance -40000 --speed 4000
   ```
 
@@ -1037,3 +1039,69 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   with `pull="up"`. Record any difference in the board files
   (`external-pull=`, and the default `pull=`), which changes the board
   hash.
+
+## 47. USB serial number is the device id; USB by id; stable identify
+
+- [ ] **Closes:** ksk-v79r (hardware check, USB part).
+- **Needs:** test 1 (flashing). Firmware from this change.
+- **Do:**
+
+  ```sh
+  ls -l /dev/serial/by-id/
+  $CLI devices                 # by name, opens nothing
+  $CLI devices --usb-details   # opens each port: no host running
+  $CLI --serial /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00 identify
+  # rebuild with an override and flash it:
+  (cd fw && KISEKI_DEVICE_ID=bench-main cargo build --release)
+  (cd fw && KISEKI_DEVICE_ID=Bad_Id cargo build --release)   # must fail
+  ls -l /dev/serial/by-id/
+  # printer config with `link "usb" id="bench-main"` instead of path=:
+  $CLI --config printers/ender3-skr-mini.kdl machine status
+  ```
+- **Expected:** the by-id entry is
+  `usb-Kiseki_Kiseki_device_<12 base-32 chars>-if00` (no `i l o u`); the
+  defmt log prints the same `device id ... (from the UID)`; `devices` lists
+  the id and path, `--usb-details` adds board hash, firmware version and
+  `compatible`; the id survives a
+  power cycle and is the same after reflashing the same chip. With the
+  override the entry becomes `usb-Kiseki_Kiseki_device_bench-main-if00`
+  and the log says `(KISEKI_DEVICE_ID)`; the bad id stops the build with
+  the charset message. The machine finds the board by id; with a wrong id
+  in the config bring-up says `no Kiseki USB device with id ...` and lists
+  the ids found. Flash firmware with an older schema (a build from before
+  this change will not do: it has no stable identify; use a later
+  schema-changing build) and check `devices --usb-details` says
+  `INCOMPATIBLE ... reflash`.
+
+## 48. CAN discovery with real adapters (when CAN firmware exists)
+
+- [ ] **Closes:** ksk-v79r (hardware check, CAN part); needs the CAN
+  firmware (blt-1x5e, ksk-11xe).
+- **Needs:** two CAN boards (e.g. EBB36) on one bus with a USB-CAN adapter
+  or a CAN bridge mainboard, `can0` up at 1 Mbit/s; `kiseki-cli` built
+  with `--features socketcan` (`cargo build -p kiseki-cli --features
+  socketcan`); `candump can0` in a second terminal.
+- **Do:**
+
+  ```sh
+  $CLI devices --can can0                  # passive: nothing changes
+  $CLI devices --can can0 --reset          # resets node ids, then lists
+  $CLI --config <printer with both by id> machine status    # bring-up
+  # with that machine session running, in another terminal:
+  $CLI devices --can can0                  # passive, does not disturb it
+  $CLI devices --can can0 --reset          # must refuse: bus in use
+  # power a third board while the session runs, then run devices again;
+  # give two boards the same KISEKI_DEVICE_ID and run devices once more.
+  ```
+- **Expected:** the passive scan lists every board with id, board hash,
+  firmware, `compatible` and node `-` before bring-up, the assigned node
+  after it; candump shows only frames on 0x7E0, 0x7D0..0x7DF, 0x700..0x740
+  and 0x7E2 (no reset `7E0#01`, nothing on 0x100..0x17F) during a passive
+  scan, and no error frames (`ip -details -statistics link show can0`: no
+  bus errors, ERROR-ACTIVE). During the running session the passive scan
+  leaves it undisturbed and `--reset` refuses with "the CAN bus is in use";
+  bring-up shows `7E0#01`, the search, `7E1` acknowledgements, then traffic
+  on 0x100..0x103. The hot-plugged board sends nothing until queried and
+  is listed unassigned. Duplicate ids are listed with a warning; bring-up
+  of a config naming that id fails. A whole passive scan of two boards
+  takes well under 1 s.

@@ -10,10 +10,13 @@
 format-version 1
 
 device "main" board="kiseki-sim-mainboard" {
-    link "usb" path="/dev/serial/by-id/usb-Kiseki_Kiseki_device_000000000000000000000001-if00"
+    // USB by device id: found as /dev/serial/by-id/usb-Kiseki_Kiseki_device_corexy-main-if00
+    link "usb" id="corexy-main"
 }
 device "tool" board="btt-ebb36-v1.2" {
-    link "can" interface="can0" node-id=1
+    // CAN by device id (`kiseki-cli devices --can can0` lists the ids on
+    // the bus); the node id is assigned at every host start.
+    link "can" interface="can0" id="corexy-tool"
 }
 
 // Stepper names are free; the kinematics node says what each one drives.
