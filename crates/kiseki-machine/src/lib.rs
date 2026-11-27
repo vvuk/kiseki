@@ -41,5 +41,5 @@ pub use machine::{
 };
 pub use queue::{
     ActionContext, AllowExtrusion, ExtrusionGuard, MotionStats, PeriodicTask, PrintAction,
-    QueueOptions,
+    QueueHealth, QueueOptions,
 };

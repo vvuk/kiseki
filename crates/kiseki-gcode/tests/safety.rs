@@ -165,8 +165,9 @@ fn no_progress_watchdog_faults() {
 }
 
 /// S1: the target set to 0 during a 120 s extrude-only move: extrusion
-/// stops within the guard's bound (1 s pieces + the 250 ms horizon),
-/// cleanly (Ready, still homed, position consistent: a new move runs).
+/// stops within the guard's bound (1 s pieces + the 250 ms horizon) with a
+/// machine fault (user decision 2026-11-27: heaters off, devices halted);
+/// after recover, homing and a new move run.
 #[test]
 fn hotend_target_off_stops_queued_extrusion_cleanly() {
     let (m, sim) = up(14);
@@ -191,19 +192,21 @@ fn hotend_target_off_stops_queued_extrusion_cleanly() {
     let off = off_at.lock().unwrap().unwrap();
     println!("{r:?} after {:?}", clk.elapsed(t0));
     let msg = r.unwrap_err().to_string();
-    assert!(msg.contains("extrusion stopped"), "{msg}");
+    assert!(msg.contains("cold extrusion"), "{msg}");
     assert!(msg.contains("min-extrude-temp"), "{msg}");
-    m.wait_idle().unwrap();
-    assert_eq!(m.state(), State::Ready);
-    assert_eq!(m.homed(), [true; 3]);
-    let e = m.queued_pose().unwrap()[3];
+    assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());
+    assert!(targets(&m).iter().all(|&t| t == 0.0));
+    let xs = m.config().extruder.as_ref().unwrap().stepper;
+    let e = sim.motor_steps()[xs] as f64 / m.config().steppers[xs].steps_per_mm();
     let ran = off.saturating_duration_since(t0).as_secs_f64();
     println!("extruded {e:.3} mm; target off after {ran:.3} s of the move");
     assert!(e < ran + 1.6, "extruded {e} mm, {ran} s before the stop");
     assert!(e > ran - 1.0, "extruded {e} mm, {ran} s before the stop");
-    // Still consistent: a travel move runs (the run start checks every
+    // Recover, home, and a travel move runs (the run start checks every
     // motor's device position against the host's).
-    lines(&m, &mut it, &["G1 X20 Y20 F6000"]);
+    m.recover().unwrap();
+    m.enable().unwrap();
+    lines(&m, &mut it, &["G28", "G1 X20 Y20 F6000"]);
     m.wait_idle().unwrap();
     assert_eq!(m.state(), State::Ready);
     end(m, sim);
@@ -221,9 +224,9 @@ impl ExtrusionGuard for Flag {
     }
 }
 
-/// S1: the guard closing mid-print at speed: the toolhead decelerates to
-/// rest along the path (no fault, homing kept), the rest is dropped, the
-/// next queue call reports it once, and printing can go on.
+/// S1: the guard closing mid-print at speed: a machine fault (user
+/// decision 2026-11-27), motion halted well before the end of the queued
+/// path; after recover and homing printing can go on.
 #[test]
 fn guard_closing_at_speed_decelerates_to_rest() {
     let (m, sim) = up(15);
@@ -257,25 +260,26 @@ fn guard_closing_at_speed_decelerates_to_rest() {
     let t = closed_at.lock().unwrap().unwrap();
     println!("{r:?} after {:?}", clk.elapsed(t));
     let msg = r.unwrap_err().to_string();
-    assert!(msg.contains("extrusion stopped"), "{msg}");
-    // At rest well before the end of the queued path (about 30 s of it).
+    assert!(msg.contains("cold extrusion"), "{msg}");
+    // Stopped well before the end of the queued path (about 30 s of it).
     assert!(m.clock().elapsed(t) < Duration::from_secs(2));
-    m.wait_idle().unwrap();
-    assert_eq!(m.state(), State::Ready);
-    assert_eq!(m.homed(), [true; 3]);
-    let y = m.position().toolhead[1].unwrap();
+    assert!(matches!(m.state(), State::Faulted(_)), "{}", m.state());
+    let y = sim.toolhead()[1];
     assert!(y < 70.0, "y {y}");
     let steps = sim.motor_steps();
     m.clock().sleep(Duration::from_secs(1));
     assert_eq!(steps, sim.motor_steps(), "still moving");
     open.store(true, Ordering::Relaxed);
-    lines(&m, &mut it, &["G1 X100 Y100 E1 F6000"]);
+    m.recover().unwrap();
+    m.enable().unwrap();
+    lines(&m, &mut it, &["G28", "G1 Z1 F600", "G1 X100 Y100 E1 F6000"]);
     m.wait_idle().unwrap();
     assert_eq!(m.state(), State::Ready);
     end(m, sim);
 }
 
-/// S2: abort during M109 faults the machine with every heater off.
+/// S2: abort during M109 ends the wait with every heater off, machine
+/// Ready (user decision 2026-11-27: not a fault).
 #[test]
 fn abort_during_m109_turns_heaters_off() {
     let (m, sim) = up(16);
@@ -294,7 +298,8 @@ fn abort_during_m109_turns_heaters_off() {
     h.join().unwrap();
     println!("{r:?}");
     assert!(r.unwrap_err().to_string().contains("aborted"));
-    assert!(matches!(m.state(), State::Faulted(ref s) if s.contains("aborted")));
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(m.homed(), [true; 3]);
     assert!(targets(&m).iter().all(|&t| t == 0.0));
     m.clock().sleep(Duration::from_millis(300));
     stays_off(&m, &sim, 10);

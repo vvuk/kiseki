@@ -78,6 +78,7 @@
 //! kiseki-cli --config FILE [--boards DIR] config
 //! kiseki-cli --config FILE [--sim [--pty] [--sim-start X,Y,Z]] [--force-can-reset] machine [CMD; CMD; ...]
 //! kiseki-cli --config FILE [--sim [--pty]] gcode FILE|-
+//! kiseki-cli --config FILE [--sim] print FILE            print job: progress, p/r/c keys, Ctrl-C cancels
 //! ```
 //! `--can IFNAME [--id ID]` brings the bus up as a host does (guard, reset
 //! node ids, discovery; `--force-can-reset` overrides the guard) and talks

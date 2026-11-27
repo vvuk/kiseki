@@ -1445,6 +1445,41 @@ impl Machine {
         }
     }
 
+    /// Stop queued motion cleanly (a job cancel): nothing still pending
+    /// runs, the uncommitted lookahead window is replaced by the shortest
+    /// stop along the queued path (the committed motion, at most the
+    /// commit horizon, still runs), and this returns once the toolhead is at
+    /// rest. The machine stays Ready and homed; the queued view is where the
+    /// toolhead stopped. Queued actions not yet fired (M104, M106) are
+    /// dropped with the motion. Nothing queued: returns at once. Errors
+    /// when the machine faults meanwhile or a cold-extrusion stop came
+    /// first (its message).
+    pub fn stop_motion(&self, reason: &str) -> Result<(), MachineError> {
+        {
+            let g = lock(&self.inner);
+            g.require_ready("stop motion")?;
+            let mut s = self.queue.lock();
+            if s.idle && s.pending.is_empty() {
+                return Ok(());
+            }
+            s.stop_req = Some(reason.to_string());
+            s.kicked = true;
+        }
+        self.queue.notify_all();
+        match self.wait_idle() {
+            Ok(()) => Ok(()),
+            Err(MachineError::Thermal(m)) if m.starts_with("motion stopped:") => self.wait_idle(),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Queue health now (motion queued ahead, per-device buffered time).
+    pub fn queue_health(&self) -> crate::QueueHealth {
+        let g = lock(&self.inner);
+        let pending = self.queue.lock().pending.len();
+        g.engine.health(g.clock().now(), pending)
+    }
+
     /// The print-time queue options in force.
     pub fn queue_options(&self) -> QueueOptions {
         self.qopts
@@ -1676,6 +1711,15 @@ impl Machine {
         self.abort.store(true, Ordering::Relaxed);
         self.queue.lock().kicked = true;
         self.queue.notify_all();
+    }
+
+    /// Emergency halt (a signal outside a job): every heater off, every
+    /// device halted, the machine Faulted with `reason`; the motors stay
+    /// enabled (no release: user decision 2026-11-27; the devices'
+    /// host-loss timeout releases them once the host is gone).
+    pub fn halt(&self, reason: &str) {
+        self.abort();
+        lock(&self.inner).fault(reason.to_string());
     }
 
     /// Per relay thread: whether its real-time priority request succeeded
@@ -3338,11 +3382,13 @@ impl Machine {
                 }
             }
             if self.abort.swap(false, Ordering::Relaxed) {
-                // Abort semantics as everywhere: a machine fault (every
-                // heater off first, devices halted, homing lost).
-                let reason = format!("wait for heater `{heater}` aborted");
-                lock(&self.inner).fault(reason.clone());
-                return Err(MachineError::Faulted(reason));
+                // User decision 2026-11-27: an abort during a heat wait is
+                // not a fault: the wait ends, every heater target goes to
+                // 0, the machine stays Ready.
+                lock(&self.inner).heaters_off();
+                return Err(MachineError::Thermal(format!(
+                    "wait for heater `{heater}` aborted; every heater turned off"
+                )));
             }
             clk.sleep(Duration::from_millis(100));
         }

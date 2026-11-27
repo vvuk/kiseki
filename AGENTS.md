@@ -29,7 +29,9 @@ pressure advance, input shaping, extensions and API are design only. Heaters,
 fans, thermistors and device-side thermal safety are implemented and tested
 on the simulator (`docs/thermal.md`), not yet on hardware; thermal control
 runs in every machine state and heated prints run end to end on `--sim`
-(print-time M104/M106, cold-extrusion guard).
+(print-time M104/M106, cold-extrusion guard). Print jobs run on the
+simulator with progress, pause/resume/cancel and defined end states
+(`kiseki-cli --config printers/<x>.kdl --sim print FILE`, `kiseki_gcode::job`).
 
 ## Repo map
 
@@ -46,7 +48,7 @@ runs in every machine state and heated prints run end to end on `--sim`
 | `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing, heaters, fans, extruder), validated against board files |
 | `crates/kiseki-thermal` | thermal maths: sensor curves (datasheet tables, beta, Steinhart-Hart, PT1000) and ADC dividers, controllers (bang-bang, model-based), model fit, runaway monitor, simulated plant |
 | `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, print-time queue (`queue.rs`), lookahead (`lookahead.rs`), segment generation (`trajectory.rs`), homing; `sim` feature: simulated printer from a config |
-| `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; `examples/gen_test_print` |
+| `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; print job runner (`job`: state machine, progress, pause/resume/cancel); `examples/gen_test_print` |
 | `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
 | `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |

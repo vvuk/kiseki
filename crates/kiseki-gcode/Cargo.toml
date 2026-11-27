@@ -37,3 +37,7 @@ required-features = ["sim"]
 [[test]]
 name = "safety"
 required-features = ["sim"]
+
+[[test]]
+name = "job"
+required-features = ["sim"]

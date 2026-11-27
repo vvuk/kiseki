@@ -383,17 +383,19 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
 * A heater the device reports disarmed while the host drives it (target or
   calibration duty > 0) is an alarm at the next report (2 reports of grace
   after a re-arm), not at the "not heating" rule.
-* Abort during M109/M190 faults the machine (heaters off) in the library;
-  a wait timeout turns that heater off. PROPOSED.
+* Abort during M109/M190 ends the wait and turns every heater off (targets
+  0); the machine stays Ready (not a fault). A job cancel during a heat
+  wait ends the same way. A wait timeout turns that heater off. DECIDED
+  (user, 2026-11-27).
 * Cold extrusion at commit time: a move that feeds filament (E increases)
   is checked again when committed (≤ 250 ms before it runs): reading below
   `min-extrude-temp`, or a target lowered from at least it to below it
-  (M104 S0 reaching its print time), stops the queue cleanly: the toolhead
-  decelerates to rest along the queued path (at most the stopping distance
-  more filament), everything after is dropped, the machine stays Ready
-  and homed, and the next queue call or M400 reports `extrusion stopped`.
-  Long extruding moves are queued in pieces of at most 1 s, so the check
-  repeats at least every second. PROPOSED. Tests:
+  (M104 S0 reaching its print time), is a **machine fault** (`cold
+  extrusion while printing: …`): heaters off, devices halted, queue
+  dropped, homing lost, `recover` needed; a running job ends Failed.
+  DECIDED (user, 2026-11-27). The queue-time refusal before any motion
+  stays a plain error. Long extruding moves are queued in pieces of at
+  most 1 s, so the check repeats at least every second (PROPOSED). Tests:
   `crates/kiseki-gcode/tests/safety.rs`.
 
 ## Simulator

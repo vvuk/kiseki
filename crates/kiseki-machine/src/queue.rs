@@ -313,6 +313,9 @@ pub struct MotionStats {
     pub min_buffered: Vec<f64>,
     /// Per device: time spent below `min_queue_time`, s.
     pub below_guarantee: Vec<f64>,
+    /// Per device: queued motion at the last measurement, s (while a run
+    /// streams; see [`Engine::health`]).
+    pub buffered: Vec<f64>,
 }
 
 impl MotionStats {
@@ -350,9 +353,12 @@ pub(crate) struct QueueState {
     pub fault_gen: u64,
     pub fault: Option<String>,
     /// The motion thread stopped the queue without a fault (cold-extrusion
-    /// stop, [`Inner::cold_stop`]): reported once, to the next or the
+    /// stop, [`crate::Machine::stop_motion`]): reported once, to the next or the
     /// waiting queue call.
     pub stopped: Option<String>,
+    /// A stop requested by the command thread ([`crate::Machine::stop_motion`]):
+    /// handled by the motion thread like a cold-extrusion stop.
+    pub stop_req: Option<String>,
 }
 
 impl QueueState {
@@ -378,6 +384,7 @@ impl QueueState {
             fault_gen: 0,
             fault: None,
             stopped: None,
+            stop_req: None,
         }
     }
 }
@@ -550,6 +557,8 @@ pub(crate) struct Engine {
     stuck_since: Option<Instant>,
     /// A cold-extrusion stop found while committing (reason).
     cold: Option<String>,
+    /// A requested stop under way (full message), reported after commit.
+    req_stop: Option<String>,
     pub stats: MotionStats,
 }
 
@@ -560,6 +569,46 @@ impl Engine {
     pub(crate) fn running(&self) -> bool {
         self.run.is_some()
     }
+
+    /// Queue health now: motion ahead of the devices (committed and
+    /// planned), and per device the queued motion at the last measurement
+    /// (`None` while no run streams).
+    pub(crate) fn health(&self, now: Instant, pending: usize) -> QueueHealth {
+        let planned: f64 = self.plan.iter().map(|p| p.1.duration()).sum();
+        let (committed, streaming) = match &self.run {
+            Some(r) if r.started && now >= r.epoch => {
+                ((r.committed_end - pt(r.epoch, now)).max(0.0), true)
+            }
+            Some(r) => (r.committed_end, false),
+            None => (0.0, false),
+        };
+        QueueHealth {
+            idle: !self.active() && pending == 0,
+            ahead: Duration::from_secs_f64((committed + planned).clamp(0.0, 1e6)),
+            pending,
+            buffered: self
+                .stats
+                .buffered
+                .iter()
+                .map(|b| streaming.then_some(*b))
+                .collect(),
+        }
+    }
+}
+
+/// Queue health ([`crate::Machine::queue_health`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct QueueHealth {
+    /// Nothing queued, nothing moving.
+    pub idle: bool,
+    /// Motion queued ahead of the devices: committed (sent or about to
+    /// be) plus planned in the lookahead window.
+    pub ahead: Duration,
+    /// Items the motion thread has not pulled into its window yet.
+    pub pending: usize,
+    /// Per device: the queued motion it held at the last measurement, s
+    /// (`None` while no run streams).
+    pub buffered: Vec<Option<f64>>,
 }
 
 fn can_frames(n: usize) -> u64 {
@@ -631,11 +680,13 @@ impl Inner {
         self.engine.idle_until = None;
         self.engine.stuck_since = None;
         self.engine.cold = None;
+        self.engine.req_stop = None;
         self.engine.stats.last_fault = Some(reason.to_string());
         let mut s = q.lock();
         let had = had || !s.pending.is_empty();
         s.pending.clear();
         s.stopped = None;
+        s.stop_req = None;
         s.tail = None;
         s.last = None;
         s.idle = true;
@@ -755,14 +806,17 @@ impl Inner {
         eng.dirty = true;
     }
 
-    /// The queue part of a cold-extrusion stop: drop what is pending, keep
-    /// the machine Ready and homed, and report `reason` once to the
-    /// command thread (its waiting or next queue call).
-    fn cold_stop(&mut self, q: &Queue, eng: &Engine, reason: &str) {
-        let msg = format!(
-            "extrusion stopped: {reason}; the toolhead was brought to rest and the rest of the \
-             queue was dropped"
-        );
+    /// A cold-extrusion stop at commit time is a machine fault (user
+    /// decision 2026-11-27): heaters off, devices halted, recover needed.
+    fn cold_fault(reason: &str) -> Lost {
+        Lost {
+            device: None,
+            reason: format!("cold extrusion while printing: {reason}"),
+        }
+    }
+
+    /// The queue part of any clean stop: `msg` is reported once.
+    fn queue_stop(&mut self, q: &Queue, eng: &Engine, msg: String) {
         eprintln!("machine: {msg}");
         let end = eng
             .window
@@ -808,6 +862,43 @@ impl Inner {
                 device: None,
                 reason: "aborted".into(),
             });
+        }
+        // A stop requested by the command thread: nothing pending runs; the
+        // uncommitted window is replaced by the shortest stop along it.
+        let req = {
+            let mut s = q.lock();
+            let r = s.stop_req.take();
+            if r.is_some() {
+                s.pending.clear();
+            }
+            r
+        };
+        if let Some(reason) = req {
+            let msg = format!(
+                "motion stopped: {reason}; the toolhead was brought to rest and the rest of the \
+                 queue was dropped"
+            );
+            eng.idle_until = None;
+            if eng.run.is_some() && !eng.window.is_empty() {
+                self.stop_window(eng);
+                eng.req_stop = Some(msg);
+            } else if eng.active() {
+                // Not streaming yet (or everything committed): drop the
+                // uncommitted rest.
+                if eng.run.is_none() {
+                    eng.window.clear();
+                    eng.plan.clear();
+                }
+                self.queue_stop(q, eng, msg);
+                if eng.run.is_none() {
+                    self.set_idle(q, eng);
+                    return Ok(None);
+                }
+            } else {
+                self.queue_stop(q, eng, msg);
+                self.set_idle(q, eng);
+                return Ok(None);
+            }
         }
         // Pull queued items into the window.
         let (flush, quiet) = {
@@ -877,12 +968,7 @@ impl Inner {
             && !w.exempt
             && let Err(r) = self.commit_guard(&w.spec)
         {
-            // Nothing streams yet: drop the queue before starting.
-            eng.window.clear();
-            eng.plan.clear();
-            self.cold_stop(q, eng, &r);
-            self.set_idle(q, eng);
-            return Ok(None);
+            return Err(Self::cold_fault(&r));
         }
         if eng.run.is_none() {
             if eng.window.is_empty() {
@@ -901,7 +987,10 @@ impl Inner {
         }
         self.commit(eng)?;
         if let Some(r) = eng.cold.take() {
-            self.cold_stop(q, eng, &r);
+            return Err(Self::cold_fault(&r));
+        }
+        if let Some(m) = eng.req_stop.take() {
+            self.queue_stop(q, eng, m);
         }
         self.close_due(eng)?;
         self.send_all(eng)?;
@@ -1195,6 +1284,7 @@ impl Inner {
             st.min_buffered.push(f64::INFINITY);
             st.below_guarantee.push(0.0);
         }
+        st.buffered.resize(self.devs.len(), 0.0);
         for rd in &r.devs {
             let c = &self.devs[rd.dev].clock;
             let grid = SampleGrid {
@@ -1208,6 +1298,7 @@ impl Inner {
                 .map(|s| grid.t(s.log.tail_ticks) - npt)
                 .fold(f64::INFINITY, f64::min);
             st.min_buffered[rd.dev] = st.min_buffered[rd.dev].min(left);
+            st.buffered[rd.dev] = left;
             if left < g {
                 st.below_guarantee[rd.dev] += dt;
             }
@@ -1270,11 +1361,9 @@ impl Inner {
                 && run.last_spec.is_some()
                 && let Err(r) = self.commit_guard(&spec)
             {
-                // Bring the toolhead to rest along the queued path, then
-                // stop (the queue part follows in `step`).
-                self.stop_window(eng);
+                // A machine fault (raised in `step`).
                 eng.cold = Some(r);
-                continue;
+                break;
             }
             if eng.dirty {
                 self.replan(eng);

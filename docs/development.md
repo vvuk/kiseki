@@ -27,6 +27,8 @@ cargo run -p kiseki-cli -- --config printers/ender3-skr-mini.kdl --sim --sim-sta
     gcode printers/square.gcode      # virtual time: reports machine time, wall time, speed-up
 cargo run --release -p kiseki-cli -- --config printers/corexy-4z-ebb36.kdl --sim --sim-start 150,150,10 \
     --unknown warn gcode printers/test-print.gcode   # generated print: motion statistics, segment rates
+cargo run --release -p kiseki-cli -- --config printers/ender3-skr-mini.kdl --sim \
+    print printers/test-print.gcode  # print job: progress line, p/r/c keys on a TTY, Ctrl-C cancels
 cargo run --release -p kiseki-machine --example shaping_experiment   # numbers of docs/motion-shaping-proposal.md
 ```
 

@@ -1,0 +1,795 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Print jobs: run a G-code file through the [`Interpreter`] with a job
+//! state machine, progress reporting and pause / resume / cancel
+//! (`docs/host-architecture.md`, "Print jobs").
+//!
+//! The runner runs on the command thread (the caller's, the one thread that
+//! queues motion). Control comes from any thread through a [`JobHandle`]
+//! (flags only: nothing blocks, so a thread outside a virtual-time world,
+//! a keyboard reader or a signal handler, may use it). The runner looks at
+//! the flags between lines, while it waits in M109/M190 and while paused.
+//!
+//! Progress has two views: what was *read* (handed to the machine) and
+//! what has *executed* (print time reached it). The host reads ahead of
+//! the motion by the lookahead window and the committed horizon (up to a
+//! few seconds), so the executed view comes from markers queued through
+//! the print-time hook ([`Machine::queue_action`]) every
+//! [`MARK_EVERY_LINES`] lines and at every layer change.
+//!
+//! Pause drains: no further line is read, the motion already queued runs
+//! to its end at rest (the lookahead plans that stop as a normal stop at a
+//! move boundary), heaters keep their targets. Resume reads on from the
+//! next line, so the toolpath is exactly the unpaused one with one extra
+//! stop. Cancel stops at once and cleanly ([`Machine::stop_motion`]: the
+//! shortest stop along the queued path), then turns every heater and fan
+//! off; the motors stay enabled and homed (the machine stays Ready).
+
+use crate::{Command, GcodeError, Interpreter, UnknownPolicy, parse_line};
+use kiseki_machine::{Machine, MachineError, QueueHealth, State, TempWait};
+use std::io::BufRead;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// A marker for the executed view is queued at least every this many
+/// lines read. PROPOSED.
+pub const MARK_EVERY_LINES: usize = 25;
+
+/// How often the runner looks at the flags while it waits (M109, paused).
+const POLL: Duration = Duration::from_millis(100);
+
+/// The job state machine.
+///
+/// ```text
+/// Idle -> Running <-> Pausing -> Paused -> Running ...
+///         Running | Pausing | Paused -> Cancelling -> Cancelled
+///         Running -> Done          any -> Failed
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobState {
+    /// Not started.
+    Idle,
+    /// Reading lines and printing.
+    Running,
+    /// Pause requested: no line is read, queued motion runs to rest.
+    Pausing,
+    /// At rest, heaters at their targets, waiting for resume or cancel.
+    Paused,
+    /// Stopping motion, heaters and fans going off.
+    Cancelling,
+    /// Every line ran (final).
+    Done,
+    /// Cancelled on request (final).
+    Cancelled,
+    /// Stopped by an error or a machine fault (final): the reason.
+    Failed(String),
+}
+
+impl JobState {
+    /// A final state.
+    pub fn is_final(&self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled | Self::Failed(_))
+    }
+}
+
+impl std::fmt::Display for JobState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Idle => write!(f, "idle"),
+            Self::Running => write!(f, "printing"),
+            Self::Pausing => write!(f, "pausing"),
+            Self::Paused => write!(f, "paused"),
+            Self::Cancelling => write!(f, "cancelling"),
+            Self::Done => write!(f, "done"),
+            Self::Cancelled => write!(f, "cancelled"),
+            Self::Failed(r) => write!(f, "failed: {r}"),
+        }
+    }
+}
+
+/// A point in the file.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FilePoint {
+    /// Bytes up to and including this line.
+    pub bytes: u64,
+    /// Lines up to and including this one.
+    pub lines: usize,
+    /// Layer (1 = first) at this line, if known.
+    pub layer: Option<u32>,
+}
+
+/// One heater in the status.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeaterReading {
+    /// Config name.
+    pub name: String,
+    /// °C (`None`: no valid reading).
+    pub temp: Option<f64>,
+    /// Target, °C (0 = off).
+    pub target: f64,
+}
+
+/// A status snapshot ([`JobHandle::status`], the runner's callback).
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobStatus {
+    /// Job name (the file name).
+    pub name: String,
+    /// State.
+    pub state: JobState,
+    /// File size, bytes (`None`: a stream of unknown length).
+    pub total_bytes: Option<u64>,
+    /// Lines in the file (`None`: unknown).
+    pub total_lines: Option<usize>,
+    /// Read and handed to the machine.
+    pub read: FilePoint,
+    /// Executed (print time passed it; at most [`MARK_EVERY_LINES`]
+    /// behind the motion).
+    pub done: FilePoint,
+    /// Toolhead Z now (`None`: not homed or unknown).
+    pub z: Option<f64>,
+    /// Since the job started (pauses included).
+    pub elapsed: Duration,
+    /// Time spent paused or pausing.
+    pub paused: Duration,
+    /// Estimated time left: the active (unpaused) time so far, scaled by
+    /// the executed fraction of the file's bytes: `active * (1 - f) / f`.
+    /// `None` until 1 % has executed or without a file size. Heat-up time
+    /// at the start inflates it early on.
+    pub remaining: Option<Duration>,
+    /// Heaters.
+    pub heaters: Vec<HeaterReading>,
+    /// The heater an M109/M190 waits for now.
+    pub waiting: Option<String>,
+    /// Motion queue health.
+    pub queue: QueueHealth,
+}
+
+impl JobStatus {
+    /// Executed fraction of the file, 0..1 (bytes).
+    pub fn fraction(&self) -> Option<f64> {
+        self.total_bytes
+            .filter(|&t| t > 0)
+            .map(|t| (self.done.bytes as f64 / t as f64).clamp(0.0, 1.0))
+    }
+
+    /// A one-line summary (the CLI's progress line).
+    pub fn line(&self) -> String {
+        let mut s = format!("{}", self.state);
+        if let Some(f) = self.fraction() {
+            s += &format!(" {:5.1}%", f * 100.0);
+        }
+        match self.total_lines {
+            Some(t) => s += &format!(" line {}/{t}", self.done.lines),
+            None => s += &format!(" line {}", self.done.lines),
+        }
+        if let Some(l) = self.done.layer {
+            s += &format!(" layer {l}");
+        }
+        if let Some(z) = self.z {
+            s += &format!(" Z{z:.2}");
+        }
+        s += &format!(" {}", hms(self.elapsed));
+        if let Some(r) = self.remaining {
+            s += &format!(" left ~{}", hms(r));
+        }
+        for h in &self.heaters {
+            let t = h.temp.map_or("--".into(), |t| format!("{t:.0}"));
+            s += &format!(" {} {t}/{:.0}", h.name, h.target);
+        }
+        if let Some(w) = &self.waiting {
+            s += &format!(" (heating {w})");
+        }
+        if !self.queue.idle {
+            s += &format!(" q {:.2}s", self.queue.ahead.as_secs_f64());
+            let least = self
+                .queue
+                .buffered
+                .iter()
+                .flatten()
+                .fold(f64::INFINITY, |a, b| a.min(*b));
+            if least.is_finite() {
+                s += &format!(" buf {:.0}ms", least * 1e3);
+            }
+        }
+        s
+    }
+}
+
+/// `h:mm:ss`.
+pub fn hms(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+#[derive(Default)]
+struct Flags {
+    pause: AtomicBool,
+    resume: AtomicBool,
+    cancel: AtomicBool,
+}
+
+/// Controls a running job from any thread, and reads its status. Cheap to
+/// clone. Requests are flags the runner acts on at its next check (between
+/// lines, every 100 ms while waiting): they never block.
+#[derive(Clone)]
+pub struct JobHandle {
+    flags: Arc<Flags>,
+    status: Arc<Mutex<JobStatus>>,
+}
+
+impl JobHandle {
+    /// Request a pause (ignored unless running).
+    pub fn pause(&self) {
+        self.flags.resume.store(false, Ordering::SeqCst);
+        self.flags.pause.store(true, Ordering::SeqCst);
+    }
+    /// Request a resume (ignored unless paused or pausing).
+    pub fn resume(&self) {
+        self.flags.pause.store(false, Ordering::SeqCst);
+        self.flags.resume.store(true, Ordering::SeqCst);
+    }
+    /// Request a cancel (final).
+    pub fn cancel(&self) {
+        self.flags.cancel.store(true, Ordering::SeqCst);
+    }
+    /// The latest status snapshot (refreshed at least every
+    /// [`JobOptions::status_interval`] of machine time while the job runs).
+    pub fn status(&self) -> JobStatus {
+        self.status
+            .lock()
+            .map_or_else(|p| p.into_inner().clone(), |g| g.clone())
+    }
+}
+
+/// Job options.
+#[derive(Debug, Clone)]
+pub struct JobOptions {
+    /// Unknown-command policy.
+    pub unknown: UnknownPolicy,
+    /// Status refresh (and callback) interval, machine time. PROPOSED 250 ms.
+    pub status_interval: Duration,
+}
+
+impl Default for JobOptions {
+    fn default() -> Self {
+        Self {
+            unknown: UnknownPolicy::Harmless,
+            status_interval: Duration::from_millis(250),
+        }
+    }
+}
+
+/// What a finished job reports ([`Job::run`]).
+#[derive(Debug, Clone)]
+pub struct JobReport {
+    /// Final status (state Done, Cancelled or Failed).
+    pub status: JobStatus,
+    /// Output lines (M114, notes, warnings).
+    pub output: Vec<String>,
+    /// The interpreter at the end (E position, counters).
+    pub interpreter: Interpreter,
+}
+
+impl JobReport {
+    /// Process exit code for the state: 0 done, 1 failed, 2 cancelled.
+    /// PROPOSED (the CLI uses 130 instead of 2 when Ctrl-C cancelled).
+    pub fn exit_code(&self) -> i32 {
+        match self.status.state {
+            JobState::Done => 0,
+            JobState::Cancelled => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// What the next step of the loop is.
+enum Flow {
+    Go,
+    Cancel,
+    Fail(String),
+}
+
+/// A print job over a line source.
+pub struct Job {
+    input: Box<dyn BufRead + Send>,
+    opts: JobOptions,
+    handle: JobHandle,
+    /// The layer the executed markers carry.
+    shared_done: Arc<Mutex<FilePoint>>,
+}
+
+impl Job {
+    /// A job over a file (sizes it and counts its lines first).
+    pub fn open(path: impl AsRef<std::path::Path>, opts: JobOptions) -> std::io::Result<Self> {
+        let path = path.as_ref();
+        let bytes = std::fs::metadata(path)?.len();
+        let lines = std::io::BufReader::new(std::fs::File::open(path)?)
+            .lines()
+            .try_fold(0usize, |n, l| l.map(|_| n + 1))?;
+        let f = std::fs::File::open(path)?;
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into(),
+        );
+        Ok(Self::from_reader(
+            name,
+            Box::new(std::io::BufReader::new(f)),
+            Some(bytes),
+            Some(lines),
+            opts,
+        ))
+    }
+
+    /// A job over any line source (sizes if known).
+    pub fn from_reader(
+        name: impl Into<String>,
+        input: Box<dyn BufRead + Send>,
+        total_bytes: Option<u64>,
+        total_lines: Option<usize>,
+        opts: JobOptions,
+    ) -> Self {
+        let status = JobStatus {
+            name: name.into(),
+            state: JobState::Idle,
+            total_bytes,
+            total_lines,
+            read: FilePoint::default(),
+            done: FilePoint::default(),
+            z: None,
+            elapsed: Duration::ZERO,
+            paused: Duration::ZERO,
+            remaining: None,
+            heaters: Vec::new(),
+            waiting: None,
+            queue: QueueHealth::default(),
+        };
+        Self {
+            input,
+            opts,
+            handle: JobHandle {
+                flags: Arc::default(),
+                status: Arc::new(Mutex::new(status)),
+            },
+            shared_done: Arc::default(),
+        }
+    }
+
+    /// A job over G-code text in memory.
+    pub fn from_text(name: impl Into<String>, text: String, opts: JobOptions) -> Self {
+        let (b, l) = (text.len() as u64, text.lines().count());
+        Self::from_reader(
+            name,
+            Box::new(std::io::Cursor::new(text)),
+            Some(b),
+            Some(l),
+            opts,
+        )
+    }
+
+    /// The control handle.
+    pub fn handle(&self) -> JobHandle {
+        self.handle.clone()
+    }
+
+    /// Run the job to a final state on the calling (command) thread;
+    /// `on_status` gets every status refresh. The machine must be Ready
+    /// (enabled). End states (PROPOSED):
+    /// - Done: every line ran and the motion finished; then every heater
+    ///   and fan is turned off (the file's end code normally did already);
+    ///   motors as the file left them.
+    /// - Cancelled: motion stopped cleanly ([`Machine::stop_motion`]),
+    ///   heaters and fans off, motors enabled, machine Ready and homed.
+    /// - Failed: a G-code error (refused line, cold-extrusion stop) stops
+    ///   motion cleanly as a cancel does, heaters and fans off, machine
+    ///   Ready; a machine fault leaves it Faulted (the fault path turned
+    ///   every heater off and halted the devices), not recovered.
+    pub fn run(mut self, m: &Machine, mut on_status: impl FnMut(&JobStatus)) -> JobReport {
+        let mut r = Runner {
+            m,
+            it: Interpreter {
+                unknown: self.opts.unknown.clone(),
+                ..Interpreter::default()
+            },
+            opts: self.opts.clone(),
+            handle: self.handle.clone(),
+            done: self.shared_done.clone(),
+            t0: m.clock().now(),
+            paused: Duration::ZERO,
+            last_refresh: None,
+            read: FilePoint::default(),
+            layer_z: None,
+            layer_comments: false,
+            since_mark: 0,
+            waiting: None,
+            output: Vec::new(),
+        };
+        let end = r.main(&mut self.input, &mut on_status);
+        let state = match end {
+            Flow::Go => {
+                r.done_set(r.read);
+                JobState::Done
+            }
+            Flow::Cancel => JobState::Cancelled,
+            Flow::Fail(e) => JobState::Failed(e),
+        };
+        if !matches!(m.state(), State::Faulted(_)) {
+            r.all_off();
+        }
+        r.set_state(state);
+        r.refresh(&mut on_status, true);
+        JobReport {
+            status: self.handle.status(),
+            output: r.output,
+            interpreter: r.it,
+        }
+    }
+}
+
+struct Runner<'a> {
+    m: &'a Machine,
+    it: Interpreter,
+    opts: JobOptions,
+    handle: JobHandle,
+    done: Arc<Mutex<FilePoint>>,
+    t0: Instant,
+    paused: Duration,
+    last_refresh: Option<Instant>,
+    read: FilePoint,
+    /// Z of the current layer (Z-change detection).
+    layer_z: Option<f64>,
+    /// The file has `;LAYER:` comments: they number the layers.
+    layer_comments: bool,
+    since_mark: usize,
+    waiting: Option<String>,
+    output: Vec<String>,
+}
+
+impl Runner<'_> {
+    fn main(
+        &mut self,
+        input: &mut Box<dyn BufRead + Send>,
+        cb: &mut dyn FnMut(&JobStatus),
+    ) -> Flow {
+        if !matches!(self.m.state(), State::Ready) {
+            return Flow::Fail(format!("machine {} (enable it first)", self.m.state()));
+        }
+        self.set_state(JobState::Running);
+        self.refresh(cb, true);
+        let mut buf = String::new();
+        loop {
+            match self.check(cb) {
+                Flow::Go => {}
+                f => return f,
+            }
+            buf.clear();
+            let n = match input.read_line(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => return self.fail(m_err_io(e)),
+            };
+            self.read.bytes += n as u64;
+            self.read.lines += 1;
+            let line_no = self.read.lines;
+            let new_layer = self.layer_of(&buf);
+            let r = match parse_line(&buf) {
+                Err(msg) => Err(GcodeError::Parse { line: line_no, msg }.to_string()),
+                Ok(None) => Ok(()),
+                Ok(Some(c)) => {
+                    self.it.lines += 1;
+                    let move_z = matches!(c, Command::Move { .. });
+                    let e_before = self.it.e;
+                    match self.exec(c, cb) {
+                        Ok(Flow::Go) => {
+                            if move_z && !self.layer_comments {
+                                self.z_layer(e_before);
+                            }
+                            Ok(())
+                        }
+                        Ok(f) => return self.end_wait(f),
+                        Err(e) => Err(GcodeError::Machine {
+                            line: line_no,
+                            source: e,
+                        }
+                        .to_string()),
+                    }
+                }
+            };
+            if let Err(e) = r {
+                return self.fail(e);
+            }
+            self.since_mark += 1;
+            if new_layer || self.since_mark >= MARK_EVERY_LINES {
+                self.mark();
+            }
+            self.refresh(cb, false);
+        }
+        self.mark();
+        match self.m.wait_idle() {
+            Ok(()) => Flow::Go,
+            Err(e) => self.fail(e.to_string()),
+        }
+    }
+
+    fn end_wait(&mut self, f: Flow) -> Flow {
+        self.waiting = None;
+        match f {
+            Flow::Fail(e) => self.fail(e),
+            f => f,
+        }
+    }
+
+    /// Execute one command; M109/M190 wait here, interruptibly.
+    fn exec(&mut self, c: Command, cb: &mut dyn FnMut(&JobStatus)) -> Result<Flow, MachineError> {
+        match c {
+            Command::SetTemp {
+                bed,
+                target,
+                wait: Some(any),
+            } => {
+                let waited = self.it.begin_wait(self.m, bed, target, any)?;
+                // Motion flushed: everything read so far has executed.
+                self.done_set(self.read);
+                let Some((name, w)) = waited else {
+                    return Ok(Flow::Go);
+                };
+                self.waiting = Some(name.clone());
+                let f = self.wait_heater(&name, w, cb);
+                self.waiting = None;
+                Ok(f)
+            }
+            c => {
+                if let Some(s) = self.it.execute(self.m, c)? {
+                    self.output.push(s);
+                }
+                Ok(Flow::Go)
+            }
+        }
+    }
+
+    /// [`Machine::wait_temperature`]'s rule (within the tolerance for the
+    /// window, at most the timeout, then that heater off), with pause and
+    /// cancel looked at every 100 ms. A pause here pauses at once (nothing
+    /// is queued: the wait flushed motion); resume restarts the wait.
+    fn wait_heater(&mut self, name: &str, w: TempWait, cb: &mut dyn FnMut(&JobStatus)) -> Flow {
+        let clk = self.m.clock().clone();
+        let mut t0 = clk.now();
+        let mut inside: Option<Instant> = None;
+        loop {
+            if self.flags().cancel.load(Ordering::SeqCst) {
+                return self.cancel(cb);
+            }
+            if self.flags().pause.swap(false, Ordering::SeqCst) {
+                match self.paused_loop(cb) {
+                    Flow::Go => {
+                        t0 = clk.now();
+                        inside = None;
+                    }
+                    f => return f,
+                }
+            }
+            if let State::Faulted(r) = self.m.state() {
+                return Flow::Fail(format!("machine faulted: {r}"));
+            }
+            let h = self.m.temperatures().into_iter().find(|h| h.name == name);
+            let Some(h) = h else {
+                return Flow::Fail(format!("no heater `{name}`"));
+            };
+            if h.target <= 0.0 {
+                return Flow::Fail(format!("heater `{name}` turned off while waiting for it"));
+            }
+            if h.temp.is_some_and(|t| (t - h.target).abs() <= w.tolerance) {
+                let s = *inside.get_or_insert(clk.now());
+                if clk.elapsed(s) >= w.window {
+                    return Flow::Go;
+                }
+            } else {
+                inside = None;
+            }
+            if clk.elapsed(t0) >= w.timeout {
+                let _ = self.m.set_temperature(name, 0.0);
+                return Flow::Fail(format!(
+                    "heater `{name}` did not reach {:.1} °C ± {} within {:?}; heater turned off",
+                    h.target, w.tolerance, w.timeout
+                ));
+            }
+            self.refresh(cb, false);
+            clk.sleep(POLL);
+        }
+    }
+
+    fn flags(&self) -> &Flags {
+        &self.handle.flags
+    }
+
+    /// Between lines: act on the flags.
+    fn check(&mut self, cb: &mut dyn FnMut(&JobStatus)) -> Flow {
+        if self.flags().cancel.load(Ordering::SeqCst) {
+            return self.cancel(cb);
+        }
+        if self.flags().pause.swap(false, Ordering::SeqCst) {
+            self.set_state(JobState::Pausing);
+            self.refresh(cb, true);
+            let p0 = self.m.clock().now();
+            // Drain: the queued motion runs to its end at rest.
+            let r = self.m.wait_idle();
+            self.paused += self.m.clock().elapsed(p0);
+            if let Err(e) = r {
+                return self.fail(e.to_string());
+            }
+            self.done_set(self.read);
+            return self.paused_loop(cb);
+        }
+        self.flags().resume.store(false, Ordering::SeqCst);
+        Flow::Go
+    }
+
+    /// Paused until resume (Go) or cancel.
+    fn paused_loop(&mut self, cb: &mut dyn FnMut(&JobStatus)) -> Flow {
+        let clk = self.m.clock().clone();
+        self.flags().resume.store(false, Ordering::SeqCst);
+        self.set_state(JobState::Paused);
+        self.refresh(cb, true);
+        loop {
+            let t = clk.now();
+            if self.flags().cancel.load(Ordering::SeqCst) {
+                return self.cancel(cb);
+            }
+            if self.flags().resume.swap(false, Ordering::SeqCst) {
+                self.flags().pause.store(false, Ordering::SeqCst);
+                self.set_state(JobState::Running);
+                self.refresh(cb, true);
+                return Flow::Go;
+            }
+            if let State::Faulted(r) = self.m.state() {
+                return Flow::Fail(format!("machine faulted while paused: {r}"));
+            }
+            self.refresh(cb, false);
+            clk.sleep(POLL);
+            self.paused += clk.elapsed(t);
+        }
+    }
+
+    fn cancel(&mut self, cb: &mut dyn FnMut(&JobStatus)) -> Flow {
+        self.set_state(JobState::Cancelling);
+        self.refresh(cb, true);
+        match self.m.stop_motion("job cancelled") {
+            Ok(()) => Flow::Cancel,
+            Err(e) => Flow::Fail(format!("cancel: {e}")),
+        }
+    }
+
+    /// A job error: if the machine is still Ready, stop motion cleanly.
+    fn fail(&mut self, e: String) -> Flow {
+        if matches!(self.m.state(), State::Ready) {
+            let _ = self.m.stop_motion("job failed");
+        }
+        Flow::Fail(e)
+    }
+
+    /// Every heater and every free fan (no heater link) off.
+    fn all_off(&mut self) {
+        let cfg = self.m.config();
+        for h in &cfg.heaters {
+            if let Err(e) = self.m.set_temperature(&h.name, 0.0) {
+                self.output
+                    .push(format!("warning: heater `{}` off: {e}", h.name));
+            }
+        }
+        for f in cfg.fans.iter().filter(|f| f.heater.is_none()) {
+            if let Err(e) = self.m.set_fan(&f.name, 0.0) {
+                self.output
+                    .push(format!("warning: fan `{}` off: {e}", f.name));
+            }
+        }
+    }
+
+    /// `;LAYER:n` (0-based) comments number the layers when present.
+    /// Returns whether the layer changed.
+    fn layer_of(&mut self, line: &str) -> bool {
+        let t = line.trim();
+        if let Some(n) = t.strip_prefix(";LAYER:")
+            && let Ok(n) = n.trim().parse::<u32>()
+        {
+            self.layer_comments = true;
+            self.read.layer = Some(n + 1);
+            return true;
+        }
+        false
+    }
+
+    /// Without layer comments: a new layer starts at the first extruding
+    /// move at a Z above the current layer's (z-hops do not extrude).
+    fn z_layer(&mut self, e_before: f64) {
+        if self.it.e <= e_before + 1e-9 {
+            return;
+        }
+        let Ok(q) = self.m.queued_pose() else { return };
+        if self.layer_z.is_none_or(|z| q[2] > z + 1e-6) {
+            self.layer_z = Some(q[2]);
+            self.read.layer = Some(self.read.layer.unwrap_or(0) + 1);
+            self.mark();
+        }
+    }
+
+    /// Queue a marker: when print time reaches it, the executed view is
+    /// this line.
+    fn mark(&mut self) {
+        self.since_mark = 0;
+        let (d, p) = (self.done.clone(), self.read);
+        let _ = self.m.queue_action(
+            Duration::ZERO,
+            Box::new(move |_| {
+                if let Ok(mut g) = d.lock() {
+                    *g = p;
+                }
+                Ok(())
+            }),
+        );
+    }
+
+    fn done_set(&self, p: FilePoint) {
+        if let Ok(mut g) = self.done.lock() {
+            *g = p;
+        }
+    }
+
+    fn set_state(&self, s: JobState) {
+        if let Ok(mut g) = self.handle.status.lock() {
+            g.state = s;
+        }
+    }
+
+    /// Refresh the status snapshot (at most every `status_interval` unless
+    /// `force`) and call back.
+    fn refresh(&mut self, cb: &mut dyn FnMut(&JobStatus), force: bool) {
+        let now = self.m.clock().now();
+        if !force
+            && self
+                .last_refresh
+                .is_some_and(|t| now.saturating_duration_since(t) < self.opts.status_interval)
+        {
+            return;
+        }
+        self.last_refresh = Some(now);
+        let done = self.done.lock().map_or_else(|p| *p.into_inner(), |g| *g);
+        let heaters = self
+            .m
+            .temperatures()
+            .into_iter()
+            .map(|h| HeaterReading {
+                name: h.name,
+                temp: h.temp,
+                target: h.target,
+            })
+            .collect();
+        let z = self.m.position().toolhead[2];
+        let queue = self.m.queue_health();
+        let elapsed = now.saturating_duration_since(self.t0);
+        let snap = {
+            let Ok(mut g) = self.handle.status.lock() else {
+                return;
+            };
+            g.read = self.read;
+            g.done = done;
+            g.z = z;
+            g.elapsed = elapsed;
+            g.paused = self.paused;
+            g.heaters = heaters;
+            g.waiting = self.waiting.clone();
+            g.queue = queue;
+            g.remaining = g.fraction().filter(|f| *f >= 0.01).map(|f| {
+                let active = elapsed.saturating_sub(self.paused).as_secs_f64();
+                Duration::from_secs_f64((active * (1.0 - f) / f).clamp(0.0, 1e7))
+            });
+            g.clone()
+        };
+        cb(&snap);
+    }
+}
+
+fn m_err_io(e: std::io::Error) -> String {
+    format!("reading the file: {e}")
+}

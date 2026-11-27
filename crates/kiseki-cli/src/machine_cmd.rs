@@ -11,7 +11,19 @@
 //!            machine [COMMANDS]                            bring up, then run COMMANDS
 //!            [--unknown harmless|error|warn|ignore=M104,...] [--stop-at-corners] [--merge-tolerance U]
 //!            gcode FILE|-                                  bring up, enable, run a G-code file
+//!            print FILE                                    run FILE as a print job
 //! ```
+//!
+//! `print` runs the file as a job (`kiseki_gcode::job`): a live progress
+//! line on a terminal (plain lines every 10 s of machine time otherwise:
+//! executed lines and bytes, layer, Z, elapsed and estimated remaining
+//! time, heaters, queued motion); on a terminal the keys `p` pause, `r`
+//! resume, `c` cancel. Ctrl-C cancels the job cleanly (motion stopped,
+//! heaters and fans off, motors kept enabled); a second Ctrl-C halts at
+//! once (machine fault path). Exit code 0 done, 1 failed, 2 cancelled
+//! (130 when Ctrl-C cancelled). On real devices the motors stay enabled
+//! at exit (the devices' host-loss timeout releases them). `gcode` stays
+//! as it was (no job control, motion statistics at the end).
 //!
 //! `gcode` streams the moves continuously through the print-time queue and
 //! then prints the motion statistics (moves, stops, junction speeds,
@@ -162,9 +174,11 @@ pub fn main(args: &[String]) -> Res {
             print!("{}", cfg.summary());
             return Ok(());
         }
-        Some("machine" | "gcode") => {}
+        Some("machine" | "gcode" | "print") => {}
         Some(other) => {
-            return Err(format!("unknown command `{other}` (config, machine, gcode)").into());
+            return Err(
+                format!("unknown command `{other}` (config, machine, gcode, print)").into(),
+            );
         }
     }
     let all_sim = cfg
@@ -243,9 +257,22 @@ pub fn main(args: &[String]) -> Res {
     let signalled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let slot: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<Machine>>>> =
         std::sync::Arc::default();
+    let job_slot: std::sync::Arc<std::sync::Mutex<Option<kiseki_gcode::job::JobHandle>>> =
+        std::sync::Arc::default();
+    let job_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let (signalled, slot) = (signalled.clone(), slot.clone());
+        let (job_slot, job_cancelled) = (job_slot.clone(), job_cancelled.clone());
         ctrlc::set_handler(move || {
+            // Inside a print job the first signal cancels it cleanly (the
+            // handle only sets a flag).
+            if !job_cancelled.swap(true, std::sync::atomic::Ordering::SeqCst)
+                && let Some(h) = job_slot.lock().ok().and_then(|g| g.clone())
+            {
+                eprintln!("\nsignal: cancelling the job (again to halt at once)");
+                h.cancel();
+                return;
+            }
             if signalled.swap(true, std::sync::atomic::Ordering::SeqCst) || virtual_time {
                 // A virtual-time printer has nothing physical to stop (and
                 // this thread is not part of its world).
@@ -256,10 +283,11 @@ pub fn main(args: &[String]) -> Res {
                 eprintln!("signal: bring-up in progress; shutting down once it ends");
                 return;
             };
-            eprintln!("signal: halting every device and releasing the motors");
-            m.abort();
-            let r = m.shutdown();
-            eprintln!("machine {} ({r:?})", m.state());
+            // User decision 2026-11-27: halt motion, heaters off, motors
+            // kept enabled (the devices' host-loss timeout releases them).
+            eprintln!("signal: halting every device, heaters off, motors kept enabled");
+            m.halt("signal");
+            eprintln!("machine {}", m.state());
             std::process::exit(130);
         })?;
     }
@@ -308,6 +336,7 @@ pub fn main(args: &[String]) -> Res {
         std::process::exit(130);
     }
     eprintln!("machine {}", m.state());
+    let mut exit_code = 0;
     let r = match o.rest[0].as_str() {
         "gcode" => {
             let bus = sim.as_ref().and_then(|s| s.can_bus());
@@ -334,9 +363,33 @@ pub fn main(args: &[String]) -> Res {
             }
             r
         }
+        "print" => {
+            let code = run_print(&m, o.rest.get(1).map(String::as_str), &o.unknown, &job_slot);
+            if let Ok(mut g) = job_slot.lock() {
+                *g = None;
+            }
+            let code = code.map(|c| {
+                if c == 2 && job_cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                    130
+                } else {
+                    c
+                }
+            });
+            match code {
+                Ok(0) => Ok(()),
+                Ok(c) => {
+                    exit_code = c;
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
         _ => run_commands(&m, &o.rest[1..], sim.as_ref()),
     };
-    if m.state() != State::Shutdown
+    // A print on real devices keeps the motors enabled (heaters are off).
+    let keep = o.rest[0] == "print" && sim.is_none();
+    if !keep
+        && m.state() != State::Shutdown
         && let Err(e) = m.shutdown()
     {
         eprintln!("shutdown: {e}");
@@ -355,7 +408,128 @@ pub fn main(args: &[String]) -> Res {
     if signalled.load(std::sync::atomic::Ordering::SeqCst) {
         std::process::exit(130);
     }
+    if r.is_ok() && exit_code != 0 {
+        std::process::exit(exit_code);
+    }
     r
+}
+
+/// Terminal in cbreak mode (keys without Enter, no echo; Ctrl-C still
+/// signals) while alive.
+struct Cbreak(Option<String>);
+
+impl Cbreak {
+    fn new() -> Self {
+        let tty = || std::fs::File::open("/dev/tty").ok();
+        let saved = tty().and_then(|t| {
+            std::process::Command::new("stty")
+                .arg("-g")
+                .stdin(t)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        });
+        if let Some(t) = tty() {
+            let _ = std::process::Command::new("stty")
+                .args(["-icanon", "-echo", "min", "1"])
+                .stdin(t)
+                .status();
+        }
+        Self(saved)
+    }
+}
+
+impl Drop for Cbreak {
+    fn drop(&mut self) {
+        if let (Some(s), Ok(t)) = (&self.0, std::fs::File::open("/dev/tty")) {
+            let _ = std::process::Command::new("stty").arg(s).stdin(t).status();
+        }
+    }
+}
+
+/// `print FILE`: the job runner with progress and keyboard control.
+/// Returns the job's exit code.
+fn run_print(
+    m: &Machine,
+    file: Option<&str>,
+    unknown: &kiseki_gcode::UnknownPolicy,
+    slot: &std::sync::Mutex<Option<kiseki_gcode::job::JobHandle>>,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    use kiseki_gcode::job::{Job, JobOptions, JobState};
+    use std::io::{IsTerminal, Read};
+    let file = file.ok_or("print FILE")?;
+    ensure_enabled(m)?;
+    let tty = std::io::stdout().is_terminal();
+    let keys = tty && std::io::stdin().is_terminal();
+    let job = Job::open(
+        file,
+        JobOptions {
+            unknown: unknown.clone(),
+            status_interval: std::time::Duration::from_millis(if tty { 500 } else { 1000 }),
+        },
+    )
+    .map_err(|e| format!("{file}: {e}"))?;
+    let h = job.handle();
+    if let Ok(mut g) = slot.lock() {
+        *g = Some(h.clone());
+    }
+    let _cbreak = keys.then(Cbreak::new);
+    if keys {
+        eprintln!("keys: p pause, r resume, c cancel; Ctrl-C cancel (twice: halt)");
+        let h = h.clone();
+        // Reads the terminal only; it touches the job through its flags
+        // (never blocks a world). Detached: it ends with the process.
+        #[allow(clippy::disallowed_methods)]
+        let _ = std::thread::Builder::new()
+            .name("keys".into())
+            .spawn(move || {
+                let mut b = [0u8; 1];
+                let mut stdin = std::io::stdin();
+                while stdin.read(&mut b).is_ok_and(|n| n == 1) {
+                    match b[0] {
+                        b'p' | b'P' => h.pause(),
+                        b'r' | b'R' => h.resume(),
+                        b'c' | b'C' => h.cancel(),
+                        _ => {}
+                    }
+                }
+            });
+    }
+    let (mut last_state, mut last_plain) = (JobState::Idle, None::<std::time::Duration>);
+    let report = job.run(m, |s| {
+        let changed = s.state != last_state;
+        last_state = s.state.clone();
+        if tty {
+            print!("\r{}\x1b[K", s.line());
+            if changed {
+                println!();
+            }
+            let _ = std::io::stdout().flush();
+        } else if changed
+            || last_plain.is_none_or(|t| s.elapsed >= t + std::time::Duration::from_secs(10))
+        {
+            last_plain = Some(s.elapsed);
+            println!("{}", s.line());
+        }
+    });
+    if tty {
+        println!();
+    }
+    for l in &report.output {
+        println!("{l}");
+    }
+    let s = &report.status;
+    println!(
+        "job {}: {} lines of {}, {} elapsed ({} paused); machine {}",
+        s.state,
+        s.done.lines,
+        s.total_lines.map_or("?".into(), |t| t.to_string()),
+        kiseki_gcode::job::hms(s.elapsed),
+        kiseki_gcode::job::hms(s.paused),
+        m.state()
+    );
+    Ok(report.exit_code())
 }
 
 fn ensure_enabled(m: &Machine) -> Res {

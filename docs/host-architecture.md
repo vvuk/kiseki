@@ -314,11 +314,14 @@ Details: [thermal.md](thermal.md).
 ### Exit paths (PROPOSED)
 
 * `kiseki-cli --config` handles SIGINT and SIGTERM (`ctrlc` crate, MIT
-  or Apache-2.0), installed before bring-up: `Machine::abort` (the
-  running operation returns promptly and the machine halts every device;
-  a homing approach is stopped and disarmed at once, also between homing
-  stages; the axis is left unhomed), then `Machine::shutdown` (release
-  every motor), exit code 130 always. A signal during bring-up lets it
+  or Apache-2.0), installed before bring-up: `Machine::halt` (abort: the
+  running operation returns promptly; then a machine fault: heaters off,
+  every device halted; a homing approach is stopped and disarmed at once,
+  also between homing stages; the axis is left unhomed). The motors are
+  **kept enabled** (no release; the devices' host-loss timeout releases
+  them once the host is gone): user decision 2026-11-27. Exit code 130
+  always. Inside a `print` job the first signal cancels the job cleanly
+  (see "Print jobs"), the second halts as above. A signal during bring-up lets it
   finish (or fail, which releases what it touched), then shuts down and
   exits 130. A second signal exits at once. `Machine::abort` with no
   operation running has no effect (the flag is cleared when the next
@@ -558,10 +561,11 @@ command thread                          motion thread ("machine-motion")
   read the generation together with their Ready check, so nothing checked
   before a fault is queued after it, and `recover` also drops the window.
   A panic on the motion thread (a print action included) is a fault. A
-  commit-time cold-extrusion refusal is not a fault: the window is cut to
-  the shortest stop along the path, pending items are dropped and the next
-  queue call or M400 gets `MachineError::Thermal("extrusion stopped …")`
-  once (`docs/thermal.md`). The no-progress watchdog (10 s, PROPOSED)
+  commit-time cold-extrusion refusal is a fault too (user decision
+  2026-11-27, `docs/thermal.md`). A requested stop
+  (`Machine::stop_motion`, a job cancel) is not: the window is cut to the
+  shortest stop along the path, pending items (actions included) are
+  dropped, the machine stays Ready and homed, the call returns at rest. The no-progress watchdog (10 s, PROPOSED)
   faults when queued motion does not stream; while motion is queued the
   motion thread passes at least every second.
 * **Queue-time guarantee (PROPOSED 100 ms, `QueueOptions::min_queue_time`).**
@@ -708,6 +712,63 @@ and `v <= L rate_queue / d_m`, quantised down in 5 % steps so neighbouring
 moves cruise (no oscillation: the dense/sparse test has no stops). Nothing
 is refused; the path slows. The simulated bus counts frames but does not
 model bit timing: the loads are computed.
+
+## Print jobs (implemented, PROPOSED)
+
+`kiseki_gcode::job` (in `kiseki-gcode`: it is a loop over the
+`Interpreter`, needs nothing else, and a daemon can use it as a library).
+`Job::open(path, JobOptions)` (or `from_reader`, `from_text`), `job.handle()`
+gives a `JobHandle` (clone, any thread: `pause`, `resume`, `cancel`,
+`status`), `job.run(&machine, on_status)` runs on the command thread to a
+final state and returns a `JobReport` (final `JobStatus`, output lines,
+interpreter, `exit_code`). The handle only sets flags (never blocks), so a
+keyboard thread or a signal handler outside a virtual-time world may use
+it; the runner looks at them between lines, every 100 ms while it waits in
+M109/M190 and while paused.
+
+* **States:** Idle → Running ⇄ Pausing → Paused → Running; Running,
+  Pausing or Paused → Cancelling → Cancelled; Running → Done; any →
+  Failed(reason).
+* **Progress** (`JobStatus`, refreshed every `status_interval`, default
+  250 ms machine time, and on every state change): `read` (bytes, lines,
+  layer handed to the machine) and `done` (what has **executed**: a
+  print-time marker, `queue_action`, every 25 lines and at every layer
+  change, and everything read after a flush: M109/M190, pause, end); live
+  Z; layer from `;LAYER:n` comments when the file has them, else counted
+  at the first extruding move above the current layer's Z; elapsed and
+  paused time; remaining = active (unpaused) time × (1 − f) / f with f
+  the executed byte fraction, shown from 1 % (heat-up inflates it early);
+  heaters (temperature, target); the heater being waited for; queue health
+  (`Machine::queue_health`: motion queued ahead, committed plus planned,
+  pending items, per-device buffered time at the last measurement).
+* **Pause drains:** no further line is read, queued motion (up to the
+  lookahead window, about 2 s, plus the horizon) runs to its end at rest,
+  heaters keep their targets, motors enabled. Resume reads on from the
+  next line: the toolpath is the unpaused one with one extra stop (test:
+  same motor positions and E as an unpaused run). Pause during an
+  M109/M190 wait pauses at once (nothing queued); resume restarts the wait.
+  No park, retract or Z lift (bean for richer pause behaviour).
+* **Cancel:** `Machine::stop_motion` (shortest stop along the queued path,
+  the rest and its queued actions dropped), then every heater and every
+  fan without a heater link off; motors stay enabled and homed, machine
+  Ready. During a heat wait: the wait ends, same end state.
+* **End states:** Done: motion finished, then every heater and free fan
+  off (normally the file's end code did it already), motors as the file
+  left them. Failed on a G-code error or refusal: motion stopped as for a
+  cancel, heaters and fans off, machine Ready. Failed on a machine fault
+  (including a commit-time cold-extrusion stop): the machine stays
+  Faulted (the fault path turned every heater off and halted the
+  devices), not recovered. Exit codes: 0 done, 1 failed, 2 cancelled
+  (CLI: 130 when Ctrl-C cancelled).
+* **CLI** `kiseki-cli --config FILE [--sim] print FILE`: a live progress
+  line on a TTY (`\r`, every 500 ms machine time; one line per state
+  change), plain lines every 10 s otherwise; keys `p`/`r`/`c` on a TTY
+  (cbreak via `stty`); Ctrl-C cancels, a second halts. On real devices the
+  CLI exits without releasing the motors (host-loss timeout). With
+  `--sim` the job runs in virtual time (a pause there runs the virtual
+  clock fast; use `--realtime` to watch). `gcode FILE` is unchanged.
+* Gaps: homing (G28) and a full queue are not interruptible by pause or
+  cancel until they return; the executed view lags at most 25 lines.
 
 ## Clock
 

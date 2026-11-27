@@ -45,6 +45,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod job;
 #[cfg(feature = "sim")]
 pub mod sim;
 pub mod testprint;
@@ -605,6 +606,18 @@ pub fn format_temps(m: &Machine) -> String {
     parts.join(" ")
 }
 
+/// The heater M104/M109 (tool, `hotend`) or M140/M190 (`bed`) address.
+fn heater_name(m: &Machine, bed: bool) -> Result<String, MachineError> {
+    let name = if bed { m.bed_heater() } else { m.tool_heater() };
+    name.ok_or_else(|| {
+        MachineError::Refused(format!(
+            "no {} heater in the config (a heater named `{}`)",
+            if bed { "bed" } else { "tool" },
+            if bed { "bed" } else { "hotend" }
+        ))
+    })
+}
+
 /// `X:.. Y:.. Z:..` as M114 reports it (default interpreter state).
 pub fn format_position(m: &Machine) -> String {
     Interpreter::default().format_position(m)
@@ -692,35 +705,13 @@ impl Interpreter {
                 m.recover()?;
             }
             Command::SetTemp { bed, target, wait } => {
-                let name = if bed { m.bed_heater() } else { m.tool_heater() };
-                let name = name.ok_or_else(|| {
-                    MachineError::Refused(format!(
-                        "no {} heater in the config (a heater named `{}`)",
-                        if bed { "bed" } else { "tool" },
-                        if bed { "bed" } else { "hotend" }
-                    ))
-                })?;
-                // M104/M140: queued state, at the print time of this line.
-                // M109/M190: flush motion first, then set and wait here
-                // (thermal control keeps running on the machine threads).
-                if wait.is_none() {
-                    m.queue_temperature(&name, target)?;
-                } else {
-                    m.wait_idle()?;
-                    m.set_temperature(&name, target)?;
-                }
-                if let Some(any) = wait
-                    && target > 0.0
-                {
-                    let now = m
-                        .temperatures()
-                        .into_iter()
-                        .find(|h| h.name == name)
-                        .and_then(|h| h.temp);
-                    let w = kiseki_machine::TempWait::for_heater(bed);
-                    if any || now.is_none_or(|t| t < target - w.tolerance) {
+                if let Some(any) = wait {
+                    if let Some((name, w)) = self.begin_wait(m, bed, target, any)? {
                         m.wait_temperature(&name, w)?;
                     }
+                } else {
+                    // M104/M140: queued state, at the print time of this line.
+                    m.queue_temperature(&heater_name(m, bed)?, target)?;
                 }
             }
             Command::ReportTemps => return Ok(Some(format_temps(m))),
@@ -788,6 +779,34 @@ impl Interpreter {
             }
         }
         Ok(None)
+    }
+
+    /// The first half of M109/M190: flush motion, then set the target
+    /// (thermal control keeps running on the machine threads). Returns the
+    /// heater and the wait to do (`None`: no wait needed: target 0, or
+    /// `S` already reached). [`Interpreter::execute`] then waits with
+    /// [`Machine::wait_temperature`]; the job runner waits itself so it can
+    /// pause and cancel meanwhile.
+    pub fn begin_wait(
+        &mut self,
+        m: &Machine,
+        bed: bool,
+        target: f64,
+        any: bool,
+    ) -> Result<Option<(String, kiseki_machine::TempWait)>, MachineError> {
+        let name = heater_name(m, bed)?;
+        m.wait_idle()?;
+        m.set_temperature(&name, target)?;
+        if target <= 0.0 {
+            return Ok(None);
+        }
+        let now = m
+            .temperatures()
+            .into_iter()
+            .find(|h| h.name == name)
+            .and_then(|h| h.temp);
+        let w = kiseki_machine::TempWait::for_heater(bed);
+        Ok((any || now.is_none_or(|t| t < target - w.tolerance)).then_some((name, w)))
     }
 
     /// Parse and execute one line (`line_no` for messages).

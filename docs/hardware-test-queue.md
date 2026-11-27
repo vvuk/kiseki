@@ -1358,3 +1358,40 @@ pass.
   the hotend thermistor plug mid-print once (second run, a few layers in):
   the machine faults (`SensorRange`), heater LED dark at once, motion
   stops, the fan keeps running.
+
+## 66. First print job through `print`
+
+- [ ] **Closes:** the job runner (bean ksk-gbpb) on hardware.
+- **Needs:** #65, never unattended, hand on the power switch.
+- **Do:** `kiseki-cli --config printers/ender3-skr-mini.kdl print
+  printers/test-print.gcode` on a terminal; watch the progress line; then
+  run it with output piped (`| cat`): plain lines every 10 s.
+- **Expected:** the line advances with the motion (executed view, at most
+  25 lines behind), layer and Z match the print, the estimate settles after
+  the first layer; at the end `job done`, heaters and part fan off, exit
+  code 0, motors still enabled (they release at the host-loss timeout).
+
+## 67. Pause, resume and cancel on hardware
+
+- [ ] **Closes:** job pause/resume/cancel on hardware.
+- **Needs:** #66.
+- **Do:** during a print press `p`; wait 30 s; `r`. Second print: `c`
+  mid-layer. Third: `p` during the M109 wait, then `r`.
+- **Expected:** pause stops within about 2 s at rest, no lost steps (the
+  resumed layer lines up with the one before), heaters hold their targets
+  while paused; resume continues seamlessly; cancel stops within a fraction
+  of a second without a jolt, heaters and fan off, machine Ready and
+  homed, motors enabled; pause in M109 keeps heating, resume completes the
+  wait.
+
+## 68. Ctrl-C on a real serial link
+
+- [ ] **Closes:** CLI signal handling on hardware (user decision
+  2026-11-27: motors kept enabled).
+- **Needs:** #66.
+- **Do:** Ctrl-C once during a `print`; second print: Ctrl-C twice;
+  then Ctrl-C during `machine "home"` (outside a job).
+- **Expected:** once: clean cancel as in #67, exit 130. Twice: immediate
+  halt (fault path), heaters off, exit 130, motors stay energised until the
+  device host-loss timeout (default 5 s) releases them. Outside a job: same
+  as twice.
