@@ -104,8 +104,14 @@ pub struct Resources {
     pub motors: Vec<Motor>,
     /// Exposed output pins by index (spare pins only).
     pub pins: Vec<OutPin>,
-    /// Heaters and fans: held at their inactive level, never exposed.
+    /// Heaters, then fans: held at their inactive level from boot, driven
+    /// only by fw-core's thermal logic (heater `i` = `held[i]`, fan `j` =
+    /// `held[heaters + j]`), never exposed as toggle pins.
     pub held: Vec<OutPin>,
+    /// Number of heaters at the front of `held`.
+    pub heaters: usize,
+    /// ADC channels (board `thermistor`s in order): (name, pin).
+    pub adc: Vec<(String, String)>,
     /// `output`s: left hi-Z (input, no pull), never driven.
     pub hiz: Vec<OutPin>,
     /// Digital inputs by index.
@@ -193,7 +199,9 @@ pub fn resources(
     let board = device.board;
     let mut motors = Vec::new();
     let mut pins: Vec<OutPin> = Vec::new();
-    let mut held = Vec::new();
+    let mut heaters = Vec::new();
+    let mut fans = Vec::new();
+    let mut adc = Vec::new();
     let mut hiz = Vec::new();
     let mut inputs = Vec::new();
     let mut driver_bus: Option<DriverBus> = None;
@@ -234,13 +242,21 @@ pub fn resources(
             }
             // `led`s are the firmware's (status LED, build.rs); never
             // exposed.
-            ResourceKind::Heater(o) | ResourceKind::Fan(o) => held.push(OutPin {
-                name: r.name.clone(),
-                sig: Sig {
-                    pin: o.pin.as_str().to_string(),
-                    active_low: o.active_low,
-                },
-            }),
+            ResourceKind::Heater(o) | ResourceKind::Fan(o) => {
+                let p = OutPin {
+                    name: r.name.clone(),
+                    sig: Sig {
+                        pin: o.pin.as_str().to_string(),
+                        active_low: o.active_low,
+                    },
+                };
+                if matches!(r.kind, ResourceKind::Heater(_)) {
+                    heaters.push(p);
+                } else {
+                    fans.push(p);
+                }
+            }
+            ResourceKind::Thermistor(t) => adc.push((r.name.clone(), t.pin.as_str().to_string())),
             ResourceKind::Output(o) => hiz.push(OutPin {
                 name: r.name.clone(),
                 sig: Sig {
@@ -302,10 +318,24 @@ pub fn resources(
     if motors.len() > 255 || pins.len() > 255 || inputs.len() > 255 {
         return Err("more than 255 motors or pins".into());
     }
+    // fw-core thermal limits (kiseki-proto MAX_WIRE_*, fw-core MAX_FANS).
+    if heaters.len() > 4 || fans.len() > 4 || adc.len() > 4 {
+        return Err(format!(
+            "{} heaters, {} fans, {} thermistors: the firmware supports at most 4 of each",
+            heaters.len(),
+            fans.len(),
+            adc.len()
+        ));
+    }
+    let n_heaters = heaters.len();
+    let mut held = heaters;
+    held.extend(fans);
     Ok(Resources {
         motors,
         pins,
         held,
+        heaters: n_heaters,
+        adc,
         hiz,
         inputs,
         driver_bus,
@@ -385,7 +415,7 @@ pub fn render(r: &Resources) -> String {
     let list = |v: Vec<String>| v.join(", ");
     let _ = writeln!(
         s,
-        "/// Heaters and fans held inactive (never exposed).\n\
+        "/// Heaters, then fans: inactive from boot, driven only by fw-core thermal logic (never toggle pins).\n\
          pub const HELD_NAMES: [&str; {}] = [{}];\n\
          /// Takes the heater and fan pins and drives them inactive.\n\
          macro_rules! hold_power_outputs {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use hold_power_outputs;",
@@ -398,6 +428,29 @@ pub fn render(r: &Resources) -> String {
                     "crate::hal::OutPin::new($p.{}, {})",
                     p.sig.pin, p.sig.active_low
                 ))
+                .collect()
+        )
+    );
+    let _ = writeln!(
+        s,
+        "/// Heaters at the front of `HELD_NAMES`, fans after them.\n\
+         pub const HEATER_COUNT: usize = {};\n\
+         /// Fans.\n\
+         pub const FAN_COUNT: usize = {};\n\
+         /// ADC channels (board `thermistor`s in order).\n\
+         pub const ADC_COUNT: usize = {};\n\
+         /// ADC channel names and pins (for logs).\n\
+         pub const ADC_NAMES: [&str; ADC_COUNT] = [{}];\n\
+         /// Takes the thermistor pins as ADC1 channels.\n\
+         macro_rules! adc_pins {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use adc_pins;",
+        r.heaters,
+        r.held.len().saturating_sub(r.heaters),
+        r.adc.len(),
+        names(r.adc.iter().map(|a| a.0.as_str()).collect()),
+        list(
+            r.adc
+                .iter()
+                .map(|a| format!("embassy_stm32::adc::AdcChannel::degrade_adc($p.{})", a.1))
                 .collect()
         )
     );
@@ -601,6 +654,14 @@ mod tests {
             }
         }
         assert_eq!(held, ["PC9", "PC8", "PC6", "PC7", "PB15"]);
+        assert_eq!(r.heaters, 2);
+        assert_eq!(
+            r.adc,
+            [
+                ("TH0".to_string(), "PA0".to_string()),
+                ("THB".to_string(), "PC4".to_string())
+            ]
+        );
         assert!(r.held.iter().all(|p| !p.sig.active_low));
         let hiz: Vec<&str> = r.hiz.iter().map(|p| p.sig.pin.as_str()).collect();
         assert_eq!(hiz, ["PC13"]);

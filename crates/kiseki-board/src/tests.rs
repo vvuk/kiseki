@@ -858,3 +858,27 @@ fn build_hash_covers_the_chosen_link() {
         .unwrap();
     assert_ne!(a.build_hash(), c.build_hash());
 }
+
+#[test]
+fn thermal_pins_are_never_input_slots() {
+    // Heater, fan and thermistor (ADC) pins are used on-board: no input
+    // slot may name them (an input configuration would fight the output
+    // driver or the analog divider).
+    let b = Board::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../boards/btt-skr-mini-e3-v3.0.board.kdl"
+    ))
+    .unwrap();
+    let d = b.resolve(&DeviceChoices::default()).unwrap();
+    let t = d.input_table();
+    for p in ["PC9", "PC8", "PC6", "PC7", "PB15", "PA0", "PC4"] {
+        assert!(
+            !t.iter().any(|s| s.pin.as_str() == p),
+            "{p} is an input slot"
+        );
+        assert!(d.input_slot(&format!("@{p}")).is_err(), "{p}");
+    }
+    assert_eq!(b.thermal_index("HE0"), Some(1));
+    assert_eq!(b.thermal_index("THB"), Some(1));
+    assert_eq!(b.thermal_index("X"), None);
+}

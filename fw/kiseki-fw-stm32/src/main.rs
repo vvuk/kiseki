@@ -14,6 +14,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+mod adc;
 mod boot;
 #[cfg(driver_bus)]
 mod driver_bus;
@@ -26,7 +27,7 @@ mod usb_link;
 use defmt::{error, info};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_futures::join::join5;
+use embassy_futures::join::{join, join5};
 use embassy_stm32::rcc::{
     Hse, HseMode, Hsi48Config, Pll, PllMul, PllPreDiv, PllRDiv, PllSource, Sysclk, mux,
 };
@@ -162,10 +163,11 @@ async fn main(_spawner: Spawner) {
         }
     );
     info!(
-        "held inactive {=[?]}, hi-Z {=[?]}, inputs {=[?]}",
+        "heaters then fans (inactive until fw-core drives them) {=[?]}, hi-Z {=[?]}, inputs {=[?]}, ADC {=[?]}",
         board::HELD_NAMES,
         board::HIZ_NAMES,
-        board::INPUT_NAMES
+        board::INPUT_NAMES,
+        board::ADC_NAMES
     );
     info!(
         "motors {=[?]}, pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/s per motor",
@@ -264,12 +266,18 @@ async fn main(_spawner: Spawner) {
     #[cfg(not(driver_bus))]
     let bus = async {};
 
-    join5(
-        usb.run(),
-        usb_link::rx_loop(rx, ctl, &motion::TX),
-        usb_link::tx_loop(tx, &motion::TX),
-        supervisor,
-        bus,
+    // Thermistor sampling (adc.rs).
+    let adc_task = adc::run(p.ADC1, board::adc_pins!(p));
+
+    join(
+        join5(
+            usb.run(),
+            usb_link::rx_loop(rx, ctl, &motion::TX),
+            usb_link::tx_loop(tx, &motion::TX),
+            supervisor,
+            bus,
+        ),
+        adc_task,
     )
     .await;
 }

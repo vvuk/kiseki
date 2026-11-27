@@ -16,6 +16,12 @@
 //! * Driver register bus: `StepOutput::driver` reports the board file's
 //!   TMC2209 addresses; the bus itself runs in `driver_bus.rs`.
 //! * Sensors: none yet (`SensorError::NoSuchSensor`).
+//! * Thermal (`Thermal`): ADC channel i = i-th board `thermistor` (values
+//!   from `adc.rs`), heater i = i-th board `heater`, fan j = j-th board
+//!   `fan`; heater and fan pins are the ones held inactive since boot,
+//!   now switched by fw-core's thermal logic (still never on until a
+//!   heater is configured and commanded). `power_cutoff` does nothing yet
+//!   (no PS-ON / safety relay binding; bean).
 //!
 //! All of this is called with the device locked (see `motion.rs`).
 
@@ -252,6 +258,8 @@ pub struct BoardHal {
     tick_cost_max: u32,
     /// The MCU's 96-bit unique id.
     uid: [u8; 12],
+    /// Per ADC channel: sequence number of the last conversion taken.
+    adc_seen: [u16; board::ADC_COUNT],
 }
 
 impl BoardHal {
@@ -276,6 +284,7 @@ impl BoardHal {
             held,
             _hiz: hiz,
             uid: embassy_stm32::uid::uid(),
+            adc_seen: [0; board::ADC_COUNT],
         }
     }
 
@@ -445,5 +454,35 @@ impl Sensors for BoardHal {
     }
 }
 
-/// Thermal I/O: not wired yet (heaters and fans stay held inactive).
-impl Thermal for BoardHal {}
+impl Thermal for BoardHal {
+    fn adc_count(&self) -> u8 {
+        board::ADC_COUNT as u8
+    }
+    fn adc_bits(&self) -> u8 {
+        12
+    }
+    fn adc_read(&mut self, channel: u8) -> Option<u16> {
+        let seen = self.adc_seen.get_mut(usize::from(channel))?;
+        crate::adc::take(usize::from(channel), seen)
+    }
+    fn heater_count(&self) -> u8 {
+        board::HEATER_COUNT as u8
+    }
+    fn set_heater(&mut self, heater: u8, on: bool) {
+        if usize::from(heater) < board::HEATER_COUNT
+            && let Some(p) = self.held.get_mut(usize::from(heater))
+        {
+            p.set(on);
+        }
+    }
+    fn fan_count(&self) -> u8 {
+        board::FAN_COUNT as u8
+    }
+    fn set_fan(&mut self, fan: u8, on: bool) {
+        if usize::from(fan) < board::FAN_COUNT
+            && let Some(p) = self.held.get_mut(board::HEATER_COUNT + usize::from(fan))
+        {
+            p.set(on);
+        }
+    }
+}
