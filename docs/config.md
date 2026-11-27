@@ -33,6 +33,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     bootloader "katapult" offset=0x2000        // optional overrides
     flash-kib 512
     host-loss-timeout 5                // seconds (1 to 86400) or "off"; default 5
+    heat-without-watchdog #false       // accept an image built with KISEKI_HEAT_WITHOUT_WATCHDOG=1
 }
 kinematics "corexy" {
     max-velocity 300

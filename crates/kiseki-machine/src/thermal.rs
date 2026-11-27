@@ -60,6 +60,8 @@ pub struct FanStatus {
 
 pub(crate) struct HeaterRt {
     pub cfg: HeaterConfig,
+    /// The device configuration sent at connect (re-sent to re-arm).
+    device_cfg: kiseki_proto::HeaterConfig,
     divider: Divider,
     controller: Box<dyn Controller>,
     model: Option<ThermalModel>,
@@ -96,6 +98,8 @@ pub(crate) struct Thermal {
     rates: Vec<u32>,
     /// An alarm not yet turned into a machine fault.
     pub alarm: Option<String>,
+    /// Warnings found at bring-up (e.g. heating without a watchdog).
+    pub notices: Vec<String>,
 }
 
 fn duty16(d: f64) -> u16 {
@@ -113,6 +117,7 @@ impl Thermal {
         L::Error: std::fmt::Debug,
     {
         let mut infos: Vec<Option<ThermalInfo>> = vec![None; devs.len()];
+        let mut notices = Vec::new();
         let mut need = vec![false; devs.len()];
         for h in &cfg.heaters {
             need[h.output.device] = true;
@@ -128,6 +133,22 @@ impl Thermal {
                 device: cfg.devices[i].name.clone(),
                 source: e,
             })?;
+            if info.heat_without_watchdog && !info.watchdog && !cfg.devices[i].heat_without_watchdog
+            {
+                return Err(MachineError::Refused(format!(
+                    "device `{}` runs firmware built with KISEKI_HEAT_WITHOUT_WATCHDOG and no hardware watchdog: \
+                     a hung firmware could leave a heater on. Add `heat-without-watchdog #true` to the device \
+                     to accept that, or flash an image with KISEKI_WATCHDOG=on",
+                    cfg.devices[i].name
+                )));
+            }
+            if info.heat_without_watchdog && !info.watchdog {
+                notices.push(format!(
+                    "WARNING: device `{}` heats WITHOUT a hardware watchdog (KISEKI_HEAT_WITHOUT_WATCHDOG): \
+                     a full firmware hang with a heater on is not stopped by the device; never leave it unattended",
+                    cfg.devices[i].name
+                ));
+            }
             infos[i] = Some(info);
         }
         let missing = |dev: usize, what: String| MachineError::MissingResource {
@@ -185,6 +206,11 @@ impl Thermal {
                 }
             };
             let r = &h.runaway;
+            let base = if h.bed {
+                MonitorParams::bed()
+            } else {
+                MonitorParams::hotend()
+            };
             let monitor = Monitor::new(MonitorParams {
                 heating_window: r.heating_window,
                 heating_rise: r.heating_rise,
@@ -193,9 +219,11 @@ impl Thermal {
                 hold_time: r.hold_time,
                 stuck_rise: r.stuck_rise,
                 stuck_grace: r.stuck_grace,
+                ..base
             });
             heaters.push(HeaterRt {
                 cfg: h.clone(),
+                device_cfg: dc,
                 divider,
                 controller,
                 model,
@@ -257,6 +285,7 @@ impl Thermal {
             fans,
             rates: devs.iter().map(|d| d.info.caps.tick_rate_hz).collect(),
             alarm: None,
+            notices,
         })
     }
 
@@ -345,6 +374,17 @@ impl Thermal {
                     } else {
                         0.0
                     };
+                    let duty = if duty.is_finite() && h.controller.healthy() {
+                        duty
+                    } else {
+                        new_alarm.get_or_insert(format!(
+                            "heater `{}`: {}",
+                            h.cfg.name,
+                            Alarm::NotFinite
+                        ));
+                        h.target = 0.0;
+                        0.0
+                    };
                     let until = r.tick.wrapping_add((HOLD.as_secs_f64() * rate) as u32);
                     let _ = d.client.set_heater(h.cfg.output.index, duty16(duty), until);
                 }
@@ -400,6 +440,30 @@ impl Thermal {
                 let _ = d.client.set_heater(h.cfg.output.index, 0, 0);
             }
         }
+    }
+
+    /// Re-arm every heater after a recover: the device disarms them on any
+    /// latched fault, host loss or disconnect; only a configuration arms
+    /// again (so a stale command cannot reheat). Targets stay 0.
+    pub fn rearm<L: BlockingLink>(
+        &mut self,
+        devs: &mut [Device<L>],
+        names: &[String],
+    ) -> Result<(), MachineError>
+    where
+        L::Error: std::fmt::Debug,
+    {
+        for h in &self.heaters {
+            let dev = h.cfg.output.device;
+            devs[dev]
+                .client
+                .configure_heater(&h.device_cfg)
+                .map_err(|e| MachineError::Device {
+                    device: names[dev].clone(),
+                    source: e,
+                })?;
+        }
+        Ok(())
     }
 
     /// Heater by name.

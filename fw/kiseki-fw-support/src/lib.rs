@@ -9,7 +9,9 @@
 //!   per-tick step limit, burst planning.
 //! * [`boot`] (no_std): reboot-to-bootloader rules: the 1200-baud touch
 //!   detector and the Katapult request value and RAM slot.
-//! * [`gen`] (feature `build`, std): maps a resolved board file to the
+//! * [`stall`] (no_std): liveness cross-checks between the motion
+//!   interrupt and the supervisor task (heater safe state without the IWDG).
+//! * [`tables`] (feature `build`, std): maps a resolved board file to the
 //!   firmware's resource tables (motors, exposed output pins) and renders them
 //!   as Rust source for `build.rs`.
 //!
@@ -21,6 +23,7 @@
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub mod boot;
+pub mod stall;
 pub mod step;
 
 #[cfg(feature = "build")]

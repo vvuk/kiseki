@@ -663,9 +663,24 @@ where
 
     /// Bind a heater to its sensor and limits.
     pub fn configure_heater(&mut self, c: &HeaterConfig) -> Result<(), HostError> {
-        self.request::<HeaterConfigEp>(c)?.map_err(|e| {
-            HostError::Invalid(format!("heater {} configuration refused: {e:?}", c.heater))
+        self.request::<HeaterConfigEp>(c)?.map_err(|e| match e {
+            ThermalError::NoWatchdog => HostError::Invalid(format!(
+                "heater {}: the device refuses to heat because it runs no hardware watchdog \
+                 (a hung motion interrupt could leave the heater on). Katapult builds default \
+                 to the watchdog off: run hardware test #45 (Katapult with the IWDG), then \
+                 rebuild with KISEKI_WATCHDOG=on and flash (or, accepting the risk, build with \
+                 KISEKI_HEAT_WITHOUT_WATCHDOG=1 and set `heat-without-watchdog #true` on the device)",
+                c.heater
+            )),
+            e => HostError::Invalid(format!("heater {} configuration refused: {e:?}", c.heater)),
         })
+    }
+
+    /// Unconfigure a heater (only while it is off), e.g. before
+    /// configuring looser limits.
+    pub fn release_heater(&mut self, heater: u8) -> Result<(), HostError> {
+        self.request::<HeaterReleaseEp>(&heater)?
+            .map_err(|e| HostError::Invalid(format!("heater {heater} release refused: {e:?}")))
     }
 
     /// Set a fan's device-side heater link.

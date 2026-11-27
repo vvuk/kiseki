@@ -98,6 +98,11 @@ pub fn feed() {
 /// else writes it).
 pub static MOTION_TICKS: AtomicU32 = AtomicU32::new(0);
 
+/// Supervisor loops run, incremented by this task only; the motion
+/// interrupt watches it (`kiseki_fw_support::stall`, layer 2 of the
+/// heater safety: a stuck executor turns the heaters off).
+pub static SUPERVISOR_BEAT: AtomicU32 = AtomicU32::new(0);
+
 /// Called from the motion interrupt once per tick.
 pub fn note_motion_tick() {
     let n = MOTION_TICKS.load(Ordering::Relaxed);
@@ -136,12 +141,27 @@ fn pattern(n: u32, fault: bool, host: bool) -> bool {
 /// ([`start_watchdog`]); feed it.
 pub async fn run(watchdog: bool) -> ! {
     let mut seen = MOTION_TICKS.load(Ordering::Relaxed);
+    // Layer 2: motion tick stalled (SysTick dead, fw-core wedged): the
+    // heater PWM and every device check have stopped with the pins as they
+    // were; force the safe levels from here, on every period.
+    let mut motion =
+        kiseki_fw_support::stall::StallWatch::new(seen, kiseki_fw_support::stall::MOTION_STALL_MS);
+    let mut forced = false;
     let mut step: u32 = 0;
     let mut frames: u32 = 0;
     #[cfg(feature = "watchdog-test")]
     let mut test_ms: u64 = 0;
     loop {
         let now = MOTION_TICKS.load(Ordering::Relaxed);
+        let b = SUPERVISOR_BEAT.load(Ordering::Relaxed);
+        SUPERVISOR_BEAT.store(b.wrapping_add(1), Ordering::Relaxed);
+        if motion.check(now, PERIOD_MS as u32) {
+            crate::hal::force_safe_levels();
+            if !forced {
+                defmt::error!("motion tick stalled: heaters, fans and drivers forced off");
+                forced = true;
+            }
+        }
         // Feed only if the motion interrupt ran since the last feed.
         if now != seen && watchdog {
             feed();

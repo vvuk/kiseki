@@ -163,6 +163,11 @@ pub struct SimConfig {
     pub nonce: Option<u32>,
     /// Thermal hardware (ADC channels, heaters, fans, plants).
     pub thermal: SimThermalSpec,
+    /// The simulated device reports a running hardware watchdog (default
+    /// `true`); `false` simulates a build without one: it refuses heating.
+    pub watchdog: bool,
+    /// The image was built with `KISEKI_HEAT_WITHOUT_WATCHDOG`.
+    pub heat_without_watchdog: bool,
 }
 
 /// Device id of a simulated device unless configured.
@@ -185,6 +190,8 @@ impl Default for SimConfig {
             discovery_key: None,
             nonce: None,
             thermal: SimThermalSpec::default(),
+            watchdog: true,
+            heat_without_watchdog: false,
         }
     }
 }
@@ -376,6 +383,7 @@ pub struct SimHal {
     device_id: kiseki_proto::DeviceId,
     unique_id: Vec<u8>,
     thermal: Arc<Mutex<SimThermal>>,
+    heat_without_watchdog: bool,
     therm_last: Tick,
     therm_secs: f64,
     tick_rate: f64,
@@ -430,6 +438,9 @@ impl Thermal for SimHal {
         {
             *x = on;
         }
+    }
+    fn heat_without_watchdog(&self) -> bool {
+        self.heat_without_watchdog
     }
     fn power_cutoff(&mut self) {
         if let Some(mut t) = self.thermal_now() {
@@ -873,6 +884,7 @@ impl<const M: usize> CoreN<M> {
             device_id: cfg.device_id,
             unique_id: cfg.unique_id.clone(),
             thermal: hooks.thermal.clone(),
+            heat_without_watchdog: cfg.heat_without_watchdog,
             therm_last: hooks.clock.now(),
             therm_secs: 0.0,
             tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
@@ -892,7 +904,7 @@ impl<const M: usize> CoreN<M> {
                 // (its loop ends and drops the link).
                 bootloader: kiseki_proto::BootloaderKind::Simulated,
                 reset_cause: kiseki_proto::ResetCause::default(),
-                watchdog: false,
+                watchdog: cfg.watchdog,
             },
         );
         if let Ok(mut id) = hooks.identity.lock() {

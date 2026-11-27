@@ -1114,7 +1114,10 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   of a config naming that id fails. A whole passive scan of two boards
   takes well under 1 s.
 
-## Thermal (51-60)
+## Thermal (51-61)
+
+**#52 (and #61's first half) gate every other thermal test: run them with
+the heaters DISCONNECTED; connect a heater only after both pass.**
 
 All on the SKR Mini E3 V3.0 with `printers/ender3-skr-mini.kdl`
 (`$M = kiseki-cli --config printers/ender3-skr-mini.kdl machine`). Design:
@@ -1125,7 +1128,7 @@ pass.
 ## 51. ADC reads a known resistor and room temperature
 
 - [ ] **Closes:** ksk-ps5w (ADC path).
-- **Needs:** firmware with this branch flashed, 24 V off (USB power is
+- **Needs:** firmware with this branch flashed (with the IWDG: `KISEKI_WATCHDOG=on` for Katapult builds, else heating is refused), 24 V off (USB power is
   enough), thermistors unplugged, a 10 kΩ and a 100 kΩ 1 % resistor.
 - **Do:** plug the 100 kΩ resistor into TH0 and the 10 kΩ into THB, run
   `$M "temps"`; then plug both thermistors back and run `$M "temps"` again
@@ -1251,6 +1254,25 @@ pass.
 - **Expected:** the heat-sink fan runs while the hotend is above 50 °C,
   whatever is commanded, and stops below; after the panic every heater
   and fan output is inactive (LEDs dark). Repeat with the
-  `watchdog-test` image (#44) while a heater holds 60 °C: through the IWDG
+  `watchdog-test` image (#44, built with `KISEKI_WATCHDOG=on`; without the
+  IWDG the image refuses to heat) while a heater holds 60 °C: through the IWDG
   reset and after it the heater LED stays dark (pins inactive from init,
   heater unconfigured).
+
+## 61. Heater gate levels through reset and before init
+
+- [ ] **Closes:** ksk-ps5w (reset window).
+- **Needs:** #52. Multimeter or scope on the HE0 and HB MOSFET gates (or
+  the output terminals), 24 V on.
+- **Do:** first with the heaters DISCONNECTED: hold the reset button,
+  measure both gates/terminals; release; power-cycle and measure during
+  the first second. Flash an image with a deliberately dead HSE path if
+  available (else skip): it hangs in `embassy_stm32::init`; measure. Then
+  connect the heater cartridge and repeat the reset-held measurement only
+  (hand on the power switch).
+- **Expected:** gates low (heater off) while reset is held (the board's
+  gate pull-downs hold them: the pins are hi-Z then), during boot and in
+  the init hang (the firmware drives them inactive before init). Any gate
+  high during reset: the board has no pull-down; do not leave a heater
+  connected to it unattended (record it in the board file).
+

@@ -50,8 +50,8 @@ stepper "X" connector="XM" {
     }
 }
 input "X-STOP" pin="PC0" external-pull="up" filter="rc"
-heater "HE0" pin="PC8" connector="E0"
-fan "FAN0" pin="PC6"
+heater "HE0" pin="PC8" connector="E0" active-low=#false
+fan "FAN0" pin="PC6" active-low=#false
 header "EXP1" {
     pin 1 power="5V"
     pin 2 gnd=#true
@@ -139,7 +139,7 @@ board {
     vendor "Test"
     revision "2"
 }
-heater "HE0" pin="PC9"
+heater "HE0" pin="PC9" active-low=#false
 neopixel "RGB" pin="PA8"
 remove "fan" "FAN0"
 "#;
@@ -222,8 +222,8 @@ fn unknown_node_and_property_have_locations() {
     let line = MINI.lines().count() + 1;
     assert_eq!(e[0].location, Some((line, 1)));
     let text = MINI.replace(
-        r#"fan "FAN0" pin="PC6""#,
-        r#"fan "FAN0" pin="PC6" colour="red""#,
+        r#"fan "FAN0" pin="PC6" active-low=#false"#,
+        r#"fan "FAN0" pin="PC6" active-low=#false colour="red""#,
     );
     let e = errors(&text);
     assert!(has(&e, "unknown property `colour` on `fan`"));
@@ -406,7 +406,9 @@ fn bad_values() {
         "resource name `HE0` is already used by a heater"
     ));
     assert!(has(
-        &errors(&format!("{MINI}fan \"FAN0\" pin=\"PC7\"\n")),
+        &errors(&format!(
+            "{MINI}fan \"FAN0\" pin=\"PC7\" active-low=#false\n"
+        )),
         "duplicate fan \"FAN0\""
     ));
     assert!(has(
@@ -881,4 +883,22 @@ fn thermal_pins_are_never_input_slots() {
     assert_eq!(b.thermal_index("HE0"), Some(1));
     assert_eq!(b.thermal_index("THB"), Some(1));
     assert_eq!(b.thermal_index("X"), None);
+}
+
+#[test]
+fn power_outputs_need_an_explicit_polarity() {
+    let src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../boards/btt-skr-mini-e3-v3.0.board.kdl"
+    ))
+    .unwrap()
+    .replacen(
+        "heater \"HB\" pin=\"PC9\" active-low=#false",
+        "heater \"HB\" pin=\"PC9\"",
+        1,
+    );
+    let dir = dir_with(&[("x.board.kdl", &src)]);
+    let p = dir.join("x.board.kdl");
+    let e = Board::load(&p).unwrap_err().to_string();
+    assert!(e.contains("`heater` needs `active-low=`"), "{e}");
 }

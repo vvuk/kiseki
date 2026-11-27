@@ -12,7 +12,10 @@
 //! on the status LED; defmt logs go over RTT.
 #![no_std]
 #![no_main]
-#![forbid(unsafe_code)]
+// `deny`, not `forbid`: the one exception is the HardFault/default
+// exception handler in panic.rs (user decision 2026-11-27), whose
+// signature the runtime requires to be `unsafe fn`.
+#![deny(unsafe_code)]
 
 mod adc;
 mod boot;
@@ -88,8 +91,10 @@ fn rcc_config() -> embassy_stm32::rcc::Config {
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
-    // Watchdog first (LSI, independent of the clocks being set up next), so
-    // a hang in init resets too.
+    // Power outputs and driver enables inactive first, before anything
+    // that can hang (hal.rs); then the watchdog (LSI, independent of the
+    // clocks being set up next), so a hang in init resets too.
+    hal::safe_outputs_early();
     if board::WATCHDOG {
         status::start_watchdog();
     }

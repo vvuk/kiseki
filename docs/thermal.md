@@ -78,20 +78,27 @@ plant).
 | sensor open (wire broken, connector out) | range check: reading colder than `min-temp` → `SensorRange` (or `SensorJump` mid-report) | device | ≤ 250 ms (test 190 ms) |
 | sensor shorted | range check: hotter than `max-temp + 40 °C` → `SensorRange` | device | ≤ 250 ms (test 190 ms) |
 | loose contact, glitches | jump check: change of more than 20 °C-equivalent between reports → `SensorJump` | device | ≤ 250 ms |
-| sensor fell off the block / heater disconnected (the classic runaway) | duty ≥ 90 % for `device-window` (default 1.5 × host window: 30 s hotend, 90 s bed) without the reading moving 2 °C hot-ward → `HeatingStalled` | device | 30 s; test: block 254 °C from 200 °C at fault |
-| same, faster | host "not heating" (20 s at ≥ 90 % without +2 °C), "temperature lost" (30 s more than 15 °C below a reached target), model divergence | host | 20.5 s detached (block 232 °C), 22.5 s disconnected |
+| sensor fell off the block / heater disconnected (the classic runaway) | duty ≥ 90 % for `device-window` (default 1.5 × host window: 30 s hotend, 90 s bed; device cap 120 s) without the reading moving 2 °C hot-ward → `HeatingStalled` | device | 30 s; test: block 254 °C from 200 °C at fault |
+| same, at temperature | host "falling while heating": after 5 s (bed 15 s) of continuous ≥ 90 % duty, a reading 3 °C (bed 2 °C) below its peak since → fault | host | see "Worst cases" below: hotend 200 °C target → block max 214 °C, 260 °C → 265 °C (model 269 °C); bed 60 → 62 °C, 110 → 112 °C |
+| same, from cold / heater disconnected | host "not heating" (20 s at ≥ 90 % without +2 °C), "temperature lost" (30 s more than 15 °C below a reached target), model divergence (window measures < 50 % of the predicted rise) | host | 22.5 s disconnected |
+| sensor reads low/high since calibration (wrong pull-up or type, partial contact) | model controller only: mean hold duty over 60 s (bed 120 s) more than 1.2 × (or below 1/1.2 ×) the calibrated model's → fault | host | reviewer probe (2130 Ω board vs 4700 Ω config, target 200): fault after 193 s, block max 249 °C; with bang-bang NOT detected (block holds 256 °C) |
+| NaN in a reading, the controller output or its state | host fault, heaters off (not a silent zero) | host | next report |
 | ADC or its task stalls (stale value) | no new conversion in two reports → `SensorStale` | device | ≤ 500 ms |
-| reading stuck at one value with the heater on | identical raw sum for `stuck-time` (60 s) while on → `SensorStuck` | device | 60 s |
+| ADC frozen (bit-identical raw sum while the heater is on) | `SensorStuck` after `stuck-time` (60 s; may not be off). This is a frozen-ADC check only: real ADC noise makes a detached sensor's sums differ, so it is NOT a detachment check | device | 60 s |
 | heater switch shorted (stuck on) | host "stuck on": rise of 10 °C with duty 0 after a 20 s grace → machine fault; device `OverTemp` at `max-temp` calls `power_cutoff` | host + device (+ relay hook) | host 16 s at 200 °C, 24 s from cold; device at `max-temp` |
-| any other device fault (motion, protocol) | any latched fault ≥ `StopMotion` turns every heater off; commands refused until `ClearFault` | device | at once |
+| any other device fault (motion, protocol) | any latched fault ≥ `StopMotion` turns every heater off and **disarms** it; commands refused while latched and, after `ClearFault`, until the heater is configured again (the host's `recover` re-arms deliberately), so a stale `heater/set` arriving after the clear does nothing (test) | device | at once |
 | any machine fault (host side, e.g. aborted move) | `fault_lost` sends duty 0 to every heater before the halts; device deadline as backstop | host | one message; ≤ 2.25 s if lost |
 | firmware panic | panic handler forces heater and fan pins inactive (`SAFE_LEVELS`), then the IWDG resets | firmware | at once |
-| firmware hang (executor stuck, motion tick dead, HardFault) | IWDG (fed only while the motion tick runs) resets the chip; heater and fan pins are hi-Z through the reset and driven inactive right after init; every heater starts unconfigured | firmware | IWDG timeout (~0.5 s, hardware test #44) |
+| HardFault (not a panic), unhandled exception/interrupt | `HardFault` and `DefaultHandler` (the crate's only `unsafe`: signature required by cortex-m-rt, user decision) force the same safe levels, then halt; IWDG resets if running | firmware | at once |
+| motion interrupt dead (SysTick stopped, fw-core wedged) with a heater phase on | layer 1: IWDG not fed → reset; layer 2: the supervisor task sees the motion-tick counter frozen for 100 ms and forces the safe levels by register writes on every period | firmware | 100-150 ms (layer 2); ~0.5 s (IWDG) |
+| executor/supervisor stuck while the motion interrupt runs | layer 1: IWDG not fed → reset; layer 2: the motion interrupt sees the supervisor beat frozen for 300 ms → `SupervisorLost`, every heater off and disarmed | firmware + device | ≤ 350 ms; ~0.5 s (IWDG) |
+| no hardware watchdog in the image (Katapult default) | fw-core refuses `heater/cfg` (`NoWatchdog`): the board moves but cannot heat; override only at build time (`KISEKI_HEAT_WITHOUT_WATCHDOG=1`) AND in the printer config (`heat-without-watchdog #true`), with a bring-up warning | device + host | never heats |
+| reset (IWDG, button, power) with a heater connected | pins are hi-Z from reset to the first instruction of `main`, which now drives every `SAFE_LEVELS` pin inactive through the PAC before `embassy_stm32::init` (which can hang on a dead HSE); every heater starts unconfigured | firmware | reset to first instructions (µs), gate held only by the board's pull-down meanwhile (hardware test #61) |
 | reboot into the bootloader (1200-baud touch, `kiseki/bootloader/enter`) | fw-core turns every heater off when it accepts the request; `all_off` forces the pins inactive before the reset | device + firmware | at once |
 | host shutdown, Drop, SIGINT/SIGTERM | `Machine::shutdown` / `Drop` send duty 0 to every heater before the halts (the CLI signal handler calls `shutdown`); SIGKILL: the deadline and the USB session end | host (+ device) | at once; ≤ 2.25 s |
 | machine Faulted for a long time | while Faulted the host sends only duty 0 (no control); the liveness service keeps devices alive but never re-enables a heater; the 10 min faulted release (drivers) does not touch heaters, which are already off (test: 11 min Faulted, never on) | host | – |
-| boot, reset | heater and fan pins driven inactive right after HAL init; never on before a configured, commanded heater | firmware | – |
-| weakening limits while hot | reconfiguration of an active heater accepted only if no limit is weaker (lowering `max-temp` always allowed) | device | – |
+| boot | heater and fan pins inactive from the first instructions; never on before a configured, armed, commanded heater; `active-low=` is required on every board `heater`/`fan` (no silent default polarity) | firmware + board loader | – |
+| weakening limits (host bug) | while a heater is configured, a new configuration may not loosen any limit (`WouldWeaken`), whatever the duty; loosening needs `kiseki/heater/release`, accepted only while the heater is off, which unconfigures and disarms it; device caps: runaway window ≤ 120 s, stuck rule on, jump ≤ ¼ of full scale, command hold ≤ 3 s, ADC ≤ 12 bit | device | – |
 | hotend heat creep | heater-linked fan forced on by the device while the sensor is above `on-above` (also the host rule) | device + host | per report |
 
 **Not covered** (stated, with beans):
@@ -99,14 +106,44 @@ plant).
 * A **shorted MOSFET / welded SSR without a safety relay**: the device can
   only fault, report and call `Thermal::power_cutoff`, which drives nothing
   yet; the heater keeps heating until the thermal fuse (if fitted) or the
-  user's power switch (bean ksk-jlm3: bind PS-ON or a relay output; the
-  SKR's PS-ON is kept hi-Z because its active level depends on the module).
+  user's power switch. Design note (not built, bean ksk-jlm3): PS-ON is a
+  generic board `output` with no board-defined level; the printer config
+  would bind it as the heater power relay with its active level, the
+  firmware would hold it "power on" only while a heater is armed and drop
+  it in `power_cutoff`; until then it stays hi-Z.
 * A **sensor that reads plausibly but wrong** (wrong type in the config,
   degraded thermistor): no rule can see it; verify at room temperature
   and against an independent thermometer (hardware tests #51, #55).
 * A **sensor detached from a hot block** cooling slowly while the heater
   runs below 90 % duty: the device rule needs ≥ 90 %; the host "temperature
   lost" rule covers it (30 s).
+* **No watchdog, no heating** is a refusal, not a protection: with the
+  build-time override the coverage drops: a dead motion interrupt is then
+  covered only by layer 2 (the supervisor task forcing the pins), a full
+  hang (both contexts stuck, interrupts masked) by nothing; a HardFault
+  still forces the pins (handler).
+* **A thermal fuse or another hardware cut-off is REQUIRED for unattended
+  use**: everything here is firmware on the same chip that drives the
+  heater; a shorted switch, a chip that stops with a pin stuck, or a
+  firmware bug in this code are beyond it.
+* **Partial sensor contact** (sensor half out of its bore, poor paste):
+  reads low; detected only by the model consistency rule (model controller
+  with a calibrated model, ratio 1.2); with bang-bang not at all.
+* **Overshoot past `max-temp` on detachment**: `max-temp` bounds the
+  reading, not the block. With the new rules the block overshoots the
+  target by ≤ 15 °C (hotend) in the simulator; a real thermistor in air
+  cools more slowly than the simulator's 2 s sensor lag (EPCOS: ~15 s
+  time constant in air), so detection takes longer and the overshoot is
+  larger on hardware (hardware test #56 measures it). Without the host
+  (device rule only) the bound is the 30 s window: ~306 °C at a 260 °C
+  target (reviewer probe).
+* **Reset hi-Z window**: between reset and the first instructions of
+  `main` every pin floats; a heater gate is then held only by the board's
+  pull-down (fitted on the SKR's MOSFET gates per schematic: UNVERIFIED,
+  hardware test #61).
+* **Ambient / enclosure**: the models assume a fixed ambient; an enclosure
+  heating up changes the hold duty (model consistency may fault; bang-bang
+  unaffected).
 * **Fan failure** is not detected (no tachometer; bean ksk-04vg); the
   controller compensates a failed part fan (test), a failed heat-sink fan
   is undetected heat creep, not a fire hazard.
@@ -119,6 +156,41 @@ off while Faulted; the timeout changes nothing for them (PROPOSED).
 **Watchdog note**: the ADC task's busy waits are about 11 µs per channel
 per millisecond and nothing in the thermal code blocks the executor
 longer, so it cannot starve the IWDG supervisor.
+
+### Single-failure coverage
+
+| single failure | stops the heater | bound |
+|---|---|---|
+| host process dies / hangs | device deadline | ≤ 2.25 s |
+| link dies (USB unplug) | device disconnect handling | at once |
+| link dies silently | device deadline; host-loss timeout | ≤ 2.25 s; 5 s |
+| control or target bug | device hot limit; host target check | ≤ 250 ms at max-temp |
+| sensor open/short/glitch/ADC stall | device range/jump/stale rules | ≤ 0.5 s |
+| sensor detached at temperature | host falling-while-heating; device runaway | ~6 s (hotend), 15 s (bed) sim; 30 s device |
+| sensor reads low (wrong pull-up) | host model consistency (model controller only) | ~190 s; bang-bang: none |
+| switch shorted | nothing can switch it off; faults + cut-off hook (no output yet) | thermal fuse required |
+| motion interrupt dead | supervisor layer 2; IWDG | 100-150 ms; 0.5 s |
+| executor dead | motion-interrupt layer 2; IWDG | ≤ 350 ms; 0.5 s |
+| HardFault / unhandled exception | handler forces pins | at once |
+| panic | panic handler | at once |
+| init hangs (dead HSE) | pins already driven inactive before init; IWDG | – |
+| same failures in an override build without IWDG | as above minus the IWDG; full hang: none | – |
+
+### Worst cases (simulator, virtual time, sensor lag 2 s)
+
+`kiseki-machine/tests/thermal.rs::detachment_worst_cases`: sensor
+detached after 60 s at the target, bang-bang unless noted.
+
+| heater, target | fault after | rule | block max |
+|---|---|---|---|
+| hotend 200 °C | 5.5 s | falling while heating | 214.1 °C |
+| hotend 260 °C | 5.5 s | falling while heating | 264.9 °C |
+| hotend 260 °C, model | 5.8 s | falling while heating | 269.0 °C |
+| bed 60 °C | 15.4 s | falling while heating | 62.3 °C |
+| bed 110 °C | 0.5 s | falling while heating | 111.5 °C |
+
+(Before this round: hotend 260 °C, host 20.5 s, block 287.8 °C;
+device-only 30 s, ~306 °C.)
 
 **Motion policy on thermal faults**: thermal faults latch with severity
 `StopMotion`: the device stops motion (drivers stay enabled so Z holds) and
@@ -276,6 +348,4 @@ pins (held inactive from right after init, as before) are now switched by
 fw-core's PWM through `Thermal::set_heater` / `set_fan`; nothing drives
 them until a heater is configured and commanded. Panic handler and
 Katapult reboot paths unchanged (they force the same pins inactive).
-Size with thermal: text 75 264 B, data 6 712 B, bss 11 288 B (on the identity/firmware base; Katapult build text 75 496 B) (about
-+3.6 KiB flash, +0.8 KiB RAM). fw-core's device state grew by about
-0.6 KiB (4 heaters, 4 fans, 4 channels).
+Size (default build): text 76 172 B, data 6 712 B, bss 11 336 B; Katapult 76 496 B text.

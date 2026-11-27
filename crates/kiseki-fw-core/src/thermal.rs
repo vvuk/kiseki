@@ -37,6 +37,11 @@ pub const REPORT_HZ: u32 = 4;
 pub const FAN_PWM_HZ: u32 = 100;
 /// Most fans fw-core drives.
 pub const MAX_FANS: usize = 4;
+/// Longest device runaway window (`RunawayRule::window_ms`), ms. PROPOSED.
+pub const MAX_RUNAWAY_WINDOW_MS: u32 = 120_000;
+/// Longest stuck-reading rule (`HeaterConfig::stuck_reports`): 10 min of
+/// reports. It may not be off. PROPOSED.
+pub const MAX_STUCK_REPORTS: u16 = 2_400;
 /// Consecutive reports without a conversion before `SensorStale`.
 const STALE_REPORTS: u8 = 2;
 
@@ -69,6 +74,11 @@ pub trait Thermal {
     }
     /// Drive fan `fan` on or off.
     fn set_fan(&mut self, _fan: u8, _on: bool) {}
+    /// The image was built to heat without a hardware watchdog
+    /// (`KISEKI_HEAT_WITHOUT_WATCHDOG`, a user override; default `false`).
+    fn heat_without_watchdog(&self) -> bool {
+        false
+    }
     /// Called on [`FaultCode::OverTemp`]: cut heater power by other means
     /// (a bound PS-ON or safety relay output) in case the heater switch
     /// itself is stuck on. Default: nothing (no such output bound yet).
@@ -115,6 +125,11 @@ struct HeaterState {
     prev: Option<u16>,
     stuck: u16,
     stale: u8,
+    /// Armed: configured with no fault latched since. Cleared by every
+    /// latched fault, host loss and disconnect (`heaters_off`); only a
+    /// (re)configuration arms again, so a stale command arriving after a
+    /// `ClearFault` cannot turn the heater on.
+    armed: bool,
 }
 
 impl HeaterState {
@@ -191,7 +206,17 @@ impl ThermalCore {
         }
     }
 
-    pub(crate) fn info<H: Thermal>(&self, hal: &H) -> ThermalInfo {
+    /// ADC channels usable: none if the ADC is wider than 12 bits (16
+    /// conversions of more than 12 bits do not fit the `u16` raw sum).
+    fn channels<H: Thermal>(hal: &H) -> u8 {
+        if hal.adc_bits() > 12 {
+            0
+        } else {
+            hal.adc_count().min(MAX_WIRE_ADC as u8)
+        }
+    }
+
+    pub(crate) fn info<H: Thermal>(&self, hal: &H, watchdog: bool) -> ThermalInfo {
         let mut configured = 0u8;
         for (i, h) in self.heaters.iter().enumerate() {
             if h.cfg.is_some() && i < 8 {
@@ -199,13 +224,15 @@ impl ThermalCore {
             }
         }
         ThermalInfo {
-            adc_channels: hal.adc_count().min(MAX_WIRE_ADC as u8),
+            adc_channels: Self::channels(hal),
             adc_bits: hal.adc_bits(),
             oversample: OVERSAMPLE,
             heaters: hal.heater_count().min(MAX_WIRE_HEATERS as u8),
             fans: hal.fan_count().min(MAX_FANS as u8),
             report_ticks: self.sample_ticks.saturating_mul(u32::from(OVERSAMPLE)),
             configured,
+            watchdog,
+            heat_without_watchdog: hal.heat_without_watchdog(),
         }
     }
 
@@ -214,9 +241,12 @@ impl ThermalCore {
         self.heaters.iter().any(HeaterState::active)
     }
 
-    /// Every heater off now (fault, host loss, disconnect).
+    /// Every heater off now and disarmed (fault, host loss, disconnect,
+    /// bootloader entry, supervisor lost): a heater needs a fresh
+    /// configuration before any command drives it again.
     pub(crate) fn heaters_off<H: Thermal>(&mut self, hal: &mut H) {
         for (i, h) in self.heaters.iter_mut().enumerate() {
+            h.armed = false;
             h.duty = 0;
             h.pwm.set_duty(0);
             h.window = None;
@@ -235,11 +265,27 @@ impl ThermalCore {
             .saturating_mul(u32::from(OVERSAMPLE))
     }
 
-    pub(crate) fn configure<H: Thermal>(&mut self, hal: &H, c: HeaterConfig) -> ThermalResult {
+    /// Configure (and arm) a heater. `watchdog`: a hardware watchdog runs
+    /// (no heating without one); `faulted`: a fault is latched (refused:
+    /// clear it first). While a heater is configured no limit may be
+    /// loosened (`WouldWeaken`); loosening needs `release` first.
+    pub(crate) fn configure<H: Thermal>(
+        &mut self,
+        hal: &H,
+        c: HeaterConfig,
+        watchdog: bool,
+        faulted: bool,
+    ) -> ThermalResult {
         if c.heater >= hal.heater_count().min(MAX_WIRE_HEATERS as u8) {
             return Err(ThermalError::NoSuchOutput);
         }
-        if c.channel >= hal.adc_count().min(MAX_WIRE_ADC as u8) {
+        if !watchdog && !hal.heat_without_watchdog() {
+            return Err(ThermalError::NoWatchdog);
+        }
+        if faulted {
+            return Err(ThermalError::Faulted);
+        }
+        if c.channel >= Self::channels(hal) {
             return Err(ThermalError::NoSuchChannel);
         }
         let full = Self::adc_full(hal);
@@ -248,7 +294,9 @@ impl ThermalCore {
             && u32::from(c.raw_max) <= full
             && (10..=10_000).contains(&c.pwm_period_ms)
             && c.max_jump >= 1
-            && (1_000..=600_000).contains(&c.runaway.window_ms)
+            && u32::from(c.max_jump) <= full / 4
+            && (1..=MAX_STUCK_REPORTS).contains(&c.stuck_reports)
+            && (1_000..=MAX_RUNAWAY_WINDOW_MS).contains(&c.runaway.window_ms)
             && c.runaway.min_rise >= 1
             && c.runaway.min_duty >= 1
             && c.runaway.min_duty <= c.max_duty.max(1);
@@ -258,11 +306,10 @@ impl ThermalCore {
         let Some(h) = self.heaters.get_mut(usize::from(c.heater)) else {
             return Err(ThermalError::NoSuchOutput);
         };
-        if h.active()
-            && let Some(old) = h.cfg
+        if let Some(old) = h.cfg
             && !no_weaker(&old, &c)
         {
-            return Err(ThermalError::Active);
+            return Err(ThermalError::WouldWeaken);
         }
         let period = u64::from(c.pwm_period_ms).saturating_mul(u64::from(self.tick_rate)) / 1000;
         h.pwm.period = u32::try_from(period.max(1)).unwrap_or(u32::MAX / 2);
@@ -280,6 +327,24 @@ impl ThermalCore {
             h.prev = None;
         }
         h.cfg = Some(c);
+        h.armed = true;
+        Ok(())
+    }
+
+    /// Unconfigure a heater (to configure it with looser limits). Only
+    /// while it is off (`Active` otherwise); it is disarmed and refuses
+    /// commands until configured again.
+    pub(crate) fn release<H: Thermal>(&mut self, hal: &H, heater: u8) -> ThermalResult {
+        let n = hal.heater_count().min(MAX_WIRE_HEATERS as u8);
+        let h = self
+            .heaters
+            .get_mut(usize::from(heater))
+            .filter(|_| heater < n)
+            .ok_or(ThermalError::NoSuchOutput)?;
+        if h.active() {
+            return Err(ThermalError::Active);
+        }
+        *h = HeaterState::default();
         Ok(())
     }
 
@@ -288,7 +353,7 @@ impl ThermalCore {
             return Err(ThermalError::NoSuchOutput);
         }
         if let Some(l) = c.link
-            && l.channel >= hal.adc_count().min(MAX_WIRE_ADC as u8)
+            && l.channel >= Self::channels(hal)
         {
             return Err(ThermalError::NoSuchChannel);
         }
@@ -328,7 +393,7 @@ impl ThermalCore {
             self.refused = self.refused.saturating_add(1);
             return;
         };
-        if faulted {
+        if faulted || !h.armed {
             self.refused = self.refused.saturating_add(1);
             return;
         }
@@ -411,7 +476,7 @@ impl ThermalCore {
             // Fell behind: no burst.
             self.next_sample = now.wrapping_add(self.sample_ticks);
         }
-        let nc = usize::from(hal.adc_count()).min(MAX_WIRE_ADC);
+        let nc = usize::from(Self::channels(hal));
         for ch in 0..nc {
             match hal.adc_read(ch as u8) {
                 Some(v) => {

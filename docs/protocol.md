@@ -87,7 +87,7 @@ Source of truth is the code; this doc explains it and records why.
   `0x373e167c31032d4f` since `kiseki/input/cfg` (2026-11-27; by user
   decision wire changes do not bump `PROTOCOL_VERSION` until a test version
   is tagged, the hash changes by itself), before that `0x847039bf35d41854` (11: `0x16b2c1b2be62d306`, 10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
-  `0xe238eadeee54b620`). With the thermal messages (2026-11-27, version not bumped): `0xff952fc271190f79`.
+  `0xe238eadeee54b620`). With the thermal messages and the safety round (2026-11-27, version not bumped): `0xc170d1b58e707f10` (before the safety round `0xff952fc271190f79`).
   Up to version 11 keys were postcard-rpc's path+schema hash folded to one
   byte, which forced the renames above (and `EnqueueError::DriverUnconfigured`
   instead of `NotConfigured`); version 12 removed that coupling.
@@ -446,8 +446,22 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   max_duty, pwm_period_ms (10..=10000), max_jump, stuck_reports, runaway
   { min_duty, window_ms (1000..=600000), min_rise } }`; requires
   `raw_min < raw_hot < raw_max <= 16 x (2^bits - 1)`. `ThermalError::
-  {NoSuchOutput, NoSuchChannel, BadLimits, Active}`; `Active` = would
-  weaken a limit of a heater with duty > 0.
+  {NoSuchOutput, NoSuchChannel, BadLimits, Active, WouldWeaken, NoWatchdog,
+  Faulted}`. Refused without a hardware watchdog (`NoWatchdog`) unless the
+  image has the build-time override; refused while a fault is latched; a
+  configured heater accepts only configurations that loosen nothing
+  (`WouldWeaken`), whatever its duty. Device caps: window 1..=120 s,
+  `stuck_reports` 1..=2400, `max_jump` ≤ full scale / 4; an ADC wider
+  than 12 bits offers no channels. A configuration **arms** the heater.
+- `kiseki/heater/release` (0x2b) `u8` -> `Result<(), ThermalError>`:
+  unconfigure (to loosen limits); only while off (`Active` otherwise).
+- Arming: every latched fault, host-loss expiry, disconnect, bootloader
+  entry and `SupervisorLost` turn all heaters off **and disarm** them; a
+  `heater/set` to a disarmed heater is ignored (counted) until the next
+  configuration (after `ClearFault`).
+- `ThermalInfo` also reports `watchdog` and `heat_without_watchdog`.
+- `FaultCode::SupervisorLost` (`System`, `StopMotion`): board code saw the
+  executor stall (layer 2).
 - `HeaterSet { heater, duty, until }` (topic): duty cut to `max_duty`,
   `until` to now + `HEATER_MAX_HOLD_MS` (3 s); at `until` the output goes
   to 0 and a `HeaterDeadline` `Warning` fault is published (not latched).

@@ -22,6 +22,10 @@ struct Mock {
     /// (tick, heater, on) on every change.
     log: Vec<(Tick, u8, bool)>,
     cutoffs: u32,
+    /// ADC bits (`None`: 12).
+    bits: Option<u8>,
+    /// Built with the heat-without-watchdog override.
+    override_wdg: bool,
 }
 
 impl Clock for Mock {
@@ -50,6 +54,12 @@ impl DeviceIdentity for Mock {}
 impl Thermal for Mock {
     fn adc_count(&self) -> u8 {
         2
+    }
+    fn adc_bits(&self) -> u8 {
+        self.bits.unwrap_or(12)
+    }
+    fn heat_without_watchdog(&self) -> bool {
+        self.override_wdg
     }
     fn adc_read(&mut self, ch: u8) -> Option<u16> {
         self.adc[usize::from(ch)]
@@ -124,7 +134,7 @@ fn dev_with(hal: Mock, bootloader: BootloaderKind) -> Dev {
             max_steps_per_tick: 8,
             bootloader,
             reset_cause: ResetCause::default(),
-            watchdog: false,
+            watchdog: true,
         },
     )
 }
@@ -148,7 +158,7 @@ fn cfg(heater: u8) -> HeaterConfig {
         max_duty: u16::MAX,
         pwm_period_ms: 100,
         max_jump: 4_000,
-        stuck_reports: 0,
+        stuck_reports: thermal::MAX_STUCK_REPORTS,
         runaway: RunawayRule {
             min_duty: 60_000,
             window_ms: 10_000,
@@ -299,14 +309,19 @@ fn deadline_is_cut_to_the_max_hold() {
 #[test]
 fn over_temperature_latches_cuts_power_and_refuses_until_cleared() {
     let mut d = dev();
-    let mut c = cfg(0);
-    c.max_jump = 60_000; // the step below is not a contact glitch here
+    let c = cfg(0);
     configure(&mut d, c).unwrap();
     hold(&mut d, u16::MAX, 500);
     assert!(d.hal().log.iter().any(|e| e.2));
-    // 450 per conversion = 7200 raw: hotter than raw_hot 8000.
+    // Heating fast (100 per conversion per report, below the jump limit)
+    // to 450 per conversion = 7200 raw: hotter than raw_hot 8000.
+    let mut f = Vec::new();
+    for v in (450..3000u16).rev().step_by(100) {
+        d.hal_mut().adc[0] = Some(v);
+        f.extend(hold(&mut d, u16::MAX, 250).0);
+    }
     d.hal_mut().adc[0] = Some(450);
-    let (f, _) = hold(&mut d, u16::MAX, 1000);
+    f.extend(hold(&mut d, u16::MAX, 1000).0);
     let ot: Vec<_> = f.iter().filter(|f| f.code == FaultCode::OverTemp).collect();
     assert_eq!(ot.len(), 1, "{f:?}");
     assert_eq!(ot[0].source, FaultSource::Heater(0));
@@ -319,9 +334,18 @@ fn over_temperature_latches_cuts_power_and_refuses_until_cleared() {
     hold(&mut d, u16::MAX, 500);
     assert!(d.thermal_refused() > n);
     assert!(!d.hal().heater[0]);
-    // Cleared and cold again: works.
+    // Cleared and cold again: a command alone does nothing (disarmed);
+    // a fresh configuration re-arms.
+    for v in (450..=3000u16).step_by(100) {
+        d.hal_mut().adc[0] = Some(v);
+        run(&mut d, 250);
+    }
     d.hal_mut().adc[0] = Some(3000);
+    run(&mut d, 500);
     d.clear_fault();
+    hold(&mut d, u16::MAX, 500);
+    assert!(!d.hal().heater[0], "re-armed by a command alone");
+    configure(&mut d, c).unwrap();
     let (f, _) = hold(&mut d, u16::MAX, 500);
     assert!(f.is_empty(), "{f:?}");
     assert!(d.hal().heater[0]);
@@ -451,31 +475,167 @@ fn any_latched_fault_turns_heaters_off() {
 }
 
 #[test]
-fn limits_cannot_be_weakened_while_active() {
+fn limits_cannot_be_loosened_while_configured() {
     let mut d = dev();
     configure(&mut d, cfg(0)).unwrap();
-    set(&mut d, 0, u16::MAX, 2000);
-    run(&mut d, 10);
     let mut hotter = cfg(0);
     hotter.raw_hot = 7_000; // NTC: lower = hotter
-    assert_eq!(configure(&mut d, hotter), Err(ThermalError::Active));
     let mut wider = cfg(0);
     wider.raw_max = 65_000;
-    assert_eq!(configure(&mut d, wider), Err(ThermalError::Active));
     let mut slower = cfg(0);
     slower.runaway.window_ms = 20_000;
-    assert_eq!(configure(&mut d, slower), Err(ThermalError::Active));
     let mut chan = cfg(0);
     chan.channel = 1;
-    assert_eq!(configure(&mut d, chan), Err(ThermalError::Active));
+    // Idle (duty 0, the bang-bang off phase) and on: never looser.
+    for on in [false, true] {
+        set(&mut d, 0, if on { u16::MAX } else { 0 }, 2000);
+        run(&mut d, 10);
+        for c in [hotter, wider, slower, chan] {
+            assert_eq!(
+                configure(&mut d, c),
+                Err(ThermalError::WouldWeaken),
+                "on {on}"
+            );
+        }
+    }
+    // Release refused while on.
+    let mut o = out();
+    send(&mut d, &mut o, HeaterReleaseEp::REQ_ID, &0u8);
+    assert_eq!(
+        o.all::<ThermalResult>(HeaterReleaseEp::RESP_ID)[0],
+        Err(ThermalError::Active)
+    );
     // Lowering the max temperature (stricter) is always allowed.
     let mut cooler = cfg(0);
     cooler.raw_hot = 9_000;
     assert_eq!(configure(&mut d, cooler), Ok(()));
-    // Idle: anything valid.
+    // Off, released: now looser limits may be configured; the release
+    // disarmed it, a stale command does nothing.
     set(&mut d, 0, 0, 2000);
     run(&mut d, 10);
+    send(&mut d, &mut o, HeaterReleaseEp::REQ_ID, &0u8);
+    assert_eq!(o.all::<ThermalResult>(HeaterReleaseEp::RESP_ID)[0], Ok(()));
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    assert!(!d.hal().heater[0]);
     assert_eq!(configure(&mut d, hotter), Ok(()));
+}
+
+#[test]
+fn device_caps_on_the_rules() {
+    let mut d = dev();
+    let mut c = cfg(0);
+    c.runaway.window_ms = 120_001;
+    assert_eq!(configure(&mut d, c), Err(ThermalError::BadLimits));
+    let mut c = cfg(0);
+    c.stuck_reports = 0;
+    assert_eq!(configure(&mut d, c), Err(ThermalError::BadLimits));
+    let mut c = cfg(0);
+    c.max_jump = 65_520 / 4 + 1;
+    assert_eq!(configure(&mut d, c), Err(ThermalError::BadLimits));
+    let mut c = cfg(0);
+    c.runaway.window_ms = 120_000;
+    c.max_jump = 65_520 / 4;
+    assert_eq!(configure(&mut d, c), Ok(()));
+}
+
+#[test]
+fn no_watchdog_no_heating_fans_still_work() {
+    let hal = Mock {
+        now: 1000,
+        adc: [Some(3000), Some(3000)],
+        ..Mock::default()
+    };
+    let mut d: Dev = Device::new(
+        hal,
+        Config {
+            board_hash: 0,
+            link: LinkKind::Virtual,
+            tick_rate_hz: HZ,
+            motion_tick_ticks: 50,
+            max_segment_order: 3,
+            max_message: BUF as u16,
+            max_steps_per_tick: 8,
+            bootloader: BootloaderKind::Simulated,
+            reset_cause: ResetCause::default(),
+            watchdog: false,
+        },
+    );
+    assert_eq!(configure(&mut d, cfg(0)), Err(ThermalError::NoWatchdog));
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    assert!(!d.hal().heater[0]);
+    // The build-time user override lets it heat, and says so.
+    d.hal_mut().override_wdg = true;
+    let mut o = out();
+    send(&mut d, &mut o, ThermalInfoEp::REQ_ID, &());
+    let i = o.all::<ThermalInfo>(ThermalInfoEp::RESP_ID)[0];
+    assert!(!i.watchdog && i.heat_without_watchdog);
+    assert_eq!(configure(&mut d, cfg(0)), Ok(()));
+    d.hal_mut().override_wdg = false;
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        FanSetTopic::TOPIC_ID,
+        &FanSet {
+            fan: 0,
+            duty: u16::MAX,
+        },
+    );
+    run(&mut d, 20);
+    assert!(d.hal().fan[0]);
+}
+
+#[test]
+fn stale_commands_after_a_fault_or_host_loss_do_not_reheat() {
+    for case in 0..3 {
+        let mut d = dev();
+        configure(&mut d, cfg(0)).unwrap();
+        set(&mut d, 0, u16::MAX, 2000);
+        run(&mut d, 10);
+        assert!(d.hal().heater[0]);
+        match case {
+            0 => d.raise_fault(Fault {
+                source: FaultSource::Motor(0),
+                code: FaultCode::Late,
+                severity: Severity::StopMotion,
+                tick: 0,
+                detail: 0,
+            }),
+            1 => d.host_link_lost(),
+            _ => d.supervisor_lost(),
+        }
+        assert!(!d.hal().heater[0]);
+        d.clear_fault();
+        // The stale command that was in flight arrives now.
+        set(&mut d, 0, u16::MAX, 2000);
+        run(&mut d, 50);
+        assert!(!d.hal().heater[0], "case {case}: stale command re-heated");
+        // Configuring while faulted is refused; after the clear it arms.
+        configure(&mut d, cfg(0)).unwrap();
+        set(&mut d, 0, u16::MAX, 2000);
+        run(&mut d, 10);
+        assert!(d.hal().heater[0], "case {case}");
+    }
+    let mut d = dev();
+    d.supervisor_lost();
+    assert_eq!(configure(&mut d, cfg(0)), Err(ThermalError::Faulted));
+}
+
+#[test]
+fn wide_adc_has_no_channels() {
+    // 16 x 13-bit conversions do not fit the raw sum: the device offers
+    // no channels rather than wrong values.
+    let mut d = dev();
+    d.hal_mut().bits = Some(13);
+    let mut o = out();
+    send(&mut d, &mut o, ThermalInfoEp::REQ_ID, &());
+    assert_eq!(
+        o.all::<ThermalInfo>(ThermalInfoEp::RESP_ID)[0].adc_channels,
+        0
+    );
+    assert_eq!(configure(&mut d, cfg(0)), Err(ThermalError::NoSuchChannel));
 }
 
 #[test]

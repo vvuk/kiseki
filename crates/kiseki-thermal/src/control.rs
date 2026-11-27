@@ -32,6 +32,10 @@ pub trait Controller: Send + std::fmt::Debug {
     fn reset(&mut self);
     /// Short name for status output.
     fn name(&self) -> &'static str;
+    /// Internal state is finite (a NaN must fault, not silently zero).
+    fn healthy(&self) -> bool {
+        true
+    }
 }
 
 /// Bang-bang with hysteresis: full `max_power` below `target - hysteresis`,
@@ -151,5 +155,10 @@ impl Controller for ModelController {
     }
     fn name(&self) -> &'static str {
         "model"
+    }
+    fn healthy(&self) -> bool {
+        self.integral.is_finite()
+            && self.x.is_none_or(f64::is_finite)
+            && self.history.iter().all(|v| v.is_finite())
     }
 }

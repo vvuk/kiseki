@@ -76,7 +76,8 @@ const NOT_YET: &[&str] = &[
     "pressure-advance",
 ];
 
-const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout";
+const DEVICE_CHILDREN: &str =
+    "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate";
 const KIN_CHILDREN: &str =
@@ -338,6 +339,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
         bootloader: None,
         flash_kib: None,
         host_loss_timeout: None,
+        heat_without_watchdog: false,
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -444,6 +446,10 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                     arg(ctx, c, 0, "the flash size in KiB").and_then(|e| v_pos_u32(ctx, e));
                 ok &= d.flash_kib.is_some();
             }
+            "heat-without-watchdog" => match child_bool(ctx, c) {
+                Some(b) => d.heat_without_watchdog = b,
+                None => ok = false,
+            },
             "host-loss-timeout" => {
                 shape(ctx, c, 1, &[], false);
                 d.host_loss_timeout = arg(ctx, c, 0, "the timeout in seconds, or \"off\"")

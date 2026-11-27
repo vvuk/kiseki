@@ -1878,6 +1878,10 @@ impl Inner {
         self.abort.store(false, Ordering::Relaxed);
         self.homed = [false; 3];
         self.thermal.alarm = None;
+        // Deliberate re-arm of every heater (off, targets 0).
+        let names: Vec<String> = self.cfg.devices.iter().map(|d| d.name.clone()).collect();
+        let Inner { thermal, devs, .. } = &mut *self;
+        thermal.rearm(devs, &names)?;
         self.state = if !configured {
             State::Connected
         } else if enabled == self.motors.len() {
@@ -2560,6 +2564,11 @@ impl Machine {
             (Some(min), Some(t)) => t >= min,
             _ => false,
         })
+    }
+
+    /// Thermal warnings found at bring-up (print them).
+    pub fn thermal_notices(&self) -> Vec<String> {
+        lock(&self.inner).thermal.notices.clone()
     }
 
     /// The heater that G-code addresses as the tool (M104/M109): the one

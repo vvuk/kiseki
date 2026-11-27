@@ -68,6 +68,7 @@ pub(crate) struct RawDevice {
     pub bootloader: Option<Bootloader>,
     pub flash_kib: Option<u32>,
     pub host_loss_timeout: Option<HostLossTimeout>,
+    pub heat_without_watchdog: bool,
 }
 
 /// `machine { ... }`: machine-level settings.
@@ -379,6 +380,11 @@ pub struct DeviceConfig {
     /// Host-loss timeout the host sets on the device at bring-up
     /// (`host-loss-timeout`; default 5 s).
     pub host_loss_timeout: HostLossTimeout,
+    /// `heat-without-watchdog #true`: the user accepts that this device's
+    /// image was built with `KISEKI_HEAT_WITHOUT_WATCHDOG` (it heats without
+    /// a hardware watchdog). Bring-up refuses such an image unless this is
+    /// set (default `false`).
+    pub heat_without_watchdog: bool,
     /// Where it is defined.
     pub origin: Origin,
 }
@@ -1084,6 +1090,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             choices,
             link,
             host_loss_timeout: d.host_loss_timeout.unwrap_or_default(),
+            heat_without_watchdog: d.heat_without_watchdog,
             origin,
         });
     }

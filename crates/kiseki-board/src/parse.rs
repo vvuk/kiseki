@@ -680,7 +680,19 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
             shape(ctx, node, 1, &["pin", "connector", "active-low"], false);
             let pin = req_pin(ctx, node, "pin");
             let connector = opt_str(ctx, node, "connector");
-            let al = opt_bool(ctx, node, "active-low");
+            // Required: a wrong default would make "inactive" ON on a board
+            // with inverted heater/fan outputs.
+            let al = match prop(node, "active-low") {
+                Some(e) => v_bool(ctx, e),
+                None => {
+                    ctx.err_help(
+                        node.span().offset(),
+                        format!("`{ty}` needs `active-low=`"),
+                        Some("state the output's polarity from the schematic: `active-low=#false` when a high MCU pin turns the load on (most MOSFET outputs), `#true` when low turns it on; mark it UNVERIFIED in a comment if not checked"),
+                    );
+                    None
+                }
+            };
             let p = PowerOutput {
                 pin: pin?,
                 connector: connector?,

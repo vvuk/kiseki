@@ -353,8 +353,10 @@ fn monitor_catches_runaway_and_stuck_heater() {
     println!("stuck-on heater: {a} at {t:.1} s, {temp:.0} °C");
     assert!(matches!(a, Alarm::StuckOn { .. }));
     assert!(t <= 30.0);
-    // A healthy heat-up and hold raises nothing (true and ±30 % model).
-    for g in [1.0, 1.3, 0.7] {
+    // A healthy heat-up and hold raises nothing (true and ±15 % model: a
+    // calibrated model; beyond ±20 % the consistency rule asks for a
+    // recalibration).
+    for g in [1.0, 1.15, 0.87] {
         let mut m = model;
         m.gain *= g;
         let mut plant = Plant::new(p);

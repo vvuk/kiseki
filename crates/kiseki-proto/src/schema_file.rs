@@ -99,6 +99,7 @@ impl SchemaFile {
                 ep::<ThermalInfoEp>(),
                 ep::<HeaterConfigEp>(),
                 ep::<FanConfigEp>(),
+                ep::<HeaterReleaseEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),

@@ -61,10 +61,13 @@ stepper "E" connector="E-Motor" {
     }
 }
 
-heater "HE0" pin="PB13" connector="Hotend 0"   // via SN74LVC1G17 buffer, then a MOSFET
+// Polarity: the heater through a non-inverting SN74LVC1G17 into a MOSFET
+// (high = on) per [SCH]; the fans UNVERIFIED (assumed the same low-side
+// MOSFET drive). Hardware test #52 (heaters disconnected) is the gate.
+heater "HE0" pin="PB13" active-low=#false connector="Hotend 0"   // via SN74LVC1G17 buffer, then a MOSFET
 
-fan "FAN1" pin="PA0"
-fan "FAN2" pin="PA1"
+fan "FAN1" pin="PA0" active-low=#false
+fan "FAN2" pin="PA1" active-low=#false
 
 // 4.7K pull-up (R39). Jumper JP2 "PT1000" adds 4.12K (R38) in parallel. 2 x 2.37K series [SCH].
 thermistor "TH0" pin="PA3" pullup-ohm=4700 {

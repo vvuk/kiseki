@@ -61,7 +61,7 @@ fn config() -> HeaterConfig {
         max_duty: u16::MAX,
         pwm_period_ms: 100,
         max_jump: (d.max_slope(0.0, 285.0) * 20.0).round() as u16,
-        stuck_reports: 0,
+        stuck_reports: 240,
         runaway: RunawayRule {
             min_duty: 58_000,
             window_ms: 30_000,

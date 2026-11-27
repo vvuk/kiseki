@@ -893,13 +893,24 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
         } else if key_matches(k, ThermalInfoEp::REQ_ID) {
-            let info = self.thermal.info(&self.hal);
+            let info = self.thermal.info(&self.hal, self.cfg.watchdog);
             self.reply(out, &hdr, ThermalInfoEp::RESP_ID, &info);
         } else if key_matches(k, HeaterConfigEp::REQ_ID) {
             match decode::<HeaterConfig>(body) {
                 Ok(r) => {
-                    let res = self.thermal.configure(&self.hal, r);
+                    let faulted = self.fault.is_some();
+                    let res = self
+                        .thermal
+                        .configure(&self.hal, r, self.cfg.watchdog, faulted);
                     self.reply(out, &hdr, HeaterConfigEp::RESP_ID, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
+        } else if key_matches(k, HeaterReleaseEp::REQ_ID) {
+            match decode::<u8>(body) {
+                Ok(h) => {
+                    let res = self.thermal.release(&self.hal, h);
+                    self.reply(out, &hdr, HeaterReleaseEp::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
@@ -1879,6 +1890,27 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         {
             let _ = self.publish(out, ThermalTopic::TOPIC_ID, &r);
         }
+    }
+
+    /// Board code: the thread-mode supervisor stalled (the motion
+    /// interrupt watches its beat; `kiseki-fw-support::stall`). Every heater
+    /// off and disarmed, `SupervisorLost` latched (once).
+    pub fn supervisor_lost(&mut self) {
+        self.thermal.heaters_off(&mut self.hal);
+        if self
+            .fault
+            .is_some_and(|f| f.code == FaultCode::SupervisorLost)
+        {
+            return;
+        }
+        let tick = self.hal.now();
+        self.raise(Fault {
+            source: FaultSource::System,
+            code: FaultCode::SupervisorLost,
+            severity: Severity::StopMotion,
+            tick,
+            detail: 0,
+        });
     }
 
     /// Thermal commands refused since boot (unconfigured heater, latched

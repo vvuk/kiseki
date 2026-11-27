@@ -66,7 +66,16 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   for a heater the host configured and commanded with a deadline (at most
   3 s). Panic and the Katapult reboot force them inactive as before.
   Heater i / fan i / ADC channel i = board order (at most 4 each).
-  `power_cutoff` (stuck MOSFET) drives nothing yet (bean ksk-jlm3). Size
+  `power_cutoff` (stuck MOSFET) drives nothing yet (bean ksk-jlm3).
+  **No watchdog, no heating**: without the IWDG (Katapult default) fw-core
+  refuses every heater configuration; `KISEKI_HEAT_WITHOUT_WATCHDOG=1`
+  overrides (build warning; the printer config must also say
+  `heat-without-watchdog #true`). Independent of the IWDG the supervisor
+  forces heater/fan/driver pins safe after 100 ms without motion ticks,
+  and the motion interrupt turns heaters off after 300 ms without
+  supervisor beats. The safe levels are driven through the PAC as the
+  first thing in `main`; `HardFault` and `DefaultHandler` (the crate's
+  only `unsafe`, `#![deny(unsafe_code)]`) force them too. Size
   of the default build: text 75 264 B, data 6 712 B, bss 11 288 B (on the identity/firmware base; Katapult build text 75 496 B).
   Hardware tests #51-#60.
 * `kiseki-fw-core::Device` handles every message: Identify (schema hash,

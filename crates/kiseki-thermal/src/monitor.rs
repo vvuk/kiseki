@@ -41,6 +41,20 @@ pub struct MonitorParams {
     pub stuck_rise: f64,
     /// s.
     pub stuck_grace: f64,
+    /// "Falling while heating": after `fall_grace` s of continuous hard
+    /// heating the temperature must not be `fall_drop` °C below its peak
+    /// since the hard heating began (a sensor coming off the block cools
+    /// while the heater runs). s.
+    pub fall_grace: f64,
+    /// °C.
+    pub fall_drop: f64,
+    /// Model consistency: at hold (within 2 °C of the target) the mean duty
+    /// over this window, s ...
+    pub hold_window: f64,
+    /// ... must be within this factor of the model's hold duty (catches a
+    /// sensor reading low since calibration: wrong pull-up, partial
+    /// contact).
+    pub hold_ratio: f64,
 }
 
 impl MonitorParams {
@@ -54,6 +68,10 @@ impl MonitorParams {
             hold_time: 30.0,
             stuck_rise: 10.0,
             stuck_grace: 20.0,
+            fall_grace: 5.0,
+            fall_drop: 3.0,
+            hold_window: 60.0,
+            hold_ratio: 1.2,
         }
     }
     /// Defaults for a bed (slower).
@@ -66,6 +84,10 @@ impl MonitorParams {
             hold_time: 60.0,
             stuck_rise: 10.0,
             stuck_grace: 60.0,
+            fall_grace: 15.0,
+            fall_drop: 2.0,
+            hold_window: 120.0,
+            hold_ratio: 1.2,
         }
     }
 }
@@ -88,7 +110,19 @@ pub enum Alarm {
         /// Rise with the heater off, °C.
         rise: f64,
     },
-    /// Model prediction and measurement disagree.
+    /// Falling while the heater runs hard (sensor off the block).
+    FallingWhileHeating {
+        /// Drop, °C.
+        drop: f64,
+    },
+    /// Hold duty far from the calibrated model.
+    ModelInconsistent {
+        /// Mean duty / model hold duty.
+        ratio: f64,
+    },
+    /// A non-finite value (NaN) in a reading, the controller or its state.
+    NotFinite,
+    /// Model prediction and measurement disagree over the window.
     ModelDivergence {
         /// Predicted rise, °C.
         predicted: f64,
@@ -112,6 +146,17 @@ impl std::fmt::Display for Alarm {
                 f,
                 "heater stuck on: rose {rise:.1} °C with the heater off (shorted switch?)"
             ),
+            Alarm::FallingWhileHeating { drop } => write!(
+                f,
+                "temperature fell {drop:.1} °C while the heater ran at full power (sensor off the heater block?)"
+            ),
+            Alarm::ModelInconsistent { ratio } => write!(
+                f,
+                "holding needs {ratio:.2} x the duty the calibrated model predicts (sensor reading low or high: wrong pull-up or sensor type, partial contact, changed hardware?); recalibrate after checking"
+            ),
+            Alarm::NotFinite => {
+                write!(f, "non-finite value (NaN) in the reading or the controller")
+            }
             Alarm::ModelDivergence {
                 predicted,
                 measured,
@@ -134,6 +179,8 @@ pub struct Monitor {
     off_since: Option<f64>,
     off_min: Option<f64>,
     model: Option<(f64, f64, f64)>,
+    hard: Option<(f64, Option<f64>)>,
+    hold: Option<(f64, f64, usize, f64)>,
     last_t: Option<f64>,
 }
 
@@ -148,12 +195,15 @@ impl Monitor {
             off_since: None,
             off_min: None,
             model: None,
+            hard: None,
+            hold: None,
             last_t: None,
         }
     }
 
     /// The target changed: "reached" starts over.
     pub fn target_changed(&mut self) {
+        self.hold = None;
         self.reached = false;
         self.low_since = None;
         self.heat = None;
@@ -221,6 +271,47 @@ impl Monitor {
             self.off_since = None;
             self.off_min = None;
         }
+        if !(temp.is_finite() && duty.is_finite() && target.is_finite()) {
+            return Some(Alarm::NotFinite);
+        }
+        // Falling while heating hard.
+        if max_power > 0.0 && duty >= p.heating_duty * max_power {
+            // Peak since the hard heating began; after the grace (thermal
+            // lag of a just-switched-on heater) no drop below it.
+            let (t0, r) = self.hard.get_or_insert((now, None));
+            let t0 = *t0;
+            let peak = r.map_or(temp, |v: f64| v.max(temp));
+            *r = Some(peak);
+            if now - t0 >= p.fall_grace && temp <= peak - p.fall_drop {
+                return Some(Alarm::FallingWhileHeating { drop: peak - temp });
+            }
+        } else {
+            self.hard = None;
+        }
+        // Model consistency at hold.
+        if let Some(m) = model
+            && target > 0.0
+            && (temp - target).abs() <= 2.0
+        {
+            if self.hold.is_some_and(|h| (h.3 - fan).abs() > 0.05) {
+                // The fan changed: start the window over.
+                self.hold = None;
+            }
+            let (t0, sum, n, _) = self.hold.get_or_insert((now, 0.0, 0, fan));
+            *sum += duty;
+            *n += 1;
+            if now - *t0 >= p.hold_window && *n > 0 {
+                let mean = *sum / *n as f64;
+                let expect = m.hold_duty(target, fan).max(1e-6);
+                let ratio = mean / expect;
+                self.hold = None;
+                if ratio > p.hold_ratio || ratio < 1.0 / p.hold_ratio {
+                    return Some(Alarm::ModelInconsistent { ratio });
+                }
+            }
+        } else {
+            self.hold = None;
+        }
         // Model divergence.
         if let Some(m) = model {
             match self.model.as_mut() {
@@ -231,7 +322,7 @@ impl Monitor {
                         let predicted = *pred - *start;
                         let measured = temp - *start;
                         self.model = Some((now, temp, temp));
-                        if (predicted >= 10.0 && measured < 0.3 * predicted)
+                        if (predicted >= 10.0 && measured < 0.5 * predicted)
                             || measured - predicted >= p.stuck_rise + 0.5 * predicted.abs()
                         {
                             return Some(Alarm::ModelDivergence {

@@ -496,6 +496,32 @@ mod tests {
     }
 
     #[test]
+    fn datasheet_spot_points_re_verified() {
+        // Re-read 2026-11-27 from the fetched data sheets (EPCOS G560/100k/+
+        // pages 3-5; SEMITEC Cat. No. 129M NT page), three points each.
+        let pts: [(&str, [(f64, f64); 3]); 3] = [
+            (
+                "epcos-b57560g104f",
+                [(25.0, 100_000.0), (150.0, 1655.0), (250.0, 227.8)],
+            ),
+            (
+                "semitec-104nt-4-r025h42g",
+                [(25.0, 100_000.0), (100.0, 5569.0), (200.0, 445.2)],
+            ),
+            (
+                "semitec-104nt-4-r025h43g",
+                [(25.0, 100_000.0), (100.0, 5122.0), (200.0, 380.4)],
+            ),
+        ];
+        for (name, p) in pts {
+            let c = Curve::builtin(name).unwrap();
+            for (t, r) in p {
+                close(c.resistance(t), r, r * 1e-9);
+            }
+        }
+    }
+
+    #[test]
     fn beta_and_steinhart_hart_round_trip() {
         let b = Curve::builtin("ntc-100k-3950").unwrap();
         close(b.resistance(25.0), 100_000.0, 1e-6);

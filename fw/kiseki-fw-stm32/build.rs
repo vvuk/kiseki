@@ -228,7 +228,11 @@ fn main() {
             v.parse()
                 .ok()
                 .filter(|b| (10_000..=1_000_000).contains(b))
-                .unwrap_or_else(|| fail(format!("KISEKI_CAN_BITRATE={v}: a bit rate 10000..=1000000")))
+                .unwrap_or_else(|| {
+                    fail(format!(
+                        "KISEKI_CAN_BITRATE={v}: a bit rate 10000..=1000000"
+                    ))
+                })
         })
         .unwrap_or(1_000_000);
     let _ = writeln!(
@@ -315,6 +319,23 @@ fn main() {
     let _ = writeln!(
         rs,
         "/// Start the independent watchdog (KISEKI_WATCHDOG).\npub const WATCHDOG: bool = {watchdog};"
+    );
+    // Heating without the IWDG: refused by fw-core unless this user
+    // override is set (docs/thermal.md, "No watchdog, no heating").
+    println!("cargo:rerun-if-env-changed=KISEKI_HEAT_WITHOUT_WATCHDOG");
+    let heat_unguarded = match env("KISEKI_HEAT_WITHOUT_WATCHDOG").as_deref() {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(v) => fail(format!("KISEKI_HEAT_WITHOUT_WATCHDOG={v}: expected 1 or 0")),
+    };
+    if heat_unguarded && !watchdog {
+        println!(
+            "cargo::warning=KISEKI_HEAT_WITHOUT_WATCHDOG=1 without the IWDG: this image HEATS WITHOUT A WATCHDOG. A dead motion interrupt is covered only by the supervisor task, a full hang (HardFault aside) by nothing. The printer config must say `heat-without-watchdog #true` for this device. Never leave it unattended."
+        );
+    }
+    let _ = writeln!(
+        rs,
+        "/// Heat even without a watchdog (KISEKI_HEAT_WITHOUT_WATCHDOG, user override).\npub const HEAT_WITHOUT_WATCHDOG: bool = {heat_unguarded};"
     );
     // Link pins. Only USB is brought up so far; other links fail the build
     // here rather than producing an image that cannot talk.

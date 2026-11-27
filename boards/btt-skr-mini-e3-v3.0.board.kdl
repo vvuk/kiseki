@@ -140,12 +140,14 @@ stepper "E" connector="EM" {
 // turns the load on. The positive terminal is VIN (VBB), so the load voltage equals
 // the input voltage. Each output has an indicator LED.
 
-heater "HB" pin="PC9" connector="HB"      // net BED-PWM, Q3 WSK220N04
-heater "HE0" pin="PC8" connector="E0"     // net HE0_PWM, Q1 WSF3085. Silkscreen "E0".
+// active-low=#false on every power output: from the schematic (non-inverting
+// buffers into low-side N-MOSFETs, high = on); checked on hardware by test #52.
+heater "HB" pin="PC9" active-low=#false connector="HB"      // net BED-PWM, Q3 WSK220N04
+heater "HE0" pin="PC8" active-low=#false connector="E0"     // net HE0_PWM, Q1 WSF3085. Silkscreen "E0".
 
-fan "FAN0" pin="PC6"                      // net FAN0_PWM, Q4
-fan "FAN1" pin="PC7"                      // net FAN_PWM, Q2
-fan "FAN2" pin="PB15"                     // net FAN1_PWM, via U7, Q5
+fan "FAN0" pin="PC6" active-low=#false                      // net FAN0_PWM, Q4
+fan "FAN1" pin="PC7" active-low=#false                      // net FAN_PWM, Q2
+fan "FAN2" pin="PB15" active-low=#false                     // net FAN1_PWM, via U7, Q5
 
 // ---------------------------------------------------------------- Analog inputs
 

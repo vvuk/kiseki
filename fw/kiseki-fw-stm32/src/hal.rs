@@ -205,6 +205,40 @@ fn write_level(port: u8, n: u8, high: bool) {
     }
 }
 
+/// Before `embassy_stm32::init` (which may wait forever on a dead HSE):
+/// drive every `SAFE_LEVELS` pin (driver enables, STEP, heaters, fans) to
+/// its inactive level as a push-pull output, by register writes. Until
+/// here the pins are in their reset state (analog, hi-Z: a heater gate is
+/// then held only by the board's pull-down, if any). Embassy's init only
+/// enables the GPIO clocks again (no port reset, `gpio-init-analog` is
+/// off), and every later `Output::new` drives the same inactive level.
+pub fn safe_outputs_early() {
+    use embassy_stm32::pac;
+    use embassy_stm32::pac::gpio::vals::Moder;
+    pac::RCC.gpioenr().modify(|w| {
+        w.set_gpioaen(true);
+        w.set_gpioben(true);
+        w.set_gpiocen(true);
+        w.set_gpioden(true);
+        w.set_gpiofen(true);
+    });
+    force_safe_levels();
+    for &(port, n, _) in board::SAFE_LEVELS.iter() {
+        let gpio = match port {
+            0 => pac::GPIOA,
+            1 => pac::GPIOB,
+            2 => pac::GPIOC,
+            3 => pac::GPIOD,
+            5 => pac::GPIOF,
+            _ => continue,
+        };
+        let n = usize::from(n);
+        if n < 16 {
+            gpio.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+        }
+    }
+}
+
 /// STEP, DIR and ENABLE of one stepper port.
 pub struct MotorPins {
     step: OutPin,
@@ -455,6 +489,9 @@ impl Sensors for BoardHal {
 }
 
 impl Thermal for BoardHal {
+    fn heat_without_watchdog(&self) -> bool {
+        board::HEAT_WITHOUT_WATCHDOG
+    }
     fn adc_count(&self) -> u8 {
         board::ADC_COUNT as u8
     }

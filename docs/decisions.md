@@ -148,6 +148,19 @@ discussion before the spike), no exact date.
 | Board `thermistor` optional `series-ohm` (sensor-leg series resistance; not serialised when 0, so existing board hashes stay); heater i / fan i / channel i = board order (`Board::thermal_index`) | — | PROPOSED, impl | [board-definition](board-definition.md) |
 | STM32: thermistor ADC in a thread-mode task (blocking 11 µs conversions every 1 ms, sequence-numbered atomics read from the motion interrupt); ratiometric (VREF+ = pull-up rail), ADCAL at start | never inside the 20 kHz interrupt, no `unsafe`; stale data detectable | PROPOSED, not verified on hardware (#51-#60) | `fw/README.md` |
 
+## Thermal safety round (2026-11-27)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| One narrowly scoped `unsafe`: `HardFault` and `DefaultHandler` in `fw/kiseki-fw-stm32/src/panic.rs` (cortex-m-rt requires `unsafe fn`); they only force the safe levels and halt; crate attribute `forbid(unsafe_code)` -> `deny(unsafe_code)` with `#[allow(unsafe_code)]` on these two items only | a non-panic HardFault otherwise spun with a heater phase on | DECIDED (user), impl | [thermal](thermal.md) |
+| No watchdog, no heating: fw-core refuses `heater/cfg` without a running hardware watchdog; override only at firmware build time (`KISEKI_HEAT_WITHOUT_WATCHDOG=1`, build warning, reported in `thermal/info`) and accepted by the host only with `heat-without-watchdog #true` on the device (bring-up warning) | a dead motion interrupt must not leave a heater on; Katapult builds have no IWDG by default | DECIDED (user), impl | [thermal](thermal.md) |
+| The override is checked by the host against the device report instead of entering the device build hash (the IWDG choice is not in it either) | one place per build option; mismatch is refused with an explanation | PROPOSED | [thermal](thermal.md) |
+| Layer 2 without the IWDG: supervisor forces the safe levels after 100 ms without motion ticks; the motion interrupt raises `SupervisorLost` (heaters off) after 300 ms without supervisor beats | covers single-context hangs in watchdog-less builds | PROPOSED, impl (logic tested in fw-support) | [thermal](thermal.md) |
+| Safe levels driven through the PAC as the first thing in `main`, before `embassy_stm32::init` | init can hang on a dead HSE | PROPOSED, impl, hardware test #61 | [thermal](thermal.md) |
+| `active-low=` required on every board `heater`/`fan` | a silent default polarity could make "inactive" ON | PROPOSED, impl | [board-definition](board-definition.md) |
+| No loosening while configured (any duty); loosening only via `heater/release` while off; re-arm by configuration after every fault/host loss/disconnect; device caps (window ≤ 120 s, stuck rule required, jump ≤ ¼ full scale, ADC ≤ 12 bit) | the old guard applied only at duty > 0; stale commands after a clear must not reheat | PROPOSED, impl | [protocol](protocol.md) |
+| Host rules added: falling while heating (5 s / 3 °C hotend, 15 s / 2 °C bed), model consistency at hold (ratio 1.2 over 60 s / 120 s; model controller only), model divergence at 50 %, NaN = fault | detachment at temperature and reads-low were uncaught | PROPOSED, impl | [thermal](thermal.md) |
+
 ## Protocol and links
 
 | decision | reason | status | doc |

@@ -900,6 +900,11 @@ pub struct ThermalInfo {
     pub report_ticks: u32,
     /// Bit `i`: heater `i` is configured ([`HeaterConfigEp`]).
     pub configured: u8,
+    /// A hardware watchdog runs (heaters are refused without one ...).
+    pub watchdog: bool,
+    /// ... unless the image was built with the user override
+    /// `KISEKI_HEAT_WITHOUT_WATCHDOG` (then this is `true`).
+    pub heat_without_watchdog: bool,
 }
 
 /// Device-side heating runaway rule ([`HeaterConfig::runaway`]): while the
@@ -962,9 +967,16 @@ pub enum ThermalError {
     NoSuchChannel,
     /// Inconsistent or out-of-range limits.
     BadLimits,
-    /// The heater is active and the new configuration would weaken a
-    /// limit; turn it off first.
+    /// `heater/release` of a heater that is on; turn it off first.
     Active,
+    /// The heater is configured and the new configuration would loosen a
+    /// limit: `kiseki/heater/release` it (while off) first.
+    WouldWeaken,
+    /// The device runs no hardware watchdog: it refuses to heat (a dead
+    /// motion interrupt could leave a heater pin on). Fans work.
+    NoWatchdog,
+    /// A fault is latched: clear it, then configure (this re-arms).
+    Faulted,
 }
 
 /// Response of [`HeaterConfigEp`] and [`FanConfigEp`].
@@ -1100,6 +1112,9 @@ pub enum FaultCode {
     /// A heater's command deadline passed without a fresh command: the
     /// output went to 0. Severity `Warning` (not latched). `detail` = 0.
     HeaterDeadline,
+    /// Board code saw the thread-mode supervisor stall (no executor):
+    /// every heater off, `StopMotion`.
+    SupervisorLost,
 }
 
 /// Fault severity, ordered from mildest.
@@ -1293,6 +1308,7 @@ kiseki_endpoints! {
     0x28 ThermalInfoEp: () => ThermalInfo, "kiseki/thermal/info";
     0x29 HeaterConfigEp: HeaterConfig => ThermalResult, "kiseki/heater/cfg";
     0x2a FanConfigEp: FanConfigReq => ThermalResult, "kiseki/fan/cfg";
+    0x2b HeaterReleaseEp: u8 => ThermalResult, "kiseki/heater/release";
 }
 
 kiseki_topics! {
@@ -1545,7 +1561,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 27);
+        assert_eq!(ENDPOINTS.len(), 28);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -1898,8 +1914,10 @@ mod tests {
             fans: 255,
             report_ticks: u32::MAX,
             configured: 255,
+            watchdog: true,
+            heat_without_watchdog: true,
         };
-        assert_eq!(encode(&mut buf, ThermalInfoEp::RESP_ID, 0, &i).unwrap(), 14);
+        assert_eq!(encode(&mut buf, ThermalInfoEp::RESP_ID, 0, &i).unwrap(), 16);
         let e: ThermalResult = Err(ThermalError::Active);
         assert_eq!(encode(&mut buf, HeaterConfigEp::RESP_ID, 0, &e).unwrap(), 5);
         let fc = FanConfig {

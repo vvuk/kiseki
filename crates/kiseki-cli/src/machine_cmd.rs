@@ -260,6 +260,9 @@ pub fn main(args: &[String]) -> Res {
     for w in m.warnings() {
         eprintln!("warning: {w}");
     }
+    for w in m.thermal_notices() {
+        eprintln!("{w}");
+    }
     if let Ok(mut g) = slot.lock() {
         *g = Some(m.clone());
     }

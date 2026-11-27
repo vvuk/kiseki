@@ -72,6 +72,12 @@ pub struct SimOptions {
     pub plants: Vec<(String, kiseki_thermal::plant::PlantParams)>,
     /// ADC noise, uniform ± codes.
     pub adc_noise: f64,
+    /// Per device (cycled): it reports a running hardware watchdog; empty
+    /// = every device does (simulate a no-watchdog build with `false`).
+    pub watchdog: Vec<bool>,
+    /// Per device (cycled): image built with the heat-without-watchdog
+    /// override; empty = none.
+    pub heat_without_watchdog: Vec<bool>,
 }
 
 /// The physical endstop behind an axis's input.
@@ -160,6 +166,8 @@ impl Default for SimOptions {
             discovery: kiseki_host::can_discovery::DiscoveryOptions::default(),
             plants: Vec::new(),
             adc_noise: 1.0,
+            watchdog: Vec::new(),
+            heat_without_watchdog: Vec::new(),
         }
     }
 }
@@ -287,6 +295,13 @@ impl SimPrinter {
                 // Deterministic per device position: distinct discovery keys.
                 unique_id: format!("sim-uid-{i}").into_bytes(),
                 thermal: thermal_spec(cfg, i, opts),
+                watchdog: if opts.watchdog.is_empty() {
+                    true
+                } else {
+                    opts.watchdog[i % opts.watchdog.len()]
+                },
+                heat_without_watchdog: !opts.heat_without_watchdog.is_empty()
+                    && opts.heat_without_watchdog[i % opts.heat_without_watchdog.len()],
                 ..SimConfig::default()
             };
             let cycle = |v: &[Duration]| {

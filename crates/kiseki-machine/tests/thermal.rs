@@ -409,3 +409,176 @@ fn corexy_hotend_heats_on_the_simulated_can_toolhead() {
     m.clock().sleep(Duration::from_millis(50));
     assert!(!sim.device(tool).thermal().lock().unwrap().heater_on[0]);
 }
+
+const MODEL: &str = "control \"model\" { gain 597; time-constant 224; dead-time 2; fan-loss 0.5; fan \"part\"; response 10; }";
+
+/// Heat `heater` to `target`, hold 60 s, detach its sensor; returns the
+/// time to the machine fault, the reason, and the block maximum.
+fn detach(test: &str, heater: &str, target: f64, model: bool) -> (Duration, String, f64) {
+    let cfg = config(test, |t| {
+        if model {
+            t.replacen("control \"bang-bang\" { hysteresis 2; }", MODEL, 1)
+        } else {
+            t
+        }
+    });
+    let (m, sim) = up(&cfg);
+    let bed = heater == "bed";
+    let plant = if bed { 1 } else { HOTEND_PLANT };
+    m.set_temperature(heater, target).unwrap();
+    m.wait_temperature(heater, TempWait::for_heater(bed))
+        .unwrap();
+    m.clock().sleep(Duration::from_secs(60));
+    sim.device(0).thermal().lock().unwrap().plants[plant].detached = true;
+    let clk = m.clock().clone();
+    let t0 = clk.now();
+    let mut max: f64 = 0.0;
+    let mut fault = None;
+    while clk.elapsed(t0) < Duration::from_secs(400) {
+        clk.sleep(Duration::from_millis(50));
+        max = max.max(sim.device(0).thermal().lock().unwrap().plants[plant].block);
+        if fault.is_none()
+            && let State::Faulted(r) = m.state()
+        {
+            fault = Some((clk.elapsed(t0), r));
+        }
+        // After the fault, follow the block until it cools.
+        if let Some((t, _)) = &fault
+            && clk.elapsed(t0) > *t + Duration::from_secs(60)
+        {
+            break;
+        }
+    }
+    let (t, r) = fault.expect("no fault");
+    (t, r, max)
+}
+
+#[test]
+fn detachment_worst_cases() {
+    let mut rows = Vec::new();
+    for (heater, target, model, limit) in [
+        ("hotend", 200.0, false, 220.0),
+        ("hotend", 260.0, false, 280.0),
+        ("hotend", 260.0, true, 280.0),
+        ("bed", 60.0, false, 68.0),
+        ("bed", 110.0, false, 118.0),
+    ] {
+        let (t, why, max) = detach(
+            &format!("detach-{heater}-{target}-{model}"),
+            heater,
+            target,
+            model,
+        );
+        rows.push(format!(
+            "{heater} target {target} ({}): fault after {:.1} s, block max {max:.1} °C: {why}",
+            if model { "model" } else { "bang-bang" },
+            t.as_secs_f64()
+        ));
+        rows.push(format!(
+            "  limit {limit}: {}",
+            if max <= limit { "ok" } else { "EXCEEDED" }
+        ));
+    }
+    for r in &rows {
+        println!("detached: {r}");
+    }
+    assert!(!rows.iter().any(|r| r.contains("EXCEEDED")));
+}
+
+#[test]
+fn sensor_reading_low_is_caught_by_the_model() {
+    // The board's pull-up is 2130 Ω but the config (board file) says
+    // 4700 Ω: the reading is far too low at temperature.
+    for model in [true, false] {
+        let cfg = config(&format!("reads-low-{model}"), |t| {
+            if model {
+                t.replacen("control \"bang-bang\" { hysteresis 2; }", MODEL, 1)
+            } else {
+                t
+            }
+        });
+        let (m, sim) = up(&cfg);
+        sim.device(0).thermal().lock().unwrap().spec.channels[0]
+            .divider
+            .pullup = 2130.0;
+        m.set_temperature("hotend", 200.0).unwrap();
+        let clk = m.clock().clone();
+        let t0 = clk.now();
+        let mut max: f64 = 0.0;
+        let mut fault = None;
+        while clk.elapsed(t0) < Duration::from_secs(900) && fault.is_none() {
+            clk.sleep(Duration::from_millis(100));
+            max = max.max(sim.device(0).thermal().lock().unwrap().plants[HOTEND_PLANT].block);
+            if let State::Faulted(r) = m.state() {
+                fault = Some((clk.elapsed(t0), r));
+            }
+        }
+        println!(
+            "reads low ({}): block max {max:.0} °C, {}",
+            if model { "model" } else { "bang-bang" },
+            fault
+                .as_ref()
+                .map_or("NO FAULT (residual)".into(), |(t, r)| format!(
+                    "fault after {:.0} s: {r}",
+                    t.as_secs_f64()
+                ))
+        );
+        if model {
+            let (_, r) = fault.expect("model consistency fault");
+            assert!(r.contains("calibrated model"), "{r}");
+        }
+    }
+}
+
+#[test]
+fn no_watchdog_refuses_bring_up_with_heaters_and_recover_rearms() {
+    let cfg = config("no-wdg", |t| t);
+    let so = SimOptions {
+        clock: Some(kiseki_time::World::new(4)),
+        watchdog: vec![false],
+        ..SimOptions::default()
+    };
+    let (_sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    let e = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap_err();
+    let msg = e.to_string();
+    println!("no watchdog: {msg}");
+    assert!(
+        msg.contains("KISEKI_WATCHDOG=on") && msg.contains("#45"),
+        "{msg}"
+    );
+    // The build-time override: refused unless the device node accepts it,
+    // then a warning.
+    let so2 = SimOptions {
+        clock: Some(kiseki_time::World::new(5)),
+        watchdog: vec![false],
+        heat_without_watchdog: vec![true],
+        ..SimOptions::default()
+    };
+    let (_s2, links) = SimPrinter::spawn(&cfg, &so2).unwrap();
+    let e = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap_err();
+    assert!(e.to_string().contains("heat-without-watchdog #true"), "{e}");
+    let cfg_ok = config("no-wdg-accepted", |t| {
+        t.replacen(
+            "jumper \"X-DIAG\" off",
+            "jumper \"X-DIAG\" off\n    heat-without-watchdog #true",
+            1,
+        )
+    });
+    let (_s3, links) = SimPrinter::spawn(&cfg_ok, &so2).unwrap();
+    let m2 = Machine::start(cfg_ok.clone(), links, MachineOptions::default()).unwrap();
+    assert!(m2.thermal_notices()[0].contains("WITHOUT a hardware watchdog"));
+    m2.set_temperature("hotend", 50.0).unwrap();
+    m2.shutdown().unwrap();
+    // A thermal fault, then recover: heaters re-armed and usable.
+    let (m, sim) = up(&cfg);
+    m.set_temperature("hotend", 100.0).unwrap();
+    m.clock().sleep(Duration::from_secs(10));
+    sim.device(0).thermal().lock().unwrap().channel_fault[0] = Some(ChannelFault::Open);
+    faulted_within(&m, Duration::from_secs(2));
+    sim.device(0).thermal().lock().unwrap().channel_fault[0] = None;
+    m.clock().sleep(Duration::from_secs(1));
+    m.recover().unwrap();
+    m.set_temperature("hotend", 100.0).unwrap();
+    m.clock().sleep(Duration::from_secs(5));
+    assert!(m.temperatures()[0].duty > 0.0, "re-armed after recover");
+}

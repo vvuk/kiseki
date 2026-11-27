@@ -98,10 +98,47 @@ pub fn install(device: KisekiDevice, mut syst: SYST) {
 }
 
 /// One motion tick.
+/// Layer 2 of the heater safety, motion side: the supervisor's beat,
+/// checked every [`BEAT_CHECK_TICKS`] motion ticks (50 ms).
+static SUPERVISOR_WATCH: embassy_sync::blocking_mutex::Mutex<
+    CriticalSectionRawMutex,
+    RefCell<Option<(kiseki_fw_support::stall::StallWatch, u32)>>,
+> = embassy_sync::blocking_mutex::Mutex::new(RefCell::new(None));
+const BEAT_CHECK_TICKS: u32 = MOTION_HZ / 20;
+
+/// The supervisor task stalled (executor stuck): `true` once its beat has
+/// not advanced for `SUPERVISOR_STALL_MS`.
+fn supervisor_stalled() -> bool {
+    use core::sync::atomic::Ordering;
+    SUPERVISOR_WATCH.lock(|c| {
+        let Ok(mut g) = c.try_borrow_mut() else {
+            return false;
+        };
+        let beat = crate::status::SUPERVISOR_BEAT.load(Ordering::Relaxed);
+        let (w, n) = g.get_or_insert((
+            kiseki_fw_support::stall::StallWatch::new(
+                beat,
+                kiseki_fw_support::stall::SUPERVISOR_STALL_MS,
+            ),
+            0,
+        ));
+        *n = n.wrapping_add(1);
+        if *n < BEAT_CHECK_TICKS {
+            return false;
+        }
+        *n = 0;
+        w.check(beat, 1000 / 20)
+    })
+}
+
 fn tick() {
     // Liveness of this interrupt for the watchdog feed (`status.rs`).
     crate::status::note_motion_tick();
+    let stalled = supervisor_stalled();
     with_device(|d| {
+        if stalled {
+            d.supervisor_lost();
+        }
         let start = d.hal().clock.now();
         let mut out = ChannelOutbox::new(&TX);
         d.poll(&mut out);

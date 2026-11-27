@@ -17,8 +17,11 @@
 //! feeds it any more, so the chip resets about 0.5 s later: every pin is
 //! then hi-Z until the next init drives heaters, fans, enables and STEP
 //! inactive again (what the board does in that window: hardware test #20).
-//! The same holds for a HardFault that is not a panic and for a hang. The
-//! host learns of it from `kiseki/system/info` (`independent_watchdog`).
+//! A HardFault that is not a panic, and any exception or interrupt without
+//! a handler, go to the handlers below (same safe levels, then halt). A
+//! hang is reset by the IWDG; layer 2 (`status.rs`, `kiseki-fw-support::
+//! stall`) forces the safe levels when the motion tick stops. The host
+//! learns of it from `kiseki/system/info` (`independent_watchdog`).
 //! PROPOSED (docs/decisions.md).
 
 #[panic_handler]
@@ -28,4 +31,37 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     crate::hal::force_status_led_on();
     defmt::error!("panic: {}", defmt::Display2Format(info));
     cortex_m::asm::udf()
+}
+
+// The only `unsafe` in this crate (user decision 2026-11-27): cortex-m-rt
+// requires HardFault and the default handler to be declared `unsafe fn`.
+// They do nothing unsafe themselves: interrupts off, the same register
+// writes as the panic handler (heater, fan, driver enable and STEP pins to
+// their safe levels), then spin. With the IWDG running it resets the chip
+// about 0.5 s later; without it the pins stay safe. Before this a
+// non-panic HardFault spun in cortex-m-rt's default handler with every pin
+// as it was (a heater phase could stay on).
+
+/// HardFault (any fault that is not a panic): outputs safe, then halt.
+#[allow(unsafe_code)]
+#[cortex_m_rt::exception]
+unsafe fn HardFault(_frame: &cortex_m_rt::ExceptionFrame) -> ! {
+    cortex_m::interrupt::disable();
+    crate::hal::force_safe_levels();
+    crate::hal::force_status_led_on();
+    loop {
+        cortex_m::asm::nop();
+    }
+}
+
+/// Any exception or interrupt without a handler: outputs safe, then halt.
+#[allow(unsafe_code)]
+#[cortex_m_rt::exception]
+unsafe fn DefaultHandler(_irqn: i16) -> ! {
+    cortex_m::interrupt::disable();
+    crate::hal::force_safe_levels();
+    crate::hal::force_status_led_on();
+    loop {
+        cortex_m::asm::nop();
+    }
 }
