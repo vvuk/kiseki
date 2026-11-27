@@ -149,7 +149,10 @@ pub struct MachineOptions {
     pub max_age: Duration,
     /// See `max_age`.
     pub max_uncertainty: Duration,
-    /// Hub (link threads) options.
+    /// Hub (link threads) options. Default: normal scheduling; the CLI
+    /// sets [`HubConfig::realtime`] for real devices unless the printer
+    /// config says `realtime-priority #false` or `--no-rt` is given. Always
+    /// off with in-memory (simulated) links.
     pub hub: HubConfig,
     /// Driver settle time after enable (TMC2209: `ENABLE_SETTLE`).
     pub settle: Duration,
@@ -251,6 +254,12 @@ pub struct Status {
     pub devices: Vec<DeviceStatus>,
     /// Background clock samples taken since connect.
     pub clock_samples: u64,
+    /// Faulted: time left until every driver is released
+    /// (`faulted-release-timeout`); `None` when not pending (not Faulted,
+    /// timeout off, or already released).
+    pub release_in: Option<Duration>,
+    /// Faulted and the timeout fired: every driver was released.
+    pub fault_released: bool,
 }
 
 /// A motor's position.
@@ -280,6 +289,40 @@ pub struct Position {
     pub motors: Vec<MotorPosition>,
 }
 
+/// Configure the input of endstop `e` with its effective pull and verify
+/// the device reports it configured (bring-up).
+fn configure_input(
+    dev: &mut Device<HubLink>,
+    dname: &str,
+    e: &kiseki_config::EndstopConfig,
+) -> Result<(), MachineError> {
+    let pull = Some(match e.pull {
+        kiseki_config::Pull::None => kiseki_proto::InputPull::None,
+        kiseki_config::Pull::Up => kiseki_proto::InputPull::Up,
+        kiseki_config::Pull::Down => kiseki_proto::InputPull::Down,
+    });
+    let dev_err = |source| MachineError::Device {
+        device: dname.to_string(),
+        source,
+    };
+    let got = dev.client.configure_input(e.index, pull).map_err(dev_err)?;
+    let levels = dev.client.read_inputs().map_err(dev_err)?;
+    let bit = 1u32.checked_shl(u32::from(e.index)).unwrap_or(0);
+    if got != pull || levels.configured & bit == 0 {
+        return Err(MachineError::MissingResource {
+            device: dname.to_string(),
+            what: format!(
+                "endstop {} (input {}): the device did not take pull {} (reports {got:?}, configured mask {:#x})",
+                e.name,
+                e.index,
+                e.pull.as_str(),
+                levels.configured
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// One endstop as read now ([`Machine::endstops`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndstopStatus {
@@ -289,6 +332,12 @@ pub struct EndstopStatus {
     pub device: String,
     /// Board input name.
     pub input: String,
+    /// Effective MCU pull (config `pull=`, else the board default).
+    pub pull: kiseki_config::Pull,
+    /// `pull` comes from the printer config (not the board default).
+    pub pull_from_config: bool,
+    /// Pull resistor fitted on the board.
+    pub external_pull: kiseki_config::Pull,
     /// The line reads high.
     pub level_high: bool,
     /// That level means triggered (`trigger=` of the config).
@@ -333,6 +382,10 @@ pub(crate) struct Inner {
     pub req_cost: Duration,
     /// Per device: last liveness message sent while Faulted.
     pub last_alive: Vec<Instant>,
+    /// When the machine entered Faulted (cleared when it leaves it).
+    pub faulted_at: Option<Instant>,
+    /// The faulted-release timeout fired for this fault: drivers released.
+    pub fault_released: bool,
 }
 
 /// A device problem found while servicing: which device (if known) and why.
@@ -421,7 +474,15 @@ impl Machine {
             )));
         }
         let kin = Kinematics::from_config(&cfg).map_err(MachineError::Refused)?;
-        let mut hub = Hub::with_config(opts.hub);
+        // Never real-time priority for a simulated world (in-memory links).
+        let simulated = links
+            .iter()
+            .any(|l| matches!(l, MachineLink::Mem(_) | MachineLink::Virtual(_)));
+        let mut hub_cfg = opts.hub;
+        if simulated {
+            hub_cfg.rt_priority = None;
+        }
+        let mut hub = Hub::with_config(hub_cfg);
         let hub_links: Vec<HubLink> = links
             .into_iter()
             .map(|l| match l {
@@ -494,6 +555,31 @@ impl Machine {
             apply_host_timeout(&mut dev, d)?;
             devs.push(dev);
         }
+        for e in cfg.axes.iter().filter_map(|a| a.endstop.as_ref()) {
+            let ecaps = devs[e.device].info.caps;
+            if e.index >= INPUT_LEVEL_BITS {
+                return Err(MachineError::MissingResource {
+                    device: cfg.devices[e.device].name.clone(),
+                    what: format!(
+                        "endstop {} is input {}: endstops must be inputs 0..{} (`kiseki/input/levels` reports {} inputs)",
+                        e.name,
+                        e.index,
+                        INPUT_LEVEL_BITS - 1,
+                        INPUT_LEVEL_BITS
+                    ),
+                });
+            }
+            if e.index >= ecaps.inputs {
+                return Err(MachineError::MissingResource {
+                    device: cfg.devices[e.device].name.clone(),
+                    what: format!(
+                        "endstop {} is input {}, the device has {} inputs",
+                        e.name, e.index, ecaps.inputs
+                    ),
+                });
+            }
+            configure_input(&mut devs[e.device], &cfg.devices[e.device].name, e)?;
+        }
         let mut motors = Vec::new();
         for s in &cfg.steppers {
             let caps = devs[s.motor.device].info.caps;
@@ -515,30 +601,6 @@ impl Machine {
                         caps.queue_depth, caps.groups
                     ),
                 });
-            }
-            if let Some(e) = &s.endstop {
-                let ecaps = devs[e.device].info.caps;
-                if e.index >= INPUT_LEVEL_BITS {
-                    return Err(MachineError::MissingResource {
-                        device: cfg.devices[e.device].name.clone(),
-                        what: format!(
-                            "endstop {} is input {}: endstops must be inputs 0..{} (`kiseki/input/levels` reports {} inputs)",
-                            e.name,
-                            e.index,
-                            INPUT_LEVEL_BITS - 1,
-                            INPUT_LEVEL_BITS
-                        ),
-                    });
-                }
-                if e.index >= ecaps.inputs {
-                    return Err(MachineError::MissingResource {
-                        device: cfg.devices[e.device].name.clone(),
-                        what: format!(
-                            "endstop {} is input {}, the device has {} inputs",
-                            e.name, e.index, ecaps.inputs
-                        ),
-                    });
-                }
             }
             let info = devs[s.motor.device]
                 .client
@@ -619,6 +681,8 @@ impl Machine {
                 abort: abort.clone(),
                 req_cost: Duration::from_millis(2),
                 last_alive: vec![clock.now(); n],
+                faulted_at: None,
+                fault_released: false,
             },
         ));
         let stop = Arc::new(AtomicBool::new(false));
@@ -833,6 +897,8 @@ impl Machine {
                 })
                 .collect(),
             clock_samples: g.clock_samples,
+            release_in: g.release_at().map(|at| at.saturating_duration_since(now)),
+            fault_released: g.fault_released,
         }
     }
 
@@ -930,6 +996,9 @@ impl Machine {
                     axis: a,
                     device: g.cfg.devices[es.device].name.clone(),
                     input: es.name.clone(),
+                    pull: es.pull,
+                    pull_from_config: es.pull_from_config,
+                    external_pull: es.external_pull,
                     level_high: level,
                     triggered,
                 });
@@ -1031,6 +1100,12 @@ impl Machine {
     /// release the motors.
     pub fn abort(&self) {
         self.abort.store(true, Ordering::Relaxed);
+    }
+
+    /// Per relay thread: whether its real-time priority request succeeded
+    /// (empty when none was requested).
+    pub fn rt_status(&self) -> kiseki_host::relay::RtStatus {
+        lock(&self.inner).hub.rt_status()
     }
 
     /// TEST AND DIAGNOSTIC HOOK, not part of the machine API: run `f` with
@@ -1227,8 +1302,11 @@ impl Inner {
     pub(crate) fn service(&mut self, skip_events: &[usize]) -> Result<(), Lost> {
         if matches!(self.state, State::Faulted(_)) {
             self.liveness();
+            self.faulted_release_check();
             return Ok(());
         }
+        self.faulted_at = None;
+        self.fault_released = false;
         if !matches!(
             self.state,
             State::Connected | State::Configured | State::Ready
@@ -1263,6 +1341,37 @@ impl Inner {
             }
         }
         Ok(())
+    }
+
+    /// When the pending faulted release fires (see [`Status::release_at`]).
+    pub(crate) fn release_at(&self) -> Option<Instant> {
+        if !matches!(self.state, State::Faulted(_)) || self.fault_released {
+            return None;
+        }
+        let t = self.cfg.machine.faulted_release?;
+        self.faulted_at.map(|a| a + t)
+    }
+
+    /// Faulted for `faulted-release-timeout`: release every driver on every
+    /// reachable device, once per fault (user decision 2026-11-26: faults
+    /// keep the drivers enabled, so a belted Z does not drop, until then).
+    fn faulted_release_check(&mut self) {
+        let now = self.clock().now();
+        if self.faulted_at.is_none() {
+            self.faulted_at = Some(now);
+        }
+        let Some(at) = self.release_at() else { return };
+        if now < at {
+            return;
+        }
+        self.fault_released = true;
+        let r = self.release_all();
+        eprintln!(
+            "machine: Faulted for {:?}: released every driver{}",
+            self.cfg.machine.faulted_release.unwrap_or_default(),
+            r.err()
+                .map_or(String::new(), |(d, e)| format!(" (device `{d}`: {e})"))
+        );
     }
 
     /// Keep every reachable device's host-loss timer fed without waiting
@@ -1353,6 +1462,8 @@ impl Inner {
             self.homed = [false; 3];
             if !matches!(self.state, State::Faulted(_)) {
                 self.state = State::Faulted(l.reason.clone());
+                self.faulted_at = Some(self.clock().now());
+                self.fault_released = false;
             }
         }
         MachineError::Faulted(l.reason)

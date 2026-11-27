@@ -163,7 +163,7 @@ The trigger tick is the first tick of the run at `level` that lasted
 `from_tick`: the trigger is armed just before the move and watched from then.
 
 `GroupError`: `NoSuchMotor`, `NoSuchInput`, `MotorInOtherGroup`, `NoSlot`,
-`AlreadyTriggered`, `GroupBusy`, `AlreadyJoined`, `AlreadyArmed`, `MotorBusy`, `BadParameter`, `Faulted`.
+`AlreadyTriggered`, `GroupBusy`, `AlreadyJoined`, `AlreadyArmed`, `MotorBusy`, `BadParameter`, `Faulted`, `InputNotConfigured` (input not configured with `kiseki/input/cfg`).
 Also: `EnqueueError::{GroupStopped, GroupNotArmed}`, `StopCause::Disarm`,
 `FaultSource::Group(g)`, `FaultCode::KeepaliveLost`, `Capabilities::{inputs,
 groups}`.
@@ -248,8 +248,9 @@ groups}`.
     forwarded; `relay_log` records every first relayed stop (read instant,
     queued instant, per-target write instant); `link_stats` gives per-link
     priority write counts and the longest priority wait.
-  * `HubConfig::rt_priority` (default off) asks for `SCHED_FIFO` on the
-    hub threads; see below.
+  * `HubConfig::rt_priority` asks for `SCHED_FIFO` on the hub threads
+    (requested by default for real machines since 2026-11-26, never for
+    simulated ones; see below).
 * `trigger::run(&TriggeredMove, &mut [Device], Option<&Hub>)`:
   1. validates: a spanning group needs the hub and a keepalive with
      `0 < interval < timeout`; each move must fit the queue (at most
@@ -429,8 +430,9 @@ groups}`.
   that does not answer the disarm because its link is gone is reported as
   unreachable like a silent one. A sensor that hangs without closing its
   link is caught by the motor devices' keepalive, as before.
-* **Real-time scheduling (blt-nwdg).** `HubConfig::rt_priority:
-  Option<u8>` (default `None`) makes every hub thread ask for `SCHED_FIFO`
+* **Real-time scheduling (blt-nwdg, default changed by ksk-56x5).**
+  `HubConfig::rt_priority: Option<u8>` (`HubConfig::default()`: `None`;
+  `HubConfig::realtime()`: 10, what the CLI uses for real devices) makes every hub thread ask for `SCHED_FIFO`
   at that priority (`thread-priority` crate, MIT). Without `CAP_SYS_NICE`
   or an `rtprio` limit the request fails and the thread runs normally;
   `Hub::rt_status` lists the result per thread. Client threads (the

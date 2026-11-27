@@ -574,7 +574,13 @@ impl Shared {
 /// Per thread name: whether its real-time request succeeded.
 pub type RtStatus = Vec<(String, Result<(), String>)>;
 
-/// Hub options.
+/// `SCHED_FIFO` priority a real machine's relay threads ask for by default
+/// (user decision 2026-11-26, bean ksk-56x5). Low on purpose: above every
+/// normal process, below the kernel's own real-time threads.
+pub const DEFAULT_RT_PRIORITY: u8 = 10;
+
+/// Hub options. `Default` is normal scheduling (tests, simulators, tools);
+/// a real machine uses [`HubConfig::realtime`] unless turned off.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HubConfig {
     /// Ask for `SCHED_FIFO` at this priority (1..=99) for every reader and
@@ -582,6 +588,16 @@ pub struct HubConfig {
     /// (`CAP_SYS_NICE` or an `rtprio` limit) the threads run normally and
     /// [`Hub::rt_status`] says why. `None` (default): normal scheduling.
     pub rt_priority: Option<u8>,
+}
+
+impl HubConfig {
+    /// Ask for `SCHED_FIFO` at [`DEFAULT_RT_PRIORITY`] (falls back
+    /// silently without the privilege; see [`Hub::rt_status`]).
+    pub fn realtime() -> Self {
+        Self {
+            rt_priority: Some(DEFAULT_RT_PRIORITY),
+        }
+    }
 }
 
 /// Reader threads, per-link priority writers and relay table for a set of

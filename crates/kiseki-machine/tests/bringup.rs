@@ -60,14 +60,14 @@ fn missing_device_does_not_answer() {
 fn driver_not_answering_fails_setup() {
     let cfg = config("corexy-4z-ebb36.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
-    // Stepper z2 is main motor 4.
+    // Stepper z-rear-right is main motor 4 (Z2).
     sim.device(0).tmc().lock().unwrap().chips[4].fault = kiseki_sim::TmcFault::NoReply;
     let m = Machine::connect(cfg, links, MachineOptions::default()).unwrap();
     assert_eq!(m.state(), State::Connected);
     match m.configure() {
         Err(e @ MachineError::DriverSetup { .. }) => {
             println!("{e}");
-            assert!(e.to_string().contains("stepper `z2`"));
+            assert!(e.to_string().contains("stepper `z-rear-right`"));
         }
         r => panic!("{r:?}"),
     }

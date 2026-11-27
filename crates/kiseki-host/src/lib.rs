@@ -579,7 +579,23 @@ where
         })
     }
 
-    /// Levels of every digital input now (protocol 10).
+    /// Configure digital input `input` with MCU pull `pull` (`Some`), or
+    /// release it (`None`). Returns the setting in force.
+    pub fn configure_input(
+        &mut self,
+        input: u8,
+        pull: Option<InputPull>,
+    ) -> Result<Option<InputPull>, HostError> {
+        self.request::<InputConfigEp>(&InputConfig { input, pull })?
+            .map_err(|e| {
+                HostError::Invalid(format!(
+                    "input {input}: configuration {pull:?} rejected ({e:?})"
+                ))
+            })
+    }
+
+    /// Levels of every digital input now (protocol 10). Unconfigured
+    /// inputs read 0; `configured` says which are configured.
     pub fn read_inputs(&mut self) -> Result<InputLevels, HostError> {
         self.request::<InputReadEp>(&())
     }

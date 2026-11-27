@@ -130,8 +130,16 @@ then fails loudly when it blocks ("not a participant").
   errors (how the supervisor reacts to a failed link: OPEN with the fault
   policy). Details and the worst-case numbers:
   [triggered-stops.md](triggered-stops.md), "Relay over real links".
-- Optional `SCHED_FIFO` for the hub threads (`HubConfig::rt_priority`, off
-  by default, degrades to normal scheduling without the privilege).
+- `SCHED_FIFO` for the hub threads (`HubConfig::rt_priority`). Requested by
+  default for a real machine (user decision 2026-11-26, bean ksk-56x5): the
+  CLI sets `HubConfig::realtime()` (priority 10) unless the printer config
+  says `machine { realtime-priority #false }` or `--no-rt` is given. Without
+  the privilege it falls back to normal scheduling: one log line and
+  `Machine::rt_status`/`Hub::rt_status`. Never for a simulated world: the
+  library default (`HubConfig::default()`, `MachineOptions::default()`) is
+  off, `Machine::connect` turns it off for in-memory links, the hub ignores
+  it on a virtual clock, and the CLI does not ask for it with `--sim`.
+  Granting the privilege: [development.md](development.md).
 - The daemon is expected to put every device behind a hub (one reader per
   link is also what device supervision needs).
 
@@ -225,6 +233,15 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   culprit's reply is not awaited), loses homing, and enters
   `Faulted(reason)`. Drivers keep their enable state (a halt keeps Z
   holding).
+* **Release after sitting Faulted** (user decision 2026-11-26, bean
+  ksk-5w78): printer config `machine { faulted-release-timeout 600 }`
+  (seconds, 1 to 86400, or `"off"`; default 600 s = 10 minutes). Once the
+  machine has been Faulted that long, the service releases every driver on
+  every reachable device (once per fault, one log line). `recover` before
+  that cancels it (the timer starts again at the next fault).
+  `Status::release_in` is the time left until the release, `fault_released`
+  says it happened; the CLI `status` prints both. Timing uses the
+  `kiseki-time` clock (virtual-time ready).
 * While faulted every motion command fails with `Faulted`. The host is
   still alive, so it keeps every device whose link works hearing from it
   (liveness-only service: a fire-and-forget clock request every 250 ms,
@@ -393,7 +410,10 @@ still pressed -> error before any approach; fast approach (at most the
 axis travel + 2 x retract; already triggered at arm: back off once more),
 retract to `position -/+ retract` (absolute, limit-checked), slow approach
 (at most 2 x retract), retract again (absolute, limit-checked: overshoot
-does not stay). Only the approaches and the back-off before the axis is
+does not stay). With `second-approach #false` (bean ksk-wvv1) the retract
+and slow approach are left out: the fast approach's trigger tick is the
+reference, then the final retract; the plan is still validated whole
+before any motion. Only the approaches and the back-off before the axis is
 known move outside the soft limits. **Before the first homing on real
 hardware verify the endstop polarity with `endstops` (switch open and
 pressed) and the direction with a short move**: a wrong direction or a

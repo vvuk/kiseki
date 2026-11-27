@@ -5,9 +5,10 @@
 //! Printer configuration loader (`docs/config.md`).
 //!
 //! A printer config is a KDL v2 file with a closed vocabulary (format 1):
-//! `device` (a board instance and its link), `stepper` (a motor, its
-//! mechanics, driver settings and endstop), `kinematics`, `axis` (limits
-//! and homing). Files are layered with `include` and the same whole-node
+//! `machine` (machine-level settings), `device` (a board instance and its
+//! link), `stepper` (a freely named motor, its mechanics and driver
+//! settings), `kinematics` (limits and which steppers drive which role),
+//! `axis` (limits, the endstop input with its pull, and homing). Files are layered with `include` and the same whole-node
 //! replace / explicit `remove` rules as board files (shared code in
 //! `kiseki-kdl`). [`PrinterConfig::load`] parses, resolves includes, loads
 //! the board files the devices name, checks every reference against them
@@ -26,6 +27,7 @@ mod parse;
 pub use kiseki_board::model::Bootloader;
 pub use kiseki_kdl::{Diagnostic, Error, Origin};
 
+pub use kiseki_board::model::Pull;
 use kiseki_board::model::{DriverKind, LinkKind as BoardLinkKind, ResourceKind};
 use kiseki_board::{Board, DeviceChoices};
 use kiseki_kdl::Ctx;
@@ -65,10 +67,19 @@ pub(crate) struct RawDevice {
     pub host_loss_timeout: Option<HostLossTimeout>,
 }
 
+/// `machine { ... }`: machine-level settings.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RawMachine {
+    /// `Some(None)` = "off".
+    pub faulted_release: Option<Option<std::time::Duration>>,
+    pub realtime: Option<bool>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct RawEndstop {
     pub input: Ref,
     pub active_high: bool,
+    pub pull: Option<Pull>,
     pub min_duration_us: f64,
 }
 
@@ -85,7 +96,6 @@ pub(crate) struct RawStepper {
     pub max_current: Option<f64>,
     pub chopper: Chopper,
     pub interpolate: bool,
-    pub endstop: Option<RawEndstop>,
     pub origin: Origin,
 }
 
@@ -94,6 +104,15 @@ pub(crate) struct RawKinematics {
     pub kind: KinematicsKind,
     pub max_velocity: Option<f64>,
     pub max_accel: Option<f64>,
+    pub roles: Vec<RawRole>,
+    pub origin: Origin,
+}
+
+/// `x "stepper" ...` in `kinematics`.
+#[derive(Clone, Debug)]
+pub(crate) struct RawRole {
+    pub role: String,
+    pub steppers: Vec<(String, Origin)>,
     pub origin: Origin,
 }
 
@@ -103,6 +122,7 @@ pub(crate) struct RawHoming {
     pub position: Option<f64>,
     pub speed: Option<f64>,
     pub second_speed: Option<f64>,
+    pub second_approach: Option<bool>,
     pub retract: Option<f64>,
     pub accel: Option<f64>,
     pub xy: Option<(f64, f64)>,
@@ -116,6 +136,7 @@ pub(crate) struct RawAxis {
     pub max: Option<f64>,
     pub max_velocity: Option<f64>,
     pub max_accel: Option<f64>,
+    pub endstop: Option<RawEndstop>,
     pub homing: Option<RawHoming>,
     pub origin: Origin,
 }
@@ -127,8 +148,75 @@ pub(crate) struct RawAxis {
 pub enum KinematicsKind {
     /// One motor (or several in parallel) per axis.
     Cartesian,
-    /// CoreXY: motor A moves `x + y`, motor B `x - y` (steppers `x` and `y`).
+    /// CoreXY: role `a` moves `x + y`, role `b` moves `x - y` ([`Role`]).
     CoreXy,
+}
+
+/// What a stepper drives, as mapped in the `kinematics` node.
+///
+/// Cartesian: `x`, `y`, `z` move their axis. CoreXY: `a` and `b` are the
+/// two belt motors, `z` the Z motors. Sign convention (PROPOSED): with
+/// motor travel in mm of belt, `a = x + y` and `b = x - y`. So a move of
+/// the head toward +X turns A and B both forward by the same amount; a
+/// move toward +Y turns A forward and B backward; a pure A move takes the
+/// head diagonally toward +X+Y, a pure B move toward +X-Y. "Forward" is
+/// the motor's positive direction after `invert-direction`. A machine that
+/// does the mirror image swaps the two names, or inverts one motor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Role {
+    /// Cartesian X.
+    X,
+    /// Cartesian Y.
+    Y,
+    /// Z (both kinematics).
+    Z,
+    /// CoreXY belt motor A (`x + y`).
+    A,
+    /// CoreXY belt motor B (`x - y`).
+    B,
+}
+
+impl Role {
+    /// Lowercase name as written in `kinematics`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::X => "x",
+            Role::Y => "y",
+            Role::Z => "z",
+            Role::A => "a",
+            Role::B => "b",
+        }
+    }
+
+    /// The roles a kinematics has, all required.
+    pub fn of(kind: KinematicsKind) -> &'static [Role] {
+        match kind {
+            KinematicsKind::Cartesian => &[Role::X, Role::Y, Role::Z],
+            KinematicsKind::CoreXy => &[Role::A, Role::B, Role::Z],
+        }
+    }
+
+    /// Motor travel (mm) per mm of toolhead X, Y, Z.
+    pub fn row(self) -> [f64; 3] {
+        match self {
+            Role::X => [1.0, 0.0, 0.0],
+            Role::Y => [0.0, 1.0, 0.0],
+            Role::Z => [0.0, 0.0, 1.0],
+            Role::A => [1.0, 1.0, 0.0],
+            Role::B => [1.0, -1.0, 0.0],
+        }
+    }
+
+    /// Whether this role's motors move when `axis` moves.
+    pub fn moves(self, axis: Axis) -> bool {
+        self.row()[axis.index()] != 0.0
+    }
+}
+
+impl std::fmt::Display for Role {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// Toolhead axis.
@@ -330,15 +418,21 @@ pub struct DriverConfig {
     pub max_current: Option<f64>,
 }
 
-/// An endstop input.
+/// An endstop (trigger input) of an axis.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndstopConfig {
     /// Device index.
     pub device: usize,
-    /// Board input name.
+    /// The reference as written after `<device>:` (`X-STOP`, `Probe.1`, `@PC14`).
     pub name: String,
-    /// Firmware input index.
+    /// Firmware input index (the device's input table).
     pub index: u8,
+    /// MCU pull set at bring-up: the config's `pull=`, else the board default.
+    pub pull: Pull,
+    /// `true` when `pull` comes from the printer config, not the board file.
+    pub pull_from_config: bool,
+    /// Pull resistor fitted on the board (information).
+    pub external_pull: Pull,
     /// Triggered when the line is high (`trigger="high"`).
     pub active_high: bool,
     /// The level must hold this long to count (debounce), µs.
@@ -348,11 +442,10 @@ pub struct EndstopConfig {
 /// A stepper motor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepperConfig {
-    /// Name (`"x"`, `"z1"`).
+    /// Name (any; `"belt-a"`, `"z-left"`).
     pub name: String,
-    /// The axis whose name it carries (`x`, `y`, `z` plus digits). For
-    /// CoreXY, `x*` steppers are motor A (`x + y`), `y*` motor B (`x - y`).
-    pub axis: Axis,
+    /// What it drives (mapped in `kinematics`).
+    pub role: Role,
     /// Motor port.
     pub motor: MotorRef,
     /// mm per motor rotation.
@@ -365,8 +458,6 @@ pub struct StepperConfig {
     pub invert: bool,
     /// Driver settings, for a driver with a register bus.
     pub driver: Option<DriverConfig>,
-    /// The endstop this stepper's axis homes against.
-    pub endstop: Option<EndstopConfig>,
     /// Where it is defined.
     pub origin: Origin,
 }
@@ -387,8 +478,10 @@ pub struct HomingConfig {
     pub position: f64,
     /// First approach speed, mm/s.
     pub speed: f64,
-    /// Second approach speed, mm/s (default speed / 5).
-    pub second_speed: f64,
+    /// Second (slow) approach speed, mm/s (default speed / 5); `None`
+    /// with `second-approach #false`: a single approach, whose trigger
+    /// tick is the reference.
+    pub second_speed: Option<f64>,
     /// Back-off between approaches and after homing, mm (default 5).
     pub retract: f64,
     /// Acceleration for homing moves, mm/s^2 (default: the axis limit).
@@ -410,6 +503,11 @@ pub struct AxisConfig {
     pub max_velocity: f64,
     /// Acceleration limit along this axis, mm/s^2.
     pub max_accel: f64,
+    /// The trigger input this axis homes against. One per axis (several Z
+    /// motors share it and stop together). Extension points, not built:
+    /// per-motor Z endstops (one input per Z stepper, for gantry levelling
+    /// at homing) and per-stepper DIAG inputs for sensorless homing.
+    pub endstop: Option<EndstopConfig>,
     /// Homing.
     pub homing: Option<HomingConfig>,
 }
@@ -425,9 +523,34 @@ pub struct KinematicsConfig {
     pub max_accel: f64,
 }
 
+/// Default `faulted-release-timeout`: 10 minutes (user decision 2026-11-26).
+pub const FAULTED_RELEASE_DEFAULT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Machine-level settings (`machine { ... }`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MachineConfig {
+    /// Release every driver once the machine has been Faulted this long
+    /// (`faulted-release-timeout`, default 600 s); `None` = "off".
+    pub faulted_release: Option<std::time::Duration>,
+    /// Hub (relay) threads ask for real-time priority
+    /// (`realtime-priority`, default `#true`; never for simulated worlds).
+    pub realtime_priority: bool,
+}
+
+impl Default for MachineConfig {
+    fn default() -> Self {
+        Self {
+            faulted_release: Some(FAULTED_RELEASE_DEFAULT),
+            realtime_priority: true,
+        }
+    }
+}
+
 /// A loaded, validated printer config.
 #[derive(Clone, Debug)]
 pub struct PrinterConfig {
+    /// Machine-level settings.
+    pub machine: MachineConfig,
     /// The file named on load.
     pub file: PathBuf,
     /// Devices.
@@ -483,6 +606,18 @@ impl PrinterConfig {
             self.kinematics.max_velocity,
             self.kinematics.max_accel
         );
+        let _ = writeln!(
+            s,
+            "  machine: release drivers after {} Faulted, real-time relay priority {}",
+            self.machine
+                .faulted_release
+                .map_or("never".to_string(), |d| format!("{} s", d.as_secs_f64())),
+            if self.machine.realtime_priority {
+                "requested"
+            } else {
+                "off"
+            }
+        );
         for d in &self.devices {
             let _ = writeln!(
                 s,
@@ -498,8 +633,9 @@ impl PrinterConfig {
         for st in &self.steppers {
             let _ = writeln!(
                 s,
-                "  stepper {}: {}:{} (motor {}), {:.3} usteps/mm{}{}{}",
+                "  stepper {} ({}): {}:{} (motor {}), {:.3} usteps/mm{}{}",
                 st.name,
+                st.role,
                 self.devices[st.motor.device].name,
                 st.motor.name,
                 st.motor.index,
@@ -508,27 +644,40 @@ impl PrinterConfig {
                 st.driver
                     .as_ref()
                     .map_or(String::new(), |d| format!(", TMC2209 {} A", d.run_current)),
-                st.endstop.as_ref().map_or(String::new(), |e| format!(
-                    ", endstop {}:{} (input {}) trigger {}",
-                    self.devices[e.device].name,
-                    e.name,
-                    e.index,
-                    if e.active_high { "high" } else { "low" }
-                )),
             );
         }
         for a in &self.axes {
             let _ = writeln!(
                 s,
-                "  axis {}: {}..{} mm, max {} mm/s, {} mm/s^2{}",
+                "  axis {}: {}..{} mm, max {} mm/s, {} mm/s^2{}{}",
                 a.axis,
                 a.min,
                 a.max,
                 a.max_velocity,
                 a.max_accel,
+                a.endstop.as_ref().map_or(String::new(), |e| format!(
+                    ", endstop {}:{} (input {}) trigger {} pull {}{}",
+                    self.devices[e.device].name,
+                    e.name,
+                    e.index,
+                    if e.active_high { "high" } else { "low" },
+                    e.pull.as_str(),
+                    if e.pull_from_config {
+                        ""
+                    } else {
+                        " (board default)"
+                    }
+                )),
                 a.homing.as_ref().map_or(String::new(), |h| format!(
-                    ", homes {:?} at {} ({} then {} mm/s, retract {} mm)",
-                    h.direction, h.position, h.speed, h.second_speed, h.retract
+                    ", homes {:?} at {} ({} mm/s{}, retract {} mm)",
+                    h.direction,
+                    h.position,
+                    h.speed,
+                    h.second_speed
+                        .map_or(", single approach".to_string(), |s| format!(
+                            " then {s} mm/s"
+                        )),
+                    h.retract
                 ))
             );
         }
@@ -641,14 +790,6 @@ fn find_board(id: &str, config_dir: &Path, opts: &LoadOptions) -> Result<PathBuf
         .ok_or(dirs)
 }
 
-/// Stepper name -> axis: `x`, `y`, `z`, optionally followed by digits.
-fn stepper_axis(name: &str) -> Option<Axis> {
-    let mut c = name.chars();
-    let a = Axis::parse(&c.next()?.to_string())?;
-    let rest = c.as_str();
-    (rest.is_empty() || rest.chars().all(|c| c.is_ascii_digit())).then_some(a)
-}
-
 fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
     let mut e = Errs(Vec::new());
     let mut warnings = Vec::new();
@@ -663,8 +804,17 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_steppers = Vec::new();
     let mut raw_axes = Vec::new();
     let mut raw_kin = None;
+    let mut machine = MachineConfig::default();
     for it in items {
         match it.top {
+            Top::Machine(m) => {
+                if let Some(f) = m.faulted_release {
+                    machine.faulted_release = f;
+                }
+                if let Some(r) = m.realtime {
+                    machine.realtime_priority = r;
+                }
+            }
             Top::Device(d) => raw_devices.push((d, it.origin)),
             Top::Stepper(s) => raw_steppers.push(s),
             Top::Kinematics(k) => raw_kin = Some(k),
@@ -890,6 +1040,10 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let kin_origin = raw_kin
         .as_ref()
         .map_or(file_origin.clone(), |k| k.origin.clone());
+    let raw_roles = raw_kin
+        .as_ref()
+        .map(|k| k.roles.clone())
+        .unwrap_or_default();
     let kin = match raw_kin {
         Some(k) => Some(KinematicsConfig {
             kind: k.kind,
@@ -925,21 +1079,87 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             used_pins.push((dev, pin.to_string(), user));
         }
     };
-    for s in raw_steppers {
-        let Some(axis) = stepper_axis(&s.name) else {
-            let help = if s.name.starts_with('e') {
-                "extruders are not supported yet (printer config format-version 1)".to_string()
-            } else {
-                "motion steppers are named after their axis: x, y, z, with digits for further \
-                 motors on the same axis (z1, z2, ...); for CoreXY `x` is motor A (x+y) and `y` \
-                 motor B (x-y)"
-                    .to_string()
+    // Role mapping: kinematics `x "a" "b"` -> stepper name -> role.
+    let mut role_of: BTreeMap<String, Role> = BTreeMap::new();
+    let stepper_names: Vec<String> = raw_steppers.iter().map(|s| s.name.clone()).collect();
+    if let Some(k) = &kin {
+        let allowed = Role::of(k.kind);
+        for r in &raw_roles {
+            let Some(role) = allowed.iter().copied().find(|x| x.name() == r.role) else {
+                let names: Vec<&str> = allowed.iter().map(|x| x.name()).collect();
+                e.at(
+                    &r.origin,
+                    format!("{:?} kinematics has no role `{}`", k.kind, r.role),
+                    Some(format!(
+                        "its roles are {}{}",
+                        names.join(", "),
+                        if k.kind == KinematicsKind::CoreXy {
+                            " (a: belt motor moving x + y, b: x - y)"
+                        } else {
+                            ""
+                        }
+                    )),
+                );
+                continue;
             };
-            e.at(
-                &s.origin,
-                format!("stepper `{}`: not an axis stepper name", s.name),
-                Some(help),
-            );
+            for (n, o) in &r.steppers {
+                if !stepper_names.contains(n) {
+                    e.at(
+                        o,
+                        format!("kinematics role `{}`: no stepper named `{n}`", r.role),
+                        Some(format!(
+                            "{}steppers: {}",
+                            kiseki_kdl::did_you_mean(n, stepper_names.iter().map(String::as_str)),
+                            stepper_names.join(", ")
+                        )),
+                    );
+                } else if let Some(prev) = role_of.get(n) {
+                    e.at(
+                        o,
+                        format!(
+                            "stepper `{n}` is mapped twice (to `{prev}` and to `{}`)",
+                            r.role
+                        ),
+                        Some("each stepper drives one role".into()),
+                    );
+                } else {
+                    role_of.insert(n.clone(), role);
+                }
+            }
+        }
+        for role in allowed {
+            if !raw_roles.iter().any(|r| r.role == role.name()) {
+                e.at(
+                    &kin_origin,
+                    format!("{:?} kinematics needs role `{role}`", k.kind),
+                    Some(format!(
+                        "list its steppers in `kinematics`, e.g. `{role} \"{}\"`",
+                        stepper_names
+                            .iter()
+                            .find(|n| !role_of.contains_key(*n))
+                            .map_or("<stepper>", String::as_str)
+                    )),
+                );
+            }
+        }
+    }
+    for s in raw_steppers {
+        let Some(&role) = role_of.get(&s.name) else {
+            if kin.is_some() {
+                let roles: Vec<&str> = kin
+                    .map(|k| Role::of(k.kind).iter().map(|r| r.name()).collect())
+                    .unwrap_or_default();
+                e.at(
+                    &s.origin,
+                    format!("stepper `{}` drives no role", s.name),
+                    Some(format!(
+                        "name it in `kinematics` under one of {}, e.g. `{} \"{}\"`",
+                        roles.join(", "),
+                        roles.first().copied().unwrap_or("x"),
+                        s.name
+                    )),
+                );
+            }
             continue;
         };
         let Some(mref) = &s.motor else { continue };
@@ -1045,101 +1265,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 }
             }
         }
-        // Endstop.
-        let mut endstop = None;
-        if let Some(es) = &s.endstop {
-            if s.name.len() > 1 {
-                e.at(
-                    &es.input.origin,
-                    format!("stepper `{}`: put the endstop on stepper `{}`", s.name, axis.name()),
-                    Some("an axis homes against one endstop, given on the stepper named after the axis".into()),
-                );
-            }
-            if let Some(ei) = find_dev(&mut e, &es.input) {
-                let b = &devices[ei].board;
-                match b.lookup(&es.input.resource) {
-                    Ok(kiseki_board::Target::Resource(r))
-                        if matches!(r.kind, ResourceKind::Input(_)) =>
-                    {
-                        let index = b.input_index(&r.name).unwrap_or(0);
-                        if let Some(pin) = r.kind.pin() {
-                            claim(
-                                &mut e,
-                                &es.input.origin,
-                                ei,
-                                pin.as_str(),
-                                format!("endstop {}", r.name),
-                            );
-                            // A driver DIAG output joined to this input by a jumper.
-                            for (sr, st) in b.steppers() {
-                                if let Some(dg) = st.driver.as_ref().and_then(|d| d.diag.as_ref())
-                                    && dg.pin == *pin
-                                {
-                                    let j = dg.jumper.clone().unwrap_or_default();
-                                    match devices[ei].choices.jumpers.get(&j) {
-                                        Some(true) => e.at(
-                                            &es.input.origin,
-                                            format!("endstop `{}` shares {pin} with the DIAG output of stepper {} through jumper {j}, which is fitted", r.name, sr.name),
-                                            Some(format!("remove the jumper and set `jumper \"{j}\" off` in device `{}`", devices[ei].name)),
-                                        ),
-                                        Some(false) => {}
-                                        None => warnings.push(es.input.origin.diag(
-                                            format!("endstop `{}` shares {pin} with the DIAG output of stepper {} when jumper {j} is fitted", r.name, sr.name),
-                                            Some(format!("state the jumper position: `jumper \"{j}\" off` in device `{}`", devices[ei].name)),
-                                        )),
-                                    }
-                                }
-                            }
-                        }
-                        endstop = Some(EndstopConfig {
-                            device: ei,
-                            name: r.name.clone(),
-                            index,
-                            active_high: es.active_high,
-                            min_duration_us: es.min_duration_us,
-                        });
-                    }
-                    Ok(t) => {
-                        let what = match t {
-                            kiseki_board::Target::Resource(r) => {
-                                format!("a {}", r.kind.node_type())
-                            }
-                            kiseki_board::Target::HeaderPin { .. } => "a header pin".into(),
-                            kiseki_board::Target::StepperPin { .. } => "a stepper signal".into(),
-                            kiseki_board::Target::RawPin(_) => "a raw MCU pin".into(),
-                        };
-                        let inputs: Vec<&str> = b.inputs().map(|(r, _)| r.name.as_str()).collect();
-                        e.at(
-                            &es.input.origin,
-                            format!("endstop `{}:{}` is {what}; trigger inputs must be board `input` resources", es.input.device, es.input.resource),
-                            Some(format!(
-                                "the firmware numbers only `input` nodes as trigger inputs (header and raw pins: not yet); inputs on this board: {}",
-                                inputs.join(", ")
-                            )),
-                        );
-                    }
-                    Err(msg) => {
-                        let inputs: Vec<&str> = b.inputs().map(|(r, _)| r.name.as_str()).collect();
-                        e.at(
-                            &es.input.origin,
-                            format!("endstop `{}:{}`: {msg}", es.input.device, es.input.resource),
-                            Some(format!(
-                                "{}inputs on board `{}`: {}",
-                                kiseki_kdl::did_you_mean(
-                                    &es.input.resource,
-                                    inputs.iter().copied()
-                                ),
-                                b.id,
-                                inputs.join(", ")
-                            )),
-                        );
-                    }
-                }
-            }
-        }
         steppers.push(StepperConfig {
             name: s.name.clone(),
-            axis,
+            role,
             motor: MotorRef {
                 device: di,
                 name: res.name.clone(),
@@ -1150,7 +1278,6 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             microsteps: s.microsteps,
             invert: s.invert,
             driver,
-            endstop,
             origin: s.origin.clone(),
         });
     }
@@ -1198,6 +1325,100 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         });
         let max_velocity = a.max_velocity.unwrap_or(k.max_velocity);
         let max_accel = a.max_accel.unwrap_or(k.max_accel);
+        let mut endstop = None;
+        if let Some(es) = &a.endstop
+            && let Some(ei) = find_dev(&mut e, &es.input)
+        {
+            let dev = &devices[ei];
+            let b = &dev.board;
+            let resolved = b.resolve(&dev.choices);
+            let slot = resolved
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|d| d.input_slot(&es.input.resource));
+            match slot {
+                Ok((index, slot)) => {
+                    let pin = slot.pin.clone();
+                    claim(
+                        &mut e,
+                        &es.input.origin,
+                        ei,
+                        pin.as_str(),
+                        format!("the endstop of axis {ax}"),
+                    );
+                    // A driver DIAG output joined to this input by a jumper.
+                    for (sr, st) in b.steppers() {
+                        if let Some(dg) = st.driver.as_ref().and_then(|d| d.diag.as_ref())
+                            && dg.pin == pin
+                        {
+                            let j = dg.jumper.clone().unwrap_or_default();
+                            match dev.choices.jumpers.get(&j) {
+                                Some(true) => e.at(
+                                    &es.input.origin,
+                                    format!("endstop `{}` shares {} with the DIAG output of stepper {} through jumper {j}, which is fitted", es.input.resource, pin.as_str(), sr.name),
+                                    Some(format!("remove the jumper and set `jumper \"{j}\" off` in device `{}`", dev.name)),
+                                ),
+                                Some(false) => {}
+                                None => warnings.push(es.input.origin.diag(
+                                    format!("endstop `{}` shares {} with the DIAG output of stepper {} when jumper {j} is fitted", es.input.resource, pin.as_str(), sr.name),
+                                    Some(format!("state the jumper position: `jumper \"{j}\" off` in device `{}`", dev.name)),
+                                )),
+                            }
+                        }
+                    }
+                    let pull = es.pull.unwrap_or(slot.pull);
+                    if pull.fights(slot.external_pull) {
+                        e.at(
+                            &es.input.origin,
+                            format!(
+                                "endstop `{}`: MCU pull `{}` works against the board's external pull `{}`",
+                                es.input.resource,
+                                pull.as_str(),
+                                slot.external_pull.as_str()
+                            ),
+                            Some(format!("use `pull=\"none\"` or `pull=\"{}\"`", slot.external_pull.as_str())),
+                        );
+                    }
+                    if pull == Pull::None && slot.external_pull == Pull::None {
+                        warnings.push(es.input.origin.diag(
+                            format!(
+                                "endstop `{}` has no pull resistor (none on the board, `pull=\"none\"`): an open switch floats",
+                                es.input.resource
+                            ),
+                            Some("fine for a sensor that drives the line both ways; for a switch or an open-collector (NPN) probe set `pull=\"up\"`".into()),
+                        ));
+                    }
+                    endstop = Some(EndstopConfig {
+                        device: ei,
+                        name: es.input.resource.clone(),
+                        index,
+                        pull,
+                        pull_from_config: es.pull.is_some(),
+                        external_pull: slot.external_pull,
+                        active_high: es.active_high,
+                        min_duration_us: es.min_duration_us,
+                    });
+                }
+                Err(msg) => {
+                    let names: Vec<String> = resolved
+                        .map(|d| d.input_table().into_iter().map(|s| s.name).collect())
+                        .unwrap_or_default();
+                    e.at(
+                        &es.input.origin,
+                        format!("endstop `{}:{}`: {msg}", es.input.device, es.input.resource),
+                        Some(format!(
+                            "{}usable inputs on board `{}`: {}",
+                            kiseki_kdl::did_you_mean(
+                                &es.input.resource,
+                                names.iter().map(String::as_str)
+                            ),
+                            b.id,
+                            names.join(", ")
+                        )),
+                    );
+                }
+            }
+        }
         let homing = a.homing.as_ref().and_then(|h| {
             let direction = h.direction?;
             let speed = h.speed?;
@@ -1206,9 +1427,22 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             if !(min..=max).contains(&position) {
                 e.at(&h.origin, format!("axis {ax}: homing position {position} is outside {min}..{max}"), None);
             }
-            let second_speed = h.second_speed.unwrap_or(speed / 5.0);
-            if second_speed > speed {
-                e.at(&h.origin, format!("axis {ax}: second-speed {second_speed} is above speed {speed}"), None);
+            let second_speed = match (h.second_approach, h.second_speed) {
+                (Some(false), Some(_)) => {
+                    e.at(
+                        &h.origin,
+                        format!("axis {ax}: `second-speed` with `second-approach #false`"),
+                        Some("remove `second-speed`, or the `second-approach` line".into()),
+                    );
+                    None
+                }
+                (Some(false), None) => None,
+                (_, s) => Some(s.unwrap_or(speed / 5.0)),
+            };
+            if let Some(s) = second_speed
+                && s > speed
+            {
+                e.at(&h.origin, format!("axis {ax}: second-speed {s} is above speed {speed}"), None);
             }
             if speed > max_velocity {
                 e.at(&h.origin, format!("axis {ax}: homing speed {speed} is above the axis limit {max_velocity} mm/s"), None);
@@ -1236,6 +1470,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             max,
             max_velocity,
             max_accel,
+            endstop,
             homing,
         });
     }
@@ -1257,7 +1492,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     }
     for ax in Axis::ALL {
-        let has_stepper = steppers.iter().any(|s| s.axis == ax);
+        let has_stepper = steppers.iter().any(|s| s.role.moves(ax));
         match &axes[ax.index()] {
             None if has_stepper || e.0.is_empty() => e.at(
                 &file_origin,
@@ -1268,53 +1503,23 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 )),
             ),
             Some(a) => {
-                if !has_stepper {
+                if a.homing.is_some() && a.endstop.is_none() {
                     e.at(
                         &file_origin,
-                        format!("axis {ax} has no stepper (name one `{}`)", ax.name()),
-                        None,
-                    );
-                }
-                let primary = steppers.iter().find(|s| s.name == ax.name());
-                if a.homing.is_some()
-                    && primary.and_then(|s| s.endstop.as_ref()).is_none()
-                    && has_stepper
-                {
-                    e.at(
-                        &file_origin,
-                        format!(
-                            "axis {ax} has `homing` but stepper `{}` has no `endstop`",
-                            ax.name()
-                        ),
+                        format!("axis {ax} has `homing` but no `endstop`"),
                         Some(format!(
-                            "add `endstop \"<device>:<input>\" trigger=\"low\"` to stepper `{}`",
+                            "add `endstop \"<device>:<input>\" trigger=\"low\"` to `axis \"{}\"`",
                             ax.name()
                         )),
                     );
                 }
-                if let Some(s) = primary
-                    && s.endstop.is_some()
-                    && a.homing.is_none()
-                {
-                    warnings.push(s.origin.diag(
-                        format!(
-                            "stepper `{}` has an endstop but axis {ax} has no `homing`",
-                            s.name
-                        ),
-                        None,
-                    ));
+                if a.endstop.is_some() && a.homing.is_none() {
+                    warnings.push(
+                        file_origin.diag(format!("axis {ax} has an endstop but no `homing`"), None),
+                    );
                 }
             }
             None => {}
-        }
-    }
-    if let Some(k) = kin
-        && k.kind == KinematicsKind::CoreXy
-    {
-        for n in ["x", "y"] {
-            if !steppers.iter().any(|s| s.name == n) {
-                e.at(&kin_origin, format!("CoreXY needs stepper `{n}`"), None);
-            }
         }
     }
     if !e.0.is_empty() {
@@ -1326,6 +1531,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         ]));
     };
     Ok(PrinterConfig {
+        machine,
         file: path.to_path_buf(),
         devices,
         steppers,

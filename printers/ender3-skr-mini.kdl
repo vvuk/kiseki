@@ -26,6 +26,10 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 kinematics "cartesian" {
     max-velocity 200        // mm/s
     max-accel 2000          // mm/s^2
+    // Which steppers drive which axis (stepper names are free).
+    x "x"
+    y "y"
+    z "z"
 }
 
 stepper "x" motor="main:X" {
@@ -34,7 +38,6 @@ stepper "x" motor="main:X" {
     run-current 0.58        // VERIFY: A RMS, below the motor's rating
     max-current 0.8         // VERIFY: the motor's rated current
     invert-direction #false // VERIFY: + moves the head right
-    endstop "main:X-STOP" trigger="high"   // VERIFY polarity with `endstops`
 }
 stepper "y" motor="main:Y" {
     rotation-distance 40
@@ -42,7 +45,6 @@ stepper "y" motor="main:Y" {
     run-current 0.58        // VERIFY
     max-current 0.8         // VERIFY
     invert-direction #false // VERIFY: + moves the bed so the nozzle goes back
-    endstop "main:Y-STOP" trigger="high"   // VERIFY polarity with `endstops`
 }
 stepper "z" motor="main:Z" {
     rotation-distance 8     // T8 lead screw
@@ -50,12 +52,13 @@ stepper "z" motor="main:Z" {
     run-current 0.58        // VERIFY
     max-current 0.8         // VERIFY
     invert-direction #true  // VERIFY: + moves the nozzle up
-    endstop "main:Z-STOP" trigger="high"   // VERIFY polarity with `endstops`
 }
 
 axis "x" {
     position-min 0
     position-max 235
+    // The board's endstop inputs have 10K pull-ups: no MCU pull needed.
+    endstop "main:X-STOP" trigger="high"   // VERIFY polarity with `endstops`
     homing {
         direction "min"
         speed 50
@@ -66,6 +69,8 @@ axis "x" {
 axis "y" {
     position-min 0
     position-max 235
+    // The board's endstop inputs have 10K pull-ups: no MCU pull needed.
+    endstop "main:Y-STOP" trigger="high"   // VERIFY polarity with `endstops`
     homing {
         direction "min"
         speed 50
@@ -76,6 +81,8 @@ axis "y" {
 axis "z" {
     position-min 0
     position-max 250
+    // The board's endstop inputs have 10K pull-ups: no MCU pull needed.
+    endstop "main:Z-STOP" trigger="high"   // VERIFY polarity with `endstops`
     max-velocity 5
     max-accel 100
     homing {

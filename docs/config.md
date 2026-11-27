@@ -12,7 +12,7 @@ configuring through the API, macros, heaters/fans/extruders. Board definition fi
 Examples: `printers/ender3-skr-mini.kdl` (cartesian, SKR Mini E3 V3.0 on
 USB), `printers/corexy-4z-ebb36.kdl` (CoreXY, four Z motors on a
 simulator-only 7-port mainboard `printers/boards/kiseki-sim-mainboard`,
-Z sensor on an EBB36 on CAN). Units are mm, mm/s, mm/s^2, A unless the
+Z probe on the EBB36's `Probe` header pin on CAN). Units are mm, mm/s, mm/s^2, A unless the
 property name says otherwise.
 
 ```kdl
@@ -20,6 +20,10 @@ format-version 1
 include "common.kdl"                  // before any other node; repeatable
 remove "stepper" "z3"                 // removes a node the includes define
 
+machine {                              // optional, machine-level settings
+    faulted-release-timeout 600        // seconds (1 to 86400) or "off"; default 600
+    realtime-priority #true            // relay threads ask for SCHED_FIFO; default #true
+}
 device "main" board="btt-skr-mini-e3-v3.0" {
     link "usb" path="/dev/serial/by-id/..."   // serial (USB, UART) links
     // link "can" interface="can0" node-id=1  // CAN links
@@ -29,8 +33,14 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     flash-kib 512
     host-loss-timeout 5                // seconds (1 to 86400) or "off"; default 5
 }
-kinematics "corexy" { max-velocity 300; max-accel 3000; }
-stepper "x" motor="main:X" {
+kinematics "corexy" {
+    max-velocity 300
+    max-accel 3000
+    a "belt-a"                         // roles -> steppers (names are free)
+    b "belt-b"
+    z "z-left" "z-right"               // several motors per role
+}
+stepper "belt-a" motor="main:X" {
     rotation-distance 40              // required
     full-steps-per-rotation 200       // default 200
     microsteps 16                     // default 16, power of 2 up to 256
@@ -40,18 +50,19 @@ stepper "x" motor="main:X" {
     max-current 1.2                   // motor rating: run-current must not exceed it
     driver-mode "stealthchop"         // or "spreadcycle"
     interpolate #true
-    endstop "main:X-STOP" trigger="low" min-duration-us=100
 }
 axis "x" {
     position-min 0
     position-max 300
     max-velocity 300                  // default: the kinematics limit
     max-accel 3000
+    endstop "main:X-STOP" trigger="low" pull="up" min-duration-us=100
     homing {
         direction "max"               // which end the endstop is at
         position 300                  // axis position at the endstop (default: that end)
         speed 60
         second-speed 10               // default speed / 5
+        // second-approach #false     // single approach (no second-speed then)
         retract 5                     // default 5
         accel 1000                    // default: the axis limit
         xy-position 150 150           // Z only: home Z there
@@ -61,18 +72,64 @@ axis "x" {
 
 Rules (all PROPOSED unless noted):
 
-* **Stepper names are axis names**: `x`, `y`, `z`, plus digits for more
-  motors on the same axis (`z1`, `z2`, ...; dual-motor X as `x1`). For
-  CoreXY, stepper `x` is motor A (moves `x + y`) and `y` motor B (`x -
-  y`). Extruders (`e...`) are refused as "not supported yet".
-* **The endstop is on the stepper named after the axis** (DECIDED form
-  `endstop "main:X-STOP" trigger="low"` from the board-definition
-  example); further motors of the axis (`z1`...) take none. Limits and
-  homing are per `axis`. Homing needs an endstop; an endstop without
-  homing is a warning.
-* **Endstops must be board `input` resources** (the firmware numbers only
-  those as trigger inputs); a header pin (`tool:Probe.1`) or raw pin is
-  refused with that explanation (bean for header/raw-pin inputs).
+* **Steppers have free names** (user decision 2026-11-26, bean ksk-icy8).
+  The `kinematics` node maps roles to steppers: cartesian `x`, `y`, `z`;
+  CoreXY `a`, `b`, `z`. Each role takes one or more stepper names (several
+  motors in parallel: `z "z-left" "z-right"`, dual X `x "x1" "x2"`); every
+  role of the kinematics is required, every stepper must be mapped exactly
+  once. Errors: unknown stepper (with did-you-mean), a stepper mapped twice,
+  a missing role (with a suggestion), a role the kinematics does not have
+  (CoreXY has no `x` role), a stepper that drives no role.
+* **CoreXY sign convention**: with motor travel in mm of belt, `a = x + y`
+  and `b = x - y`. In words: moving the head toward +X turns both A and B
+  forward by the same amount; moving toward +Y turns A forward and B
+  backward; running A alone moves the head diagonally toward +X+Y, B
+  alone toward +X-Y. "Forward" is the motor's positive direction after
+  `invert-direction`. A machine built as the mirror image swaps the two
+  names, or inverts one motor (check with a short jog after homing).
+* **Endstops belong to the axis**, not to a motor (on CoreXY the X endstop
+  is not "on" motor A): `axis "x" { endstop ... }`. An `endstop` inside a
+  `stepper` is refused with that hint. Per-motor settings (mechanics,
+  driver) stay on `stepper`; limits, homing and the trigger input on
+  `axis`. One endstop per axis; several Z motors home together on it and
+  stop on the same motion tick. Room is left, not built, for per-motor Z
+  endstops (one input per Z stepper) and per-stepper DIAG inputs for
+  sensorless homing. Homing needs an endstop; an endstop without homing is
+  a warning.
+* **Trigger inputs** (user decision 2026-11-26, bean blt-hrs4): any free
+  pin the board file breaks out: a board `input` resource (`main:X-STOP`),
+  a header pin (`main:EXP1.8`, `main:Z-PROBE.2`, `tool:Probe.1`) or a raw
+  MCU pin that is one of those (`main:@PC14`). Refused with a clear error:
+  a pin used on-board with the chosen link (USB, SWD, HSE, buses, driver
+  UART, stepper pins, heaters, fans, LEDs, ...), an MCU pin the board file
+  does not break out (describe it in a board file `based-on` the vendor
+  one), another resource kind, a stepper DIAG pin (not yet), and the same
+  MCU pin used twice in the config (by two axes, or by an axis and
+  another use). The device numbers these pins in its input table (see
+  [board-definition.md](board-definition.md)).
+* **Pull** (user decision 2026-11-26): `pull="up"|"down"|"none"` on the
+  endstop overrides the board file's default MCU pull for that pin (board
+  `pull=`, default none). The board's *external* pull resistor
+  (`external-pull=`) is a fact and cannot be overridden. An MCU pull
+  against the external one (down against up) is an error; no pull at all
+  (none on the board, `pull="none"`) is a warning, because an open switch
+  or open-collector probe then floats. Bring-up sends the effective pull
+  to the device (`kiseki/input/cfg`) and verifies it; `endstops` shows it.
+* **Single approach** (user decision 2026-11-26, bean ksk-wvv1):
+  `second-approach #false` in `homing` leaves out the retract and slow
+  second approach; the fast approach's trigger tick is the reference,
+  followed by the final retract (pre-check and back-off as before). Default
+  `#true`. `second-speed` together with `#false` is an error. The whole
+  homing plan is still validated before any motion.
+* **`machine` node** (optional, at most once): `faulted-release-timeout`
+  (bean ksk-5w78; user decision 2026-11-26: default 600 s = 10 minutes):
+  after the machine has been Faulted that long, every driver on every
+  reachable device is released; `recover` before that cancels it; `status`
+  shows the pending release; `"off"` keeps the drivers enabled until the
+  user acts. `realtime-priority` (bean ksk-56x5, default `#true`): the
+  relay threads ask for `SCHED_FIFO` and fall back silently without the
+  privilege; `#false` or `kiseki-cli --no-rt` turns it off; the simulator
+  never asks (granting the privilege: [development.md](development.md)).
 * `link "usb" path=` replaces the board-definition example's `serial=`
   (USB serial number): the host does not enumerate USB devices; the
   `/dev/serial/by-id/` path contains the serial number.
@@ -96,7 +153,7 @@ Rules (all PROPOSED unless noted):
   (error; jumper position unstated: warning), driver current only on a
   TMC2209 with UART and sense resistor, run-current required there and at
   most max-current, one motor per stepper, homing position inside the
-  limits, homing speed within the axis limit, CoreXY needs `x` and `y`.
+  limits, homing speed within the axis limit, the kinematics role mapping.
 * Includes: the same whole-node replace / explicit remove rules as board
   `based-on` (shared code in `crates/kiseki-kdl`); relative to the
   including file; cycles and depth > 16 refused; each include is a layer

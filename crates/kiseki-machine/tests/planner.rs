@@ -9,21 +9,20 @@
 //! `docs/motion.md` bound.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use kiseki_config::{Axis, KinematicsKind};
+use kiseki_config::{KinematicsKind, Role};
 use kiseki_host::motion::Mirror;
-use kiseki_machine::kinematics::{Kinematics, row};
+use kiseki_machine::kinematics::Kinematics;
 use kiseki_machine::planner::{Phases, motor_segments, plan, rounding_bound};
 use kiseki_motion_eval::{END_D1_TOLERANCE, ONE, Segment, end_state, ends_at_rest};
 
 fn kin(kind: KinematicsKind) -> Kinematics {
     Kinematics::new(
         kind,
-        vec![
-            row(kind, Axis::X),
-            row(kind, Axis::Y),
-            row(kind, Axis::Z),
-            row(kind, Axis::Z),
-        ],
+        Role::of(kind)
+            .iter()
+            .chain([&Role::Z])
+            .map(|r| r.row())
+            .collect(),
     )
     .unwrap()
 }

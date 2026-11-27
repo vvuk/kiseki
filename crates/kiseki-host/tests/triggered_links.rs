@@ -239,6 +239,11 @@ fn enabled(mut d: Device<HubLink>) -> Device<HubLink> {
     for m in 0..d.info.caps.motors {
         d.client.enable_motor(m, true).unwrap();
     }
+    for i in 0..d.info.caps.inputs {
+        d.client
+            .configure_input(i, Some(kiseki_proto::InputPull::None))
+            .unwrap();
+    }
     d
 }
 

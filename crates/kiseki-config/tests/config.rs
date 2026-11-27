@@ -54,35 +54,38 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 kinematics "cartesian" {
     max-velocity 200
     max-accel 2000
+    x "x"
+    y "y"
+    z "z"
 }
 stepper "x" motor="main:X" {
     rotation-distance 40
     run-current 0.5
-    endstop "main:X-STOP" trigger="high"
 }
 stepper "y" motor="main:Y" {
     rotation-distance 40
     run-current 0.5
-    endstop "main:Y-STOP" trigger="high"
 }
 stepper "z" motor="main:Z" {
     rotation-distance 8
     run-current 0.5
-    endstop "main:Z-STOP" trigger="high"
 }
 axis "x" {
     position-min 0
     position-max 200
+    endstop "main:X-STOP" trigger="high"
     homing { direction "min"; speed 20; }
 }
 axis "y" {
     position-min 0
     position-max 200
+    endstop "main:Y-STOP" trigger="high"
     homing { direction "min"; speed 20; }
 }
 axis "z" {
     position-min 0
     position-max 200
+    endstop "main:Z-STOP" trigger="high"
     homing { direction "min"; speed 5; }
 }
 "#;
@@ -104,11 +107,16 @@ fn example_printers_load() {
         (z.motor.index, z.invert, z.steps_per_mm()),
         (2, true, 400.0)
     );
-    assert_eq!(z.endstop.as_ref().unwrap().index, 2);
+    assert_eq!(z.role, Role::Z);
+    let ze = c.axis(Axis::Z).endstop.as_ref().unwrap();
+    assert_eq!(
+        (ze.index, ze.pull, ze.external_pull),
+        (2, Pull::None, Pull::Up)
+    );
     let h = c.axis(Axis::Z).homing.clone().unwrap();
     assert_eq!(
         (h.position, h.speed, h.second_speed, h.retract),
-        (0.0, 5.0, 1.0, 2.0)
+        (0.0, 5.0, Some(1.0), 2.0)
     );
     assert_eq!(
         c.devices[0].link.transport,
@@ -129,12 +137,29 @@ fn example_printers_load() {
             node_id: 1
         }
     );
-    let zs: Vec<&StepperConfig> = c.steppers.iter().filter(|s| s.axis == Axis::Z).collect();
+    let zs: Vec<&StepperConfig> = c.steppers.iter().filter(|s| s.role == Role::Z).collect();
     assert_eq!(zs.len(), 4);
-    let e = zs[0].endstop.as_ref().unwrap();
+    let roles: Vec<(&str, Role)> = c
+        .steppers
+        .iter()
+        .map(|s| (s.name.as_str(), s.role))
+        .collect();
+    assert_eq!(&roles[..2], &[("belt-a", Role::A), ("belt-b", Role::B)]);
+    // The Z probe on the EBB36 Probe header: index after the 3 inputs.
+    let e = c.axis(Axis::Z).endstop.as_ref().unwrap();
     assert_eq!(
-        (e.device, e.index, e.active_high, e.min_duration_us),
-        (1, 0, false, 100.0)
+        (
+            e.device,
+            e.name.as_str(),
+            e.index,
+            e.active_high,
+            e.min_duration_us
+        ),
+        (1, "Probe.1", 3, false, 100.0)
+    );
+    assert_eq!(
+        (e.pull, e.pull_from_config, e.external_pull),
+        (Pull::Up, true, Pull::Up)
     );
     assert_eq!(
         c.axis(Axis::Z).homing.as_ref().unwrap().xy,
@@ -150,20 +175,20 @@ fn include_replace_remove() {
     let base = MIN.replace(
         "stepper \"z\" motor=\"main:Z\" {",
         "stepper \"z1\" motor=\"main:E\" {\n    rotation-distance 8\n    run-current 0.5\n}\nstepper \"z\" motor=\"main:Z\" {",
-    );
+    )
+    .replace("z \"z\"\n", "z \"z\" \"z1\"\n");
     let top = r#"format-version 1
 include "base.kdl"
 remove "stepper" "z1"
-// Replaces the base's stepper "x" whole: no endstop line means no endstop,
-// so the homing of axis x must go too.
+// Replaces the base's stepper "x" and kinematics whole.
 stepper "x" motor="main:X" {
     rotation-distance 32
     run-current 0.7
-    endstop "main:X-STOP" trigger="low"
 }
 kinematics "cartesian" {
     max-velocity 100
     max-accel 1000
+    x "x"; y "y"; z "z"
 }
 "#;
     let c = load("include", &[("top.kdl", top), ("base.kdl", &base)]).unwrap();
@@ -171,7 +196,6 @@ kinematics "cartesian" {
     assert!(c.steppers.iter().all(|s| s.name != "z1"));
     let x = &c.steppers[0];
     assert_eq!((x.name.as_str(), x.rotation_distance), ("x", 32.0));
-    assert!(!x.endstop.as_ref().unwrap().active_high);
     assert_eq!(c.kinematics.max_velocity, 100.0);
     // The axes keep the base's velocity default? No: defaults are taken at
     // build time from the resolved kinematics node.
@@ -231,8 +255,8 @@ fn errors_have_locations_and_suggestions() {
     // Misspelt property, child and top-level node.
     let src = MIN
         .replace(
-            "rotation-distance 40\n    run-current 0.5\n    endstop \"main:X-STOP\"",
-            "rotation-distanse 40\n    run-current 0.5\n    endstop \"main:X-STOP\"",
+            "rotation-distance 40\n    run-current 0.5\n}",
+            "rotation-distanse 40\n    run-current 0.5\n}",
         )
         .replace("max-accel 2000", "max-acel 2000")
         .replace("axis \"z\" {", "axes \"q\" {}\naxis \"z\" {");
@@ -264,20 +288,17 @@ fn errors_have_locations_and_suggestions() {
     assert!(has(&e, "did you mean `Y`?"));
     assert!(has(&e, "`main:HE0` is a heater, not a stepper"));
 
-    // Endstop: header pin, unknown input, fitted DIAG jumper.
+    // Endstop: used pin, unknown input, fitted DIAG jumper.
     let e = errors(
         "endstops",
         &[(
             "p.kdl",
-            &MIN.replace("main:X-STOP", "main:EXP1.3")
+            &MIN.replace("main:X-STOP", "main:SPI1.4")
                 .replace("main:Y-STOP", "main:Y-STPO")
                 .replace("jumper \"Z-DIAG\" off", "jumper \"Z-DIAG\" on"),
         )],
     );
-    assert!(has(
-        &e,
-        "is a header pin; trigger inputs must be board `input` resources"
-    ));
+    assert!(has(&e, "(PA5) is used on-board"), "{e:?}");
     assert!(has(&e, "did you mean `Y-STOP`?"));
     assert!(has(&e, "through jumper Z-DIAG, which is fitted"));
     // Jumper position not stated: a warning.
@@ -307,13 +328,12 @@ fn errors_have_locations_and_suggestions() {
     assert!(has(&e, "stepper `x` needs `run-current`"));
     assert!(has(&e, "run-current 0.9 A is above its max-current 0.8 A"));
 
-    // Same motor twice, bad stepper name, extruder, unsupported node.
+    // Same motor twice, unmapped stepper, unsupported node.
     let src = MIN.replace("motor=\"main:Y\"", "motor=\"main:X\"")
-        + "stepper \"left\" motor=\"main:E\" { rotation-distance 8; }\nstepper \"e\" motor=\"main:E\" { rotation-distance 8; }\n";
+        + "stepper \"left\" motor=\"main:E\" { rotation-distance 8; }\n";
     let e = errors("misc", &[("p.kdl", &src)]);
     assert!(has(&e, "already used by stepper `x`"));
-    assert!(has(&e, "stepper `left`: not an axis stepper name"));
-    assert!(has(&e, "extruders are not supported yet"));
+    assert!(has(&e, "stepper `left` drives no role"));
     let e = errors(
         "heater",
         &[("p.kdl", &format!("{MIN}heater \"hotend\" {{}}\n"))],
@@ -417,7 +437,14 @@ fn host_loss_timeout() {
 #[test]
 fn review_checks() {
     // Insane ranges.
-    let e = errors("ranges", &[("p.kdl", &MIN.replace("rotation-distance 40", "rotation-distance 1e-300").replace("position-max 200\n    homing { direction \"min\"; speed 20; }\n}\naxis \"y\"", "position-max 1e300\n    homing { direction \"min\"; speed 20; }\n}\naxis \"y\""))]);
+    let e = errors(
+        "ranges",
+        &[(
+            "p.kdl",
+            &MIN.replace("rotation-distance 40", "rotation-distance 1e-300")
+                .replacen("position-max 200\n", "position-max 1e300\n", 1),
+        )],
+    );
     assert!(has(
         &e,
         "`rotation-distance` must be a positive number up to 10000 and at least 0.001"
@@ -552,4 +579,254 @@ fn mutated_configs_never_panic() {
             let _ = PrinterConfig::load(&f, &o);
         }
     }
+}
+
+#[test]
+fn stepper_role_mapping() {
+    // Free names; several steppers per role.
+    let src = MIN
+        .replace("stepper \"x\"", "stepper \"left-belt\"")
+        .replace("x \"x\"\n", "x \"left-belt\"\n")
+        .replace(
+            "stepper \"z\" motor=\"main:Z\" {",
+            "stepper \"z-right\" motor=\"main:E\" {\n    rotation-distance 8\n    run-current 0.5\n}\nstepper \"z\" motor=\"main:Z\" {",
+        )
+        .replace("z \"z\"\n", "z \"z\" \"z-right\"\n");
+    let c = load("roles", &[("p.kdl", &src)]).unwrap();
+    let r: Vec<(&str, Role)> = c
+        .steppers
+        .iter()
+        .map(|s| (s.name.as_str(), s.role))
+        .collect();
+    assert_eq!(
+        r,
+        [
+            ("left-belt", Role::X),
+            ("y", Role::Y),
+            ("z-right", Role::Z),
+            ("z", Role::Z)
+        ]
+    );
+    // Errors: unknown stepper (did you mean), twice, missing role, wrong
+    // role for the kinematics, endstop on a stepper.
+    let e = errors(
+        "roles-bad",
+        &[("p.kdl", &MIN.replace("y \"y\"\n", "y \"yy\"\n"))],
+    );
+    assert!(has(&e, "kinematics role `y`: no stepper named `yy`"));
+    assert!(has(&e, "did you mean `y`?"));
+    assert!(has(&e, "stepper `y` drives no role"));
+    let e = errors(
+        "roles-twice",
+        &[("p.kdl", &MIN.replace("y \"y\"\n", "y \"y\" \"x\"\n"))],
+    );
+    assert!(has(&e, "stepper `x` is mapped twice (to `x` and to `y`)"));
+    let e = errors("roles-missing", &[("p.kdl", &MIN.replace("z \"z\"\n", ""))]);
+    assert!(has(&e, "Cartesian kinematics needs role `z`"));
+    assert!(has(&e, "e.g. `z \"z\"`"));
+    let e = errors(
+        "roles-kind",
+        &[("p.kdl", &MIN.replace("x \"x\"\n", "a \"x\"\n"))],
+    );
+    assert!(has(&e, "Cartesian kinematics has no role `a`"));
+    let e = errors(
+        "roles-corexy",
+        &[("p.kdl", &MIN.replace("\"cartesian\"", "\"corexy\""))],
+    );
+    assert!(has(&e, "CoreXy kinematics has no role `x`"));
+    assert!(has(&e, "a: belt motor moving x + y"));
+    assert!(has(&e, "CoreXy kinematics needs role `a`"));
+    let e = errors(
+        "stepper-endstop",
+        &[(
+            "p.kdl",
+            &MIN.replacen(
+                "run-current 0.5\n}",
+                "run-current 0.5\n    endstop \"main:X-STOP\" trigger=\"high\"\n}",
+                1,
+            ),
+        )],
+    );
+    assert!(has(&e, "stepper `x`: endstops belong to the axis now"));
+    let e = errors(
+        "homing-no-endstop",
+        &[(
+            "p.kdl",
+            &MIN.replace("    endstop \"main:Y-STOP\" trigger=\"high\"\n", ""),
+        )],
+    );
+    assert!(has(&e, "axis Y has `homing` but no `endstop`"));
+}
+
+#[test]
+fn endstop_inputs_and_pulls() {
+    // Header pin, raw pin alias, pull override and board default.
+    let src = MIN
+        .replace(
+            "main:Z-STOP\" trigger=\"high\"",
+            "main:@PC14\" trigger=\"low\"",
+        )
+        .replace(
+            "main:Y-STOP\" trigger=\"high\"",
+            "main:EXP1.3\" trigger=\"low\" pull=\"down\"",
+        );
+    let c = load("pins", &[("p.kdl", &src)]).unwrap();
+    let z = c.axis(Axis::Z).endstop.clone().unwrap();
+    assert_eq!(
+        (z.pull, z.pull_from_config, z.external_pull),
+        (Pull::Up, false, Pull::None)
+    );
+    let y = c.axis(Axis::Y).endstop.clone().unwrap();
+    assert_eq!((y.pull, y.pull_from_config), (Pull::Down, true));
+    assert!(
+        c.summary().contains("pull up (board default)"),
+        "{}",
+        c.summary()
+    );
+    // Floating input: a warning.
+    let c = load(
+        "float",
+        &[(
+            "p.kdl",
+            &MIN.replace(
+                "main:Z-STOP\" trigger=\"high\"",
+                "main:EXP1.3\" trigger=\"low\"",
+            ),
+        )],
+    )
+    .unwrap();
+    assert!(
+        c.warnings
+            .iter()
+            .any(|w| w.message.contains("an open switch floats"))
+    );
+    // Errors: pull against the board's pull-up, input twice, not an input,
+    // not broken out, bad pull word.
+    let e = errors(
+        "pull-fight",
+        &[(
+            "p.kdl",
+            &MIN.replace(
+                "main:X-STOP\" trigger=\"high\"",
+                "main:X-STOP\" trigger=\"high\" pull=\"down\"",
+            ),
+        )],
+    );
+    assert!(has(
+        &e,
+        "MCU pull `down` works against the board's external pull `up`"
+    ));
+    let e = errors(
+        "input-twice",
+        &[("p.kdl", &MIN.replace("main:Y-STOP", "main:X-STOP"))],
+    );
+    assert!(
+        has(&e, "MCU pin PC0 of device `main` is used twice"),
+        "{e:?}"
+    );
+    let e = errors(
+        "not-input",
+        &[("p.kdl", &MIN.replace("main:Y-STOP", "main:HE0"))],
+    );
+    assert!(has(&e, "`HE0` is a heater, not an input"));
+    let e = errors(
+        "raw-hidden",
+        &[("p.kdl", &MIN.replace("main:Y-STOP", "main:@PE9"))],
+    );
+    assert!(has(&e, "is not broken out on any header or input"));
+    let e = errors(
+        "pull-word",
+        &[(
+            "p.kdl",
+            &MIN.replace(
+                "main:Y-STOP\" trigger=\"high\"",
+                "main:Y-STOP\" trigger=\"high\" pull=\"weak\"",
+            ),
+        )],
+    );
+    assert!(has(&e, "unknown value \"weak\""), "{e:?}");
+}
+
+#[test]
+fn single_approach_homing() {
+    let src = MIN.replace(
+        "homing { direction \"min\"; speed 20; }\n}\naxis \"y\"",
+        "homing { direction \"min\"; speed 20; second-approach #false; }\n}\naxis \"y\"",
+    );
+    let c = load("single", &[("p.kdl", &src)]).unwrap();
+    assert_eq!(c.axis(Axis::X).homing.as_ref().unwrap().second_speed, None);
+    assert_eq!(
+        c.axis(Axis::Y).homing.as_ref().unwrap().second_speed,
+        Some(4.0)
+    );
+    assert!(c.summary().contains("single approach"), "{}", c.summary());
+    // `#true` is the default; `second-speed` with `#false` is an error.
+    let c = load(
+        "single-true",
+        &[(
+            "p.kdl",
+            &MIN.replacen("speed 20; }", "speed 20; second-approach #true; }", 1),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        c.axis(Axis::X).homing.as_ref().unwrap().second_speed,
+        Some(4.0)
+    );
+    let e = errors(
+        "single-both",
+        &[(
+            "p.kdl",
+            &MIN.replacen(
+                "speed 20; }",
+                "speed 20; second-speed 2; second-approach #false; }",
+                1,
+            ),
+        )],
+    );
+    assert!(has(&e, "`second-speed` with `second-approach #false`"));
+}
+
+#[test]
+fn machine_settings() {
+    let c = load("machine-default", &[("p.kdl", MIN)]).unwrap();
+    assert_eq!(c.machine.faulted_release, Some(FAULTED_RELEASE_DEFAULT));
+    assert_eq!(FAULTED_RELEASE_DEFAULT.as_secs(), 600);
+    assert!(c.machine.realtime_priority);
+    let c = load(
+        "machine-set",
+        &[("p.kdl", &format!("{MIN}machine {{\n    faulted-release-timeout 2.5\n    realtime-priority #false\n}}\n"))],
+    )
+    .unwrap();
+    assert_eq!(
+        c.machine.faulted_release,
+        Some(std::time::Duration::from_millis(2500))
+    );
+    assert!(!c.machine.realtime_priority);
+    assert!(
+        c.summary().contains("release drivers after 2.5 s Faulted"),
+        "{}",
+        c.summary()
+    );
+    let c = load(
+        "machine-off",
+        &[(
+            "p.kdl",
+            &format!("{MIN}machine {{ faulted-release-timeout \"off\"; }}\n"),
+        )],
+    )
+    .unwrap();
+    assert_eq!(c.machine.faulted_release, None);
+    let e = errors(
+        "machine-bad",
+        &[(
+            "p.kdl",
+            &format!("{MIN}machine {{ faulted-release-timeout 0.2; realtime \"yes\"; }}\n"),
+        )],
+    );
+    assert!(has(
+        &e,
+        "faulted-release-timeout 0.2 s is outside 1 s to 86400 s"
+    ));
+    assert!(has(&e, "unknown node `realtime` in `machine`"));
 }

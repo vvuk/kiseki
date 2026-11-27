@@ -241,3 +241,26 @@ our own later. Current flashing steps (probe-rs, SD card): `fw/README.md`.
 | blt-qxvy | host machine layer (config, bring-up, planner, homing, G-code, sim printer); follow-ups: continuous motion across moves blt-uofd, lookahead blt-03eq, shaping/PA blt-8pad, header/raw-pin trigger inputs blt-hrs4, input query blt-0wj2, faster lost-device detection blt-ii22, USB lookup by serial blt-ftxm, phase-boundary rounding blt-9vvg, per-board current limit blt-spey |
 
 Check `beans list` for the current state; this table is a snapshot.
+
+## Real-time priority for the relay threads
+
+A real machine's relay (hub) threads ask for `SCHED_FIFO` priority 10 by
+default (`machine { realtime-priority #false }` in the printer config or
+`kiseki-cli --no-rt` turns it off; simulators never ask). Without the
+privilege the threads run normally and the CLI prints one note. To grant it
+to the user that runs the host:
+
+```sh
+# /etc/security/limits.d/kiseki.conf (log in again afterwards)
+<user>  -  rtprio  20
+# check: ulimit -r   (prints 20)
+```
+
+or give the binary the capability (applies to anyone running it):
+
+```sh
+sudo setcap cap_sys_nice=ep target/release/kiseki-cli
+```
+
+Under systemd: `LimitRTPRIO=20` (or `AmbientCapabilities=CAP_SYS_NICE`) in
+the service unit. Tests and the simulator never request it.

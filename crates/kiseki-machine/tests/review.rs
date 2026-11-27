@@ -76,7 +76,7 @@ fn long_slow_moves_stream_under_credit() {
     // fast approach runs: the whole homing plan is checked before any
     // motion (see also review2.rs).
     let mut cfg2 = cfg.clone();
-    cfg2.axes[0].homing.as_mut().unwrap().second_speed = 0.1;
+    cfg2.axes[0].homing.as_mut().unwrap().second_speed = Some(0.1);
     drop(m);
     sim.stop();
     let (sim, links) = SimPrinter::spawn(&cfg2, &sim_opts([20.0, 20.0, 3.0])).unwrap();

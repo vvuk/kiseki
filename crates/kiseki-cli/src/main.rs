@@ -591,6 +591,30 @@ fn board_check(file: &str) -> Res {
                 println!("  {:<13} {}{pin}", r.kind.node_type(), r.name);
             }
             println!("  jumpers   {}, shared {}", b.jumpers.len(), b.shared.len());
+            for l in &b.links {
+                let choices = kiseki_board::DeviceChoices {
+                    link: Some(l.name.clone()),
+                    ..Default::default()
+                };
+                let Ok(d) = b.resolve(&choices) else { continue };
+                let t: Vec<String> = d
+                    .input_table()
+                    .iter()
+                    .take(kiseki_board::MAX_INPUTS)
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let mut x = format!("{i}:{}", s.name);
+                        if s.external_pull != kiseki_board::model::Pull::None {
+                            x += &format!(" ext-{}", s.external_pull.as_str());
+                        }
+                        if s.pull != kiseki_board::model::Pull::None {
+                            x += &format!(" pull-{}", s.pull.as_str());
+                        }
+                        x
+                    })
+                    .collect();
+                println!("  inputs ({}) {}: {}", l.name, t.len(), t.join(", "));
+            }
             Ok(())
         }
         Err(e) => {
@@ -628,6 +652,9 @@ fn home_sim(delay: Duration) -> Res {
         )?;
         for m in 0..dev.info.caps.motors {
             dev.client.enable_motor(m, true)?;
+        }
+        for i in 0..dev.info.caps.inputs {
+            dev.client.configure_input(i, Some(InputPull::None))?;
         }
         devs.push(dev);
     }
@@ -837,6 +864,10 @@ fn home(o: &HomeOpts) -> Res {
     }
     let caps = devs[0].info.caps;
     let segs = home_segments(&caps, o)?;
+    // Debug tool: the sensor input as the board leaves it (no MCU pull).
+    devs[sensor]
+        .client
+        .configure_input(o.input, Some(InputPull::None))?;
     for &m in &o.motors {
         enable_and_settle(&mut devs[0].client, m)?;
     }

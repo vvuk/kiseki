@@ -64,7 +64,7 @@ pub fn bring_up(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
 pub fn spm(cfg: &PrinterConfig, axis: Axis) -> f64 {
     cfg.steppers
         .iter()
-        .find(|s| s.axis == axis)
+        .find(|s| s.role.moves(axis))
         .unwrap()
         .steps_per_mm()
 }

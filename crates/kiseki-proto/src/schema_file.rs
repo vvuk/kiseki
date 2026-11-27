@@ -94,6 +94,7 @@ impl SchemaFile {
                 ep::<HostTimeoutEp>(),
                 ep::<BootloaderEnterEp>(),
                 ep::<SystemInfoEp>(),
+                ep::<InputConfigEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),

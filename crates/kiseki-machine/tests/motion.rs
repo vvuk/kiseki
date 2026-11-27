@@ -28,30 +28,32 @@ device "tool" board="btt-ebb36-v1.2" {
 kinematics "corexy" {
     max-velocity 300
     max-accel 3000
+    a "x"
+    b "y"
+    z "z"
 }
 stepper "x" motor="main:X" {
     rotation-distance 40
     run-current 0.5
-    endstop "main:X-STOP" trigger="high"
 }
 stepper "y" motor="tool:E" {
     rotation-distance 40
     run-current 0.5
-    endstop "main:Y-STOP" trigger="high"
 }
 stepper "z" motor="main:Z" {
     rotation-distance 8
     run-current 0.5
-    endstop "main:Z-STOP" trigger="high"
 }
 axis "x" {
     position-min 0
     position-max 200
+    endstop "main:X-STOP" trigger="high"
     homing { direction "min"; speed 40; second-speed 5; retract 3; }
 }
 axis "y" {
     position-min 0
     position-max 200
+    endstop "main:Y-STOP" trigger="high"
     homing { direction "min"; speed 40; second-speed 5; retract 3; }
 }
 axis "z" {
@@ -59,6 +61,7 @@ axis "z" {
     position-max 100
     max-velocity 10
     max-accel 200
+    endstop "main:Z-STOP" trigger="high"
     homing { direction "min"; speed 5; second-speed 1; retract 1; }
 }
 "#;
@@ -271,7 +274,7 @@ fn z_steps(cfg: &kiseki_config::PrinterConfig, sim: &kiseki_machine::sim::SimPri
     cfg.steppers
         .iter()
         .zip(sim.motor_steps())
-        .filter(|(s, _)| s.axis == Axis::Z)
+        .filter(|(s, _)| s.role == kiseki_config::Role::Z)
         .map(|(s, n)| if s.invert { -n } else { n })
         .collect()
 }
@@ -332,7 +335,8 @@ fn mixed_inversion_local_reference_is_exact() {
         .replace(
             "axis \"x\" {",
             "stepper \"z1\" motor=\"main:E\" {\n    rotation-distance 8\n    microsteps 16\n    run-current 0.58\n}\naxis \"x\" {",
-        );
+        )
+        .replace("    z \"z\"\n", "    z \"z\" \"z1\"\n");
     let cfg = config_text("mixed-z", &text);
     let zspm = spm(&cfg, Axis::Z);
     let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 3.0]));

@@ -14,9 +14,9 @@
 //! have to fit segments instead of mapping them exactly; that seam is the
 //! [`Kinematics`] type.
 //!
-//! Rows: cartesian `x*` = (1, 0, 0), `y*` = (0, 1, 0), `z*` = (0, 0, 1);
-//! CoreXY `x*` = motor A = (1, 1, 0), `y*` = motor B = (1, -1, 0),
-//! `z*` = (0, 0, 1). The toolhead from motor positions is the least-squares
+//! Rows (from each stepper's [`kiseki_config::Role`] in the `kinematics`
+//! node): cartesian `x` = (1, 0, 0), `y` = (0, 1, 0), `z` = (0, 0, 1);
+//! CoreXY `a` = (1, 1, 0), `b` = (1, -1, 0), `z` = (0, 0, 1). The toolhead from motor positions is the least-squares
 //! solution `p = (MᵀM)⁻¹ Mᵀ m`, exact when the motors agree (several Z
 //! motors at the same height).
 
@@ -35,11 +35,7 @@ pub struct Kinematics {
 impl Kinematics {
     /// From the config's steppers.
     pub fn from_config(cfg: &PrinterConfig) -> Result<Self, String> {
-        let rows = cfg
-            .steppers
-            .iter()
-            .map(|s| row(cfg.kinematics.kind, s.axis))
-            .collect();
+        let rows = cfg.steppers.iter().map(|s| s.role.row()).collect();
         Self::new(cfg.kinematics.kind, rows)
     }
 
@@ -105,17 +101,6 @@ impl Kinematics {
     }
 }
 
-/// The kinematics row of a stepper named after `axis`.
-pub fn row(kind: KinematicsKind, axis: Axis) -> [f64; 3] {
-    match (kind, axis) {
-        (KinematicsKind::Cartesian, Axis::X) => [1.0, 0.0, 0.0],
-        (KinematicsKind::Cartesian, Axis::Y) => [0.0, 1.0, 0.0],
-        (KinematicsKind::CoreXy, Axis::X) => [1.0, 1.0, 0.0],
-        (KinematicsKind::CoreXy, Axis::Y) => [1.0, -1.0, 0.0],
-        (_, Axis::Z) => [0.0, 0.0, 1.0],
-    }
-}
-
 fn invert3(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
         - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -147,8 +132,8 @@ mod tests {
         let k = Kinematics::new(
             KinematicsKind::CoreXy,
             vec![
-                row(KinematicsKind::CoreXy, Axis::X),
-                row(KinematicsKind::CoreXy, Axis::Y),
+                kiseki_config::Role::A.row(),
+                kiseki_config::Role::B.row(),
                 [0.0, 0.0, 1.0],
                 [0.0, 0.0, 1.0],
                 [0.0, 0.0, 1.0],

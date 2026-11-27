@@ -9,14 +9,16 @@
 use crate::HostLossTimeout;
 use crate::{
     Bootloader, Chopper, Direction, KinematicsKind, Origin, RawAxis, RawDevice, RawEndstop,
-    RawHoming, RawKinematics, RawLink, RawStepper, Ref,
+    RawHoming, RawKinematics, RawLink, RawMachine, RawRole, RawStepper, Ref,
 };
+use kiseki_board::model::Pull;
 use kiseki_kdl::kdl::{KdlEntry, KdlNode, KdlValue};
 use kiseki_kdl::*;
 
 /// A top-level node after parsing.
 #[derive(Clone, Debug)]
 pub(crate) enum Top {
+    Machine(RawMachine),
     Device(RawDevice),
     Stepper(RawStepper),
     Kinematics(RawKinematics),
@@ -57,7 +59,7 @@ pub(crate) struct FileDoc {
 pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis"];
 
 pub(crate) const TOP_TYPES: &str =
-    "format-version, include, remove, device, stepper, kinematics, axis";
+    "format-version, include, remove, machine, device, stepper, kinematics, axis";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -76,11 +78,12 @@ const NOT_YET: &[&str] = &[
 
 const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
-     invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, endstop";
-const KIN_CHILDREN: &str = "max-velocity, max-accel";
-const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, homing";
+     invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate";
+const KIN_CHILDREN: &str =
+    "max-velocity, max-accel, and the roles (cartesian: x, y, z; corexy: a, b, z)";
+const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, endstop, homing";
 const HOMING_CHILDREN: &str =
-    "direction, position, speed, second-speed, retract, accel, xy-position";
+    "direction, position, speed, second-speed, second-approach, retract, accel, xy-position";
 
 pub(crate) fn parse_file(ctx: &mut Ctx<'_>) -> FileDoc {
     let Some(doc) = parse_document(ctx) else {
@@ -170,6 +173,10 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
             let name = name_arg(ctx, node)?;
             let s = stepper(ctx, node, name.clone())?;
             ("stepper", Some(name), Top::Stepper(s))
+        }
+        "machine" => {
+            shape(ctx, node, 0, &[], true);
+            ("machine", None, Top::Machine(machine(ctx, node)?))
         }
         "kinematics" => {
             shape(ctx, node, 1, &[], true);
@@ -455,6 +462,67 @@ fn host_loss_timeout(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<HostLossTimeout>
     Some(HostLossTimeout::Millis(ms as u32))
 }
 
+const MACHINE_CHILDREN: &str = "faulted-release-timeout, realtime-priority";
+
+fn machine(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMachine> {
+    let mut m = RawMachine::default();
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        match c.name().value() {
+            "faulted-release-timeout" => {
+                shape(ctx, c, 1, &[], false);
+                let help = Some(
+                    "write seconds, e.g. `faulted-release-timeout 600`, or `faulted-release-timeout \"off\"` to keep the drivers enabled",
+                );
+                let Some(e) = arg(ctx, c, 0, "seconds or \"off\"") else {
+                    ok = false;
+                    continue;
+                };
+                if let KdlValue::String(s) = e.value() {
+                    if s == "off" {
+                        m.faulted_release = Some(None);
+                    } else {
+                        ctx.err_help(
+                            e.span().offset(),
+                            format!("expected seconds or \"off\", found \"{s}\""),
+                            help,
+                        );
+                        ok = false;
+                    }
+                    continue;
+                }
+                match v_finite(ctx, e) {
+                    Some(v) if (1.0..=86_400.0).contains(&v) => {
+                        m.faulted_release = Some(Some(std::time::Duration::from_secs_f64(v)));
+                    }
+                    Some(v) => {
+                        ctx.err_help(
+                            e.span().offset(),
+                            format!("faulted-release-timeout {v} s is outside 1 s to 86400 s"),
+                            help,
+                        );
+                        ok = false;
+                    }
+                    None => ok = false,
+                }
+            }
+            "realtime-priority" => match child_bool(ctx, c) {
+                Some(b) => m.realtime = Some(b),
+                None => ok = false,
+            },
+            _ => {
+                unknown_child(ctx, "machine", c, MACHINE_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(m)
+}
+
 fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper> {
     let motor = match req(ctx, node, "motor") {
         Some(e) => reference(ctx, e),
@@ -472,7 +540,6 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
         max_current: None,
         chopper: Chopper::StealthChop,
         interpolate: true,
-        endstop: None,
         origin: ctx.origin(node.span().offset()),
     };
     let mut seen = Vec::new();
@@ -554,36 +621,12 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
                 None => ok = false,
             },
             "endstop" => {
-                shape(ctx, c, 1, &["trigger", "min-duration-us"], false);
-                let input = arg(ctx, c, 0, "the input reference").and_then(|e| reference(ctx, e));
-                let trig = match req(ctx, c, "trigger") {
-                    Some(e) => v_enum(ctx, e, &[("high", true), ("low", false)]),
-                    None => None,
-                };
-                let dur = match prop(c, "min-duration-us") {
-                    None => Some(0.0),
-                    Some(e) => match v_finite(ctx, e) {
-                        Some(v) if (0.0..=100_000.0).contains(&v) => Some(v),
-                        Some(v) => {
-                            ctx.err(
-                                e.span().offset(),
-                                format!("min-duration-us {v} is not in 0..=100000"),
-                            );
-                            None
-                        }
-                        None => None,
-                    },
-                };
-                match (input, trig, dur) {
-                    (Some(input), Some(active_high), Some(min_us)) => {
-                        s.endstop = Some(RawEndstop {
-                            input,
-                            active_high,
-                            min_duration_us: min_us,
-                        });
-                    }
-                    _ => ok = false,
-                }
+                ctx.err_help(
+                    off,
+                    format!("stepper `{}`: endstops belong to the axis now", s.name),
+                    Some("move the line into the `axis` it homes, e.g. `axis \"x\" { endstop \"main:X-STOP\" trigger=\"low\"; ... }`"),
+                );
+                ok = false;
             }
             _ => {
                 unknown_child(ctx, "stepper", c, STEPPER_CHILDREN);
@@ -618,6 +661,7 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
         kind: KinematicsKind::Cartesian,
         max_velocity: None,
         max_accel: None,
+        roles: Vec::new(),
         origin: ctx.origin(node.span().offset()),
     };
     let mut seen = Vec::new();
@@ -634,6 +678,36 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
             "max-accel" => {
                 k.max_accel = positive(ctx, c);
                 ok &= k.max_accel.is_some();
+            }
+            r @ ("x" | "y" | "z" | "a" | "b") => {
+                shape(ctx, c, usize::MAX, &[], false);
+                let mut names = Vec::new();
+                for (i, e) in c
+                    .entries()
+                    .iter()
+                    .filter(|e| e.name().is_none())
+                    .enumerate()
+                {
+                    let o = ctx.origin(e.span().offset());
+                    match v_str(ctx, e) {
+                        Some(n) => names.push((n, o)),
+                        None => ok = false,
+                    }
+                    let _ = i;
+                }
+                if names.is_empty() {
+                    ctx.err_help(
+                        c.span().offset(),
+                        format!("role `{r}` names no stepper"),
+                        Some("list the steppers that drive it, e.g. `z \"z-left\" \"z-right\"`"),
+                    );
+                    ok = false;
+                }
+                k.roles.push(RawRole {
+                    role: r.to_string(),
+                    steppers: names,
+                    origin: ctx.origin(c.span().offset()),
+                });
             }
             _ => {
                 unknown_child(ctx, "kinematics", c, KIN_CHILDREN);
@@ -662,6 +736,7 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
         max: None,
         max_velocity: None,
         max_accel: None,
+        endstop: None,
         homing: None,
         origin: ctx.origin(node.span().offset()),
     };
@@ -693,6 +768,10 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
                 a.homing = homing(ctx, c);
                 ok &= a.homing.is_some();
             }
+            "endstop" => {
+                a.endstop = endstop(ctx, c);
+                ok &= a.endstop.is_some();
+            }
             _ => {
                 unknown_child(ctx, "axis", c, AXIS_CHILDREN);
                 ok = false;
@@ -711,12 +790,53 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
     ok.then_some(a)
 }
 
+/// `endstop "<device>:<input>" trigger="low"|"high" pull=... min-duration-us=...`
+/// on an `axis`.
+fn endstop(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<RawEndstop> {
+    shape(ctx, c, 1, &["trigger", "pull", "min-duration-us"], false);
+    let input = arg(ctx, c, 0, "the input reference").and_then(|e| reference(ctx, e));
+    let trig = match req(ctx, c, "trigger") {
+        Some(e) => v_enum(ctx, e, &[("high", true), ("low", false)]),
+        None => None,
+    };
+    let pull = match prop(c, "pull") {
+        None => Some(None),
+        Some(e) => v_enum(
+            ctx,
+            e,
+            &[("none", Pull::None), ("up", Pull::Up), ("down", Pull::Down)],
+        )
+        .map(Some),
+    };
+    let dur = match prop(c, "min-duration-us") {
+        None => Some(0.0),
+        Some(e) => match v_finite(ctx, e) {
+            Some(v) if (0.0..=100_000.0).contains(&v) => Some(v),
+            Some(v) => {
+                ctx.err(
+                    e.span().offset(),
+                    format!("min-duration-us {v} is not in 0..=100000"),
+                );
+                None
+            }
+            None => None,
+        },
+    };
+    Some(RawEndstop {
+        input: input?,
+        active_high: trig?,
+        pull: pull?,
+        min_duration_us: dur?,
+    })
+}
+
 fn homing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawHoming> {
     let mut h = RawHoming {
         direction: None,
         position: None,
         speed: None,
         second_speed: None,
+        second_approach: None,
         retract: None,
         accel: None,
         xy: None,
@@ -748,6 +868,10 @@ fn homing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawHoming> {
                 h.second_speed = positive(ctx, c);
                 ok &= h.second_speed.is_some();
             }
+            "second-approach" => match child_bool(ctx, c) {
+                Some(b) => h.second_approach = Some(b),
+                None => ok = false,
+            },
             "retract" => {
                 h.retract = positive(ctx, c);
                 ok &= h.retract.is_some();

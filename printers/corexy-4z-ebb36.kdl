@@ -1,13 +1,12 @@
 // Flying-gantry CoreXY with four Z motors on the mainboard and the Z
-// sensor on a BigTreeTech EBB36 toolhead on CAN. The mainboard here is the
+// probe on a BigTreeTech EBB36 toolhead on CAN. The mainboard here is the
 // simulator-only `kiseki-sim-mainboard` (printers/boards/), which has the
 // seven driver ports this layout needs.
 //
 // Run it on the simulator:  kiseki-cli --config printers/corexy-4z-ebb36.kdl --sim machine
 //
-// The Z sensor (an inductive probe or a switch) is wired to the EBB36's
-// endstop connector input PB6: trigger inputs must be board `input`
-// resources, so the "Probe" header pin is not usable as one yet.
+// The Z probe (an inductive probe or a switch) is wired to the EBB36's
+// "Probe" header, pin 1 (PB8, 4.7K pull-up to 3.3V on the board).
 format-version 1
 
 device "main" board="kiseki-sim-mainboard" {
@@ -17,50 +16,53 @@ device "tool" board="btt-ebb36-v1.2" {
     link "can" interface="can0" node-id=1
 }
 
+// Stepper names are free; the kinematics node says what each one drives.
+// CoreXY: `a` moves x + y, `b` moves x - y (mm of belt). Moving the head
+// toward +X turns both belts forward; toward +Y turns A forward and B
+// backward.
 kinematics "corexy" {
     max-velocity 300
     max-accel 3000
+    a "belt-a"
+    b "belt-b"
+    z "z-front-left" "z-rear-left" "z-rear-right" "z-front-right"
 }
 
-// CoreXY: stepper `x` is motor A (moves x + y), stepper `y` motor B (x - y).
-stepper "x" motor="main:X" {
+stepper "belt-a" motor="main:X" {
     rotation-distance 40
     microsteps 16
     run-current 0.8
     hold-fraction 0.5
     max-current 1.2
     driver-mode "spreadcycle"
-    endstop "main:X-STOP" trigger="low"
 }
-stepper "y" motor="main:Y" {
+stepper "belt-b" motor="main:Y" {
     rotation-distance 40
     microsteps 16
     run-current 0.8
     max-current 1.2
     driver-mode "spreadcycle"
-    endstop "main:Y-STOP" trigger="low"
 }
 
 // Four Z motors, one per gantry corner; the gantry homes on the toolhead's
-// sensor, and all four stop on the same motion tick.
-stepper "z" motor="main:Z0" {
+// probe, and all four stop on the same motion tick.
+stepper "z-front-left" motor="main:Z0" {
     rotation-distance 8
     microsteps 16
     run-current 0.6
-    endstop "tool:PB6" trigger="low" min-duration-us=100
 }
-stepper "z1" motor="main:Z1" {
+stepper "z-rear-left" motor="main:Z1" {
     rotation-distance 8
     microsteps 16
     run-current 0.6
     invert-direction #true
 }
-stepper "z2" motor="main:Z2" {
+stepper "z-rear-right" motor="main:Z2" {
     rotation-distance 8
     microsteps 16
     run-current 0.6
 }
-stepper "z3" motor="main:Z3" {
+stepper "z-front-right" motor="main:Z3" {
     rotation-distance 8
     microsteps 16
     run-current 0.6
@@ -70,6 +72,7 @@ stepper "z3" motor="main:Z3" {
 axis "x" {
     position-min 0
     position-max 300
+    endstop "main:X-STOP" trigger="low"
     homing {
         direction "max"
         speed 60
@@ -80,6 +83,7 @@ axis "x" {
 axis "y" {
     position-min 0
     position-max 300
+    endstop "main:Y-STOP" trigger="low"
     homing {
         direction "max"
         speed 60
@@ -92,6 +96,9 @@ axis "z" {
     position-max 250
     max-velocity 15
     max-accel 200
+    // The board pulls PB8 up; an NPN (open-collector) probe pulls it low
+    // when it triggers. `pull=` overrides the board's default MCU pull.
+    endstop "tool:Probe.1" trigger="low" pull="up" min-duration-us=100
     homing {
         direction "min"
         position 0

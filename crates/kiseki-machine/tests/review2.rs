@@ -193,7 +193,7 @@ fn faulted_host_keeps_devices_alive() {
 fn homing_plan_is_validated_before_any_motion() {
     let mut cfg = config("ender3-skr-mini.kdl");
     // Only the slow approach is too slow to queue whole.
-    cfg.axes[0].homing.as_mut().unwrap().second_speed = 0.1;
+    cfg.axes[0].homing.as_mut().unwrap().second_speed = Some(0.1);
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
     // 0.4 s segments (8000 motion ticks at 20 kHz).
     let opts = MachineOptions {
@@ -222,12 +222,8 @@ fn endstop_input_beyond_the_levels_bitmask_is_refused_at_connect() {
     let cfg = config("ender3-skr-mini.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
     let mut bad = cfg.clone();
-    let s = bad
-        .steppers
-        .iter_mut()
-        .find(|s| s.endstop.is_some())
-        .unwrap();
-    s.endstop.as_mut().unwrap().index = 32;
+    let a = bad.axes.iter_mut().find(|a| a.endstop.is_some()).unwrap();
+    a.endstop.as_mut().unwrap().index = 32;
     match Machine::connect(bad, links, MachineOptions::default()) {
         Err(e @ MachineError::MissingResource { .. }) => {
             println!("{e}");

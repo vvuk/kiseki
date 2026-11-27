@@ -52,5 +52,25 @@ name = "review"
 required-features = ["sim"]
 
 [[test]]
+name = "inputs"
+required-features = ["sim"]
+
+[[test]]
+name = "single_approach"
+required-features = ["sim"]
+
+[[test]]
+name = "faulted_release"
+required-features = ["sim"]
+
+[[test]]
+name = "rt_default"
+required-features = ["sim"]
+
+[[test]]
+name = "corexy_mapping"
+required-features = ["sim"]
+
+[[test]]
 name = "determinism"
 required-features = ["sim"]

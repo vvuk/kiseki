@@ -14,7 +14,9 @@
 //!    plus `2 x retract`. Already triggered at arm time: back off and try
 //!    once more.
 //! 3. Retract `retract` mm, slow approach at `second-speed` (at most
-//!    `2 x retract`), retract again.
+//!    `2 x retract`), retract again. With `second-approach #false` the
+//!    slow approach is left out: the fast approach's trigger tick is the
+//!    reference, then the final retract.
 //!
 //! Every motor that moves the axis is in the stop group (CoreXY X and Y:
 //! both A and B; Z: all Z motors, which stop on the same motion tick of
@@ -78,7 +80,7 @@ pub struct Approach {
 pub struct HomingReport {
     /// Axis.
     pub axis: Axis,
-    /// Fast, then slow approach.
+    /// Fast, then slow approach (only the fast one with a single approach).
     pub approaches: Vec<Approach>,
     /// Shift applied to the axis position by the final reference, mm
     /// (the difference between where the host thought the axis was and
@@ -99,13 +101,7 @@ impl Inner {
         &mut self,
         axis: Axis,
     ) -> Result<Option<(kiseki_config::EndstopConfig, bool, bool)>, MachineError> {
-        let Some(es) = self
-            .cfg
-            .steppers
-            .iter()
-            .find(|s| s.name == axis.name())
-            .and_then(|s| s.endstop.clone())
-        else {
+        let Some(es) = self.cfg.axis(axis).endstop.clone() else {
             return Ok(None);
         };
         let name = self.cfg.devices[es.device].name.clone();
@@ -113,11 +109,20 @@ impl Inner {
             .client
             .read_inputs()
             .map_err(|e| MachineError::Device {
-                device: name,
+                device: name.clone(),
                 source: e,
             })?;
         // `connect` checked index < 32 (the width of the levels bitmask).
         let bit = 1u32.checked_shl(u32::from(es.index)).unwrap_or(0);
+        if l.configured & bit == 0 {
+            return Err(MachineError::Device {
+                device: name,
+                source: kiseki_host::HostError::Invalid(format!(
+                    "endstop {} (input {}) is not configured on the device (device reset since bring-up?)",
+                    es.name, es.index
+                )),
+            });
+        }
         let level = l.levels & bit != 0;
         let triggered = level == es.active_high;
         Ok(Some((es, level, triggered)))
@@ -166,11 +171,7 @@ impl Inner {
         {
             return Err(self.homing_err(axis, format!("Z homes at X{x} Y{y}: home X and Y first")));
         }
-        if !cfg
-            .steppers
-            .iter()
-            .any(|s| s.name == axis.name() && s.endstop.is_some())
-        {
+        if cfg.axis(axis).endstop.is_none() {
             return Err(self.homing_err(axis, "no endstop"));
         }
         let dir = if h.direction == Direction::Min {
@@ -181,8 +182,10 @@ impl Inner {
         let travel = (ac.max - ac.min) + 2.0 * h.retract;
         self.plan_triggered(axis, dir * travel, h.speed, h.accel)
             .map_err(|m| MachineError::Refused(format!("homing {axis}: fast approach: {m}")))?;
-        self.plan_triggered(axis, dir * h.retract * 2.0, h.second_speed, h.accel)
-            .map_err(|m| MachineError::Refused(format!("homing {axis}: slow approach: {m}")))?;
+        if let Some(s) = h.second_speed {
+            self.plan_triggered(axis, dir * h.retract * 2.0, s, h.accel)
+                .map_err(|m| MachineError::Refused(format!("homing {axis}: slow approach: {m}")))?;
+        }
         let mut u = [0.0; 3];
         u[axis.index()] = 1.0;
         let (v, a) = self.limits(u, h.speed, Some(h.accel));
@@ -282,6 +285,21 @@ impl Inner {
         )?;
         fast.backed_off |= backed_off;
         self.abort_point(axis)?;
+        let Some(second_speed) = h.second_speed else {
+            // Single approach (`second-approach #false`): the fast trigger
+            // is the reference; final retract to an absolute position.
+            self.homed[axis.index()] = true;
+            let cur = self.toolhead();
+            let mut to = cur;
+            to[axis.index()] = h.position - dir * h.retract;
+            let homed = self.homed;
+            self.move_toolhead(cur, to, h.speed, Some(h.accel), homed)?;
+            return Ok(HomingReport {
+                axis,
+                correction: fast.shift,
+                approaches: vec![fast],
+            });
+        };
         // Now the axis position is known (from the fast trigger): the
         // retract goes to an absolute, in-limits position.
         let mut check = self.homed;
@@ -294,7 +312,7 @@ impl Inner {
         let slow = self.approach(
             axis,
             dir * h.retract * 2.0,
-            h.second_speed,
+            second_speed,
             h.accel,
             es.device,
             cond,

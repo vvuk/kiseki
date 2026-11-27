@@ -1003,3 +1003,37 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `MotorsMoving` while the stream runs, the stream continues. (c) refused
   `NotSupported`, device keeps running.
 
+
+## 47. Z probe on a header pin with the MCU pull
+
+- [ ] **Closes:** blt-hrs4 (header-pin trigger inputs, pull configuration).
+- **Needs:** tests 36-39. An NPN (open-collector) inductive probe or a
+  plain switch to GND on the SKR `Z-PROBE` header, pin 2 (PC14).
+- **Do:** in `printers/ender3-skr-mini.kdl` set axis Z's endstop to
+  `endstop "main:Z-PROBE.2" trigger="low"` (the board default MCU pull
+  for PC14 is up). Run `machine "endstops"` with the probe open and
+  triggered; then `machine "home z"`. Repeat with `pull="none"`.
+- **Expected:** with the default pull: open reads `high -> open`,
+  triggered `low -> TRIGGERED`, and Z homes. With `pull="none"` the
+  config loader warns that the open input floats, and the reading is
+  unreliable (often stuck low = TRIGGERED, and homing refuses with "stays
+  triggered"). On the EBB36: the same with `endstop "tool:Probe.1"` (4.7K
+  pull-up on the board; works with `pull="none"` too).
+
+## 48. External versus internal pulls: measure the board facts
+
+- [ ] **Closes:** the UNVERIFIED pull facts in both board files.
+- **Needs:** multimeter or logic analyser, powered boards, nothing
+  plugged into the measured pins, firmware with the host connected (so
+  the pins are configured as the printer config says).
+- **Do:** with the input released (not used by the config), measure each
+  input pin to GND and to 3.3V: SKR X/Y/Z/E0-STOP, PWR-DET (PC12),
+  Z-PROBE pin 2 (PC14), SD-DET; EBB36 PB5/PB6/PB7 and Probe pin 1 (PB8).
+  Then configure one with `pull="up"` and once `pull="down"` (temporary
+  printer config) and measure the voltage of the open pin.
+- **Expected:** an external pull-up shows as about 3.3 V on the open pin
+  with the MCU pull off (SKR endstops 10K, EBB36 endstop 10K, EBB36 PB8
+  4.7K); PC14 and PC12 float (no external pull) and read about 3.3 V only
+  with `pull="up"`. Record any difference in the board files
+  (`external-pull=`, and the default `pull=`), which changes the board
+  hash.

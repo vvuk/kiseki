@@ -57,6 +57,56 @@ pub struct SimOptions {
     pub board_hash: Vec<Option<u64>>,
     /// Step limit per motor per motion tick (default the simulator's 8).
     pub max_steps_per_tick: Option<u8>,
+    /// How each axis's endstop is wired (X, Y, Z); `None`: as the config
+    /// expects ([`EndstopWiring::expected`]). Tests set a different wiring
+    /// to check that pull or polarity mistakes show up.
+    pub wiring: [Option<EndstopWiring>; 3],
+}
+
+/// The physical endstop behind an axis's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndstopWiring {
+    /// A sensor that drives the line both ways: high when `high_when_hit`
+    /// at the endstop position, else low. Pulls do not matter.
+    Driven {
+        /// Level at the endstop position.
+        high_when_hit: bool,
+    },
+    /// A switch or open-collector output between the line and GND
+    /// (`to_gnd`) or V+; `normally_open`: closes at the endstop position,
+    /// else opens there. An open contact leaves the line to the pulls.
+    Contact {
+        /// Contact to GND (else to V+).
+        to_gnd: bool,
+        /// Closes when hit (else opens when hit).
+        normally_open: bool,
+    },
+}
+
+impl EndstopWiring {
+    /// The wiring a config's endstop implies: with a pull (MCU or board) a
+    /// contact against it (pull-up: contact to GND), normally open when the
+    /// triggered level is the contact's level; with no pull a driven sensor.
+    pub fn expected(e: &kiseki_config::EndstopConfig) -> Self {
+        use kiseki_config::Pull;
+        let pull = if e.pull == Pull::None {
+            e.external_pull
+        } else {
+            e.pull
+        };
+        match pull {
+            Pull::None => EndstopWiring::Driven {
+                high_when_hit: e.active_high,
+            },
+            p => {
+                let to_gnd = p == Pull::Up;
+                EndstopWiring::Contact {
+                    to_gnd,
+                    normally_open: e.active_high != to_gnd,
+                }
+            }
+        }
+    }
 }
 
 impl Default for SimOptions {
@@ -74,6 +124,7 @@ impl Default for SimOptions {
             pty: false,
             board_hash: Vec::new(),
             max_steps_per_tick: None,
+            wiring: [None; 3],
         }
     }
 }
@@ -159,7 +210,7 @@ impl SimPrinter {
         let mut links = Vec::new();
         let mut delays = Vec::new();
         for (i, d) in cfg.devices.iter().enumerate() {
-            let mut res = SimResources::from_board(&d.board)?;
+            let mut res = SimResources::from_device(&d.board.resolve(&d.choices)?)?;
             if let Some(Some(h)) = opts.board_hash.get(i) {
                 res.board_hash = *h;
             }
@@ -252,14 +303,15 @@ impl SimPrinter {
         let phys = Arc::new(Phys { outs, motors, kin });
         let truths: Arc<Mutex<Vec<TriggerTruth>>> = Arc::default();
         let clock = opts.clock.clone().unwrap_or_default();
-        for s in &cfg.steppers {
-            let (Some(es), Some(h)) = (&s.endstop, &cfg.axis(s.axis).homing) else {
+        for ac in &cfg.axes {
+            let (Some(es), Some(h)) = (&ac.endstop, &ac.homing) else {
                 continue;
             };
-            let (axis, pos, dir, high) = (s.axis, h.position, h.direction, es.active_high);
+            let (axis, pos, dir) = (ac.axis, h.position, h.direction);
+            let wiring = opts.wiring[axis.index()].unwrap_or_else(|| EndstopWiring::expected(es));
             let (phys, truths, clock) = (phys.clone(), truths.clone(), clock.clone());
             let was = AtomicBool::new(false);
-            let f = move || {
+            let hit_now = move || {
                 let p = phys.toolhead();
                 let v = p[axis.index()];
                 let hit = match dir {
@@ -277,12 +329,21 @@ impl SimPrinter {
                 } else if !hit {
                     was.store(false, Ordering::Relaxed);
                 }
-                hit == high
+                hit
             };
-            handles[es.device].set_input(
-                usize::from(es.index),
-                InputSource::Custom(InputFn(Arc::new(f))),
-            );
+            let source = match wiring {
+                EndstopWiring::Driven { high_when_hit } => {
+                    InputSource::Custom(InputFn(Arc::new(move || hit_now() == high_when_hit)))
+                }
+                EndstopWiring::Contact {
+                    to_gnd,
+                    normally_open,
+                } => InputSource::Contact {
+                    closed: InputFn(Arc::new(move || hit_now() == normally_open)),
+                    to_gnd,
+                },
+            };
+            handles[es.device].set_input(usize::from(es.index), source);
         }
         Ok((
             SimPrinter {

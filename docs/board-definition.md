@@ -49,11 +49,11 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `driver` (in `stepper`) | `"tmc2209"`\|`"socket"` | `uart-bus "<bus>" address=` O, `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot; more kinds are added as boards need them |
 | `heater`, `fan` | name, `pin=`, `connector=` O, `active-low=` O | | PWM-capable switched power output |
 | `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms) | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config |
-| `input` | name, `pin=`, `pull=` R (`none`\|`up-external`\|`down-external`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
+| `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
 | `output`, `led` | name, `pin=`, `active-low=` O | | |
 | `neopixel` | name, `pin=` | | |
 | `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=` (optional for `sd-card` only), exactly one of `spi-bus= cs=` or `i2c-bus= address=`, `connector=` O; `sd-card`: `detect=` O (name of an `input`) | `rtd`: `reference-ohm` O | on-board devices |
-| `header` | name | `label` O; `pin <n> "<mcu pin>" label=` or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
+| `header` | name | `label` O; `pin <n> "<mcu pin>" label= external-pull= pull=` (all O; pulls as on `input`, default `none`) or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
 | `jumper` | name, `connects=`, `to=` (references) | | a user-selectable shared path; the position is set in the printer config |
 | `shared` | name, `connects=`, `to=` (references) | | a fixed shared path (no jumper), e.g. a status LED on SWDIO |
 | `remove` | `"<type>" "<name>"` | | only in a `based-on` file (see below) |
@@ -118,8 +118,8 @@ led "case" neopixel="main:Neopixel1" count=8
 Implemented as printer config format 1 (`crates/kiseki-config`,
 [config.md](config.md)) with two differences from this sketch: a USB link
 is named by `path=` (the `/dev/serial/by-id/` path) rather than
-`serial=`, and an endstop must be a board `input` resource (header and raw
-pins are refused until the firmware can use them as trigger inputs).
+`serial=`, and the endstop sits on the `axis`, not the `stepper` (any free
+`input`, header or raw pin; see [config.md](config.md)).
 `heater`, `fan`, `probe` and `led` are not in format 1 yet.
 
 The host checks the following:
@@ -176,8 +176,57 @@ A `kiseki-board` crate (std; used from `build.rs`, not linked into firmware) rea
    whose polarity the printer config gives) are left hi-Z. The simulator's
    board-derived device (`SimResources::from_board`) follows the same rule
    (0 pins). Input index (trigger
-   conditions) = `input` nodes in order, MCU pull off. Code and tests:
-   `fw/kiseki-fw-support/src/gen.rs`.
+   conditions): the device's **input table** (below). Code and tests:
+   `fw/kiseki-fw-support/src/gen.rs`, `crates/kiseki-board/src/inputs.rs`.
+
+## Pulls and the input table
+
+Decided by the user 2026-11-26 (bean blt-hrs4); spelling and table order
+PROPOSED.
+
+* **Two different things.** `external-pull=` is a board fact: a resistor
+  fitted on the board (SKR endstop inputs: 10K to 3.3V; EBB36 `Probe.1`
+  PB8: 4.7K to 3.3V). `pull=` is configuration: the MCU's internal pull
+  that the firmware applies when the pin is used as an input; the board
+  file gives the default and the printer config can override it per use
+  (`endstop "main:Z-PROBE.2" trigger="low" pull="up"`). Both take `none`,
+  `up`, `down`; an MCU pull against the external one is refused. The old
+  `pull="up-external"` spelling is refused with a pointer to
+  `external-pull=`.
+* Defaults recorded in the shipped files: SKR `PWR-DET` and `Z-PROBE.2`
+  (PC14, no resistor on the schematic) default to `pull="up"`; every other
+  pin defaults to `none`. These are UNVERIFIED like the facts they rest on
+  (hardware test queue: measure with a multimeter).
+* **Hash.** `external-pull` and the default `pull` are part of the board
+  model, so the board hash covers them (changing a default changes the
+  hash). Printer-config overrides are not in the hash: the host sends them
+  at bring-up.
+* **Input table.** Every pin a device image can use as a digital input,
+  with a stable index computed by the same code on host and firmware build
+  (`Device::input_table`): first every `input` resource in board order,
+  then every header signal pin in board order (headers in resource order,
+  pins in file order) whose MCU pin is not used on-board with the chosen
+  link (`reserved_pins`: SWD, the chosen link, buses, steppers, heaters,
+  fans, LEDs, outputs, on-board devices) and not already listed (aliases
+  appear once). At most 32 (the width of the `kiseki/input/levels` masks).
+  The board hash plus the link reported in identify guard it. A raw pin
+  (`@PC14`) names the slot with that MCU pin; MCU pins the board file does
+  not break out have no slot (no chip database yet; add them with a board
+  file `based-on` the vendor one). A slot whose pin is a build-time spare
+  output pin (`KISEKI_SPARE_PINS`) keeps its index but is unavailable, so
+  indices never depend on that unhashed build option. SKR with USB: 23
+  slots (6 inputs, EXP1 x7, TFT x2, Z-PROBE x2, SPI1 NSS, IO x5); EBB36
+  with CAN: 7 slots (3 inputs, Probe x2, I2C x2).
+* **Run time.** Every slot boots released: input, MCU pull off. The host
+  configures the slots the printer config uses (`kiseki/input/cfg`, pull
+  up/down/none, or release) at bring-up and checks the `configured` mask
+  of `kiseki/input/levels`. Reads report 0 for unconfigured slots and
+  arming a trigger on one is refused (`InputNotConfigured`); reconfiguring
+  an armed trigger input is refused (`Armed`). STM32: each slot is an
+  Embassy `Flex` pin; configuring calls `set_as_input(pull)` (PUPDR
+  rewrite, no `unsafe`), a read stays one IDR read. Cost on the SKR image:
+  +1236 B flash, +80 B RAM (23 slots).
+
 
 Steppers get their timer or motion-tick binding from firmware policy, not from the
 board file.

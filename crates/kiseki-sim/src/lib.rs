@@ -12,7 +12,7 @@ pub use tmc::{SimTmc2209, SimTmcBus, TmcFault};
 
 use kiseki_fw_core::{Clock, Config, Device, Outbox, OutboxFull, Pins, Sensors, StepOutput};
 use kiseki_link::BlockingLink;
-use kiseki_proto::{DriverInfo, DriverKind, LinkKind, Tick};
+use kiseki_proto::{DriverInfo, DriverKind, InputPull, LinkKind, Tick};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,8 +41,11 @@ pub struct SimResources {
     /// Per motor: `Some((bus, address))` of its TMC2209, or `None` for a
     /// plain STEP/DIR driver (no register bus, not gated).
     pub motors: Vec<Option<(u8, u8)>>,
-    /// Digital trigger inputs.
+    /// Digital trigger inputs (the device's input table).
     pub inputs: usize,
+    /// Pull resistor fitted on the board per input (missing entries: none);
+    /// used by [`InputSource::Contact`].
+    pub external_pulls: Vec<kiseki_board::model::Pull>,
     /// Toggle pins.
     pub pins: u8,
     /// Board hash reported at Identify.
@@ -56,6 +59,7 @@ impl Default for SimResources {
         Self {
             motors: (0..SIM_MOTORS as u8).map(|m| Some((0, m))).collect(),
             inputs: SIM_INPUTS,
+            external_pulls: Vec::new(),
             pins: 4,
             board_hash: 0,
         }
@@ -66,11 +70,25 @@ impl SimResources {
     /// The resources a firmware image built from `board` exposes: motor i
     /// = i-th `stepper` (with its TMC2209 if the board has it on a
     /// `uart-bus`, bus number = that bus's position among the board's
-    /// buses), inputs = `input` nodes, no toggle pins (the firmware keeps
-    /// `led`s for its status patterns and exposes only build-time spare
-    /// pins, which a board file does not name), and the board hash. Errors when the board has more than [`MAX_SIM_MOTORS`]
-    /// steppers.
+    /// buses), inputs = the input table with the board's first link, no
+    /// toggle pins (the firmware keeps `led`s for its status patterns and
+    /// exposes only build-time spare pins, which a board file does not
+    /// name), and the board hash. Errors when the board has more than
+    /// [`MAX_SIM_MOTORS`] steppers.
     pub fn from_board(board: &kiseki_board::Board) -> Result<Self, String> {
+        let d = board.resolve(&kiseki_board::DeviceChoices::default())?;
+        Self::from_device(&d)
+    }
+
+    /// As [`SimResources::from_board`], for a board resolved with a
+    /// device instance's choices (the input table depends on the link).
+    pub fn from_device(device: &kiseki_board::Device<'_>) -> Result<Self, String> {
+        let board = device.board;
+        let table: Vec<_> = device
+            .input_table()
+            .into_iter()
+            .take(kiseki_board::MAX_INPUTS)
+            .collect();
         use kiseki_board::model::DriverKind;
         let motors: Vec<Option<(u8, u8)>> = board
             .steppers()
@@ -95,7 +113,8 @@ impl SimResources {
         }
         Ok(Self {
             motors,
-            inputs: board.inputs().count(),
+            inputs: table.len(),
+            external_pulls: table.iter().map(|s| s.external_pull).collect(),
             pins: 0,
             board_hash: board.hash(),
         })
@@ -252,6 +271,8 @@ pub enum InputSource {
     /// High while a motor's net microsteps (on this or another simulated
     /// device) are at least `steps` (`above`) or at most `steps`
     /// (`!above`): an endstop or probe closing at a physical position.
+    /// These first three are *driven* levels (a push-pull sensor): the
+    /// pull configuration does not change them.
     Motor {
         /// The motor device's outputs ([`SimHandle::outputs_handle`]).
         outputs: Arc<Mutex<SimOutputs>>,
@@ -264,6 +285,17 @@ pub enum InputSource {
         steps: i64,
         /// Compare direction.
         above: bool,
+    },
+    /// A contact (switch, open-collector probe output) between the line
+    /// and GND (`to_gnd`) or V+, closed while `closed` returns true. When
+    /// open the line is set by the pulls: the MCU pull configured over
+    /// `kiseki/input/cfg`, else the board's external pull; with neither it
+    /// floats and reads low (a real floating input reads anything).
+    Contact {
+        /// Contact state.
+        closed: InputFn,
+        /// Closes to GND (`true`) or to V+.
+        to_gnd: bool,
     },
 }
 
@@ -281,16 +313,24 @@ pub struct InputTruth {
 struct SimInput {
     source: InputSource,
     truth: Option<InputTruth>,
+    /// MCU pull as configured (`None`: released).
+    pull: Option<InputPull>,
+    /// Pull resistor on the board.
+    external: kiseki_board::model::Pull,
 }
 
 type Inputs = Arc<Mutex<Vec<SimInput>>>;
 
-fn new_inputs(n: usize) -> Inputs {
-    let i = SimInput {
-        source: InputSource::Level(false),
-        truth: None,
-    };
-    Arc::new(Mutex::new(vec![i; n]))
+fn new_inputs(r: &SimResources) -> Inputs {
+    let v = (0..r.inputs)
+        .map(|k| SimInput {
+            source: InputSource::Level(false),
+            truth: None,
+            pull: None,
+            external: r.external_pulls.get(k).copied().unwrap_or_default(),
+        })
+        .collect();
+    Arc::new(Mutex::new(v))
 }
 
 /// The simulated board.
@@ -354,11 +394,38 @@ impl Pins for SimHal {
                 let v = if *above { s >= *steps } else { s <= *steps };
                 (v, Some((t, s)))
             }
+            InputSource::Contact { closed, to_gnd } => {
+                use kiseki_board::model::Pull;
+                let v = if (closed.0)() {
+                    !*to_gnd
+                } else {
+                    match (i.pull, i.external) {
+                        (Some(InputPull::Up), _) => true,
+                        (Some(InputPull::Down), _) => false,
+                        (_, Pull::Up) => true,
+                        // Pulled down, or floating (reads low).
+                        _ => false,
+                    }
+                };
+                (v, None)
+            }
         };
         if v && i.truth.is_none() {
             i.truth = Some(InputTruth { tick: now, motor });
         }
         v
+    }
+    fn configure_input(&mut self, input: u8, pull: Option<InputPull>) -> bool {
+        let Ok(mut inputs) = self.inputs.lock() else {
+            return false;
+        };
+        match inputs.get_mut(usize::from(input)) {
+            Some(i) => {
+                i.pull = pull;
+                true
+            }
+            None => false,
+        }
     }
 }
 impl StepOutput for SimHal {
@@ -496,11 +563,18 @@ impl SimHandle {
         if let Ok(mut i) = self.inputs.lock()
             && let Some(i) = i.get_mut(input)
         {
-            *i = SimInput {
-                source,
-                truth: None,
-            };
+            i.source = source;
+            i.truth = None;
         }
+    }
+
+    /// MCU pull of `input` as the host configured it (`None`: released or
+    /// no such input).
+    pub fn input_pull(&self, input: usize) -> Option<InputPull> {
+        self.inputs
+            .lock()
+            .ok()
+            .and_then(|i| i.get(input).and_then(|i| i.pull))
     }
 
     /// Ground truth of the first high read of `input` since it was set.
@@ -606,7 +680,7 @@ where
         mute: Arc::default(),
         disconnect: Arc::default(),
         clock: SimClock::new(&cfg, &link.clock()),
-        inputs: new_inputs(cfg.resources.inputs),
+        inputs: new_inputs(&cfg.resources),
         tmc: new_tmc(&cfg.resources),
     };
     run_with(link, cfg, outputs, stop, hooks)
@@ -807,7 +881,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let halt = Arc::new(AtomicBool::new(false));
     let mute = Arc::new(AtomicBool::new(false));
     let disconnect = Arc::new(AtomicBool::new(false));
-    let inputs = new_inputs(cfg.resources.inputs);
+    let inputs = new_inputs(&cfg.resources);
     let tmc = new_tmc(&cfg.resources);
     let hooks = Hooks {
         halt: halt.clone(),

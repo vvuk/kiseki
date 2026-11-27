@@ -81,7 +81,9 @@ Source of truth is the code; this doc explains it and records why.
   `kiseki/pin/toggle`, `kiseki/group/join`, `kiseki/group/alive`,
   `kiseki/group/stopped` and `kiseki/driver/info` (code had
   `kiseki/motor/configured`)). Schema hash of version 12:
-  `0x847039bf35d41854` (11: `0x16b2c1b2be62d306`, 10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
+  `0x373e167c31032d4f` since `kiseki/input/cfg` (2026-11-27; version not
+  bumped by user decision until a test version is tagged; before it
+  `0x847039bf35d41854`) (11: `0x16b2c1b2be62d306`, 10: `0x05ec709907db5e5a`, 9: `0x8c3d3c7ab6a09f90`, 8: `0xc9842e6921280995`, 7: `0xb2f452a5b030a9e3`, 6:
   `0xe238eadeee54b620`).
   Up to version 11 keys were postcard-rpc's path+schema hash folded to one
   byte, which forced the renames above (and `EnqueueError::DriverUnconfigured`
@@ -168,9 +170,23 @@ RAM request, system reset); the simulator ends its loop and drops the link.
 Keys 0x1e/0x1f were chosen away from the next free key 0x15 on purpose
 (parallel work adds endpoints); keys need not be contiguous.
 
-`kiseki/input/levels` (protocol 10) -> `InputLevels { count, levels }`:
-bit `i` = input `i` reads high now. For checking endstop polarity
-(`kiseki-cli ... machine "endstops"`).
+`kiseki/input/levels` (protocol 10) -> `InputLevels { count, levels,
+configured }`: bit `i` of `levels` = input `i` reads high now (0 for an
+input that is not configured), bit `i` of `configured` = input `i` is
+configured. For checking endstop polarity (`kiseki-cli ... machine
+"endstops"`).
+
+`kiseki/input/cfg` (key `0x20`, 2026-11-27, bean blt-hrs4) `InputConfig {
+input, pull: Option<InputPull> }` -> `Result<Option<InputPull>,
+InputConfigError>`: `Some(None | Up | Down)` makes input `input` usable as
+a digital input with that MCU pull; `None` releases it (input, no pull).
+Every input boots released; RAM only (a reset needs a new bring-up).
+Errors: `NoSuchInput`, `Unavailable` (the image uses that pin otherwise:
+a build-time spare output pin), `Armed` (the input is an armed trigger).
+Arming a trigger on an unconfigured input is `GroupError::InputNotConfigured`.
+The input index is the device's input table (board `input`s, then free
+header pins; [board-definition.md](board-definition.md), "Pulls and the
+input table"), guarded by the board hash and the reported link.
 
 `Capabilities`: `tick_rate_hz`, `motion_tick_ticks`, `max_segment_order`,
 `motors`, `queue_depth`, `pins`, `pin_schedule_depth`, `sensors`,

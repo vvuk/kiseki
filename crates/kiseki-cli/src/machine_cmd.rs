@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! kiseki-cli --config FILE [--boards DIR] config            load, check and summarise the config
-//! kiseki-cli --config FILE [--boards DIR] [--sim [--pty] [--realtime] [--seed N]
+//! kiseki-cli --config FILE [--boards DIR] [--no-rt] [--sim [--pty] [--realtime] [--seed N]
 //!            [--sim-start X,Y,Z] [--sim-scale S]]
 //!            machine [COMMANDS]                            bring up, then run COMMANDS
 //!            gcode FILE|-                                  bring up, enable, run a G-code file
@@ -53,6 +53,7 @@ struct Opts {
     sim_scale: f64,
     realtime: bool,
     seed: u64,
+    no_rt: bool,
     rest: Vec<String>,
 }
 
@@ -66,6 +67,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         sim_scale: 1.0,
         realtime: false,
         seed: 1,
+        no_rt: false,
         rest: Vec::new(),
     };
     let mut it = args.iter();
@@ -82,6 +84,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     .parse()
                     .map_err(|_| "--seed: an integer".to_string())?;
             }
+            "--no-rt" => o.no_rt = true,
             "--sim-start" => {
                 let v = val("--sim-start")?;
                 let p: Vec<f64> = v
@@ -213,7 +216,28 @@ pub fn main(args: &[String]) -> Res {
             std::process::exit(130);
         })?;
     }
-    let m = std::sync::Arc::new(Machine::start(cfg, links, MachineOptions::default())?);
+    // Relay threads ask for real-time priority on real devices (config
+    // `machine { realtime-priority #false }` or `--no-rt` turns it off);
+    // never for the simulator.
+    let simulated = sim.is_some();
+    let mut mopts = MachineOptions::default();
+    if cfg.machine.realtime_priority && !o.no_rt && !simulated {
+        mopts.hub = kiseki_host::relay::HubConfig::realtime();
+    }
+    let m = std::sync::Arc::new(Machine::start(cfg, links, mopts)?);
+    if mopts.hub.rt_priority.is_some() {
+        let refused: Vec<String> = m
+            .rt_status()
+            .into_iter()
+            .filter_map(|(n, r)| r.err().map(|e| format!("{n}: {e}")))
+            .collect();
+        if let Some(first) = refused.first() {
+            eprintln!(
+                "note: real-time priority refused for {} relay thread(s) ({first}); running normally (grant it: docs/development.md)",
+                refused.len()
+            );
+        }
+    }
     for f in m.cleared_faults() {
         eprintln!("warning: {f}");
     }
@@ -329,6 +353,15 @@ fn one(
             let s = m.status();
             println!("state: {}", s.state);
             println!("homed: {}", homed(s.homed));
+            if let Some(left) = s.release_in {
+                println!(
+                    "drivers released in {:.0} s unless recovered (faulted-release-timeout)",
+                    left.as_secs_f64()
+                );
+            }
+            if s.fault_released {
+                println!("drivers released: Faulted longer than faulted-release-timeout");
+            }
             let f = |v: Option<f64>| v.map_or("?".to_string(), |v| format!("{v:.4}"));
             println!(
                 "position: X{} Y{} Z{}",
@@ -416,10 +449,17 @@ fn one(
         "endstops" => {
             for e in m.endstops()? {
                 println!(
-                    "endstop {} ({}:{}): {} -> {}",
+                    "endstop {} ({}:{}, MCU pull {}{}, board pull {}): {} -> {}",
                     e.axis,
                     e.device,
                     e.input,
+                    e.pull.as_str(),
+                    if e.pull_from_config {
+                        ""
+                    } else {
+                        " (board default)"
+                    },
+                    e.external_pull.as_str(),
                     if e.level_high { "high" } else { "low" },
                     if e.triggered { "TRIGGERED" } else { "open" }
                 );
