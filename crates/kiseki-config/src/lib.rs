@@ -52,6 +52,7 @@ pub(crate) struct RawLink {
     pub path: Option<String>,
     pub interface: Option<String>,
     pub id: Option<String>,
+    pub bitrate: Option<u32>,
     pub sim: bool,
     pub origin: Origin,
 }
@@ -283,6 +284,9 @@ pub enum Chopper {
     SpreadCycle,
 }
 
+/// Default CAN bit rate (PROPOSED): 1 Mbit/s.
+pub const DEFAULT_CAN_BITRATE: u32 = 1_000_000;
+
 /// How the host reaches a device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transport {
@@ -304,6 +308,10 @@ pub enum Transport {
         interface: String,
         /// Device id.
         id: String,
+        /// Bus bit rate the host assumes for discovery timeouts (`bitrate=`,
+        /// default 1 Mbit/s). The interface's own bit rate is set by the OS
+        /// (`ip link set can0 type can bitrate 1000000`).
+        bitrate: u32,
     },
     /// A simulated device (`sim=#true`, or every device with `--sim`).
     Sim,
@@ -314,7 +322,7 @@ impl std::fmt::Display for Transport {
         match self {
             Transport::Serial { path } => write!(f, "serial {path}"),
             Transport::UsbId { id } => write!(f, "USB device `{id}`"),
-            Transport::Can { interface, id } => write!(f, "CAN {interface} device `{id}`"),
+            Transport::Can { interface, id, .. } => write!(f, "CAN {interface} device `{id}`"),
             Transport::Sim => f.write_str("simulated"),
         }
     }
@@ -1006,10 +1014,17 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         e.at(&lo, format!("link `{}` is a CAN link: it takes `interface=` and `id=`, not `path=`", l.name), None);
                     }
                     match (&l.interface, &l.id) {
-                        (Some(i), Some(id)) => Some(Transport::Can {
-                            interface: i.clone(),
-                            id: id.clone(),
-                        }),
+                        (Some(i), Some(id)) => {
+                            let bitrate = l.bitrate.unwrap_or(DEFAULT_CAN_BITRATE);
+                            if !(10_000..=1_000_000).contains(&bitrate) {
+                                e.at(&lo, format!("`bitrate={bitrate}` is not a classic CAN bit rate (10000 to 1000000)"), Some("usually 1000000, 500000 or 250000, the same as `ip link set <if> type can bitrate ...` and the firmware's KISEKI_CAN_BITRATE".into()));
+                            }
+                            Some(Transport::Can {
+                                interface: i.clone(),
+                                id: id.clone(),
+                                bitrate,
+                            })
+                        }
                         _ => {
                             e.at(
                                 &lo,

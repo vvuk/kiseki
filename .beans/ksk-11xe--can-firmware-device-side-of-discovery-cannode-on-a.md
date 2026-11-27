@@ -15,3 +15,15 @@ the G0B1 has no RNG): two clone boards with identical UIDs are told apart
 only by it (twin check). On `CanRx::read_identity` feed
 `can_node::identify_request()` to `Device::handle` and send the reply with
 `CanNode::identity_frames`. Accept filters: 0x7E0 and the node's host id.
+
+Update 2026-11-27 (round 3), supersedes the note above: never feed
+discovery frames to `Device::handle` (that would count as host traffic and
+keep a dead host's devices alive). At boot
+`node.set_identity(&buf[..can_node::identity_reply(&device.identity(), &mut buf)])`;
+per frame `node.on_frame(&f, device.host_active())`; on `read_identity`
+send `node.identity_frames()`. Duties (docs/protocol.md "CAN firmware
+duties"): answer within 1 ms; FDCAN transmit queue in priority mode
+(TFQM = 1), never FIFO; rate-limit READ_ID; drop the outbox while
+unassigned; nonce mixed from several entropy sources (ADC noise, timer
+jitter, uninitialised RAM), never the UID alone (the G0B1 has no RNG);
+accept filters 0x7E0 and the node's host id; bit rate KISEKI_CAN_BITRATE.

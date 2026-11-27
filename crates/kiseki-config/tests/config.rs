@@ -134,7 +134,8 @@ fn example_printers_load() {
         c.devices[1].link.transport,
         Transport::Can {
             interface: "can0".into(),
-            id: "corexy-tool".into()
+            id: "corexy-tool".into(),
+            bitrate: 1_000_000
         }
     );
     assert_eq!(c.devices[1].link.device_id.as_deref(), Some("corexy-tool"));
@@ -882,7 +883,8 @@ fn link_ids() {
         c.devices[1].link.transport,
         Transport::Can {
             interface: "can0".into(),
-            id: "tool-1".into()
+            id: "tool-1".into(),
+            bitrate: 1_000_000
         }
     );
     // node-id is rejected with a pointer to id=.

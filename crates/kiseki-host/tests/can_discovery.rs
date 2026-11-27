@@ -207,8 +207,11 @@ fn thirty_devices_adversarial_keys_with_loss() {
         }
         !kiseki_link::can_discovery::is_discovery_id(f.id) || splitmix(&mut rng) % 100 >= 30
     })));
+    // Heavy, uniform loss (far beyond RX overflow): repeats and more
+    // rounds on.
     let lossy = DiscoveryOptions {
         tries: 4,
+        confirm: 1,
         rounds: 8,
         ..DiscoveryOptions::default()
     };
@@ -253,7 +256,7 @@ fn total_loss_of_one_device_is_reported() {
     let b = dev(&clock, &bus, "b", b"2", Some(0x2000_0000_0000));
     // Device b (endpoint 1): only its answer to the root query arrives.
     bus.set_fault(Some(Box::new(move |f, from, _| {
-        from != 1 || f.bytes().get(..2) == Some(&[0x82, 0x80][..])
+        from != 1 || f.bytes().get(..2) == Some(&[0x82, 0x40][..])
     })));
     let s = passive(&clock, &bus);
     assert_eq!(ids(&s), ["a"]);
@@ -353,7 +356,9 @@ fn duplicate_ids_are_reported() {
 }
 
 /// Two boards with the same UID and id (clones): one key, two devices.
-/// The twin check finds them; the key is never assigned.
+/// The passive scan sees one device (their identity replies are bit
+/// identical and merge); bring-up's twin check finds them and never
+/// assigns the key.
 #[test]
 fn identical_keys_are_a_collision_never_assigned() {
     let (clock, bus) = world();
@@ -365,41 +370,149 @@ fn identical_keys_are_a_collision_never_assigned() {
     let b = spawn_can_virtual(bus.endpoint(), &clock, c2);
     let ok = dev(&clock, &bus, "fine", b"x", None);
     let p = passive(&clock, &bus);
-    assert_eq!(p.collisions.len(), 1);
-    assert_eq!(ids(&p), ["fine"]);
+    assert_eq!(ids(&p), ["clone", "fine"]);
     let (s, links) = up(&clock, &bus);
     assert_eq!(s.collisions.len(), 1);
     assert_eq!(ids(&s), ["fine"]);
     assert_eq!(links.len(), 1);
     // The clones hold no node id.
     let p = passive(&clock, &bus);
-    assert_eq!(p.collisions.len(), 1);
+    assert_eq!(p.with_id("clone")[0].node, None);
     for d in [a, b, ok] {
         d.stop().unwrap();
     }
 }
 
-/// Bring-up refuses to reset a bus another host is using, unless forced;
-/// the passive scan works regardless and a foreign command is reported.
+fn short_busy() -> DiscoveryOptions {
+    DiscoveryOptions {
+        busy_wait: Duration::from_secs(1),
+        ..DiscoveryOptions::default()
+    }
+}
+
+/// A live host's devices refuse an unforced reset (device-side guard),
+/// also when that host only talks every 250 ms (a faulted host's alive
+/// cadence, longer than the host-side courtesy listen); forced, they
+/// reset.
 #[test]
-fn reset_guard_refuses_a_busy_bus() {
+fn devices_refuse_reset_while_their_host_is_alive() {
     let (clock, bus) = world();
     let a = dev(&clock, &bus, "a", b"1", None);
     let (_s, mut links) = up(&clock, &bus);
-    // The first host keeps talking to its device.
     let mut c = Client::new(take(&mut links, 0));
     let chatter = {
         let clock2 = clock.clone();
         clock
             .spawn("other-host", move || {
-                // Until its device is reset under it.
                 while c.request::<kiseki_proto::GetClock>(&()).is_ok() {
-                    clock2.sleep(Duration::from_millis(10));
+                    clock2.sleep(Duration::from_millis(250));
                 }
             })
             .unwrap()
     };
     clock.sleep(Duration::from_millis(20));
+    for _ in 0..4 {
+        let e = bring_up(&mut bus.endpoint(), &clock, &short_busy(), false, |n| {
+            Ok(node_link(&clock, &bus, n))
+        })
+        .err()
+        .unwrap();
+        assert!(matches!(e, HostError::BusInUse(_)), "{e}");
+        assert!(
+            e.to_string().contains("refuse") || e.to_string().contains("in use"),
+            "{e}"
+        );
+    }
+    let p = passive(&clock, &bus);
+    assert_eq!(p.with_id("a")[0].node, Some(0));
+    reset(&mut bus.endpoint(), &clock, &short_busy(), true).unwrap();
+    let p = passive(&clock, &bus);
+    assert_eq!(p.with_id("a")[0].node, None);
+    chatter.join().unwrap();
+    a.stop().unwrap();
+}
+
+/// A fresh host started right after the old one died waits for the
+/// devices' host-loss timeout (default 5 s), then brings the bus up.
+#[test]
+fn fresh_host_waits_for_the_old_hosts_devices_to_time_out() {
+    let (clock, bus) = world();
+    let a = dev(&clock, &bus, "a", b"1", None);
+    let (_s, links) = up(&clock, &bus);
+    drop(links); // the old host dies
+    let t0 = clock.now();
+    let (s, _l) = up(&clock, &bus);
+    let waited = clock.elapsed(t0);
+    assert_eq!(ids(&s), ["a"]);
+    assert!(
+        waited >= Duration::from_secs(4) && waited < Duration::from_secs(7),
+        "{waited:?}"
+    );
+    a.stop().unwrap();
+}
+
+/// M1: discovery is never host traffic. Repeated passive scans of a bus
+/// whose host went silent do not keep the devices' host alive: the
+/// host-loss timeout expires on time and an unforced reset is accepted.
+#[test]
+fn passive_scans_do_not_feed_the_host_loss_timer() {
+    let (clock, bus) = world();
+    let a = dev(&clock, &bus, "a", b"1", None);
+    let (_s, links) = up(&clock, &bus);
+    let t_last_host = clock.now();
+    drop(links);
+    while clock.elapsed(t_last_host) < Duration::from_millis(5600) {
+        let p = passive(&clock, &bus);
+        assert_eq!(ids(&p), ["a"]);
+        clock.sleep(Duration::from_millis(400));
+    }
+    // 5 s default timeout: expired despite the scans; no busy answer.
+    let t0 = clock.now();
+    reset(
+        &mut bus.endpoint(),
+        &clock,
+        &DiscoveryOptions {
+            busy_wait: Duration::ZERO,
+            ..DiscoveryOptions::default()
+        },
+        false,
+    )
+    .unwrap();
+    assert!(clock.elapsed(t0) < Duration::from_millis(200));
+    a.stop().unwrap();
+}
+
+/// S1: a device that misses the RESET still holds its node: bring-up sees
+/// it (scope "assigned"), resets again, and only then assigns.
+#[test]
+fn a_lost_reset_is_detected_and_repeated() {
+    let (clock, bus) = world();
+    let a = dev(&clock, &bus, "a", b"1", None);
+    let b = dev(&clock, &bus, "b", b"2", None);
+    let (_s, links) = up(&clock, &bus);
+    drop(links);
+    clock.sleep(Duration::from_secs(6)); // host-loss expired
+    // The next RESET towards device b (endpoint 1) is lost once.
+    let mut dropped = false;
+    bus.set_fault(Some(Box::new(move |f, _, to| {
+        let reset = matches!(Msg::from_frame(f), Some(Msg::Reset { .. }));
+        if reset && to == 1 && !dropped {
+            dropped = true;
+            return false;
+        }
+        true
+    })));
+    let (s, _l) = up(&clock, &bus);
+    assert_eq!(ids(&s), ["a", "b"]);
+    let mut nodes: Vec<u8> = s.devices.iter().filter_map(|d| d.node).collect();
+    nodes.sort();
+    assert_eq!(nodes, [0, 1]);
+    // Every RESET lost: an error naming the key, nothing assigned.
+    bus.set_fault(Some(Box::new(|f, _, to| {
+        !(to == 1 && matches!(Msg::from_frame(f), Some(Msg::Reset { .. })))
+    })));
+    drop(_l);
+    clock.sleep(Duration::from_secs(6));
     let e = bring_up(
         &mut bus.endpoint(),
         &clock,
@@ -409,29 +522,88 @@ fn reset_guard_refuses_a_busy_bus() {
     )
     .err()
     .unwrap();
-    assert!(matches!(e, HostError::BusInUse(_)), "{e}");
-    assert!(e.to_string().contains("refusing to reset node ids"), "{e}");
-    let e = reset(
-        &mut bus.endpoint(),
-        &clock,
-        &DiscoveryOptions::default(),
-        false,
-    )
-    .unwrap_err();
-    assert!(matches!(e, HostError::BusInUse(_)));
-    let p = passive(&clock, &bus);
-    assert_eq!(p.with_id("a")[0].node, Some(0));
-    let w = reset(
-        &mut bus.endpoint(),
-        &clock,
-        &DiscoveryOptions::default(),
-        true,
-    )
-    .unwrap();
-    assert!(w.iter().any(|w| w.contains("reset forced")), "{w:?}");
-    // The other host's device was reset under it: its requests now fail.
-    chatter.join().unwrap();
+    assert!(e.to_string().contains("still hold a node id"), "{e}");
+    bus.set_fault(None);
     a.stop().unwrap();
+    b.stop().unwrap();
+}
+
+/// S5: a late identity reply of another device is not taken for this
+/// one's (the reply carries its key).
+#[test]
+fn identity_replies_carry_the_key() {
+    let (clock, bus) = world();
+    bus.set_latency(Duration::from_millis(3), Duration::from_millis(3));
+    let devs: Vec<SimHandle> = (0..4)
+        .map(|i| dev(&clock, &bus, &format!("d{i}"), &[i], None))
+        .collect();
+    let opts = DiscoveryOptions {
+        identify_timeout: Duration::from_millis(2),
+        ..DiscoveryOptions::for_bitrate(1_000_000, Duration::from_millis(8))
+    };
+    let s = passive_scan(&mut bus.endpoint(), &clock, &opts).unwrap();
+    for d in &s.devices {
+        if let Ok(i) = &d.identity {
+            let want = kiseki_proto::identity::discovery_key(
+                &[i.device_id.as_str()[1..].parse::<u8>().unwrap()],
+                &i.device_id,
+            );
+            assert_eq!(d.key, want, "identity of another device taken");
+        }
+    }
+    for d in devs {
+        d.stop().unwrap();
+    }
+}
+
+/// Scan and bring-up times in virtual time (printed for the docs).
+#[test]
+fn timing_report() {
+    for bitrate in [1_000_000u32, 250_000] {
+        for n in [1usize, 4, 30, 64] {
+            let clock = World::new(3);
+            let bus = MemCanBus::new(&clock, 3);
+            // One frame time per delivery: the bus is the bottleneck.
+            let frame = Duration::from_nanos(135 * 1_000_000_000 / u64::from(bitrate));
+            bus.set_latency(frame, Duration::ZERO);
+            let devs: Vec<SimHandle> = (0..n)
+                .map(|i| {
+                    dev(
+                        &clock,
+                        &bus,
+                        &format!("d{i}"),
+                        &(i as u32).to_le_bytes(),
+                        None,
+                    )
+                })
+                .collect();
+            let opts = DiscoveryOptions::for_bitrate(bitrate, Duration::from_millis(1));
+            let t0 = clock.now();
+            let s = passive_scan(&mut bus.endpoint(), &clock, &opts).unwrap();
+            let passive_t = clock.elapsed(t0);
+            assert_eq!(s.devices.len(), n);
+            let t0 = clock.now();
+            let (s, links) = bring_up(&mut bus.endpoint(), &clock, &opts, false, |k| {
+                let (tx, rx) = node_ids(k);
+                Ok(CanLink::with_clock(bus.endpoint(), tx, rx, clock.clone()))
+            })
+            .unwrap();
+            let up_t = clock.elapsed(t0);
+            assert_eq!(s.devices.len(), n.min(64));
+            println!(
+                "TIMING {bitrate} bit/s, {n} devices: passive {:.0} ms, bring-up {:.0} ms",
+                passive_t.as_secs_f64() * 1e3,
+                up_t.as_secs_f64() * 1e3
+            );
+            if n <= 6 && bitrate == 1_000_000 {
+                assert!(up_t < Duration::from_millis(500), "{up_t:?}");
+            }
+            drop(links);
+            for d in devs {
+                d.stop().unwrap();
+            }
+        }
+    }
 }
 
 /// Bit-rate derived timeouts scale with the bus.

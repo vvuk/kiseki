@@ -25,7 +25,7 @@ use crate::{Client, HostError};
 use kiseki_link::BlockingLink;
 use kiseki_link::can::{CanFrame, Reassembler};
 use kiseki_link::can_discovery::{
-    IDENTITY_ID, KEY_NIBBLES, Msg, NODES, Scope, TWIN_ROUNDS, is_node_id,
+    IDENTITY_ID, KEY_NIBBLES, Msg, NODES, Scope, TWIN_ROUNDS, is_node_id, key_from,
 };
 use kiseki_link::mem::BlockingCanIo;
 use kiseki_proto::{EndpointId, Identify, Identity};
@@ -51,11 +51,20 @@ pub struct DiscoveryOptions {
     /// what the repeats bring (an answer of one of several devices may be
     /// lost while the others arrive, which no retry would notice).
     pub confirm: u32,
-    /// Most search rounds (each finds what earlier rounds missed).
+    /// Most search rounds. A further round runs only when the last one
+    /// saw a loss indicator (a known prefix that stayed silent).
     pub rounds: u32,
-    /// Bring-up: listen this long for traffic of another host before
-    /// resetting node ids.
+    /// Reset: listen this long first (courtesy check for another host's
+    /// traffic; the real guard is device-side: busy answers).
     pub guard: Duration,
+    /// Reset: while devices answer busy (their host is alive), retry this
+    /// long — the longest host-loss timeout on the bus plus a margin —
+    /// before giving up.
+    pub busy_wait: Duration,
+    /// Reset: pause between tries while busy.
+    pub busy_retry: Duration,
+    /// Progress messages while waiting (e.g. for busy devices).
+    pub progress: Option<fn(&str)>,
 }
 
 /// Bits on the wire of a classic 8-byte frame with 11-bit id, worst-case
@@ -64,28 +73,37 @@ pub const FRAME_BITS: u32 = 135;
 
 impl DiscoveryOptions {
     /// Timeouts for a bus at `bitrate` bit/s whose devices answer within
-    /// `device_latency`. A reply burst is at most 16 frames (one per reply
-    /// id); an identity reply 9 frames.
+    /// `device_latency` (a firmware duty: [`DEVICE_LATENCY`]). A reply
+    /// burst is at most 16 frames (one per reply id); an identity reply 11.
     pub fn for_bitrate(bitrate: u32, device_latency: Duration) -> Self {
         let frame =
             Duration::from_nanos(u64::from(FRAME_BITS) * 1_000_000_000 / u64::from(bitrate.max(1)));
         Self {
-            settle: device_latency * 4 + frame * 4,
-            first_reply: device_latency * 4 + frame * 20,
-            quiet: device_latency + frame * 3,
-            identify_timeout: device_latency * 4 + frame * 30,
+            settle: device_latency * 2 + frame * 4,
+            first_reply: device_latency * 2 + frame * 20,
+            quiet: device_latency + frame * 2,
+            identify_timeout: device_latency * 2 + frame * 30,
             tries: 3,
-            confirm: 1,
-            rounds: 6,
-            guard: Duration::from_millis(150),
+            confirm: 0,
+            rounds: 3,
+            guard: Duration::from_millis(50),
+            busy_wait: Duration::from_secs(7),
+            busy_retry: Duration::from_millis(500),
+            progress: None,
         }
     }
 }
 
+/// Default CAN bit rate (PROPOSED): 1 Mbit/s.
+pub const DEFAULT_BITRATE: u32 = 1_000_000;
+/// Longest time a device may take to answer a discovery command (a
+/// firmware duty, PROPOSED).
+pub const DEVICE_LATENCY: Duration = Duration::from_millis(1);
+
 impl Default for DiscoveryOptions {
-    /// 500 kbit/s, devices answering within 2 ms.
+    /// [`DEFAULT_BITRATE`], devices answering within [`DEVICE_LATENCY`].
     fn default() -> Self {
-        Self::for_bitrate(500_000, Duration::from_millis(2))
+        Self::for_bitrate(DEFAULT_BITRATE, DEVICE_LATENCY)
     }
 }
 
@@ -179,6 +197,8 @@ struct Bus<'a, IO> {
     warnings: Vec<String>,
     foreign_warned: bool,
     queries: usize,
+    /// A known prefix stayed silent in the current round.
+    loss: bool,
 }
 
 /// What a guard listen saw.
@@ -322,6 +342,7 @@ where
                 },
             )?;
             if nibbles.is_empty() && k > 0 {
+                self.loss = true;
                 self.warnings.push(format!(
                     "no answer for prefix {p:012x}/{k} after {} tries: a device went away or its answers are lost",
                     self.opts.tries
@@ -354,13 +375,18 @@ where
         let mut seen: BTreeSet<u64> = BTreeSet::new();
         let rounds = self.opts.rounds.max(1);
         for r in 0..rounds {
+            self.loss = false;
             let keys = self.search(scope)?;
             let new: Vec<u64> = keys.into_iter().filter(|k| !seen.contains(k)).collect();
-            if new.is_empty() {
+            seen.extend(new.iter().copied());
+            if !new.is_empty() {
+                on_round(self, new)?;
+            }
+            // CAN acknowledges and retransmits; only a loss indicator
+            // (a known prefix that stayed silent) warrants another walk.
+            if !self.loss {
                 return Ok(());
             }
-            seen.extend(new.iter().copied());
-            on_round(self, new)?;
             if r + 1 == rounds {
                 self.warnings.push(format!(
                     "search stopped after {rounds} rounds while still finding devices: some may be missing"
@@ -412,10 +438,19 @@ where
                 if f.id == IDENTITY_ID {
                     if let Some(n) = ra.push(&f).complete {
                         let msg = ra.message().get(..n).unwrap_or(&[]).to_vec();
-                        match decode_identity_reply(&msg) {
-                            Ok(i) => return Ok(i),
-                            Err(e) => last = e,
+                        // `key ++ datagram`: a late reply of another
+                        // device (another key) is not this one's.
+                        match msg.split_at_checked(6) {
+                            Some((k, d)) if key_from(k) == Some(key) => {
+                                match decode_identity_reply(d) {
+                                    Ok(i) => return Ok(i),
+                                    Err(e) => last = e,
+                                }
+                            }
+                            _ => {}
                         }
+                        // Every read restarts the device's framing.
+                        ra.reset();
                     }
                 } else if let Some(m) = Msg::from_frame(&f)
                     && m.is_command()
@@ -447,7 +482,16 @@ where
         Ok(t)
     }
 
-    /// Guard, then reset every node id.
+    fn progress(&self, m: &str) {
+        if let Some(p) = self.opts.progress {
+            p(m);
+        }
+    }
+
+    /// Reset every node id: a courtesy listen for another host, then
+    /// RESET until no device answers busy (bounded by `busy_wait`, unless
+    /// `force`), then check that no device still holds a node id (a lost
+    /// RESET), retrying the reset; an error names the keys still holding.
     fn reset(&mut self, force: bool) -> Result<(), HostError> {
         let t = self.listen(self.opts.guard)?;
         if t.node + t.commands > 0 {
@@ -465,11 +509,80 @@ where
             self.warnings
                 .push(format!("bus in use ({what}); reset forced"));
         }
-        self.send(Msg::Reset)?;
-        // Settle: devices act on the reset; stale replies drain.
-        let until = self.clock.now() + self.opts.settle;
-        while self.recv(until)?.is_some() {}
-        Ok(())
+        let start = self.clock.now();
+        let mut tries = 0;
+        loop {
+            self.send(Msg::Reset { force })?;
+            let busy = !self
+                .collect_after_send(self.opts.settle, |r| matches!(r, Msg::Busy).then_some(()))?
+                .is_empty();
+            if busy {
+                let waited = self.clock.elapsed(start);
+                if waited >= self.opts.busy_wait {
+                    return Err(HostError::BusInUse(format!(
+                        "devices on the CAN bus refuse the reset: their host is alive (heard within their host-loss timeout); waited {} ms. Stop the other host, or force the reset",
+                        waited.as_millis()
+                    )));
+                }
+                self.progress(&format!(
+                    "devices report a live host; waiting for their host-loss timeout ({} of at most {} s)",
+                    waited.as_secs(),
+                    self.opts.busy_wait.as_secs()
+                ));
+                self.clock.sleep(self.opts.busy_retry);
+                continue;
+            }
+            // Did every device reset? Any answer here holds a node id.
+            self.send(Msg::Query {
+                scope: Scope::Assigned,
+                k: 0,
+                prefix: 0,
+            })?;
+            let held = self.collect_after_send(self.opts.first_reply, |r| {
+                matches!(
+                    r,
+                    Msg::Reply {
+                        scope: Scope::Assigned,
+                        k: 0,
+                        ..
+                    }
+                )
+                .then_some(())
+            })?;
+            if held.is_empty() {
+                return Ok(());
+            }
+            tries += 1;
+            if tries >= self.opts.tries.max(1) {
+                let keys = self.search(Scope::Assigned)?;
+                return Err(HostError::BusInUse(format!(
+                    "{} device(s) still hold a node id after {tries} resets (keys {}); not assigning node ids that are in use",
+                    keys.len(),
+                    keys.iter()
+                        .map(|k| format!("{k:012x}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+    }
+
+    /// Collect `pick(reply)` values until `first` passes without any (or
+    /// `quiet` after the last), the command already sent.
+    fn collect_after_send<T: Ord>(
+        &mut self,
+        first: Duration,
+        mut pick: impl FnMut(&Msg) -> Option<T>,
+    ) -> Result<BTreeSet<T>, HostError> {
+        let mut got = BTreeSet::new();
+        let mut until = self.clock.now() + first;
+        while let Some(r) = self.recv(until)? {
+            if let Some(v) = pick(&r) {
+                got.insert(v);
+                until = self.clock.now() + self.opts.quiet;
+            }
+        }
+        Ok(got)
     }
 
     /// Assign `node` to `key`: number of acknowledgements received (0: no
@@ -515,6 +628,7 @@ fn bus<'a, IO>(io: &'a mut IO, clock: &'a Clock, opts: &DiscoveryOptions) -> Bus
         warnings: Vec::new(),
         foreign_warned: false,
         queries: 0,
+        loss: false,
     }
 }
 
@@ -534,8 +648,11 @@ where
     let mut collisions = Vec::new();
     b.search_rounds(Scope::All, |b, keys| {
         for key in keys {
+            // No twin check here: identity replies are bit-identical for
+            // identical clones (they merge harmlessly); two holders of one
+            // key with different node ids answer the probe on different ids.
             let nodes = b.probe(key)?;
-            if nodes.len() > 1 || b.twins(key)? {
+            if nodes.len() > 1 {
                 collisions.push(key);
                 continue;
             }
@@ -557,6 +674,22 @@ where
         Ok(())
     })?;
     devices.sort_by_key(|d| d.key);
+    let mut by_node: std::collections::BTreeMap<u8, Vec<u64>> = Default::default();
+    for d in &devices {
+        if let Some(n) = d.node {
+            by_node.entry(n).or_default().push(d.key);
+        }
+    }
+    for (n, keys) in by_node.into_iter().filter(|(_, k)| k.len() > 1) {
+        b.warnings.push(format!(
+            "node {n} is held by {} devices (keys {}): a reset was missed; bring the bus up again",
+            keys.len(),
+            keys.iter()
+                .map(|k| format!("{k:012x}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     let mut s = BusScan {
         devices,
         collisions,

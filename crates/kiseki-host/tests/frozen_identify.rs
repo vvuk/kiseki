@@ -146,3 +146,91 @@ fn device_echoes_the_sequence_width() {
     drop(h);
     let _ = sim.stop();
 }
+
+/// The frozen CAN discovery subset a future host needs to find and
+/// identify an old device: QUERY (scope all), PROBE, READ_ID and their
+/// replies, byte for byte.
+#[test]
+fn frozen_can_discovery_subset() {
+    use kiseki_link::can_discovery::{Msg, Scope};
+    let key = 0x0102_0304_0506u64;
+    let f = Msg::Query {
+        scope: Scope::All,
+        k: 2,
+        prefix: 0x3a00_0000_0000,
+    }
+    .to_frame();
+    assert_eq!(
+        (f.id, f.bytes()),
+        (0x7e0, &[0x02, 0x42, 0x3a, 0, 0, 0, 0, 0][..])
+    );
+    let f = Msg::Reply {
+        scope: Scope::All,
+        k: 2,
+        prefix: 0x3a00_0000_0000,
+        nibble: 7,
+    }
+    .to_frame();
+    assert_eq!(
+        (f.id, f.bytes()),
+        (0x7d7, &[0x82, 0x42, 0x3a, 0, 0, 0, 0, 0][..])
+    );
+    let f = Msg::Probe { key }.to_frame();
+    assert_eq!((f.id, f.bytes()), (0x7e0, &[0x05, 0, 1, 2, 3, 4, 5, 6][..]));
+    let f = Msg::Probed { key, node: Some(3) }.to_frame();
+    assert_eq!((f.id, f.bytes()), (0x703, &[0x85, 0, 1, 2, 3, 4, 5, 6][..]));
+    let f = Msg::Probed { key, node: None }.to_frame();
+    assert_eq!(f.id, 0x740);
+    let f = Msg::ReadId { key }.to_frame();
+    assert_eq!((f.id, f.bytes()), (0x7e0, &[0x07, 0, 1, 2, 3, 4, 5, 6][..]));
+    // The reply: key ++ identify datagram (seq 0), fragmented from counter
+    // 0 / message sequence 0 on 0x7E2, identical on every read.
+    let mut node = kiseki_fw_core::can_node::CanNode::new(key, 0);
+    let mut b = [0u8; 64];
+    let n = kiseki_fw_core::can_node::identity_reply(&identity(), &mut b);
+    node.set_identity(&b[..n]);
+    let frames: Vec<(u32, Vec<u8>)> = node
+        .identity_frames()
+        .unwrap()
+        .map(|f| (f.id, f.bytes().to_vec()))
+        .collect();
+    let mut msg = vec![1, 2, 3, 4, 5, 6];
+    let mut reply = REPLY.to_vec();
+    reply[2] = 0; // sequence 0
+    msg.extend(&reply);
+    assert_eq!(
+        frames[0],
+        (0x7e2, vec![0x80, 0x00, msg.len() as u8, 1, 2, 3, 4, 5])
+    );
+    let again: Vec<(u32, Vec<u8>)> = node
+        .identity_frames()
+        .unwrap()
+        .map(|f| (f.id, f.bytes().to_vec()))
+        .collect();
+    assert_eq!(frames, again);
+    let mut ra = kiseki_link::can::Reassembler::new();
+    let mut got = None;
+    for (id, d) in &frames {
+        got = ra
+            .push(&kiseki_link::can::CanFrame::new(*id, d).unwrap())
+            .complete
+            .or(got);
+    }
+    assert_eq!(&ra.message()[..got.unwrap()], &msg[..]);
+}
+
+/// The header's discriminant low nibble (postcard-rpc header version) is
+/// zero: frozen.
+#[test]
+fn header_version_bits_are_zero() {
+    for seq in [VarSeq::Seq1(1), VarSeq::Seq2(1), VarSeq::Seq4(1)] {
+        let mut b = [0u8; 8];
+        Header {
+            key: Identify::REQ_ID,
+            seq_no: seq,
+        }
+        .write_to_slice(&mut b)
+        .unwrap();
+        assert_eq!(b[0] & 0x0f, 0);
+    }
+}

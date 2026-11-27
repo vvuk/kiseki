@@ -220,6 +220,21 @@ fn main() {
             kiseki_proto::DEVICE_ID_MAX
         ));
     }
+    // CAN bit rate (for the CAN firmware, bean blt-1x5e; reported here so
+    // every image records it). PROPOSED default 1 Mbit/s.
+    println!("cargo:rerun-if-env-changed=KISEKI_CAN_BITRATE");
+    let can_bitrate: u32 = env("KISEKI_CAN_BITRATE")
+        .map(|v| {
+            v.parse()
+                .ok()
+                .filter(|b| (10_000..=1_000_000).contains(b))
+                .unwrap_or_else(|| fail(format!("KISEKI_CAN_BITRATE={v}: a bit rate 10000..=1000000")))
+        })
+        .unwrap_or(1_000_000);
+    let _ = writeln!(
+        rs,
+        "/// CAN bit rate (`KISEKI_CAN_BITRATE`, default 1 Mbit/s); used by CAN links.\n#[allow(dead_code)]\npub const CAN_BITRATE: u32 = {can_bitrate};"
+    );
     let _ = writeln!(
         rs,
         "/// Device id set at build time (`KISEKI_DEVICE_ID`); `None`: derived\n/// from the MCU UID.\npub const DEVICE_ID_OVERRIDE: Option<&str> = {device_id:?};"

@@ -94,12 +94,41 @@ pub fn can_wanted<'a>(cfg: &'a PrinterConfig, interface: &str) -> Vec<Wanted<'a>
         .iter()
         .enumerate()
         .filter_map(|(i, d)| match &d.link.transport {
-            Transport::Can { interface: f, id } if f == interface => {
-                Some((i, d.name.as_str(), id.as_str()))
-            }
+            Transport::Can {
+                interface: f, id, ..
+            } if f == interface => Some((i, d.name.as_str(), id.as_str())),
             _ => None,
         })
         .collect()
+}
+
+/// Discovery options for CAN interface `interface`: timeouts for the bus
+/// bit rate the config gives (`bitrate=`), and a busy wait covering the
+/// longest host-loss timeout of the devices on it plus 2 s (a fresh host
+/// started while an old one's devices still count it alive waits for
+/// that; with a timeout `off` they never stop refusing: force needed).
+pub fn discovery_options(cfg: &PrinterConfig, interface: &str) -> DiscoveryOptions {
+    let mut bitrate = kiseki_config::DEFAULT_CAN_BITRATE;
+    let mut longest =
+        std::time::Duration::from_millis(u64::from(kiseki_proto::HOST_TIMEOUT_DEFAULT_MS));
+    for d in &cfg.devices {
+        if let Transport::Can {
+            interface: f,
+            bitrate: b,
+            ..
+        } = &d.link.transport
+            && f == interface
+        {
+            bitrate = *b;
+            if let kiseki_config::HostLossTimeout::Millis(ms) = d.host_loss_timeout {
+                longest = longest.max(std::time::Duration::from_millis(u64::from(ms)));
+            }
+        }
+    }
+    DiscoveryOptions {
+        busy_wait: longest + std::time::Duration::from_secs(2),
+        ..DiscoveryOptions::for_bitrate(bitrate, kiseki_host::can_discovery::DEVICE_LATENCY)
+    }
 }
 
 /// Match a bus scan against the configured devices of `interface`:

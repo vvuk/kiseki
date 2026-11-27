@@ -69,7 +69,6 @@ pub struct SimOptions {
     pub discovery: kiseki_host::can_discovery::DiscoveryOptions,
 }
 
-
 /// The physical endstop behind an axis's input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndstopWiring {

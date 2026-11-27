@@ -109,8 +109,9 @@ pub struct OpenOptions {
     /// Reset CAN node ids even if another host's traffic is seen on the
     /// bus (`kiseki-cli --force-can-reset`).
     pub force_can_reset: bool,
-    /// CAN discovery timing.
-    pub discovery: kiseki_host::can_discovery::DiscoveryOptions,
+    /// CAN discovery timing; `None`: from the config
+    /// (`devices::discovery_options`).
+    pub discovery: Option<kiseki_host::can_discovery::DiscoveryOptions>,
 }
 
 /// [`open_links_report`] with options.
@@ -152,19 +153,22 @@ pub fn open_links_with(
                 link: format!("CAN {iface}"),
                 msg: e,
             };
-            let mut io = kiseki_link::socketcan_io::SocketCanIo::open(iface)
+            let mut io = kiseki_link::socketcan_io::SocketCanIo::open_discovery(iface)
                 .map_err(|e| open_err(format!("{e:?}")))?;
+            let dopts = opts
+                .discovery
+                .unwrap_or_else(|| crate::devices::discovery_options(cfg, iface));
             let want = crate::devices::can_wanted(cfg, iface);
             let (links, n) = crate::devices::open_can_bus(
                 &want,
                 iface,
                 &mut io,
                 &Clock::real(),
-                &opts.discovery,
+                &dopts,
                 opts.force_can_reset,
                 |node| {
                     let (tx, rx) = can_ids(node);
-                    kiseki_link::socketcan_io::SocketCanIo::open(iface)
+                    kiseki_link::socketcan_io::SocketCanIo::open_node(iface, rx)
                         .map(|io| kiseki_link::canlink::CanLink::new(io, tx, rx))
                         .map_err(|e| format!("{e:?}"))
                 },
@@ -628,7 +632,7 @@ impl Machine {
             let desc = match &d.link.transport {
                 Transport::Serial { path } => path.clone(),
                 Transport::UsbId { id } => format!("USB device `{id}`"),
-                Transport::Can { interface, id } => format!("CAN {interface} device `{id}`"),
+                Transport::Can { interface, id, .. } => format!("CAN {interface} device `{id}`"),
                 Transport::Sim => "the simulator".into(),
             };
             let dev =

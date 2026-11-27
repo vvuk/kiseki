@@ -24,6 +24,7 @@ kiseki-time.workspace = true
 thread-priority.workspace = true
 
 [dev-dependencies]
+kiseki-fw-core.workspace = true
 postcard = { workspace = true, features = ["use-std"] }
 kiseki-sim = { workspace = true, features = ["serial"] }
 kiseki-link = { workspace = true, features = ["serial"] }

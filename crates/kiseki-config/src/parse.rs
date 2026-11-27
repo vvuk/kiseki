@@ -340,13 +340,17 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                     ctx,
                     c,
                     1,
-                    &["path", "interface", "id", "node-id", "sim"],
+                    &["path", "interface", "id", "bitrate", "node-id", "sim"],
                     false,
                 );
                 let lname = str_arg(ctx, c, 0, "the board link name (\"usb\", \"can\", ...)");
                 let path = opt_str(ctx, c, "path");
                 let iface = opt_str(ctx, c, "interface");
                 let id = opt_str(ctx, c, "id");
+                let bitrate = match prop(c, "bitrate") {
+                    None => Some(None),
+                    Some(e) => v_int::<u32>(ctx, e).map(Some),
+                };
                 if let Some(e) = prop(c, "node-id") {
                     ctx.err(
                         e.span().offset(),
@@ -354,13 +358,21 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                     );
                 }
                 let sim = opt_bool(ctx, c, "sim");
-                match (lname, path, iface, id, sim) {
-                    (Some(lname), Some(path), Some(interface), Some(id), Some(sim)) => {
+                match (lname, path, iface, id, bitrate, sim) {
+                    (
+                        Some(lname),
+                        Some(path),
+                        Some(interface),
+                        Some(id),
+                        Some(bitrate),
+                        Some(sim),
+                    ) => {
                         d.link = Some(RawLink {
                             name: lname,
                             path,
                             interface,
                             id,
+                            bitrate,
                             sim,
                             origin: ctx.origin(c.span().offset()),
                         });

@@ -475,7 +475,8 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// A host is talking to the device: it sent a known message since boot
     /// and the host-loss timer has not expired since (for a status LED;
     /// with the timeout `Off` this stays true after the host left, so board
-    /// code also uses its link state).
+    /// code also uses its link state). A CAN device refuses an unforced
+    /// node-id reset while this holds.
     pub fn host_active(&self) -> bool {
         self.host_seen && !self.host.expired
     }
@@ -529,6 +530,19 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 tick,
                 detail: 0,
             });
+        }
+    }
+
+    /// The stable identity (`kiseki/identify` reply body). State-free: for
+    /// the CAN identity-by-key reply, which must not count as host traffic
+    /// (it never goes through [`Device::handle`]).
+    pub fn identity(&self) -> kiseki_proto::Identity {
+        kiseki_proto::Identity {
+            protocol_version: PROTOCOL_VERSION,
+            schema_hash: SCHEMA_HASH,
+            board_hash: self.cfg.board_hash,
+            device_id: self.hal.device_id(),
+            firmware: self.hal.firmware_version(),
         }
     }
 
@@ -666,13 +680,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         let k = &hdr.key;
         let mut known = true;
         if key_matches(k, Identify::REQ_ID) {
-            let id = kiseki_proto::Identity {
-                protocol_version: PROTOCOL_VERSION,
-                schema_hash: SCHEMA_HASH,
-                board_hash: self.cfg.board_hash,
-                device_id: self.hal.device_id(),
-                firmware: self.hal.firmware_version(),
-            };
+            let id = self.identity();
             self.reply(out, &hdr, Identify::RESP_ID, &id);
         } else if key_matches(k, Describe::REQ_ID) {
             let info = DeviceInfo {

@@ -714,6 +714,8 @@ where
         clock: SimClock::new(&cfg, &link.clock()),
         inputs: new_inputs(&cfg.resources),
         tmc: new_tmc(&cfg.resources),
+        host_alive: Arc::default(),
+        identity: Arc::default(),
     };
     run_with(link, cfg, outputs, stop, hooks)
 }
@@ -725,6 +727,12 @@ struct Hooks {
     clock: SimClock,
     inputs: Inputs,
     tmc: Arc<Mutex<SimTmcBus>>,
+    /// `Device::host_active`, updated after every handle/service (read by
+    /// the CAN side: a device with a live host refuses an unforced reset).
+    host_alive: Arc<AtomicBool>,
+    /// The identify reply datagram for CAN identity-by-key, from the
+    /// state-free `Device::identity` (set when the device is built).
+    identity: Arc<Mutex<Vec<u8>>>,
 }
 
 fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
@@ -808,6 +816,11 @@ impl<const M: usize> CoreN<M> {
                 watchdog: false,
             },
         );
+        if let Ok(mut id) = hooks.identity.lock() {
+            let mut b = [0u8; 64];
+            let n = kiseki_fw_core::can_node::identity_reply(&dev.identity(), &mut b);
+            *id = b[..n].to_vec();
+        }
         Self {
             dev,
             out: VecOut(Vec::new(), vec![0; mtu]),
@@ -821,6 +834,9 @@ impl<const M: usize> Core for CoreN<M> {
     fn handle(&mut self, msg: &[u8]) {
         if !self.hooks.mute.load(Ordering::Relaxed) {
             self.dev.handle(msg, &mut self.out);
+            self.hooks
+                .host_alive
+                .store(self.dev.host_active(), Ordering::Relaxed);
         }
     }
 
@@ -833,6 +849,7 @@ impl<const M: usize> Core for CoreN<M> {
             dev.host_link_lost();
         }
         dev.poll(out);
+        hooks.host_alive.store(dev.host_active(), Ordering::Relaxed);
         if let Some((motor, steps)) = dev.hal_mut().overrun.take() {
             // As the firmware: all steps were emitted, then the fault.
             let tick = dev.hal().clock.now();
@@ -924,6 +941,8 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         clock: clock.clone(),
         inputs: inputs.clone(),
         tmc: tmc.clone(),
+        host_alive: Arc::default(),
+        identity: Arc::default(),
     };
     Parts {
         handle: SimHandle {
@@ -981,7 +1000,17 @@ where
     // Per boot random, as firmware takes it from entropy (seeded in a
     // virtual world).
     let nonce = cfg.nonce.unwrap_or_else(|| time.random_u64() as u32);
-    can::CanDeviceLink::new(io, key, nonce, hooks.disconnect.clone(), time.clone())
+    can::CanDeviceLink::new(
+        io,
+        key,
+        nonce,
+        can::DeviceState {
+            forgotten: hooks.disconnect.clone(),
+            host_alive: hooks.host_alive.clone(),
+            identity: hooks.identity.clone(),
+        },
+        time.clone(),
+    )
 }
 
 /// Spawn a simulated CAN device on its own thread on frame I/O `io` (a

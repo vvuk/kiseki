@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! kiseki-cli devices [--by-id-dir DIR] [--usb-details]
-//!                    [--can IFNAME]... [--reset [--force]] [--sim-bus N]
+//!                    [--can IFNAME]... [--reset [--force]] [--sim-bus N [--sim-busy]]
 //! ```
 //! * USB: every `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`,
 //!   listed by name (the id is in the name; no port is opened). With
@@ -112,11 +112,30 @@ fn usb(dir: &Path, details: bool) -> String {
     out
 }
 
-/// A virtual-time bus with `n` simulated devices (ids `sim-1`..); the
-/// first half assigned by an earlier simulated host. Passive scan, after
-/// a reset with `do_reset`.
-pub fn sim_bus(n: usize, do_reset: bool) -> Result<String, Box<dyn std::error::Error>> {
+/// Progress output while waiting (stderr).
+pub fn progress(m: &str) {
+    eprintln!("{m}");
+}
+
+/// What `--sim-bus` does.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SimBus {
+    /// Devices on the bus.
+    pub devices: usize,
+    /// Reset node ids first.
+    pub reset: bool,
+    /// Force the reset.
+    pub force: bool,
+    /// The earlier host is still running (keeps talking to its devices).
+    pub busy: bool,
+}
+
+/// A virtual-time bus with simulated devices (ids `sim-1`..); the first
+/// half assigned by an earlier simulated host, which then stops (or, with
+/// `busy`, keeps talking). Passive scan, after a reset if asked.
+pub fn sim_bus(o: SimBus) -> Result<String, Box<dyn std::error::Error>> {
     use kiseki_link::membus::MemCanBus;
+    let n = o.devices;
     let clock = kiseki_time::World::new(1);
     let bus = MemCanBus::new(&clock, 1);
     bus.set_latency(Duration::from_micros(200), Duration::from_micros(100));
@@ -132,10 +151,13 @@ pub fn sim_bus(n: usize, do_reset: bool) -> Result<String, Box<dyn std::error::E
             },
         )
     };
-    let opts = DiscoveryOptions::default();
+    let opts = DiscoveryOptions {
+        progress: Some(progress),
+        ..DiscoveryOptions::default()
+    };
     let half = n.div_ceil(2);
     let mut sims: Vec<kiseki_sim::SimHandle> = (1..=half).map(spawn).collect();
-    let earlier = bring_up(&mut bus.endpoint(), &clock, &opts, false, |node| {
+    let (_, mut links) = bring_up(&mut bus.endpoint(), &clock, &opts, false, |node| {
         let (tx, rx) = kiseki_link::can_discovery::node_ids(node);
         Ok(kiseki_link::canlink::CanLink::with_clock(
             bus.endpoint(),
@@ -144,18 +166,52 @@ pub fn sim_bus(n: usize, do_reset: bool) -> Result<String, Box<dyn std::error::E
             clock.clone(),
         ))
     })?;
-    drop(earlier);
+    // The earlier host: with `busy` it keeps sampling its first device's
+    // clock every 250 ms (a faulted host's cadence) until that link fails.
+    let other = match (o.busy, links.pop()) {
+        (true, Some((_, l))) => {
+            let c2 = clock.clone();
+            Some(clock.spawn("earlier-host", move || {
+                let mut c = kiseki_host::Client::new(l);
+                c.timeout = Duration::from_millis(100);
+                for _ in 0..200 {
+                    if c.request::<kiseki_proto::GetClock>(&()).is_err() {
+                        break;
+                    }
+                    c2.sleep(Duration::from_millis(250));
+                }
+            })?)
+        }
+        _ => None,
+    };
+    drop(links);
     sims.extend((half + 1..=n).map(spawn));
     let mut out = String::new();
-    if do_reset {
-        for w in reset(&mut bus.endpoint(), &clock, &opts, false)? {
-            let _ = writeln!(out, "note: {w}");
+    if o.reset {
+        let t0 = clock.now();
+        match reset(&mut bus.endpoint(), &clock, &opts, o.force) {
+            Ok(w) => {
+                for w in w {
+                    let _ = writeln!(out, "note: {w}");
+                }
+                let _ = writeln!(
+                    out,
+                    "node ids reset ({:.0} ms bus time)",
+                    clock.elapsed(t0).as_secs_f64() * 1e3
+                );
+            }
+            Err(e) => {
+                let _ = writeln!(out, "reset refused: {e}");
+            }
         }
-        let _ = writeln!(out, "node ids reset");
     }
     let t0 = clock.now();
     let s = passive_scan(&mut bus.endpoint(), &clock, &opts)?;
     let took = clock.elapsed(t0);
+    if let Some(j) = other {
+        // Stop the earlier host: its device is reset (forced) or it ends.
+        let _ = j.join();
+    }
     for h in sims {
         h.stop()?;
     }
@@ -173,9 +229,12 @@ pub fn sim_bus(n: usize, do_reset: bool) -> Result<String, Box<dyn std::error::E
 fn can(iface: &str, do_reset: bool, force: bool) -> Result<String, Box<dyn std::error::Error>> {
     use kiseki_link::socketcan_io::SocketCanIo;
     let clock = kiseki_time::Clock::real();
-    let opts = DiscoveryOptions::default();
+    let opts = DiscoveryOptions {
+        progress: Some(progress),
+        ..DiscoveryOptions::default()
+    };
     let mut out = String::new();
-    let mut io = SocketCanIo::open(iface)?;
+    let mut io = SocketCanIo::open_discovery(iface)?;
     if do_reset {
         for w in reset(&mut io, &clock, &opts, force)? {
             let _ = writeln!(out, "note: {w}");
@@ -200,6 +259,7 @@ pub fn main(args: &[String]) -> Res {
     let mut sim = None;
     let mut do_reset = false;
     let mut force = false;
+    let mut sim_busy = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -209,6 +269,7 @@ pub fn main(args: &[String]) -> Res {
             "--reset" => do_reset = true,
             "--force" => force = true,
             "--sim-bus" => sim = Some(it.next().ok_or("--sim-bus N")?.parse::<usize>()?),
+            "--sim-busy" => sim_busy = true,
             o => return Err(format!("devices: unknown argument `{o}`").into()),
         }
     }
@@ -222,7 +283,15 @@ pub fn main(args: &[String]) -> Res {
         print!("{}", can(&c, do_reset, force)?);
     }
     if let Some(n) = sim {
-        print!("{}", sim_bus(n, do_reset)?);
+        print!(
+            "{}",
+            sim_bus(SimBus {
+                devices: n,
+                reset: do_reset,
+                force,
+                busy: sim_busy,
+            })?
+        );
     }
     Ok(())
 }
@@ -234,7 +303,11 @@ mod tests {
 
     #[test]
     fn sim_bus_passive_shows_assigned_and_unassigned() {
-        let r = sim_bus(4, false).unwrap();
+        let r = sim_bus(SimBus {
+            devices: 4,
+            ..SimBus::default()
+        })
+        .unwrap();
         println!("{r}");
         assert!(r.contains("4 device(s)"), "{r}");
         for i in 1..=4 {
@@ -242,9 +315,39 @@ mod tests {
         }
         assert_eq!(r.matches("  compatible").count(), 4, "{r}");
         assert_eq!(r.matches("node  -").count(), 2, "{r}");
-        let r = sim_bus(4, true).unwrap();
+        // Reset right after the earlier host stopped: its devices still
+        // count it alive (5 s host-loss timeout), the reset waits.
+        let r = sim_bus(SimBus {
+            devices: 4,
+            reset: true,
+            ..SimBus::default()
+        })
+        .unwrap();
         println!("{r}");
         assert!(r.contains("node ids reset"), "{r}");
+        assert_eq!(r.matches("node  -").count(), 4, "{r}");
+        // The earlier host is still running: refused; forced: done.
+        let r = sim_bus(SimBus {
+            devices: 4,
+            reset: true,
+            busy: true,
+            ..SimBus::default()
+        })
+        .unwrap();
+        println!("{r}");
+        assert!(r.contains("reset refused"), "{r}");
+        assert_eq!(r.matches("node  -").count(), 2, "{r}");
+        let r = sim_bus(SimBus {
+            devices: 4,
+            reset: true,
+            busy: true,
+            force: true,
+        })
+        .unwrap();
+        assert!(
+            r.contains("reset forced") || r.contains("node ids reset"),
+            "{r}"
+        );
         assert_eq!(r.matches("node  -").count(), 4, "{r}");
     }
 

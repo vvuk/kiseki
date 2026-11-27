@@ -70,3 +70,15 @@ User decision 2026-11-26. (1) Each device has a unique id derived from the chip 
   CAN CLI path discovers by id (`--can-fixed-ids` debug only); duplicate
   `id=` is a config error; USB listing by name (`--usb-details` opens
   ports), read_dir errors reported; golden vectors and frozen derivation.
+
+## Round 3 (2026-11-27)
+
+Second review: discovery never counts as host traffic (identity by key
+from the state-free `Device::identity`); device-side reset guard with busy
+answers, bounded wait, force; reset verified with an "assigned" query;
+disjoint reply ids per command, id map without 0x7F0..0x7FF; frozen CAN
+discovery subset with golden bytes; identity reply bit-deterministic and
+carrying its key; twin check only before assignment; one tree walk
+(another only after a loss indicator); bit rate 1 Mbit/s default,
+`link "can" bitrate=`, `KISEKI_CAN_BITRATE`; SocketCAN receive filters;
+`--sim` puts CAN devices on the simulated bus (CoreXY smoke test).

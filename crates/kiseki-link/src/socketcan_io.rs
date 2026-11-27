@@ -32,6 +32,33 @@ pub struct SocketCanIo {
 }
 
 impl SocketCanIo {
+    /// Open `ifname` receiving only standard frames whose id matches one of
+    /// `filters` (`(id, mask)`: `rx & mask == id & mask`), so a node link
+    /// or a discovery socket is not woken by all bus traffic.
+    pub fn open_filtered(ifname: &str, filters: &[(u32, u32)]) -> Result<Self, SocketCanError> {
+        use socketcan::SocketOptions;
+        let s = Self::open(ifname)?;
+        // CAN_EFF_FLAG in the mask: extended frames never match.
+        const EFF: u32 = 0x8000_0000;
+        let f: Vec<socketcan::CanFilter> = filters
+            .iter()
+            .map(|&(id, mask)| socketcan::CanFilter::new(id, mask | EFF))
+            .collect();
+        s.sock.set_filters(&f)?;
+        Ok(s)
+    }
+
+    /// A host node link's socket: only `rx_id`.
+    pub fn open_node(ifname: &str, rx_id: u32) -> Result<Self, SocketCanError> {
+        Self::open_filtered(ifname, &[(rx_id, 0x7ff)])
+    }
+
+    /// A host discovery socket: discovery ids (`0x700..=0x7EF`) and the node
+    /// ids (`0x100..=0x17F`, for the reset courtesy check).
+    pub fn open_discovery(ifname: &str) -> Result<Self, SocketCanError> {
+        Self::open_filtered(ifname, &[(0x700, 0x700), (0x100, 0x780)])
+    }
+
     /// Open `ifname` (e.g. "vcan0").
     pub fn open(ifname: &str) -> Result<Self, SocketCanError> {
         let sock = CanSocket::open(ifname)?;

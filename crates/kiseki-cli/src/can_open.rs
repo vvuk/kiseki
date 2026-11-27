@@ -59,18 +59,21 @@ mod imp {
         pub fn open(&mut self, iface: &str, id: Option<&str>, f: CanFlags) -> Result<Link, Err> {
             if f.fixed {
                 let (tx, rx) = kiseki_link::can_discovery::node_ids(0);
-                return Ok(CanLink::new(SocketCanIo::open(iface)?, tx, rx));
+                return Ok(CanLink::new(SocketCanIo::open_node(iface, rx)?, tx, rx));
             }
             if !self.buses.contains_key(iface) {
-                let mut io = SocketCanIo::open(iface)?;
+                let mut io = SocketCanIo::open_discovery(iface)?;
                 let (s, links) = bring_up(
                     &mut io,
                     &kiseki_time::Clock::real(),
-                    &DiscoveryOptions::default(),
+                    &DiscoveryOptions {
+                        progress: Some(crate::devices_cmd::progress),
+                        ..DiscoveryOptions::default()
+                    },
                     f.force,
                     |n| {
                         let (tx, rx) = kiseki_link::can_discovery::node_ids(n);
-                        SocketCanIo::open(iface)
+                        SocketCanIo::open_node(iface, rx)
                             .map(|io| CanLink::new(io, tx, rx))
                             .map_err(|e| format!("{e:?}"))
                     },

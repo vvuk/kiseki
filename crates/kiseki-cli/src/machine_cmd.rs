@@ -156,6 +156,9 @@ pub fn main(args: &[String]) -> Res {
             clock: virtual_time.then(|| kiseki_time::World::new(o.seed)),
             seed: o.seed,
             pty: o.pty,
+            // CAN devices share one simulated bus and are found by
+            // discovery and device id, as on hardware.
+            can_bus: !o.pty,
             start: o.sim_start,
             time_scale: o.sim_scale,
             // Virtual links are otherwise ideal (zero delay and jitter),
@@ -517,4 +520,28 @@ fn homed(h: [bool; 3]) -> String {
         .map(|a| a.name().to_uppercase())
         .collect();
     if s.is_empty() { "none".into() } else { s }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    /// The CoreXY example on `--sim` (virtual time): the toolhead is found
+    /// on the simulated CAN bus by its device id, then the machine homes.
+    #[test]
+    fn corexy_sim_smoke_with_can_discovery() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let args: Vec<String> = [
+            "--config",
+            &format!("{root}/printers/corexy-4z-ebb36.kdl"),
+            "--boards",
+            &format!("{root}/boards"),
+            "--sim",
+            "machine",
+            "home; status",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        super::main(&args).unwrap();
+    }
 }
