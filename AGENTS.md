@@ -87,11 +87,67 @@ runs in every machine state and heated prints run end to end on `--sim`
   Record new decisions in `docs/decisions.md` (plus the detailed doc); mark
   undecided items OPEN and unconfirmed ones PROPOSED.
 - Device crates are no_std, no alloc, no panics on any input; `unsafe` is forbidden.
-- Wire or evaluator changes change `SCHEMA_HASH` or need a `PROTOCOL_VERSION`
-  bump; host and device evaluators must stay bit-exact.
+  Sole exception (user decision): the firmware's hard-fault and default
+  exception handlers, which only force pins to their safe levels and halt.
+- Wire or evaluator changes change `SCHEMA_HASH`; host and device evaluators
+  must stay bit-exact. Do not bump `PROTOCOL_VERSION` until a test version is
+  tagged (user decision); the schema hash guards mismatches meanwhile.
 - Build structure and capability first; record optimisation ideas as beans.
-- When other agents share the working copy, commit only your own paths:
-  `jj commit <paths> -m "..."`.
+- Host code takes time and blocking from `kiseki-time` (clippy enforces);
+  end-to-end tests run in virtual time.
+
+## Workflow
+
+How work is done in this repo. These rules apply to every agent.
+
+**Branches and integration**
+
+- Every piece of work happens in its own jj workspace on its own bookmark,
+  never in the main checkout:
+  `jj workspace add --name <n> -r main ../kiseki-ws-<n>`, work and commit
+  there, and keep the bookmark on the latest commit
+  (`jj bookmark set <n> -r @-`). Never move `main` from a work branch.
+- Landing is gated: the work is finished and reviewed; its chain is rebased
+  onto the latest `main` with no conflicted commit left; the checks below pass
+  on the rebased result; only then is `main` advanced. Afterwards
+  `jj workspace forget <n>` and remove the directory.
+- A cross-cutting change to shared foundations (test infrastructure, a rename,
+  the protocol framework, the time abstraction) lands on `main` before other
+  work streams start. Parallel branches are for independent features on a
+  settled base; avoid two in-flight branches that touch the same crates.
+- Keep branches small: one feature per branch, landed soon.
+
+**Checks and tests**
+
+- Run each check once. Iterate on a single crate or test first so the one full
+  run is green. No repeated-run loops and no "under load" passes as routine
+  verification; use them only when chasing a specific timing bug, and say why.
+- Leave no background processes behind.
+
+**Reviews**
+
+- Independent review before landing. One review and one fix round is the
+  norm; a further delta review only for safety-critical code (anything that
+  can keep a heater or motor energised).
+- Reviewers are read-only, try to break the claims, and write their full
+  findings to a file, numbered so a builder can act on them directly. The
+  message back to the coordinator is a short summary (verdict, counts, check
+  results, file path).
+- Nothing here has run on hardware unless `docs/hardware-test-queue.md` says
+  so. Every hardware-dependent claim gets an entry in that queue.
+
+**Coordinating agents (for whoever dispatches work)**
+
+- Give each agent a narrow brief: the two or three docs that matter and the
+  code it will touch, not all of `docs/`.
+- Start a fresh agent for a new round once a builder's context is large
+  (about 200k tokens), handing over a short handoff note and the review file,
+  instead of resuming it. Builders end each round with such a note.
+- Use a cheaper model for mechanical work (rebases, ports, straightforward fix
+  rounds) and the strongest model for design and for safety-critical building
+  and review.
+- User decisions are recorded as DECIDED in `docs/decisions.md` with the date;
+  an agent's own choices are PROPOSED until the user confirms them.
 
 ## Checks
 
