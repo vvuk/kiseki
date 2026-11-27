@@ -990,11 +990,13 @@ fn heaters_and_fans_resolve() {
 heater "hotend" output="main:HE0" sensor="main:TH0" {
     sensor-type "epcos-b57560g104f"
     max-temp 285
+    max-target 270
     control "model" { gain 600; time-constant 220; dead-time 2; fan-loss 0.5; fan "part"; }
 }
 heater "bed" output="main:HB" sensor="main:THB" {
     sensor-type "points" { point 25 100000; point 60 24161; point 100 6369; }
     max-temp 110
+    max-target 100
 }
 fan "part" output="main:FAN0"
 fan "hs" output="main:FAN1" { heater "hotend"; on-above 50; }
@@ -1036,6 +1038,7 @@ fan "f" output="main:FAN9" { heater "nope"; }
     assert!(has(&e, "unknown sensor type `epcos-b57560`"));
     assert!(has(&e, "did you mean `epcos-b57560g104f`"));
     assert!(has(&e, "needs `max-temp`"));
+    assert!(has(&e, "needs `max-target`"));
     assert!(has(&e, "needs `gain`, `time-constant` and `dead-time`"));
     assert!(has(&e, "`heater` and `on-above` go together"));
     // A sensor on another device than its heater, a pin used twice.
@@ -1045,8 +1048,8 @@ fan "f" output="main:FAN9" { heater "nope"; }
             "p.kdl",
             &with(
                 r#"
-heater "a" output="main:HE0" sensor="main:TH0" { sensor-type "pt1000"; max-temp 250; }
-heater "b" output="main:HE0" sensor="other:TH0" { sensor-type "pt1000"; max-temp 250; }
+heater "a" output="main:HE0" sensor="main:TH0" { sensor-type "pt1000"; max-temp 250; max-target 240; }
+heater "b" output="main:HE0" sensor="other:TH0" { sensor-type "pt1000"; max-temp 250; max-target 240; }
 fan "x" output="main:HE0"
 "#,
             ),
@@ -1063,6 +1066,7 @@ fn poor_resolution_is_a_warning() {
 heater "hotend" output="main:HE0" sensor="main:TH0" {
     sensor-type "semitec-104nt-4-r025h43g"
     max-temp 350
+    max-target 340
 }
 "#,
     );
@@ -1079,7 +1083,7 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
 fn runaway_numbers_match_the_device_caps() {
     let h = |r: &str| {
         with(&format!(
-            "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {{\n    sensor-type \"epcos-b57560g104f\"\n    max-temp 285\n    runaway {{ {r} }}\n}}\n"
+            "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {{\n    sensor-type \"epcos-b57560g104f\"\n    max-temp 285\n    max-target 270\n    runaway {{ {r} }}\n}}\n"
         ))
     };
     for (r, msg) in [
@@ -1147,7 +1151,7 @@ fn extruder_is_a_kinematics_role() {
 fn extruder_heater_and_min_extrude_temp() {
     let base = MIN.replace("    z \"z\"\n", "    z \"z\"\n    e \"ex\"\n")
         + "stepper \"ex\" motor=\"main:E\" {\n    rotation-distance 7\n    run-current 0.5\n}\n"
-        + "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    sensor-type \"pt1000\"\n    max-temp 280\n}\n";
+        + "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    sensor-type \"pt1000\"\n    max-temp 280\n    max-target 270\n}\n";
     // Defaults: the heater named `hotend`, 170 °C.
     let c = load("x-heater-default", &[("p.kdl", &base)]).unwrap();
     let x = c.extruder.unwrap();
@@ -1177,4 +1181,26 @@ fn extruder_heater_and_min_extrude_temp() {
             .heater,
         None
     );
+}
+
+#[test]
+fn max_target_must_be_below_max_temp() {
+    let heater = |t: &str| {
+        with(&format!(
+            "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {{\n    sensor-type \"pt1000\"\n    max-temp 280\n    max-target {t}\n}}\n"
+        ))
+    };
+    for t in ["280", "300"] {
+        let e = errors("max_target_bad", &[("p.kdl", &heater(t))]);
+        assert!(has(&e, "must be strictly below max-temp"), "{t}");
+    }
+    let c = load("max_target_ok", &[("p.kdl", &heater("279"))]).unwrap();
+    assert_eq!(c.heaters[0].max_target, 279.0);
+    // Missing: the diagnostic names the setting and suggests a value.
+    let text = with(
+        "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    sensor-type \"pt1000\"\n    max-temp 280\n}\n",
+    );
+    let e = errors("max_target_missing", &[("p.kdl", &text)]);
+    assert!(has(&e, "needs `max-target`"));
+    assert!(has(&e, "max-target 270"));
 }

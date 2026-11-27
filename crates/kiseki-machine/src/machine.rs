@@ -3192,7 +3192,7 @@ impl Machine {
     }
 
     /// Set a heater's target, °C (0 = off). Works in Connected, Configured
-    /// and Ready (no motors needed). Refused at or above `max-temp - 5`.
+    /// and Ready (no motors needed). Refused above the heater's `max-target`.
     pub fn set_temperature(&self, heater: &str, target: f64) -> Result<(), MachineError> {
         let mut g = lock(&self.inner);
         Self::thermal_state(&g, "set a heater")?;
@@ -3430,7 +3430,7 @@ impl Machine {
             let mut g = lock(&self.inner);
             Self::thermal_state(&g, "calibrate a heater")?;
             let i = g.thermal.heater(heater)?;
-            let max = g.thermal.heaters[i].cfg.max_temp - crate::thermal::TARGET_MARGIN;
+            let max = g.thermal.heaters[i].cfg.max_target;
             if !(target > 0.0 && target <= max) {
                 return Err(MachineError::Refused(format!(
                     "calibration target {target} °C: must be in 0..={max}"

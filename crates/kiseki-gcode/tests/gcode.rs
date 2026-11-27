@@ -218,7 +218,14 @@ fn heating_program_on_the_simulator() {
     );
     assert!(!g.heater_on[0] && !g.heater_on[1]);
     drop(g);
-    assert!(it.run_line(&m, "M104 S300", 40).is_err(), "above max-temp");
+    // Targets above `max-target` (hotend 260, bed 110) are refused by
+    // every heating command; the value itself is accepted.
+    for l in ["M104 S261", "M109 S261", "M140 S111", "M190 S111"] {
+        assert!(it.run_line(&m, l, 40).is_err(), "{l}: above max-target");
+    }
+    it.run_line(&m, "M104 S260", 41).unwrap();
+    it.run_line(&m, "M140 S110", 42).unwrap();
+    assert!(it.run_line(&m, "M104 S300", 43).is_err(), "above max-temp");
 }
 
 /// The hand-written slicer-style file: extrusion (M82, then M83), G92 for

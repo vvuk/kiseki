@@ -20,7 +20,7 @@ pub const CHECK_OVERSAMPLE: u8 = 16;
 /// Warn when one ADC code is worth more than this many °C at `max-temp`.
 pub const RESOLUTION_WARN_C: f64 = 1.0;
 
-const HEATER_CHILDREN: &str = "sensor-type, min-temp, max-temp, max-power, pwm-period-ms, \
+const HEATER_CHILDREN: &str = "sensor-type, min-temp, max-temp, max-target, max-power, pwm-period-ms, \
      min-extrude-temp, control, runaway";
 const FAN_CHILDREN: &str = "max-power, heater, on-above";
 const RUNAWAY_CHILDREN: &str = "heating-window, heating-rise, hold-band, hold-time, stuck-rise, \
@@ -136,8 +136,10 @@ pub struct HeaterConfig {
     pub series: f64,
     /// Below: sensor fault (open NTC reads very cold). °C.
     pub min_temp: f64,
-    /// Hard limit, °C; targets must stay below.
+    /// Hard limit, °C: the device shuts the heater down at it.
     pub max_temp: f64,
+    /// Highest target the host accepts, °C; strictly below `max_temp`.
+    pub max_target: f64,
     /// Largest duty, 0..1.
     pub max_power: f64,
     /// Time-proportioning period, ms.
@@ -194,6 +196,7 @@ pub(crate) struct RawHeater {
     sensor_type: Option<(String, Curve)>,
     min_temp: f64,
     max_temp: Option<f64>,
+    max_target: Option<f64>,
     max_power: f64,
     pwm_period_ms: u16,
     min_extrude_temp: Option<f64>,
@@ -395,6 +398,7 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
         sensor_type: None,
         min_temp: 0.0,
         max_temp: None,
+        max_target: None,
         max_power: 1.0,
         pwm_period_ms: 100,
         min_extrude_temp: None,
@@ -420,6 +424,10 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
             "max-temp" => {
                 h.max_temp = ranged(ctx, c, 30.0, 500.0);
                 ok &= h.max_temp.is_some();
+            }
+            "max-target" => {
+                h.max_target = ranged(ctx, c, 0.0, 500.0);
+                ok &= h.max_target.is_some();
             }
             "max-power" => match ranged(ctx, c, 0.0, 1.0) {
                 Some(v) if v > 0.0 => h.max_power = v,
@@ -478,6 +486,21 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
             node.span().offset(),
             format!("heater `{}` needs `max-temp`", h.name),
             Some("the hard limit in °C (the device shuts the heater down at it), e.g. `max-temp 285`"),
+        );
+        ok = false;
+    }
+    if h.max_target.is_none() && !seen.iter().any(|s| s == "max-target") {
+        let help = match h.max_temp {
+            Some(m) => format!(
+                "the highest target in °C the host accepts, strictly below `max-temp`; 5 to 10 °C below it, e.g. `max-target {}`",
+                m - 10.0
+            ),
+            None => "the highest target in °C the host accepts, strictly below `max-temp`; 5 to 10 °C below it".to_string(),
+        };
+        ctx.err_help(
+            node.span().offset(),
+            format!("heater `{}` needs `max-target`", h.name),
+            Some(help),
         );
         ok = false;
     }
@@ -639,6 +662,23 @@ pub(crate) fn resolve(
             );
             continue;
         }
+        let Some(max_target) = h.max_target else {
+            continue;
+        };
+        if max_target >= max_temp {
+            e.at(
+                &h.origin,
+                format!(
+                    "heater `{}`: max-target {max_target} must be strictly below max-temp {max_temp}",
+                    h.name
+                ),
+                Some(format!(
+                    "max-temp is the hard limit where the device shuts down; try `max-target {}`",
+                    max_temp - 10.0
+                )),
+            );
+            continue;
+        }
         let cfg = HeaterConfig {
             name: h.name.clone(),
             output: out,
@@ -649,6 +689,7 @@ pub(crate) fn resolve(
             series: f64::from(th.series_ohm),
             min_temp: h.min_temp,
             max_temp,
+            max_target,
             max_power: h.max_power,
             pwm_period_ms: h.pwm_period_ms,
             min_extrude_temp: h.min_extrude_temp,

@@ -133,7 +133,7 @@ fn heats_waits_and_links_the_heatsink_fan() {
     m.set_temperature("bed", 60.0).unwrap();
     assert!(
         m.set_temperature("hotend", 271.0).is_err(),
-        "above max-temp - 5"
+        "above max-target"
     );
     let s = m
         .wait_temperature("hotend", TempWait::for_heater(false))
@@ -639,4 +639,17 @@ fn no_watchdog_refuses_bring_up_with_heaters_and_recover_rearms() {
     m.set_temperature("hotend", 100.0).unwrap();
     m.clock().sleep(Duration::from_secs(5));
     assert!(m.temperatures()[0].duty > 0.0, "re-armed after recover");
+}
+
+/// `max-target` is the cap (hotend 260, bed 110 in the example config),
+/// with no relation to `max-temp` (275 / 120): equal is accepted.
+#[test]
+fn target_cap_is_max_target() {
+    let cfg = config("max-target", |t| t);
+    let (m, _sim) = up(&cfg);
+    m.set_temperature("hotend", 260.0).unwrap();
+    m.set_temperature("bed", 110.0).unwrap();
+    assert!(m.set_temperature("hotend", 260.5).is_err());
+    assert!(m.set_temperature("bed", 110.5).is_err());
+    assert!(m.calibrate_heater("hotend", 261.0, None).is_err());
 }

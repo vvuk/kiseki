@@ -341,7 +341,8 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
                                       // ntc-100k-3950, "beta" r25=100000 beta=3950,
                                       // "steinhart-hart" a= b= c=,
                                       // "points" { point 25 100000; point 150 1655; point 250 227.8; }
-    max-temp 285          // required: device hot limit (OverTemp); targets <= max-temp - 5
+    max-temp 285          // required: hard limit; the device shuts the heater down at it (OverTemp)
+    max-target 270        // required: highest target the host accepts; strictly below max-temp
     min-temp 0            // colder reads as an open sensor (default 0)
     max-power 1.0         // duty cap 0..1 (default 1)
     pwm-period-ms 100     // time-proportioning period (default 100; SSR on mains: 1000)
@@ -372,7 +373,9 @@ board `thermistor` **on the same device** (the device binds them; refused
 otherwise); each MCU pin once; the pull-up is the board's, with its
 `jumper` children applied from the device's jumper states (unstated:
 warning, assumed not fitted); `max-temp` 30..500, at least 10 °C above
-`min-temp`; a sensor/pull-up that cannot separate the two is refused;
+`min-temp`; `max-target` required, 0..500 and strictly below `max-temp`
+(no built-in relation between the two; a missing one is refused with a
+suggestion 10 °C below `max-temp`); a sensor/pull-up that cannot separate the two is refused;
 warnings: resolution worse than 1 °C per ADC code at `max-temp` (12-bit
 assumed; the device's own bits are used at bring-up), a beta-only model
 above 150 °C. `control "model"` needs `gain`, `time-constant`,

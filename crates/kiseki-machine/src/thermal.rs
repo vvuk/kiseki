@@ -32,9 +32,6 @@ pub const HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 /// (beds: 0). PROPOSED.
 pub const DEFAULT_LEAD_S: f64 = 5.0;
 
-/// Distance below `max-temp` a target must keep, °C. PROPOSED.
-pub const TARGET_MARGIN: f64 = 5.0;
-
 /// One heater's state, for status output.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeaterStatus {
@@ -719,11 +716,11 @@ impl Thermal {
                 "target {t} °C: not a temperature"
             )));
         }
-        let max = h.cfg.max_temp - TARGET_MARGIN;
+        let max = h.cfg.max_target;
         if t > max {
             return Err(MachineError::Refused(format!(
-                "heater `{}`: target {t} °C is above {max} °C (max-temp {} - {TARGET_MARGIN})",
-                h.cfg.name, h.cfg.max_temp
+                "heater `{}`: target {t} °C is above max-target {max} °C",
+                h.cfg.name
             )));
         }
         Ok(())
