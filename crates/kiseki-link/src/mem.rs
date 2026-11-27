@@ -3,6 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! In-memory transports for tests and the simulator.
+// A real-time transport: reads the system clock, sleeps and blocks for
+// real (see kiseki_time; virtual-time links are in `vlink`).
+#![allow(clippy::disallowed_methods)]
 use crate::can::{CanFrame, CanFrameIo, TrySendError};
 use crate::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
 use std::sync::atomic::{AtomicU64, Ordering};

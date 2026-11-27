@@ -15,9 +15,9 @@ use kiseki_host::trigger::Device;
 use kiseki_host::{Client, Event, HostError};
 use kiseki_motion_eval::{ONE, RawPosition};
 use kiseki_proto::*;
+use kiseki_time::{Clock, Joiner, Lock, LockGuard};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Machine life cycle (see `docs/host-architecture.md`, "Machine").
@@ -54,8 +54,10 @@ impl std::fmt::Display for State {
 
 /// A device link, as opened from the config or provided by a simulator.
 pub enum MachineLink {
-    /// In-memory link (simulator).
+    /// In-memory link (simulator, real time).
     Mem(kiseki_link::mem::MemLink),
+    /// In-memory link in a virtual-time world (simulator).
+    Virtual(kiseki_link::vlink::VirtualLink),
     /// Serial port or pty (USB CDC-ACM, UART, `kiseki-sim --pty`).
     Serial(kiseki_link::serial::SerialLink),
     /// SocketCAN.
@@ -67,6 +69,7 @@ impl std::fmt::Debug for MachineLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             MachineLink::Mem(_) => "MachineLink::Mem",
+            MachineLink::Virtual(_) => "MachineLink::Virtual",
             MachineLink::Serial(_) => "MachineLink::Serial",
             #[cfg(feature = "socketcan")]
             MachineLink::Can(_) => "MachineLink::Can",
@@ -350,11 +353,12 @@ pub(crate) const INPUT_LEVEL_BITS: u8 = 32;
 
 /// A printer: its devices and motion.
 pub struct Machine {
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<Lock<Inner>>,
     cfg: Arc<PrinterConfig>,
     stop: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
-    service: Option<JoinHandle<()>>,
+    service: Option<Joiner<()>>,
+    clock: Clock,
     cleared_faults: Vec<ClearedFault>,
 }
 
@@ -387,11 +391,18 @@ impl std::fmt::Debug for Machine {
     }
 }
 
-fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+fn lock(m: &Lock<Inner>) -> LockGuard<'_, Inner> {
+    m.lock()
 }
 
 impl Machine {
+    /// The machine's time source: virtual for a simulated printer in a
+    /// virtual world, real otherwise. Front ends (G-code `G4`, CLI
+    /// `sleep`) wait on it.
+    pub fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
     /// Connect every device (`links[i]` is device `i` of the config) and
     /// check it against the config: identify (schema hash, protocol
     /// version), board hash, link kind, motor and input counts, driver
@@ -415,6 +426,7 @@ impl Machine {
             .into_iter()
             .map(|l| match l {
                 MachineLink::Mem(m) => hub.attach(m),
+                MachineLink::Virtual(v) => hub.attach(v),
                 MachineLink::Serial(s) => hub.attach(s),
                 #[cfg(feature = "socketcan")]
                 MachineLink::Can(c) => hub.attach(c),
@@ -588,28 +600,31 @@ impl Machine {
         let abort = Arc::new(AtomicBool::new(false));
         let n = devs.len();
         let cfg = Arc::new(cfg);
-        let inner = Arc::new(Mutex::new(Inner {
-            cfg: cfg.clone(),
-            kin,
-            opts,
-            devs,
-            hub,
-            motors,
-            state: State::Connected,
-            homed: [false; 3],
-            seq: 0,
-            last_sample: vec![Instant::now(); n],
-            clock_samples: 0,
-            abort: abort.clone(),
-            req_cost: Duration::from_millis(2),
-            last_alive: vec![Instant::now(); n],
-        }));
+        let clock = hub.clock();
+        let inner = Arc::new(Lock::new(
+            &clock,
+            Inner {
+                cfg: cfg.clone(),
+                kin,
+                opts,
+                devs,
+                hub,
+                motors,
+                state: State::Connected,
+                homed: [false; 3],
+                seq: 0,
+                last_sample: vec![clock.now(); n],
+                clock_samples: 0,
+                abort: abort.clone(),
+                req_cost: Duration::from_millis(2),
+                last_alive: vec![clock.now(); n],
+            },
+        ));
         let stop = Arc::new(AtomicBool::new(false));
         let service = {
             let (inner, stop) = (inner.clone(), stop.clone());
-            std::thread::Builder::new()
-                .name("machine-service".into())
-                .spawn(move || service_loop(&inner, &stop))
+            clock
+                .spawn("machine-service", move || service_loop(&inner, &stop))
                 .ok()
         };
         Ok(Machine {
@@ -618,6 +633,7 @@ impl Machine {
             stop,
             abort,
             service,
+            clock: clock.clone(),
             cleared_faults,
         })
     }
@@ -745,9 +761,10 @@ impl Machine {
         }
         if changed {
             let settle = g.opts.settle;
-            let t0 = Instant::now();
-            while t0.elapsed() < settle {
-                std::thread::sleep(Duration::from_millis(20));
+            let clk = g.clock();
+            let t0 = clk.now();
+            while clk.elapsed(t0) < settle {
+                clk.sleep(Duration::from_millis(20));
                 if let Err(l) = g.service(&[]) {
                     return Err(g.fault_lost(l));
                 }
@@ -796,7 +813,7 @@ impl Machine {
     /// Status (state, position, clocks).
     pub fn status(&self) -> Status {
         let g = lock(&self.inner);
-        let now = Instant::now();
+        let now = g.clock().now();
         Status {
             state: g.state.clone(),
             homed: g.homed,
@@ -1074,10 +1091,11 @@ fn apply_host_timeout(dev: &mut Device<HubLink>, d: &DeviceConfig) -> Result<(),
 /// Background service: keeps every clock model fresh, notices device
 /// faults and failed links while the machine is idle (an operation in
 /// progress holds the lock and services the devices itself).
-fn service_loop(inner: &Mutex<Inner>, stop: &AtomicBool) {
+fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool) {
+    let clock = lock(inner).clock();
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(20));
-        let Ok(mut g) = inner.try_lock() else {
+        clock.sleep(Duration::from_millis(20));
+        let Some(mut g) = inner.try_lock() else {
             continue;
         };
         if let Err(l) = g.service(&[]) {
@@ -1157,6 +1175,11 @@ struct Prepared {
 }
 
 impl Inner {
+    /// The machine's time source (its hub's, i.e. its links').
+    pub(crate) fn clock(&self) -> Clock {
+        self.hub.clock()
+    }
+
     pub(crate) fn require_ready(&self, op: &'static str) -> Result<(), MachineError> {
         match &self.state {
             State::Ready => Ok(()),
@@ -1234,7 +1257,7 @@ impl Inner {
                     }
                 }
             }
-            if self.last_sample[i].elapsed() >= self.opts.clock_interval {
+            if self.clock().elapsed(self.last_sample[i]) >= self.opts.clock_interval {
                 self.sample(i)?;
             }
         }
@@ -1244,6 +1267,7 @@ impl Inner {
     /// Keep every reachable device's host-loss timer fed without waiting
     /// for answers (see [`Inner::service`] in Faulted).
     pub(crate) fn liveness(&mut self) {
+        let clk = self.clock();
         for i in 0..self.devs.len() {
             if self.hub.link_failed(i).is_some() {
                 continue;
@@ -1251,9 +1275,9 @@ impl Inner {
             let c = &mut self.devs[i].client;
             let _ = c.pump(Duration::ZERO);
             c.drain_events();
-            if self.last_alive[i].elapsed() >= kiseki_host::HOST_ALIVE_INTERVAL {
+            if clk.elapsed(self.last_alive[i]) >= kiseki_host::HOST_ALIVE_INTERVAL {
                 let _ = c.send_request::<GetClock>(&());
-                self.last_alive[i] = Instant::now();
+                self.last_alive[i] = clk.now();
             }
         }
     }
@@ -1263,7 +1287,7 @@ impl Inner {
         match d.client.clock_sample() {
             Ok((t0, tick, t1)) => {
                 d.clock.add(t0, tick, t1);
-                self.last_sample[i] = Instant::now();
+                self.last_sample[i] = self.clock().now();
                 self.clock_samples += 1;
                 Ok(())
             }
@@ -1282,7 +1306,7 @@ impl Inner {
     /// too poor is `Err(Err(refusal))` (nothing was sent).
     fn ensure_clock(&mut self, d: usize) -> Result<(), Result<Lost, String>> {
         for _ in 0..3 {
-            let now = Instant::now();
+            let now = self.clock().now();
             let c = &self.devs[d].clock;
             if c.age(now) <= self.opts.max_age && c.uncertainty(now) <= self.opts.max_uncertainty {
                 return Ok(());
@@ -1296,9 +1320,9 @@ impl Inner {
                         reason: format!("device `{name}`: clock sync: {e}"),
                     })
                 })?;
-            self.last_sample[d] = Instant::now();
+            self.last_sample[d] = self.clock().now();
         }
-        let u = self.devs[d].clock.uncertainty(Instant::now());
+        let u = self.devs[d].clock.uncertainty(self.clock().now());
         Err(Err(format!(
             "device `{}`: clock model too poor ({u:?} after 3 re-syncs, limit {:?}); try again",
             self.dname(d),
@@ -1405,15 +1429,16 @@ impl Inner {
         let mut enabled = 0;
         let mut configured = true;
         for i in 0..self.motors.len() {
-            let t0 = Instant::now();
+            let clk = self.clock();
+            let t0 = clk.now();
             let p = loop {
                 let p = self.read_position(i)?;
-                if !p.moving || t0.elapsed() > Duration::from_secs(2) {
+                if !p.moving || clk.elapsed(t0) > Duration::from_secs(2) {
                     break p;
                 }
                 // The other devices must keep hearing from the host.
                 self.liveness();
-                std::thread::sleep(Duration::from_millis(5));
+                clk.sleep(Duration::from_millis(5));
             };
             if p.moving {
                 return Err(MachineError::Faulted(format!(
@@ -1435,7 +1460,7 @@ impl Inner {
                     device: self.cfg.devices[i].name.clone(),
                     source: e,
                 })?;
-            self.last_sample[i] = Instant::now();
+            self.last_sample[i] = self.clock().now();
         }
         self.abort.store(false, Ordering::Relaxed);
         self.homed = [false; 3];
@@ -1578,7 +1603,7 @@ impl Inner {
             return Ok(MoveReport {
                 distance: 0.0,
                 duration: 0.0,
-                start_at: Instant::now(),
+                start_at: self.clock().now(),
                 motors: Vec::new(),
                 rounding_bound: 0.0,
                 start_uncertainty: Vec::new(),
@@ -1677,7 +1702,7 @@ impl Inner {
                 next: 0,
                 free: depth,
                 depth,
-                last_probe: Instant::now(),
+                last_probe: self.clock().now(),
             });
         }
         for &d in &devs {
@@ -1769,7 +1794,7 @@ impl Inner {
         let mut start_at;
         let mut tries = 0;
         loop {
-            start_at = Instant::now() + lead;
+            start_at = self.clock().now() + lead;
             for st in streams.iter_mut() {
                 let d = &self.devs[self.motors[st.motor].device];
                 st.start_tick = d.clock.tick_at(start_at) as u32;
@@ -1792,7 +1817,7 @@ impl Inner {
                 Err(l) => return Err(l),
             }
         }
-        let t_send = Instant::now();
+        let t_send = self.clock().now();
         let mut sent = 1usize;
         for st in streams.iter_mut().skip(1) {
             if !self.send_next(st)? {
@@ -1812,14 +1837,14 @@ impl Inner {
                 sent += 1;
             }
         }
-        if Instant::now() > start_at {
+        if self.clock().now() > start_at {
             return Err(Lost {
                 device: None,
                 reason: "segments reached the devices after the start time".into(),
             });
         }
         // Per request cost (EWMA) for the next lead.
-        let per = t_send.elapsed() / (sent as u32).max(1);
+        let per = self.clock().elapsed(t_send) / (sent as u32).max(1);
         self.req_cost = (self.req_cost * 3 + per) / 4;
         let end_at = streams
             .iter()
@@ -1872,10 +1897,10 @@ impl Inner {
                 if st.next >= st.segs.len() {
                     continue;
                 }
-                if st.free == 0 && st.last_probe.elapsed() > Duration::from_millis(50) {
+                if st.free == 0 && self.clock().elapsed(st.last_probe) > Duration::from_millis(50) {
                     // Credit lost or late: count completions from the
                     // device's stream tick.
-                    st.last_probe = Instant::now();
+                    st.last_probe = self.clock().now();
                     let rep = self.read_position(st.motor)?;
                     let done = st.mirror.completed_at(u64::from(rep.stream_ticks));
                     st.free = st.depth.saturating_sub(st.next.saturating_sub(done));
@@ -1888,12 +1913,12 @@ impl Inner {
             }
             self.service(&devs)?;
             let all_sent = streams.iter().all(|s| s.next >= s.segs.len());
-            if all_sent && Instant::now() >= end_at {
+            if all_sent && self.clock().now() >= end_at {
                 break;
             }
         }
         // Every motor idle at exactly the mirror's end.
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = self.clock().now() + Duration::from_secs(2);
         for st in &streams {
             loop {
                 let p = self.read_position(st.motor)?;
@@ -1913,7 +1938,7 @@ impl Inner {
                     self.motors[st.motor].raw = p.position;
                     break;
                 }
-                if Instant::now() > deadline {
+                if self.clock().now() > deadline {
                     return Err(Lost {
                         device: Some(self.motors[st.motor].device),
                         reason: format!(
@@ -1923,7 +1948,7 @@ impl Inner {
                     });
                 }
                 self.service(&devs)?;
-                std::thread::sleep(Duration::from_millis(2));
+                self.clock().sleep(Duration::from_millis(2));
             }
         }
         Ok(MoveReport {

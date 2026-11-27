@@ -11,6 +11,7 @@ license.workspace = true
 kiseki-config.workspace = true
 kiseki-machine.workspace = true
 thiserror.workspace = true
+kiseki-time.workspace = true
 
 [dev-dependencies]
 kiseki-machine = { workspace = true, features = ["sim"] }

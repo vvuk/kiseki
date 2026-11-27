@@ -209,12 +209,13 @@ impl SimPrinter {
             .collect();
         let phys = Arc::new(Phys { outs, motors, kin });
         let truths: Arc<Mutex<Vec<TriggerTruth>>> = Arc::default();
+        let clock = kiseki_time::Clock::real();
         for s in &cfg.steppers {
             let (Some(es), Some(h)) = (&s.endstop, &cfg.axis(s.axis).homing) else {
                 continue;
             };
             let (axis, pos, dir, high) = (s.axis, h.position, h.direction, es.active_high);
-            let (phys, truths) = (phys.clone(), truths.clone());
+            let (phys, truths, clock) = (phys.clone(), truths.clone(), clock.clone());
             let was = AtomicBool::new(false);
             let f = move || {
                 let p = phys.toolhead();
@@ -228,7 +229,7 @@ impl SimPrinter {
                         t.push(TriggerTruth {
                             axis,
                             toolhead: p,
-                            at: Instant::now(),
+                            at: clock.now(),
                         });
                     }
                 } else if !hit {

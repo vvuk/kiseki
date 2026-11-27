@@ -12,6 +12,7 @@ default = []
 socketcan = ["kiseki-host/socketcan", "kiseki-link/socketcan", "kiseki-machine/socketcan"]
 
 [dependencies]
+kiseki-time.workspace = true
 kiseki-board.workspace = true
 kiseki-config.workspace = true
 kiseki-gcode.workspace = true

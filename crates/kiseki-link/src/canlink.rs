@@ -6,6 +6,9 @@
 //!
 //! [`CanLink`] over a [`SplitCanIo`] (SocketCAN, the in-memory bus) splits
 //! ([`SplitLink`]) into a [`CanLinkTx`] and a [`CanLinkRx`].
+// A real-time transport: reads the system clock, sleeps and blocks for
+// real (see kiseki_time; virtual-time links are in `vlink`).
+#![allow(clippy::disallowed_methods)]
 use crate::can::{
     CanFrame, CanFrameIo, Fragmenter, FrameError, MAX_MESSAGE, Reassembler, TrySendError,
 };

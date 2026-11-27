@@ -8,6 +8,8 @@
 //! with `--features socketcan` and create the interface; the test skips
 //! otherwise). Sensor on one link, motors on another, as on a printer with
 //! a CAN toolhead and a USB mainboard.
+// Real-time test (see docs/development.md, "Time in tests").
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_host::motion::{decel_to_rest, segment_from_poly};

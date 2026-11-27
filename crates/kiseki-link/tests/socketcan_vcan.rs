@@ -3,6 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! SocketCAN test on `vcan0`; skips (passes with a note) if unavailable.
+// Real-time test (see docs/development.md, "Time in tests").
+#![allow(clippy::disallowed_methods)]
 #![cfg(feature = "socketcan")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 

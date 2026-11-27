@@ -35,6 +35,8 @@ use serde::de::DeserializeOwned;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+pub use kiseki_time::{Clock, Joiner, Monitor, World};
+
 /// Host-side errors.
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
@@ -204,6 +206,7 @@ pub struct Client<L> {
     buf: Vec<u8>,
     events: VecDeque<Event>,
     events_dropped: u64,
+    clock: Clock,
     /// Timeout for single requests.
     pub timeout: Duration,
 }
@@ -214,17 +217,26 @@ where
 {
     /// Wrap a link.
     pub fn new(link: L) -> Self {
+        let clock = link.clock();
         Self {
             max_message: link.mtu(),
             buf: vec![0; link.mtu()],
             link,
             // Random start per session: a stale reply left from an earlier
-            // session (same key, small seq) is unlikely to match.
-            seq: random_u8(),
+            // session (same key, small seq) is unlikely to match. Seeded
+            // (deterministic) in a virtual world.
+            seq: clock.random_u64().to_le_bytes()[0],
+            clock,
             events: VecDeque::new(),
             events_dropped: 0,
             timeout: Duration::from_millis(500),
         }
+    }
+
+    /// The time source (the link's): every timestamp, timeout and sleep
+    /// of code using this client goes through it.
+    pub fn clock(&self) -> &Clock {
+        &self.clock
     }
 
     /// The link.
@@ -367,9 +379,9 @@ where
         seq: u8,
         what: &'static str,
     ) -> Result<(Vec<u8>, Instant), HostError> {
-        let deadline = Instant::now() + self.timeout;
+        let deadline = self.clock.now() + self.timeout;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = deadline.saturating_duration_since(self.clock.now());
             if left.is_zero() {
                 return Err(HostError::Timeout(what));
             }
@@ -466,10 +478,10 @@ where
     /// `max` in total). Removes replies and topics left over from an earlier
     /// session on the same device.
     pub fn drain_input(&mut self, quiet: Duration, max: Duration) -> Result<usize, HostError> {
-        let end = Instant::now() + max;
+        let end = self.clock.now() + max;
         let mut n = 0;
         loop {
-            let left = end.saturating_duration_since(Instant::now());
+            let left = end.saturating_duration_since(self.clock.now());
             if left.is_zero() {
                 return Ok(n);
             }
@@ -621,17 +633,4 @@ pub fn load_schema(dir: &std::path::Path, hash: u64) -> Result<schema_file::Sche
         )));
     }
     Ok(f)
-}
-
-/// A random byte from the std hasher's per-process random keys (no extra
-/// dependency; quality is irrelevant here).
-fn random_u8() -> u8 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos()),
-    );
-    h.finish().to_le_bytes()[0]
 }

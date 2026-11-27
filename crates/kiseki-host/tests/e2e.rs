@@ -4,6 +4,8 @@
 
 //! End-to-end: host <-> simulated device over the Kiseki CAN framing on the
 //! in-memory CAN bus.
+// Real-time test (see docs/development.md, "Time in tests").
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_host::motion::{Streamer, decel_to_rest, segment_from_poly, wait_fault};
@@ -72,7 +74,7 @@ where
 }
 
 fn sync_clock(c: &mut Client<CanLink<MemCan>>, caps: &Capabilities, n: usize) -> ClockModel {
-    let mut m = ClockModel::new(caps.tick_rate_hz);
+    let mut m = ClockModel::new(caps.tick_rate_hz, &kiseki_host::Clock::real());
     for _ in 0..n {
         let t0 = Instant::now();
         let s = c.request::<GetClock>(&()).unwrap();

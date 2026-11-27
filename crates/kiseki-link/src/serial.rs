@@ -10,6 +10,9 @@
 //! block on receive while others send. The port is put in non-blocking mode,
 //! so a write waits at most [`SerialTx::write_timeout`] even when the device
 //! stops reading (a blocking tty write would wait for buffer space forever).
+// A real-time transport: reads the system clock, sleeps and blocks for
+// real (see kiseki_time; virtual-time links are in `vlink`).
+#![allow(clippy::disallowed_methods)]
 use crate::cobs::{self, Decoder, FrameError};
 use crate::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
 use serialport::{SerialPort, TTYPort};

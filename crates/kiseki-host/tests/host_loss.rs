@@ -7,6 +7,8 @@
 //! (`time_scale` > 1) so device-side seconds pass quickly; only the
 //! simulator's outputs are watched while the host is "gone" (any request
 //! would count as host traffic).
+// Real-time test (see docs/development.md, "Time in tests").
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_host::Client;
@@ -226,7 +228,7 @@ fn streamer_keeps_the_device_alive_during_long_segments() {
     c.host_timeout(Some(HostTimeout::Millis(HOST_TIMEOUT_MIN_MS)))
         .unwrap();
     let caps = c.identify().unwrap().caps;
-    let mut m = ClockModel::new(caps.tick_rate_hz);
+    let mut m = ClockModel::new(caps.tick_rate_hz, &kiseki_host::Clock::real());
     for _ in 0..20 {
         let t0 = Instant::now();
         let s = c.request::<GetClock>(&()).unwrap();

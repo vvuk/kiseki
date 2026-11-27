@@ -80,7 +80,7 @@ use kiseki_host::clock::ClockModel;
 use kiseki_host::motion::{Streamer, segment_from_poly};
 use kiseki_link::BlockingLink;
 use kiseki_proto::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 type Res = Result<(), Box<dyn std::error::Error>>;
 
@@ -103,12 +103,12 @@ where
             );
         }
         Some("clock") => {
-            let mut m = ClockModel::new(caps.tick_rate_hz);
+            let mut m = ClockModel::new(caps.tick_rate_hz, &c.clock().clone());
             for _ in 0..50 {
-                let t0 = Instant::now();
+                let t0 = c.clock().now();
                 let s = c.request::<GetClock>(&())?;
-                m.add(t0, s.tick, Instant::now());
-                std::thread::sleep(Duration::from_millis(5));
+                m.add(t0, s.tick, c.clock().now());
+                c.clock().sleep(Duration::from_millis(5));
             }
             println!(
                 "rate {:.1} Hz ({:+.2} ppm), max residual {:.0} ticks",
@@ -118,11 +118,11 @@ where
             );
         }
         Some("stream") => {
-            let mut m = ClockModel::new(caps.tick_rate_hz);
+            let mut m = ClockModel::new(caps.tick_rate_hz, &c.clock().clone());
             for _ in 0..20 {
-                let t0 = Instant::now();
+                let t0 = c.clock().now();
                 let s = c.request::<GetClock>(&())?;
-                m.add(t0, s.tick, Instant::now());
+                m.add(t0, s.tick, c.clock().now());
             }
             let mut segs: Vec<WireSegment> = (0..200)
                 .map(|i| segment_from_poly(0.25 * f64::from(i % 4), 0.0, 0.0, 50))
@@ -237,7 +237,7 @@ where
         .enabled;
     c.enable_motor(motor, true)?;
     if !was {
-        std::thread::sleep(kiseki_host::tmc2209::ENABLE_SETTLE);
+        c.clock().sleep(kiseki_host::tmc2209::ENABLE_SETTLE);
     }
     Ok(())
 }
@@ -270,11 +270,11 @@ where
         decel_to_rest(v, q),
     ];
     enable_and_settle(c, motor)?;
-    let mut m = ClockModel::new(caps.tick_rate_hz);
+    let mut m = ClockModel::new(caps.tick_rate_hz, &c.clock().clone());
     for _ in 0..20 {
-        let t0 = Instant::now();
+        let t0 = c.clock().now();
         let s = c.request::<GetClock>(&())?;
-        m.add(t0, s.tick, Instant::now());
+        m.add(t0, s.tick, c.clock().now());
     }
     let p0 = c
         .request::<Position>(&GetPosition { motor })?
@@ -903,7 +903,8 @@ fn sync_toggle(args: &[String]) -> Res {
         for d in devs.iter_mut() {
             d.sync_clock(8, Duration::from_millis(2))?;
         }
-        let at = Instant::now() + period / 2;
+        let clk = devs[0].client.clock().clone();
+        let at = clk.now() + period / 2;
         let mut u = [0.0; 2];
         for (i, d) in devs.iter_mut().enumerate() {
             let tick = d.clock.tick_at(at) as u32;
@@ -913,7 +914,7 @@ fn sync_toggle(args: &[String]) -> Res {
                 .map_err(|e| format!("device {i}: {e:?}"))?;
         }
         println!("{k}, {:.1}, {:.1}", u[0], u[1]);
-        std::thread::sleep(period);
+        clk.sleep(period);
     }
     Ok(())
 }

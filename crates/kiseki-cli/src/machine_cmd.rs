@@ -210,6 +210,8 @@ fn ensure_enabled(m: &Machine) -> Res {
     Ok(())
 }
 
+// Wall-clock duration of the run, reported next to the simulated one.
+#[allow(clippy::disallowed_methods)]
 fn run_gcode(m: &Machine, file: Option<&str>) -> Res {
     let file = file.ok_or("gcode FILE (or - for stdin)")?;
     ensure_enabled(m)?;
@@ -355,7 +357,7 @@ fn one(
                 .and_then(|v| v.parse().ok())
                 .filter(|v: &f64| v.is_finite() && (0.0..=3600.0).contains(v))
                 .ok_or("sleep <seconds>, 0..=3600")?;
-            std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+            m.clock().sleep(std::time::Duration::from_secs_f64(secs));
         }
         "endstops" => {
             for e in m.endstops()? {

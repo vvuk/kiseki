@@ -49,6 +49,7 @@ pub struct ClockObs {
 /// Linear clock model for one device.
 #[derive(Debug, Clone)]
 pub struct ClockModel {
+    clock: kiseki_time::Clock,
     epoch: Instant,
     ext: TickExtender,
     obs: Vec<ClockObs>,
@@ -75,10 +76,13 @@ struct Quality {
 }
 
 impl ClockModel {
-    /// New model with a nominal rate from the device's capabilities.
-    pub fn new(nominal_hz: u32) -> Self {
+    /// New model with a nominal rate from the device's capabilities, on
+    /// the host time source `clock` (the device client's,
+    /// [`crate::Client::clock`]).
+    pub fn new(nominal_hz: u32, clock: &kiseki_time::Clock) -> Self {
         Self {
-            epoch: Instant::now(),
+            clock: clock.clone(),
+            epoch: clock.now(),
             ext: TickExtender::default(),
             obs: Vec::new(),
             window: 64,
@@ -242,9 +246,19 @@ impl ClockModel {
         self.offset + self.rate * s
     }
 
+    /// The host time source this model reads "now" from.
+    pub fn host_clock(&self) -> &kiseki_time::Clock {
+        &self.clock
+    }
+
+    /// Estimated extended device tick now.
+    pub fn tick_now(&self) -> u64 {
+        self.tick_at(self.clock.now())
+    }
+
     /// Estimated device tick `d` in the future (wire form).
     pub fn tick_in(&self, d: Duration) -> Tick {
-        self.tick_at(Instant::now() + d) as u32
+        self.tick_at(self.clock.now() + d) as u32
     }
 
     /// Estimated rate error vs nominal, ppm.
@@ -300,9 +314,10 @@ mod tests {
                 }
             };
             let true_tick = |t: f64| off + rate * t;
-            let mut m = ClockModel::new(2_500_000);
+            let c = kiseki_time::World::new(seed);
+            let mut m = ClockModel::new(2_500_000, &c);
             // Host instants after the model's epoch.
-            let base = Instant::now() + Duration::from_millis(1);
+            let base = c.now() + Duration::from_millis(1);
             let at = |s: f64| base + Duration::from_secs_f64(s);
             let mut t = 0.01;
             let sample = |m: &mut ClockModel, t: f64, g: &mut Lcg| {
@@ -342,8 +357,9 @@ mod tests {
 
     #[test]
     fn inverse_and_extend_near() {
-        let mut m = ClockModel::new(1_000_000);
-        let t0 = Instant::now();
+        let c = kiseki_time::World::new(0);
+        let mut m = ClockModel::new(1_000_000, &c);
+        let t0 = c.now();
         m.add(t0, u32::MAX - 10, t0);
         m.add(
             t0 + Duration::from_secs(1),

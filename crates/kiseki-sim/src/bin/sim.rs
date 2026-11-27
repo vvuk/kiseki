@@ -29,7 +29,7 @@ fn pty() -> Result<(), Box<dyn std::error::Error>> {
     // Runs until the process is killed, or the simulator thread fails.
     let kiseki_sim::PtySim { handle, .. } = sim;
     loop {
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        kiseki_time::Clock::real().sleep(std::time::Duration::from_millis(200));
         if handle.is_finished() {
             return Ok(handle.stop()?);
         }

@@ -15,7 +15,6 @@ use kiseki_link::BlockingLink;
 use kiseki_proto::{DriverInfo, DriverKind, LinkKind, Tick};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Motors in the default simulated device ([`SimResources::default`]).
@@ -117,9 +116,9 @@ pub struct SimConfig {
     pub initial_tick: u32,
     /// Device ticks per motion tick.
     pub motion_tick_ticks: u32,
-    /// Simulated-time speed relative to real time (1.0 = real time). Tests
-    /// use < 1.0 so real-time scheduling margins grow on a loaded machine;
-    /// the host's clock estimation absorbs it like any rate error.
+    /// Simulated-time speed relative to real time (1.0 = real time; the
+    /// host's clock estimation absorbs it like any rate error). Leave it at
+    /// 1.0 in a virtual-time world, where scheduling margins do not exist.
     pub time_scale: f64,
     /// Link kind reported at Identify.
     pub link: LinkKind,
@@ -127,6 +126,9 @@ pub struct SimConfig {
     pub resources: SimResources,
     /// Step limit per motor per motion tick (reported and enforced).
     pub max_steps_per_tick: u8,
+    /// Record every step sample with its tick ([`SimOutputs::step_log`];
+    /// determinism tests).
+    pub record_steps: bool,
 }
 
 impl Default for SimConfig {
@@ -140,6 +142,7 @@ impl Default for SimConfig {
             link: LinkKind::Virtual,
             resources: SimResources::default(),
             max_steps_per_tick: SIM_MAX_STEPS_PER_TICK,
+            record_steps: false,
         }
     }
 }
@@ -148,6 +151,7 @@ impl Default for SimConfig {
 /// Can be frozen from a [`SimHandle`] (test hook).
 #[derive(Debug, Clone)]
 pub struct SimClock {
+    time: kiseki_time::Clock,
     origin: Instant,
     base: u32,
     rate: f64,
@@ -158,10 +162,11 @@ pub struct SimClock {
 const NOT_FROZEN: u64 = u64::MAX;
 
 impl SimClock {
-    /// New clock per `cfg`.
-    pub fn new(cfg: &SimConfig) -> Self {
+    /// New clock per `cfg`, running on `time` (real or virtual) from now.
+    pub fn new(cfg: &SimConfig, time: &kiseki_time::Clock) -> Self {
         Self {
-            origin: Instant::now(),
+            time: time.clone(),
+            origin: time.now(),
             base: cfg.initial_tick,
             rate: f64::from(cfg.tick_rate_hz) * (1.0 + cfg.drift_ppm * 1e-6) * cfg.time_scale,
             frozen: Arc::new(AtomicU64::new(NOT_FROZEN)),
@@ -173,7 +178,7 @@ impl SimClock {
     pub fn instant_of(&self, tick: Tick) -> Instant {
         let now = self.running_now();
         let d = f64::from(tick.wrapping_sub(now) as i32) / self.rate;
-        let base = Instant::now();
+        let base = self.time.now();
         if d >= 0.0 {
             base + Duration::from_secs_f64(d)
         } else {
@@ -188,7 +193,7 @@ impl SimClock {
     }
 
     fn running_now(&self) -> Tick {
-        let t = self.origin.elapsed().as_secs_f64() * self.rate;
+        let t = self.time.elapsed(self.origin).as_secs_f64() * self.rate;
         // Truncation to u64 then wrap to u32 is the intended counter model.
         self.base.wrapping_add((t as u64) as u32)
     }
@@ -212,6 +217,9 @@ pub struct SimOutputs {
     pub toggles: Vec<(u8, Tick)>,
     /// Driver enable state per motor (`kiseki/motor/enable`).
     pub enabled: Vec<bool>,
+    /// Every step sample (device tick, motor, microsteps) when
+    /// [`SimConfig::record_steps`] is on.
+    pub step_log: Vec<(Tick, u8, i32)>,
 }
 
 impl SimOutputs {
@@ -221,6 +229,7 @@ impl SimOutputs {
             steps: vec![0; motors],
             toggles: Vec::new(),
             enabled: vec![false; motors],
+            step_log: Vec::new(),
         }
     }
 }
@@ -299,6 +308,8 @@ pub struct SimHal {
     max_steps: u8,
     /// First sample above `max_steps` since the last check: (motor, steps).
     overrun: Option<(u8, i32)>,
+    /// Record every step sample in [`SimOutputs::step_log`].
+    record_steps: bool,
 }
 
 impl Clock for SimHal {
@@ -358,10 +369,18 @@ impl StepOutput for SimHal {
         if steps.unsigned_abs() > u32::from(self.max_steps) && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
         }
-        if let Ok(mut o) = self.outputs.lock()
-            && let Some(s) = o.steps.get_mut(usize::from(motor))
-        {
-            *s += i64::from(steps);
+        let tick = if self.record_steps {
+            self.clock.now()
+        } else {
+            0
+        };
+        if let Ok(mut o) = self.outputs.lock() {
+            if let Some(s) = o.steps.get_mut(usize::from(motor)) {
+                *s += i64::from(steps);
+            }
+            if self.record_steps {
+                o.step_log.push((tick, motor, steps));
+            }
         }
     }
     fn set_enabled(&mut self, motor: u8, on: bool) {
@@ -435,13 +454,19 @@ pub struct SimHandle {
     outputs: Arc<Mutex<SimOutputs>>,
     inputs: Inputs,
     tmc: Arc<Mutex<SimTmcBus>>,
-    join: Option<JoinHandle<Result<(), SimError>>>,
+    join: Option<kiseki_time::Joiner<Result<(), SimError>>>,
+    /// Virtual-time device: set when it ended (`""`: stopped, else the
+    /// link error).
+    ended: Arc<Mutex<Option<String>>>,
 }
 
 impl SimHandle {
     /// The simulator thread has ended (link failure or panic).
     pub fn is_finished(&self) -> bool {
-        self.join.as_ref().is_none_or(JoinHandle::is_finished)
+        match &self.join {
+            Some(j) => j.is_finished(),
+            None => self.ended.lock().map(|e| e.is_some()).unwrap_or(true),
+        }
     }
 
     /// Device clock as the simulated device sees it (frozen or running).
@@ -532,7 +557,10 @@ impl SimHandle {
         self.stop.store(true, Ordering::Relaxed);
         match self.join.take() {
             Some(j) => j.join().map_err(|_| SimError::Panicked)?,
-            None => Ok(()),
+            None => match self.ended.lock().ok().and_then(|e| e.clone()) {
+                Some(e) if !e.is_empty() => Err(SimError::Link(e)),
+                _ => Ok(()),
+            },
         }
     }
 }
@@ -557,7 +585,7 @@ where
         halt: Arc::default(),
         mute: Arc::default(),
         disconnect: Arc::default(),
-        clock: SimClock::new(&cfg),
+        clock: SimClock::new(&cfg, &link.clock()),
         inputs: new_inputs(cfg.resources.inputs),
         tmc: new_tmc(&cfg.resources),
     };
@@ -577,84 +605,98 @@ fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
     Arc::new(Mutex::new(SimTmcBus::for_motors(&r.motors)))
 }
 
-fn run_with<L: BlockingLink>(
-    link: L,
+/// One simulated device without its transport: what the real-time thread
+/// loop and the virtual-time event handler both drive.
+trait Core: Send {
+    /// A received datagram (dropped while muted).
+    fn handle(&mut self, msg: &[u8]);
+    /// Test hooks, `Device::poll`, step-limit fault, driver bus job; then
+    /// everything to send goes to `send` (nothing while muted).
+    fn service(&mut self, send: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String>;
+}
+
+struct CoreN<const M: usize> {
+    dev: SimDevice<M>,
+    out: VecOut,
+    hooks: Hooks,
+    cfg: SimConfig,
+}
+
+fn make_core(
     cfg: SimConfig,
     outputs: Arc<Mutex<SimOutputs>>,
-    stop: &AtomicBool,
     hooks: Hooks,
-) -> Result<(), SimError>
-where
-    L::Error: std::fmt::Debug,
-{
+    mtu: usize,
+) -> Box<dyn Core> {
     // The motor count is a const generic of the device core.
     match cfg.resources.motors.len() {
-        1 => run_n::<1, L>(link, cfg, outputs, stop, hooks),
-        2 => run_n::<2, L>(link, cfg, outputs, stop, hooks),
-        3 => run_n::<3, L>(link, cfg, outputs, stop, hooks),
-        4 => run_n::<4, L>(link, cfg, outputs, stop, hooks),
-        5 => run_n::<5, L>(link, cfg, outputs, stop, hooks),
-        6 => run_n::<6, L>(link, cfg, outputs, stop, hooks),
-        7 => run_n::<7, L>(link, cfg, outputs, stop, hooks),
-        _ => run_n::<MAX_SIM_MOTORS, L>(link, cfg, outputs, stop, hooks),
+        1 => Box::new(CoreN::<1>::new(cfg, outputs, hooks, mtu)),
+        2 => Box::new(CoreN::<2>::new(cfg, outputs, hooks, mtu)),
+        3 => Box::new(CoreN::<3>::new(cfg, outputs, hooks, mtu)),
+        4 => Box::new(CoreN::<4>::new(cfg, outputs, hooks, mtu)),
+        5 => Box::new(CoreN::<5>::new(cfg, outputs, hooks, mtu)),
+        6 => Box::new(CoreN::<6>::new(cfg, outputs, hooks, mtu)),
+        7 => Box::new(CoreN::<7>::new(cfg, outputs, hooks, mtu)),
+        _ => Box::new(CoreN::<MAX_SIM_MOTORS>::new(cfg, outputs, hooks, mtu)),
     }
 }
 
-fn run_n<const M: usize, L: BlockingLink>(
-    mut link: L,
-    cfg: SimConfig,
-    outputs: Arc<Mutex<SimOutputs>>,
-    stop: &AtomicBool,
-    hooks: Hooks,
-) -> Result<(), SimError>
-where
-    L::Error: std::fmt::Debug,
-{
-    if let Ok(mut o) = outputs.lock() {
-        let n = cfg.resources.motors.len();
-        o.steps.resize(n, 0);
-        o.enabled.resize(n, false);
-    }
-    let hal = SimHal {
-        clock: hooks.clock,
-        outputs,
-        inputs: hooks.inputs,
-        sensor_phase: 0,
-        tmc: hooks.tmc.clone(),
-        resources: cfg.resources.clone(),
-        max_steps: cfg.max_steps_per_tick,
-        overrun: None,
-    };
-    let mut dev: SimDevice<M> = Device::new(
-        hal,
-        Config {
-            board_hash: cfg.resources.board_hash,
-            link: cfg.link,
-            tick_rate_hz: cfg.tick_rate_hz,
-            motion_tick_ticks: cfg.motion_tick_ticks,
-            max_segment_order: 3,
-            // The receive limit is the link's: 255 on CAN, more elsewhere.
-            max_message: u16::try_from(link.mtu()).unwrap_or(u16::MAX),
-            max_steps_per_tick: cfg.max_steps_per_tick,
-        },
-    );
-    let mut buf = vec![0u8; link.mtu()];
-    let mut out = VecOut(Vec::new(), vec![0; link.mtu()]);
-    while !stop.load(Ordering::Relaxed) {
-        let muted = hooks.mute.load(Ordering::Relaxed);
-        match link.recv_timeout(&mut buf, Duration::from_micros(20)) {
-            Ok(Some(_)) if muted => {}
-            Ok(Some(n)) => dev.handle(buf.get(..n).unwrap_or(&[]), &mut out),
-            Ok(None) => {}
-            Err(e) => return Err(SimError::Link(format!("{e:?}"))),
+impl<const M: usize> CoreN<M> {
+    fn new(cfg: SimConfig, outputs: Arc<Mutex<SimOutputs>>, hooks: Hooks, mtu: usize) -> Self {
+        if let Ok(mut o) = outputs.lock() {
+            let n = cfg.resources.motors.len();
+            o.steps.resize(n, 0);
+            o.enabled.resize(n, false);
         }
+        let hal = SimHal {
+            clock: hooks.clock.clone(),
+            outputs,
+            inputs: hooks.inputs.clone(),
+            sensor_phase: 0,
+            tmc: hooks.tmc.clone(),
+            resources: cfg.resources.clone(),
+            max_steps: cfg.max_steps_per_tick,
+            overrun: None,
+            record_steps: cfg.record_steps,
+        };
+        let dev: SimDevice<M> = Device::new(
+            hal,
+            Config {
+                board_hash: cfg.resources.board_hash,
+                link: cfg.link,
+                tick_rate_hz: cfg.tick_rate_hz,
+                motion_tick_ticks: cfg.motion_tick_ticks,
+                max_segment_order: 3,
+                // The receive limit is the link's: 255 on CAN, more elsewhere.
+                max_message: u16::try_from(mtu).unwrap_or(u16::MAX),
+                max_steps_per_tick: cfg.max_steps_per_tick,
+            },
+        );
+        Self {
+            dev,
+            out: VecOut(Vec::new(), vec![0; mtu]),
+            hooks,
+            cfg,
+        }
+    }
+}
+
+impl<const M: usize> Core for CoreN<M> {
+    fn handle(&mut self, msg: &[u8]) {
+        if !self.hooks.mute.load(Ordering::Relaxed) {
+            self.dev.handle(msg, &mut self.out);
+        }
+    }
+
+    fn service(&mut self, send: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+        let (dev, out, hooks) = (&mut self.dev, &mut self.out, &self.hooks);
         if hooks.halt.swap(false, Ordering::Relaxed) {
             dev.halt();
         }
         if hooks.disconnect.swap(false, Ordering::Relaxed) {
             dev.host_link_lost();
         }
-        dev.poll(&mut out);
+        dev.poll(out);
         if let Some((motor, steps)) = dev.hal_mut().overrun.take() {
             // As the firmware: all steps were emitted, then the fault.
             let tick = dev.hal().clock.now();
@@ -668,7 +710,8 @@ where
         }
         // The driver bus runs outside `handle`, as on hardware.
         if let Some(job) = dev.take_driver_job() {
-            let bus = cfg
+            let bus = self
+                .cfg
                 .resources
                 .motors
                 .get(usize::from(job.motor))
@@ -679,29 +722,52 @@ where
                 Ok(mut b) => b.transact_on(bus, job.driver.address, job.op()),
                 Err(_) => Err(kiseki_proto::DriverError::Bus),
             };
-            dev.finish_driver_job(r, &mut out);
+            dev.finish_driver_job(r, out);
         }
-        if muted {
+        if hooks.mute.load(Ordering::Relaxed) {
             out.0.clear();
         }
         for m in out.0.drain(..) {
-            link.send(&m)
-                .map_err(|e| SimError::Link(format!("{e:?}")))?;
+            send(&m)?;
         }
+        Ok(())
+    }
+}
+
+fn run_with<L: BlockingLink>(
+    mut link: L,
+    cfg: SimConfig,
+    outputs: Arc<Mutex<SimOutputs>>,
+    stop: &AtomicBool,
+    hooks: Hooks,
+) -> Result<(), SimError>
+where
+    L::Error: std::fmt::Debug,
+{
+    let mut core = make_core(cfg, outputs, hooks, link.mtu());
+    let mut buf = vec![0u8; link.mtu()];
+    while !stop.load(Ordering::Relaxed) {
+        match link.recv_timeout(&mut buf, Duration::from_micros(20)) {
+            Ok(Some(n)) => core.handle(buf.get(..n).unwrap_or(&[])),
+            Ok(None) => {}
+            Err(e) => return Err(SimError::Link(format!("{e:?}"))),
+        }
+        core.service(&mut |m| link.send(m).map_err(|e| format!("{e:?}")))
+            .map_err(SimError::Link)?;
     }
     Ok(())
 }
 
-/// Spawn the simulator on its own thread.
-pub fn spawn<L>(link: L, cfg: SimConfig) -> SimHandle
-where
-    L: BlockingLink + Send + 'static,
-    L::Error: std::fmt::Debug,
-{
+struct Parts {
+    handle: SimHandle,
+    hooks: Hooks,
+    stop: Arc<AtomicBool>,
+}
+
+fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let stop = Arc::new(AtomicBool::new(false));
     let outputs = Arc::new(Mutex::new(SimOutputs::new(cfg.resources.motors.len())));
-    let (s2, o2) = (stop.clone(), outputs.clone());
-    let clock = SimClock::new(&cfg);
+    let clock = SimClock::new(cfg, time);
     let halt = Arc::new(AtomicBool::new(false));
     let mute = Arc::new(AtomicBool::new(false));
     let disconnect = Arc::new(AtomicBool::new(false));
@@ -715,18 +781,188 @@ where
         inputs: inputs.clone(),
         tmc: tmc.clone(),
     };
-    let join = std::thread::spawn(move || run_with(link, cfg, o2, &s2, hooks));
-    SimHandle {
+    Parts {
+        handle: SimHandle {
+            stop: stop.clone(),
+            halt,
+            mute,
+            disconnect,
+            clock,
+            outputs,
+            inputs,
+            tmc,
+            join: None,
+            ended: Arc::default(),
+        },
+        hooks,
         stop,
-        halt,
-        mute,
-        disconnect,
-        clock,
-        outputs,
-        inputs,
-        tmc,
-        join: Some(join),
     }
+}
+
+/// Spawn the simulator on its own thread (real time, or a participant of
+/// the link's virtual world; for virtual time prefer [`spawn_virtual`]).
+#[allow(clippy::panic)]
+pub fn spawn<L>(link: L, cfg: SimConfig) -> SimHandle
+where
+    L: BlockingLink + Send + 'static,
+    L::Error: std::fmt::Debug,
+{
+    let time = link.clock();
+    let Parts {
+        mut handle,
+        hooks,
+        stop,
+    } = parts(&cfg, &time);
+    let o2 = handle.outputs.clone();
+    let join = time
+        .spawn("kiseki-sim", move || run_with(link, cfg, o2, &stop, hooks))
+        .unwrap_or_else(|e| panic!("cannot spawn the simulator thread: {e}"));
+    handle.join = Some(join);
+    handle
+}
+
+/// A device driven by virtual-time events instead of a thread.
+struct Virt {
+    core: Box<dyn Core>,
+    link: kiseki_link::vlink::VirtualLink,
+    buf: Vec<u8>,
+    /// Device ticks since boot of the next motion-tick poll.
+    next: u64,
+    origin_ns: u64,
+    rate: f64,
+    mt: u64,
+    stop: Arc<AtomicBool>,
+    ended: Arc<Mutex<Option<String>>>,
+}
+
+impl Virt {
+    /// Handle every datagram that arrived, then service the device.
+    /// `false`: the device ended (stop or link failure).
+    fn run(&mut self) -> bool {
+        if self.stop.load(Ordering::Relaxed) {
+            return self.end(None);
+        }
+        loop {
+            match kiseki_link::Link::try_recv(&mut self.link, &mut self.buf) {
+                Ok(Some(n)) => {
+                    let m = self.buf.get(..n).unwrap_or(&[]);
+                    self.core.handle(m);
+                }
+                Ok(None) => break,
+                Err(e) => return self.end(Some(format!("{e:?}"))),
+            }
+        }
+        let link = &mut self.link;
+        let r = self
+            .core
+            .service(&mut |m| kiseki_link::Link::send(link, m).map_err(|e| format!("{e:?}")));
+        match r {
+            Ok(()) => true,
+            Err(e) => self.end(Some(e)),
+        }
+    }
+
+    fn end(&mut self, why: Option<String>) -> bool {
+        if let Ok(mut e) = self.ended.lock()
+            && e.is_none()
+        {
+            *e = Some(why.unwrap_or_default());
+        }
+        false
+    }
+
+    /// Virtual time (ns) at which the device clock reaches `ticks` since
+    /// boot: the first nanosecond whose truncated tick count is there.
+    fn ns_of_ticks(&self, ticks: u64) -> u64 {
+        let mut t = self.origin_ns + ((ticks as f64) * 1e9 / self.rate).ceil() as u64;
+        while (((t - self.origin_ns) as f64 * 1e-9 * self.rate) as u64) < ticks {
+            t += 1;
+        }
+        t
+    }
+}
+
+/// Spawn the simulator in `link`'s virtual-time world: no thread. The
+/// device runs `Device::poll` at every motion tick of its own (drifting)
+/// clock, as the firmware's motion-tick interrupt does, and handles each
+/// datagram the moment it is delivered. Ends (and closes its link) when
+/// stopped or when the link fails.
+pub fn spawn_virtual(link: kiseki_link::vlink::VirtualLink, cfg: SimConfig) -> SimHandle {
+    let time = link.clock();
+    let Some(world) = time.world().cloned() else {
+        return spawn(link, cfg);
+    };
+    let Parts {
+        mut handle,
+        hooks,
+        stop,
+    } = parts(&cfg, &time);
+    let mtu = kiseki_link::Link::mtu(&link);
+    let mt = u64::from(cfg.motion_tick_ticks.max(1));
+    let rate = handle.clock.true_rate().max(1.0);
+    let ended: Arc<Mutex<Option<String>>> = Arc::default();
+    handle.ended = ended.clone();
+    let origin_ns = world.ns_of(handle.clock.origin);
+    let core = make_core(cfg, handle.outputs.clone(), hooks, mtu);
+    let v = Arc::new(Mutex::new(Virt {
+        core,
+        link,
+        buf: vec![0; mtu],
+        next: mt,
+        origin_ns,
+        rate,
+        mt,
+        stop,
+        ended,
+    }));
+    // Datagrams are handled when they arrive.
+    let weak = Arc::downgrade(&v);
+    let hook: kiseki_link::vlink::DeliveryHook = Arc::new(move || {
+        if let Some(v) = weak.upgrade()
+            && let Ok(mut d) = v.lock()
+            && d.core_alive()
+        {
+            d.run();
+        }
+    });
+    if let Ok(d) = v.lock() {
+        d.link.set_delivery_hook(hook);
+    }
+    schedule_poll(world, v, None);
+    handle
+}
+
+impl Virt {
+    fn core_alive(&self) -> bool {
+        self.ended.lock().map(|e| e.is_none()).unwrap_or(false)
+    }
+}
+
+/// Poll at the device's next motion tick, then schedule the one after.
+fn schedule_poll(world: Arc<kiseki_time::World>, v: Arc<Mutex<Virt>>, at: Option<u64>) {
+    let at = match at {
+        Some(a) => a,
+        None => match v.lock() {
+            Ok(d) => d.ns_of_ticks(d.next),
+            Err(_) => return,
+        },
+    };
+    let w2 = world.clone();
+    world.schedule(at, move || {
+        let next = {
+            let Ok(mut d) = v.lock() else { return };
+            if !d.core_alive() || !d.run() {
+                // Ended: drop the device and its link (the host sees the
+                // link close).
+                drop(d);
+                drop(v);
+                return;
+            }
+            d.next += d.mt;
+            d.ns_of_ticks(d.next)
+        };
+        schedule_poll(w2, v, Some(next));
+    });
 }
 
 /// A simulated device behind a pty: the device side runs the stream framing
@@ -761,6 +997,7 @@ pub fn spawn_pty(cfg: SimConfig) -> Result<PtySim, SimError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 

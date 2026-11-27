@@ -12,7 +12,7 @@ use kiseki_motion_eval::{
     validate,
 };
 use kiseki_proto::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Convert polynomial coefficients (derivatives, in microsteps and motion
 /// ticks: `p(t) = v t + a t²/2 + j t³/6`) into wire forward differences,
@@ -292,7 +292,7 @@ impl Streamer {
         let stall = self
             .stall_timeout
             .unwrap_or_else(|| (secs(5.0)).max(Duration::from_millis(200)));
-        let now = self.clock.tick_at(Instant::now()) as u32;
+        let now = self.clock.tick_now() as u32;
         let ahead = tick_diff(self.start_tick, now).max(0);
         StreamTiming {
             slack: secs(0.25),
@@ -305,14 +305,14 @@ impl Streamer {
     /// time line. Only the lead (start - now, well under 2^31 ticks) goes
     /// through a wrapping difference.
     fn start_extended(&self) -> i128 {
-        let now = self.clock.tick_at(Instant::now());
+        let now = self.clock.tick_now();
         i128::from(now) + i128::from(tick_diff(self.start_tick, now as u32))
     }
 
     /// Predicted device stream tick now, from the extended start tick (so
     /// streams longer than 2^31 device ticks stay correct).
     fn predicted_stream_tick(&self, start_ext: i128) -> i128 {
-        let elapsed = i128::from(self.clock.tick_at(Instant::now())) - start_ext;
+        let elapsed = i128::from(self.clock.tick_now()) - start_ext;
         elapsed / i128::from(self.motion_tick_ticks.max(1))
     }
 
@@ -370,11 +370,12 @@ impl Streamer {
         let half = (self.depth / 2).max(1);
         let mut force_probe = false;
         let mut force_probe_err = false;
-        let mut last_probe = Instant::now();
-        let mut last_alive = Instant::now();
+        let clk = c.clock().clone();
+        let mut last_probe = clk.now();
+        let mut last_alive = clk.now();
         let start_ext = self.start_extended();
         // A stall is counted from the start instant.
-        let mut last_advance = Instant::now() + timing.lead;
+        let mut last_advance = clk.now() + timing.lead;
         let mut last_stream_ticks = 0u32;
         let total = segs.len();
         let mut it = rest.iter().peekable();
@@ -407,11 +408,11 @@ impl Streamer {
                 }
                 continue;
             }
-            if last_alive.elapsed() >= crate::HOST_ALIVE_INTERVAL {
+            if clk.elapsed(last_alive) >= crate::HOST_ALIVE_INTERVAL {
                 // Keep the device's host-loss timer fed during long
                 // segments (no enqueue or probe may be due for seconds).
                 c.send_request::<GetClock>(&())?;
-                last_alive = Instant::now();
+                last_alive = clk.now();
             }
             c.pump(if pending.is_some() {
                 Duration::from_micros(200)
@@ -458,19 +459,19 @@ impl Streamer {
             let due_tick = i128::from(self.mirror.ticks_after(idx)) + i128::from(slack_ticks);
             let due = force_probe
                 || (self.predicted_stream_tick(start_ext) >= due_tick
-                    && last_probe.elapsed() >= timing.slack);
+                    && clk.elapsed(last_probe) >= timing.slack);
             if !due {
                 continue;
             }
             force_probe = false;
-            last_probe = Instant::now();
+            last_probe = clk.now();
             // Stalled on reports: ask the device. The mirror maps its stream
             // tick to completed segments exactly.
             let r = self.check(c)?;
             probes += 1;
             if r.stream_ticks != last_stream_ticks {
                 last_stream_ticks = r.stream_ticks;
-                last_advance = Instant::now();
+                last_advance = clk.now();
             }
             completed.raise_to(self.mirror.completed_at(u64::from(r.stream_ticks)));
             let done = completed.total;
@@ -495,7 +496,7 @@ impl Streamer {
                 // protocol error.
                 return Err(HostError::Enqueue(EnqueueError::BadStart));
             }
-            if Instant::now() >= last_advance + timing.stall {
+            if clk.now() >= last_advance + timing.stall {
                 return Err(HostError::Stalled {
                     stream_ticks: r.stream_ticks,
                 });
@@ -557,14 +558,14 @@ pub fn wait_fault<L: BlockingLink>(c: &mut Client<L>, timeout: Duration) -> Resu
 where
     L::Error: std::fmt::Debug,
 {
-    let deadline = Instant::now() + timeout;
+    let deadline = c.clock().now() + timeout;
     loop {
         for ev in c.drain_events() {
             if let Event::Fault(f) = ev {
                 return Ok(f);
             }
         }
-        if Instant::now() >= deadline {
+        if c.clock().now() >= deadline {
             return Err(HostError::Timeout("fault"));
         }
         c.pump(Duration::from_millis(2))?;
@@ -610,7 +611,7 @@ mod tests {
             max_message: 255,
             max_steps_per_tick: 8,
         };
-        let clock = crate::clock::ClockModel::new(1);
+        let clock = crate::clock::ClockModel::new(1, &kiseki_time::Clock::real());
         let mut st = Streamer::new(0, &caps, &clock, 0, 0, 0);
         let seg = WireSegment {
             duration: 1,

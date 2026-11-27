@@ -495,7 +495,7 @@ impl Inner {
         mv.abort = Some(self.abort.clone());
         let rep = run(&mv, &mut self.devs, Some(&self.hub)).map_err(TrigErr::Host)?;
         for i in 0..self.devs.len() {
-            self.last_sample[i] = std::time::Instant::now();
+            self.last_sample[i] = self.clock().now();
         }
         Ok((rep, members))
     }

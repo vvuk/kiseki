@@ -406,6 +406,7 @@ dependencies = [
  "kiseki-machine",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-time",
  "serde_json",
 ]
 
@@ -433,6 +434,7 @@ version = "0.1.0"
 dependencies = [
  "kiseki-config",
  "kiseki-machine",
+ "kiseki-time",
  "thiserror",
 ]
 
@@ -444,6 +446,7 @@ dependencies = [
  "kiseki-motion-eval",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-time",
  "postcard",
  "postcard-schema",
  "proptest",
@@ -465,6 +468,7 @@ dependencies = [
 name = "kiseki-link"
 version = "0.1.0"
 dependencies = [
+ "kiseki-time",
  "nix 0.26.4",
  "proptest",
  "serialport",
@@ -483,6 +487,7 @@ dependencies = [
  "kiseki-motion-eval",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-time",
  "thiserror",
 ]
 
@@ -512,9 +517,14 @@ dependencies = [
  "kiseki-fw-core",
  "kiseki-link",
  "kiseki-proto",
+ "kiseki-time",
  "serialport",
  "thiserror",
 ]
+
+[[package]]
+name = "kiseki-time"
+version = "0.1.0"
 
 [[package]]
 name = "libc"

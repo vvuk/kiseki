@@ -10,6 +10,8 @@
 //! emitted microsteps records, at the first high read, the sensor device's
 //! tick, the motor device's tick at the same instant and the motor's true
 //! microsteps.
+// Real-time test (see docs/development.md, "Time in tests").
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_host::motion::{decel_to_rest, segment_from_poly};

@@ -21,7 +21,7 @@ use kiseki_motion_eval::RawPosition;
 use kiseki_proto::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// A connected device: client, identity and clock model.
 pub struct Device<L> {
@@ -40,10 +40,11 @@ where
     /// Identify and take `samples` clock samples.
     pub fn connect(mut client: Client<L>, samples: usize) -> Result<Self, HostError> {
         let info = client.identify()?;
+        let clock = ClockModel::new(info.caps.tick_rate_hz, client.clock());
         let mut d = Self {
             client,
             info,
-            clock: ClockModel::new(info.caps.tick_rate_hz),
+            clock,
         };
         d.sync_clock(samples, Duration::from_millis(2))?;
         Ok(d)
@@ -55,7 +56,7 @@ where
             let (t0, tick, t1) = self.client.clock_sample()?;
             self.clock.add(t0, tick, t1);
             if i + 1 < n {
-                std::thread::sleep(gap);
+                self.client.clock().sleep(gap);
             }
         }
         Ok(())
@@ -460,13 +461,13 @@ where
     // The trigger instant on the host time line (sensor clock model).
     let trig_host = trigger_tick.map(|t| {
         let c = &devs[sensor].clock;
-        c.instant_at(c.extend_near(t, Instant::now()) as f64)
+        c.instant_at(c.extend_near(t, c.host_clock().now()) as f64)
     });
     let to_device = |d: usize, devs: &[Device<L>]| -> Option<f64> {
         let t = trigger_tick?;
         if d == sensor {
             let c = &devs[sensor].clock;
-            Some(c.extend_near(t, Instant::now()) as f64)
+            Some(c.extend_near(t, c.host_clock().now()) as f64)
         } else {
             Some(devs[d].clock.tick_at_f64(trig_host?))
         }
@@ -489,7 +490,7 @@ where
         };
         let latency = to_device(*d, devs).map(|tt| {
             let c = &devs[*d].clock;
-            (c.extend_near(tick, Instant::now()) as f64 - tt) / c.rate.max(1.0)
+            (c.extend_near(tick, c.host_clock().now()) as f64 - tt) / c.rate.max(1.0)
         });
         stops.push(DeviceStop {
             device: *d,
@@ -552,7 +553,9 @@ where
 /// Speed of member `m` at extended device tick `t`, microsteps per second.
 fn speed_at<L>(m: &Member, t: f64, d: &Device<L>) -> Option<f64> {
     let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
-    let start = d.clock.extend_near(m.start_tick, Instant::now()) as f64;
+    let start = d
+        .clock
+        .extend_near(m.start_tick, d.clock.host_clock().now()) as f64;
     if t < start {
         return Some(0.0);
     }
@@ -577,8 +580,8 @@ where
     for &d in involved {
         let mut tries = 0;
         loop {
-            let now = Instant::now();
             let c = &devs[d].clock;
+            let now = c.host_clock().now();
             let u = c.uncertainty(now);
             if c.age(now) <= p.max_age && u <= p.max_uncertainty {
                 break;
@@ -740,21 +743,26 @@ where
     if let Some(h) = hub
         && !remote.is_empty()
     {
-        let until = Instant::now() + mv.keepalive.timeout.max(Duration::from_millis(20)) * 4;
+        let clk = h.clock();
+        let until = clk.now() + mv.keepalive.timeout.max(Duration::from_millis(20)) * 4;
         loop {
             let st = h.route_status(mv.group);
             if st.is_some_and(|s| s.alive_forwarded > 0 || s.fired.is_some()) {
                 break;
             }
             mv.aborted()?;
-            if Instant::now() >= until {
+            if clk.now() >= until {
                 return Err(HostError::Timeout("first relayed keepalive"));
             }
-            std::thread::sleep(Duration::from_micros(200));
+            clk.sleep(Duration::from_micros(200));
         }
     }
     // 4. Queue the whole move on every member, same host start instant.
-    let start_at = Instant::now() + mv.lead;
+    let clk = devs
+        .get(sensor)
+        .map(|d| d.client.clock().clone())
+        .unwrap_or_default();
+    let start_at = clk.now() + mv.lead;
     let mut end_at = start_at;
     for (m, spec) in members.iter_mut().zip(&mv.motors) {
         mv.aborted()?;
@@ -798,12 +806,12 @@ where
     let mut stopped: Vec<usize> = Vec::new();
     let deadline = end_at + mv.settle;
     let hard_deadline = deadline + Duration::from_secs(2);
-    let mut last_alive = Instant::now();
+    let mut last_alive = clk.now();
     loop {
         // Abort (Ctrl-C, SIGTERM): the caller stops the members and
         // disarms (the guard path), right away.
         mv.aborted()?;
-        if last_alive.elapsed() >= crate::HOST_ALIVE_INTERVAL {
+        if clk.elapsed(last_alive) >= crate::HOST_ALIVE_INTERVAL {
             // Every device, also those not in this move, must keep hearing
             // from the host or its host-loss timeout expires during a long
             // triggered move. Fire and forget (the reply becomes an ignored
@@ -812,7 +820,7 @@ where
             for d in devs.iter_mut() {
                 let _ = d.client.send_request::<GetClock>(&());
             }
-            last_alive = Instant::now();
+            last_alive = clk.now();
         }
         for &d in motor_devs.iter().chain(std::iter::once(&sensor)) {
             devs[d].client.pump(Duration::from_micros(500))?;
@@ -840,7 +848,7 @@ where
         if w.triggered.is_some() && all_stopped {
             break;
         }
-        let now = Instant::now();
+        let now = clk.now();
         if now >= deadline {
             // Planned end passed: done once no member still moves (clock
             // estimates may be slightly off), or at the hard deadline.
@@ -922,7 +930,9 @@ where
             // Samples run at start + k * mt (k = 0, 1, ..); the position at
             // tick t is the one after every sample at or before t.
             let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
-            let start = d.clock.extend_near(m.start_tick, Instant::now()) as f64;
+            let start =
+                d.clock
+                    .extend_near(m.start_tick, d.clock.host_clock().now()) as f64;
             let n = if t < start {
                 0
             } else {

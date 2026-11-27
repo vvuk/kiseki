@@ -12,7 +12,7 @@
 //! | G-code | meaning | machine call |
 //! |---|---|---|
 //! | `G0`/`G1 [X] [Y] [Z] [F]` | straight move (G0 = G1; F in mm/min, modal) | `move_to` |
-//! | `G4 P<ms>` / `G4 S<s>` | dwell | sleep |
+//! | `G4 P<ms>` / `G4 S<s>` | dwell | sleep on the machine's clock |
 //! | `G28 [X] [Y] [Z]` | home the named axes (none: all) | `home` |
 //! | `G90` / `G91` | absolute / relative XYZ | modal state |
 //! | `M17` | enable motors | `enable` |
@@ -314,7 +314,7 @@ impl Interpreter {
                     m.move_to(target, self.feed / 60.0)?;
                 }
             }
-            Command::Dwell(d) => std::thread::sleep(d),
+            Command::Dwell(d) => m.clock().sleep(d),
             Command::Home(axes) => {
                 m.home(&axes)?;
             }

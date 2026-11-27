@@ -4,6 +4,8 @@
 
 //! Cross-device synchronisation, fault injection and homing outcomes on
 //! the simulator.
+// Real-time test (see docs/development.md, "Time in tests").
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;

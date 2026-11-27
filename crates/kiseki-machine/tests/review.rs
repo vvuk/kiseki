@@ -5,6 +5,8 @@
 //! Refusals versus faults, streaming of long moves, limits on internal
 //! moves, the endstop query, step-rate limits, fast halting of healthy
 //! devices, abort and drop.
+// Real-time test (see docs/development.md, "Time in tests").
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;

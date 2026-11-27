@@ -1,0 +1,17 @@
+# Host code takes time and blocks only through `kiseki_time::Clock` (real
+# or virtual time); see docs/host-architecture.md, "Time". Real-time-only
+# code (real transports, real-time tests, kiseki-time itself) allows it
+# explicitly with `#[allow(clippy::disallowed_methods)]` and a reason.
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "use kiseki_time::Clock::now" },
+    { path = "std::time::Instant::elapsed", reason = "use kiseki_time::Clock::elapsed" },
+    { path = "std::time::SystemTime::now", reason = "use kiseki_time::Clock" },
+    { path = "std::thread::sleep", reason = "use kiseki_time::Clock::sleep" },
+    { path = "std::thread::spawn", reason = "use kiseki_time::Clock::spawn" },
+    { path = "std::thread::Builder::spawn", reason = "use kiseki_time::Clock::spawn" },
+    { path = "std::sync::Condvar::wait", reason = "use kiseki_time::Monitor" },
+    { path = "std::sync::Condvar::wait_timeout", reason = "use kiseki_time::Monitor" },
+    { path = "std::sync::Condvar::wait_timeout_while", reason = "use kiseki_time::Monitor" },
+    { path = "std::sync::Condvar::wait_while", reason = "use kiseki_time::Monitor" },
+    { path = "std::sync::mpsc::Receiver::recv_timeout", reason = "use kiseki_time::Monitor" },
+]

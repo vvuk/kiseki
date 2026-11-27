@@ -22,6 +22,7 @@ kiseki-link = { workspace = true, features = ["std", "serial"] }
 kiseki-motion-eval.workspace = true
 kiseki-sim = { workspace = true, features = ["serial"], optional = true }
 thiserror.workspace = true
+kiseki-time.workspace = true
 
 [dev-dependencies]
 kiseki-sim = { workspace = true, features = ["serial"] }

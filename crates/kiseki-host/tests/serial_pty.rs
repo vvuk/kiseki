@@ -4,6 +4,8 @@
 
 //! End-to-end over the stream framing: host `SerialLink` opens a pty by path,
 //! the simulated device serves the other end, as with a USB CDC-ACM device.
+// Real-time test (see docs/development.md, "Time in tests").
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_host::{Client, clock::ClockModel, dynamic};
@@ -25,7 +27,7 @@ fn identify_clock_and_call_over_a_pty() {
     assert_eq!(usize::from(info.caps.max_message), SERIAL_MTU);
     assert_eq!(c.max_message(), SERIAL_MTU);
 
-    let mut m = ClockModel::new(info.caps.tick_rate_hz);
+    let mut m = ClockModel::new(info.caps.tick_rate_hz, &kiseki_host::Clock::real());
     for _ in 0..30 {
         let t0 = Instant::now();
         let s = c.request::<GetClock>(&()).unwrap();

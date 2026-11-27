@@ -18,6 +18,7 @@ kiseki-proto = { workspace = true, features = ["std"] }
 kiseki-link = { workspace = true, features = ["std"] }
 kiseki-board.workspace = true
 thiserror.workspace = true
+kiseki-time.workspace = true
 serialport = { workspace = true, optional = true }
 
 [[bin]]

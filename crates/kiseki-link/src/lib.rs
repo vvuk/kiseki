@@ -9,7 +9,10 @@
 //!   CAN frames, with loss detection and resync.
 //! * [`cobs`] — a pure `no_std` codec framing datagrams on a byte stream
 //!   (USB CDC-ACM, UART, pty): COBS, zero delimiters, CRC-16.
-//! * `mem` (std) — in-memory loopback transports for tests.
+//! * `mem` (std) — in-memory loopback transports in real time.
+//! * `vlink` (std) — in-memory links in a virtual-time world
+//!   (`kiseki_time::World`): seeded delays and jitter, delivery as
+//!   scheduled events.
 //! * `socketcan` (feature) — Linux SocketCAN frame I/O.
 //! * `serial` (feature) — [`Link`] over a serial port or pty using [`cobs`].
 #![cfg_attr(not(feature = "std"), no_std)]
@@ -24,6 +27,9 @@ pub mod cobs;
 
 #[cfg(feature = "std")]
 pub mod mem;
+
+#[cfg(feature = "std")]
+pub mod vlink;
 
 #[cfg(feature = "serial")]
 pub mod serial;
@@ -53,6 +59,13 @@ pub trait Link {
 /// Host-side blocking extension of [`Link`].
 #[cfg(feature = "std")]
 pub trait BlockingLink: Link {
+    /// The time source this link's waits and timestamps use: real time,
+    /// except for a virtual-time link ([`vlink`]). Host code takes its
+    /// [`kiseki_time::Clock`] from its links.
+    fn clock(&self) -> kiseki_time::Clock {
+        kiseki_time::Clock::real()
+    }
+
     /// Receive one datagram, waiting at most `timeout`.
     fn recv_timeout(
         &mut self,
@@ -71,7 +84,7 @@ pub trait BlockingLink: Link {
     ) -> Result<Option<(usize, std::time::Instant)>, Self::Error> {
         Ok(self
             .recv_timeout(buf, timeout)?
-            .map(|n| (n, std::time::Instant::now())))
+            .map(|n| (n, self.clock().now())))
     }
 
     /// [`Link::send`], returning the instant right before the datagram was
@@ -80,7 +93,7 @@ pub trait BlockingLink: Link {
     /// host relay hub) takes it right before this message's own write.
     /// Clock samples use this.
     fn send_at(&mut self, msg: &[u8]) -> Result<std::time::Instant, Self::Error> {
-        let t = std::time::Instant::now();
+        let t = self.clock().now();
         self.send(msg)?;
         Ok(t)
     }

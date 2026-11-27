@@ -6,6 +6,8 @@
 //! faults latched before the machine saw them (earlier session, or missed),
 //! liveness while Faulted, homing plan validated before any motion, endstop
 //! input range.
+// Real-time test (see docs/development.md, "Time in tests").
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;
