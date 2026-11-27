@@ -260,6 +260,10 @@ pub struct Status {
     pub release_in: Option<Duration>,
     /// Faulted and the timeout fired: every driver was released.
     pub fault_released: bool,
+    /// Faulted: since when (on the machine's clock).
+    pub faulted_since: Option<Instant>,
+    /// When the faulted release ran (this fault).
+    pub fault_released_at: Option<Instant>,
 }
 
 /// A motor's position.
@@ -386,6 +390,8 @@ pub(crate) struct Inner {
     pub faulted_at: Option<Instant>,
     /// The faulted-release timeout fired for this fault: drivers released.
     pub fault_released: bool,
+    /// When that release ran.
+    pub fault_released_at: Option<Instant>,
 }
 
 /// A device problem found while servicing: which device (if known) and why.
@@ -683,6 +689,7 @@ impl Machine {
                 last_alive: vec![clock.now(); n],
                 faulted_at: None,
                 fault_released: false,
+                fault_released_at: None,
             },
         ));
         let stop = Arc::new(AtomicBool::new(false));
@@ -899,6 +906,10 @@ impl Machine {
             clock_samples: g.clock_samples,
             release_in: g.release_at().map(|at| at.saturating_duration_since(now)),
             fault_released: g.fault_released,
+            faulted_since: g
+                .faulted_at
+                .filter(|_| matches!(g.state, State::Faulted(_))),
+            fault_released_at: g.fault_released_at.filter(|_| g.fault_released),
         }
     }
 
@@ -1170,7 +1181,16 @@ fn apply_host_timeout(dev: &mut Device<HubLink>, d: &DeviceConfig) -> Result<(),
 fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool) {
     let clock = lock(inner).clock();
     while !stop.load(Ordering::Relaxed) {
-        clock.sleep(Duration::from_millis(20));
+        // Every 20 ms, or exactly at a pending faulted release.
+        let mut wait = Duration::from_millis(20);
+        if let Some(g) = inner.try_lock()
+            && let Some(at) = g.release_at()
+        {
+            wait = wait.min(at.saturating_duration_since(clock.now()));
+        }
+        if !wait.is_zero() {
+            clock.sleep(wait);
+        }
         let Some(mut g) = inner.try_lock() else {
             continue;
         };
@@ -1343,7 +1363,7 @@ impl Inner {
         Ok(())
     }
 
-    /// When the pending faulted release fires (see [`Status::release_at`]).
+    /// When the pending faulted release fires (see [`Status::release_in`]).
     pub(crate) fn release_at(&self) -> Option<Instant> {
         if !matches!(self.state, State::Faulted(_)) || self.fault_released {
             return None;
@@ -1365,6 +1385,7 @@ impl Inner {
             return;
         }
         self.fault_released = true;
+        self.fault_released_at = Some(now);
         let r = self.release_all();
         eprintln!(
             "machine: Faulted for {:?}: released every driver{}",

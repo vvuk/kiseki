@@ -239,6 +239,8 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   machine has been Faulted that long, the service releases every driver on
   every reachable device (once per fault, one log line). `recover` before
   that cancels it (the timer starts again at the next fault).
+  The service wakes exactly at the deadline (in virtual time the release
+  instant is exact; `Status::faulted_since`, `fault_released_at`).
   `Status::release_in` is the time left until the release, `fault_released`
   says it happened; the CLI `status` prints both. Timing uses the
   `kiseki-time` clock (virtual-time ready).

@@ -15,7 +15,6 @@ use kiseki_proto::InputPull;
 
 #[test]
 fn bring_up_configures_the_used_inputs() {
-    let _s = serial();
     let cfg = config("corexy-4z-ebb36.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 6.0]));
     // Toolhead probe on the EBB36 Probe header (input 3): MCU pull-up from
@@ -73,7 +72,6 @@ fn home_z(
 
 #[test]
 fn header_pin_probe_homes_with_the_board_default_pull() {
-    let _s = serial();
     let cfg = probe_config("probe-default", "");
     let e = cfg.axis(Axis::Z).endstop.clone().unwrap();
     assert_eq!((e.pull, e.pull_from_config), (Pull::Up, false));
@@ -87,7 +85,6 @@ fn header_pin_probe_homes_with_the_board_default_pull() {
 
 #[test]
 fn npn_probe_without_pull_reads_stuck_and_homing_refuses() {
-    let _s = serial();
     let cfg = probe_config("probe-nopull", " pull=\"none\"");
     // The loader warns: nothing pulls the line.
     assert!(
@@ -112,7 +109,6 @@ fn npn_probe_without_pull_reads_stuck_and_homing_refuses() {
 
 #[test]
 fn wrong_trigger_polarity_is_caught_before_the_approach() {
-    let _s = serial();
     // A normally-open switch to GND with the board's pull-up reads high
     // when open; `trigger="high"` (wrong) sees it triggered all the time.
     let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();

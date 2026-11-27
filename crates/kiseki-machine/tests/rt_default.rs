@@ -14,7 +14,6 @@ use kiseki_machine::*;
 
 #[test]
 fn simulated_links_never_request_realtime() {
-    let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
     // The config default is "requested" (for real devices).
     assert!(cfg.machine.realtime_priority);

@@ -12,7 +12,6 @@ use kiseki_config::Role;
 
 #[test]
 fn corexy_belts_follow_the_sign_convention() {
-    let _s = serial();
     // Swap the motor ports and invert belt B: the mapping, not the port or
     // the name, decides what each motor does.
     let text = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl"))
