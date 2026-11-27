@@ -29,6 +29,22 @@
 //!   home-sim [ms-delay]      triggered stop on two simulated devices (motors on
 //!                            one, endstop on the other, host-relayed stop), with
 //!                            the given link delay in ms (default 1)
+//!   home --sensor-serial PATH | --sensor-can IFNAME   --motor-serial PATH
+//!         --motors 0[,1..] --distance USTEPS --speed USTEPS_PER_S
+//!         [--input N] [--level high|low] [--accel USTEPS_PER_S2]
+//!         [--keepalive-ms T] [--rt-priority P]
+//!                            triggered move on real devices: the motors on the
+//!                            motor device move up to USTEPS (sign = direction)
+//!                            until input N on the sensor device reaches the
+//!                            level; the host relays the stop. Same path for
+//!                            both = trigger local to one device.
+//!   sync-toggle --a-serial PATH | --a-can IFNAME  --b-serial PATH | --b-can IFNAME
+//!         --pin-a N --pin-b M [--count K] [--period-ms T]
+//!                            toggle pin N on device A and pin M on device B at
+//!                            the same host instant (each device's clock model),
+//!                            K times, T ms apart: the edge offset on a logic
+//!                            analyser is the cross-device clock error, incl.
+//!                            link-delay asymmetry (hardware-test-queue #34)
 //! ```
 //! Without `--serial` or `--can`, a simulated device is started in-process on
 //! the in-memory CAN bus. `--serial` opens a USB CDC-ACM device (e.g.
@@ -481,6 +497,285 @@ fn home_sim(delay: Duration) -> Res {
     Ok(())
 }
 
+/// Options of `home`.
+#[derive(Debug, Default)]
+struct HomeOpts {
+    sensor_serial: Option<String>,
+    sensor_can: Option<String>,
+    motor_serial: Option<String>,
+    motors: Vec<u8>,
+    distance: f64,
+    speed: f64,
+    accel: Option<f64>,
+    input: u8,
+    level: bool,
+    keepalive: Option<Duration>,
+    rt_priority: Option<u8>,
+}
+
+fn parse_home(args: &[String]) -> Result<HomeOpts, String> {
+    let mut o = HomeOpts {
+        level: true,
+        ..HomeOpts::default()
+    };
+    let mut it = args.iter();
+    let val = |it: &mut std::slice::Iter<'_, String>, n: &str| -> Result<String, String> {
+        it.next()
+            .cloned()
+            .ok_or_else(|| format!("{n} needs a value"))
+    };
+    let num = |s: String, n: &str| -> Result<f64, String> {
+        s.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("{n}: bad number {s}"))
+    };
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--sensor-serial" => o.sensor_serial = Some(val(&mut it, a)?),
+            "--sensor-can" => o.sensor_can = Some(val(&mut it, a)?),
+            "--motor-serial" => o.motor_serial = Some(val(&mut it, a)?),
+            "--motors" => {
+                o.motors = val(&mut it, a)?
+                    .split(',')
+                    .map(|m| {
+                        m.trim()
+                            .parse()
+                            .map_err(|_| format!("--motors: bad index {m}"))
+                    })
+                    .collect::<Result<_, _>>()?
+            }
+            "--distance" => o.distance = num(val(&mut it, a)?, a)?,
+            "--speed" => o.speed = num(val(&mut it, a)?, a)?,
+            "--accel" => o.accel = Some(num(val(&mut it, a)?, a)?),
+            "--input" => {
+                o.input = val(&mut it, a)?
+                    .parse()
+                    .map_err(|_| "--input: bad index".to_string())?
+            }
+            "--level" => {
+                o.level = match val(&mut it, a)?.as_str() {
+                    "high" | "1" => true,
+                    "low" | "0" => false,
+                    l => return Err(format!("--level: {l} (high|low)")),
+                }
+            }
+            "--keepalive-ms" => {
+                o.keepalive = Some(Duration::from_secs_f64(num(val(&mut it, a)?, a)? / 1e3))
+            }
+            "--rt-priority" => {
+                o.rt_priority = Some(
+                    val(&mut it, a)?
+                        .parse()
+                        .map_err(|_| "--rt-priority: 1..=99".to_string())?,
+                )
+            }
+            other => return Err(format!("home: unknown option {other}")),
+        }
+    }
+    if o.motor_serial.is_none() || (o.sensor_serial.is_none() == o.sensor_can.is_none()) {
+        return Err("home: need --motor-serial and one of --sensor-serial / --sensor-can".into());
+    }
+    if o.motors.is_empty() || o.distance == 0.0 || o.speed <= 0.0 {
+        return Err("home: need --motors, a nonzero --distance and a positive --speed".into());
+    }
+    Ok(o)
+}
+
+/// Trapezoid from rest to rest over `distance` µsteps at up to `speed`
+/// µsteps/s (ramps at `accel`, default reaching `speed` in 0.1 s), in the
+/// device's motion ticks.
+fn home_segments(caps: &Capabilities, o: &HomeOpts) -> Result<Vec<WireSegment>, String> {
+    use bullet_host::motion::decel_to_rest;
+    let hz = f64::from(caps.tick_rate_hz) / f64::from(caps.motion_tick_ticks.max(1));
+    let v = o.speed / hz * o.distance.signum();
+    let accel = o.accel.unwrap_or(o.speed / 0.1);
+    if accel <= 0.0 {
+        return Err("home: --accel must be positive".into());
+    }
+    let ramp = ((o.speed / accel) * hz).ceil().max(1.0);
+    let cruise = (o.distance.abs() / v.abs() - ramp).round();
+    // One segment each; the evaluator takes durations up to 2^24.
+    let max = f64::from(1u32 << 24);
+    if cruise < 1.0 || cruise > max || ramp > max {
+        return Err(format!(
+            "home: {} usteps at {} usteps/s does not fit a ramp of {ramp} motion ticks plus a cruise (need a longer distance or a higher accel)",
+            o.distance, o.speed
+        ));
+    }
+    let (ramp, cruise) = (ramp as u32, cruise as u32);
+    Ok(vec![
+        segment_from_poly(0.0, v / f64::from(ramp), 0.0, ramp),
+        segment_from_poly(v, 0.0, 0.0, cruise),
+        decel_to_rest(v, ramp),
+    ])
+}
+
+/// `home`: a triggered move across two real devices (see the usage).
+fn home(o: &HomeOpts) -> Res {
+    use bullet_host::relay::{Hub, HubConfig};
+    use bullet_host::trigger::{Device, Keepalive, MotorMove, TriggerSource, TriggeredMove, run};
+    let mut hub = Hub::with_config(HubConfig {
+        rt_priority: o.rt_priority,
+    });
+    let motor_path = o.motor_serial.as_deref().ok_or("--motor-serial")?;
+    let mut devs = vec![Device::connect(
+        Client::new(hub.attach(bullet_link::serial::SerialLink::open(motor_path)?)),
+        24,
+    )?];
+    let sensor = match (&o.sensor_serial, &o.sensor_can) {
+        (Some(p), _) if p == motor_path => 0,
+        (Some(p), _) => {
+            let l = hub.attach(bullet_link::serial::SerialLink::open(p)?);
+            devs.push(Device::connect(Client::new(l), 24)?);
+            1
+        }
+        #[cfg(feature = "socketcan")]
+        (None, Some(ifname)) => {
+            let io = bullet_link::socketcan_io::SocketCanIo::open(ifname)?;
+            let l = hub.attach(bullet_link::canlink::CanLink::new(io, 0x100, 0x101));
+            devs.push(Device::connect(Client::new(l), 24)?);
+            1
+        }
+        #[cfg(not(feature = "socketcan"))]
+        (None, Some(_)) => return Err("--sensor-can needs the socketcan feature".into()),
+        (None, None) => return Err("no sensor device".into()),
+    };
+    for (n, r) in hub.rt_status() {
+        if let Err(e) = r {
+            println!("note: {n}: real-time scheduling refused ({e}); running normally");
+        }
+    }
+    let caps = devs[0].info.caps;
+    let segs = home_segments(&caps, o)?;
+    for &m in &o.motors {
+        enable_and_settle(&mut devs[0].client, m)?;
+    }
+    let mut mv = TriggeredMove::new(
+        GroupRef { group: 1, seq: 1 },
+        o.motors
+            .iter()
+            .map(|&motor| MotorMove {
+                device: 0,
+                motor,
+                segments: segs.clone(),
+            })
+            .collect(),
+        TriggerSource {
+            device: sensor,
+            condition: TriggerCondition::Digital {
+                input: o.input,
+                level: o.level,
+                min_ticks: 0,
+            },
+        },
+    );
+    if let Some(t) = o.keepalive {
+        mv.keepalive = Keepalive {
+            interval: t / 5,
+            timeout: t,
+        };
+    }
+    let rep = run(&mv, &mut devs, (sensor != 0).then_some(&hub))?;
+    println!("{rep:#?}");
+    if let Some(l) = rep.stop_latency() {
+        println!("stop latency {:.3} ms", l * 1e3);
+    }
+    for r in hub.relay_log() {
+        if let Some(s) = r.sent() {
+            println!(
+                "host relay: Triggered read -> stop written {:.3} ms",
+                s.duration_since(r.received).as_secs_f64() * 1e3
+            );
+        }
+    }
+    let one = f64::from(1u32 << 20) * f64::from(1u32 << 20) * f64::from(1u32 << 15);
+    for m in &rep.motors {
+        println!(
+            "motor {}/{}: at trigger {:.3} usteps, final {:.3}, overshoot {:.3}",
+            m.device,
+            m.motor,
+            m.at_trigger.map_or(f64::NAN, |p| p as f64 / one),
+            m.final_position as f64 / one,
+            m.overshoot.map_or(f64::NAN, |p| p as f64 / one)
+        );
+    }
+    println!("motors left enabled (bullet-cli --serial {motor_path} motor disable N to release)");
+    Ok(())
+}
+
+/// Attach `--X-serial PATH` or `--X-can IFNAME` (from `args`) to `hub`.
+fn attach_named(
+    hub: &mut bullet_host::relay::Hub,
+    args: &[String],
+    x: &str,
+) -> Result<bullet_host::relay::HubLink, Box<dyn std::error::Error>> {
+    let get = |k: String| {
+        args.iter()
+            .position(|a| *a == k)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    if let Some(p) = get(format!("--{x}-serial")) {
+        return Ok(hub.attach(bullet_link::serial::SerialLink::open(&p)?));
+    }
+    #[cfg(feature = "socketcan")]
+    if let Some(i) = get(format!("--{x}-can")) {
+        let io = bullet_link::socketcan_io::SocketCanIo::open(&i)?;
+        return Ok(hub.attach(bullet_link::canlink::CanLink::new(io, 0x100, 0x101)));
+    }
+    Err(format!("need --{x}-serial PATH or --{x}-can IFNAME (socketcan feature)").into())
+}
+
+/// `sync-toggle`: see the usage.
+fn sync_toggle(args: &[String]) -> Res {
+    use bullet_host::relay::Hub;
+    use bullet_host::trigger::Device;
+    let num = |k: &str, d: Option<u64>| -> Result<u64, String> {
+        match args
+            .iter()
+            .position(|a| a == k)
+            .and_then(|i| args.get(i + 1))
+        {
+            Some(v) => v.parse().map_err(|_| format!("{k}: bad number {v}")),
+            None => d.ok_or_else(|| format!("sync-toggle: need {k}")),
+        }
+    };
+    let pins = [
+        u8::try_from(num("--pin-a", None)?)?,
+        u8::try_from(num("--pin-b", None)?)?,
+    ];
+    let count = num("--count", Some(20))?;
+    let period = Duration::from_millis(num("--period-ms", Some(200))?);
+    let mut hub = Hub::new();
+    let la = attach_named(&mut hub, args, "a")?;
+    let lb = attach_named(&mut hub, args, "b")?;
+    let mut devs = [
+        Device::connect(Client::new(la), 24)?,
+        Device::connect(Client::new(lb), 24)?,
+    ];
+    println!(
+        "round, host-predicted uncertainty A, B (us); measure edge B - edge A on the analyser"
+    );
+    for k in 0..count {
+        for d in devs.iter_mut() {
+            d.sync_clock(8, Duration::from_millis(2))?;
+        }
+        let at = Instant::now() + period / 2;
+        let mut u = [0.0; 2];
+        for (i, d) in devs.iter_mut().enumerate() {
+            let tick = d.clock.tick_at(at) as u32;
+            u[i] = d.clock.uncertainty(at).as_secs_f64() * 1e6;
+            d.client
+                .request::<ScheduleToggleEp>(&ScheduleToggle { pin: pins[i], tick })?
+                .map_err(|e| format!("device {i}: {e:?}"))?;
+        }
+        println!("{k}, {:.1}, {:.1}", u[0], u[1]);
+        std::thread::sleep(period);
+    }
+    Ok(())
+}
+
 fn main() -> Res {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("board") {
@@ -488,6 +783,12 @@ fn main() -> Res {
             (Some("check"), Some(f)) => board_check(f),
             _ => Err("usage: bullet-cli board check <file>".into()),
         };
+    }
+    if args.first().map(String::as_str) == Some("sync-toggle") {
+        return sync_toggle(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("home") {
+        return home(&parse_home(&args[1..])?);
     }
     if args.first().map(String::as_str) == Some("home-sim") {
         let ms: f64 = args.get(1).map_or(Ok(1.0), |a| a.parse())?;

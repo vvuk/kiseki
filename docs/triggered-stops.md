@@ -230,22 +230,26 @@ groups}`.
 
 ### Host
 
-* `relay::Hub`: one reader thread per device link (`bullet_link::SplitLink`).
-  Routes are built once at arm time (`Arc<Route>` with the encoded stop and
-  alive messages; nothing is allocated or encoded on the relay path) and
-  removed at disarm.
-  * `trigger/fired` from the route's source: the stop goes out at once to
-    every target link, then the message is passed on. Until a target
-    reports `group/ended` for the arming, the stop is repeated at most every
-    5 ms (`STOP_RESEND`): on every repeated `Triggered` from the sensor and
-    by the readers' own 2 ms wake-up. Write errors are covered by the same
-    repeat.
+* `relay::Hub`: per device link (any `bullet_link::SplitLink`: in-memory,
+  serial/pty, CAN) one reader thread and one priority writer thread; see
+  "Relay over real links" below. Routes are built once at arm time
+  (`Arc<Route>` with the encoded stop and alive messages; nothing is
+  allocated or encoded on the relay path) and removed at disarm.
+  * `trigger/fired` from the route's source: the stop is queued at once
+    for every target link (each target's priority writer sends it), then
+    the message is passed on. Until a target reports `group/ended` for the
+    arming, the stop is repeated at most every 5 ms (`STOP_RESEND`): on
+    every repeated `Triggered` from the sensor and by the readers' own 2 ms
+    wake-up. Write errors are covered by the same repeat.
   * `trigger/alive` becomes the prebuilt `group/alive` and is not passed
     on, **but only until the route's trigger was seen**; after that no
     alive is forwarded, so the motor devices' keepalive is the backstop.
   * `route_status` gives fired tick, confirmed targets, stops sent, alives
-    forwarded; `relay_log` timestamps every first relayed stop. RT
-    scheduling of the readers: bean blt-nwdg.
+    forwarded; `relay_log` records every first relayed stop (read instant,
+    queued instant, per-target write instant); `link_stats` gives per-link
+    priority write counts and the longest priority wait.
+  * `HubConfig::rt_priority` (default off) asks for `SCHED_FIFO` on the
+    hub threads; see below.
 * `trigger::run(&TriggeredMove, &mut [Device], Option<&Hub>)`:
   1. validates: a spanning group needs the hub and a keepalive with
      `0 < interval < timeout`; each move must fit the queue (at most
@@ -307,10 +311,9 @@ groups}`.
   error grew linearly with age (instrumented: +-10 to 100 µs per second of
   age per device), and the old heuristic uncertainty underestimated it.
   Fixed by the post-move samples (interpolation) and the bound above.
-* Relay writes go to the targets one after another, each under that link's
-  send lock; one slow link (a serial write can block) delays the stop to
-  the next targets. Real-link relay needs bounded, non-blocking stop writes
-  per link (bean blt-c2gb).
+* Relay writes no longer go to the targets one after another from the
+  reader (that let one slow link delay the stop to the next targets): see
+  "Relay over real links".
 * Conversion: sensor tick -> host instant (sensor clock model) -> motor
   device tick (its clock model). Position at tick t is the position after
   every sample at or before t.
@@ -319,6 +322,75 @@ groups}`.
   fitted rate. 50 ms bounds the extra travel after a lost sensor device,
   lost host or lost stops to about 0.5 mm at 10 mm/s; five missed intervals
   before a false stop. To be revisited with hardware measurements.
+
+### Relay over real links (blt-c2gb, PROPOSED design)
+
+* **Links.** Every host link splits into a send half and a receive half
+  (`SplitLink`): `SerialLink` on two descriptors of the same open port (the
+  port is put in `O_NONBLOCK`, so a write waits in `poll` for room at most
+  `SerialTx::write_timeout`, default 1 s, and never blocks in `write`; no
+  `tcdrain` after a write); `CanLink` over a `SplitCanIo` (SocketCAN: one
+  socket shared by both halves; in-memory bus: its two channel ends); the
+  in-memory link. The no_std `Link` trait and the CAN/COBS codecs are
+  unchanged.
+* **Reader per link.** Blocks on the receive half (2 ms wake-up for resends
+  and shutdown), takes `Instant::now()` right after the read, runs the
+  relay step, then hands the datagram and that instant to the client.
+  A reader never writes and never waits for a write.
+* **Priority writer per link.** Each link has a send lock, a priority queue
+  of at most 8 prebuilt messages (stop/alive; deduplicated, so a repeat
+  while one is waiting is not queued twice) and its own writer thread. The
+  relay step only queues (`post`: a short lock, no I/O) and wakes the
+  writers. Whoever takes a link's send lock next, its priority writer or a
+  client thread sending bulk traffic (segments, requests), first writes
+  everything queued, then its own message.
+* **Bound.** A stop for link L waits behind at most the one write already
+  in progress on L when the stop was queued, plus a thread wake-up; it
+  never waits behind any other link. Worst-case added delay = the time to
+  write one maximal message on L: serial, one frame of up to the client's
+  message size (the streamer's messages are a few hundred bytes; the
+  4096-byte limit at a USB full-speed CDC-ACM rate of about 1 MB/s would
+  be about 4 ms); CAN, one message of up to 255 bytes = 37 frames, about
+  4.7 ms at 1 Mbit/s on an idle bus (a CAN write is not preempted between
+  frames: the receiver's reassembly needs one message's frames in
+  sequence). A stalled or dead link only blocks its own writer, for at most
+  its write timeout per write. Data already in the kernel's transmit
+  buffer is ahead of the stop too; it is bounded by the credit window
+  (the host sends only what the device has room for), not by the hub.
+* **Tests.** `relay` unit tests with fake links: one link blocked, the stop
+  to the other is written in under 5 ms; a client writing 20 ms messages
+  back to back, the stop waits behind at most one of them (worst 2 x 20 ms
+  incl. its own write). `tests/triggered_links.rs` end to end over ptys:
+  three devices, mainboard B's link stalled (device stops reading, its
+  input buffer kept full): mainboard A's stop latency stays at the clean
+  value (within 1 ms, measured 0.07 to 0.16 ms vs 0.09 to 0.28 ms clean)
+  while B's priority writer is blocked for about 0.6 s.
+* **Clock samples.** `Client::clock_sample` / `request_timed` take the send
+  instant just before the link write (after encoding) and the receive
+  instant from the link (`BlockingLink::recv_timeout_at`: the hub reader's
+  instant right after the read; other links: on return). Before, the
+  caller timed the whole request, including encoding, the hub's channel
+  hop and the client's wake-up. Over a pty via the hub, interleaved, the
+  minimum round trip dropped from 41 to 33 µs idle (28 to 24 µs under a
+  parallel build) and the median from 51 to 41 µs idle; under load the
+  median was not better (scheduling noise dominates; the clock fit keeps
+  the low-RTT samples, where the gain holds). The removed
+  delay was mostly on the receive side, so the midpoint bias it caused
+  (a few µs) is gone too. The hub does not make clock samples worse than a
+  direct link.
+* **Link loss.** A sensor link that errors (device unplugged, pty closed)
+  ends its reader; the triggered move's wait loop sees the link error and
+  stops the group at once (host `group/stop` to every motor device, faster
+  than the keepalive), disarms, and `run` returns the link error. A device
+  that does not answer the disarm because its link is gone is reported as
+  unreachable like a silent one. A sensor that hangs without closing its
+  link is caught by the motor devices' keepalive, as before.
+* **Real-time scheduling (blt-nwdg).** `HubConfig::rt_priority:
+  Option<u8>` (default `None`) makes every hub thread ask for `SCHED_FIFO`
+  at that priority (`thread-priority` crate, MIT). Without `CAP_SYS_NICE`
+  or an `rtprio` limit the request fails and the thread runs normally;
+  `Hub::rt_status` lists the result per thread. Client threads (the
+  planner side) are not changed. Core pinning: not done.
 
 ### Halt is not "stop group 0"
 
@@ -379,9 +451,10 @@ in every group path. `Halt` now additionally disarms all groups.
 
 ### Not verified
 
-Nothing here ran on hardware. Real-link relay needs `SplitLink` for serial
-and CAN (blt-c2gb). Latency numbers are simulator numbers with injected
-delay, not USB frame scheduling.
+Nothing here ran on hardware. The relay over real link types ran over
+ptys (and SocketCAN only if a vcan interface exists, which was not the case
+when it was written); pty latencies are not USB frame scheduling or a USB-CAN
+adapter. Hardware check: `docs/hardware-test-queue.md` #32 to #34.
 
 ## The host-relayed path is a first-class case
 

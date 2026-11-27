@@ -165,7 +165,7 @@ pub enum Event {
 enum Recv {
     Timeout,
     Topic,
-    Response(VarHeader, Vec<u8>),
+    Response(VarHeader, Vec<u8>, Instant),
 }
 
 /// Most events kept; older ones are dropped (counted in
@@ -243,15 +243,27 @@ where
         seq: u8,
         body: &T,
     ) -> Result<(), HostError> {
+        self.send_raw_at(key, seq, body).map(|_| ())
+    }
+
+    /// Encode and send; returns the instant just before the link write.
+    fn send_raw_at<T: Serialize + ?Sized>(
+        &mut self,
+        key: Key,
+        seq: u8,
+        body: &T,
+    ) -> Result<Instant, HostError> {
         let limit = self.max_message;
         let buf = self.buf.get_mut(..limit).unwrap_or_default();
         let n = encode(buf, key, seq, body).map_err(|e| match e {
             CodecError::BufferTooSmall => HostError::TooLarge { limit },
             e => HostError::Encode(e),
         })?;
+        let at = Instant::now();
         self.link
             .send(&buf[..n])
-            .map_err(|e| HostError::Link(format!("{e:?}")))
+            .map_err(|e| HostError::Link(format!("{e:?}")))?;
+        Ok(at)
     }
 
     /// Publish a host -> device topic message.
@@ -293,9 +305,9 @@ where
     fn recv_one(&mut self, timeout: Duration) -> Result<Recv, HostError> {
         // Receive buffer: whatever the link can deliver (sized at creation).
         let buf = &mut self.buf;
-        let Some(n) = self
+        let Some((n, at)) = self
             .link
-            .recv_timeout(buf, timeout)
+            .recv_timeout_at(buf, timeout)
             .map_err(|e| HostError::Link(format!("{e:?}")))?
         else {
             return Ok(Recv::Timeout);
@@ -320,7 +332,7 @@ where
             let t = decode(body).map_err(|_| HostError::Decode("TriggerAlive"))?;
             self.push_event(Event::TriggerAlive(t));
         } else {
-            return Ok(Recv::Response(hdr, body.to_vec()));
+            return Ok(Recv::Response(hdr, body.to_vec(), at));
         }
         Ok(Recv::Topic)
     }
@@ -332,18 +344,29 @@ where
         seq: u8,
         what: &'static str,
     ) -> Result<Vec<u8>, HostError> {
+        self.wait_raw_at(key, seq, what).map(|(b, _)| b)
+    }
+
+    /// [`Client::wait_raw`], also returning when the response was read
+    /// from the link ([`BlockingLink::recv_timeout_at`]).
+    pub fn wait_raw_at(
+        &mut self,
+        key: Key,
+        seq: u8,
+        what: &'static str,
+    ) -> Result<(Vec<u8>, Instant), HostError> {
         let deadline = Instant::now() + self.timeout;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Err(HostError::Timeout(what));
             }
-            let Recv::Response(hdr, body) = self.recv_one(left)? else {
+            let Recv::Response(hdr, body, at) = self.recv_one(left)? else {
                 continue;
             };
             if hdr.seq_no == VarSeq::Seq1(seq) {
                 if key_matches(&hdr.key, key) {
-                    return Ok(body);
+                    return Ok((body, at));
                 }
                 if key_matches(&hdr.key, ERROR_KEY) {
                     let e = decode(&body).map_err(|_| HostError::Decode("WireError"))?;
@@ -369,6 +392,32 @@ where
         decode(&body).map_err(|_| HostError::Decode(E::PATH))
     }
 
+    /// Typed blocking request, timed for clock sampling: returns the
+    /// response, the instant just before the request was handed to the link
+    /// (after encoding) and the instant the response was read
+    /// ([`BlockingLink::recv_timeout_at`]).
+    pub fn request_timed<E: Endpoint>(
+        &mut self,
+        req: &E::Request,
+    ) -> Result<(E::Response, Instant, Instant), HostError>
+    where
+        E::Request: Serialize,
+        E::Response: DeserializeOwned,
+    {
+        let seq = self.next_seq();
+        let sent = self.send_raw_at(E::REQ_KEY, seq, req)?;
+        let (body, at) = self.wait_raw_at(E::RESP_KEY, seq, E::PATH)?;
+        let r = decode(&body).map_err(|_| HostError::Decode(E::PATH))?;
+        Ok((r, sent, at))
+    }
+
+    /// Take one clock sample: `(sent, tick, received)` for
+    /// [`clock::ClockModel::add`].
+    pub fn clock_sample(&mut self) -> Result<(Instant, Tick, Instant), HostError> {
+        let (s, t0, t1) = self.request_timed::<GetClock>(&())?;
+        Ok((t0, s.tick, t1))
+    }
+
     /// Process whatever is waiting (up to `timeout` for the first message).
     pub fn pump(&mut self, timeout: Duration) -> Result<(), HostError> {
         let mut t = timeout;
@@ -376,7 +425,7 @@ where
             match self.recv_one(t)? {
                 Recv::Timeout => break,
                 Recv::Topic => {}
-                Recv::Response(hdr, body) => self.push_event(Event::Response {
+                Recv::Response(hdr, body, _) => self.push_event(Event::Response {
                     key: hdr.key,
                     seq: hdr.seq_no,
                     body,

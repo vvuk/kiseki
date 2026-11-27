@@ -1,8 +1,9 @@
 # Host architecture
 
 **DESIGN, NOT IMPLEMENTED.** Only `crates/bullet-host` (client, clock model,
-streamer, mirror, dynamic calls) exists. Everything below is the agreed
-direction for the host daemon.
+streamer, mirror, dynamic calls, relay hub, triggered moves) exists.
+Everything below is the agreed direction for the host daemon, except
+"Link threads", which describes what exists.
 
 ## Shape
 
@@ -21,6 +22,26 @@ direction for the host daemon.
   supervision. No Python on this path.
 - Python per-move hooks are allowed upstream of the planner, batched
   ([extensions-and-api.md](extensions-and-api.md)).
+
+## Link threads (implemented: `bullet_host::relay::Hub`)
+
+- Every device link is split into a send and a receive half
+  (`bullet_link::SplitLink`, all link types). Per link the hub runs a
+  **reader thread** (blocks on receive, timestamps each datagram right after
+  the read, runs the stop/keepalive relay table, hands the rest to that
+  device's `Client`) and a **priority writer thread** (writes queued
+  prebuilt stop/alive messages).
+- Client threads (planner side: streamer, requests, clock sync) write
+  directly on the caller's thread under the link's send lock, first writing
+  any queued priority messages. A stop therefore waits behind at most one
+  in-flight message on its own link and never behind another link; a
+  stalled link blocks only its own writers, each write bounded by the
+  link's write timeout. Details and the worst-case numbers:
+  [triggered-stops.md](triggered-stops.md), "Relay over real links".
+- Optional `SCHED_FIFO` for the hub threads (`HubConfig::rt_priority`, off
+  by default, degrades to normal scheduling without the privilege).
+- The daemon is expected to put every device behind a hub (one reader per
+  link is also what device supervision needs).
 
 ## Object model
 
@@ -73,4 +94,6 @@ placeholder.
   limits; no numbers set.
 - Where the host gets chip capability data (see bean blt-epcd and
   [board-definition.md](board-definition.md)).
-- Whether the daemon keeps the synchronous `bullet_host::Client`.
+- Whether the daemon keeps the synchronous `bullet_host::Client`. With the
+  hub, a `Client` is only the request/response and event side of one link;
+  several planner-side threads sharing one device link is not designed yet.

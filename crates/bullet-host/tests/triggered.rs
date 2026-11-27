@@ -320,7 +320,8 @@ fn relayed_trigger_measures_latency_and_reference() {
     let lat = s.latency.unwrap();
     let relay = r.hub.relay_log();
     let host_ms = relay[0]
-        .sent
+        .sent()
+        .unwrap()
         .duration_since(relay[0].received)
         .as_secs_f64()
         * 1e3;

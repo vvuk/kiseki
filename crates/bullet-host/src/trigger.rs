@@ -50,9 +50,8 @@ where
     /// Add `n` clock samples, `gap` apart.
     pub fn sync_clock(&mut self, n: usize, gap: Duration) -> Result<(), HostError> {
         for i in 0..n {
-            let t0 = Instant::now();
-            let s = self.client.request::<GetClock>(&())?;
-            self.clock.add(t0, s.tick, Instant::now());
+            let (t0, tick, t1) = self.client.clock_sample()?;
+            self.clock.add(t0, tick, t1);
             if i + 1 < n {
                 std::thread::sleep(gap);
             }
@@ -414,12 +413,13 @@ where
     for (d, a) in acks {
         match a {
             Ok(a) => acked.push((d, a)),
-            Err(HostError::Timeout(_)) => unreachable.push(d),
+            // Silent (timeout) or gone (link error: unplugged, port closed).
+            Err(HostError::Timeout(_) | HostError::Link(_)) => unreachable.push(d),
             Err(e) => return Err(e),
         }
     }
     if wait.already {
-        let motors = read_back(devs, &members, None)?;
+        let motors = read_back(devs, &members, None, false)?;
         return Ok(TriggeredReport {
             outcome: Outcome::AlreadyTriggered,
             trigger_tick: None,
@@ -484,7 +484,7 @@ where
         });
     }
     let conv: Vec<Option<f64>> = members.iter().map(|m| to_device(m.device, devs)).collect();
-    let mut motors = read_back(devs, &members, Some(&conv))?;
+    let mut motors = read_back(devs, &members, Some(&conv), true)?;
     for (r, m) in motors.iter_mut().zip(&members) {
         r.overshoot = r.at_trigger.map(|p| r.final_position - p);
         r.at_trigger_uncertainty = reference_uncertainty.and_then(|u| {
@@ -849,6 +849,7 @@ fn read_back<L: BlockingLink>(
     devs: &mut [Device<L>],
     members: &[Member],
     conv: Option<&[Option<f64>]>,
+    moved: bool,
 ) -> Result<Vec<MotorResult>, HostError>
 where
     L::Error: std::fmt::Debug,
@@ -860,10 +861,15 @@ where
             .client
             .request::<Position>(&GetPosition { motor: m.motor })?
             .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
-        let mirror = m
-            .mirror
-            .position_at(u64::from(p.stream_ticks))
-            .ok_or_else(|| HostError::Invalid("device ran past the mirror".into()))?;
+        // Nothing was started when the condition held at arm time: the
+        // device still reports its previous stream, and must not have moved.
+        let mirror = if moved {
+            m.mirror
+                .position_at(u64::from(p.stream_ticks))
+                .ok_or_else(|| HostError::Invalid("device ran past the mirror".into()))?
+        } else {
+            m.start_position
+        };
         if mirror != p.position {
             return Err(HostError::PositionMismatch {
                 device: p.position,

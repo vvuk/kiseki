@@ -211,14 +211,31 @@ pub type Injector = Box<dyn FnMut(&CanFrame) -> Fate + Send>;
 
 /// One end of an in-memory CAN "bus" (point-to-point, both directions).
 pub struct MemCan {
+    tx: MemCanTx,
+    rx: MemCanRx,
+}
+
+/// Transmit half of a [`MemCan`].
+pub struct MemCanTx {
     tx: Sender<CanFrame>,
-    rx: Receiver<CanFrame>,
     injector: Arc<Mutex<Option<Injector>>>,
+}
+
+/// Receive half of a [`MemCan`].
+#[derive(Debug)]
+pub struct MemCanRx {
+    rx: Receiver<CanFrame>,
 }
 
 impl std::fmt::Debug for MemCan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("MemCan")
+    }
+}
+
+impl std::fmt::Debug for MemCanTx {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MemCanTx")
     }
 }
 
@@ -240,24 +257,20 @@ impl InjectorHandle {
 pub fn can_pair() -> (MemCan, MemCan) {
     let (atx, brx) = channel();
     let (btx, arx) = channel();
-    (
-        MemCan {
-            tx: atx,
-            rx: arx,
+    let end = |tx, rx| MemCan {
+        tx: MemCanTx {
+            tx,
             injector: Arc::default(),
         },
-        MemCan {
-            tx: btx,
-            rx: brx,
-            injector: Arc::default(),
-        },
-    )
+        rx: MemCanRx { rx },
+    };
+    (end(atx, arx), end(btx, brx))
 }
 
 impl MemCan {
     /// Handle for injecting faults into frames *sent* by this endpoint.
     pub fn injector(&self) -> InjectorHandle {
-        InjectorHandle(self.injector.clone())
+        InjectorHandle(self.tx.injector.clone())
     }
 }
 
@@ -270,14 +283,14 @@ pub trait BlockingCanIo: CanFrameIo {
 impl CanFrameIo for MemCan {
     type Error = MemError;
     fn try_send_frame(&mut self, f: &CanFrame) -> Result<(), TrySendError<MemError>> {
-        self.send_inner(f).map_err(TrySendError::Io)
+        self.tx.send_inner(f).map_err(TrySendError::Io)
     }
     fn try_recv_frame(&mut self) -> Result<Option<CanFrame>, MemError> {
-        self.recv_frame_timeout(Duration::ZERO)
+        self.rx.recv(Duration::ZERO)
     }
 }
 
-impl MemCan {
+impl MemCanTx {
     fn send_inner(&mut self, f: &CanFrame) -> Result<(), MemError> {
         let fate = match self.injector.lock() {
             Ok(mut g) => g.as_mut().map_or(Fate::Pass, |i| i(f)),
@@ -295,8 +308,8 @@ impl MemCan {
     }
 }
 
-impl BlockingCanIo for MemCan {
-    fn recv_frame_timeout(&mut self, timeout: Duration) -> Result<Option<CanFrame>, MemError> {
+impl MemCanRx {
+    fn recv(&mut self, timeout: Duration) -> Result<Option<CanFrame>, MemError> {
         if timeout.is_zero() {
             return match self.rx.try_recv() {
                 Ok(f) => Ok(Some(f)),
@@ -309,6 +322,34 @@ impl BlockingCanIo for MemCan {
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(MemError::Disconnected),
         }
+    }
+}
+
+impl BlockingCanIo for MemCan {
+    fn recv_frame_timeout(&mut self, timeout: Duration) -> Result<Option<CanFrame>, MemError> {
+        self.rx.recv(timeout)
+    }
+}
+
+impl crate::canlink::CanFrameTx for MemCanTx {
+    type Error = MemError;
+    fn try_send_frame(&mut self, f: &CanFrame) -> Result<(), TrySendError<MemError>> {
+        self.send_inner(f).map_err(TrySendError::Io)
+    }
+}
+
+impl crate::canlink::CanFrameRx for MemCanRx {
+    type Error = MemError;
+    fn recv_frame_timeout(&mut self, timeout: Duration) -> Result<Option<CanFrame>, MemError> {
+        self.recv(timeout)
+    }
+}
+
+impl crate::canlink::SplitCanIo for MemCan {
+    type Tx = MemCanTx;
+    type Rx = MemCanRx;
+    fn split(self) -> (MemCanTx, MemCanRx) {
+        (self.tx, self.rx)
     }
 }
 

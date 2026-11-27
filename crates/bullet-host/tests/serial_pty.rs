@@ -72,7 +72,7 @@ fn stale_replies_from_an_earlier_session_are_ignored() {
     // The client opens the port first; then stale replies arrive, as when a
     // device flushes its queue to a new host session.
     let mut c = Client::new(SerialLink::open(&path).unwrap());
-    let mut dev = SerialLink::new(Box::new(master));
+    let mut dev = SerialLink::new(master).unwrap();
     let mut buf = [0u8; 64];
     for seq in 0..=255u8 {
         let n = encode(

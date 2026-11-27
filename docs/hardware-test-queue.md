@@ -404,12 +404,10 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   latency. The disarm reply reports `triggered` with a tick within 400
   device ticks after the edge. Record the latency over 10 runs in blt-omot.
 
-## 25. Relayed stop latency (blocked)
+## 25. Relayed stop latency
 
-- [ ] **Closes:** blt-omot ("relayed path"). **Blocked on blt-c2gb** (SplitLink
-  for serial and CAN links): the host relay cannot run over a real serial or
-  CAN link yet. Needs a CAN toolhead (EBB36) carrying the endstop and the SKR
-  carrying the motors.
+- [ ] Superseded by test 32 (the relay now runs over real serial and CAN
+  links, blt-c2gb).
 
 ## 26. Enable-to-first-step delay
 
@@ -550,3 +548,98 @@ needed for tests 1, 9 and 13. Without a probe, skip the log checks.
   carriage can be pushed by hand. Record direction (positive microsteps =
   DIR active) for the printer config.
 
+## 32. Relayed stop latency on real links
+
+- [ ] **Closes:** blt-omot ("relayed path"), blt-c2gb ("hardware check").
+- **Needs:** a second Bullet device carrying the endstop: the CAN toolhead
+  (EBB36 or similar) behind the USB-CAN adapter once its firmware exists, or
+  a second board on USB. The SKR carries the motors (Z, or X for a bench
+  test without the printer moving into anything).
+- **Equipment:** logic analyser on the endstop signal at the sensor board
+  and on the moving motor's STEP pin on the SKR (PB13 for X). A switch or a
+  spare pin wired to the endstop to make the edge.
+- **Do:** with the axis well away from its end, move towards the switch and
+  close it by hand (or with a scheduled toggle on the sensor board's spare
+  pin) mid-move:
+
+  ```sh
+  # sensor on CAN (bullet-cli built with --features socketcan; can0 up at 1 Mbit/s):
+  $CLI home --sensor-can can0 --motor-serial $DEV --motors 0 --input 0 --level low \
+      --distance -8000 --speed 4000
+  # or sensor on a second USB device:
+  $CLI home --sensor-serial $DEV2 --motor-serial $DEV --motors 0 --input 0 --level low \
+      --distance -8000 --speed 4000
+  ```
+
+  Run 10 times idle, 10 times with a CPU load on the host (`cargo build` in a
+  loop, or `stress -c $(nproc)`), and 10 under load with `--rt-priority 50`
+  (needs `CAP_SYS_NICE` or an rtprio limit; without it the CLI prints a note
+  and runs normally).
+- **Observe:** endstop edge -> last STEP edge on the analyser; the printed
+  `stop latency` (from the trigger tick to the motor device's stop tick
+  through both clock models), `host relay` (Triggered read -> stop written)
+  and overshoot.
+- **Expected:** outcome `Triggered`, stop cause `StopMessage`. Analyser
+  latency = sensor sampling (<= 1 motion tick) + toolhead -> host (CAN frame
+  + adapter USB polling, about 0.2 to 1 ms) + host relay (under 0.1 ms
+  idle; on ptys it measured 0.03 to 0.12 ms) + host -> SKR (USB full-speed
+  frame, about 1 ms) + one motion tick: about 1 to 3 ms. The printed
+  latency matches the analyser within the printed reference uncertainty.
+  Overshoot = latency x speed. Load should not add more than a few ms; with
+  `--rt-priority` less. Record all three sets in blt-omot.
+
+## 33. Sensor device unplugged mid-move
+
+- [ ] **Closes:** blt-c2gb ("link loss on hardware").
+- **Needs:** as test 32; axis far from its ends (the move must not reach
+  anything when no stop comes).
+- **Equipment:** logic analyser on the moving motor's STEP pin and, as the
+  event marker, on the USB-CAN adapter's (or second board's) USB 5 V through
+  a divider if the analyser is not 5 V tolerant.
+- **Do:** start a long move that never triggers (switch open), then:
+  (a) pull the USB-CAN adapter (or the second board's USB cable);
+  (b) repeat, pulling the CAN cable at the toolhead instead (link silent,
+  no error on the host).
+
+  ```sh
+  $CLI home --sensor-can can0 --motor-serial $DEV --motors 0 --input 0 --level low \
+      --distance -40000 --speed 4000
+  ```
+
+- **Expected:** (a) the host sees the link error, sends the group stop at
+  once and `home` fails with `link: ...`; STEP stops within a few ms of the
+  5 V edge. (b) no error on the host until the SKR's keepalive (50 ms
+  default) stops the group; `home` reports `Fault(KeepaliveLost)` and the
+  sensor device as unreachable; STEP stops within about 55 ms of the last
+  keepalive (the analyser's CAN decoder on the adapter side shows the last
+  `trigger/alive`). In both cases `$CLI --serial $DEV clear-fault` then
+  works and the SKR moves normally again.
+
+## 34. Link-delay asymmetry between the USB and the CAN path
+
+- [ ] **Closes:** blt-yumy ("measured on hardware").
+- **Needs:** the SKR on USB and the toolhead behind the USB-CAN adapter
+  (or any two Bullet devices), each with a spare output pin (SKR: header IO
+  pin 1 = PD5 with `BULLET_SPARE_PINS=IO.1`; on the toolhead a free pin
+  exposed the same way).
+- **Equipment:** logic analyser only, one channel on each spare pin, common
+  ground.
+- **Do:**
+
+  ```sh
+  $CLI sync-toggle --a-serial $DEV --b-can can0 --pin-a 1 --pin-b 1 --count 50 --period-ms 200
+  ```
+
+  Each round re-syncs both clock models (round trips on each link) and
+  schedules a toggle on both pins at the same host instant, converted to
+  each device's ticks through its own model. Repeat idle and under load.
+- **Observe:** for each of the 50 edge pairs, edge B - edge A.
+- **Expected:** the scatter (standard deviation) is the clock-sync noise
+  plus pin scheduling jitter (test 11; one device tick); it should lie
+  inside the printed uncertainties. The **mean** is the systematic part:
+  the difference between the two links' midpoint biases (each half that
+  link's host->device minus device->host delay; see `docs/triggered-stops.md`,
+  "Key idea"), which round trips cannot see and
+  which goes straight into a relayed trigger's reference. Record mean and
+  spread in blt-yumy; a mean well above the spread justifies a calibrated
+  per-link offset (or hardware timestamps) as described there.

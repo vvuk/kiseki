@@ -548,7 +548,8 @@ pub fn spawn_pty(cfg: SimConfig) -> Result<PtySim, SimError> {
     let path = slave
         .name()
         .ok_or_else(|| SimError::Link("pty has no name".into()))?;
-    let link = bullet_link::serial::SerialLink::new(Box::new(master));
+    let link =
+        bullet_link::serial::SerialLink::new(master).map_err(|e| SimError::Link(e.to_string()))?;
     Ok(PtySim {
         handle: spawn(link, cfg),
         path,

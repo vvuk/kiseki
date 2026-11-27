@@ -3,9 +3,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A [`Link`] over any [`CanFrameIo`] using the Bullet CAN framing.
-use crate::can::{CanFrameIo, Fragmenter, FrameError, MAX_MESSAGE, Reassembler, TrySendError};
+//!
+//! [`CanLink`] over a [`SplitCanIo`] (SocketCAN, the in-memory bus) splits
+//! ([`SplitLink`]) into a [`CanLinkTx`] and a [`CanLinkRx`].
+use crate::can::{
+    CanFrame, CanFrameIo, Fragmenter, FrameError, MAX_MESSAGE, Reassembler, TrySendError,
+};
 use crate::mem::BlockingCanIo;
-use crate::{BlockingLink, Link};
+use crate::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
 use std::time::{Duration, Instant};
 
 /// Errors of [`CanLink`].
@@ -25,7 +30,7 @@ pub enum CanLinkError<E: std::fmt::Debug> {
     TxTimeout,
 }
 
-/// Counters kept by [`CanLink`].
+/// Counters kept by [`CanLink`] (each half keeps its own).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CanLinkStats {
     /// Frames sent.
@@ -42,17 +47,84 @@ pub struct CanLinkStats {
     pub foreign: u64,
 }
 
+/// Transmit side of a frame I/O (std host transports).
+pub trait CanFrameTx {
+    /// I/O error.
+    type Error;
+    /// Queue one frame without blocking.
+    fn try_send_frame(&mut self, f: &CanFrame) -> Result<(), TrySendError<Self::Error>>;
+}
+
+/// Receive side of a frame I/O (std host transports).
+pub trait CanFrameRx {
+    /// I/O error.
+    type Error;
+    /// Receive one frame, waiting at most `timeout`.
+    fn recv_frame_timeout(&mut self, timeout: Duration) -> Result<Option<CanFrame>, Self::Error>;
+}
+
+impl<T: CanFrameIo> CanFrameTx for T {
+    type Error = T::Error;
+    fn try_send_frame(&mut self, f: &CanFrame) -> Result<(), TrySendError<T::Error>> {
+        CanFrameIo::try_send_frame(self, f)
+    }
+}
+
+impl<T: BlockingCanIo> CanFrameRx for T {
+    type Error = T::Error;
+    fn recv_frame_timeout(&mut self, timeout: Duration) -> Result<Option<CanFrame>, T::Error> {
+        BlockingCanIo::recv_frame_timeout(self, timeout)
+    }
+}
+
+/// Frame I/O that splits into independent transmit and receive halves.
+pub trait SplitCanIo: BlockingCanIo {
+    /// Transmit half.
+    type Tx: CanFrameTx<Error = Self::Error> + Send + 'static;
+    /// Receive half.
+    type Rx: CanFrameRx<Error = Self::Error> + Send + 'static;
+    /// Split.
+    fn split(self) -> (Self::Tx, Self::Rx);
+}
+
 /// Datagram link over CAN: one id per direction (host-side, std).
 #[derive(Debug)]
 pub struct CanLink<IO> {
     io: IO,
-    tx: Fragmenter,
-    rx_id: u32,
-    rx: Reassembler,
-    stats: CanLinkStats,
-    /// How long `send` retries a full transmit queue.
-    pub send_timeout: Duration,
+    tx: TxState,
+    rx: RxState,
 }
+
+#[derive(Debug)]
+struct TxState {
+    frag: Fragmenter,
+    frames_tx: u64,
+    send_timeout: Duration,
+}
+
+#[derive(Debug)]
+struct RxState {
+    rx_id: u32,
+    reasm: Reassembler,
+    stats: CanLinkStats,
+}
+
+/// Sending half of a [`CanLink`].
+#[derive(Debug)]
+pub struct CanLinkTx<T> {
+    io: T,
+    tx: TxState,
+}
+
+/// Receiving half of a [`CanLink`].
+#[derive(Debug)]
+pub struct CanLinkRx<R> {
+    io: R,
+    rx: RxState,
+}
+
+/// Default send timeout: how long a send retries a full transmit queue.
+pub const SEND_TIMEOUT: Duration = Duration::from_millis(100);
 
 impl<IO: CanFrameIo> CanLink<IO>
 where
@@ -62,17 +134,25 @@ where
     pub fn new(io: IO, tx_id: u32, rx_id: u32) -> Self {
         Self {
             io,
-            tx: Fragmenter::new(tx_id),
-            rx_id,
-            rx: Reassembler::new(),
-            stats: CanLinkStats::default(),
-            send_timeout: Duration::from_millis(100),
+            tx: TxState {
+                frag: Fragmenter::new(tx_id),
+                frames_tx: 0,
+                send_timeout: SEND_TIMEOUT,
+            },
+            rx: RxState {
+                rx_id,
+                reasm: Reassembler::new(),
+                stats: CanLinkStats::default(),
+            },
         }
     }
 
     /// Statistics so far.
     pub fn stats(&self) -> CanLinkStats {
-        self.stats
+        CanLinkStats {
+            frames_tx: self.tx.frames_tx,
+            ..self.rx.stats
+        }
     }
 
     /// Access the frame I/O.
@@ -80,27 +160,83 @@ where
         &self.io
     }
 
-    fn take(
+    /// How long a send retries a full transmit queue (default
+    /// [`SEND_TIMEOUT`]).
+    pub fn set_send_timeout(&mut self, t: Duration) {
+        self.tx.send_timeout = t;
+    }
+}
+
+impl TxState {
+    fn send<T: CanFrameTx>(&mut self, io: &mut T, msg: &[u8]) -> Result<(), CanLinkError<T::Error>>
+    where
+        T::Error: std::fmt::Debug,
+    {
+        let frames = self
+            .frag
+            .frames(msg)
+            .map_err(|FrameError::TooLong| CanLinkError::TooLong)?;
+        let deadline = Instant::now() + self.send_timeout;
+        for f in frames {
+            loop {
+                match io.try_send_frame(&f) {
+                    Ok(()) => break,
+                    Err(TrySendError::Io(e)) => return Err(CanLinkError::Io(e)),
+                    Err(TrySendError::Full) if Instant::now() < deadline => {
+                        std::thread::yield_now()
+                    }
+                    Err(TrySendError::Full) => return Err(CanLinkError::TxTimeout),
+                }
+            }
+            self.frames_tx += 1;
+        }
+        Ok(())
+    }
+}
+
+impl RxState {
+    fn take<E: std::fmt::Debug>(
         &mut self,
-        f: &crate::can::CanFrame,
+        f: &CanFrame,
         buf: &mut [u8],
-    ) -> Result<Option<usize>, CanLinkError<IO::Error>> {
+    ) -> Result<Option<usize>, CanLinkError<E>> {
         if f.id != self.rx_id {
             self.stats.foreign += 1;
             return Ok(None);
         }
         self.stats.frames_rx += 1;
-        let p = self.rx.push(f);
+        let p = self.reasm.push(f);
         self.stats.loss_events += u64::from(p.lost);
         self.stats.duplicates += u64::from(p.duplicate);
         self.stats.malformed += u64::from(p.malformed);
         match p.complete {
             Some(n) => {
                 let dst = buf.get_mut(..n).ok_or(CanLinkError::BufferTooSmall(n))?;
-                dst.copy_from_slice(self.rx.message());
+                dst.copy_from_slice(self.reasm.message());
                 Ok(Some(n))
             }
             None => Ok(None),
+        }
+    }
+
+    fn recv_timeout<R: CanFrameRx>(
+        &mut self,
+        io: &mut R,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<Option<usize>, CanLinkError<R::Error>>
+    where
+        R::Error: std::fmt::Debug,
+    {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(f) = io.recv_frame_timeout(left).map_err(CanLinkError::Io)? else {
+                return Ok(None);
+            };
+            if let Some(n) = self.take(&f, buf)? {
+                return Ok(Some(n));
+            }
         }
     }
 }
@@ -116,30 +252,12 @@ where
     }
 
     fn send(&mut self, msg: &[u8]) -> Result<(), Self::Error> {
-        let frames = self
-            .tx
-            .frames(msg)
-            .map_err(|FrameError::TooLong| CanLinkError::TooLong)?;
-        let deadline = Instant::now() + self.send_timeout;
-        for f in frames {
-            loop {
-                match self.io.try_send_frame(&f) {
-                    Ok(()) => break,
-                    Err(TrySendError::Io(e)) => return Err(CanLinkError::Io(e)),
-                    Err(TrySendError::Full) if Instant::now() < deadline => {
-                        std::thread::yield_now()
-                    }
-                    Err(TrySendError::Full) => return Err(CanLinkError::TxTimeout),
-                }
-            }
-            self.stats.frames_tx += 1;
-        }
-        Ok(())
+        self.tx.send(&mut self.io, msg)
     }
 
     fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error> {
         while let Some(f) = self.io.try_recv_frame().map_err(CanLinkError::Io)? {
-            if let Some(n) = self.take(&f, buf)? {
+            if let Some(n) = self.rx.take(&f, buf)? {
                 return Ok(Some(n));
             }
         }
@@ -156,15 +274,94 @@ where
         buf: &mut [u8],
         timeout: Duration,
     ) -> Result<Option<usize>, Self::Error> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let Some(f) = self.io.recv_frame_timeout(left).map_err(CanLinkError::Io)? else {
-                return Ok(None);
-            };
-            if let Some(n) = self.take(&f, buf)? {
-                return Ok(Some(n));
-            }
-        }
+        self.rx.recv_timeout(&mut self.io, buf, timeout)
+    }
+}
+
+impl<IO: SplitCanIo> SplitLink for CanLink<IO>
+where
+    IO::Error: std::fmt::Debug,
+{
+    type Tx = CanLinkTx<IO::Tx>;
+    type Rx = CanLinkRx<IO::Rx>;
+    fn split(self) -> (Self::Tx, Self::Rx) {
+        let (t, r) = self.io.split();
+        (
+            CanLinkTx { io: t, tx: self.tx },
+            CanLinkRx { io: r, rx: self.rx },
+        )
+    }
+}
+
+impl<T: CanFrameTx> CanLinkTx<T> {
+    /// Frames sent so far.
+    pub fn frames_tx(&self) -> u64 {
+        self.tx.frames_tx
+    }
+}
+
+impl<R: CanFrameRx> CanLinkRx<R> {
+    /// Receive statistics so far.
+    pub fn stats(&self) -> CanLinkStats {
+        self.rx.stats
+    }
+}
+
+impl<T: CanFrameTx> LinkTx for CanLinkTx<T>
+where
+    T::Error: std::fmt::Debug,
+{
+    type Error = CanLinkError<T::Error>;
+    fn send(&mut self, msg: &[u8]) -> Result<(), Self::Error> {
+        self.tx.send(&mut self.io, msg)
+    }
+}
+
+impl<R: CanFrameRx> LinkRx for CanLinkRx<R>
+where
+    R::Error: std::fmt::Debug,
+{
+    type Error = CanLinkError<R::Error>;
+    fn recv_timeout(
+        &mut self,
+        buf: &mut [u8],
+        timeout: Duration,
+    ) -> Result<Option<usize>, Self::Error> {
+        self.rx.recv_timeout(&mut self.io, buf, timeout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mem::can_pair;
+
+    #[test]
+    fn split_halves_carry_datagrams_both_ways() {
+        let (a, b) = can_pair();
+        let la = CanLink::new(a, 0x100, 0x101);
+        let mut lb = CanLink::new(b, 0x101, 0x100);
+        let (mut tx, mut rx) = la.split();
+        let msg: Vec<u8> = (0..200u8).collect();
+        let reader = std::thread::spawn(move || {
+            let mut buf = [0u8; MAX_MESSAGE];
+            let n = rx
+                .recv_timeout(&mut buf, Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            (buf[..n].to_vec(), rx.stats())
+        });
+        lb.send(&msg).unwrap();
+        let (got, st) = reader.join().unwrap();
+        assert_eq!(got, msg);
+        assert_eq!(st.loss_events, 0);
+        tx.send(b"hi").unwrap();
+        let mut buf = [0u8; MAX_MESSAGE];
+        let n = lb
+            .recv_timeout(&mut buf, Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..n], b"hi");
+        assert_eq!(tx.frames_tx(), 1);
     }
 }

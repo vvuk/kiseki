@@ -59,6 +59,20 @@ pub trait BlockingLink: Link {
         buf: &mut [u8],
         timeout: std::time::Duration,
     ) -> Result<Option<usize>, Self::Error>;
+
+    /// [`BlockingLink::recv_timeout`], also returning when the datagram was
+    /// read from the transport. The default takes the time on return; a link
+    /// read on another thread (the host relay hub) returns the instant its
+    /// reader took right after the read. Clock samples use this.
+    fn recv_timeout_at(
+        &mut self,
+        buf: &mut [u8],
+        timeout: std::time::Duration,
+    ) -> Result<Option<(usize, std::time::Instant)>, Self::Error> {
+        Ok(self
+            .recv_timeout(buf, timeout)?
+            .map(|n| (n, std::time::Instant::now())))
+    }
 }
 
 /// Sending half of a split link.
@@ -85,8 +99,10 @@ pub trait LinkRx {
 
 /// A link that splits into independent send and receive halves, so a
 /// reader thread can block on receive while other threads send (the host
-/// relay, `bullet_host::relay`). Implemented for the in-memory link; serial
-/// and CAN links are a follow-up.
+/// relay, `bullet_host::relay`). Every host link implements it: the
+/// in-memory link, [`serial::SerialLink`] and [`canlink::CanLink`] over a
+/// splittable frame I/O. Each half's send is bounded by that link's own
+/// timeout (serial: `SerialTx::write_timeout`, CAN: `send_timeout`).
 #[cfg(feature = "std")]
 pub trait SplitLink: BlockingLink {
     /// Sending half.

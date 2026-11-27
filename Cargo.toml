@@ -29,6 +29,10 @@ proptest = "1.9.0"
 # MPL-2.0 (file-level copyleft; used unmodified as a dependency). No libudev:
 # port enumeration is not needed, the user names the device path.
 serialport = { version = "4.10.1", default-features = false }
+# Same version serialport uses (no second copy); fcntl only.
+# MIT. Optional real-time scheduling of the host link threads.
+thread-priority = "3.1.1"
+nix = { version = "0.26", default-features = false, features = ["fs"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

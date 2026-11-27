@@ -1,0 +1,756 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Triggered stops through the relay hub over real link types: each
+//! simulated device sits behind a pty running the serial stream framing
+//! (as a USB CDC-ACM device does), or on SocketCAN (`vcan`, opt-in: build
+//! with `--features socketcan` and create the interface; the test skips
+//! otherwise). Sensor on one link, motors on another, as on a printer with
+//! a CAN toolhead and a USB mainboard.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use bullet_host::motion::{decel_to_rest, segment_from_poly};
+use bullet_host::relay::{Hub, HubLink};
+use bullet_host::trigger::{
+    Device, MotorMove, Outcome, TriggerSource, TriggeredMove, TriggeredReport, run,
+};
+use bullet_host::{Client, HostError};
+use bullet_link::serial::SerialLink;
+use bullet_link::{BlockingLink, Link, LinkTx, SplitLink};
+use bullet_motion_eval::FRAC_BITS;
+use bullet_proto::*;
+use bullet_sim::{InputSource, SimConfig, SimHandle, spawn};
+use serialport::SerialPort as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+/// One at a time (timing is part of what is checked; see `triggered.rs`).
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+const TIME_SCALE: f64 = 0.25;
+const V: f64 = 1.0;
+
+/// Device side of a link that can stop reading (a wedged device: the host's
+/// writes then fill the kernel buffer and block).
+struct Stall<L> {
+    inner: L,
+    stalled: Arc<AtomicBool>,
+}
+
+impl<L: Link> Link for Stall<L> {
+    type Error = L::Error;
+    fn mtu(&self) -> usize {
+        self.inner.mtu()
+    }
+    fn send(&mut self, m: &[u8]) -> Result<(), L::Error> {
+        self.inner.send(m)
+    }
+    fn try_recv(&mut self, b: &mut [u8]) -> Result<Option<usize>, L::Error> {
+        if self.stalled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        self.inner.try_recv(b)
+    }
+}
+
+impl<L: BlockingLink> BlockingLink for Stall<L> {
+    fn recv_timeout(&mut self, b: &mut [u8], t: Duration) -> Result<Option<usize>, L::Error> {
+        if self.stalled.load(Ordering::Relaxed) {
+            std::thread::sleep(t);
+            return Ok(None);
+        }
+        self.inner.recv_timeout(b, t)
+    }
+}
+
+/// Host side of a link that drops the next `n` `group/stop` messages.
+struct DropStops<L> {
+    inner: L,
+    n: Arc<AtomicU32>,
+}
+struct DropStopsTx<T> {
+    inner: T,
+    n: Arc<AtomicU32>,
+}
+impl<T: LinkTx> LinkTx for DropStopsTx<T> {
+    type Error = T::Error;
+    fn send(&mut self, msg: &[u8]) -> Result<(), T::Error> {
+        if let Ok((h, _)) = split(msg)
+            && key_matches(&h.key, GroupStopTopic::TOPIC_KEY)
+        {
+            let n = self.n.load(Ordering::Relaxed);
+            if n > 0 {
+                self.n.store(n - 1, Ordering::Relaxed);
+                return Ok(());
+            }
+        }
+        self.inner.send(msg)
+    }
+}
+impl<L: Link> Link for DropStops<L> {
+    type Error = L::Error;
+    fn mtu(&self) -> usize {
+        self.inner.mtu()
+    }
+    fn send(&mut self, m: &[u8]) -> Result<(), L::Error> {
+        self.inner.send(m)
+    }
+    fn try_recv(&mut self, b: &mut [u8]) -> Result<Option<usize>, L::Error> {
+        self.inner.try_recv(b)
+    }
+}
+impl<L: BlockingLink> BlockingLink for DropStops<L> {
+    fn recv_timeout(&mut self, b: &mut [u8], t: Duration) -> Result<Option<usize>, L::Error> {
+        self.inner.recv_timeout(b, t)
+    }
+}
+impl<L: SplitLink> SplitLink for DropStops<L> {
+    type Tx = DropStopsTx<L::Tx>;
+    type Rx = L::Rx;
+    fn split(self) -> (Self::Tx, L::Rx) {
+        let (tx, rx) = self.inner.split();
+        (
+            DropStopsTx {
+                inner: tx,
+                n: self.n,
+            },
+            rx,
+        )
+    }
+}
+
+/// How a device is reached.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// pty with the serial stream framing.
+    Pty,
+    /// SocketCAN interface from `BULLET_VCAN` (default `vcan0`).
+    #[cfg_attr(not(feature = "socketcan"), allow(dead_code))]
+    Vcan,
+}
+
+struct Dev {
+    sim: Option<SimHandle>,
+    stalled: Arc<AtomicBool>,
+    /// Extra non-blocking writer on the pty slave, to fill the device's
+    /// input buffer (pty devices).
+    filler: Option<std::fs::File>,
+    /// Keeps the pty slave open until the host has opened it.
+    _slave: Option<serialport::TTYPort>,
+}
+
+struct Rig {
+    devs: Vec<Device<HubLink>>,
+    sim: Vec<Dev>,
+    hub: Hub,
+    drop_stops: Arc<AtomicU32>,
+}
+
+impl Rig {
+    fn sim(&self, i: usize) -> &SimHandle {
+        self.sim[i].sim.as_ref().unwrap()
+    }
+}
+
+fn cfg(i: usize, drift: f64) -> SimConfig {
+    SimConfig {
+        drift_ppm: drift,
+        time_scale: TIME_SCALE,
+        initial_tick: 0xC000_0000u32.wrapping_add(0x1357_9bdf * i as u32),
+        ..SimConfig::default()
+    }
+}
+
+/// Streams need enabled drivers.
+fn enabled(mut d: Device<HubLink>) -> Device<HubLink> {
+    for m in 0..d.info.caps.motors {
+        d.client.enable_motor(m, true).unwrap();
+    }
+    d
+}
+
+/// `None` if a vcan device was asked for and the interface is missing.
+/// Device 0's host link drops stops while `drop_stops > 0`.
+fn rig(kinds: &[Kind]) -> Option<Rig> {
+    let drifts = [75.0, -120.0, 40.0];
+    let mut hub = Hub::new();
+    let drop_stops = Arc::new(AtomicU32::new(0));
+    let mut sim = Vec::new();
+    let mut links = Vec::new();
+    for (i, &k) in kinds.iter().enumerate() {
+        let stalled = Arc::new(AtomicBool::new(false));
+        match k {
+            Kind::Pty => {
+                let (master, slave) = serialport::TTYPort::pair().unwrap();
+                let path = slave.name().unwrap();
+                // Opened before the host's open (which takes the port
+                // exclusively).
+                let filler = {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .custom_flags(0o4000 | 0o400) // O_NONBLOCK | O_NOCTTY
+                        .open(&path)
+                        .unwrap()
+                };
+                let dev_link = Stall {
+                    inner: SerialLink::new(master).unwrap(),
+                    stalled: stalled.clone(),
+                };
+                let s = spawn(dev_link, cfg(i, drifts[i % 3]));
+                let host = SerialLink::open(&path).unwrap();
+                let l = if i == 0 {
+                    hub.attach(DropStops {
+                        inner: host,
+                        n: drop_stops.clone(),
+                    })
+                } else {
+                    hub.attach(host)
+                };
+                links.push(l);
+                sim.push(Dev {
+                    sim: Some(s),
+                    stalled,
+                    filler: Some(filler),
+                    _slave: Some(slave),
+                });
+            }
+            Kind::Vcan => {
+                #[cfg(feature = "socketcan")]
+                {
+                    use bullet_link::canlink::CanLink;
+                    use bullet_link::socketcan_io::SocketCanIo;
+                    let ifname = std::env::var("BULLET_VCAN").unwrap_or_else(|_| "vcan0".into());
+                    let (Ok(a), Ok(b)) = (SocketCanIo::open(&ifname), SocketCanIo::open(&ifname))
+                    else {
+                        eprintln!("SKIP: {ifname} not available");
+                        return None;
+                    };
+                    let (h_id, d_id) = (0x120 + 2 * i as u32, 0x121 + 2 * i as u32);
+                    let dev_link = Stall {
+                        inner: CanLink::new(b, d_id, h_id),
+                        stalled: stalled.clone(),
+                    };
+                    let s = spawn(dev_link, cfg(i, drifts[i % 3]));
+                    let host = CanLink::new(a, h_id, d_id);
+                    let l = if i == 0 {
+                        hub.attach(DropStops {
+                            inner: host,
+                            n: drop_stops.clone(),
+                        })
+                    } else {
+                        hub.attach(host)
+                    };
+                    links.push(l);
+                    sim.push(Dev {
+                        sim: Some(s),
+                        stalled,
+                        filler: None,
+                        _slave: None,
+                    });
+                }
+                #[cfg(not(feature = "socketcan"))]
+                {
+                    eprintln!("SKIP: built without the socketcan feature");
+                    return None;
+                }
+            }
+        }
+    }
+    let devs = links
+        .into_iter()
+        .map(|l| enabled(Device::connect(Client::new(l), 24).unwrap()))
+        .collect();
+    // The host has the ports open now.
+    for d in &mut sim {
+        d._slave = None;
+    }
+    Some(Rig {
+        devs,
+        sim,
+        hub,
+        drop_stops,
+    })
+}
+
+fn run_ok(mv: &TriggeredMove, devs: &mut [Device<HubLink>], hub: &Hub) -> TriggeredReport {
+    for _ in 0..10 {
+        match run(mv, devs, Some(hub)) {
+            Err(HostError::ClockQuality {
+                device,
+                uncertainty,
+            }) => println!("refused: device {device} clock uncertainty {uncertainty:?}"),
+            res => return res.unwrap(),
+        }
+    }
+    panic!("clock models stayed too poor for 10 attempts");
+}
+
+fn wait_moved(sim: &SimHandle, steps: i64) {
+    let t0 = Instant::now();
+    while sim.outputs().steps[0] < steps {
+        assert!(t0.elapsed() < Duration::from_secs(30), "motor never moved");
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+fn usteps(p: i128) -> i64 {
+    (p >> FRAC_BITS) as i64
+}
+
+fn homing_move(travel: u32) -> Vec<WireSegment> {
+    let ramp = 100;
+    vec![
+        segment_from_poly(0.0, V / f64::from(ramp), 0.0, ramp),
+        segment_from_poly(V, 0.0, 0.0, travel - ramp),
+        decel_to_rest(V, ramp),
+    ]
+}
+
+/// Endstop on `sensor` input 0, closing when `motor_dev` motor 0 has
+/// emitted `at` µsteps.
+fn endstop(r: &Rig, sensor: usize, motor_dev: usize, at: i64) {
+    let m = r.sim(motor_dev);
+    r.sim(sensor).set_input(
+        0,
+        InputSource::Motor {
+            outputs: m.outputs_handle(),
+            clock: m.clock(),
+            motor: 0,
+            steps: at,
+            above: true,
+        },
+    );
+}
+
+fn mv(g: GroupRef, motors: &[(usize, u8)], travel: u32, sensor: usize) -> TriggeredMove {
+    let segs = homing_move(travel);
+    TriggeredMove::new(
+        g,
+        motors
+            .iter()
+            .map(|&(device, motor)| MotorMove {
+                device,
+                motor,
+                segments: segs.clone(),
+            })
+            .collect(),
+        TriggerSource {
+            device: sensor,
+            condition: TriggerCondition::Digital {
+                input: 0,
+                level: true,
+                min_ticks: 0,
+            },
+        },
+    )
+}
+
+/// Host relay time (Triggered read -> last stop written), ms.
+fn relay_ms(r: &Rig) -> f64 {
+    let l = r.hub.relay_log();
+    let rec = l.last().expect("no relayed stop");
+    rec.sent()
+        .unwrap()
+        .duration_since(rec.received)
+        .as_secs_f64()
+        * 1e3
+}
+
+fn clean_trigger(kinds: &[Kind]) {
+    let _s = serial();
+    let Some(mut r) = rig(kinds) else { return };
+    endstop(&r, 1, 0, 2000);
+    let rep = run_ok(
+        &mv(GroupRef { group: 3, seq: 1 }, &[(0, 0), (0, 1)], 4000, 1),
+        &mut r.devs,
+        &r.hub,
+    );
+    println!("{rep:#?}");
+    assert_eq!(rep.outcome, Outcome::Triggered);
+    let s = rep.stops[0];
+    assert_eq!((s.device, s.cause), (0, StopCause::StopMessage));
+    let lat = s.latency.unwrap();
+    let u = rep.reference_uncertainty.unwrap().as_secs_f64();
+    println!(
+        "{kinds:?}: stop latency {:.3} ms (+- {:.3} ms), relay in host {:.3} ms",
+        lat * 1e3,
+        u * 1e3,
+        relay_ms(&r)
+    );
+    // No injected delay: well under a few ms (allowing a loaded machine).
+    assert!(lat < 5e-3, "latency {lat}");
+    // Overshoot = travel during the latency.
+    let mt_s = f64::from(r.devs[0].info.caps.motion_tick_ticks) / r.devs[0].clock.rate;
+    for m in &rep.motors {
+        let o = usteps(m.overshoot.unwrap()) as f64;
+        assert!((o - lat / mt_s * V).abs() <= 3.0, "overshoot {o}");
+    }
+    // Reference against the simulator's ground truth.
+    let truth = r.sim(1).input_truth(0).unwrap();
+    let (_, truth_steps) = truth.motor.unwrap();
+    let m = &rep.motors[0];
+    let err = usteps(m.at_trigger.unwrap()) - truth_steps;
+    println!(
+        "reference error {err:+} usteps (stated {:.2})",
+        m.at_trigger_uncertainty.unwrap()
+    );
+    assert!((err.abs() as f64) <= m.at_trigger_uncertainty.unwrap() + 3.0);
+    let st = r.hub.link_stats(0).unwrap();
+    println!("motor link write stats {st:?}");
+    assert!(r.hub.alive_forwarded() > 0);
+    for d in &mut r.devs {
+        assert!(d.client.clear_fault().unwrap().is_none());
+    }
+}
+
+#[test]
+fn pty_to_pty_clean_trigger() {
+    clean_trigger(&[Kind::Pty, Kind::Pty]);
+}
+
+#[cfg(feature = "socketcan")]
+#[test]
+fn vcan_sensor_pty_motors_clean_trigger() {
+    clean_trigger(&[Kind::Pty, Kind::Vcan]);
+}
+
+#[cfg(feature = "socketcan")]
+#[test]
+fn vcan_to_vcan_clean_trigger() {
+    clean_trigger(&[Kind::Vcan, Kind::Vcan]);
+}
+
+/// Relay latency over pty links, several runs (printed; loose bound).
+#[test]
+fn pty_relay_latency_distribution() {
+    let _s = serial();
+    let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
+    let mut lats = Vec::new();
+    let mut relays = Vec::new();
+    for seq in 1..=8u8 {
+        r.sim(1).set_input(0, InputSource::Level(false));
+        // Positions accumulate: trigger 1500 µsteps past the current one.
+        let here = r.sim(0).outputs().steps[0];
+        endstop(&r, 1, 0, here + 1500);
+        let rep = run_ok(
+            &mv(GroupRef { group: 4, seq }, &[(0, 0)], 3000, 1),
+            &mut r.devs,
+            &r.hub,
+        );
+        assert_eq!(rep.outcome, Outcome::Triggered, "{rep:#?}");
+        lats.push(rep.stops[0].latency.unwrap() * 1e3);
+        relays.push(relay_ms(&r));
+    }
+    lats.sort_by(f64::total_cmp);
+    relays.sort_by(f64::total_cmp);
+    println!(
+        "pty->pty stop latency ms: min {:.3} median {:.3} max {:.3}; host relay ms: min {:.3} median {:.3} max {:.3}",
+        lats[0],
+        lats[lats.len() / 2],
+        lats[lats.len() - 1],
+        relays[0],
+        relays[relays.len() / 2],
+        relays[relays.len() - 1]
+    );
+    assert!(lats[lats.len() / 2] < 3.0);
+}
+
+#[test]
+fn pty_lost_first_stop_is_resent() {
+    let _s = serial();
+    let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
+    r.drop_stops.store(1, Ordering::Relaxed);
+    endstop(&r, 1, 0, 2000);
+    let rep = run_ok(
+        &mv(GroupRef { group: 3, seq: 2 }, &[(0, 0)], 8000, 1),
+        &mut r.devs,
+        &r.hub,
+    );
+    println!("{rep:#?}");
+    assert_eq!(rep.outcome, Outcome::Triggered);
+    assert_eq!(rep.stops[0].cause, StopCause::StopMessage);
+    assert_eq!(
+        r.drop_stops.load(Ordering::Relaxed),
+        0,
+        "a stop was dropped"
+    );
+    assert!(r.hub.route_status(GroupRef { group: 3, seq: 2 }).is_none());
+    // One resend interval (5 ms host = 25 motion ticks at quarter speed)
+    // after a clean stop.
+    let lat = rep.stops[0].latency.unwrap();
+    println!("latency with one lost stop {:.3} ms", lat * 1e3);
+    assert!(lat >= 4e-3, "resend came too early: {lat}");
+    assert!(usteps(rep.motors[0].final_position) < 2100);
+    assert!(r.devs[0].client.clear_fault().unwrap().is_none());
+}
+
+/// The sensor device's link dies mid-move (device gone, pty closed): the
+/// host sees the link error and stops the group at once; the motor
+/// device's keepalive is the backstop. The run reports the link error.
+#[test]
+fn pty_sensor_link_dies_mid_move() {
+    let _s = serial();
+    let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
+    endstop(&r, 1, 0, 100_000);
+    let sensor = r.sim[1].sim.take().unwrap();
+    let filler = r.sim[1].filler.take();
+    let res = std::thread::scope(|s| {
+        let sim0 = r.sim[0].sim.as_ref().unwrap();
+        s.spawn(move || {
+            wait_moved(sim0, 500);
+            // Device and its end of the pty gone (as on unplug).
+            sensor.stop().unwrap();
+            drop(filler);
+        });
+        let m = mv(GroupRef { group: 2, seq: 1 }, &[(0, 0)], 8000, 1);
+        loop {
+            match run(&m, &mut r.devs, Some(&r.hub)) {
+                Err(HostError::ClockQuality { .. }) => continue,
+                res => break res,
+            }
+        }
+    });
+    println!("{res:?}");
+    match res {
+        Err(HostError::Link(e)) => println!("link error reported: {e}"),
+        Ok(rep) => {
+            // Possible when the death is only seen at disarm.
+            match rep.outcome {
+                Outcome::Fault(f) => assert_eq!(f.code, FaultCode::KeepaliveLost),
+                o => panic!("unexpected outcome {o:?}"),
+            }
+        }
+        Err(e) => panic!("unexpected error {e}"),
+    }
+    // The motor stopped well before its planned end.
+    let p = wait_idle(&mut r, 0, 0);
+    println!("stopped at {} usteps", usteps(p.position));
+    assert!(usteps(p.position) < 3000, "{}", usteps(p.position));
+    let _ = r.devs[0].client.clear_fault().unwrap();
+    // The route was removed by the disarm even though the sensor is gone.
+    assert!(r.hub.route_status(GroupRef { group: 2, seq: 1 }).is_none());
+}
+
+/// The sensor device hangs without closing its link (no data, no error):
+/// the motor device's keepalive stops the group and faults.
+#[test]
+fn pty_sensor_silent_stops_via_keepalive() {
+    let _s = serial();
+    let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
+    endstop(&r, 1, 0, 100_000);
+    let rep = std::thread::scope(|s| {
+        let sim0 = r.sim[0].sim.as_ref().unwrap();
+        let sim1 = r.sim[1].sim.as_ref().unwrap();
+        s.spawn(move || {
+            wait_moved(sim0, 500);
+            sim1.mute(true);
+        });
+        run_ok(
+            &mv(GroupRef { group: 2, seq: 2 }, &[(0, 0)], 8000, 1),
+            &mut r.devs,
+            &r.hub,
+        )
+    });
+    match rep.outcome {
+        Outcome::Fault(f) => assert_eq!(f.code, FaultCode::KeepaliveLost),
+        o => panic!("expected keepalive fault, got {o:?}"),
+    }
+    assert_eq!(rep.stops[0].cause, StopCause::KeepaliveLost);
+    assert_eq!(rep.unreachable, [1]);
+    assert!(usteps(rep.motors[0].final_position) < 3000);
+    assert!(r.devs[0].client.clear_fault().unwrap().is_some());
+}
+
+fn wait_idle(r: &mut Rig, d: usize, motor: u8) -> PositionReport {
+    let t0 = Instant::now();
+    loop {
+        let p = r.devs[d]
+            .client
+            .request::<Position>(&GetPosition { motor })
+            .unwrap()
+            .unwrap();
+        if !p.moving {
+            return p;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "never stopped");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Fill a pty device's input buffer through the extra slave writer (as
+/// the host's own writes would on a device that stopped reading); returns
+/// bytes written. Zero bytes are frame delimiters: the device drops them
+/// once it reads again.
+fn fill(f: &mut std::fs::File) -> usize {
+    use std::io::Write;
+    let mut n = 0;
+    // Big chunks, then single bytes up to the last free byte.
+    for chunk in [1024, 1] {
+        let z = vec![0u8; chunk];
+        while let Ok(k) = f.write(&z) {
+            n += k;
+        }
+    }
+    n
+}
+
+/// Mainboard A (healthy), mainboard B (its link stalls: the device stops
+/// reading and its input buffer is full, so every host write to B blocks),
+/// toolhead with the sensor. A's relayed stop latency is that of a clean
+/// trigger although B's priority writer is blocked from before the
+/// trigger. B's keepalive timeout is long here (2 s) so that B, once it
+/// reads again, is stopped by the queued stop rather than its keepalive.
+#[test]
+fn pty_stalled_motor_link_does_not_delay_the_healthy_one() {
+    let _s = serial();
+    let mut r = rig(&[Kind::Pty, Kind::Pty, Kind::Pty]).unwrap();
+    // Baseline: clean trigger with both motor devices.
+    endstop(&r, 2, 0, 1500);
+    let both = [(0, 0), (1, 0)];
+    let rep = run_ok(
+        &mv(GroupRef { group: 5, seq: 1 }, &both, 3000, 2),
+        &mut r.devs,
+        &r.hub,
+    );
+    assert_eq!(rep.outcome, Outcome::Triggered, "{rep:#?}");
+    let clean = rep
+        .stops
+        .iter()
+        .find(|s| s.device == 0)
+        .unwrap()
+        .latency
+        .unwrap();
+    let clean_wait = r.hub.link_stats(0).unwrap().prio_max_wait;
+
+    let here = r.sim(0).outputs().steps[0];
+    r.sim(2).set_input(0, InputSource::Level(false));
+    endstop(&r, 2, 0, here + 2000);
+    let stalled = r.sim[1].stalled.clone();
+    let mut filler = r.sim[1].filler.take().unwrap();
+    let mut m = mv(GroupRef { group: 5, seq: 2 }, &both, 8000, 2);
+    m.keepalive.timeout = Duration::from_secs(2);
+    let (n, rep, filler) = std::thread::scope(|s| {
+        let sim0 = r.sim[0].sim.as_ref().unwrap();
+        let st = stalled.clone();
+        let h = s.spawn(move || {
+            // Early in the move, ~380 ms before the trigger.
+            wait_moved(sim0, here + 100);
+            st.store(true, Ordering::Relaxed);
+            // Keep it full (the kernel moves buffered input on to the line
+            // discipline in the background, freeing room again). Read
+            // again after the trigger, before B's writer reaches its 1 s
+            // write timeout.
+            let t0 = Instant::now();
+            let mut n = 0;
+            while t0.elapsed() < Duration::from_millis(600) {
+                n += fill(&mut filler);
+                std::thread::sleep(Duration::from_micros(500));
+            }
+            st.store(false, Ordering::Relaxed);
+            (n, filler)
+        });
+        let rep = run_ok(&m, &mut r.devs, &r.hub);
+        let (n, filler) = h.join().unwrap();
+        (n, rep, filler)
+    });
+    r.sim[1].filler = Some(filler);
+    println!("filled {n} bytes; {rep:#?}");
+    assert_eq!(rep.outcome, Outcome::Triggered);
+    let a = rep.stops.iter().find(|s| s.device == 0).unwrap();
+    let b = rep.stops.iter().find(|s| s.device == 1).unwrap();
+    assert_eq!(a.cause, StopCause::StopMessage);
+    assert_eq!(b.cause, StopCause::StopMessage);
+    let (la, lb) = (a.latency.unwrap(), b.latency.unwrap());
+    let a_wait = r.hub.link_stats(0).unwrap().prio_max_wait;
+    let b_stats = r.hub.link_stats(1).unwrap();
+    println!(
+        "healthy A: latency {:.3} ms (clean {:.3} ms), stop write wait {a_wait:?} (clean {clean_wait:?}); \
+         stalled B: latency {:.1} ms, {b_stats:?}",
+        la * 1e3,
+        clean * 1e3,
+        lb * 1e3
+    );
+    // B's writer really was blocked, and B's stop came late.
+    assert!(
+        b_stats.prio_max_wait >= Duration::from_millis(100),
+        "{b_stats:?}"
+    );
+    assert!(lb >= 50e-3, "B was not stalled at the trigger: {lb}");
+    // A unaffected: within 1 ms of the clean run, and its stop write never
+    // waited long.
+    assert!(la <= clean + 1e-3, "healthy link delayed: {la} vs {clean}");
+    assert!(a_wait < Duration::from_millis(5), "{a_wait:?}");
+    for d in &mut r.devs {
+        assert!(d.client.clear_fault().unwrap().is_none());
+    }
+}
+
+/// A condition already true at arm time after an earlier move: nothing
+/// moves, and the read-back must not compare against the earlier stream.
+#[test]
+fn pty_already_triggered_after_a_move() {
+    let _s = serial();
+    let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
+    endstop(&r, 1, 0, 1000);
+    let rep = run_ok(
+        &mv(GroupRef { group: 6, seq: 1 }, &[(0, 0)], 3000, 1),
+        &mut r.devs,
+        &r.hub,
+    );
+    assert_eq!(rep.outcome, Outcome::Triggered);
+    r.sim(1).set_input(0, InputSource::Level(true));
+    let rep = run_ok(
+        &mv(GroupRef { group: 6, seq: 2 }, &[(0, 0)], 3000, 1),
+        &mut r.devs,
+        &r.hub,
+    );
+    assert_eq!(rep.outcome, Outcome::AlreadyTriggered);
+    let m = rep.motors[0];
+    assert_eq!(m.final_position, m.start_position);
+}
+
+/// Clock samples through the hub: the response instant comes from the
+/// reader thread (right after the read), the request instant from just
+/// before the link write. Compared, interleaved, with timing the whole
+/// request on the caller's side (the old method): the shortest measured
+/// round trip is shorter, i.e. less host-side delay inside the samples the
+/// clock fit keeps.
+#[test]
+fn pty_clock_sample_timestamps_are_tighter_than_caller_side() {
+    let _s = serial();
+    let mut r = rig(&[Kind::Pty]).unwrap();
+    let c = &mut r.devs[0].client;
+    let (mut new, mut old) = (Vec::new(), Vec::new());
+    for _ in 0..200 {
+        let (t0, _, t1) = c.clock_sample().unwrap();
+        new.push(t1.duration_since(t0).as_secs_f64() * 1e6);
+        let t0 = Instant::now();
+        c.request::<GetClock>(&()).unwrap();
+        old.push(t0.elapsed().as_secs_f64() * 1e6);
+        std::thread::sleep(Duration::from_micros(500));
+    }
+    for v in [&mut new, &mut old] {
+        v.sort_by(f64::total_cmp);
+    }
+    let q = |v: &[f64], f: f64| v[((v.len() - 1) as f64 * f) as usize];
+    println!(
+        "pty via hub, RTT us: reader-side stamps min {:.1} median {:.1} p90 {:.1}; caller-side min {:.1} median {:.1} p90 {:.1}",
+        q(&new, 0.0),
+        q(&new, 0.5),
+        q(&new, 0.9),
+        q(&old, 0.0),
+        q(&old, 0.5),
+        q(&old, 0.9)
+    );
+    // The clock fit keeps the low-RTT samples, so the minimum is what
+    // matters; the median also drops when the machine is idle, but under
+    // load scheduling noise of both methods dominates it.
+    assert!(q(&new, 0.0) <= q(&old, 0.0));
+}

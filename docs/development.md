@@ -29,7 +29,11 @@ SocketCAN tests (optional):
 ```sh
 sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0
 cargo test -p bullet-link --features socketcan
+cargo test -p bullet-host --features socketcan --test triggered_links   # relay over vcan + pty
 ```
+
+Without the interface the vcan tests print `SKIP` and pass. `BULLET_VCAN`
+picks another interface name.
 
 ## Test layout
 
@@ -44,6 +48,7 @@ cargo test -p bullet-link --features socketcan
 | `crates/bullet-sim/src/tmc.rs` | simulated TMC2209 register file and faults |
 | `crates/bullet-host/src/tmc2209.rs`, `tests/tmc.rs` | current/CS/vsense worked examples, register values; apply/verify and enable against the simulator |
 | `crates/bullet-host/tests/e2e.rs` | host + simulated device over in-memory CAN with fault injection: end_to_end, lost credits, >2^31-tick streams, stalls, schema mismatch, wire sizes |
+| `crates/bullet-host/tests/triggered_links.rs` | triggered stops through the hub over real link types: sim devices behind ptys (serial framing), vcan opt-in; clean trigger, latency distribution, lost stop, sensor link dies, sensor silent, stalled motor link vs healthy one, already triggered after a move, clock-sample timestamp placement |
 | `crates/bullet-host/tests/triggered.rs` | triggered stops on two sim devices with drift and injected link delay: local and relayed paths, reference vs sim ground truth, latency, keepalive loss, races |
 | `crates/bullet-board/src/tests.rs` | board file loader |
 
@@ -109,7 +114,7 @@ our own later. Current flashing steps (probe-rs, SD card): `fw/README.md`.
 |---|---|
 | blt-ekw6 | SKR Mini E3 V3.0 firmware on Embassy (scaffold blt-s6xx in progress; USB + Identify blt-afx2; clock sync blt-wqu8; motion tick in timer IRQ blt-dram; stepper blt-2twi; pin toggles on logic analyser blt-8ygf; motor enable concept blt-p0ew; TMC2209 UART blt-7gto; sensorless homing blt-mupm; idle release blt-pqc3; TMC tuning blt-svab; compare-channel toggles blt-ek1u) |
 | blt-njl3 | CAN on real hardware (blt-1x5e, blt-jwrg; F042/F072 size proof blt-6qce; CAN stop broadcast blt-q5qq) |
-| blt-fy93 | triggered stops: STM32 side blt-omot; SplitLink for serial/CAN blt-c2gb; RT relay threads blt-nwdg; long triggered moves blt-em7r; threshold condition blt-bt37 |
+| blt-fy93 | triggered stops: STM32 side blt-omot; relay over real links blt-c2gb (code complete, hardware check pending); long triggered moves blt-em7r; threshold condition blt-bt37 |
 | blt-0fv4 | reboot into bootloader for Katapult flashing |
 | blt-32c6 | measure device sizes on thumbv6m |
 | blt-epcd | chip database (pin AFs, ADC, RAM size) |

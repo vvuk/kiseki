@@ -4,9 +4,11 @@
 
 //! Linux SocketCAN frame I/O (classic CAN, standard or extended ids).
 use crate::can::{CanFrame, CanFrameIo, TrySendError};
+use crate::canlink::SplitCanIo;
 use crate::mem::BlockingCanIo;
 use socketcan::{CanSocket, EmbeddedFrame, ExtendedId, Id, Socket, StandardId};
 use std::io::ErrorKind;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Errors from SocketCAN.
@@ -20,20 +22,34 @@ pub enum SocketCanError {
     BadId(u32),
 }
 
-/// A SocketCAN socket bound to one interface.
-#[derive(Debug)]
+/// A SocketCAN socket bound to one interface. Splitting
+/// ([`SplitCanIo`]) shares the socket between the halves: reads and writes
+/// on one socket from two threads are independent.
+#[derive(Debug, Clone)]
 pub struct SocketCanIo {
-    sock: CanSocket,
+    sock: Arc<CanSocket>,
 }
 
 impl SocketCanIo {
     /// Open `ifname` (e.g. "vcan0").
     pub fn open(ifname: &str) -> Result<Self, SocketCanError> {
         Ok(Self {
-            sock: CanSocket::open(ifname)?,
+            sock: Arc::new(CanSocket::open(ifname)?),
         })
     }
 }
+
+impl SplitCanIo for SocketCanIo {
+    type Tx = SocketCanIo;
+    type Rx = SocketCanIo;
+    fn split(self) -> (Self, Self) {
+        (self.clone(), self)
+    }
+}
+
+/// Linux `ENOBUFS`: the interface transmit queue is full (raw CAN sockets
+/// report this instead of blocking).
+const ENOBUFS: i32 = 105;
 
 fn to_id(id: u32) -> Result<Id, SocketCanError> {
     if id <= 0x7ff {
@@ -67,6 +83,7 @@ impl CanFrameIo for SocketCanIo {
         match self.sock.write_frame(&frame) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == ErrorKind::WouldBlock => Err(TrySendError::Full),
+            Err(e) if e.raw_os_error() == Some(ENOBUFS) => Err(TrySendError::Full),
             Err(e) => Err(TrySendError::Io(e.into())),
         }
     }

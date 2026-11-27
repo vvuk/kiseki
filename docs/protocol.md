@@ -171,14 +171,23 @@ which registers and values ([tmc2209.md](tmc2209.md)).
 ## Link
 
 `trait Link { mtu(); send(&[u8]); try_recv(&mut [u8]) -> Option<usize> }`,
-non-blocking, usable in firmware. `BlockingLink` (std) adds `recv_timeout`.
+non-blocking, usable in firmware. `BlockingLink` (std) adds `recv_timeout`
+and `recv_timeout_at` (also returns when the datagram was read; clock
+samples use it).
 Semantics: datagrams up to `mtu` delivered whole and in order, or not at all;
 a lossy link detects and counts loss, and upper-layer sequence numbers decide
 what it means. Implementations: `mem::link_pair`, `mem::can_pair` (in-memory
 CAN with fault injector), `canlink::CanLink` over any frame I/O, SocketCAN,
 `serial::SerialLink` (feature `serial`) over a serial port or pty.
-`SplitLink` (std) splits a link into send and receive halves for the host
-relay's reader threads; only `MemLink` implements it so far (bean blt-c2gb).
+`SplitLink` (std) splits a link into send (`LinkTx`) and receive (`LinkRx`)
+halves for the host relay's reader and writer threads; every host link
+implements it: `MemLink`; `SerialLink` (two descriptors of one port, put in
+`O_NONBLOCK`; a send waits at most `SerialTx::write_timeout`, default 1 s,
+and returns `WriteTimeout` with the bytes written; the receiver drops the
+partial frame at the next delimiter); `CanLink` over a `SplitCanIo`
+(SocketCAN shares one socket between the halves; `ENOBUFS` counts as a full
+transmit queue and is retried until `send_timeout`, default 100 ms; the
+in-memory bus splits into its channel ends).
 `MemLink::delay_handle` injects a per-direction delivery delay for tests.
 
 ### Stream framing (USB CDC-ACM, UART, pty) (PROVISIONAL)
