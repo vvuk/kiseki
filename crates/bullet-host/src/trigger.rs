@@ -599,8 +599,16 @@ impl<L: BlockingLink> Guard<'_, L>
 where
     L::Error: std::fmt::Debug,
 {
-    /// Best-effort relayed stop to every motor device.
+    /// Best-effort stop to every motor device. With a hub the stop is
+    /// queued on every motor link's priority path first (no waiting on any
+    /// link, so a stalled link cannot delay the others); the client sends
+    /// follow only as a fallback (or without a hub).
     fn stop_members(&mut self) {
+        if let Some(h) = self.hub
+            && h.post_stop(self.group, &self.motor_devs).is_ok()
+        {
+            return;
+        }
         for &d in &self.motor_devs {
             let _ = self.devs[d]
                 .client

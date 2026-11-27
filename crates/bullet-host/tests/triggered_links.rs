@@ -69,18 +69,72 @@ impl<L: BlockingLink> BlockingLink for Stall<L> {
     }
 }
 
-/// Host side of a link that drops the next `n` `group/stop` messages.
+/// Host-side send stall, armed by the test: the first `motion/start`
+/// sent after arming blocks `first` and is lost; every send until
+/// `until` (from that moment) blocks until then and is lost (a link whose
+/// device stopped taking data, as the host sees it).
+#[derive(Default)]
+struct SendStall {
+    armed: AtomicBool,
+    plan: std::sync::Mutex<Option<(Duration, Duration)>>,
+    since: std::sync::Mutex<Option<Instant>>,
+}
+
+impl SendStall {
+    fn arm(&self, first: Duration, until: Duration) {
+        *self.plan.lock().unwrap() = Some((first, until));
+        self.armed.store(true, Ordering::Relaxed);
+    }
+    fn since(&self) -> Option<Instant> {
+        *self.since.lock().unwrap()
+    }
+    /// Whether to swallow `msg` (after blocking).
+    fn stall(&self, msg: &[u8]) -> bool {
+        let plan = *self.plan.lock().unwrap();
+        let Some((first, until)) = plan else {
+            return false;
+        };
+        let mut since = self.since.lock().unwrap();
+        if since.is_none()
+            && self.armed.load(Ordering::Relaxed)
+            && split(msg).is_ok_and(|(h, _)| key_matches(&h.key, StartStream::REQ_KEY))
+        {
+            *since = Some(Instant::now());
+            drop(since);
+            std::thread::sleep(first);
+            return true;
+        }
+        if let Some(t0) = *since {
+            drop(since);
+            let end = t0 + until;
+            let now = Instant::now();
+            if now < end {
+                std::thread::sleep(end - now);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Host side of a link that drops the next `n` `group/stop` messages and
+/// can stall its sends ([`SendStall`]).
 struct DropStops<L> {
     inner: L,
     n: Arc<AtomicU32>,
+    stall: Arc<SendStall>,
 }
 struct DropStopsTx<T> {
     inner: T,
     n: Arc<AtomicU32>,
+    stall: Arc<SendStall>,
 }
 impl<T: LinkTx> LinkTx for DropStopsTx<T> {
     type Error = T::Error;
     fn send(&mut self, msg: &[u8]) -> Result<(), T::Error> {
+        if self.stall.stall(msg) {
+            return Ok(());
+        }
         if let Ok((h, _)) = split(msg)
             && key_matches(&h.key, GroupStopTopic::TOPIC_KEY)
         {
@@ -119,6 +173,7 @@ impl<L: SplitLink> SplitLink for DropStops<L> {
             DropStopsTx {
                 inner: tx,
                 n: self.n,
+                stall: self.stall,
             },
             rx,
         )
@@ -138,6 +193,8 @@ enum Kind {
 struct Dev {
     sim: Option<SimHandle>,
     stalled: Arc<AtomicBool>,
+    /// Host-side send stall of this device's link.
+    send_stall: Arc<SendStall>,
     /// Extra non-blocking writer on the pty slave, to fill the device's
     /// input buffer (pty devices).
     filler: Option<std::fs::File>,
@@ -210,18 +267,22 @@ fn rig(kinds: &[Kind]) -> Option<Rig> {
                 };
                 let s = spawn(dev_link, cfg(i, drifts[i % 3]));
                 let host = SerialLink::open(&path).unwrap();
-                let l = if i == 0 {
-                    hub.attach(DropStops {
-                        inner: host,
-                        n: drop_stops.clone(),
-                    })
+                let send_stall = Arc::new(SendStall::default());
+                // Only device 0 drops stops.
+                let n = if i == 0 {
+                    drop_stops.clone()
                 } else {
-                    hub.attach(host)
+                    Arc::default()
                 };
-                links.push(l);
+                links.push(hub.attach(DropStops {
+                    inner: host,
+                    n,
+                    stall: send_stall.clone(),
+                }));
                 sim.push(Dev {
                     sim: Some(s),
                     stalled,
+                    send_stall,
                     filler: Some(filler),
                     _slave: Some(slave),
                 });
@@ -244,18 +305,21 @@ fn rig(kinds: &[Kind]) -> Option<Rig> {
                     };
                     let s = spawn(dev_link, cfg(i, drifts[i % 3]));
                     let host = CanLink::new(a, h_id, d_id);
-                    let l = if i == 0 {
-                        hub.attach(DropStops {
-                            inner: host,
-                            n: drop_stops.clone(),
-                        })
+                    let send_stall = Arc::new(SendStall::default());
+                    let n = if i == 0 {
+                        drop_stops.clone()
                     } else {
-                        hub.attach(host)
+                        Arc::default()
                     };
-                    links.push(l);
+                    links.push(hub.attach(DropStops {
+                        inner: host,
+                        n,
+                        stall: send_stall.clone(),
+                    }));
                     sim.push(Dev {
                         sim: Some(s),
                         stalled,
+                        send_stall,
                         filler: None,
                         _slave: None,
                     });
@@ -758,4 +822,105 @@ fn pty_clock_sample_timestamps_are_tighter_than_caller_side() {
     // matters; the median also drops when the machine is idle, but under
     // load scheduling noise of both methods dominates it.
     assert!(q(&new, 0.0) <= q(&old, 0.0));
+}
+
+/// Error path with one stalled motor link: mainboard B's link stops taking
+/// data right at B's stream start (the request is lost after blocking), so
+/// the move fails while mainboard A already moves. The guard must stop A at
+/// once through A's priority path, not after B's blocked sends (B is
+/// device 0, first in member order).
+#[test]
+fn pty_error_path_stops_the_healthy_device_promptly() {
+    let _s = serial();
+    let mut r = rig(&[Kind::Pty, Kind::Pty, Kind::Pty]).unwrap();
+    r.sim(2).set_input(0, InputSource::Level(false));
+    // A's motors first in the move so A is started before B's start.
+    let m = mv(GroupRef { group: 8, seq: 1 }, &[(1, 0), (0, 0)], 8000, 2);
+    // B: the start blocks 300 ms and is lost (request timeout follows);
+    // everything else to B blocks until 1.2 s after that.
+    r.sim[0]
+        .send_stall
+        .arm(Duration::from_millis(300), Duration::from_millis(1200));
+    let a_stopped = Arc::new(std::sync::Mutex::new(None::<Instant>));
+    let done = Arc::new(AtomicBool::new(false));
+    let (res, t_ret) = std::thread::scope(|s| {
+        let sim_a = r.sim[1].sim.as_ref().unwrap();
+        let (st, dn) = (a_stopped.clone(), done.clone());
+        s.spawn(move || {
+            // Last instant A's step count changed.
+            let mut last = sim_a.outputs().steps[0];
+            while !dn.load(Ordering::Relaxed) {
+                let n = sim_a.outputs().steps[0];
+                if n != last {
+                    last = n;
+                    *st.lock().unwrap() = Some(Instant::now());
+                }
+                std::thread::sleep(Duration::from_micros(500));
+            }
+        });
+        let res = loop {
+            match run(&m, &mut r.devs, Some(&r.hub)) {
+                Err(HostError::ClockQuality { .. }) => continue,
+                res => break res,
+            }
+        };
+        let t_ret = Instant::now();
+        std::thread::sleep(Duration::from_millis(50));
+        done.store(true, Ordering::Relaxed);
+        (res, t_ret)
+    });
+    println!("{res:?}");
+    assert!(res.is_err(), "the move must fail: {res:?}");
+    let t0 = r.sim[0]
+        .send_stall
+        .since()
+        .expect("B's start was never sent");
+    let a_stop = a_stopped.lock().unwrap().expect("A never moved");
+    let stop_ms = a_stop.duration_since(t0).as_secs_f64() * 1e3;
+    let ret_ms = t_ret.duration_since(t0).as_secs_f64() * 1e3;
+    println!("A stopped {stop_ms:.0} ms after B stalled; run returned after {ret_ms:.0} ms");
+    // Error at ~300 ms + 500 ms request timeout; A stops right then. A
+    // stop sent through B's link first (the old guard) would have waited
+    // for B's blocked send until 1200 ms; B's disarm still waits for it.
+    assert!(stop_ms < 1000.0, "A stopped late: {stop_ms} ms");
+    assert!(
+        ret_ms - stop_ms > 300.0,
+        "A not stopped before B's blocked sends"
+    );
+    let p = wait_idle(&mut r, 1, 0);
+    assert!(usteps(p.position) < 8000);
+    for d in &mut r.devs {
+        let _ = d.client.clear_fault();
+    }
+}
+
+/// `Hub::drop` returns promptly with a CAN message cut off mid-way on a
+/// real SocketCAN socket (opt-in, needs vcan).
+#[cfg(feature = "socketcan")]
+#[test]
+fn vcan_hub_drop_with_a_partial_message() {
+    use bullet_link::can::{CanFrameIo, Fragmenter};
+    use bullet_link::canlink::CanLink;
+    use bullet_link::socketcan_io::SocketCanIo;
+    let ifname = std::env::var("BULLET_VCAN").unwrap_or_else(|_| "vcan0".into());
+    let (Ok(a), Ok(mut b)) = (SocketCanIo::open(&ifname), SocketCanIo::open(&ifname)) else {
+        eprintln!("SKIP: {ifname} not available");
+        return;
+    };
+    let mut hub = Hub::new();
+    let _l = hub.attach(CanLink::new(a, 0x150, 0x151));
+    let first = Fragmenter::new(0x151)
+        .frames(&[1u8; 20])
+        .unwrap()
+        .next()
+        .unwrap();
+    b.try_send_frame(&first).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let t0 = Instant::now();
+    drop(hub);
+    assert!(
+        t0.elapsed() < Duration::from_millis(200),
+        "{:?}",
+        t0.elapsed()
+    );
 }

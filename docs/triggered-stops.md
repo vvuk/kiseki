@@ -330,43 +330,73 @@ groups}`.
   port is put in `O_NONBLOCK`, so a write waits in `poll` for room at most
   `SerialTx::write_timeout`, default 1 s, and never blocks in `write`; no
   `tcdrain` after a write); `CanLink` over a `SplitCanIo` (SocketCAN: one
-  socket shared by both halves; in-memory bus: its two channel ends); the
-  in-memory link. The no_std `Link` trait and the CAN/COBS codecs are
+  socket shared by both halves, in non-blocking mode: a zero-timeout
+  receive never waits and a timed receive waits only in `poll`, so a
+  message cut off mid-way cannot hold a reader past its deadline; a full
+  transmit queue is retried every 0.1 ms, not spun, up to `send_timeout`,
+  default 100 ms; in-memory bus: its two channel ends); the in-memory
+  link. The no_std `Link` trait and the CAN/COBS codecs are
   unchanged.
 * **Reader per link.** Blocks on the receive half (2 ms wake-up for resends
-  and shutdown), takes `Instant::now()` right after the read, runs the
-  relay step, then hands the datagram and that instant to the client.
-  A reader never writes and never waits for a write.
+  and shutdown; replacing the wake-ups: blt-tb27), takes `Instant::now()`
+  right after the read, runs the relay step, then hands the datagram and
+  that instant to the client through a bounded inbox (`INBOX` = 1024, the
+  client's event cap; when full the oldest is dropped and counted in
+  `HubLink::dropped`). A reader never writes and never waits for a write.
+* **Link failure is observable.** A link error in the reader, or a reader
+  or priority writer that ends for any other reason (panic, poisoned send
+  lock), marks the link failed (`Hub::link_failed`): its client's sends
+  fail and its receives return the error after the datagrams already
+  received, so a triggered move in progress is stopped and fails exactly as
+  on a link error.
 * **Priority writer per link.** Each link has a send lock, a priority queue
-  of at most 8 prebuilt messages (stop/alive; deduplicated, so a repeat
-  while one is waiting is not queued twice) and its own writer thread. The
-  relay step only queues (`post`: a short lock, no I/O) and wakes the
-  writers. Whoever takes a link's send lock next, its priority writer or a
-  client thread sending bulk traffic (segments, requests), first writes
-  everything queued, then its own message.
-* **Bound.** A stop for link L waits behind at most the one write already
-  in progress on L when the stop was queued, plus a thread wake-up; it
-  never waits behind any other link. Worst-case added delay = the time to
-  write one maximal message on L: serial, one frame of up to the client's
-  message size (the streamer's messages are a few hundred bytes; the
-  4096-byte limit at a USB full-speed CDC-ACM rate of about 1 MB/s would
-  be about 4 ms); CAN, one message of up to 255 bytes = 37 frames, about
-  4.7 ms at 1 Mbit/s on an idle bus (a CAN write is not preempted between
-  frames: the receiver's reassembly needs one message's frames in
-  sequence). A stalled or dead link only blocks its own writer, for at most
-  its write timeout per write. Data already in the kernel's transmit
-  buffer is ahead of the stop too; it is bounded by the credit window
-  (the host sends only what the device has room for), not by the hub.
+  of at most 8 prebuilt messages and its own writer thread. The relay step
+  only queues (a short lock, no I/O) and wakes the writer. Whoever takes a
+  link's send lock next, its priority writer or a client thread sending
+  bulk traffic (segments, requests), first writes everything queued, then
+  its own message.
+* **Stops are strictly ahead of alives.** At most one copy of each message
+  is queued (so at most one alive per route). A stop goes in front of every
+  queued alive (behind stops already queued), purges its own route's alive
+  (never sent after the stop), and when the queue is full evicts the
+  oldest alive. A stop is dropped only when the queue already holds 8
+  stops (counted, `stop_dropped`; the 5 ms resend repeats it); an alive is
+  dropped when the queue is full (`alive_dropped`; a dropped alive costs
+  at most one keepalive interval of margin).
+* **Bound: what is ahead of a stop for link L.** (1) The one write in
+  progress on L when the stop was queued: a client message, or a priority
+  message. Its duration is the time to write one message, or the link's
+  write timeout if L takes no data: serial one frame of up to the client's
+  message size (a few hundred bytes for the streamer; the 4096-byte limit
+  at a USB full-speed CDC-ACM rate of about 1 MB/s would be about 4 ms),
+  at most `write_timeout` (1 s) on a stalled port; CAN one message of up
+  to 255 bytes = 37 frames, about 4.7 ms at 1 Mbit/s on an idle bus (not
+  preempted between frames, blt-3dhw), at most `send_timeout` (100 ms)
+  while the interface queue stays full. (2) Stops of other routes queued
+  on L before it (at most 7, each a 5-byte message: one CAN frame / a
+  few bytes on serial). (3) A thread wake-up. Never another link's
+  traffic, never an alive. Data already in the kernel's transmit buffer is
+  ahead too; it is bounded by the credit window (the host sends only what
+  the device has room for), not by the hub.
 * **Tests.** `relay` unit tests with fake links: one link blocked, the stop
   to the other is written in under 5 ms; a client writing 20 ms messages
   back to back, the stop waits behind at most one of them (worst 2 x 20 ms
-  incl. its own write). `tests/triggered_links.rs` end to end over ptys:
+  incl. its own write); a stalled link with 12 routes' alives queued, a
+  stop is written right after the alive in flight and never dropped; a
+  queue of 8 stops drops only further stops; a panicking writer fails the
+  link (client send and receive error); the inbox drops the oldest; a CAN
+  message cut off mid-way does not hold the reader (hub drop returns at
+  once). `canlink` unit test with a fake frame I/O that has non-blocking
+  socket semantics: receive deadlines hold mid-message, zero timeouts
+  never wait. Opt-in vcan versions of the last two. `tests/triggered_links.rs` end to end over ptys:
   three devices, mainboard B's link stalled (device stops reading, its
   input buffer kept full): mainboard A's stop latency stays at the clean
   value (within 1 ms, measured 0.07 to 0.16 ms vs 0.09 to 0.28 ms clean)
   while B's priority writer is blocked for about 0.6 s.
 * **Clock samples.** `Client::clock_sample` / `request_timed` take the send
-  instant just before the link write (after encoding) and the receive
+  instant right before the request's own write (`BlockingLink::send_at`;
+  for a hub link inside the send lock, after any queued priority messages
+  were written) and the receive
   instant from the link (`BlockingLink::recv_timeout_at`: the hub reader's
   instant right after the read; other links: on return). Before, the
   caller timed the whole request, including encoding, the hub's channel
@@ -380,8 +410,22 @@ groups}`.
   direct link.
 * **Link loss.** A sensor link that errors (device unplugged, pty closed)
   ends its reader; the triggered move's wait loop sees the link error and
-  stops the group at once (host `group/stop` to every motor device, faster
-  than the keepalive), disarms, and `run` returns the link error. A device
+  stops the group at once (faster than the keepalive), disarms, and `run`
+  returns the link error.
+* **Error-path stop and guard time.** On any error (and from the drop
+  guard) the stop is first queued on every motor link's priority path
+  (`Hub::post_stop`), so no link waits for another; only then come the
+  blocking disarm requests, one per involved device. A healthy device
+  therefore stops within its own priority-write latency (test: mainboard
+  A stopped at the error instant, 0.8 s into the scenario, while B's
+  blocked sends ran to 1.2 s; with the old guard A stopped at 1.2 s).
+  Guard total time is bounded: per involved device at most three of its
+  link's write timeouts (waiting for a send lock held by a blocked write;
+  writing queued priority messages, abandoned after the first failed
+  write; its own write) plus the request timeout (500 ms): with defaults
+  at most 3.5 s per unresponsive serial device and 0.8 s per CAN device,
+  about one round trip per healthy one; a failed link errors at once. The
+  stop to every device is queued before any of that. A device
   that does not answer the disarm because its link is gone is reported as
   unreachable like a silent one. A sensor that hangs without closing its
   link is caught by the motor devices' keepalive, as before.

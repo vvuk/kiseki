@@ -59,7 +59,9 @@ pub trait CanFrameTx {
 pub trait CanFrameRx {
     /// I/O error.
     type Error;
-    /// Receive one frame, waiting at most `timeout`.
+    /// Receive one frame, waiting at most `timeout`. A zero timeout must
+    /// never block: [`CanLink`] polls with it when a deadline expires in
+    /// the middle of a message, and a hub reader relies on returning.
     fn recv_frame_timeout(&mut self, timeout: Duration) -> Result<Option<CanFrame>, Self::Error>;
 }
 
@@ -126,6 +128,9 @@ pub struct CanLinkRx<R> {
 /// Default send timeout: how long a send retries a full transmit queue.
 pub const SEND_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// Pause between retries of a full transmit queue.
+pub const FULL_RETRY: Duration = Duration::from_micros(100);
+
 impl<IO: CanFrameIo> CanLink<IO>
 where
     IO::Error: std::fmt::Debug,
@@ -182,8 +187,12 @@ impl TxState {
                 match io.try_send_frame(&f) {
                     Ok(()) => break,
                     Err(TrySendError::Io(e)) => return Err(CanLinkError::Io(e)),
+                    // A full transmit queue drains at the bus rate (a
+                    // frame is about 0.1 ms at 1 Mbit/s): wait a little
+                    // instead of spinning (a spin would hog a core, worse
+                    // under SCHED_FIFO).
                     Err(TrySendError::Full) if Instant::now() < deadline => {
-                        std::thread::yield_now()
+                        std::thread::sleep(FULL_RETRY)
                     }
                     Err(TrySendError::Full) => return Err(CanLinkError::TxTimeout),
                 }
@@ -363,5 +372,83 @@ mod tests {
             .unwrap();
         assert_eq!(&buf[..n], b"hi");
         assert_eq!(tx.frames_tx(), 1);
+    }
+
+    /// Frame I/O with the semantics of a non-blocking socket polled with a
+    /// timeout: frames become readable at their due time; a call waits at
+    /// most its timeout, and a zero timeout never waits. Records the
+    /// longest zero-timeout call.
+    struct TimedIo {
+        due: std::collections::VecDeque<(Instant, CanFrame)>,
+        longest_zero: Duration,
+    }
+    impl CanFrameRx for TimedIo {
+        type Error = ();
+        fn recv_frame_timeout(&mut self, t: Duration) -> Result<Option<CanFrame>, ()> {
+            let t0 = Instant::now();
+            let r = match self.due.front() {
+                Some((at, _)) if *at <= t0 + t => {
+                    if *at > t0 {
+                        std::thread::sleep(*at - t0);
+                    }
+                    self.due.pop_front().map(|(_, f)| f)
+                }
+                _ => {
+                    std::thread::sleep(t);
+                    None
+                }
+            };
+            if t.is_zero() {
+                self.longest_zero = self.longest_zero.max(t0.elapsed());
+            }
+            Ok(r)
+        }
+    }
+
+    #[test]
+    fn receive_deadline_holds_when_a_message_stops_mid_way() {
+        // A 3-frame message whose first frame arrives at once and whose
+        // rest never comes, then (much later) a complete small message.
+        let mut frag = Fragmenter::new(0x101);
+        let big: Vec<CanFrame> = frag.frames(&[7u8; 20]).unwrap().collect();
+        let small: Vec<CanFrame> = frag.frames(b"x").unwrap().collect();
+        let now = Instant::now();
+        let mut due = std::collections::VecDeque::new();
+        due.push_back((now, big[0]));
+        due.push_back((now + Duration::from_millis(200), small[0]));
+        let mut rx = CanLinkRx {
+            io: TimedIo {
+                due,
+                longest_zero: Duration::ZERO,
+            },
+            rx: RxState {
+                rx_id: 0x101,
+                reasm: Reassembler::new(),
+                stats: CanLinkStats::default(),
+            },
+        };
+        let mut buf = [0u8; MAX_MESSAGE];
+        for _ in 0..5 {
+            let t0 = Instant::now();
+            assert_eq!(
+                rx.recv_timeout(&mut buf, Duration::from_millis(2)).unwrap(),
+                None
+            );
+            assert!(
+                t0.elapsed() < Duration::from_millis(20),
+                "{:?}",
+                t0.elapsed()
+            );
+        }
+        let t0 = Instant::now();
+        assert_eq!(rx.recv_timeout(&mut buf, Duration::ZERO).unwrap(), None);
+        assert!(t0.elapsed() < Duration::from_millis(5));
+        assert!(rx.io.longest_zero < Duration::from_millis(5));
+        let n = rx
+            .recv_timeout(&mut buf, Duration::from_secs(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..n], b"x");
+        assert_eq!(rx.stats().loss_events, 1);
     }
 }

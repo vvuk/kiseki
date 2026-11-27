@@ -31,3 +31,40 @@ fn vcan_roundtrip() {
         .unwrap();
     assert_eq!(&buf[..n], &msg[..]);
 }
+
+/// With a message stopped after its first frame, every receive returns
+/// within its deadline and a zero timeout or `try_recv` never blocks.
+#[test]
+fn vcan_partial_message_never_blocks_a_receive() {
+    use bullet_link::can::{CanFrameIo, Fragmenter};
+    use bullet_link::mem::BlockingCanIo;
+    use std::time::Instant;
+    let ifname = std::env::var("BULLET_VCAN").unwrap_or_else(|_| "vcan0".into());
+    let (Ok(mut a), Ok(b)) = (SocketCanIo::open(&ifname), SocketCanIo::open(&ifname)) else {
+        eprintln!("SKIP: {ifname} not available");
+        return;
+    };
+    let t0 = Instant::now();
+    assert!(a.try_recv_frame().unwrap().is_none());
+    assert!(a.recv_frame_timeout(Duration::ZERO).unwrap().is_none());
+    assert!(t0.elapsed() < Duration::from_millis(5));
+    let first = Fragmenter::new(0x202)
+        .frames(&[1u8; 20])
+        .unwrap()
+        .next()
+        .unwrap();
+    let mut lb = CanLink::new(b, 0x201, 0x202);
+    a.try_send_frame(&first).unwrap();
+    let mut buf = [0u8; 255];
+    for _ in 0..5 {
+        let t0 = Instant::now();
+        assert_eq!(
+            lb.recv_timeout(&mut buf, Duration::from_millis(2)).unwrap(),
+            None
+        );
+        assert!(t0.elapsed() < Duration::from_millis(20));
+    }
+    let t0 = Instant::now();
+    assert_eq!(lb.try_recv(&mut buf).unwrap(), None);
+    assert!(t0.elapsed() < Duration::from_millis(5));
+}

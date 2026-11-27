@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-26T19:17:10Z
-updated_at: 2026-11-27T01:03:47Z
+updated_at: 2026-11-27T01:52:34Z
 ---
 
 relay::Hub needs bullet_link::SplitLink (separate send/receive halves). Only MemLink implements it. Implement for SerialLink (serialport try_clone) and CanLink (SocketCAN socket clone or a shared framer) so the relayed stop path works on real links.
@@ -37,3 +37,15 @@ Requirement from review (2026-11-26): the hub writes stops to targets one after 
 - Measured over ptys: stop latency min 0.09 / median 0.21 / max 0.33 ms, host relay 0.03 / 0.04 / 0.12 ms; stalled-link test: healthy stop 0.07-0.16 ms vs clean 0.09-0.28 ms, stalled writer blocked ~0.6 s.
 - bullet-cli: `home` (serial or CAN sensor, serial motors) and `sync-toggle` (blt-yumy). Docs: triggered-stops "Relay over real links", protocol Link, host-architecture "Link threads", decisions (PROPOSED), development, hardware-test-queue #32-34 (#25 superseded).
 - Follow-ups: blt-7qsc, blt-3dhw, blt-vusd; bug found by proptest: blt-neuy.
+
+
+## Review fixes (2026-11-27)
+
+- SocketCAN socket non-blocking (zero-timeout receive never waits; timed receive waits only in poll); full TX queue retried every 0.1 ms instead of yield-spinning. Tests: canlink fake-I/O unit test, relay hub-drop test with a cut-off CAN message, opt-in vcan tests (not run: no vcan).
+- Guard::stop_members queues the stop on every motor link's priority path (Hub::post_stop) before any blocking request; drain abandons the queue after the first failed write. Guard time <= 3 write timeouts + request timeout per involved device. Test pty_error_path_stops_the_healthy_device_promptly (fails with the old guard: A stopped at 1.2 s instead of 0.8 s).
+- Priority queue: stops strictly ahead of alives (front, purge own alive, evict oldest alive, dropped only behind 8 stops). Test with the reviewer's 12-route scenario.
+- Clock send instant via BlockingLink::send_at, inside the hub send lock right before the write.
+- Reader->client inbox bounded at 1024, oldest dropped (HubLink::dropped).
+- Dead reader/writer thread or poisoned lock marks the link failed (Hub::link_failed); client sends/receives error.
+- blt-neuy corrected (test assumption, not code); follow-ups blt-tb27, blt-nf8k.
+- Checks: workspace tests 2x 231/0; triggered.rs 15/0 idle, 15/0 load; triggered_links.rs 15/0 idle, 15/0 load.

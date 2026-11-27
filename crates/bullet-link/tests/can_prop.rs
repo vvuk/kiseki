@@ -88,15 +88,40 @@ proptest! {
         } else if got.len() < ms.len() {
             // Any number of lost frames (including multiples of 16) is detected,
             // thanks to the message sequence byte.
-            // Some message is missing. A loss must have been reported unless
-            // the only drops were trailing frames (nothing after them to reveal it).
-            let last_kept = frames.iter().enumerate().rev()
-                .find(|(k, _)| !matches!(ops.get(*k), Some(Op::Drop))).map(|(k, _)| k);
-            let first_drop = (0..frames.len()).find(|k| matches!(ops.get(*k), Some(Op::Drop)));
-            if let (Some(lk), Some(fd)) = (last_kept, first_drop) && fd < lk {
+            // Some message is missing. A loss must have been reported if a
+            // frame was dropped between the first and the last frame the
+            // receiver saw. Not detectable by design: trailing drops
+            // (nothing after them reveals them), and leading drops: a fresh
+            // receiver takes its sequence reference from the first frame it
+            // sees, so it cannot know earlier messages existed (see
+            // docs/protocol.md, CAN framing, "Not detectable").
+            let kept = |k: &usize| !matches!(ops.get(*k), Some(Op::Drop));
+            let first_kept = (0..frames.len()).find(kept);
+            let last_kept = (0..frames.len()).rev().find(kept);
+            if let (Some(fk), Some(lk)) = (first_kept, last_kept)
+                && (fk..lk).any(|k| !kept(&k))
+            {
                 prop_assert!(lost_reported);
             }
         }
+    }
+
+    /// The receiving end restarted (a device reset while the host keeps its
+    /// sequence numbers): the fresh receiver takes the next message as its
+    /// reference and delivers it, without a loss report.
+    #[test]
+    fn fresh_receiver_mid_stream(ms in msgs(), skip in 0usize..30) {
+        let frames = frame_all(&ms);
+        let start = frames.iter().position(|(i, _)| *i >= skip.min(ms.len() - 1)).unwrap();
+        let mut ra = Reassembler::new();
+        let mut got = Vec::new();
+        for (_, f) in &frames[start..] {
+            let p = ra.push(f);
+            prop_assert!(!p.lost);
+            if let Some(n) = p.complete { got.push(ra.message()[..n].to_vec()); }
+        }
+        let first = frames[start].0;
+        prop_assert_eq!(&got[..], &ms[first..]);
     }
 
     /// Long runs of loss (multiples of 16 frames / whole messages) are detected.
@@ -134,4 +159,31 @@ proptest! {
         prop_assert!(got.len() + 1 >= ms.len());
         prop_assert_eq!(&got[..], &ms[ms.len() - got.len()..]);
     }
+}
+
+/// The sending end restarted (device reset; the host's receiver keeps its
+/// state): the next message after the restart is delivered; the jump in
+/// frame counter / message sequence may count as a loss event (stats only).
+#[test]
+fn receiver_survives_sender_restart() {
+    let mut ra = Reassembler::new();
+    let mut before = Fragmenter::new(0x123);
+    for i in 0..5u8 {
+        for f in before.frames(&[i; 20]).unwrap() {
+            ra.push(&f);
+        }
+    }
+    let mut after = Fragmenter::new(0x123);
+    let mut delivered = Vec::new();
+    for m in [&b"first after reset"[..], b"second"] {
+        for f in after.frames(m).unwrap() {
+            if let Some(n) = ra.push(&f).complete {
+                delivered.push(ra.message()[..n].to_vec());
+            }
+        }
+    }
+    assert_eq!(
+        delivered,
+        vec![b"first after reset".to_vec(), b"second".to_vec()]
+    );
 }

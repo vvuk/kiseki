@@ -37,7 +37,6 @@ use bullet_link::{BlockingLink, Link, LinkRx, LinkTx, SplitLink};
 use bullet_proto::*;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -137,13 +136,22 @@ impl RelayRecord {
 }
 
 /// Most messages waiting in one link's priority queue. Only prebuilt stop
-/// and alive messages go there (deduplicated), so this is never reached in
-/// normal operation; a full queue drops the new message (counted).
+/// and alive messages go there, at most one copy of each (so at most one
+/// alive per route). Stops are strictly ahead of alives: a stop goes in
+/// front of every queued alive, purges its own route's alive, and when the
+/// queue is full evicts the oldest alive. A stop is dropped only when the
+/// queue holds `PRIO_QUEUE` stops (counted); an alive is dropped when the
+/// queue is full (counted).
 pub const PRIO_QUEUE: usize = 8;
+
+/// Most datagrams a reader keeps for its client before dropping the oldest
+/// (counted in [`HubLink::dropped`]), like the client's own event queue.
+pub const INBOX: usize = crate::MAX_EVENTS;
 
 /// A prebuilt message waiting for a link's priority writer.
 struct Prio {
     msg: Arc<[u8]>,
+    stop: bool,
     posted: Instant,
     /// (relay log index, target position) to stamp when written.
     record: Option<(usize, usize)>,
@@ -156,13 +164,71 @@ pub struct LinkWriteStats {
     pub prio_written: u64,
     /// Priority messages whose write failed.
     pub prio_failed: u64,
-    /// Priority messages dropped because the queue was full.
-    pub prio_dropped: u64,
+    /// Alives dropped (queue full) or evicted by a stop.
+    pub alive_dropped: u64,
+    /// Stops dropped because the queue held only stops.
+    pub stop_dropped: u64,
     /// Longest time a priority message waited between queueing and the
     /// end of its write.
     pub prio_max_wait: Duration,
     /// Client (normal) messages written.
     pub normal_written: u64,
+}
+
+/// Lock, recovering the data of a poisoned lock (the guarded state of
+/// queues and counters stays usable when a holder panicked).
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Datagrams from a reader to its client: bounded, oldest dropped.
+#[derive(Default)]
+struct Inbox {
+    q: Mutex<InboxState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct InboxState {
+    items: VecDeque<(Vec<u8>, Instant)>,
+    /// Set when the link failed; reported after the queued items.
+    err: Option<String>,
+    dropped: u64,
+}
+
+impl Inbox {
+    fn push(&self, m: Vec<u8>, at: Instant) {
+        let mut q = lock(&self.q);
+        if q.items.len() >= INBOX {
+            q.items.pop_front();
+            q.dropped += 1;
+        }
+        q.items.push_back((m, at));
+        drop(q);
+        self.cv.notify_one();
+    }
+
+    fn fail(&self, e: String) {
+        let mut q = lock(&self.q);
+        q.err.get_or_insert(e);
+        drop(q);
+        self.cv.notify_all();
+    }
+
+    fn pop(&self, timeout: Duration) -> Result<Option<(Vec<u8>, Instant)>, String> {
+        let q = lock(&self.q);
+        let (mut q, _) = self
+            .cv
+            .wait_timeout_while(q, timeout, |q| q.items.is_empty() && q.err.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = q.items.pop_front() {
+            return Ok(Some(m));
+        }
+        match &q.err {
+            Some(e) => Err(e.clone()),
+            None => Ok(None),
+        }
+    }
 }
 
 /// One device link's write side.
@@ -171,14 +237,36 @@ struct Port {
     prio: Mutex<VecDeque<Prio>>,
     wake: Condvar,
     stats: Mutex<LinkWriteStats>,
+    inbox: Arc<Inbox>,
+    /// Why the link is unusable (link error, or a link thread died).
+    failed: Mutex<Option<String>>,
 }
 
 impl Port {
-    /// Queue a prebuilt message for this link; never blocks on I/O.
-    fn post(&self, msg: &Arc<[u8]>, record: Option<(usize, usize)>) {
-        let Ok(mut q) = self.prio.lock() else {
-            return;
-        };
+    /// Mark the link failed: sends error, the client sees the error after
+    /// the datagrams already received.
+    fn fail(&self, why: String) {
+        lock(&self.failed).get_or_insert_with(|| why.clone());
+        self.inbox.fail(why);
+    }
+
+    fn failed(&self) -> Option<String> {
+        lock(&self.failed).clone()
+    }
+
+    /// Queue a stop for this link; never blocks on I/O. `alive`: the
+    /// route's alive, purged from the queue (it is never sent after the
+    /// stop).
+    fn post_stop(
+        &self,
+        msg: &Arc<[u8]>,
+        alive: Option<&Arc<[u8]>>,
+        record: Option<(usize, usize)>,
+    ) {
+        let mut q = lock(&self.prio);
+        if let Some(a) = alive {
+            q.retain(|p| !Arc::ptr_eq(&p.msg, a));
+        }
         if let Some(p) = q.iter_mut().find(|p| Arc::ptr_eq(&p.msg, msg)) {
             // Already waiting: one write serves both.
             if p.record.is_none() {
@@ -186,17 +274,55 @@ impl Port {
             }
             return;
         }
+        let mut evicted = false;
+        if q.len() >= PRIO_QUEUE {
+            match q.iter().position(|p| !p.stop) {
+                Some(i) => {
+                    q.remove(i);
+                    evicted = true;
+                }
+                None => {
+                    drop(q);
+                    lock(&self.stats).stop_dropped += 1;
+                    return;
+                }
+            }
+        }
+        // Behind the stops already queued (FIFO among stops), ahead of
+        // every alive.
+        let at = q.iter().position(|p| !p.stop).unwrap_or(q.len());
+        q.insert(
+            at,
+            Prio {
+                msg: msg.clone(),
+                stop: true,
+                posted: Instant::now(),
+                record,
+            },
+        );
+        drop(q);
+        if evicted {
+            lock(&self.stats).alive_dropped += 1;
+        }
+        self.wake.notify_one();
+    }
+
+    /// Queue an alive (at most one copy per message, i.e. per route).
+    fn post_alive(&self, msg: &Arc<[u8]>) {
+        let mut q = lock(&self.prio);
+        if q.iter().any(|p| Arc::ptr_eq(&p.msg, msg)) {
+            return;
+        }
         if q.len() >= PRIO_QUEUE {
             drop(q);
-            if let Ok(mut s) = self.stats.lock() {
-                s.prio_dropped += 1;
-            }
+            lock(&self.stats).alive_dropped += 1;
             return;
         }
         q.push_back(Prio {
             msg: msg.clone(),
+            stop: false,
             posted: Instant::now(),
-            record,
+            record: None,
         });
         drop(q);
         self.wake.notify_one();
@@ -205,14 +331,15 @@ impl Port {
     /// Write everything queued, with the send lock (`f`) held.
     fn drain(&self, f: &mut TxFn, log: &Mutex<Vec<RelayRecord>>) {
         loop {
-            let Some(p) = self.prio.lock().ok().and_then(|mut q| q.pop_front()) else {
+            let Some(p) = lock(&self.prio).pop_front() else {
                 return;
             };
             // A lost or failed write is covered by the resend until the
             // target confirms, and by the device keepalive.
             let ok = f(&p.msg).is_ok();
             let done = Instant::now();
-            if let Ok(mut s) = self.stats.lock() {
+            {
+                let mut s = lock(&self.stats);
                 if ok {
                     s.prio_written += 1;
                 } else {
@@ -222,16 +349,49 @@ impl Port {
             }
             if ok
                 && let Some((i, t)) = p.record
-                && let Ok(mut l) = log.lock()
-                && let Some(w) = l.get_mut(i).and_then(|r| r.written.get_mut(t))
+                && let Some(w) = lock(log).get_mut(i).and_then(|r| r.written.get_mut(t))
             {
                 *w = Some(done);
+            }
+            if !ok {
+                // The link took nothing within its write timeout: do not
+                // spend another timeout per queued message. Stops come back
+                // with the 5 ms resend; alives with the next interval.
+                let n = {
+                    let mut q = lock(&self.prio);
+                    let n = q.len();
+                    q.clear();
+                    n
+                };
+                lock(&self.stats).prio_failed += n as u64;
+                return;
             }
         }
     }
 
     fn has_prio(&self) -> bool {
-        self.prio.lock().is_ok_and(|q| !q.is_empty())
+        !lock(&self.prio).is_empty()
+    }
+}
+
+/// Marks its link failed when a link thread ends other than by hub
+/// shutdown (error return, poisoned lock, panic).
+struct ThreadWatch {
+    port: Arc<Port>,
+    shared: Arc<Shared>,
+    what: &'static str,
+}
+
+impl Drop for ThreadWatch {
+    fn drop(&mut self) {
+        if !self.shared.stop.load(Ordering::Relaxed) {
+            let why = if std::thread::panicking() {
+                format!("{} thread panicked", self.what)
+            } else {
+                format!("{} thread ended", self.what)
+            };
+            self.port.fail(why);
+        }
     }
 }
 
@@ -249,10 +409,10 @@ impl Shared {
         self.ports.lock().ok().and_then(|t| t.get(i).cloned())
     }
 
-    /// Queue a prebuilt message for link `i` (its priority writer sends it).
-    fn post(&self, i: usize, msg: &Arc<[u8]>, record: Option<(usize, usize)>) {
+    /// Queue `route`'s stop for link `i` (its priority writer sends it).
+    fn post_stop(&self, i: usize, route: &Route, record: Option<(usize, usize)>) {
         if let Some(p) = self.port(i) {
-            p.post(msg, record);
+            p.post_stop(&route.stop_msg, Some(&route.alive_msg), record);
         }
     }
 
@@ -303,7 +463,7 @@ impl Shared {
         };
         for t in targets {
             let pos = route.targets.iter().position(|x| *x == t);
-            self.post(t, &route.stop_msg, record.zip(pos));
+            self.post_stop(t, route, record.zip(pos));
         }
     }
 
@@ -398,7 +558,9 @@ impl Shared {
                 let fired = route.state.lock().map_or(true, |s| s.fired.is_some());
                 if !fired {
                     for &t in &route.targets {
-                        self.post(t, &route.alive_msg, None);
+                        if let Some(p) = self.port(t) {
+                            p.post_alive(&route.alive_msg);
+                        }
                     }
                     if let Ok(mut s) = route.state.lock() {
                         s.alive_forwarded = s.alive_forwarded.saturating_add(1);
@@ -526,11 +688,14 @@ impl Hub {
         let mtu = link.mtu();
         let (mut tx, mut rx) = link.split();
         let txf: TxFn = Box::new(move |m: &[u8]| tx.send(m).map_err(|e| format!("{e:?}")));
+        let inbox = Arc::new(Inbox::default());
         let port = Arc::new(Port {
             tx: Mutex::new(txf),
             prio: Mutex::new(VecDeque::new()),
             wake: Condvar::new(),
             stats: Mutex::default(),
+            inbox: inbox.clone(),
+            failed: Mutex::new(None),
         });
         let idx = match self.shared.ports.lock() {
             Ok(mut t) => {
@@ -539,9 +704,14 @@ impl Hub {
             }
             Err(_) => 0,
         };
-        let (to_client, from_reader) = channel::<Result<(Vec<u8>, Instant), String>>();
         let shared = self.shared.clone();
+        let watch = ThreadWatch {
+            port: port.clone(),
+            shared: shared.clone(),
+            what: "reader",
+        };
         self.spawn(format!("bullet-rx{idx}"), move || {
+            let _watch = watch;
             let mut buf = vec![0u8; mtu];
             while !shared.stop.load(Ordering::Relaxed) {
                 shared.resend_due();
@@ -553,12 +723,12 @@ impl Hub {
                         let m = buf.get(..n).unwrap_or_default();
                         if shared.inspect(idx, m, at) {
                             // The client may be gone; the relay keeps going.
-                            let _ = to_client.send(Ok((m.to_vec(), at)));
+                            inbox.push(m.to_vec(), at);
                         }
                     }
                     Ok(None) => {}
                     Err(e) => {
-                        let _ = to_client.send(Err(format!("{e:?}")));
+                        _watch.port.fail(format!("{e:?}"));
                         return;
                     }
                 }
@@ -566,19 +736,28 @@ impl Hub {
         });
         let shared = self.shared.clone();
         let p = port.clone();
+        let watch = ThreadWatch {
+            port: port.clone(),
+            shared: shared.clone(),
+            what: "priority writer",
+        };
         self.spawn(format!("bullet-tx{idx}"), move || {
+            let _watch = watch;
             while !shared.stop.load(Ordering::Relaxed) {
                 {
-                    let Ok(q) = p.prio.lock() else { return };
-                    let Ok((q, _)) = p.wake.wait_timeout_while(q, WRITER_WAIT, |q| {
-                        q.is_empty() && !shared.stop.load(Ordering::Relaxed)
-                    }) else {
-                        return;
-                    };
+                    let q = lock(&p.prio);
+                    let (q, _) = p
+                        .wake
+                        .wait_timeout_while(q, WRITER_WAIT, |q| {
+                            q.is_empty() && !shared.stop.load(Ordering::Relaxed)
+                        })
+                        .unwrap_or_else(|e| e.into_inner());
                     if q.is_empty() {
                         continue;
                     }
                 }
+                // A poisoned send lock means a send panicked mid-write: the
+                // link's state is unknown; end (the watch fails the link).
                 let Ok(mut f) = p.tx.lock() else { return };
                 p.drain(&mut f, &shared.log);
             }
@@ -588,16 +767,41 @@ impl Hub {
             mtu,
             port,
             shared: self.shared.clone(),
-            rx: from_reader,
             last_at: None,
         }
     }
 
+    /// Queue a stop of `group` for each link in `targets` on its priority
+    /// path (no waiting on any link). Used on error paths to stop members
+    /// before any blocking request. Uses the installed route's prebuilt
+    /// stop (purging its alive) if there is one.
+    pub fn post_stop(&self, group: GroupRef, targets: &[usize]) -> Result<(), HostError> {
+        let route = self.shared.find_one(|r| r.group == group);
+        let (stop, alive) = match &route {
+            Some(r) => (r.stop_msg.clone(), Some(r.alive_msg.clone())),
+            None => {
+                let mut buf = [0u8; MIN_LINK_MESSAGE];
+                let n = encode(&mut buf, GroupStopTopic::TOPIC_KEY, 0, &group)
+                    .map_err(HostError::Encode)?;
+                (Arc::from(&buf[..n]), None)
+            }
+        };
+        for &t in targets {
+            if let Some(p) = self.shared.port(t) {
+                p.post_stop(&stop, alive.as_ref(), None);
+            }
+        }
+        Ok(())
+    }
+
+    /// Why link `idx` failed, if it did (link error or a link thread died).
+    pub fn link_failed(&self, idx: usize) -> Option<String> {
+        self.shared.port(idx).and_then(|p| p.failed())
+    }
+
     /// Write-side counters of link `idx`.
     pub fn link_stats(&self, idx: usize) -> Option<LinkWriteStats> {
-        self.shared
-            .port(idx)
-            .and_then(|p| p.stats.lock().ok().map(|s| *s))
+        self.shared.port(idx).map(|p| *lock(&p.stats))
     }
 
     /// Install a route (replacing one for the same source and group id).
@@ -677,7 +881,6 @@ pub struct HubLink {
     mtu: usize,
     port: Arc<Port>,
     shared: Arc<Shared>,
-    rx: Receiver<Result<(Vec<u8>, Instant), String>>,
     last_at: Option<Instant>,
 }
 
@@ -692,6 +895,40 @@ impl HubLink {
     pub fn index(&self) -> usize {
         self.idx
     }
+
+    /// Datagrams dropped (oldest first) because the client did not read
+    /// [`INBOX`] of them.
+    pub fn dropped(&self) -> u64 {
+        lock(&self.port.inbox.q).dropped
+    }
+
+    /// Take the send lock, write queued priority messages, then `msg`;
+    /// returns the instant right before `msg`'s own write.
+    fn send_inner(&mut self, msg: &[u8]) -> Result<Instant, String> {
+        if let Some(e) = self.port.failed() {
+            return Err(format!("link failed: {e}"));
+        }
+        let mut f = self.port.tx.lock().map_err(|_| {
+            self.port.fail("send panicked".into());
+            "link failed: send panicked".to_string()
+        })?;
+        // Queued stops/alives go first.
+        if self.port.has_prio() {
+            self.port.drain(&mut f, &self.shared.log);
+        }
+        let at = Instant::now();
+        f(msg)?;
+        lock(&self.port.stats).normal_written += 1;
+        Ok(at)
+    }
+
+    fn pop(&mut self, buf: &mut [u8], timeout: Duration) -> Result<Option<usize>, String> {
+        let Some((m, at)) = self.port.inbox.pop(timeout)? else {
+            return Ok(None);
+        };
+        self.last_at = Some(at);
+        copy_out(buf, &m)
+    }
 }
 
 impl Link for HubLink {
@@ -700,44 +937,16 @@ impl Link for HubLink {
         self.mtu
     }
     fn send(&mut self, msg: &[u8]) -> Result<(), String> {
-        let mut f = self
-            .port
-            .tx
-            .lock()
-            .map_err(|_| "link poisoned".to_string())?;
-        // Queued stops/alives go first: they never wait behind more than
-        // the write in progress when they were queued.
-        if self.port.has_prio() {
-            self.port.drain(&mut f, &self.shared.log);
-        }
-        let r = f(msg);
-        if r.is_ok()
-            && let Ok(mut s) = self.port.stats.lock()
-        {
-            s.normal_written += 1;
-        }
-        r
+        self.send_inner(msg).map(|_| ())
     }
     fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, String> {
-        let (m, at) = match self.rx.try_recv() {
-            Ok(m) => m?,
-            Err(TryRecvError::Empty) => return Ok(None),
-            Err(TryRecvError::Disconnected) => return Err("reader gone".into()),
-        };
-        self.last_at = Some(at);
-        copy_out(buf, &m)
+        self.pop(buf, Duration::ZERO)
     }
 }
 
 impl BlockingLink for HubLink {
     fn recv_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<Option<usize>, String> {
-        let (m, at) = match self.rx.recv_timeout(timeout) {
-            Ok(m) => m?,
-            Err(RecvTimeoutError::Timeout) => return Ok(None),
-            Err(RecvTimeoutError::Disconnected) => return Err("reader gone".into()),
-        };
-        self.last_at = Some(at);
-        copy_out(buf, &m)
+        self.pop(buf, timeout)
     }
 
     fn recv_timeout_at(
@@ -745,7 +954,13 @@ impl BlockingLink for HubLink {
         buf: &mut [u8],
         timeout: Duration,
     ) -> Result<Option<(usize, Instant)>, String> {
-        Ok(self.recv_timeout(buf, timeout)?.zip(self.last_at))
+        Ok(self.pop(buf, timeout)?.zip(self.last_at))
+    }
+
+    /// The instant is taken with the send lock held, after any queued
+    /// priority messages were written, right before this message's write.
+    fn send_at(&mut self, msg: &[u8]) -> Result<Instant, String> {
+        self.send_inner(msg)
     }
 }
 
@@ -774,6 +989,10 @@ mod tests {
             let t0 = Instant::now();
             while self.gate.load(Ordering::Relaxed) && t0.elapsed() < Duration::from_secs(3) {
                 std::thread::sleep(Duration::from_micros(100));
+            }
+            // Test marker: a 1 ns delay makes stop writes panic.
+            if self.delay == Duration::from_nanos(1) && is_stop(m) {
+                panic!("injected writer panic");
             }
             std::thread::sleep(self.delay);
             if let Ok(mut l) = self.log.lock() {
@@ -958,5 +1177,141 @@ mod tests {
         assert_eq!(st.len(), 4, "{st:?}");
         println!("{st:?}");
         assert!(Hub::new().rt_status().is_empty());
+    }
+
+    fn alive(dev: &mut MemLink, group: GroupRef) {
+        let mut buf = [0u8; 64];
+        let n = encode(&mut buf, TriggerAliveTopic::TOPIC_KEY, 0, &group).unwrap();
+        dev.send(&buf[..n]).unwrap();
+    }
+
+    /// Review scenario: a stalled link with 12 routes' alives waiting must
+    /// still get a stop next (the old queue dropped the new stop when full
+    /// and the stop reached the link only via a resend after 9 alives).
+    #[test]
+    fn a_stop_is_never_dropped_or_queued_behind_alives() {
+        let mut hub = Hub::new();
+        let (_l0, _d0, gate0, log0) = fake(&mut hub, Duration::ZERO);
+        let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
+        let groups: Vec<GroupRef> = (1..=12).map(|g| GroupRef { group: g, seq: 1 }).collect();
+        for &g in &groups {
+            hub.install(Route::new(1, g, vec![0]).unwrap());
+        }
+        gate0.store(true, Ordering::Relaxed);
+        for &g in &groups {
+            alive(&mut d1, g);
+        }
+        // All 12 alives seen by the relay (one is in flight, blocked).
+        let t0 = Instant::now();
+        while hub.alive_forwarded() < 12 {
+            assert!(t0.elapsed() < Duration::from_secs(1));
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        trigger(&mut d1, groups[4]);
+        std::thread::sleep(Duration::from_millis(5));
+        let st = hub.link_stats(0).unwrap();
+        assert_eq!(st.stop_dropped, 0, "{st:?}");
+        gate0.store(false, Ordering::Relaxed);
+        assert!(first_stop(&log0, Duration::from_secs(1)).is_some());
+        let l = log0.lock().unwrap();
+        let k = l.iter().position(|(_, m)| is_stop(m)).unwrap();
+        // Only the alive that was already being written is ahead of it.
+        assert_eq!(k, 1, "stop written after {k} messages");
+        // The fired route's alive was purged; never written after the stop.
+        let a5 = {
+            let mut b = [0u8; 64];
+            let n = encode(&mut b, GroupAliveTopic::TOPIC_KEY, 0, &groups[4]).unwrap();
+            b[..n].to_vec()
+        };
+        assert!(!l[k..].iter().any(|(_, m)| *m == a5));
+        drop(l);
+        let st = hub.link_stats(0).unwrap();
+        assert!(st.alive_dropped >= 3, "{st:?}");
+    }
+
+    #[test]
+    fn a_full_queue_of_stops_drops_only_further_stops() {
+        let mut hub = Hub::new();
+        let (_l0, _d0, gate0, _log0) = fake(&mut hub, Duration::ZERO);
+        let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
+        gate0.store(true, Ordering::Relaxed);
+        for g in 1..=(PRIO_QUEUE as u8 + 3) {
+            let g = GroupRef { group: g, seq: 1 };
+            hub.install(Route::new(1, g, vec![0]).unwrap());
+            trigger(&mut d1, g);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        // One in flight + PRIO_QUEUE queued; the rest dropped (and resent).
+        let st = hub.link_stats(0).unwrap();
+        assert!(st.stop_dropped >= 2, "{st:?}");
+        gate0.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_dead_writer_fails_the_link() {
+        let mut hub = Hub::new();
+        let (mut l0, _d0, _, _) = fake(&mut hub, Duration::from_nanos(1));
+        let (_l1, mut d1, _, _) = fake(&mut hub, Duration::ZERO);
+        let g = GroupRef { group: 7, seq: 1 };
+        hub.install(Route::new(1, g, vec![0]).unwrap());
+        trigger(&mut d1, g);
+        let t0 = Instant::now();
+        while hub.link_failed(0).is_none() {
+            assert!(
+                t0.elapsed() < Duration::from_secs(1),
+                "failure not observed"
+            );
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        println!("{:?}", hub.link_failed(0));
+        let mut buf = [0u8; 64];
+        assert!(
+            l0.recv_timeout(&mut buf, Duration::from_millis(10))
+                .is_err()
+        );
+        assert!(l0.send(&[1, 2, 3]).is_err());
+        assert!(hub.link_failed(1).is_none());
+    }
+
+    #[test]
+    fn the_client_inbox_is_bounded() {
+        let mut hub = Hub::new();
+        let (mut l0, mut d0, _, _) = fake(&mut hub, Duration::ZERO);
+        for i in 0..INBOX + 10 {
+            d0.send(&(i as u32).to_le_bytes()).unwrap();
+        }
+        let t0 = Instant::now();
+        while l0.dropped() < 10 {
+            assert!(t0.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut buf = [0u8; 64];
+        let n = l0.recv_timeout(&mut buf, Duration::ZERO).unwrap().unwrap();
+        // Oldest dropped: the first one left is number 10.
+        assert_eq!(&buf[..n], &10u32.to_le_bytes());
+    }
+
+    #[test]
+    fn a_can_message_cut_off_mid_way_does_not_hold_the_reader() {
+        use bullet_link::can::{CanFrameIo, Fragmenter};
+        use bullet_link::canlink::CanLink;
+        let (h, mut d) = bullet_link::mem::can_pair();
+        let mut hub = Hub::new();
+        let _l = hub.attach(CanLink::new(h, 0x100, 0x101));
+        let first = Fragmenter::new(0x101)
+            .frames(&[1u8; 20])
+            .unwrap()
+            .next()
+            .unwrap();
+        d.try_send_frame(&first).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let t0 = Instant::now();
+        drop(hub);
+        assert!(
+            t0.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            t0.elapsed()
+        );
     }
 }

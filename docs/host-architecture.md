@@ -33,10 +33,14 @@ Everything below is the agreed direction for the host daemon, except
   prebuilt stop/alive messages).
 - Client threads (planner side: streamer, requests, clock sync) write
   directly on the caller's thread under the link's send lock, first writing
-  any queued priority messages. A stop therefore waits behind at most one
-  in-flight message on its own link and never behind another link; a
-  stalled link blocks only its own writers, each write bounded by the
-  link's write timeout. Details and the worst-case numbers:
+  any queued priority messages. A stop therefore waits behind at most the
+  one write in progress on its own link (bounded by the link's write
+  timeout) and earlier stops, never behind another link or an alive; a
+  stalled link blocks only its own writers.
+- Reader-to-client inbox bounded (1024, oldest dropped, counted). A link
+  error or a dead link thread marks the link failed; its client then sees
+  errors (how the supervisor reacts to a failed link: OPEN with the fault
+  policy). Details and the worst-case numbers:
   [triggered-stops.md](triggered-stops.md), "Relay over real links".
 - Optional `SCHED_FIFO` for the hub threads (`HubConfig::rt_priority`, off
   by default, degrades to normal scheduling without the privilege).

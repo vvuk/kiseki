@@ -264,11 +264,9 @@ where
             CodecError::BufferTooSmall => HostError::TooLarge { limit },
             e => HostError::Encode(e),
         })?;
-        let at = Instant::now();
         self.link
-            .send(&buf[..n])
-            .map_err(|e| HostError::Link(format!("{e:?}")))?;
-        Ok(at)
+            .send_at(&buf[..n])
+            .map_err(|e| HostError::Link(format!("{e:?}")))
     }
 
     /// Publish a host -> device topic message.
@@ -398,8 +396,9 @@ where
     }
 
     /// Typed blocking request, timed for clock sampling: returns the
-    /// response, the instant just before the request was handed to the link
-    /// (after encoding) and the instant the response was read
+    /// response, the instant right before the request's own write
+    /// ([`BlockingLink::send_at`]: for a hub link inside the send lock, after
+    /// any queued priority messages) and the instant the response was read
     /// ([`BlockingLink::recv_timeout_at`]).
     pub fn request_timed<E: Endpoint>(
         &mut self,

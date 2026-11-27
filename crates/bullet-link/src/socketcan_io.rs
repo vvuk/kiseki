@@ -22,7 +22,8 @@ pub enum SocketCanError {
     BadId(u32),
 }
 
-/// A SocketCAN socket bound to one interface. Splitting
+/// A SocketCAN socket bound to one interface, in non-blocking mode.
+/// Splitting
 /// ([`SplitCanIo`]) shares the socket between the halves: reads and writes
 /// on one socket from two threads are independent.
 #[derive(Debug, Clone)]
@@ -33,8 +34,12 @@ pub struct SocketCanIo {
 impl SocketCanIo {
     /// Open `ifname` (e.g. "vcan0").
     pub fn open(ifname: &str) -> Result<Self, SocketCanError> {
+        let sock = CanSocket::open(ifname)?;
+        // Every read and write is non-blocking: `try_*` never waits, and a
+        // timed receive waits only in `poll` (see `recv_frame_timeout`).
+        sock.set_nonblocking(true)?;
         Ok(Self {
-            sock: Arc::new(CanSocket::open(ifname)?),
+            sock: Arc::new(sock),
         })
     }
 }

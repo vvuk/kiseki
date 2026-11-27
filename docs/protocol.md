@@ -290,7 +290,15 @@ bit 7 START   bit 6 END   bits 5-4 reserved (0)   bits 3-0 frame counter (+1 mod
   `mseq` gap on START (whole messages lost); length mismatch at END.
   Duplicates (same counter, same START mseq or identical continuation) are
   dropped. Undetectable: simultaneous loss of a multiple of 256 messages and
-  of 16 frames; protocol sequence numbers cover that.
+  of 16 frames; protocol sequence numbers cover that. Also undetectable by
+  design: loss before the first frame a receiver sees (a fresh receiver
+  takes its counter and `mseq` reference from that frame) and loss after
+  the last one. So when a device resets mid-session, its fresh receiver
+  takes the host's next message as reference and delivers it; the host's
+  receiver sees the device's counters restart, may count one loss event
+  (statistics only) and delivers the next message. Session start
+  (`Client::identify`) drains stale input and checks identity; a device
+  reset is otherwise noticed by the host's supervision, not by the framing.
 - Max message 255 bytes (`MAX_MESSAGE`); this is the CAN link MTU.
 - Default ids in CLI/sim: host sends on 0x100, device on 0x101.
 - USB-CAN bridge boards forward at the CAN frame level; the host does framing

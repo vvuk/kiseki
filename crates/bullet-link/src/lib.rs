@@ -73,6 +73,17 @@ pub trait BlockingLink: Link {
             .recv_timeout(buf, timeout)?
             .map(|n| (n, std::time::Instant::now())))
     }
+
+    /// [`Link::send`], returning the instant right before the datagram was
+    /// handed to the transport. The default takes it before calling `send`;
+    /// a link that may first wait for a lock or write other messages (the
+    /// host relay hub) takes it right before this message's own write.
+    /// Clock samples use this.
+    fn send_at(&mut self, msg: &[u8]) -> Result<std::time::Instant, Self::Error> {
+        let t = std::time::Instant::now();
+        self.send(msg)?;
+        Ok(t)
+    }
 }
 
 /// Sending half of a split link.

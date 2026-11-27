@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc a485a47d19c724266081227993c4d4bdf97af9fc34a2b721acde4179a8fb98b8 # shrinks to ms = [[0, 0, 0, 0, 0, 0, 0, 0]], ops = [Drop, Pass]
+cc 107c138d0378884e60cd062307d486e931d528e9a0583c0e93d770d667be6349 # shrinks to ms = [[], []], ops = [Drop, Pass]
