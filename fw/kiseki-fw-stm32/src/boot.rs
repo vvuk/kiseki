@@ -21,7 +21,9 @@ use kiseki_fw_support::boot::katapult_request_words;
 #[used]
 static KATAPULT_REQUEST_SLOT: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
-/// The host asked for the bootloader (1200-baud touch). In a Katapult build:
+/// The host asked for the bootloader (1200-baud touch, or
+/// `kiseki/bootloader/enter` after its reply had time to leave, from
+/// `status.rs`). In a Katapult build:
 /// outputs to their safe state, then request the bootloader and reset; does
 /// not return. Otherwise: ignored (logged), the device keeps running.
 pub fn reboot_to_bootloader() {

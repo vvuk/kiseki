@@ -18,7 +18,9 @@ fw/
     src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core Device
     src/hal.rs           fw-core traits: TIM2 clock, step/dir/enable, output pins, driver info
     src/driver_bus.rs    TMC2209 single-wire UART (USART4 on the SKR), outside the device lock
-    src/boot.rs          reboot into Katapult (1200-baud touch)
+    src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
+    src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
+    src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
   kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule (no_std), board -> resource
                          tables (feature `build`, used by build.rs)
 ```
@@ -55,7 +57,9 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   digits (what a printer config's `link "usb" serial="..."` will match).
 * `kiseki-fw-core::Device` handles every message: Identify (schema hash,
   protocol version, board hash, link `Usb`, capabilities), clock, halt,
-  clear-fault, and typed errors for everything else.
+  clear-fault, `kiseki/system/info` (bootloader kind, reset cause,
+  watchdog), `kiseki/bootloader/enter`, and typed errors for everything
+  else.
 * Device clock: TIM2, 32-bit, free-running at 8 MHz (64 MHz / 8), 125 ns per
   tick. It wraps every 2^32 / 8 MHz = 536.9 s; the wire carries the raw `u32`
   and the host extends it, which only needs readings < 268 s apart.
@@ -80,7 +84,7 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   `kiseki/motor/enable` energises one (fw-core calls
   `StepOutput::set_enabled`). Halt and `StopMotion` faults keep the drivers
   enabled; a stream start on a released motor is refused (`MotorDisabled`).
-  Panic and the Katapult reboot release all, as before.
+  Panic and the reboot into Katapult release all.
 * Driver register bus (`kiseki/driver/reg`, `driver_bus.rs`): built when the
   board file has TMC2209s on a `uart-bus` (`cfg(driver_bus)`). SKR: USART4,
   TX PC10 / RX PC11, full duplex at 115200 baud; the MCU reads back its own
@@ -97,19 +101,22 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   Register writes are refused while the motor is enabled or moving.
 * **Hazard:** enabled drivers stay energised until `motor disable`; closing
   the host or a new USB session does not release them (bean blt-pqc3).
-* Pins (`kiseki/pin/toggle`): the board's `led`s (SKR: pin 0 = STATUS, PD8),
-  then spare header pins named at build time with
-  `KISEKI_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used on-board; not
-  covered by the board hash). Heaters, fans and `output`s (PS-ON) are never
-  exposed. 8 schedule slots. A toggle fires at the first motion tick at or
+* Pins (`kiseki/pin/toggle`): only spare header pins named at build time
+  with `KISEKI_SPARE_PINS=IO.1,EXP1.3` (header signal pins not used
+  on-board; not covered by the board hash), in that order from index 0. **A
+  default image has no pins** (`pins: 0`; every toggle is `NoSuchPin`). The
+  status LED (and any other `led`), heaters, fans and `output`s (PS-ON) are
+  never exposed. 8 schedule slots. A toggle fires at the first motion tick at or
   after its tick, so 0..50 us late (compare-channel timing: bean blt-ek1u).
 * Power outputs: every `heater` and `fan` (SKR: HB PC9, HE0 PC8, FAN0 PC6,
   FAN1 PC7, FAN2 PB15) is driven to its inactive level as the first thing
   after `embassy_stm32::init` and held there; never exposed. `output`s (SKR:
-  PS-ON PC13) are configured as inputs without pull (hi-Z) because their
-  active level is unverified and depends on the attached module. Between
-  reset and that line every pin is in its reset state (hi-Z); what the board
-  does then is hardware test #20.
+  PS-ON PC13, a generic output intended to drive an external PSU; its
+  polarity comes from the printer config, not the board) are configured as
+  inputs without pull (hi-Z): undriven until a config assigns them
+  (config-named outputs are later work). Between reset and that line every
+  pin is in its reset state (hi-Z, floating); what the board does then is
+  hardware test #20. This window recurs after every watchdog reset.
 * Inputs (`Pins::read_input`, trigger conditions): board `input`s in order
   (SKR: 0 X-STOP PC0, 1 Y-STOP PC1, 2 Z-STOP PC2, 3 E0-STOP PC15,
   4 PWR-DET PC12, 5 SD-DET PC3), MCU pull off, read as the electrical level
@@ -117,10 +124,28 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   triggers in `Device::poll` right after the motion samples, i.e. in the
   SysTick interrupt every motion tick.
 * Panic: `src/panic.rs` (replaces panic-probe) masks interrupts, forces
-  enables/STEP/heaters/fans inactive with direct GPIO writes, logs the panic
-  over defmt and executes `udf` (probe-rs reports it). No reset, no
-  watchdog. `--features panic-test` builds an image that panics 0.1 s after
-  a driver is enabled (hardware test #22 only).
+  enables/STEP/heaters/fans inactive with direct GPIO writes, lights the
+  status LED, logs the panic over defmt and executes `udf` (probe-rs
+  reports it); the HardFault handler spins and the watchdog resets the chip
+  about 0.5 s later. `--features panic-test` builds an image that panics
+  0.1 s after a driver is enabled (hardware test #22 only).
+* Independent watchdog (IWDG, `src/status.rs`), on by default
+  (`KISEKI_WATCHDOG=off` to build without it): timeout 500 ms, fed every
+  50 ms by the supervisor task (thread mode) **only if the SysTick motion
+  interrupt ran since the previous feed**. So an executor hang (a spinning
+  task, a stuck critical section), a dead motion interrupt, a dead Embassy
+  time driver, a panic or any HardFault all end in a reset; long
+  operations (driver UART, USB enumeration) are `await`s and do not
+  block the feed. The IWDG is frozen while a debug probe halts the core
+  (DBGMCU), so breakpoints do not reset the chip. The reboot into Katapult
+  is a system reset, which is expected to stop the IWDG (Katapult never
+  feeds it; facts and certainty: `docs/katapult-interface.md`); a
+  `katapult` build prints a warning until hardware test #45 confirms it.
+  `--features watchdog-test` builds an image whose executor hangs 10 s
+  after boot (hardware test #44 only).
+* Reset cause: RCC_CSR flags read and cleared at boot, logged
+  (`reset cause ...`) and reported by `kiseki/system/info`;
+  `kiseki-cli identify` prints them and warns after a watchdog reset.
 * There is no enable-to-first-step delay in the firmware: the host waits
   its settle time (`kiseki_host::tmc2209::ENABLE_SETTLE`) after the enable
   before the first step (hardware test 26).
@@ -128,8 +153,19 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   host (`kiseki-cli driver setup <motor> --current A`) before a motor moves
   properly: VREF is unconnected on the SKR, so the power-up default current
   is undefined.
-* The status LED blinks at 1 Hz (liveness) until the host toggles pin 0;
-  from then on the host owns it. Every 10 s the log reports the longest
+* Status LED (firmware-owned, never a host pin), patterns in 1 s frames:
+
+  | pattern | meaning |
+  |---|---|
+  | slow blink, 500 ms on / 500 ms off | running, no host |
+  | heartbeat: two 100 ms flashes, then 700 ms off | host connected (port open and the host spoke within the host-loss timeout) |
+  | fast blink, 100 ms on / 100 ms off | fault latched (`clear-fault`); wins over the others |
+  | steady on | panic; the watchdog resets ~0.5 s later |
+  | frozen (on or off, not changing) | hang; the watchdog resets ~0.5 s later |
+  | off | rebooting into the bootloader |
+
+  On a board without `led`, `KISEKI_STATUS_PIN` names the pin.
+  Every 10 s the log reports the longest
   motion tick (`motion tick max cost N device ticks (period 400)`). defmt
   logs over RTT; `panic-probe`. The Embassy time driver uses TIM3 at 1 MHz
   (embassy-time `tick-hz-1_000_000`), independent of the device tick.
@@ -154,8 +190,9 @@ read by `build.rs`:
 | `KISEKI_LINK` | first `link` in the board file | link to build; only `usb` links are implemented (others fail the build) |
 | `KISEKI_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
 | `KISEKI_FLASH_KIB` | board file | total flash in KiB |
-| `KISEKI_STATUS_PIN` | board's `led` | blink pin, only used when the board has no `led`; must not be a pin used on-board (checked like spare pins) |
-| `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins after the `led`s |
+| `KISEKI_STATUS_PIN` | board's first `led` | status LED pin, only used when the board has no `led`; must not be a pin used on-board (checked like spare pins) |
+| `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins 0, 1, ... (the only host pins) |
+| `KISEKI_WATCHDOG` | `on` | `off` builds without the independent watchdog |
 
 For an RC part: `KISEKI_FLASH_KIB=256 cargo build --release`.
 
@@ -179,6 +216,8 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
+Watchdog, LED patterns, bootloader endpoint (2026-11-27): text 64764,
+data 6200, bss 10592 (about 69 KiB flash, 16.4 KiB static RAM).
 As of the host-loss watchdog (protocol 9, 2026-11-27): text 64960, data
 6192, bss 10560 bytes (`arm-none-eabi-size`), so about 69 KiB flash (text +
 data) and 16.4 KiB static RAM; the rest of the 144 KiB is stack.
@@ -219,7 +258,8 @@ does not rely on the bootloader for that.
 
 What you should see:
 
-* The red **Status** LED (D16, PD8) blinks at 1 Hz: 0.5 s on, 0.5 s off.
+* The red **Status** LED (D16, PD8) slow-blinks: 0.5 s on, 0.5 s off
+  (heartbeat once a host is connected).
 * defmt output in the terminal, like (serial and timestamps differ):
 
   ```
@@ -252,7 +292,7 @@ bootloader writes it. Copy `firmware.bin` to the root of a FAT32 micro-SD
 card, put the card in the board with the power off, and power on. The
 bootloader flashes the file and renames it to `FIRMWARE.CUR`
 (UNVERIFIED: the rename is the vendor's documented behaviour, not tested here).
-Then the status LED blinks at 1 Hz. Without a probe there is no log output;
+Then the status LED slow-blinks. Without a probe there is no log output;
 use the USB check below.
 
 To go back to stock firmware, flash the vendor's `firmware.bin` the same way.
@@ -285,17 +325,31 @@ python3 flashtool.py -d /dev/serial/by-id/usb-Klipper_<...>-if00 -f fw/kiseki.bi
 ```
 
 **Kiseki -> Kiseki (update) or Kiseki -> Klipper.** Flashtool does not
-recognise Kiseki's USB id, so do the 1200-baud touch by hand: open the port,
-set 1200 baud, close it (DTR drops on close because `hupcl` is on by default):
+recognise Kiseki's USB id, so Kiseki reboots itself into Katapult on
+request (from the repository root):
 
 ```sh
 DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00)
-stty -F "$DEV" 1200            # Kiseki turns all outputs off and resets into Katapult
+cargo run -p kiseki-cli -- --serial "$DEV" bootloader
+# device accepted: resetting into Katapult in 100 ms; it leaves the link now
+# (then prints the flashtool command below)
 sleep 2
 ls /dev/serial/by-id/          # Katapult's entry (USB id 1d50:6177; name not confirmed)
 python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki.bin
 # or, back to Klipper:
 python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f ~/klipper/out/klipper.bin
+```
+
+`bootloader` is refused while a motor stream runs (`halt` first) and on an
+image whose bootloader kind cannot be entered by software (`sd-card`,
+`none`): the device keeps running.
+
+Fallback without `kiseki-cli` (or with an image older than the endpoint):
+the 1200-baud touch by hand: open the port, set 1200 baud, close it (DTR
+drops on close because `hupcl` is on by default):
+
+```sh
+stty -F "$DEV" 1200            # Kiseki turns all outputs off and resets into Katapult
 ```
 
 `lsusb | grep 1d50:6177` confirms Katapult is running. If `stty` returns but
@@ -316,7 +370,11 @@ Rules (decided 2026-11-26, PROPOSED):
   STEP idle, every exposed output pin and the status LED inactive.
 * Other bootloader kinds (`sd-card`, `none`, ...): the touch is ignored
   (logged), no reset: a plain reset cannot reach those bootloaders.
-* Not yet: a protocol endpoint and the CAN reboot frame (blt-0fv4).
+* Protocol endpoint `kiseki/bootloader/enter` (`kiseki-cli bootloader`):
+  same reset path; refused for other bootloader kinds (`NotSupported`) and
+  while any motor stream runs or is queued (`MotorsMoving`); accepted: halt,
+  every driver released, reply, reset 100 ms later (`docs/protocol.md`).
+* Not yet: the CAN reboot frame (blt-0fv4).
 
 ## Talk to the board over USB
 
@@ -355,14 +413,22 @@ charge-only one). The board can be powered from USB alone for this.
            max_segment_order: 3,
            motors: 4,
            queue_depth: 32,
-           pins: 1,
+           pins: 0,
            pin_schedule_depth: 8,
            sensors: 0,
            max_message: 512,
        },
    }
    schema hash ..., board hash 4ff523eacb76c37f, link Usb, max message 512 (client uses 512)
+   SystemInfo {
+       bootloader: SdCard,            # Katapult in a katapult build
+       reset_cause: ResetCause { power: true, pin: true, software: false, independent_watchdog: false, ... },
+       watchdog: true,
+   }
    ```
+
+   (`SystemInfo` is printed multi-line; abbreviated here.) After a watchdog
+   reset `independent_watchdog: true` and a WARNING line follow.
 
    `board hash` must equal the one `kiseki-cli board check` prints for the
    board file the image was built from.
@@ -387,8 +453,9 @@ charge-only one). The board can be powered from USB alone for this.
    cargo run -p kiseki-cli -- --serial /dev/ttyACM0 call kiseki/pin/toggle '{"pin":0,"tick":0}'
    ```
 
-   Expected: `{"tick":<number>}` and `{"Err":"InPast"}` (tick 0 is in the
-   past; pin 0 is the status LED). Scheduled-toggle and step tests:
+   Expected: `{"tick":<number>}` and `{"Err":"NoSuchPin"}` on a default
+   image (no host pins), `{"Err":"InPast"}` on one built with
+   `KISEKI_SPARE_PINS=IO.1` (tick 0 is in the past). Scheduled-toggle and step tests:
    `docs/hardware-test-queue.md`.
 
 Without hardware, the same host path (serial port, stream framing) runs
@@ -409,7 +476,7 @@ cargo run -p kiseki-cli -- --serial /dev/pts/7 identify # in another terminal
   HSI48 is not selected).
 * **`dmesg` shows "device descriptor read error"**: USB clock or pins wrong,
   or a marginal cable/hub; try a direct port.
-* **LED does not blink at 1 Hz after an SD-card flash**: the image was linked
+* **LED does not slow-blink after an SD-card flash**: the image was linked
   for another offset (`KISEKI_BOOTLOADER`), or the board's chip has a
   different flash size (see above).
 * **`Permission denied` on `/dev/ttyACM0`**: add yourself to the `dialout`

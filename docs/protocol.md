@@ -114,6 +114,8 @@ Source of truth is the code; this doc explains it and records why.
 | `kiseki/driver/info` | `u8` (motor) | `Result<DriverInfo { kind: DriverKind, address }, DriverError>` |
 | `kiseki/driver/reg` | `DriverReg { motor, reg, write: Option<u32> }` | `Result<u32, DriverError>` (value read, or value written) |
 | `kiseki/driver/configured` | `DriverConfigured { motor, configured }` | `Result<(), DriverError>` |
+| `kiseki/bootloader/enter` (key 0x1e) | `()` | `Result<BootloaderAck { kind: BootloaderKind, reboot_after_ms }, BootloaderError>` |
+| `kiseki/system/info` (key 0x1f) | `()` | `SystemInfo { bootloader: BootloaderKind, reset_cause: ResetCause, watchdog }` |
 
 Topics, device -> host: `kiseki/fault` (`Fault`), `kiseki/motion/credit`
 (`Credit`), `kiseki/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
@@ -140,6 +142,29 @@ the simulator 8 (`SIM_MAX_STEPS_PER_TICK`, enforced the same way). The
 host planner stays 0.05 below it and refuses a move that would need more;
 bring-up refuses an axis whose `max-velocity` needs more
 (`MachineError::StepRate`).
+
+`kiseki/system/info`: `BootloaderKind` = `None`, `SdCard`, `Katapult`,
+`Other`, `Simulated` (the image's device-instance bootloader);
+`ResetCause` = flags `power`, `pin`, `software`, `independent_watchdog`,
+`window_watchdog`, `low_power`, `option_byte` (STM32: RCC_CSR, read and
+cleared at boot; an internal reset also sets `pin`; all false on the
+simulator); `watchdog` = the IWDG runs. `independent_watchdog: true` means
+the firmware hung or faulted and was reset (`kiseki-cli identify` warns).
+
+`kiseki/bootloader/enter` (PROPOSED, ksk-79bs): refused with
+`NotSupported` when the bootloader kind cannot be entered from the
+application (`BootloaderKind::software_entry`: `Katapult`, `Simulated`),
+and with `MotorsMoving` while any motor stream runs or is queued (halt
+first). Accepted: the device halts (pin schedule, groups), releases every
+driver, replies, and from then on ignores every message; board code resets
+into the bootloader `reboot_after_ms` (100 ms,
+`kiseki_fw_core::BOOTLOADER_REBOOT_DELAY_MS`) later. The STM32 firmware
+uses the same reset path as the 1200-baud touch (all outputs off, Katapult
+RAM request, system reset); the simulator ends its loop and drops the link.
+`kiseki-cli bootloader` sends it and prints the flashtool command.
+
+Keys 0x1e/0x1f were chosen away from the next free key 0x15 on purpose
+(parallel work adds endpoints); keys need not be contiguous.
 
 `kiseki/input/levels` (protocol 10) -> `InputLevels { count, levels }`:
 bit `i` = input `i` reads high now. For checking endstop polarity

@@ -99,6 +99,8 @@ pub fn install(device: KisekiDevice, mut syst: SYST) {
 
 /// One motion tick.
 fn tick() {
+    // Liveness of this interrupt for the watchdog feed (`status.rs`).
+    crate::status::note_motion_tick();
     with_device(|d| {
         let start = d.hal().clock.now();
         let mut out = ChannelOutbox::new(&TX);

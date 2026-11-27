@@ -7,9 +7,10 @@
 //! * Clock: TIM2 free-running at [`TICK_HZ`].
 //! * Steppers: the board's `stepper`s ([`MotorPins`]), step bursts with
 //!   busy-waits on TIM2 (timing in `kiseki_fw_support::step`).
-//! * Pins: the exposed output pins ([`OutPin`]: `led`s and build-chosen spare
-//!   pins; never heaters, fans or `output`s), toggled by fw-core's pin
-//!   schedule from the motion interrupt.
+//! * Pins: the exposed output pins ([`OutPin`]: build-chosen spare pins
+//!   only; never `led`s, heaters, fans or `output`s), toggled by fw-core's
+//!   pin schedule from the motion interrupt. The status LED is the
+//!   firmware's (`status.rs` patterns).
 //! * Driver enables: fw-core's `StepOutput::set_enabled` (protocol
 //!   `kiseki/motor/enable`); every driver starts released.
 //! * Driver register bus: `StepOutput::driver` reports the board file's
@@ -128,8 +129,20 @@ impl InPin {
 /// happened inside it). Writes only the output data; every listed pin is
 /// already a push-pull output by the time anything can panic after init.
 pub fn force_safe_levels() {
-    use embassy_stm32::pac;
     for &(port, n, high) in board::SAFE_LEVELS.iter() {
+        write_level(port, n, high);
+    }
+}
+
+/// Light the status LED with a direct BSRR write (panic handler).
+pub fn force_status_led_on() {
+    let (port, n, high) = board::STATUS_LED_ON;
+    write_level(port, n, high);
+}
+
+fn write_level(port: u8, n: u8, high: bool) {
+    use embassy_stm32::pac;
+    {
         let gpio = match port {
             0 => pac::GPIOA,
             1 => pac::GPIOB,
@@ -137,7 +150,7 @@ pub fn force_safe_levels() {
             3 => pac::GPIOD,
             4 => pac::GPIOE,
             5 => pac::GPIOF,
-            _ => continue,
+            _ => return,
         };
         let n = usize::from(n);
         gpio.bsrr().write(|w| {
@@ -189,10 +202,8 @@ pub struct BoardHal {
     /// First step burst above `MAX_STEPS_PER_TICK` since the last check:
     /// (motor, steps). Turned into a fault by the motion interrupt.
     overrun: Option<(u8, i32)>,
-    /// The host scheduled a toggle of the status LED: stop blinking it.
-    led_claimed: bool,
-    /// Status LED that is not an exposed pin (board without `led`).
-    status: Option<OutPin>,
+    /// Status LED (firmware-owned, `status.rs`).
+    status: OutPin,
     /// Digital inputs (`Pins::read_input`).
     inputs: [InPin; board::INPUT_COUNT],
     /// Heaters and fans, held inactive; owned here so nothing else can
@@ -211,7 +222,7 @@ impl BoardHal {
         clock: TickTimer,
         motors: [MotorPins; board::MOTOR_COUNT],
         pins: [OutPin; board::PIN_COUNT],
-        status: Option<OutPin>,
+        status: OutPin,
         inputs: [InPin; board::INPUT_COUNT],
         held: [OutPin; board::HELD_NAMES.len()],
         hiz: [InPin; board::HIZ_NAMES.len()],
@@ -221,7 +232,6 @@ impl BoardHal {
             motors,
             pins,
             overrun: None,
-            led_claimed: false,
             status,
             tick_cost_max: 0,
             inputs,
@@ -237,7 +247,8 @@ impl BoardHal {
     }
 
     /// Safe state before a reset: every driver released, STEP idle, every
-    /// exposed output pin inactive.
+    /// exposed output pin and the status LED inactive, heaters and fans
+    /// inactive.
     pub fn all_off(&mut self) {
         for m in &mut self.motors {
             m.enable.set(false);
@@ -247,9 +258,7 @@ impl BoardHal {
         for p in &mut self.pins {
             p.set(false);
         }
-        if let Some(s) = self.status.as_mut() {
-            s.set(false);
-        }
+        self.status.set(false);
         for h in &mut self.held {
             h.set(false);
         }
@@ -270,16 +279,9 @@ impl BoardHal {
         self.overrun.take()
     }
 
-    /// Liveness blink: toggle the status LED unless the host owns it.
-    pub fn blink_status(&mut self) {
-        if let Some(s) = self.status.as_mut() {
-            s.toggle();
-        } else if let Some(i) = board::STATUS_LED_INDEX
-            && !self.led_claimed
-            && let Some(p) = self.pins.get_mut(i)
-        {
-            p.toggle();
-        }
+    /// Drive the status LED (lit = `true`).
+    pub fn set_status(&mut self, on: bool) {
+        self.status.set(on);
     }
 }
 
@@ -295,9 +297,6 @@ impl Pins for BoardHal {
     }
 
     fn toggle(&mut self, pin: u8) {
-        if board::STATUS_LED_INDEX == Some(usize::from(pin)) {
-            self.led_claimed = true;
-        }
         if let Some(p) = self.pins.get_mut(usize::from(pin)) {
             p.toggle();
         }

@@ -14,6 +14,7 @@
 //!   counts dropped messages (`Counters::tx_dropped`) instead of blocking.
 
 use crate::{boot, motion};
+use core::sync::atomic::{AtomicBool, Ordering};
 use defmt::{debug, info, warn};
 use embassy_futures::select::{Either, select};
 use embassy_stm32::peripherals::USB;
@@ -25,6 +26,14 @@ use kiseki_fw_core::{Outbox, OutboxFull};
 use kiseki_fw_support::boot::{LineEvent, TouchDetector};
 use kiseki_link::cobs::{self, Decoder};
 use kiseki_proto::MIN_LINK_MESSAGE;
+
+/// A host has the port open (DTR up), for the status LED.
+static SESSION: AtomicBool = AtomicBool::new(false);
+
+/// Whether a host has the serial port open (DTR up).
+pub fn session_open() -> bool {
+    SESSION.load(Ordering::Relaxed)
+}
 
 /// Full-speed bulk packet size.
 pub const PACKET: usize = 64;
@@ -157,12 +166,15 @@ pub async fn rx_loop<'d>(
                 }
                 Either::First(Err(_)) => {
                     info!("USB disconnected");
+                    SESSION.store(false, Ordering::Relaxed);
                     new_session(&mut dec, ch);
                     touch.reset();
                     break;
                 }
                 Either::Second(()) => {
-                    let ev = on_line_state(rx.line_coding(), ctl.dtr(), ctl.rts(), &mut touch);
+                    let dtr = ctl.dtr();
+                    SESSION.store(dtr, Ordering::Relaxed);
+                    let ev = on_line_state(rx.line_coding(), dtr, ctl.rts(), &mut touch);
                     if ev.session_changed {
                         new_session(&mut dec, ch);
                     }

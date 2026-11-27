@@ -66,11 +66,12 @@ impl SimResources {
     /// The resources a firmware image built from `board` exposes: motor i
     /// = i-th `stepper` (with its TMC2209 if the board has it on a
     /// `uart-bus`, bus number = that bus's position among the board's
-    /// buses), inputs = `input` nodes, pins = `led` nodes, and the board
-    /// hash. Errors when the board has more than [`MAX_SIM_MOTORS`]
+    /// buses), inputs = `input` nodes, no toggle pins (the firmware keeps
+    /// `led`s for its status patterns and exposes only build-time spare
+    /// pins, which a board file does not name), and the board hash. Errors when the board has more than [`MAX_SIM_MOTORS`]
     /// steppers.
     pub fn from_board(board: &kiseki_board::Board) -> Result<Self, String> {
-        use kiseki_board::model::{DriverKind, ResourceKind};
+        use kiseki_board::model::DriverKind;
         let motors: Vec<Option<(u8, u8)>> = board
             .steppers()
             .map(|(_, s)| {
@@ -95,11 +96,7 @@ impl SimResources {
         Ok(Self {
             motors,
             inputs: board.inputs().count(),
-            pins: board
-                .resources
-                .iter()
-                .filter(|r| matches!(r.kind, ResourceKind::Led(_)))
-                .count() as u8,
+            pins: 0,
             board_hash: board.hash(),
         })
     }
@@ -636,6 +633,9 @@ trait Core: Send {
     /// Test hooks, `Device::poll`, step-limit fault, driver bus job; then
     /// everything to send goes to `send` (nothing while muted).
     fn service(&mut self, send: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String>;
+    /// `kiseki/bootloader/enter` was accepted (and its reply sent by the
+    /// last `service`): the device goes away.
+    fn rebooting(&self) -> bool;
 }
 
 struct CoreN<const M: usize> {
@@ -693,6 +693,11 @@ impl<const M: usize> CoreN<M> {
                 // The receive limit is the link's: 255 on CAN, more elsewhere.
                 max_message: u16::try_from(mtu).unwrap_or(u16::MAX),
                 max_steps_per_tick: cfg.max_steps_per_tick,
+                // Entering the bootloader makes the simulated device go away
+                // (its loop ends and drops the link).
+                bootloader: kiseki_proto::BootloaderKind::Simulated,
+                reset_cause: kiseki_proto::ResetCause::default(),
+                watchdog: false,
             },
         );
         Self {
@@ -755,6 +760,10 @@ impl<const M: usize> Core for CoreN<M> {
         }
         Ok(())
     }
+
+    fn rebooting(&self) -> bool {
+        self.dev.bootloader_pending()
+    }
 }
 
 fn run_with<L: BlockingLink>(
@@ -777,6 +786,10 @@ where
         }
         core.service(&mut |m| link.send(m).map_err(|e| format!("{e:?}")))
             .map_err(SimError::Link)?;
+        if core.rebooting() {
+            // "Reset into the bootloader": the device leaves the link.
+            break;
+        }
     }
     Ok(())
 }
@@ -883,6 +896,9 @@ where
             .core
             .service(&mut |m| kiseki_link::Link::send(link, m).map_err(|e| format!("{e:?}")));
         match r {
+            Ok(()) if self.core.rebooting() => {
+                self.end(Some("rebooted into the bootloader".into()))
+            }
             Ok(()) => true,
             Err(e) => self.end(Some(e)),
         }
@@ -1082,5 +1098,48 @@ mod tests {
         assert_ne!(h.device_now(), t);
         drop(_b);
         let _ = h.stop();
+    }
+
+    /// The firmware keeps `led`s for status patterns: a board-derived
+    /// simulated device has no toggle pins, like a firmware image built
+    /// without `KISEKI_SPARE_PINS`.
+    #[test]
+    fn board_leds_are_not_host_pins() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../boards/btt-skr-mini-e3-v3.0.board.kdl"
+        );
+        let b = kiseki_board::Board::load(p).unwrap();
+        let r = SimResources::from_board(&b).unwrap();
+        assert_eq!(r.pins, 0);
+        assert_eq!(r.motors.len(), 4);
+    }
+
+    /// `kiseki/bootloader/enter`: the reply arrives, then the device goes
+    /// away (its thread ends and drops the link).
+    #[test]
+    fn bootloader_enter_replies_then_device_goes_away() {
+        use kiseki_link::Link;
+        use kiseki_proto::{BootloaderEnterEp, BootloaderKind, BootloaderResult, EndpointId};
+        let (a, mut b) = kiseki_link::mem::link_pair(255);
+        let h = spawn(a, SimConfig::default());
+        let mut buf = [0u8; 64];
+        let n = kiseki_proto::encode(&mut buf, BootloaderEnterEp::REQ_ID, 7, &()).unwrap();
+        b.send(&buf[..n]).unwrap();
+        let mut rx = [0u8; 255];
+        let n = b
+            .recv_timeout(&mut rx, Duration::from_secs(5))
+            .unwrap()
+            .expect("reply");
+        let (hdr, body) = kiseki_proto::split(&rx[..n]).unwrap();
+        assert_eq!(hdr.key, BootloaderEnterEp::RESP_ID);
+        let r: BootloaderResult = kiseki_proto::decode(body).unwrap();
+        assert_eq!(r.unwrap().kind, BootloaderKind::Simulated);
+        let t0 = Instant::now();
+        while !h.is_finished() {
+            assert!(t0.elapsed() < Duration::from_secs(5), "device still there");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(h.stop().is_ok());
     }
 }

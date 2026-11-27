@@ -7,9 +7,9 @@
 //! Brings up the clocks from the board file, a free-running device tick on
 //! TIM2, the board's steppers and exposed output pins, the motion interrupt
 //! (SysTick, `motion.rs`) and the board's USB link as a CDC-ACM serial device
-//! carrying the Kiseki stream framing to `kiseki-fw-core`. The status LED
-//! blinks at 1 Hz as a liveness sign until the host schedules a toggle on it;
-//! defmt logs go over RTT.
+//! carrying the Kiseki stream framing to `kiseki-fw-core`. A supervisor task
+//! (`status.rs`) feeds the independent watchdog and shows the device state
+//! on the status LED; defmt logs go over RTT.
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
@@ -20,6 +20,7 @@ mod driver_bus;
 mod hal;
 mod motion;
 mod panic;
+mod status;
 mod usb_link;
 
 use defmt::{error, info};
@@ -31,7 +32,6 @@ use embassy_stm32::rcc::{
 };
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{bind_interrupts, peripherals, usb};
-use embassy_time::Timer;
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use kiseki_fw_core::{Config as CoreConfig, Device};
 use kiseki_proto::LinkKind;
@@ -90,6 +90,8 @@ async fn main(_spawner: Spawner) {
     let mut config = embassy_stm32::Config::default();
     config.rcc = rcc_config();
     let p = embassy_stm32::init(config);
+    // Reset flags first (read and cleared; reported by kiseki/system/info).
+    let reset_cause = status::take_reset_cause();
     // Safety first: heaters and fans driven inactive, `output`s (PS-ON)
     // explicitly hi-Z, before anything else runs. Until this line every pin
     // is in its reset state (analog, hi-Z).
@@ -119,6 +121,15 @@ async fn main(_spawner: Spawner) {
 
     let clock = hal::TickTimer::new(p.TIM2);
     info!(
+        "reset cause {}, watchdog {}",
+        defmt::Debug2Format(&reset_cause),
+        if board::WATCHDOG {
+            "IWDG 500 ms"
+        } else {
+            "off (KISEKI_WATCHDOG=off)"
+        }
+    );
+    info!(
         "device tick {} Hz on TIM2 (timer clock {} Hz)",
         hal::TICK_HZ,
         clock.clock_hz()
@@ -127,7 +138,7 @@ async fn main(_spawner: Spawner) {
         clock,
         board::motor_pins!(p),
         board::out_pins!(p),
-        board::separate_status_led!(p),
+        board::status_led!(p),
         board::inputs!(p),
         held,
         hiz,
@@ -157,6 +168,9 @@ async fn main(_spawner: Spawner) {
             max_segment_order: 3,
             max_message: usb_link::MAX_MESSAGE as u16,
             max_steps_per_tick: kiseki_fw_support::step::MAX_STEPS_PER_TICK as u8,
+            bootloader: board::BOOTLOADER_KIND,
+            reset_cause,
+            watchdog: board::WATCHDOG,
         },
     );
     match cortex_m::Peripherals::take() {
@@ -194,26 +208,9 @@ async fn main(_spawner: Spawner) {
     let mut usb = builder.build();
     let (tx, rx, ctl) = class.split_with_control();
 
-    // Liveness blink, and every 10 s the longest motion tick (interrupt
-    // body, in 125 ns device ticks; the tick period is 400).
-    let blink = async {
-        let mut n: u32 = 0;
-        loop {
-            let cost = motion::with_device(|d| {
-                d.hal_mut().blink_status();
-                d.hal_mut().take_tick_cost_max()
-            });
-            n = n.wrapping_add(1);
-            if n.is_multiple_of(20) {
-                info!(
-                    "motion tick max cost {} device ticks (period {})",
-                    cost.unwrap_or(0),
-                    motion::MOTION_TICK_TICKS
-                );
-            }
-            Timer::after_millis(500).await;
-        }
-    };
+    // Watchdog feed, status LED patterns, reboot into the bootloader after
+    // `kiseki/bootloader/enter`, and every 10 s the longest motion tick.
+    let supervisor = status::run(if board::WATCHDOG { Some(p.IWDG) } else { None });
 
     // Driver register bus (TMC2209 UART), when the board has one.
     #[cfg(driver_bus)]
@@ -249,7 +246,7 @@ async fn main(_spawner: Spawner) {
         usb.run(),
         usb_link::rx_loop(rx, ctl, &motion::TX),
         usb_link::tx_loop(tx, &motion::TX),
-        blink,
+        supervisor,
         bus,
     )
     .await;

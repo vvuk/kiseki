@@ -6,7 +6,12 @@
 //!
 //! ```text
 //! kiseki-cli [--serial PATH | --can IFNAME] [--schema-dir DIR] <command>
-//!   identify                 identify + schema check
+//!   identify                 identify + schema check, bootloader kind, reset
+//!                            cause and watchdog state (kiseki/system/info)
+//!   bootloader               reboot the device into its bootloader (Katapult)
+//!                            and print the flashing command; refused while a
+//!                            motor moves or for bootloaders without software
+//!                            entry (SD card)
 //!   clock                    estimate clock offset/rate
 //!   stream                   stream a demo move on motor 0 and verify position
 //!                            (enables motor 0 first)
@@ -101,7 +106,42 @@ where
                 caps.max_message,
                 c.max_message()
             );
+            match c.request::<SystemInfoEp>(&()) {
+                Ok(s) => {
+                    println!("{s:#?}");
+                    if s.reset_cause.independent_watchdog {
+                        println!(
+                            "WARNING: the last reset was the hardware watchdog: the firmware hung or faulted"
+                        );
+                    }
+                }
+                Err(e) => println!("system info unavailable: {e}"),
+            }
         }
+        Some("bootloader") => match c.request::<BootloaderEnterEp>(&())? {
+            Ok(ack) => {
+                println!(
+                    "device accepted: resetting into {:?} in {} ms; it leaves the link now",
+                    ack.kind, ack.reboot_after_ms
+                );
+                if ack.kind == BootloaderKind::Katapult {
+                    println!(
+                        "next: wait ~2 s, find Katapult (USB 1d50:6177) in /dev/serial/by-id/, then\n  \
+                         python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki.bin"
+                    );
+                }
+            }
+            Err(BootloaderError::NotSupported) => {
+                return Err(
+                    "refused: this image's bootloader cannot be entered from the application \
+                     (e.g. sd-card: flash from the SD card at power on; see fw/README.md)"
+                        .into(),
+                );
+            }
+            Err(BootloaderError::MotorsMoving) => {
+                return Err("refused: a motor stream is running or queued; `halt` first".into());
+            }
+        },
         Some("clock") => {
             let mut m = ClockModel::new(caps.tick_rate_hz, &c.clock().clone());
             for _ in 0..50 {

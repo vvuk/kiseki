@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-26T07:35:23Z
-updated_at: 2026-11-26T19:23:18Z
+updated_at: 2026-11-27T07:45:08Z
 parent: blt-ekw6
 blocked_by:
     - blt-afx2
@@ -24,7 +24,7 @@ Entering Katapult from the application relies on Katapult's documented bootloade
 - [x] Device instance sets bootloader "katapult" offset=...; build inputs default to it (KISEKI_BOOTLOADER=katapult@0x2000; board file keeps the shipped sd-card)
 - [x] Reboot-to-bootloader on 1200 baud open (USB)
 - [ ] Reboot-to-bootloader on magic CAN frame
-- [ ] Protocol endpoint + kiseki-cli command
+- [x] Protocol endpoint + kiseki-cli command (ksk-79bs; hardware check #46)
 - [x] fw/README: flashing with Katapult flashtool over USB (CAN: Katapult has no CAN on G0; still owed for CAN boards)
 - [ ] Tested on the SKR Mini E3 (user). hardware check: see docs/hardware-test-queue.md #16-#19
 

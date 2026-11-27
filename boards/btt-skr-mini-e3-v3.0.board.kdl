@@ -174,9 +174,11 @@ input "SD-DET" pin="PC3" pull="up-external"
 
 // ---------------------------------------------------------------- Digital outputs
 
-// "PS-ON" header J6: PC13, GND. Drives an external relay/PSU control module [MAN].
-// The pin goes directly to the header through a TVS. UNVERIFIED: active level (it
-// depends on the attached relay module, so the printer config should decide it).
+// "PS-ON" header J6: PC13, GND. A generic output that happens to be labelled PS-ON,
+// intended to drive an external PSU / relay module [MAN]. The pin goes directly to
+// the header through a TVS. It has no board-defined active level: polarity and use
+// come from the printer config. The firmware leaves it undriven (hi-Z) until a
+// config assigns it.
 output "PS-ON" pin="PC13"
 
 // Red "Status" LED D16 through 1K to GND: a high pin turns it on [SCH sheet 1].

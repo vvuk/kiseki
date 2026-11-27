@@ -31,6 +31,39 @@ Consequence for the application: it must not keep anything (stack, data) in
 the last 8 bytes of RAM at the moment it writes the request. Kiseki reserves
 them in a Katapult build (see `fw/README.md`).
 
+## Katapult and the independent watchdog (IWDG)
+
+Checked 2026-11-27 for ksk-898b against `github.com/Arksine/katapult`
+(default branch, commit `3b973a48`, dated 2026-10-01).
+
+| fact | source | basis |
+|---|---|---|
+| Katapult's STM32 code neither starts, configures nor feeds the IWDG (no IWDG/watchdog register access anywhere under `src/stm32/` or the shared `src/*.c`; only the LPC176x and RP2040 ports have watchdog code) | search of `src/` | src |
+| Katapult enters the application with its "start application" request + `NVIC_SystemReset`, then jumps from early boot code | `src/generic/armcm_canboot.c` (`application_jump`, `boot_start_application`) | src |
+| With double-reset entry enabled, every boot waits up to ~500 ms in Katapult before the application starts | `src/bootentry.c` (`DOUBLE_CLICK_MAX_US`) | src |
+| Katapult does not read the reset-cause flags (RCC_CSR), so Kiseki still sees them after Katapult hands over (they are cleared only by RMVF, which Kiseki writes) | `src/bootentry.c`, `src/stm32/stm32g0.c` | src (absence of access) |
+
+STM32G0 facts this depends on (not Katapult facts):
+
+| fact | source | certainty |
+|---|---|---|
+| Once started, a software-started IWDG cannot be stopped except by a reset | ST wiki "Getting started with WDG"; RM0444 IWDG chapter | high (stated by ST; RM0444 text not consulted: st.com did not serve the PDF here) |
+| A **system reset** (software reset, reset pin, IWDG reset) returns the IWDG to its reset state (stopped) unless the option byte `IWDG_SW` selects the hardware watchdog, which restarts it after every reset | general STM32 behaviour; ST community answers; RM0444 "Reset" / "System reset" and IWDG "hardware watchdog" sections | **UNVERIFIED** against RM0444 wording; hardware test #45 checks it on the board |
+| The board's option bytes select the software watchdog (`IWDG_SW` = 1, the factory default) | — | **uncertain**: not read from the board; if the hardware watchdog were selected, Katapult itself would be reset periodically and no Kiseki choice would matter |
+
+Consequence (PROPOSED, `docs/decisions.md`): the IWDG is on in every build
+by default. The reboot into Katapult is a system reset, which is expected
+to stop the IWDG, so Katapult (which never feeds it) can flash for as long
+as it likes. A `katapult` build prints a build warning until hardware test
+#45 confirms this; `KISEKI_WATCHDOG=off` builds an image without the IWDG.
+
+Stock SD-card bootloader: its behaviour with a running IWDG is
+**unknowable** here (closed vendor binary). It only ever runs right after a
+reset, and with the expected reset behaviour above the IWDG is stopped at
+that point (power-on: always stopped). So it is in the same position as
+Katapult and covered by the same hardware check (an SD-card flash after a
+watchdog reset).
+
 ## Application offset on STM32G0B1
 
 | fact | source | basis |
@@ -64,13 +97,16 @@ does not use Katapult's CAN messages.
 | `-r` requests the bootloader and exits; `-s` reports status without flashing; `-v` verbose | README (`-r`), `scripts/flashtool.py` (`-s`, `-v`) | doc + src |
 | Over USB, flashtool performs the 1200-baud touch itself (open at 1200 baud, DTR up, DTR down, close) **only** for a device that it recognises as Klipper (Klipper's USB id or manufacturer string). For any other device, `-r` instead writes a Klipper-protocol request, which Kiseki ignores. It then waits a few seconds for the device to re-enumerate as Katapult | `scripts/flashtool.py` | src |
 
-Consequence: with Kiseki running, the touch is done by hand (`stty`, see
-`fw/README.md`), then flashtool is pointed at the Katapult device.
+Consequence: with Kiseki running, the reboot is done with `kiseki-cli
+bootloader` (or the touch by hand with `stty`, see `fw/README.md`), then
+flashtool is pointed at the Katapult device.
 
 ## What Kiseki relies on
 
-1. The 1200-baud touch is Kiseki's own trigger (a widespread CDC-ACM
-   convention, not a Katapult requirement).
+1. The 1200-baud touch and the `kiseki/bootloader/enter` endpoint
+   (`kiseki-cli bootloader`) are Kiseki's own triggers (the touch is a
+   widespread CDC-ACM convention, not a Katapult requirement); both use the
+   same reset path.
 2. On it, a Katapult build writes `0x5984E3FA6CA1589B` to the last 8 bytes of
    RAM and performs a system reset.
 3. Katapult then stays in the bootloader and enumerates with its own USB ids;

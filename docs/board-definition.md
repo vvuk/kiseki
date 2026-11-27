@@ -166,10 +166,16 @@ A `kiseki-board` crate (std; used from `build.rs`, not linked into firmware) rea
    to drive a device whose board hash differs from the file it loaded. At runtime
    the host configures resources by **index**. Names never go over the wire.
    Implemented so far (STM32 firmware, PROPOSED): motor index = order of the
-   `stepper` nodes; toggle-pin index = `led` nodes in order, then the build's
-   spare header pins (`KISEKI_SPARE_PINS`, not in the board hash). Heaters,
-   fans and `output`s are not exposed as toggle pins; heaters and fans are
-   held inactive from boot, `output`s are left hi-Z. Input index (trigger
+   `stepper` nodes; toggle-pin index = the build's spare header pins
+   (`KISEKI_SPARE_PINS`, not in the board hash) in the order given, and
+   nothing else, so a default image has **zero** toggle pins. `led`s belong
+   to the firmware (the first one is the status LED, used for state
+   patterns; user decision 2026-11-26); heaters, fans and `output`s are not
+   toggle pins either; heaters and fans are held inactive from boot,
+   `output`s (e.g. the SKR's PS-ON, a generic output for an external PSU
+   whose polarity the printer config gives) are left hi-Z. The simulator's
+   board-derived device (`SimResources::from_board`) follows the same rule
+   (0 pins). Input index (trigger
    conditions) = `input` nodes in order, MCU pull off. Code and tests:
    `fw/kiseki-fw-support/src/gen.rs`.
 

@@ -1,11 +1,11 @@
 ---
 # blt-c07b
-title: Drive PS-ON once its active level is known
+title: PS-ON is a generic output (config-named outputs later)
 status: todo
 type: task
 priority: low
 created_at: 2026-11-26T19:28:55Z
-updated_at: 2026-11-27T07:19:55Z
+updated_at: 2026-11-27T07:45:08Z
 parent: blt-ekw6
 ---
 
@@ -15,3 +15,9 @@ The SKR's `output "PS-ON"` (PC13, header J6) has an UNVERIFIED active level that
 ## Correction from the user (2026-11-26)
 
 PS-ON does not work the way this bean assumed. It is just PC13, a generic output that happens to be labelled PS-ON; it is intended to drive an EXTERNAL PSU. There is no board-defined active level to verify. Treat it as a generic named output: polarity and use come from the printer config; leave it undriven until a config assigns it. Fix the board file comment ('active level UNVERIFIED') and docs accordingly.
+
+
+## Progress (2026-11-27)
+
+- [x] Board file comment fixed (no board-defined active level; undriven until a config assigns it); fw README, gen.rs docs, decisions.md, hardware test #21 updated
+- [ ] Driving it belongs to the config-named outputs work (not done here)

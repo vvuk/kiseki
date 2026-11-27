@@ -468,6 +468,87 @@ pub type HostTimeoutReq = Option<HostTimeout>;
 /// Response of [`HostTimeoutEp`]: the setting now in force.
 pub type HostTimeoutResult = Result<HostTimeout, HostTimeoutError>;
 
+// ---------------------------------------------------------------- system: bootloader, reset cause
+
+/// Bootloader the firmware image was built for (the device instance's
+/// `bootloader` kind, `docs/board-definition.md`).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootloaderKind {
+    /// No bootloader: the image starts at the start of flash.
+    None,
+    /// Vendor SD-card bootloader: flashes a file from the SD card at power
+    /// on; cannot be entered from the application.
+    SdCard,
+    /// Katapult: entered from the application by a RAM request + reset.
+    Katapult,
+    /// Another kind the firmware knows nothing about (not enterable).
+    Other,
+    /// Simulated device: entering the bootloader makes the device go away.
+    Simulated,
+}
+
+impl BootloaderKind {
+    /// Whether [`BootloaderEnterEp`] can reach this bootloader.
+    pub const fn software_entry(self) -> bool {
+        matches!(self, Self::Katapult | Self::Simulated)
+    }
+}
+
+/// Why the device last reset, from the MCU's reset flags (STM32: RCC_CSR),
+/// read and cleared at boot. Several can be set at once (an internal reset
+/// also pulses the reset pin on STM32, so `pin` usually accompanies the
+/// others). All `false` on a simulated device.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ResetCause {
+    /// Power-on / brown-out reset.
+    pub power: bool,
+    /// Reset pin (button, debug probe, or any internal reset).
+    pub pin: bool,
+    /// Software reset (firmware request, e.g. reboot to the bootloader).
+    pub software: bool,
+    /// Independent watchdog: the firmware hung or faulted.
+    pub independent_watchdog: bool,
+    /// Window watchdog (not used by Kiseki).
+    pub window_watchdog: bool,
+    /// Low-power reset (entering Stop/Standby with that option set).
+    pub low_power: bool,
+    /// Option-byte load reset.
+    pub option_byte: bool,
+}
+
+/// Response of [`SystemInfoEp`]: what the device knows about its boot.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemInfo {
+    /// Bootloader kind of this image.
+    pub bootloader: BootloaderKind,
+    /// Reset cause of the current boot.
+    pub reset_cause: ResetCause,
+    /// Independent watchdog running (resets the MCU on a hang).
+    pub watchdog: bool,
+}
+
+/// Accepted [`BootloaderEnterEp`]: the device resets into the bootloader
+/// `reboot_after_ms` after this reply and is gone from the link.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootloaderAck {
+    /// Bootloader that will run.
+    pub kind: BootloaderKind,
+    /// Delay before the reset (lets this reply leave).
+    pub reboot_after_ms: u16,
+}
+
+/// Why [`BootloaderEnterEp`] was refused.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootloaderError {
+    /// This bootloader kind cannot be entered from the application.
+    NotSupported,
+    /// A motor stream is running or queued: halt first.
+    MotorsMoving,
+}
+
+/// Response of [`BootloaderEnterEp`].
+pub type BootloaderResult = Result<BootloaderAck, BootloaderError>;
+
 // ---------------------------------------------------------------- driver register bus
 
 /// Driver chip behind a motor's register bus.
@@ -940,6 +1021,10 @@ kiseki_endpoints! {
     0x12 DriverRegEp: DriverReg => DriverRegResult, "kiseki/driver/reg";
     0x13 DriverConfiguredEp: DriverConfigured => ConfiguredResult, "kiseki/driver/configured";
     0x14 HostTimeoutEp: HostTimeoutReq => HostTimeoutResult, "kiseki/host/timeout";
+    // 0x1e/0x1f: chosen away from the next free key (0x15) on purpose, so
+    // endpoints added in parallel work do not collide.
+    0x1e BootloaderEnterEp: () => BootloaderResult, "kiseki/bootloader/enter";
+    0x1f SystemInfoEp: () => SystemInfo, "kiseki/system/info";
 }
 
 kiseki_topics! {
@@ -1189,7 +1274,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 20);
+        assert_eq!(ENDPOINTS.len(), 22);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -1329,6 +1414,26 @@ mod tests {
             },
         };
         assert!(encode(&mut buf, Identify::RESP_ID, 0, &info).is_ok());
+        let all = ResetCause {
+            power: true,
+            pin: true,
+            software: true,
+            independent_watchdog: true,
+            window_watchdog: true,
+            low_power: true,
+            option_byte: true,
+        };
+        let sys = SystemInfo {
+            bootloader: BootloaderKind::Simulated,
+            reset_cause: all,
+            watchdog: true,
+        };
+        assert!(encode(&mut buf, SystemInfoEp::RESP_ID, 0, &sys).is_ok());
+        let b: BootloaderResult = Ok(BootloaderAck {
+            kind: BootloaderKind::Simulated,
+            reboot_after_ms: u16::MAX,
+        });
+        assert!(encode(&mut buf, BootloaderEnterEp::RESP_ID, 0, &b).is_ok());
     }
 
     #[test]

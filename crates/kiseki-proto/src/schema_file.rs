@@ -92,6 +92,8 @@ impl SchemaFile {
                 ep::<DriverRegEp>(),
                 ep::<DriverConfiguredEp>(),
                 ep::<HostTimeoutEp>(),
+                ep::<BootloaderEnterEp>(),
+                ep::<SystemInfoEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),

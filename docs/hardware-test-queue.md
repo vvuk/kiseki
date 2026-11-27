@@ -14,8 +14,9 @@ Board: BTT SKR Mini E3 V3.0 (STM32G0B1) in the Ender 3, firmware
 From the repository root unless noted:
 
 ```sh
-# Firmware (default board file). Add KISEKI_SPARE_PINS=IO.1 for test 11
-# (exposes header I/O pin 1 = PD5 as pin 1, next to the status LED as pin 0).
+# Firmware (default board file). Add KISEKI_SPARE_PINS=IO.1 for tests 11
+# and 12 (exposes header I/O pin 1 = PD5 as pin 0; the default image has no
+# host pins: the status LED belongs to the firmware).
 (cd fw && cargo build --release)
 # Host tools and the schema file `call` needs:
 cargo build -p kiseki-cli
@@ -178,8 +179,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 - [ ] **Closes:** blt-8ygf ("Logic analyser capture").
 - **Equipment:** logic analyser on header IO pin 1 (PD5) and GND; firmware
-  built with `KISEKI_SPARE_PINS=IO.1` (pin index 1). Pin 0 (status LED, PD8)
-  works too but has to be probed on the LED's resistor.
+  built with `KISEKI_SPARE_PINS=IO.1` (pin index 0; `identify` shows
+  `pins: 1`). The status LED is not a host pin any more.
 - **Do:** start a capture (>= 10 s, >= 24 MS/s), then schedule 8 toggles
   3 s ahead, spaced 80 123 device ticks (10.015 375 ms; deliberately not a
   multiple of the 400-tick motion tick, so the phase walks):
@@ -188,7 +189,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   T=$($CLI --serial $DEV call kiseki/clock | tr -dc 0-9)
   for k in 0 1 2 3 4 5 6 7; do
     $CLI --serial $DEV call kiseki/pin/toggle \
-      "{\"pin\":1,\"tick\":$(( (T + 24000000 + k * 80123) % 4294967296 ))}"
+      "{\"pin\":0,\"tick\":$(( (T + 24000000 + k * 80123) % 4294967296 ))}"
   done
   $CLI --serial $DEV clock      # rate/ppm to convert ticks to seconds
   ```
@@ -204,14 +205,27 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   within about +-55 us. That misses the 25 us placeholder target by design;
   the fix is bean blt-ek1u. Record the 7 intervals in blt-8ygf.
 
-## 12. Status LED handed to the host
+## 12. Status LED patterns; the LED is not a host pin
 
-- [ ] **Closes:** PROPOSED decision "status LED is pin 0" (docs/decisions.md).
-- **Do:** schedule one toggle of pin 0 two seconds ahead (as in test 11 with
-  `"pin":0` and one call).
-- **Expected:** the LED blinks at 1 Hz until the toggle fires, then stops
-  blinking and stays in the toggled state; further toggles of pin 0 switch
-  it. Reboot restores the blink.
+- [ ] **Closes:** ksk-b1jt (user decision "status LED stays with the
+  firmware"; PROPOSED patterns, docs/decisions.md and `fw/README.md`).
+- **Equipment:** eyes, or a logic analyser on the LED's resistor (PD8) and
+  on PD5; image built with `KISEKI_SPARE_PINS=IO.1`.
+- **Do and expected:**
+  1. Board powered, port closed: **slow blink** 500 ms on / 500 ms off.
+  2. `$CLI --serial $DEV host-timeout 30` then, within 30 s, keep the port
+     open with traffic (`$CLI --serial $DEV clock` in a loop, or a
+     `machine` session): **heartbeat**, two 100 ms flashes per second. With
+     the port closed again: back to the slow blink.
+  3. Latch a fault (e.g. test 14's step-burst limit, or enable a motor and
+     let the host-loss timeout expire): **fast blink** 100/100 ms until
+     `clear-fault`.
+  4. `$CLI --serial $DEV call kiseki/pin/toggle '{"pin":0,"tick":<3 s ahead>}'`
+     toggles PD5 (analyser), the LED pattern is unaffected; `"pin":1` gives
+     `{"Err":"NoSuchPin"}`. A default image (no spare pins) answers
+     `NoSuchPin` for pin 0 and reports `pins: 0`.
+  5. Panic (`panic-test`, test 22): LED **steady on** for ~0.5 s, then the
+     watchdog reset restarts the slow blink.
 
 ## 13. STEP/DIR/ENABLE signals without a motor
 
@@ -313,7 +327,7 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `python3 flashtool.py -d <katapult dev> -f fw/kiseki.bin`.
 - **Expected:** flashtool reports success, the board restarts into Kiseki
   (`usb-Kiseki_Kiseki_device_*` appears, `$CLI --serial $DEV identify` works,
-  status LED blinks).
+  status LED slow-blinks).
 
 ## 18. Round trip Kiseki -> Klipper -> Kiseki
 
@@ -356,16 +370,17 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   TMC2209 pulls ENN up. If anything floats or glitches high, open a
   hardware-safety bean.
 
-## 21. PS-ON stays hi-Z
+## 21. PS-ON (PC13) stays undriven
 
-- [ ] **Closes:** board-file UNVERIFIED "PS-ON active level"; decision
-  "`output`s left hi-Z".
+- [ ] **Closes:** decision "`output`s left hi-Z" (PS-ON: user correction
+  2026-11-26, bean blt-c07b: a generic output intended to drive an external
+  PSU, no board-defined active level).
 - **Equipment:** multimeter or scope on J6 (PC13); nothing attached to J6.
 - **Do:** measure J6 signal to GND with a 100 k resistor to 3.3 V and then to
-  GND (pull test) after boot.
+  GND (pull test) after boot, and during the reset/boot window (as test 20).
 - **Expected:** the pin follows the test resistor both ways (it is not
-  driven). Note the relay module the user wants to attach and its active
-  level; only then can PS-ON become a driven output (needs a bean).
+  driven). Driving it is a printer-config matter (config-named outputs,
+  later work); nothing to verify about the board's polarity.
 
 ## 22. Panic leaves the outputs safe
 
@@ -378,7 +393,14 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Expected:** log `panic: panic-test: deliberate panic with a motor busy`,
   probe-rs reports a HardFault. PB14 goes high (driver disabled) within
   microseconds of the last STEP pulse and stays high; STEP stays low; the
-  status LED stops blinking; heater/fan pins stay low.
+  status LED is steady on; heater/fan pins stay low. The IWDG is frozen
+  while the probe halts the core (DBGMCU), so under probe-rs the board may
+  sit there; **repeat without the probe attached** (flash the panic-test
+  image, detach, then `stream`): about 0.5 s after the panic the board
+  resets (USB re-enumerates, slow blink), and `$CLI --serial $DEV identify`
+  prints `independent_watchdog: true` plus the WARNING line. Record on the
+  analyser what PB14 and the heater/fan pins do in the reset-to-init
+  window (should match test 20).
 
 ## 23. Inputs are readable
 
@@ -903,3 +925,52 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   (5 s default) every motor goes slack, and the next bring-up warns that
   the latched `HostLost` fault (`StopMotion`, detail 0) was cleared. (On
   CAN the queued move would instead run to its end before the release.)
+
+## 44. Watchdog resets a hung executor; reset cause reported
+
+- [ ] **Closes:** ksk-898b ("induced hang").
+- **Equipment:** logic analyser on X ENABLE PB14 and the status LED (PD8)
+  optional; no probe attached (a halted core freezes the IWDG, see 22).
+- **Do:** `(cd fw && cargo build --release --features watchdog-test)`, flash
+  it, open a session (`$CLI --serial $DEV identify`) and within 10 s of boot
+  `$CLI --serial $DEV host-timeout off; $CLI --serial $DEV motor enable 0`
+  (needs `driver setup 0` first, VM on; skip the enable without VM).
+- **Expected:** 10 s after boot the image spins in thread mode with SysTick
+  still running (log "watchdog-test: hanging the executor"); about 0.5 s
+  later (0.45..0.6 s with LSI tolerance) the chip resets: USB re-enumerates,
+  the LED restarts the slow blink, PB14 goes inactive at the reset (hi-Z,
+  then driven inactive at init). The next `identify` prints
+  `reset_cause: { independent_watchdog: true, pin: true, ... }` and the
+  WARNING line; the one after a normal reset does not (flags cleared).
+  It repeats every ~10.5 s (expected for this test image). Reflash a
+  normal image afterwards and check `identify` shows `watchdog: true` and
+  no watchdog flag after a plain power cycle (`power: true`).
+
+## 45. Katapult still flashes after the IWDG was running
+
+- [ ] **Closes:** ksk-898b ("Katapult with IWDG"); the UNVERIFIED reset fact
+  in `docs/katapult-interface.md`.
+- **Setup:** as test 16 (Katapult installed, image built with
+  `KISEKI_BOOTLOADER=katapult@0x2000`; the build prints the IWDG warning).
+- **Do:** `identify` (shows `watchdog: true`), then `$CLI --serial $DEV
+  bootloader`; wait **at least 5 s** in Katapult (ten IWDG timeouts) before
+  starting flashtool; then flash and let it run to the end. Repeat with the
+  stty touch (test 16) and with a reset-button double press.
+- **Expected:** Katapult stays enumerated (1d50:6177) the whole time and the
+  flash completes: the system reset into Katapult stopped the
+  software-started IWDG. **If Katapult drops out after ~0.5 s** (its USB
+  device vanishes and Kiseki comes back), the IWDG survived the reset: record
+  it in `docs/katapult-interface.md`, build Katapult images with
+  `KISEKI_WATCHDOG=off` and open a bean.
+
+## 46. Reboot-to-bootloader endpoint
+
+- [ ] **Closes:** ksk-79bs.
+- **Do:** (a) Katapult image: `$CLI --serial $DEV bootloader`; (b) during a
+  `stream` from a second terminal; (c) SD-card image: same command.
+- **Expected:** (a) prints `device accepted: resetting into Katapult in 100
+  ms` and the flashtool hint; within ~0.2 s the Kiseki device disappears and
+  Katapult appears; ENABLE lines inactive before the reset. (b) refused
+  `MotorsMoving` while the stream runs, the stream continues. (c) refused
+  `NotSupported`, device keeps running.
+

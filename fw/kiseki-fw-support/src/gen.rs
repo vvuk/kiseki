@@ -9,13 +9,15 @@
 //!
 //! * **Motor `i`** is the `i`-th `stepper` resource in resolved board order.
 //!   It is fully determined by the board file, so the board hash covers it.
-//! * **Pin `j`** (scheduled toggles, `kiseki/pin/toggle`): first every `led`
-//!   resource in board order, then the build's spare pins
-//!   (`KISEKI_SPARE_PINS`) in the order given. Only these harmless outputs are
-//!   exposed: `heater` and `fan` are safety-relevant power outputs and
-//!   `output` (e.g. `PS-ON`) can switch mains equipment, so none of them is
-//!   a plain toggle pin. Spare pins are a device-instance choice and are NOT
-//!   covered by the board hash. PROPOSED (docs/decisions.md).
+//! * **Pin `j`** (scheduled toggles, `kiseki/pin/toggle`): the build's spare
+//!   pins (`KISEKI_SPARE_PINS`) in the order given, and nothing else (zero
+//!   pins by default). `led`s belong to the firmware (status patterns; user
+//!   decision 2026-11-26, the first `led` is the status LED, others stay
+//!   untouched); `heater` and `fan` are safety-relevant power outputs and an
+//!   `output` (e.g. `PS-ON`, meant to switch an external PSU) is left to a
+//!   later config-named-output mechanism, so none of them is a toggle pin.
+//!   Spare pins are a device-instance choice and are NOT covered by the
+//!   board hash. PROPOSED (docs/decisions.md).
 //! * **Input `k`** (trigger conditions, `Pins::read_input`): every `input`
 //!   resource in board order (SKR: 0 X-STOP, 1 Y-STOP, 2 Z-STOP, 3 E0-STOP,
 //!   4 PWR-DET, 5 SD-DET). Covered by the board hash. The MCU pull is off for
@@ -34,9 +36,10 @@
 //!
 //! * every `heater` and `fan` is **held at its inactive level** (driven
 //!   push-pull right after HAL init, kept so for the life of the image);
-//! * every `output` (e.g. `PS-ON`, active level unverified, depends on the
-//!   attached module) is **explicitly left hi-Z** (input, no pull): driving
-//!   it either way could switch a PSU.
+//! * every `output` (e.g. `PS-ON`: a generic output intended to drive an
+//!   external PSU; its polarity is the printer config's business, not the
+//!   board's) is **explicitly left hi-Z** (input, no pull) until a config
+//!   assigns it: driving it either way could switch a PSU.
 
 use kiseki_board::Target;
 use kiseki_board::model::{BusKind, DriverKind, HeaderPinKind, Pin, Pull, ResourceKind, UartMode};
@@ -82,7 +85,7 @@ pub struct DriverBus {
 /// One exposed output pin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutPin {
-    /// Resource name or spare-pin reference (`"STATUS"`, `"IO.1"`).
+    /// Resource name or spare-pin reference (`"HB"`, `"IO.1"`).
     pub name: String,
     /// The pin.
     pub sig: Sig,
@@ -93,10 +96,8 @@ pub struct OutPin {
 pub struct Resources {
     /// Motors by index.
     pub motors: Vec<Motor>,
-    /// Exposed output pins by index.
+    /// Exposed output pins by index (spare pins only).
     pub pins: Vec<OutPin>,
-    /// Index in `pins` of the status LED, if the board has one.
-    pub status_led: Option<usize>,
     /// Heaters and fans: held at their inactive level, never exposed.
     pub held: Vec<OutPin>,
     /// `output`s: left hi-Z (input, no pull), never driven.
@@ -176,7 +177,7 @@ fn sig(s: &kiseki_board::model::Signal) -> Sig {
 pub fn resources(device: &kiseki_board::Device<'_>, spare: &[&str]) -> Result<Resources, String> {
     let board = device.board;
     let mut motors = Vec::new();
-    let mut pins = Vec::new();
+    let mut pins: Vec<OutPin> = Vec::new();
     let mut held = Vec::new();
     let mut hiz = Vec::new();
     let mut inputs = Vec::new();
@@ -216,13 +217,8 @@ pub fn resources(device: &kiseki_board::Device<'_>, spare: &[&str]) -> Result<Re
                     driver_address,
                 });
             }
-            ResourceKind::Led(o) => pins.push(OutPin {
-                name: r.name.clone(),
-                sig: Sig {
-                    pin: o.pin.as_str().to_string(),
-                    active_low: o.active_low,
-                },
-            }),
+            // `led`s are the firmware's (status LED, build.rs); never
+            // exposed.
             ResourceKind::Heater(o) | ResourceKind::Fan(o) => held.push(OutPin {
                 name: r.name.clone(),
                 sig: Sig {
@@ -245,9 +241,6 @@ pub fn resources(device: &kiseki_board::Device<'_>, spare: &[&str]) -> Result<Re
             _ => {}
         }
     }
-    let status_led = board
-        .status_led()
-        .and_then(|(r, _)| pins.iter().position(|p| p.name == r.name));
     for reference in spare {
         let target = board
             .lookup(reference)
@@ -289,7 +282,6 @@ pub fn resources(device: &kiseki_board::Device<'_>, spare: &[&str]) -> Result<Re
     Ok(Resources {
         motors,
         pins,
-        status_led,
         held,
         hiz,
         inputs,
@@ -357,18 +349,15 @@ pub fn render(r: &Resources) -> String {
     );
     let _ = writeln!(
         s,
-        "/// Exposed output pins (`led`s, then spare pins); pin index = position.\n\
+        "/// Exposed output pins (spare pins only); pin index = position.\n\
          pub const PIN_COUNT: usize = {};\n\
          /// Pin names by index (for logs; never on the wire).\n\
          pub const PIN_NAMES: [&str; PIN_COUNT] = [{}];\n\
          /// MCU pin of each exposed pin.\n\
-         pub const PIN_MCU: [&str; PIN_COUNT] = [{}];\n\
-         /// Index of the status LED among the pins.\n\
-         pub const STATUS_LED_INDEX: Option<usize> = {:?};",
+         pub const PIN_MCU: [&str; PIN_COUNT] = [{}];",
         r.pins.len(),
         names(r.pins.iter().map(|p| p.name.as_str()).collect()),
         names(r.pins.iter().map(|p| p.sig.pin.as_str()).collect()),
-        r.status_led
     );
     let list = |v: Vec<String>| v.join(", ");
     let _ = writeln!(
@@ -537,16 +526,16 @@ mod tests {
     }
 
     #[test]
-    fn skr_pins_are_only_the_led() {
+    fn skr_has_no_pins_by_default() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let r = resources(&d, &[]).unwrap();
-        assert_eq!(r.pins.len(), 1);
-        assert_eq!(r.pins[0].name, "STATUS");
-        assert_eq!(r.pins[0].sig.pin, "PD8");
-        assert_eq!(r.status_led, Some(0));
-        // No heater, fan or PS-ON pin is exposed.
-        for forbidden in ["PC8", "PC9", "PC6", "PC7", "PB15", "PC13"] {
+        // The status LED (PD8) stays with the firmware.
+        assert!(r.pins.is_empty());
+        assert!(render(&r).contains("pub const PIN_COUNT: usize = 0;"));
+        let r = resources(&d, &["IO.1"]).unwrap();
+        // No LED, heater, fan or PS-ON pin is exposed.
+        for forbidden in ["PD8", "PC8", "PC9", "PC6", "PC7", "PB15", "PC13"] {
             assert!(r.pins.iter().all(|p| p.sig.pin != forbidden));
         }
     }
@@ -561,7 +550,7 @@ mod tests {
             .iter()
             .map(|p| (p.name.as_str(), p.sig.pin.as_str()))
             .collect();
-        assert_eq!(p, [("STATUS", "PD8"), ("IO.1", "PD5"), ("EXP1.3", "PD6")]);
+        assert_eq!(p, [("IO.1", "PD5"), ("EXP1.3", "PD6")]);
         // Not header pins, power pins, on-board pins, duplicates.
         assert!(resources(&d, &["HE0"]).is_err());
         assert!(resources(&d, &["@PD5"]).is_err());
@@ -655,8 +644,10 @@ mod tests {
         assert!(s.contains("pub const MOTOR_COUNT: usize = 4;"));
         assert!(s.contains("[\"X\", \"Y\", \"Z\", \"E\"]"));
         assert!(s.contains("MotorPins::new($p.PB13, false, $p.PB12, false, $p.PB14, true)"));
-        assert!(s.contains("OutPin::new($p.PD8, false), crate::hal::OutPin::new($p.PD5, false)"));
-        assert!(s.contains("STATUS_LED_INDEX: Option<usize> = Some(0);"));
+        assert!(
+            s.contains("out_pins { ($p:ident) => { [crate::hal::OutPin::new($p.PD5, false)] }")
+        );
+        assert!(!s.contains("PD8"));
         assert!(s.contains(
             "DRIVER_ADDRESS: [Option<u8>; MOTOR_COUNT] = [Some(0), Some(2), Some(1), Some(3)];"
         ));

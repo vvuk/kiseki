@@ -88,6 +88,9 @@ fn dev_at(now: Tick) -> Dev {
             max_segment_order: 3,
             max_message: BUF as u16,
             max_steps_per_tick: 8,
+            bootloader: BootloaderKind::Simulated,
+            reset_cause: ResetCause::default(),
+            watchdog: false,
         },
     )
 }

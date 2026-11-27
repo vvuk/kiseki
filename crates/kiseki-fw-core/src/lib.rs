@@ -203,7 +203,20 @@ pub struct Config {
     /// generator emits on time, reported at Identify
     /// (`Capabilities::max_steps_per_tick`); enforcing it is board code.
     pub max_steps_per_tick: u8,
+    /// Bootloader of this image (`kiseki/system/info`); decides whether
+    /// `kiseki/bootloader/enter` is accepted
+    /// ([`BootloaderKind::software_entry`]).
+    pub bootloader: BootloaderKind,
+    /// Reset cause of this boot, read by board code (`kiseki/system/info`).
+    pub reset_cause: ResetCause,
+    /// Whether board code runs a hardware watchdog (`kiseki/system/info`).
+    pub watchdog: bool,
 }
+
+/// Delay board code leaves between accepting `kiseki/bootloader/enter`
+/// and the reset, so the reply leaves the device first (reported in
+/// [`BootloaderAck::reboot_after_ms`]). PROPOSED.
+pub const BOOTLOADER_REBOOT_DELAY_MS: u16 = 100;
 
 /// Any of the three enqueue requests, normalised.
 #[derive(Clone, Copy, Debug)]
@@ -338,6 +351,11 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     counters: Counters,
     driver_job: Option<PendingDriver>,
     host: HostWatch,
+    /// `kiseki/bootloader/enter` accepted: board code resets into the
+    /// bootloader; every further message is dropped.
+    bootloader_pending: bool,
+    /// A host message with a known key arrived at least once.
+    host_seen: bool,
 }
 
 /// Host-loss watchdog state.
@@ -403,7 +421,45 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     cfg.tick_rate_hz,
                 ),
             },
+            bootloader_pending: false,
+            host_seen: false,
         }
+    }
+
+    /// `kiseki/bootloader/enter` was accepted: board code must reset into
+    /// the bootloader [`BOOTLOADER_REBOOT_DELAY_MS`] after the reply was
+    /// queued (outputs are already safe: motion halted, drivers released).
+    pub fn bootloader_pending(&self) -> bool {
+        self.bootloader_pending
+    }
+
+    /// A host is talking to the device: it sent a known message since boot
+    /// and the host-loss timer has not expired since (for a status LED;
+    /// with the timeout `Off` this stays true after the host left, so board
+    /// code also uses its link state).
+    pub fn host_active(&self) -> bool {
+        self.host_seen && !self.host.expired
+    }
+
+    /// Accept or refuse `kiseki/bootloader/enter`. Refused for a bootloader
+    /// that cannot be entered from the application and while any motor
+    /// stream runs or is queued (the host halts first: a reboot must never
+    /// be the way motion stops). Accepted: halt (pin schedule, groups),
+    /// release every driver, then board code resets.
+    fn enter_bootloader(&mut self) -> BootloaderResult {
+        if !self.cfg.bootloader.software_entry() {
+            return Err(BootloaderError::NotSupported);
+        }
+        if self.motors.iter().any(|m| m.active || !m.queue.is_empty()) {
+            return Err(BootloaderError::MotorsMoving);
+        }
+        self.halt();
+        self.release_all();
+        self.bootloader_pending = true;
+        Ok(BootloaderAck {
+            kind: self.cfg.bootloader,
+            reboot_after_ms: BOOTLOADER_REBOOT_DELAY_MS,
+        })
     }
 
     /// Current host-loss timeout setting.
@@ -434,6 +490,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn host_heard(&mut self) {
+        self.host_seen = true;
         self.host.last = self.hal.now();
         self.host.silent = 0;
         self.host.expired = false;
@@ -559,6 +616,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             self.counters.bad_messages = self.counters.bad_messages.saturating_add(1);
             return;
         };
+        if self.bootloader_pending {
+            // Going away: nothing more is accepted.
+            return;
+        }
         let k = &hdr.key;
         let mut known = true;
         if key_matches(k, Identify::REQ_ID) {
@@ -751,6 +812,16 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
+        } else if key_matches(k, BootloaderEnterEp::REQ_ID) {
+            let res = self.enter_bootloader();
+            self.reply(out, &hdr, BootloaderEnterEp::RESP_ID, &res);
+        } else if key_matches(k, SystemInfoEp::REQ_ID) {
+            let info = SystemInfo {
+                bootloader: self.cfg.bootloader,
+                reset_cause: self.cfg.reset_cause,
+                watchdog: self.cfg.watchdog,
+            };
+            self.reply(out, &hdr, SystemInfoEp::RESP_ID, &info);
         } else {
             known = false;
             self.wire_error(out, &hdr, WireError::UnknownKey);

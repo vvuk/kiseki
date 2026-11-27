@@ -250,6 +250,37 @@ fn main() {
         rs,
         "/// The 1200-baud touch reboots into Katapult (bootloader kind `katapult`).\npub const KATAPULT: bool = {katapult};"
     );
+    let kind = match boot.as_str() {
+        "none" => "None",
+        "sd-card" => "SdCard",
+        "katapult" => "Katapult",
+        _ => "Other",
+    };
+    let _ = writeln!(
+        rs,
+        "/// Bootloader kind as reported on the wire.\npub const BOOTLOADER_KIND: kiseki_proto::BootloaderKind = kiseki_proto::BootloaderKind::{kind};"
+    );
+    // Independent watchdog (IWDG). Per bootloader kind (docs/decisions.md):
+    // on by default; KISEKI_WATCHDOG=off builds an image without it.
+    println!("cargo:rerun-if-env-changed=KISEKI_WATCHDOG");
+    let watchdog = match env("KISEKI_WATCHDOG").as_deref() {
+        None | Some("on") => true,
+        Some("off") => false,
+        Some(v) => fail(format!("KISEKI_WATCHDOG={v}: expected `on` or `off`")),
+    };
+    if watchdog && katapult {
+        // Not an error: the reasoning is in docs/katapult-interface.md
+        // (Katapult never starts or feeds the IWDG; a software reset is
+        // expected to stop a software-started IWDG, RM0444 wording not yet
+        // checked). Hardware test #39 confirms flashing still works.
+        println!(
+            "cargo::warning=IWDG on in a katapult build: Katapult does not feed it; this relies on the reset into Katapult stopping it (UNVERIFIED, hardware test #45). KISEKI_WATCHDOG=off builds without it."
+        );
+    }
+    let _ = writeln!(
+        rs,
+        "/// Start the independent watchdog (KISEKI_WATCHDOG).\npub const WATCHDOG: bool = {watchdog};"
+    );
     // Link pins. Only USB is brought up so far; other links fail the build
     // here rather than producing an image that cannot talk.
     match &device.link.kind {
@@ -297,16 +328,15 @@ fn main() {
             b.periph
         );
     }
-    // A status LED that is not one of the exposed pins (KISEKI_STATUS_PIN on
-    // a board without `led`) is driven on its own.
-    let separate = if res.status_led.is_some() {
-        "None".to_string()
-    } else {
-        format!("Some(crate::hal::OutPin::new($p.{led_pin}, {led_active_low}))")
+    // The status LED belongs to the firmware (never an exposed pin).
+    let Some((led_port, led_n)) = kiseki_fw_support::r#gen::port_pin(&led_pin) else {
+        fail(format!("status LED pin {led_pin} is not a GPIO pin"))
     };
     let _ = writeln!(
         rs,
-        "/// The status LED when it is not among the exposed pins.\nmacro_rules! separate_status_led {{ ($p:ident) => {{ {separate} }}; }}\npub(crate) use separate_status_led;"
+        "/// Takes the status LED pin (inactive).\nmacro_rules! status_led {{ ($p:ident) => {{ crate::hal::OutPin::new($p.{led_pin}, {led_active_low}) }}; }}\npub(crate) use status_led;\n\
+         /// Status LED as (port, pin, level that lights it), for the panic handler.\npub const STATUS_LED_ON: (u8, u8, bool) = ({led_port}, {led_n}, {});",
+        !led_active_low
     );
     write(&out.join("board.rs"), &rs);
 }

@@ -105,6 +105,9 @@ fn dev() -> Dev {
             max_segment_order: 3,
             max_message: BUF as u16,
             max_steps_per_tick: 8,
+            bootloader: BootloaderKind::Simulated,
+            reset_cause: ResetCause::default(),
+            watchdog: false,
         },
     );
     for motor in 0..2 {
@@ -572,6 +575,9 @@ fn identify_reports_link_limit() {
             max_segment_order: 3,
             max_message: 1024,
             max_steps_per_tick: 8,
+            bootloader: BootloaderKind::Simulated,
+            reset_cause: ResetCause::default(),
+            watchdog: false,
         },
     );
     let mut o = Out::default();
@@ -725,4 +731,93 @@ fn size_report() {
     );
     assert_eq!(size_of::<Motor<16>>() - size_of::<Motor<8>>(), 8 * q);
     assert!(dev < 2048, "Device grew past 2 KiB: {dev}");
+}
+
+// ------------------------------------------------------------ bootloader / system info
+
+fn dev_with_bootloader(kind: BootloaderKind) -> Dev {
+    let mut d = dev();
+    d.cfg.bootloader = kind;
+    d
+}
+
+#[test]
+fn system_info_reports_config() {
+    let mut d = dev();
+    d.cfg.reset_cause.independent_watchdog = true;
+    d.cfg.watchdog = true;
+    let mut o = Out::default();
+    req(&mut d, &mut o, SystemInfoEp::REQ_ID, &());
+    let v: Vec<SystemInfo> = o.take(SystemInfoEp::RESP_ID);
+    assert_eq!(
+        v,
+        [SystemInfo {
+            bootloader: BootloaderKind::Simulated,
+            reset_cause: ResetCause {
+                independent_watchdog: true,
+                ..ResetCause::default()
+            },
+            watchdog: true,
+        }]
+    );
+}
+
+#[test]
+fn bootloader_refused_for_kinds_without_software_entry() {
+    for kind in [
+        BootloaderKind::None,
+        BootloaderKind::SdCard,
+        BootloaderKind::Other,
+    ] {
+        let mut d = dev_with_bootloader(kind);
+        let mut o = Out::default();
+        req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &());
+        let v: Vec<BootloaderResult> = o.take(BootloaderEnterEp::RESP_ID);
+        assert_eq!(v, [Err(BootloaderError::NotSupported)]);
+        assert!(!d.bootloader_pending());
+        // Drivers stay as they were.
+        assert!(d.motor_enabled(0));
+    }
+}
+
+#[test]
+fn bootloader_refused_while_moving_then_accepted_after_halt() {
+    let mut d = dev_with_bootloader(BootloaderKind::Katapult);
+    let mut o = Out::default();
+    enq(
+        &mut d,
+        &mut o,
+        &seg(0, StreamMark::Start(100), 1000, P1 as i64),
+    );
+    assert!(o.acks()[0].is_ok());
+    req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &());
+    let v: Vec<BootloaderResult> = o.take(BootloaderEnterEp::RESP_ID);
+    assert_eq!(v, [Err(BootloaderError::MotorsMoving)]);
+    assert!(!d.bootloader_pending());
+
+    d.halt();
+    req(&mut d, &mut o, BootloaderEnterEp::REQ_ID, &());
+    let v: Vec<BootloaderResult> = o.take(BootloaderEnterEp::RESP_ID);
+    assert_eq!(
+        v,
+        [Ok(BootloaderAck {
+            kind: BootloaderKind::Katapult,
+            reboot_after_ms: BOOTLOADER_REBOOT_DELAY_MS,
+        })]
+    );
+    assert!(d.bootloader_pending());
+    // Every driver released.
+    assert!(!d.motor_enabled(0) && !d.motor_enabled(1));
+    // Nothing more is answered.
+    req(&mut d, &mut o, Identify::REQ_ID, &());
+    assert!(o.0.is_empty());
+}
+
+#[test]
+fn host_active_follows_traffic() {
+    let mut d = dev();
+    assert!(!d.host_active());
+    let mut o = Out::default();
+    req(&mut d, &mut o, GetClock::REQ_ID, &());
+    assert!(d.host_active());
 }
