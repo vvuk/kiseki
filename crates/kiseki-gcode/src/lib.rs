@@ -266,6 +266,9 @@ fn command_name(s: &str) -> Option<String> {
     Some(format!("{}{}", first.to_ascii_uppercase(), digits))
 }
 
+/// X, Y, Z, E and F words of a line.
+type Words = ([Option<f64>; 3], Option<f64>, Option<f64>);
+
 /// Parse one line; `Ok(None)` for an empty or comment-only line.
 pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
     let mut body = strip(line);
@@ -309,22 +312,21 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
         }
         Ok(())
     };
-    let axes4 =
-        |rest: &[(char, String)]| -> Result<([Option<f64>; 3], Option<f64>, Option<f64>), String> {
-            let mut xyz = [None; 3];
-            let (mut e, mut f) = (None, None);
-            for (l, v) in rest {
-                let v = num(*l, v)?;
-                match l {
-                    'X' => xyz[0] = Some(v),
-                    'Y' => xyz[1] = Some(v),
-                    'Z' => xyz[2] = Some(v),
-                    'E' => e = Some(v),
-                    _ => f = Some(v),
-                }
+    let axes4 = |rest: &[(char, String)]| -> Result<Words, String> {
+        let mut xyz = [None; 3];
+        let (mut e, mut f) = (None, None);
+        for (l, v) in rest {
+            let v = num(*l, v)?;
+            match l {
+                'X' => xyz[0] = Some(v),
+                'Y' => xyz[1] = Some(v),
+                'Z' => xyz[2] = Some(v),
+                'E' => e = Some(v),
+                _ => f = Some(v),
             }
-            Ok((xyz, e, f))
-        };
+        }
+        Ok((xyz, e, f))
+    };
     let r = match cmd.as_str() {
         "G0" | "G1" => {
             only("XYZEF")?;
@@ -708,7 +710,7 @@ impl Interpreter {
                             "warning: skipped unsupported command `{name}`"
                         )))
                     }
-                    UnknownPolicy::Ignore(l) if l.iter().any(|x| *x == name) => {
+                    UnknownPolicy::Ignore(l) if l.contains(&name) => {
                         self.skipped += 1;
                         Ok(None)
                     }

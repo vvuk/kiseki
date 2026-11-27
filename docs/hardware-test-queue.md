@@ -1276,3 +1276,57 @@ pass.
   high during reset: the board has no pull-down; do not leave a heater
   connected to it unattended (record it in the board file).
 
+
+## Continuous motion (62-64)
+
+## 62. First continuous multi-move run on real steppers
+
+- [ ] **Closes:** continuous streaming (print-time queue) on hardware.
+- **Needs:** tests 36-39 (homing, direction), the toolhead **off the bed**:
+  home, then `G1 Z30` so nothing can touch; hand near the power switch.
+- **Do:** `kiseki-cli --config printers/ender3-skr-mini.kdl gcode printers/square.gcode`,
+  then a file of 200 short moves (`G1 X..` zig-zag with 0.5 mm steps at
+  F3000, generated like `printers/test-print.gcode` without E words) and
+  `machine "status"` afterwards.
+- **Expected:** no pause between moves (one run), no fault, `status`
+  Ready, position equal to the last target; the CLI's motion line reports
+  1 run and 0 stops for collinear moves. Listen for stalls at the zig-zag
+  corners (5 mm/s square-corner speed). Measure, if a logic analyser is at
+  hand, the STEP gap at a junction: none. Repeat with `--no-rt` off/on and
+  report any `QueueUnderrun` (host too slow: the device queue holds only a
+  few ms of short moves).
+
+## 63. Extruder direction and steps per mm, cold, filament unloaded
+
+- [ ] **Closes:** E direction and `rotation-distance` of both example
+  printers.
+- **Needs:** **filament fully unloaded** (pulled out of the extruder and
+  hotend; nothing in the gears), hotend cold. Thermal support does not
+  exist yet, so the cold-extrusion guard must be off: temporarily set
+  `allow-cold-extrusion #true` in `extruder` and remove it afterwards. Do
+  not do this with filament in a cold hotend: the extruder would grind it
+  or jam the nozzle.
+- **Do:** put a paint mark on the extruder gear or the motor shaft (or the
+  knob of a direct-drive extruder); `machine "home; G1 Z30"`, then G-code
+  `M83` and `G1 E10 F120`: watch the gear's direction. Then `G1 E100 F300`
+  and count the motor's turns: expected `100 / rotation-distance` turns of
+  the gear the config describes (the Ender 3 example: 2.9 gear turns; the
+  EBB36 example: 17.5 motor turns, gear ratio included in rotation-distance).
+- **Expected:** the gear turns in the feed direction (into the hotend) for
+  positive E; turn count within a quarter turn. Wrong direction: flip
+  `invert-direction`; wrong count: `rotation-distance x counted/expected`.
+  Final steps/mm with filament (marked 120 mm above the extruder, extrude
+  100 mm, measure the rest) only once thermal support can heat the hotend.
+
+## 64. Corner test
+
+- [ ] **Closes:** cornering model and the default `square-corner-velocity`.
+- **Needs:** test 62, toolhead off the bed.
+- **Do:** a square of 50 mm sides at F12000 (200 mm/s) ten times in a
+  row, then the same with `--stop-at-corners`; then with
+  `square-corner-velocity 10` and 2 in a temporary config.
+- **Expected:** no lost steps (home again afterwards: the homing
+  reference must agree within one full step), audibly faster with
+  lookahead; corners sharper and louder with higher values. Record the
+  highest value without visible frame shake; it is a machine fact for the
+  config.

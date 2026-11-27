@@ -1,6 +1,6 @@
 [package]
 name = "kiseki-gcode"
-description = "Thin G-code reader for the Kiseki machine layer: a motion-only subset (G0/G1 XYZ F, G4, G28, G90/G91, M17/M18/M84, M114, M999)."
+description = "Thin G-code reader for the Kiseki machine layer: motion and extrusion commands of slicer output over the print-time queue, with an unknown-command policy."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

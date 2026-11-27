@@ -280,13 +280,11 @@ fn device_lost_mid_queue_faults_and_halts_the_other() {
         let h = m.clock().spawn_scoped(s, "feeder", || {
             for i in 0..60 {
                 let x = 50.0 + 200.0 * f64::from(i % 2);
-                if let Err(e) = m.queue_move(
+                m.queue_move(
                     [Some(x), Some(50.0 + 3.0 * f64::from(i)), None],
                     Some(f64::from(i)),
                     120.0,
-                ) {
-                    return Err(e);
-                }
+                )?;
             }
             m.wait_idle()
         });

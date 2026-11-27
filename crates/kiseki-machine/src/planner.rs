@@ -39,17 +39,11 @@
 //! profile never exceed the continuous plan's (`n1 >= ta f`, and the
 //! denominator of `v` is at least `(ta + tc) f`).
 //!
-//! # Seams (not built)
+//! # Scope
 //!
-//! * Lookahead / junction blending: [`plan`] always starts and ends at
-//!   rest. A lookahead planner would hand this module per-move entry and
-//!   exit speeds; the phase construction stays the same with non-zero end
-//!   speeds (accel segment from `v0`, decel to `v1`), and only the last move
-//!   of a released batch ends at rest.
-//! * Input shaping and pressure advance (bean blt-8pad): they change the
-//!   motor trajectories away from `Δ σ`, so they would sit between the
-//!   profile and [`motor_segments`]: sum of shifted polynomials (stays
-//!   exact) or sample and refit (needs a fitting error budget).
+//! Single moves (`Machine::move_to`, homing). Continuous motion with
+//! lookahead is `lookahead`, `trajectory` and the print-time queue; input
+//! shaping and pressure advance: `docs/motion-shaping-proposal.md`.
 
 use kiseki_host::motion::{decel_to_rest, segment_from_poly};
 use kiseki_motion_eval::{D1_LIMIT, MAX_DURATION, ONE, d1_frac_bits, d2_frac_bits};

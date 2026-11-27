@@ -1,9 +1,10 @@
 # Printer configuration and macros
 
 Status: implemented: format-version 1 with devices, steppers, endstops,
-kinematics, axes, homing, heaters, fans and `include`/`remove`
-(`crates/kiseki-config`, "Format 1" below). DESIGN, NOT IMPLEMENTED:
-conditionals, overlays, configuring through the API, macros, extruders. Board definition files are separate:
+kinematics, axes, homing, heaters, fans, the extruder (motion) and
+`include`/`remove` (`crates/kiseki-config`, "Format 1" below). DESIGN, NOT
+IMPLEMENTED: conditionals, overlays, configuring through the API, macros.
+Board definition files are separate:
 [board-definition.md](board-definition.md), `crates/kiseki-board`.
 
 ## Format 1 (implemented, PROPOSED vocabulary)
@@ -38,6 +39,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 kinematics "corexy" {
     max-velocity 300
     max-accel 3000
+    square-corner-velocity 5           // cornering, mm/s (default 5; 0 = stop at corners)
     a "belt-a"                         // roles -> steppers (names are free)
     b "belt-b"
     z "z-left" "z-right"               // several motors per role
@@ -52,6 +54,19 @@ stepper "belt-a" motor="main:X" {
     max-current 1.2                   // motor rating: run-current must not exceed it
     driver-mode "stealthchop"         // or "spreadcycle"
     interpolate #true
+}
+stepper "extruder" motor="tool:E" { rotation-distance 5.7; run-current 0.5; }
+extruder {
+    stepper "extruder"                 // required; its role is the extruder
+    max-velocity 50                    // filament mm/s in moves with X/Y/Z (default 50)
+    max-accel 5000                     // filament mm/s^2 (default 5000)
+    max-extrude-only-velocity 60       // retract/unretract/priming (default max-velocity)
+    max-extrude-only-accel 5000        // (default max-accel)
+    instantaneous-velocity 1           // filament speed step allowed at a junction (default 1)
+    filament-diameter 1.75             // default 1.75
+    nozzle-diameter 0.4                // default 0.4
+    max-extrude-cross-section 0.64     // mm^2 per mm of path (default 4 x nozzle^2)
+    allow-cold-extrusion #false        // default #false, see below
 }
 axis "x" {
     position-min 0
@@ -226,6 +241,24 @@ Rules (all PROPOSED unless noted):
   relay threads ask for `SCHED_FIFO` and fall back silently without the
   privilege; `#false` or `kiseki-cli --no-rt` turns it off; the simulator
   never asks (granting the privilege: [development.md](development.md)).
+* **Extruder** (PROPOSED vocabulary): the `extruder` node names its
+  stepper (mapped there, not in `kinematics`; a stepper mapped in both is an
+  error). E is the fourth pose coordinate, synchronised with X/Y/Z by the
+  planner (any device; the EBB36 toolhead is the normal case). A move with
+  X/Y/Z motion is limited so the filament stays within `max-velocity` and
+  `max-accel`; extrude-only moves use the `max-extrude-only-*` pair; a move
+  extruding more than `max-extrude-cross-section` mm^2 of filament per mm
+  of path is refused (catches E in mm^3). **Cold extrusion**: until a
+  temperature-aware guard is installed (thermal support, other branch), a
+  real machine refuses any E motion unless `allow-cold-extrusion #true`
+  (only with the filament unloaded); simulated printers allow it.
+* **Cornering**: `square-corner-velocity` is the speed of a 90° corner at
+  the toolhead `max-accel`; the planner derives a junction deviation from
+  it ([motion.md](motion.md), "Cornering model"). 0 stops at every corner.
+* **Unknown G-code commands** are not a config setting: the G-code layer's
+  `UnknownPolicy` (library default `error`), selected per run in the CLI
+  with `--unknown error|warn|ignore=M104,M140,...` (`warn` skips with a
+  warning line; for slicer files on the simulator).
 * `host-loss-timeout` (per device, PROPOSED 2026-11-27): after this many
   seconds without a message from the host the device stops motion and
   releases every driver (user decision: release on host loss, configurable,
@@ -262,7 +295,7 @@ Rules (all PROPOSED unless noted):
   hardware: the firmware build refuses it and the host refuses it on a
   real link (only `--sim` uses it).
 * Reserved for later format versions (refused as "not supported yet"):
-  `extruder`, `probe`, `macro`, `led`, `neopixel`,
+  `probe`, `macro`, `led`, `neopixel`,
   `temperature-sensor`, `input-shaper`, `pressure-advance`.
 
 ### Heaters and fans (PROPOSED, 2026-11-27)

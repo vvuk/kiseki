@@ -2085,7 +2085,7 @@ impl Inner {
             let c = &mut self.devs[i].client;
             let _ = c.pump(Duration::ZERO);
             for ev in c.drain_events() {
-                if let Event::Response { key, seq, body } = ev
+                if let Event::Response { key, seq, body, .. } = ev
                     && key_matches(&key, MotorEnableEp::RESP_ID)
                     && let Ok(r) = decode::<EnableResult>(&body)
                 {

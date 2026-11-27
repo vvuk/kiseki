@@ -226,7 +226,8 @@ impl MotorGen {
             map,
             tail,
             out: VecDeque::new(),
-            tolerance: tolerance.max(0.0),
+            // 1e-6 µstep: exact continuations despite float noise.
+            tolerance: tolerance.max(1e-6),
             max_chunk: max_chunk.clamp(1, MAX_DURATION),
             cap,
             emitted: 0,

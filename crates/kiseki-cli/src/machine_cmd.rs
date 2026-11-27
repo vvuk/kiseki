@@ -9,8 +9,19 @@
 //! kiseki-cli --config FILE [--boards DIR] [--no-rt] [--sim [--pty] [--realtime] [--seed N]
 //!            [--sim-start X,Y,Z] [--sim-scale S]]
 //!            machine [COMMANDS]                            bring up, then run COMMANDS
+//!            [--unknown error|warn|ignore=M104,...] [--stop-at-corners] [--merge-tolerance U]
 //!            gcode FILE|-                                  bring up, enable, run a G-code file
 //! ```
+//!
+//! `gcode` streams the moves continuously through the print-time queue and
+//! then prints the motion statistics (moves, stops, junction speeds,
+//! segments, bytes and CAN frames per device and their rates).
+//! `--unknown` sets the policy for commands the G-code layer does not know
+//! (default `error`; `warn` skips them with a warning, for slicer files on
+//! the simulator). `--merge-tolerance U` lets a motor's segment absorb
+//! following pieces within U microsteps (default 0: exact continuations
+//! only). `--stop-at-corners` turns lookahead off (every move ends
+//! at rest; for comparison).
 //!
 //! COMMANDS are separated by `;` (or read line by line from stdin when
 //! none are given): `status`, `endstops` (level and triggered state of
@@ -54,6 +65,9 @@ struct Opts {
     realtime: bool,
     seed: u64,
     no_rt: bool,
+    unknown: kiseki_gcode::UnknownPolicy,
+    stop_at_corners: bool,
+    merge_tolerance: f64,
     force_can_reset: bool,
     rest: Vec<String>,
 }
@@ -69,6 +83,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         realtime: false,
         seed: 1,
         no_rt: false,
+        unknown: kiseki_gcode::UnknownPolicy::Error,
+        stop_at_corners: false,
+        merge_tolerance: 0.0,
         force_can_reset: false,
         rest: Vec::new(),
     };
@@ -88,6 +105,15 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     .map_err(|_| "--seed: an integer".to_string())?;
             }
             "--no-rt" => o.no_rt = true,
+            "--unknown" => o.unknown = kiseki_gcode::UnknownPolicy::parse(&val("--unknown")?)?,
+            "--stop-at-corners" => o.stop_at_corners = true,
+            "--merge-tolerance" => {
+                o.merge_tolerance = val("--merge-tolerance")?
+                    .parse()
+                    .ok()
+                    .filter(|v: &f64| (0.0..=1.0).contains(v))
+                    .ok_or("--merge-tolerance: microsteps, 0 to 1".to_string())?;
+            }
             "--sim-start" => {
                 let v = val("--sim-start")?;
                 let p: Vec<f64> = v
@@ -240,7 +266,13 @@ pub fn main(args: &[String]) -> Res {
     if cfg.machine.realtime_priority && !o.no_rt && !simulated {
         mopts.hub = kiseki_host::relay::HubConfig::realtime();
     }
+    mopts.queue.stop_at_corners = o.stop_at_corners;
+    mopts.queue.merge_tolerance = o.merge_tolerance;
     let m = std::sync::Arc::new(Machine::start(cfg, links, mopts)?);
+    if simulated {
+        // No hotend on the simulator (also with --pty).
+        m.set_extrusion_guard(std::sync::Arc::new(kiseki_machine::AllowExtrusion));
+    }
     if mopts.hub.rt_priority.is_some() {
         let refused: Vec<String> = m
             .rt_status()
@@ -273,7 +305,7 @@ pub fn main(args: &[String]) -> Res {
     }
     eprintln!("machine {}", m.state());
     let r = match o.rest[0].as_str() {
-        "gcode" => run_gcode(&m, o.rest.get(1).map(String::as_str)),
+        "gcode" => run_gcode(&m, o.rest.get(1).map(String::as_str), &o.unknown),
         _ => run_commands(&m, &o.rest[1..], sim.as_ref()),
     };
     if m.state() != State::Shutdown
@@ -305,10 +337,14 @@ fn ensure_enabled(m: &Machine) -> Res {
     Ok(())
 }
 
-fn run_gcode(m: &Machine, file: Option<&str>) -> Res {
+fn run_gcode(m: &Machine, file: Option<&str>, unknown: &kiseki_gcode::UnknownPolicy) -> Res {
     let file = file.ok_or("gcode FILE (or - for stdin)")?;
     ensure_enabled(m)?;
-    let mut it = Interpreter::default();
+    let mut it = Interpreter {
+        unknown: unknown.clone(),
+        ..Interpreter::default()
+    };
+    let before = m.motion_stats();
     let stats = if file == "-" {
         it.run_timed(m, std::io::stdin().lock(), |s| println!("{s}"))
     } else {
@@ -325,6 +361,32 @@ fn run_gcode(m: &Machine, file: Option<&str>) -> Res {
             "real time"
         }
     );
+    let st = m.motion_stats();
+    let secs = stats.simulated.as_secs_f64().max(1e-9);
+    println!(
+        "motion: {} moves ({} queued), {} dwells, {} runs, {} full stops inside runs; {:.1} mm planned over {:.3} s; junction speed mean {:.1} mm/s, max {:.1} mm/s; {} unknown commands skipped",
+        st.moves - before.moves,
+        it.moves,
+        st.dwells - before.dwells,
+        st.runs - before.runs,
+        st.stops - before.stops,
+        st.distance - before.distance,
+        st.planned_s - before.planned_s,
+        st.mean_junction(),
+        st.max_junction,
+        it.skipped
+    );
+    for (i, d) in st.per_device.iter().enumerate() {
+        let b = before.per_device.get(i).copied().unwrap_or((0, 0, 0));
+        let (n, by, fr) = (d.0 - b.0, d.1 - b.1, d.2 - b.2);
+        println!(
+            "  device {}: {n} segments ({:.0}/s), {by} B ({:.0} B/s), {fr} classic CAN frames ({:.0}/s, plus one ack frame per segment back)",
+            m.config().devices[i].name,
+            n as f64 / secs,
+            by as f64 / secs,
+            fr as f64 / secs
+        );
+    }
     match stats.error {
         Some(e) => Err(e.into()),
         None => Ok(()),

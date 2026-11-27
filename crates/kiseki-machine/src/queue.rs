@@ -340,6 +340,8 @@ struct RunDev {
     /// Outstanding fire-and-forget requests: (header seq, stream slot).
     inflight: VecDeque<(u8, usize)>,
     done: bool,
+    /// Asynchronous clock sample in flight: (seq, sent at).
+    sample: Option<(u8, Instant)>,
 }
 
 struct Run {
@@ -571,6 +573,7 @@ impl Inner {
             .as_ref()
             .map(|r| r.devs.iter().map(|d| d.dev).collect())
             .unwrap_or_default();
+        self.sample_async(eng);
         self.service(&skip)?;
         if self.run_done(eng)? {
             eng.run = None;
@@ -581,7 +584,63 @@ impl Inner {
             // Moves queued after the final stop: the next run.
             return Ok(Some(clk.now()));
         }
-        Ok(Some(clk.now() + self.opts.queue.period))
+        // Wake sooner when a device holds little sent motion: a quarter of
+        // the shortest buffered time (at least 50 us, at most the period).
+        let mut wake = self.opts.queue.period;
+        if let Some(r) = &eng.run
+            && r.started
+        {
+            let now = clk.now();
+            let npt = pt(r.epoch, now);
+            for rd in &r.devs {
+                let g = self.grid1(r.epoch, rd);
+                for st in &rd.streams {
+                    if st.end_sent {
+                        continue;
+                    }
+                    let left = g.t(st.log.tail_ticks) - npt;
+                    wake = wake.min(secs(left / 4.0).max(Duration::from_micros(50)));
+                }
+            }
+        }
+        Ok(Some(clk.now() + wake))
+    }
+
+    /// The sample grid of a run device referenced at sample 1.
+    fn grid1(&self, epoch: Instant, rd: &RunDev) -> SampleGrid {
+        let c = &self.devs[rd.dev].clock;
+        SampleGrid {
+            t_ref: pt(epoch, c.instant_at(rd.start_tick as f64)),
+            k_ref: 1,
+            period: rd.mt / c.rate.max(1.0),
+        }
+    }
+
+    /// Clock samples of the run's devices without waiting for the answer
+    /// (a synchronous sample would leave the other devices unfed for a
+    /// round trip): the request goes out now, the reply is matched in
+    /// [`Inner::pump_run`] with the instant the reader got it.
+    fn sample_async(&mut self, eng: &mut Engine) {
+        let Some(r) = &mut eng.run else { return };
+        let clk = self.clock();
+        for rd in &mut r.devs {
+            let d = rd.dev;
+            let stale = rd
+                .sample
+                .is_some_and(|(_, t)| clk.elapsed(t) > Duration::from_millis(500));
+            if stale {
+                rd.sample = None;
+            }
+            if rd.sample.is_some() || clk.elapsed(self.last_sample[d]) < self.opts.clock_interval {
+                continue;
+            }
+            let t0 = clk.now();
+            if let Ok(seq) = self.devs[d].client.send_request::<GetClock>(&()) {
+                rd.sample = Some((seq, t0));
+                // The background pass does not sample this device meanwhile.
+                self.last_sample[d] = t0;
+            }
+        }
     }
 
     fn set_idle(&mut self, q: &Queue, eng: &Engine) {
@@ -734,6 +793,7 @@ impl Inner {
                 mt,
                 inflight: VecDeque::new(),
                 done: false,
+                sample: None,
             });
         }
         while eng.stats.per_device.len() < self.devs.len() {
@@ -1082,7 +1142,21 @@ impl Inner {
                             st.last_progress = now;
                         }
                     }
-                    Event::Response { key, seq, body }
+                    Event::Response { key, seq, body, at }
+                        if key_matches(&key, GetClock::RESP_ID) =>
+                    {
+                        if let (VarSeq::Seq1(s), Some((want, t0))) = (seq, rd.sample)
+                            && s == want
+                        {
+                            rd.sample = None;
+                            if let Ok(cs) = decode::<ClockSample>(&body) {
+                                self.devs[d].clock.add(t0, cs.tick, at);
+                                self.last_sample[d] = at;
+                                self.clock_samples += 1;
+                            }
+                        }
+                    }
+                    Event::Response { key, seq, body, .. }
                         if key_matches(&key, StartStream::RESP_ID)
                             || key_matches(&key, Enqueue::RESP_ID)
                             || key_matches(&key, EnqueueEnd::RESP_ID) =>

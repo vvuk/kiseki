@@ -21,12 +21,13 @@ triggered stops with host relay, simulator only);
 first hardware bring-up (SKR Mini E3 V3.0 over USB): firmware speaks the
 protocol over USB CDC-ACM, not yet verified on hardware. First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and
-CoreXY kinematics, a rest-to-rest move planner, homing, a G-code subset
-(`kiseki-cli --config printers/<x>.kdl --sim machine`); simulations and
+CoreXY kinematics, homing, a print-time queue with lookahead streaming
+moves continuously (extruder as a motion axis), slicer G-code
+(`kiseki-cli --config printers/<x>.kdl --sim gcode FILE`); simulations and
 tests run in deterministic virtual time (`kiseki-time`). The host daemon,
-lookahead, extruders, extensions and API are design only. Heaters, fans,
-thermistors and device-side thermal safety are implemented and tested on
-the simulator (`docs/thermal.md`), not yet on hardware.
+pressure advance, input shaping, extensions and API are design only. Heaters,
+fans, thermistors and device-side thermal safety are implemented and tested
+on the simulator (`docs/thermal.md`), not yet on hardware.
 
 ## Repo map
 
@@ -40,10 +41,10 @@ the simulator (`docs/thermal.md`), not yet on hardware.
 | `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; simulated TMC2209 register files (fault injection); `kiseki-sim` bin |
 | `crates/kiseki-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
 | `crates/kiseki-kdl` | shared strict-KDL machinery (diagnostics, did-you-mean, include/replace/remove layering) for board files and printer configs |
-| `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing, heaters, fans), validated against board files |
+| `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing, heaters, fans, extruder), validated against board files |
 | `crates/kiseki-thermal` | thermal maths: sensor curves (datasheet tables, beta, Steinhart-Hart, PT1000) and ADC dividers, controllers (bang-bang, model-based), model fit, runaway monitor, simulated plant |
-| `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, homing; `sim` feature: simulated printer from a config |
-| `crates/kiseki-gcode` | thin motion-only G-code subset over `kiseki-machine` |
+| `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, print-time queue (`queue.rs`), lookahead (`lookahead.rs`), segment generation (`trajectory.rs`), homing; `sim` feature: simulated printer from a config |
+| `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; `examples/gen_test_print` |
 | `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
 | `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
@@ -67,6 +68,7 @@ the simulator (`docs/thermal.md`), not yet on hardware.
 | `docs/prior-art.md` | Prunt and printhor compared with Kiseki: approaches, licensing limits, ideas, references |
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
+| `docs/motion-shaping-proposal.md` | proposal (not implemented): where pressure advance and input shaping go, with offline numbers |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
 | `docs/katapult-interface.md` | Katapult bootloader interface facts (entry request, app offset, USB ids, flashtool) and their sources |

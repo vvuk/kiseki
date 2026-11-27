@@ -188,6 +188,9 @@ pub enum Event {
         seq: VarSeq,
         /// Raw body.
         body: Vec<u8>,
+        /// When it was read from the link ([`BlockingLink::recv_timeout_at`];
+        /// asynchronous clock samples use it).
+        at: Instant,
     },
 }
 
@@ -439,6 +442,7 @@ where
                 key: hdr.key,
                 seq: hdr.seq_no,
                 body,
+                at,
             });
         }
     }
@@ -488,10 +492,11 @@ where
             match self.recv_one(t)? {
                 Recv::Timeout => break,
                 Recv::Topic => {}
-                Recv::Response(hdr, body, _) => self.push_event(Event::Response {
+                Recv::Response(hdr, body, at) => self.push_event(Event::Response {
                     key: hdr.key,
                     seq: hdr.seq_no,
                     body,
+                    at,
                 }),
             }
             t = Duration::ZERO;

@@ -6,8 +6,8 @@ machine slice (`crates/kiseki-config`, `crates/kiseki-machine`,
 `crates/kiseki-gcode`, `kiseki-cli --config`) exist; the sections "Link
 threads", "Layering (implemented)" and "Machine (implemented)" describe
 code. Everything else is the agreed direction for the host daemon (DESIGN):
-no daemon process, no object model, no API server, no Python, no
-lookahead planner yet.
+no daemon process, no object model, no API server, no Python. The
+print-time queue with lookahead is implemented ("Print-time queue").
 
 ## Shape
 
@@ -168,9 +168,11 @@ then fails loudly when it blocks ("not a participant").
 * `kiseki-gcode` keeps only modal state (G90/G91, F) and parses words.
 * The simulator printer (`kiseki_machine::sim`, feature `sim`) builds
   `kiseki-sim` devices from the config's board files.
-* Command time vs print time: today one caller thread runs commands
-  synchronously and the machine streams a move under its lock; there is
-  no queue between them yet (each command waits for its move to finish).
+* Command time vs print time: the command thread queues moves, dwells and
+  actions (`queue_move`, `queue_dwell`, `queue_action`) and returns; the
+  machine's motion thread plans and streams them ("Print-time queue").
+  `move_to`, `home`, `disable` are flush points (they wait for the queue
+  first).
 
 ## Machine (implemented)
 
@@ -426,10 +428,9 @@ a 1 s timeout; device-side expiry, off, disconnect, reconnect).
   to the queue (bean blt-em7r) and are refused up front when longer.
 * The machine then services the devices until the planned end and checks
   every motor stopped exactly at its mirror end position (bit-exact).
-* Consecutive moves each start after the previous one ended (a new stream
-  on idle motors): there is a pause of about `lead` between moves. A
-  continuous queue of moves (one stream across moves, released planned to
-  rest) belongs with the lookahead planner (bean).
+* `move_to` (single move) waits for the print-time queue first; each
+  single move is its own stream after the previous one ended (a pause of
+  about `lead`). G-code uses the print-time queue instead.
 * Measured on the simulator (two devices at +90 / -130 ppm, symmetric
   0.3 / 0.8 ms links, time scale 0.5): start skew between the devices'
   first samples 0.4 to 5.6 µs (stated bound = sum of both clock models'
@@ -504,11 +505,113 @@ extension objects). Object state is published generically to the API layer.
   synchronised with motion).
 - Immediate methods act now (e.g. e-stop, status queries).
 
-## Buffer horizon
+## Print-time queue (implemented, PROPOSED)
 
-The host keeps only a bounded amount of planned motion in flight to devices,
-and releases only motion planned to rest, so any stop of the input can end
-cleanly. Horizon length: OPEN.
+Code: `crates/kiseki-machine/src/queue.rs` (engine), `lookahead.rs`
+(passes, cornering), `trajectory.rs` (segments); `docs/motion.md`,
+"Continuous motion and lookahead".
+
+```
+command thread                          motion thread ("machine-motion")
+ queue_move / queue_dwell ─▶ pending (64) ─▶ window (<= 1024 moves, <= 2 s)
+ queue_action                               │ replan: backward from rest, forward
+ wait_idle (M400)                           │ commit moves starting before now + 250 ms
+                                            ▼
+                         pieces ─▶ per device sample grid (clock model)
+                                ─▶ per motor anchored order-2 segments
+                                ─▶ streams under credit (fire and forget)
+```
+
+* **Runs.** A run is one stream per motor on every device, from rest to
+  rest, started with the adaptive lead (100 ms or more) at one host
+  instant converted per device. Motors that do not move hold (merged hold
+  segments). A run starts when the window holds a horizon of motion, is
+  full, a flush asks (M400, homing, a single move) or the input has been
+  quiet for 20 ms (`gather`).
+* **Horizon (PROPOSED 250 ms).** A move is committed (segments generated,
+  queued for sending) once it starts less than 250 ms ahead of print time;
+  later moves stay replannable. Choice: well above the device queue time
+  (milliseconds for short moves, see below) and the 100 ms service period,
+  short enough that a new command changes speeds of most of the queue and
+  that a paused input stops the toolhead within a quarter second of the
+  end of the queued path. Window: 1024 moves or 2 s of planned motion
+  (the stopping distance from 300 mm/s at 3000 mm/s² is 15 mm, 300 moves of
+  0.05 mm); the command thread blocks beyond 64 pending items.
+* **No-underrun invariant.** The window always ends at rest; appending
+  moves only raises the backward limits, so every committed prefix stays
+  feasible; the run's last move is committed only together with its stop,
+  whose last segment carries the end flag. Hence the segments committed at
+  any time always lead to rest, and a healthy host only has to keep each
+  device queue fed: the motion thread sends as soon as credit returns, wakes
+  every 1 ms or sooner (a quarter of the shortest time a device still holds,
+  >= 50 us), and takes the run's clock samples **asynchronously** (the
+  request goes out, the reply is matched with the reader's timestamp), so
+  no synchronous round trip to one device delays feeding another (a
+  synchronous sample on the 0.8 ms toolhead link starved the mainboard's
+  queue with 0.05 mm arcs at 150 mm/s; found and fixed while testing).
+  Input pauses: the queued path is committed as time passes and ends at
+  rest; the streams end cleanly; the next move starts a new run with a lead
+  (test `input_pause_ends_the_run_at_rest_and_resumes_with_a_new_one`).
+* **The margin is the device queue time.** Virtual time cannot model host
+  processing cost (bean ksk-7q0o), so a test hook stalls the motion thread:
+  with 1.5 ms moves on the simulator (queue depth 16) a 5 or 10 ms stall is
+  harmless, 20 ms and more underrun (`QueueUnderrun`, the machine faults,
+  never silently). The STM32 queue is 32 deep. Short moves on a busy host
+  therefore need real-time priority for the motion thread, deeper queues or
+  longer segments (beans).
+* **Flush points.** `wait_idle` (M400; through the print-time hook, then
+  waiting for the run to end), `home`, `move_to`, `disable`. Position: M114
+  reports the queued view (`Machine::queued_pose`); `Machine::position` is
+  the instantaneous view (during a run predicted from the streams and the
+  clock models).
+* **Print-time hook.** `queue_action(lead, f)`: `f` runs on the motion
+  thread `lead` before print time reaches the end of the move queued before
+  it, with `ActionContext { at, now, devices }` (`at` the exact instant, for
+  device-side scheduling). With nothing queued it runs at once. Used by M400;
+  meant for thermal/fan commands (other branch). G4 is a dwell item in the
+  queue (a rest of that length inside the run; while idle it just delays the
+  next item).
+* **Faults while streaming** (same policy as single moves): a device fault
+  event, a failed link, a device that stops answering, a rejected segment,
+  a position mismatch at a probe or at the end, a generation error, or
+  `abort` (Ctrl-C): the machine faults (halt every reachable device at once,
+  no deceleration, homing lost), everything queued is dropped, the command
+  thread's next call and `wait_idle` return `Faulted`. A **refusal**
+  (limits, not homed, cold extrusion, too much filament) queues nothing:
+  earlier motion runs to its end at rest; the G-code runner waits for that
+  before reporting the error (test
+  `refusal_deep_in_the_queue_leaves_earlier_motion_to_end_at_rest`).
+  Measured: toolhead device muted mid-queue -> fault from the next clock
+  timeout (0.5 s), the mainboard halted.
+* **Cross-device synchronisation** (CoreXY with E on the CAN toolhead, 95
+  / -120 ppm, 150 / 400 us links with 40 us jitter): realised minus planned
+  instants of 2112 checkpoints within 8.8 us on each device, 8.7 us
+  between them, stated bound (sum of both models' uncertainty) about 110 us
+  (test `corexy_with_e_on_the_toolhead_stays_synchronised`).
+* **Cold-extrusion guard.** `ExtrusionGuard::may_extrude`, installed with
+  `Machine::set_extrusion_guard` (the thermal layer will); without one a
+  real machine refuses extrusion unless the config says
+  `allow-cold-extrusion #true`; simulated printers allow.
+
+### Segment rate and link budget (measured, simulator)
+
+| case | device | segments/s | bytes/s | classic CAN frames/s (+1 ack frame per segment) |
+|---|---|---|---|---|
+| `test-print.gcode`, ender3 (average over the print) | main (USB) | 391 | 4.1 k | 800 |
+| `test-print.gcode`, CoreXY (average) | main (USB) | 621 | 6.1 k | 1270 |
+| same | tool (CAN) | 109 | 1.2 k | 229 |
+| 0.05 mm arcs at 150 mm/s (3000 moves/s), merge 0 (rate estimated from the measured 1.0 segment per move) | tool E (CAN) | about 3000 | 31 k | 6000 + 3000 acks |
+| same, merge tolerance 0.25 µstep (0.6 per move measured) | tool E (CAN) | about 1800 | 19 k | 3600 + 1800 acks |
+| same (5.0 per move measured over 6 motors) | main (USB) | about 15 k | 150 k | (USB) |
+
+A segment message is 9 to 11 bytes (2 classic frames), its ack 1 frame.
+Classic CAN at 1 Mbit/s carries about 7400 to 9000 8-byte frames/s
+(111 to 135 bits per frame with stuffing). **Classic CAN does not keep up**
+with dense 0.05 mm arcs at 150 mm/s for the extruder alone at merge 0
+(about 9000 frames/s incl. acks); with 0.25 µstep merging it is at about
+60 %; averaged over a realistic print it is at about 5 %. USB full speed
+(12 Mbit/s) has ample room. Longer E segments (cubic refit, PA proposal),
+fewer acks and CAN FD are beans.
 
 ## Clock
 
@@ -525,11 +628,10 @@ placeholder.
 
 ## OPEN
 
-- Where lookahead, junction blending, input shaping and pressure advance
-  sit (bean blt-8pad); the planner seams are described in
-  `crates/kiseki-machine/src/planner.rs`.
-- Command queue between command time and print time (moves are
-  synchronous today).
+- Where input shaping and pressure advance sit: proposal
+  [motion-shaping-proposal.md](motion-shaping-proposal.md) (bean blt-8pad).
+- Horizon, window and merge tolerance values are PROPOSED; an adaptive
+  horizon is a bean.
 - Performance targets (step rate, host CPU, CAN bandwidth). The author has
   hit Klipper's step-rate, "timer too close", host CPU and CAN bandwidth
   limits; no numbers set.

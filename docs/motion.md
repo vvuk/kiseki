@@ -111,8 +111,89 @@ Code: `crates/kiseki-machine/src/planner.rs`, tests
   whole microsteps (what it emits) then equal the kinematic target exactly.
   See host-architecture.md, "Position convention" (motors aligned mid-step
   at enable).
-* Not built: lookahead and junction speeds, input shaping, pressure
-  advance (seams in the module docs; bean blt-8pad).
+* Still used for single moves (`Machine::move_to`, CLI `move`) and inside
+  homing; G-code and the print-time queue use the continuous planner below.
+
+## Continuous motion and lookahead (implemented, PROPOSED)
+
+Code: `crates/kiseki-machine/src/{lookahead,trajectory,queue}.rs`; tests
+`crates/kiseki-machine/tests/{lookahead,continuous,extruder}.rs`. Queue,
+horizon and threads: [host-architecture.md](host-architecture.md),
+"Print-time queue".
+
+* **Pose and moves.** The pose is `(x, y, z, e)` (mm; `e` filament). A move
+  is a straight line in pose space parametrised by the XYZ path length `s`
+  (by the filament length for an extrude-only move). Its limits along its
+  direction: feed, toolhead `max-velocity`/`max-accel`, each axis's limits
+  over its share `|u_i|`, the extruder's limits over `|de/ds|` (extrude-only
+  moves: `max-extrude-only-*`), and each motor's device step limit (step
+  cap of `motion.md` minus 0.5 %).
+* **Cornering model (own derivation).** At a junction the path is not
+  rounded; the speed there is that of uniform circular motion on the arc
+  tangent to both lines whose closest point lies `δ` (junction deviation)
+  from the corner. With `φ` the angle between the directions and
+  `s = cos(φ/2) = sqrt((1 + u_a·u_b)/2)` (the sine of half the interior
+  angle), the centre is `R/s` from the corner, so `δ = R/s - R` and
+  `R = δ s / (1 - s)`. Centripetal acceleration `v²/R` (any mechanics
+  textbook, e.g. Halliday, Resnick, Walker, *Fundamentals of Physics*,
+  "uniform circular motion") within `A = min(accel_a, accel_b)` gives
+  **`v_j = sqrt(A δ s / (1 - s))`**, capped by both cruise limits. `δ` comes
+  from the config's `square-corner-velocity` `v_sc` (default 5 mm/s) at the
+  toolhead `max-accel`: a 90° corner has `s = √½`, so
+  `δ = v_sc² (1 - √½) / (A √½)` (0.0035 mm for 5 mm/s at 3000 mm/s²). Small
+  angles: `R ≈ 8δ/φ²`, `v_j ≈ sqrt(8Aδ)/φ`, so the per-axis velocity step
+  `v_j φ` is at most `sqrt(8Aδ)` (9 mm/s at 3000 mm/s², 5 mm/s). Further:
+  the extruder's speed may step by `instantaneous-velocity` (default 1 mm/s)
+  at most (`v |r_b - r_a| <= e_jump`); a reversal, a dwell or an
+  extrude-only move on either side is a stop. Values: 1° 300 (cruise cap),
+  5° 104, 20° 26, 45° 11.2, 90° 5.0, 150° 1.9 mm/s (test
+  `junction_speed_follows_the_circular_arc_model`).
+* **Passes.** Backward from rest at the end of the window
+  (`entry_max = min(v_junction, v_max, sqrt(exit² + 2aL))`), forward from
+  the fixed entry speed (the exit of the last committed move). Then every
+  move reaches its exit from its entry within its length; profile per move:
+  asymmetric trapezoid `v0 -> vp -> v1` (`Trapezoid`). Appending moves only
+  raises backward limits, so a committed prefix stays feasible (property
+  test `appending_moves_keeps_a_committed_prefix_feasible`).
+* **Pieces to samples.** Each phase is a `Piece` of constant acceleration
+  in print time. A device samples at print times `t(k)` from its clock
+  model (`SampleGrid`, recomputed per commit batch, so drift over hours is
+  tracked). The motor's ideal positions at the samples inside one piece are
+  exactly a quadratic in `k`; one order-2 segment per piece per motor.
+* **Anchoring.** `d2` is the ideal second difference on the wire grid,
+  `d1` is chosen from the exact mirrored position before the segment so the
+  segment ends on the ideal position of its last sample (`n 2^-(f1+1)`,
+  below 2^-12 µstep). Errors never accumulate.
+* **Corners.** A motor's velocity steps at a junction; when the step falls
+  between samples, a 1-sample segment takes it if the resulting position
+  offset exceeds `KINK_TOLERANCE` = 0.01 µstep (PROPOSED), so every sample
+  is within 0.01 µstep of the ideal (test
+  `sampled_segments_follow_the_ideal_trajectory`: worst 9.7e-3 µstep over
+  four motors incl. E on a drifting 20 kHz grid; 160 corner segments for
+  727 others).
+* **Merging.** Optional per-motor tolerance (`QueueOptions::merge_tolerance`,
+  default 0 = exact continuations only, with 1e-6 µstep of float slack): a
+  piece whose samples stay within it of the open segment's polynomial
+  extends that segment (a standing motor across moves; E at constant
+  filament speed). Deviation <= 2 x tolerance + the bounds above. Segments
+  are closed at the end of each commit batch.
+* **End.** The last piece of a run is a linear decel-to-rest segment onto
+  each motor's whole-microstep target (`n + 1/2`), built like
+  `decel_to_rest`; it carries the end flag.
+* **Limits.** Segment length at most `max_segment_ticks` (default the
+  wire's `MAX_DURATION`), at least 1 sample; per segment the generator
+  checks the step cap, `D1_LIMIT` and the evaluator's ranges (an error there
+  is a planning bug and faults the machine).
+* **Very short moves** are planned as they are (no merging of moves, no
+  path deviation beyond the tolerances above). Measured: 0.05 mm chords at
+  150 mm/s (3000 moves/s) on the CoreXY example: about one segment per move
+  per moving motor plus corner segments; E on the toolhead 1.0 segment per
+  move at tolerance 0, 0.6 at 0.25 µstep. Link budget: host-architecture.md,
+  "Segment rate and link budget".
+* **Exactness.** Within a piece the device's samples equal the sampled
+  continuous trajectory up to wire rounding; the corner and anchoring
+  terms above are the only other differences. Final positions and the
+  mirror are bit-exact (every run ends with a device position check).
 
 ## Bit-exactness requirement
 

@@ -10,6 +10,10 @@ updated_at: 2026-11-27T18:29:12Z
 
 Prior art (docs/prior-art.md): Prunt shapes sampled axis positions on host before the motor transform. Kiseki sends per-motor polynomials, so shaping/PA must be applied before fitting segments. Choose analytic (sum of shifted polynomials) vs sample-and-refit, and the error budget, when designing the host planner.
 
+## Note (2026-11-27)
+
+Proposal written: docs/motion-shaping-proposal.md (host transform stage between lookahead and segment generation; exact where sparse, cubic refit where dense; device-side rejected). Awaiting the user decision; implementation beans ksk-jwq2 (shaping), ksk-l9rq (PA).
+
 
 ## Decision (user, 2026-11-27)
 
