@@ -438,7 +438,10 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
 - `ThermalReport` every `report_ticks` (250 ms): `tick`, `raw[4]` (sum of
   `oversample` = 16 conversions, `RAW_INVALID` = 0xFFFF without a
   conversion), `duty[4]` (applied, 0..65535), `fans_forced` bit mask.
-  Raw units only.
+  Raw units only. Published only while a host is active (a known message
+  since boot, host-loss timer not expired) and only by devices with ADC
+  channels, so idle nodes put no traffic on a shared CAN bus (discovery);
+  the safety checks run regardless.
 - `HeaterConfig { heater, channel, rising, raw_min, raw_max, raw_hot,
   max_duty, pwm_period_ms (10..=10000), max_jump, stuck_reports, runaway
   { min_duty, window_ms (1000..=600000), min_rise } }`; requires

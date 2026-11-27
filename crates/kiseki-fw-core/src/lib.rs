@@ -1869,7 +1869,14 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 detail,
             });
         }
-        if let Some(r) = report {
+        // Reports only to a host that is talking to the device and only
+        // for a device with ADC channels: no unsolicited traffic on a
+        // shared bus (CAN discovery) before a session. The checks above
+        // run regardless.
+        if let Some(r) = report
+            && self.hal.adc_count() > 0
+            && self.host_active()
+        {
             let _ = self.publish(out, ThermalTopic::TOPIC_ID, &r);
         }
     }

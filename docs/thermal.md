@@ -259,7 +259,10 @@ non-bed plants; a model's named fan its heater). Fault injection:
 `channel_fault` (open, short, stalled ADC), `plants[i].detached`,
 `stuck_on`, `disconnected`, `fan_failed`; `power_cut` records the
 cut-off hook (models a bound PS-ON relay). Default plants:
-`PlantParams::hotend()` / `bed()` by `max-temp` (≤ 150 °C: bed).
+`PlantParams::hotend()` / `bed()` by `max-temp` (≤ 150 °C: bed). Every
+simulated device gets the plants of the heaters on its board, including
+a CAN toolhead on the simulated bus found by discovery (`--sim`): the
+CoreXY example heats its hotend on the `tool` device that way.
 
 ## STM32 firmware
 
@@ -273,6 +276,6 @@ pins (held inactive from right after init, as before) are now switched by
 fw-core's PWM through `Thermal::set_heater` / `set_fan`; nothing drives
 them until a heater is configured and commanded. Panic handler and
 Katapult reboot paths unchanged (they force the same pins inactive).
-Size with thermal: text 69 724 B, data 6 656 B, bss 11 072 B (about
+Size with thermal: text 75 264 B, data 6 712 B, bss 11 288 B (on the identity/firmware base; Katapult build text 75 496 B) (about
 +3.6 KiB flash, +0.8 KiB RAM). fw-core's device state grew by about
 0.6 KiB (4 heaters, 4 fans, 4 channels).

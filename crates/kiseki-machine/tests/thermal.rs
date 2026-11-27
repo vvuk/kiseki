@@ -370,3 +370,42 @@ fn heaters_stay_off_while_faulted_through_liveness_and_release() {
     // A heater command is refused until recover.
     assert!(m.set_temperature("hotend", 100.0).is_err());
 }
+
+#[test]
+fn corexy_hotend_heats_on_the_simulated_can_toolhead() {
+    let cfg = PrinterConfig::load(
+        root().join("printers/corexy-4z-ebb36.kdl"),
+        &LoadOptions {
+            board_dirs: vec![root().join("boards")],
+        },
+    )
+    .unwrap();
+    let so = SimOptions {
+        clock: Some(kiseki_time::World::new(6)),
+        can_bus: true,
+        ..SimOptions::default()
+    };
+    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+    assert!(sim.can_bus().is_some(), "toolhead on the simulated CAN bus");
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.set_fan("part", 0.5).unwrap();
+    m.set_temperature("hotend", 200.0).unwrap();
+    m.set_temperature("bed", 60.0).unwrap();
+    let s = m
+        .wait_temperature("hotend", TempWait::for_heater(false))
+        .unwrap();
+    m.wait_temperature("bed", TempWait::for_heater(true))
+        .unwrap();
+    let tool = cfg.device_index("tool").unwrap();
+    let th = sim.device(tool).thermal();
+    let g = th.lock().unwrap();
+    println!(
+        "CAN toolhead hotend at 200 °C after {s:.0} s (plant sensor {:.1} °C)",
+        g.plants[0].sensor
+    );
+    assert!((g.plants[0].sensor - 200.0).abs() < 4.0);
+    drop(g);
+    m.shutdown().unwrap();
+    m.clock().sleep(Duration::from_millis(50));
+    assert!(!sim.device(tool).thermal().lock().unwrap().heater_on[0]);
+}

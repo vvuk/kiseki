@@ -67,7 +67,7 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   3 s). Panic and the Katapult reboot force them inactive as before.
   Heater i / fan i / ADC channel i = board order (at most 4 each).
   `power_cutoff` (stuck MOSFET) drives nothing yet (bean ksk-jlm3). Size
-  of the default build: text 69 724 B, data 6 656 B, bss 11 072 B.
+  of the default build: text 75 264 B, data 6 712 B, bss 11 288 B (on the identity/firmware base; Katapult build text 75 496 B).
   Hardware tests #51-#60.
 * `kiseki-fw-core::Device` handles every message: Identify (schema hash,
   protocol version, board hash, link `Usb`, capabilities), clock, halt,
