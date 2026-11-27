@@ -896,9 +896,9 @@ where
             .core
             .service(&mut |m| kiseki_link::Link::send(link, m).map_err(|e| format!("{e:?}")));
         match r {
-            Ok(()) if self.core.rebooting() => {
-                self.end(Some("rebooted into the bootloader".into()))
-            }
+            // "Reset into the bootloader": a clean end (as a stop), the
+            // link is dropped with the device.
+            Ok(()) if self.core.rebooting() => self.end(None),
             Ok(()) => true,
             Err(e) => self.end(Some(e)),
         }
@@ -1115,17 +1115,12 @@ mod tests {
         assert_eq!(r.motors.len(), 4);
     }
 
-    /// `kiseki/bootloader/enter`: the reply arrives, then the device goes
-    /// away (its thread ends and drops the link).
-    #[test]
-    fn bootloader_enter_replies_then_device_goes_away() {
-        use kiseki_link::Link;
+    /// Send `kiseki/bootloader/enter` on `b` and check the reply.
+    fn enter_bootloader(b: &mut impl BlockingLink<Error = impl std::fmt::Debug>) {
         use kiseki_proto::{
             BOOTLOADER_MAGIC, BootloaderEnter, BootloaderEnterEp, BootloaderKind, BootloaderResult,
             EndpointId,
         };
-        let (a, mut b) = kiseki_link::mem::link_pair(255);
-        let h = spawn(a, SimConfig::default());
         let mut buf = [0u8; 64];
         let n = kiseki_proto::encode(
             &mut buf,
@@ -1146,6 +1141,31 @@ mod tests {
         assert_eq!(hdr.key, BootloaderEnterEp::RESP_ID);
         let r: BootloaderResult = kiseki_proto::decode(body).unwrap();
         assert_eq!(r.unwrap().kind, BootloaderKind::Simulated);
+    }
+
+    /// `kiseki/bootloader/enter` on the event-driven virtual-time device:
+    /// the reply arrives, then the device ends cleanly at once and its
+    /// queued events are gone.
+    #[test]
+    fn bootloader_enter_virtual_device_goes_away() {
+        let c = kiseki_time::World::new(3);
+        let w = c.world().unwrap().clone();
+        let (mut a, b) = kiseki_link::vlink::link_pair(&c, 255, 1);
+        let h = spawn_virtual(b, SimConfig::default());
+        enter_bootloader(&mut a);
+        c.sleep(Duration::from_millis(1));
+        assert!(h.is_finished(), "device still there");
+        assert_eq!(w.pending_events(), 0);
+        assert!(h.stop().is_ok());
+    }
+
+    /// The same on the real-time (thread) device: its loop ends and drops
+    /// the link.
+    #[test]
+    fn bootloader_enter_thread_device_goes_away() {
+        let (a, mut b) = kiseki_link::mem::link_pair(255);
+        let h = spawn(a, SimConfig::default());
+        enter_bootloader(&mut b);
         let t0 = Instant::now();
         while !h.is_finished() {
             assert!(t0.elapsed() < Duration::from_secs(5), "device still there");
