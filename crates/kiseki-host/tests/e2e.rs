@@ -3,60 +3,52 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! End-to-end: host <-> simulated device over the Kiseki CAN framing on the
-//! in-memory CAN bus.
-// Real-time test (see docs/development.md, "Time in tests").
-#![allow(clippy::disallowed_methods)]
+//! in-memory CAN bus, in virtual time (`kiseki_link::vlink::VirtualCan`):
+//! exact, load-independent timing.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
+use kiseki_host::World;
 use kiseki_host::motion::{Streamer, decel_to_rest, segment_from_poly, wait_fault};
 use kiseki_host::{Client, HostError, clock::ClockModel};
 use kiseki_link::can::frames_for;
 use kiseki_link::canlink::CanLink;
-use kiseki_link::mem::{Fate, InjectorHandle, MemCan, can_pair};
+use kiseki_link::mem::{Fate, InjectorHandle};
+use kiseki_link::vlink::{VirtualCan, can_pair};
 use kiseki_motion_eval::FRAC_BITS;
 use kiseki_proto::*;
-use kiseki_sim::{SimConfig, SimHandle, spawn};
+use kiseki_sim::{SimConfig, SimHandle, spawn_virtual};
+use std::time::Duration;
 
-/// Simulated time runs at a quarter of real time: every real-time margin
-/// (queue buffer, start lead, request timeouts relative to motion) is 4x
-/// wider than the device-time numbers suggest.
-const TIME_SCALE: f64 = 0.25;
-use std::time::{Duration, Instant};
+/// Link delay each way, and the largest extra random delay per frame.
+const DELAY: Duration = Duration::from_micros(100);
+const JITTER: Duration = Duration::from_micros(30);
+
+type Link = CanLink<VirtualCan>;
 
 const HOST_TX: u32 = 0x100;
 const DEV_TX: u32 = 0x101;
 
-fn setup() -> (Client<CanLink<MemCan>>, SimHandle, InjectorHandle) {
+fn setup() -> (Client<Link>, SimHandle, InjectorHandle) {
     let (c, sim, inj, _dev_inj) = setup2();
     (c, sim, inj)
 }
 
 /// Like `setup`, also returning the injector for device -> host frames.
-fn setup2() -> (
-    Client<CanLink<MemCan>>,
-    SimHandle,
-    InjectorHandle,
-    InjectorHandle,
-) {
-    setup_cfg(SimConfig {
-        time_scale: TIME_SCALE,
-        ..SimConfig::default()
-    })
+fn setup2() -> (Client<Link>, SimHandle, InjectorHandle, InjectorHandle) {
+    setup_cfg(SimConfig::default())
 }
 
-fn setup_cfg(
-    cfg: SimConfig,
-) -> (
-    Client<CanLink<MemCan>>,
-    SimHandle,
-    InjectorHandle,
-    InjectorHandle,
-) {
-    let (h, d) = can_pair();
+fn setup_cfg(cfg: SimConfig) -> (Client<Link>, SimHandle, InjectorHandle, InjectorHandle) {
+    let clock = World::new(7);
+    let (h, d) = can_pair(&clock, 3);
+    for e in [&h, &d] {
+        e.link().delay_handle().set(DELAY);
+        e.link().jitter_handle().set(JITTER);
+    }
     let inj = h.injector();
     let dev_inj = d.injector();
-    let sim = spawn(CanLink::new(d, DEV_TX, HOST_TX), cfg);
-    let mut c = Client::new(CanLink::new(h, HOST_TX, DEV_TX));
+    let sim = spawn_virtual(CanLink::with_clock(d, DEV_TX, HOST_TX, clock.clone()), cfg);
+    let mut c = Client::new(CanLink::with_clock(h, HOST_TX, DEV_TX, clock));
     enable_all(&mut c);
     (c, sim, inj, dev_inj)
 }
@@ -73,13 +65,13 @@ where
     }
 }
 
-fn sync_clock(c: &mut Client<CanLink<MemCan>>, caps: &Capabilities, n: usize) -> ClockModel {
-    let mut m = ClockModel::new(caps.tick_rate_hz, &kiseki_host::Clock::real());
+fn sync_clock(c: &mut Client<Link>, caps: &Capabilities, n: usize) -> ClockModel {
+    let clk = c.clock().clone();
+    let mut m = ClockModel::new(caps.tick_rate_hz, &clk);
     for _ in 0..n {
-        let t0 = Instant::now();
-        let s = c.request::<GetClock>(&()).unwrap();
-        m.add(t0, s.tick, Instant::now());
-        std::thread::sleep(Duration::from_millis(5));
+        let (t0, tick, t1) = c.clock_sample().unwrap();
+        m.add(t0, tick, t1);
+        clk.sleep(Duration::from_millis(5));
     }
     m
 }
@@ -275,32 +267,41 @@ fn end_to_end() {
     let caps = info.caps;
 
     // --- clock sync
-    let clock = sync_clock(&mut c, &caps, 40);
-    let t0 = Instant::now();
-    let s = c.request::<GetClock>(&()).unwrap();
-    let pred = clock.tick_at(t0 + (Instant::now() - t0) / 2) as u32;
-    let err_ticks = tick_diff(s.tick, pred);
+    let n = 40;
+    let clock = sync_clock(&mut c, &caps, n);
+    // Ground truth: the simulated device clock at the same virtual instant.
+    let at = c.clock().now();
+    let truth = sim.device_now();
+    let pred = clock.tick_at(at) as u32;
+    let err_ticks = tick_diff(truth, pred);
+    let true_rate = sim.clock().true_rate();
+    let err_s = f64::from(err_ticks) / true_rate;
+    let u = clock.uncertainty(at).as_secs_f64();
+    let rate_err_ppm = (clock.rate / true_rate - 1.0) * 1e6;
     println!(
-        "clock: est rate {:.1} Hz ({:+.1} ppm vs nominal; sim: +75 ppm drift, time scale 0.25), prediction error {} ticks ({:.1} us), fit residual {:.0} ticks",
+        "clock: est rate {:.1} Hz ({:+.1} ppm vs nominal; sim +75 ppm), rate error {rate_err_ppm:+.2} ppm, prediction error {err_ticks} ticks ({:.2} us), stated uncertainty {:.2} us",
         clock.rate,
         clock.ppm(),
-        err_ticks,
-        f64::from(err_ticks) / f64::from(caps.tick_rate_hz) * 1e6,
-        clock.max_residual()
+        err_s * 1e6,
+        u * 1e6
     );
-    let true_rate = f64::from(caps.tick_rate_hz) * (1.0 + 75e-6) * TIME_SCALE;
-    let rate_err_ppm = (clock.rate / true_rate - 1.0) * 1e6;
-    println!("clock: rate error vs true simulated rate {rate_err_ppm:+.1} ppm");
-    // Sanity bound only: over a ~200 ms sync window, scheduler jitter on a
-    // loaded machine dominates; the printed value shows actual accuracy.
+    // Exact claims, independent of machine load: the prediction is within
+    // the model's stated uncertainty (symmetric delays and jitter) ...
+    assert!(err_s.abs() <= u, "error {err_s:e} s > uncertainty {u:e} s");
+    // ... and the rate is within what the injected jitter allows: every
+    // midpoint is off by at most half the jitter (plus a tick of
+    // quantisation), so the least-squares slope is off by at most
+    // e * sum|x - mean| / sum (x - mean)^2 over the sample times (~5 ms
+    // apart).
+    let xs: Vec<f64> = (0..n).map(|i| i as f64 * 5e-3).collect();
+    let mean = xs.iter().sum::<f64>() / n as f64;
+    let e = JITTER.as_secs_f64() / 2.0 + 1.0 / true_rate;
+    let bound = e * xs.iter().map(|x| (x - mean).abs()).sum::<f64>()
+        / xs.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>();
     assert!(
-        rate_err_ppm.abs() < 20_000.0,
-        "rate estimate off by {rate_err_ppm} ppm"
-    );
-    // 10 ms of real time worth of ticks: generous on a loaded machine.
-    assert!(
-        f64::from(err_ticks.unsigned_abs()) < true_rate / 100.0,
-        "clock prediction off by >10ms real time"
+        rate_err_ppm.abs() <= bound * 1.05e6,
+        "rate error {rate_err_ppm} ppm > bound {} ppm",
+        bound * 1e6
     );
 
     // --- pin toggle at a tick
@@ -635,7 +636,6 @@ fn long_stream_past_2_pow_31_ticks_with_lost_credits() {
     let (mut c, sim, _inj, dev_inj) = setup_cfg(SimConfig {
         tick_rate_hz: 2_000_000_000,
         motion_tick_ticks: 100_000, // 20 kHz motion tick
-        time_scale: 1.0,
         ..SimConfig::default()
     });
     let caps = c.identify().unwrap().caps;
@@ -681,7 +681,7 @@ fn stream_restarts_lost_credit_and_dead_device() {
     let (mut c, sim, _inj, dev_inj) = setup2();
     let caps = c.identify().unwrap().caps;
     let clock = sync_clock(&mut c, &caps, 10);
-    let pos = |c: &mut Client<CanLink<MemCan>>| {
+    let pos = |c: &mut Client<Link>| {
         c.request::<Position>(&GetPosition { motor: 0 })
             .unwrap()
             .unwrap()
@@ -761,10 +761,16 @@ fn stream_restarts_lost_credit_and_dead_device() {
         k += 1;
         if k > 1 { Fate::Drop } else { Fate::Pass }
     })));
-    let t0 = Instant::now();
+    let clk = c.clock().clone();
+    let t0 = clk.now();
     let r = st.run(&mut c, &plan(60, 6), 0);
     assert!(matches!(r, Err(HostError::Timeout(_))), "{r:?}");
-    assert!(t0.elapsed() < Duration::from_secs(5));
+    // One request timeout after the last answered message.
+    assert!(
+        clk.elapsed(t0) <= c.timeout + Duration::from_millis(100),
+        "{:?}",
+        clk.elapsed(t0)
+    );
     dev_inj.set(None);
     sim.stop().unwrap();
 }
@@ -775,13 +781,13 @@ fn stream_stopped_stalled_and_long_lead() {
     let caps = c.identify().unwrap().caps;
     let clock = sync_clock(&mut c, &caps, 10);
     let sim = std::sync::Arc::new(sim);
-    let pos = |c: &mut Client<CanLink<MemCan>>| {
+    let pos = |c: &mut Client<Link>| {
         c.request::<Position>(&GetPosition { motor: 0 })
             .unwrap()
             .unwrap()
             .position
     };
-    // A long stream (~1 s real) so the hooks hit it mid-way.
+    // A long stream (~230 ms) so the hooks (at 100 ms) hit it mid-way.
     let long = plan(120, 8);
 
     // Halted from elsewhere mid-stream: StreamStopped, not a hang.
@@ -795,10 +801,14 @@ fn stream_stopped_stalled_and_long_lead() {
         clock.tick_in(Duration::from_millis(60)),
     );
     let s2 = sim.clone();
-    let h = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        s2.halt_device();
-    });
+    let clk = c.clock().clone();
+    let c2 = clk.clone();
+    let h = clk
+        .spawn("halt", move || {
+            c2.sleep(Duration::from_millis(100));
+            s2.halt_device();
+        })
+        .unwrap();
     let r = st.run(&mut c, &long, 0);
     h.join().unwrap();
     match r {
@@ -823,17 +833,26 @@ fn stream_stopped_stalled_and_long_lead() {
     );
     let stall = st.timing(&long).stall;
     let s2 = sim.clone();
-    let h = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        s2.freeze_clock(true);
-    });
-    let t0 = Instant::now();
+    let c2 = clk.clone();
+    let h = clk
+        .spawn("freeze", move || {
+            c2.sleep(Duration::from_millis(100));
+            s2.freeze_clock(true);
+        })
+        .unwrap();
+    let t0 = clk.now();
     let r = st.run(&mut c, &long, 0);
     h.join().unwrap();
     assert!(matches!(r, Err(HostError::Stalled { .. })), "{r:?}");
-    println!("stalled after {:?} (stall timeout {stall:?})", t0.elapsed());
-    // Only a sanity bound: slow machines may take longer than the timeout.
-    assert!(t0.elapsed() < Duration::from_secs(30));
+    let took = clk.elapsed(t0);
+    println!("stalled after {took:?} (stall timeout {stall:?})");
+    // Frozen at 100 ms; the stall is detected one timeout after the last
+    // advance (plus at most one probe interval).
+    assert!(took >= stall, "{took:?}");
+    assert!(
+        took <= Duration::from_millis(100) + stall + Duration::from_millis(100),
+        "{took:?}"
+    );
     // Thawing jumps the clock: the queued stream underruns or runs on;
     // either way stop it.
     sim.freeze_clock(false);

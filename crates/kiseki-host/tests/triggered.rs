@@ -10,8 +10,10 @@
 //! emitted microsteps records, at the first high read, the sensor device's
 //! tick, the motor device's tick at the same instant and the motor's true
 //! microsteps.
-// Real-time test (see docs/development.md, "Time in tests").
-#![allow(clippy::disallowed_methods)]
+//!
+//! Everything runs in one virtual-time world per test
+//! (`kiseki_host::World`): delays, latencies and clock errors are exact
+//! and independent of machine load.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_host::motion::{decel_to_rest, segment_from_poly};
@@ -19,17 +21,13 @@ use kiseki_host::relay::{Hub, HubLink};
 use kiseki_host::trigger::{
     Device, MotorMove, Outcome, TriggerSource, TriggeredMove, TriggeredReport, run,
 };
-use kiseki_host::{Client, HostError};
-use kiseki_link::mem::{DelayHandle, link_pair};
+use kiseki_host::{Client, Clock, HostError, World};
+use kiseki_link::mem::DelayHandle;
+use kiseki_link::vlink::link_pair;
 use kiseki_motion_eval::FRAC_BITS;
 use kiseki_proto::*;
-use kiseki_sim::{InputSource, SimConfig, SimHandle, spawn};
-use std::time::{Duration, Instant};
-
-/// The tests run one at a time: each runs two simulators, a hub and the
-/// host on real threads, and timing is part of what they check; running
-/// all of them at once would make them compete with each other for CPUs.
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+use kiseki_sim::{InputSource, SimConfig, SimHandle, spawn_virtual};
+use std::time::Duration;
 
 /// Streams need enabled drivers: energise every motor of `d`.
 fn enabled<L: kiseki_link::BlockingLink>(mut d: Device<L>) -> Device<L>
@@ -47,12 +45,6 @@ where
     d
 }
 
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Simulated time at a quarter of real time (wider real-time margins).
-const TIME_SCALE: f64 = 0.25;
 /// Cruise speed: microsteps per motion tick.
 const V: f64 = 1.0;
 
@@ -60,23 +52,31 @@ struct Rig {
     devs: Vec<Device<HubLink>>,
     sims: Vec<SimHandle>,
     hub: Hub,
+    clock: Clock,
 }
 
 /// `delays[i]` = (host -> device, device -> host) delay for device `i`.
 fn rig(drift_ppm: &[f64], delays: &[(Duration, Duration)]) -> Rig {
+    rig_jitter(drift_ppm, delays, Duration::ZERO)
+}
+
+/// [`rig`] with up to `jitter` of extra random delay per datagram.
+fn rig_jitter(drift_ppm: &[f64], delays: &[(Duration, Duration)], jitter: Duration) -> Rig {
+    let clock = World::new(21);
     let mut hub = Hub::new();
     let mut sims = Vec::new();
     let mut links = Vec::new();
     for (i, (&drift, &(down, up))) in drift_ppm.iter().zip(delays).enumerate() {
-        let (h, d) = link_pair(255);
+        let (h, d) = link_pair(&clock, 255, i as u64);
         let set = |dh: DelayHandle, v| dh.set(v);
         set(h.delay_handle(), down);
         set(d.delay_handle(), up);
-        sims.push(spawn(
+        set(h.jitter_handle(), jitter);
+        set(d.jitter_handle(), jitter);
+        sims.push(spawn_virtual(
             d,
             SimConfig {
                 drift_ppm: drift,
-                time_scale: TIME_SCALE,
                 initial_tick: 0xC000_0000u32.wrapping_add(0x1357_9bdf * i as u32),
                 ..SimConfig::default()
             },
@@ -87,32 +87,31 @@ fn rig(drift_ppm: &[f64], delays: &[(Duration, Duration)]) -> Rig {
         .into_iter()
         .map(|l| enabled(Device::connect(Client::new(l), 24).unwrap()))
         .collect();
-    Rig { devs, sims, hub }
+    Rig {
+        devs,
+        sims,
+        hub,
+        clock,
+    }
 }
 
-/// `run`, retried while the host refuses because a clock model is too
-/// poor (`HostError::ClockQuality`, e.g. on a heavily loaded test machine):
-/// a refusal is the correct reaction, not a wrong result, so the test
-/// retries like a caller would. Each refusal is printed.
+/// `run`, which must succeed. In virtual time a clock model is never too
+/// poor by accident: no retry on `ClockQuality` (a real-time test needed
+/// one for scheduler noise).
 fn run_ok(mv: &TriggeredMove, devs: &mut [Device<HubLink>], hub: Option<&Hub>) -> TriggeredReport {
-    for _ in 0..10 {
-        match run(mv, devs, hub) {
-            Err(HostError::ClockQuality {
-                device,
-                uncertainty,
-            }) => println!("refused: device {device} clock uncertainty {uncertainty:?}"),
-            r => return r.unwrap(),
-        }
-    }
-    panic!("clock models stayed too poor for 10 attempts");
+    run(mv, devs, hub).unwrap()
 }
 
 /// Block until motor 0 of `sim` has emitted at least `steps` microsteps.
 fn wait_moved(sim: &SimHandle, steps: i64) {
-    let t0 = Instant::now();
+    let clk = sim.time();
+    let t0 = clk.now();
     while sim.outputs().steps[0] < steps {
-        assert!(t0.elapsed() < Duration::from_secs(30), "motor never moved");
-        std::thread::sleep(Duration::from_millis(1));
+        assert!(
+            clk.elapsed(t0) < Duration::from_secs(30),
+            "motor never moved"
+        );
+        clk.sleep(Duration::from_millis(1));
     }
 }
 
@@ -198,7 +197,8 @@ fn free_stream(r: &mut Rig, d: usize, motor: u8, segs: &[WireSegment], lead: Dur
 }
 
 fn wait_idle(r: &mut Rig, d: usize, motor: u8) -> PositionReport {
-    let t0 = Instant::now();
+    let clk = r.clock.clone();
+    let t0 = clk.now();
     loop {
         let p = r.devs[d]
             .client
@@ -209,10 +209,10 @@ fn wait_idle(r: &mut Rig, d: usize, motor: u8) -> PositionReport {
             return p;
         }
         assert!(
-            t0.elapsed() < Duration::from_secs(10),
+            clk.elapsed(t0) < Duration::from_secs(10),
             "motor never stopped"
         );
-        std::thread::sleep(Duration::from_millis(5));
+        clk.sleep(Duration::from_millis(5));
     }
 }
 
@@ -233,7 +233,7 @@ fn check_reference(r: &Rig, rep: &TriggeredReport, sensor: usize) -> (f64, i64) 
     let m = &rep.motors[0];
     let dev = &r.devs[m.device];
     let host_tick = m.trigger_tick.unwrap();
-    let truth_ext = dev.clock.extend_near(truth_tick, Instant::now()) as f64;
+    let truth_ext = dev.clock.extend_near(truth_tick, r.clock.now()) as f64;
     let tick_err_us = (host_tick - truth_ext) / dev.clock.rate * 1e6;
     let pos_err = usteps(m.at_trigger.unwrap()) - truth_steps;
     let u_us = rep.reference_uncertainty.unwrap().as_secs_f64() * 1e6;
@@ -244,7 +244,7 @@ fn check_reference(r: &Rig, rep: &TriggeredReport, sensor: usize) -> (f64, i64) 
         usteps(m.at_trigger.unwrap())
     );
     assert!(
-        tick_err_us.abs() <= u_us + 20.0,
+        tick_err_us.abs() <= u_us + 1.0,
         "tick error {tick_err_us} us outside stated {u_us} us"
     );
     assert!(
@@ -256,7 +256,6 @@ fn check_reference(r: &Rig, rep: &TriggeredReport, sensor: usize) -> (f64, i64) 
 
 #[test]
 fn local_trigger_stops_group_on_trigger_tick() {
-    let _serial = serial();
     let zero = (Duration::ZERO, Duration::ZERO);
     let mut r = rig(&[60.0], &[zero]);
     endstop(&r, 0, 0, 1500);
@@ -310,7 +309,6 @@ fn relayed_rig() -> Rig {
 
 #[test]
 fn relayed_trigger_measures_latency_and_reference() {
-    let _serial = serial();
     let mut r = relayed_rig();
     endstop(&r, 1, 0, 2000);
     let other = homing_move(4000);
@@ -339,14 +337,16 @@ fn relayed_trigger_measures_latency_and_reference() {
     );
     // Allowance: the stated reference uncertainty (clock error).
     let u = rep.reference_uncertainty.unwrap().as_secs_f64();
+    // Virtual time models host processing as zero: the latency is the
+    // injected delays exactly, measured through the two clock models
+    // (their stated error `u`) and quantised by the sensor's motion-tick
+    // sampling of the input (up to one 50 us tick).
     assert!(
-        lat >= 2.5e-3 - u - 20e-6,
-        "latency {lat} below injected delay"
+        (lat - 2.5e-3).abs() <= u + 50e-6,
+        "latency {lat} vs injected 2.5 ms (u {u})"
     );
-    assert!(
-        lat <= 2.5e-3 + 7.5e-3,
-        "latency {lat} far above injected delay"
-    );
+    // The relay itself takes no virtual time.
+    assert_eq!(host_ms, 0.0);
     assert!(r.hub.alive_forwarded() > 0);
     // Overshoot = travel during the latency (V µsteps per motion tick).
     let dev0 = &r.devs[0];
@@ -379,15 +379,22 @@ fn relayed_trigger_measures_latency_and_reference() {
 
 #[test]
 fn poor_clock_model_is_refused() {
-    let _serial = serial();
-    let mut r = relayed_rig();
+    // Jittered links: without jitter a virtual-time clock model is exact.
+    let mut r = rig_jitter(
+        &[75.0, -120.0],
+        &[
+            (Duration::from_micros(1500), Duration::from_micros(1500)),
+            (Duration::from_micros(1000), Duration::from_micros(1000)),
+        ],
+        Duration::from_micros(50),
+    );
     endstop(&r, 1, 0, 100_000);
     let mut mv = TriggeredMove::new(
         GroupRef { group: 1, seq: 1 },
         members(0, &[0], &homing_move(300)),
         trigger_on(1),
     );
-    // No real model meets 1 ns: re-sync, then refuse before arming.
+    // No jittered model meets 1 ns: re-sync, then refuse before arming.
     mv.clock.max_uncertainty = Duration::from_nanos(1);
     let before = r.devs[0].clock.len();
     match run(&mv, &mut r.devs, Some(&r.hub)) {
@@ -408,7 +415,6 @@ fn poor_clock_model_is_refused() {
 
 #[test]
 fn keepalive_parameters_are_validated() {
-    let _serial = serial();
     use kiseki_host::trigger::Keepalive;
     let mut r = relayed_rig();
     for (i, t) in [(0, 50), (10, 0), (10, 10), (20, 10)] {
@@ -433,7 +439,6 @@ fn keepalive_parameters_are_validated() {
 
 #[test]
 fn end_of_travel_is_not_triggered() {
-    let _serial = serial();
     let mut r = relayed_rig();
     endstop(&r, 1, 0, 100_000);
     let segs = homing_move(1000);
@@ -451,7 +456,6 @@ fn end_of_travel_is_not_triggered() {
 
 #[test]
 fn abort_stops_the_approach_and_disarms() {
-    let _serial = serial();
     let mut r = relayed_rig();
     endstop(&r, 1, 0, i64::MAX);
     // A long approach (tens of seconds) that never triggers.
@@ -465,18 +469,24 @@ fn abort_stops_the_approach_and_disarms() {
     mv.abort = Some(flag.clone());
     let setter = {
         let f = flag.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            f.store(true, std::sync::atomic::Ordering::Relaxed);
-            Instant::now()
-        })
+        let c = r.clock.clone();
+        r.clock
+            .spawn("abort", move || {
+                c.sleep(Duration::from_millis(300));
+                f.store(true, std::sync::atomic::Ordering::Relaxed);
+                c.now()
+            })
+            .unwrap()
     };
     let r0 = run(&mv, &mut r.devs, Some(&r.hub));
-    let returned = Instant::now();
+    let returned = r.clock.now();
     let set_at = setter.join().unwrap();
     assert!(matches!(r0, Err(HostError::Aborted)), "{r0:?}");
     let lag = returned.saturating_duration_since(set_at);
-    assert!(lag < Duration::from_millis(500), "abort took {lag:?}");
+    // Seen at the next pass of the wait loop (a 0.5 ms pump per device),
+    // then the stop and disarm round trips (3 ms and 2 ms links).
+    println!("abort returned {lag:?} after the flag");
+    assert!(lag <= Duration::from_millis(10), "abort took {lag:?}");
     // Stopped and disarmed on every involved device.
     let p = wait_idle(&mut r, 0, 0);
     assert!(!p.moving);
@@ -492,7 +502,6 @@ fn abort_stops_the_approach_and_disarms() {
 
 #[test]
 fn already_triggered_at_arm_moves_nothing() {
-    let _serial = serial();
     let mut r = relayed_rig();
     r.sims[1].set_input(0, InputSource::Level(true));
     let segs = homing_move(1000);
@@ -514,7 +523,6 @@ fn already_triggered_at_arm_moves_nothing() {
 
 #[test]
 fn sensor_device_vanishing_stops_group_via_keepalive() {
-    let _serial = serial();
     let mut r = relayed_rig();
     endstop(&r, 1, 0, 100_000);
     let segs = homing_move(8000);
@@ -523,18 +531,23 @@ fn sensor_device_vanishing_stops_group_via_keepalive() {
         members(0, &[0], &segs),
         trigger_on(1),
     );
-    let t0 = Instant::now();
+    let clk = r.clock.clone();
+    let t0 = clk.now();
     let rep = std::thread::scope(|s| {
         let sim1 = &r.sims[1];
         let sim0 = &r.sims[0];
-        s.spawn(move || {
-            // Mid-move (not on a timer: arming may first re-sync clocks).
-            wait_moved(sim0, 500);
-            sim1.mute(true);
-        });
-        run_ok(&mv, &mut r.devs, Some(&r.hub))
+        let h = clk
+            .spawn_scoped(s, "mute", move || {
+                // Mid-move (not on a timer: arming may first re-sync clocks).
+                wait_moved(sim0, 500);
+                sim1.mute(true);
+            })
+            .unwrap();
+        let rep = run_ok(&mv, &mut r.devs, Some(&r.hub));
+        h.join().unwrap();
+        rep
     });
-    println!("{rep:#?} after {:?}", t0.elapsed());
+    println!("{rep:#?} after {:?}", clk.elapsed(t0));
     match rep.outcome {
         Outcome::Fault(f) => assert_eq!(f.code, FaultCode::KeepaliveLost),
         o => panic!("expected keepalive fault, got {o:?}"),
@@ -549,7 +562,6 @@ fn sensor_device_vanishing_stops_group_via_keepalive() {
 
 #[test]
 fn host_relay_loss_stops_group_via_keepalive() {
-    let _serial = serial();
     let mut r = relayed_rig();
     endstop(&r, 1, 0, 100_000);
     let segs = homing_move(8000);
@@ -558,14 +570,19 @@ fn host_relay_loss_stops_group_via_keepalive() {
         members(0, &[0], &segs),
         trigger_on(1),
     );
+    let clk = r.clock.clone();
     let rep = std::thread::scope(|s| {
         let hub = &r.hub;
         let sim0 = &r.sims[0];
-        s.spawn(move || {
-            wait_moved(sim0, 500);
-            hub.set_relay_enabled(false);
-        });
-        run_ok(&mv, &mut r.devs, Some(&r.hub))
+        let h = clk
+            .spawn_scoped(s, "relay-off", move || {
+                wait_moved(sim0, 500);
+                hub.set_relay_enabled(false);
+            })
+            .unwrap();
+        let rep = run_ok(&mv, &mut r.devs, Some(&r.hub));
+        h.join().unwrap();
+        rep
     });
     match rep.outcome {
         Outcome::Fault(f) => assert_eq!(f.code, FaultCode::KeepaliveLost),
@@ -578,7 +595,6 @@ fn host_relay_loss_stops_group_via_keepalive() {
 
 #[test]
 fn trigger_at_first_tick() {
-    let _serial = serial();
     let mut r = relayed_rig();
     // Closes on the very first microstep.
     endstop(&r, 1, 0, 1);
@@ -599,7 +615,6 @@ fn trigger_at_first_tick() {
 
 #[test]
 fn trigger_racing_the_end_of_travel() {
-    let _serial = serial();
     let mut r = relayed_rig();
     let segs = homing_move(1000);
     let mut probe = kiseki_host::motion::Mirror::new(0);
@@ -625,7 +640,6 @@ fn trigger_racing_the_end_of_travel() {
 
 #[test]
 fn spanning_group_without_hub_is_rejected() {
-    let _serial = serial();
     let mut r = relayed_rig();
     let mv = TriggeredMove::new(
         GroupRef { group: 1, seq: 1 },
@@ -642,7 +656,8 @@ fn spanning_group_without_hub_is_rejected() {
 // Regression tests from the review of the relayed path.
 
 use kiseki_host::relay::HubLink as RigLink;
-use kiseki_link::mem::{MemError, MemLink, MemTx};
+use kiseki_link::mem::MemError;
+use kiseki_link::vlink::{VirtualLink as MemLink, VirtualTx as MemTx};
 use kiseki_link::{BlockingLink, Link, LinkTx, SplitLink};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -687,6 +702,9 @@ impl Link for Lossy {
     }
 }
 impl BlockingLink for Lossy {
+    fn clock(&self) -> Clock {
+        self.inner.clock()
+    }
     fn recv_timeout(&mut self, b: &mut [u8], t: Duration) -> Result<Option<usize>, MemError> {
         self.inner.recv_timeout(b, t)
     }
@@ -710,18 +728,18 @@ impl SplitLink for Lossy {
 /// stops, ticks starting at `base`.
 fn rig_lossy(base: u32, drop_stops: u32) -> (Vec<Device<RigLink>>, Vec<SimHandle>, Hub) {
     let flag = Arc::new(AtomicU32::new(drop_stops));
+    let clock = World::new(u64::from(base));
     let mut hub = Hub::new();
     let mut sims = Vec::new();
     let mut links = Vec::new();
     for (i, (drift, us)) in [(75.0, 1500u64), (-120.0, 1000)].iter().enumerate() {
-        let (h, d) = link_pair(255);
+        let (h, d) = link_pair(&clock, 255, i as u64);
         h.delay_handle().set(Duration::from_micros(*us));
         d.delay_handle().set(Duration::from_micros(*us));
-        sims.push(spawn(
+        sims.push(spawn_virtual(
             d,
             SimConfig {
                 drift_ppm: *drift,
-                time_scale: TIME_SCALE,
                 initial_tick: base.wrapping_add(3000 * i as u32),
                 ..SimConfig::default()
             },
@@ -757,7 +775,6 @@ fn lossy_endstop(sims: &[SimHandle], at: i64) {
 
 #[test]
 fn every_stop_lost_ends_in_keepalive_fault_not_end_of_travel() {
-    let _serial = serial();
     let (mut devs, sims, hub) = rig_lossy(0xC000_0000, u32::MAX);
     lossy_endstop(&sims, 2000);
     let mv = TriggeredMove::new(
@@ -782,7 +799,6 @@ fn every_stop_lost_ends_in_keepalive_fault_not_end_of_travel() {
 
 #[test]
 fn lost_first_stop_is_resent() {
-    let _serial = serial();
     let (mut devs, sims, hub) = rig_lossy(0xC000_0000, 1);
     lossy_endstop(&sims, 2000);
     let mv = TriggeredMove::new(
@@ -794,14 +810,18 @@ fn lost_first_stop_is_resent() {
     println!("{rep:#?}");
     assert_eq!(rep.outcome, Outcome::Triggered);
     assert_eq!(rep.stops[0].cause, StopCause::StopMessage);
-    // One resend interval (5 ms host) later than a clean stop: < 2100.
-    assert!(usteps(rep.motors[0].final_position) < 2100);
+    // Trigger at 2000; the stop goes out on the first reader pass at least
+    // 5 ms (STOP_RESEND) after the lost one (readers pass every 2 ms or on
+    // input): sensor->host 1 ms + 5..7 ms + host->motor 1.5 ms, at 1
+    // usteps per 50 us motion tick: 150..190 usteps of travel.
+    let f = usteps(rep.motors[0].final_position);
+    println!("final {f}");
+    assert!((2150..=2193).contains(&f), "final {f}");
     assert!(devs[0].client.clear_fault().unwrap().is_none());
 }
 
 #[test]
 fn error_after_queuing_stops_started_motors() {
-    let _serial = serial();
     let (mut devs, sims, hub) = rig_lossy(0xC000_0000, 0);
     sims[1].set_input(0, InputSource::Level(false));
     let good = homing_move(8000);
@@ -828,18 +848,13 @@ fn error_after_queuing_stops_started_motors() {
     // Short lead: motor 0 starts while motor 1 is still being queued
     // (1.5 ms each way per request), so the error comes mid-move.
     mv.lead = Duration::from_millis(12);
-    let e = loop {
-        match run(&mv, &mut devs, Some(&hub)) {
-            Err(HostError::ClockQuality { .. }) => continue,
-            r => break r.unwrap_err(),
-        }
-    };
+    let e = run(&mv, &mut devs, Some(&hub)).unwrap_err();
     println!("err {e:?}");
     assert!(matches!(
         e,
         HostError::Enqueue(EnqueueError::EndNotAtRest | EnqueueError::StartInPast)
     ));
-    std::thread::sleep(Duration::from_millis(100));
+    devs[0].client.clock().sleep(Duration::from_millis(100));
     let p = devs[0]
         .client
         .request::<Position>(&GetPosition { motor: 0 })
@@ -860,7 +875,6 @@ fn error_after_queuing_stops_started_motors() {
 
 #[test]
 fn reference_holds_across_tick_wrap() {
-    let _serial = serial();
     // Start ticks just below 2^32 so the device counters wrap during the
     // move or between trigger and stop.
     for k in [10u32, 14, 18] {
@@ -878,7 +892,7 @@ fn reference_holds_across_tick_wrap() {
         let rep = run_ok(&mv, &mut devs, Some(&hub));
         let (tt, ts) = sims[1].input_truth(0).unwrap().motor.unwrap();
         let m = &rep.motors[0];
-        let truth_ext = devs[0].clock.extend_near(tt, Instant::now()) as f64;
+        let truth_ext = devs[0].clock.extend_near(tt, devs[0].client.clock().now()) as f64;
         let terr = (m.trigger_tick.unwrap() - truth_ext) / devs[0].clock.rate * 1e6;
         let perr = usteps(m.at_trigger.unwrap()) - ts;
         println!(
@@ -892,7 +906,6 @@ fn reference_holds_across_tick_wrap() {
 
 #[test]
 fn stale_stopped_arming_is_reset_by_the_next_move() {
-    let _serial = serial();
     let (mut devs, sims, hub) = rig_lossy(0xC000_0000, 0);
     sims[0].set_input(0, InputSource::Level(false));
     let g = GroupRef { group: 5, seq: 1 };
@@ -907,7 +920,7 @@ fn stale_stopped_arming_is_reset_by_the_next_move() {
         .unwrap()
         .unwrap();
     devs[0].client.send_topic::<GroupStopTopic>(&g).unwrap();
-    std::thread::sleep(Duration::from_millis(20));
+    devs[0].client.clock().sleep(Duration::from_millis(20));
     let mv = TriggeredMove::new(g, members(0, &[0], &homing_move(2000)), trigger_on(0));
     let rep = run_ok(&mv, &mut devs, Some(&hub));
     // The move really ran (it is not reported as a phantom NotTriggered).
@@ -923,35 +936,24 @@ fn stale_stopped_arming_is_reset_by_the_next_move() {
 /// cover it.
 #[test]
 fn asymmetric_link_bias_is_half_the_asymmetry_and_not_covered() {
-    let _serial = serial();
-    let (h, d) = link_pair(255);
+    let clock = World::new(4);
+    let (h, d) = link_pair(&clock, 255, 0);
     h.delay_handle().set(Duration::from_micros(1500));
     d.delay_handle().set(Duration::from_micros(1000));
-    let sim = spawn(
-        d,
-        SimConfig {
-            time_scale: TIME_SCALE,
-            ..SimConfig::default()
-        },
-    );
-    let mut dev = enabled(Device::connect(Client::new(h), 24).unwrap());
-    // Under load the bound can grow past the bias; sample until the model
-    // is as good as a triggered move requires.
-    for _ in 0..20 {
-        if dev.clock.uncertainty(Instant::now()) < Duration::from_micros(150) {
-            break;
-        }
-        dev.sync_clock(8, Duration::from_millis(2)).unwrap();
-    }
-    let now = Instant::now();
+    let sim = spawn_virtual(d, SimConfig::default());
+    let dev = enabled(Device::connect(Client::new(h), 24).unwrap());
+    let now = clock.now();
     let est = dev.clock.tick_at_f64(now);
     let truth = dev.clock.extend_near(sim.device_now(), now) as f64;
     let err_us = (est - truth) / dev.clock.rate * 1e6;
     let u_us = dev.clock.uncertainty(now).as_secs_f64() * 1e6;
-    println!("asymmetric link: offset error {err_us:+.1} us, stated {u_us:.1} us");
+    println!("asymmetric link: offset error {err_us:+.3} us, stated {u_us:.3} us");
     // The device reads its clock 1.5 ms after the send, the host assumes
-    // the midpoint (1.25 ms): the model runs 250 us ahead.
-    assert!((err_us - 250.0).abs() < 60.0, "error {err_us}");
+    // the midpoint (1.25 ms): the model runs exactly 250 us ahead, up to
+    // the tick quantisation (0.1 us at 10 MHz) of each sample.
+    assert!((err_us - 250.0).abs() < 0.5, "error {err_us}");
+    // Without jitter every round trip is the same: the stated uncertainty
+    // is (close to) zero and does not cover the bias.
     assert!(err_us.abs() > u_us, "the bias is invisible to the bound");
 }
 
@@ -997,6 +999,9 @@ impl Link for SensLossy {
     }
 }
 impl BlockingLink for SensLossy {
+    fn clock(&self) -> Clock {
+        self.inner.clock()
+    }
     fn recv_timeout(&mut self, b: &mut [u8], t: Duration) -> Result<Option<usize>, MemError> {
         self.inner.recv_timeout(b, t)
     }
@@ -1018,18 +1023,18 @@ impl SplitLink for SensLossy {
 
 fn run_drop_trig(drop: u32) -> (Outcome, i64) {
     let flag = Arc::new(AtomicU32::new(0));
+    let clock = World::new(u64::from(drop));
     let mut hub = Hub::new();
     let mut sims = Vec::new();
     let mut links = Vec::new();
     for (i, (drift, us)) in [(75.0, 1500u64), (-120.0, 1000)].iter().enumerate() {
-        let (h, d) = link_pair(255);
+        let (h, d) = link_pair(&clock, 255, i as u64);
         h.delay_handle().set(Duration::from_micros(*us));
         d.delay_handle().set(Duration::from_micros(*us));
-        sims.push(spawn(
+        sims.push(spawn_virtual(
             d,
             SimConfig {
                 drift_ppm: *drift,
-                time_scale: TIME_SCALE,
                 initial_tick: 0xC000_0000u32.wrapping_add(3000 * i as u32),
                 ..SimConfig::default()
             },
@@ -1062,7 +1067,6 @@ fn run_drop_trig(drop: u32) -> (Outcome, i64) {
 
 #[test]
 fn lost_triggered_once_is_recovered_by_the_repeat() {
-    let _serial = serial();
     let (o, f) = run_drop_trig(1);
     assert_eq!(o, Outcome::Triggered);
     // One repeat interval (10 ms host) late: about 50 µsteps more.
@@ -1071,7 +1075,6 @@ fn lost_triggered_once_is_recovered_by_the_repeat() {
 
 #[test]
 fn lost_triggered_twice_still_stops() {
-    let _serial = serial();
     let (o, f) = run_drop_trig(3);
     assert_eq!(o, Outcome::Triggered);
     assert!(f < 3000, "final {f}");
@@ -1079,7 +1082,6 @@ fn lost_triggered_twice_still_stops() {
 
 #[test]
 fn every_triggered_lost_ends_in_keepalive_fault() {
-    let _serial = serial();
     let (o, f) = run_drop_trig(u32::MAX);
     assert!(matches!(o, Outcome::Fault(f) if f.code == FaultCode::KeepaliveLost));
     assert!(f < 3500, "final {f}");
@@ -1087,7 +1089,6 @@ fn every_triggered_lost_ends_in_keepalive_fault() {
 
 #[test]
 fn leftover_arming_is_recovered_before_the_next_move() {
-    let _serial = serial();
     let mut r = relayed_rig();
     endstop(&r, 1, 0, 100_000);
     // A move whose disarm was lost: (1, 7) still held, motors idle.
@@ -1113,7 +1114,6 @@ fn leftover_arming_is_recovered_before_the_next_move() {
 
 #[test]
 fn members_still_moving_at_the_hard_deadline_are_reported() {
-    let _serial = serial();
     let mut r = relayed_rig();
     endstop(&r, 1, 0, 100_000);
     let mut mv = TriggeredMove::new(
@@ -1122,14 +1122,19 @@ fn members_still_moving_at_the_hard_deadline_are_reported() {
         trigger_on(1),
     );
     mv.keepalive.timeout = Duration::from_secs(10);
+    let clk = r.clock.clone();
     let rep = std::thread::scope(|s| {
         let sim0 = &r.sims[0];
-        s.spawn(move || {
-            wait_moved(sim0, 300);
-            // The motor device's time stops: its stream never ends.
-            sim0.freeze_clock(true);
-        });
-        run_ok(&mv, &mut r.devs, Some(&r.hub))
+        let h = clk
+            .spawn_scoped(s, "freeze", move || {
+                wait_moved(sim0, 300);
+                // The motor device's time stops: its stream never ends.
+                sim0.freeze_clock(true);
+            })
+            .unwrap();
+        let rep = run_ok(&mv, &mut r.devs, Some(&r.hub));
+        h.join().unwrap();
+        rep
     });
     r.sims[0].freeze_clock(false);
     assert_eq!(rep.outcome, Outcome::StoppedAtDeadline);

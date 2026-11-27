@@ -6,8 +6,6 @@
 //! faults latched before the machine saw them (earlier session, or missed),
 //! liveness while Faulted, homing plan validated before any motion, endstop
 //! input range.
-// Real-time test (see docs/development.md, "Time in tests").
-#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;
@@ -16,7 +14,7 @@ use kiseki_config::Axis;
 use kiseki_machine::sim::{SimOptions, SimPrinter};
 use kiseki_machine::*;
 use kiseki_proto::{FaultCode, HostTimeout};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn ender(start: [f64; 3]) -> (Machine, SimPrinter, kiseki_config::PrinterConfig) {
     let cfg = config("ender3-skr-mini.kdl");
@@ -26,25 +24,26 @@ fn ender(start: [f64; 3]) -> (Machine, SimPrinter, kiseki_config::PrinterConfig)
 
 #[test]
 fn abort_interrupts_a_homing_approach() {
-    let _s = serial();
     // X far from its endstop: the fast approach runs for seconds.
     let (m, sim, _) = ender([200.0, 20.0, 3.0]);
     let (r, lag) = std::thread::scope(|s| {
-        let h = s.spawn(|| m.home(&[Axis::X]));
-        std::thread::sleep(Duration::from_millis(700));
-        let at = Instant::now();
+        let h = kiseki_time::spawn_scoped(s, || m.home(&[Axis::X]));
+        kiseki_time::sleep(Duration::from_millis(700));
+        let at = kiseki_time::now();
         m.abort();
         let r = h.join().unwrap();
-        (r, at.elapsed())
+        (r, kiseki_time::elapsed(at))
     });
     println!("abort returned after {lag:?}: {r:?}");
     assert!(
         matches!(r, Err(MachineError::Faulted(ref s)) if s.contains("abort")),
         "{r:?}"
     );
-    assert!(lag < Duration::from_millis(500), "{lag:?}");
+    // Seen at the next pass of the triggered move's wait loop (0.5 ms
+    // pumps), then the halt round trips (0.3 and 0.8 ms links).
+    assert!(lag <= Duration::from_millis(5), "{lag:?}");
     let a = sim.motor_steps();
-    std::thread::sleep(Duration::from_millis(150));
+    kiseki_time::sleep(Duration::from_millis(150));
     assert_eq!(a, sim.motor_steps(), "still moving after abort");
     // Stopped well before the endstop: the axis is not homed.
     assert!(sim.toolhead()[0] > 50.0, "{}", sim.toolhead()[0]);
@@ -61,7 +60,6 @@ fn abort_interrupts_a_homing_approach() {
 
 #[test]
 fn abort_while_idle_does_not_poison_the_next_operation() {
-    let _s = serial();
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     m.abort();
     assert_eq!(m.state(), State::Ready);
@@ -81,7 +79,7 @@ fn latch_host_lost_unseen(m: &Machine) {
     m.with_devices(|devs, _| {
         let c = &mut devs[0].client;
         c.host_timeout(Some(HostTimeout::Millis(1_000))).unwrap();
-        std::thread::sleep(Duration::from_millis(1_600));
+        kiseki_time::sleep(Duration::from_millis(1_600));
         c.pump(Duration::from_millis(20)).unwrap();
         c.drain_events();
     });
@@ -89,10 +87,8 @@ fn latch_host_lost_unseen(m: &Machine) {
 
 #[test]
 fn recover_clears_a_fault_the_machine_did_not_see() {
-    let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
-    let mut so = sim_opts([20.0, 20.0, 3.0]);
-    so.time_scale = 1.0;
+    let so = sim_opts([20.0, 20.0, 3.0]);
     let (m, sim) = bring_up(&cfg, &so);
     latch_host_lost_unseen(&m);
     // The device released its drivers; the machine still says Ready.
@@ -116,7 +112,6 @@ fn recover_clears_a_fault_the_machine_did_not_see() {
 
 #[test]
 fn fault_from_an_earlier_session_is_reported_and_cleared_at_connect() {
-    let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
     let so = SimOptions {
         pty: true,
@@ -155,10 +150,8 @@ fn fault_from_an_earlier_session_is_reported_and_cleared_at_connect() {
 
 #[test]
 fn faulted_host_keeps_devices_alive() {
-    let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
-    let mut so = sim_opts([20.0, 20.0, 3.0]);
-    so.time_scale = 1.0;
+    let so = sim_opts([20.0, 20.0, 3.0]);
     let (m, sim) = bring_up(&cfg, &so);
     m.with_devices(|devs, _| {
         devs[0]
@@ -169,8 +162,8 @@ fn faulted_host_keeps_devices_alive() {
     // Fault the machine (abort a move): drivers stay enabled.
     m.home(&[Axis::X]).unwrap();
     std::thread::scope(|s| {
-        let h = s.spawn(|| m.move_to([Some(200.0), None, None], 20.0));
-        std::thread::sleep(Duration::from_millis(300));
+        let h = kiseki_time::spawn_scoped(s, || m.move_to([Some(200.0), None, None], 20.0));
+        kiseki_time::sleep(Duration::from_millis(300));
         m.abort();
         assert!(h.join().unwrap().is_err());
     });
@@ -178,7 +171,7 @@ fn faulted_host_keeps_devices_alive() {
     let on = sim.device(0).outputs().enabled;
     assert!(on.iter().take(3).all(|e| *e), "{on:?}");
     // Faulted but alive for 3x the host-loss timeout: nothing is released.
-    std::thread::sleep(Duration::from_millis(3_000));
+    kiseki_time::sleep(Duration::from_millis(3_000));
     assert_eq!(sim.device(0).outputs().enabled, on);
     m.with_devices(|devs, _| {
         let f = devs[0].client.clear_fault().unwrap();
@@ -192,13 +185,13 @@ fn faulted_host_keeps_devices_alive() {
 
 #[test]
 fn homing_plan_is_validated_before_any_motion() {
-    let _s = serial();
     let mut cfg = config("ender3-skr-mini.kdl");
     // Only the slow approach is too slow to queue whole.
     cfg.axes[0].homing.as_mut().unwrap().second_speed = 0.1;
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
+    // 0.4 s segments (8000 motion ticks at 20 kHz).
     let opts = MachineOptions {
-        max_segment_ticks: 4_000,
+        max_segment_ticks: 8_000,
         ..MachineOptions::default()
     };
     let m = Machine::start(cfg, links, opts).unwrap();
@@ -211,7 +204,7 @@ fn homing_plan_is_validated_before_any_motion() {
         }
         r => panic!("{r:?}"),
     }
-    std::thread::sleep(Duration::from_millis(100));
+    kiseki_time::sleep(Duration::from_millis(100));
     assert_eq!(sim.motor_steps(), before, "moved before refusing");
     assert_eq!(m.state(), State::Ready);
     drop(m);
@@ -220,7 +213,6 @@ fn homing_plan_is_validated_before_any_motion() {
 
 #[test]
 fn endstop_input_beyond_the_levels_bitmask_is_refused_at_connect() {
-    let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
     let mut bad = cfg.clone();

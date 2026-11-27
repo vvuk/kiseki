@@ -12,13 +12,6 @@ use kiseki_machine::*;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// One test at a time: each runs several simulators and real-time checks.
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -35,7 +28,7 @@ fn config(name: &str) -> PrinterConfig {
 
 fn sim_opts(start: [f64; 3]) -> SimOptions {
     SimOptions {
-        time_scale: 0.5,
+        clock: Some(kiseki_time::World::new(1)),
         start: Some(start),
         delay: vec![Duration::from_micros(300), Duration::from_micros(800)],
         ..SimOptions::default()
@@ -146,7 +139,6 @@ fn square_and_diagonal(m: &Machine, sim: &SimPrinter, slack: [f64; 3], pts: &[[f
 
 #[test]
 fn cartesian_end_to_end() {
-    let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts([30.0, 25.0, 4.0]));
     // Not homed: refused, nothing moved.
@@ -187,7 +179,6 @@ fn cartesian_end_to_end() {
 
 #[test]
 fn corexy_four_z_end_to_end() {
-    let _s = serial();
     let cfg = config("corexy-4z-ebb36.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 270.0, 6.0]));
     let slack = home_all(&m, &sim);
@@ -209,6 +200,28 @@ fn corexy_four_z_end_to_end() {
             [250.0, 30.0, 12.0],
         ],
     );
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}
+
+/// Real time on purpose (see docs/development.md, "Time in tests"): the
+/// ender3 printer behind ptys (serial framing, real reader/writer threads,
+/// real clock sync), homed and moved. The other machine tests run in
+/// virtual time.
+#[test]
+fn real_time_home_and_move_over_ptys() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let so = SimOptions {
+        pty: true,
+        start: Some([30.0, 25.0, 4.0]),
+        ..SimOptions::default()
+    };
+    assert!(so.clock.is_none());
+    let (m, sim) = bring_up(&cfg, &so);
+    assert!(!m.clock().is_virtual());
+    let slack = home_all(&m, &sim);
+    square_and_diagonal(&m, &sim, slack, &[[50.0, 50.0, 5.0], [120.0, 80.0, 6.0]]);
     m.shutdown().unwrap();
     drop(m);
     sim.stop();

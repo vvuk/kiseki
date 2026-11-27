@@ -3,35 +3,34 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Host-loss watchdog end to end: host <-> simulated device over the
-//! in-memory CAN bus. The simulator runs faster than real time here
-//! (`time_scale` > 1) so device-side seconds pass quickly; only the
-//! simulator's outputs are watched while the host is "gone" (any request
-//! would count as host traffic).
-// Real-time test (see docs/development.md, "Time in tests").
-#![allow(clippy::disallowed_methods)]
+//! in-memory CAN bus in virtual time, so device seconds pass as fast as the
+//! simulation runs and release instants are exact. Only the simulator's
+//! outputs are watched while the host is "gone" (any request would count as
+//! host traffic).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use kiseki_host::Client;
 use kiseki_host::motion::segment_from_poly;
+use kiseki_host::{Client, World};
 use kiseki_link::canlink::CanLink;
-use kiseki_link::mem::{MemCan, can_pair};
+use kiseki_link::vlink::{VirtualCan, can_pair};
 use kiseki_proto::*;
-use kiseki_sim::{SimConfig, SimHandle, spawn};
-use std::time::{Duration, Instant};
+use kiseki_sim::{SimConfig, SimHandle, spawn_virtual};
+use std::time::Duration;
 
 const HOST_TX: u32 = 0x100;
 const DEV_TX: u32 = 0x101;
+const DELAY: Duration = Duration::from_micros(100);
 
-fn setup(time_scale: f64) -> (Client<CanLink<MemCan>>, SimHandle) {
-    let (h, d) = can_pair();
-    let sim = spawn(
-        CanLink::new(d, DEV_TX, HOST_TX),
-        SimConfig {
-            time_scale,
-            ..SimConfig::default()
-        },
+fn setup() -> (Client<CanLink<VirtualCan>>, SimHandle) {
+    let clock = World::new(11);
+    let (h, d) = can_pair(&clock, 5);
+    h.link().delay_handle().set(DELAY);
+    d.link().delay_handle().set(DELAY);
+    let sim = spawn_virtual(
+        CanLink::with_clock(d, DEV_TX, HOST_TX, clock.clone()),
+        SimConfig::default(),
     );
-    let mut c = Client::new(CanLink::new(h, HOST_TX, DEV_TX));
+    let mut c = Client::new(CanLink::with_clock(h, HOST_TX, DEV_TX, clock));
     let caps = c.identify().unwrap().caps;
     kiseki_host::tmc2209::setup_all(&mut c, &kiseki_host::tmc2209::Settings::new(0.11, 0.5))
         .unwrap();
@@ -41,17 +40,9 @@ fn setup(time_scale: f64) -> (Client<CanLink<MemCan>>, SimHandle) {
     (c, sim)
 }
 
-/// Device seconds elapsed since `t0` (the sim clock is real time x scale).
-fn dev_secs(t0: Instant, scale: f64) -> f64 {
-    t0.elapsed().as_secs_f64() * scale
-}
-
-fn wait_real(d: f64) {
-    std::thread::sleep(Duration::from_secs_f64(d));
-}
-
-/// Start a long constant-velocity stream on motor 0 (never ends by itself).
-fn start_long_move(c: &mut Client<CanLink<MemCan>>, sim: &SimHandle) {
+/// Start a long constant-velocity stream on motor 0 (never ends by
+/// itself); returns when it moves. The last host message went out then.
+fn start_long_move(c: &mut Client<CanLink<VirtualCan>>, sim: &SimHandle) {
     let now = c.request::<GetClock>(&()).unwrap().tick;
     let r = c
         .request::<StartStream>(&StreamStart {
@@ -63,43 +54,65 @@ fn start_long_move(c: &mut Client<CanLink<MemCan>>, sim: &SimHandle) {
         })
         .unwrap();
     assert!(r.is_ok(), "{r:?}");
-    let t0 = Instant::now();
+    let clk = c.clock().clone();
+    let t0 = clk.now();
     while sim.outputs().steps[0] < 50 {
-        assert!(t0.elapsed() < Duration::from_secs(10), "never moved");
-        std::thread::sleep(Duration::from_millis(1));
+        assert!(clk.elapsed(t0) < Duration::from_secs(1), "never moved");
+        clk.sleep(Duration::from_millis(1));
     }
 }
 
-/// Steps of motor 0 stop changing for `quiet` real seconds.
-fn steps_stopped(sim: &SimHandle, quiet: f64) -> bool {
+/// Steps of motor 0 stop changing for `quiet`.
+fn steps_stopped(c: &Client<CanLink<VirtualCan>>, sim: &SimHandle, quiet: Duration) -> bool {
     let a = sim.outputs().steps[0];
-    wait_real(quiet);
+    c.clock().sleep(quiet);
     sim.outputs().steps[0] == a
+}
+
+/// Wait (polling the outputs every 100 us, never talking to the device)
+/// until every motor is released; returns how long that took.
+fn time_to_release(c: &Client<CanLink<VirtualCan>>, sim: &SimHandle, max: Duration) -> Duration {
+    let clk = c.clock();
+    let t0 = clk.now();
+    while sim.outputs().enabled.iter().any(|e| *e) {
+        assert!(clk.elapsed(t0) < max, "never released");
+        clk.sleep(Duration::from_micros(100));
+    }
+    clk.elapsed(t0)
+}
+
+/// `took` (from `from`) against a release `timeout` of device time after
+/// `from`: the device clock runs 75 ppm fast, so its timeout ends that much
+/// earlier in host time; the watch runs at motion ticks (50 us either way)
+/// and the test polls every 100 us.
+fn assert_release_at(took: Duration, timeout: Duration) {
+    let expect = timeout.mul_f64(1.0 - 75e-6);
+    assert!(
+        took + Duration::from_micros(51) >= expect && took <= expect + Duration::from_micros(151),
+        "released after {took:?}, expected {expect:?}"
+    );
 }
 
 #[test]
 fn silent_host_mid_move_stops_then_releases() {
-    let scale = 4.0;
-    let (mut c, sim) = setup(scale);
+    let (mut c, sim) = setup();
     assert_eq!(
         c.host_timeout(Some(HostTimeout::Millis(2_000))).unwrap(),
         HostTimeout::Millis(2_000)
     );
+    let clk = c.clock().clone();
     start_long_move(&mut c, &sim);
-    let t0 = Instant::now();
+    // The reply of the StartStream request was the last exchange.
+    let last = clk.now();
     // Host goes silent. Still moving and enabled well before the timeout.
-    wait_real(1.0 / scale);
-    assert!(!steps_stopped(&sim, 0.05));
+    clk.sleep(Duration::from_millis(1_000));
+    assert!(!steps_stopped(&c, &sim, Duration::from_millis(50)));
     assert!(sim.outputs().enabled.iter().all(|e| *e));
     // After the timeout: stopped and released.
-    while sim.outputs().enabled.iter().any(|e| *e) {
-        assert!(dev_secs(t0, scale) < 6.0, "never released");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let at = dev_secs(t0, scale);
-    println!("released {at:.2} device s after the last host message");
-    assert!(at > 1.8, "{at}");
-    assert!(steps_stopped(&sim, 0.05));
+    let since = clk.elapsed(last);
+    let took = time_to_release(&c, &sim, Duration::from_secs(6));
+    println!("released {:?} after the last host message", took + since);
+    assert!(steps_stopped(&c, &sim, Duration::from_millis(50)));
     // The host comes back and sees why.
     let ev: Vec<_> = {
         c.pump(Duration::from_millis(10)).unwrap();
@@ -122,44 +135,40 @@ fn silent_host_mid_move_stops_then_releases() {
 
 #[test]
 fn silent_host_idle_releases_after_default() {
-    let scale = 10.0;
-    let (mut c, sim) = setup(scale);
+    let (mut c, sim) = setup();
     assert_eq!(
         c.host_timeout(None).unwrap(),
         HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS)
     );
-    let t0 = Instant::now();
-    wait_real(3.0 / scale);
-    assert!(sim.outputs().enabled.iter().all(|e| *e), "released early");
-    while sim.outputs().enabled.iter().any(|e| *e) {
-        assert!(dev_secs(t0, scale) < 10.0, "never released");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let at = dev_secs(t0, scale);
-    println!("released {at:.2} device s after the last host message");
-    assert!(at > 4.8, "{at}");
+    // That request was the last host message: it reached the device one
+    // link delay before its reply arrived here.
+    let took = time_to_release(&c, &sim, Duration::from_secs(10)) + DELAY;
+    println!("released {took:?} after the last host message reached the device");
+    assert_release_at(
+        took,
+        Duration::from_millis(u64::from(HOST_TIMEOUT_DEFAULT_MS)),
+    );
 }
 
 #[test]
 fn off_never_releases() {
-    // 100x: 5 s real = 500 device s, more than one wrap of the u32 tick
-    // (10 MHz nominal: 429 s).
-    let scale = 100.0;
-    let (mut c, sim) = setup(scale);
+    // 500 device s: more than one wrap of the u32 tick (10 MHz: 429 s).
+    let (mut c, sim) = setup();
     assert_eq!(
         c.host_timeout(Some(HostTimeout::Off)).unwrap(),
         HostTimeout::Off
     );
     let t0 = sim.device_now();
-    wait_real(5.0);
+    c.clock().sleep(Duration::from_secs(500));
     assert!(
         sim.outputs().enabled.iter().all(|e| *e),
         "released with off"
     );
-    println!(
-        "device ticks advanced by {} (mod 2^32) in 500 device s",
-        sim.device_now().wrapping_sub(t0)
-    );
+    let adv = sim.device_now().wrapping_sub(t0);
+    println!("device ticks advanced by {adv} (mod 2^32) in 500 s");
+    // 500 s at 10 MHz + 75 ppm, modulo 2^32.
+    let expect = ((500.0 * 10e6 * (1.0 + 75e-6)) as u64 % (1u64 << 32)) as u32;
+    assert!(adv.abs_diff(expect) <= 1, "{adv} vs {expect}");
     assert_eq!(c.host_timeout(None).unwrap(), HostTimeout::Off);
     assert!(
         c.request::<Position>(&GetPosition { motor: 0 })
@@ -171,16 +180,17 @@ fn off_never_releases() {
 
 #[test]
 fn disconnect_stops_motion_at_once_reconnect_keeps_drivers() {
-    let scale = 4.0;
-    let (mut c, sim) = setup(scale);
+    let (mut c, sim) = setup();
     start_long_move(&mut c, &sim);
+    let clk = c.clock().clone();
     // Port closed / DTR dropped: motion stops now, drivers stay on.
     sim.host_disconnect();
-    wait_real(0.02);
-    assert!(steps_stopped(&sim, 0.05));
+    // Handled at the device's next motion tick.
+    clk.sleep(Duration::from_micros(60));
+    assert!(steps_stopped(&c, &sim, Duration::from_millis(50)));
     assert!(sim.outputs().enabled.iter().all(|e| *e));
-    // A host reconnects within the timeout (5 s device = 1.25 s real).
-    wait_real(2.0 / scale);
+    // A host reconnects within the timeout.
+    clk.sleep(Duration::from_secs(2));
     c.pump(Duration::from_millis(5)).unwrap();
     let ev = c.drain_events();
     assert!(ev.iter().any(|e| matches!(e, kiseki_host::Event::Fault(f)
@@ -188,31 +198,31 @@ fn disconnect_stops_motion_at_once_reconnect_keeps_drivers() {
     let f = c.clear_fault().unwrap().unwrap();
     assert_eq!((f.code, f.detail), (FaultCode::HostLost, 0));
     // The new host keeps talking: nothing is released, ever.
-    let t0 = Instant::now();
-    while t0.elapsed() < Duration::from_secs_f64(15.0 / scale) {
+    let t0 = clk.now();
+    while clk.elapsed(t0) < Duration::from_secs(15) {
         c.request::<GetClock>(&()).unwrap();
-        wait_real(0.5 / scale);
+        clk.sleep(Duration::from_millis(500));
     }
     assert!(sim.outputs().enabled.iter().all(|e| *e));
 }
 
 #[test]
 fn disconnect_without_reconnect_releases_after_timeout() {
-    let scale = 10.0;
-    let (_c, sim) = setup(scale);
-    let t0 = Instant::now();
+    let (c, sim) = setup();
     sim.host_disconnect();
-    wait_real(3.0 / scale);
+    c.clock().sleep(Duration::from_secs(3));
     assert!(sim.outputs().enabled.iter().all(|e| *e));
-    while sim.outputs().enabled.iter().any(|e| *e) {
-        assert!(dev_secs(t0, scale) < 10.0, "never released");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let took = time_to_release(&c, &sim, Duration::from_secs(10)) + Duration::from_secs(3);
+    println!("released {took:?} after the disconnect");
+    assert_release_at(
+        took,
+        Duration::from_millis(u64::from(HOST_TIMEOUT_DEFAULT_MS)),
+    );
 }
 
 #[test]
 fn out_of_range_rejected() {
-    let (mut c, _sim) = setup(1.0);
+    let (mut c, _sim) = setup();
     assert!(c.host_timeout(Some(HostTimeout::Millis(500))).is_err());
     assert_eq!(
         c.host_timeout(None).unwrap(),
@@ -224,15 +234,14 @@ fn out_of_range_rejected() {
 fn streamer_keeps_the_device_alive_during_long_segments() {
     use kiseki_host::clock::ClockModel;
     use kiseki_host::motion::{Streamer, decel_to_rest};
-    let (mut c, sim) = setup(1.0);
+    let (mut c, sim) = setup();
     c.host_timeout(Some(HostTimeout::Millis(HOST_TIMEOUT_MIN_MS)))
         .unwrap();
     let caps = c.identify().unwrap().caps;
-    let mut m = ClockModel::new(caps.tick_rate_hz, &kiseki_host::Clock::real());
+    let mut m = ClockModel::new(caps.tick_rate_hz, c.clock());
     for _ in 0..20 {
-        let t0 = Instant::now();
-        let s = c.request::<GetClock>(&()).unwrap();
-        m.add(t0, s.tick, Instant::now());
+        let (t0, tick, t1) = c.clock_sample().unwrap();
+        m.add(t0, tick, t1);
     }
     // One 3 s cruise (3x the timeout) with nothing else to send meanwhile.
     let hz = f64::from(caps.tick_rate_hz) / f64::from(caps.motion_tick_ticks);
@@ -248,9 +257,10 @@ fn streamer_keeps_the_device_alive_during_long_segments() {
         .unwrap()
         .position;
     let mut st = Streamer::new(0, &caps, &m, 0, pos, m.tick_in(Duration::from_millis(50)));
-    let t0 = Instant::now();
+    let clk = c.clock().clone();
+    let t0 = clk.now();
     st.run(&mut c, &segs, 0).unwrap();
-    assert!(t0.elapsed() > Duration::from_secs(3));
+    assert!(clk.elapsed(t0) > Duration::from_secs(3));
     assert!(sim.outputs().enabled.iter().all(|e| *e));
     assert_eq!(c.clear_fault().unwrap(), None);
 }

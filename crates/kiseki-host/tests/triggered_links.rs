@@ -8,7 +8,10 @@
 //! with `--features socketcan` and create the interface; the test skips
 //! otherwise). Sensor on one link, motors on another, as on a printer with
 //! a CAN toolhead and a USB mainboard.
-// Real-time test (see docs/development.md, "Time in tests").
+// Real-time test (see docs/development.md, "Time in tests"): real ptys and
+// threads. The default suite keeps the clean trigger and the tests of real
+// link behaviour (stalled and dying links, timestamp placement); the rest
+// are ignored variants of virtual-time tests.
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
@@ -500,6 +503,7 @@ fn vcan_to_vcan_clean_trigger() {
 
 /// Relay latency over pty links, several runs (printed; loose bound).
 #[test]
+#[ignore = "real-time pty variant of logic covered in virtual time (tests/triggered.rs); run with --ignored"]
 fn pty_relay_latency_distribution() {
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
@@ -534,6 +538,7 @@ fn pty_relay_latency_distribution() {
 }
 
 #[test]
+#[ignore = "real-time pty variant of logic covered in virtual time (tests/triggered.rs); run with --ignored"]
 fn pty_lost_first_stop_is_resent() {
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
@@ -612,6 +617,7 @@ fn pty_sensor_link_dies_mid_move() {
 /// The sensor device hangs without closing its link (no data, no error):
 /// the motor device's keepalive stops the group and faults.
 #[test]
+#[ignore = "real-time pty variant of logic covered in virtual time (tests/triggered.rs); run with --ignored"]
 fn pty_sensor_silent_stops_via_keepalive() {
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
@@ -766,6 +772,7 @@ fn pty_stalled_motor_link_does_not_delay_the_healthy_one() {
 /// A condition already true at arm time after an earlier move: nothing
 /// moves, and the read-back must not compare against the earlier stream.
 #[test]
+#[ignore = "real-time pty variant of logic covered in virtual time (tests/triggered.rs); run with --ignored"]
 fn pty_already_triggered_after_a_move() {
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty]).unwrap();
@@ -832,6 +839,7 @@ fn pty_clock_sample_timestamps_are_tighter_than_caller_side() {
 /// once through A's priority path, not after B's blocked sends (B is
 /// device 0, first in member order).
 #[test]
+#[ignore = "real-time pty variant of logic covered in virtual time (tests/triggered.rs); run with --ignored"]
 fn pty_error_path_stops_the_healthy_device_promptly() {
     let _s = serial();
     let mut r = rig(&[Kind::Pty, Kind::Pty, Kind::Pty]).unwrap();

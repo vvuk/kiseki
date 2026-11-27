@@ -17,14 +17,6 @@ use kiseki_machine::*;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// One test at a time per binary: each runs several simulators and
-/// real-time checks.
-pub static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -52,7 +44,8 @@ pub fn config_text(test: &str, text: &str) -> PrinterConfig {
 
 pub fn sim_opts(start: [f64; 3]) -> SimOptions {
     SimOptions {
-        time_scale: 0.5,
+        // Each test its own virtual-time world (created on the test thread).
+        clock: Some(kiseki_time::World::new(1)),
         start: Some(start),
         delay: vec![Duration::from_micros(300), Duration::from_micros(800)],
         ..SimOptions::default()

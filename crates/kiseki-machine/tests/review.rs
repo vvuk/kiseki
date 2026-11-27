@@ -5,8 +5,6 @@
 //! Refusals versus faults, streaming of long moves, limits on internal
 //! moves, the endstop query, step-rate limits, fast halting of healthy
 //! devices, abort and drop.
-// Real-time test (see docs/development.md, "Time in tests").
-#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;
@@ -15,7 +13,7 @@ use kiseki_config::Axis;
 use kiseki_machine::sim::SimPrinter;
 use kiseki_machine::*;
 use kiseki_sim::InputSource;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn ender(start: [f64; 3]) -> (Machine, SimPrinter, kiseki_config::PrinterConfig) {
     let cfg = config("ender3-skr-mini.kdl");
@@ -29,7 +27,6 @@ fn is_refused(r: &Result<MoveReport, MachineError>) -> bool {
 
 #[test]
 fn refusals_leave_the_machine_unchanged() {
-    let _s = serial();
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     // Unhomed axes read as None.
     assert_eq!(m.position().toolhead, [None, None, None]);
@@ -59,13 +56,12 @@ fn refusals_leave_the_machine_unchanged() {
 
 #[test]
 fn long_slow_moves_stream_under_credit() {
-    let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
-    // Short cruise pieces (0.4 s at the 0.5 time scale): an 11 s move needs
-    // about 30 segments, the queue holds 16.
+    // Short cruise pieces (0.4 s, 8000 motion ticks at 20 kHz): an 11 s
+    // move needs about 30 segments, the queue holds 16.
     let opts = MachineOptions {
-        max_segment_ticks: 4_000,
+        max_segment_ticks: 8_000,
         ..MachineOptions::default()
     };
     let m = Machine::start(cfg.clone(), links, opts).unwrap();
@@ -102,7 +98,6 @@ fn long_slow_moves_stream_under_credit() {
 
 #[test]
 fn endstop_query_and_polarity_check() {
-    let _s = serial();
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     let e = m.endstops().unwrap();
     assert_eq!(e.len(), 3);
@@ -131,7 +126,6 @@ fn endstop_query_and_polarity_check() {
 
 #[test]
 fn unhomed_fast_approach_is_bounded_by_the_travel() {
-    let _s = serial();
     let mut cfg = config("ender3-skr-mini.kdl");
     cfg.axes[0].max = 20.0;
     let (m, sim) = bring_up(&cfg, &sim_opts([10.0, 10.0, 3.0]));
@@ -147,13 +141,17 @@ fn unhomed_fast_approach_is_bounded_by_the_travel() {
 
 #[test]
 fn step_rate_beyond_the_device_is_refused_at_bring_up() {
-    let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
     let mut so = sim_opts([20.0, 20.0, 3.0]);
-    // 1 step per tick at 10 kHz (time scale 0.5) = 10 k steps/s < 200 mm/s x 80.
+    // 1 step per tick at 20 kHz = 20 k steps/s < 400 mm/s x 80.
     so.max_steps_per_tick = Some(1);
-    let (sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
-    match Machine::connect(cfg.clone(), links, MachineOptions::default()) {
+    let mut fast = cfg.clone();
+    for a in fast.axes.iter_mut() {
+        a.max_velocity = 400.0;
+    }
+    fast.kinematics.max_velocity = 400.0;
+    let (sim, links) = SimPrinter::spawn(&fast, &so).unwrap();
+    match Machine::connect(fast, links, MachineOptions::default()) {
         Err(e @ MachineError::StepRate { .. }) => {
             println!("{e}");
             assert!(e.to_string().contains("lower the axis max-velocity"));
@@ -179,32 +177,32 @@ fn step_rate_beyond_the_device_is_refused_at_bring_up() {
 
 #[test]
 fn healthy_devices_halt_at_once_when_one_vanishes() {
-    let _s = serial();
     let cfg = config("corexy-4z-ebb36.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 280.0, 5.0]));
     m.home(&[]).unwrap();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let (ret, halted) = std::thread::scope(|s| {
-        let poll = s.spawn(|| {
+        let poll = kiseki_time::spawn_scoped(s, || {
             let mut last = sim.motor_steps();
-            let mut t = Instant::now();
+            let mut t = kiseki_time::now();
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(2));
+                kiseki_time::sleep(Duration::from_millis(2));
                 let n = sim.motor_steps();
                 if n != last {
                     last = n;
-                    t = Instant::now();
+                    t = kiseki_time::now();
                 }
             }
             t
         });
-        let h = s.spawn(|| m.move_to([Some(20.0), Some(30.0), Some(40.0)], 30.0));
-        std::thread::sleep(Duration::from_millis(600));
-        let at = Instant::now();
+        let h =
+            kiseki_time::spawn_scoped(s, || m.move_to([Some(20.0), Some(30.0), Some(40.0)], 30.0));
+        kiseki_time::sleep(Duration::from_millis(600));
+        let at = kiseki_time::now();
         sim.device(1).mute(true);
         let r = h.join().unwrap();
-        let ret = at.elapsed();
-        std::thread::sleep(Duration::from_millis(200));
+        let ret = kiseki_time::elapsed(at);
+        kiseki_time::sleep(Duration::from_millis(200));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(matches!(r, Err(MachineError::Faulted(_))), "{r:?}");
         (ret, poll.join().unwrap() - at)
@@ -214,7 +212,8 @@ fn healthy_devices_halt_at_once_when_one_vanishes() {
     );
     // Detection: the 500 ms request timeout plus up to one 100 ms sample
     // interval; the halt and the return follow at once.
-    assert!(halted < Duration::from_millis(700), "{halted:?}");
+    assert!(halted >= Duration::from_millis(500), "{halted:?}");
+    assert!(halted <= Duration::from_millis(605), "{halted:?}");
     assert!(
         ret < halted + Duration::from_millis(150),
         "{ret:?} vs {halted:?}"
@@ -225,34 +224,34 @@ fn healthy_devices_halt_at_once_when_one_vanishes() {
 
 #[test]
 fn abort_and_drop_halt_and_release() {
-    let _s = serial();
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let t = std::thread::scope(|s| {
-        let h = s.spawn(|| m.move_to([Some(200.0), None, None], 20.0));
-        std::thread::sleep(Duration::from_millis(500));
-        let at = Instant::now();
+        let h = kiseki_time::spawn_scoped(s, || m.move_to([Some(200.0), None, None], 20.0));
+        kiseki_time::sleep(Duration::from_millis(500));
+        let at = kiseki_time::now();
         m.abort();
         let r = h.join().unwrap();
         assert!(
             matches!(r, Err(MachineError::Faulted(ref s)) if s.contains("aborted")),
             "{r:?}"
         );
-        at.elapsed()
+        kiseki_time::elapsed(at)
     });
     println!("abort returned after {t:?}");
-    assert!(t < Duration::from_millis(200));
+    // Seen at the next streaming pass, then halt round trips (0.3 ms link).
+    assert!(t <= Duration::from_millis(5), "{t:?}");
     let a = sim.motor_steps();
-    std::thread::sleep(Duration::from_millis(100));
+    kiseki_time::sleep(Duration::from_millis(100));
     assert_eq!(a, sim.motor_steps(), "still moving after abort");
     m.shutdown().unwrap();
     assert!(sim.device(0).outputs().enabled.iter().all(|e| !e));
     // Drop without shutdown releases too.
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     assert!(sim.device(0).outputs().enabled.iter().take(3).all(|e| *e));
-    let t0 = Instant::now();
+    let t0 = kiseki_time::now();
     drop(m);
-    assert!(t0.elapsed() < Duration::from_secs(2));
+    assert!(kiseki_time::elapsed(t0) < Duration::from_secs(2));
     assert!(sim.device(0).outputs().enabled.iter().all(|e| !e));
     sim.stop();
 }
@@ -271,7 +270,6 @@ fn simulated_board_is_refused_on_a_real_link() {
 
 #[test]
 fn tiny_lead_still_starts_together() {
-    let _s = serial();
     let cfg = config("ender3-skr-mini.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
     let m = Machine::start(
@@ -295,7 +293,6 @@ fn tiny_lead_still_starts_together() {
 
 #[test]
 fn simulator_enforces_its_step_limit() {
-    let _s = serial();
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     let f = m.with_devices(|devs, _| {
         let d = &mut devs[0];

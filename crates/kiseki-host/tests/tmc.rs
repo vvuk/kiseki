@@ -3,19 +3,20 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! TMC2209 configuration and motor enable against the simulator's driver
-//! bus (register file behind the real datagram codec).
+//! bus (register file behind the real datagram codec), in virtual time.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use kiseki_host::tmc2209::{self, Chopper, MotorBus, Settings, reg};
 use kiseki_host::{Client, HostError};
-use kiseki_link::mem::{MemLink, link_pair};
+use kiseki_link::vlink::{VirtualLink as MemLink, link_pair};
 use kiseki_proto::*;
-use kiseki_sim::{SimHandle, SimTmcBus, TmcFault, spawn};
+use kiseki_sim::{SimHandle, SimTmcBus, TmcFault, spawn_virtual};
 use std::sync::{Arc, Mutex};
 
 fn setup() -> (Client<MemLink>, SimHandle, Arc<Mutex<SimTmcBus>>) {
-    let (h, d) = link_pair(255);
-    let sim = spawn(d, kiseki_sim::SimConfig::default());
+    let clock = kiseki_host::World::new(2);
+    let (h, d) = link_pair(&clock, 255, 2);
+    let sim = spawn_virtual(d, kiseki_sim::SimConfig::default());
     let tmc = sim.tmc();
     let mut c = Client::new(h);
     c.identify().unwrap();

@@ -4,8 +4,6 @@
 
 //! Cross-device synchronisation, fault injection and homing outcomes on
 //! the simulator.
-// Real-time test (see docs/development.md, "Time in tests").
-#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;
@@ -13,7 +11,7 @@ use common::*;
 use kiseki_config::Axis;
 use kiseki_machine::*;
 use kiseki_sim::InputSource;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// CoreXY with motor A on the mainboard and motor B on the toolhead: every
 /// X or Y move runs on two devices with different clocks.
@@ -67,7 +65,6 @@ axis "z" {
 
 #[test]
 fn motors_on_two_devices_start_and_end_together() {
-    let _s = serial();
     let cfg = config_text("split", SPLIT);
     let mut so = sim_opts([12.0, 10.0, 2.0]);
     so.drift_ppm = vec![90.0, -130.0];
@@ -97,7 +94,7 @@ fn motors_on_two_devices_start_and_end_together() {
         let sb = cb.instant_of(b.2);
         let ea = ca.instant_of(a.2.wrapping_add((a.4 as u32).wrapping_mul(mt)));
         let eb = cb.instant_of(b.2.wrapping_add((b.4 as u32).wrapping_mul(mt)));
-        let skew = |x: Instant, y: Instant| {
+        let skew = |x: std::time::Instant, y: std::time::Instant| {
             if x > y {
                 (x - y).as_secs_f64()
             } else {
@@ -105,7 +102,16 @@ fn motors_on_two_devices_start_and_end_together() {
             }
         };
         let (s, e) = (skew(sa, sb), skew(ea, eb));
-        let bound: f64 = r.start_uncertainty.iter().map(|u| u.1.as_secs_f64()).sum();
+        // The clock models' stated uncertainty, plus the rounding of each
+        // start instant to a whole device tick (exact clock models in
+        // virtual time make the rounding visible: ~0.1 us).
+        let bound: f64 = r
+            .start_uncertainty
+            .iter()
+            .map(|u| u.1.as_secs_f64())
+            .sum::<f64>()
+            + 1.0 / ca.true_rate()
+            + 1.0 / cb.true_rate();
         // One motion tick of the slower device (phase lengths are whole
         // motion ticks of each device's own clock).
         let tick = f64::from(mt) / ca.true_rate().min(cb.true_rate());
@@ -139,21 +145,20 @@ fn motors_on_two_devices_start_and_end_together() {
 
 #[test]
 fn device_vanishing_mid_move_faults_and_halts_the_others() {
-    let _s = serial();
     let cfg = config("corexy-4z-ebb36.kdl");
     let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 280.0, 5.0]));
     m.home(&[]).unwrap();
     let target = [Some(20.0), Some(30.0), Some(40.0)];
     let want = m.motor_targets([20.0, 30.0, 40.0]);
-    let t0 = Instant::now();
+    let t0 = kiseki_time::now();
     let (r, muted_at) = std::thread::scope(|s| {
-        let h = s.spawn(|| m.move_to(target, 30.0));
-        std::thread::sleep(Duration::from_millis(600));
-        let at = Instant::now();
+        let h = kiseki_time::spawn_scoped(s, || m.move_to(target, 30.0));
+        kiseki_time::sleep(Duration::from_millis(600));
+        let at = kiseki_time::now();
         sim.device(1).mute(true);
         (h.join().unwrap(), at)
     });
-    let failed_after = muted_at.elapsed();
+    let failed_after = kiseki_time::elapsed(muted_at);
     println!(
         "move failed {:?} after the toolhead vanished: {r:?}",
         failed_after
@@ -164,10 +169,20 @@ fn device_vanishing_mid_move_faults_and_halts_the_others() {
     }
     assert!(matches!(m.state(), State::Faulted(_)));
     assert_eq!(m.homed(), [false; 3]);
-    assert!(t0.elapsed() < Duration::from_secs(5));
+    // Detected by the 500 ms request timeout of a clock sample (taken
+    // every 100 ms during the move).
+    assert!(
+        failed_after >= Duration::from_millis(500),
+        "{failed_after:?}"
+    );
+    assert!(
+        failed_after <= Duration::from_millis(605),
+        "{failed_after:?}"
+    );
+    assert!(kiseki_time::elapsed(t0) < Duration::from_secs(5));
     // The mainboard was halted: its motors stand short of the target.
     let a = sim.motor_steps();
-    std::thread::sleep(Duration::from_millis(200));
+    kiseki_time::sleep(Duration::from_millis(200));
     let b = sim.motor_steps();
     assert_eq!(a, b, "mainboard motors still moving");
     assert_ne!(a, want, "the move ran to the end");
@@ -202,7 +217,6 @@ fn device_vanishing_mid_move_faults_and_halts_the_others() {
 
 #[test]
 fn homing_outcomes() {
-    let _s = serial();
     let mut cfg = config("ender3-skr-mini.kdl");
     // Short travel so a missing trigger is found quickly.
     cfg.axes[0].max = 20.0;
@@ -261,7 +275,6 @@ fn z_steps(cfg: &kiseki_config::PrinterConfig, sim: &kiseki_machine::sim::SimPri
 
 #[test]
 fn four_z_relayed_reference_accuracy() {
-    let _s = serial();
     let cfg = config("corexy-4z-ebb36.kdl");
     let mut so = sim_opts([280.0, 280.0, 4.0]);
     // Toolhead CAN path slower than the mainboard's USB, both symmetric.
@@ -311,7 +324,6 @@ fn four_z_relayed_reference_accuracy() {
 /// is exact and both motors stand on the same physical microstep.
 #[test]
 fn mixed_inversion_local_reference_is_exact() {
-    let _s = serial();
     let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl"))
         .unwrap()
         .replace(

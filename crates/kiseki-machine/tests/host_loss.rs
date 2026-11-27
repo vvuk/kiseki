@@ -6,8 +6,6 @@
 //! tripping it: idle, during a long dwell (a sleep outside the machine,
 //! like G4) and during a long homing move, on every device including the
 //! one the operation does not involve.
-// Real-time test (see docs/development.md, "Time in tests").
-#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;
@@ -15,7 +13,7 @@ use common::*;
 use kiseki_config::{Axis, HostLossTimeout};
 use kiseki_machine::*;
 use kiseki_proto::HostTimeout;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The CoreXY example with a 1 s (the minimum) host-loss timeout on both
 /// devices.
@@ -40,10 +38,8 @@ fn enables(sim: &kiseki_machine::sim::SimPrinter, n: usize) -> Vec<Vec<bool>> {
 
 #[test]
 fn healthy_host_never_trips_the_timeout() {
-    let _s = serial();
     let cfg = cfg_1s();
-    let mut so = sim_opts([100.0, 150.0, 10.0]);
-    so.time_scale = 1.0;
+    let so = sim_opts([100.0, 150.0, 10.0]);
     let (m, sim) = bring_up(&cfg, &so);
     // Bring-up applied and verified the setting.
     m.with_devices(|devs, _| {
@@ -59,7 +55,7 @@ fn healthy_host_never_trips_the_timeout() {
     // The six configured steppers on `main` are energised.
     assert_eq!(on[0].iter().filter(|e| **e).count(), 6, "{on:?}");
     // Idle (only the clock service talks) for 3.5x the timeout.
-    std::thread::sleep(Duration::from_millis(3_500));
+    kiseki_time::sleep(Duration::from_millis(3_500));
     assert_eq!(m.state(), State::Ready);
     assert_eq!(enables(&sim, n), on);
     // A dwell (G4 sleeps outside the machine lock).
@@ -69,9 +65,9 @@ fn healthy_host_never_trips_the_timeout() {
     assert_eq!(enables(&sim, n), on);
     // A long homing move on X (local trigger on `main`): ~3.3 s of fast
     // approach while the `tool` device takes no part.
-    let t0 = Instant::now();
+    let t0 = kiseki_time::now();
     m.home(&[Axis::X]).unwrap();
-    let took = t0.elapsed();
+    let took = kiseki_time::elapsed(t0);
     println!("homing X took {took:?}");
     assert!(took > Duration::from_secs(3), "{took:?}");
     assert_eq!(m.state(), State::Ready);
@@ -91,7 +87,7 @@ fn healthy_host_never_trips_the_timeout() {
 /// The dwell as `kiseki-gcode` runs G4: a plain sleep on the caller's
 /// thread, the machine idle.
 fn kiseki_gcode_free_dwell(d: Duration) -> Duration {
-    let t0 = Instant::now();
-    std::thread::sleep(d);
-    t0.elapsed()
+    let t0 = kiseki_time::now();
+    kiseki_time::sleep(d);
+    kiseki_time::elapsed(t0)
 }

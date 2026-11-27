@@ -3,8 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Bring-up checks against the config, and the state machine.
-// Real-time test (see docs/development.md, "Time in tests").
-#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;
@@ -14,7 +12,6 @@ use kiseki_machine::*;
 
 #[test]
 fn board_hash_mismatch_says_reflash() {
-    let _s = serial();
     let cfg = config("corexy-4z-ebb36.kdl");
     let mut so = sim_opts([150.0, 150.0, 10.0]);
     so.board_hash = vec![None, Some(0x0123_4567_89ab_cdef)];
@@ -35,14 +32,13 @@ fn board_hash_mismatch_says_reflash() {
 
 #[test]
 fn missing_device_does_not_answer() {
-    let _s = serial();
     let cfg = config("corexy-4z-ebb36.kdl");
     let (sim, mut links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
     // Device `tool` unplugged: its link leads nowhere (the far end stays
     // open but nothing answers).
-    let (h, _far) = kiseki_link::mem::link_pair(255);
-    links[1] = MachineLink::Mem(h);
-    let t0 = std::time::Instant::now();
+    let (h, _far) = kiseki_link::vlink::link_pair(sim.clock(), 255, 9);
+    links[1] = MachineLink::Virtual(h);
+    let t0 = kiseki_time::now();
     match Machine::connect(cfg, links, MachineOptions::default()) {
         Err(e @ MachineError::NoAnswer { .. }) => {
             println!("{e}");
@@ -50,13 +46,18 @@ fn missing_device_does_not_answer() {
         }
         r => panic!("{r:?}"),
     }
-    assert!(t0.elapsed() < std::time::Duration::from_secs(3));
+    let took = kiseki_time::elapsed(t0);
+    println!("NoAnswer after {took:?}");
+    // Device `main` connects first (drain, identify, 24 clock samples 2 ms
+    // apart: about 85 ms); then `tool`: the 20 ms input drain and one
+    // 500 ms request timeout.
+    assert!(took >= std::time::Duration::from_millis(520), "{took:?}");
+    assert!(took <= std::time::Duration::from_millis(650), "{took:?}");
     sim.stop();
 }
 
 #[test]
 fn driver_not_answering_fails_setup() {
-    let _s = serial();
     let cfg = config("corexy-4z-ebb36.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
     // Stepper z2 is main motor 4.
@@ -103,12 +104,11 @@ fn driver_not_answering_fails_setup() {
 
 #[test]
 fn background_service_keeps_clocks_fresh() {
-    let _s = serial();
     let cfg = config("corexy-4z-ebb36.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([150.0, 150.0, 10.0])).unwrap();
     let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
     let before = m.status().clock_samples;
-    std::thread::sleep(std::time::Duration::from_millis(1000));
+    kiseki_time::sleep(std::time::Duration::from_millis(1000));
     let st = m.status();
     // About one sample per device per 100 ms.
     let n = st.clock_samples - before;
