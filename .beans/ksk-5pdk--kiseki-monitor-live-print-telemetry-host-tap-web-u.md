@@ -1,10 +1,11 @@
 ---
 # ksk-5pdk
 title: 'kiseki-monitor: live print telemetry (host tap, web UI, TUI)'
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-11-28T08:37:33Z
-updated_at: 2026-11-28T08:37:33Z
+updated_at: 2026-11-28T08:50:29Z
 ---
 
 User request 2026-11-28. Separate tool, not in the host process.

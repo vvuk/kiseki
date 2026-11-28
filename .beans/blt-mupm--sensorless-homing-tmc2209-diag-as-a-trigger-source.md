@@ -1,11 +1,11 @@
 ---
 # blt-mupm
 title: 'Sensorless homing: TMC2209 DIAG as a trigger source'
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-11-27T00:13:08Z
-updated_at: 2026-11-28T07:52:22Z
+updated_at: 2026-11-28T08:50:29Z
 parent: blt-ekw6
 ---
 
