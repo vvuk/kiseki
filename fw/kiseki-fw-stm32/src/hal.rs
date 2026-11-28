@@ -34,7 +34,7 @@ use embassy_stm32::peripherals::TIM2;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::Timer;
 use kiseki_fw_core::{Clock, DeviceIdentity, Pins, Sensors, StepOutput, Thermal};
-use kiseki_fw_support::step::{self, PortWords, StepPin, StepTiming};
+use kiseki_fw_support::step::{self, StepIo, StepPin, StepTiming};
 use kiseki_proto::{DeviceId, DriverInfo, DriverKind, FirmwareVersion, InputPull, Tick};
 
 /// Device tick rate: TIM2 counts at 8 MHz (timer clock / 8 on the G0's
@@ -194,16 +194,6 @@ pub fn force_status_led_on() {
     write_level(port, n, high);
 }
 
-/// Write each used port's BSRR word (one store per port; a zero word
-/// changes nothing).
-fn write_words(used: &[(embassy_stm32::pac::gpio::Gpio, usize)], w: &PortWords) {
-    for (gpio, port) in used {
-        let word = w.0.get(*port).copied().unwrap_or(0);
-        gpio.bsrr()
-            .write_value(embassy_stm32::pac::gpio::regs::Bsrr(word));
-    }
-}
-
 fn write_level(port: u8, n: u8, high: bool) {
     let Some(gpio) = crate::chip::gpio_block(port) else {
         return;
@@ -254,7 +244,7 @@ pub struct MotorPins {
 
 impl MotorPins {
     /// Configure all three pins inactive: driver disabled, STEP idle.
-    /// (Unused in an image whose motors are parked, `build.rs`.)
+    /// (Unused in an image without motors.)
     #[allow(dead_code)]
     pub fn new(
         step: Peri<'static, impl Pin>,
@@ -264,8 +254,14 @@ impl MotorPins {
         enable: Peri<'static, impl Pin>,
         enable_low: bool,
     ) -> Self {
+        // Index of the STEP port in the build's STEP port list (build.rs
+        // derived the list from these same pins, so it is always found).
+        let port = board::STEP_PORTS
+            .iter()
+            .position(|p| *p == step.port())
+            .unwrap_or(0) as u8;
         let step_pin = StepPin {
-            port: step.port(),
+            port,
             pin: step.pin(),
             active_low: step_low,
         };
@@ -352,119 +348,41 @@ impl BoardHal {
         }
     }
 
-    /// Busy-wait until the counter is `ticks` past `from` (bounded: TIM2
-    /// always runs): at least `ticks - 1` full ticks after the read that
-    /// gave `from` (it happened at an unknown phase of a tick).
-    fn wait_from(&self, from: Tick, ticks: u32) {
-        while self.clock.now().wrapping_sub(from) < ticks {}
-    }
-
-    /// Emit every buffered step: DIR of each motor whose direction changes
-    /// (then one setup time), then parallel step slots. A motor whose
-    /// buffer is empty is untouched.
+    /// Emit every buffered step (`kiseki_fw_support::step::emit`: DIR of
+    /// each motor whose direction changes, one setup time, then parallel
+    /// step slots over the board's STEP ports). A motor whose buffer is
+    /// empty is untouched.
     fn emit_pending(&mut self) {
-        if self.pending.iter().all(|p| *p == 0) {
-            return;
-        }
-        let mut counts = [0u32; board::MOTOR_COUNT];
         let mut pins = [StepPin {
             port: 0,
             pin: 0,
             active_low: false,
         }; board::MOTOR_COUNT];
-        let mut dir_changed = false;
-        let mut max = 0u32;
-        for ((m, p), (c, sp)) in self
+        let mut forward = [None; board::MOTOR_COUNT];
+        for ((m, p), f) in self
             .motors
-            .iter_mut()
-            .zip(self.pending.iter_mut())
-            .zip(counts.iter_mut().zip(pins.iter_mut()))
+            .iter()
+            .zip(pins.iter_mut())
+            .zip(forward.iter_mut())
         {
-            *sp = m.step_pin;
-            let Some(b) = step::plan(core::mem::take(p), m.forward) else {
-                continue;
-            };
-            if b.dir_change {
-                m.dir.set(b.forward);
-                m.forward = Some(b.forward);
-                dir_changed = true;
-            }
-            // The evaluator bounds a sample to 128 steps (D1_LIMIT); the cap
-            // only keeps the interrupt bounded should that ever be violated
-            // (it is then an overrun fault anyway).
-            *c = b.count.min(256);
-            max = max.max(*c);
+            *p = m.step_pin;
+            *f = m.forward;
         }
-        // Slot words for every motor; a motor is dropped after its last
-        // pulse. Only the ports that carry a STEP pin are written.
-        let (mut on, mut off) = step::slot_words(&pins, &counts, 0);
-        let mut used = [(embassy_stm32::pac::GPIOA, 0usize); step::PORTS];
-        let mut n_used = 0;
-        for (port, w) in on.0.iter().enumerate() {
-            if *w != 0
-                && let Some(g) = crate::chip::gpio_block(port as u8)
-                && let Some(u) = used.get_mut(n_used)
-            {
-                *u = (g, port);
-                n_used += 1;
-            }
-        }
-        let used = used.get(..n_used).unwrap_or(&[]);
-        if dir_changed {
-            let t = self.clock.now();
-            self.wait_from(t, TIMING.dir_setup_ticks);
-        }
-        // Runs of slots with the same set of motors: between two runs the
-        // motors whose count is reached are dropped (inside a low time, which
-        // only gets longer).
-        let mut k = 0u32;
-        while k < max {
-            let next = step::next_count(&counts, k);
-            self.pulse_run(used, &on, &off, next.saturating_sub(k));
-            k = next;
-            for (c, p) in counts.iter().zip(pins.iter()) {
-                if *c == k {
-                    on.remove(*p);
-                    off.remove(*p);
-                }
-            }
-        }
-    }
-
-    /// `n` step slots with fixed edge words. Each wait is timed from a
-    /// counter read after the edge's write, so every high and low time is
-    /// at least the wait (`StepTiming`); the low time after the last pulse
-    /// is also the DIR hold time before a later DIR change. One port (the
-    /// SKR Mini E3: every STEP on GPIOB) is one store per edge.
-    fn pulse_run(
-        &self,
-        used: &[(embassy_stm32::pac::gpio::Gpio, usize)],
-        on: &PortWords,
-        off: &PortWords,
-        n: u32,
-    ) {
-        use embassy_stm32::pac::gpio::regs::Bsrr;
-        if let [(g, port)] = used {
-            let w_on = Bsrr(on.0.get(*port).copied().unwrap_or(0));
-            let w_off = Bsrr(off.0.get(*port).copied().unwrap_or(0));
-            let bsrr = g.bsrr();
-            for _ in 0..n {
-                bsrr.write_value(w_on);
-                let t = self.clock.now();
-                self.wait_from(t, TIMING.high_ticks);
-                bsrr.write_value(w_off);
-                let t = self.clock.now();
-                self.wait_from(t, TIMING.low_ticks);
-            }
-            return;
-        }
-        for _ in 0..n {
-            write_words(used, on);
-            let t = self.clock.now();
-            self.wait_from(t, TIMING.high_ticks);
-            write_words(used, off);
-            let t = self.clock.now();
-            self.wait_from(t, TIMING.low_ticks);
+        let mut pending = core::mem::replace(&mut self.pending, [0; board::MOTOR_COUNT]);
+        let mut io = Io {
+            clock: &self.clock,
+            ports: STEP_GPIO,
+            motors: &mut self.motors,
+        };
+        step::emit::<{ board::MOTOR_COUNT }, { board::STEP_PORTS.len() }, _>(
+            &mut io,
+            &pins,
+            &mut pending,
+            &mut forward,
+            TIMING,
+        );
+        for (m, f) in self.motors.iter_mut().zip(forward) {
+            m.forward = f;
         }
     }
 
@@ -553,6 +471,53 @@ impl BoardHal {
     }
 }
 
+/// The GPIO blocks of the build's STEP ports (`board::STEP_PORTS`).
+const STEP_GPIO: [embassy_stm32::pac::gpio::Gpio; board::STEP_PORTS.len()] = {
+    let mut g = [embassy_stm32::pac::GPIOA; board::STEP_PORTS.len()];
+    let mut i = 0;
+    while i < g.len() {
+        g[i] = match crate::chip::gpio_block(board::STEP_PORTS[i]) {
+            Some(b) => b,
+            None => panic!("STEP port not handled by this chip family"),
+        };
+        i += 1;
+    }
+    g
+};
+
+/// The step output's view of the board for `step::emit`.
+struct Io<'a> {
+    clock: &'a TickTimer,
+    ports: [embassy_stm32::pac::gpio::Gpio; board::STEP_PORTS.len()],
+    motors: &'a mut [MotorPins; board::MOTOR_COUNT],
+}
+
+impl StepIo for Io<'_> {
+    #[inline(always)]
+    fn now(&self) -> u32 {
+        self.clock.now()
+    }
+    #[inline(always)]
+    fn write_port(&mut self, index: usize, word: u32) {
+        if let Some(g) = self.ports.get(index) {
+            g.bsrr()
+                .write_value(embassy_stm32::pac::gpio::regs::Bsrr(word));
+        }
+    }
+    #[inline(always)]
+    fn settle(&mut self, index: usize) {
+        if let Some(g) = self.ports.get(index) {
+            crate::chip::settle_gpio(*g);
+        }
+    }
+    #[inline(always)]
+    fn set_dir(&mut self, motor: usize, forward: bool) {
+        if let Some(m) = self.motors.get_mut(motor) {
+            m.dir.set(forward);
+        }
+    }
+}
+
 impl Clock for BoardHal {
     fn now(&self) -> Tick {
         self.clock.now()
@@ -621,7 +586,7 @@ impl StepOutput for BoardHal {
         if steps == 0 {
             return;
         }
-        if steps.unsigned_abs() > step::MAX_STEPS_PER_TICK && self.overrun.is_none() {
+        if steps.unsigned_abs() > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
         }
         if self

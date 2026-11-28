@@ -456,8 +456,19 @@ pub fn enable_gpio_clocks() {
     let _ = pac::RCC.ahb4enr().read();
 }
 
+/// Make the step output's BSRR stores reach the pins before the next
+/// counter read (`StepIo::settle`): on the H723 a store to GPIO (AHB4) is
+/// posted through the AXI/AHB matrix, so read the last port's ODR back;
+/// the read returns only after the earlier stores to AHB4 (in order on
+/// that bus, DIR pins included) have been done. Design argument, checked
+/// on the analyser (hardware test queue, Octopus step timing).
+#[inline(always)]
+pub fn settle_gpio(g: pac::gpio::Gpio) {
+    let _ = g.odr().read();
+}
+
 /// GPIO register block of port `port` (A = 0).
-pub fn gpio_block(port: u8) -> Option<pac::gpio::Gpio> {
+pub const fn gpio_block(port: u8) -> Option<pac::gpio::Gpio> {
     Some(match port {
         0 => pac::GPIOA,
         1 => pac::GPIOB,

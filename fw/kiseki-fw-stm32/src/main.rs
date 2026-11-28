@@ -180,14 +180,16 @@ async fn main(_spawner: Spawner) {
         board::ADC_NAMES
     );
     info!(
-        "motors {=[?]} (parked, not driven: {=[?]}), pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/s per motor",
+        "motors {=[?]} (unused, held safe: {=[?]}) on STEP ports {=[?]}, pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/tick = {} steps/s per motor",
         board::MOTOR_NAMES,
         board::MOTORS_PARKED,
+        board::STEP_PORTS,
         board::PIN_NAMES,
         board::PIN_MCU,
         motion::MOTION_HZ,
         motion::MOTION_TICK_TICKS,
-        kiseki_fw_support::step::max_step_rate(motion::MOTION_HZ)
+        board::MAX_STEPS_PER_TICK,
+        kiseki_fw_support::step::max_step_rate(motion::MOTION_HZ, board::MAX_STEPS_PER_TICK)
     );
     // Thermistor ADC: the CAN nonce takes its noise first, then sampling.
     let (adc_periph, adc_pins) = board::adc_parts!(p);
@@ -208,7 +210,7 @@ async fn main(_spawner: Spawner) {
             motion_tick_ticks: motion::MOTION_TICK_TICKS,
             max_segment_order: 3,
             max_message: link::MAX_MESSAGE as u16,
-            max_steps_per_tick: kiseki_fw_support::step::MAX_STEPS_PER_TICK as u8,
+            max_steps_per_tick: board::MAX_STEPS_PER_TICK as u8,
             bootloader: board::BOOTLOADER_KIND,
             reset_cause,
             watchdog: board::WATCHDOG,

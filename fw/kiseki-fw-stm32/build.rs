@@ -485,19 +485,50 @@ fn main() {
     let res = kiseki_fw_support::tables::resources(&device, &spare, status_only)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     let mut res = res;
-    // The parallel step slots are built and costed for STEP pins on one GPIO
-    // port (one BSRR store per edge). The multi-port loop is slower and
-    // unmeasured (docs/motion.md), so such a board's motors are parked:
-    // the image runs with 0 motors (link, clock sync, thermal, inputs),
-    // their STEP and ENABLE pins held at the safe level. Bean ksk-kv0j
-    // replaces this with multi-port stepping.
-    if kiseki_fw_support::tables::step_ports_split(&res) {
-        println!(
-            "cargo::warning=board {}: STEP pins span several GPIO ports, which the step output does not handle yet (bean ksk-kv0j): this image has NO MOTORS (identify reports 0; driver enables and STEP held inactive)",
-            board.id
-        );
-        kiseki_fw_support::tables::park_motors(&mut res);
+    // Motors left unused on purpose (KISEKI_UNUSED_MOTORS=MOTOR7,...):
+    // parked, pins held at their safe level, no motor index.
+    println!("cargo:rerun-if-env-changed=KISEKI_UNUSED_MOTORS");
+    let unused_env = env("KISEKI_UNUSED_MOTORS").unwrap_or_default();
+    let unused: Vec<&str> = unused_env
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    kiseki_fw_support::tables::park_motors(&mut res, &unused)
+        .unwrap_or_else(|e| fail(format!("KISEKI_UNUSED_MOTORS: board {}: {e}", board.id)));
+    // A motor pin on an SWD pin (Octopus: MOTOR7's DIR on SWCLK PA14)
+    // takes SWD away once the motor table is set up.
+    if let Some(swd) = &device.mcu.swd {
+        let (dio, clk) = (swd.swdio.to_string(), swd.swclk.to_string());
+        for m in &res.motors {
+            for p in [&m.step.pin, &m.dir.pin, &m.enable.pin] {
+                if *p == dio || *p == clk {
+                    println!(
+                        "cargo::warning=stepper {} uses {p}, an SWD pin: no SWD/RTT after init (flash and debug under reset); KISEKI_UNUSED_MOTORS={} keeps the debug port usable",
+                        m.name, m.name
+                    );
+                }
+            }
+        }
     }
+    // Parallel step slots over the board's STEP ports; the limit per motor
+    // and tick follows from the chip's slot cost and the port count
+    // (kiseki_fw_support::step::max_steps_per_tick, docs/motion.md).
+    let step_ports = kiseki_fw_support::tables::step_ports(&res);
+    let Some(max_steps) =
+        kiseki_fw_support::step::max_steps_per_tick(family == Family::H7, step_ports.len() as u32)
+    else {
+        fail(format!(
+            "board {}: STEP pins on {} GPIO ports: {} builds step output for one STEP port only (no such board needs more; docs/motion.md \"Step output\")",
+            board.id,
+            step_ports.len(),
+            mcu.chip
+        ))
+    };
+    let _ = writeln!(
+        rs,
+        "/// Most whole steps per motor per motion tick of this build (chip and STEP port count; kiseki_fw_support::step::max_steps_per_tick).\npub const MAX_STEPS_PER_TICK: u32 = {max_steps};"
+    );
     // More heaters, fans or thermistors than the wire carries (4 each):
     // the extra ones are held inactive and can never be switched.
     {

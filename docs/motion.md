@@ -219,9 +219,11 @@ horizon and threads: [host-architecture.md](host-architecture.md),
 
 ## Step output and the step-rate limit (STM32, implemented, PROPOSED)
 
-Code: `fw/kiseki-fw-support/src/step.rs` (pure, host-tested),
-`fw/kiseki-fw-stm32/src/hal.rs` (`emit_pending`, `pulse_run`), fw-core's
-`StepOutput::flush_steps`. Bean ksk-puy1.
+Code: `fw/kiseki-fw-support/src/step.rs` (pure, host-tested: `emit`,
+`pulse_run`, the slot cost model and `max_steps_per_tick`),
+`fw/kiseki-fw-stm32/src/hal.rs` (`emit_pending`, the `StepIo` board
+glue), `chip::settle_gpio`, fw-core's `StepOutput::flush_steps`. Beans
+ksk-puy1, ksk-kv0j (several ports).
 
 **Where the old limit came from.** The 20 kHz SysTick motion tick
 (50 us) evaluates each motor's sample and the step output emitted each
@@ -265,43 +267,94 @@ poll) first emits what is buffered, so samples keep their order.
   a later change >= 250 ns (each slot ends with a low wait). Unchanged
   margins over the datasheet's ~100 ns.
 * Slot cost by cycle count of the single-port loop (release build,
-  `llvm-objdump`): store, counter read, a 3-iteration wait of 8 cycles
-  each (one TIM2 tick), store, read, wait, loop: about 78 core cycles,
-  1.2 us at 64 MHz, assuming no flash wait-state stalls in the loop. NOT
-  MEASURED. Expected high time about 0.5 us, low about 0.6 us.
-* Limit: `MAX_STEPS_PER_TICK` = 25 (PROPOSED): 500 000 steps/s per motor
-  at 20 kHz, for any number of motors. Reported as
+  `objdump`): store, counter read, a 3-iteration wait of 8 cycles each
+  (one TIM2 tick), store, read, wait, loop: about 82 core cycles (78
+  before the loop moved into `step::emit` for ksk-kv0j: the generic loop
+  reloads the BSRR address from the literal pool on each edge, 2
+  instructions per edge; edge order and waits unchanged), 1.3 us at 64
+  MHz, assuming no flash wait-state stalls in the loop. NOT MEASURED.
+  Expected high time about 0.5 us, low about 0.6 us.
+* Limit: `MAX_STEPS_PER_TICK` = 25 (PROPOSED) for one STEP port:
+  500 000 steps/s per motor at 20 kHz, for any number of motors. A
+  build's own limit is `step::max_steps_per_tick(chip, STEP ports)`,
+  generated as `board::MAX_STEPS_PER_TICK` and reported as
   `Capabilities::max_steps_per_tick`; the simulator
-  (`SIM_MAX_STEPS_PER_TICK`) enforces the same 25; the host planner stays
-  0.05 below it as before.
-* **Whole-interrupt budget** (the 25 rests on this; only the first line is
-  from the disassembly, the rest are estimates, none measured):
+  (`SIM_MAX_STEPS_PER_TICK`) enforces 25 unless told otherwise; the host
+  planner stays 0.05 below the device's value.
+* **Whole-interrupt budget** (the limits rest on this; only the slot-loop
+  lines come from the disassembly, the rest are estimates, none measured):
 
-  | part | cost | basis |
-  |---|---|---|
-  | slot loop, 25 slots (single port) | 19..31 us | cycle count of the release loop: 48..80 cycles per slot at 64 MHz |
-  | DIR setup wait | 0.25 us | by construction |
-  | `emit_pending` setup (per-motor plan, slot words, port table, run bookkeeping) | about 5..9 us | estimate: the function is 964 bytes (`nm`), about 300..600 cycles executed |
-  | `Device::poll`: evaluating 4 motors (M0+ has no 64-bit multiply, library calls) | about 4..12 us | estimate, 1..3 us per motor |
-  | thermal sample, Credit/Fault encoding, stop groups, watchdog | about 2..5 us | estimate, not every tick |
-  | total at 4 motors x 25 steps | about 30..57 us | against the 50 us period |
+  | part | G0B1, 64 MHz, 1 port, 4 motors x 25 | H723, 400 MHz, 4 ports, 8 motors x 17 | basis |
+  |---|---|---|---|
+  | slot loop | 19..33 us | 13..33 us (17 slots of 0.75..1.92 us) | G0: cycle count of the release loop, 48..82 cycles per slot; H7: the cost model below |
+  | DIR setup wait | 0.25 us | 0.25..0.7 us | by construction (+ read-back and timer reads on the H7) |
+  | `emit` setup (per-motor plan, slot words, run bookkeeping) | about 5..9 us | about 1..3 us | estimate: 300..600 cycles on the M0+; on the M7 fewer cycles, but stack loads from AXI SRAM with the D-cache off |
+  | `Device::poll`: evaluating the motors | about 4..12 us (1..3 us per motor, no 64-bit multiply) | about 2..6 us (8 motors, single-cycle 32x32->64 multiply) | estimate |
+  | thermal sample, Credit/Fault encoding, stop groups, watchdog | about 2..5 us | about 1..2 us | estimate, not every tick |
+  | total at the limit | about 30..59 us | about 17..45 us | against the 50 us period |
 
-  The top of that range does not fit, so 25 is a claim to verify, not a
-  fact: hardware test #73 must show a worst-case motion-interrupt time
+  The G0 top does not fit, so 25 is a claim to verify, not a fact:
+  hardware test #73 must show a worst-case motion-interrupt time
   (`tick_cost_max`, and a toggled spare pin on a scope) of at most 40 us
   (320 device ticks) at 4 motors x 25 steps. If it is more, the limit is
   lowered until it is (`MAX_STEPS_PER_TICK`, then the planner follows
-  through the capability).
-* Several GPIO ports: the loop handles STEP pins on more than one port
-  correctly (each wait is still timed from a read after the last port's
-  write) but costs roughly twice per slot (indexed loads and one store per
-  port) and is not covered by the 25 above. Simplest safe rule, chosen:
-  `fw/kiseki-fw-stm32/build.rs` builds such a board with its motors
-  **parked** (0 motors, ENABLE and STEP held inactive; build warning,
-  `kiseki_fw_support::tables::park_motors`) until the multi-port slot is
-  measured and given its own lower limit (bean ksk-kv0j). The SKR Mini E3
-  V3.0 (PB13/PB10/PB0/PB3) and EBB36 (PD0) are one port; the Octopus V1.1
-  (ports C, E, F, G) is parked.
+  through the capability). The H7 column's 40 us rule is the Octopus
+  test at 8 motors x 17 (hardware test queue, Octopus step output).
+* **Several GPIO ports (ksk-kv0j, implemented, PROPOSED).** The board's
+  STEP ports are listed at build time (`board::STEP_PORTS`, ascending,
+  `tables::step_ports`); each motor's STEP pin is an index into that list
+  and a bit, so the per-port BSRR words of a slot are built from
+  precomputed masks (`step::slot_words`). Per slot: one set-store per
+  port that has a pulse in the current run, a settle, a counter read and
+  the high wait; then one clear-store per such port, settle, read, low
+  wait. A port whose motors are all done in this run is not written. P =
+  1 is a separate path (one store per edge, the SKR's and EBB36's loop).
+  Timing by construction, not by instruction counting: each wait starts
+  at a counter read taken after the edge's last store has reached the
+  pins, so every pin's high and low time (whatever its port) is at least
+  the wait; ports switch a few ns apart within an edge (skew, not width).
+  "Reached the pins": on the G0 the GPIO is on the single-cycle IOPORT
+  (nothing to do); on the H723 stores to AHB4 are posted, so
+  `chip::settle_gpio` reads the last-written port's ODR back (same bus, in
+  order) before the counter read. DIR: all changed DIR pins (any port,
+  plain stores) are set, then a read-back, then one setup wait (>= 250 ns)
+  before the first STEP edge; DIR hold is the low wait that ends every
+  burst (>= 250 ns). ENABLE pins on any port are single writes outside
+  the slot loop. Host tests (`step::tests`): every step exactly once per
+  motor with the Octopus pin map, per-port masks, store order, a motor at
+  the limit beside motors at 1, active-low STEP, DIR setup and hold
+  across ports, no store for a port without a pulse.
+* **Cost model and limits per chip.**
+  `step::SlotCost`: slot <= high + low wait (each ends at most its tick
+  count after its start read) + 2 x edge overhead, edge overhead = P x
+  port store + settle + 2 timer reads + loop; limit = (budget - DIR
+  setup) / slot, capped at 25.
+  * G0B1 (64 MHz): one STEP port only, limit 25. A multi-port G0 board is
+    refused at build time (PROPOSED): no G0 board here spans ports (SKR
+    Mini E3 V3.0: PB13/PB10/PB0/PB3; EBB36: PD0), so a G0 multi-port
+    limit would be unmeasurable and unused. Adding one: give the G0 a
+    `SlotCost` from its disassembly (the loop is generic) and measure.
+  * H723 (400 MHz, ESTIMATES): TIM2 read 40 cycles (APB1 at 100 MHz
+    behind AHB1), per port and edge 25 cycles (8 instructions of the
+    release loop with 3 stack loads from AXI SRAM, D-cache off, and the
+    posted store), settle 30 cycles (ODR read on AHB4), 24 cycles other
+    loop work per edge, budget 35 us (8 motors' evaluation and the rest
+    <= 10 us, 5 us margin). Slot = 750 ns of waits + 2 x (95 + 62.5 P) ns:
+    1 port 1.55 us -> 22, 2 -> 20, 3 -> 19, **4 (Octopus) 1.92 us -> 17
+    steps per tick = 340 000 steps/s per motor**, 8 -> 14. The cycles per
+    slot are far more than the waits need, but the GPIO and timer bus
+    latencies, not the core, bound a slot; the TMC2209 minimum widths
+    (about 100 ns, `docs/tmc2209.md`) are met by the 250 ns waits with the
+    same margin as on the G0. Hardware test (Octopus step output) checks
+    the widths per port on the analyser and the interrupt time at 8 x 17.
+* Unused motors: `KISEKI_UNUSED_MOTORS=MOTOR7,...` leaves listed board
+  steppers out of the motor table (`tables::park_motors`): ENABLE and
+  STEP stay at their safe level from before clock init, DIR is never
+  configured, the other motors' indices close up. The Octopus's MOTOR7
+  DIR is PA14 = SWCLK (board file `shared`): an image that drives MOTOR7
+  has no SWD after init (build warning); `KISEKI_UNUSED_MOTORS=MOTOR7`
+  plus `KISEKI_STATUS_PIN=<free pin>` (the LED is on SWDIO PA13) keeps
+  the debug port.
 * Bunching: per motor the steps are no more clumped than with the old
   sequential bursts (same slot length); all motors now start together at
   the tick start instead of up to ~20 us apart. The new regime only makes

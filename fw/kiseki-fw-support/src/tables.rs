@@ -413,27 +413,45 @@ pub fn check_safe_ports(r: &Resources, ports: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the STEP pins of `r`'s motors span more than one GPIO port.
-pub fn step_ports_split(r: &Resources) -> bool {
-    let mut ports = r
+/// The GPIO ports (A = 0) carrying a STEP pin of `r`'s motors, ascending:
+/// the build's STEP port list (`board::STEP_PORTS`; a motor's
+/// `StepPin::port` is its index here).
+pub fn step_ports(r: &Resources) -> Vec<u8> {
+    let mut v: Vec<u8> = r
         .motors
         .iter()
-        .filter_map(|m| port_pin(&m.step.pin).map(|(p, _)| p));
-    match ports.next() {
-        Some(first) => ports.any(|p| p != first),
-        None => false,
-    }
+        .filter_map(|m| port_pin(&m.step.pin).map(|(p, _)| p))
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
-/// Take every motor out of the motor table (motor count 0) and keep them
+/// Take the motors named in `names` out of the motor table and keep them
 /// as **parked**: their STEP and ENABLE pins stay in [`safe_levels`]
-/// (driven inactive before clock init, forced by every fault path) and
-/// nothing else drives them. Used while a board's STEP pins span several
-/// GPIO ports, which the step output does not handle yet (bean ksk-kv0j):
-/// the image still brings up link, clock sync, thermal and inputs, and
-/// identify reports 0 motors. Removing the call restores the motors.
-pub fn park_motors(r: &mut Resources) {
-    r.parked.append(&mut r.motors);
+/// (driven inactive before clock init, forced by every fault path), their
+/// DIR pin is never configured, and nothing else drives them. The other
+/// motors keep their order (indices close up). `KISEKI_UNUSED_MOTORS`
+/// (e.g. the Octopus's MOTOR7, whose DIR is SWCLK, for an SWD session).
+pub fn park_motors(r: &mut Resources, names: &[&str]) -> Result<(), String> {
+    for n in names {
+        if !r.motors.iter().any(|m| m.name == *n) {
+            return Err(format!(
+                "no stepper `{n}` to leave unused (steppers: {})",
+                r.motors
+                    .iter()
+                    .map(|m| m.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    let (park, keep): (Vec<Motor>, Vec<Motor>) = core::mem::take(&mut r.motors)
+        .into_iter()
+        .partition(|m| names.contains(&m.name.as_str()));
+    r.motors = keep;
+    r.parked.extend(park);
+    Ok(())
 }
 
 /// The `uart-bus` named `name`, checked to be usable as a driver bus.
@@ -689,6 +707,14 @@ pub fn render(r: &Resources) -> String {
         r.motors.len(),
         names(r.motors.iter().map(|m| m.name.as_str()).collect())
     );
+    let ports = step_ports(r);
+    let _ = writeln!(
+        s,
+        "/// GPIO ports (A = 0) carrying a STEP pin, ascending; a motor's step slot words are indexed by position here.\n\
+         pub const STEP_PORTS: [u8; {}] = {:?};",
+        ports.len(),
+        ports
+    );
     let _ = writeln!(
         s,
         "/// Exposed output pins (spare pins only); pin index = position.\n\
@@ -730,7 +756,7 @@ pub fn render(r: &Resources) -> String {
          pub const ADC_COUNT: usize = {};\n\
          /// ADC channel names and pins (for logs).\n\
          pub const ADC_NAMES: [&str; ADC_COUNT] = [{}];\n\
-         /// Parked motors (pins held safe, not driven; `tables::park_motors`).\n\
+         /// Parked motors (`KISEKI_UNUSED_MOTORS`: pins held safe, not driven; `tables::park_motors`).\n\
          pub const MOTORS_PARKED: [&str; {}] = [{}];",
         r.heaters,
         r.held.len().saturating_sub(r.heaters),
@@ -895,24 +921,36 @@ mod tests {
     }
 
     #[test]
-    fn octopus_motors_parked_but_held_safe() {
+    fn octopus_eight_motors_on_four_step_ports() {
         let b = octopus_h723();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
         assert_eq!(r.motors.len(), 8);
-        assert!(step_ports_split(&r));
+        // STEP on C, E, F, G.
+        assert_eq!(step_ports(&r), vec![2, 4, 5, 6]);
+        // Socket drivers have no register bus: no address, so fw-core does
+        // not gate them (docs/motion.md "Step output", socket rule).
+        assert!(r.motors.iter().all(|m| m.driver_address.is_none()));
+        assert!(r.driver_bus.is_none());
+        // MOTOR7's DIR is PA14 (SWCLK).
+        assert_eq!(r.motors[7].dir.pin, "PA14");
+        let s = render(&r);
+        assert!(s.contains("pub const MOTOR_COUNT: usize = 8;"));
+        assert!(s.contains("pub const STEP_PORTS: [u8; 4] = [2, 4, 5, 6];"));
+        assert!(s.contains("pub const MOTORS_PARKED: [&str; 0]"));
+        // Leaving MOTOR7 unused: 7 motors, same safe levels.
         let before = safe_levels(&r);
-        park_motors(&mut r);
-        assert!(r.motors.is_empty() && r.parked.len() == 8);
-        assert!(!step_ports_split(&r));
-        // Same safe levels: every ENABLE (active low: high) and STEP.
+        park_motors(&mut r, &["MOTOR7"]).unwrap();
+        assert_eq!(r.motors.len(), 7);
+        assert_eq!(r.parked[0].name, "MOTOR7");
         assert_eq!(safe_levels(&r), before);
+        // MOTOR7's STEP (PE6) leaves port E to MOTOR6 (PE2): still 4 ports.
+        assert_eq!(step_ports(&r), vec![2, 4, 5, 6]);
         // MOTOR3 ENABLE PA0 high, MOTOR1 STEP PG0 low, BED PA1 low.
         assert!(before.contains(&(0, 0, true)) && before.contains(&(6, 0, false)));
         assert!(before.contains(&(0, 1, false)));
-        let s = render(&r);
-        assert!(s.contains("pub const MOTOR_COUNT: usize = 0;"));
-        assert!(s.contains("pub const MOTORS_PARKED: [&str; 8]"));
+        let e = park_motors(&mut r, &["MOTOR9"]).unwrap_err();
+        assert!(e.contains("no stepper `MOTOR9`"), "{e}");
         // Port G is handled on the H7 only.
         assert!(check_safe_ports(&r, &[0, 1, 2, 3, 4, 5, 6, 7]).is_ok());
         let e = check_safe_ports(&r, &[0, 1, 2, 3, 5]).unwrap_err();

@@ -106,3 +106,7 @@ required-features = ["sim"]
 [[test]]
 name = "probe"
 required-features = ["sim"]
+
+[[test]]
+name = "octopus"
+required-features = ["sim"]

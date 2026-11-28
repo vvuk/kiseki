@@ -5,8 +5,16 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-27T23:59:13Z
-updated_at: 2026-11-28T04:20:35Z
+updated_at: 2026-11-28T04:37:22Z
 parent: ksk-ppoi
 ---
 
 fw build.rs refuses boards whose STEP pins span several GPIO ports. The Octopus V1.1's STEP pins are on ports C, E, F, G (PF13, PG0, PF11, PG4, PF9, PC13, PE2, PE6). Measure the multi-port slot loop and add a lower step-rate limit for it (docs/motion.md, Step output), or a per-port tick design.
+
+
+## Progress 2026-11-28 (builder)
+- [x] multi-port slots in fw-support step::emit (StepIo), per-port masks from board::STEP_PORTS, H7 settle read-back
+- [x] per-build limit step::max_steps_per_tick: G0 1 port 25 (multi-port refused), H723 22/20/19/17 for 1..4 ports (estimates)
+- [x] Octopus H723: 8 socket motors, KISEKI_UNUSED_MOTORS, PA14 warning
+- [x] host tests, 8-motor sim test (kiseki-machine/tests/octopus.rs), docs, hardware tests 116-121
+- [ ] review; hardware tests 116-121 (limits are estimates until 118)

@@ -1953,9 +1953,9 @@ In bring-up order (fix round renumbering; formerly 90-99 and 90a-90f).
 
 Firmware: `(cd fw && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7)`
 (STM32H723ZE, `thumbv7em-none-eabihf`, USB, Katapult at `0x0802_0000`;
-`fw/README.md` "Octopus V1.1 H723"). The image has **no motors** (STEP
-pins on four ports, bean ksk-kv0j: identify reports 0 motors, every
-driver ENABLE and STEP held inactive), no CAN (ksk-no9u), no probe bus
+`fw/README.md` "Octopus V1.1 H723"). The image drives all 8 sockets as
+motors (STEP on four ports, ksk-kv0j; tests 116-121; keep driver modules
+out until 116), no CAN (ksk-no9u), no probe bus
 (ksk-19g5); heaters BED/HE0..HE2, fans FAN0..FAN3 and thermistors
 TB/T0..T2 are usable, HE3, FAN4 and FAN5 are held off and T3 is sampled
 but not reported (ksk-fqp8). Bean ksk-rm47.
@@ -2076,7 +2076,7 @@ is switched.
 ## 111. H723: safe pin levels in every state, before connecting anything
 
 - [ ] **Closes:** safe-pins-first on the H7 (every heater, fan, driver
-  ENABLE and STEP driven inactive before clock init), the parked motors,
+  ENABLE and STEP driven inactive before clock init), the 8 motors' pins,
   the outputs while the image refuses to run or resets in a loop.
 - **Equipment:** multimeter, 24 V on the main and bed inputs, NO heaters,
   fans or driver modules connected.
@@ -2150,3 +2150,85 @@ is switched.
 - **Expected:** each reads the switch state with the board's pull-ups;
   SENSOR high while the probe output sources current; no other input
   changes.
+
+## Octopus V1.1 H723 step output (116-121)
+
+Firmware as for 106-115 (all 8 sockets are motors; bean ksk-kv0j). Run
+after 115. Driver modules (TMC2209 in step/dir mode, current set on the
+module's potentiometer: no driver configuration over the socket lines,
+ksk-4jsr) only from 118 on; 116 and 117 with empty sockets.
+
+## 116. H723: each socket's ENABLE polarity and idle levels
+
+- [ ] **Closes:** ENABLE polarity per socket (board file: all active low,
+  10K pull-ups R1/R3/R6/R5/R9/R10/R14/R13 from the F446 schematic only),
+  ENABLE pins on ports A, C, D, E, F, G driven individually.
+- **Do:** empty sockets. For MOTOR0..MOTOR7: measure EN at the socket
+  (3.3 V = released) after boot, then `kiseki/motor/enable` on, measure,
+  off, measure. Also STEP and DIR at each socket.
+- **Expected:** EN 3.3 V at boot and after off, 0 V while enabled, only
+  the addressed socket changes; STEP at 0 V; DIR at its reset level until
+  the first move.
+
+## 117. H723: step pulse width and spacing per port on the analyser
+
+- [ ] **Closes:** multi-port slots (`step::emit`), the settle read-back
+  (`chip::settle_gpio`), widths by construction on every port.
+- **Equipment:** logic analyser >= 24 MS/s (100 MS/s better) on the 8 STEP
+  pins (PF13, PG0, PF11, PG4, PF9, PC13, PE2, PE6) and 2 DIR pins on
+  different ports (PF12 MOTOR0, PE3 MOTOR6 or as the board file says),
+  empty sockets.
+- **Do:** enable all 8 motors; stream a constant-velocity move at 17 steps
+  per tick on all 8 (340 000 steps/s) and one with one motor at 17 and the
+  others at 1; reverse once.
+- **Expected:** every STEP high >= 250 ns and low >= 250 ns on every port
+  (expected about 0.4..0.6 us each); pins on one port switch together,
+  ports at most a few hundred ns apart within an edge; each motor's pulse
+  count per tick equals the sample; the first STEP edge after a DIR
+  change >= 250 ns after the DIR edge on every port (DIR setup); DIR
+  changes >= 250 ns after the last STEP edge (DIR hold).
+
+## 118. H723: tick cost and lateness at 8 motors x 17
+
+- [ ] **Closes:** the H7 column of the whole-interrupt budget
+  (`docs/motion.md`), the 17-step limit (estimates).
+- **Do:** as 117, 8 motors at 17 steps per tick for 10 s, read the boot
+  log's tick cost line (`tick_cost_max`, lateness, overruns) and toggle a
+  spare pin around the interrupt on the scope.
+- **Expected:** worst motion-interrupt time <= 40 us (320 device ticks);
+  no `Late` fault; lateness within a few us. If more, lower
+  `H7_SLOT_COST` (kiseki_fw_support::step) to match the measured slot and
+  rebuild; if far less, record the measured slot and consider raising.
+
+## 119. H723: 8 motors at the limit with modules
+
+- [ ] **Closes:** socket motors end to end without a driver bus (not
+  gated, enable and stream start accepted), DIR/STEP on 4 ports with real
+  drivers.
+- **Do:** TMC2209 modules in step/dir mode, current set low on the
+  potentiometer, motors unloaded; run all 8 at 17 steps per tick (at 16
+  microsteps about 106 rev/s is too fast for a real motor: use the
+  printer limit the planner gives, then one motor at the limit unloaded
+  at 256 microsteps); reverse.
+- **Expected:** every motor turns the commanded distance (mark and
+  compare); no lost steps at reversal.
+
+## 120. H723: PA14 as MOTOR7 DIR (SWD lost)
+
+- [ ] **Closes:** the deliberate SWCLK use (board file `shared`
+  MOTOR7-DIR-SWCLK) and `KISEKI_UNUSED_MOTORS`.
+- **Do:** (a) default image: connect an SWD probe, try to attach after
+  boot; move MOTOR7 both ways. (b) `KISEKI_UNUSED_MOTORS=MOTOR7
+  KISEKI_STATUS_PIN=<free pin>`: attach SWD while running; identify.
+- **Expected:** (a) no attach after init (connect under reset still
+  works), MOTOR7 DIR follows the move; (b) attach works, identify reports
+  7 motors, socket 7 EN stays 3.3 V.
+
+## 121. H723: DIR setup across ports at the first move after boot
+
+- [ ] **Closes:** DIR set once from `None` on every port before the first
+  pulse.
+- **Do:** analyser on all DIR and STEP pins; first move after boot on all
+  8 motors, half of them negative.
+- **Expected:** every changed DIR edge precedes the first STEP edge of the
+  tick by >= 250 ns.

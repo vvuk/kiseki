@@ -136,9 +136,15 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
 * Tick overrun: a motion interrupt body longer than its period (400
   device ticks) on 3 consecutive ticks while a motor is busy raises
   `Late` / `StopMotion` from `System` (detail = cost in device ticks); a
-  single long tick is only counted. A board whose STEP pins span several
-  GPIO ports is built with its motors parked (0 motors, pins held
-  inactive; `docs/motion.md`, bean ksk-kv0j).
+  single long tick is only counted.
+* Several STEP ports (`docs/motion.md`, "Several GPIO ports"): the slots
+  write one BSRR per port that has a pulse; the build derives the step
+  limit from the chip and the number of STEP ports
+  (`board::MAX_STEPS_PER_TICK`, logged at boot and reported in identify):
+  G0B1 one port only, 25 per tick (a multi-port G0 board is refused);
+  H723 22 / 20 / 19 / 17 for 1 / 2 / 3 / 4 ports (Octopus: 17 = 340 000
+  steps/s per motor; estimates). `KISEKI_UNUSED_MOTORS=MOTOR7,...` leaves
+  named steppers out (pins held safe).
 * ENABLE: every driver starts released (pins inactive from init); only
   `kiseki/motor/enable` energises one (fw-core calls
   `StepOutput::set_enabled`). Halt and `StopMotion` faults keep the drivers
@@ -610,9 +616,14 @@ Katapult rule as the G0), clock sync on the 8 MHz device tick, thermal
 (heaters BED, HE0..HE2, fans FAN0..FAN3, thermistors TB, T0..T2 on ADC3),
 inputs (DIAG0..7, PWR-DET, SENSOR, free header pins), status LED (PA13,
 which is SWDIO: `KISEKI_STATUS_PIN=<free pin>` keeps SWD/RTT), IWDG
-(Katapult default: off, as everywhere). What it does not do yet: **no
-motors** (STEP pins on four GPIO ports, bean ksk-kv0j; identify reports 0
-motors, every ENABLE and STEP is held inactive); HE3, FAN4, FAN5, T3 held
+(Katapult default: off, as everywhere). Motors: all 8 sockets (MOTOR0..MOTOR7) are steppers, STEP pins on ports
+C, E, F, G: 17 steps per motor per tick = 340 000 steps/s (estimate,
+`docs/motion.md`); module current is set on the module (no driver
+configuration over the socket lines yet, bean ksk-4jsr), and socket
+motors have no register bus, so fw-core does not gate them. **MOTOR7's
+DIR is PA14 = SWCLK**: with MOTOR7 in the image SWD is gone after init
+(build warning); `KISEKI_UNUSED_MOTORS=MOTOR7 KISEKI_STATUS_PIN=<free pin>`
+keeps SWD/RTT for a debug session. What it does not do yet: HE3, FAN4, FAN5, T3 held
 off (wire limit 4 each, ksk-fqp8); no CAN (ksk-no9u); no eddy probe bus
 (ksk-19g5).
 

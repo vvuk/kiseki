@@ -104,8 +104,14 @@ pub fn enable_gpio_clocks() {
     });
 }
 
+/// Make the step output's BSRR stores reach the pins before the next
+/// counter read (`StepIo::settle`): nothing on the G0, whose GPIO sits on
+/// the single-cycle IOPORT (a store completes before the next access).
+#[inline(always)]
+pub fn settle_gpio(_g: pac::gpio::Gpio) {}
+
 /// GPIO register block of port `port` (A = 0).
-pub fn gpio_block(port: u8) -> Option<pac::gpio::Gpio> {
+pub const fn gpio_block(port: u8) -> Option<pac::gpio::Gpio> {
     Some(match port {
         0 => pac::GPIOA,
         1 => pac::GPIOB,
