@@ -902,3 +902,63 @@ fn power_outputs_need_an_explicit_polarity() {
     let e = Board::load(&p).unwrap_err().to_string();
     assert!(e.contains("`heater` needs `active-low=`"), "{e}");
 }
+
+#[test]
+fn octopus_base_is_abstract_and_variants_load() {
+    let e = Board::load(boards_dir().join("btt-octopus-v1.1.board.kdl"))
+        .unwrap_err()
+        .0;
+    assert!(has(&e, "missing `mcu` node"), "{e:?}");
+    assert!(e[0].help.as_deref().unwrap().contains("abstract base"));
+    let mut hashes = Vec::new();
+    for (v, chip, off, can) in [
+        ("f446", "STM32F446ZE", 0x8000, "CAN1"),
+        ("f429", "STM32F429ZG", 0x8000, "CAN1"),
+        ("f407", "STM32F407ZE", 0x8000, "CAN1"),
+        ("h723", "STM32H723ZE", 0x20000, "FDCAN1"),
+    ] {
+        let b = Board::load(boards_dir().join(format!("btt-octopus-v1.1-{v}.board.kdl"))).unwrap();
+        assert_eq!(b.mcu.chip, chip);
+        assert_eq!(b.mcu.app_offset(), off);
+        assert_eq!(b.links[0].name, "usb");
+        let l = b.links.iter().find(|l| l.name == "can").unwrap();
+        assert!(format!("{:?}", l.kind).contains(can), "{:?}", l.kind);
+        assert_eq!(b.steppers().count(), 8);
+        assert_eq!(
+            b.lookup("MOTOR0.uart").unwrap().pin().unwrap().as_str(),
+            "PC4"
+        );
+        assert_eq!(
+            b.lookup("MOTOR7.dir").unwrap().pin().unwrap().as_str(),
+            "PA14"
+        );
+        hashes.push(b.hash());
+    }
+    hashes.dedup();
+    assert_eq!(hashes.len(), 4);
+}
+
+#[test]
+fn socket_uart_pin_rules() {
+    let sock = |body: &str| {
+        MINI.replace(
+            "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=0\n        sense-ohm 0.11\n",
+            &format!("driver \"socket\" {{\n{body}\n"),
+        )
+    };
+    // A dedicated line is a claimed pin.
+    let b = load_text(&sock("uart-pin \"PA3\"")).unwrap();
+    assert_eq!(b.lookup("X.uart").unwrap().pin().unwrap().as_str(), "PA3");
+    assert!(has(&errors(&sock("uart-pin \"PC8\"")), "PC8"));
+    assert!(has(
+        &errors(&sock("uart-pin \"PA3\"\nsense-ohm 0.11")),
+        "module"
+    ));
+    assert!(has(
+        &errors(&sock("uart-bus \"TMC\" address=0")),
+        "socket has no `uart-bus`"
+    ));
+    // Older boards keep their hash: an absent uart-pin is not serialized.
+    let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    assert!(!serde_json::to_string(&skr).unwrap().contains("uart_pin"));
+}

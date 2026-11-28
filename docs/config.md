@@ -57,6 +57,10 @@ stepper "belt-a" motor="main:X" {
     interpolate #true
 }
 stepper "extruder" motor="tool:E" { rotation-distance 5.7; run-current 0.5; }
+stepper "z1" motor="octo:MOTOR2" {     // a board driver socket (`driver "socket"`):
+    rotation-distance 8
+    driver "tmc2209" sense-ohm=0.11    // the module plugged in (kind, sense resistor)
+}
 extruder {                             // limits; the stepper is role `e` in `kinematics`
     max-velocity 50                    // filament mm/s in moves with X/Y/Z (default 50)
     max-accel 5000                     // filament mm/s^2 (default 5000)
@@ -309,7 +313,9 @@ Rules (all PROPOSED unless noted):
   endstop sharing its pin with a driver DIAG through a fitted jumper
   (error; jumper position unstated: warning), driver current only on a
   TMC2209 with UART and sense resistor, run-current required there and at
-  most max-current, one motor per stepper, homing position inside the
+  most max-current, a stepper `driver "<module>" sense-ohm=` only on a
+  board socket (`tmc2209` only; current over a socket's UART line is
+  refused until bean ksk-4jsr, so set it by VREF), one motor per stepper, homing position inside the
   limits, homing speed within the axis limit, the kinematics role mapping.
 * Includes: the same whole-node replace / explicit remove rules as board
   `based-on` (shared code in `crates/kiseki-kdl`); relative to the

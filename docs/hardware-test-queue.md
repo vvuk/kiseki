@@ -1475,3 +1475,21 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
   `MAX_STEPS_PER_TICK` until it passes (docs/motion.md budget table).
   Also record the request round-trip time with and without the stream
   and the overrunning-tick count.
+
+## 74. Octopus V1.1: board facts before first power-up
+
+- [ ] **Closes:** UNVERIFIED items of `boards/btt-octopus-v1.1*.board.kdl`
+  (bean ksk-ehqh).
+- **Equipment:** magnifier, multimeter, board unpowered (then 24 V on the
+  main input only, no loads).
+- **Do:** read the MCU marking (pick the variant file: f446/f429/f407/h723)
+  and the crystal Y1 marking (12 MHz assumed; unverified for the H723
+  build). Measure PB7 to 3.3 V and to GND (R190/R51 fitted?). With the
+  stock firmware erased or the board in DFU (all pins hi-Z), measure each
+  heater (BED-OUT, HE0..HE3) and fan (FAN0..FAN5) output: off. Note the
+  bootloader the board shipped with (SD card: does a 32 KiB / 128 KiB
+  offset image boot?).
+- **Expected:** chip and crystal match the chosen file; PB7 floats (no
+  external pull); every output off with its gate pin undriven (gate
+  pull-downs per schematic). Then, with Kiseki firmware once it exists,
+  driving each gate high turns its output on (active-high).

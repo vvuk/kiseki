@@ -625,6 +625,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
         )
     });
     let (mut uart, mut sense, mut diag) = (Some(None), Some(None), Some(None));
+    let mut uart_pin = Some(None);
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
@@ -662,14 +663,44 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
                 let j = opt_str(ctx, c, "jumper");
                 diag = pin.zip(j).map(|(pin, jumper)| Some(Diag { pin, jumper }));
             }
-            _ => unknown_child(ctx, "driver", c, "uart-bus, sense-ohm, diag"),
+            "uart-pin" => {
+                shape(ctx, c, 1, &[], false);
+                uart_pin = pin_arg(ctx, c).map(Some);
+            }
+            _ => unknown_child(ctx, "driver", c, "uart-bus, uart-pin, sense-ohm, diag"),
         }
+    }
+    let has = |n: &str| seen.iter().any(|s| s == n);
+    if has("uart-bus") && has("uart-pin") {
+        ctx.err_help(
+            node.span().offset(),
+            "a driver has either `uart-bus` (shared, addressed) or `uart-pin` (dedicated line), not both".to_string(),
+            None::<&str>,
+        );
+        return None;
+    }
+    if kind == Some(DriverKind::Socket) && has("sense-ohm") {
+        ctx.err_help(
+            node.span().offset(),
+            "a socket has no `sense-ohm`: the sense resistor is on the driver module".to_string(),
+            Some("state it in the printer config: `stepper ... { driver \"tmc2209\" sense-ohm=0.11 }`"),
+        );
+        return None;
+    }
+    if kind == Some(DriverKind::Socket) && has("uart-bus") {
+        ctx.err_help(
+            node.span().offset(),
+            "a socket has no `uart-bus` address: the address pins belong to the module".to_string(),
+            Some("give the socket's dedicated line with `uart-pin \"<pin>\"`"),
+        );
+        return None;
     }
     Some(Driver {
         kind: kind?,
         uart: uart?,
         sense_ohm: sense?,
         diag: diag?,
+        uart_pin: uart_pin?,
     })
 }
 

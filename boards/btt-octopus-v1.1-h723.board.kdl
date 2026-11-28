@@ -1,0 +1,45 @@
+// Board definition: BigTreeTech Octopus V1.1, STM32H723ZET6 build.
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// MCU variant of btt-octopus-v1.1 (that file has the sources and every pin). Use this
+// file only if the chip on your board is marked STM32H723ZET6. It adds the `mcu` node and the
+// CAN link; everything else comes from the base unchanged.
+// Sources: https://github.com/bigtreetech/BIGTREETECH-OCTOPUS-V1.0
+//   Firmware/README.md (lists the STM32H723ZE build), the vendor bootloader image
+//   "Firmware/DFU Update bootloader/bootloader/Octopus-H723-bootloader-128KB.hex".
+
+format-version 1
+based-on "btt-octopus-v1.1"
+
+board {
+    name "BigTreeTech Octopus V1.1 (STM32H723ZE)"
+    vendor "BigTreeTech"
+    revision "1.1"
+}
+
+mcu "STM32H723ZE" {
+    // STM32H723ZET6: Cortex-M7, 512 KiB flash per Firmware/README.md ("512KB flash").
+    // UNVERIFIED: the crystal. BTT publishes no H723 schematic or pinout for this board;
+    // 12 MHz is the F446 schematic's Y1. Read the marking on Y1 before the first
+    // flash (hardware test queue).
+    // Stock SD-card bootloader: the vendor image is named "128KB" (one H7 flash sector);
+    // its data ends at 0x0800_6A50 (hex address records), so the app is at +128 KiB.
+    // Differences that are not board-file facts (chip database / firmware): ADC (16-bit
+    // ADC1..3 on the H7, 12-bit on the F4; PF3..PF7 map to other ADC channels), USB is
+    // the OTG_HS core with its internal full-speed PHY on PA11/PA12, 550 MHz core.
+    hse-hz 12_000_000
+    bootloader "sd-card" offset=0x20000
+    flash-kib 512
+    swd swdio="PA13" swclk="PA14"
+}
+
+// RJ11 "CAN" J42: PD0 (RX) / PD1 (TX) [SCH sheet 5], transceiver U11 MCP2542, fixed split
+// 2 x 59R termination (no jumper), so the board must sit at one end of the bus.
+// Project decision: classic CAN at 1 Mbit/s.
+// The H7 has FDCAN instead of bxCAN; run it in classic mode at 1 Mbit/s.
+// UNVERIFIED: FDCAN1 on PD0/PD1 is a chip fact (H723 datasheet alternate functions), not
+// from a BTT document; BTT draws only the F4 nets CAN1RX / CAN1TX.
+link "can" {
+    can "FDCAN1" rx="PD0" tx="PD1"
+    connector "CAN"
+}

@@ -1,0 +1,375 @@
+// Board definition: BigTreeTech Octopus V1.1, chip-independent base (abstract)
+// Format: Kiseki board definition, proposal draft (docs/board-definition.md). KDL v2.
+//
+// Describes what is soldered on the board and how its connectors are
+// labelled. It says nothing about what the printer connects to them.
+//
+// Sources (vendor documents, read for this file), all in
+// https://github.com/bigtreetech/BIGTREETECH-OCTOPUS-V1.0 (master):
+//   [SCH] Hardware/BIGTREETECH Octopus - SCH.pdf, title "OCTOPUS_V1", 5 sheets
+//         (DRIVER dated 2021-04-24; INTERFACE, MOSEFT_OUTPUT, POWER, STM32F446 dated
+//         2021-09-18). There is no separate V1.1 schematic: [README] says the V1.0 and
+//         V1.1 schematics are the same.
+//   [PIN] Hardware/BIGTREETECH Octopus - PIN.jpg ("Octopus-Pin-Out", revision date
+//         2026-02-01).
+//   [MAN] BIGTREETECH_Octopus_EN_updated_0719.pdf ("Octopus User Guide", version 01.03,
+//         2021-07-19).
+//   [README] Hardware/readme.txt: "V1.1 only fixes the wrong silk screen (fan, spi3,
+//         uart2) on the motherboard and has changed the packaging of the power supply
+//         IC" compared with V1.0. Firmware/README.md: the MCU variants.
+//   [BL]  Firmware/DFU Update bootloader/bootloader/ (vendor bootloader images; only the
+//         file names were used: "OctoPus-F446-bootloader-32KB.hex" and the like).
+//
+// Names are the silkscreen labels from [PIN] ("MOTOR0", "DIAG0", "HE0", "FAN0", "TB",
+// "T0"). The schematic nets differ in places (DIAG0 is net X_MIN, TB is net THERM0);
+// the silkscreen wins and the net is noted.
+//
+// MCU VARIANTS: BigTreeTech sold this board with STM32F446ZET6 (the part in [SCH] and
+// [MAN]), STM32F429ZGT6, STM32F407ZET6 and STM32H723ZET6 [README]. READ THE MARKING ON
+// THE CHIP and name the matching variant in the printer config:
+//   btt-octopus-v1.1-f446, btt-octopus-v1.1-f429, btt-octopus-v1.1-f407,
+//   btt-octopus-v1.1-h723.
+// Each is `based-on` this file and adds only the `mcu` node and the CAN link. BTT
+// publishes one schematic and one pinout for all builds (F446 drawn) and no
+// chip-specific pin document, so every variant assumes the same PCB and pins.
+
+format-version 1
+
+board {
+    name "BigTreeTech Octopus V1.1"
+    vendor "BigTreeTech"
+    revision "1.1"
+}
+
+// ---------------------------------------------------------------- MCU
+
+// No `mcu` node: this file is ABSTRACT. Loading it directly fails ("missing `mcu`
+// node"); a printer config names one of the MCU variant files, which add the `mcu`
+// node and the chip-dependent CAN link. Reason: the chip decides the flash layout,
+// clocks, bootloader offset and peripheral names, so there is no buildable or hashable
+// "Octopus" without it.
+// Common to all builds [SCH sheet 5]: LQFP144 footprint U9, crystal Y1 (12 MHz on the
+// F446 schematic), BOOT0 jumper J75 ("B2S") for ST's ROM DFU, debug header J72
+// (3.3V, SWDIO PA13, SWCLK PA14, GND, RESET). Both SWD pins are shared on this board,
+// see `shared` at the end.
+
+// ---------------------------------------------------------------- Links to the host
+
+// The firmware build picks one link. The first one listed is the default.
+link "usb" {
+    // USB-C (USB2) on PA11 (D-) / PA12 (D+) through 27R (R134, R135) [SCH sheet 5][PIN].
+    // Full-speed device. A jumper (MCU power from USB, [MAN] 4.3) lets USB power the board.
+    usb dp="PA12" dm="PA11"
+}
+// CAN (RJ11 "CAN" J42, transceiver U11) is in the MCU variant files: its peripheral
+// differs (bxCAN "CAN1" on the F4s, FDCAN on the H723).
+link "rpi-uart" {
+    // "Raspberry Pi" 2x5 header J26: USART2 PD5 (TX) / PD6 (RX), 5V and GND [SCH sheet 1]
+    // [PIN]. Direct 3.3V levels, no series parts drawn. Possible later link to the Pi.
+    uart "USART2" tx="PD5" rx="PD6"
+    connector "Raspberry Pi"
+}
+
+// ---------------------------------------------------------------- On-board buses
+
+// SPI1: driver sockets in SPI mode (via the per-socket jumpers) and EXP2 [SCH sheets 1, 2]
+// ("Motor-SPI" in [PIN]).
+spi-bus "SPI1" {
+    spi "SPI1" sck="PA5" miso="PA6" mosi="PA7"
+}
+
+// I2C1 (PB8 SCL, PB9 SDA): EEPROM U12 and the "I2C&EEPROM" header. 4.7K pull-ups to
+// 3.3V (R164, R165) [SCH sheet 5].
+i2c-bus "I2C1" {
+    i2c "I2C1" scl="PB8" sda="PB9"
+}
+
+// ---------------------------------------------------------------- Stepper sockets
+
+// Eight stepstick sockets M1..M8 for driver modules [SCH sheet 1]. The driver kind is
+// not a board fact: the printer config names the module (`driver "tmc2209"
+// sense-ohm=0.11` on its stepper).
+// Per socket [SCH sheet 1]:
+// * EN: 10K pull-up to 3.3V, so the driver is disabled until the MCU drives EN low.
+// * A 2x4 jumper block (J1A..J1D for MOTOR0) selects the mode [MAN 3]: step/dir
+//   (microstep pins to 0V or 3.3V), UART (the socket's CS line DRIVERn_CS reaches the
+//   module's CS/MS2 position, where TMC2209 modules have PDN_UART), or SPI (SDI/SCK/SDO
+//   to SPI1, CS to DRIVERn_CS). `uart-pin` is that DRIVERn_CS pin: one dedicated
+//   line per socket, no shared addressed bus.
+//   UNVERIFIED: that TMC2209 modules have PDN_UART on that position (a module fact) and
+//   that their address is 0 with the MS jumpers open (module/datasheet fact).
+//   The mode jumpers are not modelled; the printer config's `driver` implies them.
+// * DIAG: the module's DIAG pin reaches the endstop input DIAGn only through a 2-pin
+//   jumper (J16..J23) [SCH sheet 1][MAN 4.2].
+// * Motor supply: every socket's VM comes from the "Motor Power" input through fuse F1
+//   [SCH sheet 4]. There is no per-socket supply selection on this schematic.
+// Motor connectors carry A1 A2 B2 B1 [PIN].
+
+stepper "MOTOR0" connector="MOTOR0" {
+    step "PF13"
+    dir "PF12"
+    enable "PF14" active-low=#true
+    driver "socket" {
+        uart-pin "PC4"                       // net DRIVER0_CS
+        diag "PG6" jumper="MOTOR0-DIAG"      // J16
+    }
+}
+
+stepper "MOTOR1" connector="MOTOR1" {
+    step "PG0"
+    dir "PG1"
+    enable "PF15" active-low=#true
+    driver "socket" {
+        uart-pin "PD11"                      // net DRIVER1_CS
+        diag "PG9" jumper="MOTOR1-DIAG"      // J17
+    }
+}
+
+// One socket feeds two motor connectors wired in parallel: J5 (silkscreen "MOTOR2_1",
+// schematic "Z0_MOTOR") and J7 ("MOTOR2_2", "Z1_MOTOR") [SCH sheet 1][PIN].
+stepper "MOTOR2" connector="MOTOR2_1" {
+    also-connector "MOTOR2_2"
+    step "PF11"
+    dir "PG3"
+    enable "PG5" active-low=#true
+    driver "socket" {
+        uart-pin "PC6"                       // net DRIVER2_CS
+        diag "PG10" jumper="MOTOR2-DIAG"     // J18
+    }
+}
+
+stepper "MOTOR3" connector="MOTOR3" {
+    step "PG4"
+    dir "PC1"
+    enable "PA0" active-low=#true
+    driver "socket" {
+        uart-pin "PC7"                       // net DRIVER3_CS
+        diag "PG11" jumper="MOTOR3-DIAG"     // J19
+    }
+}
+
+stepper "MOTOR4" connector="MOTOR4" {
+    step "PF9"
+    dir "PF10"
+    enable "PG2" active-low=#true
+    driver "socket" {
+        uart-pin "PF2"                       // net DRIVER4_CS
+        diag "PG12" jumper="MOTOR4-DIAG"     // J20
+    }
+}
+
+stepper "MOTOR5" connector="MOTOR5" {
+    step "PC13"
+    dir "PF0"
+    enable "PF1" active-low=#true
+    driver "socket" {
+        uart-pin "PE4"                       // net DRIVER5_CS
+        diag "PG13" jumper="MOTOR5-DIAG"     // J21
+    }
+}
+
+stepper "MOTOR6" connector="MOTOR6" {
+    step "PE2"
+    dir "PE3"
+    enable "PD4" active-low=#true
+    driver "socket" {
+        uart-pin "PE1"                       // net DRIVER6_CS
+        diag "PG14" jumper="MOTOR6-DIAG"     // J22
+    }
+}
+
+// DIR is PA14, the SWCLK pin (see `shared` at the end).
+stepper "MOTOR7" connector="MOTOR7" {
+    step "PE6"
+    dir "PA14"
+    enable "PE0" active-low=#true
+    driver "socket" {
+        uart-pin "PD3"                       // net DRIVER7_CS
+        diag "PG15" jumper="MOTOR7-DIAG"     // J23
+    }
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// Heater gates: CD4504B level shifter U3 (non-inverting, 3.3V to VCC_12V) into low-side
+// N-MOSFETs, 10K pull-downs on the MCU side (R119, R75..R78), 12K gate pull-downs
+// [SCH sheet 3]. A high MCU pin turns the load on.
+// HE0..HE3 switch the main input (V_FUSED, fuse F3). "BED-OUT" switches the separate
+// "BED Power" input (BED+, fuse F2) through Q2 IPD036N04L [SCH sheets 3, 4].
+// active-low=#false on every heater and fan: from the schematic; check on hardware
+// before the first heated power-up (hardware test queue).
+heater "BED" pin="PA1" active-low=#false connector="BED-OUT"   // net HB/BED, Q2
+heater "HE0" pin="PA2" active-low=#false connector="HE0"       // net HE_0, Q1
+heater "HE1" pin="PA3" active-low=#false connector="HE1"       // net HE_1, Q3
+heater "HE2" pin="PB10" active-low=#false connector="HE2"      // net HE_2, Q6
+heater "HE3" pin="PB11" active-low=#false connector="HE3"      // net HE_3, Q4
+
+// Fan gates: 74HCT365 buffer U4 (non-inverting, enables tied low, 5V) with 4.7K
+// pull-downs on the inputs, into ES3400 low-side N-MOSFETs [SCH sheet 3]. High = on.
+// Each fan's supply V_FANn is 5V, 12V or the main input, chosen by a 2x3 jumper block
+// (J58..J63) [SCH sheet 3][MAN 4.1]. FAN6 and FAN7 are always on (no MCU pin).
+fan "FAN0" pin="PA8" active-low=#false     // net FAN_0, Q5
+fan "FAN1" pin="PE5" active-low=#false     // net FAN_1, Q7
+fan "FAN2" pin="PD12" active-low=#false    // net FAN_2, Q9
+fan "FAN3" pin="PD13" active-low=#false    // net FAN_3, Q10
+fan "FAN4" pin="PD14" active-low=#false    // net FAN_4, Q11
+fan "FAN5" pin="PD15" active-low=#false    // net FAN_5, Q8
+
+// ---------------------------------------------------------------- Analog inputs
+
+// 4.7K pull-up to 3.3V at the connector, then 2 x 2.37K 1% in series, a BAV99 clamp and
+// 0.1uF to GND at the ADC pin [SCH sheet 2]. VREF+ is the 3.3V rail [SCH sheet 5].
+// Each input also has a 2-pin header (J44..J49) next to it [SCH sheet 2].
+// UNVERIFIED: what those 2-pin headers are for; they are not modelled.
+thermistor "TB" pin="PF3" pullup-ohm=4700      // net THERM0
+thermistor "T0" pin="PF4" pullup-ohm=4700      // net THERM1
+thermistor "T1" pin="PF5" pullup-ohm=4700      // net THERM2
+thermistor "T2" pin="PF6" pullup-ohm=4700      // net THERM3
+thermistor "T3" pin="PF7" pullup-ohm=4700      // net THERM4
+// PF8 "PT100": INA826 amplifier U2, not fitted by default ("INA826AID/NC", [MAN]: buy
+// and solder it yourself). Not modelled.
+
+// ---------------------------------------------------------------- Digital inputs
+
+// Endstop inputs DIAG0..DIAG7: 10K pull-up to 3.3V, 100R series, 0.1uF to GND
+// [SCH sheet 2]. 3-pin connectors: 5V, GND, signal [PIN]. Schematic nets in comments.
+input "DIAG0" pin="PG6" external-pull="up" filter="rc"     // X_MIN
+input "DIAG1" pin="PG9" external-pull="up" filter="rc"     // Y_MIN
+input "DIAG2" pin="PG10" external-pull="up" filter="rc"    // Z_MIN
+input "DIAG3" pin="PG11" external-pull="up" filter="rc"    // E_MIN
+input "DIAG4" pin="PG12" external-pull="up" filter="rc"    // X_MAX
+input "DIAG5" pin="PG13" external-pull="up" filter="rc"    // Y_MAX
+input "DIAG6" pin="PG14" external-pull="up" filter="rc"    // Z_MAX
+input "DIAG7" pin="PG15" external-pull="up" filter="rc"    // E_MAX
+
+// "PWR-DET" J35 (3.3V, GND, signal): PC0, 10K pull-up, 100R, 0.1uF [SCH sheet 2][PIN].
+input "PWR-DET" pin="PC0" external-pull="up" filter="rc"
+
+// "SENSOR" probe port J40 (VS, GND, signal) [PIN]: the signal drives the LED of
+// optocoupler U16 EL357C through 1K (R46); the transistor's collector is on 3.3V
+// through 1K (R187) and its emitter is PB7 [SCH sheet 2]. So PB7 goes high while the
+// probe output sources current. VS is a voltage chosen by jumper J38 (5V, 12V or main
+// input) [SCH sheet 2][MAN 4.1]. PB7 also reaches the BL_Touch header directly.
+// The board has places for a 100K pull-down (R51) and a 10K pull-up (R190) on PB7, both
+// marked NC [SCH sheets 2, 5]: assumed not fitted, so the MCU pull-down is the default
+// (holds the line low while the optocoupler is off).
+// UNVERIFIED: whether R51/R190 are fitted (measure).
+input "SENSOR" pin="PB7" external-pull="none" pull="down"
+
+// ---------------------------------------------------------------- Digital outputs
+
+// "PS ON" J36: PE11 through 100R (R37); the connector side has a 10K pull-up to 3.3V
+// (R35) and 0.1uF [SCH sheet 2]. No board-defined active level: polarity and use come
+// from the printer config; the firmware leaves it undriven until a config assigns it.
+// With the pin undriven the pull-up holds the line high.
+output "PS-ON" pin="PE11"
+
+// Red LED D39 through 1.5K (R160) to GND on PA13 (net WORK_LED): high = on [SCH sheet 5].
+// PA13 is also SWDIO (see `shared`).
+led "STATUS" pin="PA13"
+
+// "RGB" J37 (5V, data, GND): PB0 (net LED) through a 74LVC1G125 buffer (U1) at 5V, so the
+// data line is 5V [SCH sheet 2][PIN].
+neopixel "RGB" pin="PB0"
+
+// ---------------------------------------------------------------- On-board devices
+
+// U12 AT24C32: A0..A2 to GND (address 0x50), WP to GND [SCH sheet 5].
+eeprom "EEPROM" kind="at24c32" i2c-bus="I2C1" address=0x50
+
+// The micro-SD socket is on SDIO (PC8..PC12, PD2, detect PC14), which this format has no
+// node for. Not modelled.
+
+// ---------------------------------------------------------------- Headers
+
+// Pin numbers follow the schematic connector numbers. A signal is "<header>.<number>".
+
+// EXP1 J39 [SCH sheet 2][PIN].
+header "EXP1" {
+    pin 1 "PE8" label="BEEPER"
+    pin 2 "PE7" label="BTN_ENC"
+    pin 3 "PE9" label="LCD_EN"
+    pin 4 "PE10" label="LCD_RS"
+    pin 5 "PE12" label="LCD_D4"
+    pin 6 "PE13" label="LCD_D5"
+    pin 7 "PE14" label="LCD_D6"
+    pin 8 "PE15" label="LCD_D7"
+    pin 9 gnd=#true
+    pin 10 power="5V"
+}
+
+// EXP2 J41 [SCH sheet 2][PIN]. Shares SPI1 with the driver sockets.
+header "EXP2" {
+    pin 1 "PA6" label="MISO"
+    pin 2 "PA5" label="SCK"
+    pin 3 "PB1" label="BTN_EN2"
+    pin 4 "PA4" label="SD_CS"
+    pin 5 "PB2" label="BTN_EN1"
+    pin 6 "PA7" label="MOSI"
+    pin 7 "PC15" label="SD_DET"
+    pin 8 reset=#true
+    pin 9 gnd=#true
+    pin 10 "PC5" label="KILL"
+}
+
+// "BL TOUCH" 5-pin header J43 [SCH sheet 2][PIN]. PB6 (servo) and PB7 (also the SENSOR
+// input) go straight to the header; R189 (10K pull-up on PB6) is marked NC [SCH sheet 5].
+// UNVERIFIED: pin numbers; the order is the silkscreen order from [PIN].
+header "BL-TOUCH" {
+    label "BL TOUCH"
+    pin 1 gnd=#true
+    pin 2 power="5V"
+    pin 3 "PB6" label="SERVO"
+    pin 4 gnd=#true
+    pin 5 "PB7" label="PROBE" pull="down"
+}
+
+// "TFT" J70: USART1 PA9 (TX) / PA10 (RX), RESET, GND, 5V [SCH sheet 5][PIN].
+header "TFT" {
+    pin 1 reset=#true
+    pin 2 "PA10" label="RX1"
+    pin 3 "PA9" label="TX1"
+    pin 4 gnd=#true
+    pin 5 power="5V"
+}
+
+// "I2C&EEPROM" header [PIN]. UNVERIFIED: pin numbers (silkscreen order).
+header "I2C" {
+    pin 1 "PB8" label="SCL"
+    pin 2 "PB9" label="SDA"
+    pin 3 gnd=#true
+    pin 4 power="3V3"
+}
+
+// "SPI" header (SPI3: PB3 SCK, PB4 MISO, PB5 MOSI, PA15 CS) [PIN][SCH sheet 5].
+// UNVERIFIED: pin numbers (silkscreen order, row by row).
+header "SPI" {
+    pin 1 power="3V3"
+    pin 2 "PB5" label="MOSI"
+    pin 3 "PA15" label="CS"
+    pin 4 gnd=#true
+    pin 5 power="5V"
+    pin 6 gnd=#true
+    pin 7 "PB4" label="MISO"
+    pin 8 "PB3" label="SCK"
+    pin 9 gnd=#true
+    pin 10 power="5V"
+}
+
+// ---------------------------------------------------------------- Jumpers and shared pins
+
+// DIAG jumpers J16..J23: the module's DIAG to the endstop input [SCH sheet 1][MAN 4.2].
+// Their position is the user's choice; the printer config states it.
+jumper "MOTOR0-DIAG" connects="MOTOR0.diag" to="DIAG0"
+jumper "MOTOR1-DIAG" connects="MOTOR1.diag" to="DIAG1"
+jumper "MOTOR2-DIAG" connects="MOTOR2.diag" to="DIAG2"
+jumper "MOTOR3-DIAG" connects="MOTOR3.diag" to="DIAG3"
+jumper "MOTOR4-DIAG" connects="MOTOR4.diag" to="DIAG4"
+jumper "MOTOR5-DIAG" connects="MOTOR5.diag" to="DIAG5"
+jumper "MOTOR6-DIAG" connects="MOTOR6.diag" to="DIAG6"
+jumper "MOTOR7-DIAG" connects="MOTOR7.diag" to="DIAG7"
+
+// Fixed shared paths [SCH sheet 5]: the status LED on SWDIO, MOTOR7's DIR on SWCLK.
+// Debugging over SWD disturbs both while a probe is attached.
+shared "STATUS-SWDIO" connects="STATUS" to="@PA13"
+shared "MOTOR7-DIR-SWCLK" connects="MOTOR7.dir" to="@PA14"

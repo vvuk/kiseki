@@ -1204,3 +1204,98 @@ fn max_target_must_be_below_max_temp() {
     assert!(has(&e, "needs `max-target`"));
     assert!(has(&e, "max-target 270"));
 }
+
+// ------------------------------------------------------------------ socketed drivers
+
+const OCTO: &str = r#"format-version 1
+device "main" board="btt-octopus-v1.1-h723" {
+    link "usb" sim=#true
+    jumper "MOTOR0-DIAG" off
+    jumper "MOTOR1-DIAG" off
+    jumper "MOTOR2-DIAG" off
+}
+kinematics "cartesian" {
+    max-velocity 200
+    max-accel 2000
+    x "x"
+    y "y"
+    z "z"
+}
+stepper "x" motor="main:MOTOR0" {
+    rotation-distance 40
+    driver "tmc2209" sense-ohm=0.11
+}
+stepper "y" motor="main:MOTOR1" {
+    rotation-distance 40
+    driver "tmc2209" sense-ohm=0.11
+}
+stepper "z" motor="main:MOTOR2" {
+    rotation-distance 8
+}
+axis "x" {
+    position-min 0
+    position-max 200
+    endstop "main:DIAG0" trigger="high"
+    homing { direction "min"; speed 20; }
+}
+axis "y" {
+    position-min 0
+    position-max 200
+    endstop "main:DIAG1" trigger="high"
+    homing { direction "min"; speed 20; }
+}
+axis "z" {
+    position-min 0
+    position-max 200
+    endstop "main:DIAG2" trigger="high"
+    homing { direction "min"; speed 5; }
+}
+"#;
+
+#[test]
+fn socketed_tmc2209_modules() {
+    let c = load("octo_ok", &[("p.kdl", OCTO)]).unwrap();
+    let x = &c.steppers[0];
+    assert_eq!(
+        x.module,
+        Some(DriverModule {
+            kind: ModuleKind::Tmc2209,
+            sense_ohm: 0.11
+        })
+    );
+    assert!(x.driver.is_none());
+    assert!(c.steppers[2].module.is_none());
+
+    // Current over the socket's UART line: not implemented yet, refused.
+    let t = OCTO.replacen(
+        "driver \"tmc2209\" sense-ohm=0.11\n}",
+        "driver \"tmc2209\" sense-ohm=0.11\n    run-current 0.8\n}",
+        1,
+    );
+    assert!(has(&errors("octo_current", &[("p.kdl", &t)]), "ksk-4jsr"));
+    // A socket with run-current but no module named.
+    let t = OCTO.replacen(
+        "rotation-distance 8\n",
+        "rotation-distance 8\n    run-current 0.8\n",
+        1,
+    );
+    assert!(has(
+        &errors("octo_nomodule", &[("p.kdl", &t)]),
+        "module socket"
+    ));
+    // sense-ohm is required; module kinds are a closed list.
+    let t = OCTO.replacen("driver \"tmc2209\" sense-ohm=0.11", "driver \"tmc2209\"", 1);
+    assert!(has(&errors("octo_nosense", &[("p.kdl", &t)]), "sense-ohm"));
+    let t = OCTO.replacen("driver \"tmc2209\"", "driver \"tmc5160\"", 1);
+    errors("octo_kind", &[("p.kdl", &t)]);
+    // A module on a soldered driver is refused.
+    let t = MIN.replacen(
+        "rotation-distance 40\n",
+        "rotation-distance 40\n    driver \"tmc2209\" sense-ohm=0.11\n",
+        1,
+    );
+    assert!(has(
+        &errors("skr_module", &[("p.kdl", &t)]),
+        "soldered driver"
+    ));
+}

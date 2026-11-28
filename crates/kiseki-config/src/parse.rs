@@ -77,7 +77,7 @@ const NOT_YET: &[&str] = &[
 
 const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
-     invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, max-accel";
+     invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, max-accel, driver";
 const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
 const EXTRUDER_CHILDREN: &str = "max-velocity, max-accel, max-extrude-only-velocity, \
      max-extrude-only-accel, instantaneous-velocity, filament-diameter, nozzle-diameter, \
@@ -603,6 +603,7 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
         chopper: Chopper::StealthChop,
         interpolate: true,
         max_accel: None,
+        module: None,
         origin: ctx.origin(node.span().offset()),
     };
     let mut seen = Vec::new();
@@ -687,6 +688,10 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
                 Some(b) => s.interpolate = b,
                 None => ok = false,
             },
+            "driver" => match driver_module(ctx, c) {
+                Some(m) => s.module = Some(m),
+                None => ok = false,
+            },
             "endstop" => {
                 ctx.err_help(
                     off,
@@ -711,6 +716,31 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
     }
     s.motor = Some(motor?);
     ok.then_some(s)
+}
+
+/// `driver "tmc2209" sense-ohm=0.11`: the module in a board socket.
+fn driver_module(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<crate::DriverModule> {
+    shape(ctx, node, 1, &["sense-ohm"], false);
+    let kind = arg(ctx, node, 0, "the module kind (\"tmc2209\")")
+        .and_then(|e| v_enum(ctx, e, &[("tmc2209", crate::ModuleKind::Tmc2209)]));
+    let sense = match req(ctx, node, "sense-ohm") {
+        Some(e) => match v_f64(ctx, e) {
+            Some(v) if v.is_finite() && v > 0.0 && v < 10.0 => Some(v),
+            Some(v) => {
+                ctx.err(
+                    e.span().offset(),
+                    format!("sense-ohm {v} is not a resistance in (0, 10) ohms"),
+                );
+                None
+            }
+            None => None,
+        },
+        None => None,
+    };
+    Some(crate::DriverModule {
+        kind: kind?,
+        sense_ohm: sense?,
+    })
 }
 
 fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {

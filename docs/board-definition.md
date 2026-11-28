@@ -2,7 +2,9 @@
 
 Status: **format 1, implemented** by `crates/kiseki-board` (bean `blt-6k02`).
 `kiseki-cli board check <file>` loads a file and prints a summary or the errors.
-Examples: `boards/btt-skr-mini-e3-v3.0.board.kdl` and `boards/btt-ebb36-v1.2.board.kdl`.
+Examples: `boards/btt-skr-mini-e3-v3.0.board.kdl`, `boards/btt-ebb36-v1.2.board.kdl`,
+and `boards/btt-octopus-v1.1.board.kdl` (abstract base, driver sockets) with its MCU
+variants `btt-octopus-v1.1-{f446,f429,f407,h723}`.
 
 ## Goals
 
@@ -46,7 +48,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
 | `uart-bus`/`spi-bus`/`i2c-bus` | name | `uart "<periph>" tx= rx=` (as above), `spi "<periph>" sck= miso= mosi=`, `i2c "<periph>" scl= sda=`; `mode` O (`uart-bus` only: `"single-wire"`\|`"single-wire-resistor"`) | only buses that the board wiring dedicates to something |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
-| `driver` (in `stepper`) | `"tmc2209"`\|`"socket"` | `uart-bus "<bus>" address=` O, `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot; more kinds are added as boards need them |
+| `driver` (in `stepper`) | `"tmc2209"`\|`"socket"` | `uart-bus "<bus>" address=` O, `uart-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); more kinds are added as boards need them |
 | `heater`, `fan` | name, `pin=`, `connector=` O, `active-low=` R (required: polarity from the schematic, no default) | | PWM-capable switched power output |
 | `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms), `series-ohm=` O (resistance in the sensor leg inside the divider; a resistor between the divider node and the ADC pin carries no DC current and is not one) | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config; firmware ADC channel i = i-th `thermistor`, heater i = i-th `heater`, fan i = i-th `fan` (`Board::thermal_index`) |
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
@@ -271,6 +273,29 @@ board file.
   external pull-ups, RC filters, VIN-switched outputs) are properties on the
   resource.
 
+## Socketed drivers
+
+Boards with stepstick sockets (Octopus) describe the socket, not the module
+(PROPOSED 2026-11-27):
+
+```kdl
+stepper "MOTOR0" connector="MOTOR0" {
+    step "PF13"; dir "PF12"; enable "PF14" active-low=#true
+    driver "socket" {
+        uart-pin "PC4"                    // the socket's own UART/CS line
+        diag "PG6" jumper="MOTOR0-DIAG"
+    }
+}
+```
+
+`uart-pin` is a claimed MCU pin (`MOTOR0.uart` in references). The
+printer config says which module is plugged in, on the stepper:
+`driver "tmc2209" sense-ohm=0.11` ([config.md](config.md)). The socket's
+mode jumpers (step/dir, UART, SPI) are not modelled. Configuring a module
+over its socket line is not implemented (bean ksk-4jsr): the firmware has
+no per-socket UART yet, so the config loader refuses `run-current` on a
+socket.
+
 ## Revisions and variants
 
 * Electrically different revisions get **separate files**: `btt-skr-mini-e3-v3.0`
@@ -280,6 +305,13 @@ board file.
   open question.
 * User-selectable jumpers stay in the board file as `jumper` nodes, and the printer
   config states their position.
+* **One PCB sold with several MCUs** (PROPOSED 2026-11-27): a chip-independent
+  **abstract base** without an `mcu` node, plus one thin variant per chip,
+  `<base>-<chip>`, `based-on` the base and carrying only the `mcu` node and
+  chip-dependent links (the CAN peripheral name). Loading the base itself
+  fails ("missing `mcu` node", with a pointer to the variants), so a printer
+  config can only name a variant. Example: `btt-octopus-v1.1` and
+  `btt-octopus-v1.1-{f446,f429,f407,h723}`.
 
 ## Board mods and unlisted pins
 

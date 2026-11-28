@@ -336,6 +336,11 @@ pub struct Driver {
     pub sense_ohm: Option<f64>,
     /// DIAG output, if routed to the MCU.
     pub diag: Option<Diag>,
+    /// Dedicated single-wire UART line to this socket (`uart-pin`): one MCU
+    /// pin wired to the module's PDN_UART position, no shared addressed
+    /// bus. Left out of the hash when absent, so older boards keep theirs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uart_pin: Option<Pin>,
 }
 
 /// Driver chip or socket.

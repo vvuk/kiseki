@@ -318,9 +318,10 @@ impl Board {
                             .and_then(|d| d.diag.as_ref())
                             .map(|d| &d.pin),
                     ),
+                    "uart" => ("uart", s.driver.as_ref().and_then(|d| d.uart_pin.as_ref())),
                     _ => {
                         return Err(format!(
-                            "stepper parts are step, dir, enable, diag; not `{part}`"
+                            "stepper parts are step, dir, enable, diag, uart; not `{part}`"
                         ));
                     }
                 };
@@ -515,7 +516,7 @@ fn build(id: String, items: Vec<Placed>) -> Result<Board, Error> {
         Some(m) => b.mcu = m,
         None => errs.push(file_origin.diag(
             "missing `mcu` node".into(),
-            Some("every board needs `mcu \"<chip>\" { ... }`".into()),
+            Some("every board needs `mcu \"<chip>\" { ... }`; a file without one is an abstract base: load one of the MCU variant files `based-on` it instead (e.g. `<id>-f446`)".into()),
         )),
     }
     if !errs.is_empty() {
@@ -753,6 +754,9 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
                 add(&s.step.pin, format!("{n}.step"), ro.clone());
                 add(&s.dir.pin, format!("{n}.dir"), ro.clone());
                 add(&s.enable.pin, format!("{n}.enable"), ro.clone());
+                if let Some(p) = s.driver.as_ref().and_then(|d| d.uart_pin.as_ref()) {
+                    add(p, format!("{n}.uart"), ro.clone());
+                }
                 if let Some(d) = s.driver.as_ref().and_then(|d| d.diag.as_ref()) {
                     add(&d.pin, format!("{n}.diag"), ro);
                 }

@@ -1,0 +1,37 @@
+// Board definition: BigTreeTech Octopus V1.1, STM32F407ZET6 build.
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// MCU variant of btt-octopus-v1.1 (that file has the sources and every pin). Use this
+// file only if the chip on your board is marked STM32F407ZET6. It adds the `mcu` node and the
+// CAN link; everything else comes from the base unchanged.
+// Sources: https://github.com/bigtreetech/BIGTREETECH-OCTOPUS-V1.0
+//   Firmware/README.md (lists the STM32F407ZE build), the vendor bootloader image
+//   "Firmware/DFU Update bootloader/bootloader/OctoPus-F407-bootloader-32KB.hex".
+
+format-version 1
+based-on "btt-octopus-v1.1"
+
+board {
+    name "BigTreeTech Octopus V1.1 (STM32F407ZE)"
+    vendor "BigTreeTech"
+    revision "1.1"
+}
+
+mcu "STM32F407ZE" {
+    // 512 KiB flash per Firmware/README.md ("512KB flash").
+    // UNVERIFIED: same PCB and 12 MHz crystal as the F446 schematic (no F407 document).
+    // UNVERIFIED: 32 KiB bootloader (from the image name only). The F407 runs at 168 MHz.
+    hse-hz 12_000_000
+    bootloader "sd-card" offset=0x8000
+    flash-kib 512
+    swd swdio="PA13" swclk="PA14"
+}
+
+// RJ11 "CAN" J42: PD0 (RX) / PD1 (TX) [SCH sheet 5], transceiver U11 MCP2542, fixed split
+// 2 x 59R termination (no jumper), so the board must sit at one end of the bus.
+// Project decision: classic CAN at 1 Mbit/s.
+// bxCAN CAN1, as on the F446.
+link "can" {
+    can "CAN1" rx="PD0" tx="PD1"
+    connector "CAN"
+}

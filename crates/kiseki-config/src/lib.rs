@@ -102,6 +102,7 @@ pub(crate) struct RawStepper {
     pub chopper: Chopper,
     pub interpolate: bool,
     pub max_accel: Option<f64>,
+    pub module: Option<DriverModule>,
     pub origin: Origin,
 }
 
@@ -466,6 +467,23 @@ pub struct MotorRef {
     pub index: u8,
 }
 
+/// Driver module kind plugged into a board socket (`driver "<kind>"` on a
+/// printer-config stepper).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModuleKind {
+    /// A TMC2209 stepstick module.
+    Tmc2209,
+}
+
+/// The driver module the printer config puts into a socket.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DriverModule {
+    /// Module kind.
+    pub kind: ModuleKind,
+    /// The module's sense resistor, ohms.
+    pub sense_ohm: f64,
+}
+
 /// TMC2209 settings of one stepper.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DriverConfig {
@@ -537,6 +555,9 @@ pub struct StepperConfig {
     pub max_accel: Option<f64>,
     /// Driver settings, for a driver with a register bus.
     pub driver: Option<DriverConfig>,
+    /// Module in the board socket, if the board has a socket and the
+    /// config names one (`driver "tmc2209" sense-ohm=`).
+    pub module: Option<DriverModule>,
     /// Where it is defined.
     pub origin: Origin,
 }
@@ -1424,6 +1445,43 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         for p in [&bs.step.pin, &bs.dir.pin, &bs.enable.pin] {
             claim(&mut e, &mref.origin, di, p.as_str(), user.clone());
         }
+        // Driver module in a socket (printer-config fact).
+        let socket = bs.driver.as_ref().filter(|d| d.kind == DriverKind::Socket);
+        match (&s.module, socket) {
+            (Some(_), None) => e.at(
+                &s.origin,
+                format!(
+                    "stepper `{}`: `driver` names a module, but board stepper `{}` has {}",
+                    s.name,
+                    res.name,
+                    if bs.driver.is_some() { "a soldered driver" } else { "no driver socket" }
+                ),
+                Some("remove the `driver` line; the board file describes this driver".into()),
+            ),
+            (Some(_), Some(sock)) if s.run_current.is_some() || s.max_current.is_some() => e.at(
+                &s.origin,
+                format!(
+                    "stepper `{}`: setting the current of a socketed module {} is not implemented yet (bean ksk-4jsr)",
+                    s.name,
+                    if sock.uart_pin.is_some() { "over the socket's UART line" } else { "(the socket has no UART line)" }
+                ),
+                Some("remove `run-current`/`max-current` and set the current with the module's VREF potentiometer for now".into()),
+            ),
+            (None, Some(_)) if s.run_current.is_some() || s.max_current.is_some() => e.at(
+                &s.origin,
+                format!(
+                    "stepper `{}`: board stepper `{}` is a module socket; say which module sits in it",
+                    s.name, res.name
+                ),
+                Some("e.g. `driver \"tmc2209\" sense-ohm=0.11`; driver configuration over a socket is not implemented yet (bean ksk-4jsr)".into()),
+            ),
+            _ => {}
+        }
+        if let Some(p) = socket.and_then(|d| d.uart_pin.as_ref())
+            && s.module.is_some()
+        {
+            claim(&mut e, &mref.origin, di, p.as_str(), user.clone());
+        }
         // Driver.
         let mut driver = None;
         match &bs.driver {
@@ -1478,6 +1536,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     }
                 }
             }
+            Some(d) if d.kind == DriverKind::Socket => {}
             _ => {
                 if s.run_current.is_some() || s.max_current.is_some() {
                     e.at(
@@ -1505,6 +1564,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             invert: s.invert,
             max_accel: s.max_accel,
             driver,
+            module: s.module.clone(),
             origin: s.origin.clone(),
         });
     }
