@@ -7,7 +7,7 @@
 //! ```text
 //! kiseki-cli --config FILE [--boards DIR] config            load, check and summarise the config
 //! kiseki-cli --config FILE [--boards DIR] [--no-rt] [--sim [--pty] [--realtime] [--seed N]
-//!            [--sim-start X,Y,Z] [--sim-scale S]]
+//!            [--sim-start X,Y,Z] [--sim-scale S] [--sim-bed-tilt C,BX,BY]]
 //!            machine [COMMANDS]                            bring up, then run COMMANDS
 //!            [--unknown harmless|error|warn|ignore=M104,...] [--stop-at-corners] [--merge-tolerance U]
 //!            gcode FILE|-                                  bring up, enable, run a G-code file
@@ -57,7 +57,10 @@
 //! `shutdown`, `sleep <s>`, or any G-code line of the supported subset
 //! (`G1 X10 F3000`, `G28`, `M114`, ...), and for an eddy probe `probe`
 //! (status and a reading), `probe-calibrate start|accept|abort|reset-jog` and
-//! `zjog <mm>` (docs/eddy-probe.md, "User procedure"). The machine is enabled before the
+//! `zjog <mm>` (docs/eddy-probe.md, "User procedure"); with `z-tilt` in the
+//! config `z-tilt` (level the Z motors, live progress; same as G-code
+//! `Z_TILT_ADJUST`) and `probe-at <x> <y>` (one switch-probe measurement
+//! with the nozzle at X/Y). The machine is enabled before the
 //! first command that needs it. `--sim` simulates every device (in memory,
 //! or behind ptys with `--pty`); devices with `sim=#true` in the config
 //! need it. SIGINT/SIGTERM halt every device and release the motors.
@@ -91,6 +94,7 @@ struct Opts {
     pty: bool,
     sim_start: Option<[f64; 3]>,
     sim_scale: f64,
+    sim_bed_tilt: [f64; 3],
     realtime: bool,
     seed: u64,
     no_rt: bool,
@@ -111,6 +115,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         pty: false,
         sim_start: None,
         sim_scale: 1.0,
+        sim_bed_tilt: [0.0; 3],
         realtime: false,
         seed: 1,
         no_rt: false,
@@ -171,6 +176,20 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     return Err("--sim-start needs X,Y,Z".into());
                 };
                 o.sim_start = Some([x, y, z]);
+            }
+            "--sim-bed-tilt" => {
+                // C,BX,BY: the simulated bed is C + BX x + BY y further
+                // from the nozzle than flat (a `z-tilt` config only).
+                let v = val("--sim-bed-tilt")?;
+                let p: Vec<f64> = v
+                    .split(',')
+                    .map(|s| s.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| format!("--sim-bed-tilt C,BX,BY: bad `{v}`"))?;
+                let [c, bx, by] = p[..] else {
+                    return Err("--sim-bed-tilt needs C,BX,BY".into());
+                };
+                o.sim_bed_tilt = [c, bx, by];
             }
             "--pace" => {
                 o.pace = Some(
@@ -273,6 +292,7 @@ pub fn main(args: &[String]) -> Res {
             can_bus: !o.pty,
             start: o.sim_start,
             time_scale: o.sim_scale,
+            bed_tilt: o.sim_bed_tilt,
             // Virtual links are otherwise ideal (zero delay and jitter),
             // which prints a clock uncertainty of 0.0 us; a USB-like
             // delay and jitter make the printed numbers representative.
@@ -927,6 +947,36 @@ fn one(
                 );
             }
             println!("{}", format_position(m));
+        }
+        "z-tilt" => {
+            ensure_enabled(m)?;
+            let r = m.z_tilt_adjust(&mut |ev| println!("{}", kiseki_gcode::format_ztilt_event(ev)));
+            let r = r?;
+            println!("{}", kiseki_gcode::format_ztilt_report(&r));
+            println!("{}", format_position(m));
+        }
+        "probe-at" => {
+            ensure_enabled(m)?;
+            let mut num = |what: &str| -> Result<f64, String> {
+                w.next()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .ok_or(format!("probe-at <x> <y>: {what} missing or not a number"))
+            };
+            let (x, y) = (num("x")?, num("y")?);
+            let p = m.probe_point(x, y)?;
+            println!(
+                "probe at X{:.3} Y{:.3} (nozzle X{x} Y{y}): z={:.4} mm, samples {}, spread {:.4} mm",
+                p.probe.0,
+                p.probe.1,
+                p.z,
+                p.samples
+                    .iter()
+                    .map(|v| format!("{v:.4}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                p.spread
+            );
         }
         "move" => {
             ensure_enabled(m)?;

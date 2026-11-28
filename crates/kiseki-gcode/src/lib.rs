@@ -30,6 +30,7 @@
 //! | `M140 S<°C>` / `M190 S|R<°C>` | bed, as M104 / M109 | same |
 //! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
 //! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th fan without a heater link, default the fan named `part` | `set_fan` |
+//! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
 //!
 //! The tool heater is the one named `hotend` (else `extruder`, else the
 //! first with `min-extrude-temp`), the bed the one named `bed`. Heater
@@ -122,10 +123,57 @@ pub enum Command {
         /// Duty.
         duty: f64,
     },
+    /// Z_TILT_ADJUST.
+    ZTiltAdjust,
     /// G21 (and other no-ops).
     Nothing,
     /// A command this layer does not know (its name, upper case).
     Unknown(String),
+}
+
+/// One line of Z tilt progress.
+pub fn format_ztilt_event(ev: &kiseki_machine::ZTiltEvent) -> String {
+    match ev {
+        kiseki_machine::ZTiltEvent::Probed {
+            round,
+            points,
+            spread,
+        } => format!(
+            "z-tilt: probe pass {round}: {} -> spread {spread:.4} mm",
+            points
+                .iter()
+                .map(|p| format!("X{:.1} Y{:.1} z={:.4}", p.probe.0, p.probe.1, p.z))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        kiseki_machine::ZTiltEvent::Corrected { round, corrections } => format!(
+            "z-tilt: round {round} corrections: {}",
+            corrections
+                .iter()
+                .map(|(n, d)| format!("{n} {d:+.4} mm"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// The summary line of a Z tilt run.
+pub fn format_ztilt_report(r: &kiseki_machine::ZTiltReport) -> String {
+    format!(
+        "z-tilt: done after {} round(s), spread {:.4} mm; total {}; {}",
+        r.rounds,
+        r.spreads.last().copied().unwrap_or(0.0),
+        r.total
+            .iter()
+            .map(|(n, d)| format!("{n} {d:+.4} mm"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        if r.rehome.is_some() {
+            "Z homed again"
+        } else {
+            "already level, nothing moved"
+        }
+    )
 }
 
 /// Commands that can never affect motion, temperature or safety: skipped
@@ -315,9 +363,32 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
         return Ok(None);
     };
     const KNOWN: &[&str] = &[
-        "G0", "G1", "G4", "G21", "G28", "G90", "G91", "G92", "M17", "M18", "M82", "M83", "M84",
-        "M114", "M220", "M221", "M400", "M999", "M104", "M109", "M140", "M190", "M105", "M106",
+        "G0",
+        "G1",
+        "G4",
+        "G21",
+        "G28",
+        "G90",
+        "G91",
+        "G92",
+        "M17",
+        "M18",
+        "M82",
+        "M83",
+        "M84",
+        "M114",
+        "M220",
+        "M221",
+        "M400",
+        "M999",
+        "M104",
+        "M109",
+        "M140",
+        "M190",
+        "M105",
+        "M106",
         "M107",
+        "Z_TILT_ADJUST",
     ];
     let canon = |n: &str| -> String {
         // G01 -> G1.
@@ -333,6 +404,16 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
     let cname = canon(&name);
     if !KNOWN.contains(&cname.as_str()) {
         return Ok(Some(Command::Unknown(cname)));
+    }
+    if cname == "Z_TILT_ADJUST" {
+        // The settings live in the config; no parameters (yet).
+        let args = body.trim_start()["Z_TILT_ADJUST".len().min(body.trim_start().len())..].trim();
+        if !args.is_empty() {
+            return Err(format!(
+                "Z_TILT_ADJUST: takes no parameters (found `{args}`); its settings are the config's `z-tilt`"
+            ));
+        }
+        return Ok(Some(Command::ZTiltAdjust));
     }
     let w = words(&body)?;
     let rest = &w[1..];
@@ -680,6 +761,18 @@ impl Interpreter {
                     self.offset[i] = 0.0;
                 }
             }
+            Command::ZTiltAdjust => {
+                // A flush point like G28: queued motion runs to its end.
+                m.wait_idle()?;
+                let mut out = Vec::new();
+                let r = m.z_tilt_adjust(&mut |ev| out.push(format_ztilt_event(ev)));
+                // Z was re-homed (or is unhomed after a failure): the
+                // Z offset of G92 no longer applies.
+                self.offset[2] = 0.0;
+                let r = r?;
+                out.push(format_ztilt_report(&r));
+                return Ok(Some(out.join("\n")));
+            }
             Command::Absolute => self.absolute = true,
             Command::Relative => self.absolute = false,
             Command::AbsoluteE => self.relative_e = false,
@@ -937,6 +1030,11 @@ mod tests {
                 feed: None
             })
         );
+        assert_eq!(
+            parse_line("z_tilt_adjust ; level").unwrap(),
+            Some(Command::ZTiltAdjust)
+        );
+        assert!(parse_line("Z_TILT_ADJUST RETRIES=3").is_err());
         assert_eq!(
             parse_line("G28 X Z").unwrap(),
             Some(Command::Home(vec![Axis::X, Axis::Z]))

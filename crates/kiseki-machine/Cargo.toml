@@ -120,3 +120,7 @@ required-features = ["sim"]
 [[test]]
 name = "telemetry"
 required-features = ["sim"]
+
+[[test]]
+name = "ztilt"
+required-features = ["sim"]

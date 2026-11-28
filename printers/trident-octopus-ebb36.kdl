@@ -20,11 +20,12 @@
 // endstop polarity with `machine "endstops"`, directions by a short jog,
 // run currents against the motors' ratings, thermistor parts and readings).
 //
+// Z tilt levelling (the three Z motors corrected one by one from probed
+// heights, `z-tilt` below, G-code Z_TILT_ADJUST after G28; docs/config.md
+// "Z tilt"): every pivot and point is a VERIFY.
+//
 // What a Trident needs that this config cannot express yet (see
 // docs/config.md, "Voron Trident example"):
-//   * Z tilt levelling: the three Z motors move as one; there is no probe-
-//     and-correct of their relative heights (bean ksk-o3tw). Level the bed
-//     by hand (each lead screw) until then.
 //   * Chamber thermistor (temperature-only sensor): `temperature-sensor`
 //     is reserved (ksk-ttnj).
 //   * Electronics-bay fan tied to the motors' enable: no such fan kind
@@ -196,15 +197,21 @@ axis "z" {
     position-max 250                // VERIFY: the Trident 300's Z travel
     max-velocity 15
     max-accel 350
-    // Z homes on the probe on the EBB36 Probe header pin 1 (PB8, 4.7K
-    // pull-up on the board). VERIFY the probe type and polarity: an NPN
-    // inductive probe (stock Omron TL-Q5MC2, normally open) or Tap pulls
-    // low on trigger; a Klicky switch wired normally closed reads high.
+    // Z homes on the switch-type probe on the EBB36 Probe header pin 1
+    // (PB8, 4.7K pull-up on the board; probe type and location confirmed).
+    // VERIFY the polarity: an NPN inductive probe (stock Omron TL-Q5MC2,
+    // normally open) or Tap pulls low on trigger; a Klicky switch wired
+    // normally closed reads high.
     // The stock Omron TL-Q5MC2 is a 12-24 V NPN part: wired directly to
     // the 3.3 V Probe pin it can damage the EBB36. It needs its own supply
     // and a level shift or divider that the header does not provide.
     // VERIFY the wiring before powering it.
     endstop "tool:Probe.1" trigger="low" min-duration-us=100   // board pull-up already fitted
+    // The probe's X/Y offset from the nozzle (probe minus nozzle). VERIFY:
+    // the stock Stealthburner probe mount puts the probe about 25 mm behind
+    // the nozzle (y=25); Tap is at the nozzle (x=0 y=0). Measure it: probe
+    // a mark, move the nozzle over the mark, compare X/Y.
+    probe-offset x=0 y=25           // VERIFY
     homing {
         direction "min"
         // VERIFY: the nozzle height when the probe triggers (paper test).
@@ -258,3 +265,34 @@ fan "controller" output="main:FAN2"
 // Exhaust (or nevermore) fan on FAN3: M106 P2.
 fan "exhaust" output="main:FAN3"
 // Chamber thermistor on Octopus T1: not expressible yet (ksk-ttnj).
+
+// Z tilt: the bed rests on three lead-screw nuts. Pivots are the X/Y (in
+// the toolhead frame) where each lead screw carries the bed: on a stock
+// 300 mm Trident the two front screws sit just outside the front corners
+// of the bed and the rear screw behind the bed at the middle. The numbers
+// below are derived from that layout, NOT measured: VERIFY every one (the
+// screw centre's X/Y relative to the nozzle at X0 Y0, with a ruler from the
+// nozzle parked at a known position). A wrong ORDER (left and right
+// swapped) makes the correction diverge: the run stops after the second
+// round and says so.
+z-tilt {
+    pivot "z-front-left" -5 25      // VERIFY
+    pivot "z-rear" 150 330          // VERIFY
+    pivot "z-front-right" 305 25    // VERIFY
+    // Probe points: NOZZLE X/Y; the probe measures at point + probe-offset
+    // (here 25 mm further back). One near each screw, on the bed. VERIFY
+    // that the probe is over the bed at each.
+    point 30 5                      // VERIFY: probe at X30 Y30
+    point 150 270                   // VERIFY: probe at X150 Y295
+    point 270 5                     // VERIFY: probe at X270 Y30
+    speed 150                       // travel between points, mm/s
+    lift 10                         // Z for travel and each descent start
+    probe-speed 5
+    samples 2
+    sample-retract 2
+    sample-tolerance 0.025          // spread of one point's samples, mm
+    tolerance 0.0075                // done when the probed heights agree within this
+    max-iterations 5
+    max-correction 2                // per motor per round, mm
+    max-total-correction 4          // per motor over the run, mm
+}

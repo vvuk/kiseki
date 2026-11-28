@@ -34,6 +34,8 @@ pub mod sim;
 mod stall;
 pub mod telemetry;
 pub mod trajectory;
+pub mod ztilt;
+pub use ztilt::{PointProbe, ZTiltEvent, ZTiltReport};
 
 pub use error::MachineError;
 pub use homing::{Approach, HomingReport};

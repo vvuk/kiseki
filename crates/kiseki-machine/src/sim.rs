@@ -89,6 +89,14 @@ pub struct SimOptions {
     /// Physical toolhead Z at which the nozzle touches the bed (the
     /// probe's height is toolhead Z minus this; default 0).
     pub bed_z: f64,
+    /// Bed surface error for a config with `z-tilt` (gap added at the
+    /// probe X/Y, mm): `[c, per mm of X, per mm of Y]`, i.e. the bed is
+    /// `c + bx x + by y` further from the nozzle than a flat bed on equal
+    /// Z motors (default 0: flat). See [`SimPrinter::bed_gap`].
+    pub bed_tilt: [f64; 3],
+    /// Switch-probe trigger noise for a config with `z-tilt`: uniform ±
+    /// this, mm, drawn again for every approach (default 0).
+    pub probe_noise: f64,
 }
 
 /// The physical endstop behind an axis's input.
@@ -182,6 +190,8 @@ impl Default for SimOptions {
             heat_without_watchdog: Vec::new(),
             probe_spec: None,
             bed_z: 0.0,
+            bed_tilt: [0.0; 3],
+            probe_noise: 0.0,
         }
     }
 }
@@ -218,20 +228,50 @@ impl Phys {
             .collect()
     }
 
-    fn toolhead(&self) -> [f64; 3] {
+    fn motor_mm(&self) -> Vec<f64> {
         let steps = self.motor_steps();
-        let mm: Vec<f64> = self
-            .motors
+        self.motors
             .iter()
             .zip(steps)
             .map(|(&(_, _, spm, sign, off), s)| sign * s as f64 / spm + off)
+            .collect()
+    }
+
+    fn toolhead(&self) -> [f64; 3] {
+        self.kin.toolhead_from_motors(&self.motor_mm())
+    }
+}
+
+/// The bed of a `z-tilt` printer: a plane carried by the Z motors at
+/// their pivots, plus a surface error.
+#[derive(Debug, Clone)]
+struct Bed {
+    /// (stepper index, pivot X, pivot Y).
+    pivots: Vec<(usize, f64, f64)>,
+    tilt: [f64; 3],
+    offset: (f64, f64),
+}
+
+impl Bed {
+    /// Nozzle-to-bed gap measured at the probe (toolhead X/Y + offset), in
+    /// the frame where equal Z motors at height `z` give gap `z`.
+    fn gap(&self, phys: &Phys) -> f64 {
+        let mm = phys.motor_mm();
+        let p = phys.kin.toolhead_from_motors(&mm);
+        let (x, y) = (p[0] + self.offset.0, p[1] + self.offset.1);
+        let pts: Vec<(f64, f64, f64)> = self
+            .pivots
+            .iter()
+            .map(|&(i, px, py)| (px, py, mm.get(i).copied().unwrap_or(0.0)))
             .collect();
-        self.kin.toolhead_from_motors(&mm)
+        let pl = crate::ztilt::fit_plane(&pts).unwrap_or([p[2], 0.0, 0.0]);
+        pl[0] + pl[1] * x + pl[2] * y + self.tilt[0] + self.tilt[1] * x + self.tilt[2] * y
     }
 }
 
 /// A running simulated printer.
 pub struct SimPrinter {
+    bed: Option<Bed>,
     probe: Option<Arc<Mutex<kiseki_sim::SimProbe>>>,
     sims: Vec<SimHandle>,
     #[allow(dead_code)]
@@ -440,6 +480,11 @@ impl SimPrinter {
             .collect();
         let phys = Arc::new(Phys { outs, motors, kin });
         let truths: Arc<Mutex<Vec<TriggerTruth>>> = Arc::default();
+        let bed_cfg = cfg.z_tilt.as_ref().map(|t| Bed {
+            pivots: t.pivots.clone(),
+            tilt: opts.bed_tilt,
+            offset: cfg.axis(Axis::Z).probe_offset.unwrap_or((0.0, 0.0)),
+        });
         for ac in &cfg.axes {
             let (Some(es), Some(h)) = (&ac.endstop, &ac.homing) else {
                 continue;
@@ -449,9 +494,17 @@ impl SimPrinter {
             let (outs_all, clk) = (phys.outs.clone(), clock.clone());
             let (phys, truths, clock) = (phys.clone(), truths.clone(), clock.clone());
             let was = AtomicBool::new(false);
+            let bed = bed_cfg.clone().filter(|_| axis == Axis::Z);
+            // (noise of this approach, generator state).
+            let noise = Mutex::new((0.0f64, opts.seed | 1));
+            let amp = opts.probe_noise;
             let hit_now = move || {
                 let p = phys.toolhead();
-                let v = p[axis.index()];
+                let n = noise.lock().map_or(0.0, |g| g.0);
+                let v = match &bed {
+                    Some(b) => b.gap(&phys) + n,
+                    None => p[axis.index()],
+                };
                 let hit = match dir {
                     Direction::Min => v <= pos,
                     Direction::Max => v >= pos,
@@ -464,8 +517,16 @@ impl SimPrinter {
                             at: clock.now(),
                         });
                     }
-                } else if !hit {
-                    was.store(false, Ordering::Relaxed);
+                } else if !hit && was.swap(false, Ordering::Relaxed) && amp > 0.0 {
+                    // Released: the next approach gets new noise.
+                    if let Ok(mut g) = noise.lock() {
+                        let mut x = g.1;
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        g.1 = x;
+                        g.0 = amp * (2.0 * (x >> 11) as f64 / (1u64 << 53) as f64 - 1.0);
+                    }
                 }
                 hit
             };
@@ -545,6 +606,7 @@ impl SimPrinter {
             };
             handles[es.device].set_input(usize::from(es.index), source);
         }
+        let bed = bed_cfg;
         let mut probe = None;
         if let Some(p) = &cfg.probe {
             let h = handles[p.device].probe();
@@ -556,6 +618,7 @@ impl SimPrinter {
         }
         Ok((
             SimPrinter {
+                bed,
                 probe,
                 sims,
                 ptys,
@@ -607,6 +670,19 @@ impl SimPrinter {
     /// Physical toolhead position from the emitted microsteps.
     pub fn toolhead(&self) -> [f64; 3] {
         self.phys.toolhead()
+    }
+
+    /// A `z-tilt` printer: the physical gap between the probe and the bed
+    /// at the probe's X/Y now (the probe triggers at the Z homing
+    /// position), from the Z motors' emitted microsteps, the pivots and
+    /// [`SimOptions::bed_tilt`] (no noise). `None` without `z-tilt`.
+    pub fn bed_gap(&self) -> Option<f64> {
+        self.bed.as_ref().map(|b| b.gap(&self.phys))
+    }
+
+    /// Physical travel per stepper, mm (config order).
+    pub fn motor_mm(&self) -> Vec<f64> {
+        self.phys.motor_mm()
     }
 
     /// Net emitted microsteps per stepper (config order).

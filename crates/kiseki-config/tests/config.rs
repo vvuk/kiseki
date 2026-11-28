@@ -1769,3 +1769,89 @@ fn sensorless_homing() {
     .unwrap();
     assert!(c.warnings.is_empty(), "{:?}", c.warnings);
 }
+
+fn trident_text() -> String {
+    std::fs::read_to_string(root().join("printers/trident-octopus-ebb36.kdl")).unwrap()
+}
+
+fn trident_errors(test: &str, edit: impl Fn(String) -> String) -> Vec<Diagnostic> {
+    let t = edit(trident_text());
+    errors(test, &[("printer.kdl", &t)])
+}
+
+#[test]
+fn trident_z_tilt_loads() {
+    let c =
+        PrinterConfig::load(root().join("printers/trident-octopus-ebb36.kdl"), &opts()).unwrap();
+    let t = c.z_tilt.as_ref().unwrap();
+    assert_eq!(t.pivots.len(), 3);
+    assert_eq!(t.points.len(), 3);
+    assert_eq!(c.axis(Axis::Z).probe_offset, Some((0.0, 25.0)));
+    let names: Vec<&str> = t
+        .pivots
+        .iter()
+        .map(|p| c.steppers[p.0].name.as_str())
+        .collect();
+    assert_eq!(names, ["z-front-left", "z-rear", "z-front-right"]);
+    assert!(c.summary().contains("z-tilt: 3 motors"));
+}
+
+#[test]
+fn z_tilt_diagnostics() {
+    let e = trident_errors("zt-missing-pivot", |t| {
+        t.replace("    pivot \"z-rear\" 150 330          // VERIFY\n", "")
+    });
+    assert!(has(&e, "`z-rear` has no `pivot`"));
+    let e = trident_errors("zt-unknown", |t| {
+        t.replace("pivot \"z-rear\"", "pivot \"z-reer\"")
+    });
+    assert!(has(&e, "no stepper named `z-reer`") && has(&e, "did you mean `z-rear`"));
+    let e = trident_errors("zt-not-z", |t| {
+        t.replace("pivot \"z-rear\"", "pivot \"belt-a\"")
+    });
+    assert!(has(&e, "`belt-a` does not drive Z"));
+    let e = trident_errors("zt-collinear", |t| {
+        t.replace("pivot \"z-rear\" 150 330", "pivot \"z-rear\" 150 25")
+    });
+    assert!(has(&e, "pivots are (nearly) on one line"));
+    let e = trident_errors("zt-points", |t| {
+        t.replace(
+            "    point 150 270                   // VERIFY: probe at X150 Y295\n",
+            "",
+        )
+    });
+    assert!(has(&e, "2 probe `point`s; at least 3"));
+    let e = trident_errors("zt-point-collinear", |t| {
+        t.replace("point 150 270", "point 150 5")
+    });
+    assert!(has(&e, "probe points are (nearly) on one line"));
+    let e = trident_errors("zt-outside", |t| t.replace("point 270 5", "point 310 5"));
+    assert!(has(&e, "point X310 Y5 (nozzle) is outside the X/Y limits"));
+    let e = trident_errors("zt-offset", |t| {
+        t.replace("    probe-offset x=0 y=25           // VERIFY\n", "")
+    });
+    assert!(has(&e, "has no `probe-offset`"));
+    let e = trident_errors("zt-lift", |t| t.replace("lift 10 ", "lift 3 "));
+    assert!(has(&e, "not more than max-total-correction"));
+    let e = trident_errors("zt-maxcorr", |t| {
+        t.replace("max-correction 2 ", "max-correction 5 ")
+    });
+    assert!(has(&e, "max-correction 5 is above max-total-correction 4"));
+    let e = trident_errors("zt-speed", |t| t.replace("probe-speed 5", "probe-speed 9"));
+    assert!(has(&e, "probe-speed 9 is above the Z homing speed"));
+    let e = trident_errors("zt-unknown-child", |t| {
+        t.replace("probe-speed 5", "probe-sped 5")
+    });
+    assert!(has(&e, "probe-sped"));
+    let e = trident_errors("zt-offset-x", |t| {
+        t.replace(
+            "    position-max 300                // VERIFY: 250 / 350 for other sizes\n",
+            "    position-max 300\n    probe-offset x=1\n",
+        )
+    });
+    assert!(has(&e, "`probe-offset` is only for Z"));
+    // One Z motor: not a plane.
+    let t = format!("{MIN}z-tilt {{ pivot \"z\" 0 0; point 0 0; point 100 0; point 0 100; }}\n");
+    let e = errors("zt-one-motor", &[("printer.kdl", &t)]);
+    assert!(has(&e, "at least three Z motors"));
+}

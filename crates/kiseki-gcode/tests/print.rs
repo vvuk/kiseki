@@ -382,3 +382,62 @@ fn thermal_fault_mid_print_stops_everything() {
     drop(m);
     sim.stop();
 }
+
+/// The full Trident sequence on a tilted simulated bed: G28, Z_TILT_ADJUST
+/// (levels the three Z motors from switch-probe heights on the CAN
+/// toolhead), then a short heated print that homes again with G28: the
+/// correction survives re-homing and every print move, and logical Z is
+/// the nozzle-to-bed gap everywhere afterwards.
+#[test]
+fn trident_home_z_tilt_adjust_then_print() {
+    let cfg = config("trident-octopus-ebb36.kdl");
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(13)),
+            start: Some([150.0, 150.0, 10.0]),
+            can_bus: true,
+            bed_tilt: [0.0, 0.004, -0.003],
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    let prog = format!("G28\nZ_TILT_ADJUST\n{}", small_print())
+        .lines()
+        .filter(|l| *l != "M84")
+        .map(|l| format!("{l}\n"))
+        .collect::<String>();
+    let mut it = Interpreter::default();
+    let mut out = Vec::new();
+    let stats = it.run_timed(&m, prog.as_bytes(), |s| out.push(s.to_string()));
+    for l in &out {
+        println!("{l}");
+    }
+    assert_eq!(stats.error, None, "{out:?}");
+    assert!(
+        out.iter()
+            .any(|l| l.contains("z-tilt: round 1 corrections"))
+    );
+    assert!(
+        out.iter()
+            .any(|l| l.contains("z-tilt: done") && l.contains("Z homed again"))
+    );
+    assert_eq!(m.state(), State::Ready);
+    // The three Z motors stand apart physically (the correction kept
+    // through G28 and the print) and the bed is level under the nozzle.
+    let t = cfg.z_tilt.clone().unwrap();
+    let mm = sim.motor_mm();
+    let z: Vec<f64> = t.pivots.iter().map(|p| mm[p.0]).collect();
+    assert!((z[0] - z[2]).abs() > 0.5, "{z:?}");
+    let us = 1.0 / cfg.steppers[t.pivots[0].0].steps_per_mm();
+    for (x, y) in [(30.0, 5.0), (270.0, 5.0), (150.0, 270.0)] {
+        m.move_to([Some(x), Some(y), Some(1.0)], 100.0).unwrap();
+        let g = sim.bed_gap().unwrap();
+        assert!((g - 1.0).abs() <= t.tolerance + us, "X{x} Y{y}: gap {g}");
+    }
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}

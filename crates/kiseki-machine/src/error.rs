@@ -151,6 +151,10 @@ pub enum MachineError {
         /// What happened.
         msg: String,
     },
+    /// Z tilt levelling or probing at a point failed (the message says
+    /// which corrections stay applied and whether Z is still homed).
+    #[error("z-tilt: {0}")]
+    ZTilt(String),
     /// A probe operation (calibration, reading) failed.
     #[error("probe: {0}")]
     Probe(String),

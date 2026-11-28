@@ -1,0 +1,341 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Z tilt levelling on the simulated Voron Trident (three Z motors on the
+//! Octopus, switch probe on the EBB36: the stop is relayed by the host), in
+//! virtual time: convergence from a tilted bed, logical Z afterwards,
+//! divergence with mis-declared pivots, and every failure path.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+mod common;
+use common::*;
+use kiseki_config::{Axis, PrinterConfig};
+use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::*;
+use std::time::Duration;
+
+fn trident_text() -> String {
+    std::fs::read_to_string(root().join("printers/trident-octopus-ebb36.kdl")).unwrap()
+}
+
+fn trident(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
+    config_text(test, &edit(trident_text()))
+}
+
+fn tilted(tilt: [f64; 3], noise: f64) -> SimOptions {
+    SimOptions {
+        bed_tilt: tilt,
+        probe_noise: noise,
+        ..sim_opts([150.0, 150.0, 50.0])
+    }
+}
+
+fn up(cfg: &PrinterConfig, so: &SimOptions) -> (Machine, SimPrinter) {
+    let (m, sim) = bring_up(cfg, so);
+    m.home(&[]).unwrap();
+    (m, sim)
+}
+
+/// Physical gap at the probe with the nozzle at (x, y, z): the bed's
+/// height error there (0 = the probe would read the logical Z).
+fn gap_at(m: &Machine, sim: &SimPrinter, x: f64, y: f64, z: f64) -> f64 {
+    m.move_to([Some(x), Some(y), Some(z)], 100.0).unwrap();
+    sim.bed_gap().unwrap()
+}
+
+fn run(m: &Machine) -> (Result<ZTiltReport, MachineError>, Vec<ZTiltEvent>) {
+    let mut ev = Vec::new();
+    let r = m.z_tilt_adjust(&mut |e| {
+        println!("{e:?}");
+        ev.push(e.clone());
+    });
+    (r, ev)
+}
+
+const TILT: [f64; 3] = [0.0, 0.004, -0.003];
+
+#[test]
+fn converges_from_a_tilted_bed_and_z_stays_consistent() {
+    let cfg = trident("converge", |t| t);
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
+    let t = cfg.z_tilt.clone().unwrap();
+    let before = gap_at(&m, &sim, 30.0, 5.0, 5.0) - gap_at(&m, &sim, 270.0, 5.0, 5.0);
+    assert!(before.abs() > 0.5, "tilted start: {before}");
+    let (r, ev) = run(&m);
+    let r = r.unwrap();
+    println!("{r:?}");
+    assert!(r.rounds >= 1 && r.rehome.is_some());
+    assert!(*r.spreads.last().unwrap() <= t.tolerance);
+    assert!(matches!(ev[0], ZTiltEvent::Probed { round: 0, .. }));
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, ZTiltEvent::Corrected { round: 1, .. }))
+    );
+    assert_eq!(m.homed(), [true, true, true]);
+    // The motors now differ physically (the correction persists) while
+    // the machine reports one Z.
+    let mm = sim.motor_mm();
+    let z: Vec<f64> = t.pivots.iter().map(|p| mm[p.0]).collect();
+    assert!((z[0] - z[2]).abs() > 0.5, "{z:?}");
+    let p = m.position();
+    let logical: Vec<f64> = t.pivots.iter().map(|p0| p.motors[p0.0].mm).collect();
+    assert!(
+        logical.iter().all(|v| (v - logical[0]).abs() < 1e-9),
+        "{logical:?}"
+    );
+    // Logical Z is the probe's gap everywhere on the bed now (flat bed,
+    // re-homed), within the tolerance and a microstep.
+    let us = 1.0 / spm(&cfg, Axis::Z);
+    for (x, y) in [
+        (30.0, 5.0),
+        (150.0, 270.0),
+        (270.0, 5.0),
+        (150.0, 150.0),
+        (60.0, 200.0),
+    ] {
+        for z in [2.0, 0.5] {
+            let g = gap_at(&m, &sim, x, y, z);
+            assert!((g - z).abs() <= t.tolerance + us, "X{x} Y{y} Z{z}: gap {g}");
+        }
+    }
+    // A print-style move afterwards keeps the correction (all Z motors move
+    // by the same amount).
+    let mm0 = sim.motor_mm();
+    m.move_to([None, None, Some(20.0)], 10.0).unwrap();
+    let mm1 = sim.motor_mm();
+    for p0 in &t.pivots {
+        assert!((mm1[p0.0] - mm0[p0.0] - 19.5).abs() < 1e-6);
+    }
+    // Probing again reads level.
+    for &(x, y) in &t.points {
+        let pp = m.probe_point(x, y).unwrap();
+        assert!(pp.z.abs() <= t.tolerance + us, "{pp:?}");
+    }
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn converges_with_probe_noise_and_samples() {
+    let cfg = trident("noise", |t| t.replace("samples 2", "samples 3"));
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.002));
+    let (r, _) = run(&m);
+    let r = r.unwrap();
+    assert!(*r.spreads.last().unwrap() <= 0.0075, "{r:?}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn already_level_moves_nothing() {
+    let cfg = trident("level", |t| t);
+    let (m, sim) = up(&cfg, &tilted([0.0; 3], 0.0));
+    let (r, _) = run(&m);
+    let r = r.unwrap();
+    assert_eq!(r.rounds, 0);
+    assert!(r.rehome.is_none());
+    // Only the common lift moved Z: the three motors moved alike.
+    let after = sim.motor_mm();
+    assert!((after[2] - after[3]).abs() < 1e-9 && (after[3] - after[4]).abs() < 1e-9);
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn swapped_pivots_diverge_and_are_undone() {
+    // The machine believes left and right are swapped; the simulated
+    // printer has the true geometry.
+    let real = trident("swap-real", |t| t);
+    let wrong = trident("swap-wrong", |t| {
+        t.replace(
+            "pivot \"z-front-left\" -5 25",
+            "pivot \"z-front-left\" 305 25",
+        )
+        .replace(
+            "pivot \"z-front-right\" 305 25",
+            "pivot \"z-front-right\" -5 25",
+        )
+    });
+    let (sim, links) = SimPrinter::spawn(&real, &tilted(TILT, 0.0)).unwrap();
+    let m = Machine::start(wrong.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let before = sim.motor_mm();
+    let (r, ev) = run(&m);
+    let e = r.unwrap_err();
+    println!("{e}");
+    let s = e.to_string();
+    assert!(s.contains("diverging") && s.contains("undone"), "{s}");
+    assert!(s.contains("pivots"), "{s}");
+    // Stopped after the first correction and its check.
+    assert_eq!(
+        ev.iter()
+            .filter(|e| matches!(e, ZTiltEvent::Corrected { .. }))
+            .count(),
+        1
+    );
+    // Every correction undone: the motors stand as relative to each other
+    // as before, and Z stays homed.
+    let after = sim.motor_mm();
+    let us = 1.0 / spm(&real, Axis::Z);
+    let rel = |v: &[f64]| [v[2] - v[3], v[4] - v[3]];
+    for (a, b) in rel(&before).iter().zip(rel(&after)) {
+        assert!((a - b).abs() < us / 2.0, "{before:?} {after:?}");
+    }
+    assert_eq!(m.homed(), [true, true, true]);
+    assert_eq!(m.state(), State::Ready);
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn no_trigger_within_the_travel_bound() {
+    let cfg = trident("notrig", |t| t);
+    // The rear point's bed 6 mm lower than at the homing point: beyond
+    // the descent bound (trigger position - max-total-correction - 1).
+    let (m, sim) = up(&cfg, &tilted([0.0, 0.0, 0.05], 0.0));
+    let (r, _) = run(&m);
+    let s = r.unwrap_err().to_string();
+    println!("{s}");
+    assert!(s.contains("did not trigger"), "{s}");
+    assert!(s.contains("bed moved back to Z10"), "{s}");
+    assert!(s.contains("nothing was corrected, Z stays homed"), "{s}");
+    assert_eq!(m.homed(), [true, true, true]);
+    assert!((m.position().toolhead[2].unwrap() - 10.0).abs() < 1e-9);
+    assert_eq!(m.state(), State::Ready);
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn probe_triggered_before_the_descent() {
+    let cfg = trident("pretrig", |t| t);
+    // The first (front) point's bed 14.5 mm higher than at the homing
+    // point: the probe touches it already at the lift height.
+    let (m, sim) = up(&cfg, &tilted([0.0, 0.0, 0.1], 0.0));
+    let (r, _) = run(&m);
+    let s = r.unwrap_err().to_string();
+    println!("{s}");
+    assert!(
+        s.contains("reads triggered at Z10 before the descent"),
+        "{s}"
+    );
+    assert_eq!(m.state(), State::Ready);
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn sample_spread_too_large() {
+    let cfg = trident("spread", |t| t.replace("samples 2", "samples 4"));
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.05));
+    let (r, _) = run(&m);
+    let s = r.unwrap_err().to_string();
+    println!("{s}");
+    assert!(s.contains("more than sample-tolerance"), "{s}");
+    assert!(s.contains("nothing was corrected"), "{s}");
+    assert!((m.position().toolhead[2].unwrap() - 10.0).abs() < 1e-9);
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn correction_beyond_the_maximum_is_refused() {
+    let cfg = trident("maxcorr", |t| {
+        t.replace("max-correction 2 ", "max-correction 0.3 ")
+    });
+    assert_eq!(cfg.z_tilt.as_ref().unwrap().max_correction, 0.3);
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
+    let before = sim.motor_mm();
+    let (r, _) = run(&m);
+    let s = r.unwrap_err().to_string();
+    println!("{s}");
+    assert!(s.contains("more than max-correction 0.3"), "{s}");
+    assert!(s.contains("nothing was corrected, Z stays homed"), "{s}");
+    let after = sim.motor_mm();
+    assert!((after[2] - after[4] - (before[2] - before[4])).abs() < 1e-9);
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn not_converged_leaves_z_unhomed_and_says_so() {
+    let cfg = trident("noconv", |t| {
+        t.replace("tolerance 0.0075", "tolerance 0.0001")
+            .replace("max-iterations 5", "max-iterations 1")
+    });
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.004));
+    let (r, _) = run(&m);
+    let s = r.unwrap_err().to_string();
+    println!("{s}");
+    assert!(s.contains("not converged after 1 rounds"), "{s}");
+    assert!(
+        s.contains("stay applied") && s.contains("Z is no longer homed"),
+        "{s}"
+    );
+    assert_eq!(m.homed(), [true, true, false]);
+    // Home Z and the machine is usable, the correction kept.
+    m.home(&[Axis::Z]).unwrap();
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn refused_unhomed_queued_or_without_config() {
+    let cfg = trident("refuse", |t| t);
+    let (m, sim) = bring_up(&cfg, &tilted(TILT, 0.0));
+    let (r, _) = run(&m);
+    assert!(matches!(r, Err(MachineError::NotHomed { .. })), "{r:?}");
+    m.home(&[]).unwrap();
+    // A print move in the queue: refused, not waited for.
+    m.queue_move([Some(100.0), Some(100.0), None], None, 50.0)
+        .unwrap();
+    let (r, _) = run(&m);
+    let s = format!("{:?}", r);
+    assert!(
+        matches!(r, Err(MachineError::Refused(_))) && s.contains("queued"),
+        "{s}"
+    );
+    m.wait_idle().unwrap();
+    m.shutdown().unwrap();
+    sim.stop();
+    // A config without z-tilt.
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 50.0]));
+    m.home(&[]).unwrap();
+    let (r, _) = run(&m);
+    assert!(
+        matches!(&r, Err(MachineError::Refused(s)) if s.contains("no `z-tilt`")),
+        "{r:?}"
+    );
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn abort_stops_the_run() {
+    let cfg = trident("abort", |t| t);
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
+    let r = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "ztilt", || m.z_tilt_adjust(&mut |_| {}))
+            .unwrap();
+        m.clock().sleep(Duration::from_millis(1500));
+        m.abort();
+        h.join().unwrap()
+    });
+    println!("{r:?}");
+    assert!(
+        matches!(&r, Err(MachineError::Faulted(s)) if s.contains("abort")),
+        "{r:?}"
+    );
+    assert!(matches!(m.state(), State::Faulted(_)));
+    let a = sim.motor_steps();
+    m.clock().sleep(Duration::from_millis(100));
+    assert_eq!(a, sim.motor_steps());
+    let _ = m.shutdown();
+    sim.stop();
+}

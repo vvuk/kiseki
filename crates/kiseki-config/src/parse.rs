@@ -27,6 +27,7 @@ pub(crate) enum Top {
     Fan(crate::thermal::RawFan),
     Extruder(RawExtruder),
     Probe(crate::probe::RawProbe),
+    ZTilt(crate::ztilt::RawZTilt),
 }
 
 /// A top-level node with its identity and origin.
@@ -62,7 +63,7 @@ pub(crate) struct FileDoc {
 /// Named node types (can be removed).
 pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis", "heater", "fan", "probe"];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan, extruder, probe";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan, extruder, probe, z-tilt";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -82,7 +83,8 @@ const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and
 const EXTRUDER_CHILDREN: &str = "max-velocity, max-accel, max-extrude-only-velocity, \
      max-extrude-only-accel, instantaneous-velocity, filament-diameter, nozzle-diameter, \
      max-extrude-cross-section, allow-cold-extrusion, heater, min-extrude-temp";
-const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, endstop, homing";
+const AXIS_CHILDREN: &str =
+    "position-min, position-max, max-velocity, max-accel, endstop, homing, probe-offset";
 const HOMING_CHILDREN: &str =
     "direction, position, speed, second-speed, second-approach, retract, accel, xy-position";
 
@@ -210,6 +212,10 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
             let name = name_arg(ctx, node)?;
             let p = crate::probe::probe(ctx, node, name.clone())?;
             ("probe", Some(name), Top::Probe(p))
+        }
+        "z-tilt" => {
+            shape(ctx, node, 0, &[], true);
+            ("z-tilt", None, Top::ZTilt(crate::ztilt::z_tilt(ctx, node)?))
         }
         t if NOT_YET.contains(&t) => {
             ctx.err_help(
@@ -984,6 +990,7 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
         probe: None,
         stall: None,
         homing: None,
+        probe_offset: None,
         origin: ctx.origin(node.span().offset()),
     };
     let mut seen = Vec::new();
@@ -1056,6 +1063,19 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
             "endstop" => {
                 a.endstop = endstop(ctx, c);
                 ok &= a.endstop.is_some();
+            }
+            "probe-offset" => {
+                // The Z switch probe's X/Y offset from the nozzle (probe
+                // minus nozzle), for probing at a point (z-tilt).
+                shape(ctx, c, 0, &["x", "y"], false);
+                let x = prop(c, "x").map_or(Some(0.0), |e| v_finite(ctx, e));
+                let y = prop(c, "y").map_or(Some(0.0), |e| v_finite(ctx, e));
+                match (x, y) {
+                    (Some(x), Some(y)) => {
+                        a.probe_offset = Some((x, y, ctx.origin(c.span().offset())))
+                    }
+                    _ => ok = false,
+                }
             }
             _ => {
                 unknown_child(ctx, "axis", c, AXIS_CHILDREN);

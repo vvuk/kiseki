@@ -1700,6 +1700,64 @@ impl Machine {
         Ok(out)
     }
 
+    /// Z tilt levelling (`z-tilt` in the config, G-code `Z_TILT_ADJUST`):
+    /// probe the points, correct each Z motor alone, repeat until the
+    /// probed heights agree within the tolerance, then home Z again. X, Y
+    /// and Z must be homed. Refused while motion is queued (it runs only
+    /// at rest: wait for the queue first, as G-code does); [`Machine::abort`]
+    /// stops it (the fault path, as for homing). `progress` sees every
+    /// probing pass and every correction. See `crate::ztilt`.
+    pub fn z_tilt_adjust(
+        &self,
+        progress: &mut dyn FnMut(&crate::ZTiltEvent),
+    ) -> Result<crate::ZTiltReport, MachineError> {
+        self.refuse_if_moving("adjust Z tilt")?;
+        let mut g = lock(&self.inner);
+        g.require_ready("adjust Z tilt")?;
+        g.begin_op();
+        self.forget_tail();
+        g.last_dir = None;
+        g.z_tilt_run(progress)
+    }
+
+    /// Probe the bed with the nozzle at X/Y (the switch probe at that plus
+    /// `probe-offset`), with the `z-tilt` settings (lift, speeds, samples,
+    /// spread check): the measured height, logical Z at the trigger. X, Y,
+    /// Z homed; refused while motion is queued. The toolhead ends at the
+    /// lift height.
+    pub fn probe_point(&self, x: f64, y: f64) -> Result<crate::PointProbe, MachineError> {
+        self.refuse_if_moving("probe")?;
+        let mut g = lock(&self.inner);
+        g.require_ready("probe")?;
+        g.begin_op();
+        self.forget_tail();
+        g.last_dir = None;
+        let (xc, yc) = (g.cfg.axis(Axis::X).clone(), g.cfg.axis(Axis::Y).clone());
+        for (v, c, a) in [(x, &xc, Axis::X), (y, &yc, Axis::Y)] {
+            if !(v.is_finite() && v >= c.min && v <= c.max) {
+                return Err(MachineError::OutOfLimits {
+                    axis: a,
+                    value: v,
+                    min: c.min,
+                    max: c.max,
+                });
+            }
+        }
+        g.probe_point(x, y)
+    }
+
+    /// Refuse an at-rest operation while the print-time queue has motion.
+    fn refuse_if_moving(&self, op: &str) -> Result<(), MachineError> {
+        let s = self.queue.lock();
+        if s.idle && s.pending.is_empty() {
+            Ok(())
+        } else {
+            Err(MachineError::Refused(format!(
+                "{op}: motion is queued or running (a print move); this runs only at rest: wait for the queue first (M400)"
+            )))
+        }
+    }
+
     /// Probe status with a 100 ms reading (`machine "probe"`).
     pub fn probe_status(&self) -> Result<crate::ProbeStatus, MachineError> {
         self.wait_idle()?;

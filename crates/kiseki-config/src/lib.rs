@@ -26,6 +26,7 @@ mod parse;
 pub mod probe;
 mod stall;
 pub mod thermal;
+pub mod ztilt;
 use stall::resolve_stall;
 pub use stall::{STALL_ENABLE_FRACTION, STALL_MIN_RPS, StallConfig};
 pub use thermal::{ControlConfig, FanConfig, HeaterConfig, RunawayConfig, ThermalRef};
@@ -181,6 +182,8 @@ pub(crate) struct RawAxis {
     /// `endstop stall="<stepper>" threshold=N`.
     pub stall: Option<RawStall>,
     pub homing: Option<RawHoming>,
+    /// `probe-offset x= y=` (Z).
+    pub probe_offset: Option<(f64, f64, Origin)>,
     pub origin: Origin,
 }
 
@@ -643,6 +646,10 @@ pub struct AxisConfig {
     pub probe: Option<String>,
     /// Homing.
     pub homing: Option<HomingConfig>,
+    /// Z with a switch probe as its endstop: the probe's X/Y offset from
+    /// the nozzle (probe minus nozzle), mm (`probe-offset x= y=`). Probing
+    /// at a point puts the nozzle at the point minus this.
+    pub probe_offset: Option<(f64, f64)>,
 }
 
 /// Kinematics and toolhead limits.
@@ -756,6 +763,8 @@ pub struct PrinterConfig {
     pub extruder: Option<ExtruderConfig>,
     /// The eddy-current probe, if configured (at most one).
     pub probe: Option<probe::ProbeConfig>,
+    /// Z tilt levelling, if configured.
+    pub z_tilt: Option<ztilt::ZTiltConfig>,
     /// Problems that do not stop the config from working.
     pub warnings: Vec<Diagnostic>,
 }
@@ -931,6 +940,23 @@ impl PrinterConfig {
                 }
             );
         }
+        if let Some(t) = &self.z_tilt {
+            let _ = writeln!(
+                s,
+                "z-tilt: {} motors ({}), {} points, tolerance {} mm, at most {} rounds, {} mm per motor per round, {} mm in total",
+                t.pivots.len(),
+                t.pivots
+                    .iter()
+                    .map(|&(i, x, y)| format!("{} at X{x} Y{y}", self.steppers[i].name))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                t.points.len(),
+                t.tolerance,
+                t.max_iterations,
+                t.max_correction,
+                t.max_total_correction
+            );
+        }
         s.push_str(&thermal::summary(self));
         for w in &self.warnings {
             let _ = writeln!(s, "{}", w.to_string().replace(": error: ", ": warning: "));
@@ -1060,6 +1086,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_heaters = Vec::new();
     let mut raw_fans = Vec::new();
     let mut raw_probes = Vec::new();
+    let mut raw_ztilt = None;
     for it in items {
         match it.top {
             Top::Machine(m) => {
@@ -1078,6 +1105,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Axis(a) => raw_axes.push(a),
             Top::Extruder(x) => raw_extruder = Some(x),
             Top::Probe(p) => raw_probes.push(p),
+            Top::ZTilt(z) => raw_ztilt = Some(z),
         }
     }
 
@@ -2016,6 +2044,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             endstop,
             stall,
             probe: a.probe.as_ref().map(|p| p.0.clone()),
+            probe_offset: a.probe_offset.as_ref().map(|p| (p.0, p.1)),
             // Probe homing: one approach, the probe's reading sets Z.
             homing: homing.map(|mut h| {
                 if a.probe.is_some() {
@@ -2024,6 +2053,17 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 h
             }),
         });
+        if let Some((.., oo)) = &a.probe_offset {
+            if ax != Axis::Z {
+                e.at(oo, format!("axis {ax}: `probe-offset` is only for Z"), None);
+            } else if a.endstop.is_none() || a.stall.is_some() || a.probe.is_some() {
+                e.at(
+                    oo,
+                    "axis Z: `probe-offset` is for a switch-type probe as the Z endstop (`endstop \"<device>:<input>\"`); the eddy probe has its own `offset`",
+                    None,
+                );
+            }
+        }
         if let Some((pn, po)) = &a.probe {
             if a.endstop.is_some() {
                 e.at(
@@ -2199,6 +2239,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             None,
         );
     }
+    let z_tilt = ztilt::resolve(raw_ztilt, &steppers, &axes, &mut e);
     if !e.0.is_empty() {
         return Err(Error(e.0));
     }
@@ -2286,6 +2327,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         fans,
         extruder,
         probe,
+        z_tilt,
         warnings,
     })
 }
