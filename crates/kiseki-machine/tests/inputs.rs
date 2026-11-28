@@ -45,12 +45,10 @@ fn bring_up_configures_the_used_inputs() {
 /// Ender 3 with its Z sensor on the SKR's Z-PROBE header (PC14, no
 /// pull-up on the board) as an NPN probe: a contact to GND, closing at Z0.
 fn probe_config(test: &str, pull: &str) -> kiseki_config::PrinterConfig {
-    let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl"))
-        .unwrap()
-        .replace(
-            "endstop \"main:Z-STOP\" trigger=\"high\"",
-            &format!("endstop \"main:Z-PROBE.2\" trigger=\"low\"{pull}"),
-        );
+    let text = ender_z_switch().replace(
+        "endstop \"main:Z-STOP\" trigger=\"high\"",
+        &format!("endstop \"main:Z-PROBE.2\" trigger=\"low\"{pull}"),
+    );
     config_text(test, &text)
 }
 
@@ -130,8 +128,7 @@ fn wrong_trigger_polarity_fails_after_one_bounded_back_off() {
     // The input is pulled, so homing cannot tell this from an axis resting
     // on its switch: it backs off once (blind, 2 x retract = 4 mm on this
     // unhomed Z) and fails before any approach.
-    let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
-    let cfg = config_text("polarity", &text);
+    let cfg = config_text("polarity", &ender_z_switch());
     let z0 = {
         let mut so = sim_opts([20.0, 20.0, 4.0]);
         so.wiring[2] = Some(NPN);
@@ -154,7 +151,7 @@ fn wrong_trigger_polarity_fails_after_one_bounded_back_off() {
 
 #[test]
 fn back_off_of_a_homed_axis_stays_inside_its_limits() {
-    let cfg = config("ender3-skr-mini.kdl");
+    let cfg = config_text("backoff", &ender_z_switch());
     let (m, sim) = bring_up(&cfg, &sim_opts([20.0, 20.0, 4.0]));
     m.home(&[Axis::Z]).unwrap();
     m.move_to([None, None, Some(249.0)], 5.0).unwrap();

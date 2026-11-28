@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 mod parse;
+pub mod probe;
 pub mod thermal;
 pub use thermal::{ControlConfig, FanConfig, HeaterConfig, RunawayConfig, ThermalRef};
 
@@ -164,6 +165,8 @@ pub(crate) struct RawAxis {
     pub max_velocity: Option<f64>,
     pub max_accel: Option<f64>,
     pub endstop: Option<RawEndstop>,
+    /// `endstop probe="<name>"`.
+    pub probe: Option<(String, Origin)>,
     pub homing: Option<RawHoming>,
     pub origin: Origin,
 }
@@ -610,6 +613,9 @@ pub struct AxisConfig {
     /// per-motor Z endstops (one input per Z stepper, for gantry levelling
     /// at homing) and per-stepper DIAG inputs for sensorless homing.
     pub endstop: Option<EndstopConfig>,
+    /// Homes against the probe of this name instead (`endstop
+    /// probe="eddy"`; Z only, [`PrinterConfig::probe`]).
+    pub probe: Option<String>,
     /// Homing.
     pub homing: Option<HomingConfig>,
 }
@@ -723,6 +729,8 @@ pub struct PrinterConfig {
     pub fans: Vec<FanConfig>,
     /// The extruder, if configured.
     pub extruder: Option<ExtruderConfig>,
+    /// The eddy-current probe, if configured (at most one).
+    pub probe: Option<probe::ProbeConfig>,
     /// Problems that do not stop the config from working.
     pub warnings: Vec<Diagnostic>,
 }
@@ -841,6 +849,50 @@ impl PrinterConfig {
                         )),
                     h.retract
                 ))
+            );
+        }
+        if let Some(z) = self.axes.get(2)
+            && let Some(p) = &z.probe
+        {
+            let _ = writeln!(s, "  axis Z: homes against probe {p}");
+        }
+        if let Some(p) = &self.probe {
+            let _ = writeln!(
+                s,
+                "  probe {}: ldc1612 at 0x{:02x} channel {} on {}:{}, f_REF {} Hz, {:.1} samples/s (RCOUNT {}), trigger at {} mm, homing speed limit {:.2} mm/s, coil offset X{} Y{}",
+                p.name,
+                p.address,
+                p.channel,
+                self.devices[p.device].name,
+                match &p.bus {
+                    probe::ProbeBusConfig::Board { name, scl, sda, .. } =>
+                        format!("{name} (SCL {scl}, SDA {sda})"),
+                    probe::ProbeBusConfig::Pins { scl, sda } => format!("pins SCL {scl} SDA {sda}"),
+                },
+                p.f_ref(),
+                1.0 / p.conversion_s(),
+                p.rcount(),
+                p.trigger_height,
+                p.max_homing_speed(),
+                p.offset.0,
+                p.offset.1
+            );
+            let _ = writeln!(
+                s,
+                "    calibration {}: {}",
+                p.calibration_file.display(),
+                match (&p.calibration, &p.calibration_problem) {
+                    (Some(m), _) => format!(
+                        "{} points {:.3}..{:.3} mm, RMS {:.4} mm",
+                        m.points.len(),
+                        m.h_lo,
+                        m.h_hi,
+                        m.rms
+                    ),
+                    (None, Some(probe::CalibrationProblem::Mismatch { .. })) =>
+                        "made with other chip settings: re-run `probe-calibrate`".into(),
+                    (None, _) => "missing: run `probe-calibrate` before homing Z".into(),
+                }
             );
         }
         s.push_str(&thermal::summary(self));
@@ -971,6 +1023,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut machine = MachineConfig::default();
     let mut raw_heaters = Vec::new();
     let mut raw_fans = Vec::new();
+    let mut raw_probes = Vec::new();
     for it in items {
         match it.top {
             Top::Machine(m) => {
@@ -988,6 +1041,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Kinematics(k) => raw_kin = Some(k),
             Top::Axis(a) => raw_axes.push(a),
             Top::Extruder(x) => raw_extruder = Some(x),
+            Top::Probe(p) => raw_probes.push(p),
         }
     }
 
@@ -1789,8 +1843,51 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             max_velocity,
             max_accel,
             endstop,
-            homing,
+            probe: a.probe.as_ref().map(|p| p.0.clone()),
+            // Probe homing: one approach, the probe's reading sets Z.
+            homing: homing.map(|mut h| {
+                if a.probe.is_some() {
+                    h.second_speed = None;
+                }
+                h
+            }),
         });
+        if let Some((pn, po)) = &a.probe {
+            if a.endstop.is_some() {
+                e.at(
+                    po,
+                    format!("axis {ax}: both an endstop input and `endstop probe=`"),
+                    None,
+                );
+            }
+            if ax != Axis::Z {
+                e.at(po, format!("axis {ax}: only Z homes against a probe"), None);
+            }
+            if let Some(h) = &a.homing {
+                if h.direction != Some(Direction::Min) {
+                    e.at(
+                        &h.origin,
+                        format!("axis {ax}: probe homing is toward the bed: `direction \"min\"`"),
+                        None,
+                    );
+                }
+                if h.position.is_some() || h.second_speed.is_some() || h.second_approach.is_some() {
+                    e.at(
+                        &h.origin,
+                        format!("axis {ax}: `position`, `second-speed` and `second-approach` do not apply to probe homing (the probe's reading sets Z)"),
+                        None,
+                    );
+                }
+                if h.xy.is_none() {
+                    e.at(
+                        &h.origin,
+                        format!("axis {ax}: probe homing needs `xy-position` (where the coil is over the bed)"),
+                        None,
+                    );
+                }
+            }
+            let _ = pn;
+        }
     }
     if let (Some(z), Some(x), Some(y)) = (&axes[2], &axes[0], &axes[1])
         && let Some(h) = &z.homing
@@ -1821,7 +1918,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 )),
             ),
             Some(a) => {
-                if a.homing.is_some() && a.endstop.is_none() {
+                if a.homing.is_some() && a.endstop.is_none() && a.probe.is_none() {
                     e.at(
                         &file_origin,
                         format!("axis {ax} has `homing` but no `endstop`"),
@@ -1850,6 +1947,79 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         &mut e,
         &mut warnings,
     );
+    let mut probe = probe::resolve(
+        &devices,
+        &mut find,
+        &mut claim,
+        raw_probes,
+        path,
+        &mut e,
+        &mut warnings,
+    );
+    if let Some(z) = &axes[2]
+        && let Some(pn) = &z.probe
+    {
+        match &mut probe {
+            Some(p) if p.name == *pn => {
+                let xy = z.homing.as_ref().and_then(|h| h.xy);
+                if p.calibration_xy.0.is_nan() {
+                    match xy {
+                        Some(xy) => p.calibration_xy = xy,
+                        None => p.calibration_xy = (0.0, 0.0),
+                    }
+                }
+                if let Some(h) = &z.homing {
+                    let lim = p.max_homing_speed();
+                    if h.speed > lim {
+                        e.at(
+                            &p.origin,
+                            format!(
+                                "axis Z: probe homing speed {} mm/s is above the probe's limit {lim:.2} mm/s (at most {} mm/s and a quarter of home-trigger-height per stop latency, docs/eddy-probe.md)",
+                                h.speed, probe::PROBE_MAX_HOMING_SPEED
+                            ),
+                            None,
+                        );
+                    }
+                }
+                // The coil must be over the bed at both positions; the axis
+                // limits are the only bed geometry known here.
+                if let (Some(x), Some(y)) = (&axes[0], &axes[1]) {
+                    for (what, (px, py)) in [
+                        ("xy-position", xy),
+                        ("calibration-xy", Some(p.calibration_xy)),
+                    ]
+                    .into_iter()
+                    .filter_map(|(w, v)| v.map(|v| (w, v)))
+                    {
+                        let (cx, cy) = (px + p.offset.0, py + p.offset.1);
+                        if !(x.min..=x.max).contains(&cx) || !(y.min..=y.max).contains(&cy) {
+                            warnings.push(p.origin.diag(
+                                format!("probe `{}`: at {what} X{px} Y{py} the coil (offset {:?}) is at X{cx} Y{cy}, outside the X/Y limits: it may not be over the bed", p.name, p.offset),
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
+            _ => e.at(
+                &file_origin,
+                format!("axis Z: `endstop probe=\"{pn}\"`: no probe named `{pn}`"),
+                None,
+            ),
+        }
+    }
+    if let Some(p) = &probe
+        && p.calibration_xy.0.is_nan()
+    {
+        e.at(
+            &p.origin,
+            format!(
+                "probe `{}`: give `calibration-xy` (no Z homing `xy-position` to default to)",
+                p.name
+            ),
+            None,
+        );
+    }
     if !e.0.is_empty() {
         return Err(Error(e.0));
     }
@@ -1936,6 +2106,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         heaters,
         fans,
         extruder,
+        probe,
         warnings,
     })
 }

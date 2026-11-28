@@ -26,6 +26,7 @@ pub(crate) enum Top {
     Heater(crate::thermal::RawHeater),
     Fan(crate::thermal::RawFan),
     Extruder(RawExtruder),
+    Probe(crate::probe::RawProbe),
 }
 
 /// A top-level node with its identity and origin.
@@ -59,14 +60,13 @@ pub(crate) struct FileDoc {
 }
 
 /// Named node types (can be removed).
-pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis", "heater", "fan"];
+pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis", "heater", "fan", "probe"];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan, extruder";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan, extruder, probe";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
 const NOT_YET: &[&str] = &[
-    "probe",
     "macro",
     "led",
     "neopixel",
@@ -205,13 +205,19 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
             shape(ctx, node, 0, &[], true);
             ("extruder", None, Top::Extruder(extruder(ctx, node)?))
         }
+        "probe" => {
+            shape(ctx, node, 1, &["sensor", "scl", "sda"], true);
+            let name = name_arg(ctx, node)?;
+            let p = crate::probe::probe(ctx, node, name.clone())?;
+            ("probe", Some(name), Top::Probe(p))
+        }
         t if NOT_YET.contains(&t) => {
             ctx.err_help(
                 node.name().span().offset(),
                 format!("`{t}` is not supported yet (printer config format-version 1)"),
                 Some(
                     "this format covers devices, steppers, endstops, kinematics, axes, homing, \
-                     heaters and fans; extruders, probes and macros come later",
+                     heaters, fans, the extruder and an eddy-current probe; macros come later",
                 ),
             );
             return None;
@@ -936,6 +942,7 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
         max_velocity: None,
         max_accel: None,
         endstop: None,
+        probe: None,
         homing: None,
         origin: ctx.origin(node.span().offset()),
     };
@@ -966,6 +973,15 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
                 shape(ctx, c, 0, &[], true);
                 a.homing = homing(ctx, c);
                 ok &= a.homing.is_some();
+            }
+            "endstop" if prop(c, "probe").is_some() => {
+                // `endstop probe="<name>"`: home against a probe.
+                shape(ctx, c, 0, &["probe"], false);
+                let e = prop(c, "probe");
+                match e.and_then(|e| v_str(ctx, e)) {
+                    Some(n) => a.probe = Some((n, ctx.origin(c.span().offset()))),
+                    None => ok = false,
+                }
             }
             "endstop" => {
                 a.endstop = endstop(ctx, c);

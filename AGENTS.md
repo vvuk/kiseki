@@ -32,9 +32,11 @@ fans, thermistors and device-side thermal safety are implemented and tested
 on the simulator (`docs/thermal.md`), not yet on hardware; thermal control
 runs in every machine state and heated prints run end to end on `--sim`
 (print-time M104/M106, cold-extrusion guard). Eddy-current Z probe (LDC1612 over I2C,
-`docs/eddy-probe.md`): wire types, the fw-core probe trigger and a
-simulated chip are implemented and unit-tested; config, calibration,
-probe homing and the STM32 driver are in progress (ksk-g84e). Print jobs run on the
+`docs/eddy-probe.md`): wire types, the fw-core probe trigger, a
+simulated chip, the `probe` config, calibration (`probe-calibrate`,
+guarded `zjog`) and Z homing by probe are implemented and run end to end
+on the simulator (the Ender 3 example homes Z by probe); the STM32 driver
+is in progress (ksk-g84e). Print jobs run on the
 simulator with progress, pause/resume/cancel and defined end states
 (`kiseki-cli --config printers/<x>.kdl --sim print FILE`, `kiseki_gcode::job`).
 

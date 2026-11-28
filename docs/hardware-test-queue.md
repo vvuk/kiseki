@@ -1793,3 +1793,31 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
   then hot).
 - **Expected:** a record of the apparent height drift against bed and
   hotend temperature; no pass/fail.
+
+## 97. [probe-host] Probe homing from near the bed
+
+- [ ] **Closes:** the lift-first path of probe Z homing (ksk-g84e, host round).
+- **Do:** after a calibration, jog/move Z to about 1 mm above the bed and
+  `home z`; then repeat from 2.5 mm (below trigger 2 + safe start 1).
+- **Expected:** homing first lifts 4 mm (`max(2 x retract, 2 + 1 + 1)`),
+  then approaches and homes normally; the nozzle never moves down before
+  the lift.
+
+## 98. [probe-host] I2C bus on header pins
+
+- [ ] **Closes:** the `scl=`/`sda=` form (`ProbeBus::Pins`), once the
+  firmware drives a bus there.
+- **Do:** wire the coil board to EXP1 pins 4 (PB8) and 5 (PB9), set
+  `probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5"`, `machine "probe"`.
+- **Expected:** chip ids read, or a clear `Bus` refusal ("cannot drive an
+  I2C bus on those pins") if the image does not support it; Z homing then
+  refuses with that message.
+
+## 99. [probe-host] Guarded zjog on the real machine
+
+- [ ] **Closes:** the manual jog bounds (`zjog`).
+- **Do:** `home x y; probe-calibrate start`, then `zjog -1.5` (refused),
+  twenty `zjog -1` from 25 mm (the 21st refused), `zjog 1`, `probe-calibrate
+  abort`, `zjog -0.1` (refused).
+- **Expected:** each refusal says why and moves nothing; every accepted
+  step moves Z by exactly the asked amount (feeler / ruler).

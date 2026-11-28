@@ -21,9 +21,17 @@ Reference (user decision 2026-11-27): the user's own eddy-ng at ~/proj/k/ng/eddy
 - [x] Simulated LDC1612 (`kiseki_sim::SimProbe`) with faults
 - [x] Docs: protocol, triggered-stops, decisions, AGENTS.md (status, index, eddy-ng rule), hardware tests 90-96; deferred beans ksk-6i7g, ksk-3is6, ksk-azb8, ksk-b255, ksk-83g0, ksk-z4ke
 - [ ] STM32 LDC1612 driver (async I2C task, build.rs probe bus, sizes)
-- [ ] Config: `probe` node, `endstop probe=`, calibration file load/validate
-- [ ] Host: client probe API, bring-up configuration, `machine "probe"` readout
-- [ ] Host: calibration session (guarded manual Z jog, sweep, fit, atomic write)
-- [ ] Host: probe Z homing (lift-first, approach, stationary read, set Z, retract)
-- [ ] Sim printer wiring (height source from toolhead Z), ender3 config update, end-to-end tests (calibrate, home within tolerance, error mid-approach, already near bed, no calibration, full print)
-- [ ] Docs: config.md vocabulary, host-architecture homing, final numbers
+- [x] Config: `probe` node, `endstop probe=`, calibration file load/validate
+- [x] Host: client probe API, bring-up configuration, `machine "probe"` readout
+- [x] Host: calibration session (guarded manual Z jog, sweep, fit, atomic write)
+- [x] Host: probe Z homing (lift-first, approach, stationary read, set Z, retract)
+- [x] Sim printer wiring (height source from toolhead Z), ender3 config update, end-to-end tests (calibrate, home within tolerance, error mid-approach, already near bed, no calibration, full print)
+- [x] Docs: config.md vocabulary, host-architecture homing, final numbers (host side; STM32 numbers still owed)
+
+## Progress (round 2, host, 2026-11-27, bookmark eddyhost)
+
+Wire change: `ProbeConfig.bus: ProbeBus { Board(n) | Pins { scl, sda } }`
+(the printer config's I2C bus choice; the device answers `Bus` for one it
+cannot drive). Calibration fit is degree 9 Chebyshev (degree 5 left 16 um
+RMS). Sim: Z homing within 1 um of truth; probe faults mid-approach stop
+within 0.11 mm and fault. Hardware tests 97-99 ([probe-host]).

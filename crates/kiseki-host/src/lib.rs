@@ -221,6 +221,9 @@ pub const DRAIN_MAX: Duration = Duration::from_millis(500);
 /// Thermal reports a [`Client`] keeps until taken (4 Hz: 16 s).
 pub const MAX_THERMAL_REPORTS: usize = 64;
 
+/// Probe batches a [`Client`] keeps until taken (at most 50/s: 2 s).
+pub const MAX_PROBE_BATCHES: usize = 100;
+
 /// A connection to one device over one link.
 pub struct Client<L> {
     link: L,
@@ -233,6 +236,10 @@ pub struct Client<L> {
     /// Thermal reports, kept apart from [`Event`]s so that operations
     /// draining events (moves, homing) never lose them.
     thermal: VecDeque<ThermalReport>,
+    /// Probe batches, kept apart like `thermal`; `probe_dropped` counts
+    /// batches dropped because nobody took them.
+    probe: VecDeque<ProbeBatch>,
+    probe_dropped: u64,
     clock: Clock,
     identity: Option<Identity>,
     /// Timeout for single requests.
@@ -259,6 +266,8 @@ where
             events_dropped: 0,
             identity: None,
             thermal: VecDeque::new(),
+            probe: VecDeque::new(),
+            probe_dropped: 0,
             timeout: Duration::from_millis(500),
         }
     }
@@ -393,6 +402,13 @@ where
                 self.thermal.pop_front();
             }
             self.thermal.push_back(r);
+        } else if key_matches(&hdr.key, ProbeTopic::TOPIC_ID) {
+            let b = decode(body).map_err(|_| HostError::Decode("ProbeBatch"))?;
+            if self.probe.len() >= MAX_PROBE_BATCHES {
+                self.probe.pop_front();
+                self.probe_dropped += 1;
+            }
+            self.probe.push_back(b);
         } else if key_matches(&hdr.key, TriggerAliveTopic::TOPIC_ID) {
             let t = decode(body).map_err(|_| HostError::Decode("TriggerAlive"))?;
             self.push_event(Event::TriggerAlive(t));
@@ -659,6 +675,47 @@ where
     /// [`MAX_THERMAL_REPORTS`] are kept).
     pub fn take_thermal(&mut self) -> Vec<ThermalReport> {
         self.thermal.drain(..).collect()
+    }
+
+    /// Configure a probe (the chip is written and its ids checked;
+    /// sampling starts).
+    pub fn configure_probe(&mut self, c: &ProbeConfig) -> Result<ProbeChipId, HostError> {
+        self.request::<ProbeConfigEp>(c)?.map_err(|e| {
+            HostError::Invalid(format!(
+                "probe {}: configuration refused: {}",
+                c.probe,
+                match e {
+                    ProbeError::NoSuchProbe =>
+                        "this firmware image has no probe bus (or not this one)".to_string(),
+                    ProbeError::NoChip => format!(
+                        "no chip answers at 0x{:02x}: wiring, power or address",
+                        c.address
+                    ),
+                    ProbeError::WrongChip(id) =>
+                        format!("ids 0x{id:08x} are not an LDC1612's (0x54493055)"),
+                    ProbeError::Bus =>
+                        "I2C bus error, or the device cannot drive an I2C bus on those pins"
+                            .to_string(),
+                    e => format!("{e:?}"),
+                }
+            ))
+        })
+    }
+
+    /// Stream every `decimate`-th sample of `probe` (0 = off).
+    pub fn probe_stream(&mut self, probe: u8, decimate: u16) -> Result<(), HostError> {
+        self.request::<ProbeStreamEp>(&ProbeStream { probe, decimate })?
+            .map_err(|e| HostError::Invalid(format!("probe {probe}: stream refused: {e:?}")))
+    }
+
+    /// Take the probe batches received so far (oldest first).
+    pub fn take_probe(&mut self) -> Vec<ProbeBatch> {
+        self.probe.drain(..).collect()
+    }
+
+    /// Probe batches dropped because they were not taken in time.
+    pub fn probe_batches_dropped(&self) -> u64 {
+        self.probe_dropped
     }
 
     /// The device's thermal resources.

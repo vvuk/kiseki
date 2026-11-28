@@ -26,13 +26,15 @@ fn config(test: &str, edit: impl Fn(String) -> String) -> PrinterConfig {
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("p.kdl");
     std::fs::write(&p, edit(text)).unwrap();
-    PrinterConfig::load(
-        &p,
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            &p,
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 const HOTEND: usize = 1; // board heater index of HE0 (HB is 0)
@@ -414,13 +416,15 @@ fn heaters_stay_off_while_faulted_through_liveness_and_release() {
 
 #[test]
 fn corexy_hotend_heats_on_the_simulated_can_toolhead() {
-    let cfg = PrinterConfig::load(
-        root().join("printers/corexy-4z-ebb36.kdl"),
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
-    )
-    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers/corexy-4z-ebb36.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
+    );
     let so = SimOptions {
         clock: Some(kiseki_time::World::new(6)),
         can_bus: true,

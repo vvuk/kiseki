@@ -211,9 +211,10 @@ Thermal endpoints (keys 0x28..; section "Thermal" below):
 (0x2a) `FanConfig` -> `Result<(), ThermalError>`.
 
 Eddy-current probe endpoints (keys 0x30..; [eddy-probe.md](eddy-probe.md)):
-`kiseki/probe/cfg` (0x30) `ProbeConfig` -> `Result<ProbeChipId,
-ProbeError>` (answered after the board's bus job, like
-`kiseki/driver/reg`); `kiseki/probe/stream` (0x31) `ProbeStream { probe,
+`kiseki/probe/cfg` (0x30) `ProbeConfig` (with `bus: ProbeBus`, the
+config's I2C bus: a board `i2c-bus` number or an SCL/SDA pin pair) ->
+`Result<ProbeChipId, ProbeError>` (answered after the board's bus job,
+like `kiseki/driver/reg`; `Bus` for a bus the image cannot drive); `kiseki/probe/stream` (0x31) `ProbeStream { probe,
 decimate }` -> `Result<(), ProbeError>`. Device -> host topic
 `kiseki/probe/batch` (0x4c, `ProbeBatch`, 4 samples, worst 52 B, at most
 one per 20 ms). `TriggerCondition::Probe { probe, above, threshold, count

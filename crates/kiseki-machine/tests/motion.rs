@@ -330,7 +330,8 @@ fn four_z_relayed_reference_accuracy() {
 /// is exact and both motors stand on the same physical microstep.
 #[test]
 fn mixed_inversion_local_reference_is_exact() {
-    let full = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    // On the Z-STOP switch (a local endstop reference).
+    let full = ender_z_switch();
     // The second Z motor takes the extruder's port: drop the extruder.
     let (a, b) = full.split_once("// Extruder: stock").unwrap();
     let b = &b[b.find("axis \"x\" {").unwrap()..];

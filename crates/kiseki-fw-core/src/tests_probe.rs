@@ -127,6 +127,7 @@ fn reply<T: for<'a> serde::Deserialize<'a>>(d: &mut Dev, key: WireKey, body: &im
 fn cfg() -> ProbeConfig {
     ProbeConfig {
         probe: 0,
+        bus: kiseki_proto::ProbeBus::Board(0),
         address: 0x2A,
         channel: 0,
         rcount: 2999,

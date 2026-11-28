@@ -914,8 +914,26 @@ pub enum ProbeClock {
     External,
 }
 
+/// The I2C bus a probe's chip is on: the printer config's choice, carried
+/// to the device, which refuses a bus its image cannot drive
+/// ([`ProbeError::Bus`]).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeBus {
+    /// The board file's `i2c-bus` number `n` (0 = the first `i2c-bus` in
+    /// the file).
+    Board(u8),
+    /// Two MCU pins (a bus on header pins): each `(port << 4) | number`,
+    /// port A = 0 (`PB8` = 0x18).
+    Pins {
+        /// SCL pin.
+        scl: u8,
+        /// SDA pin.
+        sda: u8,
+    },
+}
+
 /// Request of [`ProbeConfigEp`]: (re)configure probe `probe`, an LDC1612
-/// on the board's probe I2C bus, single channel, continuous conversion.
+/// on the I2C bus `bus`, single channel, continuous conversion.
 /// The register values are the chip's (SNOSCY9A §7.6); the host computes
 /// them from the printer config. The device writes them in sleep mode
 /// (§7.4.1), checks the chip ids, starts conversions and sampling. Refused
@@ -924,6 +942,8 @@ pub enum ProbeClock {
 pub struct ProbeConfig {
     /// Probe index.
     pub probe: u8,
+    /// The I2C bus.
+    pub bus: ProbeBus,
     /// 7-bit I2C address (0x2A ADDR low, 0x2B ADDR high, §7.5.1).
     pub address: u8,
     /// Channel 0 or 1 (`CONFIG.ACTIVE_CHAN`).
@@ -2033,6 +2053,7 @@ mod tests {
         assert!(n <= MIN_LINK_MESSAGE, "{n}");
         let c = ProbeConfig {
             probe: 255,
+            bus: ProbeBus::Pins { scl: 255, sda: 255 },
             address: 255,
             channel: 255,
             rcount: u16::MAX,

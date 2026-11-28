@@ -151,6 +151,9 @@ pub enum MachineError {
         /// What happened.
         msg: String,
     },
+    /// A probe operation (calibration, reading) failed.
+    #[error("probe: {0}")]
+    Probe(String),
     /// Refused before anything was sent; the machine is unchanged.
     #[error("refused (nothing was sent, machine unchanged): {0}")]
     Refused(String),

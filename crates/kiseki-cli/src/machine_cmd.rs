@@ -44,7 +44,9 @@
 //! before the first homing), `home [x] [y] [z]`, `move X.. Y.. Z.. [F..]`
 //! (absolute, F in mm/min), `enable`, `disable`, `position`, `recover`,
 //! `shutdown`, `sleep <s>`, or any G-code line of the supported subset
-//! (`G1 X10 F3000`, `G28`, `M114`, ...). The machine is enabled before the
+//! (`G1 X10 F3000`, `G28`, `M114`, ...), and for an eddy probe `probe`
+//! (status and a reading), `probe-calibrate start|accept|abort` and
+//! `zjog <mm>` (docs/eddy-probe.md, "User procedure"). The machine is enabled before the
 //! first command that needs it. `--sim` simulates every device (in memory,
 //! or behind ptys with `--pty`); devices with `sim=#true` in the config
 //! need it. SIGINT/SIGTERM halt every device and release the motors.
@@ -196,6 +198,32 @@ pub fn main(args: &[String]) -> Res {
     // for the interactive prompt, ptys and on request.
     let interactive = o.rest[0] == "machine" && o.rest.len() == 1;
     let virtual_time = (o.sim || all_sim) && !o.pty && !o.realtime && !interactive;
+    let mut cfg = cfg;
+    if (o.sim || all_sim)
+        && let Some(p) = cfg.probe.as_mut()
+    {
+        // The simulator's probe is not the machine's: use a calibration
+        // from the simulator's own model, and keep any calibration run on
+        // the simulator away from the real machine's file.
+        let real = p.calibration_file.clone();
+        p.calibration_file = std::env::temp_dir().join(format!(
+            "kiseki-sim-{}",
+            real.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("printer.probe.kdl")
+        ));
+        eprintln!(
+            "sim: probe `{}` uses a calibration from the simulator's model (not {}); a calibration run here writes {}",
+            p.name,
+            real.display(),
+            p.calibration_file.display()
+        );
+    }
+    let cfg = if o.sim || all_sim {
+        kiseki_machine::sim::with_model_calibration(cfg)
+    } else {
+        cfg
+    };
     let (sim, links) = if o.sim || all_sim {
         let so = SimOptions {
             clock: virtual_time.then(|| kiseki_time::World::new(o.seed)),
@@ -736,7 +764,23 @@ fn one(
                 .map(|a| Axis::parse(a).ok_or(format!("home: unknown axis `{a}`")))
                 .collect::<Result<_, _>>()?;
             for r in m.home(&axes)? {
-                let s = &r.approaches[1];
+                let Some(s) = r.approaches.last() else {
+                    continue;
+                };
+                if let Some(pm) = &r.probe {
+                    println!(
+                        "homed {} with the probe: {pm}; correction {:+.4} mm, overshoot {:.4} mm{}{}",
+                        r.axis,
+                        r.correction,
+                        s.overshoot,
+                        if s.backed_off { ", lifted first" } else { "" },
+                        s.stop_latency.map_or(String::new(), |l| format!(
+                            ", stop latency {:.2} ms",
+                            l * 1e3
+                        ))
+                    );
+                    continue;
+                }
                 println!(
                     "homed {}: reference shift {:+.4} mm, uncertainty {:.4} um, overshoot {:.4} mm{}",
                     r.axis,
@@ -879,6 +923,85 @@ fn one(
                 c.config_text(fan)
             );
         }
+        "probe" => {
+            let st = m.probe_status()?;
+            match &st.ready {
+                Ok(id) => println!(
+                    "probe {}: chip ids 0x{:04x} 0x{:04x}",
+                    st.name, id.manufacturer, id.device
+                ),
+                Err(e) => println!("probe {}: NOT WORKING: {e}", st.name),
+            }
+            match &st.calibration {
+                Ok(c) => println!(
+                    "  calibration: {:.3}..{:.3} mm over {:.0}..{:.0} Hz, {} points, RMS {:.4} mm (largest {:.4} mm)",
+                    c.h_lo,
+                    c.h_hi,
+                    c.f_lo,
+                    c.f_hi,
+                    c.points.len(),
+                    c.rms,
+                    c.max_residual
+                ),
+                Err(e) => println!("  calibration: {e}"),
+            }
+            if let Some((d, b)) = st.session {
+                println!("  calibration session open: jogged down {d:.2} of at most {b} mm");
+            }
+            match st.reading {
+                Some(Ok(r)) => println!("  reading: {r}"),
+                Some(Err(e)) => println!("  reading failed: {e}"),
+                None => {}
+            }
+        }
+        "probe-calibrate" => {
+            ensure_enabled(m)?;
+            match w.next() {
+                Some("start") => {
+                    let r = m.probe_calibrate_start()?;
+                    println!("probe calibration: at the calibration X/Y; Z is NOT homed now.");
+                    println!("  reading: {r}");
+                    println!(
+                        "  Put a sheet of paper under the nozzle. Lower it with `zjog -1`, then smaller steps (`zjog -0.1`, `zjog -0.02`) until the paper just drags; finish with a small upward step if you went too far."
+                    );
+                    println!(
+                        "  WARNING: zjog moves blind (Z is unhomed): every step goes down by what you type. Too far presses the nozzle into the bed. Then `probe-calibrate accept` (or `abort`)."
+                    );
+                }
+                Some("accept") => {
+                    println!("probe calibration: this position is Z = 0; sweeping up and sampling");
+                    let r = m.probe_calibrate_accept()?;
+                    println!(
+                        "probe calibration: {} points {:.3}..{:.3} mm, {:.0}..{:.0} Hz, fit RMS {:.4} mm (largest {:.4} mm); written to {}",
+                        r.map.points.len(),
+                        r.map.h_lo,
+                        r.map.h_hi,
+                        r.map.f_lo,
+                        r.map.f_hi,
+                        r.map.rms,
+                        r.map.max_residual,
+                        r.file.display()
+                    );
+                    for wn in &r.warnings {
+                        println!("  WARNING: {wn}");
+                    }
+                    println!("  Z is not homed: home it with the probe now (`home z`).");
+                }
+                Some("abort") => {
+                    m.probe_calibrate_abort();
+                    println!("probe calibration aborted; Z is not homed");
+                }
+                _ => return Err("probe-calibrate start|accept|abort".into()),
+            }
+        }
+        "zjog" => {
+            let d: f64 = w
+                .next()
+                .and_then(|v| v.parse().ok())
+                .ok_or("zjog <mm> (negative = down, at most 1 mm; only during probe-calibrate)")?;
+            let r = m.probe_jog(d)?;
+            println!("zjog {d:+}: {r}");
+        }
         h if h.starts_with('g') || h.starts_with('m') || h.starts_with('n') => {
             if c.trim_start().to_ascii_uppercase().starts_with('G') {
                 ensure_enabled(m)?;
@@ -889,7 +1012,7 @@ fn one(
         }
         other => {
             return Err(format!(
-                "unknown command `{other}` (status, endstops, home, move, position, enable, disable, recover, shutdown, sleep, temps, heat, wait, fan, calibrate, quit, or G-code)"
+                "unknown command `{other}` (status, endstops, home, move, position, enable, disable, recover, shutdown, sleep, temps, heat, wait, fan, calibrate, probe, probe-calibrate, zjog, quit, or G-code)"
             )
             .into());
         }

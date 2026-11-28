@@ -21,13 +21,15 @@ fn root() -> PathBuf {
 }
 
 fn config() -> PrinterConfig {
-    PrinterConfig::load(
-        root().join("printers/ender3-skr-mini.kdl"),
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 fn up(cfg: &PrinterConfig, seed: u64) -> (Machine, SimPrinter) {

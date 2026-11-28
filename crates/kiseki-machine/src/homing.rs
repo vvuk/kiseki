@@ -39,7 +39,7 @@ use kiseki_motion_eval::ONE;
 use kiseki_proto::{GroupRef, TriggerCondition};
 
 /// Why a triggered approach did not run.
-enum TrigErr {
+pub(crate) enum TrigErr {
     /// Refused before anything was armed or sent.
     Refused(MachineError),
     /// From `trigger::run`.
@@ -47,7 +47,7 @@ enum TrigErr {
 }
 
 /// Group slot used for homing.
-const HOMING_GROUP: u8 = 1;
+pub(crate) const HOMING_GROUP: u8 = 1;
 
 /// One approach toward the endstop.
 #[derive(Debug, Clone)]
@@ -84,6 +84,8 @@ pub struct HomingReport {
     /// (the difference between where the host thought the axis was and
     /// where the endstop says it is).
     pub correction: f64,
+    /// Probe homing: the stationary reading that set Z.
+    pub probe: Option<crate::ProbeMeasurement>,
 }
 
 impl Inner {
@@ -158,6 +160,9 @@ impl Inner {
     /// triggered approaches (planned and queueable whole), the back-offs
     /// and the retract target. Refused if anything would fail.
     fn validate_homing(&mut self, axis: Axis) -> Result<(), MachineError> {
+        if axis == Axis::Z && self.cfg.axis(axis).probe.is_some() {
+            return self.validate_probe_homing();
+        }
         let cfg = self.cfg.clone();
         let ac = cfg.axis(axis);
         let h = ac
@@ -212,7 +217,7 @@ impl Inner {
     }
 
     /// Abort check between homing stages (nothing is moving).
-    fn abort_point(&mut self, axis: Axis) -> Result<(), MachineError> {
+    pub(crate) fn abort_point(&mut self, axis: Axis) -> Result<(), MachineError> {
         if self.abort.load(std::sync::atomic::Ordering::Relaxed) {
             self.fault(format!("homing {axis}: aborted"));
             return Err(MachineError::Faulted(format!("homing {axis}: aborted")));
@@ -225,6 +230,9 @@ impl Inner {
         axis: Axis,
         moved: &mut bool,
     ) -> Result<HomingReport, MachineError> {
+        if axis == Axis::Z && self.cfg.axis(axis).probe.is_some() {
+            return self.home_probe_run(moved);
+        }
         let cfg = self.cfg.clone();
         let ac = cfg.axis(axis);
         let h = ac
@@ -327,6 +335,7 @@ impl Inner {
                 axis,
                 correction: fast.shift,
                 approaches: vec![fast],
+                probe: None,
             });
         };
         // Now the axis position is known (from the fast trigger): the
@@ -364,12 +373,13 @@ impl Inner {
             axis,
             correction,
             approaches: vec![fast, slow],
+            probe: None,
         })
     }
 
     /// Relative move of one axis's motors (homing back-off before the axis
     /// position is known; limits cannot apply).
-    fn axis_move(
+    pub(crate) fn axis_move(
         &mut self,
         axis: Axis,
         d: f64,
@@ -503,7 +513,7 @@ impl Inner {
     /// and, per report motor, the machine motor index. A move that cannot
     /// be queued whole is refused before anything is armed.
     #[allow(clippy::too_many_arguments)]
-    fn triggered(
+    pub(crate) fn triggered(
         &mut self,
         axis: Axis,
         d: f64,
@@ -565,7 +575,7 @@ impl Inner {
     /// Plan a triggered move of `axis` by `d` mm: per member motor its
     /// whole segment stream (which must fit the device queue), and the
     /// machine motor indices. Sends nothing.
-    fn plan_triggered(
+    pub(crate) fn plan_triggered(
         &self,
         axis: Axis,
         d: f64,

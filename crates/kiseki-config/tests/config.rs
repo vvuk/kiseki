@@ -124,15 +124,40 @@ fn example_printers_load() {
         (2, true, 400.0)
     );
     assert_eq!(z.role, Role::Z);
-    let ze = c.axis(Axis::Z).endstop.as_ref().unwrap();
-    assert_eq!(
-        (ze.index, ze.pull, ze.external_pull),
-        (2, Pull::None, Pull::Up)
-    );
+    // Z homes against the eddy probe (no endstop input).
+    assert!(c.axis(Axis::Z).endstop.is_none());
+    assert_eq!(c.axis(Axis::Z).probe.as_deref(), Some("eddy"));
     let h = c.axis(Axis::Z).homing.clone().unwrap();
     assert_eq!(
-        (h.position, h.speed, h.second_speed, h.retract),
-        (0.0, 5.0, Some(1.0), 2.0)
+        (h.speed, h.second_speed, h.retract, h.xy),
+        (5.0, None, 2.0, Some((117.5, 117.5)))
+    );
+    let p = c.probe.as_ref().unwrap();
+    assert_eq!(
+        (
+            p.address,
+            p.channel,
+            p.rcount(),
+            p.settlecount(),
+            p.clock_dividers()
+        ),
+        (0x2A, 0, 3000, 750, 0x2001)
+    );
+    assert!(matches!(
+        &p.bus,
+        probe::ProbeBusConfig::Board { name, index: 0, scl, sda } if name == "I2C1" && scl == "PB6" && sda == "PB7"
+    ));
+    assert_eq!(p.wire_bus(), kiseki_proto::ProbeBus::Board(0));
+    assert_eq!(p.calibration_xy, (117.5, 117.5));
+    // No calibration is committed for the real machine.
+    assert!(p.calibration.is_none());
+    assert_eq!(
+        p.calibration_problem,
+        Some(probe::CalibrationProblem::Missing)
+    );
+    assert!(
+        p.calibration_file
+            .ends_with("printers/ender3-skr-mini.probe.kdl")
     );
     assert_eq!(
         c.devices[0].link.transport,
@@ -358,8 +383,12 @@ fn errors_have_locations_and_suggestions() {
     let e = errors("misc", &[("p.kdl", &src)]);
     assert!(has(&e, "already used by stepper `x`"));
     assert!(has(&e, "stepper `left` drives no role"));
-    let e = errors("probe", &[("p.kdl", &format!("{MIN}probe \"p\" {{}}\n"))]);
-    assert!(has(&e, "`probe` is not supported yet"));
+    let e = errors("probe", &[("p.kdl", &format!("{MIN}macro \"p\" {{}}\n"))]);
+    assert!(has(&e, "`macro` is not supported yet"));
+    // A probe needs its bus and chip.
+    let e = errors("probe2", &[("p.kdl", &format!("{MIN}probe \"p\" {{}}\n"))]);
+    assert!(has(&e, "needs its I2C bus"), "{e:?}");
+    assert!(has(&e, "needs `chip`"), "{e:?}");
 
     // Links.
     let e = errors(
@@ -1335,4 +1364,153 @@ fn socket_steppers_refuse_ignored_settings_and_warn_about_current() {
         let t = OCTO.replacen("sense-ohm=0.11", &format!("sense-ohm={v}"), 1);
         assert!(has(&errors("octo_sense", &[("p.kdl", &t)]), "sense-ohm"));
     }
+}
+
+/// `MIN` with Z homing against probe `p` (`probe` text appended).
+fn probe_cfg(probe: &str, homing: &str) -> String {
+    let z = MIN.replace(
+        "    endstop \"main:Z-STOP\" trigger=\"high\"\n    homing { direction \"min\"; speed 5; }",
+        &format!("    endstop probe=\"p\"\n    homing {{ {homing} }}"),
+    );
+    assert!(z.contains("endstop probe"), "MIN changed");
+    format!("{z}{probe}\n")
+}
+
+const CHIP: &str = "chip \"ldc1612\"; reference-clock \"external\" hz=12_000_000;";
+
+#[test]
+fn probe_config_forms_and_checks() {
+    let ok_h = "direction \"min\"; speed 5; xy-position 100 100;";
+    // Raw header pins: EXP1.4 = PB8 (SCL), EXP1.5 = PB9 (SDA).
+    let c = load(
+        "probe-pins",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                &format!("probe \"p\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {{ {CHIP} }}"),
+                ok_h,
+            ),
+        )],
+    )
+    .unwrap();
+    let p = c.probe.unwrap();
+    assert_eq!(
+        p.wire_bus(),
+        kiseki_proto::ProbeBus::Pins {
+            scl: 0x18,
+            sda: 0x19
+        }
+    );
+    assert_eq!(p.calibration_file.file_name().unwrap(), "p.probe.kdl");
+    // A board bus that does not exist.
+    let e = errors(
+        "probe-nobus",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                &format!("probe \"p\" sensor=\"main:I2C2\" {{ {CHIP} }}"),
+                ok_h,
+            ),
+        )],
+    );
+    assert!(has(&e, "no i2c-bus `I2C2`") && has(&e, "I2C1"), "{e:?}");
+    // SCL and SDA on one pin.
+    let e = errors(
+        "probe-same",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                &format!("probe \"p\" scl=\"main:EXP1.4\" sda=\"main:EXP1.4\" {{ {CHIP} }}"),
+                ok_h,
+            ),
+        )],
+    );
+    assert!(has(&e, "same pin"), "{e:?}");
+    // External clock without its frequency.
+    let e = errors(
+        "probe-hz",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                "probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; }",
+                ok_h,
+            ),
+        )],
+    );
+    assert!(has(&e, "needs `hz=`"), "{e:?}");
+    // Homing too fast for the latency budget, without xy-position, with
+    // a second approach.
+    let e = errors(
+        "probe-fast",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}"),
+                "direction \"min\"; speed 20; second-speed 2;",
+            ),
+        )],
+    );
+    assert!(has(&e, "above the probe's limit"), "{e:?}");
+    assert!(has(&e, "needs `xy-position`"), "{e:?}");
+    assert!(has(&e, "do not apply to probe homing"), "{e:?}");
+    // Only Z, and the probe must exist.
+    let e = errors(
+        "probe-x",
+        &[(
+            "p.kdl",
+            &MIN.replace(
+                "    endstop \"main:X-STOP\" trigger=\"high\"",
+                "    endstop probe=\"nope\"",
+            ),
+        )],
+    );
+    assert!(has(&e, "only Z homes against a probe"), "{e:?}");
+}
+
+#[test]
+fn probe_calibration_file_is_loaded_and_checked() {
+    let ok_h = "direction \"min\"; speed 5; xy-position 100 100;";
+    let text = probe_cfg(
+        &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}"),
+        ok_h,
+    );
+    let c = load("probe-cal", &[("p.kdl", &text)]).unwrap();
+    let p = c.probe.unwrap();
+    let pts: Vec<(f64, f64)> = (0..=50)
+        .map(|i| {
+            let h = f64::from(i) * 0.1;
+            (h, 3.0e6 + 3.0e5 * (-(h + 2.75) / 2.0).exp())
+        })
+        .collect();
+    let (m, _) = probe::FreqMap::fit(&pts, p.settings()).unwrap();
+    let good = m.to_kdl("p");
+    let c = load("probe-cal2", &[("p.kdl", &text), ("p.probe.kdl", &good)]).unwrap();
+    assert_eq!(c.probe.unwrap().calibration, Some(m.clone()));
+    // Other chip settings: loaded as a warning, homing refused later.
+    let (m2, _) = probe::FreqMap::fit(&pts, "other".into()).unwrap();
+    let c = load(
+        "probe-cal3",
+        &[("p.kdl", &text), ("p.probe.kdl", &m2.to_kdl("p"))],
+    )
+    .unwrap();
+    let p = c.probe.unwrap();
+    assert!(p.calibration.is_none());
+    assert!(matches!(
+        p.calibration_problem,
+        Some(probe::CalibrationProblem::Mismatch { .. })
+    ));
+    assert!(
+        c.warnings
+            .iter()
+            .any(|w| w.message.contains("other chip settings"))
+    );
+    // A damaged file is an error.
+    let e = errors(
+        "probe-cal4",
+        &[
+            ("p.kdl", &text),
+            ("p.probe.kdl", &good.replace("rms", "rmz")),
+        ],
+    );
+    assert!(has(&e, "rmz"), "{e:?}");
 }

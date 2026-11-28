@@ -100,7 +100,8 @@ fn long_slow_moves_stream_under_credit() {
 fn endstop_query_and_polarity_check() {
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     let e = m.endstops().unwrap();
-    assert_eq!(e.len(), 3);
+    // X and Y switches; Z homes against the eddy probe (no input).
+    assert_eq!(e.len(), 2);
     assert!(e.iter().all(|e| !e.triggered && !e.level_high), "{e:?}");
     // X switch reads closed (e.g. wrong `trigger=`): homing backs off once,
     // then refuses before approaching.

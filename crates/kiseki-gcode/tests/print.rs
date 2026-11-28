@@ -22,13 +22,15 @@ fn root() -> PathBuf {
 }
 
 fn config(name: &str) -> PrinterConfig {
-    PrinterConfig::load(
-        root().join("printers").join(name),
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers").join(name),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 fn up(cfg: &PrinterConfig, seed: u64, can_bus: bool) -> (Machine, SimPrinter) {

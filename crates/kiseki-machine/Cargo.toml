@@ -102,3 +102,7 @@ required-features = ["sim"]
 [[test]]
 name = "review2"
 required-features = ["sim"]
+
+[[test]]
+name = "probe"
+required-features = ["sim"]

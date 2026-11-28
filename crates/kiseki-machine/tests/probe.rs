@@ -1,0 +1,303 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Eddy-current probe end to end on the simulator, in virtual time
+//! (`docs/eddy-probe.md`): calibration by the paper procedure, then Z
+//! homing against it; probe faults during the approach; a start near the
+//! bed; refusals without a calibration; refused fits.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+mod common;
+use common::*;
+use kiseki_config::Axis;
+use kiseki_config::probe::MapHeight;
+use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::*;
+use kiseki_sim::SimProbeFault;
+use std::time::Duration;
+
+/// Physical toolhead Z at which the nozzle touches the simulated bed: not
+/// 0, so the tests prove that Z comes from the probe, not the start.
+const BED_Z: f64 = 0.37;
+/// Stated Z homing tolerance on the simulator, mm.
+const HOME_TOL: f64 = 0.010;
+
+/// The Ender 3 example in its own directory, with NO calibration (the
+/// test's own run writes `printer.probe.kdl` there).
+fn uncalibrated(test: &str) -> kiseki_config::PrinterConfig {
+    let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let mut cfg = config_text(&format!("probe-{test}"), &text);
+    let p = cfg.probe.as_mut().unwrap();
+    // `config_text` injects the simulator's model calibration: remove it
+    // and any file an earlier run left.
+    let _ = std::fs::remove_file(&p.calibration_file);
+    assert!(p.calibration_file.ends_with("printer.probe.kdl"));
+    p.calibration = None;
+    cfg
+}
+
+fn opts(z: f64) -> SimOptions {
+    let mut so = sim_opts([30.0, 25.0, z]);
+    so.bed_z = BED_Z;
+    so
+}
+
+/// Nozzle height above the simulated bed.
+fn height(sim: &SimPrinter) -> f64 {
+    sim.toolhead()[2] - BED_Z
+}
+
+/// The paper test: jog down until the nozzle is within 20 µm above the
+/// bed, coarse steps first. Returns the true height at the end.
+fn paper(m: &Machine, sim: &SimPrinter) -> f64 {
+    for step in [1.0, 0.1, 0.02] {
+        while height(sim) > step * 1.2 {
+            m.probe_jog(-step).unwrap();
+        }
+    }
+    let h = height(sim);
+    assert!((0.0..=0.03).contains(&h), "{h}");
+    h
+}
+
+#[test]
+fn calibrate_then_home_z_within_tolerance() {
+    let cfg = uncalibrated("calibrate");
+    let (m, sim) = bring_up(&cfg, &opts(12.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    // Not calibrated: Z homing refuses before anything moves.
+    let before = sim.motor_steps();
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    assert!(
+        matches!(e, MachineError::Refused(ref s) if s.contains("not calibrated")),
+        "{e}"
+    );
+    assert_eq!(sim.motor_steps(), before);
+    // zjog only inside a session.
+    assert!(matches!(m.probe_jog(-0.1), Err(MachineError::Refused(_))));
+    let r = m.probe_calibrate_start().unwrap();
+    println!("start: {r}");
+    assert_eq!(r.height, None);
+    assert!(!m.homed()[2]);
+    // A step above 1 mm is refused.
+    assert!(matches!(m.probe_jog(-1.5), Err(MachineError::Refused(_))));
+    let h0 = paper(&m, &sim);
+    let rep = m.probe_calibrate_accept().unwrap();
+    println!(
+        "calibration: {} points, RMS {:.5} mm, largest {:.5} mm, {:.0}..{:.0} Hz, warnings {:?}, paper height {h0:.4}",
+        rep.map.points.len(),
+        rep.map.rms,
+        rep.map.max_residual,
+        rep.map.f_lo,
+        rep.map.f_hi,
+        rep.warnings
+    );
+    assert!(rep.map.rms < 0.005, "{}", rep.map.rms);
+    assert!(rep.file.is_file());
+    assert!(!m.homed()[2], "calibration leaves Z unhomed");
+    // Home Z from high up: Z is then the height above the paper-test zero.
+    m.move_to([Some(60.0), Some(70.0), None], 100.0).unwrap();
+    let r = m.home(&[Axis::Z]).unwrap();
+    println!("{:?}", r[0].probe);
+    let mut worst = 0.0f64;
+    for k in 0..3 {
+        let z = m.position().toolhead[2].unwrap();
+        let truth = height(&sim) - h0;
+        let err = z - truth;
+        println!(
+            "home {k}: Z {z:.5}, true {truth:.5}, error {:+.2} um",
+            err * 1e3
+        );
+        assert!(err.abs() < HOME_TOL, "Z error {err}");
+        assert!(
+            (z - 4.0).abs() < 0.01,
+            "retract to trigger 2 + retract 2: {z}"
+        );
+        worst = worst.max(err.abs());
+        m.move_to([None, None, Some(30.0 + 10.0 * k as f64)], 5.0)
+            .unwrap();
+        m.home(&[Axis::Z]).unwrap();
+    }
+    println!("worst Z homing error {:.2} um", worst * 1e3);
+    // Never touched the bed during homing (the paper test went lowest).
+    let p = sim.probe().unwrap();
+    let low = p.lock().unwrap().min_height;
+    assert!(low >= h0 - 1e-9, "{low}");
+    // The written file loads with the config and matches.
+    let back = kiseki_config::PrinterConfig::load(&cfg.file, &opts_load()).unwrap();
+    let bp = back.probe.unwrap();
+    assert_eq!(bp.calibration_file, rep.file);
+    assert_eq!(bp.calibration, Some(rep.map.clone()));
+    drop(m);
+    sim.stop();
+}
+
+fn opts_load() -> kiseki_config::LoadOptions {
+    let mut o = common::opts();
+    o.board_dirs.push(root().join("printers/boards"));
+    o
+}
+
+#[test]
+fn zjog_total_descent_is_bounded() {
+    let cfg = uncalibrated("descent");
+    let (m, sim) = bring_up(&cfg, &opts(40.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    m.probe_calibrate_start().unwrap();
+    let z0 = sim.toolhead()[2];
+    for _ in 0..20 {
+        m.probe_jog(-1.0).unwrap();
+    }
+    // 20 mm down (max-descent 20): the next step is refused; up is fine,
+    // and does not give the budget back.
+    let e = m.probe_jog(-0.1).unwrap_err();
+    assert!(e.to_string().contains("max-descent"), "{e}");
+    m.probe_jog(1.0).unwrap();
+    assert!(m.probe_jog(-0.5).is_err());
+    assert!((z0 - sim.toolhead()[2] - 19.0).abs() < 0.01);
+    m.probe_calibrate_abort();
+    assert!(m.probe_jog(1.0).is_err(), "no jog outside a session");
+    drop(m);
+    sim.stop();
+}
+
+/// Home Z with the model calibration while a fault hits the probe after
+/// `after` of the approach.
+fn fault_mid_approach(fault: SimProbeFault) {
+    let cfg = config("ender3-skr-mini.kdl");
+    let (m, sim) = bring_up(&cfg, &opts(60.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let p = sim.probe().unwrap();
+    let (r, z_at) = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || m.home(&[Axis::Z]))
+            .unwrap();
+        // The stationary reading and the start: then well into the
+        // approach (5 mm/s from about 60 mm).
+        m.clock().sleep(Duration::from_secs(3));
+        let z_at = height(&sim);
+        p.lock().unwrap().fault = fault;
+        (h.join().unwrap(), z_at)
+    });
+    let stop = height(&sim);
+    println!("{fault:?}: fault at {z_at:.3} mm, stopped at {stop:.3} mm: {r:?}");
+    assert!(z_at > 30.0, "{z_at}");
+    assert!(
+        matches!(r, Err(MachineError::Faulted(_))),
+        "a probe fault during the approach faults: {r:?}"
+    );
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert!(!m.homed()[2]);
+    // Stopped within the stale bound plus the stop path (about 0.13 mm at
+    // 5 mm/s), nowhere near the bed.
+    assert!(z_at - stop < 0.3, "kept moving {:.3} mm", z_at - stop);
+    let a = sim.motor_steps();
+    m.clock().sleep(Duration::from_millis(200));
+    assert_eq!(a, sim.motor_steps(), "still moving");
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn bus_error_mid_approach_stops_and_faults() {
+    fault_mid_approach(SimProbeFault::Bus);
+}
+
+#[test]
+fn silent_probe_mid_approach_stops_and_faults() {
+    fault_mid_approach(SimProbeFault::Silent);
+}
+
+#[test]
+fn amplitude_error_mid_approach_stops_and_faults() {
+    fault_mid_approach(SimProbeFault::Amplitude);
+}
+
+#[test]
+fn near_the_bed_lifts_first_and_stuck_near_refuses() {
+    let cfg = config("ender3-skr-mini.kdl");
+    // 1 mm above the bed: below trigger 2 + safe-start 1.
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 1.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let r = m.home(&[Axis::Z]).unwrap();
+    assert!(r[0].approaches[0].backed_off, "lifted first: {r:?}");
+    let err = m.position().toolhead[2].unwrap() - height(&sim);
+    assert!(err.abs() < HOME_TOL, "{err}");
+    let low = sim.probe().unwrap().lock().unwrap().min_height;
+    // The lowest point was the start: the lift went up first.
+    assert!(low >= 0.99, "{low}");
+    drop(m);
+    sim.stop();
+    // A probe frozen at a near-bed value: lift once (bounded), then refuse.
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 1.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    m.clock().sleep(Duration::from_millis(50));
+    sim.probe().unwrap().lock().unwrap().fault = SimProbeFault::Stuck;
+    let z0 = sim.toolhead()[2];
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(e.to_string().contains("still reads near the bed"), "{e}");
+    let lifted = sim.toolhead()[2] - z0;
+    // Lift = max(2 x retract, trigger + safe-start + 1) = 4 mm, upwards only.
+    assert!((lifted - 4.0).abs() < 0.01, "{lifted}");
+    assert!(!m.homed()[2]);
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn reading_through_the_model_calibration() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 2.5));
+    let st = m.probe_status().unwrap();
+    let r = st.reading.unwrap().unwrap();
+    println!("{r}");
+    let Some(MapHeight::Height(h)) = r.height else {
+        panic!("{r}")
+    };
+    assert!((h - 2.5).abs() < 0.005, "{h}");
+    assert!(r.errors == 0 && r.samples >= 20, "{r}");
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn noisy_or_reversed_probe_calibration_is_refused() {
+    for (name, spec, want) in [
+        (
+            "noisy",
+            kiseki_sim::SimProbeSpec {
+                noise_hz: 20_000.0,
+                ..Default::default()
+            },
+            "RMS",
+        ),
+        (
+            "reversed",
+            kiseki_sim::SimProbeSpec {
+                delta: -3.0e5,
+                f_far: 3.3e6,
+                ..Default::default()
+            },
+            "monotonic",
+        ),
+    ] {
+        let cfg = uncalibrated(name);
+        let mut so = opts(8.0);
+        so.probe_spec = Some(spec);
+        let (m, sim) = bring_up(&cfg, &so);
+        m.home(&[Axis::X, Axis::Y]).unwrap();
+        m.probe_calibrate_start().unwrap();
+        paper(&m, &sim);
+        let e = m.probe_calibrate_accept().unwrap_err();
+        println!("{name}: {e}");
+        assert!(e.to_string().contains(want), "{e}");
+        assert!(!cfg.probe.as_ref().unwrap().calibration_file.exists());
+        // Still uncalibrated: homing Z refuses.
+        assert!(matches!(m.home(&[Axis::Z]), Err(MachineError::Refused(_))));
+        drop(m);
+        sim.stop();
+    }
+}

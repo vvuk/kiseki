@@ -20,13 +20,15 @@ use std::time::Duration;
 
 fn config() -> PrinterConfig {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    PrinterConfig::load(
-        root.join("printers/ender3-skr-mini.kdl"),
-        &LoadOptions {
-            board_dirs: vec![root.join("boards")],
-        },
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root.join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root.join("boards")],
+            },
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 fn up_with(seed: u64, opts: MachineOptions) -> (Arc<Machine>, SimPrinter) {
@@ -147,7 +149,8 @@ fn no_progress_watchdog_faults() {
     o.queue.gather = Duration::from_secs(120);
     let (m, sim) = up_with(13, o);
     let mut it = Interpreter::default();
-    lines(&m, &mut it, &["G28", "G1 X8 F3000"]);
+    // A 3 mm move (G28 ends at the Z homing xy-position X117.5).
+    lines(&m, &mut it, &["G28", "G1 X120.5 F3000"]);
     let t0 = m.clock().now();
     // (no M400: a flush would start the run)
     while !matches!(m.state(), State::Faulted(_)) && m.clock().elapsed(t0) < Duration::from_secs(20)

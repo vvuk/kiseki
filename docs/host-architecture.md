@@ -484,6 +484,34 @@ endstops reference error 0 µsteps; relayed toolhead Z probe with 1.0 /
 physical microstep (the earlier +0.5 µstep was the boot-origin bug under
 "Position convention", not simulator modelling).
 
+**Z homing with an eddy probe** (PROPOSED, `crates/kiseki-machine/src/probe.rs`,
+[eddy-probe.md](eddy-probe.md)): an axis with `endstop probe=` homes
+differently, checked whole before any motion: refused without a working
+probe (bring-up's `kiseki/probe/cfg` failed), without a matching
+calibration, during a calibration session, or with X/Y unhomed. Then: move
+to `xy-position`; a stationary 100 ms reading; below trigger height +
+safe-start offset (or below the calibrated range) -> lift `max(2 x retract,
+trigger + safe + 1)` mm (blind unless Z was homed, then limited by the axis
+top) and read again, still near -> `Homing` error; one triggered approach
+(`TriggerCondition::Probe`, `above`, threshold = DATA of the trigger
+height through the map, at most travel + 2 x retract); `AlreadyTriggered`
+lifts and retries once; a device fault during the approach (probe error or
+stale stream: the device stopped the group itself) -> machine fault;
+`ProbeNotReady` at arm -> `Homing` error; then a stationary 100 ms reading
+through the map **sets Z** (it must lie within -0.5/+0.25 mm of the
+trigger height, else `Homing` error); retract to trigger height + retract
+(absolute). Calibration: `probe_calibrate_start` (X/Y homed, move to
+`calibration-xy`, Z unhomed), `probe_jog` (only in the session, at most
+1 mm per step at `calibrate { speed }`, downward total bounded by
+`max-descent`; upward steps do not give budget back), `probe_calibrate_accept`
+(Z = 0 here, stepped sweep upward with settle and dwell, fit, atomic write,
+the new map in force, Z left unhomed). A fault ends the session.
+Measured on the simulator (bed 0.37 mm below toolhead Z 0, model
+calibration or a real calibration run): Z within 1 µm of the true height
+above the paper-test zero, overshoot 13 µm at 5 mm/s, stop latency 2.6 ms;
+a probe bus error, amplitude flag or silent stream 20 mm above the bed
+stopped Z within 0.11 mm and faulted.
+
 ## Object model
 
 Printer state is a tree of named objects (motors, heaters, sensors,

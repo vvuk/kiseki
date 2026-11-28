@@ -1,9 +1,9 @@
 # Eddy-current Z probe (LDC1612)
 
 Status (2026-11-27, bean ksk-g84e): **PROPOSED design; wire types, fw-core
-logic and the simulated chip implemented and unit-tested; config, host
-calibration/homing and the STM32 driver NOT YET.** Nothing has run on
-hardware (`docs/hardware-test-queue.md`).
+logic, the simulated chip, the config, host calibration and Z homing
+implemented and tested end to end on the simulator; the STM32 driver NOT
+YET.** Nothing has run on hardware (`docs/hardware-test-queue.md`).
 
 Scope (user decision 2026-11-27): basic support only. Z homing by a
 frequency threshold and a calibration run that records the frequency to
@@ -74,10 +74,15 @@ host.**
 
 | message | kind | body |
 |---|---|---|
-| `kiseki/probe/cfg` (0x30) | request -> `Result<ProbeChipId, ProbeError>` | `ProbeConfig { probe, address, channel, rcount, settlecount, clock_dividers, idrive, clock, deglitch, sample_offset_ticks, stale_ticks }` |
+| `kiseki/probe/cfg` (0x30) | request -> `Result<ProbeChipId, ProbeError>` | `ProbeConfig { probe, bus, address, channel, rcount, settlecount, clock_dividers, idrive, clock, deglitch, sample_offset_ticks, stale_ticks }` |
 | `kiseki/probe/stream` (0x31) | request -> `Result<(), ProbeError>` | `ProbeStream { probe, decimate }` (0 = off, boots off) |
 | `kiseki/probe/batch` (0x4c) | topic device -> host | `ProbeBatch { probe, dropped, count, samples: [ProbeSample { tick, reading }; 4] }` |
 | `kiseki/trigger/arm` | (existing) | new `TriggerCondition::Probe { probe, above, threshold, count }` |
+
+`bus` = `ProbeBus::Board(n)` (the board file's n-th `i2c-bus`) or
+`ProbeBus::Pins { scl, sda }` (pin codes `(port << 4) | number`, `PB8` =
+0x18): the printer config's choice; the device refuses a bus its image
+cannot drive with `ProbeError::Bus` (added in the host round, PROPOSED).
 
 `ProbeReading` = `Data(u32)` (MSB << 16 | LSB as read, flags in 31:28),
 `Status(u16)` (STATUS with an error bit), `Bus` (I2C failure). New
@@ -179,12 +184,13 @@ height itself at least 1 mm (eddy-ng's minimum).
 The trigger tick is the conversion mid-point estimate
 (`sample_offset_ticks` = t_C / 2 + poll / 2); the final Z does not use it.
 
-## Calibration (host, NOT YET; PROPOSED)
+## Calibration (host, implemented; PROPOSED)
 
 Model (after eddy-ng's `fmap.py`): height as a polynomial in `1/f` over
 the calibrated range, `h = P(u)`, `u` = `1/f` mapped to [-1, 1]; least
-squares, degree 5 (eddy-ng uses 9 over many swept samples; Kiseki takes
-stationary averaged points, fewer and cleaner). Checks: RMS residual <=
+squares in the Chebyshev basis, degree 9 (eddy-ng also uses 9; the planned
+degree 5 left 16 µm RMS on the simulator's exponential model, degree 9
+0.9 µm), at least 30 points (51 by default). Checks: RMS residual <=
 0.05 mm (eddy-ng's limit), monotonic over the range (h strictly
 increasing in `1/f` on a dense grid), frequency spread >= 0.3 % (warning
 below, eddy-ng), lowest height <= 0.65 mm and highest >= 2.5 mm (eddy-ng),
@@ -208,7 +214,7 @@ name); the hand-written config is never rewritten. It records the chip
 settings it was made with; a calibration whose settings differ from the
 config's is refused, as is a missing one ("run probe-calibrate").
 
-## Z homing (host, NOT YET; PROPOSED)
+## Z homing (host, implemented; PROPOSED)
 
 Config: `probe "eddy" sensor="main:I2C1" { ... }` plus `axis "z" {
 endstop probe="eddy"; homing { direction "min"; speed 5; xy-position ...
@@ -223,6 +229,53 @@ simulator, tens of µm expected on hardware); retract. Refusals: no or
 mismatched calibration, probe not configured or failing, already near the
 bed after lifting.
 
+Implementation details (sequence, refusals, error mapping):
+`docs/host-architecture.md`, "Homing", and `crates/kiseki-machine/src/probe.rs`.
+Wire values the host computes: RCOUNT `round((f_REF / rate - 4) / 16)`
+(3000 at the defaults: t_C = 4.0003 ms), SETTLECOUNT `ceil(settle x f_REF
+/ 16)` (750), `sample_offset_ticks` = t_C / 2 + 0.5 ms, `stale_ticks` = 4
+t_C + 10 ms (26 ms: at most about 0.13 mm of blind travel at 5 mm/s
+before the device stops on a stalled probe). Samples are read with the
+stream at decimate 1 and only those whose whole conversion lies inside the
+dwell window are averaged.
+
+## User procedure (PROPOSED; nothing run on hardware)
+
+Commands are `kiseki-cli --config printers/<x>.kdl machine "<commands>"`
+(or the interactive `machine` prompt; `;` separates commands).
+
+1. Check the probe: `machine "probe"` prints the chip ids (0x5449
+   0x3055), the calibration state and a reading (frequency, samples,
+   errors). Errors here: wiring, `chip address=`, `reference-clock`,
+   `drive-current` (hardware tests 90, 91).
+2. Before calibrating, the nozzle should be within `max-descent` (20 mm)
+   of the bed: `disable`, turn the Z lead screw by hand to about 5 to 10
+   mm above the bed (Z is unknown until calibrated: nothing can home it).
+3. `machine "home x y; probe-calibrate start"`: homes X and Y, moves to
+   `calibration-xy` (the coil over the bed); Z is now unhomed.
+4. Paper test: a sheet of paper under the nozzle; `zjog -1` until close,
+   then `zjog -0.1`, then `zjog -0.02` until the paper just drags (each
+   prints the reading). A step is at most 1 mm; the total descent of the
+   session at most `max-descent`. **WARNING: zjog is blind; each step goes
+   down by what you type; going too far presses the nozzle into the bed.**
+   End with a small upward step if you went too far (it also takes out
+   lead-screw backlash in the sweep's direction).
+5. `probe-calibrate accept`: this position is Z = 0; the machine sweeps up
+   in 0.1 mm steps to 5 mm (settle 50 ms, 100 ms sampling each), fits,
+   prints RMS and largest residual, refuses an RMS above 0.05 mm, a map
+   that is not monotonic, too small a range or a reading with errors, and
+   writes `<printer>.probe.kdl` next to the config (atomically).
+   `probe-calibrate abort` gives up (Z stays unhomed).
+6. `home z` (or `home`, G28): Z homes with the probe; `probe` at a known Z
+   should read that height.
+
+On `--sim` the probe uses a calibration from the simulator's own model
+(never the machine's file), and a calibration run writes
+`$TMPDIR/kiseki-sim-<printer>.probe.kdl`, never next to the config. Try
+it: `kiseki-cli --config printers/ender3-skr-mini.kdl --sim --sim-start
+30,30,6 machine "home x y; probe-calibrate start; zjog -1; ...;
+probe-calibrate accept; home z"`.
+
 ## Simulator (implemented)
 
 `kiseki_sim::SimProbe`: frequency `3.0 MHz + 0.3 MHz exp(-(h + 2.75 mm) /
@@ -230,7 +283,18 @@ bed after lifting.
 Eq. 7 timing averaging the height over each window, 12 MHz / 43.4 MHz
 clocks, faults: missing chip, bus error, amplitude flag, stuck value,
 silent (stale). `SimConfig::probe` adds it as probe 0; `SimHandle::probe`
-gives the height source and fault hooks.
+gives the height source and fault hooks. The simulated printer
+(`kiseki_machine::sim`) gives the config's probe the toolhead Z minus
+`SimOptions::bed_z` as its height; `sim::model_calibration` /
+`with_model_calibration` build a calibration from the model for tests and
+`--sim` only. Numbers (`crates/kiseki-machine/tests/probe.rs`, virtual
+time): a calibration run by the paper procedure fits 51 points with RMS
+0.9 µm (largest 2.4 µm); Z homing then agrees with the true height above
+the paper-test zero within 1 µm (stated tolerance 10 µm); overshoot 13 µm
+at 5 mm/s; a bus error, amplitude flag or silent stream mid-approach stops
+Z within 0.11 mm and faults; a start 1 mm above the bed lifts first; a
+probe stuck near the bed lifts once (4 mm) and refuses; a noisy (±20 kHz)
+or reversed probe's calibration is refused and nothing is written.
 
 ## Limits
 

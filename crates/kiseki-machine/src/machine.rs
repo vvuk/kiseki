@@ -545,6 +545,8 @@ pub(crate) struct Inner {
     pub periodic: Vec<crate::queue::Periodic>,
     /// Cold-extrusion guard override (`None`: thermal, see `may_extrude`).
     pub guard: Option<Arc<dyn ExtrusionGuard>>,
+    /// The eddy-current probe, if configured.
+    pub probe: Option<crate::probe::ProbeRt>,
 }
 
 /// A device problem found while servicing: which device (if known) and why.
@@ -854,6 +856,7 @@ impl Machine {
         }
         check_step_rates(&cfg, &kin, &devs, &motors)?;
         let mut thermal = crate::thermal::Thermal::connect(&cfg, &mut devs)?;
+        let probe = crate::probe::ProbeRt::connect(&cfg, &mut devs, &mut warnings);
         let abort = Arc::new(AtomicBool::new(false));
         let n = devs.len();
         let n_motors = motors.len();
@@ -906,6 +909,7 @@ impl Machine {
                 // one the thermal guard applies as on hardware.
                 guard: (simulated && cfg.extruder.as_ref().is_some_and(|x| x.heater.is_none()))
                     .then(|| Arc::new(AllowExtrusion) as Arc<dyn ExtrusionGuard>),
+                probe,
             },
         ));
         let stop = Arc::new(AtomicBool::new(false));
@@ -1638,6 +1642,56 @@ impl Machine {
             out.push(g.home_axis(a)?);
         }
         Ok(out)
+    }
+
+    /// Probe status with a 100 ms reading (`machine "probe"`).
+    pub fn probe_status(&self) -> Result<crate::ProbeStatus, MachineError> {
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        g.begin_op();
+        g.probe_status()
+    }
+
+    /// Open a probe calibration session (`probe-calibrate start`): X and
+    /// Y must be homed; the toolhead moves to the probe's calibration X/Y
+    /// and Z becomes unhomed. Then [`Machine::probe_jog`] down onto a
+    /// sheet of paper and [`Machine::probe_calibrate_accept`].
+    pub fn probe_calibrate_start(&self) -> Result<crate::ProbeMeasurement, MachineError> {
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        g.require_ready("calibrate the probe")?;
+        g.begin_op();
+        self.forget_tail();
+        g.probe_cal_begin()
+    }
+
+    /// Guarded manual Z jog, only during a calibration session: at most
+    /// 1 mm per call, the session's total descent bounded
+    /// (`calibrate { max-descent }`). Returns a reading after the jog.
+    pub fn probe_jog(&self, d: f64) -> Result<crate::ProbeMeasurement, MachineError> {
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        g.require_ready("jog Z")?;
+        g.begin_op();
+        self.forget_tail();
+        g.probe_jog(d)
+    }
+
+    /// Accept the jogged position as Z = 0 (the nozzle just grips the
+    /// paper), sweep up, fit and write the calibration file. Z is left
+    /// unhomed: home it with the probe next.
+    pub fn probe_calibrate_accept(&self) -> Result<crate::ProbeCalibrationReport, MachineError> {
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        g.require_ready("calibrate the probe")?;
+        g.begin_op();
+        self.forget_tail();
+        g.probe_cal_accept()
+    }
+
+    /// Close a calibration session without a result (Z stays unhomed).
+    pub fn probe_calibrate_abort(&self) {
+        lock(&self.inner).probe_cal_abort();
     }
 
     /// After a fault: clear every device's fault, re-read every motor's
@@ -2429,6 +2483,9 @@ impl Inner {
             self.heaters_off();
             self.halt_all(l.device);
             self.homed = [false; 3];
+            if let Some(p) = self.probe.as_mut() {
+                p.session = None;
+            }
             if !matches!(self.state, State::Faulted(_)) {
                 self.state = State::Faulted(l.reason.clone());
                 self.reset_faulted_release();

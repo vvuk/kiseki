@@ -78,6 +78,12 @@ pub struct SimOptions {
     /// Per device (cycled): image built with the heat-without-watchdog
     /// override; empty = none.
     pub heat_without_watchdog: Vec<bool>,
+    /// The simulated eddy-current probe's model (for a config with a
+    /// `probe`; default [`kiseki_sim::SimProbeSpec::default`]).
+    pub probe_spec: Option<kiseki_sim::SimProbeSpec>,
+    /// Physical toolhead Z at which the nozzle touches the bed (the
+    /// probe's height is toolhead Z minus this; default 0).
+    pub bed_z: f64,
 }
 
 /// The physical endstop behind an axis's input.
@@ -168,6 +174,8 @@ impl Default for SimOptions {
             adc_noise: 1.0,
             watchdog: Vec::new(),
             heat_without_watchdog: Vec::new(),
+            probe_spec: None,
+            bed_z: 0.0,
         }
     }
 }
@@ -218,6 +226,7 @@ impl Phys {
 
 /// A running simulated printer.
 pub struct SimPrinter {
+    probe: Option<Arc<Mutex<kiseki_sim::SimProbe>>>,
     sims: Vec<SimHandle>,
     #[allow(dead_code)]
     ptys: Vec<kiseki_sim::PtySim>,
@@ -302,6 +311,11 @@ impl SimPrinter {
                 },
                 heat_without_watchdog: !opts.heat_without_watchdog.is_empty()
                     && opts.heat_without_watchdog[i % opts.heat_without_watchdog.len()],
+                probe: cfg
+                    .probe
+                    .as_ref()
+                    .filter(|p| p.device == i)
+                    .map(|_| opts.probe_spec.unwrap_or_default()),
                 ..SimConfig::default()
             };
             let cycle = |v: &[Duration]| {
@@ -451,8 +465,18 @@ impl SimPrinter {
             };
             handles[es.device].set_input(usize::from(es.index), source);
         }
+        let mut probe = None;
+        if let Some(p) = &cfg.probe {
+            let h = handles[p.device].probe();
+            let (phys, bed) = (phys.clone(), opts.bed_z);
+            if let Ok(mut g) = h.lock() {
+                g.height = Some(Arc::new(move || phys.toolhead()[2] - bed));
+            }
+            probe = Some(h);
+        }
         Ok((
             SimPrinter {
+                probe,
                 sims,
                 ptys,
                 delays,
@@ -510,6 +534,12 @@ impl SimPrinter {
         self.phys.motor_steps()
     }
 
+    /// The simulated eddy-current probe (config with a `probe`): fault
+    /// injection, `min_height` (the crash check).
+    pub fn probe(&self) -> Option<Arc<Mutex<kiseki_sim::SimProbe>>> {
+        self.probe.clone()
+    }
+
     /// Every endstop closing so far.
     pub fn truths(&self) -> Vec<TriggerTruth> {
         self.truths.lock().map(|t| t.clone()).unwrap_or_default()
@@ -524,6 +554,38 @@ impl SimPrinter {
             let _ = p.handle.stop();
         }
     }
+}
+
+/// A probe calibration computed from the simulator's own model (`spec`,
+/// default [`kiseki_sim::SimProbeSpec::default`]) for `p`'s settings, as
+/// if the paper test had found the bed exactly. FOR THE SIMULATOR ONLY:
+/// tests and `--sim` inject it; never write it as a machine's calibration.
+pub fn model_calibration(
+    p: &kiseki_config::probe::ProbeConfig,
+    spec: Option<kiseki_sim::SimProbeSpec>,
+) -> Result<kiseki_config::probe::FreqMap, String> {
+    let spec = spec.unwrap_or_default();
+    let c = p.calibrate;
+    let n = (c.height / c.step).round() as usize;
+    let pts: Vec<(f64, f64)> = (0..=n)
+        .map(|i| {
+            let h = i as f64 * c.step;
+            (h, spec.freq(h))
+        })
+        .collect();
+    kiseki_config::probe::FreqMap::fit(&pts, p.settings()).map(|(m, _)| m)
+}
+
+/// `cfg` with [`model_calibration`] in force for its probe (unchanged
+/// without one). For tests and `--sim` only.
+pub fn with_model_calibration(mut cfg: PrinterConfig) -> PrinterConfig {
+    if let Some(p) = cfg.probe.as_mut()
+        && let Ok(m) = model_calibration(p, None)
+    {
+        p.calibration = Some(m);
+        p.calibration_problem = None;
+    }
+    cfg
 }
 
 /// The simulated thermal hardware of device `dev`: every board

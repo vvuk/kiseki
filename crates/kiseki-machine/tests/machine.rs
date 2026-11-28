@@ -17,13 +17,15 @@ fn root() -> PathBuf {
 }
 
 fn config(name: &str) -> PrinterConfig {
-    PrinterConfig::load(
-        root().join("printers").join(name),
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers").join(name),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 fn sim_opts(start: [f64; 3]) -> SimOptions {
@@ -101,6 +103,14 @@ fn home_all(m: &Machine, sim: &SimPrinter) -> [f64; 3] {
     assert_eq!(m.homed(), [true; 3]);
     let mut slack = [0.0; 3];
     for r in &reps {
+        if let Some(pm) = &r.probe {
+            // Probe homing (the Ender's Z): Z is set from a stationary
+            // reading through the calibration (here the simulator's own
+            // model): within 10 µm of the physical height.
+            slack[r.axis.index()] = 0.010;
+            println!("home {} with the probe: {pm}", r.axis);
+            continue;
+        }
         let slow = &r.approaches[1];
         let tick = 1.0 / 10_000.0; // one 0.5-scale motion tick (100 µs)
         slack[r.axis.index()] =
@@ -118,7 +128,9 @@ fn home_all(m: &Machine, sim: &SimPrinter) -> [f64; 3] {
     // Every endstop closed in the simulation where the config says.
     let truths = sim.truths();
     for a in Axis::ALL {
-        assert!(truths.iter().filter(|t| t.axis == a).count() >= 2, "{a}");
+        if m.config().axis(a).endstop.is_some() {
+            assert!(truths.iter().filter(|t| t.axis == a).count() >= 2, "{a}");
+        }
     }
     slack
 }
@@ -147,8 +159,9 @@ fn cartesian_end_to_end() {
         r => panic!("{r:?}"),
     }
     let slack = home_all(&m, &sim);
-    // After homing each axis retracted from its endstop.
-    near(&m, [5.0, 5.0, 2.0]);
+    // After homing X and Y retracted from their endstops, then went to
+    // the Z `xy-position`; Z ended at home-trigger-height 2 + retract 2.
+    near(&m, [117.5, 117.5, 4.0]);
     square_and_diagonal(
         &m,
         &sim,

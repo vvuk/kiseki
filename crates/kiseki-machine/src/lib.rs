@@ -25,6 +25,7 @@ pub mod kinematics;
 pub mod lookahead;
 mod machine;
 pub mod planner;
+pub mod probe;
 pub mod thermal;
 pub use thermal::{FanStatus, HeaterStatus, HoldStats};
 mod queue;
@@ -39,6 +40,7 @@ pub use machine::{
     MotorPosition, MoveReport, OpenOptions, Position, State, Status, TempWait, can_ids, open_links,
     open_links_report, open_links_with,
 };
+pub use probe::{ProbeCalibrationReport, ProbeMeasurement, ProbeStatus};
 pub use queue::{
     ActionContext, AllowExtrusion, ExtrusionGuard, MAX_PLANNED_AHEAD, MotionStats, PENDING_AHEAD,
     PeriodicTask, PrintAction, QueueHealth, QueueOptions,

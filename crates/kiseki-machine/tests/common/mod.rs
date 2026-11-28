@@ -28,7 +28,9 @@ pub fn opts() -> LoadOptions {
 }
 
 pub fn config(name: &str) -> PrinterConfig {
-    PrinterConfig::load(root().join("printers").join(name), &opts()).unwrap()
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(root().join("printers").join(name), &opts()).unwrap(),
+    )
 }
 
 /// A config from text, written next to the example printers' boards.
@@ -39,7 +41,7 @@ pub fn config_text(test: &str, text: &str) -> PrinterConfig {
     std::fs::write(&f, text).unwrap();
     let mut o = opts();
     o.board_dirs.push(root().join("printers/boards"));
-    PrinterConfig::load(&f, &o).unwrap()
+    kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&f, &o).unwrap())
 }
 
 pub fn sim_opts(start: [f64; 3]) -> SimOptions {
@@ -67,4 +69,21 @@ pub fn spm(cfg: &PrinterConfig, axis: Axis) -> f64 {
         .find(|s| s.role.moves(axis))
         .unwrap()
         .steps_per_mm()
+}
+
+/// The Ender 3 example with its Z homing on the Z-STOP switch instead of
+/// the eddy probe (two approaches, no `xy-position`), for the tests of
+/// switch homing.
+pub fn ender_z_switch() -> String {
+    let t = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    assert!(t.contains("endstop probe=\"eddy\"") && t.contains("xy-position 117.5 117.5"));
+    t.replace(
+        "endstop probe=\"eddy\"",
+        "endstop \"main:Z-STOP\" trigger=\"high\"",
+    )
+    .replace("xy-position 117.5 117.5", "second-speed 1")
+    .replace(
+        "home-trigger-height 2",
+        "home-trigger-height 2\n    calibration-xy 117.5 117.5",
+    )
 }

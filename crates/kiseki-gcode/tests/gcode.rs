@@ -17,13 +17,15 @@ fn root() -> PathBuf {
 
 #[test]
 fn square_program_on_the_simulator() {
-    let cfg = PrinterConfig::load(
-        root().join("printers/ender3-skr-mini.kdl"),
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
-    )
-    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
+    );
     let (sim, links) = SimPrinter::spawn(
         &cfg,
         &SimOptions {
@@ -120,13 +122,15 @@ fn generated_program(n: usize) -> String {
 /// thousands of moves streamed continuously (the zig-zag stops at its
 /// sharp corners); the wall-clock time is only what the CPU needs.
 fn long_program(n: usize) {
-    let cfg = PrinterConfig::load(
-        root().join("printers/ender3-skr-mini.kdl"),
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
-    )
-    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
+    );
     let prog = generated_program(n);
     let so = SimOptions {
         start: Some([30.0, 30.0, 4.0]),
@@ -167,13 +171,15 @@ fn long_generated_program_in_virtual_time() {
 
 #[test]
 fn heating_program_on_the_simulator() {
-    let cfg = PrinterConfig::load(
-        root().join("printers/ender3-skr-mini.kdl"),
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
-    )
-    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
+    );
     let (sim, links) = SimPrinter::spawn(
         &cfg,
         &SimOptions {
@@ -234,13 +240,15 @@ fn heating_program_on_the_simulator() {
 /// policy stopping at M73.
 #[test]
 fn small_slicer_style_print_with_extrusion() {
-    let cfg = PrinterConfig::load(
-        root().join("printers/ender3-skr-mini.kdl"),
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
-    )
-    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
+    );
     let (sim, links) = SimPrinter::spawn(
         &cfg,
         &SimOptions {
@@ -298,13 +306,15 @@ fn small_slicer_style_print_with_extrusion() {
 /// factor of each extruding move; G90 does not cancel M83.
 #[test]
 fn e_modes_flow_and_resets() {
-    let cfg = PrinterConfig::load(
-        root().join("printers/ender3-skr-mini.kdl"),
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
-    )
-    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
+    );
     let (sim, links) = SimPrinter::spawn(
         &cfg,
         &SimOptions {
@@ -346,13 +356,15 @@ fn e_modes_flow_and_resets() {
 /// (its progress and display lines are harmless).
 #[test]
 fn generated_test_print_runs_with_the_default_policy() {
-    let cfg = PrinterConfig::load(
-        root().join("printers/ender3-skr-mini.kdl"),
-        &LoadOptions {
-            board_dirs: vec![root().join("boards")],
-        },
-    )
-    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
+    );
     // The first 3000 lines (about a third of a layer and more).
     let prog: String = std::fs::read_to_string(root().join("printers/test-print.gcode"))
         .unwrap()
