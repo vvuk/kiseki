@@ -818,16 +818,11 @@ impl Interpreter {
             Command::BedMeshCalibrate => {
                 m.wait_idle()?;
                 let mut out = Vec::new();
-                let r = m.bed_mesh_calibrate(&mut |ev| out.push(format_mesh_event(ev)));
-                match r {
-                    Ok(mesh) => {
-                        out.push(mesh.dump().trim_end().to_string());
-                        out.push("bed-mesh: applied".into());
-                        return Ok(Some(out.join("\n")));
-                    }
-                    // The error names the failing point.
-                    Err(e) => return Err(e.into()),
-                }
+                // An error names the failing point.
+                let mesh = m.bed_mesh_calibrate(&mut |ev| out.push(format_mesh_event(ev)))?;
+                out.push(mesh.dump().trim_end().to_string());
+                out.push("bed-mesh: applied".into());
+                return Ok(Some(out.join("\n")));
             }
             Command::BedMeshClear => {
                 m.wait_idle()?;

@@ -1876,3 +1876,55 @@ fn z_tilt_diagnostics() {
     let e = errors("zt-one-motor", &[("printer.kdl", &t)]);
     assert!(has(&e, "at least three Z motors"));
 }
+
+#[test]
+fn bed_mesh_loads_and_diagnostics() {
+    let c =
+        PrinterConfig::load(root().join("printers/trident-octopus-ebb36.kdl"), &opts()).unwrap();
+    let m = c.bed_mesh.as_ref().unwrap();
+    assert_eq!(
+        (m.count, m.min, m.max),
+        ((5, 5), (30.0, 30.0), (270.0, 270.0))
+    );
+    assert_eq!((c.probing.lift, c.probing.samples), (10.0, 2));
+    assert_eq!(c.probe_xy_offset(), (0.0, 25.0));
+    assert!(c.summary().contains("bed-mesh: 5 x 5"));
+    let e = trident_errors("bm-reach", |t| t.replace("max 270 270 ", "max 270 330 "));
+    assert!(
+        has(&e, "not reachable by the probe") && has(&e, "it can measure X0..300 Y25..325"),
+        "{e:?}"
+    );
+    let e = trident_errors("bm-reach-low", |t| t.replace("min 30 30 ", "min 30 10 "));
+    assert!(has(&e, "not reachable by the probe"));
+    let e = trident_errors("bm-order", |t| t.replace("min 30 30 ", "min 280 30 "));
+    assert!(has(&e, "must be below max"));
+    let e = trident_errors("bm-count", |t| t.replace("count 5 5", "count 1 5"));
+    assert!(has(&e, "`count` 1 is outside 2..=20"));
+    let e = trident_errors("bm-fade", |t| t.replace("fade-end 10 ", "fade-end 1.5 "));
+    assert!(has(&e, "less than twice max-range"));
+    let e = trident_errors("bm-fade2", |t| t.replace("fade-end 10 ", "fade-end 0.5 "));
+    assert!(has(&e, "must be above fade-start"));
+    let e = trident_errors("bm-lift", |t| {
+        t.replace("max-range 1 ", "max-range 9.5 ")
+            .replace("fade-end 10 ", "fade-end 30 ")
+    });
+    assert!(has(&e, "less than max-range 9.5 plus 1 mm"), "{e:?}");
+    let e = trident_errors("bm-min", |t| t.replace("    min 30 30 ", "    // "));
+    assert!(has(&e, "min"));
+    let e = trident_errors("bm-child", |t| t.replace("count 5 5", "cuont 5 5"));
+    assert!(has(&e, "cuont"));
+    let e = trident_errors("probing-child", |t| {
+        t.replace("sample-retract 2", "sample-retrakt 2")
+    });
+    assert!(has(&e, "sample-retrakt"));
+    // The eddy probe on the Ender: the reading height must stay inside the
+    // calibration.
+    let ender = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let c = load("bm-ender", &[("printer.kdl", &ender)]).unwrap();
+    assert_eq!(c.bed_mesh.as_ref().unwrap().count, (5, 5));
+    let e = errors(
+        "bm-ender-lift",
+        &[("printer.kdl", &ender.replace("lift 2.5 ", "lift 4.5 "))],
+    );
+    assert!(has(&e, "must stay within 0.5..5 mm"), "{e:?}");
+}

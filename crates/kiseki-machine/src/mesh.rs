@@ -239,7 +239,7 @@ impl BedMesh {
     pub fn split(&self, a: [f64; 4], b: [f64; 4]) -> Vec<f64> {
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        if !(len > MIN_PIECE) || !len.is_finite() {
+        if len.is_nan() || len <= MIN_PIECE || !len.is_finite() {
             return vec![1.0];
         }
         let mut ts: Vec<f64> = vec![0.0, 1.0];
