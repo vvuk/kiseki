@@ -1,11 +1,11 @@
 ---
 # blt-1x5e
 title: CAN firmware on a spare board
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-28T01:28:37Z
+updated_at: 2026-11-28T01:38:06Z
 parent: blt-njl3
 ---
 
