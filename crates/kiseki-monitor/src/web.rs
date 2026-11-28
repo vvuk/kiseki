@@ -2,18 +2,28 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `--web`: a WebSocket feed and a static-file server on one port, for the
-//! web UI (part 2). `GET /ws` upgrades to a WebSocket that gets the hello,
-//! the history (snapshots oldest first, then the events) and then every
-//! live record, one JSON text message per record (the tap's lines,
-//! unchanged). Anything else is a file from the static directory
-//! (`index.html` for `/`), or the built-in placeholder page.
+//! `--web`: a WebSocket feed, a history range request and a static-file
+//! server on one port, for the web UI (part 2).
 //!
-//! A client that does not keep up loses live records (a bounded queue per
-//! client, dropped when full); a client whose writes block for
-//! [`WRITE_TIMEOUT`] is disconnected.
+//! * `GET /ws[?full_s=60&every_s=1&cap=3600]` upgrades to a WebSocket (one
+//!   JSON record per text message, the tap's lines unchanged). A new client
+//!   gets, in order: the `hello`; a bounded backlog (the last `full_s`
+//!   seconds of snapshots at full rate, then one per `every_s` seconds
+//!   before that, at most `cap` snapshots, oldest first), then
+//!   every event kept (500 at most); `{"type":"backlog_end"}`; then every live record.
+//! * `GET /history?from=T&to=T[&step=S]` returns the snapshots and events
+//!   with `from <= t_s <= to` (the tap's `t_s`) as NDJSON, one snapshot
+//!   per `step` seconds (default: chosen so that at most 3600 come back).
+//! * Anything else is a file from the static directory (`index.html` for
+//!   `/`), or the built-in placeholder page.
+//!
+//! The history lock is held only to copy `Arc` pointers. A client that does
+//! not keep up loses live records (a bounded queue per client, dropped
+//! when full); a client whose writes block for [`WRITE_TIMEOUT`] is
+//! disconnected.
 
 use crate::history::History;
+use kiseki_telemetry::Record;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
@@ -24,6 +34,16 @@ use tungstenite::Message;
 
 /// Default listen address.
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8765";
+/// Default full-rate part of a new client's backlog, s.
+pub const BACKLOG_FULL_S: f64 = 60.0;
+/// Default spacing of the older part of the backlog, s.
+pub const BACKLOG_EVERY_S: f64 = 1.0;
+/// Default cap on backlog snapshots (about 9 MB of JSON).
+pub const BACKLOG_CAP: usize = 3600;
+/// Largest `cap` a client may ask for.
+pub const BACKLOG_CAP_MAX: usize = 20_000;
+/// Snapshots `/history` returns without an explicit `step`.
+pub const RANGE_AUTO_MAX: usize = 3600;
 /// Live records queued per client before they are dropped.
 pub const CLIENT_QUEUE: usize = 256;
 /// A blocked client write longer than this disconnects the client.
@@ -40,10 +60,14 @@ pub struct Hub {
 
 impl Hub {
     /// Send one line to every client (dropped for a full one).
-    pub fn broadcast(&self, line: &str) {
-        let l: Arc<str> = line.into();
+    pub fn broadcast(&self, line: &Arc<str>) {
         if let Ok(mut c) = self.clients.lock() {
-            c.retain(|tx| !matches!(tx.try_send(l.clone()), Err(TrySendError::Disconnected(_))));
+            c.retain(|tx| {
+                !matches!(
+                    tx.try_send(line.clone()),
+                    Err(TrySendError::Disconnected(_))
+                )
+            });
         }
     }
 
@@ -99,14 +123,56 @@ fn handle(
     let head = String::from_utf8_lossy(&buf[..n]);
     let mut parts = head.split_whitespace();
     let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
-    let path = path.split('?').next().unwrap_or("/");
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let q = Query(query);
     if path == "/ws" {
-        return websocket(s, history, hub);
+        let cap = q
+            .num("cap")
+            .map_or(BACKLOG_CAP, |c| (c.max(0.0) as usize).min(BACKLOG_CAP_MAX));
+        return websocket(
+            s,
+            history,
+            hub,
+            q.num("full_s").unwrap_or(BACKLOG_FULL_S),
+            q.num("every_s").unwrap_or(BACKLOG_EVERY_S),
+            cap,
+        );
+    }
+    if path == "/history" {
+        return range(s, method, &q, history);
     }
     static_file(s, method, path, dir)
 }
 
-fn websocket(s: TcpStream, history: &Mutex<History>, hub: &Hub) -> std::io::Result<()> {
+/// The query string of a request.
+struct Query<'a>(&'a str);
+
+impl Query<'_> {
+    fn raw(&self, k: &str) -> Option<&str> {
+        self.0
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .find(|(n, _)| *n == k)
+            .map(|(_, v)| v)
+    }
+
+    /// A finite number, `None` when absent or not a number.
+    fn num(&self, k: &str) -> Option<f64> {
+        self.raw(k)?.parse().ok().filter(|v: &f64| v.is_finite())
+    }
+}
+
+/// How many backlog messages go out between flushes.
+const FLUSH_EVERY: usize = 64;
+
+fn websocket(
+    s: TcpStream,
+    history: &Mutex<History>,
+    hub: &Hub,
+    full_s: f64,
+    every_s: f64,
+    cap: usize,
+) -> std::io::Result<()> {
     let mut ws = tungstenite::accept(s.try_clone()?).map_err(std::io::Error::other)?;
     // Register before copying the history: a record arriving in between
     // is then sent twice at worst (clients key snapshots by `seq`), never
@@ -115,13 +181,28 @@ fn websocket(s: TcpStream, history: &Mutex<History>, hub: &Hub) -> std::io::Resu
     if let Ok(mut c) = hub.clients.lock() {
         c.push(tx);
     }
-    let backlog: Vec<String> = history
+    // Pointers only under the lock; nothing is serialised or sent.
+    let b = history
         .lock()
-        .map(|h| h.records().iter().map(|r| r.to_line()).collect())
+        .map(|h| h.backlog(full_s.max(0.0), every_s.max(0.0), cap))
         .unwrap_or_default();
-    for l in backlog {
-        ws.send(Message::text(l)).map_err(std::io::Error::other)?;
+    let end: Arc<str> = Record::BacklogEnd.to_line().into();
+    let mut n = 0usize;
+    for l in b
+        .hello
+        .iter()
+        .chain(&b.snaps)
+        .chain(&b.events)
+        .chain([&end])
+    {
+        ws.write(Message::text(l.as_ref()))
+            .map_err(std::io::Error::other)?;
+        n += 1;
+        if n.is_multiple_of(FLUSH_EVERY) {
+            ws.flush().map_err(std::io::Error::other)?;
+        }
     }
+    ws.flush().map_err(std::io::Error::other)?;
     s.set_read_timeout(Some(Duration::from_millis(20)))?;
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -150,6 +231,77 @@ fn websocket(s: TcpStream, history: &Mutex<History>, hub: &Hub) -> std::io::Resu
             Err(e) => return Err(std::io::Error::other(e)),
         }
     }
+}
+
+/// `GET /history?from=&to=[&step=]`: NDJSON of a time range.
+fn range(
+    mut s: TcpStream,
+    method: &str,
+    q: &Query,
+    history: &Mutex<History>,
+) -> std::io::Result<()> {
+    let mut sink = [0u8; 4096];
+    let _ = s.read(&mut sink);
+    if method != "GET" && method != "HEAD" {
+        return reply(
+            &mut s,
+            method,
+            "405 Method Not Allowed",
+            "text/plain",
+            b"GET only\n",
+        );
+    }
+    for k in ["from", "to", "step"] {
+        if q.raw(k).is_some() && q.num(k).is_none() {
+            let msg = format!("bad {k}: a number (seconds of the tap's t_s)\n");
+            return reply(
+                &mut s,
+                method,
+                "400 Bad Request",
+                "text/plain",
+                msg.as_bytes(),
+            );
+        }
+    }
+    let (from, to) = (
+        q.num("from").unwrap_or(0.0),
+        q.num("to").unwrap_or(f64::MAX),
+    );
+    let step = q.num("step").unwrap_or(0.0);
+    let max = if step > 0.0 {
+        BACKLOG_CAP_MAX
+    } else {
+        RANGE_AUTO_MAX
+    };
+    // Pointers only under the lock.
+    let lines = history
+        .lock()
+        .map(|h| h.range(from, to, step, max))
+        .unwrap_or_default();
+    let mut body = Vec::with_capacity(lines.iter().map(|l| l.len() + 1).sum());
+    for l in &lines {
+        body.extend_from_slice(l.as_bytes());
+        body.push(b'\n');
+    }
+    reply(&mut s, method, "200 OK", "application/x-ndjson", &body)
+}
+
+fn reply(
+    s: &mut TcpStream,
+    method: &str,
+    code: &str,
+    ctype: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    s.write_all(head.as_bytes())?;
+    if method != "HEAD" {
+        s.write_all(body)?;
+    }
+    s.flush()
 }
 
 fn content_type(p: &Path) -> &'static str {
@@ -185,20 +337,10 @@ fn static_file(
     // Consume the request (headers only: GET has no body here).
     let mut sink = [0u8; 4096];
     let _ = s.read(&mut sink);
-    let reply = |s: &mut TcpStream, code: &str, ctype: &str, body: &[u8]| {
-        let head = format!(
-            "HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        s.write_all(head.as_bytes())?;
-        if method != "HEAD" {
-            s.write_all(body)?;
-        }
-        s.flush()
-    };
     if method != "GET" && method != "HEAD" {
         return reply(
             &mut s,
+            method,
             "405 Method Not Allowed",
             "text/plain",
             b"GET only\n",
@@ -208,17 +350,30 @@ fn static_file(
         return if path == "/" || path == "/index.html" {
             reply(
                 &mut s,
+                method,
                 "200 OK",
                 "text/html; charset=utf-8",
                 PLACEHOLDER.as_bytes(),
             )
         } else {
-            reply(&mut s, "404 Not Found", "text/plain", b"not found\n")
+            reply(
+                &mut s,
+                method,
+                "404 Not Found",
+                "text/plain",
+                b"not found\n",
+            )
         };
     };
     match resolve(dir, path).and_then(|p| std::fs::read(&p).ok().map(|b| (p, b))) {
-        Some((p, b)) => reply(&mut s, "200 OK", content_type(&p), &b),
-        None => reply(&mut s, "404 Not Found", "text/plain", b"not found\n"),
+        Some((p, b)) => reply(&mut s, method, "200 OK", content_type(&p), &b),
+        None => reply(
+            &mut s,
+            method,
+            "404 Not Found",
+            "text/plain",
+            b"not found\n",
+        ),
     }
 }
 

@@ -234,6 +234,10 @@ struct Port {
     tx: Mutex<TxFn>,
     prio: Monitor<VecDeque<Prio>>,
     stats: Mutex<LinkWriteStats>,
+    /// Receive counters: atomics, so the reader thread never takes a lock
+    /// before the stop relay sees a datagram.
+    rx_messages: AtomicU64,
+    rx_bytes: AtomicU64,
     inbox: Arc<Inbox>,
     /// Why the link is unusable (link error, or a link thread died).
     failed: Mutex<Option<String>>,
@@ -734,6 +738,8 @@ impl Hub {
             tx: Mutex::new(txf),
             prio: Monitor::new(&clock, VecDeque::new()),
             stats: Mutex::default(),
+            rx_messages: AtomicU64::new(0),
+            rx_bytes: AtomicU64::new(0),
             inbox: inbox.clone(),
             failed: Mutex::new(None),
         });
@@ -762,12 +768,14 @@ impl Hub {
                         // samples use this instant, not the client's.
                         let at = clock.now();
                         let m = buf.get(..n).unwrap_or_default();
-                        {
-                            let mut s = lock(&watch_port.stats);
-                            s.rx_messages += 1;
-                            s.rx_bytes += m.len() as u64;
-                        }
-                        if shared.inspect(idx, m, at) {
+                        let relayed = shared.inspect(idx, m, at);
+                        // Counted after the stop relay has seen it (atomics:
+                        // nothing in front of the relay).
+                        watch_port.rx_messages.fetch_add(1, Ordering::Relaxed);
+                        watch_port
+                            .rx_bytes
+                            .fetch_add(m.len() as u64, Ordering::Relaxed);
+                        if relayed {
                             // The client may be gone; the relay keeps going.
                             inbox.push(m.to_vec(), at);
                         }
@@ -841,7 +849,12 @@ impl Hub {
 
     /// Write-side counters of link `idx`.
     pub fn link_stats(&self, idx: usize) -> Option<LinkWriteStats> {
-        self.shared.port(idx).map(|p| *lock(&p.stats))
+        self.shared.port(idx).map(|p| {
+            let mut s = *lock(&p.stats);
+            s.rx_messages = p.rx_messages.load(Ordering::Relaxed);
+            s.rx_bytes = p.rx_bytes.load(Ordering::Relaxed);
+            s
+        })
     }
 
     /// Install a route (replacing one for the same source and group id).

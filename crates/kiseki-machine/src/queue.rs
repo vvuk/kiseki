@@ -343,6 +343,10 @@ pub struct MotionStats {
     pub min_buffered: Vec<f64>,
     /// Per device: time spent below `min_queue_time`, s.
     pub below_guarantee: Vec<f64>,
+    /// Per device: the least queued motion measured since the telemetry tap
+    /// last took (and reset) it, s; infinity when none. Written on every
+    /// feed measurement, read and reset only by the tap.
+    pub min_buffered_interval: Vec<f64>,
     /// Per device: queued motion at the last measurement, s (while a run
     /// streams; see [`Engine::health`]).
     pub buffered: Vec<f64>,
@@ -1383,6 +1387,9 @@ impl Inner {
             st.min_buffered.push(f64::INFINITY);
             st.below_guarantee.push(0.0);
         }
+        while st.min_buffered_interval.len() < self.devs.len() {
+            st.min_buffered_interval.push(f64::INFINITY);
+        }
         st.buffered.resize(self.devs.len(), 0.0);
         for rd in &r.devs {
             let c = &self.devs[rd.dev].clock;
@@ -1397,6 +1404,7 @@ impl Inner {
                 .map(|s| grid.t(s.log.tail_ticks) - npt)
                 .fold(f64::INFINITY, f64::min);
             st.min_buffered[rd.dev] = st.min_buffered[rd.dev].min(left);
+            st.min_buffered_interval[rd.dev] = st.min_buffered_interval[rd.dev].min(left);
             st.buffered[rd.dev] = left;
             if left < g {
                 st.below_guarantee[rd.dev] += dt;

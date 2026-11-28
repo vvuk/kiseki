@@ -6,6 +6,7 @@
 //! (replayed at its own pace times a speed). Both deliver [`Msg`]s on one
 //! channel, so the views see the same thing either way.
 
+use crate::history::MAX_LINE;
 use kiseki_telemetry::Record;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -20,8 +21,9 @@ use std::time::Duration;
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Msg {
-    /// A record (and its line as received).
-    Record(Record, String),
+    /// A record (and its line as received, shared with the history and the
+    /// web clients).
+    Record(Record, Arc<str>),
     /// Connection state for the status line.
     Status(String),
     /// A replay ended.
@@ -115,6 +117,10 @@ pub fn read_recording(path: &Path) -> std::io::Result<Vec<Record>> {
         .collect())
 }
 
+/// Longest wait for a TCP connection (an unreachable host would otherwise
+/// block for the operating system's timeout, and quitting waits for it).
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+
 fn connect(t: &Target) -> std::io::Result<Box<dyn Read + Send>> {
     Ok(match t {
         Target::Unix(p) => {
@@ -123,7 +129,19 @@ fn connect(t: &Target) -> std::io::Result<Box<dyn Read + Send>> {
             Box::new(s)
         }
         Target::Tcp(a) => {
-            let s = std::net::TcpStream::connect(a)?;
+            use std::net::ToSocketAddrs;
+            let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no address");
+            let mut found = None;
+            for addr in a.to_socket_addrs()? {
+                match std::net::TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+                    Ok(s) => {
+                        found = Some(s);
+                        break;
+                    }
+                    Err(e) => last = e,
+                }
+            }
+            let s = found.ok_or(last)?;
             s.set_read_timeout(Some(Duration::from_millis(500)))?;
             Box::new(s)
         }
@@ -165,6 +183,11 @@ pub fn spawn_live(
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
+                    // A line this long is not the tap's: hang up.
+                    if line.len() > MAX_LINE {
+                        let _ = tx.send(Msg::Status("line too long from the tap".into()));
+                        break;
+                    }
                     match r.read_line(&mut line) {
                         Ok(0) => break,
                         Ok(_) if line.ends_with('\n') => {
@@ -173,7 +196,7 @@ pub fn spawn_live(
                                 if let Some(w) = &rec {
                                     w.line(l);
                                 }
-                                if tx.send(Msg::Record(rec_, l.to_string())).is_err() {
+                                if tx.send(Msg::Record(rec_, l.into())).is_err() {
                                     return;
                                 }
                             }
@@ -201,11 +224,13 @@ pub fn spawn_live(
 pub const MAX_GAP_S: f64 = 2.0;
 
 /// Replay a recording on a thread: records at their recorded spacing
-/// (snapshot and event `t_s`; gaps over [`MAX_GAP_S`] skipped) divided by
-/// `speed` (0: as fast as possible), then [`Msg::End`].
+/// (snapshot and event `t_s`; with `skip_gaps`, gaps over [`MAX_GAP_S`] are
+/// skipped and reported in the status) divided by `speed` (0: as fast as
+/// possible), then [`Msg::End`].
 pub fn spawn_replay(
     path: PathBuf,
     speed: f64,
+    skip_gaps: bool,
     tx: Sender<Msg>,
     rec: Option<Recorder>,
     stop: Arc<AtomicBool>,
@@ -222,6 +247,9 @@ pub fn spawn_replay(
             let mut t0: Option<f64> = None;
             let mut last_t: Option<f64> = None;
             for l in r.lines().map_while(Result::ok) {
+                if l.len() > MAX_LINE {
+                    continue;
+                }
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
@@ -231,6 +259,7 @@ pub fn spawn_replay(
                 let t = match &record {
                     Record::Snap(s) => Some(s.t_s),
                     Record::Event(e) => Some(e.t_s),
+                    Record::BacklogEnd => None,
                     Record::Hello(_) => {
                         t0 = None;
                         last_t = None;
@@ -243,9 +272,14 @@ pub fn spawn_replay(
                     // A gap in the recording (nothing connected, a trimmed
                     // stretch) longer than MAX_GAP_S is skipped.
                     if let Some(l) = last_t
+                        && skip_gaps
                         && t - l > MAX_GAP_S
                     {
                         *base += t - l - 0.05;
+                        let _ = tx.send(Msg::Status(format!(
+                            "replay: skipped a {:.1} s gap at t={l:.1} s (--no-skip plays it)",
+                            t - l
+                        )));
                     }
                     last_t = Some(t);
                     let due = Duration::from_secs_f64(((t - *base) / speed).max(0.0));
@@ -257,7 +291,7 @@ pub fn spawn_replay(
                 if let Some(w) = &rec {
                     w.line(&l);
                 }
-                if tx.send(Msg::Record(record, l)).is_err() {
+                if tx.send(Msg::Record(record, l.into())).is_err() {
                     return;
                 }
             }

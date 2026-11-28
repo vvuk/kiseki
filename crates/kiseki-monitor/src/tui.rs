@@ -197,6 +197,19 @@ fn fmt_s(s: f64) -> String {
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
+/// `s` cut to `w` characters (an ellipsis marks the cut).
+fn fit(s: &str, w: usize) -> String {
+    if s.chars().count() <= w {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(w.saturating_sub(1)).collect();
+        if w > 0 {
+            t.push('…');
+        }
+        t
+    }
+}
+
 fn rate(x: Option<f64>) -> String {
     match x {
         None => "-".into(),
@@ -246,16 +259,18 @@ impl View<'_> {
     fn header(&self, f: &mut Frame, a: Rect) {
         let app = self.app;
         let state = self.cur.map_or("-", |s| s.state.as_str());
+        // Pieces in priority order; one that does not fit the width is left
+        // out (an 80-column terminal loses the replay path first).
+        let width = a.width as usize;
+        let name = if self.hello.printer.is_empty() {
+            "kiseki"
+        } else {
+            &self.hello.printer
+        };
+        let mut used = name.chars().count() + 3;
         let mut l1 = vec![
             Span::styled(
-                format!(
-                    " {} ",
-                    if self.hello.printer.is_empty() {
-                        "kiseki"
-                    } else {
-                        &self.hello.printer
-                    }
-                ),
+                format!(" {name} "),
                 Style::new()
                     .fg(Color::Black)
                     .bg(Color::Cyan)
@@ -263,7 +278,7 @@ impl View<'_> {
             ),
             Span::raw(" "),
             Span::styled(
-                state.to_string(),
+                fit(state, width.saturating_sub(used)),
                 if state.starts_with("faulted") {
                     Style::new().fg(Color::Red).add_modifier(Modifier::BOLD)
                 } else {
@@ -271,33 +286,45 @@ impl View<'_> {
                 },
             ),
         ];
-        if self.hello.virtual_time {
-            l1.push(Span::styled(
-                " [sim, virtual time]",
-                Style::new().fg(Color::DarkGray),
-            ));
-        }
-        l1.push(Span::raw(format!(
-            "  t {}  window {:.0}s",
-            fmt_s(self.end),
-            self.span
-        )));
+        used += state.chars().count();
+        let mut add = |l1: &mut Vec<Span<'static>>, text: String, style: Style| {
+            let n = text.chars().count();
+            if used + n <= width {
+                used += n;
+                l1.push(Span::styled(text, style));
+            }
+        };
+        add(
+            &mut l1,
+            format!("  t {}  window {:.0}s", fmt_s(self.end), self.span),
+            Style::new(),
+        );
         if app.paused_at.is_some() {
-            l1.push(Span::styled(
-                "  PAUSED",
+            add(
+                &mut l1,
+                "  PAUSED".into(),
                 Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-            ));
+            );
         }
         if app.hist.dropped > 0 {
-            l1.push(Span::styled(
+            add(
+                &mut l1,
                 format!("  {} dropped", app.hist.dropped),
                 Style::new().fg(Color::Yellow),
-            ));
+            );
         }
-        l1.push(Span::styled(
+        if self.hello.virtual_time {
+            add(
+                &mut l1,
+                " [sim, virtual time]".into(),
+                Style::new().fg(Color::DarkGray),
+            );
+        }
+        add(
+            &mut l1,
             format!("  {}", app.status),
             Style::new().fg(Color::DarkGray),
-        ));
+        );
         let job = self.cur.and_then(|s| s.job.as_ref());
         let jl = match job {
             Some(j) => {
@@ -340,7 +367,7 @@ impl View<'_> {
             .split(a)
         };
         f.render_widget(Paragraph::new(Line::from(l1)), rows[0]);
-        f.render_widget(Paragraph::new(jl), rows[1]);
+        f.render_widget(Paragraph::new(fit(&jl, a.width as usize)), rows[1]);
         let p = job.and_then(|j| j.progress).unwrap_or(0.0);
         f.render_widget(
             Gauge::default()
@@ -355,7 +382,15 @@ impl View<'_> {
     fn queue_chart(&self, f: &mut Frame, a: Rect) {
         let g = self.hello.min_queue_time_s;
         let series: Vec<Vec<(f64, f64)>> = (0..self.hello.devices.len())
-            .map(|i| self.series(|s| s.devices.get(i).and_then(|d| d.queued_s)))
+            .map(|i| {
+                // The least queued motion of each interval (every feed
+                // counts, not only the sampled instant).
+                self.series(|s| {
+                    s.devices
+                        .get(i)
+                        .and_then(|d| d.queued_min_interval_s.or(d.queued_s))
+                })
+            })
             .collect();
         let ymax = series
             .iter()
@@ -391,20 +426,26 @@ impl View<'_> {
                     .iter()
                     .zip(&self.hello.devices)
                     .map(|(d, h)| {
-                        format!(
-                            "{} {} (least {})",
-                            h.name,
-                            d.queued_s
-                                .map_or("-".into(), |q| format!("{:.0}ms", q * 1e3)),
-                            d.min_queued_s
-                                .map_or("-".into(), |q| format!("{:.0}ms", q * 1e3))
-                        )
+                        let ms =
+                            |q: Option<f64>| q.map_or("-".into(), |q| format!("{:.0}", q * 1e3));
+                        format!("{} {}/{}", h.name, ms(d.queued_s), ms(d.min_queued_s))
                     })
                     .collect()
             })
             .unwrap_or_default();
         let c = Chart::new(ds)
-            .block(Block::bordered().title(format!(" queued motion, s: {} ", least.join("  "))))
+            .block(Block::bordered().title(fit(
+                &format!(
+                    " queued ms{}: {} ",
+                    if a.width >= 100 {
+                        " (now/least ever)"
+                    } else {
+                        ""
+                    },
+                    least.join("  ")
+                ),
+                (a.width as usize).saturating_sub(2),
+            )))
             .x_axis(
                 Axis::default()
                     .bounds([-self.span, 0.0])
@@ -510,7 +551,7 @@ impl View<'_> {
                 .style(Style::new().fg(Color::Cyan))
                 .data(&sp),
             Dataset::default()
-                .name("planned ahead (x100 s)")
+                .name("ahead (s x100)")
                 .marker(Marker::Braille)
                 .graph_type(GraphType::Line)
                 .style(Style::new().fg(Color::DarkGray))
@@ -532,7 +573,7 @@ impl View<'_> {
         });
         f.render_widget(
             Chart::new(ds)
-                .block(Block::bordered().title(title))
+                .block(Block::bordered().title(fit(&title, (a.width as usize).saturating_sub(2))))
                 .x_axis(
                     Axis::default()
                         .bounds([-self.span, 0.0])
@@ -670,7 +711,7 @@ impl View<'_> {
                     .map_or("-".into(), |m| format!("{:.0}%", m * 100.0))
             )
         });
-        let block = Block::bordered().title(title);
+        let block = Block::bordered().title(fit(&title, (a.width as usize).saturating_sub(2)));
         let inner = block.inner(a);
         f.render_widget(block, a);
         let skip = data.len().saturating_sub(inner.width as usize);
@@ -715,13 +756,22 @@ impl View<'_> {
                     } else {
                         Style::new()
                     }),
-                    Cell::from(rate(l.and_then(|l| l.tx_bytes_per_s))),
-                    Cell::from(rate(l.and_then(|l| l.rx_bytes_per_s))),
-                    Cell::from(rate(l.and_then(|l| {
-                        l.tx_msgs_per_s.map(|t| t + l.rx_msgs_per_s.unwrap_or(0.0))
+                    // Rates over the last second (one 50 ms interval is
+                    // mostly 0 or a burst).
+                    Cell::from(rate(
+                        self.avg_rate(1.0, |s| s.devices.get(i).map(|d| d.link.tx_bytes)),
+                    )),
+                    Cell::from(rate(
+                        self.avg_rate(1.0, |s| s.devices.get(i).map(|d| d.link.rx_bytes)),
+                    )),
+                    Cell::from(rate(self.avg_rate(1.0, |s| {
+                        s.devices.get(i).map(|d| d.link.tx_msgs + d.link.rx_msgs)
                     }))),
                     Cell::from(c.map_or("-".into(), |c| format!("{:+.1}", c.ppm))),
-                    Cell::from(c.map_or("-".into(), |c| format!("{:.0}", c.uncertainty_us))),
+                    Cell::from(
+                        c.and_then(|c| c.uncertainty_us)
+                            .map_or("-".into(), |u| format!("{u:.0}")),
+                    ),
                     Cell::from(
                         c.and_then(|c| c.rtt_us)
                             .map_or("-".into(), |r| format!("{r:.0}")),
@@ -758,7 +808,14 @@ impl View<'_> {
                 ],
             )
             .header(header)
-            .block(Block::bordered().title(" links and clocks (relay: stops/keepalives) ")),
+            .block(Block::bordered().title(fit(
+                &format!(
+                    " links, 1 s mean (relay stops/keepalives; tap lock hold {:.0} us, max {:.0}) ",
+                    self.cur.map_or(0.0, |s| s.tap.hold_us),
+                    self.cur.map_or(0.0, |s| s.tap.hold_max_us),
+                ),
+                (a.width as usize).saturating_sub(2),
+            ))),
             a,
         );
     }
@@ -811,7 +868,7 @@ impl View<'_> {
         });
         f.render_widget(
             Chart::new(ds)
-                .block(Block::bordered().title(title))
+                .block(Block::bordered().title(fit(&title, (a.width as usize).saturating_sub(2))))
                 .x_axis(
                     Axis::default()
                         .bounds([-self.span, 0.0])
@@ -844,11 +901,12 @@ impl View<'_> {
                 )));
             }
             for (fs, name) in s.fans.iter().zip(&self.hello.fans) {
-                spans.push(Span::raw(format!(
-                    "{name} {:.0}%{}  ",
-                    fs.duty * 100.0,
-                    if fs.forced { "!" } else { "" }
-                )));
+                // `duty` is what the host commands; a forced fan runs at full.
+                spans.push(Span::raw(if fs.forced {
+                    format!("{name} on (forced)  ")
+                } else {
+                    format!("{name} {:.0}%  ", fs.duty * 100.0)
+                }));
             }
         }
         f.render_widget(

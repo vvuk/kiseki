@@ -12,14 +12,17 @@
 //!            [--unknown harmless|error|warn|ignore=M104,...] [--stop-at-corners] [--merge-tolerance U]
 //!            gcode FILE|-                                  bring up, enable, run a G-code file
 //!            print FILE                                    run FILE as a print job
-//!            [--telemetry [PATH|ADDR:PORT]] [--pace N]
+//!            [--telemetry[=PATH|ADDR:PORT]] [--pace N]
 //! ```
 //!
 //! `--telemetry` starts the telemetry tap (`docs/monitor.md`) for
-//! `kiseki-monitor`: a Unix socket at PATH (default
-//! `$XDG_RUNTIME_DIR/kiseki-telemetry.sock`) or a TCP listener at
-//! ADDR:PORT (use `127.0.0.1:PORT` unless the monitor runs on another
-//! machine). `--pace N` holds a virtual-time simulation to N times real
+//! `kiseki-monitor`. Bare, it listens on the default Unix socket
+//! (`$XDG_RUNTIME_DIR/kiseki-telemetry.sock`) and never takes the next
+//! argument as its value; `--telemetry=PATH` is a Unix socket at PATH,
+//! `--telemetry=ADDR:PORT` a TCP listener (use `127.0.0.1:PORT` unless the
+//! monitor runs on another machine; there is no authentication). An
+//! existing file at PATH is never deleted unless it is a Unix socket
+//! nothing listens on. `--pace N` holds a virtual-time simulation to N times real
 //! time (1: watchable live; default: as fast as the CPU allows).
 //!
 //! `print` runs the file as a job (`kiseki_gcode::job`): a live progress
@@ -80,6 +83,7 @@ const SIM_LINK_DELAY: std::time::Duration = std::time::Duration::from_micros(100
 /// Default largest extra random delay per datagram of `--sim` in virtual time.
 const SIM_LINK_JITTER: std::time::Duration = std::time::Duration::from_micros(50);
 
+#[derive(Debug)]
 struct Opts {
     config: String,
     boards: Vec<std::path::PathBuf>,
@@ -122,13 +126,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     while let Some(a) = it.next() {
         use kiseki_machine::telemetry::Listen;
         if a == "--telemetry" {
-            // The value is optional: the next argument unless it is an
-            // option or a command.
-            let v = it.next_if(|n| {
-                !n.starts_with("--")
-                    && !matches!(n.as_str(), "config" | "machine" | "gcode" | "print")
-            });
-            o.telemetry = Some(v.map_or_else(Listen::default_unix, |v| Listen::parse(v)));
+            // Bare: the default socket. A value only as `--telemetry=V`,
+            // so the flag never swallows the next argument (a file name).
+            o.telemetry = Some(Listen::default_unix());
             continue;
         }
         if let Some(v) = a.strip_prefix("--telemetry=") {
@@ -191,6 +191,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     }
     if o.config.is_empty() {
         return Err("--config FILE".into());
+    }
+    if o.rest.first().map(String::as_str) == Some("print") && o.rest.len() < 2 {
+        return Err("print needs FILE (the G-code file to print)".into());
     }
     Ok(o)
 }
@@ -384,6 +387,29 @@ pub fn main(args: &[String]) -> Res {
     // The cold-extrusion guard is the library's: the extruder's heater
     // (simulated too) must be hot; only a config without an extruder
     // heater on the simulator, or `allow-cold-extrusion #true`, bypasses.
+    // Bound before bring-up: a bad or taken address fails before any device
+    // is touched. Sockets are removed on every exit path.
+    let bound = match &o.telemetry {
+        Some(l) => {
+            if l.is_exposed() {
+                eprintln!(
+                    "warning: telemetry on {l} is reachable from the network and has no authentication"
+                );
+            }
+            let b = kiseki_machine::telemetry::Tap::bind(kiseki_machine::telemetry::TapOptions {
+                listen: vec![l.clone()],
+                source: format!("kiseki-cli {}", env!("CARGO_PKG_VERSION")),
+                interval: kiseki_machine::telemetry::INTERVAL,
+            })
+            .map_err(|e| format!("--telemetry {l}: {e}"))?;
+            if let Ok(mut g) = TAP_SOCKETS.lock() {
+                *g = b.socket_paths().to_vec();
+            }
+            eprintln!("telemetry: listening on {l}");
+            Some(b)
+        }
+        None => None,
+    };
     let m = std::sync::Arc::new(Machine::start(cfg, links, mopts)?);
     if mopts.hub.rt_priority.is_some() {
         let refused: Vec<String> = m
@@ -418,20 +444,8 @@ pub fn main(args: &[String]) -> Res {
         exit(130);
     }
     eprintln!("machine {}", m.state());
-    let tap = match &o.telemetry {
-        Some(l) => {
-            let t = kiseki_machine::telemetry::Tap::start(
-                &m,
-                kiseki_machine::telemetry::TapOptions {
-                    listen: vec![l.clone()],
-                    source: format!("kiseki-cli {}", env!("CARGO_PKG_VERSION")),
-                    interval: kiseki_machine::telemetry::INTERVAL,
-                },
-            )
-            .map_err(|e| format!("--telemetry {l}: {e}"))?;
-            eprintln!("telemetry: listening on {l}");
-            Some(t)
-        }
+    let tap = match bound {
+        Some(b) => Some(b.start(&m).map_err(|e| format!("--telemetry: {e}"))?),
         None => None,
     };
     let mut exit_code = 0;
@@ -539,10 +553,19 @@ fn restore_tty() {
     }
 }
 
-/// `std::process::exit` after restoring the terminal (exit runs no
-/// destructors).
+/// Unix socket files the telemetry tap made, removed on every exit path
+/// that skips destructors (signals).
+static TAP_SOCKETS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// `std::process::exit` after restoring the terminal and removing the
+/// tap's socket files (exit runs no destructors).
 fn exit(code: i32) -> ! {
     restore_tty();
+    if let Ok(mut g) = TAP_SOCKETS.lock() {
+        for p in g.drain(..) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
     std::process::exit(code)
 }
 
@@ -597,7 +620,7 @@ fn run_print(
 ) -> Result<i32, Box<dyn std::error::Error>> {
     use kiseki_gcode::job::{Job, JobOptions, JobState};
     use std::io::{IsTerminal, Read};
-    let file = file.ok_or("print FILE")?;
+    let file = file.ok_or("print needs FILE")?;
     ensure_enabled(m)?;
     let tty = std::io::stdout().is_terminal();
     let keys = tty && std::io::stdin().is_terminal();
@@ -1163,6 +1186,35 @@ fn homed(h: [bool; 3]) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    fn parse(a: &[&str]) -> Result<super::Opts, String> {
+        let v: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+        super::parse(&v)
+    }
+
+    #[test]
+    fn bare_telemetry_never_takes_the_next_argument() {
+        use kiseki_machine::telemetry::Listen;
+        let o = parse(&["--config", "c.kdl", "print", "--telemetry", "job.gcode"]).unwrap();
+        assert_eq!(o.telemetry, Some(Listen::default_unix()));
+        assert_eq!(o.rest, ["print", "job.gcode"]);
+        let o = parse(&["--config", "c.kdl", "--telemetry", "print", "job.gcode"]).unwrap();
+        assert_eq!(o.telemetry, Some(Listen::default_unix()));
+        assert_eq!(o.rest, ["print", "job.gcode"]);
+        let o = parse(&["--config", "c", "--telemetry=/run/x.sock", "print", "f"]).unwrap();
+        assert_eq!(o.telemetry, Some(Listen::Unix("/run/x.sock".into())));
+        let o = parse(&["--config", "c", "--telemetry=127.0.0.1:7654", "print", "f"]).unwrap();
+        assert!(matches!(o.telemetry, Some(Listen::Tcp(_))));
+        let o = parse(&["--config", "c", "print", "f"]).unwrap();
+        assert_eq!(o.telemetry, None);
+    }
+
+    #[test]
+    fn print_without_a_file_is_an_error() {
+        let e = parse(&["--config", "c", "--telemetry", "print"]).unwrap_err();
+        assert!(e.contains("print needs FILE"), "{e}");
+        assert!(parse(&["--config", "c", "print"]).is_err());
+    }
+
     /// The CoreXY example on `--sim` (virtual time): the toolhead is found
     /// on the simulated CAN bus by its device id, then the machine homes.
     #[test]

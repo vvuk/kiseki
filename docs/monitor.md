@@ -17,7 +17,7 @@ The tap is a **diagnostic stream, not the host's public API**
 |---|---|---|
 | stream format | `crates/kiseki-telemetry` | record types (serde), `FORMAT`, default socket path |
 | tap | `crates/kiseki-machine/src/telemetry.rs` | sampler thread, `Machine::telemetry_snapshot`, `Machine::telemetry_hello` |
-| CLI | `kiseki-cli ... print FILE --telemetry [PATH\|ADDR:PORT] [--pace N]` | starts the tap for a print |
+| CLI | `kiseki-cli ... print FILE [--telemetry[=PATH\|ADDR:PORT]] [--pace N]` | starts the tap for a print |
 | monitor | `crates/kiseki-monitor` (`kiseki-monitor` binary) | reader, history, TUI, record/replay, WebSocket and static files |
 
 ## Running
@@ -35,18 +35,36 @@ kiseki-monitor --replay run.jsonl.gz --speed 4
 kiseki-monitor --web 127.0.0.1:8765 --plain
 # Monitor on another machine: TCP on the host (bind to a LAN address on
 # purpose only; the stream is unauthenticated):
-kiseki-cli ... --telemetry 127.0.0.1:7654     # then ssh -L 7654:127.0.0.1:7654
+kiseki-cli ... print FILE --telemetry=127.0.0.1:7654   # then ssh -L 7654:127.0.0.1:7654
 kiseki-monitor 127.0.0.1:7654
 ```
 
-`--telemetry` without a value listens on
-`$XDG_RUNTIME_DIR/kiseki-telemetry.sock` (else the temporary directory),
-which is also the monitor's default. A stale socket file is replaced; a
-live one (another tap) is an error. `ADDR:PORT` (an IP socket address)
-selects TCP. The monitor reconnects every second while the host is away; a
-new hello clears its history.
+Bare `--telemetry` listens on `$XDG_RUNTIME_DIR/kiseki-telemetry.sock`
+(else the temporary directory), which is also the monitor's default, and
+**never consumes the next argument**. A value is given only as
+`--telemetry=PATH` (a Unix socket) or `--telemetry=ADDR:PORT` (an IP
+socket address: TCP). `print` without a FILE is an error before anything
+starts. The address is bound before the machine is brought up, so a bad
+or taken address fails first.
 
-`--pace N` holds a virtual-time simulation to N times real time (a daemon
+The tap never deletes a file that is not a Unix socket: an existing path
+is replaced only when it is a socket **and** a connect to it is refused
+(a stale one); a regular file, a directory, or a live socket (another tap)
+is an error and is left untouched, and a path longer than the kernel's
+`sun_path` (107 bytes) is refused up front. Sockets are removed at exit and on
+signal exits. A listener on a non-loopback address prints a warning (no
+authentication; the same for `kiseki-monitor --web`, which also serves the
+files of `--static`, symlinks followed). At most 8 clients are served at
+once; a ninth is closed at once.
+
+The monitor reconnects every second while the host is away (a TCP connect
+gives up after 1 s). When the new hello equals the current one (the same
+tap, a blip), the history is **kept**, the missing snapshots count as
+`dropped` and the repeated events are ignored; a different hello, or a
+snapshot whose `seq` or time went backwards (a restarted tap), starts a new
+stream.
+
+`--pace N` (N >= 0.01) holds a virtual-time simulation to N times real time (a daemon
 participant sleeps in real time while it holds the run token, so the
 interleaving is that of an unpaced run with the same daemon). Without it a
 simulation runs as fast as the CPU allows and the monitor sees snapshots
@@ -64,7 +82,9 @@ outstanding / queue depth, red = low, the worst moment per column) for the
 selected device; toolhead speed and planned-ahead over time; segments/s per
 device (1 s mean) against the link limit with sparklines, merge share, step
 rates and directions per motor; links and clocks table (bytes and messages
-per second, clock ppm, uncertainty, round trip, drops, relay counts);
+per second over 1 s, clock ppm, uncertainty, round trip, drops, relay counts,
+the tap's own lock hold in the title); the queue chart plots the least queued
+motion of each interval; a forced fan shows `on (forced)`;
 heater temperatures and targets over time; events. Keys: `space`/`p` pause
 the display (data keeps arriving), `+`/`-` window 10 s .. 30 min, `tab`/`d`
 next device, `q`/`esc`/Ctrl-C quit. Below 120x40 a compact layout (queue
@@ -72,14 +92,44 @@ chart, heat strip, speed sparkline, thermal line, events) fits 80x24.
 
 ### Web (`--web [ADDR]`, default `127.0.0.1:8765`)
 
-One port: `GET /ws` is a WebSocket; on connect it sends the hello, the
-history (snapshots oldest first, then the events) and then every live
-record, one JSON text message per record (the tap's lines unchanged; a
-record arriving during the history copy may come twice: key snapshots by
-`seq`). A slow client loses live records (256 queued per client) and is
-disconnected after a 2 s blocked write. Every other path is a file from
-`--static DIR` (`index.html` for a directory), else a built-in placeholder
-page that says the web UI is not built yet.
+One port, three kinds of request. Every path other than the first two is a
+file from `--static DIR` (`index.html` for a directory), else a built-in
+placeholder page that says the web UI is not built yet.
+
+**`GET /ws[?full_s=60&every_s=1&cap=3600]`** is a WebSocket, one JSON text
+message per record (the tap's lines unchanged, plus one record only the
+monitor writes). A new client gets, in this order:
+
+1. the `hello` (absent only before the monitor has seen one);
+2. a bounded backlog of snapshots, oldest first: every snapshot of the
+   last `full_s` seconds (default 60) at full rate, one per `every_s`
+   seconds (default 1) before that, at most `cap` (default 3600, largest
+   20000; the oldest are left out first, so about 9 MB at most);
+3. every event kept (500 at most), oldest first;
+4. **`{"type":"backlog_end"}`**: everything before it is history, everything
+   after is live;
+5. live records as they arrive.
+
+A snapshot may arrive in both the backlog and the live part (a record
+arriving during the copy): key snapshots by `seq`. A new `hello` in the live
+part is a new stream (a different printer or a restarted host): clear. The
+monitor sends a `hello` only when the stream is new: a reconnect to the same
+tap sends nothing, and a restarted tap that sent no hello gets the stored one
+re-sent before its first snapshot. A slow client loses live records (256
+queued per client) and is disconnected after a 2 s blocked write.
+
+**`GET /history?from=T&to=T[&step=S]`** answers with NDJSON
+(`application/x-ndjson`), the same lines: every snapshot with
+`from <= t_s <= to` (the tap's `t_s`, seconds), thinned to one per `step`
+seconds, and the events of the range, ordered by `t_s`. Without `step` it is
+chosen so that at most 3600 snapshots come back; with it at most 20000. The
+UI's zoom-out and scroll-back use it (the monitor keeps 5 minutes at full
+rate and 2 hours at 1 s). A bad number is `400`.
+
+Memory: the history holds each snapshot once, shared with the TUI, as the
+parsed struct and the received line (about 5 KB each, 13200 snapshots at
+the defaults: about 65 MB after 2 hours); the history lock is held only to
+copy pointers, so a new client cannot stall the monitor.
 
 ### Record and replay
 
@@ -88,7 +138,8 @@ arrives; gzip when FILE ends in `.gz` (the trailer is written on a clean
 exit: `q`, Ctrl-C, SIGTERM, end of replay). `--replay FILE` (gzip
 detected) plays a recording through the same path as live data, at the
 recorded spacing divided by `--speed` (0: as fast as possible); gaps over
-2 s are skipped. Sample: `crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz`
+2 s are skipped, said in the status line (`--no-skip` plays them). Lines
+over 1 MiB are refused. Sample: `crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz`
 (about 75 s of a simulated Trident print: the end of heat-up, layer 1 and
 part of layer 2 of `printers/test-print.gcode`; recorded with the monitor
 from an unpaced `--sim print`, snapshots before t = 150 s removed, the
@@ -97,7 +148,8 @@ events kept).
 ## Stream format (`FORMAT` 1)
 
 Newline-delimited JSON, one object per line, each with `"type"`: `hello`,
-`snap` or `event`. Readers ignore unknown fields and default missing ones,
+`snap`, `event` (and `backlog_end`, written only by the monitor's web
+feed). Readers ignore unknown fields and default missing ones,
 so fields are added without a format change; `FORMAT` changes when a field
 changes meaning or is removed. Units are in the names: `_s` seconds, `_us`
 microseconds, `_mm` millimetres, `_c` °C, `_per_s` per second; duties and
@@ -105,7 +157,12 @@ shares 0..1. Unknown or non-finite numbers are `null`. Times `t_s` are
 host monotonic seconds since the tap started (virtual seconds in a
 simulation: hello `virtual_time`). Rates are over the interval since the
 previous snapshot *of this tap* (the first snapshot after a client
-connects has none).
+connects has none): **one 50 ms interval is bursty** (credit comes back in
+quarters of the queue; a link shows 0 B/s, then a burst), so average
+client-side over about 1 s, as the TUI does. Counters named "since machine
+bring-up" are the machine's lifetime counters (homing included), not
+counted from when a client connected, and are never reset; the one reset
+field is `queued_min_interval_s`.
 
 ### `hello` (first record of every connection)
 
@@ -122,7 +179,7 @@ connects has none).
 | `devices[]` | `name`, `board`, `link` (`usb`, `can`, `uart`, `sim`), `queue_depth` (segments per motor), `motion_hz`, `seg_rate_queue_per_s` (per moving motor, from the guarantee), `seg_rate_link_per_s` (device link), `motors[]` (`name`, `index`, `usteps_per_mm`) |
 | `heaters[]`, `fans[]` | names, snapshot order |
 
-After the hello a new client gets the last 64 events.
+After the hello a new client gets the last 64 events (see `event`).
 
 ### `snap`
 
@@ -140,20 +197,22 @@ After the hello a new client gets the last 64 events.
 | `motion.toolhead_mm` | X, Y, Z now (`null` per unhomed axis), from the streams and clock models |
 | `motion.extruder_mm` | extruder position (machine frame) |
 | `motion.speed_mm_s` | XYZ speed over the interval |
-| `motion.moves`, `runs`, `planned_s` | since connect |
+| `motion.moves`, `runs`, `planned_s` | since machine bring-up |
 | `motion.segments`, `segments_per_s` | sent, all devices |
-| `motion.merged_share` | pieces absorbed by merging / (absorbed + segments generated), moves since connect |
+| `motion.merged_share` | pieces absorbed by merging / (absorbed + segments generated), moves since machine bring-up |
 | `motion.last_fault` | last fault or abort while a run streamed |
 | `devices[].queued_s` | least queued motion over the device's motors at the last measurement (`null`: no run streams) |
-| `devices[].min_queued_s` | least since connect (compare with `min_queue_time_s`) |
-| `devices[].below_guarantee_s` | time below the guarantee since connect |
+| `devices[].min_queued_s` | least since machine bring-up (compare with `min_queue_time_s`) |
+| `devices[].queued_min_interval_s` | least queued motion over **every** feed measurement since the previous snapshot (reset by the tap; `null`: none in the interval): sampling `queued_s` at 20 Hz misses dips between samples, this does not |
+| `devices[].below_guarantee_s` | time below the guarantee since machine bring-up |
 | `devices[].segments`, `segments_per_s` | sent |
 | `devices[].link` | host side of the link: `tx_msgs`, `tx_bytes`, `rx_msgs`, `rx_bytes` (datagrams, before link framing) and their `_per_s`; `prio_written`, `prio_failed`, `alive_dropped`, `stop_dropped`, `prio_max_wait_s` (stop/keepalive writer), `inbox_dropped` (received datagrams the client did not read), `failed` |
-| `devices[].clock` | `ppm` (rate error), `uncertainty_us`, `samples`, `rtt_us` (newest clock exchange), `min_rtt_us` (window) |
+| `devices[].clock` | `ppm` (rate error), `uncertainty_us` (`null` until the model has two samples), `samples`, `rtt_us` (newest clock exchange), `min_rtt_us` (window) |
 | `devices[].motors[]` | `outstanding` (sent, not reported completed; `null`: no run), `credit` (depth - outstanding), `waiting` (generated, not sent), `usteps` (position now), `steps_per_s` (signed: direction) |
 | `relay` | `stops` forwarded, `alive_forwarded` keepalives |
 | `heaters[]` | `temp_c`, `target_c`, `duty` (applied) |
-| `fans[]` | `duty`, `forced` (heater link) |
+| `fans[]` | `duty` (what the host commands; not what the device drives), `forced` (the heater link forces the fan to 100 % whatever `duty` says) |
+| `tap` | the tap itself: `hold_us` (real time the machine lock was held for this snapshot's copy), `hold_max_us` (largest since the tap started), `clients` |
 
 ### `event`
 
@@ -161,23 +220,36 @@ After the hello a new client gets the last 64 events.
 `queue`, `device N`), `message`. Derived by the tap from consecutive
 snapshots: machine state changes, job state changes, a new `last_fault`
 (fault when the machine is faulted, else warn), a device first falling
-below the guarantee, a link failing. Events happen only while a client is
-connected (the tap does nothing otherwise); the first snapshot after a
-connect emits the current machine and job state.
+below the guarantee, a link failing. They are derived whether or not a
+client is connected, so a late client sees what happened before it
+connected: the tap keeps a ring of the last 64 events and sends it after
+the hello (before the first snapshot). With no client the tap looks at the
+machine every 500 ms (state, last fault, guarantee counters, link
+failures), so a fault is dated to within 500 ms, a transient shorter than
+that can be missed, and anything sticky (a fault, a failed link) cannot.
+The first look emits the current machine and job state.
 
 ## Cost and isolation
 
-* **No client: no work** beyond a non-blocking `accept` every 50 ms on a
-  daemon thread (a daemon participant in a virtual world).
+* **No tap, no cost**: without `--telemetry` nothing is constructed; the
+  only additions on the machine's paths are counter arithmetic (hub rx
+  counters are atomics bumped *after* the stop relay has seen the
+  datagram, so nothing sits in front of the relay).
+* **Tap, no client**: a non-blocking `accept` every 50 ms on a daemon thread
+  (a daemon participant in a virtual world) and, every 500 ms, one short
+  machine-lock hold for a few fields (the event ring).
 * **With clients**: every 50 ms the sampler takes the queue lock (one
   length read) and the machine lock once for a copy: counters, the
   per-motor stream fill, the motors' live positions (the same evaluation
   `Machine::position` does), clock model numbers (`ClockModel::min_rtt`
   scans the 64-sample window), heater and fan fields, hub counters. That
   lock is the one the motion thread holds while it plans and feeds; the
-  motion thread can wait for it for at most that copy (not measured yet;
-  hardware test 141 checks on a Pi 5 that attaching a monitor does not
-  change the least queued time).
+  motion thread can wait for it for at most that copy. The copy is
+  timed (real time, in virtual runs too) and reported in every snapshot as
+  `tap.hold_us` and `tap.hold_max_us`; hardware test 141 reads it on a Pi 5
+  and requires `hold_max_us` under 500. Estimated 5 to 15 us on a desktop
+  and 20 to 60 us on a Pi 5 for the Trident (a dozen small allocations;
+  no I/O, no link lock).
   Rates, events, JSON and socket writes run after the lock is released.
 * **Never back-pressure**: sockets are non-blocking; a snapshot is
   dropped for a client that still has unwritten bytes (events and the
@@ -186,15 +258,20 @@ connect emits the current machine and job state.
 * **Cannot fault the machine**: the tap only reads; its failures (bind,
   socket errors) stay in the tap. `Tap::start` fails before anything runs
   if it cannot bind.
-* **Counters added for it**: hub links count written bytes and received
-  datagrams/bytes (one more increment under the existing per-message
-  stats lock); the segment generator counts merged pieces; the queue
+* **At most 8 clients**; the extra ones are closed at once.
+* **Counters added for it**: hub links count written bytes (under the
+  existing per-message stats lock) and received datagrams/bytes (atomics); the segment generator counts merged pieces; the queue
   totals generated segments and merged pieces as moves commit.
-* **Determinism**: the tap is off unless asked for; virtual-time tests do
-  not start it. With it on, the run stays deterministic (the sampler is an
-  ordinary participant): `crates/kiseki-machine/tests/telemetry.rs` runs
-  the same scenario twice with a client attached and compares the motion
-  statistics and final positions.
+* **Determinism**: the tap is off unless asked for. With it on, the run
+  stays deterministic (the sampler is an ordinary participant) but is not
+  the same interleaving as an untapped run: the sampler takes the machine
+  lock, which costs no virtual time but can reorder events at the same
+  instant. `crates/kiseki-machine/tests/telemetry.rs` runs the same
+  scenario twice tapped (identical plan, queue minima, guarantee times,
+  sync checkpoints), twice with no tap constructed (identical in all of
+  that), and compares tapped with untapped (identical plan, queue minima
+  within 1 ms). `--pace` only stretches real time (it sleeps holding the
+  token, at most 5 s a step); its wakeups reorder events like the tap's.
 
 ## Not covered (yet)
 

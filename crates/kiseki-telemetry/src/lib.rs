@@ -37,6 +37,10 @@ pub enum Record {
     Snap(Snapshot),
     /// A discrete record.
     Event(Event),
+    /// Written by `kiseki-monitor`'s web feed, never by the tap: the last
+    /// record of the history backlog; everything after it is live.
+    #[serde(rename = "backlog_end")]
+    BacklogEnd,
 }
 
 impl Record {
@@ -140,6 +144,21 @@ pub struct Snapshot {
     pub heaters: Vec<HeaterSnap>,
     /// Fans (hello order).
     pub fans: Vec<FanSnap>,
+    /// The tap itself.
+    pub tap: TapSnap,
+}
+
+/// The tap's own cost, for judging what it takes from the machine.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TapSnap {
+    /// Time the machine lock was held for this snapshot's counter copy
+    /// (real time, µs).
+    pub hold_us: f64,
+    /// Longest such hold since the tap started, µs.
+    pub hold_max_us: f64,
+    /// Clients connected to the tap.
+    pub clients: u32,
 }
 
 /// The print job.
@@ -188,17 +207,17 @@ pub struct MotionSnap {
     pub extruder_mm: Option<f64>,
     /// Toolhead XYZ speed over the last interval, mm/s.
     pub speed_mm_s: Option<f64>,
-    /// Moves committed since connect.
+    /// Moves committed since machine bring-up (homing included).
     pub moves: u64,
-    /// Runs since connect.
+    /// Runs since machine bring-up.
     pub runs: u64,
-    /// Planned motion committed since connect, s.
+    /// Planned motion committed since machine bring-up, s.
     pub planned_s: f64,
-    /// Segments sent, all devices, since connect.
+    /// Segments sent, all devices, since machine bring-up.
     pub segments: u64,
     /// Segments sent per second over the last interval, all devices.
     pub segments_per_s: Option<f64>,
-    /// Share of pieces merging absorbed (since connect), 0..1.
+    /// Share of pieces merging absorbed (since machine bring-up), 0..1.
     pub merged_share: Option<f64>,
     /// The last fault or abort while a run streamed.
     pub last_fault: Option<String>,
@@ -211,12 +230,16 @@ pub struct DeviceSnap {
     /// Queued motion (least over its motors) at the last measurement, s
     /// (`null`: no run streams).
     pub queued_s: Option<f64>,
-    /// Least queued motion seen since connect, s (compare with the hello's
-    /// `min_queue_time_s`).
+    /// Least queued motion seen since machine bring-up, s (compare with
+    /// the hello's `min_queue_time_s`). Never reset.
     pub min_queued_s: Option<f64>,
-    /// Time spent below the guarantee since connect, s.
+    /// Least queued motion measured since the previous snapshot (every
+    /// feed counts, not only the sampled instants), s (`null`: no run
+    /// measured in the interval).
+    pub queued_min_interval_s: Option<f64>,
+    /// Time spent below the guarantee since machine bring-up, s.
     pub below_guarantee_s: f64,
-    /// Segments sent since connect.
+    /// Segments sent since machine bring-up.
     pub segments: u64,
     /// Segments sent per second over the last interval.
     pub segments_per_s: Option<f64>,
@@ -270,8 +293,9 @@ pub struct LinkSnap {
 pub struct ClockSnap {
     /// Rate error vs nominal, ppm.
     pub ppm: f64,
-    /// Model uncertainty now, µs.
-    pub uncertainty_us: f64,
+    /// Model uncertainty now, µs (`null` until the model has enough
+    /// samples to have one).
+    pub uncertainty_us: Option<f64>,
     /// Samples in the model.
     pub samples: u64,
     /// Round trip of the newest sample, µs.
@@ -301,9 +325,9 @@ pub struct MotorSnap {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RelaySnap {
-    /// Stops forwarded since connect.
+    /// Stops forwarded since machine bring-up.
     pub stops: u64,
-    /// Keepalives forwarded since connect.
+    /// Keepalives forwarded since machine bring-up.
     pub alive_forwarded: u64,
 }
 
@@ -323,9 +347,11 @@ pub struct HeaterSnap {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FanSnap {
-    /// Commanded duty, 0..1.
+    /// Host-commanded duty, 0..1 (not what the device drives: see
+    /// `forced`).
     pub duty: f64,
-    /// Forced to full by its heater link.
+    /// Forced to full by its heater link (the device drives 100 % whatever
+    /// `duty` says).
     pub forced: bool,
 }
 

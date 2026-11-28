@@ -32,12 +32,13 @@ struct Opts {
     record: Option<PathBuf>,
     replay: Option<PathBuf>,
     speed: f64,
+    skip_gaps: bool,
     web: Option<String>,
     static_dir: Option<PathBuf>,
     plain: bool,
 }
 
-const USAGE: &str = "usage: kiseki-monitor [PATH|HOST:PORT] [--record FILE] [--replay FILE [--speed N]] [--web [ADDR]] [--static DIR] [--plain]";
+const USAGE: &str = "usage: kiseki-monitor [PATH|HOST:PORT] [--record FILE] [--replay FILE [--speed N] [--no-skip]] [--web [ADDR]] [--static DIR] [--plain]";
 
 fn parse() -> Result<Opts, String> {
     let mut o = Opts {
@@ -45,6 +46,7 @@ fn parse() -> Result<Opts, String> {
         record: None,
         replay: None,
         speed: 1.0,
+        skip_gaps: true,
         web: None,
         static_dir: None,
         plain: false,
@@ -65,6 +67,7 @@ fn parse() -> Result<Opts, String> {
             }
             "--static" => o.static_dir = Some(val("--static")?.into()),
             "--plain" => o.plain = true,
+            "--no-skip" => o.skip_gaps = false,
             "--web" => {
                 let v = it.next_if(|n| !n.starts_with("--"));
                 o.web = Some(v.cloned().unwrap_or_else(|| web::DEFAULT_ADDR.into()));
@@ -103,13 +106,28 @@ fn run(o: Opts) -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
     let reader = match &o.replay {
-        Some(p) => source::spawn_replay(p.clone(), o.speed, tx, rec.clone(), stop.clone())
-            .map_err(|e| format!("{}: {e}", p.display()))?,
+        Some(p) => source::spawn_replay(
+            p.clone(),
+            o.speed,
+            o.skip_gaps,
+            tx,
+            rec.clone(),
+            stop.clone(),
+        )
+        .map_err(|e| format!("{}: {e}", p.display()))?,
         None => source::spawn_live(o.target.clone(), tx, rec.clone(), stop.clone())?,
     };
     let shared = Arc::new(Mutex::new(kiseki_monitor::history::History::default()));
     let hub = web::Hub::default();
     if let Some(addr) = &o.web {
+        if addr
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|a| !a.ip().is_loopback())
+        {
+            eprintln!(
+                "warning: --web {addr} is reachable from the network: no authentication; it serves the stream and the files of --static"
+            );
+        }
         let a = web::serve(addr, o.static_dir.clone(), shared.clone(), hub.clone())?;
         eprintln!("web: http://{a}/ (WebSocket feed at ws://{a}/ws)");
     }
@@ -132,11 +150,35 @@ fn run(o: Opts) -> Result<(), Box<dyn std::error::Error>> {
 fn apply(m: Msg, app: &mut App, shared: &Mutex<kiseki_monitor::history::History>, hub: &web::Hub) {
     match m {
         Msg::Record(r, line) => {
-            hub.broadcast(&line);
-            if let Ok(mut h) = shared.lock() {
-                h.push(r.clone());
+            use kiseki_monitor::history::Pushed;
+            // The shared history is for the web clients, the app's for the
+            // UI: both hold pointers to the same parsed snapshots.
+            let is_snap = matches!(r, kiseki_telemetry::Record::Snap(_));
+            let pushed = if let kiseki_telemetry::Record::Snap(s) = r {
+                let s = Arc::new(s);
+                if let Ok(mut h) = shared.lock() {
+                    h.push_snap(s.clone(), line.clone());
+                }
+                app.hist.push_snap(s, line.clone())
+            } else {
+                if let Ok(mut h) = shared.lock() {
+                    h.push(r.clone(), line.clone());
+                }
+                app.hist.push(r, line.clone())
+            };
+            let hello = app.hist.hello_line().cloned();
+            match pushed {
+                Pushed::Repeat => {}
+                Pushed::Added => hub.broadcast(&line),
+                Pushed::Reset => {
+                    // A new stream: clients are told with its hello (for a
+                    // snapshot that restarted the stream, the old hello).
+                    if is_snap && let Some(h) = hello {
+                        hub.broadcast(&h);
+                    }
+                    hub.broadcast(&line);
+                }
             }
-            app.hist.push(r);
         }
         Msg::Status(s) => app.status = s,
         Msg::End => {

@@ -30,12 +30,12 @@ fn app_at(t: f64) -> App {
         let at = match &r {
             Record::Snap(s) => s.t_s,
             Record::Event(e) => e.t_s,
-            Record::Hello(_) => 0.0,
+            Record::Hello(_) | Record::BacklogEnd => 0.0,
         };
         if at > t {
             break;
         }
-        app.hist.push(r);
+        app.hist.push_record(r);
     }
     app.status = "replaying sample".into();
     app
@@ -97,18 +97,18 @@ fn printing_large_and_small() {
     let big = render(&app, 160, 50);
     for want in [
         "trident-octopus-ebb36",
-        "queued motion",
+        "queued ms",
         "queue fill per motor",
         "toolhead",
         "segments",
-        "links and clocks",
+        "links, 1 s mean",
         "events",
     ] {
         assert!(big.contains(want), "160x50 lacks `{want}`:\n{big}");
     }
     check("printing-160x50.txt", &big);
     let small = render(&app, 80, 24);
-    for want in ["queued motion", "speed", "thermal", "events"] {
+    for want in ["queued ms", "speed", "thermal", "events"] {
         assert!(small.contains(want), "80x24 lacks `{want}`:\n{small}");
     }
     check("printing-80x24.txt", &small);

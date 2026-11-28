@@ -16,6 +16,13 @@
 //! * Sockets are non-blocking: a client that does not read gets snapshots
 //!   dropped (never back-pressure); a client whose backlog passes
 //!   [`MAX_BACKLOG`] is disconnected. Socket errors only drop the client.
+//! * With no client the sampler takes the machine lock once per
+//!   [`WATCH_INTERVAL`] for a few-field copy (state, last fault, guarantee
+//!   counters, link failures) so that faults and warnings are kept in a
+//!   small ring of recent events and a late client sees them after the
+//!   hello. Nothing is added to the motion path.
+//! * The `--telemetry` socket path is never deleted unless it is a Unix
+//!   socket nothing listens on ([`claim_socket_path`]).
 //! * Nothing the tap does can fault the machine: it only reads.
 
 use crate::machine::Machine;
@@ -27,6 +34,7 @@ use kiseki_time::{Clock, Joiner};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,8 +48,15 @@ pub use kiseki_telemetry::JobSnap;
 pub const INTERVAL: Duration = Duration::from_millis(50);
 /// Bytes a client may have waiting before it is disconnected.
 pub const MAX_BACKLOG: usize = 1 << 20;
-/// Recent events a new client gets after the hello.
+/// Recent events kept for a late client (sent after the hello).
 const EVENT_HISTORY: usize = 64;
+/// Clients served at once; further connections are closed at once.
+pub const MAX_CLIENTS: usize = 8;
+/// With no client: how often the sampler looks at the machine for events.
+pub const WATCH_INTERVAL: Duration = Duration::from_millis(500);
+/// Longest Unix socket path the kernel takes (`sun_path` is 108 bytes
+/// including the NUL).
+const MAX_SOCKET_PATH: usize = 107;
 
 /// Where the tap listens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +80,12 @@ impl Listen {
     /// temporary directory.
     pub fn default_unix() -> Self {
         Self::Unix(kiseki_telemetry::default_socket())
+    }
+
+    /// A TCP listener that is not on a loopback address (anyone who can
+    /// reach it can read the stream; there is no authentication).
+    pub fn is_exposed(&self) -> bool {
+        matches!(self, Self::Tcp(a) if !a.ip().is_loopback())
     }
 }
 
@@ -105,6 +126,7 @@ impl std::fmt::Debug for Tap {
     }
 }
 
+#[derive(Debug)]
 enum Listener {
     Unix(UnixListener),
     Tcp(TcpListener),
@@ -155,62 +177,144 @@ impl Client {
     }
 }
 
-impl Tap {
-    /// Bind every listen address and start the sampler on the machine's
-    /// clock (a daemon participant in a virtual world).
-    pub fn start(m: &Arc<Machine>, opts: TapOptions) -> std::io::Result<Self> {
-        let mut listeners = Vec::new();
-        let mut unix_paths = Vec::new();
-        for l in &opts.listen {
-            match l {
-                Listen::Unix(p) => {
-                    if p.exists() {
-                        // Replace a stale socket only: a live one answers.
-                        if UnixStream::connect(p).is_ok() {
-                            return Err(std::io::Error::new(
-                                ErrorKind::AddrInUse,
-                                format!("{}: another tap is listening", p.display()),
-                            ));
-                        }
-                        std::fs::remove_file(p)?;
-                    }
-                    let u = UnixListener::bind(p)?;
-                    u.set_nonblocking(true)?;
-                    unix_paths.push(p.clone());
-                    listeners.push(Listener::Unix(u));
-                }
-                Listen::Tcp(a) => {
-                    let t = TcpListener::bind(a)?;
-                    t.set_nonblocking(true)?;
-                    listeners.push(Listener::Tcp(t));
-                }
-            }
+/// Make `p` free for a Unix socket. Never removes anything but a Unix
+/// socket that nothing listens on: a regular file (a typo that names a
+/// G-code file, say), a directory or a live tap is left untouched and
+/// refused with an error.
+pub fn claim_socket_path(p: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    if p.as_os_str().as_bytes().len() > MAX_SOCKET_PATH {
+        return Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "{}: too long for a Unix socket path ({MAX_SOCKET_PATH} bytes at most)",
+                p.display()
+            ),
+        ));
+    }
+    let md = match std::fs::symlink_metadata(p) {
+        Ok(md) => md,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !md.file_type().is_socket() {
+        return Err(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            format!(
+                "{}: exists and is not a socket (left untouched)",
+                p.display()
+            ),
+        ));
+    }
+    match UnixStream::connect(p) {
+        Ok(_) => Err(std::io::Error::new(
+            ErrorKind::AddrInUse,
+            format!("{}: another tap is listening", p.display()),
+        )),
+        // Nothing accepts there: a stale socket, safe to replace.
+        Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound) => {
+            std::fs::remove_file(p)
         }
+        Err(e) => Err(std::io::Error::new(
+            e.kind(),
+            format!(
+                "{}: cannot tell if a tap listens ({e}); left untouched",
+                p.display()
+            ),
+        )),
+    }
+}
+
+/// A tap whose addresses are bound but that does not sample yet (so a bind
+/// error is reported before the machine is brought up). Dropping it
+/// removes the sockets it made.
+#[derive(Debug)]
+pub struct BoundTap {
+    listeners: Vec<Listener>,
+    unix_paths: Vec<PathBuf>,
+    opts: TapOptions,
+}
+
+impl BoundTap {
+    /// The Unix socket files this tap made (for cleanup on a signal exit).
+    pub fn socket_paths(&self) -> &[PathBuf] {
+        &self.unix_paths
+    }
+
+    /// Start sampling `m` on its clock (a daemon participant in a virtual
+    /// world).
+    pub fn start(mut self, m: &Arc<Machine>) -> std::io::Result<Tap> {
         let stop = Arc::new(AtomicBool::new(false));
         let job: Arc<Mutex<Option<JobSource>>> = Arc::default();
-        let hello = m.telemetry_hello(&opts.source, opts.interval);
+        let hello = m.telemetry_hello(&self.opts.source, self.opts.interval);
         let clock = m.clock().clone();
         let mut s = Sampler {
             m: Arc::downgrade(m),
             clock: clock.clone(),
-            listeners,
+            listeners: std::mem::take(&mut self.listeners),
             clients: Vec::new(),
             hello: Record::Hello(hello).to_line(),
             events: VecDeque::new(),
+            ev_prev: None,
             prev: None,
             t0: clock.now(),
             seq: 0,
+            hold_max_us: 0.0,
             job: job.clone(),
             stop: stop.clone(),
-            interval: opts.interval.max(Duration::from_millis(1)),
+            interval: self.opts.interval.max(Duration::from_millis(1)),
         };
+        // On an error the sockets are removed by `self`'s drop.
         let joiner = clock.spawn_daemon("kiseki-telemetry", move || s.run())?;
-        Ok(Self {
+        Ok(Tap {
             stop,
             job,
             joiner: Some(joiner),
-            unix_paths,
+            unix_paths: std::mem::take(&mut self.unix_paths),
         })
+    }
+}
+
+impl Drop for BoundTap {
+    fn drop(&mut self) {
+        for p in self.unix_paths.drain(..) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+impl Tap {
+    /// Bind every listen address (a stale Unix socket is replaced, any
+    /// other existing file is refused; see [`claim_socket_path`]).
+    pub fn bind(opts: TapOptions) -> std::io::Result<BoundTap> {
+        let mut b = BoundTap {
+            listeners: Vec::new(),
+            unix_paths: Vec::new(),
+            opts,
+        };
+        let listen = b.opts.listen.clone();
+        for l in &listen {
+            match l {
+                Listen::Unix(p) => {
+                    claim_socket_path(p)?;
+                    let u = UnixListener::bind(p)?;
+                    b.unix_paths.push(p.clone());
+                    u.set_nonblocking(true)?;
+                    b.listeners.push(Listener::Unix(u));
+                }
+                Listen::Tcp(a) => {
+                    let t = TcpListener::bind(a)?;
+                    t.set_nonblocking(true)?;
+                    b.listeners.push(Listener::Tcp(t));
+                }
+            }
+        }
+        Ok(b)
+    }
+
+    /// [`Tap::bind`] then [`BoundTap::start`].
+    pub fn start(m: &Arc<Machine>, opts: TapOptions) -> std::io::Result<Self> {
+        Self::bind(opts)?.start(m)
     }
 
     /// Install (or clear) the job status source.
@@ -255,10 +359,15 @@ struct Sampler {
     listeners: Vec<Listener>,
     clients: Vec<Client>,
     hello: String,
+    /// Recent events as lines (a late client gets them after the hello).
     events: VecDeque<String>,
+    /// What the last look at the machine showed (events are its changes).
+    ev_prev: Option<EvState>,
+    /// The last full snapshot (rates), only while a client is connected.
     prev: Option<Prev>,
     t0: Instant,
     seq: u64,
+    hold_max_us: f64,
     job: Arc<Mutex<Option<JobSource>>>,
     stop: Arc<AtomicBool>,
     interval: Duration,
@@ -267,14 +376,22 @@ struct Sampler {
 impl Sampler {
     fn run(&mut self) {
         let mut next = self.clock.now();
+        let mut idle_ticks = 0u64;
+        let watch_every = (WATCH_INTERVAL.as_nanos() / self.interval.as_nanos()).max(1) as u64;
         while !self.stop.load(Ordering::SeqCst) {
             self.accept();
             if !self.clients.is_empty() {
                 let Some(m) = self.m.upgrade() else { break };
                 self.sample(&m, false);
+                idle_ticks = 0;
             } else {
-                // Rates and events restart with the next client.
+                // Rates restart with the next client; events do not.
                 self.prev = None;
+                if idle_ticks.is_multiple_of(watch_every) {
+                    let Some(m) = self.m.upgrade() else { break };
+                    self.watch(&m);
+                }
+                idle_ticks += 1;
             }
             for c in &mut self.clients {
                 c.flush();
@@ -298,6 +415,25 @@ impl Sampler {
         }
     }
 
+    /// Events only (no client): a few-field copy under the machine lock.
+    fn watch(&mut self, m: &Machine) {
+        let t_s = self
+            .clock
+            .now()
+            .saturating_duration_since(self.t0)
+            .as_secs_f64();
+        let mut s = m.telemetry_watch();
+        s.job = self.job_status();
+        self.events_from(&s, t_s);
+    }
+
+    fn job_status(&self) -> Option<JobSnap> {
+        self.job
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|f| f()))
+    }
+
     fn accept(&mut self) {
         for l in &self.listeners {
             loop {
@@ -313,6 +449,10 @@ impl Sampler {
                     }),
                 };
                 let Some(conn) = conn else { break };
+                if self.clients.len() >= MAX_CLIENTS {
+                    // Dropped at once: the extra client sees EOF.
+                    continue;
+                }
                 let mut c = Client {
                     conn,
                     out: VecDeque::new(),
@@ -348,28 +488,21 @@ impl Sampler {
     fn sample(&mut self, m: &Machine, last: bool) {
         let now = self.clock.now();
         let (mut s, toolhead) = m.telemetry_snapshot();
-        let job = self
-            .job
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().and_then(|f| f()));
-        s.job = job;
+        s.job = self.job_status();
         self.seq += 1;
         s.seq = self.seq;
         s.t_s = now.saturating_duration_since(self.t0).as_secs_f64();
+        self.hold_max_us = self.hold_max_us.max(s.tap.hold_us);
+        s.tap.hold_max_us = self.hold_max_us;
+        s.tap.clients = self.clients.len() as u32;
         let t_s = s.t_s;
         if let Some(p) = self.prev.take() {
             let dt = now.saturating_duration_since(p.at).as_secs_f64();
             if dt > 0.0 {
                 rates(&mut s, &p, &toolhead, dt);
             }
-            self.diff_events(&p.snap, &s, t_s);
-        } else {
-            self.event(t_s, "info", "machine", format!("state {}", s.state));
-            if let Some(j) = &s.job {
-                self.event(t_s, "info", "job", format!("{}: {}", j.name, j.state));
-            }
         }
+        self.events_from(&s, t_s);
         let line = Record::Snap(s.clone()).to_line();
         for c in &mut self.clients {
             // A client still behind gets this snapshot dropped.
@@ -384,7 +517,23 @@ impl Sampler {
         });
     }
 
-    fn diff_events(&mut self, a: &Snapshot, b: &Snapshot, t: f64) {
+    /// Events for what changed since the last look (the first look gives
+    /// the initial state).
+    fn events_from(&mut self, s: &Snapshot, t: f64) {
+        let b = EvState::of(s);
+        match self.ev_prev.take() {
+            None => {
+                self.event(t, "info", "machine", format!("state {}", b.state));
+                if let Some((n, st)) = &b.job {
+                    self.event(t, "info", "job", format!("{n}: {st}"));
+                }
+            }
+            Some(a) => self.diff_events(&a, &b, t),
+        }
+        self.ev_prev = Some(b);
+    }
+
+    fn diff_events(&mut self, a: &EvState, b: &EvState, t: f64) {
         if a.state != b.state {
             let lvl = if b.state.starts_with("faulted") {
                 "fault"
@@ -393,22 +542,18 @@ impl Sampler {
             };
             self.event(t, lvl, "machine", format!("state {}", b.state));
         }
-        let (ja, jb) = (
-            a.job.as_ref().map(|j| &j.state),
-            b.job.as_ref().map(|j| &j.state),
-        );
-        if ja != jb
-            && let Some(j) = &b.job
+        if a.job.as_ref().map(|j| &j.1) != b.job.as_ref().map(|j| &j.1)
+            && let Some((name, st)) = &b.job
         {
-            let lvl = if j.state.starts_with("failed") {
+            let lvl = if st.starts_with("failed") {
                 "fault"
             } else {
                 "info"
             };
-            self.event(t, lvl, "job", format!("{}: {}", j.name, j.state));
+            self.event(t, lvl, "job", format!("{name}: {st}"));
         }
-        if a.motion.last_fault != b.motion.last_fault
-            && let Some(f) = &b.motion.last_fault
+        if a.last_fault != b.last_fault
+            && let Some(f) = &b.last_fault
         {
             let lvl = if b.state.starts_with("faulted") {
                 "fault"
@@ -417,20 +562,20 @@ impl Sampler {
             };
             self.event(t, lvl, "queue", f.clone());
         }
-        for (i, (da, db)) in a.devices.iter().zip(&b.devices).enumerate() {
-            if db.below_guarantee_s > da.below_guarantee_s && da.below_guarantee_s == 0.0 {
+        for i in 0..a.below.len().min(b.below.len()) {
+            if b.below[i] > a.below[i] && a.below[i] == 0.0 {
                 self.event(
                     t,
                     "warn",
                     &format!("device {i}"),
                     format!(
                         "queued motion below the guarantee ({:.1} ms)",
-                        db.min_queued_s.unwrap_or(0.0) * 1e3
+                        b.min_queued[i].unwrap_or(0.0) * 1e3
                     ),
                 );
             }
-            if da.link.failed.is_none()
-                && let Some(f) = &db.link.failed
+            if a.failed[i].is_none()
+                && let Some(f) = &b.failed[i]
             {
                 self.event(
                     t,
@@ -439,6 +584,29 @@ impl Sampler {
                     format!("link failed: {f}"),
                 );
             }
+        }
+    }
+}
+
+/// The parts of a snapshot events are made from.
+struct EvState {
+    state: String,
+    job: Option<(String, String)>,
+    last_fault: Option<String>,
+    below: Vec<f64>,
+    min_queued: Vec<Option<f64>>,
+    failed: Vec<Option<String>>,
+}
+
+impl EvState {
+    fn of(s: &Snapshot) -> Self {
+        Self {
+            state: s.state.clone(),
+            job: s.job.as_ref().map(|j| (j.name.clone(), j.state.clone())),
+            last_fault: s.motion.last_fault.clone(),
+            below: s.devices.iter().map(|d| d.below_guarantee_s).collect(),
+            min_queued: s.devices.iter().map(|d| d.min_queued_s).collect(),
+            failed: s.devices.iter().map(|d| d.link.failed.clone()).collect(),
         }
     }
 }
@@ -524,13 +692,54 @@ impl Machine {
         }
     }
 
+    /// The few fields events are made from (no client connected): state,
+    /// last fault, guarantee counters, link failures. Everything else is
+    /// default.
+    pub fn telemetry_watch(&self) -> Snapshot {
+        let g = self.inner.lock();
+        let st = &g.engine.stats;
+        Snapshot {
+            state: g.state.to_string(),
+            motion: MotionSnap {
+                last_fault: st.last_fault.clone(),
+                ..MotionSnap::default()
+            },
+            devices: (0..g.devs.len())
+                .map(|i| DeviceSnap {
+                    min_queued_s: st.min_buffered.get(i).copied().and_then(finite),
+                    below_guarantee_s: st.below_guarantee.get(i).copied().unwrap_or(0.0),
+                    link: LinkSnap {
+                        failed: g.hub.link_failed(i),
+                        ..LinkSnap::default()
+                    },
+                    ..DeviceSnap::default()
+                })
+                .collect(),
+            ..Snapshot::default()
+        }
+    }
+
     /// One counter copy for the tap (cumulative counters; rates, `seq`,
     /// `t_s` and `job` are the tap's), and the toolhead position (unhomed
-    /// axes too, for the speed). Holds the machine lock for the copy only.
+    /// axes too, for the speed). Holds the machine lock for the copy only;
+    /// the hold (real time) is reported in `tap.hold_us`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "measures the real time the lock is held, in virtual runs too"
+    )]
     pub fn telemetry_snapshot(&self) -> (Snapshot, [Option<f64>; 3]) {
         let pending = self.queue.lock().pending.len();
-        let g = self.inner.lock();
+        let mut g = self.inner.lock();
+        let held = Instant::now();
         let now = g.clock().now();
+        // The least queued motion since the previous snapshot (reset here).
+        let interval_min: Vec<f64> = g
+            .engine
+            .stats
+            .min_buffered_interval
+            .iter_mut()
+            .map(|x| std::mem::replace(x, f64::INFINITY))
+            .collect();
         let health = g.engine.health(now, pending);
         let st = &g.engine.stats;
         let fill = g.engine.stream_fill(g.motors.len());
@@ -576,6 +785,7 @@ impl Machine {
                     DeviceSnap {
                         queued_s: health.buffered.get(i).copied().flatten().and_then(finite),
                         min_queued_s: st.min_buffered.get(i).copied().and_then(finite),
+                        queued_min_interval_s: interval_min.get(i).copied().and_then(finite),
                         below_guarantee_s: st.below_guarantee.get(i).copied().unwrap_or(0.0),
                         segments: st.per_device.get(i).map_or(0, |x| x.0),
                         segments_per_s: None,
@@ -595,7 +805,10 @@ impl Machine {
                         },
                         clock: ClockSnap {
                             ppm: d.clock.ppm(),
-                            uncertainty_us: d.clock.uncertainty(now).as_secs_f64() * 1e6,
+                            uncertainty_us: (d.clock.len() >= 2)
+                                .then(|| d.clock.uncertainty(now))
+                                .filter(|u| *u != Duration::MAX)
+                                .map(|u| u.as_secs_f64() * 1e6),
                             samples: d.clock.len() as u64,
                             rtt_us: d.clock.last_rtt().map(|r| r.as_secs_f64() * 1e6),
                             min_rtt_us: d.clock.min_rtt().map(|r| r.as_secs_f64() * 1e6),
@@ -644,6 +857,80 @@ impl Machine {
                 .collect(),
             ..Snapshot::default()
         };
+        let mut snap = snap;
+        snap.tap.hold_us = held.elapsed().as_secs_f64() * 1e6;
         (snap, toolhead)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("kiseki-claim-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("temp dir");
+        d
+    }
+
+    #[test]
+    fn a_regular_file_is_never_removed() {
+        let d = dir("file");
+        let f = d.join("victim.gcode");
+        std::fs::write(&f, "G28\n").expect("write");
+        let e = claim_socket_path(&f).expect_err("refused");
+        assert_eq!(e.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&f).expect("still there"), b"G28\n");
+        // Through the public entry point too, and a directory.
+        let r = Tap::bind(TapOptions {
+            listen: vec![Listen::Unix(f.clone())],
+            source: String::new(),
+            interval: INTERVAL,
+        });
+        assert!(r.is_err());
+        assert!(f.exists());
+        assert!(claim_socket_path(&d).is_err());
+        assert!(d.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_live_socket_is_refused_and_a_stale_one_replaced() {
+        let d = dir("sock");
+        let p = d.join("t.sock");
+        let live = UnixListener::bind(&p).expect("bind");
+        let e = claim_socket_path(&p).expect_err("live");
+        assert_eq!(e.kind(), ErrorKind::AddrInUse);
+        assert!(p.exists());
+        // Closing the listener leaves the file behind: stale.
+        drop(live);
+        assert!(p.exists());
+        claim_socket_path(&p).expect("stale replaced");
+        assert!(!p.exists());
+        // Absent is fine; a path too long for sun_path is refused up front.
+        claim_socket_path(&p).expect("absent");
+        let long = d.join("x".repeat(120));
+        assert_eq!(
+            claim_socket_path(&long).expect_err("long").kind(),
+            ErrorKind::InvalidInput
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_bound_tap_removes_its_socket_when_dropped() {
+        let d = dir("bound");
+        let p = d.join("t.sock");
+        let b = Tap::bind(TapOptions {
+            listen: vec![Listen::Unix(p.clone())],
+            source: String::new(),
+            interval: INTERVAL,
+        })
+        .expect("bind");
+        assert!(p.exists());
+        drop(b);
+        assert!(!p.exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
