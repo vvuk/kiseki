@@ -208,6 +208,10 @@ pub fn format_mesh_event(ev: &kiseki_machine::MeshEvent) -> String {
             "bed-mesh: point {n}/{total} X{:.1} Y{:.1}: z={z:+.4} (samples spread {spread:.4})",
             bed.0, bed.1
         ),
+        kiseki_machine::MeshEvent::Reference { bed, z, spread } => format!(
+            "bed-mesh: zero reading at the homing point X{:.1} Y{:.1}: z={z:+.4} (samples spread {spread:.4})",
+            bed.0, bed.1
+        ),
     }
 }
 

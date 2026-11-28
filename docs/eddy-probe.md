@@ -554,7 +554,13 @@ measures each grid point without a descent and without a device trigger:
    below or above the calibrated range, readings that spread more than
    `sample-tolerance`. An uncalibrated probe cannot get here (Z homing
    refuses first); the run checks it anyway.
-4. The point's value is the motor Z minus the mean height: the bed
+4. After the grid, one more averaged reading with the coil over the
+   nozzle's reference bed point (under the nozzle at its homing point,
+   generally not a grid point) gives the mesh's zero directly: the grid
+   is shifted by that value, not by the interpolated one (which carried
+   the bilinear error at the off-grid point, 7.5 µm in the simulator
+   with a 20 mm offset, into every grid value).
+5. The point's value is the motor Z minus the mean height: the bed
    surface's Z in the frame Z homing set from such a reading at the
    homing point.
 

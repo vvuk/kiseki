@@ -137,6 +137,24 @@ impl BedMesh {
         fade: (f64, f64),
         tolerance: f64,
     ) -> Result<Self, String> {
+        Self::with_zero(min, max, count, measured, reference, None, fade, tolerance)
+    }
+
+    /// As [`BedMesh::new`], with the bed's height at `reference` given
+    /// directly (`zero`, a reading taken there) instead of interpolated
+    /// from the grid: when the reference is not a grid point the
+    /// interpolation's error there would shift the whole mesh.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_zero(
+        min: (f64, f64),
+        max: (f64, f64),
+        count: (usize, usize),
+        measured: Vec<f64>,
+        reference: (f64, f64),
+        zero: Option<f64>,
+        fade: (f64, f64),
+        tolerance: f64,
+    ) -> Result<Self, String> {
         if count.0 < 2 || count.1 < 2 || measured.len() != count.0 * count.1 {
             return Err(format!(
                 "bad mesh shape {count:?} with {} values",
@@ -146,7 +164,11 @@ impl BedMesh {
         if measured.iter().any(|v| !v.is_finite()) {
             return Err("a mesh value is not a number".into());
         }
-        let shift = bilinear(min, max, count, &measured, reference.0, reference.1);
+        if zero.is_some_and(|v| !v.is_finite()) {
+            return Err("the reference reading is not a number".into());
+        }
+        let shift =
+            zero.unwrap_or_else(|| bilinear(min, max, count, &measured, reference.0, reference.1));
         let z: Vec<f64> = measured.iter().map(|v| v - shift).collect();
         let n = z.len() as f64;
         let lo = z.iter().copied().fold(f64::INFINITY, f64::min);
@@ -459,6 +481,16 @@ pub enum MeshEvent {
         /// Spread of the point's samples, mm.
         spread: f64,
     },
+    /// The eddy probe's extra reading at the nozzle's homing point (the
+    /// mesh's zero).
+    Reference {
+        /// Bed X/Y under the coil.
+        bed: (f64, f64),
+        /// Bed height there, mm.
+        z: f64,
+        /// Spread of the samples, mm.
+        spread: f64,
+    },
 }
 
 impl Inner {
@@ -666,12 +698,43 @@ impl Inner {
             });
             self.mesh_abort_point()?;
         }
-        let mesh = BedMesh::new(
+        // The eddy probe's reference bed point (under the nozzle at its
+        // homing point) is generally not a grid point: put the coil over
+        // it and read the bed there directly, so the mesh's zero is
+        // physical rather than interpolated.
+        let zero = if eddy {
+            let (nx, ny) = (reference.0 - off.0, reference.1 - off.1);
+            if !(xa.min - 1e-9..=xa.max + 1e-9).contains(&nx)
+                || !(ya.min - 1e-9..=ya.max + 1e-9).contains(&ny)
+            {
+                return Err(Self::mesh_err(format!(
+                    "the zero reading needs the nozzle at X{nx} Y{ny}, outside the X/Y limits; no mesh applied"
+                )));
+            }
+            let (z, spread) = self.mesh_eddy_point(&pr, nx, ny)?;
+            if z.abs() > mc.max_range {
+                let tail = self.mesh_safe_lift(pr.lift);
+                return Err(Self::mesh_err(format!(
+                    "the bed at the homing point X{} Y{} reads {z:+.4} mm from the homing reference, more than max-range {} mm; no mesh applied{tail}",
+                    reference.0, reference.1, mc.max_range
+                )));
+            }
+            progress(&MeshEvent::Reference {
+                bed: reference,
+                z,
+                spread,
+            });
+            Some(z)
+        } else {
+            None
+        };
+        let mesh = BedMesh::with_zero(
             mc.min,
             mc.max,
             n,
             measured,
             reference,
+            zero,
             (mc.fade_start, mc.fade_end),
             mc.tolerance,
         )

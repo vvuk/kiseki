@@ -2577,9 +2577,15 @@ ksk-4jsr.
 - **Equipment:** the Trident with its switch probe on the EBB36, bed at
   printing temperature (heat-soaked 10 min); a 1 mm feeler blade, paper; a
   flat steel block or stack of feeler blades about 2 mm thick, height
-  measured with calipers. The operator stands at the printer with a hand
-  on the e-stop / power switch (or `abort` typed and ready) for every move
-  below Z5 and watches the gap.
+  measured with calipers, smaller than the probe's XY offset (the
+  Trident's probe is 25 mm behind the nozzle: use about 15 mm square or
+  less, so the nozzle is never over the block while the probe is, which
+  would put the nozzle onto it). The operator stands at the printer with a hand
+  on the e-stop / power switch for every move below Z5 and watches the
+  gap. The REPL has no abort command and blocks while a `move` runs:
+  Ctrl-C (once, outside a print job) halts every device with the heaters
+  off and the motors kept enabled; the power switch or e-stop is the
+  fallback.
 - **Do (first use, in order; stop at the first mismatch):**
   1. *Probe offset sign, before any mesh.* `home`. Put the block flat on
      the bed with a pen mark on it at bed point B = X150 Y200. `move X150
@@ -2623,7 +2629,7 @@ ksk-4jsr.
 - **Equipment:** the Ender 3 with the LDC1612 coil, calibrated
   (`probe-calibrate`) at printing temperature; a 1 mm feeler blade, paper;
   a flat steel shim 1 to 2 mm thick (calipered). Operator at the e-stop
-  for every move below Z5, as in 145.
+  for every move below Z5, as in 145 (Ctrl-C halts; the REPL has no abort).
 - **Do (first use, in order; stop at the first mismatch):**
   1. *Coil offset, before any mesh.* `home`; `move X117.5 Y117.5 Z2.5`
      (the nozzle at the homing point, the coil at that plus `offset`;

@@ -122,7 +122,9 @@ fn switch_probe_mesh_matches_the_surface_and_moves_follow_it() {
     println!("{}", mesh.dump());
     assert_eq!(ev.len(), 25);
     // Serpentine: the second row starts at the right.
-    let MeshEvent::Point { bed, .. } = &ev[5];
+    let MeshEvent::Point { bed, .. } = &ev[5] else {
+        panic!("{:?}", ev[5]);
+    };
     assert_eq!(*bed, (270.0, 90.0));
     // Matches the injected surface within the probe noise (uniform
     // +-0.002 per descent, mean of 2) and a Z microstep.
@@ -205,7 +207,9 @@ fn eddy_probe_mesh_matches_the_surface_and_moves_follow_it() {
     let (r, ev) = calibrate(&m);
     let mesh = r.unwrap();
     println!("{}", mesh.dump());
-    assert_eq!(ev.len(), 25);
+    // 25 grid points and the zero reading at the homing point.
+    assert_eq!(ev.len(), 26);
+    assert!(matches!(ev[25], MeshEvent::Reference { .. }));
     let us = 1.0 / spm(&cfg, Axis::Z);
     let err = shape_error(&mesh, &o);
     println!("shape error {err:.5} mm");
@@ -472,6 +476,7 @@ fn split_points_do_not_slow_a_long_move() {
     };
     let with = run(&m);
     let before = m.mesh_readout();
+    m.move_to([None, None, Some(5.0)], 100.0).unwrap();
     m.bed_mesh_clear().unwrap();
     assert!(before.is_some());
     let without = run(&m);
@@ -589,14 +594,16 @@ fn mesh_kinks_hold_the_z_velocity_step_to_the_z_axis() {
 /// The physical nozzle-bed gap at logical Z0.2: with the mesh at each of
 /// `points` (grid points: no interpolation error) and without it at the
 /// nozzle's homing point `reference` must all be the same; and the mesh
-/// on vs off at the reference itself. Returns the worst difference.
+/// on vs off at the reference itself. Returns the worst difference over
+/// `points` and the difference at the reference (where a mesh read directly
+/// there differs by the interpolation error of the grid).
 fn physical_zero(
     m: &Machine,
     sim: &SimPrinter,
     o: &SimOptions,
     reference: (f64, f64),
     points: &[(f64, f64)],
-) -> f64 {
+) -> (f64, f64) {
     let g = |x: f64, y: f64| {
         m.move_to([Some(x), Some(y), Some(0.2)], 100.0).unwrap();
         sim.toolhead()[2] + gap(o, x, y)
@@ -609,11 +616,11 @@ fn physical_zero(
     println!(
         "gap at the homing point: mesh on {on_ref:.5}, off {off_ref:.5}; elsewhere with the mesh {on:?}"
     );
-    let mut worst = (on_ref - off_ref).abs();
+    let mut worst = 0.0f64;
     for v in on {
         worst = worst.max((v - off_ref).abs());
     }
-    worst
+    (worst, (on_ref - off_ref).abs())
 }
 
 #[test]
@@ -627,9 +634,12 @@ fn switch_probe_zero_is_physical() {
         .map(|&(i, j)| mesh.point(i, j))
         .collect();
     let us = 1.0 / spm(&cfg, Axis::Z);
-    let w = physical_zero(&m, &sim, &o, mesh.reference, &pts);
-    println!("switch probe (offset {off:?}): worst gap difference {w:.5} mm");
-    assert!(w <= 3.0 * us, "{w}");
+    let (w, at_ref) = physical_zero(&m, &sim, &o, mesh.reference, &pts);
+    println!(
+        "switch probe (offset {off:?}): worst gap difference {w:.5} mm, at the reference {at_ref:.5}"
+    );
+    // The reference is a grid point here: the zero is interpolation-free.
+    assert!(w <= 3.0 * us && at_ref <= 3.0 * us, "{w} {at_ref}");
     m.shutdown().unwrap();
     sim.stop();
 }
@@ -674,9 +684,17 @@ fn eddy_probe_with_an_offset_zero_is_physical_and_applying_keeps_logical_z() {
         .iter()
         .map(|&(i, j)| mesh.point(i, j))
         .collect();
-    let w = physical_zero(&m, &sim, &o, mesh.reference, &pts);
-    println!("eddy probe (offset 0, 20): worst gap difference {w:.5} mm");
-    assert!(w <= 0.01 + 2.0 * us, "{w}");
+    let (w, at_ref) = physical_zero(&m, &sim, &o, mesh.reference, &pts);
+    println!(
+        "eddy probe (offset 0, 20): worst gap difference {w:.5} mm over grid points, {at_ref:.5} at the off-grid reference"
+    );
+    // At the reference itself the mesh is the bilinear interpolation of
+    // its grid, off by that interpolation's error there (about the shape
+    // error), not by the zero.
+    assert!(at_ref <= 0.01 + 2.0 * us, "{at_ref}");
+    // The zero is one direct reading at the reference: grid points carry no
+    // interpolation shift (they were 7.5 um off with an interpolated zero).
+    assert!(w <= 0.002 + 2.0 * us, "{w}");
     m.shutdown().unwrap();
     sim.stop();
 }
@@ -696,6 +714,40 @@ fn a_mesh_needing_more_than_below_min_is_refused() {
         "{r:?}"
     );
     assert!(m.bed_mesh().is_none());
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn clearing_is_refused_while_moving_and_when_logical_z_would_leave_the_limits() {
+    let (_cfg, _o, m, sim) = trident_up("clear-limits", trident_surface(), 0.0);
+    let mesh = calibrate(&m).0.unwrap();
+    // A low spot: motors below position-min 0 at logical Z0.05.
+    let (x, y) = (30.0, 30.0);
+    assert!(mesh.at(x, y) < -0.1);
+    m.move_to([Some(x), Some(y), Some(0.05)], 100.0).unwrap();
+    let motor_z = m.mesh_readout().unwrap().motor_z;
+    assert!(motor_z < 0.0, "{motor_z}");
+    let r = m.bed_mesh_clear();
+    assert!(
+        matches!(&r, Err(MachineError::Refused(s)) if s.contains("raise Z first")),
+        "{r:?}"
+    );
+    assert!(m.bed_mesh().is_some(), "the mesh stays");
+    // Raised, it clears.
+    m.move_to([None, None, Some(5.0)], 100.0).unwrap();
+    assert!(m.bed_mesh_clear().unwrap());
+    // With motion queued it is refused (the mesh stays).
+    calibrate(&m).0.unwrap();
+    m.queue_move([Some(100.0), Some(100.0), None], None, 50.0)
+        .unwrap();
+    let r = m.bed_mesh_clear();
+    assert!(
+        matches!(&r, Err(MachineError::Refused(s)) if s.contains("queued")),
+        "{r:?}"
+    );
+    m.wait_idle().unwrap();
+    assert!(m.bed_mesh().is_some());
     m.shutdown().unwrap();
     sim.stop();
 }

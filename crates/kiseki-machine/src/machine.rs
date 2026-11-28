@@ -1830,6 +1830,18 @@ impl Machine {
         self.refuse_if_moving("clear the bed mesh")?;
         let mut g = lock(&self.inner);
         self.refuse_if_moving("clear the bed mesh")?;
+        // The motors stay where they are, so the logical Z becomes the
+        // motor Z: it must be a legal logical Z.
+        if g.comp().is_some() {
+            let z = g.toolhead()[2];
+            let zc = g.cfg.axis(Axis::Z).clone();
+            if z < zc.min - 1e-9 || z > zc.max + 1e-9 {
+                return Err(MachineError::Refused(format!(
+                    "clear the bed mesh: the toolhead stands at motor Z{z:.4}, which without the mesh is outside Z position-min {} .. position-max {}: raise Z first (and clear again)",
+                    zc.min, zc.max
+                )));
+            }
+        }
         self.forget_tail();
         Ok(g.mesh.take().is_some())
     }

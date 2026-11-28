@@ -675,7 +675,17 @@ from a paper test with the nozzle at that point; the eddy calibration's
 paper test is at `calibration-xy`, which defaults to the homing point),
 so a first layer at Z0.2 is 0.2 above the bed at the homing point with
 or without the mesh, and elsewhere follows the measured bed relative to
-it. No mean or plane removal. If the eddy `calibration-xy` differs from
+it. No mean or plane removal. The switch probe's reference is a grid
+point (the config check), so the shift is that grid value. The eddy
+probe's reference bed point (under the nozzle at its homing point) is
+generally not a grid point: the run takes one extra averaged reading there
+(the same point measurement as the grid, after it; the progress callback
+sees it as `MeshEvent::Reference`) and shifts the grid by that direct
+value. Shifting by the bilinear value at an off-grid reference instead
+carried the interpolation error there into every grid value (7.5 µm in the
+simulator test with a 20 mm offset). With the direct zero grid points are
+physically right and the mesh at the reference itself differs from 0 by
+the interpolation's error there. If the eddy `calibration-xy` differs from
 the homing point, the first layer at the homing point is off by the bed's
 height difference between the two at calibration time (as without a
 mesh). Trident sequence: G28, Z_TILT_ADJUST (which homes Z again after
@@ -698,7 +708,18 @@ about `sqrt(8 a δ)` (3 mm/s measured on a steep 5 mm-cell mesh), so the
 junction speed also keeps the Z step within `z_jump = square-corner-velocity
 sqrt(a_z / a)` (the square-corner velocity the same deviation gives at the
 Z axis' acceleration: 1.7 mm/s Trident, 1.1 mm/s Ender 3; impl,
-`Cornering::z_jump`, applies to every junction, Z hops included). On a sane
+`Cornering::z_jump`, applies to every junction). The rule is deliberately
+conservative: `junction_speed` already uses `acc = min(a_b, a_a)`, so Z
+hops and layer changes (a pure or steep Z move on one side) were always
+held to the square-corner bound at Z acceleration, and `z_jump` is
+exactly that bound at 90 degrees; it binds only where both moves keep the
+XY acceleration but the Z part of the direction changes (mesh kinks, sloped
+moves). For a shallow kink the vector rule scaled to `a_z` would allow
+`sqrt(8 a_z δ)` (3.1 mm/s Trident, 1.6 mm/s Ender 3), so `z_jump` is about
+1.8 times stricter than that. Measured with and without it, the test prints
+(231.0 s Trident, 245.8 s Ender 3) and a 400-hop synthetic file plan
+bit-identically; only a steep mesh is slowed (bean ksk-x5ha switches
+formulas if wanted). On a sane
 mesh nothing slows (test `mesh_kinks_hold_the_z_velocity_step_to_the_z_axis`:
 5 x 5, 0.002 slope changes, every junction at the 150 mm/s cruise); on the
 steep one the least junction is 85 mm/s. A bicubic would replace those kinks by more, smaller ones
@@ -756,6 +777,10 @@ above the bed there, which the config keeps clear of it. Clearing keeps
 the motors where they are instead (moving them could lower the nozzle onto
 a high spot): where the compensation was not zero the logical Z becomes the
 motor Z, and `BED_MESH_CLEAR` / `mesh clear` print the old and new value.
+A clear is refused while motion is queued (it runs only at rest; in a job
+it first waits for the queue) and when the new logical Z (the motor Z)
+would be below `position-min` or above `position-max` (a low spot at a low
+Z, where the motors are allowed below the limit): raise Z first.
 `Machine::mesh_readout()` (`position` and `mesh show` in the REPL) shows
 logical Z, motor Z, the mesh value and fade where the toolhead stands, for
 the first-use check (hardware tests 145-146). Telemetry

@@ -549,7 +549,8 @@ Z) is refused, nothing applied. Applying keeps the logical position (Z
 moves at the last point by the mesh there times the fade, so M114 and a
 following relative `G91 G1 Z..` see the same Z as before G29); clearing
 (`BED_MESH_CLEAR`) keeps the motors still, so the logical Z changes by the
-compensation where the toolhead stands (printed). Clear at or above
+compensation where the toolhead stands (printed); it is refused where that
+Z would be outside `position-min`..`position-max` (raise Z first). Clear at or above
 `fade-end`, or home, before relative Z moves that must not see the step.
 
 ### Heaters and fans (PROPOSED, 2026-11-27)
