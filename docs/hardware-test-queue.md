@@ -2518,10 +2518,14 @@ ksk-4jsr.
 - [ ] **Closes:** the sign convention of `z-tilt` on a real Trident (+
   correction = the motor's +Z = bed away from the nozzle at its screw) and
   the pivot order (bean ksk-o3tw).
-- **Equipment:** the Trident, homed; a feeler gauge or paper.
+- **Equipment:** the Trident, homed; a feeler gauge or paper; the
+  operator at the printer with a hand on the e-stop / power switch (or
+  `abort` ready), watching the nozzle-to-bed gap throughout.
 - **Do:** `home`; `probe-at 30 5`, `probe-at 150 270`, `probe-at 270 5`
   and note the three heights; then in a scratch config set
-  `max-iterations 1` and run `z-tilt`; read the printed round-1
+  `max-iterations 1` and `max-correction 0.5` (the first motion is small
+  even if the sign is wrong; first turn one screw by at most a sixth of a
+  turn so the needed correction is under 0.5 mm) and run `z-tilt`; read the printed round-1
   corrections and watch which screw turns which way.
 - **Expected:** the motor nearest the highest probed point gets the
   largest positive correction and lowers the bed at its corner; the
@@ -2531,24 +2535,28 @@ ksk-4jsr.
 
 ## 143. Z tilt: convergence on the real bed, probe repeatability
 
-- [ ] **Closes:** convergence within `tolerance 0.0075` on a real bed and
-  the probe's repeatability against `sample-tolerance 0.025`.
+- [ ] **Closes:** convergence within `tolerance 0.01` on a real bed and
+  the probe's repeatability against `sample-tolerance 0.01`.
 - **Equipment:** the Trident with its switch probe on the EBB36, bed at
   printing temperature (heat-soaked 10 min).
 - **Do:** (a) `probe-at 150 150` ten times; (b) loosen nothing, turn one
   lead screw by hand about a quarter turn with the motors released, then
   `home; z-tilt`; (c) `z-tilt` again right after.
-- **Expected:** (a) range of the ten heights below 0.01 mm (record it;
-  it bounds the tolerance worth asking for); (b) "done after" 2 to 4
-  rounds, final spread at most 0.0075 mm, the printed per-iteration
+- **Expected:** (a) range of the ten heights at most 0.005 mm (half of
+  `sample-tolerance`: two samples then agree within it; record it; if
+  larger, raise `sample-tolerance` and `tolerance` together to twice the
+  range); (b) "done after" 2 to 4 rounds, final spread at most 0.01 mm, the printed per-iteration
   heights shrinking each round; (c) round 0 already within tolerance
   ("already level, nothing moved") or one small round.
 
 ## 144. Z tilt: a deliberately mis-declared pivot
 
 - [ ] **Closes:** the divergence detection and the undo on real hardware.
-- **Equipment:** the Trident, homed, with a deliberate bed tilt (one screw
-  turned a quarter turn by hand, motors released, then homed).
+- **Equipment:** the Trident, homed, with a deliberate bed tilt that has a
+  left/right component: the FRONT-LEFT screw turned a quarter turn by
+  hand, motors released, then homed (a rear-screw tilt is along Y only,
+  which swapped front pivots correct anyway, so the undo would not be
+  exercised).
 - **Do:** swap the X of `z-front-left` and `z-front-right` in a scratch
   copy of the config; `home; z-tilt`; then `probe-at` the three points.
 - **Expected:** the run stops after the second probing pass with

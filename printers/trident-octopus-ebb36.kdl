@@ -290,9 +290,22 @@ z-tilt {
     probe-speed 5
     samples 2
     sample-retract 2
-    sample-tolerance 0.025          // spread of one point's samples, mm
-    tolerance 0.0075                // done when the probed heights agree within this
+    // A point's samples must agree within sample-tolerance; its mean is then
+    // known to about half that, so a level bed reads a spread of up to
+    // sample-tolerance: tolerance must be at least sample-tolerance (the
+    // config refuses less). VERIFY the probe's repeatability (hardware
+    // test 143) and raise both together if it is worse.
+    sample-tolerance 0.01           // spread of one point's samples, mm
+    tolerance 0.01                  // done when the probed heights agree within this
     max-iterations 5
+    // max-correction is also how far below the trigger height a descent may
+    // go (plus 0.5 mm): a dead probe presses the bed into the nozzle by at
+    // most 2.5 mm, starting from lift 10.
     max-correction 2                // per motor per round, mm
     max-total-correction 4          // per motor over the run, mm
+    // Largest difference between the Z motors' corrections summed over
+    // every run since the motors were last enabled; past it a run is
+    // refused (reset: M84, level by hand if needed, G28). Every lead screw
+    // needs this much travel beyond position-min..position-max.
+    max-skew 4                      // VERIFY
 }

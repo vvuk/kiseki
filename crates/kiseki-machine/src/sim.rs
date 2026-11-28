@@ -248,7 +248,9 @@ impl Phys {
 struct Bed {
     /// (stepper index, pivot X, pivot Y).
     pivots: Vec<(usize, f64, f64)>,
-    tilt: [f64; 3],
+    /// Shared: [`SimPrinter::set_bed_tilt`] changes it under a running
+    /// printer.
+    tilt: Arc<Mutex<[f64; 3]>>,
     offset: (f64, f64),
 }
 
@@ -265,7 +267,8 @@ impl Bed {
             .map(|&(i, px, py)| (px, py, mm.get(i).copied().unwrap_or(0.0)))
             .collect();
         let pl = crate::ztilt::fit_plane(&pts).unwrap_or([p[2], 0.0, 0.0]);
-        pl[0] + pl[1] * x + pl[2] * y + self.tilt[0] + self.tilt[1] * x + self.tilt[2] * y
+        let t = self.tilt.lock().map_or([0.0; 3], |t| *t);
+        pl[0] + pl[1] * x + pl[2] * y + t[0] + t[1] * x + t[2] * y
     }
 }
 
@@ -482,7 +485,7 @@ impl SimPrinter {
         let truths: Arc<Mutex<Vec<TriggerTruth>>> = Arc::default();
         let bed_cfg = cfg.z_tilt.as_ref().map(|t| Bed {
             pivots: t.pivots.clone(),
-            tilt: opts.bed_tilt,
+            tilt: Arc::new(Mutex::new(opts.bed_tilt)),
             offset: cfg.axis(Axis::Z).probe_offset.unwrap_or((0.0, 0.0)),
         });
         for ac in &cfg.axes {
@@ -678,6 +681,17 @@ impl SimPrinter {
     /// [`SimOptions::bed_tilt`] (no noise). `None` without `z-tilt`.
     pub fn bed_gap(&self) -> Option<f64> {
         self.bed.as_ref().map(|b| b.gap(&self.phys))
+    }
+
+    /// Replace the bed surface error ([`SimOptions::bed_tilt`]) under the
+    /// running printer: the bed knocked out of level (no effect without
+    /// `z-tilt`).
+    pub fn set_bed_tilt(&self, tilt: [f64; 3]) {
+        if let Some(b) = &self.bed
+            && let Ok(mut t) = b.tilt.lock()
+        {
+            *t = tilt;
+        }
     }
 
     /// Physical travel per stepper, mm (config order).

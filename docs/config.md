@@ -420,11 +420,12 @@ z-tilt {
     probe-speed 5                  // descent speed (default 5; at most the Z homing speed)
     samples 1                      // per point (1..20, default 1)
     sample-retract 2               // lift between samples (default 2)
-    sample-tolerance 0.025         // largest spread of one point's samples (default 0.025)
-    tolerance 0.01                 // done when the points' heights agree within this (default 0.01)
+    sample-tolerance 0.01          // largest spread of one point's samples (default 0.01)
+    tolerance 0.01                 // done when the points' heights agree within this (default 0.01; >= sample-tolerance)
     max-iterations 5               // correction rounds (1..20, default 5)
     max-correction 1               // per motor per round, mm (default 1)
     max-total-correction 2         // per motor over a run, mm (default 2)
+    max-skew 2                     // Z motors' accumulated corrections may differ by this (default max-total-correction)
 }
 ```
 
@@ -436,11 +437,33 @@ every point (nozzle) inside the X/Y limits; the Z endstop is a switch
 input (not `stall=`, not `probe=`: the eddy probe is refused for now) and
 Z homes toward `min` with an `xy-position`; `probe-offset` is required
 (only on Z, only with such an endstop); `lift` inside the Z limits and
-more than `max-total-correction` above the homing `position`;
-`probe-speed` at most the homing speed and the Z limit; `max-correction`
-at most `max-total-correction`. The Z motors may be on any devices (the
-probe's stop is relayed to them like a homing stop). A probe descent goes
-at most to `position - max-total-correction - 1` mm.
+at least the larger of `max-skew` and `max-total-correction` plus 1 mm
+above the homing `position` (the 1 mm covers the plane's extrapolation to
+probe points outside the pivot triangle; approximate), and `lift +
+max-skew` at most `position-max`; `probe-speed` at most the homing speed
+and the Z limit; `max-correction` at most `max-total-correction` and at
+most `max-skew`; `tolerance` not 0 and at least `sample-tolerance` (a
+point's samples agree within `sample-tolerance`, so its mean is known to
+about half that and a level bed can read a spread of up to
+`sample-tolerance`: a smaller tolerance might never be reached). The Z
+motors may be on any devices (the probe's stop is relayed to them like a
+homing stop). A probe descent goes at most to `position - max-correction
+- 0.5` mm: a dead probe presses the bed into the nozzle by at most
+`max-correction + 0.5` mm (a point that low would need more than
+`max-correction` at a screw, refused anyway).
+
+**Racking and headroom.** `max-skew` bounds how far apart the Z motors
+can be driven by every run together since the motors were last released
+(the corrections accumulate across runs; homing keeps them). A run whose
+next round would take max - min of the accumulated corrections past it is
+refused before moving; releasing the motors (M84, `disable`) resets the
+count (the next run measures the bed afresh), and so does nothing else.
+Each lead screw is then at most about `max-skew` above or below the
+logical Z, so every Z screw needs `max-skew` of mechanical travel beyond
+`position-min`..`position-max` at both ends; set `position-max` that much
+below the true top. The config checks only `lift + max-skew <=
+position-max` (the probing height); the mechanical travel is not known to
+it.
 
 ### Heaters and fans (PROPOSED, 2026-11-27)
 

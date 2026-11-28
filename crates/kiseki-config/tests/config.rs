@@ -1832,7 +1832,21 @@ fn z_tilt_diagnostics() {
     });
     assert!(has(&e, "has no `probe-offset`"));
     let e = trident_errors("zt-lift", |t| t.replace("lift 10 ", "lift 3 "));
-    assert!(has(&e, "not more than max-total-correction"));
+    assert!(has(&e, "less than the largest racking 4"));
+    let e = trident_errors("zt-tol", |t| {
+        t.replace(" tolerance 0.01 ", " tolerance 0.005 ")
+    });
+    assert!(has(&e, "tolerance 0.005 is below sample-tolerance 0.01"));
+    let e = trident_errors("zt-tol0", |t| {
+        t.replace(" tolerance 0.01 ", " tolerance 0 ")
+    });
+    assert!(has(&e, "`tolerance` 0 is outside"));
+    let e = trident_errors("zt-skew", |t| t.replace("max-skew 4 ", "max-skew 1 "));
+    assert!(has(&e, "max-correction 2 is above max-skew 1"));
+    let e = trident_errors("zt-skew-top", |t| {
+        t.replace("position-max 250 ", "position-max 12 ")
+    });
+    assert!(has(&e, "lift 10 plus max-skew 4 is above position-max 12"));
     let e = trident_errors("zt-maxcorr", |t| {
         t.replace("max-correction 2 ", "max-correction 5 ")
     });

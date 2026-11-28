@@ -13,14 +13,25 @@ use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
 const ZTILT_CHILDREN: &str = "pivot, point, speed, lift, probe-speed, samples, sample-retract, \
-     sample-tolerance, tolerance, max-iterations, max-correction, max-total-correction";
+     sample-tolerance, tolerance, max-iterations, max-correction, max-total-correction, max-skew";
 
 /// Smallest triangle the pivots and the probe points must span, mm²: a
 /// 10 x 20 mm right triangle. Less is collinear for the plane fit.
 pub const MIN_SPAN_AREA: f64 = 100.0;
 /// Extra depth below the deepest expected trigger, mm: a probe descent
-/// goes at most to `homing position - max-total-correction - this`.
-pub const PROBE_DEPTH_MARGIN: f64 = 1.0;
+/// goes at most to `homing position - max-correction - this`. A point
+/// whose bed lies more than `max-correction` below the homing point's
+/// would need more than `max-correction` at some screw (the points lie
+/// near the screws), which the run refuses anyway; so a dead probe presses
+/// the bed into the nozzle by at most `max-correction + this` (2.5 mm on
+/// the Trident example), not by the whole run's budget.
+pub const PROBE_DEPTH_MARGIN: f64 = 0.5;
+/// Extra clearance of `lift` above the trigger position beyond the largest
+/// racking (`max-skew`, or `max-total-correction` if larger), mm. The
+/// nozzle points can lie outside the pivot triangle, where the plane's
+/// extrapolation exceeds the corrections at the pivots a little; 1 mm
+/// covers that for any probe point within a bed's width of the pivots.
+pub const LIFT_MARGIN: f64 = 1.0;
 
 /// Raw `z-tilt` as parsed.
 #[derive(Clone, Debug)]
@@ -37,6 +48,7 @@ pub(crate) struct RawZTilt {
     max_iterations: u32,
     max_correction: f64,
     max_total_correction: f64,
+    max_skew: Option<f64>,
     origin: Origin,
 }
 
@@ -71,6 +83,12 @@ pub struct ZTiltConfig {
     pub max_correction: f64,
     /// Largest correction of one motor summed over a run, mm.
     pub max_total_correction: f64,
+    /// Largest difference between the Z motors' accumulated corrections
+    /// (max - min over every run since the motors were last enabled), mm:
+    /// bounds racking across runs. Every Z screw needs this much travel
+    /// beyond `position-min`..`position-max` (docs/config.md "Z tilt").
+    /// Default: `max-total-correction` (PROPOSED).
+    pub max_skew: f64,
     /// Where it is defined.
     pub origin: Origin,
 }
@@ -116,11 +134,12 @@ pub(crate) fn z_tilt(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawZTilt> {
         probe_speed: 5.0,
         samples: 1,
         sample_retract: 2.0,
-        sample_tolerance: 0.025,
+        sample_tolerance: 0.01,
         tolerance: 0.01,
         max_iterations: 5,
         max_correction: 1.0,
         max_total_correction: 2.0,
+        max_skew: None,
         origin: ctx.origin(off),
     };
     let mut seen = Vec::new();
@@ -156,6 +175,7 @@ pub(crate) fn z_tilt(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawZTilt> {
                 "max-iterations" => z.max_iterations = int(ctx, c, 1, 20)?,
                 "max-correction" => z.max_correction = ranged(ctx, c, 0.0, 20.0)?,
                 "max-total-correction" => z.max_total_correction = ranged(ctx, c, 0.0, 50.0)?,
+                "max-skew" => z.max_skew = Some(ranged(ctx, c, 0.0, 50.0)?),
                 _ => {
                     unknown_child(ctx, "z-tilt", c, ZTILT_CHILDREN);
                     return None;
@@ -202,6 +222,7 @@ pub(crate) fn resolve(
             .join(", ")
     };
     let before = e.0.len();
+    let skew = r.max_skew.unwrap_or(r.max_total_correction);
     if zs.len() < 3 {
         e.at(
             o,
@@ -357,17 +378,27 @@ pub(crate) fn resolve(
                         None,
                     );
                 }
-                if r.lift - h.position <= r.max_total_correction {
+                let rack = skew.max(r.max_total_correction);
+                if r.lift - h.position < rack + LIFT_MARGIN {
                     e.at(
                         o,
                         format!(
-                            "z-tilt: lift {} is only {} mm above the trigger position {}, not more than max-total-correction {}: a tilted bed could reach the probe while travelling",
+                            "z-tilt: lift {} is only {} mm above the trigger position {}, less than the largest racking {rack} (max-skew, max-total-correction) plus {LIFT_MARGIN} mm: a tilted bed could reach the probe while travelling",
                             r.lift,
                             r.lift - h.position,
                             h.position,
-                            r.max_total_correction
                         ),
-                        Some("raise `lift` or lower `max-total-correction`".into()),
+                        Some("raise `lift` or lower `max-skew` / `max-total-correction`".into()),
+                    );
+                }
+                if r.lift + skew > z.max {
+                    e.at(
+                        o,
+                        format!(
+                            "z-tilt: lift {} plus max-skew {skew} is above position-max {}: a racked motor would be driven past the top of the axis while probing",
+                            r.lift, z.max
+                        ),
+                        Some("lower `lift` or `max-skew`".into()),
                     );
                 }
                 if r.probe_speed > z.max_velocity || r.probe_speed > h.speed {
@@ -387,6 +418,26 @@ pub(crate) fn resolve(
                 None,
             ),
         }
+    }
+    if r.tolerance < r.sample_tolerance {
+        e.at(
+            o,
+            format!(
+                "z-tilt: tolerance {} is below sample-tolerance {}: a point's mean is only known to about sample-tolerance / 2, so the spread of a level bed can read up to sample-tolerance and the run could never converge",
+                r.tolerance, r.sample_tolerance
+            ),
+            Some("raise `tolerance` to at least `sample-tolerance`, or tighten `sample-tolerance` (a more repeatable probe)".into()),
+        );
+    }
+    if r.max_correction > skew {
+        e.at(
+            o,
+            format!(
+                "z-tilt: max-correction {} is above max-skew {skew}",
+                r.max_correction
+            ),
+            None,
+        );
     }
     if r.max_correction > r.max_total_correction {
         e.at(
@@ -414,6 +465,7 @@ pub(crate) fn resolve(
         max_iterations: r.max_iterations,
         max_correction: r.max_correction,
         max_total_correction: r.max_total_correction,
+        max_skew: skew,
         origin: r.origin,
     })
 }

@@ -548,8 +548,11 @@ the height is logical Z at the trigger tick from the bit-exact mirror
 (the same trigger-time reference as homing, not where the motors
 stopped); nothing is re-referenced. Between samples Z lifts to trigger +
 `sample-retract`, after the last to `lift`. Errors, each after moving
-back to `lift`: no trigger down to `position - max-total-correction - 1`
-mm, already triggered at arm, samples' spread over `sample-tolerance`;
+back to `lift`: no trigger down to `position - max-correction - 0.5` mm
+(a dead probe presses the bed into the nozzle by at most that, from
+`lift`; a point lower than `max-correction` below the homing point would
+need more than `max-correction` at a screw, refused anyway; Trident: 2.5
+mm), already triggered at arm, samples' spread over `sample-tolerance`;
 a device fault, an unconfirmed stop or a host link error faults the
 machine (as homing).
 
@@ -579,13 +582,34 @@ corrections; run `Z_TILT_ADJUST` after each `G28` in the start G-code.
 
 **Procedure.** Pass 0 probes every point; done when the spread of the
 heights is at most `tolerance`; else check the corrections against
-`max-correction` (per round) and `max-total-correction` (summed) and
-refuse before moving; apply; probe again. Diverging (a pass's spread
-above the previous by more than `tolerance`, e.g. swapped pivots double
-the tilt): every correction of the run is undone (whole microsteps back:
+`max-correction` (per round), `max-total-correction` (summed over the
+run) and `max-skew` (below) and refuse before moving; apply; probe again.
+
+Divergence rule: with `best` the smallest spread of the run's earlier
+passes and `s` this pass's, diverging when `s > 1.5 best` AND `s - best >
+max(tolerance, 2 sample-tolerance)`. Why: a point's samples agree within
+`sample-tolerance`, so its mean is within about `sample-tolerance / 2` of
+the true height and a pass's spread within `sample-tolerance` of the true
+spread; two passes can then differ by up to `2 sample-tolerance` from
+noise alone, while a correct geometry never makes the true spread grow
+and a swapped pivot about doubles it. Tests: noise ±0.004 mm with
+`sample-tolerance` = `tolerance` = 0.01 over 12 tilts and seeds never
+reads as divergence; swapped pivots with that noise are still caught.
+Diverging: every correction of the run is undone (whole microsteps back:
 the Z reference is valid again, Z stays homed) and the error says the
-pivots are probably mis-declared. After `max-iterations` rounds without
-convergence: error. On success with any correction **Z is homed again**
+pivots are probably mis-declared; if the undo itself fails, the error
+says so ("FAILED") and what remains (unchanged, or unknown when it
+stopped part way), and Z is unhomed. After `max-iterations` rounds
+without convergence: "could not reach the tolerance".
+
+Racking (`max-skew`): `Inner::zt_skew` accumulates each Z motor's
+corrections since the motors were last released (`release_all`: M84,
+`disable`, shutdown); a round that would take their max - min past
+`max-skew` is refused before moving, with how to reset (release the
+motors, level by hand if far off, home, run again). When a correction or
+undo stops part way (a fault mid-move) the count becomes unknown and every
+run is refused until the motors are released. A fault after any
+correction reports the corrections that stay applied. On success with any correction **Z is homed again**
 (ordinary Z homing at `xy-position`: the bed moved under the homing point);
 with nothing to correct nothing moves. On any failure after a correction
 Z is left unhomed and the message lists the corrections that stay

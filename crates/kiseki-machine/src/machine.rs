@@ -512,6 +512,11 @@ pub(crate) struct Inner {
     pub devs: Vec<Device<HubLink>>,
     pub hub: Hub,
     pub motors: Vec<Motor>,
+    /// Z tilt corrections accumulated per motor (machine motor index, mm)
+    /// since the motors were last released (`crate::ztilt`, max-skew);
+    /// `None`: unknown (a correction or its undo stopped part way): every
+    /// Z tilt run is refused until the motors are released.
+    pub zt_skew: Option<Vec<f64>>,
     pub state: State,
     pub homed: [bool; 3],
     pub seq: u8,
@@ -943,6 +948,7 @@ impl Machine {
                 opts,
                 devs,
                 hub,
+                zt_skew: Some(vec![0.0; motors.len()]),
                 motors,
                 state: State::Connected,
                 homed: [false; 3],
@@ -1713,6 +1719,9 @@ impl Machine {
     ) -> Result<crate::ZTiltReport, MachineError> {
         self.refuse_if_moving("adjust Z tilt")?;
         let mut g = lock(&self.inner);
+        // Again under the machine lock: nothing can have queued motion
+        // between the first check and taking it (impl).
+        self.refuse_if_moving("adjust Z tilt")?;
         g.require_ready("adjust Z tilt")?;
         g.begin_op();
         self.forget_tail();
@@ -1728,6 +1737,7 @@ impl Machine {
     pub fn probe_point(&self, x: f64, y: f64) -> Result<crate::PointProbe, MachineError> {
         self.refuse_if_moving("probe")?;
         let mut g = lock(&self.inner);
+        self.refuse_if_moving("probe")?;
         g.require_ready("probe")?;
         g.begin_op();
         self.forget_tail();
@@ -2752,6 +2762,8 @@ impl Inner {
     }
 
     pub(crate) fn release_all(&mut self) -> Result<(), (String, HostError)> {
+        // Released motors lose what Z tilt tracked (max-skew restarts).
+        self.zt_skew = Some(vec![0.0; self.motors.len()]);
         let mut first = None;
         for i in 0..self.motors.len() {
             let (d, m) = (self.motors[i].device, self.motors[i].index);

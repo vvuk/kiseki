@@ -123,7 +123,7 @@ fn converges_with_probe_noise_and_samples() {
     let (m, sim) = up(&cfg, &tilted(TILT, 0.002));
     let (r, _) = run(&m);
     let r = r.unwrap();
-    assert!(*r.spreads.last().unwrap() <= 0.0075, "{r:?}");
+    assert!(*r.spreads.last().unwrap() <= 0.01, "{r:?}");
     m.shutdown().unwrap();
     sim.stop();
 }
@@ -193,13 +193,13 @@ fn swapped_pivots_diverge_and_are_undone() {
 #[test]
 fn no_trigger_within_the_travel_bound() {
     let cfg = trident("notrig", |t| t);
-    // The rear point's bed 6 mm lower than at the homing point: beyond
-    // the descent bound (trigger position - max-total-correction - 1).
-    let (m, sim) = up(&cfg, &tilted([0.0, 0.0, 0.05], 0.0));
+    // The rear point's bed 3 mm lower than at the homing point: beyond
+    // the descent bound (trigger position - max-correction - 0.5 = -2.5).
+    let (m, sim) = up(&cfg, &tilted([0.0, 0.0, 0.025], 0.0));
     let (r, _) = run(&m);
     let s = r.unwrap_err().to_string();
     println!("{s}");
-    assert!(s.contains("did not trigger"), "{s}");
+    assert!(s.contains("did not trigger within 12.50 mm"), "{s}");
     assert!(s.contains("bed moved back to Z10"), "{s}");
     assert!(s.contains("nothing was corrected, Z stays homed"), "{s}");
     assert_eq!(m.homed(), [true, true, true]);
@@ -244,15 +244,15 @@ fn sample_spread_too_large() {
 #[test]
 fn correction_beyond_the_maximum_is_refused() {
     let cfg = trident("maxcorr", |t| {
-        t.replace("max-correction 2 ", "max-correction 0.3 ")
+        t.replace("max-correction 2 ", "max-correction 0.8 ")
     });
-    assert_eq!(cfg.z_tilt.as_ref().unwrap().max_correction, 0.3);
+    assert_eq!(cfg.z_tilt.as_ref().unwrap().max_correction, 0.8);
     let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
     let before = sim.motor_mm();
     let (r, _) = run(&m);
     let s = r.unwrap_err().to_string();
     println!("{s}");
-    assert!(s.contains("more than max-correction 0.3"), "{s}");
+    assert!(s.contains("more than max-correction 0.8"), "{s}");
     assert!(s.contains("nothing was corrected, Z stays homed"), "{s}");
     let after = sim.motor_mm();
     assert!((after[2] - after[4] - (before[2] - before[4])).abs() < 1e-9);
@@ -262,15 +262,24 @@ fn correction_beyond_the_maximum_is_refused() {
 
 #[test]
 fn not_converged_leaves_z_unhomed_and_says_so() {
-    let cfg = trident("noconv", |t| {
-        t.replace("tolerance 0.0075", "tolerance 0.0001")
+    // The machine has the rear pivot 30 mm off: one round leaves a
+    // residual tilt, and one round is all it may do.
+    let real = trident("noconv-real", |t| t);
+    let wrong = trident("noconv", |t| {
+        t.replace("pivot \"z-rear\" 150 330", "pivot \"z-rear\" 150 300")
             .replace("max-iterations 5", "max-iterations 1")
     });
-    let (m, sim) = up(&cfg, &tilted(TILT, 0.004));
+    let (sim, links) = SimPrinter::spawn(&real, &tilted(TILT, 0.004)).unwrap();
+    let m = Machine::start(wrong, links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
     let (r, _) = run(&m);
     let s = r.unwrap_err().to_string();
     println!("{s}");
-    assert!(s.contains("not converged after 1 rounds"), "{s}");
+    assert!(
+        s.contains("could not reach the tolerance in 1 rounds"),
+        "{s}"
+    );
     assert!(
         s.contains("stay applied") && s.contains("Z is no longer homed"),
         "{s}"
@@ -336,6 +345,128 @@ fn abort_stops_the_run() {
     let a = sim.motor_steps();
     m.clock().sleep(Duration::from_millis(100));
     assert_eq!(a, sim.motor_steps());
+    let _ = m.shutdown();
+    sim.stop();
+}
+
+/// Correct geometry, probe noise near the tolerance (uniform ±0.004 mm,
+/// samples within 0.008 of each other against sample-tolerance 0.01 =
+/// tolerance): over several tilts and noise seeds every run converges or
+/// ends with "could not reach the tolerance", never "diverging".
+#[test]
+fn noise_near_the_tolerance_never_reads_as_divergence() {
+    let cfg = trident("noise-tol", |t| t);
+    let tilts = [
+        TILT,
+        [0.0, -0.002, 0.001],
+        [0.0, 0.0001, 0.00005],
+        [0.0, 0.00002, -0.00003],
+    ];
+    let mut converged = 0;
+    for (k, tilt) in tilts.iter().enumerate() {
+        for seed in [1u64, 7, 12345] {
+            let so = SimOptions {
+                seed: seed + k as u64 * 1000,
+                ..tilted(*tilt, 0.004)
+            };
+            let (m, sim) = up(&cfg, &so);
+            let (r, _) = run(&m);
+            match r {
+                Ok(_) => converged += 1,
+                Err(e) => {
+                    let s = e.to_string();
+                    assert!(
+                        s.contains("could not reach the tolerance") && !s.contains("diverging"),
+                        "tilt {tilt:?} seed {seed}: {s}"
+                    );
+                }
+            }
+            m.shutdown().unwrap();
+            sim.stop();
+        }
+    }
+    assert!(converged >= 6, "{converged} of 12 converged");
+}
+
+/// Swapped pivots are still detected with probe noise near the tolerance.
+#[test]
+fn swapped_pivots_diverge_with_noise() {
+    let real = trident("swapn-real", |t| t);
+    let wrong = trident("swapn-wrong", |t| {
+        t.replace(
+            "pivot \"z-front-left\" -5 25",
+            "pivot \"z-front-left\" 305 25",
+        )
+        .replace(
+            "pivot \"z-front-right\" 305 25",
+            "pivot \"z-front-right\" -5 25",
+        )
+    });
+    let (sim, links) = SimPrinter::spawn(&real, &tilted(TILT, 0.004)).unwrap();
+    let m = Machine::start(wrong, links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let (r, _) = run(&m);
+    let s = r.unwrap_err().to_string();
+    println!("{s}");
+    assert!(s.contains("diverging") && s.contains("undone"), "{s}");
+    assert_eq!(m.homed(), [true, true, true]);
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// Racking across runs: the corrections accumulated since the motors were
+/// last released may differ by at most max-skew; a run past it is refused
+/// before moving; releasing the motors resets the count.
+#[test]
+fn racking_across_runs_is_capped_by_max_skew() {
+    let cfg = trident("skew", |t| t.replace("max-skew 4 ", "max-skew 2 "));
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
+    let (r, _) = run(&m);
+    r.unwrap();
+    // The bed is knocked out of level the same way again: the next run
+    // would rack the motors twice as far apart.
+    sim.set_bed_tilt([0.0, 0.008, -0.006]);
+    let before = sim.motor_mm();
+    let (r, ev) = run(&m);
+    let s = r.unwrap_err().to_string();
+    println!("{s}");
+    assert!(
+        s.contains("more than max-skew 2") && s.contains("M84"),
+        "{s}"
+    );
+    assert!(s.contains("nothing was corrected, Z stays homed"), "{s}");
+    assert!(!ev.iter().any(|e| matches!(e, ZTiltEvent::Corrected { .. })));
+    let after = sim.motor_mm();
+    assert!((after[2] - after[4] - (before[2] - before[4])).abs() < 1e-9);
+    // Released and homed again: the count restarts and the run goes.
+    m.disable().unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let (r, _) = run(&m);
+    r.unwrap();
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// A fault after a correction (abort right after round 1) reports which
+/// corrections stay applied.
+#[test]
+fn fault_after_a_correction_lists_what_stays_applied() {
+    let cfg = trident("fault-applied", |t| t);
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
+    let r = m.z_tilt_adjust(&mut |e| {
+        if matches!(e, ZTiltEvent::Corrected { round: 1, .. }) {
+            m.abort();
+        }
+    });
+    let s = format!("{r:?}");
+    println!("{s}");
+    assert!(
+        matches!(&r, Err(MachineError::Faulted(s)) if s.contains("abort")
+            && s.contains("corrections applied before the fault stay applied (z-front-left")),
+        "{s}"
+    );
     let _ = m.shutdown();
     sim.stop();
 }
