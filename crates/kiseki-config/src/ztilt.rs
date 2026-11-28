@@ -12,8 +12,8 @@ use crate::{AxisConfig, Errs, Origin, Role, StepperConfig};
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
-const ZTILT_CHILDREN: &str = "pivot, point, speed, lift, probe-speed, samples, sample-retract, \
-     sample-tolerance, tolerance, max-iterations, max-correction, max-total-correction, max-skew";
+const ZTILT_CHILDREN: &str = "pivot, point, tolerance, max-iterations, max-correction, max-total-correction, max-skew \
+     (travel, lift, speeds and samples are in `probing`)";
 
 /// Smallest triangle the pivots and the probe points must span, mm²: a
 /// 10 x 20 mm right triangle. Less is collinear for the plane fit.
@@ -38,12 +38,6 @@ pub const LIFT_MARGIN: f64 = 1.0;
 pub(crate) struct RawZTilt {
     pivots: Vec<(String, f64, f64, Origin)>,
     points: Vec<(f64, f64)>,
-    speed: f64,
-    lift: f64,
-    probe_speed: f64,
-    samples: u32,
-    sample_retract: f64,
-    sample_tolerance: f64,
     tolerance: f64,
     max_iterations: u32,
     max_correction: f64,
@@ -63,18 +57,6 @@ pub struct ZTiltConfig {
     /// Probe points: NOZZLE X/Y (the probe measures at point + the Z
     /// axis's `probe-offset`).
     pub points: Vec<(f64, f64)>,
-    /// Travel speed between points, mm/s.
-    pub speed: f64,
-    /// Z for travel and the start of every probe descent, mm.
-    pub lift: f64,
-    /// Probe approach speed, mm/s.
-    pub probe_speed: f64,
-    /// Samples per point.
-    pub samples: u32,
-    /// Lift between samples, mm.
-    pub sample_retract: f64,
-    /// Largest spread (max - min) of one point's samples, mm.
-    pub sample_tolerance: f64,
     /// Done when the spread of the probed heights is at most this, mm.
     pub tolerance: f64,
     /// Most probe-and-correct rounds.
@@ -93,7 +75,7 @@ pub struct ZTiltConfig {
     pub origin: Origin,
 }
 
-fn ranged(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
+pub(crate) fn ranged(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
     shape(ctx, c, 1, &[], false);
     let v = child_f64(ctx, c)?;
     if !v.is_finite() || !(lo..=hi).contains(&v) || v == 0.0 && lo == 0.0 {
@@ -110,7 +92,7 @@ fn ranged(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
     Some(v)
 }
 
-fn int(ctx: &mut Ctx<'_>, c: &KdlNode, lo: u32, hi: u32) -> Option<u32> {
+pub(crate) fn int(ctx: &mut Ctx<'_>, c: &KdlNode, lo: u32, hi: u32) -> Option<u32> {
     shape(ctx, c, 1, &[], false);
     let v = arg(ctx, c, 0, "an integer").and_then(|e| v_int::<i128>(ctx, e))?;
     if !(i128::from(lo)..=i128::from(hi)).contains(&v) {
@@ -129,12 +111,6 @@ pub(crate) fn z_tilt(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawZTilt> {
     let mut z = RawZTilt {
         pivots: Vec::new(),
         points: Vec::new(),
-        speed: 100.0,
-        lift: 5.0,
-        probe_speed: 5.0,
-        samples: 1,
-        sample_retract: 2.0,
-        sample_tolerance: 0.01,
         tolerance: 0.01,
         max_iterations: 5,
         max_correction: 1.0,
@@ -165,12 +141,6 @@ pub(crate) fn z_tilt(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawZTilt> {
                     let y = arg(ctx, c, 1, "the nozzle Y").and_then(|e| v_finite(ctx, e))?;
                     z.points.push((x, y));
                 }
-                "speed" => z.speed = ranged(ctx, c, 0.0, 10_000.0)?,
-                "lift" => z.lift = ranged(ctx, c, 0.0, 100.0)?,
-                "probe-speed" => z.probe_speed = ranged(ctx, c, 0.0, 50.0)?,
-                "samples" => z.samples = int(ctx, c, 1, 20)?,
-                "sample-retract" => z.sample_retract = ranged(ctx, c, 0.0, 20.0)?,
-                "sample-tolerance" => z.sample_tolerance = ranged(ctx, c, 0.0, 1.0)?,
                 "tolerance" => z.tolerance = ranged(ctx, c, 0.0, 1.0)?,
                 "max-iterations" => z.max_iterations = int(ctx, c, 1, 20)?,
                 "max-correction" => z.max_correction = ranged(ctx, c, 0.0, 20.0)?,
@@ -208,9 +178,11 @@ pub(crate) fn resolve(
     raw: Option<RawZTilt>,
     steppers: &[StepperConfig],
     axes: &[Option<AxisConfig>; 3],
+    probing: &crate::probing::ProbingConfig,
     e: &mut Errs,
 ) -> Option<ZTiltConfig> {
     let r = raw?;
+    let lift = probing.lift;
     let o = &r.origin;
     let zs: Vec<usize> = (0..steppers.len())
         .filter(|&i| steppers[i].role == Role::Z)
@@ -359,46 +331,30 @@ pub(crate) fn resolve(
                 None,
             );
         }
+        crate::probing::check_switch(probing, z, "z-tilt", o, e);
         match &z.homing {
             Some(h) if h.direction == crate::Direction::Min && h.xy.is_some() => {
-                if z.probe_offset.is_none() {
-                    e.at(
-                        o,
-                        "z-tilt: the Z axis has no `probe-offset`: give the probe's X/Y offset from the nozzle in `axis \"z\" { probe-offset x=... y=... }` (0 0 if the probe is at the nozzle, e.g. Tap)",
-                        None,
-                    );
-                }
-                if !(z.min..=z.max).contains(&r.lift) || r.lift <= h.position {
-                    e.at(
-                        o,
-                        format!(
-                            "z-tilt: lift {} is not inside the Z limits {}..{} above the probe's trigger position {}",
-                            r.lift, z.min, z.max, h.position
-                        ),
-                        None,
-                    );
-                }
                 let rack = skew.max(r.max_total_correction);
-                if r.lift - h.position < rack + LIFT_MARGIN {
+                if lift - h.position < rack + LIFT_MARGIN {
                     e.at(
                         o,
                         format!(
-                            "z-tilt: lift {} is only {} mm above the trigger position {}, less than the largest racking {rack} (max-skew, max-total-correction) plus {LIFT_MARGIN} mm: a tilted bed could reach the probe while travelling",
-                            r.lift,
-                            r.lift - h.position,
+                            "z-tilt: probing lift {} is only {} mm above the trigger position {}, less than the largest racking {rack} (max-skew, max-total-correction) plus {LIFT_MARGIN} mm: a tilted bed could reach the probe while travelling",
+                            lift,
+                            lift - h.position,
                             h.position,
                         ),
-                        Some("raise `lift` or lower `max-skew` / `max-total-correction`".into()),
+                        Some("raise `probing { lift }` or lower `max-skew` / `max-total-correction`".into()),
                     );
                 }
-                if r.lift + skew > z.max {
+                if lift + skew > z.max {
                     e.at(
                         o,
                         format!(
-                            "z-tilt: lift {} plus max-skew {skew} is above position-max {}: a racked motor would be driven past the top of the axis while probing",
-                            r.lift, z.max
+                            "z-tilt: probing lift {} plus max-skew {skew} is above position-max {}: a racked motor would be driven past the top of the axis while probing",
+                            lift, z.max
                         ),
-                        Some("lower `lift` or `max-skew`".into()),
+                        Some("lower `probing { lift }` or `max-skew`".into()),
                     );
                 }
                 if let Some((hx, hy)) = h.xy
@@ -408,7 +364,8 @@ pub(crate) fn resolve(
                 {
                     let pv: Vec<(f64, f64)> = pivots.iter().map(|p| (p.1, p.2)).collect();
                     let (ox, oy) = off.unwrap_or((0.0, 0.0));
-                    let depth = max_probe_depth(&pv, (hx + ox, hy + oy), &probe_xy, r.max_correction);
+                    let depth =
+                        max_probe_depth(&pv, (hx + ox, hy + oy), &probe_xy, r.max_correction);
                     if depth >= r.max_correction + PROBE_DEPTH_MARGIN {
                         e.at(
                             o,
@@ -421,30 +378,16 @@ pub(crate) fn resolve(
                         );
                     }
                 }
-                if r.probe_speed > z.max_velocity || r.probe_speed > h.speed {
-                    e.at(
-                        o,
-                        format!(
-                            "z-tilt: probe-speed {} is above the Z homing speed {} or the Z limit {}",
-                            r.probe_speed, h.speed, z.max_velocity
-                        ),
-                        None,
-                    );
-                }
             }
-            _ => e.at(
-                o,
-                "z-tilt needs Z homing toward the bed on the probe: `homing { direction \"min\"; xy-position X Y; ... }` on axis Z",
-                None,
-            ),
+            _ => {}
         }
     }
-    if r.tolerance < r.sample_tolerance {
+    if r.tolerance < probing.sample_tolerance {
         e.at(
             o,
             format!(
-                "z-tilt: tolerance {} is below sample-tolerance {}: a point's mean is only known to about sample-tolerance / 2, so the spread of a level bed can read up to sample-tolerance and the run could never converge",
-                r.tolerance, r.sample_tolerance
+                "z-tilt: tolerance {} is below the probing sample-tolerance {}: a point's mean is only known to about sample-tolerance / 2, so the spread of a level bed can read up to sample-tolerance and the run could never converge",
+                r.tolerance, probing.sample_tolerance
             ),
             Some("raise `tolerance` to at least `sample-tolerance`, or tighten `sample-tolerance` (a more repeatable probe)".into()),
         );
@@ -475,12 +418,6 @@ pub(crate) fn resolve(
     Some(ZTiltConfig {
         pivots,
         points: r.points,
-        speed: r.speed,
-        lift: r.lift,
-        probe_speed: r.probe_speed,
-        samples: r.samples,
-        sample_retract: r.sample_retract,
-        sample_tolerance: r.sample_tolerance,
         tolerance: r.tolerance,
         max_iterations: r.max_iterations,
         max_correction: r.max_correction,

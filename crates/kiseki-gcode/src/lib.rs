@@ -31,6 +31,8 @@
 //! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
 //! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th fan without a heater link, default the fan named `part` | `set_fan` |
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
+//! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh | `bed_mesh_calibrate` |
+//! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
 //!
 //! The tool heater is the one named `hotend` (else `extruder`, else the
 //! first with `min-extrude-temp`), the bed the one named `bed`. Heater
@@ -125,6 +127,10 @@ pub enum Command {
     },
     /// Z_TILT_ADJUST.
     ZTiltAdjust,
+    /// BED_MESH_CALIBRATE, G29.
+    BedMeshCalibrate,
+    /// BED_MESH_CLEAR.
+    BedMeshClear,
     /// G21 (and other no-ops).
     Nothing,
     /// A command this layer does not know (its name, upper case).
@@ -153,6 +159,22 @@ pub fn format_ztilt_event(ev: &kiseki_machine::ZTiltEvent) -> String {
                 .map(|(n, d)| format!("{n} {d:+.4} mm"))
                 .collect::<Vec<_>>()
                 .join(", ")
+        ),
+    }
+}
+
+/// One line of bed mesh progress.
+pub fn format_mesh_event(ev: &kiseki_machine::MeshEvent) -> String {
+    match ev {
+        kiseki_machine::MeshEvent::Point {
+            n,
+            total,
+            bed,
+            z,
+            spread,
+        } => format!(
+            "bed-mesh: point {n}/{total} X{:.1} Y{:.1}: z={z:+.4} (samples spread {spread:.4})",
+            bed.0, bed.1
         ),
     }
 }
@@ -389,6 +411,9 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
         "M106",
         "M107",
         "Z_TILT_ADJUST",
+        "G29",
+        "BED_MESH_CALIBRATE",
+        "BED_MESH_CLEAR",
     ];
     let canon = |n: &str| -> String {
         // G01 -> G1.
@@ -404,6 +429,23 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
     let cname = canon(&name);
     if !KNOWN.contains(&cname.as_str()) {
         return Ok(Some(Command::Unknown(cname)));
+    }
+    for (word, cmd) in [
+        ("BED_MESH_CALIBRATE", Command::BedMeshCalibrate),
+        ("BED_MESH_CLEAR", Command::BedMeshClear),
+        ("G29", Command::BedMeshCalibrate),
+    ] {
+        if cname == word {
+            // The settings live in the config; no parameters (yet).
+            let t = body.trim_start();
+            let args = t.get(name.len().min(t.len())..).unwrap_or("").trim();
+            if !args.is_empty() {
+                return Err(format!(
+                    "{word}: takes no parameters (found `{args}`); its settings are the config's `bed-mesh`"
+                ));
+            }
+            return Ok(Some(cmd));
+        }
     }
     if cname == "Z_TILT_ADJUST" {
         // The settings live in the config; no parameters (yet).
@@ -772,6 +814,32 @@ impl Interpreter {
                 let r = r?;
                 out.push(format_ztilt_report(&r));
                 return Ok(Some(out.join("\n")));
+            }
+            Command::BedMeshCalibrate => {
+                m.wait_idle()?;
+                let mut out = Vec::new();
+                let r = m.bed_mesh_calibrate(&mut |ev| out.push(format_mesh_event(ev)));
+                match r {
+                    Ok(mesh) => {
+                        out.push(mesh.dump().trim_end().to_string());
+                        out.push("bed-mesh: applied".into());
+                        return Ok(Some(out.join("\n")));
+                    }
+                    // The error names the failing point.
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Command::BedMeshClear => {
+                m.wait_idle()?;
+                let had = m.bed_mesh_clear()?;
+                return Ok(Some(
+                    if had {
+                        "bed-mesh: cleared"
+                    } else {
+                        "bed-mesh: there was none"
+                    }
+                    .into(),
+                ));
             }
             Command::Absolute => self.absolute = true,
             Command::Relative => self.absolute = false,

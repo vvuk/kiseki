@@ -212,3 +212,31 @@ fan "hotend-fan" output="main:FAN1" {
     heater "hotend"
     on-above 50                   // heat-sink fan: on whenever the hotend is warm
 }
+
+// Bed mesh with the eddy probe (BED_MESH_CALIBRATE or G29 after G28): at
+// every grid point the toolhead stops with the coil at the probing lift
+// height and takes averaged, calibrated height readings (no descent, no
+// trigger). The readings must lie inside the calibration (`calibrate {
+// height 5 }`): lift 2.5 +- max-range stays within 0.5..5 mm.
+// TEMPERATURE: as for homing, the reading drifts with coil and bed
+// temperature; measure the mesh at the temperature you print at.
+probing {
+    speed 100                       // travel between points, mm/s
+    lift 2.5                        // coil height of the readings (and travel), mm
+    samples 2                       // readings per point
+    settle-ms 50
+    dwell-ms 100                    // each reading averages this long (25 samples at 250/s)
+    sample-tolerance 0.01           // VERIFY: the readings' repeatability at one point
+}
+// min/max are BED X/Y (where the coil reads; the nozzle goes to that minus
+// the probe `offset`). VERIFY the region lies on the spring steel sheet
+// (with no metal under the coil the reading is far and the run stops).
+bed-mesh {
+    min 20 20                       // VERIFY
+    max 215 215                     // VERIFY
+    count 5 5
+    max-range 1                     // refuse a mesh with more than 1 mm between its high and low points
+    fade-start 1
+    fade-end 10
+    tolerance 0.005
+}

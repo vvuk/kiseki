@@ -155,6 +155,9 @@ pub enum MachineError {
     /// which corrections stay applied and whether Z is still homed).
     #[error("z-tilt: {0}")]
     ZTilt(String),
+    /// Bed mesh measurement or application failed (no mesh was applied).
+    #[error("bed-mesh: {0}")]
+    Mesh(String),
     /// A probe operation (calibration, reading) failed.
     #[error("probe: {0}")]
     Probe(String),

@@ -22,8 +22,10 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod mesh;
 mod parse;
 pub mod probe;
+pub mod probing;
 mod stall;
 pub mod thermal;
 pub mod ztilt;
@@ -765,6 +767,11 @@ pub struct PrinterConfig {
     pub probe: Option<probe::ProbeConfig>,
     /// Z tilt levelling, if configured.
     pub z_tilt: Option<ztilt::ZTiltConfig>,
+    /// Point-probing settings (Z tilt, bed mesh); defaults without a
+    /// `probing` node.
+    pub probing: probing::ProbingConfig,
+    /// Bed mesh, if configured.
+    pub bed_mesh: Option<mesh::BedMeshConfig>,
     /// Problems that do not stop the config from working.
     pub warnings: Vec<Diagnostic>,
 }
@@ -792,6 +799,17 @@ impl PrinterConfig {
     /// The axis config.
     pub fn axis(&self, a: Axis) -> &AxisConfig {
         &self.axes[a.index()]
+    }
+
+    /// The Z probe's X/Y offset from the nozzle (probe minus nozzle), mm:
+    /// the eddy probe's `offset` when Z homes on it, else the switch
+    /// probe's `probe-offset` (0 0 when none is given).
+    pub fn probe_xy_offset(&self) -> (f64, f64) {
+        let z = self.axis(Axis::Z);
+        match (&z.probe, &self.probe) {
+            (Some(_), Some(p)) => p.offset,
+            _ => z.probe_offset.unwrap_or((0.0, 0.0)),
+        }
     }
 
     /// Device index by name.
@@ -957,6 +975,22 @@ impl PrinterConfig {
                 t.max_total_correction
             );
         }
+        if let Some(m) = &self.bed_mesh {
+            let _ = writeln!(
+                s,
+                "bed-mesh: {} x {} points over X{}..{} Y{}..{}, max-range {} mm, fade {}..{} mm, tolerance {} mm",
+                m.count.0,
+                m.count.1,
+                m.min.0,
+                m.max.0,
+                m.min.1,
+                m.max.1,
+                m.max_range,
+                m.fade_start,
+                m.fade_end,
+                m.tolerance
+            );
+        }
         s.push_str(&thermal::summary(self));
         for w in &self.warnings {
             let _ = writeln!(s, "{}", w.to_string().replace(": error: ", ": warning: "));
@@ -1087,6 +1121,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_fans = Vec::new();
     let mut raw_probes = Vec::new();
     let mut raw_ztilt = None;
+    let mut raw_probing = None;
+    let mut raw_mesh = None;
     for it in items {
         match it.top {
             Top::Machine(m) => {
@@ -1106,6 +1142,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Extruder(x) => raw_extruder = Some(x),
             Top::Probe(p) => raw_probes.push(p),
             Top::ZTilt(z) => raw_ztilt = Some(z),
+            Top::Probing(p) => raw_probing = Some(p),
+            Top::BedMesh(m) => raw_mesh = Some(m),
         }
     }
 
@@ -2239,7 +2277,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             None,
         );
     }
-    let z_tilt = ztilt::resolve(raw_ztilt, &steppers, &axes, &mut e);
+    let probing = raw_probing.unwrap_or_default();
+    let z_tilt = ztilt::resolve(raw_ztilt, &steppers, &axes, &probing, &mut e);
+    let bed_mesh = mesh::resolve(raw_mesh, &axes, probe.as_ref(), &probing, &mut e);
     if !e.0.is_empty() {
         return Err(Error(e.0));
     }
@@ -2328,6 +2368,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         extruder,
         probe,
         z_tilt,
+        probing,
+        bed_mesh,
         warnings,
     })
 }

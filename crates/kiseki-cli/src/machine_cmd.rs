@@ -7,7 +7,8 @@
 //! ```text
 //! kiseki-cli --config FILE [--boards DIR] config            load, check and summarise the config
 //! kiseki-cli --config FILE [--boards DIR] [--no-rt] [--sim [--pty] [--realtime] [--seed N]
-//!            [--sim-start X,Y,Z] [--sim-scale S] [--sim-bed-tilt C,BX,BY]]
+//!            [--sim-start X,Y,Z] [--sim-scale S] [--sim-bed-tilt C,BX,BY]
+//!            [--sim-bed-surface BOWL,TWIST,BUMPS]]
 //!            machine [COMMANDS]                            bring up, then run COMMANDS
 //!            [--unknown harmless|error|warn|ignore=M104,...] [--stop-at-corners] [--merge-tolerance U]
 //!            gcode FILE|-                                  bring up, enable, run a G-code file
@@ -60,7 +61,9 @@
 //! `zjog <mm>` (docs/eddy-probe.md, "User procedure"); with `z-tilt` in the
 //! config `z-tilt` (level the Z motors, live progress; same as G-code
 //! `Z_TILT_ADJUST`) and `probe-at <x> <y>` (one switch-probe measurement
-//! with the nozzle at X/Y). The machine is enabled before the
+//! with the nozzle at X/Y); with `bed-mesh` `mesh calibrate` (measure and
+//! apply, live progress; G-code `BED_MESH_CALIBRATE` / `G29`), `mesh clear`
+//! (`BED_MESH_CLEAR`) and `mesh show` (the grid and its statistics). The machine is enabled before the
 //! first command that needs it. `--sim` simulates every device (in memory,
 //! or behind ptys with `--pty`); devices with `sim=#true` in the config
 //! need it. SIGINT/SIGTERM halt every device and release the motors.
@@ -95,6 +98,7 @@ struct Opts {
     sim_start: Option<[f64; 3]>,
     sim_scale: f64,
     sim_bed_tilt: [f64; 3],
+    sim_bed_surface: [f64; 3],
     realtime: bool,
     seed: u64,
     no_rt: bool,
@@ -116,6 +120,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         sim_start: None,
         sim_scale: 1.0,
         sim_bed_tilt: [0.0; 3],
+        sim_bed_surface: [0.0; 3],
         realtime: false,
         seed: 1,
         no_rt: false,
@@ -190,6 +195,20 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     return Err("--sim-bed-tilt needs C,BX,BY".into());
                 };
                 o.sim_bed_tilt = [c, bx, by];
+            }
+            "--sim-bed-surface" => {
+                // BOWL,TWIST,BUMPS (mm): a non-planar simulated bed over
+                // the X/Y travel (`kiseki_machine::sim::BedSurface`).
+                let v = val("--sim-bed-surface")?;
+                let p: Vec<f64> = v
+                    .split(',')
+                    .map(|s| s.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| format!("--sim-bed-surface BOWL,TWIST,BUMPS: bad `{v}`"))?;
+                let [a, b, c] = p[..] else {
+                    return Err("--sim-bed-surface needs BOWL,TWIST,BUMPS".into());
+                };
+                o.sim_bed_surface = [a, b, c];
             }
             "--pace" => {
                 o.pace = Some(
@@ -293,6 +312,20 @@ pub fn main(args: &[String]) -> Res {
             start: o.sim_start,
             time_scale: o.sim_scale,
             bed_tilt: o.sim_bed_tilt,
+            bed_surface: {
+                let (x, y) = (cfg.axis(Axis::X), cfg.axis(Axis::Y));
+                let [bowl, twist, bumps] = o.sim_bed_surface;
+                kiseki_machine::sim::BedSurface {
+                    centre: ((x.min + x.max) / 2.0, (y.min + y.max) / 2.0),
+                    radius: (x.max - x.min) / 2.0,
+                    bowl,
+                    twist,
+                    bumps,
+                    bump_count: 6,
+                    bump_width: (x.max - x.min) / 8.0,
+                    bump_seed: o.seed,
+                }
+            },
             // Virtual links are otherwise ideal (zero delay and jitter),
             // which prints a clock uncertainty of 0.0 us; a USB-like
             // delay and jitter make the printed numbers representative.
@@ -955,6 +988,46 @@ fn one(
             println!("{}", kiseki_gcode::format_ztilt_report(&r));
             println!("{}", format_position(m));
         }
+        "mesh" => match w.next().unwrap_or("show") {
+            "calibrate" => {
+                ensure_enabled(m)?;
+                let r = m.bed_mesh_calibrate(&mut |ev| {
+                    println!("{}", kiseki_gcode::format_mesh_event(ev))
+                })?;
+                print!("{}", r.dump());
+                println!("bed-mesh: applied");
+            }
+            "clear" => {
+                let had = m.bed_mesh_clear()?;
+                println!(
+                    "{}",
+                    if had {
+                        "bed-mesh: cleared"
+                    } else {
+                        "bed-mesh: there was none"
+                    }
+                );
+            }
+            "show" => match m.bed_mesh() {
+                Some((mesh, active)) => {
+                    print!("{}", mesh.dump());
+                    println!(
+                        "{}",
+                        if active {
+                            "in force"
+                        } else {
+                            "held, NOT in force (an axis is not homed; homing Z discards it)"
+                        }
+                    );
+                }
+                None => println!("no bed mesh"),
+            },
+            o => {
+                return Err(
+                    format!("mesh {o}: use `mesh calibrate`, `mesh clear` or `mesh show`").into(),
+                );
+            }
+        },
         "probe-at" => {
             ensure_enabled(m)?;
             let mut num = |what: &str| -> Result<f64, String> {

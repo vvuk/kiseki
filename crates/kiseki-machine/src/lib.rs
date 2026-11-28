@@ -24,6 +24,8 @@ mod homing;
 pub mod kinematics;
 pub mod lookahead;
 mod machine;
+pub mod mesh;
+pub use mesh::{BedMesh, MeshEvent, MeshStats};
 pub mod planner;
 pub mod probe;
 pub mod thermal;

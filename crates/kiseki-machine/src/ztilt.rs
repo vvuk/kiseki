@@ -288,7 +288,7 @@ impl Inner {
             }
             Outcome::NotTriggered => {
                 return Err(Self::zt_err(format!(
-                    "the probe did not trigger within {travel:.2} mm of descent (down to {:.2}): no bed under the probe, a dead probe, or a bed tilted more than max-correction from the homing point (level it by hand first)",
+                    "the probe did not trigger within {travel:.2} mm of descent (down to {:.2}): no bed under the probe, a dead probe, or a bed tilted more than the probing depth (z-tilt max-correction, bed-mesh max-range) from the homing point (level it by hand first)",
                     self.toolhead()[2]
                 )));
             }
@@ -324,14 +324,35 @@ impl Inner {
         Ok(self.kin.toolhead_from_motors(&at)[2])
     }
 
+    /// How far below the homing trigger position a descent of
+    /// [`Inner::probe_point`] may go (before `PROBE_DEPTH_MARGIN`) when no
+    /// procedure says: the bed mesh's `max-range`, else Z tilt's
+    /// `max-correction`, else 1 mm.
+    pub(crate) fn default_probe_depth(&self) -> f64 {
+        self.cfg
+            .bed_mesh
+            .as_ref()
+            .map(|m| m.max_range)
+            .or_else(|| self.cfg.z_tilt.as_ref().map(|t| t.max_correction))
+            .unwrap_or(1.0)
+    }
+
     /// Probe the bed with the nozzle at `(x, y)` (the probe at that plus
-    /// `probe-offset`): travel at the lift height, `samples` descents with
-    /// `sample-retract` between, back to the lift height. Requires X, Y, Z
-    /// homed. On an error the bed goes back to the lift height when it can.
-    pub(crate) fn probe_point(&mut self, x: f64, y: f64) -> Result<PointProbe, MachineError> {
-        let t = self.z_tilt_cfg()?;
+    /// `probe-offset`) with the `probing` settings: travel at the lift
+    /// height, `samples` descents with `sample-retract` between, back to
+    /// the lift height. A descent goes at most `depth` +
+    /// `PROBE_DEPTH_MARGIN` below the homing trigger position. Requires X,
+    /// Y, Z homed and a switch probe as the Z endstop. On an error the bed
+    /// goes back to the lift height when it can.
+    pub(crate) fn probe_point(
+        &mut self,
+        x: f64,
+        y: f64,
+        depth: f64,
+    ) -> Result<PointProbe, MachineError> {
+        let t = self.cfg.probing.clone();
         let lift = t.lift;
-        let r = self.probe_point_run(&t, x, y);
+        let r = self.probe_point_run(&t, x, y, depth);
         if let Err(e) = &r
             && !matches!(e, MachineError::Faulted(_) | MachineError::NotHomed { .. })
         {
@@ -346,9 +367,10 @@ impl Inner {
 
     fn probe_point_run(
         &mut self,
-        t: &kiseki_config::ztilt::ZTiltConfig,
+        t: &kiseki_config::probing::ProbingConfig,
         x: f64,
         y: f64,
+        depth: f64,
     ) -> Result<PointProbe, MachineError> {
         if !(self.homed[0] && self.homed[1] && self.homed[2]) {
             let axes: String = ["X", "Y", "Z"]
@@ -378,12 +400,13 @@ impl Inner {
                 t.lift
             )));
         }
-        // Deepest descent: past the trigger position by the largest
-        // correction one round may make, plus a margin (a point lower than
+        // Deepest descent: past the trigger position by `depth` (Z tilt:
+        // the largest correction one round may make, a point lower than
         // that would need more than max-correction at a screw, refused
-        // anyway): a dead probe presses the bed into the nozzle by at most
-        // max-correction + PROBE_DEPTH_MARGIN.
-        let floor = h.position - t.max_correction - PROBE_DEPTH_MARGIN;
+        // anyway; bed mesh: max-range, a mesh that deep is refused), plus a
+        // margin: a dead probe presses the bed into the nozzle by at most
+        // depth + PROBE_DEPTH_MARGIN.
+        let floor = h.position - depth - PROBE_DEPTH_MARGIN;
         let mut samples = Vec::new();
         for k in 0..t.samples {
             let from = self.toolhead()[2];
@@ -604,7 +627,8 @@ impl Inner {
         spreads: &mut Vec<f64>,
         round: &mut usize,
     ) -> Result<(), MachineError> {
-        let corr_speed = t.probe_speed;
+        let corr_speed = self.cfg.probing.probe_speed;
+        let sample_tolerance = self.cfg.probing.sample_tolerance;
         let applied = |total: &[f64]| applied_list(names, total);
         let fail = |this: &mut Self, total: &[f64], msg: String| -> MachineError {
             if total.iter().any(|d| *d != 0.0) {
@@ -622,7 +646,7 @@ impl Inner {
         loop {
             let mut points = Vec::new();
             for &(x, y) in &t.points {
-                match self.probe_point(x, y) {
+                match self.probe_point(x, y, t.max_correction) {
                     Ok(p) => points.push(p),
                     Err(e @ MachineError::Faulted(_)) => return Err(e),
                     Err(e) => {
@@ -657,7 +681,7 @@ impl Inner {
                 .iter()
                 .copied()
                 .fold(f64::INFINITY, f64::min);
-            if diverging(best, s, t.tolerance, t.sample_tolerance) {
+            if diverging(best, s, t.tolerance, sample_tolerance) {
                 // Corrections made it worse by more than probe noise can
                 // explain: a wrong pivot order or sign. Undo everything
                 // this run did (exact: whole microsteps back), so the Z

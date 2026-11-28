@@ -556,6 +556,9 @@ pub(crate) struct Inner {
     pub guard: Option<Arc<dyn ExtrusionGuard>>,
     /// The eddy-current probe, if configured.
     pub probe: Option<crate::probe::ProbeRt>,
+    /// The bed mesh in force (`crate::mesh`): applied while X, Y and Z are
+    /// homed; discarded when Z is homed again.
+    pub mesh: Option<crate::mesh::BedMesh>,
 }
 
 /// A device problem found while servicing: which device (if known) and why.
@@ -949,6 +952,7 @@ impl Machine {
                 devs,
                 hub,
                 zt_skew: Some(vec![0.0; motors.len()]),
+                mesh: None,
                 motors,
                 state: State::Connected,
                 homed: [false; 3],
@@ -1240,6 +1244,8 @@ impl Machine {
             .map(|(m, &r)| m.mm_at(r))
             .collect();
         let p = g.kin.toolhead_from_motors(&mm);
+        // Logical: the bed mesh in force removed.
+        let p = g.to_logical4([p[0], p[1], p[2], 0.0]);
         Position {
             toolhead: [0, 1, 2].map(|i| g.homed[i].then_some(p[i])),
             homed: g.homed,
@@ -1262,6 +1268,7 @@ impl Machine {
     /// `p` ends at), per motor in config order.
     pub fn motor_targets(&self, p: [f64; 3]) -> Vec<i64> {
         let g = lock(&self.inner);
+        let p = g.comp().map_or(p, |m| m.to_motor(p));
         let mm = g.kin.motors_from_toolhead(p);
         g.motors
             .iter()
@@ -1286,7 +1293,8 @@ impl Machine {
         g.require_ready("move")?;
         g.begin_op();
         let cur = g.toolhead();
-        let mut p = cur;
+        let lc = g.to_logical4([cur[0], cur[1], cur[2], 0.0]);
+        let mut p = [lc[0], lc[1], lc[2]];
         let mut unhomed = String::new();
         for a in Axis::ALL {
             let i = a.index();
@@ -1313,6 +1321,25 @@ impl Machine {
         }
         let homed = g.homed;
         self.forget_tail();
+        if g.comp().is_some() {
+            // A bed mesh is in force: the compensated path is a polyline,
+            // which the print-time queue streams (one rest-to-rest run).
+            let clk = g.clock();
+            let start = clk.now();
+            let lcur = g.to_logical4(g.pose());
+            drop(g);
+            let d = (0..3).map(|i| (p[i] - lcur[i]).powi(2)).sum::<f64>().sqrt();
+            self.queue_move(target, None, feed)?;
+            self.wait_idle()?;
+            return Ok(MoveReport {
+                distance: d,
+                duration: clk.elapsed(start).as_secs_f64(),
+                start_at: start,
+                motors: Vec::new(),
+                rounding_bound: 0.0,
+                start_uncertainty: Vec::new(),
+            });
+        }
         g.move_toolhead(cur, p, feed, None, homed)
     }
 
@@ -1337,14 +1364,17 @@ impl Machine {
                 "feed rate {feed} mm/s: must be a positive number"
             )));
         }
-        let (spec, g0) = {
+        let (specs, g0) = {
             let mut g = lock(&self.inner);
             g.require_ready("move")?;
             let g0 = self.queue.lock().fault_gen;
             if !g.engine.active() && self.queue.lock().idle {
                 g.begin_op();
             }
-            let from = g.queued_pose();
+            // The queued end in the motor frame, and logically (the mesh
+            // in force removed).
+            let from_motor = g.queued_pose();
+            let from = g.to_logical4(from_motor);
             let mut to = from;
             let mut unhomed = String::new();
             for a in Axis::ALL {
@@ -1376,13 +1406,18 @@ impl Machine {
                 }
                 to[3] = e;
             }
-            let spec = g.move_spec(from, to, feed)?;
-            if let Some(m) = &spec {
-                g.last_dir = Some(m.dir);
-            }
-            (spec, g0)
+            let specs = g.compensated_specs(from_motor, from, to, feed)?;
+            (specs, g0)
         };
-        let Some(m) = spec else { return Ok(()) };
+        for m in specs {
+            self.push_move(m, g0)?;
+        }
+        Ok(())
+    }
+
+    /// Queue one planned motor-frame move, in pieces when it feeds
+    /// filament for long.
+    fn push_move(&self, m: MoveSpec, g0: u64) -> Result<(), MachineError> {
         // A long move that feeds filament is queued in pieces of at most
         // `EXTRUDE_PIECE` (same line and limits, full speed across the
         // joins): the commit-time cold-extrusion guard then checks again
@@ -1513,7 +1548,7 @@ impl Machine {
                 op: "query the position",
                 state: State::Shutdown,
             }),
-            _ => Ok(g.queued_pose()),
+            _ => Ok(g.to_logical4(g.queued_pose())),
         }
     }
 
@@ -1735,7 +1770,7 @@ impl Machine {
     }
 
     /// Probe the bed with the nozzle at X/Y (the switch probe at that plus
-    /// `probe-offset`), with the `z-tilt` settings (lift, speeds, samples,
+    /// `probe-offset`), with the `probing` settings (lift, speeds, samples,
     /// spread check): the measured height, logical Z at the trigger. X, Y,
     /// Z homed; refused while motion is queued. The toolhead ends at the
     /// lift height.
@@ -1758,7 +1793,49 @@ impl Machine {
                 });
             }
         }
-        g.probe_point(x, y)
+        let depth = g.default_probe_depth();
+        g.probe_point(x, y, depth)
+    }
+
+    /// Measure the bed mesh (`bed-mesh` in the config, G-code
+    /// `BED_MESH_CALIBRATE` / `G29`) and put it in force: every grid point
+    /// with the Z probe (switch: probe-at-point descents; eddy: averaged
+    /// static readings at the probing lift height), serpentine order,
+    /// with compensation off. X, Y and Z homed; refused while motion is
+    /// queued; [`Machine::abort`] stops it (the fault path). On any failure
+    /// no mesh is applied and the one in force before (if any) stays.
+    /// `progress` sees every point. See `crate::mesh`.
+    pub fn bed_mesh_calibrate(
+        &self,
+        progress: &mut dyn FnMut(&crate::MeshEvent),
+    ) -> Result<crate::BedMesh, MachineError> {
+        self.refuse_if_moving("measure the bed mesh")?;
+        let mut g = lock(&self.inner);
+        self.refuse_if_moving("measure the bed mesh")?;
+        g.require_ready("measure the bed mesh")?;
+        g.begin_op();
+        self.forget_tail();
+        g.last_dir = None;
+        g.mesh_calibrate(progress)
+    }
+
+    /// Drop the bed mesh (G-code `BED_MESH_CLEAR`): later moves are not
+    /// compensated. Refused while motion is queued (the queued moves were
+    /// planned with it). Returns whether there was one.
+    pub fn bed_mesh_clear(&self) -> Result<bool, MachineError> {
+        self.refuse_if_moving("clear the bed mesh")?;
+        let mut g = lock(&self.inner);
+        self.refuse_if_moving("clear the bed mesh")?;
+        self.forget_tail();
+        Ok(g.mesh.take().is_some())
+    }
+
+    /// The bed mesh held (applied while X, Y and Z are homed), and whether
+    /// it is in force now.
+    pub fn bed_mesh(&self) -> Option<(crate::BedMesh, bool)> {
+        let g = lock(&self.inner);
+        let active = g.comp().is_some();
+        g.mesh.clone().map(|m| (m, active))
     }
 
     /// Refuse an at-rest operation while the print-time queue has motion.
@@ -2428,9 +2505,11 @@ impl Inner {
         v
     }
 
-    /// [`Inner::toolhead`] with unhomed axes as `None`.
+    /// [`Inner::toolhead`], logical (the bed mesh removed), with unhomed
+    /// axes as `None`.
     pub(crate) fn known_toolhead(&self) -> [Option<f64>; 3] {
-        let p = self.toolhead();
+        let t = self.toolhead();
+        let p = self.to_logical4([t[0], t[1], t[2], 0.0]);
         [0, 1, 2].map(|i| self.homed[i].then_some(p[i]))
     }
 

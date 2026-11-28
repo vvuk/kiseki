@@ -266,6 +266,19 @@ fan "controller" output="main:FAN2"
 fan "exhaust" output="main:FAN3"
 // Chamber thermistor on Octopus T1: not expressible yet (ksk-ttnj).
 
+// How the switch probe measures the bed at a point, for Z tilt and the bed
+// mesh alike (the probe's X/Y offset is `probe-offset` on axis Z above).
+probing {
+    speed 150                       // travel between points, mm/s
+    lift 10                         // Z for travel and each descent start
+    probe-speed 5
+    samples 2
+    sample-retract 2
+    // VERIFY the probe's repeatability (hardware test 143) and raise this
+    // (and z-tilt's tolerance with it) if it is worse.
+    sample-tolerance 0.01           // spread of one point's samples, mm
+}
+
 // Z tilt: the bed rests on three lead-screw nuts. Pivots are the X/Y (in
 // the toolhead frame) where each lead screw carries the bed: on a stock
 // 300 mm Trident the two front screws sit just outside the front corners
@@ -285,17 +298,10 @@ z-tilt {
     point 30 5                      // VERIFY: probe at X30 Y30
     point 150 270                   // VERIFY: probe at X150 Y295
     point 270 5                     // VERIFY: probe at X270 Y30
-    speed 150                       // travel between points, mm/s
-    lift 10                         // Z for travel and each descent start
-    probe-speed 5
-    samples 2
-    sample-retract 2
-    // A point's samples must agree within sample-tolerance; its mean is then
-    // known to about half that, so a level bed reads a spread of up to
-    // sample-tolerance: tolerance must be at least sample-tolerance (the
-    // config refuses less). VERIFY the probe's repeatability (hardware
-    // test 143) and raise both together if it is worse.
-    sample-tolerance 0.01           // spread of one point's samples, mm
+    // A point's samples must agree within the probing sample-tolerance;
+    // its mean is then known to about half that, so a level bed reads a
+    // spread of up to sample-tolerance: tolerance must be at least
+    // sample-tolerance (the config refuses less).
     tolerance 0.01                  // done when the probed heights agree within this
     max-iterations 5
     // max-correction is also how far below the trigger height a descent may
@@ -308,4 +314,20 @@ z-tilt {
     // refused (reset: M84, level by hand if needed, G28). Every lead screw
     // needs this much travel beyond position-min..position-max.
     max-skew 4                      // VERIFY
+}
+
+// Bed mesh (BED_MESH_CALIBRATE or G29 after G28 and Z_TILT_ADJUST): a grid
+// of probed heights, applied as Z compensation from the first layer up and
+// faded out by fade-end. min/max are BED X/Y (where the probe measures; the
+// nozzle goes 25 mm in front with probe-offset y=25), so the probe reaches
+// Y25..Y325 here, the bed only to Y300. VERIFY the region lies on the bed
+// with a margin from its edges and clips.
+bed-mesh {
+    min 30 30                       // VERIFY
+    max 270 270                     // VERIFY
+    count 5 5
+    max-range 1                     // refuse a mesh with more than 1 mm between its high and low points
+    fade-start 1                    // full compensation below Z1
+    fade-end 10                     // none above Z10
+    tolerance 0.005                 // long moves follow the mesh within this, mm
 }

@@ -89,14 +89,69 @@ pub struct SimOptions {
     /// Physical toolhead Z at which the nozzle touches the bed (the
     /// probe's height is toolhead Z minus this; default 0).
     pub bed_z: f64,
-    /// Bed surface error for a config with `z-tilt` (gap added at the
-    /// probe X/Y, mm): `[c, per mm of X, per mm of Y]`, i.e. the bed is
-    /// `c + bx x + by y` further from the nozzle than a flat bed on equal
-    /// Z motors (default 0: flat). See [`SimPrinter::bed_gap`].
+    /// Bed surface error (gap added at the probe X/Y, mm): `[c, per mm
+    /// of X, per mm of Y]`, i.e. the bed is `c + bx x + by y` further from
+    /// the nozzle than a flat bed on equal Z motors (default 0: flat). See
+    /// [`SimPrinter::bed_gap`]. Both simulated probes see it (the switch
+    /// probe when it is the Z endstop, the eddy probe at its coil).
     pub bed_tilt: [f64; 3],
-    /// Switch-probe trigger noise for a config with `z-tilt`: uniform ±
+    /// A non-planar bed surface on top of the tilt (default flat).
+    pub bed_surface: BedSurface,
+    /// Switch-probe trigger noise (Z endstop): uniform ±
     /// this, mm, drawn again for every approach (default 0).
     pub probe_noise: f64,
+}
+
+/// A non-planar simulated bed surface: the gap it adds at X/Y (mm, + =
+/// the bed further from the nozzle), the sum of the terms below, each
+/// relative to `centre` and scaled by `radius` (`r = distance / radius`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BedSurface {
+    /// Middle of the bed, mm.
+    pub centre: (f64, f64),
+    /// Scale, mm (half the bed's width, say); 0: flat.
+    pub radius: f64,
+    /// Bowl: `bowl r²` (positive: the edges lower than the middle).
+    pub bowl: f64,
+    /// Twist: `twist (dx dy) / radius²` (opposite corners up and down).
+    pub twist: f64,
+    /// Smooth random bumps: amplitude of each, mm (0: none).
+    pub bumps: f64,
+    /// Number of bumps.
+    pub bump_count: usize,
+    /// Width (Gaussian sigma) of each bump, mm.
+    pub bump_width: f64,
+    /// Seed of the bump positions and signs.
+    pub bump_seed: u64,
+}
+
+impl BedSurface {
+    /// The gap the surface adds at `(x, y)`, mm.
+    pub fn gap(&self, x: f64, y: f64) -> f64 {
+        if self.radius <= 0.0 {
+            return 0.0;
+        }
+        let (dx, dy) = (x - self.centre.0, y - self.centre.1);
+        let r2 = (dx * dx + dy * dy) / (self.radius * self.radius);
+        let mut g = self.bowl * r2 + self.twist * dx * dy / (self.radius * self.radius);
+        if self.bumps != 0.0 && self.bump_width > 0.0 {
+            let mut st = self.bump_seed | 1;
+            let mut next = || {
+                st ^= st << 13;
+                st ^= st >> 7;
+                st ^= st << 17;
+                (st >> 11) as f64 / (1u64 << 53) as f64
+            };
+            for _ in 0..self.bump_count {
+                let bx = self.centre.0 + self.radius * (2.0 * next() - 1.0);
+                let by = self.centre.1 + self.radius * (2.0 * next() - 1.0);
+                let sign = if next() < 0.5 { -1.0 } else { 1.0 };
+                let d2 = (x - bx).powi(2) + (y - by).powi(2);
+                g += sign * self.bumps * (-d2 / (2.0 * self.bump_width * self.bump_width)).exp();
+            }
+        }
+        g
+    }
 }
 
 /// The physical endstop behind an axis's input.
@@ -191,6 +246,7 @@ impl Default for SimOptions {
             probe_spec: None,
             bed_z: 0.0,
             bed_tilt: [0.0; 3],
+            bed_surface: BedSurface::default(),
             probe_noise: 0.0,
         }
     }
@@ -242,15 +298,17 @@ impl Phys {
     }
 }
 
-/// The bed of a `z-tilt` printer: a plane carried by the Z motors at
-/// their pivots, plus a surface error.
+/// The bed: with `z-tilt` a plane carried by the Z motors at their
+/// pivots (else at the toolhead's Z), plus a surface error (tilt and
+/// [`BedSurface`]).
 #[derive(Debug, Clone)]
 struct Bed {
-    /// (stepper index, pivot X, pivot Y).
+    /// (stepper index, pivot X, pivot Y); empty without `z-tilt`.
     pivots: Vec<(usize, f64, f64)>,
     /// Shared: [`SimPrinter::set_bed_tilt`] changes it under a running
     /// printer.
     tilt: Arc<Mutex<[f64; 3]>>,
+    surface: BedSurface,
     offset: (f64, f64),
 }
 
@@ -268,7 +326,7 @@ impl Bed {
             .collect();
         let pl = crate::ztilt::fit_plane(&pts).unwrap_or([p[2], 0.0, 0.0]);
         let t = self.tilt.lock().map_or([0.0; 3], |t| *t);
-        pl[0] + pl[1] * x + pl[2] * y + t[0] + t[1] * x + t[2] * y
+        pl[0] + pl[1] * x + pl[2] * y + t[0] + t[1] * x + t[2] * y + self.surface.gap(x, y)
     }
 }
 
@@ -483,10 +541,15 @@ impl SimPrinter {
             .collect();
         let phys = Arc::new(Phys { outs, motors, kin });
         let truths: Arc<Mutex<Vec<TriggerTruth>>> = Arc::default();
-        let bed_cfg = cfg.z_tilt.as_ref().map(|t| Bed {
-            pivots: t.pivots.clone(),
+        let bed_cfg = Some(Bed {
+            pivots: cfg
+                .z_tilt
+                .as_ref()
+                .map(|t| t.pivots.clone())
+                .unwrap_or_default(),
             tilt: Arc::new(Mutex::new(opts.bed_tilt)),
-            offset: cfg.axis(Axis::Z).probe_offset.unwrap_or((0.0, 0.0)),
+            surface: opts.bed_surface,
+            offset: cfg.probe_xy_offset(),
         });
         for ac in &cfg.axes {
             let (Some(es), Some(h)) = (&ac.endstop, &ac.homing) else {
@@ -609,16 +672,20 @@ impl SimPrinter {
             };
             handles[es.device].set_input(usize::from(es.index), source);
         }
-        let bed = bed_cfg;
         let mut probe = None;
         if let Some(p) = &cfg.probe {
             let h = handles[p.device].probe();
-            let (phys, bed) = (phys.clone(), opts.bed_z);
+            let (phys, bed_z) = (phys.clone(), opts.bed_z);
+            let b = bed_cfg.clone();
             if let Ok(mut g) = h.lock() {
-                g.height = Some(Arc::new(move || phys.toolhead()[2] - bed));
+                g.height = Some(Arc::new(move || match &b {
+                    Some(b) => b.gap(&phys) - bed_z,
+                    None => phys.toolhead()[2] - bed_z,
+                }));
             }
             probe = Some(h);
         }
+        let bed = bed_cfg;
         Ok((
             SimPrinter {
                 bed,
@@ -675,17 +742,17 @@ impl SimPrinter {
         self.phys.toolhead()
     }
 
-    /// A `z-tilt` printer: the physical gap between the probe and the bed
-    /// at the probe's X/Y now (the probe triggers at the Z homing
-    /// position), from the Z motors' emitted microsteps, the pivots and
-    /// [`SimOptions::bed_tilt`] (no noise). `None` without `z-tilt`.
+    /// The physical gap between the probe and the bed at the probe's X/Y
+    /// now (a switch probe triggers at the Z homing position; the eddy
+    /// probe reads this minus [`SimOptions::bed_z`]), from the Z motors'
+    /// emitted microsteps, the pivots (with `z-tilt`),
+    /// [`SimOptions::bed_tilt`] and [`SimOptions::bed_surface`] (no noise).
     pub fn bed_gap(&self) -> Option<f64> {
         self.bed.as_ref().map(|b| b.gap(&self.phys))
     }
 
     /// Replace the bed surface error ([`SimOptions::bed_tilt`]) under the
-    /// running printer: the bed knocked out of level (no effect without
-    /// `z-tilt`).
+    /// running printer: the bed knocked out of level.
     pub fn set_bed_tilt(&self, tilt: [f64; 3]) {
         if let Some(b) = &self.bed
             && let Ok(mut t) = b.tilt.lock()

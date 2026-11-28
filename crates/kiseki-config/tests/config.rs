@@ -1836,7 +1836,10 @@ fn z_tilt_diagnostics() {
     let e = trident_errors("zt-tol", |t| {
         t.replace(" tolerance 0.01 ", " tolerance 0.005 ")
     });
-    assert!(has(&e, "tolerance 0.005 is below sample-tolerance 0.01"));
+    assert!(has(
+        &e,
+        "tolerance 0.005 is below the probing sample-tolerance 0.01"
+    ));
     let e = trident_errors("zt-tol0", |t| {
         t.replace(" tolerance 0.01 ", " tolerance 0 ")
     });

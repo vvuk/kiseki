@@ -28,6 +28,8 @@ pub(crate) enum Top {
     Extruder(RawExtruder),
     Probe(crate::probe::RawProbe),
     ZTilt(crate::ztilt::RawZTilt),
+    Probing(crate::probing::ProbingConfig),
+    BedMesh(crate::mesh::RawMesh),
 }
 
 /// A top-level node with its identity and origin.
@@ -63,7 +65,7 @@ pub(crate) struct FileDoc {
 /// Named node types (can be removed).
 pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis", "heater", "fan", "probe"];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan, extruder, probe, z-tilt";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan, extruder, probe, probing, z-tilt, bed-mesh";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -216,6 +218,22 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
         "z-tilt" => {
             shape(ctx, node, 0, &[], true);
             ("z-tilt", None, Top::ZTilt(crate::ztilt::z_tilt(ctx, node)?))
+        }
+        "probing" => {
+            shape(ctx, node, 0, &[], true);
+            (
+                "probing",
+                None,
+                Top::Probing(crate::probing::probing(ctx, node)?),
+            )
+        }
+        "bed-mesh" => {
+            shape(ctx, node, 0, &[], true);
+            (
+                "bed-mesh",
+                None,
+                Top::BedMesh(crate::mesh::bed_mesh(ctx, node)?),
+            )
         }
         t if NOT_YET.contains(&t) => {
             ctx.err_help(

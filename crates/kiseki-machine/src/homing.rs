@@ -137,6 +137,12 @@ impl Inner {
         // The whole plan is checked before anything moves: a refusal
         // leaves the machine unchanged (homing state included).
         self.validate_homing(axis)?;
+        if axis == Axis::Z {
+            // The bed mesh is relative to the Z reference this homing
+            // replaces: discarded (PROPOSED, docs/host-architecture.md
+            // "Bed mesh", lifetime).
+            self.mesh = None;
+        }
         let mut moved = false;
         match self.home_axis_run(axis, &mut moved) {
             Ok(r) => {
