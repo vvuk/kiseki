@@ -449,8 +449,13 @@ board fact. `kiseki/driver/attach { motor, kind, address }`:
 - the same attach again is a no-op (allowed enabled); another address
   restarts unconfigured; RAM only (a device reset forgets it; host loss
   does not, like the configured flags);
-- a socket job is accepted only while **no motor moves**
-  (`MotorActive` otherwise; firmware re-checks when it takes the job): the
+- a socket job is accepted only while the device is **quiet**: no stream
+  running or queued (`MotorActive` otherwise), no stop group slot in use
+  (joined, trigger armed, keepalive running, stopped and not disarmed) and
+  no pin toggle scheduled (`Busy` otherwise); the firmware re-checks when it
+  takes the job (`Device::take_socket_job`), and while a socket job is
+  taken, stream starts, group joins, trigger arms and pin toggles are
+  refused with `SocketBusy` (`EnqueueError`, `GroupError`, `PinError`). The
   software UART masks interrupts for up to 1.41 ms ([tmc2209.md](tmc2209.md)
   "Socket lines").
 

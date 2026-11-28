@@ -42,7 +42,13 @@ Built, all checks green once, not yet reviewed:
 - [x] sim: comm lines, per-socket module; machine tests/octopus.rs (5 tests)
 - [x] ksk-kv0j delta minors (setup_all skip unavailable, emit guard, settle_gpio comment, ever_enabled)
 - [x] docs + hardware tests 122-126
-- [ ] review
-- [ ] hardware tests 122-126
+- [x] review (one round, fixes applied)
+- [ ] hardware tests 122-131
 
 Deferred: ksk-fu66 (SPI modules), ksk-mted (StallGuard/DIAG), ksk-90f8 (other UART kinds).
+
+## Fix round 1 (review REVIEW-sockets.md)
+
+- Socket jobs need a quiet device (`Device::socket_quiet`: no stream running/queued, no stop group slot, no pin toggle scheduled); refusal `MotorActive` (stream) else `Busy`; `Device::take_socket_job` re-checks at take (firmware and sim use it); while a socket job is taken, stream starts, joins, trigger arms and pin toggles get `SocketBusy` (new variant in EnqueueError, GroupError, PinError).
+- Host: `read/write_driver_reg` turn `Busy` into an error naming the reason; bring-up socket hint for `Busy`.
+- Docs: invariant in tmc2209.md, protocol.md, decisions row; host-loss/VM-cycle note; hardware test 125 made safe, 126 (c) pin check, tests 127-131. Beans ksk-ntys (runtime GSTAT poll), ksk-exc3 (timer-capture receive).

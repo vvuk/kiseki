@@ -16,8 +16,10 @@
 //! (bounded by [`REPLY_START_BITS`] and [`BYTE_GAP_BITS`]). Between
 //! transmitted bytes the motion tick may run; the gap that leaves (one tick)
 //! is far below the 63 bit times that reset the TMC2209's receiver
-//! (datasheet Rev. 1.08 p. 18). fw-core accepts a socket job only while no
-//! motor moves, so the masked window never delays a step.
+//! (datasheet Rev. 1.08 p. 18). fw-core runs a socket job only on a quiet
+//! device (`Device::socket_quiet`: no stream, stop group or pin toggle) and
+//! refuses those while the job runs, so the masked window never delays
+//! anything the motion tick times.
 //!
 //! Timing is absolute from each byte's start edge, from a free-running
 //! counter ([`Line::now`], TIM2 at 8 MHz on the firmware): edge `i` of a

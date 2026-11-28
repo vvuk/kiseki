@@ -814,7 +814,7 @@ where
             reg,
             write: None,
         })?
-        .map_err(HostError::Driver)
+        .map_err(driver_reg_error)
     }
 
     /// Write driver register `reg` of `motor`. Success only means the
@@ -826,7 +826,18 @@ where
             write: Some(value),
         })?
         .map(|_| ())
-        .map_err(HostError::Driver)
+        .map_err(driver_reg_error)
+    }
+}
+
+/// A refused register job. `Busy` gets its full meaning: on a socket line
+/// it also means the device is not quiet (fw-core `Device::socket_quiet`).
+fn driver_reg_error(e: DriverError) -> HostError {
+    match e {
+        DriverError::Busy => HostError::DriverCheck(
+            "driver register access refused (Busy): another driver transaction is running, or, on a socket line, a stop group, trigger, keepalive or pin toggle is active on the device (the line's software UART masks interrupts); retry when the device is quiet, e.g. after homing or probing".into(),
+        ),
+        e => HostError::Driver(e),
     }
 }
 

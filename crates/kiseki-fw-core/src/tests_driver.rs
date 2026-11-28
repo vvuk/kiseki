@@ -27,9 +27,18 @@ impl Clock for Mock {
 }
 impl Pins for Mock {
     fn pin_count(&self) -> u8 {
-        0
+        1
     }
     fn toggle(&mut self, _pin: u8) {}
+    fn input_count(&self) -> u8 {
+        1
+    }
+    fn read_input(&mut self, _i: u8) -> bool {
+        false
+    }
+    fn configure_input(&mut self, _i: u8, _pull: Option<InputPull>) -> bool {
+        true
+    }
 }
 impl StepOutput for Mock {
     fn step(&mut self, _motor: u8, _steps: i32) {}
@@ -123,7 +132,7 @@ impl Out {
     }
 }
 
-type Dev = Device<Mock, 2, 4, 0>;
+type Dev = Device<Mock, 2, 4, 1>;
 
 fn cfg() -> Config {
     Config {
@@ -799,4 +808,176 @@ fn socket_jobs_wait_for_every_motor_to_stand_still() {
         },
     );
     assert!(d.take_driver_job().is_some_and(|j| !j.socket));
+}
+
+/// A socket read request on motor 1: the immediate reply, if refused.
+fn socket_read(d: &mut Dev, o: &mut Out) {
+    send(
+        d,
+        o,
+        DriverRegEp::REQ_ID,
+        5,
+        &DriverReg {
+            motor: 1,
+            reg: 6,
+            write: None,
+        },
+    );
+}
+
+const SG: GroupRef = GroupRef { group: 3, seq: 1 };
+
+fn quiet_socket_dev() -> Dev {
+    let mut d = dev();
+    assert_eq!(attach(&mut d, 1, 0), Ok(()));
+    configure(&mut d);
+    d.configure_input(InputConfig {
+        input: 0,
+        pull: Some(InputPull::Up),
+    })
+    .unwrap();
+    assert!(d.socket_quiet());
+    d
+}
+
+fn arm_input(d: &mut Dev) -> ArmResult {
+    d.trigger_arm(TriggerArm {
+        group: SG,
+        condition: TriggerCondition::Digital {
+            input: 0,
+            level: true,
+            min_ticks: 0,
+        },
+        alive_ticks: 0,
+    })
+}
+
+/// Every tick-timed activity makes a socket job refused (`Busy`) at
+/// request time; after disarm it is accepted.
+#[test]
+fn socket_jobs_need_a_quiet_device() {
+    type Setup = fn(&mut Dev);
+    let cases: [(&str, Setup); 4] = [
+        ("group joined", |d| {
+            d.group_join(GroupJoin {
+                group: SG,
+                motors: 0b01,
+                keepalive_ticks: 0,
+            })
+            .unwrap();
+        }),
+        ("trigger armed, no local member", |d| {
+            arm_input(d).unwrap();
+        }),
+        ("keepalive running", |d| {
+            d.group_join(GroupJoin {
+                group: SG,
+                motors: 0b01,
+                keepalive_ticks: 50_000,
+            })
+            .unwrap();
+            arm_input(d).unwrap();
+        }),
+        ("pin toggle scheduled", |d| {
+            d.schedule_toggle(ScheduleToggle {
+                pin: 0,
+                tick: 10_000,
+            })
+            .unwrap();
+        }),
+    ];
+    for (what, setup) in cases {
+        let mut d = quiet_socket_dev();
+        setup(&mut d);
+        assert!(!d.socket_quiet(), "{what}");
+        let (r, job) = reg_on(&mut d, 1, None);
+        assert_eq!(r, Err(DriverError::Busy), "{what}");
+        assert!(job.is_none(), "{what}");
+        // The board bus is not restricted.
+        assert_eq!(write_reg(&mut d, 0x10, 1), Ok(1), "{what}");
+        if what == "pin toggle scheduled" {
+            d.halt();
+        } else {
+            d.group_disarm(SG);
+        }
+        assert!(d.socket_quiet(), "{what}");
+        assert_eq!(reg_on(&mut d, 1, None).0, Ok(7), "{what}");
+    }
+}
+
+/// While a socket job is taken, stream starts, joins, arms and pin toggles
+/// are refused with `SocketBusy`; after its reply they are accepted.
+#[test]
+fn a_taken_socket_job_refuses_tick_timed_work() {
+    let mut d = quiet_socket_dev();
+    assert!(enable(&mut d, 0, true).unwrap().enabled);
+    let mut o = out();
+    socket_read(&mut d, &mut o);
+    let job = d.take_socket_job(&mut o).unwrap();
+    assert!(job.socket);
+    assert_eq!(start(&mut d, 0, 100_000), Err(EnqueueError::SocketBusy));
+    let j = GroupJoin {
+        group: SG,
+        motors: 0b01,
+        keepalive_ticks: 0,
+    };
+    assert_eq!(d.group_join(j), Err(GroupError::SocketBusy));
+    assert_eq!(arm_input(&mut d), Err(GroupError::SocketBusy));
+    assert_eq!(
+        d.schedule_toggle(ScheduleToggle {
+            pin: 0,
+            tick: 10_000
+        }),
+        Err(PinError::SocketBusy)
+    );
+    assert!(d.socket_quiet(), "nothing was accepted");
+    d.finish_driver_job(Ok(5), &mut o);
+    assert_eq!(o.one::<DriverRegResult>(DriverRegEp::RESP_ID).1, Ok(5));
+    assert!(start(&mut d, 0, 100_000).is_ok());
+}
+
+/// Accepted while quiet, but a join is handled before the take: the take
+/// refuses the job (`Busy`) instead of running it.
+#[test]
+fn a_socket_job_is_rechecked_at_take() {
+    let mut d = quiet_socket_dev();
+    let mut o = out();
+    socket_read(&mut d, &mut o);
+    assert!(o.0.is_empty(), "accepted, no reply yet");
+    d.group_join(GroupJoin {
+        group: SG,
+        motors: 0b01,
+        keepalive_ticks: 0,
+    })
+    .unwrap();
+    assert!(d.take_socket_job(&mut o).is_none());
+    assert_eq!(
+        o.one::<DriverRegResult>(DriverRegEp::RESP_ID).1,
+        Err(DriverError::Busy)
+    );
+    // A stream instead: `MotorActive`, as at request time.
+    d.group_disarm(SG);
+    assert!(enable(&mut d, 0, true).unwrap().enabled);
+    socket_read(&mut d, &mut o);
+    assert!(start(&mut d, 0, 100_000).is_ok());
+    assert!(d.take_socket_job(&mut o).is_none());
+    assert_eq!(
+        o.one::<DriverRegResult>(DriverRegEp::RESP_ID).1,
+        Err(DriverError::MotorActive)
+    );
+    // Board-bus jobs pass through unchanged.
+    d.halt();
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        6,
+        &DriverReg {
+            motor: 0,
+            reg: 6,
+            write: None,
+        },
+    );
+    assert!(d.take_socket_job(&mut o).is_some_and(|j| !j.socket));
 }

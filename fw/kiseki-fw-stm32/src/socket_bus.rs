@@ -15,14 +15,18 @@
 //! a plain stepstick in another socket is never driven against.
 //!
 //! Concurrency: this is an Embassy task in thread mode. It takes a job
-//! under the device lock, refusing it (`MotorActive`) if any motor has a
-//! stream running or queued (fw-core checks the same at request time;
-//! the check here closes the gap until the job is taken), then runs the
-//! transaction busy-waiting **without** the device lock. Executor tasks
-//! (USB) wait for one transaction (under 3 ms); the motion interrupt waits
-//! at most one masked section (one byte, 87 us, or the final section of a
-//! read, at most `Timing::masked_read_ticks` = 1.41 ms) while nothing
-//! moves.
+//! with `Device::take_socket_job` under the device lock, which refuses it
+//! unless the device is quiet (`Device::socket_quiet`: no stream running
+//! or queued, no stop group slot, no pin toggle scheduled; fw-core checks
+//! the same at request time, and the check at take closes the gap). It
+//! then runs the transaction busy-waiting **without** the device lock.
+//! While the job is taken fw-core itself refuses stream starts, group
+//! joins, trigger arms and pin toggles (`SocketBusy`), so the transaction
+//! never overlaps anything timed by the motion tick, whichever task calls
+//! `Device::handle`. Executor tasks (USB) wait for one transaction (under
+//! 3 ms); the motion interrupt waits at most one masked section (one byte,
+//! 87 us, or the final section of a read, at most
+//! `Timing::masked_read_ticks` = 1.41 ms) while nothing is tick-timed.
 
 use crate::board;
 use crate::hal::{TICK_HZ, TickTimer};
@@ -97,14 +101,11 @@ pub async fn run(mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT]) -> ! {
         BAUD
     );
     loop {
+        // Take and quiet check under one device lock: no request handled
+        // in between (`Device::take_socket_job`).
         let job = motion::with_device(|d| {
-            let job = d.take_driver_job()?;
-            if !d.motion_idle() {
-                let mut out = ChannelOutbox::new(&motion::TX);
-                d.finish_driver_job(Err(DriverError::MotorActive), &mut out);
-                return None;
-            }
-            Some(job)
+            let mut out = ChannelOutbox::new(&motion::TX);
+            d.take_socket_job(&mut out)
         })
         .flatten();
         let Some(job) = job else {

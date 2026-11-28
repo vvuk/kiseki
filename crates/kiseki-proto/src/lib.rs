@@ -185,6 +185,9 @@ pub enum PinError {
     InPast,
     /// Device is faulted.
     Faulted,
+    /// A driver job on a socket line is running (its software UART masks
+    /// interrupts); retry after its reply.
+    SocketBusy,
 }
 
 // ---------------------------------------------------------------- sensors
@@ -327,6 +330,9 @@ pub enum EnqueueError {
     /// The motor has a driver register bus and its driver has not been
     /// configured since boot ([`DriverConfiguredEp`]).
     DriverUnconfigured,
+    /// [`StartStream`] while a driver job on a socket line is running (its
+    /// software UART masks interrupts); retry after its reply.
+    SocketBusy,
 }
 
 /// Credit wake-up (device -> host topic). Not sent per segment: the
@@ -715,7 +721,10 @@ pub enum DriverError {
     NoBus,
     /// Register address out of range for the chip.
     BadRegister,
-    /// Another driver transaction is in progress; retry.
+    /// Another driver transaction is in progress; retry. On a socket line
+    /// also: the device is not quiet (a stop group joined, a trigger armed,
+    /// a keepalive running or a pin toggle scheduled), since the line's
+    /// software UART masks interrupts; retry once those are disarmed.
     Busy,
     /// No (complete) reply within the timeout. On a TMC2209 this is also
     /// what an unpowered driver looks like: its logic runs from the motor
@@ -870,6 +879,9 @@ pub enum GroupError {
     /// latest sample is older than its `stale_ticks` or carries an error:
     /// nothing was armed.
     ProbeNotReady,
+    /// Join or trigger arm while a driver job on a socket line is running
+    /// (its software UART masks interrupts); retry after its reply.
+    SocketBusy,
 }
 
 /// Why a group's motors stopped.

@@ -1031,8 +1031,9 @@ impl<const M: usize> Core for CoreN<M> {
                 detail: steps.unsigned_abs(),
             });
         }
-        // The driver bus runs outside `handle`, as on hardware.
-        if let Some(job) = dev.take_driver_job() {
+        // The driver bus runs outside `handle`, as on hardware; socket
+        // jobs are taken as the firmware's socket task takes them.
+        if let Some(job) = dev.take_socket_job(out) {
             let bus = if job.socket {
                 socket_bus(job.motor)
             } else {
@@ -1044,14 +1045,9 @@ impl<const M: usize> Core for CoreN<M> {
                     .flatten()
                     .map_or(0, |(b, _)| b)
             };
-            let r = if job.socket && !dev.motion_idle() {
-                // As the firmware's socket task (socket_bus.rs).
-                Err(kiseki_proto::DriverError::MotorActive)
-            } else {
-                match hooks.tmc.lock() {
-                    Ok(mut b) => b.transact_on(bus, job.driver.address, job.op()),
-                    Err(_) => Err(kiseki_proto::DriverError::Bus),
-                }
+            let r = match hooks.tmc.lock() {
+                Ok(mut b) => b.transact_on(bus, job.driver.address, job.op()),
+                Err(_) => Err(kiseki_proto::DriverError::Bus),
             };
             dev.finish_driver_job(r, out);
         }

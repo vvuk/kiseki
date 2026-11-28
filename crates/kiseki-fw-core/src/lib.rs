@@ -33,9 +33,13 @@
 //! line ([`StepOutput::comm_line`]) has no bus until the host attaches a
 //! module (`kiseki/driver/attach`, the module kind is a printer-config
 //! fact); from then on it is gated exactly like a board driver, and its
-//! jobs carry [`DriverJob::socket`]. A socket job is accepted only while
-//! no motor moves (the board code's software UART masks interrupts for
-//! the reply window). Attaching is refused on an enabled or moving motor,
+//! jobs carry [`DriverJob::socket`]. The board code's software UART masks
+//! interrupts for up to the reply window, so a socket transaction never
+//! overlaps anything timed by the motion tick: a socket job is accepted
+//! and taken only while [`Device::socket_quiet`] (no stream running or
+//! queued, no stop group slot in use, no pin toggle scheduled), and while
+//! one is taken, stream starts, group joins, trigger arms and pin toggles
+//! are refused with `SocketBusy`. Attaching is refused on an enabled or moving motor,
 //! so there is no window in which an attached, unconfigured motor is
 //! enabled.
 //!
@@ -1116,6 +1120,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if self.fault.is_some() {
             return Err(PinError::Faulted);
         }
+        if self.socket_job_taken() {
+            return Err(PinError::SocketBusy);
+        }
         if r.pin >= self.hal.pin_count() {
             return Err(PinError::NoSuchPin);
         }
@@ -1146,6 +1153,23 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// No motor has a stream running or queued.
     pub fn motion_idle(&self) -> bool {
         self.motors.iter().all(|m| !m.active && m.queue.is_empty())
+    }
+
+    /// Nothing on this device is timed by the motion tick: no stream
+    /// running or queued, no stop group slot in use (joined, trigger armed,
+    /// keepalive running, or stopped and not yet disarmed) and no pin
+    /// toggle scheduled. The precondition for a socket-line job, whose
+    /// software UART masks interrupts.
+    pub fn socket_quiet(&self) -> bool {
+        self.motion_idle()
+            && self.groups.iter().all(Option::is_none)
+            && self.pins.iter().all(Option::is_none)
+    }
+
+    /// A socket-line job is taken (its transaction may be running with
+    /// interrupts masked): tick-timed work is refused until it finishes.
+    fn socket_job_taken(&self) -> bool {
+        self.driver_job.is_some_and(|p| p.taken && p.job.socket)
     }
 
     /// The motor has a driver bus and is not configured.
@@ -1289,6 +1313,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             // reply window: never while anything steps.
             return Err(DriverError::MotorActive);
         }
+        if socket && !self.socket_quiet() {
+            // ... nor while a group, trigger, keepalive or pin toggle is
+            // checked by the motion tick.
+            return Err(DriverError::Busy);
+        }
         if self.driver_job.is_some() {
             return Err(DriverError::Busy);
         }
@@ -1317,6 +1346,27 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         }
         p.taken = true;
         Some(p.job)
+    }
+
+    /// Take the pending driver job for a socket line: as
+    /// [`Device::take_driver_job`], but a socket job is refused (finished
+    /// with `MotorActive` if a stream runs or is queued, else `Busy`)
+    /// unless [`Device::socket_quiet`] holds now. Taking under the same
+    /// lock as request handling, this closes the gap between acceptance
+    /// and take; once taken, [`Device::socket_job_taken`] refuses new
+    /// tick-timed work, so the transaction never overlaps any.
+    pub fn take_socket_job(&mut self, out: &mut impl Outbox) -> Option<DriverJob> {
+        let job = self.take_driver_job()?;
+        if job.socket && !self.socket_quiet() {
+            let e = if self.motion_idle() {
+                DriverError::Busy
+            } else {
+                DriverError::MotorActive
+            };
+            self.finish_driver_job(Err(e), out);
+            return None;
+        }
+        Some(job)
     }
 
     /// Finish the taken driver job: send its reply (the value read, or for
@@ -1556,6 +1606,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if self.unavailable(r.motor) {
             return Err(EnqueueError::Unavailable);
         }
+        if r.start.is_some() && self.socket_job_taken() {
+            return Err(EnqueueError::SocketBusy);
+        }
         self.group_gate(r.motor, r.start.is_some())?;
         let gated = self.gated(r.motor);
         let now = self.hal.now();
@@ -1715,6 +1768,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if self.fault.is_some() {
             return Err(GroupError::Faulted);
         }
+        if self.socket_job_taken() {
+            return Err(GroupError::SocketBusy);
+        }
         let all: u8 = if M >= 8 {
             u8::MAX
         } else {
@@ -1795,6 +1851,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     fn trigger_arm(&mut self, r: TriggerArm) -> ArmResult {
         if self.fault.is_some() {
             return Err(GroupError::Faulted);
+        }
+        if self.socket_job_taken() {
+            return Err(GroupError::SocketBusy);
         }
         let min_alive = (self.cfg.tick_rate_hz / 1000).max(1);
         if r.alive_ticks > Self::MAX_PARAM_TICKS || (r.alive_ticks > 0 && r.alive_ticks < min_alive)

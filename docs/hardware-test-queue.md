@@ -2243,7 +2243,7 @@ ksk-4jsr) only from 118 on; 116 and 117 with empty sockets.
 - **Expected:** every changed DIR edge precedes the first STEP edge of the
   tick by >= 250 ns.
 
-## Octopus V1.1 H723 socket lines (122-126)
+## Octopus V1.1 H723 socket lines (122-131)
 
 Run after 121. Modules in UART mode (fw/README "Octopus V1.1 H723"); bean
 ksk-4jsr.
@@ -2287,16 +2287,63 @@ ksk-4jsr.
 - **Do:** a plain stepstick (A4988/DRV8825) in STEP/DIR jumpering in socket 2,
   config `driver "plain"` there; another socket in SPI jumpering with no module
   config. Scope DRIVER2_CS and that socket's CS during bring-up and a print.
-  Then `$CLI driver attach 2` by hand and a read.
-- **Expected:** both lines stay high (pull-up), never driven during bring-up;
-  socket 2 motor moves ungated with its VREF current; the hand attach + read
-  gives `NoReply` or `BadEcho`, no damage.
+  Do **not** attach these sockets: an attach makes the firmware drive the line
+  push-pull, with no series resistor, against whatever the module or jumpers
+  put on it. The error path (`BadEcho`) is covered by 126 (c) instead, which
+  first checks the pin with the module out.
+- **Expected:** both lines stay high (pull-up), never driven during bring-up or
+  the print; socket 2 motor moves ungated with its VREF current.
 
 ## 126. Octopus H723: error path with a module removed or unpowered
 
 - [ ] **Closes:** bring-up error naming the socket.
 - **Do:** (a) remove the module from a socket the config names as `tmc2209`;
-  (b) refit it, motor power off (USB only); (c) jumpers in SPI mode.
+  (b) refit it, motor power off (USB only); (c) jumpers in SPI mode: first,
+  board unpowered and module out, measure DRIVERn_CS to GND and 3.3 V
+  (expect only the jumper path, no low-impedance source), then fit a cheap
+  module and run it.
 - **Expected:** bring-up fails with "the module in socket MOTORn does not answer
   ... motor supply ..." for (a) and (b), and a `BadEcho` or no-answer message
   for (c); no motor enabled in any case.
+
+## 127. Octopus H723: clock sync across socket reads
+
+- [ ] **Closes:** TIM2 timebase claim (masked windows lose no ticks).
+- **Do:** with a module in socket 0, `$CLI driver read 0 IOIN` 1000 times while
+  the CLI logs the clock model residual and drift.
+- **Expected:** no residual step or drift change at reads; residual as in 114.
+
+## 128. Octopus H723: USB under a socket read loop
+
+- [ ] **Closes:** USB tolerance of the masked window (OTG FS NAKs meanwhile).
+- **Do:** run a 1000-read loop on socket 0, interleaved with other host requests
+  (`identify`, input reads), and run `lsusb -v` on the device (control
+  transfers) during the loop.
+- **Expected:** no disconnect, no CDC errors, every request answered.
+
+## 129. Octopus H723: socket reads refused while a group is armed
+
+- [ ] **Closes:** the quiet precondition (`Device::socket_quiet`) on hardware.
+- **Do:** start a homing move on an axis whose endstop is on the Octopus and,
+  while it runs (or with a group joined by hand), `$CLI driver read 0 IOIN`.
+- **Expected:** the read fails with the "Busy ... stop group" error; no bytes
+  on PC4 (analyser); the homing stop is unaffected; after homing the read
+  succeeds.
+
+## 130. Octopus H723: idle line level against a fitted module
+
+- [ ] **Closes:** idle lines held high by the MCU pull-up against PDN_UART.
+- **Do:** a TMC2209 module fitted in UART jumpering, idle, scope DRIVER0_CS;
+  then capture the release edge at the end of a request (trigger on it).
+- **Expected:** idle level a clean logic high (well above V_IH) despite the
+  module's PDN_UART input circuit; no glitch or low pulse at release.
+
+## 131. Octopus H723: worst masked window measured
+
+- [ ] **Closes:** the 1.41 ms bound (`Timing::masked_read_ticks`).
+- **Do:** no module in socket 0 (NoReply path, the longest wait), attach it by
+  hand only after the 126 (c) pin check, run 100 reads, and read the motion
+  tick's entry-lateness statistics (10 s tick-stats log) or toggle a spare
+  GPIO around the masked section in a debug build.
+- **Expected:** worst masked window <= 1.41 ms; tick lateness <= 1.5 ms only
+  around reads.

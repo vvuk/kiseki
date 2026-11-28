@@ -3704,6 +3704,9 @@ fn socket_hint(socket: &str, address: u8, e: HostError) -> HostError {
         HostError::Driver(D::BadCrc | D::BadReply | D::Bus) => format!(
             "garbled replies from the module in socket {socket}: wiring or noise on the line"
         ),
+        HostError::Driver(D::Busy) => format!(
+            "socket {socket}'s line was refused as busy: a stop group, trigger, keepalive or pin toggle is active on its device (the line's software UART masks interrupts)"
+        ),
         HostError::DriverCheck(m) if m.contains("VERSION") => {
             format!("the module in socket {socket} is not a TMC2209 ({m})")
         }

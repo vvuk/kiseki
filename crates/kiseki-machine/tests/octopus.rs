@@ -296,6 +296,32 @@ fn attached_socket_is_gated_until_configured_and_unused_attach_is_refused() {
     sim.stop();
 }
 
+/// A socket register read while a stop group is joined on the device (as
+/// during homing) is refused with a clear error; after disarm it works.
+#[test]
+fn socket_reads_are_refused_while_a_group_is_joined() {
+    let cfg = config_text("octopus-quiet", TRIDENT_LIKE);
+    let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 280.0, 5.0]));
+    m.with_devices(|devs, _| {
+        let c = &mut devs[0].client;
+        assert!(c.read_driver_reg(0, 0x06).is_ok());
+        let g = kiseki_proto::GroupRef { group: 9, seq: 1 };
+        c.request::<kiseki_proto::GroupJoinEp>(&kiseki_proto::GroupJoin {
+            group: g,
+            motors: 0b1,
+            keepalive_ticks: 0,
+        })
+        .unwrap()
+        .unwrap();
+        let e = c.read_driver_reg(0, 0x06).unwrap_err().to_string();
+        assert!(e.contains("Busy") && e.contains("stop group"), "{e}");
+        c.request::<kiseki_proto::GroupDisarmEp>(&g).unwrap();
+        assert!(c.read_driver_reg(0, 0x06).is_ok());
+    });
+    drop(m);
+    sim.stop();
+}
+
 /// A module that does not answer (no motor power, wrong jumpers, not a
 /// TMC2209): bring-up fails with an error naming the socket and what to
 /// check.
