@@ -42,3 +42,13 @@ speed exceeds the merge tolerance (at least `KINK_TOLERANCE`). Trident at
 Trident example raised to 32 microsteps. Leaves a heuristic (see
 handoff); a raised firmware QUEUE_DEPTH (127, the protocol maximum)
 would add headroom (not done).
+
+Fix round (review minors): floor raised to `CORNER_SEGMENTS` = 5 (4 =
+worst-case shape kink+accel+cruise+decel; 4 missed the guarantee by 14 ms
+on the CoreXY example, 5 holds on every example; the planned shape is not
+known in `link_limit`). Trident print time 218.66 s -> 220.16 s (+0.7 %).
+A miss now prints one `warning:` per device and both `gcode` and `print`
+show least queued / below-guarantee lines. `last_dir` cleared by homing.
+Tests: Trident print-time bound (227 s), Ender 3 at 64 and CoreXY at 32
+microsteps. Open: principled bound (ksk-4h5c), relayed-homing jitter test
+(ksk-cbsz). Stays in progress.

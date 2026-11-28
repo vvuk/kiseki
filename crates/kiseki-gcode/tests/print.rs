@@ -88,7 +88,13 @@ fn small_print() -> String {
 /// queued time at or above the guarantee, motors exactly on the targets,
 /// heaters off at the end.
 fn heated_print(printer: &str, can_bus: bool) {
-    let cfg = config(printer);
+    heated_print_with(printer, config(printer), can_bus, f64::INFINITY);
+}
+
+/// [`heated_print`] on a (modified) config; `max_s` bounds the virtual
+/// duration of the print, to catch a gross over-throttle of the speed
+/// limits (a limit that is too cautious slows the print down silently).
+fn heated_print_with(printer: &str, cfg: PrinterConfig, can_bus: bool, max_s: f64) {
     let (m, sim) = up(&cfg, 7, can_bus);
     let prog = small_print();
     // Drop the final M84 to check the motors against the targets.
@@ -102,6 +108,16 @@ fn heated_print(printer: &str, can_bus: bool) {
     let stats = it.run_timed(&m, prog.as_bytes(), |s| out.push(s.to_string()));
     let st = m.motion_stats();
     println!("{printer}: {stats}; {out:?}");
+    println!(
+        "{printer}: simulated {:.2} s, planned {:.2} s",
+        stats.simulated.as_secs_f64(),
+        st.planned_s
+    );
+    assert!(
+        stats.simulated.as_secs_f64() <= max_s,
+        "{printer}: print took {:.2} s, above {max_s} s (over-throttled?)",
+        stats.simulated.as_secs_f64()
+    );
     assert_eq!(stats.error, None, "{out:?}");
     assert_eq!(m.state(), State::Ready);
     assert_eq!(st.last_fault, None);
@@ -203,7 +219,32 @@ fn heated_print_on_the_trident_example() {
     m.shutdown().unwrap();
     drop(m);
     sim.stop();
-    heated_print("trident-octopus-ebb36.kdl", true);
+    // 220.2 s with the corner floor (218.7 s before it, 32 microsteps
+    // aside): a few percent of slack, a gross over-throttle fails.
+    heated_print_with("trident-octopus-ebb36.kdl", cfg, true, 227.0);
+}
+
+/// ksk-7dhw: the queued-time guarantee also holds when X/Y motors run at
+/// 64 microsteps (Ender 3, one USB device) and at 32 (CoreXY with the CAN
+/// toolhead): fine microstepping makes the velocity steps at arc corners
+/// exceed the merge tolerance.
+#[test]
+fn heated_print_at_finer_microsteps() {
+    use kiseki_config::Axis;
+    for (printer, can_bus, ms) in [
+        ("ender3-skr-mini.kdl", false, 64),
+        ("corexy-4z-ebb36.kdl", true, 32),
+    ] {
+        let mut cfg = config(printer);
+        for s in cfg
+            .steppers
+            .iter_mut()
+            .filter(|s| s.role.moves(Axis::X) || s.role.moves(Axis::Y))
+        {
+            s.microsteps = ms;
+        }
+        heated_print_with(printer, cfg, can_bus, f64::INFINITY);
+    }
 }
 
 /// The cold-extrusion guard: refused below `min-extrude-temp` (default

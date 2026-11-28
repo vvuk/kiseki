@@ -62,9 +62,12 @@ pub mod model {
     pub const QUEUE_FILL: f64 = 0.6;
     /// Segment density assumed for a motor before any was measured.
     pub const DENSITY_PRIOR: f64 = 1.0;
-    /// Segments per move assumed for a motor the move turns (kink,
-    /// acceleration, deceleration; `Inner::link_limit`).
-    pub const CORNER_SEGMENTS: f64 = 3.0;
+    /// Segments per move assumed for a motor the move turns
+    /// (`Inner::link_limit`): kink, acceleration, cruise, deceleration is 4;
+    /// 5 adds one of margin, because measured (ksk-7dhw) 4 still missed the
+    /// queued-time guarantee by 14 ms on the CoreXY example print and 5
+    /// held on every example. An empirical floor, not a bound.
+    pub const CORNER_SEGMENTS: f64 = 5.0;
     /// Weight of one committed move in the density average.
     pub const DENSITY_WEIGHT: f64 = 0.05;
     /// Speed limits are quantised down to steps of this ratio.
@@ -590,6 +593,8 @@ pub(crate) struct Engine {
     /// A requested stop under way (full message), reported after commit.
     req_stop: Option<String>,
     pub stats: MotionStats,
+    /// Per device: the queued-time guarantee miss was already reported.
+    warned: Vec<bool>,
 }
 
 impl Engine {
@@ -1349,6 +1354,18 @@ impl Inner {
             st.buffered[rd.dev] = left;
             if left < g {
                 st.below_guarantee[rd.dev] += dt;
+                if eng.warned.len() <= rd.dev {
+                    eng.warned.resize(self.devs.len(), false);
+                }
+                if !eng.warned[rd.dev] {
+                    eng.warned[rd.dev] = true;
+                    eprintln!(
+                        "warning: device {}: queued motion fell to {:.1} ms, below the {:.0} ms guarantee (a host stall now could underrun the device; the segment rate is too high for this path)",
+                        self.cfg.devices[rd.dev].name,
+                        left * 1e3,
+                        g * 1e3
+                    );
+                }
             }
         }
     }

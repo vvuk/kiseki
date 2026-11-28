@@ -131,6 +131,9 @@ impl Inner {
     pub(crate) fn home_axis(&mut self, axis: Axis) -> Result<HomingReport, MachineError> {
         let ai = axis.index();
         let was = self.homed[ai];
+        // Homing moves bypass `queue_move`: the last queued direction no
+        // longer describes the path (corner floor of `link_limit`).
+        self.last_dir = None;
         // The whole plan is checked before anything moves: a refusal
         // leaves the machine unchanged (homing state included).
         self.validate_homing(axis)?;

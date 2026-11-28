@@ -542,7 +542,8 @@ pub(crate) struct Inner {
     /// the throughput and queue-time limits.
     pub seg_density: Vec<f64>,
     /// Direction of the last move queued by `queue_move` (the corner floor
-    /// of `link_limit`).
+    /// of `link_limit`); cleared by homing. Not cleared when a run ends at
+    /// rest: the next move then gets the floor at most once too often.
     pub last_dir: Option<[f64; 4]>,
     /// Periodic host tasks (`Machine::add_periodic`).
     pub periodic: Vec<crate::queue::Periodic>,
@@ -2219,13 +2220,17 @@ impl Inner {
     ///   merging absorbs (velocity step at speed `v` above the merge
     ///   tolerance, at least `KINK_TOLERANCE`, µsteps per sample) starts a
     ///   new segment after a kink, so there `d_m` is at least
-    ///   `CORNER_SEGMENTS` (kink, acceleration, deceleration).
+    ///   `CORNER_SEGMENTS` (kink, acceleration, cruise, deceleration, plus margin; the
+    ///   planned trapezoid is not known yet here, so the worst case of a
+    ///   short move that still reaches cruise is assumed).
     ///   The step grows with microsteps per mm, which is why finer
     ///   microstepping needs it (ksk-7dhw).
     ///
-    /// `v` is the move's speed limit before this one (bounds the junction
-    /// speed). The result is quantised down to `LIMIT_QUANTUM` steps so
-    /// short moves of slightly different lengths cruise at one speed.
+    /// `v_in` is the move's speed limit before lookahead: an upper bound of
+    /// the junction speed, deliberately not the junction speed itself (only
+    /// known later), so the floor triggers somewhat more often than kinks.
+    /// The result is quantised down to `LIMIT_QUANTUM` steps so short moves
+    /// of slightly different lengths cruise at one speed.
     pub(crate) fn link_limit(&self, m: &MoveSpec, v_in: f64) -> f64 {
         use crate::queue::model::*;
         let frac = self.opts.queue.link_fraction;

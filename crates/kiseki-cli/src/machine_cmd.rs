@@ -585,7 +585,21 @@ fn run_print(
         kiseki_gcode::job::hms(s.paused),
         m.state()
     );
+    print_queue_lines(m, &m.motion_stats());
     Ok(report.exit_code())
+}
+
+/// Per device: the least queued motion and the time below the guarantee.
+fn print_queue_lines(m: &Machine, st: &kiseki_machine::MotionStats) {
+    for (i, b) in st.min_buffered.iter().enumerate() {
+        println!(
+            "  device {}: least queued motion {:.1} ms, {:.3} s below the {:.0} ms guarantee",
+            m.config().devices[i].name,
+            b * 1e3,
+            st.below_guarantee.get(i).copied().unwrap_or(0.0),
+            m.queue_options().min_queue_time.as_secs_f64() * 1e3
+        );
+    }
 }
 
 fn ensure_enabled(m: &Machine) -> Res {
@@ -634,15 +648,7 @@ fn run_gcode(m: &Machine, file: Option<&str>, unknown: &kiseki_gcode::UnknownPol
         st.max_junction,
         it.skipped
     );
-    for (i, b) in st.min_buffered.iter().enumerate() {
-        println!(
-            "  device {}: least queued motion {:.1} ms, {:.3} s below the {:.0} ms guarantee",
-            m.config().devices[i].name,
-            b * 1e3,
-            st.below_guarantee.get(i).copied().unwrap_or(0.0),
-            m.queue_options().min_queue_time.as_secs_f64() * 1e3
-        );
-    }
+    print_queue_lines(m, &st);
     for (i, d) in st.per_device.iter().enumerate() {
         let b = before.per_device.get(i).copied().unwrap_or((0, 0, 0));
         let (n, by, fr) = (d.0 - b.0, d.1 - b.1, d.2 - b.2);
