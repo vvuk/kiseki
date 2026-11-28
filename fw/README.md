@@ -33,7 +33,7 @@ fw/
                          tables and probe bus choice (feature `build`, used by build.rs)
 ```
 
-Host tests, run from `fw/` (the workspace default target is thumbv6m, so the host target must be named): `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)`. The unit-test line reports the tests (49 at the time of writing); the second `test result` line is the doc tests and reports 0. From the repo root without `cd fw` nothing of this crate runs (it is not in the root workspace).
+Host tests, run from `fw/` (the workspace default target is thumbv6m, so the host target must be named): `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)`. The unit-test line reports the tests (79 at the time of writing); the second `test result` line is the doc tests and reports 0. From the repo root without `cd fw` nothing of this crate runs (it is not in the root workspace).
 
 One crate for every **STM32 chip family** (`kiseki-fw-stm32`; another vendor
 would get its own crate, e.g. `kiseki-fw-rp2040`), not per board: boards
@@ -142,9 +142,13 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   limit from the chip and the number of STEP ports
   (`board::MAX_STEPS_PER_TICK`, logged at boot and reported in identify):
   G0B1 one port only, 25 per tick (a multi-port G0 board is refused);
-  H723 22 / 20 / 19 / 17 for 1 / 2 / 3 / 4 ports (Octopus: 17 = 340 000
-  steps/s per motor; estimates). `KISEKI_UNUSED_MOTORS=MOTOR7,...` leaves
-  named steppers out (pins held safe).
+  H723 20 / 19 / 17 / 16 for 1 / 2 / 3 / 4 ports (Octopus: 16 = 320 000
+  steps/s per motor; upper-end estimates until hardware test 118).
+  `KISEKI_UNUSED_MOTORS=MOTOR7,...` makes named steppers inert slots:
+  every motor keeps its board-file index, an unused one has ENABLE held
+  inactive and STEP/DIR untouched, the device reports it in
+  `Capabilities::unavailable_motors`, fw-core refuses every request to it
+  (`Unavailable`), and host bring-up refuses a config that uses it.
 * ENABLE: every driver starts released (pins inactive from init); only
   `kiseki/motor/enable` energises one (fw-core calls
   `StepOutput::set_enabled`). Halt and `StopMotion` faults keep the drivers
@@ -617,7 +621,7 @@ Katapult rule as the G0), clock sync on the 8 MHz device tick, thermal
 inputs (DIAG0..7, PWR-DET, SENSOR, free header pins), status LED (PA13,
 which is SWDIO: `KISEKI_STATUS_PIN=<free pin>` keeps SWD/RTT), IWDG
 (Katapult default: off, as everywhere). Motors: all 8 sockets (MOTOR0..MOTOR7) are steppers, STEP pins on ports
-C, E, F, G: 17 steps per motor per tick = 340 000 steps/s (estimate,
+C, E, F, G: 16 steps per motor per tick = 320 000 steps/s (estimate,
 `docs/motion.md`); module current is set on the module (no driver
 configuration over the socket lines yet, bean ksk-4jsr), and socket
 motors have no register bus, so fw-core does not gate them. **MOTOR7's

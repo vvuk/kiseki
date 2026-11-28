@@ -55,6 +55,10 @@ pub struct SimOptions {
     pub pty: bool,
     /// Report this board hash instead of the board file's (per device).
     pub board_hash: Vec<Option<u64>>,
+    /// Motors each device's image leaves unused (inert slots, as built with
+    /// `KISEKI_UNUSED_MOTORS`), as board stepper names, per device
+    /// (missing entries: none).
+    pub unused_motors: Vec<Vec<String>>,
     /// Step limit per motor per motion tick (default the simulator's 8).
     pub max_steps_per_tick: Option<u8>,
     /// How each axis's endstop is wired (X, Y, Z); `None`: as the config
@@ -167,6 +171,7 @@ impl Default for SimOptions {
             pty: false,
             board_hash: Vec::new(),
             max_steps_per_tick: None,
+            unused_motors: Vec::new(),
             wiring: [None; 3],
             can_bus: false,
             discovery: kiseki_host::can_discovery::DiscoveryOptions::default(),
@@ -282,6 +287,17 @@ impl SimPrinter {
             let mut res = SimResources::from_device(&d.board.resolve(&d.choices)?)?;
             if let Some(Some(h)) = opts.board_hash.get(i) {
                 res.board_hash = *h;
+            }
+            for name in opts.unused_motors.get(i).into_iter().flatten() {
+                let m = d.board.motor_index(name).ok_or_else(|| {
+                    format!(
+                        "unused motor `{name}`: no such stepper on board {}",
+                        d.board.id
+                    )
+                })?;
+                if m < 8 {
+                    res.unavailable_motors |= 1 << m;
+                }
             }
             let pick = |v: &[f64], dflt: f64| {
                 if v.is_empty() { dflt } else { v[i % v.len()] }

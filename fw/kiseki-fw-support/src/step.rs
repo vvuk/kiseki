@@ -42,11 +42,10 @@ pub const DIR_SETUP_NS: u32 = 250;
 /// 500 000 steps/s per motor at 20 kHz. All motors step in parallel, so
 /// the burst costs `max(count)` slots however many motors move. One slot
 /// is the two waits (3 + 3 device ticks at 8 MHz, at least 250 ns each)
-/// plus the pin writes, counter reads and loop: about 82 core cycles at
-/// 64 MHz by cycle count of the single-port loop (1.3 us; not measured;
-/// 78 before the loop moved into [`emit`], which reloads the BSRR address
-/// from the literal pool on each edge), so the slot loop alone is about
-/// 32 us of the 50 us tick. That is the
+/// plus the pin writes, counter reads and loop: about 73 core cycles at
+/// 64 MHz by cycle count of the single-port loop (`pulse_run_one`, 1.1
+/// us; not measured; 78 before ksk-kv0j), so the slot loop alone is about
+/// 29 us of the 50 us tick. That is the
 /// slot loop only: the whole interrupt also pays `emit` setup and
 /// the evaluation of every motor (estimates in `docs/motion.md`), so the
 /// limit stands or falls with hardware test #73 (worst motion-interrupt
@@ -80,20 +79,24 @@ pub struct SlotCost {
     pub budget_ns: u32,
 }
 
-/// STM32H723 at 400 MHz (ESTIMATES; docs/motion.md "Step output"):
-/// TIM2 on APB1 (100 MHz) behind AHB1: 40 core cycles per read; per port
-/// and edge the release build's loop is 8 instructions with 3 loads from
-/// the stack in AXI SRAM (D-cache off: about 5 extra cycles each) and the
-/// posted BSRR store: 25 cycles; the settle is one GPIO ODR read on AHB4
-/// (30 cycles); 24 cycles of other loop work per edge (about 10
-/// instructions, 2 SRAM loads); budget 35 us of the 50 us tick (8 motors'
-/// evaluation on the M7 estimated <= 10 us, 5 us margin).
+/// STM32H723 at 400 MHz (ESTIMATES, upper end; docs/motion.md "Step
+/// output"). Rule: the worst-case estimate of the slot loop must fit the
+/// slot budget; the limits are lowered, never raised, until hardware test
+/// 118 measures the loop. TIM2 on APB1 (100 MHz) behind AHB1: 40 core
+/// cycles per read; per port and edge the release build's loop is 8
+/// instructions with 3 loads from the stack in AXI SRAM (D-cache off:
+/// 6-10 cycles each) and the posted BSRR store: 30 cycles; the settle is
+/// one GPIO ODR read on AHB4 (30-50 cycles, taken as 40) and the DSB that
+/// orders it before the next counter read (5): 45 cycles; 24 cycles of
+/// other loop work per edge (about 10 instructions, 2 SRAM loads); budget
+/// 35 us of the 50 us tick (8 motors' evaluation on the M7 estimated
+/// <= 10 us, 5 us margin). Limits 20/19/17/16 for 1..4 STEP ports.
 pub const H7_SLOT_COST: SlotCost = SlotCost {
     core_hz: 400_000_000,
     tick_hz: 8_000_000,
     timer_read: 40,
-    port_write: 25,
-    settle: 30,
+    port_write: 30,
+    settle: 45,
     loop_overhead: 24,
     budget_ns: 35_000,
 };
@@ -167,7 +170,7 @@ impl SlotCost {
 
 /// Step limit (whole steps per motor per motion tick) of a build: `g0` =
 /// STM32G0B1 at 64 MHz, `ports` = GPIO ports carrying a STEP pin. `None`:
-/// not built. G0: one port only (the counted 78-cycle loop; no G0 board
+/// not built. G0: one port only (the counted 73-cycle loop; no G0 board
 /// here spans ports, so a multi-port G0 loop would be unmeasured and
 /// unused: refused). H7: [`H7_SLOT_COST`].
 ///
@@ -326,7 +329,9 @@ pub fn emit<const M: usize, const P: usize, IO: StepIo>(
         .zip(counts.iter_mut())
         .enumerate()
     {
-        let Some(b) = plan(core::mem::take(p), *f, MAX_STEPS_PER_TICK) else {
+        // Over-limit is the board's decision (`StepOutput::step` against
+        // its `board::MAX_STEPS_PER_TICK`); here only count and DIR count.
+        let Some(b) = plan(core::mem::take(p), *f, u32::MAX) else {
             continue;
         };
         if b.dir_change {
@@ -363,6 +368,26 @@ pub fn emit<const M: usize, const P: usize, IO: StepIo>(
     }
 }
 
+/// The single-port slot loop, kept out of line so that its words, the
+/// port and the counter stay in registers (inlined into `emit`, the G0's
+/// eight low registers ran out and every edge reloaded the word from the
+/// stack and the BSRR address from the literal pool).
+#[inline(never)]
+fn pulse_run_one<IO: StepIo>(io: &mut IO, w_on: u32, w_off: u32, n: u32, t: StepTiming) {
+    let mut left = n;
+    while left != 0 {
+        io.write_port(0, w_on);
+        io.settle(0);
+        let s = io.now();
+        wait_from(io, s, t.high_ticks);
+        io.write_port(0, w_off);
+        io.settle(0);
+        let s = io.now();
+        wait_from(io, s, t.low_ticks);
+        left = left.wrapping_sub(1);
+    }
+}
+
 /// `n` step slots with fixed edge words. One port (P = 1: SKR Mini E3,
 /// EBB36) is one store per edge; several ports are one store per port with
 /// a pulse in this run (a port whose motors are all done is not written).
@@ -376,16 +401,7 @@ fn pulse_run<const P: usize, IO: StepIo>(
     if P == 1 {
         let w_on = on.0.first().copied().unwrap_or(0);
         let w_off = off.0.first().copied().unwrap_or(0);
-        for _ in 0..n {
-            io.write_port(0, w_on);
-            io.settle(0);
-            let s = io.now();
-            wait_from(io, s, t.high_ticks);
-            io.write_port(0, w_off);
-            io.settle(0);
-            let s = io.now();
-            wait_from(io, s, t.low_ticks);
-        }
+        pulse_run_one(io, w_on, w_off, n, t);
         return;
     }
     // The ports with a pulse in this run, and the last one (for settle).
@@ -608,14 +624,14 @@ mod tests {
         // 20 kHz motion tick = 50 us. All motors at the limit in parallel
         // with a DIR change cost max(count) slots plus one setup. Waits
         // alone: 6 ticks (750 ns) per slot; with the cycle-counted loop
-        // overhead (82 cycles at 64 MHz per slot) about 33 us, leaving
-        // 17 us for evaluation, thermal and USB.
+        // overhead (73 cycles at 64 MHz per slot) about 29 us, leaving
+        // 21 us for evaluation, thermal and USB.
         let t = StepTiming::for_tick(8_000_000);
         assert_eq!(slot_ticks(8_000_000), 6);
         let ticks = slot_ticks(8_000_000) * MAX_STEPS_PER_TICK + t.dir_setup_ticks;
         assert_eq!(ticks.div_ceil(8), 20); // us, waits only
-        let cycles = 82 * MAX_STEPS_PER_TICK + 8 * t.dir_setup_ticks;
-        assert_eq!(cycles.div_ceil(64), 33); // us at 64 MHz, of 50
+        let cycles = 73 * MAX_STEPS_PER_TICK + 8 * t.dir_setup_ticks;
+        assert_eq!(cycles.div_ceil(64), 29); // us at 64 MHz, of 50
         assert_eq!(max_step_rate(20_000, MAX_STEPS_PER_TICK), 500_000);
     }
 
@@ -1072,15 +1088,16 @@ mod tests {
         assert_eq!(max_steps_per_tick(false, 0), Some(25));
         assert_eq!(max_steps_per_tick(false, 2), None);
         // H7 estimates: slot = 750 ns waits + 2 edges of overhead.
-        assert_eq!(H7_SLOT_COST.edge_overhead_ns(1), 398);
-        assert_eq!(H7_SLOT_COST.edge_overhead_ns(4), 585);
-        assert_eq!(H7_SLOT_COST.slot_ns(4), 750 + 1170);
+        assert_eq!(H7_SLOT_COST.edge_overhead_ns(1), 448);
+        assert_eq!(H7_SLOT_COST.edge_overhead_ns(4), 673);
+        assert_eq!(H7_SLOT_COST.slot_ns(4), 750 + 1346);
+        assert_eq!(H7_SLOT_COST.dir_setup_ns(), 375 + 373);
         let l: Vec<_> = (1..=8)
             .map(|p| max_steps_per_tick(true, p).unwrap())
             .collect();
-        assert_eq!(l, [22, 20, 19, 17, 16, 15, 14, 14]);
-        // The Octopus (4 STEP ports): 17 steps/tick = 340 000 steps/s.
-        assert_eq!(max_step_rate(20_000, l[3]), 340_000);
+        assert_eq!(l, [20, 19, 17, 16, 15, 14, 13, 12]);
+        // The Octopus (4 STEP ports): 16 steps/tick = 320 000 steps/s.
+        assert_eq!(max_step_rate(20_000, l[3]), 320_000);
         // Every limit's worst slot loop fits the budget.
         for (p, n) in (1..=8u32).zip(&l) {
             assert!(H7_SLOT_COST.dir_setup_ns() + n * H7_SLOT_COST.slot_ns(p) <= 35_000);

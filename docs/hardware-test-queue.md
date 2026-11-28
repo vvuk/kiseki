@@ -2178,8 +2178,8 @@ ksk-4jsr) only from 118 on; 116 and 117 with empty sockets.
   pins (PF13, PG0, PF11, PG4, PF9, PC13, PE2, PE6) and 2 DIR pins on
   different ports (PF12 MOTOR0, PE3 MOTOR6 or as the board file says),
   empty sockets.
-- **Do:** enable all 8 motors; stream a constant-velocity move at 17 steps
-  per tick on all 8 (340 000 steps/s) and one with one motor at 17 and the
+- **Do:** enable all 8 motors; stream a constant-velocity move at 16 steps
+  per tick on all 8 (320 000 steps/s) and one with one motor at 16 and the
   others at 1; reverse once.
 - **Expected:** every STEP high >= 250 ns and low >= 250 ns on every port
   (expected about 0.4..0.6 us each); pins on one port switch together,
@@ -2188,17 +2188,22 @@ ksk-4jsr) only from 118 on; 116 and 117 with empty sockets.
   change >= 250 ns after the DIR edge on every port (DIR setup); DIR
   changes >= 250 ns after the last STEP edge (DIR hold).
 
-## 118. H723: tick cost and lateness at 8 motors x 17
+## 118. H723: tick cost and lateness at 8 motors x 16
 
 - [ ] **Closes:** the H7 column of the whole-interrupt budget
-  (`docs/motion.md`), the 17-step limit (estimates).
-- **Do:** as 117, 8 motors at 17 steps per tick for 10 s, read the boot
+  (`docs/motion.md`), the 16-step limit (upper-end estimates, with the
+  settle DSB).
+- **Do:** as 117, 8 motors at 16 steps per tick for 10 s, read the boot
   log's tick cost line (`tick_cost_max`, lateness, overruns) and toggle a
   spare pin around the interrupt on the scope.
 - **Expected:** worst motion-interrupt time <= 40 us (320 device ticks);
-  no `Late` fault; lateness within a few us. If more, lower
+  no `Late` fault; lateness within a few us; 8 streams at that rate over
+  USB FS keep credit (no underrun, no `QueueFull`: the simulator test uses
+  a virtual link, not a USB-FS bandwidth model). If more, lower
   `H7_SLOT_COST` (kiseki_fw_support::step) to match the measured slot and
-  rebuild; if far less, record the measured slot and consider raising.
+  rebuild; if far less, record the measured slot and consider raising
+  (rule: the worst-case estimate, or the measured worst case, must fit
+  the slot budget).
 
 ## 119. H723: 8 motors at the limit with modules
 
@@ -2206,7 +2211,7 @@ ksk-4jsr) only from 118 on; 116 and 117 with empty sockets.
   gated, enable and stream start accepted), DIR/STEP on 4 ports with real
   drivers.
 - **Do:** TMC2209 modules in step/dir mode, current set low on the
-  potentiometer, motors unloaded; run all 8 at 17 steps per tick (at 16
+  potentiometer, motors unloaded; run all 8 at 16 steps per tick (at 16
   microsteps about 106 rev/s is too fast for a real motor: use the
   printer limit the planner gives, then one motor at the limit unloaded
   at 256 microsteps); reverse.
@@ -2219,10 +2224,15 @@ ksk-4jsr) only from 118 on; 116 and 117 with empty sockets.
   MOTOR7-DIR-SWCLK) and `KISEKI_UNUSED_MOTORS`.
 - **Do:** (a) default image: connect an SWD probe, try to attach after
   boot; move MOTOR7 both ways. (b) `KISEKI_UNUSED_MOTORS=MOTOR7
-  KISEKI_STATUS_PIN=<free pin>`: attach SWD while running; identify.
+  KISEKI_STATUS_PIN=<free pin>`: attach SWD while running; identify;
+  bring up a config with steppers on MOTOR0..MOTOR6 and move each, then
+  one that puts a stepper on MOTOR7.
 - **Expected:** (a) no attach after init (connect under reset still
   works), MOTOR7 DIR follows the move; (b) attach works, identify reports
-  7 motors, socket 7 EN stays 3.3 V.
+  8 motors with motor 7 unavailable (`unavailable_motors` = 0x80),
+  socket 7 EN stays 3.3 V, each of MOTOR0..MOTOR6 moves the socket the
+  config names (indices unchanged), the MOTOR7 config is refused at
+  bring-up naming MOTOR7 and `KISEKI_UNUSED_MOTORS`.
 
 ## 121. H723: DIR setup across ports at the first move after boot
 

@@ -230,13 +230,20 @@ pub fn safe_outputs_early() {
     }
 }
 
-/// STEP, DIR and ENABLE of one stepper port.
+/// STEP, DIR and ENABLE of one stepper port, or an unused motor's inert
+/// slot (ENABLE only, [`MotorPins::unused`]).
 pub struct MotorPins {
-    step: OutPin,
+    /// `None`: unused motor (STEP stays at the safe level the boot
+    /// sequence drove it to).
+    step: Option<OutPin>,
     /// STEP as port and bit, for the parallel BSRR writes.
     step_pin: StepPin,
-    dir: OutPin,
+    /// `None`: unused motor (DIR never configured).
+    dir: Option<OutPin>,
     enable: OutPin,
+    /// `false`: unused motor (`KISEKI_UNUSED_MOTORS`): never enabled or
+    /// stepped; fw-core refuses every request to it.
+    available: bool,
     /// DIR state as driven (`None` until the first step).
     forward: Option<bool>,
     enabled: bool,
@@ -267,9 +274,31 @@ impl MotorPins {
         };
         Self {
             step_pin,
-            step: OutPin::new(step, step_low),
-            dir: OutPin::new(dir, dir_low),
+            step: Some(OutPin::new(step, step_low)),
+            dir: Some(OutPin::new(dir, dir_low)),
             enable: OutPin::new(enable, enable_low),
+            available: true,
+            forward: None,
+            enabled: false,
+        }
+    }
+
+    /// An unused motor's slot (`KISEKI_UNUSED_MOTORS`): its index is kept,
+    /// only ENABLE is taken and held inactive (driver released); STEP and
+    /// DIR are left alone (on the Octopus, MOTOR7's DIR PA14 stays SWCLK).
+    /// (Unused in an image without unused motors.)
+    #[allow(dead_code)]
+    pub fn unused(enable: Peri<'static, impl Pin>, enable_low: bool) -> Self {
+        Self {
+            step: None,
+            step_pin: StepPin {
+                port: 0,
+                pin: 0,
+                active_low: false,
+            },
+            dir: None,
+            enable: OutPin::new(enable, enable_low),
+            available: false,
             forward: None,
             enabled: false,
         }
@@ -393,7 +422,9 @@ impl BoardHal {
         for m in &mut self.motors {
             m.enable.set(false);
             m.enabled = false;
-            m.step.set(false);
+            if let Some(p) = &mut m.step {
+                p.set(false);
+            }
         }
         for p in &mut self.pins {
             p.set(false);
@@ -499,7 +530,9 @@ impl StepIo for Io<'_> {
     }
     #[inline(always)]
     fn write_port(&mut self, index: usize, word: u32) {
-        if let Some(g) = self.ports.get(index) {
+        // The const table, not `self.ports`: a constant index is a
+        // constant address.
+        if let Some(g) = STEP_GPIO.get(index) {
             g.bsrr()
                 .write_value(embassy_stm32::pac::gpio::regs::Bsrr(word));
         }
@@ -512,8 +545,10 @@ impl StepIo for Io<'_> {
     }
     #[inline(always)]
     fn set_dir(&mut self, motor: usize, forward: bool) {
-        if let Some(m) = self.motors.get_mut(motor) {
-            m.dir.set(forward);
+        if let Some(m) = self.motors.get_mut(motor)
+            && let Some(d) = &mut m.dir
+        {
+            d.set(forward);
         }
     }
 }
@@ -557,11 +592,20 @@ impl StepOutput for BoardHal {
     /// Energise or release a motor's driver (ENABLE pin).
     fn set_enabled(&mut self, motor: u8, on: bool) {
         if let Some(m) = self.motors.get_mut(usize::from(motor))
+            && m.available
             && m.enabled != on
         {
             m.enable.set(on);
             m.enabled = on;
         }
+    }
+
+    /// `false` for an unused motor (`board::MOTOR_AVAILABLE`).
+    fn motor_available(&self, motor: u8) -> bool {
+        board::MOTOR_AVAILABLE
+            .get(usize::from(motor))
+            .copied()
+            .unwrap_or(false)
     }
 
     /// TMC2209 address from the board file (`driver "tmc2209" { uart-bus ... }`).
@@ -583,7 +627,9 @@ impl StepOutput for BoardHal {
     /// sample for a motor before the flush (fw-core catching up after a
     /// late tick) first emits what is buffered, so samples stay in order.
     fn step(&mut self, motor: u8, steps: i32) {
-        if steps == 0 {
+        // fw-core never streams an unavailable motor; this keeps the inert
+        // slot's (unconfigured) STEP/DIR out of `emit` regardless.
+        if steps == 0 || !self.motor_available(motor) {
             return;
         }
         if steps.unsigned_abs() > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {

@@ -57,6 +57,9 @@ pub struct SimResources {
     pub pins: u8,
     /// Board hash reported at Identify.
     pub board_hash: u64,
+    /// Motors that keep their index but are not driven (bit i = motor i):
+    /// a firmware image built with `KISEKI_UNUSED_MOTORS`.
+    pub unavailable_motors: u8,
 }
 
 impl Default for SimResources {
@@ -69,6 +72,7 @@ impl Default for SimResources {
             external_pulls: Vec::new(),
             pins: 4,
             board_hash: 0,
+            unavailable_motors: 0,
         }
     }
 }
@@ -124,6 +128,7 @@ impl SimResources {
             external_pulls: table.iter().map(|s| s.external_pull).collect(),
             pins: 0,
             board_hash: device.build_hash(),
+            unavailable_motors: 0,
         })
     }
 }
@@ -580,6 +585,10 @@ impl StepOutput for SimHal {
         {
             c.enabled = on;
         }
+    }
+    /// Per [`SimResources::unavailable_motors`].
+    fn motor_available(&self, motor: u8) -> bool {
+        motor >= 8 || self.resources.unavailable_motors & (1 << motor) == 0
     }
     /// Per [`SimResources::motors`].
     fn driver(&self, motor: u8) -> Option<DriverInfo> {

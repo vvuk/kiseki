@@ -784,10 +784,19 @@ impl Machine {
                         s.motor.name,
                         caps.motors,
                         if caps.motors == 0 {
-                            " (firmware built with its motors parked? the build log says so; bean ksk-kv0j)"
+                            " (an image without motors? the firmware build log lists them)"
                         } else {
                             ""
                         }
+                    ),
+                });
+            }
+            if s.motor.index < 8 && caps.unavailable_motors & (1 << s.motor.index) != 0 {
+                return Err(MachineError::MissingResource {
+                    device: dname.clone(),
+                    what: format!(
+                        "stepper `{}` uses socket {} (motor {}), which this firmware image leaves unused (built with KISEKI_UNUSED_MOTORS naming {}): rebuild without it there, or move the stepper to another socket",
+                        s.name, s.motor.name, s.motor.index, s.motor.name
                     ),
                 });
             }
@@ -819,7 +828,12 @@ impl Machine {
                         });
                     }
                 }
-                (None, None) => {}
+                (None, None) => {
+                    warnings.push(format!(
+                        "stepper `{}` ({}:{}): no driver register bus (socket module or plain STEP/DIR driver): its current is whatever the module is set to (VREF), nothing is configured over UART",
+                        s.name, dname, s.motor.name
+                    ));
+                }
                 (Some(_), None) => {
                     return Err(MachineError::DriverMismatch {
                         stepper: s.name.clone(),

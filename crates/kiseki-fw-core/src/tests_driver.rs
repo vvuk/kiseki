@@ -14,6 +14,8 @@ struct Mock {
     now: Tick,
     /// (motor, on) for every `set_enabled` call.
     enables: Vec<(u8, bool)>,
+    /// A motor this image does not drive (inert slot), if any.
+    unavailable: Option<u8>,
 }
 
 impl Clock for Mock {
@@ -39,6 +41,9 @@ impl StepOutput for Mock {
             address: 2,
             configured: false,
         })
+    }
+    fn motor_available(&self, motor: u8) -> bool {
+        self.unavailable != Some(motor)
     }
 }
 impl DeviceIdentity for Mock {}
@@ -575,4 +580,66 @@ fn enable_waits_for_a_write_in_progress_and_cancel_drops_the_reply() {
         set_configured(&mut d, 0, true),
         Err(DriverError::NotWritten)
     );
+}
+
+#[test]
+fn an_unavailable_motor_keeps_its_index_and_refuses_every_motor_request() {
+    // Motor 0 (the one with a driver bus) is the inert slot; motor 1
+    // (plain STEP/DIR) keeps index 1 and works as before.
+    let mut d = dev();
+    d.hal_mut().unavailable = Some(0);
+    assert_eq!(d.capabilities().motors, 2);
+    assert_eq!(d.capabilities().unavailable_motors, 0b01);
+    assert_eq!(enable(&mut d, 0, true), Err(EnableError::Unavailable));
+    assert_eq!(enable(&mut d, 0, false), Err(EnableError::Unavailable));
+    assert_eq!(start(&mut d, 0, 1000), Err(EnqueueError::Unavailable));
+    assert_eq!(write_reg(&mut d, 0, 1), Err(DriverError::Unavailable));
+    assert_eq!(
+        set_configured(&mut d, 0, true),
+        Err(DriverError::Unavailable)
+    );
+    let mut o = out();
+    send(&mut d, &mut o, DriverInfoEp::REQ_ID, 1, &0u8);
+    assert_eq!(
+        o.one::<DriverInfoResult>(DriverInfoEp::RESP_ID).1,
+        Err(DriverError::Unavailable)
+    );
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        Position::REQ_ID,
+        1,
+        &GetPosition { motor: 0 },
+    );
+    assert_eq!(
+        o.one::<PositionResult>(Position::RESP_ID).1,
+        Err(MotorError::Unavailable)
+    );
+    let join = |d: &mut Dev, motors: u8| {
+        let mut o = out();
+        let j = GroupJoin {
+            group: GroupRef { group: 1, seq: 1 },
+            motors,
+            keepalive_ticks: 0,
+        };
+        send(d, &mut o, GroupJoinEp::REQ_ID, 1, &j);
+        o.one::<JoinResult>(GroupJoinEp::RESP_ID).1
+    };
+    assert_eq!(join(&mut d, 0b11), Err(GroupError::Unavailable));
+    assert!(
+        d.hal().enables.is_empty(),
+        "the inert slot's ENABLE never moved"
+    );
+    // Motor 1 is unaffected: enables and streams.
+    assert!(enable(&mut d, 1, true).unwrap().enabled);
+    assert!(start(&mut d, 1, 1000).is_ok());
+    assert_eq!(d.hal().enables, [(1, true)]);
+    assert!(d.motor_busy(1) && !d.motor_busy(0));
+    // Out of range is still NoSuchMotor, not Unavailable.
+    assert_eq!(enable(&mut d, 2, true), Err(EnableError::NoSuchMotor));
+    assert_eq!(d.capabilities().unavailable_motors, 0b01);
+    // (Motor 1 alone gets past the availability check: it is refused
+    // only because its stream is running.)
+    assert_eq!(join(&mut d, 0b10), Err(GroupError::MotorBusy));
 }

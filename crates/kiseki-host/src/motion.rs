@@ -610,6 +610,7 @@ mod tests {
             groups: 0,
             max_message: 255,
             max_steps_per_tick: 8,
+            unavailable_motors: 0,
         };
         let clock = crate::clock::ClockModel::new(1, &kiseki_time::Clock::real());
         let mut st = Streamer::new(0, &caps, &clock, 0, 0, 0);
@@ -753,6 +754,7 @@ mod tests {
                     groups: 0,
                     max_message: 255,
                     max_steps_per_tick: 8,
+                    unavailable_motors: 0,
                 },
             };
             let mut buf = [0u8; 255];

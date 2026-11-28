@@ -268,11 +268,17 @@ poll) first emits what is buffered, so samples keep their order.
   margins over the datasheet's ~100 ns.
 * Slot cost by cycle count of the single-port loop (release build,
   `objdump`): store, counter read, a 3-iteration wait of 8 cycles each
-  (one TIM2 tick), store, read, wait, loop: about 82 core cycles (78
-  before the loop moved into `step::emit` for ksk-kv0j: the generic loop
-  reloads the BSRR address from the literal pool on each edge, 2
-  instructions per edge; edge order and waits unchanged), 1.3 us at 64
-  MHz, assuming no flash wait-state stalls in the loop. NOT MEASURED.
+  (one TIM2 tick), store, read, wait, loop: about 73 core cycles, 1.1 us
+  at 64 MHz, assuming no flash wait-state stalls in the loop. NOT
+  MEASURED. History (same count method, waits identical): 78 before
+  ksk-kv0j (the word reloaded from the stack once per slot, a 3-cycle
+  loop test); 82 when the loop first moved into `step::emit` (inlined
+  into `emit_pending`, the eight low registers ran out: word from the
+  stack and BSRR address from the literal pool on every edge); 73 with
+  the single-port loop out of line (`step::pulse_run_one`: words, BSRR
+  address and counter address in registers, a count-down loop; 11
+  cycles per slot besides the two waits, against 16 before ksk-kv0j and
+  20 on the first version).
   Expected high time about 0.5 us, low about 0.6 us.
 * Limit: `MAX_STEPS_PER_TICK` = 25 (PROPOSED) for one STEP port:
   500 000 steps/s per motor at 20 kHz, for any number of motors. A
@@ -284,14 +290,14 @@ poll) first emits what is buffered, so samples keep their order.
 * **Whole-interrupt budget** (the limits rest on this; only the slot-loop
   lines come from the disassembly, the rest are estimates, none measured):
 
-  | part | G0B1, 64 MHz, 1 port, 4 motors x 25 | H723, 400 MHz, 4 ports, 8 motors x 17 | basis |
+  | part | G0B1, 64 MHz, 1 port, 4 motors x 25 | H723, 400 MHz, 4 ports, 8 motors x 16 | basis |
   |---|---|---|---|
-  | slot loop | 19..33 us | 13..33 us (17 slots of 0.75..1.92 us) | G0: cycle count of the release loop, 48..82 cycles per slot; H7: the cost model below |
-  | DIR setup wait | 0.25 us | 0.25..0.7 us | by construction (+ read-back and timer reads on the H7) |
+  | slot loop | 19..29 us | 12..34 us (16 slots of 0.75..2.10 us) | G0: cycle count of the release loop, 48..73 cycles per slot; H7: the cost model below |
+  | DIR setup wait | 0.25 us | 0.25..0.75 us | by construction (+ read-back, DSB and timer reads on the H7) |
   | `emit` setup (per-motor plan, slot words, run bookkeeping) | about 5..9 us | about 1..3 us | estimate: 300..600 cycles on the M0+; on the M7 fewer cycles, but stack loads from AXI SRAM with the D-cache off |
   | `Device::poll`: evaluating the motors | about 4..12 us (1..3 us per motor, no 64-bit multiply) | about 2..6 us (8 motors, single-cycle 32x32->64 multiply) | estimate |
   | thermal sample, Credit/Fault encoding, stop groups, watchdog | about 2..5 us | about 1..2 us | estimate, not every tick |
-  | total at the limit | about 30..59 us | about 17..45 us | against the 50 us period |
+  | total at the limit | about 30..55 us | about 16..46 us | against the 50 us period |
 
   The G0 top does not fit, so 25 is a claim to verify, not a fact:
   hardware test #73 must show a worst-case motion-interrupt time
@@ -299,7 +305,7 @@ poll) first emits what is buffered, so samples keep their order.
   (320 device ticks) at 4 motors x 25 steps. If it is more, the limit is
   lowered until it is (`MAX_STEPS_PER_TICK`, then the planner follows
   through the capability). The H7 column's 40 us rule is the Octopus
-  test at 8 motors x 17 (hardware test queue, Octopus step output).
+  test at 8 motors x 16 (hardware test queue, Octopus step output).
 * **Several GPIO ports (ksk-kv0j, implemented, PROPOSED).** The board's
   STEP ports are listed at build time (`board::STEP_PORTS`, ascending,
   `tables::step_ports`); each motor's STEP pin is an index into that list
@@ -316,7 +322,19 @@ poll) first emits what is buffered, so samples keep their order.
   "Reached the pins": on the G0 the GPIO is on the single-cycle IOPORT
   (nothing to do); on the H723 stores to AHB4 are posted, so
   `chip::settle_gpio` reads the last-written port's ODR back (same bus, in
-  order) before the counter read. DIR: all changed DIR pins (any port,
+  order: it returns only after the earlier stores are done) and then
+  executes a DSB, so the counter read that starts the wait is not issued
+  before the ODR read has completed (without it the M7 may issue that
+  TIM2 read, on another bus, while the unused ODR load is outstanding,
+  which would start the wait up to one AHB4 round trip, est. <= 125 ns,
+  before the edge). Minimum widths guaranteed on the H723 at 8 MHz:
+  each wait is 3 ticks from a read taken after the edge is on the pin,
+  so it lasts at least 2 full ticks = 250 ns; the next edge is issued
+  only after the wait, so high time >= 250 ns, low time >= 250 ns, DIR
+  setup >= 250 ns (the DIR stores are settled the same way), DIR hold
+  >= 250 ns; port skew within an edge (<= one store loop) shifts both
+  edges of a port alike and shortens nothing. TMC2209 minima about 100
+  ns. DIR: all changed DIR pins (any port,
   plain stores) are set, then a read-back, then one setup wait (>= 250 ns)
   before the first STEP edge; DIR hold is the low wait that ends every
   burst (>= 250 ns). ENABLE pins on any port are single writes outside
@@ -334,23 +352,37 @@ poll) first emits what is buffered, so samples keep their order.
     Mini E3 V3.0: PB13/PB10/PB0/PB3; EBB36: PD0), so a G0 multi-port
     limit would be unmeasurable and unused. Adding one: give the G0 a
     `SlotCost` from its disassembly (the loop is generic) and measure.
-  * H723 (400 MHz, ESTIMATES): TIM2 read 40 cycles (APB1 at 100 MHz
-    behind AHB1), per port and edge 25 cycles (8 instructions of the
-    release loop with 3 stack loads from AXI SRAM, D-cache off, and the
-    posted store), settle 30 cycles (ODR read on AHB4), 24 cycles other
-    loop work per edge, budget 35 us (8 motors' evaluation and the rest
-    <= 10 us, 5 us margin). Slot = 750 ns of waits + 2 x (95 + 62.5 P) ns:
-    1 port 1.55 us -> 22, 2 -> 20, 3 -> 19, **4 (Octopus) 1.92 us -> 17
-    steps per tick = 340 000 steps/s per motor**, 8 -> 14. The cycles per
+  * H723 (400 MHz, ESTIMATES, upper end). Rule: the worst-case estimate
+    of the slot loop must fit the slot budget; until hardware test 118
+    measures the loop the limits only go down. TIM2 read 40 cycles (APB1
+    at 100 MHz behind AHB1), per port and edge 30 cycles (8 instructions
+    of the release loop with 3 stack loads from AXI SRAM at 6..10 cycles
+    each, D-cache off, and the posted store), settle 45 cycles (ODR read
+    on AHB4, 30..50, taken as 40, plus the DSB), 24 cycles other loop
+    work per edge, budget 35 us (8 motors' evaluation and the rest <= 10
+    us, 5 us margin). Slot = 750 ns of waits + 2 x (107.5 + 75 P) ns;
+    DIR setup 0.75 us: 1 port 1.65 us -> 20, 2 -> 19, 3 -> 17, **4
+    (Octopus) 2.10 us -> 16 steps per tick = 320 000 steps/s per
+    motor**, 8 -> 12 (was 22/20/19/17 before the DSB and the upper-end
+    figures). The cycles per
     slot are far more than the waits need, but the GPIO and timer bus
     latencies, not the core, bound a slot; the TMC2209 minimum widths
     (about 100 ns, `docs/tmc2209.md`) are met by the 250 ns waits with the
     same margin as on the G0. Hardware test (Octopus step output) checks
-    the widths per port on the analyser and the interrupt time at 8 x 17.
-* Unused motors: `KISEKI_UNUSED_MOTORS=MOTOR7,...` leaves listed board
-  steppers out of the motor table (`tables::park_motors`): ENABLE and
-  STEP stay at their safe level from before clock init, DIR is never
-  configured, the other motors' indices close up. The Octopus's MOTOR7
+    the widths per port on the analyser and the interrupt time at 8 x 16.
+* Unused motors: `KISEKI_UNUSED_MOTORS=MOTOR7,...` makes the listed
+  board steppers inert slots (`tables::park_motors`). Motor indices
+  always equal the board file's stepper order (what the host uses), so an
+  unused motor keeps its index: its ENABLE pin is taken and held
+  inactive, STEP stays at its safe level from before clock init and is
+  never stepped, DIR is never configured, its STEP port does not count
+  for the slot loop. The device reports it in
+  `Capabilities::unavailable_motors` (bit per motor) and fw-core refuses
+  every request to it (enable, stream, driver register, configured flag,
+  position, stop-group join) with `Unavailable`; host bring-up refuses a
+  config that puts a stepper on it, naming the socket and
+  `KISEKI_UNUSED_MOTORS`. Only motors 0..7 can be unused (8-bit mask;
+  8 motors is also the stop-group and enable mask limit). The Octopus's MOTOR7
   DIR is PA14 = SWCLK (board file `shared`): an image that drives MOTOR7
   has no SWD after init (build warning); `KISEKI_UNUSED_MOTORS=MOTOR7`
   plus `KISEKI_STATUS_PIN=<free pin>` (the LED is on SWDIO PA13) keeps

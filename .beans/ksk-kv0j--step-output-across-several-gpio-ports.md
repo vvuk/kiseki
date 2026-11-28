@@ -14,7 +14,10 @@ fw build.rs refuses boards whose STEP pins span several GPIO ports. The Octopus 
 
 ## Progress 2026-11-28 (builder)
 - [x] multi-port slots in fw-support step::emit (StepIo), per-port masks from board::STEP_PORTS, H7 settle read-back
-- [x] per-build limit step::max_steps_per_tick: G0 1 port 25 (multi-port refused), H723 22/20/19/17 for 1..4 ports (estimates)
+- [x] per-build limit step::max_steps_per_tick: G0 1 port 25 (multi-port refused), H723 20/19/17/16 for 1..4 ports (upper-end estimates, fix round; were 22/20/19/17)
 - [x] Octopus H723: 8 socket motors, KISEKI_UNUSED_MOTORS, PA14 warning
 - [x] host tests, 8-motor sim test (kiseki-machine/tests/octopus.rs), docs, hardware tests 116-121
-- [ ] review; hardware tests 116-121 (limits are estimates until 118)
+- [x] review (REVIEW-steps.md)
+- [x] fix round: unused motors keep their index (inert slot, `Capabilities::unavailable_motors`, `Unavailable` errors, host bring-up refusal); H7 settle DSB; H7 limits lowered; G0 loop hoisted (73 cycles, ksk-xo4q closed); stale numbers; socket-motor bring-up warning
+- [ ] delta review of the fix round
+- [ ] hardware tests 116-121 (limits are estimates until 118)

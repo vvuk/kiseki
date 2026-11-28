@@ -120,6 +120,12 @@ pub struct Capabilities {
     /// `StopMotion` fault on the device; the host plans below it.
     /// (protocol 10)
     pub max_steps_per_tick: u8,
+    /// Motors that exist as an index but are not driven by this image
+    /// (bit i = motor i; firmware built with `KISEKI_UNUSED_MOTORS`). An
+    /// unavailable motor keeps its board-file index; its driver is held
+    /// disabled and every motor request to it is refused with
+    /// `Unavailable`. 0 on most images.
+    pub unavailable_motors: u8,
 }
 
 /// Response to [`Describe`]: everything the host checks and uses after
@@ -280,6 +286,10 @@ pub struct EnqueueAck {
 pub enum EnqueueError {
     /// No such motor.
     NoSuchMotor,
+    /// The motor index exists but this image does not drive it (an inert
+    /// slot: `Capabilities::unavailable_motors`, firmware built with
+    /// `KISEKI_UNUSED_MOTORS`).
+    Unavailable,
     /// Queue full: host exceeded its credit.
     QueueFull,
     /// Sequence number gap (also raised as a fault).
@@ -367,6 +377,10 @@ pub struct PositionReport {
 pub enum MotorError {
     /// No such motor.
     NoSuchMotor,
+    /// The motor index exists but this image does not drive it (an inert
+    /// slot: `Capabilities::unavailable_motors`, firmware built with
+    /// `KISEKI_UNUSED_MOTORS`).
+    Unavailable,
 }
 
 /// Request: immediate halt. Discards all queues and scheduled toggles and
@@ -428,6 +442,10 @@ pub struct EnableAck {
 pub enum EnableError {
     /// No such motor.
     NoSuchMotor,
+    /// The motor index exists but this image does not drive it (an inert
+    /// slot: `Capabilities::unavailable_motors`, firmware built with
+    /// `KISEKI_UNUSED_MOTORS`).
+    Unavailable,
     /// Disable of a motor with a stream running or queued (would lose
     /// steps); halt it or wait for the end first.
     Busy,
@@ -667,6 +685,10 @@ pub struct DriverReg {
 pub enum DriverError {
     /// No such motor.
     NoSuchMotor,
+    /// The motor index exists but this image does not drive it (an inert
+    /// slot: `Capabilities::unavailable_motors`, firmware built with
+    /// `KISEKI_UNUSED_MOTORS`).
+    Unavailable,
     /// The motor has no driver register bus (plain STEP/DIR driver).
     NoBus,
     /// Register address out of range for the chip.
@@ -787,6 +809,9 @@ pub struct ArmAck {
 pub enum GroupError {
     /// A motor bit names a motor that does not exist (or mask is empty).
     NoSuchMotor,
+    /// A motor bit names an unavailable motor
+    /// (`Capabilities::unavailable_motors`).
+    Unavailable,
     /// No such input.
     NoSuchInput,
     /// A motor is already a member of another armed group.
@@ -1963,6 +1988,7 @@ mod tests {
                 groups: 255,
                 max_message: u16::MAX,
                 max_steps_per_tick: u8::MAX,
+                unavailable_motors: u8::MAX,
             },
         };
         assert!(encode(&mut buf, Describe::RESP_ID, 0, &info).is_ok());

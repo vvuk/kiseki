@@ -245,9 +245,11 @@ config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
 
 `Capabilities::max_steps_per_tick` (protocol 10) is the most microsteps
 one motor may emit in one motion tick; above it the device emits the steps
-and raises a `Late` `StopMotion` fault. STM32 firmware reports 25
+and raises a `Late` `StopMotion` fault. STM32 firmware reports its
+build's limit (`board::MAX_STEPS_PER_TICK`: 25 on the G0B1, 20/19/17/16
+for 1..4 STEP ports on the H723; cap 25
 (`kiseki_fw_support::step::MAX_STEPS_PER_TICK`, 500 k steps/s at 20 kHz,
-parallel step slots: `docs/motion.md`), the simulator 25
+parallel step slots: `docs/motion.md`)), the simulator 25
 (`SIM_MAX_STEPS_PER_TICK`, enforced the same way). The STM32 firmware
 also raises `Late` `StopMotion` from `System` when a motion tick's body
 overruns its period on 3 consecutive ticks while a motor is busy (detail = cost in device
@@ -300,10 +302,19 @@ header pins; [board-definition.md](board-definition.md), "Pulls and the
 input table"), guarded by the device build hash reported in identify
 (board hash + chosen link name).
 
+`Capabilities::unavailable_motors` (no version bump; schema hash
+changed): bit i set means motor i exists as an index but this image does
+not drive it (firmware built with `KISEKI_UNUSED_MOTORS`). Motor indices
+always follow the board file's stepper order, so an unused motor keeps
+its index; the device refuses every motor request to it with
+`Unavailable` (`EnableError`, `EnqueueError`, `DriverError`,
+`MotorError`, `GroupError`), and host bring-up refuses a config that
+assigns a stepper to it. Only motors 0..7 can be unused.
+
 `Capabilities`: `tick_rate_hz`, `motion_tick_ticks`, `max_segment_order`,
 `motors`, `queue_depth`, `pins`, `pin_schedule_depth`, `sensors`,
 `inputs` (digital trigger inputs), `groups` (stop-group slots),
-`max_message`. There is no capability tier (dropped, see
+`max_message`, `max_steps_per_tick`, `unavailable_motors`. There is no capability tier (dropped, see
 [decisions.md](decisions.md)); what a device can do is these counts.
 
 ## Motor enable (protocol 7, PROPOSED)

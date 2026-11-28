@@ -73,6 +73,10 @@ pub struct Motor {
     pub enable: Sig,
     /// TMC2209 address on the driver bus, if the driver has one.
     pub driver_address: Option<u8>,
+    /// Left unused by this build ([`park_motors`]): an inert slot that
+    /// keeps its index; ENABLE held inactive, STEP left at its safe level,
+    /// DIR never configured, reported unavailable.
+    pub unused: bool,
 }
 
 /// The single-wire UART shared by the motors' drivers.
@@ -134,9 +138,6 @@ pub struct Resources {
     pub inputs: Vec<InPin>,
     /// Driver register bus, if any motor has one.
     pub driver_bus: Option<DriverBus>,
-    /// Motors this build does not drive ([`park_motors`]): pins held at
-    /// their safe level only, no motor index.
-    pub parked: Vec<Motor>,
 }
 
 /// One digital input slot.
@@ -174,7 +175,7 @@ pub fn safe_levels(r: &Resources) -> Vec<(u8, u8, bool)> {
             v.push((port, n, s.active_low));
         }
     };
-    for m in r.motors.iter().chain(r.parked.iter()) {
+    for m in &r.motors {
         add(&m.enable);
         add(&m.step);
     }
@@ -257,6 +258,7 @@ pub fn resources(
                     dir: sig(&s.dir),
                     enable: sig(&s.enable),
                     driver_address,
+                    unused: false,
                 });
             }
             // `led`s are the firmware's (status LED, build.rs); never
@@ -349,7 +351,6 @@ pub fn resources(
         hiz,
         inputs,
         driver_bus,
-        parked: Vec::new(),
     })
 }
 
@@ -400,12 +401,12 @@ pub fn check_safe_ports(r: &Resources, ports: &[u8]) -> Result<(), String> {
         }
     }
     // A name that is not a port pin cannot be forced either.
-    for p in r.held.iter().map(|p| &p.sig.pin).chain(
-        r.motors
-            .iter()
-            .chain(r.parked.iter())
-            .flat_map(|m| [&m.step.pin, &m.enable.pin]),
-    ) {
+    for p in r
+        .held
+        .iter()
+        .map(|p| &p.sig.pin)
+        .chain(r.motors.iter().flat_map(|m| [&m.step.pin, &m.enable.pin]))
+    {
         if port_pin(p).is_none() {
             return Err(format!("pin {p}: not a GPIO port pin"));
         }
@@ -420,6 +421,7 @@ pub fn step_ports(r: &Resources) -> Vec<u8> {
     let mut v: Vec<u8> = r
         .motors
         .iter()
+        .filter(|m| !m.unused)
         .filter_map(|m| port_pin(&m.step.pin).map(|(p, _)| p))
         .collect();
     v.sort_unstable();
@@ -427,30 +429,42 @@ pub fn step_ports(r: &Resources) -> Vec<u8> {
     v
 }
 
-/// Take the motors named in `names` out of the motor table and keep them
-/// as **parked**: their STEP and ENABLE pins stay in [`safe_levels`]
-/// (driven inactive before clock init, forced by every fault path), their
-/// DIR pin is never configured, and nothing else drives them. The other
-/// motors keep their order (indices close up). `KISEKI_UNUSED_MOTORS`
-/// (e.g. the Octopus's MOTOR7, whose DIR is SWCLK, for an SWD session).
+/// Mark the motors named in `names` **unused**: each stays in the motor
+/// table at its board-file index (motor indices always equal the board
+/// file's stepper order, which is what the host uses) as an inert slot.
+/// Its ENABLE pin is taken and held inactive, its STEP pin stays at the
+/// safe level of [`safe_levels`] (driven before clock init, forced by
+/// every fault path) and is never stepped, its DIR pin is never configured
+/// (the Octopus's MOTOR7: PA14 stays SWCLK), its STEP port does not count
+/// towards [`step_ports`], and the device reports it unavailable
+/// (`Capabilities::unavailable_motors`; fw-core refuses every motor
+/// request to it). `KISEKI_UNUSED_MOTORS`.
 pub fn park_motors(r: &mut Resources, names: &[&str]) -> Result<(), String> {
     for n in names {
-        if !r.motors.iter().any(|m| m.name == *n) {
-            return Err(format!(
-                "no stepper `{n}` to leave unused (steppers: {})",
-                r.motors
-                    .iter()
-                    .map(|m| m.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
+        match r.motors.iter().position(|m| m.name == *n) {
+            None => {
+                return Err(format!(
+                    "no stepper `{n}` to leave unused (steppers: {})",
+                    r.motors
+                        .iter()
+                        .map(|m| m.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            Some(i) if i >= 8 => {
+                return Err(format!(
+                    "stepper `{n}` is motor {i}: only motors 0..7 can be left unused (8-bit availability mask)"
+                ));
+            }
+            Some(_) => {}
         }
     }
-    let (park, keep): (Vec<Motor>, Vec<Motor>) = core::mem::take(&mut r.motors)
-        .into_iter()
-        .partition(|m| names.contains(&m.name.as_str()));
-    r.motors = keep;
-    r.parked.extend(park);
+    for m in &mut r.motors {
+        if names.contains(&m.name.as_str()) {
+            m.unused = true;
+        }
+    }
     Ok(())
 }
 
@@ -703,9 +717,12 @@ pub fn render(r: &Resources) -> String {
         "/// Motors (board `stepper`s in order); motor index = position.\n\
          pub const MOTOR_COUNT: usize = {};\n\
          /// Motor names by index (for logs; never on the wire).\n\
-         pub const MOTOR_NAMES: [&str; MOTOR_COUNT] = [{}];",
+         pub const MOTOR_NAMES: [&str; MOTOR_COUNT] = [{}];\n\
+         /// `false`: an unused motor (inert slot, index kept; `KISEKI_UNUSED_MOTORS`).\n\
+         pub const MOTOR_AVAILABLE: [bool; MOTOR_COUNT] = {:?};",
         r.motors.len(),
-        names(r.motors.iter().map(|m| m.name.as_str()).collect())
+        names(r.motors.iter().map(|m| m.name.as_str()).collect()),
+        r.motors.iter().map(|m| !m.unused).collect::<Vec<_>>()
     );
     let ports = step_ports(r);
     let _ = writeln!(
@@ -756,14 +773,20 @@ pub fn render(r: &Resources) -> String {
          pub const ADC_COUNT: usize = {};\n\
          /// ADC channel names and pins (for logs).\n\
          pub const ADC_NAMES: [&str; ADC_COUNT] = [{}];\n\
-         /// Parked motors (`KISEKI_UNUSED_MOTORS`: pins held safe, not driven; `tables::park_motors`).\n\
+         /// Unused motors (`KISEKI_UNUSED_MOTORS`: inert slots keeping their index; `tables::park_motors`).\n\
          pub const MOTORS_PARKED: [&str; {}] = [{}];",
         r.heaters,
         r.held.len().saturating_sub(r.heaters),
         r.adc.len(),
         names(r.adc.iter().map(|a| a.0.as_str()).collect()),
-        r.parked.len(),
-        names(r.parked.iter().map(|m| m.name.as_str()).collect()),
+        r.motors.iter().filter(|m| m.unused).count(),
+        names(
+            r.motors
+                .iter()
+                .filter(|m| m.unused)
+                .map(|m| m.name.as_str())
+                .collect()
+        ),
     );
     let _ = writeln!(
         s,
@@ -821,7 +844,7 @@ pub fn render(r: &Resources) -> String {
         list(
             r.motors
                 .iter()
-                .map(|m| format!("{:?}", m.driver_address))
+                .map(|m| format!("{:?}", m.driver_address.filter(|_| !m.unused)))
                 .collect()
         )
     );
@@ -862,6 +885,12 @@ pub fn render(r: &Resources) -> String {
         .motors
         .iter()
         .map(|m| {
+            if m.unused {
+                return format!(
+                    "crate::hal::MotorPins::unused($p.{}, {})",
+                    m.enable.pin, m.enable.active_low
+                );
+            }
             format!(
                 "crate::hal::MotorPins::new($p.{}, {}, $p.{}, {}, $p.{}, {})",
                 m.step.pin,
@@ -938,14 +967,35 @@ mod tests {
         assert!(s.contains("pub const MOTOR_COUNT: usize = 8;"));
         assert!(s.contains("pub const STEP_PORTS: [u8; 4] = [2, 4, 5, 6];"));
         assert!(s.contains("pub const MOTORS_PARKED: [&str; 0]"));
-        // Leaving MOTOR7 unused: 7 motors, same safe levels.
+        assert!(s.contains("pub const MOTOR_AVAILABLE: [bool; MOTOR_COUNT] = [true, true, true, true, true, true, true, true];"));
+        // Leaving MOTOR7 unused: still 8 motors at their board indices,
+        // MOTOR7 an inert slot (ENABLE only), same safe levels.
         let before = safe_levels(&r);
         park_motors(&mut r, &["MOTOR7"]).unwrap();
-        assert_eq!(r.motors.len(), 7);
-        assert_eq!(r.parked[0].name, "MOTOR7");
+        assert_eq!(r.motors.len(), 8);
+        assert!(r.motors[7].unused && r.motors[..7].iter().all(|m| !m.unused));
         assert_eq!(safe_levels(&r), before);
         // MOTOR7's STEP (PE6) leaves port E to MOTOR6 (PE2): still 4 ports.
         assert_eq!(step_ports(&r), vec![2, 4, 5, 6]);
+        let s = render(&r);
+        assert!(s.contains("pub const MOTOR_COUNT: usize = 8;"));
+        assert!(s.contains("pub const MOTOR_AVAILABLE: [bool; MOTOR_COUNT] = [true, true, true, true, true, true, true, false];"));
+        assert!(s.contains("pub const MOTORS_PARKED: [&str; 1] = [\"MOTOR7\"];"));
+        // The inert slot takes only its ENABLE pin:
+        // its DIR, PA14 (SWCLK), is never configured.
+        assert!(s.contains(&format!(
+            "crate::hal::MotorPins::unused($p.{}, ",
+            r.motors[7].enable.pin
+        )));
+        assert!(!s.contains("$p.PA14"), "PA14 left alone");
+        // A middle motor keeps the others' indices: MOTOR2 unused, MOTOR3
+        // is still index 3.
+        let mut r2 = resources(&d, &[], None).unwrap();
+        park_motors(&mut r2, &["MOTOR2"]).unwrap();
+        assert_eq!(r2.motors[3].name, "MOTOR3");
+        assert!(r2.motors[2].unused);
+        // MOTOR2's STEP is PF11, port F keeps MOTOR0 (PF13): 4 ports.
+        assert_eq!(step_ports(&r2), vec![2, 4, 5, 6]);
         // MOTOR3 ENABLE PA0 high, MOTOR1 STEP PG0 low, BED PA1 low.
         assert!(before.contains(&(0, 0, true)) && before.contains(&(6, 0, false)));
         assert!(before.contains(&(0, 1, false)));

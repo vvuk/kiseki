@@ -26,3 +26,5 @@ Hardware tests owed (add to docs/hardware-test-queue.md when built):
 - TMC2209 module's PDN_UART is on the socket's CS/MS2 position (J1C pin 8) and answers on address 0 with the MS jumpers open; read IFCNT/GCONF over each of the 8 socket lines.
 - Current set over UART matches a measured coil current; VREF-vs-UART precedence.
 - DIAG/StallGuard path through the DIAG jumpers (J16..J23).
+
+Note (review of ksk-kv0j): the fw-core configured gate comes from the board-file address table only (`StepOutput::driver`). Sockets with a UART line whose config names a module need a host-supplied "expect driver" (e.g. a driver-attach message that sets the gate in fw-core), not a board-file change.

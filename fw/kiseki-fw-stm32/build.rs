@@ -486,7 +486,9 @@ fn main() {
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     let mut res = res;
     // Motors left unused on purpose (KISEKI_UNUSED_MOTORS=MOTOR7,...):
-    // parked, pins held at their safe level, no motor index.
+    // inert slots that keep their board-file index (ENABLE held inactive,
+    // STEP/DIR untouched); the device reports them unavailable and the
+    // host refuses a config that uses one.
     println!("cargo:rerun-if-env-changed=KISEKI_UNUSED_MOTORS");
     let unused_env = env("KISEKI_UNUSED_MOTORS").unwrap_or_default();
     let unused: Vec<&str> = unused_env
@@ -500,7 +502,7 @@ fn main() {
     // takes SWD away once the motor table is set up.
     if let Some(swd) = &device.mcu.swd {
         let (dio, clk) = (swd.swdio.to_string(), swd.swclk.to_string());
-        for m in &res.motors {
+        for m in res.motors.iter().filter(|m| !m.unused) {
             for p in [&m.step.pin, &m.dir.pin, &m.enable.pin] {
                 if *p == dio || *p == clk {
                     println!(

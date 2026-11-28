@@ -146,6 +146,13 @@ pub trait StepOutput {
     fn driver(&self, _motor: u8) -> Option<DriverInfo> {
         None
     }
+    /// Whether this image drives `motor` (< `M`). `false`: an inert slot
+    /// (`KISEKI_UNUSED_MOTORS`): the index keeps its place, fw-core never
+    /// enables, steps or addresses it and refuses every motor request to
+    /// it with `Unavailable`. Default: every motor is available.
+    fn motor_available(&self, _motor: u8) -> bool {
+        true
+    }
 }
 
 /// A driver register transaction for board code to run
@@ -700,7 +707,21 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             groups: MAX_GROUPS as u8,
             max_message: self.cfg.max_message.max(MIN_LINK_MESSAGE as u16),
             max_steps_per_tick: self.cfg.max_steps_per_tick,
+            unavailable_motors: self.unavailable_mask(),
         }
+    }
+
+    /// Bit i set: motor i exists but is unavailable
+    /// ([`StepOutput::motor_available`]).
+    fn unavailable_mask(&self) -> u8 {
+        (0..M.min(8) as u8)
+            .filter(|&i| !self.hal.motor_available(i))
+            .fold(0u8, |a, i| a | (1u8 << i))
+    }
+
+    /// `motor` < `M` and not available.
+    fn unavailable(&self, motor: u8) -> bool {
+        usize::from(motor) < M && !self.hal.motor_available(motor)
     }
 
     // ------------------------------------------------------------ dispatch
@@ -1095,6 +1116,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn motor_enable(&mut self, r: MotorEnable) -> EnableResult {
+        if self.unavailable(r.motor) {
+            return Err(EnableError::Unavailable);
+        }
         let now = self.hal.now();
         let faulted = self.fault.is_some();
         let gated = self.gated(r.motor);
@@ -1139,6 +1163,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn driver_info(&self, motor: u8) -> DriverInfoResult {
+        if self.unavailable(motor) {
+            return Err(DriverError::Unavailable);
+        }
         let m = self
             .motors
             .get(usize::from(motor))
@@ -1426,6 +1453,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if self.fault.is_some() {
             return Err(EnqueueError::Faulted);
         }
+        if self.unavailable(r.motor) {
+            return Err(EnqueueError::Unavailable);
+        }
         self.group_gate(r.motor, r.start.is_some())?;
         let gated = self.gated(r.motor);
         let now = self.hal.now();
@@ -1518,6 +1548,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn position(&self, motor: u8) -> PositionResult {
+        if self.unavailable(motor) {
+            return Err(MotorError::Unavailable);
+        }
         let m = self
             .motors
             .get(usize::from(motor))
@@ -1589,6 +1622,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         };
         if r.motors == 0 || r.motors & !all != 0 {
             return Err(GroupError::NoSuchMotor);
+        }
+        if r.motors & self.unavailable_mask() != 0 {
+            return Err(GroupError::Unavailable);
         }
         if r.keepalive_ticks > Self::MAX_PARAM_TICKS {
             return Err(GroupError::BadParameter);
