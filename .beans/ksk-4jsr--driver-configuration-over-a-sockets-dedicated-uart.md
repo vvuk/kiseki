@@ -1,11 +1,11 @@
 ---
 # ksk-4jsr
 title: Driver configuration over a socket's dedicated UART line (Octopus comm-pin)
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-11-27T23:57:43Z
-updated_at: 2026-11-28T04:59:29Z
+updated_at: 2026-11-28T05:33:45Z
 parent: ksk-ppoi
 ---
 
