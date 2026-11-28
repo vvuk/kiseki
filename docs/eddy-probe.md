@@ -89,6 +89,24 @@ Kiseki does with it while a probe trigger is armed (and in readings):
 | ERR_ALE (9) | amplitude below the lower threshold (~1.2 V) | measured, but this is strong damping: near metal or a failing coil | always fatal |
 | ERR_ZC (8) | zero count: no zero crossings counted | no measurement | always fatal |
 
+**VERIFY (open or shorted coil):** an open coil leaves only the tank
+capacitor and a shorted coil kills the tank; either should stop the
+oscillation and report ERR_WD and/or ERR_ZC / under-range, or ERR_ALE as
+the amplitude collapses (all fatal), never ERR_AHE alone. This is an
+inference from the flag meanings above (SNOSCY9A §7.3.5, Table 25), not a
+statement the datasheet makes for these faults; not re-checked against
+the datasheet text in this round. Hardware test 101 covers it (cut and
+shorted coil). A coil lifted off its mount gives a real ERR_AHE: see "No
+metal under the coil".
+
+**One-sample flag lag:** STATUS is read, then DATA. If conversion N
+completes clean and conversion N+1 (with AHE or ALE) lands before the
+DATA read, N+1's value is pushed with N's (clean) status and the flag
+lands on the next sample. So a flag can be attributed one sample late:
+ALE is still fatal one poll later; WD/UR/OR on N+1 are caught in the DATA
+word itself (ERR2OUT on for those); an AHE conversion's value is far
+anyway. The simulator does not reproduce this race.
+
 Why amplitude-high may pass as "far": with a fixed drive current
 (`AUTO_AMP_DIS`, `RP_OVERRIDE_EN`) the sensor amplitude rises as eddy-
 current losses fall, i.e. as the coil moves away from metal; the chip
@@ -407,6 +425,32 @@ extra check (the reading must change by a minimum over the first mm) needs
 streaming during the approach: not done (bean ksk-qp36).
 Simulated in `no_metal_under_the_coil_runs_to_the_bound_and_faults`.
 
+**The same happens with metal under the coil when every reading is "far"
+(amplitude-high).** Too much `drive-current`, a different (thinner) sheet
+than at calibration, a hot bed (higher resistivity, less eddy loss, more
+amplitude) or a coil moved up on its mount can keep amplitude-high set all
+the way down to the bed. Far readings never trigger, so the nozzle reaches
+the bed. Calibration only proves amplitude-high was absent in 0..5 mm at
+calibration time. Guards:
+
+- `probe` shows `far (amplitude-high)` explicitly. Before the first
+  `home z` (and after changing the sheet, the drive current or the coil
+  mount), hold the nozzle a few mm above the bed with `probe` and confirm
+  a numeric height appears, not far.
+- When Z is already homed at the start of a probe home (PROPOSED,
+  `docs/decisions.md`), the approach is bounded by the known Z: the nozzle
+  is never commanded below `trigger height - 1.5 mm`, at least 0.3 mm
+  (0.5 mm on the Ender 3 with a 2 mm trigger), of the Z from the last
+  homing. Reaching that floor without a trigger faults the machine; the
+  message names both causes (the probe does not see the bed, or the known
+  Z is wrong) and how to home over the full travel: release the motors
+  (`disable`, Z becomes unhomed), check the probe near the bed with
+  `probe`, then home. With Z unhomed the full-travel bound above applies
+  unchanged. Simulated in
+  `homed_rehome_with_a_probe_always_far_stops_above_the_bed`.
+- A far run lasting more than N mm of approach travel (bean ksk-qp36):
+  not done.
+
 ### Temperature drift (WARNING)
 
 The coil's and the bed's conductivity change with temperature, so the
@@ -458,8 +502,10 @@ Commands are `kiseki-cli --config printers/<x>.kdl machine "<commands>"`
 4. Paper test: a sheet of paper under the nozzle; `zjog -1` until close,
    then `zjog -0.1`, then `zjog -0.02` until the paper just drags (each
    prints the reading). A step is at most 1 mm. Bounds (M = `max-descent`,
-   20 mm): total descent at most M, net up at most M, total up at most
-   2 M, counted **since Z was last homed**, across sessions (`abort` and
+   20 mm): total descent at most M, net up at most M (and never above
+   the axis top when Z was homed before `start`; with Z unhomed the top is
+   unknown and a start near it can reach it: start mid-travel or lower),
+   total up at most 2 M, counted **since Z was last homed**, across sessions (`abort` and
    `start` again do not reset them); only a successful Z homing or
    `probe-calibrate reset-jog` (prints a warning; use it only with the
    nozzle visibly clear of the bed and the top) resets them. **WARNING:
@@ -473,7 +519,12 @@ Commands are `kiseki-cli --config printers/<x>.kdl machine "<commands>"`
    that is not monotonic, too small a range or a reading with errors, and
    writes `<printer>.probe.kdl` next to the config (atomically).
    `probe-calibrate abort` gives up (Z stays unhomed).
-6. `home z` (or `home`, G28): Z homes with the probe; `probe` at a known Z
+6. Before the first `home z`: hold the nozzle a few mm above the bed
+   (within the calibrated 0..5 mm) and run `probe`: a numeric height must
+   appear. `far (amplitude-high)` there means homing would not trigger
+   (lower `drive-current`, check the sheet and coil; "No metal under the
+   coil").
+7. `home z` (or `home`, G28): Z homes with the probe; `probe` at a known Z
    should read that height.
 
 On `--sim` the probe uses a calibration from the simulator's own model

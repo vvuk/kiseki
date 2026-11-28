@@ -49,6 +49,19 @@ pub const REARM_LIFT_MARGIN: f64 = 1.0;
 /// Calibration: the sweep starts this far above its top point, so the top
 /// point is approached downward too, mm.
 pub const SWEEP_OVERSHOOT: f64 = 0.5;
+/// With Z homed before a probe home, the approach is never commanded below
+/// `trigger height - HOMED_APPROACH_BELOW` of the known Z, mm.
+pub const HOMED_APPROACH_BELOW: f64 = 1.5;
+/// ... and never below this known Z, mm.
+pub const HOMED_APPROACH_FLOOR: f64 = 0.3;
+
+/// The lowest known Z a probe approach may be commanded to when Z was
+/// homed before it (a guard against a probe that reads "far" all the way
+/// down: the approach then stops above the bed instead of running the full
+/// travel bound).
+pub fn homed_approach_floor(trigger: f64) -> f64 {
+    (trigger - HOMED_APPROACH_BELOW).max(HOMED_APPROACH_FLOOR)
+}
 /// Stream rate the host asks for at most, samples/s: one batch of
 /// `PROBE_BATCH_LEN` per `PROBE_BATCH_MIN_MS` (266/s); faster conversion
 /// rates are decimated evenly, so no sample is dropped by the rate bound.
@@ -78,7 +91,12 @@ pub(crate) struct ProbeRt {
 
 /// A calibration session.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Session;
+pub(crate) struct Session {
+    /// Z was homed when the session started: the motors' Z stays valid
+    /// through the jog, so upward jogs are also bounded by the axis top.
+    /// Otherwise the top is unknown and only the net-up budget applies.
+    pub z_known: bool,
+}
 
 /// Manual jog so far since the last reset, mm. Bounds (from
 /// `calibrate { max-descent }` = M): down at most M in total (upward jogs
@@ -202,6 +220,10 @@ impl std::fmt::Display for ProbeMeasurement {
             )?;
         }
         match self.height {
+            _ if self.far > 0 => write!(
+                f,
+                ", FAR (amplitude-high): no height; near the bed this means the probe does not see it and homing would not trigger"
+            )?,
             Some(MapHeight::Height(h)) => write!(f, ", height {h:.4} mm")?,
             Some(MapHeight::BelowRange) => {
                 write!(f, ", BELOW the calibrated range (very close to the bed)")?
@@ -529,9 +551,10 @@ impl Inner {
             None,
             [true, true, false],
         )?;
+        let z_known = self.homed[2];
         self.homed[2] = false;
         if let Some(pr) = self.probe.as_mut() {
-            pr.session = Some(Session);
+            pr.session = Some(Session { z_known });
         }
         self.probe_measure(Duration::from_millis(READ_MS))
     }
@@ -551,6 +574,12 @@ impl Inner {
             )));
         }
         let c = p.cfg.calibrate;
+        let zmax = self.cfg.axis(Axis::Z).max;
+        if p.session.as_ref().is_some_and(|s| s.z_known) && self.toolhead()[2] + d > zmax + 1e-9 {
+            return Err(MachineError::Refused(format!(
+                "zjog {d}: that goes above the top of the Z axis ({zmax} mm; Z was homed before the session)"
+            )));
+        }
         let next = p
             .jog
             .after(d, c.max_descent)
@@ -800,11 +829,27 @@ impl Inner {
             threshold: p.cfg.data_of_freq(f_trig),
             count: p.cfg.trigger_samples,
         };
-        let travel = (ac.max - ac.min) + 2.0 * h.retract;
+        let full_travel = (ac.max - ac.min) + 2.0 * h.retract;
+        let floor = homed_approach_floor(trig);
         let start_z = self.toolhead()[2];
         let mut clock_retries = 0;
         let mut retried_trigger = false;
         let rep = loop {
+            // Z homed before: never below `floor` of the known Z. Unhomed:
+            // the full travel bound.
+            let travel = if known {
+                let t = self.toolhead()[2] - floor;
+                if t <= 0.0 {
+                    return Err(self.homing_error(format!(
+                        "the known Z {:.2} is at or below the approach floor {floor:.2} mm: {}",
+                        self.toolhead()[2],
+                        HOMED_BOUND_ADVICE
+                    )));
+                }
+                t.min(full_travel)
+            } else {
+                full_travel
+            };
             let (rep, members) = match self.triggered(
                 axis,
                 -travel,
@@ -863,6 +908,15 @@ impl Inner {
                     return Err(self.homing_error(
                         "the probe reads past the trigger height even after lifting: check the probe and its calibration".into(),
                     ));
+                }
+                Outcome::NotTriggered if known => {
+                    // Z was homed: the approach stopped at the floor above
+                    // the known bed, without a trigger.
+                    let msg = format!(
+                        "homing z: the probe did not trigger before the approach floor Z{floor:.2} (trigger height {trig} - {HOMED_APPROACH_BELOW} mm, at least {HOMED_APPROACH_FLOOR} mm, of the Z known from the last homing): {HOMED_BOUND_ADVICE}"
+                    );
+                    self.fault(msg.clone());
+                    return Err(MachineError::Faulted(msg));
                 }
                 Outcome::NotTriggered => {
                     // The whole bound ran without a trigger: the nozzle has
@@ -970,6 +1024,10 @@ impl Inner {
     }
 }
 
+/// Why a homed probe approach stopped at its floor, and how to home over
+/// the full travel.
+const HOMED_BOUND_ADVICE: &str = "either the probe does not see the bed (every reading far: too much `drive-current`, another sheet, a hot bed, a moved coil, no metal under the coil) or the known Z is wrong (lost steps, the bed or the coil moved). To home over the full travel: release the motors (Z becomes unhomed), check the probe near the bed with `probe` (a numeric height, not far), then home Z";
+
 /// Can a calibration file be written at `path`? Checked at
 /// `probe-calibrate start`, so a read-only directory is reported before
 /// the jog and the sweep, not after.
@@ -1032,10 +1090,9 @@ mod tests {
         ] {
             let v = sweep_plan(height, step, zmax);
             assert!(v[0] <= zmax + 1e-12, "{v:?}");
-            assert!(
-                (v[0] - v[1] - SWEEP_OVERSHOOT).abs() < 1e-9 || v[1] < v[0],
-                "{v:?}"
-            );
+            let top = height.min(zmax - SWEEP_OVERSHOOT);
+            assert!((v[0] - (top + SWEEP_OVERSHOOT)).abs() < 1e-9, "{v:?}");
+            assert!((v[1] - top).abs() < 1e-9, "{v:?}");
             for w in v.windows(2).skip(1) {
                 assert!(w[1] < w[0], "downward only: {v:?}");
             }

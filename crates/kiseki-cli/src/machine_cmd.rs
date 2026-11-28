@@ -956,6 +956,12 @@ fn one(
                 );
             }
             match st.reading {
+                Some(Ok(r)) if r.far > 0 => {
+                    println!("  reading: far (amplitude-high): {r}");
+                    println!(
+                        "  Before homing Z, hold the nozzle a few mm above the bed and check that a numeric height appears here."
+                    );
+                }
                 Some(Ok(r)) => println!("  reading: {r}"),
                 Some(Err(e)) => println!("  reading failed: {e}"),
                 None => {}

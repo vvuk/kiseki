@@ -1787,7 +1787,8 @@ In bring-up order (fix round renumbering; formerly 90-99 and 90a-90f).
 - [ ] **Closes:** register defaults (dividers, IDRIVE, deglitch).
 - **Do:** with X/Y homed and the coil over the bed, read the probe at the
   top of Z and at a few hand-jogged heights down to paper contact.
-- **Expected:** no error flags (UR/OR/WD/AE, STATUS); frequency rises
+- **Expected:** no flag other than AHE (FAR) far from the bed, none at
+  all at 0 to 5 mm (UR/OR/WD/AE in DATA, ALE/ZC in STATUS); frequency rises
   monotonically towards the bed, a spread of at least 0.3 % over 0 to
   5 mm; f_IN below f_REF / 4 (otherwise raise `fin-divider`). Amplitude
   errors: adjust `drive-current` (IDRIVE) or the coil height.
@@ -1810,6 +1811,11 @@ In bring-up order (fix round renumbering; formerly 90-99 and 90a-90f).
   abort`, `zjog -0.1` (refused: no session).
 - **Expected:** each refusal says why and moves nothing; every accepted
   step moves Z by exactly the asked amount (feeler / ruler).
+- **Also (top of the axis):** with Z homed before `start`, an up jog past
+  the axis top is refused. With Z unhomed the top is unknown: starting
+  near the top (say 240 of 250 mm) the net-up allowance of 20 mm can reach
+  it and the carriage stalls against the top (not the bed); do this part
+  from mid-travel only and check the refusal at 20 mm net up.
 
 ## 96. Calibration run
 
@@ -1876,6 +1882,20 @@ In bring-up order (fix round renumbering; formerly 90-99 and 90a-90f).
 - **Expected:** Z stops within milliseconds (bus error or stale), the
   device latches a `ProbeError`/`ProbeStale` `StopMotion` fault, homing
   fails, the machine faults; nothing continues towards the bed.
+- **Also (broken coil, delta review):** the coil itself open (cut or
+  lifted trace, or a jumper removed in series with it) and then shorted
+  (a jumper across it), the I2C bus intact. First stationary: `machine
+  "probe"` shows errors (WD, ZC, UR or ALE), **never AHE / FAR alone**;
+  then an armed approach from 30 mm (hand on the power switch): refused
+  at arm or stopped at once with a fatal flag. This settles the VERIFY in
+  `docs/eddy-probe.md` ("open or shorted coil"); if an open coil reads
+  AHE only, it would pass as "far": record it and open a bean.
+- **Also (homed approach floor, delta review):** Z homed, then raise
+  `drive-current` until `probe` reads FAR at 2 mm above the bed (or lift
+  the coil on its mount), hand on the power switch, `home z`: the nozzle
+  stops about 0.5 mm above the bed (trigger 2 - 1.5 mm) without touching
+  it, the machine faults with the "approach floor" message. Restore
+  `drive-current`.
 
 ## 102. Bus faults mid-approach
 

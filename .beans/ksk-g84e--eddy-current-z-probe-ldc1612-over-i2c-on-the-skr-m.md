@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-28T01:37:13Z
-updated_at: 2026-11-28T01:38:06Z
+updated_at: 2026-11-28T03:21:07Z
 parent: ksk-ppoi
 ---
 
@@ -47,3 +47,7 @@ within 0.11 mm and fault. Hardware tests 97-99 ([probe-host]).
 - [x] 7 Minors: with_timeout on every bus await, batch bound 15 ms + decimation, reference-clock required, QR fit + derivative check, fsync'd atomic write + writability at start, hardware tests renumbered 90-105, probe-on-another-device sim test
 - [ ] Delta review of the fix round
 - [ ] Hardware tests 90-105
+
+
+
+Delta review round: homed probe approach floor (trigger - 1.5 mm, min 0.3 mm) with fault and advice; probe readout shows far explicitly; procedure step to check a numeric reading near the bed; zjog up bounded by the axis top when Z was known; broken-coil VERIFY plus hardware tests 101 (cut/shorted coil, homed floor), 94 expected fixed, 95 top note; one-sample flag lag documented; offset and far-rehome sim tests; fw-support test command in fw/README.md.

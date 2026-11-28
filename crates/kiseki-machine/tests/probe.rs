@@ -454,3 +454,57 @@ fn probe_on_another_device_than_the_z_motors() {
     drop(m);
     sim.stop();
 }
+
+/// Z homed, then the probe reads "far" all the way down (too much drive
+/// current, another sheet, a hot bed, a moved coil): the re-home is bounded
+/// by the known Z (never below trigger - 1.5 mm, at least 0.3 mm), so it
+/// stops above the bed and faults with the reason, Z unhomed.
+#[test]
+fn homed_rehome_with_a_probe_always_far_stops_above_the_bed() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));
+    m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
+    assert!(m.homed()[2]);
+    // A normal homed re-home still succeeds.
+    m.move_to([None, None, Some(15.0)], 5.0).unwrap();
+    m.home(&[Axis::Z]).unwrap();
+    let err = m.position().toolhead[2].unwrap() - height(&sim);
+    assert!(err.abs() < HOME_TOL, "{err}");
+    // Now every reading is far.
+    sim.probe().unwrap().lock().unwrap().spec.ahe_above_mm = f64::NEG_INFINITY;
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, MachineError::Faulted(ref s) if s.contains("approach floor") && s.contains("known Z is wrong") && s.contains("unhomed")),
+        "{e}"
+    );
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert!(!m.homed()[2]);
+    let trig = cfg.probe.as_ref().unwrap().trigger_height;
+    let floor = kiseki_machine::probe::homed_approach_floor(trig);
+    assert!(
+        (floor - 0.5).abs() < 1e-9,
+        "Ender trigger 2 mm: floor 0.5 mm"
+    );
+    let h = height(&sim);
+    println!("stopped {h:.3} mm above the bed (floor {floor})");
+    assert!(h > floor - 0.02 && h < floor + 0.05, "{h}");
+    drop(m);
+    sim.stop();
+}
+
+/// A nonzero coil offset: the nozzle goes to `xy-position - offset` for
+/// homing (`offset` = coil minus nozzle), so the coil is over the point.
+#[test]
+fn homing_moves_the_coil_not_the_nozzle_to_the_xy_position() {
+    let mut cfg = config("ender3-skr-mini.kdl");
+    cfg.probe.as_mut().unwrap().offset = (-30.0, 12.0);
+    let (px, py) = cfg.axis(Axis::Z).homing.as_ref().unwrap().xy.unwrap();
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));
+    m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
+    let t = sim.toolhead();
+    assert!((t[0] - (px + 30.0)).abs() < 1e-3, "nozzle X {}", t[0]);
+    assert!((t[1] - (py - 12.0)).abs() < 1e-3, "nozzle Y {}", t[1]);
+    drop(m);
+    sim.stop();
+}

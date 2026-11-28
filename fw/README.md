@@ -31,7 +31,7 @@ fw/
                          tables and probe bus choice (feature `build`, used by build.rs)
 ```
 
-Host tests: `cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu`.
+Host tests, run from `fw/` (the workspace default target is thumbv6m, so the host target must be named): `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)`. The unit-test line reports the tests (49 at the time of writing); the second `test result` line is the doc tests and reports 0. From the repo root without `cd fw` nothing of this crate runs (it is not in the root workspace).
 
 One crate per **chip family** (`kiseki-fw-stm32`, later e.g. `kiseki-fw-rp2040`),
 not per board: boards differ in data, and the data comes from the board file
