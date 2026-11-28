@@ -202,3 +202,263 @@ fn bring_up_refuses_an_axis_speed_above_the_device_step_rate() {
     }
     sim.stop();
 }
+
+/// Run `f` (homing) on a thread and do `act` after `after` of virtual
+/// time, mid-approach; the homing result.
+fn home_and<R: Send>(
+    m: &Machine,
+    axis: Axis,
+    after: std::time::Duration,
+    act: impl FnOnce() -> R,
+) -> (Result<Vec<HomingReport>, MachineError>, R) {
+    std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "home", || m.home(&[axis]))
+            .unwrap();
+        m.clock().sleep(after);
+        let r = act();
+        (h.join().unwrap(), r)
+    })
+}
+
+/// M1: once the motor has been released for the chopper switch, a failed
+/// register write faults the machine (heaters off, homed cleared): it never
+/// stays Ready with the DIAG motor off and the other axis still homed.
+#[test]
+fn a_failed_chopper_switch_faults_the_machine() {
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    m.home(&[Axis::Y]).unwrap();
+    assert!(m.homed()[1]);
+    sim.device(0).tmc().lock().unwrap().chips[0].fault = kiseki_sim::TmcFault::DropWrites;
+    let before = sim.motor_steps();
+    let e = m.home(&[Axis::X]).unwrap_err();
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(e.to_string().contains("StealthChop"), "{e}");
+    assert!(matches!(m.state(), State::Faulted(_)), "{:?}", m.state());
+    assert_eq!(m.homed(), [false; 3], "a fault clears every homed axis");
+    assert!(
+        !sim.device(0).outputs().enabled[0],
+        "the DIAG motor stays released"
+    );
+    assert_eq!(sim.motor_steps(), before, "nothing moved");
+    drop(m);
+    sim.stop();
+}
+
+/// M2: a driver error raising DIAG mid-approach is a fault with the
+/// driver's status in the message, never a home position.
+#[test]
+fn a_driver_error_during_the_approach_faults_instead_of_homing() {
+    use kiseki_sim::DriverFlag;
+    for (flag, want) in [
+        (DriverFlag::Overtemperature, "overtemperature"),
+        (DriverFlag::ShortToGround, "short to ground"),
+        (DriverFlag::ChargePump, "charge pump undervoltage"),
+        (DriverFlag::Reset, "reset"),
+    ] {
+        let cfg = trident();
+        let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+        m.home(&[Axis::Y]).unwrap();
+        sim.device(0).tmc().lock().unwrap().chips[0].error_when_moving = Some(flag);
+        let e = m.home(&[Axis::X]).unwrap_err();
+        let t = e.to_string();
+        assert!(matches!(e, MachineError::Faulted(_)), "{flag:?}: {e:?}");
+        assert!(
+            t.contains("not a stall") && t.contains(want),
+            "{flag:?}: {t}"
+        );
+        assert!(matches!(m.state(), State::Faulted(_)));
+        assert_eq!(m.homed(), [false; 3], "{flag:?}");
+        assert!(
+            sim.truths().iter().all(|t| t.axis != Axis::X),
+            "{flag:?}: X never reached its end"
+        );
+        // The restore ran (or was tried) on the faulted machine without
+        // energising the motor.
+        assert!(!sim.device(0).outputs().enabled[0], "{flag:?}");
+        drop(m);
+        sim.stop();
+    }
+}
+
+/// M3 (b): the restore after the approach fails (writes lost) -> Faulted,
+/// the DIAG motor left released.
+#[test]
+fn a_failed_spreadcycle_restore_faults_and_leaves_the_motor_off() {
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    sim.device(0).tmc().lock().unwrap().chips[0].fault_after_stall =
+        Some(kiseki_sim::TmcFault::DropWrites);
+    let e = m.home(&[Axis::X]).unwrap_err();
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(e.to_string().contains("restoring SpreadCycle"), "{e}");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert_eq!(m.homed(), [false; 3]);
+    assert!(!sim.device(0).outputs().enabled[0]);
+    let g = gconf_writes(&sim, 0);
+    assert_eq!(
+        g.len(),
+        2,
+        "setup and StealthChop; the restore was lost: {g:x?}"
+    );
+    drop(m);
+    sim.stop();
+}
+
+/// M3 (a): abort during the approach: Faulted (abort is a fault), the
+/// restore to SpreadCycle still runs, the motor is not energised again.
+#[test]
+fn abort_during_the_approach_restores_spreadcycle_without_re_enabling() {
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    m.home(&[Axis::Y]).unwrap();
+    let (r, at) = home_and(&m, Axis::X, std::time::Duration::from_millis(1000), || {
+        let at = sim.toolhead()[0];
+        m.abort();
+        at
+    });
+    let e = r.unwrap_err();
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(at > 150.5 && at < 290.0, "aborted mid-approach at {at}");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert_eq!(m.homed(), [false; 3]);
+    assert!(sim.truths().iter().all(|t| t.axis != Axis::X));
+    let g = gconf_writes(&sim, 0);
+    assert_eq!(g.len(), 3, "setup, StealthChop, restore: {g:x?}");
+    assert!(g[2] & SPREAD != 0, "{g:x?}");
+    assert!(!sim.device(0).outputs().enabled[0], "not re-enabled");
+    drop(m);
+    sim.stop();
+}
+
+/// M3 (c): a device fault during the approach: Faulted, the DIAG motor not
+/// re-enabled, the restore attempted.
+#[test]
+fn a_device_fault_during_the_approach_faults_and_does_not_re_enable() {
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    // A thermal sensor opening on the mainboard: the device raises a fault
+    // while the stop group is armed (Outcome::Fault).
+    let (r, ()) = home_and(&m, Axis::X, std::time::Duration::from_millis(1000), || {
+        sim.device(0).thermal().lock().unwrap().channel_fault[0] =
+            Some(kiseki_sim::ChannelFault::Open);
+    });
+    let e = r.unwrap_err();
+    assert!(matches!(e, MachineError::Faulted(_)), "{e:?}");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert_eq!(m.homed(), [false; 3]);
+    let g = gconf_writes(&sim, 0);
+    assert_eq!(g.len(), 3, "setup, StealthChop, restore: {g:x?}");
+    assert!(g[1] & SPREAD == 0 && g[2] & SPREAD != 0, "{g:x?}");
+    println!("GCONF writes after the device fault: {g:x?}; error: {e}");
+    assert!(!sim.device(0).outputs().enabled[0], "not re-enabled");
+    drop(m);
+    sim.stop();
+}
+
+/// M3: the device refuses (`Busy`) a driver register write while a stop
+/// group is armed, and the host setup surfaces it as an error; once the
+/// group is disarmed the same setup goes through.
+#[test]
+fn a_register_write_while_a_stop_group_is_armed_is_refused() {
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    let writes = || gconf_writes(&sim, 0).len();
+    let n0 = writes();
+    m.with_devices(|devs, _| {
+        let c = &mut devs[0].client;
+        c.enable_motor(0, false).unwrap();
+        let g = kiseki_proto::GroupRef { group: 7, seq: 1 };
+        c.request::<kiseki_proto::GroupJoinEp>(&kiseki_proto::GroupJoin {
+            group: g,
+            motors: 0b10,
+            keepalive_ticks: 0,
+        })
+        .unwrap()
+        .unwrap();
+        let s = kiseki_host::tmc2209::Settings::new(0.11, 0.8);
+        let e = kiseki_host::tmc2209::setup(c, 0, &s)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("Busy"), "{e}");
+        c.request::<kiseki_proto::GroupDisarmEp>(&g).unwrap();
+        kiseki_host::tmc2209::setup(c, 0, &s).unwrap();
+    });
+    assert_eq!(writes(), n0 + 1, "only the setup after the disarm wrote");
+    drop(m);
+    sim.stop();
+}
+
+fn config_errors(test: &str, text: &str) -> String {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("machine-{test}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("printer.kdl");
+    std::fs::write(&f, text).unwrap();
+    match kiseki_config::PrinterConfig::load(&f, &opts()) {
+        Ok(_) => panic!("{test}: accepted"),
+        Err(e) => format!("{e:?}"),
+    }
+}
+
+fn trident_text() -> String {
+    std::fs::read_to_string(root().join("printers/trident-octopus-ebb36.kdl")).unwrap()
+}
+
+/// One stepper as the stall stepper of two axes: a dedicated message.
+#[test]
+fn one_stall_stepper_for_two_axes_is_refused() {
+    let t = trident_text().replacen(
+        "endstop stall=\"belt-b\" threshold=80",
+        "endstop stall=\"belt-a\" threshold=80",
+        1,
+    );
+    let e = config_errors("stall-dup", &t);
+    assert!(e.contains("already the stall stepper of axis X"), "{e}");
+    assert!(
+        !e.contains("already claimed"),
+        "no generic pin message: {e}"
+    );
+}
+
+/// A stall stepper whose board does not route DIAG (the EBB36 motor).
+#[test]
+fn a_stall_stepper_without_a_diag_route_is_refused() {
+    let t = trident_text()
+        .replacen("motor=\"main:MOTOR0\"", "motor=\"tool:E\"", 1)
+        .replacen(
+            "stepper \"extruder\" motor=\"tool:E\"",
+            "stepper \"extruder\" motor=\"main:MOTOR5\"",
+            1,
+        );
+    let e = config_errors("stall-nodiag", &t);
+    assert!(e.contains("does not route the DIAG output"), "{e}");
+}
+
+/// TPWMTHRS on a SpreadCycle stall stepper: not written at bring-up (no
+/// effect in SpreadCycle), 0 for the StealthChop homing, the chip's OTP
+/// default (decoded from OTP_READ) back with the restore.
+#[test]
+fn tpwmthrs_is_zero_only_while_homing_and_restored_from_otp() {
+    const TPWMTHRS: u8 = 0x13;
+    let cfg = trident();
+    let (m, sim) = bring_up(&cfg, &sim_opts([150.0, 150.0, 100.0]));
+    let tp = |sim: &kiseki_machine::sim::SimPrinter| -> Vec<u32> {
+        let t = sim.device(0).tmc();
+        let t = t.lock().unwrap();
+        t.chips[0]
+            .writes
+            .iter()
+            .filter(|w| w.0 == TPWMTHRS)
+            .map(|w| w.1)
+            .collect()
+    };
+    assert!(tp(&sim).is_empty(), "bring-up leaves TPWMTHRS alone");
+    // A part with OTP_TPWMTHRS = 5 (800).
+    sim.device(0).tmc().lock().unwrap().chips[0].set_otp(5 << 13);
+    m.home(&[Axis::X]).unwrap();
+    assert_eq!(tp(&sim), vec![0, 800], "0 for homing, OTP default back");
+    drop(m);
+    sim.stop();
+}

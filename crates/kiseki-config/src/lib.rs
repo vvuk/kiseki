@@ -27,7 +27,7 @@ pub mod probe;
 mod stall;
 pub mod thermal;
 use stall::resolve_stall;
-pub use stall::{STALL_MIN_RPS, StallConfig};
+pub use stall::{STALL_ENABLE_FRACTION, STALL_MIN_RPS, StallConfig};
 pub use thermal::{ControlConfig, FanConfig, HeaterConfig, RunawayConfig, ThermalRef};
 
 pub use kiseki_board::model::Bootloader;
@@ -1724,6 +1724,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
 
     // Axes.
     let mut axes: [Option<AxisConfig>; 3] = [None, None, None];
+    // (stall stepper, axis) per sensorless axis so far.
+    let mut stall_steppers: Vec<(usize, Axis)> = Vec::new();
     for a in raw_axes {
         let Some(ax) = Axis::parse(&a.name) else {
             e.at(
@@ -1864,7 +1866,22 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     None,
                 );
             }
-            if let Some((es, st)) = resolve_stall(
+            let dup = steppers
+                .iter()
+                .position(|s| s.name == rs.stepper)
+                .and_then(|si| stall_steppers.iter().find(|(s, _)| *s == si));
+            if let Some(&(_, other)) = dup {
+                e.at(
+                    &rs.origin,
+                    format!(
+                        "axis {ax}: stepper `{}` is already the stall stepper of axis {other}: one DIAG output homes one axis",
+                        rs.stepper
+                    ),
+                    Some(format!(
+                        "use another stepper that moves axis {ax} (CoreXY: the other belt motor), or a switch endstop"
+                    )),
+                );
+            } else if let Some((es, st)) = resolve_stall(
                 &mut e,
                 &mut claim,
                 &devices,
@@ -1873,6 +1890,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 rs,
                 &mut warnings,
             ) {
+                stall_steppers.push((st.stepper, ax));
                 endstop = Some(es);
                 stall = Some(st);
             }
@@ -1937,23 +1955,48 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 // Belt (motor) speed of the homing move: CoreXY moves A and
                 // B by the axis distance each, cartesian the axis motor.
                 let rps = h.speed * s.role.row()[ax.index()].abs() / s.rotation_distance;
-                if rps < STALL_MIN_RPS {
+                // DIAG is enabled from STALL_ENABLE_FRACTION x the homing
+                // speed (TCOOLTHRS): that speed, not the homing speed, must
+                // clear the floor, or StallGuard would be armed inside the
+                // band the datasheet calls unstable.
+                let enable = STALL_ENABLE_FRACTION * rps;
+                if enable < STALL_MIN_RPS {
                     e.at(
                         &rh.origin,
                         format!(
-                            "axis {ax}: homing speed {} mm/s turns stepper `{}` at {rps:.2} rev/s; StallGuard needs at least {STALL_MIN_RPS} rev/s (datasheet 11.5: unstable well below 1 rev/s)",
+                            "axis {ax}: homing speed {} mm/s turns stepper `{}` at {rps:.2} rev/s, so StallGuard is enabled from {enable:.2} rev/s ({STALL_ENABLE_FRACTION} x the homing speed); it needs at least {STALL_MIN_RPS} rev/s there (datasheet Rev. 1.09 section 11.5, p. 59: unstable well below 1 rev/s)",
                             h.speed, s.name
                         ),
                         Some(format!(
                             "raise `speed` to at least {} mm/s",
-                            (STALL_MIN_RPS * s.rotation_distance).ceil()
+                            (STALL_MIN_RPS / STALL_ENABLE_FRACTION * s.rotation_distance
+                                / s.role.row()[ax.index()].abs())
+                            .ceil()
                         )),
                     );
-                } else if rps < 1.0 {
-                    warnings.push(rh.origin.diag(
-                        format!("axis {ax}: homing speed {} mm/s turns stepper `{}` at {rps:.2} rev/s, below 1 rev/s: StallGuard may be unreliable (datasheet 11.5)", h.speed, s.name),
-                        Some(format!("try {} mm/s or more", s.rotation_distance.ceil())),
-                    ));
+                }
+                // A stall inside the acceleration distance is suspect and
+                // retried after backing off 2 x retract: from the end the
+                // retry must reach the homing speed before the end again.
+                let v = h.speed.min(k.max_velocity);
+                let acc = h.accel.min(k.max_accel);
+                let accel_dist = if acc > 0.0 {
+                    v * v / (2.0 * acc)
+                } else {
+                    f64::INFINITY
+                };
+                if accel_dist >= 2.0 * h.retract {
+                    e.at(
+                        &rh.origin,
+                        format!(
+                            "axis {ax}: the homing move needs {accel_dist:.2} mm to reach {v} mm/s at {acc} mm/s^2, not less than the back-off of 2 x retract = {:.2} mm: from the end a sensorless retry could never reach its speed",
+                            2.0 * h.retract
+                        ),
+                        Some(format!(
+                            "raise `retract` above {:.1} mm or the homing `accel`",
+                            accel_dist / 2.0
+                        )),
+                    );
                 }
             }
         }

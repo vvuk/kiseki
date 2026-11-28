@@ -170,10 +170,15 @@ Rules (all PROPOSED unless noted):
   that it must be fitted. `threshold` is SGTHRS, 1..=255, higher = more
   sensitive, required, tuned on the machine (hardware test 138). Errors: no
   such stepper (did-you-mean), a stepper that does not move the axis, no
-  TMC2209 on UART, a board that does not route that DIAG, a homing speed
-  turning the motor slower than 0.5 rev/s (`STALL_MIN_RPS`; below 1 rev/s
-  a warning), `second-speed` or `second-approach #true` (one approach),
-  both `stall=` and another endstop on the axis, no `homing`. The stop
+  TMC2209 on UART, a board that does not route that DIAG (e.g. the
+  EBB36), one stepper as the stall stepper of two axes, a homing speed
+  under which StallGuard would be enabled (at `STALL_ENABLE_FRACTION` =
+  0.5 x the homing speed) below 0.5 rev/s of the motor (`STALL_MIN_RPS`;
+  so at least 1 rev/s homing speed, 40 mm/s on 40 mm pulleys), an
+  acceleration distance of the homing move (`speed^2 / (2 accel)`) not
+  below `2 x retract` (the early-stall back-off), `second-speed` or
+  `second-approach #true` (one approach), both `stall=` and another
+  endstop on the axis, no `homing`. The stop
   covers every motor of the axis (CoreXY: A and B; either motor's DIAG
   sees an X or a Y stall). Drivers in `driver-mode "spreadcycle"` switch to
   StealthChop for the homing move and back. Details:

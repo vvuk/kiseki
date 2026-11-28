@@ -22,8 +22,12 @@
 //! p. 29): DIAG signals a stall only with the driver enabled, in
 //! StealthChop (`GCONF.en_SpreadCycle` = 0), with `SGTHRS` > 0 and
 //! `TCOOLTHRS >= TSTEP > TPWMTHRS`; the caller says whether the motor is
-//! blocked (at an axis end) and gives its TSTEP. No SG_RESULT curve, no
-//! load model; [`StallFault`] injects "never stalls" and "stalls at once".
+//! blocked (at an axis end) and gives its TSTEP ([`tstep_of`], computed
+//! here from the step rate, independent of the host's code). No SG_RESULT
+//! curve, no load model; [`StallFault`] injects "never stalls" and "stalls
+//! at once". A driver error ([`DriverFlag`], injected to fire once the
+//! motor moves) sets its GSTAT/DRV_STATUS bits and drives DIAG high, as
+//! DIAG shows errors too (Rev. 1.09 fig. 15.1, p. 69).
 
 use kiseki_fw_core::tmc_uart::{self, Request};
 use kiseki_proto::DriverError;
@@ -38,6 +42,8 @@ pub mod reg {
     pub const IFCNT: u8 = 0x02;
     /// SLAVECONF.
     pub const SLAVECONF: u8 = 0x03;
+    /// OTP_READ.
+    pub const OTP_READ: u8 = 0x05;
     /// IOIN.
     pub const IOIN: u8 = 0x06;
     /// IHOLD_IRUN.
@@ -101,6 +107,37 @@ pub enum StallFault {
 /// Largest TSTEP (standstill reading, Rev. 1.09 p. 28).
 pub const TSTEP_STANDSTILL: u32 = (1 << 20) - 1;
 
+/// Simulated chip clock: the internal oscillator's typical 12.0 MHz (Rev.
+/// 1.09 p. 77).
+pub const FCLK_HZ: f64 = 12.0e6;
+
+/// TSTEP of a motor stepping `microsteps_per_s` microsteps per second at
+/// `mres` microsteps per full step: the time between 1/256 microsteps in
+/// clock cycles (Rev. 1.09 p. 28): one microstep is 256 / `mres` 1/256
+/// steps, so TSTEP = fCLK x `mres` / (256 x rate). Standstill for a zero
+/// rate; at least 1.
+pub fn tstep_of(microsteps_per_s: f64, mres: u32) -> u32 {
+    let r = microsteps_per_s.abs();
+    if !(r.is_finite() && r > 0.0) || mres == 0 {
+        return TSTEP_STANDSTILL;
+    }
+    let t = FCLK_HZ * f64::from(mres) / (256.0 * r);
+    t.round().clamp(1.0, f64::from(TSTEP_STANDSTILL)) as u32
+}
+
+/// A driver error the chip can latch (Rev. 1.09 pp. 24, 37).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriverFlag {
+    /// Overtemperature shutdown: DRV_STATUS.ot, GSTAT.drv_err.
+    Overtemperature,
+    /// Short to ground on phase A: DRV_STATUS.s2ga, GSTAT.drv_err.
+    ShortToGround,
+    /// Charge pump undervoltage: GSTAT.uv_cp.
+    ChargePump,
+    /// A reset (supply dip): registers at defaults, GSTAT.reset.
+    Reset,
+}
+
 /// One simulated chip.
 #[derive(Debug, Clone)]
 pub struct SimTmc2209 {
@@ -121,6 +158,16 @@ pub struct SimTmc2209 {
     /// TSTEP the chip reports (set by whoever models the motor;
     /// standstill by default).
     pub tstep: u32,
+    /// Driver error to raise the first time [`SimTmc2209::diag`] sees the
+    /// motor enabled and moving (mid-approach); taken when it fires.
+    pub error_when_moving: Option<DriverFlag>,
+    /// Bus fault to switch to the first time DIAG reports a stall (to fail
+    /// the register traffic that follows the homing approach).
+    pub fault_after_stall: Option<TmcFault>,
+    /// A latched driver error: DIAG high while enabled.
+    error_latched: bool,
+    /// DRV_STATUS error bits of the latched error.
+    drv_error_bits: u32,
 }
 
 /// Is `reg` readable? (R, RW and R+WC registers in the register map.)
@@ -154,7 +201,33 @@ impl SimTmc2209 {
             writes: Vec::new(),
             stall_fault: StallFault::None,
             tstep: TSTEP_STANDSTILL,
+            error_when_moving: None,
+            fault_after_stall: None,
+            error_latched: false,
+            drv_error_bits: 0,
         }
+    }
+
+    /// Program the OTP memory (`OTP_READ`, Rev. 1.09 p. 26); only the
+    /// read-back is modelled, not the reset defaults it implies.
+    pub fn set_otp(&mut self, otp_read: u32) {
+        self.regs[usize::from(reg::OTP_READ)] = otp_read & 0x00FF_FFFF;
+    }
+
+    /// Latch driver error `f` now.
+    pub fn raise(&mut self, f: DriverFlag) {
+        if f == DriverFlag::Reset {
+            self.power_cycle();
+        }
+        let (gstat, drv) = match f {
+            DriverFlag::Overtemperature => (0b010, 1 << 1),
+            DriverFlag::ShortToGround => (0b010, 1 << 2),
+            DriverFlag::ChargePump => (0b100, 0),
+            DriverFlag::Reset => (0b001, 0),
+        };
+        self.regs[usize::from(reg::GSTAT)] |= gstat;
+        self.drv_error_bits |= drv;
+        self.error_latched = true;
     }
 
     /// Raw register content (whatever was last written, or the default).
@@ -170,9 +243,19 @@ impl SimTmc2209 {
     /// Power cycle: registers back to defaults (as after VM returns).
     pub fn power_cycle(&mut self) {
         let keep = (self.address, self.fault, self.enabled, self.bus);
-        let sf = self.stall_fault;
+        let otp = self.raw(reg::OTP_READ);
+        let sf = (
+            self.stall_fault,
+            self.error_when_moving,
+            self.fault_after_stall,
+        );
         *self = Self::new(keep.0);
-        self.stall_fault = sf;
+        (
+            self.stall_fault,
+            self.error_when_moving,
+            self.fault_after_stall,
+        ) = sf;
+        self.set_otp(otp);
         self.bus = keep.3;
         self.fault = keep.1;
         self.enabled = keep.2;
@@ -190,17 +273,34 @@ impl SimTmc2209 {
             && tstep > self.raw(reg::TPWMTHRS)
     }
 
-    /// DIAG level from StallGuard: `blocked` = the motor is held (an axis
-    /// end), `tstep` = its commanded step interval (TSTEP units).
-    pub fn diag(&self, blocked: bool, tstep: u32) -> bool {
+    /// DIAG level: a latched driver error while enabled, else StallGuard
+    /// (`blocked` = the motor is held at an axis end, `tstep` = its step
+    /// interval in TSTEP units). Fires the injected
+    /// [`SimTmc2209::error_when_moving`] and
+    /// [`SimTmc2209::fault_after_stall`].
+    pub fn diag(&mut self, blocked: bool, tstep: u32) -> bool {
+        if self.enabled
+            && self.fault != TmcFault::Unpowered
+            && tstep < TSTEP_STANDSTILL
+            && let Some(f) = self.error_when_moving.take()
+        {
+            self.raise(f);
+        }
+        if self.error_latched && self.enabled {
+            return true;
+        }
         if !self.stall_armed(tstep) {
             return false;
         }
-        match self.stall_fault {
+        let stall = match self.stall_fault {
             StallFault::None => blocked,
             StallFault::NeverStalls => false,
             StallFault::StallsImmediately => true,
+        };
+        if stall && let Some(f) = self.fault_after_stall.take() {
+            self.fault = f;
         }
+        stall
     }
 
     fn read(&self, r: u8) -> u32 {
@@ -216,7 +316,7 @@ impl SimTmc2209 {
                 let irun = (self.raw(reg::IHOLD_IRUN) >> 8) & 0x1F;
                 let cs = if self.enabled { irun } else { 0 };
                 let stealth = self.raw(reg::GCONF) & (1 << 2) == 0;
-                (1 << 31) | (u32::from(stealth) << 30) | (cs << 16)
+                (1 << 31) | (u32::from(stealth) << 30) | (cs << 16) | self.drv_error_bits
             }
             _ => self.raw(r),
         }
@@ -230,7 +330,7 @@ impl SimTmc2209 {
                 let g = self.raw(reg::GSTAT) & !(v & 0x7);
                 self.regs[usize::from(reg::GSTAT)] = g;
             }
-            reg::IFCNT | reg::IOIN | reg::DRV_STATUS => {}
+            reg::IFCNT | reg::OTP_READ | reg::IOIN | reg::DRV_STATUS => {}
             _ => {
                 if let Some(x) = self.regs.get_mut(usize::from(r)) {
                     *x = v;
@@ -407,6 +507,30 @@ mod tests {
         assert!(c.diag(false, 100) && !c.diag(false, 300));
         c.enabled = false;
         assert!(!c.diag(true, 100));
+        // A driver error mid-move: latched, DIAG high whatever the gate.
+        c.stall_fault = StallFault::None;
+        c.enabled = true;
+        c.error_when_moving = Some(DriverFlag::Overtemperature);
+        assert!(!c.diag(false, TSTEP_STANDSTILL), "not before it moves");
+        assert!(c.diag(false, 100_000), "fires once moving, below TCOOLTHRS");
+        assert!(c.error_when_moving.is_none());
+        assert_eq!(c.read(reg::GSTAT) & 0b010, 0b010);
+        assert_eq!(c.read(reg::DRV_STATUS) & 0b10, 0b10);
+        assert!(c.diag(false, TSTEP_STANDSTILL), "latched");
+        let mut c = SimTmc2209::new(0);
+        c.enabled = true;
+        c.write(reg::SGTHRS, 50);
+        c.write(reg::TCOOLTHRS, 200);
+        c.fault_after_stall = Some(TmcFault::DropWrites);
+        assert!(!c.diag(false, 100));
+        assert_eq!(c.fault, TmcFault::None);
+        assert!(c.diag(true, 100));
+        assert_eq!(c.fault, TmcFault::DropWrites);
+        // TSTEP from the step rate: 200 full steps at 1 rev/s, 16
+        // microsteps: 3200 microsteps/s -> 12 MHz x 16 / (256 x 3200).
+        assert_eq!(tstep_of(3200.0, 16), 234);
+        assert_eq!(tstep_of(51_200.0, 256), 234);
+        assert_eq!(tstep_of(0.0, 16), TSTEP_STANDSTILL);
         // Nobody at address 3.
         assert_eq!(
             b.transact(3, Op::Read { reg: 0 }),

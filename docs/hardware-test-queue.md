@@ -2453,10 +2453,13 @@ ksk-4jsr.
   (datasheet 11.2: check 75 % to 150 % of the speed). Repeat for Y. Then
   home ten times each and record `position` repeatability with a dial
   indicator or by jogging to a fixed mark.
-- **Expected:** a window of working thresholds; repeatability within 0.05 mm
-  (one full step at 40 mm / 200 steps is 0.2 mm; worse means the stall is
-  detected at varying load). Record the window, the final value, the motor
-  type and temperature.
+- **Expected:** a window of working thresholds. Record the spread of the
+  ten homed positions per axis: the expectation (to be measured, not a
+  design guarantee) is under one full step, 0.2 mm at 40 mm / 200 steps;
+  StallGuard reports a stall within up to four full steps of rotor lag
+  (datasheet 11.3), so up to about 0.8 mm is possible in principle, and a
+  wide spread means the stall is detected at varying load. Record the
+  window, the final value, the spread, the motor type and temperature.
 
 ## 139. Sensorless homing: SpreadCycle switch and restore keep the position
 

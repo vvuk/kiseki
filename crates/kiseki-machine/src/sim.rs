@@ -478,7 +478,7 @@ impl SimPrinter {
                 let (dev, mi) = (s.motor.device, usize::from(s.motor.index));
                 let tmc = handles[dev].tmc();
                 let outs = outs_all[dev].clone();
-                let usteps = f64::from(s.microsteps);
+                let mres = u32::from(s.microsteps);
                 // (window start, steps then, TSTEP, previous call, last
                 // step change, steps at the previous call). The device samples the input every tick
                 // while a trigger is armed; a gap over 1 ms since the
@@ -502,13 +502,9 @@ impl SimPrinter {
                     if now.saturating_duration_since(t0) >= Duration::from_millis(2) {
                         let dt = now.saturating_duration_since(t0).as_secs_f64();
                         let v = (steps - s0) as f64 / dt;
-                        // Full steps per second (TSTEP is per 1/256 step,
-                        // independent of MRES).
-                        ts = if v == 0.0 {
-                            TSTEP_STANDSTILL
-                        } else {
-                            kiseki_host::tmc2209::tstep(v / usteps, 1)
-                        };
+                        // From the simulated step rate, not the host's
+                        // `tstep()`, so an error there does not cancel out.
+                        ts = kiseki_sim::tmc::tstep_of(v, mres);
                         t0 = now;
                         s0 = steps;
                     }

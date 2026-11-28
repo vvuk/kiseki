@@ -22,11 +22,15 @@
 //!    before the move reached its speed (still accelerating) is suspect:
 //!    back off `2 x retract` and approach once more; again -> error
 //!    (threshold too sensitive). No stall within the travel -> error.
+//!    After the trigger the stall stepper's GSTAT/DRV_STATUS must be clean:
+//!    DIAG also shows driver errors (Rev. 1.09 p. 69); one is a fault.
 //! 4. Overshoot past the trigger must stay below two full steps of the
 //!    stall motor (beyond that the rotor may have slipped a whole
 //!    electrical cycle and the reference is not trustworthy) -> error.
 //! 5. Retract to `position - retract`, then step 2 in reverse (restore
-//!    SpreadCycle). The restore runs on every exit after step 2.
+//!    SpreadCycle). The restore runs on every exit after step 2. A failure
+//!    of the switch or the restore once the motor was released faults the
+//!    machine; a faulted machine never re-enables the motor.
 
 use crate::MachineError;
 use crate::homing::{Approach, HomingReport, TrigErr};
@@ -68,16 +72,26 @@ impl Inner {
             .driver
             .as_ref()
             .is_some_and(|d| d.chopper == Chopper::SpreadCycle);
-        if switch {
-            self.set_stall_chopper(st.stepper, Chopper::StealthChop)
-                .map_err(|e| MachineError::Refused(format!(
-                    "homing {axis}: switching stepper `{sname}` to StealthChop for StallGuard: {e}"
-                )))?;
+        if switch && let Err(e) = self.set_stall_chopper(st.stepper, Chopper::StealthChop) {
+            let msg = format!(
+                "homing {axis}: switching stepper `{sname}` to StealthChop for StallGuard: {}",
+                e.msg
+            );
+            if !e.touched {
+                return Err(MachineError::Refused(msg));
+            }
+            // The motor was released (or its registers partly rewritten):
+            // the machine must not stay Ready with it off or half set up,
+            // the other axis still marked homed.
+            self.fault(msg.clone());
+            return Err(MachineError::Faulted(msg));
         }
         let r = self.home_stall_inner(axis, &st, &h, es.device, es.index, moved);
         if switch && let Err(e) = self.set_stall_chopper(st.stepper, Chopper::SpreadCycle) {
-            let msg =
-                format!("homing {axis}: restoring SpreadCycle on stepper `{sname}` failed: {e}");
+            let msg = format!(
+                "homing {axis}: restoring SpreadCycle on stepper `{sname}` failed: {}",
+                e.msg
+            );
             self.fault(msg.clone());
             return Err(MachineError::Faulted(match r {
                 Ok(_) => msg,
@@ -139,7 +153,21 @@ impl Inner {
                 self.motors[i].raw = r.final_position;
             }
             match &rep.outcome {
-                Outcome::Triggered => {}
+                Outcome::Triggered => {
+                    // DIAG also shows driver errors (overtemperature,
+                    // shorts, charge-pump undervoltage, a reset; Rev. 1.09
+                    // fig. 15.1, p. 69): a stall only if the driver is clean.
+                    // The device is quiet now (stop group done), so its
+                    // register line is free.
+                    if let Err(why) = self.stall_driver_clean(st.stepper) {
+                        let msg = format!(
+                            "the DIAG of stepper `{}` fired, but {why}: a driver error, not a stall; the axis is not homed",
+                            s.name
+                        );
+                        self.fault(msg.clone());
+                        return Err(MachineError::Faulted(format!("homing {axis}: {msg}")));
+                    }
+                }
                 Outcome::AlreadyTriggered => {
                     return Err(self.stall_err(
                         axis,
@@ -229,6 +257,27 @@ impl Inner {
         }
     }
 
+    /// Ok when the TMC2209 of stepper `si` reports no error (GSTAT reset,
+    /// drv_err, uv_cp; DRV_STATUS overtemperature, shorts); the reason
+    /// otherwise, an unreadable status included.
+    fn stall_driver_clean(&mut self, si: usize) -> Result<(), String> {
+        let (d, m) = (
+            self.cfg.steppers[si].motor.device,
+            self.cfg.steppers[si].motor.index,
+        );
+        let c = &mut self.devs[d].client;
+        let st = kiseki_host::tmc2209::MotorBus::new(c, m)
+            .and_then(|mut b| kiseki_host::tmc2209::status(&mut b))
+            .map_err(|e| format!("its driver status is unreadable ({e})"))?;
+        if st.reset() {
+            return Err(format!(
+                "its driver reports a reset (GSTAT {:#x}): registers back at defaults, motor supply dip?",
+                st.gstat
+            ));
+        }
+        st.check().map_err(|e| format!("its {e}"))
+    }
+
     /// ", driver status: ..." for an error message (empty if clean or
     /// unreadable).
     fn driver_status_text(&mut self, si: usize) -> String {
@@ -255,37 +304,58 @@ impl Inner {
     /// is released; its microstep counter is kept by the driver, so the
     /// rotor returns to the same microstep on enable (VERIFY on hardware,
     /// docs/hardware-test-queue.md). Nothing is armed or moving here.
-    pub(crate) fn set_stall_chopper(&mut self, si: usize, chopper: Chopper) -> Result<(), String> {
+    pub(crate) fn set_stall_chopper(
+        &mut self,
+        si: usize,
+        chopper: Chopper,
+    ) -> Result<(), SwitchErr> {
+        let early = |msg: String| SwitchErr {
+            touched: false,
+            msg,
+        };
+        let late = |msg: String| SwitchErr { touched: true, msg };
         let cfg = self.cfg.clone();
         let s = &cfg.steppers[si];
         let (d, m) = (s.motor.device, s.motor.index);
-        let settings = driver_settings(&cfg, si, Some(chopper)).ok_or("no TMC2209 register bus")?;
-        self.service(&[]).map_err(|_| "device lost".to_string())?;
+        let settings = driver_settings(&cfg, si, Some(chopper))
+            .ok_or_else(|| early("no TMC2209 register bus".into()))?;
+        self.service(&[]).map_err(|_| early("device lost".into()))?;
         let faulted = matches!(self.state, crate::State::Faulted(_));
         let c = &mut self.devs[d].client;
         let p = c
             .request::<kiseki_proto::Position>(&kiseki_proto::GetPosition { motor: m })
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| early(e.to_string()))?
+            .map_err(|e| early(format!("{e:?}")))?;
         if p.moving {
-            return Err("motor still moving".into());
+            return Err(early("motor still moving".into()));
         }
+        // From here on the motor may be released or its registers partly
+        // written: every failure is `touched`.
         if p.enabled {
-            c.enable_motor(m, false).map_err(|e| e.to_string())?;
+            c.enable_motor(m, false).map_err(|e| late(e.to_string()))?;
         }
-        kiseki_host::tmc2209::setup(c, m, &settings).map_err(|e| e.to_string())?;
+        kiseki_host::tmc2209::setup(c, m, &settings).map_err(|e| late(e.to_string()))?;
         // Never energise a motor of a faulted machine (a restore after a
         // failed homing leaves it released then).
         if p.enabled && !faulted {
-            c.enable_motor(m, true).map_err(|e| e.to_string())?;
+            c.enable_motor(m, true).map_err(|e| late(e.to_string()))?;
             let settle = self.opts.settle;
             let clk = self.clock();
             let t0 = clk.now();
             while clk.elapsed(t0) < settle {
                 clk.sleep(std::time::Duration::from_millis(20));
-                self.service(&[]).map_err(|_| "device lost".to_string())?;
+                self.service(&[]).map_err(|_| late("device lost".into()))?;
             }
         }
         Ok(())
     }
+}
+
+/// A failed [`Inner::set_stall_chopper`].
+pub(crate) struct SwitchErr {
+    /// The motor had been released or its driver written to: the failure
+    /// leaves it off or half configured (a fault, not a refusal).
+    pub touched: bool,
+    /// What failed.
+    pub msg: String,
 }

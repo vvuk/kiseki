@@ -522,8 +522,11 @@ stopped Z within 0.11 mm and faulted.
 PROPOSED 2026-11-27): DIAG must read inactive at standstill (else refused
 before motion); a SpreadCycle DIAG stepper is switched to StealthChop
 (released alone, re-setup, enabled, settle) before the approach and back
-after the retract and on every failure path; one approach at the homing
-speed with the stop group over every motor of the axis; a stall within the
+after the retract and on every failure path (a failure once the motor is
+released faults the machine; a faulted machine never re-enables it); one
+approach at the homing speed with the stop group over every motor of the
+axis; after the trigger the DIAG stepper's driver status is read and any
+driver error faults instead of homing; a stall within the
 acceleration distance backs off 2 x retract and retries once; overshoot of
 two full steps or more is an error; then the retract. All driver register
 traffic happens before arming and after the stop (socket lines need a

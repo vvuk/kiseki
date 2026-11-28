@@ -13,7 +13,7 @@ pub mod thermal;
 pub mod tmc;
 pub use probe::{HeightFn, SimProbe, SimProbeFault, SimProbeSpec};
 pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
-pub use tmc::{SimTmc2209, SimTmcBus, StallFault, TmcFault};
+pub use tmc::{DriverFlag, SimTmc2209, SimTmcBus, StallFault, TmcFault};
 
 use kiseki_fw_core::{
     Clock, Config, Device, DeviceIdentity, Outbox, OutboxFull, Pins, Sensors, StepOutput, Thermal,

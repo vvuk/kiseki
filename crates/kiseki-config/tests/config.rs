@@ -1708,7 +1708,32 @@ fn sensorless_homing() {
         (
             "stall-slow",
             stall("endstop stall=\"x\" threshold=70").replacen("speed 40; }", "speed 10; }", 1),
-            "StallGuard needs at least",
+            "it needs at least 0.5 rev/s there",
+        ),
+        (
+            // 25 mm/s on 40 mm: 0.625 rev/s, DIAG enabled from 0.31 rev/s.
+            "stall-enable-slow",
+            stall("endstop stall=\"x\" threshold=70").replacen("speed 40; }", "speed 25; }", 1),
+            "raise `speed` to at least 40 mm/s",
+        ),
+        (
+            // 40 mm/s at 50 mm/s^2: 16 mm to speed, back-off 2 x 5 mm.
+            "stall-accel",
+            stall("endstop stall=\"x\" threshold=70").replacen(
+                "speed 40; }",
+                "speed 40; accel 50; }",
+                1,
+            ),
+            "not less than the back-off of 2 x retract",
+        ),
+        (
+            "stall-two-axes",
+            stall("endstop stall=\"x\" threshold=70").replacen(
+                "endstop \"main:Y-STOP\" trigger=\"high\"",
+                "endstop stall=\"x\" threshold=70",
+                1,
+            ),
+            "already the stall stepper of axis X",
         ),
         (
             "stall-second",
@@ -1728,14 +1753,19 @@ fn sensorless_homing() {
         let e = errors(name, &[("p.kdl", &src)]);
         assert!(has(&e, msg), "{name}: {e:?}");
     }
-    // 0.5 .. 1 rev/s: a warning.
+    // At 1 rev/s (DIAG from 0.5 rev/s) and with a back-off beyond the
+    // acceleration distance: accepted, no warning.
     let c = load(
-        "stall-warn",
+        "stall-floor",
         &[(
             "p.kdl",
-            &stall("endstop stall=\"x\" threshold=70").replacen("speed 40; }", "speed 25; }", 1),
+            &stall("endstop stall=\"x\" threshold=70").replacen(
+                "speed 40; }",
+                "speed 40; accel 100; }",
+                1,
+            ),
         )],
     )
     .unwrap();
-    assert!(has(&c.warnings, "below 1 rev/s"), "{:?}", c.warnings);
+    assert!(c.warnings.is_empty(), "{:?}", c.warnings);
 }

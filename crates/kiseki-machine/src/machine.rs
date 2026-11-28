@@ -1967,12 +1967,8 @@ fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool, health: &crate::health::
     }
 }
 
-/// Fraction of the homing speed above which StallGuard drives DIAG
-/// (TCOOLTHRS is the TSTEP of this speed): DIAG stays gated off while the
-/// homing move accelerates through the low speeds where StallGuard4 is
-/// unstable (datasheet Rev. 1.09 section 11.5, p. 59; TCOOLTHRS gate p. 29).
-/// PROPOSED 2026-11-27.
-pub(crate) const STALL_ENABLE_FRACTION: f64 = 0.5;
+/// See [`kiseki_config::STALL_ENABLE_FRACTION`].
+pub(crate) use kiseki_config::STALL_ENABLE_FRACTION;
 
 /// The TMC2209 settings of stepper `si` (`None` without a register bus):
 /// the config's values, with `chopper` overriding the driver mode, and
@@ -2004,6 +2000,18 @@ pub(crate) fn driver_settings(
         chopper: match chopper.unwrap_or(d.chopper) {
             kiseki_config::Chopper::StealthChop => tmc2209::Chopper::StealthChop,
             kiseki_config::Chopper::SpreadCycle => tmc2209::Chopper::SpreadCycle,
+        },
+        // TPWMTHRS (docs/tmc2209.md "Sensorless homing"): 0 whenever a stall
+        // stepper runs StealthChop (bring-up of a StealthChop stepper, the
+        // homing switch of a SpreadCycle one); the OTP default back on the
+        // restore to SpreadCycle; untouched otherwise.
+        tpwmthrs: match (&stall, chopper.unwrap_or(d.chopper), chopper) {
+            (None, ..) => None,
+            (Some(_), kiseki_config::Chopper::StealthChop, _) => Some(tmc2209::Tpwmthrs::Zero),
+            (Some(_), kiseki_config::Chopper::SpreadCycle, Some(_)) => {
+                Some(tmc2209::Tpwmthrs::OtpDefault)
+            }
+            (Some(_), kiseki_config::Chopper::SpreadCycle, None) => None,
         },
         stall,
         ..tmc2209::Settings::new(d.sense_ohm, d.run_current)

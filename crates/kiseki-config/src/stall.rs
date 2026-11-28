@@ -22,11 +22,19 @@ pub struct StallConfig {
     pub jumper: Option<String>,
 }
 
-/// Lowest motor speed for StallGuard homing, rev/s (PROPOSED). The
-/// datasheet (Rev. 1.09 section 11.5, p. 59): "Very low motor velocities
-/// (for many motors well below one revolution per second) generate low back
-/// EMF and make the measurement unstable". Below 1 rev/s is a warning.
+/// Lowest motor speed at which StallGuard drives DIAG, rev/s (PROPOSED):
+/// the speed `STALL_ENABLE_FRACTION x homing speed` (TCOOLTHRS) must be at
+/// least this, so the homing speed at least 1 rev/s. The datasheet (Rev.
+/// 1.09 section 11.5, p. 59): "Very low motor velocities (for many motors
+/// well below one revolution per second) generate low back EMF and make the
+/// measurement unstable".
 pub const STALL_MIN_RPS: f64 = 0.5;
+
+/// Fraction of the homing speed above which StallGuard drives DIAG
+/// (TCOOLTHRS is the TSTEP of this speed, datasheet Rev. 1.09 p. 29): DIAG
+/// stays gated off while the homing move accelerates through the low
+/// speeds. PROPOSED 2026-11-27.
+pub const STALL_ENABLE_FRACTION: f64 = 0.5;
 
 /// Resolve a stall endstop: the DIAG route on the board (driver `diag` pin,
 /// its jumper, the input on the same pin) becomes the axis's trigger input

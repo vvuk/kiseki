@@ -41,6 +41,9 @@ pub mod reg {
     pub const IHOLD_IRUN: u8 = 0x10;
     /// TPOWERDOWN, standstill to power-down delay (W, p. 28).
     pub const TPOWERDOWN: u8 = 0x11;
+    /// OTP_READ, the OTP memory holding power-up defaults (R, Rev. 1.09
+    /// p. 26).
+    pub const OTP_READ: u8 = 0x05;
     /// TSTEP, measured time between 1/256 microsteps in 1/fCLK, (2^20)-1
     /// at standstill (R, Rev. 1.09 p. 28).
     pub const TSTEP: u8 = 0x12;
@@ -114,6 +117,36 @@ pub struct Settings {
     /// StallGuard4 to DIAG for sensorless homing (`None`: SGTHRS and
     /// TCOOLTHRS stay at their reset value 0, DIAG never signals a stall).
     pub stall: Option<Stall>,
+    /// What to write to the write-only `TPWMTHRS` (`None`: nothing, the
+    /// register keeps its value, the OTP reset default after power-up).
+    pub tpwmthrs: Option<Tpwmthrs>,
+}
+
+/// A `TPWMTHRS` write ([`Settings::tpwmthrs`]). With `en_SpreadCycle` = 1
+/// the chip runs SpreadCycle at every speed and TPWMTHRS has no effect
+/// (GCONF, Rev. 1.09 p. 23); with 0 it switches StealthChop to SpreadCycle
+/// above the TPWMTHRS velocity (p. 28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tpwmthrs {
+    /// 0: StealthChop at every speed, which StallGuard4 to DIAG needs
+    /// (`TCOOLTHRS >= TSTEP > TPWMTHRS`, p. 29).
+    Zero,
+    /// The chip's power-up default, decoded from `OTP_READ` ([`otp_tpwmthrs`]),
+    /// to undo a [`Tpwmthrs::Zero`] written for homing.
+    OtpDefault,
+}
+
+/// Reset default of `TPWMTHRS` from an `OTP_READ` value (Rev. 1.09 p. 26):
+/// 0 when `otp_en_SpreadCycle` (bit 23) is set (OTP 1.x then holds
+/// SpreadCycle settings, "TPWM_THRS=0"), otherwise `OTP_TPWMTHRS` (bits
+/// 15..13): 0, 200, 300, 400, 500, 800, 1200, 4000.
+pub fn otp_tpwmthrs(otp_read: u32) -> u32 {
+    const T: [u32; 8] = [0, 200, 300, 400, 500, 800, 1200, 4000];
+    if otp_read & (1 << 23) != 0 {
+        0
+    } else {
+        T[((otp_read >> 13) & 7) as usize]
+    }
 }
 
 /// StallGuard4 settings (datasheet Rev. 1.09 chapter 11, pp. 58-60).
@@ -164,6 +197,7 @@ impl Settings {
             hold_delay: 8,
             power_down: 20,
             stall: None,
+            tpwmthrs: None,
         }
     }
 }
@@ -541,7 +575,8 @@ pub struct Applied {
 /// Configure a driver and verify. Sequence: SLAVECONF (SENDDELAY 2), IOIN
 /// VERSION check, IFCNT, GSTAT + CHOPCONF read, five writes (GSTAT clear,
 /// GCONF, CHOPCONF, IHOLD_IRUN, TPOWERDOWN; with [`Settings::stall`] also
-/// TPWMTHRS 0, TCOOLTHRS, SGTHRS), IFCNT = before + writes, GCONF and
+/// TCOOLTHRS, SGTHRS; TPWMTHRS per [`Settings::tpwmthrs`]), IFCNT =
+/// before + writes, GCONF and
 /// CHOPCONF read back equal, status check. Safe with the driver enabled
 /// or not; call it before enabling.
 pub fn apply(bus: &mut impl RegBus, s: &Settings) -> Result<Applied, HostError> {
@@ -566,15 +601,21 @@ pub fn apply(bus: &mut impl RegBus, s: &Settings) -> Result<Applied, HostError> 
         (reg::IHOLD_IRUN, r.ihold_irun),
         (reg::TPOWERDOWN, r.tpowerdown),
     ];
+    match s.tpwmthrs {
+        None => {}
+        Some(Tpwmthrs::Zero) => writes.push((reg::TPWMTHRS, 0)),
+        Some(Tpwmthrs::OtpDefault) => {
+            let otp = bus.read(reg::OTP_READ)?;
+            writes.push((reg::TPWMTHRS, otp_tpwmthrs(otp)));
+        }
+    }
     if let Some(st) = s.stall {
         // DIAG signals a stall only in StealthChop and while TCOOLTHRS >=
-        // TSTEP > TPWMTHRS (Rev. 1.09 p. 59): TPWMTHRS 0 keeps StealthChop
-        // at every speed (its reset value comes from OTP, p. 26, so it is
-        // written), TCOOLTHRS gates DIAG below the homing speed (the
-        // acceleration), SGTHRS sets the sensitivity. COOLCONF stays at its
-        // reset value 0 (SEMIN 0: CoolStep off, p. 30).
+        // TSTEP > TPWMTHRS (Rev. 1.09 p. 59): TCOOLTHRS gates DIAG below
+        // the homing speed (the acceleration), SGTHRS sets the sensitivity
+        // (TPWMTHRS: [`Settings::tpwmthrs`]). COOLCONF stays at its reset
+        // value 0 (SEMIN 0: CoolStep off, p. 30).
         writes.extend([
-            (reg::TPWMTHRS, 0),
             (reg::TCOOLTHRS, st.tcoolthrs.min(TSTEP_MAX)),
             (reg::SGTHRS, u32::from(st.sgthrs)),
         ]);

@@ -100,6 +100,7 @@ fn apply_writes_stallguard_registers() {
         sgthrs: 80,
         tcoolthrs: 1172,
     });
+    s.tpwmthrs = Some(tmc2209::Tpwmthrs::Zero);
     let a = tmc2209::apply(&mut MotorBus::new(&mut c, 0).unwrap(), &s).unwrap();
     assert_eq!(
         a.ifcnt, 9,
@@ -112,6 +113,21 @@ fn apply_writes_stallguard_registers() {
     assert_eq!(chip.raw(reg::SGTHRS), 80);
     // Without `stall` nothing StallGuard-related is written.
     assert!(t.chips[1].writes.iter().all(|w| w.0 != reg::SGTHRS));
+    drop(t);
+    // The OTP default back: OTP_TPWMTHRS = 3 (400) read from OTP_READ.
+    tmc.lock().unwrap().chips[0].set_otp(3 << 13);
+    s.tpwmthrs = Some(tmc2209::Tpwmthrs::OtpDefault);
+    tmc2209::apply(&mut MotorBus::new(&mut c, 0).unwrap(), &s).unwrap();
+    assert_eq!(tmc.lock().unwrap().chips[0].raw(reg::TPWMTHRS), 400);
+}
+
+#[test]
+fn otp_tpwmthrs_decodes_the_reset_default() {
+    assert_eq!(tmc2209::otp_tpwmthrs(0), 0);
+    assert_eq!(tmc2209::otp_tpwmthrs(1 << 13), 200);
+    assert_eq!(tmc2209::otp_tpwmthrs(7 << 13), 4000);
+    // otp_en_SpreadCycle: OTP 1.x hold SpreadCycle settings, TPWMTHRS 0.
+    assert_eq!(tmc2209::otp_tpwmthrs((1 << 23) | (7 << 13)), 0);
 }
 
 #[test]
