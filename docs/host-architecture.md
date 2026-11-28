@@ -691,9 +691,17 @@ itself, which the limit and fade arguments use), along a straight line
 inside one cell it is a quadratic with constant second derivative
 `2 k u_x u_y` (`k` the cell's twist coefficient, `u` the direction), which
 gives an exact subdivision bound, and its kinks at cell edges are corners
-of the compensated path that the cornering model handles like any corner
-(Z velocity step `v |Δ dM/ds|`: about 0.6 mm/s at 300 mm/s across a 0.002
-slope change). A bicubic would replace those kinks by more, smaller ones
+of the compensated path that the cornering model handles like any corner.
+The Z velocity step there is `v |Δ dM/ds|` (0.3 mm/s at 150 mm/s across a
+0.002 slope change); the vector cornering limit alone would allow up to
+about `sqrt(8 a δ)` (3 mm/s measured on a steep 5 mm-cell mesh), so the
+junction speed also keeps the Z step within `z_jump = square-corner-velocity
+sqrt(a_z / a)` (the square-corner velocity the same deviation gives at the
+Z axis' acceleration: 1.7 mm/s Trident, 1.1 mm/s Ender 3; impl,
+`Cornering::z_jump`, applies to every junction, Z hops included). On a sane
+mesh nothing slows (test `mesh_kinks_hold_the_z_velocity_step_to_the_z_axis`:
+5 x 5, 0.002 slope changes, every junction at the 150 mm/s cruise); on the
+steep one the least junction is 85 mm/s. A bicubic would replace those kinks by more, smaller ones
 (the path is a polyline either way) and need an estimated bound.
 
 **Applying it in motion.** `Machine::queue_move` takes the queued end in
@@ -726,13 +734,34 @@ A mesh with nothing queued is set or cleared only at rest (refused while
 motion is queued), so a queued move never mixes two meshes.
 
 **Limits (PROPOSED).** X/Y/Z limits apply to the logical target as without
-a mesh. The motor Z may go below `position-min` by up to the mesh's
-depth (at most `max-range`): the trigger height is the homing reference,
-not the bottom of the travel, and a bed lower than at the homing point
-needs the nozzle lower there. A piece whose motor Z would exceed
+a mesh. The motor Z may go below `position-min` by up to `below-min`
+(default `max-range`): the trigger height is the homing reference, not the
+bottom of the travel, and a bed lower than at the homing point needs the
+nozzle lower there. Checked when the mesh is applied: motor Z rises with
+logical Z (fade span check), so its lowest value is `position-min +
+min(mesh) F(position-min)`; a mesh whose lowest point would need more than
+`below-min` is refused with the numbers and nothing is applied. Set
+`below-min 0` where the motors must never pass the homing trigger. A piece whose motor Z would exceed
 `position-max` refuses the whole move with the numbers; with `fade-end <=
 position-max` and the fade span above `max-range` (config checks) it
 cannot happen, so it stays a guard.
+
+**Applying and clearing keep the motion continuous (PROPOSED).** Applying
+does not change the logical position: the toolhead rests at the measuring
+height with compensation off (logical = motor there), so after the last
+point Z moves at that X/Y by `M F` (at most `max-range`) to where that
+logical Z is with the mesh: M114 and the start of the next (relative)
+move see the same Z as before G29. That move ends at the probing lift
+above the bed there, which the config keeps clear of it. Clearing keeps
+the motors where they are instead (moving them could lower the nozzle onto
+a high spot): where the compensation was not zero the logical Z becomes the
+motor Z, and `BED_MESH_CLEAR` / `mesh clear` print the old and new value.
+`Machine::mesh_readout()` (`position` and `mesh show` in the REPL) shows
+logical Z, motor Z, the mesh value and fade where the toolhead stands, for
+the first-use check (hardware tests 145-146). Telemetry
+(`kiseki-machine/src/telemetry.rs`) still reports the motor-frame
+toolhead (bean ksk-ce84): a UI showing it sees Z move by the mesh under the
+first layers.
 
 **Lifetime (PROPOSED).** In memory for the session. Discarded whenever Z
 is homed (any Z homing, including the one after a correcting Z tilt and
@@ -745,24 +774,38 @@ the bed moved is dangerous only by its size, which `max-range` bounds.
 **Measured** (simulator, `--sim-bed-surface 0.3,0.1,0.05`: bowl 0.3 mm,
 twist 0.1 mm, 6 bumps of 0.05 mm over the X/Y travel; 5 x 5 mesh, ranges
 0.51 to 0.57 mm, RMS from plane 0.12 to 0.13 mm; `printers/test-print.gcode`
-with G29 after G28 (Trident: Z_TILT_ADJUST then G29), release CLI):
+with G29 after G28 (Trident: Z_TILT_ADJUST then G29), release CLI). The
+"no mesh" rows run the same file with `BED_MESH_CLEAR` right after G29, so
+both start from the same place; planned motion counts the queued moves
+only (probing moves do not go through the queue):
 
-| run | segments main (/s) | segments tool (/s) | planned motion | least queued |
-|---|---|---|---|---|
-| Trident, no mesh | 18486 (44) | 3392 (8) | 231.0 s | 150 ms |
-| Trident, mesh | 20257 (43) | 3411 (7) | 232.7 s | 150 ms |
-| Ender 3, no mesh | 11984 (27) | | 245.8 s | 150 ms |
-| Ender 3, mesh | 13956 (32) | | 244.3 s | 150 ms |
+| run | segments main (/s) | segments tool (/s) | moves | planned motion | least queued |
+|---|---|---|---|---|---|
+| Trident, no mesh | 18513 (40) | 3393 (7) | 23290 | 232.410 s | 150 ms |
+| Trident, mesh | 20213 (43) | 3408 (7) | 23321 | 232.675 s | 150 ms |
+| Ender 3, no mesh | 11983 (27) | | 23290 | 246.020 s | 150 ms |
+| Ender 3, mesh | 13997 (32) | | 23870 | 244.132 s | 150 ms |
 
 The added segments are the Z motors moving under the first layers (below
-`fade-end`); the planned motion includes the probing moves. Tests:
+`fade-end`). The Ender 3 runs 1.9 s faster with the mesh, also on a flat
+bed (no compensation to speak of): not the lookahead (no junction slows, a
+long diagonal cruises at the same speed with and without), but the
+segment-rate limit's learned segments per move (`seg_density`, an average
+over moves): the extra pieces (fade-height and grid-line breaks of Z hops
+and travels) generate few segments each, so the learned density drops and
+the cap on the dense 0.1 mm arcs rises (14.6 to 21.6 mm/s on the same arc);
+the queue still never drops below 150 ms. Tests:
 `crates/kiseki-machine/tests/mesh.rs` (both probes against an injected
 surface: shape error 3 µm switch with ±2 µm noise, 1 µm eddy; a 340 mm
 diagonal sampled every 2 ms: worst 3.3 µm from `0.2 + M` against the bound
-`tolerance` + a Z microstep; fade; limits; lifetime; refusals, range,
-noise, abort, eddy faults) and `crates/kiseki-gcode/tests/mesh.rs` (G28,
-Z_TILT_ADJUST, BED_MESH_CALIBRATE, heated print on the Trident; G28, G29,
-print on the Ender).
+`tolerance` + a Z microstep; a 240 mm diagonal at 150 mm/s: least cruise
+speed 149.4 mm/s with and without the mesh (5 ms windows); the physical
+nozzle gap at grid points equal to the mesh-off gap at the homing point,
+switch probe and eddy probe with a 20 mm offset; applying keeps logical
+Z; fade; limits and `below-min`; lifetime; refusals, range, noise, abort,
+eddy faults) and `crates/kiseki-gcode/tests/mesh.rs` (G28, Z_TILT_ADJUST,
+BED_MESH_CALIBRATE, heated print on the Trident; G28, G29, print on the
+Ender).
 
 ## Object model
 

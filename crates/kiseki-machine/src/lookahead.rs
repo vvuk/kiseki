@@ -138,6 +138,14 @@ pub struct Cornering {
     /// Largest instantaneous change of the extruder's filament speed at a
     /// junction, mm/s.
     pub e_jump: f64,
+    /// Largest instantaneous change of the Z axis' velocity at a
+    /// junction, mm/s (`f64::INFINITY`: no own limit). The machine sets
+    /// it to the square-corner velocity the same deviation gives at the Z
+    /// axis' acceleration, `v_sc sqrt(a_z / a)` (`v² = a R`, same `R`):
+    /// without it a shallow corner of a fast move (a bed-mesh kink) could
+    /// step Z by `v` times the slope change, which the vector cornering
+    /// limit alone allows up to about `sqrt(8 a δ)`.
+    pub z_jump: f64,
     /// Stop at every junction (milestone-1 behaviour and the reference plan
     /// of the property tests).
     pub stop_at_corners: bool,
@@ -157,6 +165,7 @@ impl Cornering {
                 0.0
             },
             e_jump,
+            z_jump: f64::INFINITY,
             stop_at_corners: false,
         }
     }
@@ -181,7 +190,7 @@ impl Cornering {
 ///
 /// Further limits: both moves' cruise limits; the extruder's filament
 /// speed may jump by at most `e_jump` (`v |r_b - r_a| <= e_jump`, `r` =
-/// filament per mm of path); a dwell, an extrude-only move on either side
+/// filament per mm of path); the Z velocity likewise by `z_jump`; a dwell, an extrude-only move on either side
 /// or a reversal is a stop (0).
 pub fn junction_speed(a: &MoveSpec, b: &MoveSpec, c: &Cornering) -> f64 {
     if c.stop_at_corners
@@ -206,6 +215,10 @@ pub fn junction_speed(a: &MoveSpec, b: &MoveSpec, c: &Cornering) -> f64 {
     let de = (b.dir[3] - a.dir[3]).abs();
     if de > EPS {
         v = v.min(c.e_jump / de);
+    }
+    let dz = (b.dir[2] - a.dir[2]).abs();
+    if dz > EPS {
+        v = v.min(c.z_jump / dz);
     }
     v.max(0.0)
 }

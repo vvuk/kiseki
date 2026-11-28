@@ -2570,42 +2570,90 @@ ksk-4jsr.
 
 ## 145. Bed mesh with the switch probe (Trident)
 
-- [ ] **Closes:** the bed mesh measurement and Z compensation on a real bed
-  (ksk-lddy).
+- [ ] **Closes:** the bed mesh measurement and Z compensation on a real bed,
+  sign and probe offset included (ksk-lddy). The simulator shares the
+  host's offset convention, so a sign or offset error is found only here:
+  no compensated move goes below Z1 before steps 1 to 4 pass.
 - **Equipment:** the Trident with its switch probe on the EBB36, bed at
-  printing temperature (heat-soaked 10 min), a feeler gauge or paper.
-- **Do:** `home; z-tilt; mesh calibrate; mesh show`; then `mesh
-  calibrate` again; then a single-layer 0.2 mm square of 250 x 250 mm
-  (or `move` the nozzle to Z0.2 over the four corner grid points and the
-  centre and check with the feeler gauge).
-- **Expected:** 25 points, serpentine, each within the probe repeatability
-  between the two runs (twice `sample-tolerance`); range below `max-range
-  1` (a bed with more is refused and says so); the mesh is 0 at X150 Y150;
-  the feeler gauge drag is the same at the corners and the centre (the
-  first layer's line width uniform across the bed); `position` reports
-  Z0.2 everywhere while the Z motors' millimetres differ by the mesh.
-  VERIFY the region (`min 30 30`, `max 270 270`) keeps the probe on the
-  bed and off the clips.
+  printing temperature (heat-soaked 10 min); a 1 mm feeler blade, paper; a
+  flat steel block or stack of feeler blades about 2 mm thick, height
+  measured with calipers. The operator stands at the printer with a hand
+  on the e-stop / power switch (or `abort` typed and ready) for every move
+  below Z5 and watches the gap.
+- **Do (first use, in order; stop at the first mismatch):**
+  1. *Probe offset sign, before any mesh.* `home`. Put the block flat on
+     the bed with a pen mark on it at bed point B = X150 Y200. `move X150
+     Y175 Z10` (nozzle at B minus `probe-offset y=25`: the probe is over
+     B); `probe-at 150 175`. Then remove the block and `probe-at 150 175`
+     again.
+  2. *Measure.* `home; z-tilt; mesh calibrate; mesh show`. Note the grid
+     point with the highest value (H) and the lowest (L) and their values
+     (bed X/Y = nozzle X/Y for this check).
+  3. *Readout at Z1 (full compensation, fade-start 1).* `move X<H> Y<H>
+     Z5`, then `move Z1`, then `position`. Same for L.
+  4. *Gap at Z1.* At H and at L (still at Z1) slide the 1 mm feeler blade
+     under the nozzle.
+  5. Only after 1 to 4 pass: `move Z0.2` at H, at L and at the centre,
+     paper test at each (raise to Z1 between points).
+  6. `mesh calibrate` again; a single-layer 0.2 mm square of 250 x 250 mm.
+- **Expected:**
+  1. With the block the height is the block's thickness (+-0.05 mm) above
+     the bare-bed one. Near 0 with the block means the probe was not over
+     the mark: the offset's sign or axis is wrong (fix `probe-offset`,
+     re-run before anything else).
+  2. 25 points, serpentine; range below `max-range 1` (a bed with more is
+     refused and says so); the mesh is 0 at X150 Y150.
+  3. `position` prints `logical Z1.0000` and a `motor - logical` equal to
+     the mesh value printed by `mesh show` for that point, same sign (+
+     at H: the motors raise the nozzle over the high spot; - at L), fade
+     1.000.
+  4. The 1 mm blade slides with the same light drag at H and at L. Tight
+     at H (or loose at L) by about twice the mesh value means the sign is
+     flipped: `mesh clear`, stop, report.
+  5. Same paper drag at H, L and the centre.
+  6. The two meshes agree point by point within twice `sample-tolerance`;
+     the square's line width is uniform across the bed. VERIFY the region
+     (`min 30 30`, `max 270 270`) keeps the probe on the bed and off the
+     clips.
 
 ## 146. Bed mesh with the eddy probe by static readings (Ender 3)
 
-- [ ] **Closes:** the eddy mesh by stationary calibrated readings
-  (ksk-lddy).
+- [ ] **Closes:** the eddy mesh by stationary calibrated readings, sign and
+  coil offset included (ksk-lddy).
 - **Equipment:** the Ender 3 with the LDC1612 coil, calibrated
-  (`probe-calibrate`) at printing temperature, feeler gauge.
-- **Do:** `home; mesh calibrate; mesh show` twice; then the feeler-gauge
-  check at Z0.2 over the corners and the centre.
-- **Expected:** every reading numeric (no FAR, no errors); the two meshes
-  agree within twice `sample-tolerance 0.01` (record the worst; if larger,
-  raise `sample-tolerance`); range below `max-range`; uniform gauge drag.
-  A point with no metal under the coil (move the region off the sheet in a
-  scratch config) stops the run with "reads far" and applies nothing.
+  (`probe-calibrate`) at printing temperature; a 1 mm feeler blade, paper;
+  a flat steel shim 1 to 2 mm thick (calipered). Operator at the e-stop
+  for every move below Z5, as in 145.
+- **Do (first use, in order; stop at the first mismatch):**
+  1. *Coil offset, before any mesh.* `home`; `move X117.5 Y117.5 Z2.5`
+     (the nozzle at the homing point, the coil at that plus `offset`;
+     with `offset x=0 y=0` both over the same point); `probe` and note the
+     height. Lay the shim on the bed directly under the coil (at nozzle
+     X/Y plus `offset`); `probe` again. Move it to under the nozzle if the
+     offset is non-zero; `probe` again.
+  2. `mesh calibrate; mesh show` twice; note H and L as in 145.
+  3. and 4. Exactly as 145 steps 3 and 4 (Z1, `position`, 1 mm blade at
+     H and at L).
+  5. Only then `move Z0.2` at H, L and the centre with paper.
+- **Expected:** 1. The reading drops by the shim's thickness (+-0.05 mm)
+  only with the shim under the coil point; a drop with it under the
+  nozzle instead (non-zero offset) means `offset` is wrong. 2. Every
+  reading numeric (no FAR, no errors); the two meshes agree within twice
+  `sample-tolerance 0.01` (record the worst; if larger, raise
+  `sample-tolerance`); range below `max-range`; after `mesh calibrate`
+  `position` shows logical Z2.5 (applying does not change the logical
+  position; the motors move by the mesh times the fade there). 3. to 5.
+  As 145. A point with no metal under the coil (move the region off the
+  sheet in a scratch config) stops the run with "reads far" and applies
+  nothing.
 
 ## 147. Bed mesh: fade and a full print
 
 - [ ] **Closes:** the fade and the compensation's effect on print quality
   and timing (ksk-lddy).
-- **Equipment:** either printer above, a 20 mm calibration cube.
+- **Requires:** 145 (Trident) or 146 (Ender 3) passed on that printer,
+  steps 1 to 5.
+- **Equipment:** that printer, a 20 mm calibration cube.
 - **Do:** start G-code `G28` (Trident: `Z_TILT_ADJUST`), `G29`; print the
   cube in a corner of the mesh; watch Z during the first 10 mm.
 - **Expected:** the Z motors move under the first layers and stop

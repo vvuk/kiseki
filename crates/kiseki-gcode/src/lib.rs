@@ -163,6 +163,38 @@ pub fn format_ztilt_event(ev: &kiseki_machine::ZTiltEvent) -> String {
     }
 }
 
+/// The answer to clearing the mesh. The Z motors stay where they are
+/// (moving them could lower the nozzle onto a high spot), so where the
+/// compensation was not zero the logical Z changes to the motor Z:
+/// `before` (the readout just before) says by how much.
+pub fn format_mesh_clear(had: bool, before: Option<kiseki_machine::MeshReadout>) -> String {
+    if !had {
+        return "bed-mesh: there was none".into();
+    }
+    match before {
+        Some(r) if (r.motor_z - r.logical_z).abs() > 1e-6 => format!(
+            "bed-mesh: cleared; the motors stay put, so logical Z is now {:.4} (was {:.4} with the mesh)",
+            r.motor_z, r.logical_z
+        ),
+        _ => "bed-mesh: cleared".into(),
+    }
+}
+
+/// Both Z frames where the toolhead stands and the bed mesh value there
+/// (`Machine::mesh_readout`): for checking a mesh on the printer.
+pub fn format_mesh_readout(r: &kiseki_machine::MeshReadout) -> String {
+    format!(
+        "bed mesh at X{:.3} Y{:.3}: logical Z{:.4}, motor Z{:.4}, motor - logical {:+.4} = mesh {:+.4} x fade {:.3}",
+        r.x,
+        r.y,
+        r.logical_z,
+        r.motor_z,
+        r.motor_z - r.logical_z,
+        r.mesh,
+        r.fade
+    )
+}
+
 /// One line of bed mesh progress.
 pub fn format_mesh_event(ev: &kiseki_machine::MeshEvent) -> String {
     match ev {
@@ -826,15 +858,9 @@ impl Interpreter {
             }
             Command::BedMeshClear => {
                 m.wait_idle()?;
+                let before = m.mesh_readout();
                 let had = m.bed_mesh_clear()?;
-                return Ok(Some(
-                    if had {
-                        "bed-mesh: cleared"
-                    } else {
-                        "bed-mesh: there was none"
-                    }
-                    .into(),
-                ));
+                return Ok(Some(format_mesh_clear(had, before)));
             }
             Command::Absolute => self.absolute = true,
             Command::Relative => self.absolute = false,

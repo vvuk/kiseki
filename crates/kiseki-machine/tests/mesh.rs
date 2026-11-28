@@ -424,3 +424,278 @@ fn eddy_failures() {
     m.shutdown().unwrap();
     sim.stop();
 }
+
+/// The cruise speed along a long compensated diagonal (the physical
+/// toolhead sampled every millisecond): the split points must not slow
+/// it (their corners are tiny), with the mesh as without.
+#[test]
+fn split_points_do_not_slow_a_long_move() {
+    let (cfg, _o, m, sim) = trident_up("dips", trident_surface(), 0.0);
+    let mesh = calibrate(&m).0.unwrap();
+    let pieces = mesh
+        .split([30.0, 30.0, 0.2, 0.0], [270.0, 270.0, 0.2, 0.0])
+        .len();
+    let feed = 150.0;
+    let run = |m: &Machine| {
+        m.move_to([Some(30.0), Some(30.0), Some(0.2)], 100.0)
+            .unwrap();
+        let samples = std::thread::scope(|s| {
+            let h = m
+                .clock()
+                .spawn_scoped(s, "sampler", || {
+                    let mut v = Vec::new();
+                    for _ in 0..2500 {
+                        v.push((m.clock().now(), sim.toolhead()));
+                        m.clock().sleep(Duration::from_millis(1));
+                    }
+                    v
+                })
+                .unwrap();
+            m.queue_move([Some(270.0), Some(270.0), None], None, feed)
+                .unwrap();
+            m.wait_idle().unwrap();
+            h.join().unwrap()
+        });
+        // Speed over 5 ms windows inside the cruise (well past the
+        // acceleration ramps: 150 mm/s at 3000 mm/s^2 takes 3.75 mm).
+        let mut lo = f64::INFINITY;
+        for w in samples.windows(6) {
+            let (t0, a) = w[0];
+            let (t1, b) = w[5];
+            if a[0] < 40.0 || b[0] > 260.0 {
+                continue;
+            }
+            let d = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            lo = lo.min(d / t1.duration_since(t0).as_secs_f64());
+        }
+        lo
+    };
+    let with = run(&m);
+    let before = m.mesh_readout();
+    m.bed_mesh_clear().unwrap();
+    assert!(before.is_some());
+    let without = run(&m);
+    println!(
+        "diagonal at {feed} mm/s in {pieces} pieces: least cruise speed {with:.2} mm/s with the mesh, {without:.2} without (XY microstep {:.5} mm)",
+        1.0 / spm(&cfg, Axis::X)
+    );
+    assert!(pieces >= 4, "{pieces}");
+    // 5 ms windows, positions to a microstep: about 0.1 mm/s of noise.
+    assert!(with >= without - 0.5, "{with} vs {without}");
+    assert!(with >= 0.99 * feed, "{with}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// Junctions of a compensated line through the lookahead (the pieces with
+/// the per-axis limits of the machine's move planning): the least
+/// junction speed and the largest Z velocity step, on a sane mesh (0.002
+/// slope changes, no slowdown) and on a steep, fine one (5 mm cells,
+/// +-0.05 mm roughness), where the Z step is held to the Z axis'
+/// allowance.
+#[test]
+fn mesh_kinks_hold_the_z_velocity_step_to_the_z_axis() {
+    use kiseki_machine::lookahead::{Cornering, MoveSpec, junction_speed, plan};
+    let cfg = trident("kinks", |t| t);
+    let k = &cfg.kinematics;
+    let z = cfg.axis(Axis::Z);
+    let mut c = Cornering::from_square_corner(k.square_corner_velocity, k.max_accel, 1.0);
+    let z_jump = k.square_corner_velocity * (z.max_accel / k.max_accel).sqrt();
+    let spec = |a: [f64; 4], b: [f64; 4], feed: f64| {
+        let mut m = MoveSpec::line(a, b, feed, k.max_accel)?;
+        m.v_max = m.v_max.min(k.max_velocity);
+        for ax in Axis::ALL {
+            let s = m.dir[ax.index()].abs();
+            if s > 1e-12 {
+                m.v_max = m.v_max.min(cfg.axis(ax).max_velocity / s);
+                m.accel = m.accel.min(cfg.axis(ax).max_accel / s);
+            }
+        }
+        Some(m)
+    };
+    let junctions = |mesh: &BedMesh, c: &Cornering, feed: f64| {
+        let (a, b) = ([0.0, 150.0, 0.2, 0.0], [300.0, 150.0, 0.2, 0.0]);
+        let mut pts = vec![mesh.to_motor([a[0], a[1], a[2]])];
+        for t in mesh.split(a, b) {
+            pts.push(mesh.to_motor([0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)));
+        }
+        let mut ms: Vec<MoveSpec> = Vec::new();
+        for w in pts.windows(2) {
+            let p = |q: [f64; 3]| [q[0], q[1], q[2], 0.0];
+            if let Some(mut m) = spec(p(w[0]), p(w[1]), feed) {
+                m.v_junction = ms.last().map_or(0.0, |q| junction_speed(q, &m, c));
+                ms.push(m);
+            }
+        }
+        let sp = plan(&ms, 0.0);
+        // Interior junctions in the cruise (away from both ends).
+        let (mut lo, mut step) = (f64::INFINITY, 0.0f64);
+        for i in 1..ms.len() {
+            let x = ms[i].start[0];
+            if !(20.0..=280.0).contains(&x) {
+                continue;
+            }
+            let v = sp[i].entry;
+            lo = lo.min(v);
+            step = step.max(v * (ms[i].dir[2] - ms[i - 1].dir[2]).abs());
+        }
+        (ms.len(), lo, step)
+    };
+    let grid = |n: usize, f: &dyn Fn(usize, usize) -> f64| {
+        let mut v = Vec::new();
+        for j in 0..n {
+            for i in 0..n {
+                v.push(f(i, j));
+            }
+        }
+        BedMesh::new(
+            (30.0, 30.0),
+            (270.0, 270.0),
+            (n, n),
+            v,
+            (150.0, 150.0),
+            (1.0, 10.0),
+            0.005,
+        )
+        .unwrap()
+    };
+    // Sane: 60 mm cells, slope +-0.001 alternating (a 0.002 change at
+    // every grid line).
+    let sane = grid(5, &|i, _| if i % 2 == 1 { 0.06 } else { 0.0 });
+    // Steep: 49 x 49 points (5 mm cells), pseudo-random +-0.05 mm.
+    let steep = grid(49, &|i, j| {
+        let h = (i * 7919 + j * 104_729) % 1000;
+        0.05 * (h as f64 / 500.0 - 1.0)
+    });
+    let feed = 150.0;
+    for (name, mesh) in [("sane", &sane), ("steep", &steep)] {
+        let mut free = c;
+        free.z_jump = f64::INFINITY;
+        let (_, lo0, st0) = junctions(mesh, &free, feed);
+        c.z_jump = z_jump;
+        let (n, lo, st) = junctions(mesh, &c, feed);
+        println!(
+            "{name}: {n} pieces at {feed} mm/s; vector cornering only: least junction {lo0:.1} mm/s, largest Z step {st0:.3} mm/s; with the Z limit {z_jump:.3} mm/s: least junction {lo:.1}, largest Z step {st:.3}"
+        );
+        assert!(st <= z_jump + 1e-9, "{name}: {st}");
+        if name == "sane" {
+            assert!((lo - feed).abs() < 1e-6, "sane mesh slowed: {lo}");
+        } else {
+            assert!(st0 > z_jump, "the steep mesh should need the limit: {st0}");
+        }
+    }
+}
+
+/// The physical nozzle-bed gap at logical Z0.2: with the mesh at each of
+/// `points` (grid points: no interpolation error) and without it at the
+/// nozzle's homing point `reference` must all be the same; and the mesh
+/// on vs off at the reference itself. Returns the worst difference.
+fn physical_zero(
+    m: &Machine,
+    sim: &SimPrinter,
+    o: &SimOptions,
+    reference: (f64, f64),
+    points: &[(f64, f64)],
+) -> f64 {
+    let g = |x: f64, y: f64| {
+        m.move_to([Some(x), Some(y), Some(0.2)], 100.0).unwrap();
+        sim.toolhead()[2] + gap(o, x, y)
+    };
+    let on_ref = g(reference.0, reference.1);
+    let on: Vec<f64> = points.iter().map(|p| g(p.0, p.1)).collect();
+    m.move_to([None, None, Some(5.0)], 100.0).unwrap();
+    assert!(m.bed_mesh_clear().unwrap());
+    let off_ref = g(reference.0, reference.1);
+    println!(
+        "gap at the homing point: mesh on {on_ref:.5}, off {off_ref:.5}; elsewhere with the mesh {on:?}"
+    );
+    let mut worst = (on_ref - off_ref).abs();
+    for v in on {
+        worst = worst.max((v - off_ref).abs());
+    }
+    worst
+}
+
+#[test]
+fn switch_probe_zero_is_physical() {
+    let (cfg, o, m, sim) = trident_up("zero", trident_surface(), 0.0);
+    let mesh = calibrate(&m).0.unwrap();
+    let off = cfg.probe_xy_offset();
+    // Grid points are bed points; the nozzle is over them at that X/Y.
+    let pts: Vec<(f64, f64)> = [(0, 0), (4, 0), (2, 2), (0, 4), (4, 4), (1, 3)]
+        .iter()
+        .map(|&(i, j)| mesh.point(i, j))
+        .collect();
+    let us = 1.0 / spm(&cfg, Axis::Z);
+    let w = physical_zero(&m, &sim, &o, mesh.reference, &pts);
+    println!("switch probe (offset {off:?}): worst gap difference {w:.5} mm");
+    assert!(w <= 3.0 * us, "{w}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn eddy_probe_with_an_offset_zero_is_physical_and_applying_keeps_logical_z() {
+    // The coil 20 mm behind the nozzle: points measured with the nozzle at
+    // bed - offset, the zero at the nozzle's homing point xy - offset.
+    let cfg = ender("eddy-offset", |t| {
+        t.replace("offset x=0 y=0 ", "offset x=0 y=20 ")
+    });
+    assert_eq!(cfg.probe_xy_offset(), (0.0, 20.0));
+    let s = surface((117.5, 117.5), 117.5, 0.3, 0.1, 0.03);
+    let o = so([30.0, 25.0, 12.0], s, 0.0);
+    let (m, sim) = bring_up(&cfg, &o);
+    m.home(&[]).unwrap();
+    let (r, _) = calibrate(&m);
+    let mesh = r.unwrap();
+    assert_eq!(mesh.reference, (117.5, 97.5));
+    let err = shape_error(&mesh, &o);
+    println!("{}shape error {err:.5}", mesh.dump());
+    assert!(err <= 0.01, "{err}");
+    // Applying moved Z so the logical Z is the lift height it measured at
+    // (2.5, inside the fade): no jump for relative-Z G-code.
+    // (To within the Z microstep the motors end on.)
+    let us = 1.0 / spm(&cfg, Axis::Z);
+    let lift = cfg.probing.lift;
+    let q = m.queued_pose().unwrap();
+    assert!((q[2] - lift).abs() <= us, "{q:?}");
+    let r = m.mesh_readout().unwrap();
+    println!("{r:?}");
+    assert!((r.logical_z - lift).abs() <= us, "{r:?}");
+    assert!(
+        (r.motor_z - r.logical_z - r.mesh * r.fade).abs() < 1e-6,
+        "{r:?}"
+    );
+    assert!(
+        r.mesh.abs() > 0.01,
+        "the test wants a non-zero mesh here: {r:?}"
+    );
+    let pts: Vec<(f64, f64)> = [(0, 0), (4, 0), (2, 2), (1, 3)]
+        .iter()
+        .map(|&(i, j)| mesh.point(i, j))
+        .collect();
+    let w = physical_zero(&m, &sim, &o, mesh.reference, &pts);
+    println!("eddy probe (offset 0, 20): worst gap difference {w:.5} mm");
+    assert!(w <= 0.01 + 2.0 * us, "{w}");
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+#[test]
+fn a_mesh_needing_more_than_below_min_is_refused() {
+    let cfg = trident("below", |t| {
+        t.replace("max-range 1 ", "below-min 0.05\n    max-range 1 ")
+    });
+    assert_eq!(cfg.bed_mesh.as_ref().unwrap().below_min, 0.05);
+    let o = so([150.0, 150.0, 50.0], trident_surface(), 0.0);
+    let (m, sim) = bring_up(&cfg, &o);
+    m.home(&[]).unwrap();
+    let (r, _) = calibrate(&m);
+    assert!(
+        matches!(&r, Err(MachineError::Mesh(s)) if s.contains("below-min 0.05") && s.contains("no mesh applied")),
+        "{r:?}"
+    );
+    assert!(m.bed_mesh().is_none());
+    m.shutdown().unwrap();
+    sim.stop();
+}

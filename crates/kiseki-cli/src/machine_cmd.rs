@@ -77,7 +77,7 @@
 //! simulated clocks there).
 
 use kiseki_config::{Axis, LoadOptions, PrinterConfig, Transport};
-use kiseki_gcode::{Interpreter, format_position};
+use kiseki_gcode::{Interpreter, format_mesh_readout, format_position};
 use kiseki_machine::sim::{SimOptions, SimPrinter};
 use kiseki_machine::{Machine, MachineOptions, State};
 use std::io::{BufRead, Write};
@@ -998,19 +998,16 @@ fn one(
                 println!("bed-mesh: applied");
             }
             "clear" => {
+                let before = m.mesh_readout();
                 let had = m.bed_mesh_clear()?;
-                println!(
-                    "{}",
-                    if had {
-                        "bed-mesh: cleared"
-                    } else {
-                        "bed-mesh: there was none"
-                    }
-                );
+                println!("{}", kiseki_gcode::format_mesh_clear(had, before));
             }
             "show" => match m.bed_mesh() {
                 Some((mesh, active)) => {
                     print!("{}", mesh.dump());
+                    if let Some(r) = m.mesh_readout() {
+                        println!("{}", format_mesh_readout(&r));
+                    }
                     println!(
                         "{}",
                         if active {
@@ -1064,6 +1061,9 @@ fn one(
         "position" => {
             let p = m.position();
             println!("{}", format_position(m));
+            if let Some(r) = m.mesh_readout() {
+                println!("  {}", format_mesh_readout(&r));
+            }
             for mp in &p.motors {
                 println!(
                     "  stepper {}: {}:{} at {} usteps ({:.4} mm)",

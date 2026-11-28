@@ -333,8 +333,13 @@ impl BedMesh {
             at(ix + 1, iy + 1),
         );
         // M = z00 + bx u + by v + k u v, u, v in mm from the cell corner.
-        let bx = (z10 - z00) / hx * cx;
-        let by = (z01 - z00) / hy * cy;
+        // In a clamped strip the mesh is the edge column (row) of the
+        // cell: beyond the upper edge that is `ix + 1` (`iy + 1`), so the
+        // slope along the strip comes from there.
+        let ex = if xm > self.max.0 { ix + 1 } else { ix };
+        let ey = if ym > self.max.1 { iy + 1 } else { iy };
+        let bx = (at(ix + 1, ey) - at(ix, ey)) / hx * cx;
+        let by = (at(ex, iy + 1) - at(ex, iy)) / hy * cy;
         let k = (z11 - z10 - z01 + z00) / (hx * hy) * cx * cy;
         let du = ux * cx;
         let dv = uy * cy;
@@ -419,6 +424,25 @@ pub fn serpentine(n: (usize, usize)) -> Vec<(usize, usize)> {
     v
 }
 
+/// The toolhead in both frames at rest, for checking a mesh on the
+/// printer (`machine` REPL `position`, `mesh show`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshReadout {
+    /// Nozzle X, mm.
+    pub x: f64,
+    /// Nozzle Y, mm.
+    pub y: f64,
+    /// Logical Z (G-code, M114), mm.
+    pub logical_z: f64,
+    /// Motor-frame Z (where the Z motors are), mm.
+    pub motor_z: f64,
+    /// The mesh value at X/Y, mm.
+    pub mesh: f64,
+    /// The fade factor at the logical Z: `motor_z - logical_z` is
+    /// `mesh * fade`.
+    pub fade: f64,
+}
+
 /// Progress of a mesh measurement.
 #[derive(Debug, Clone)]
 pub enum MeshEvent {
@@ -500,14 +524,15 @@ impl Inner {
                 Ok(Some(m)) => {
                     self.last_dir = Some(m.dir);
                     out.push(m);
+                    a = b;
                 }
+                // Nothing queued: the next piece starts at the same tail.
                 Ok(None) => {}
                 Err(e) => {
                     self.last_dir = saved;
                     return Err(e);
                 }
             }
-            a = b;
         }
         Ok(out)
     }
@@ -657,8 +682,56 @@ impl Inner {
                 mesh.stats.range, mesh.stats.min, mesh.stats.max, mc.max_range
             )));
         }
+        // The motors' lowest Z with the mesh in force: at the lowest
+        // logical Z (motor Z rises with logical Z, see the fade check in
+        // the config), over the mesh's lowest value.
+        let zmin = zc.min;
+        let below = -mesh.stats.min * mesh.fade_at(zmin);
+        if below > mc.below_min + 1e-9 {
+            return Err(Self::mesh_err(format!(
+                "the mesh's lowest point {:+.4} mm would take the Z motors to {:.4}, {below:.4} mm below Z position-min {zmin}, more than below-min {} mm: refused, no mesh applied",
+                mesh.stats.min,
+                zmin - below,
+                mc.below_min
+            )));
+        }
+        // Applying it must not change the logical position: the toolhead
+        // rests at the measuring height, compensation off, so its logical
+        // Z is its motor Z now; move Z (at most max-range, at this X/Y) to
+        // where that logical Z is with the mesh. (Lowering the nozzle
+        // there is to that same height over the bed: the probing lift,
+        // clear of it by the config checks.)
+        let cur = self.toolhead();
+        let to = mesh.to_motor(cur);
+        if (to[2] - cur[2]).abs() > 1e-9 {
+            if to[2] > zc.max + 1e-9 {
+                return Err(Self::mesh_err(format!(
+                    "Z{:.4} with the mesh is above position-max {}: lower `probing {{ lift }}`; no mesh applied",
+                    to[2], zc.max
+                )));
+            }
+            let speed = zc.homing.as_ref().map_or(zc.max_velocity, |h| h.speed);
+            let homed = self.homed;
+            self.move_toolhead(cur, to, speed, None, homed)?;
+        }
         self.mesh = Some(mesh.clone());
         Ok(mesh)
+    }
+
+    /// Where the toolhead is in both frames and what the mesh adds there
+    /// (`None` without a mesh in force).
+    pub(crate) fn mesh_readout(&self) -> Option<MeshReadout> {
+        let m = self.comp()?;
+        let p = self.toolhead();
+        let l = m.to_logical(p);
+        Some(MeshReadout {
+            x: p[0],
+            y: p[1],
+            logical_z: l[2],
+            motor_z: p[2],
+            mesh: m.at(p[0], p[1]),
+            fade: m.fade_at(l[2]),
+        })
     }
 
     /// Best effort after a failure: Z back up to the lift height.
@@ -802,10 +875,25 @@ mod tests {
         let ts = m.split(a, b);
         assert!(ts.len() > 6 && ts.len() < 200, "{}", ts.len());
         assert_eq!(*ts.last().unwrap(), 1.0);
+        let worst = chord_error(&m, a, b);
+        assert!(worst <= 0.005 + 1e-9, "worst {worst}");
+        // A move through the fade, Z only: broken at the fade heights only.
+        let ts = m.split([50.0, 50.0, 0.0, 0.0], [50.0, 50.0, 20.0, 0.0]);
+        assert_eq!(ts.len(), 3, "{ts:?}");
+        // Short moves: one piece.
+        assert_eq!(
+            m.split([1.0, 1.0, 0.2, 0.0], [1.5, 1.2, 0.2, 0.0]),
+            vec![1.0]
+        );
+    }
+
+    /// The largest distance of the split motor polyline from the ideal
+    /// compensated path (dense samples in every piece).
+    fn chord_error(m: &BedMesh, a: [f64; 4], b: [f64; 4]) -> f64 {
         let lerp = |t: f64| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
         let mut prev = 0.0;
         let mut worst = 0.0f64;
-        for &t in &ts {
+        for t in m.split(a, b) {
             let pa = m.to_motor(lerp(prev));
             let pb = m.to_motor(lerp(t));
             for q in 0..=50 {
@@ -817,15 +905,30 @@ mod tests {
             }
             prev = t;
         }
-        assert!(worst <= 0.005 + 1e-9, "worst {worst}");
-        // A move through the fade, Z only: broken at the fade heights only.
-        let ts = m.split([50.0, 50.0, 0.0, 0.0], [50.0, 50.0, 20.0, 0.0]);
-        assert_eq!(ts.len(), 3, "{ts:?}");
-        // Short moves: one piece.
-        assert_eq!(
-            m.split([1.0, 1.0, 0.2, 0.0], [1.5, 1.2, 0.2, 0.0]),
-            vec![1.0]
-        );
+        worst
+    }
+
+    #[test]
+    fn clamped_strips_through_the_fade_stay_within_the_tolerance() {
+        // Each edge column (row) sloped along it, the next one in flat:
+        // the clamped strip beyond that edge follows the edge's slope,
+        // and a move climbing through the fade there is curved
+        // (c = M F, both linear: c'' = 2 M' F').
+        let f = |x: f64, y: f64| {
+            let e = |t: f64| t.powi(6);
+            0.4 * (e(x / 200.0) - e(1.0 - x / 200.0)) * (y - 50.0) / 50.0
+                + 0.4 * (e(y / 100.0) - e(1.0 - y / 100.0)) * (x - 100.0) / 100.0
+        };
+        let m = mesh(f, (5, 5));
+        for (a, b) in [
+            ([230.0, 0.0, 1.0, 0.0], [230.0, 100.0, 10.0, 0.0]),
+            ([-30.0, 0.0, 1.0, 0.0], [-30.0, 100.0, 10.0, 0.0]),
+            ([0.0, 130.0, 1.0, 0.0], [200.0, 130.0, 10.0, 0.0]),
+            ([0.0, -30.0, 1.0, 0.0], [200.0, -30.0, 10.0, 0.0]),
+        ] {
+            let worst = chord_error(&m, a, b);
+            assert!(worst <= 0.005 + 1e-9, "{a:?} -> {b:?}: worst {worst}");
+        }
     }
 
     #[test]

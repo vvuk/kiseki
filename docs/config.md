@@ -523,6 +523,7 @@ bed-mesh {
     fade-start 1       // full compensation at and below this logical Z (default 1)
     fade-end 10        // none at and above (default 10)
     tolerance 0.005    // long moves follow the mesh within this, mm (default 0.005, at most 0.1)
+    below-min 1        // the Z motors may go this far below Z position-min over a low spot, mm (default max-range, 0..10)
 }
 ```
 
@@ -541,6 +542,15 @@ max-range - 0.5`. Eddy probe: `lift` is the height of the readings, and
 `lift - max-range >= 0.5` and `lift + max-range <=` the calibrated height
 (`calibrate { height }`), so every reading of an acceptable mesh lies
 inside the calibration.
+
+When a measured mesh is applied: a mesh whose lowest point would take the
+Z motors more than `below-min` below `position-min` (at the lowest logical
+Z) is refused, nothing applied. Applying keeps the logical position (Z
+moves at the last point by the mesh there times the fade, so M114 and a
+following relative `G91 G1 Z..` see the same Z as before G29); clearing
+(`BED_MESH_CLEAR`) keeps the motors still, so the logical Z changes by the
+compensation where the toolhead stands (printed). Clear at or above
+`fade-end`, or home, before relative Z moves that must not see the step.
 
 ### Heaters and fans (PROPOSED, 2026-11-27)
 

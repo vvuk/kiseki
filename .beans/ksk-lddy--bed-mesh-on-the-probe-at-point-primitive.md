@@ -21,4 +21,4 @@ Reuse Machine::probe_point / Inner::probe_point (crates/kiseki-machine/src/ztilt
 - [x] G-code BED_MESH_CALIBRATE / G29 / BED_MESH_CLEAR; CLI `mesh calibrate|clear|show`
 - [x] Simulated bed surface; tests (machine, G-code, config)
 - [x] Docs, decisions, hardware tests 145-147; follow-up beans ksk-j7ql (save/load), ksk-213c (adaptive), ksk-ce84 (visualisation); ksk-3is6 updated (rapid scan)
-- [ ] Independent review and fix round
+- [x] Independent review and fix round (fix round: hardware tests 145-147 guarded first use, REPL mesh readout, clamped-strip curvature bound, physical zero tests, Z velocity step cap at junctions, logical Z kept on apply, below-min check)

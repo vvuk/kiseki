@@ -941,6 +941,10 @@ impl Machine {
                 cfg.extruder.as_ref().map_or(1.0, |x| x.e_jump),
             );
             c.stop_at_corners = opts.queue.stop_at_corners;
+            let az = cfg.axis(Axis::Z).max_accel;
+            if k.max_accel > 0.0 && az.is_finite() && az > 0.0 {
+                c.z_jump = k.square_corner_velocity * (az / k.max_accel).sqrt();
+            }
             c
         };
         let inner = Arc::new(Lock::new(
@@ -1836,6 +1840,14 @@ impl Machine {
         let g = lock(&self.inner);
         let active = g.comp().is_some();
         g.mesh.clone().map(|m| (m, active))
+    }
+
+    /// With a bed mesh in force, the toolhead's logical and motor-frame
+    /// Z where it stands and the mesh value there (for checking a mesh on
+    /// the printer: `motor_z - logical_z == mesh * fade`). Where the motors
+    /// stand, so meaningful at rest.
+    pub fn mesh_readout(&self) -> Option<crate::MeshReadout> {
+        lock(&self.inner).mesh_readout()
     }
 
     /// Refuse an at-rest operation while the print-time queue has motion.

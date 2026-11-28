@@ -15,7 +15,8 @@ use crate::{AxisConfig, Errs, Origin};
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
-const MESH_CHILDREN: &str = "min, max, count, max-range, fade-start, fade-end, tolerance";
+const MESH_CHILDREN: &str =
+    "min, max, count, max-range, fade-start, fade-end, tolerance, below-min";
 
 /// Smallest clearance kept between an eddy reading height and the bed
 /// over the whole mesh range, mm.
@@ -31,6 +32,7 @@ pub(crate) struct RawMesh {
     fade_start: f64,
     fade_end: f64,
     tolerance: f64,
+    below_min: Option<f64>,
     origin: Origin,
 }
 
@@ -55,6 +57,10 @@ pub struct BedMeshConfig {
     /// Long moves are split so the compensated path stays within this of
     /// the mesh surface, mm (default 0.005).
     pub tolerance: f64,
+    /// How far the Z motors may go below Z `position-min` to follow a low
+    /// spot, mm (default `max-range`). A measured mesh that would need
+    /// more at the lowest logical Z is refused when it is applied.
+    pub below_min: f64,
     /// Where it is defined.
     pub origin: Origin,
 }
@@ -77,6 +83,7 @@ pub(crate) fn bed_mesh(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMesh> {
         fade_start: 1.0,
         fade_end: 10.0,
         tolerance: 0.005,
+        below_min: None,
         origin: ctx.origin(off),
     };
     let mut seen = Vec::new();
@@ -119,6 +126,18 @@ pub(crate) fn bed_mesh(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMesh> {
                 }
                 "fade-end" => m.fade_end = ranged(ctx, c, 0.0, 200.0)?,
                 "tolerance" => m.tolerance = ranged(ctx, c, 0.0, 0.1)?,
+                "below-min" => {
+                    shape(ctx, c, 1, &[], false);
+                    let v = child_f64(ctx, c)?;
+                    if !(0.0..=10.0).contains(&v) {
+                        ctx.err(
+                            c.span().offset(),
+                            format!("`below-min` {v} is outside 0..=10"),
+                        );
+                        return None;
+                    }
+                    m.below_min = Some(v);
+                }
                 _ => {
                     unknown_child(ctx, "bed-mesh", c, MESH_CHILDREN);
                     return None;
@@ -285,6 +304,7 @@ pub(crate) fn resolve(
         fade_start: r.fade_start,
         fade_end: r.fade_end,
         tolerance: r.tolerance,
+        below_min: r.below_min.unwrap_or(r.max_range),
         origin: r.origin,
     })
 }

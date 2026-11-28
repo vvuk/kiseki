@@ -146,7 +146,10 @@ horizon and threads: [host-architecture.md](host-architecture.md),
   angles: `R ≈ 8δ/φ²`, `v_j ≈ sqrt(8Aδ)/φ`, so the per-axis velocity step
   `v_j φ` is at most `sqrt(8Aδ)` (9 mm/s at 3000 mm/s², 5 mm/s). Further:
   the extruder's speed may step by `instantaneous-velocity` (default 1 mm/s)
-  at most (`v |r_b - r_a| <= e_jump`); a reversal, a dwell or an
+  at most (`v |r_b - r_a| <= e_jump`), and the Z axis' by `z_jump = v_sc
+  sqrt(a_z / A)` (the square-corner velocity of the same `δ` at the Z
+  axis' acceleration: 1.7 mm/s on the Trident, 1.1 mm/s on the Ender 3;
+  `v |u_z,b - u_z,a| <= z_jump`, bed-mesh kinks and Z hops); a reversal, a dwell or an
   extrude-only move on either side is a stop. Values: 1° 300 (cruise cap),
   5° 104, 20° 26, 45° 11.2, 90° 5.0, 150° 1.9 mm/s (test
   `junction_speed_follows_the_circular_arc_model`).
