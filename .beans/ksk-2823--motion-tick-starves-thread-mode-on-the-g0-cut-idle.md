@@ -19,4 +19,4 @@ Found by ksk-sta8 (hardware test 17, SKR Mini E3 V3.0): the SysTick motion body 
 - [x] Checks
 
 - [ ] Hardware: tests 148-150 (idle cost, slow-tick trip, four motors)
-- [ ] Release profile opt-level 3 (separate commit)
+- [x] Release profile opt-level 3 (separate commit)

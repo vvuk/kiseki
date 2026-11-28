@@ -2677,6 +2677,9 @@ ksk-4jsr.
 - [ ] **Closes:** ksk-2823 (idle cost), ksk-sta8 (re-run of #17).
 - **Equipment:** USB to the host; debug probe for the defmt log (optional
   for (a)).
+- **Build:** measure the tick cost on the opt-level 3 release build
+  (the default since 2026-11-28); figures from an `"s"` build are not
+  comparable.
 - **Do:** (a) power the board off, flash the default image
   (`cd fw && cargo build --release`, Katapult as in #17), power on cold;
   (b) leave it idle 30 s with the log attached.
@@ -2716,6 +2719,9 @@ ksk-4jsr.
 
 - [ ] **Closes:** ksk-2823 (cost under motion), feeds #73.
 - **Equipment:** as #13, all four motors (or drivers without motors).
+- **Build:** measure the tick cost on the opt-level 3 release build
+  (the default since 2026-11-28); figures from an `"s"` build are not
+  comparable.
 - **Do:** with `--features tick-profile`, stream all four motors at their
   step limit (#73's command) for 30 s.
 - **Expected:** `motion tick cost max` below 400 and no `TickOverrun`;

@@ -102,8 +102,8 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   and the motion interrupt turns heaters off after 300 ms without
   supervisor beats. The safe levels are driven through the PAC as the
   first thing in `main`; `HardFault` and `DefaultHandler` (the crate's
-  only `unsafe`, `#![deny(unsafe_code)]`) force them too. Size
-  of the default build: text 75 264 B, data 6 712 B, bss 11 288 B (on the identity/firmware base; Katapult build text 75 496 B).
+  only `unsafe`, `#![deny(unsafe_code)]`) force them too. Sizes:
+  see "Build" (table at opt-level 3).
   Hardware tests #51-#60.
 * `kiseki-fw-core::Device` handles every message: Identify (schema hash,
   protocol version, board hash, link `Usb`, capabilities), clock, halt,
@@ -351,7 +351,21 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
-Eddy probe driver (2026-11-27, `llvm-size`): SKR default (probe on I2C1)
+Release profile `opt-level = 3` (speed; user decision 2026-11-28, was
+`"s"`), fat LTO, 1 codegen unit. Sizes (`arm-none-eabi-size`, text / data /
+bss in bytes; flash used = the `objcopy -O binary` image) at ksk-2823:
+
+| image | `"s"` | `3` | flash image | app region | margin |
+|---|---|---|---|---|---|
+| SKR Mini E3 V3.0 (default) | 95 424 / 12 096 / 17 364 | 126 952 / 12 096 / 17 344 | 139 056 | 504 KiB | 377 040 (73 %) |
+| SKR, `KISEKI_PROBE=EXP1.4,EXP1.5` | 95 352 / 12 096 / 17 364 | 126 976 / 12 096 / 17 344 | 139 088 | 504 KiB | 377 008 (73 %) |
+| EBB36 CAN | 83 668 / 4 080 / 9 740 | 100 744 / 4 080 / 9 728 | 104 832 | 120 KiB | 18 048 (15 %) |
+| EBB36 USB | 81 576 / 3 992 / 8 628 | 98 584 / 3 992 / 8 616 | 102 584 | 120 KiB | 20 296 (17 %) |
+| Octopus H723 | 92 340 / 23 060 / 27 912 | 123 148 / 23 060 / 27 900 | 146 228 | 384 KiB | 246 988 (63 %) |
+
+The EBB36 (128 KiB part) is the tight one: 15 % left at speed.
+
+Earlier figures (opt-level `"s"`): eddy probe driver (2026-11-27, `llvm-size`): SKR default (probe on I2C1)
 text 93032, data 12032, bss 17244 (was 81340 / 12032 / 16720 before the
 driver; `KISEKI_PROBE=EXP1.4,EXP1.5` 92952 / 12032 / 17244, `off` 81436 /
 12032 / 16728); EBB36 CAN 82552 / 4040 / 9668 (was 82420 / 4040 / 9660),

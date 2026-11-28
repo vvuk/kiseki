@@ -231,8 +231,9 @@ Workspace `Cargo.toml`: `unsafe_code = forbid`, `missing_docs = warn`,
 (allowed in tests). Device crates (`kiseki-motion-eval`, `kiseki-fw-core`,
 `kiseki-link::can`) additionally warn on `indexing_slicing` and
 `arithmetic_side_effects`: no panics on any input; errors are typed replies
-or faults. Device crates are no_std, no alloc. Release profile: opt-level
-"s", LTO, 1 codegen unit.
+or faults. Device crates are no_std, no alloc. Firmware release profile:
+opt-level 3 (speed, user decision 2026-11-28), fat LTO, 1 codegen unit;
+the dev profile stays `"s"`.
 
 ## How work is done
 
