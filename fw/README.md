@@ -13,17 +13,20 @@ fw/
   .cargo/config.toml     target thumbv6m-none-eabi, probe-rs runner, DEFMT_LOG
   kiseki-fw-stm32/       one firmware crate per chip family (Embassy HAL)
     build.rs             board file -> memory.x + board.rs (constants, pin tables)
-    src/main.rs          clocks, pins, USB device setup, task wiring
+    src/main.rs          clocks, pins, link choice, task wiring
     src/motion.rs        shared Device (critical-section mutex), SysTick motion tick
-    src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core Device
+    src/outbox.rs        outgoing datagram channel shared by every link
+    src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core Device (KISEKI_LINK=usb)
+    src/can_link.rs      FDCAN (classic) + CAN framing/discovery via kiseki-fw-core CanPort (KISEKI_LINK=can)
+    src/entropy.rs       per-boot CAN twin-check nonce (ADC noise, LSI jitter)
     src/hal.rs           fw-core traits: TIM2 clock, step/dir/enable, output pins, driver info
-    src/driver_bus.rs    TMC2209 single-wire UART (USART4 on the SKR), outside the device lock
+    src/driver_bus.rs    TMC2209 UART (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the device lock
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
     src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
-  kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule (no_std), board -> resource
-                         tables (feature `build`, used by build.rs)
+  kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule, CAN bit timing, nonce
+                         mixer (no_std), board -> resource tables (feature `build`, used by build.rs)
 ```
 
 Host tests: `cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu`.
@@ -31,14 +34,17 @@ Host tests: `cargo test -p kiseki-fw-support --features build --target x86_64-un
 One crate per **chip family** (`kiseki-fw-stm32`, later e.g. `kiseki-fw-rp2040`),
 not per board: boards differ in data, and the data comes from the board file
 (`KISEKI_BOARD`) through `kiseki-board` in `build.rs`. The chip is a Cargo
-feature (`stm32g0b1re`, `stm32g0b1rc`, ...) because Cargo features cannot be set
-from a build script; the build fails if the feature disagrees with the board
-file's `mcu`. HAL-independent logic stays in `crates/kiseki-fw-core`.
+feature (`stm32g0b1re`, `stm32g0b1rc`, `stm32g0b1cb`) because Cargo features
+cannot be set from a build script; the build fails if the feature disagrees
+with the board file's `mcu`, except that the default `stm32g0b1re` builds for
+every STM32G0B1 package (one die; memory.x takes the flash size from the
+board file; a cargo warning names the exact feature). HAL-independent logic stays in `crates/kiseki-fw-core`.
 
 ## Status
 
-Talks the Kiseki protocol over USB, generates step pulses for the board's
-steppers and runs scheduled pin toggles. **Nothing here has run on hardware
+Talks the Kiseki protocol over USB (SKR Mini E3 V3.0; EBB36 for bench
+bring-up) or CAN (EBB36 CAN V1.2, see "CAN link" below), generates step
+pulses for the board's steppers and runs scheduled pin toggles. **Nothing here has run on hardware
 yet**; the owed tests are in `docs/hardware-test-queue.md`.
 
 * Clocks from the board file (HSE 8 MHz -> PLL -> 64 MHz on the SKR Mini E3
@@ -204,7 +210,11 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   | frozen (on or off, not changing) | hang; the watchdog resets ~0.5 s later |
   | off | rebooting into the bootloader |
 
-  On a board without `led`, `KISEKI_STATUS_PIN` names the pin.
+  On a board without `led`, `KISEKI_STATUS_PIN` names the pin; it also
+  overrides a board `led` (EBB36: the LED is on SWDIO PA13, so a build
+  with `KISEKI_STATUS_PIN=PB9` keeps SWD and RTT usable). With a CAN link
+  "host connected" means: a node id is assigned and the host spoke within
+  the host-loss timeout.
   Every 10 s the log reports the longest
   motion tick (`motion tick max cost N device ticks (period 400)`). defmt
   logs over RTT; `panic-probe`. The Embassy time driver uses TIM3 at 1 MHz
@@ -216,6 +226,9 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
 cd fw
 cargo build --release                                  # SKR Mini E3 V3.0, STM32G0B1RE
 KISEKI_BOARD=boards/other.board.kdl cargo build --release   # another board (path from repo root)
+KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release      # EBB36 CAN V1.2 toolhead, CAN link, 1 Mbit/s
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build --release   # EBB36 on its USB-C port (bench)
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_CAN_BITRATE=500000 cargo build --release
 KISEKI_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-features --features stm32g0b1rc
                                                        # a board file whose mcu is "STM32G0B1RC"
 ```
@@ -226,13 +239,13 @@ read by `build.rs`:
 
 | variable | default | meaning |
 |---|---|---|
-| `KISEKI_BOARD` | `boards/btt-skr-mini-e3-v3.0.board.kdl` | board file (relative to the repo root) |
-| `KISEKI_LINK` | first `link` in the board file | link to build; only `usb` links are implemented (others fail the build) |
+| `KISEKI_BOARD` | `boards/btt-skr-mini-e3-v3.0.board.kdl` | board id (`btt-ebb36-v1.2` = `boards/btt-ebb36-v1.2.board.kdl`) or board file path (relative to the repo root) |
+| `KISEKI_LINK` | first `link` in the board file | link to build: `usb` or `can` (one link per image; `uart` links fail the build) |
 | `KISEKI_BOOTLOADER` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
 | `KISEKI_FLASH_KIB` | board file | total flash in KiB |
-| `KISEKI_CAN_BITRATE` | `1000000` | CAN bit rate for CAN links (10000..=1000000); must match `ip link set <if> type can bitrate ...` and the printer config's `link "can" bitrate=` |
+| `KISEKI_CAN_BITRATE` | `1000000` | CAN bit rate for CAN links (10000..=1000000); must be hit exactly from the crystal with 8..25 quanta per bit (8 MHz: 1000000, 800000, 500000, 250000, 125000, ...; others fail the build); must match `ip link set <if> type can bitrate ...` and the printer config's `link "can" bitrate=` |
 | `KISEKI_DEVICE_ID` | derived from the MCU UID (12 base-32 characters) | device id: USB serial number and identify; 1 to 20 of `a-z 0-9 -` (checked); for boards whose UID is unusable or for readable names |
-| `KISEKI_STATUS_PIN` | board's first `led` | status LED pin, only used when the board has no `led`; must not be a pin used on-board (checked like spare pins) |
+| `KISEKI_STATUS_PIN` | board's first `led` | status LED pin instead of the board's `led` (or for a board without one); must not be a pin used on-board (checked like spare pins) |
 | `KISEKI_SPARE_PINS` | none | comma-separated header pins (`IO.1,EXP1.3`) exposed as toggle pins 0, 1, ... (the only host pins) |
 | `KISEKI_WATCHDOG` | `on`, but `off` for bootloader `katapult` | `on`/`off`: independent watchdog (see Status) |
 
@@ -282,6 +295,98 @@ STM32G0B1RCT6 (256 KiB)**, build with `KISEKI_FLASH_KIB=256`, or change
 `--no-default-features --features stm32g0b1rc`; that combination is verified to
 build). The RE and RC differ only
 in flash size, so either build runs on either chip as long as the image fits.
+
+## CAN link (EBB36 CAN V1.2)
+
+`KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release` builds the CAN image
+(the board's first link; USB is not compiled in). What it does
+(`src/can_link.rs`, `kiseki_fw_core::can_port`; **not run on hardware**,
+tests 75-87 in `docs/hardware-test-queue.md`):
+
+* FDCAN2 on PB0 (RX) / PB1 (TX), **classic CAN only** (no FD frames, no
+  bit-rate switching), kernel clock = the 8 MHz crystal. Bit timing is
+  derived at build time (`kiseki_fw_support::can_timing`) and logged at
+  boot:
+
+  | bit rate | prescaler | quanta (1 + TSEG1 + TSEG2) | sample point | SJW | tolerance |
+  |---|---|---|---|---|---|
+  | 1 Mbit/s (default) | 1 | 1 + 6 + 1 = 8 | 87.5 % | 1 | 4854 ppm |
+  | 500 kbit/s | 1 | 1 + 13 + 2 = 16 | 87.5 % | 2 | 4854 ppm |
+  | 250 kbit/s | 2 | 1 + 13 + 2 = 16 | 87.5 % | 2 | 4854 ppm |
+
+  A rate the crystal cannot hit exactly fails the build. The tolerance is
+  the per-node oscillator deviation the timing allows (ISO 11898-1
+  conditions); the crystal is good to well under 100 ppm.
+* Hardware accept filters: discovery commands `0x7E0` (RX FIFO 1) and,
+  once assigned, the node's host -> device id (RX FIFO 0); everything else
+  (other nodes, extended and remote frames) is rejected by the controller.
+* Discovery and node id exactly as `docs/protocol.md` ("CAN discovery",
+  "CAN firmware duties"): silent until a host assigns a node id, the
+  outbox dropped meanwhile; identity by key on `READ_ID` (rate-limited);
+  discovery frames never count as host traffic. Discovery key from the
+  96-bit UID and the device id; twin-check nonce mixed at boot from ADC
+  noise and LSI-vs-crystal jitter (`src/entropy.rs`, logged at boot).
+* Transmit: queue mode (priority by id), one frame in flight, node traffic
+  before discovery replies; a frame nobody acknowledges is cancelled after
+  50 ms (a lone board does not spin or block anything). Receive-FIFO
+  overruns, bus-off and error-passive are logged; bus-off recovers by
+  itself.
+* Link loss: CAN has no disconnect event. A pulled cable, a stopped host
+  or a bus-off all look like silence; the device's host-loss timer
+  (default 5 s) and the heater deadlines (at most 2 s) act from the motion
+  interrupt without any frame, as on USB. A `RESET`/`FORGET` that drops
+  the node id is treated like a USB disconnect (motion stops at once).
+* TMC2209: one wire, PA15 (USART2_RX), run as USART2 half duplex with TX
+  and RX swapped, open drain with the internal pull-up, own bytes read
+  back for the echo check.
+* Reboot to bootloader: not supported (`bootloader "none"`;
+  `kiseki/bootloader/enter` answers `NotSupported`). Flash over USB DFU or
+  SWD (below).
+
+Host side (Linux SocketCAN, USB-CAN adapter or CAN bridge board):
+
+```sh
+sudo ip link set can0 type can bitrate 1000000   # = KISEKI_CAN_BITRATE
+sudo ip link set can0 txqueuelen 128             # default 10: bursts hit ENOBUFS (the host backs off, slower)
+sudo ip link set up can0
+cargo build -p kiseki-cli --features socketcan
+target/debug/kiseki-cli devices --can can0       # passive scan: lists the EBB36
+```
+
+A printer config names the toolhead by device id on the CAN interface
+(`printers/corexy-4z-ebb36.kdl`: `link "can" interface="can0" id=...`).
+
+### Flash the EBB36 (no bootloader installed)
+
+The EBB36 ships without a bootloader (`bootloader "none"`, image at
+`0x0800_0000`). Two ways:
+
+* **ROM DFU over USB-C** (no probe): with the board powered off, hold
+  BOOT, plug in USB-C (or press RESET while holding BOOT), release BOOT;
+  the STM32 system bootloader enumerates as `0483:df11` "STM32 BOOTLOADER".
+  Then:
+
+  ```sh
+  cd fw
+  KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release
+  arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki-ebb36.bin
+  dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D kiseki-ebb36.bin
+  ```
+
+  `:leave` starts the application after the download (dfu-util may report
+  an error at the very end when the device detaches; check that the image
+  runs). Some EBB36 batches need a jumper to power the board from USB-C
+  (see the vendor manual); without it, power the board from 24 V.
+* **SWD** (SWDIO PA13, SWCLK PA14 on the SWD pads): PA13 is also the
+  status LED, which the firmware drives, so after the first boot the probe
+  cannot attach while the firmware runs. Flash under reset:
+  `probe-rs download --chip STM32G0B1CBTx --connect-under-reset
+  target/thumbv6m-none-eabi/release/kiseki-fw-stm32`, and build with
+  `KISEKI_STATUS_PIN=PB9` (probe header pin 3) when you want RTT logs.
+
+Bench bring-up before any CAN wiring: `KISEKI_LINK=usb` builds the same
+firmware with the USB link on the USB-C port (one link per image), so the
+board can be tested with `kiseki-cli --serial ...` like the SKR.
 
 ## Flash and run with a debug probe (probe-rs)
 

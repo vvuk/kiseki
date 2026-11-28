@@ -52,7 +52,7 @@ cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknow
 ```
 
 See `fw/README.md` for board selection (`KISEKI_BOARD`), chip features and
-flashing (probe-rs or SD card).
+flashing (probe-rs, SD card, Katapult, ROM DFU for the EBB36).
 
 SocketCAN tests (optional):
 
@@ -64,6 +64,21 @@ cargo test -p kiseki-host --features socketcan --test triggered_links   # relay 
 
 Without the interface the vcan tests print `SKIP` and pass. `KISEKI_VCAN`
 picks another interface name.
+
+Real CAN bus (EBB36 CAN firmware, `fw/README.md` "CAN link"): the OS sets
+the bit rate, which must equal the firmware's `KISEKI_CAN_BITRATE` and the
+printer config's `link "can" bitrate=`:
+
+```sh
+sudo ip link set can0 type can bitrate 1000000
+sudo ip link set can0 txqueuelen 128     # default 10: bursts hit ENOBUFS
+sudo ip link set up can0
+cargo run -p kiseki-cli --features socketcan -- devices --can can0
+ip -details -statistics link show can0   # error state and counters
+```
+
+The host's SocketCAN path needs nothing board-specific: framing,
+discovery and timeouts are the same as on vcan (`DiscoveryOptions::for_bitrate`).
 
 ## Test layout
 

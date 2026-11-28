@@ -72,7 +72,7 @@ plant).
 | hazard | mechanism | where | bound |
 |---|---|---|---|
 | host crashes, hangs, is killed; control loop stops | every command expires: duty 0 at its deadline (2 s after the report; device cap 3 s) | device | off ≤ 2.25 s after the last report answered (test: 2.15 s); +≤ 2 s × 2.7 °C/s ≈ 5 °C |
-| link lost / USB unplugged / DTR drop | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently |
+| link lost / USB unplugged / DTR drop / CAN node id dropped | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently (always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::poll`, fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
 | host never configured the heater / wrong channel | heater refuses commands until `HeaterConfig` binds a channel and limits | device | never on |
 | control bug or wrong target drives too hot | `raw_hot` (= `max-temp`): `OverTemp` fault, all heaters off, power cut-off hook | device | ≤ 250 ms after the reading reaches `max-temp`; the host refuses targets above the heater's own `max-target` (config, strictly below `max-temp`) |
 | sensor open (wire broken, connector out) | range check: reading colder than `min-temp` → `SensorRange` (or `SensorJump` mid-report) | device | ≤ 250 ms (test 190 ms) |
@@ -175,7 +175,7 @@ longer, so it cannot starve the IWDG supervisor.
 | single failure | stops the heater | bound |
 |---|---|---|
 | host process dies / hangs | device deadline | ≤ 2.25 s |
-| link dies (USB unplug) | device disconnect handling | at once |
+| link dies (USB unplug) | device disconnect handling | at once (CAN: no event; heater deadline, ≤ 2 s) |
 | link dies silently | device deadline; host-loss timeout | ≤ 2.25 s; 5 s |
 | control or target bug | device hot limit; host target check | ≤ 250 ms at max-temp |
 | sensor open/short/glitch/ADC stall | device range/jump/stale rules | ≤ 0.5 s |

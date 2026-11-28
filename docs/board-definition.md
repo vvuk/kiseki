@@ -154,12 +154,15 @@ A `kiseki-board` crate (std; used from `build.rs`, not linked into firmware) rea
    Implemented (STM32 firmware, PROPOSED): steppers whose `driver` is
    `"tmc2209"` with `uart-bus "<bus>" address=N` report `DriverInfo {
    Tmc2209, N }` (`kiseki/driver/info`) and get the driver register bus. All
-   of them must share one `uart-bus`, which must have both `tx` and `rx` and
-   `mode "single-wire-resistor"`: TX joins the driver line through a
-   resistor, RX taps it directly, so the USART runs full duplex and the MCU
-   receives its own bytes (TMC2209 datasheet figure 4.1, see
-   [tmc2209.md](tmc2209.md)). `"single-wire"` (one pin, half-duplex) and
-   several driver buses are refused at build time until implemented. The
+   of them must share one `uart-bus`, either `mode "single-wire-resistor"`
+   with both `tx` and `rx`: TX joins the driver line through a resistor, RX
+   taps it directly, so the USART runs full duplex and the MCU receives its
+   own bytes (TMC2209 datasheet figure 4.1, see [tmc2209.md](tmc2209.md));
+   or `mode "single-wire"` with exactly one pin, named by its USART function
+   (`tx=` or `rx=`): the USART runs half duplex on that pin (an `rx=` pin
+   with TX/RX swapped, STM32 CR2.SWAP), open drain with the internal
+   pull-up, reading its own bytes back (EBB36: `rx="PA15"`). Several driver
+   buses are refused at build time until implemented. The
    host takes `sense-ohm` from the board file. Pin validity is left to the
    HAL's type checks (the chip database does not exist yet).
 6. **A resource table** (`static RESOURCES: [Resource; N]`) of resource index, kind,

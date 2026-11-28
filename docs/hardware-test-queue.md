@@ -1503,3 +1503,147 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
   external pull); every output off with its gate pin undriven (gate
   pull-downs per schematic). Then, with Kiseki firmware once it exists,
   driving each gate high turns its output on (active-high).
+
+## CAN toolhead: EBB36 CAN V1.2 (75-87)
+
+Firmware: `(cd fw && KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release)`
+(CAN, 1 Mbit/s); `KISEKI_LINK=usb` for the USB-C bench image;
+`KISEKI_STATUS_PIN=PB9` keeps SWD/RTT usable (the board LED is on SWDIO).
+Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
+`fw/README.md` "CAN link"; `kiseki-cli` built with `--features socketcan`;
+`candump -e can0` in a second terminal. Beans: blt-1x5e, ksk-11xe.
+
+## 75. EBB36: flash over ROM DFU, boot on USB-C
+
+- [ ] **Closes:** the flashing instructions in `fw/README.md`; board facts
+  (crystal 8 MHz, LED on PA13).
+- **Do:** heater and fans disconnected. Enter ROM DFU (BOOT held while
+  plugging USB-C), flash the `KISEKI_LINK=usb` image with the `dfu-util`
+  command from `fw/README.md`; then `kiseki-cli devices --usb` and
+  `identify`. Repeat with the CAN image.
+- **Expected:** `0483:df11` appears in DFU; after `:leave` the status LED
+  slow-blinks; the USB image enumerates and identifies with board
+  `btt-ebb36-v1.2`; with the CAN image the LED also slow-blinks (no node
+  id) and nothing is sent on the bus (candump silent).
+
+## 76. First CAN identify
+
+- [ ] **Closes:** blt-1x5e "Firmware CAN link" (first frames).
+- **Do:** EBB36 alone on the bus with the adapter, 120R jumper on the
+  EBB36 and termination at the adapter. `kiseki-cli devices --can can0`,
+  then `devices --can can0 --reset` and a printer config with only the
+  toolhead (`machine status`).
+- **Expected:** the passive scan lists the board (id, board hash, firmware,
+  node `-`); candump shows replies on 0x7D0..0x7DF, 0x740 and 0x7E2 only;
+  after bring-up the node id is listed and node traffic runs on
+  0x100/0x101; `ip -details -statistics link show can0`: ERROR-ACTIVE, no
+  bus errors. The boot log (RTT build) shows the bit timing line and the
+  nonce.
+
+## 77. Bit timing on the analyser (1 M, 500 k, 250 k)
+
+- [ ] **Closes:** the bit-timing claims (`kiseki_fw_support::can_timing`).
+- **Equipment:** logic analyser on the transceiver RXD/TXD (PB0/PB1) or a
+  scope on CANH/CANL.
+- **Do:** builds with `KISEKI_CAN_BITRATE=1000000`, `500000`, `250000`
+  (interface set to match), a passive scan each.
+- **Expected:** bit time 1.000 / 2.000 / 4.000 us within the crystal
+  tolerance; the analyser's CAN decoder decodes every frame with no
+  errors; a mismatched interface rate gives error frames and no answers
+  (the firmware does not autobaud).
+
+## 78. Discovery with two boards
+
+- [ ] **Closes:** with #50 (run #50 with two EBB36 or an EBB36 plus
+  another CAN device).
+- **Expected:** as #50; additionally each board logs its node id on
+  assignment.
+
+## 79. Nonce quality and twin detection
+
+- [ ] **Closes:** the entropy claim in `fw/kiseki-fw-stm32/src/entropy.rs`.
+- **Do:** RTT build; power-cycle each of two boards 20 times (cold and
+  warm), note `CAN nonce` and `LSI captures` from the boot log.
+- **Expected:** `LSI captures 64` (the TIM16 LSI routing works); all 40
+  nonces distinct; no visible pattern between cold boots. Twin detection
+  itself needs two parts with the same UID (clones); if such boards are
+  ever on hand, bring-up must report the duplicate key.
+
+## 80. Bus-off and recovery
+
+- [ ] **Closes:** bus-off policy (`can_link.rs`).
+- **Do:** with a session running (motors idle, heaters off), short CANH
+  to CANL for about 1 s while the device sends, then remove the short.
+- **Expected:** the log shows `CAN bus-off ... recovering automatically`,
+  then error active; the device answers again without a reset; the host
+  sees a supervision fault or recovers; nothing on the toolhead turns on.
+
+## 81. Unplugged CAN cable: heater off within the deadline
+
+- [ ] **Closes:** the CAN link-loss safety argument (`docs/protocol.md`
+  "CAN firmware duties").
+- **Equipment:** heater replaced by a resistor or measure the HE0 gate
+  (PB13) on the analyser; #52 done first.
+- **Do:** heat at low duty over CAN (`M104` via the machine), then pull the
+  CAN cable (and separately: kill the host process; stop the adapter with
+  `ip link set can0 down`).
+- **Expected:** HE0 off within the heater deadline (at most 2 s) in every
+  case, and the host-loss fault (default 5 s) releases the driver; the
+  device keeps running (no reset); after reconnecting, a new bring-up
+  works.
+
+## 82. Lone node: no CPU spin, no blocked tick
+
+- [ ] **Closes:** transmit timeout behaviour.
+- **Do:** EBB36 on a bus with no other node (adapter down or unplugged),
+  RTT build, 10 minutes; also with a session that was running when the
+  adapter disappeared (the device keeps sending until the timeout).
+- **Expected:** `motion tick max cost` unchanged from the idle value, no
+  watchdog reset, status LED pattern normal, `tx timeouts` counting at
+  most 20 per second while it has something to send, error passive logged
+  (TEC 128).
+
+## 83. Error counters under load
+
+- [ ] **Closes:** receive-overrun and throughput claims.
+- **Do:** a print-like stream to the EBB36 extruder with thermal reports
+  for 10 minutes (or `kiseki-cli move` loops), with `candump` running.
+- **Expected:** `rx lost 0`, `tx timeouts 0`, TEC/REC 0 in the 10 s log
+  line; record frames per second from candump and the bus load; host-side
+  no framing loss counted.
+
+## 84. Clock sync quality over CAN
+
+- [ ] **Closes:** clock service on CAN.
+- **Do:** `machine status` with the toolhead for 10 minutes; note the
+  clock offset/jitter the clock service reports; compare with the SKR on
+  USB.
+- **Expected:** jitter within the protocol's budget; no drift jumps.
+
+## 85. Cross-device pin toggle sync (EBB36 vs SKR)
+
+- [ ] **Closes:** blt-1x5e "Cross-device pin toggle sync".
+- **Do:** EBB36 built with `KISEKI_SPARE_PINS=I2C.3` (PB3), SKR with
+  `KISEKI_SPARE_PINS=IO.1`; schedule toggles at the same machine time on
+  both (one host, both devices); analyser on both pins.
+- **Expected:** edges within the clock-sync error bound (record it).
+
+## 86. TMC2209 UART on PA15 (half duplex, swapped)
+
+- [ ] **Closes:** the PA15 single-wire bus.
+- **Do:** motor supply on, motor connected: `driver setup 0 --current
+  0.4`, read GCONF, IFCNT and DRV_STATUS, a short `move`.
+- **Expected:** setup succeeds (echo and CRC good), IFCNT increments by
+  the number of writes, the motor turns; analyser on PA15 shows the
+  request and the driver's reply on the one wire with clean edges (rise
+  time well under a bit at 115200 with the internal pull-up; if not, an
+  external pull-up is needed: record).
+
+## 87. EBB36 thermistor and heater
+
+- [ ] **Closes:** thermal I/O on the EBB36.
+- **Do:** #52 for HE0 first (heater disconnected). Thermistor TH0 at room
+  temperature, then a short heat with the heater connected, over CAN.
+- **Expected:** TH0 reads room temperature (PT1000 jumper off: 4.7K
+  pull-up); heating follows the controller; all thermal faults behave as
+  on the SKR (#52 and the thermal tests).

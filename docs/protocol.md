@@ -794,24 +794,67 @@ per key `PROBE` (A on `0x700`, B on `0x701`) and `READ_ID`.
 
 ### CAN firmware duties (PROPOSED; bean ksk-11xe)
 
+Implemented for the STM32 FDCAN (`fw/kiseki-fw-stm32/src/can_link.rs`)
+over `kiseki_fw_core::can_port::CanPort`, which the simulator's CAN device
+also runs (one implementation). **Not run on hardware**
+(docs/hardware-test-queue.md 75-87). Status per duty:
+
 - Feed every received frame to `CanNode::on_frame` with
   `Device::host_active()`; send its reply frame; on `read_identity` send
   `CanNode::identity_frames()` (set once at boot from
   `can_node::identity_reply(&device.identity())`); never pass discovery
-  frames to `Device::handle`.
-- Answer every discovery command within 1 ms (`DEVICE_LATENCY`).
+  frames to `Device::handle`. **Done** (`CanPort::on_frame`).
+- Answer every discovery command within 1 ms (`DEVICE_LATENCY`). **Done
+  by construction, unmeasured**: the reply is queued at once and waits
+  behind at most the one node frame in flight (135 us at 1 Mbit/s); on a
+  bus saturated by higher-priority traffic it waits longer, as
+  arbitration would make it anyway.
 - Transmit queue **priority ordered** (STM32 FDCAN: `TFQM = 1`, queue
   mode, not FIFO), so discovery frames (low priority) never sit ahead of
-  a stop, trigger or motion frame.
+  a stop, trigger or motion frame. **Done, with one frame in flight**: in
+  queue mode, pending buffers with the *same* id leave in buffer-index
+  order, not write order (RM0444, FDCAN "Tx queue"), which would reorder
+  a message's fragments. So `CanPort::next_frame` hands the controller one
+  frame at a time, lowest id first (node traffic before discovery). Cost:
+  an idle gap per frame (completion is polled, first after one frame
+  time); pipelining is an optimisation bean.
 - Rate-limit `READ_ID` handling (at most one identity reply in flight;
-  ignore further reads until it was sent).
+  ignore further reads until it was sent). **Done** (counted).
 - While unassigned, drop the outbox (`CanNode::frames` yields nothing).
+  **Done** (counted). A node id that is forgotten or replaced drops the
+  queued frames of the old one and cancels the one in flight.
 - Nonce from real entropy, several sources mixed (ADC noise of a floating
   or temperature channel, timer jitter against an independent clock,
   uninitialised RAM); the UID must not be the only input (clones share it).
-  The STM32G0B1 has no RNG peripheral.
-- Accept filters: `0x7E0` and the node's host id.
-- Bit rate from `KISEKI_CAN_BITRATE` (default 1 Mbit/s).
+  The STM32G0B1 has no RNG peripheral. **Done, uncharacterised**: 64
+  conversions each of the temperature sensor and VREFINT at 1.5-cycle
+  sampling, 64 TIM16 captures of the LSI RC oscillator counted from the
+  crystal-derived clock, the device tick after each conversion, and the
+  UID, through a SplitMix64-based mixer (`kiseki_fw_support::entropy`).
+  Uninitialised RAM is not used: reading it needs `unsafe` (forbidden)
+  and cortex-m-rt zeroes `.bss`. How many bits differ between boots is a
+  hardware test.
+- Accept filters: `0x7E0` and the node's host id. **Done** in hardware
+  (all else, including extended and remote frames, rejected); the stop
+  broadcast `0x000` is not accepted yet (blt-q5qq).
+- Bit rate from `KISEKI_CAN_BITRATE` (default 1 Mbit/s). **Done**: timing
+  derived at build time from the crystal (FDCAN kernel clock = HSE),
+  exact rates only, sample point nearest 87.5 % (8 MHz, 1 Mbit/s:
+  1 + 6 + 1 quanta, SJW 1).
+- Not sent within 50 ms (`can_port::TX_TIMEOUT_US`, nobody acknowledges):
+  cancel the frame and drop the rest of its message (the receiver's frame
+  counter sees the gap). **Done**: a lone node never spins and never
+  blocks the motion tick or the supervisor.
+- Receive overruns (RX FIFO full: the controller drops the newest frame)
+  are counted, never silent; a lost fragment is caught by the framing
+  (the partial message is dropped, the next START resyncs; codec test
+  `fifo_overrun_loss_detected_then_resync`). **Done** (logged, not yet
+  reported on the wire).
+- Bus-off: automatic recovery (128 x 11 recessive bits), logged. Link
+  loss of any kind (cable, host stopped, bus-off) has no event on CAN; it
+  is detected by the device's host-loss timer, and heaters end at their
+  deadline, both in `Device::poll` with no frame needed (fw-core test
+  `dead_can_link_heater_deadline_and_host_loss_still_act`). **Done.**
 
 ## Message size
 

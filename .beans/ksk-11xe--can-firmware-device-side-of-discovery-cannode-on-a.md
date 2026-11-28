@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-27T07:57:37Z
-updated_at: 2026-11-28T00:35:07Z
+updated_at: 2026-11-28T00:57:55Z
 ---
 
 When CAN firmware exists (blt-1x5e): feed every received frame to kiseki_fw_core::can_node::CanNode, send its reply frames, call Device::host_link_lost on forget, send only via CanNode::frames (silent without a node id), derive the discovery key from the 96-bit UID (kiseki_proto::identity::discovery_key). Accept filters must pass 0x7E0 and the node's host id. Hardware test: docs/hardware-test-queue.md #45.
@@ -28,3 +28,19 @@ duties"): answer within 1 ms; FDCAN transmit queue in priority mode
 unassigned; nonce mixed from several entropy sources (ADC noise, timer
 jitter, uninitialised RAM), never the UID alone (the G0B1 has no RNG);
 accept filters 0x7E0 and the node's host id; bit rate KISEKI_CAN_BITRATE.
+
+## Progress 2026-11-27 (branch canfw)
+
+Implemented as the round-3 update says, in kiseki_fw_core::can_port::CanPort
+(firmware fw/kiseki-fw-stm32/src/can_link.rs and the simulator's CAN device
+both use it): identity set at boot from Device::identity(); on_frame with
+Device::host_active(); identity frames on READ_ID, rate-limited (ignored while
+a reply is pending); silent and outbox dropped while unassigned; discovery
+never reaches Device::handle; forgotten node id -> host_link_lost; reply queued
+at once, behind at most one node frame (1 ms duty by construction, unmeasured).
+Queue mode TFQM = 1 with one frame in flight (same-id buffers would leave in
+buffer-index order). Key from the 96-bit UID; nonce from ADC noise (temperature,
+VREFINT), TIM16 captures of LSI vs the crystal clock, device tick and UID,
+mixed by kiseki_fw_support::entropy; no uninitialised RAM (needs unsafe).
+Accept filters 0x7E0 + node host id. Not run on hardware: tests 75-87
+(#76 first identify, #79 nonce quality, #78/#50 two boards).

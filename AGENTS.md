@@ -19,7 +19,9 @@ transport-abstract protocol (USB, CAN, later others). Status: hardware-free
 spike done (protocol, CAN framing, simulated device, bit-exact streaming;
 triggered stops with host relay, simulator only);
 first hardware bring-up (SKR Mini E3 V3.0 over USB): firmware speaks the
-protocol over USB CDC-ACM, not yet verified on hardware. First host machine
+protocol over USB CDC-ACM, not yet verified on hardware. CAN firmware for
+the EBB36 CAN V1.2 toolhead (FDCAN in classic mode, discovery, node
+traffic; `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and
 CoreXY kinematics, homing, a print-time queue with lookahead streaming
 moves continuously (extruder as a motion axis), slicer G-code

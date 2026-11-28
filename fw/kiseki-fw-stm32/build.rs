@@ -194,26 +194,27 @@ fn main() {
     }
 
     // Status LED.
-    let (led_pin, led_active_low, led_note) = match board.status_led() {
-        Some((r, o)) => (
+    // KISEKI_STATUS_PIN overrides the board's `led` too: on the EBB36 the
+    // LED is on SWDIO (PA13), so a build that keeps SWD and RTT usable moves
+    // the blink to a free pin.
+    let status_env = env("KISEKI_STATUS_PIN");
+    let (led_pin, led_active_low, led_note) = match (board.status_led(), status_env) {
+        (_, Some(p)) => {
+            // Same on-board check as the spare pins: never a heater,
+            // fan, output, stepper, bus, link or SWD pin.
+            let s = kiseki_fw_support::tables::status_pin(&device, &p)
+                .unwrap_or_else(|e| fail(format!("KISEKI_STATUS_PIN: board {}: {e}", board.id)));
+            (s.pin, false, "KISEKI_STATUS_PIN".to_string())
+        }
+        (Some((r, o)), None) => (
             o.pin.to_string(),
             o.active_low,
             format!("led \"{}\"", r.name),
         ),
-        None => match std::env::var("KISEKI_STATUS_PIN") {
-            Ok(p) => {
-                // Same on-board check as the spare pins: never a heater,
-                // fan, output, stepper, bus, link or SWD pin.
-                let s = kiseki_fw_support::tables::status_pin(&device, &p).unwrap_or_else(|e| {
-                    fail(format!("KISEKI_STATUS_PIN: board {}: {e}", board.id))
-                });
-                (s.pin, false, "KISEKI_STATUS_PIN".to_string())
-            }
-            Err(_) => fail(format!(
-                "board {} has no `led`; set KISEKI_STATUS_PIN=<pin> to choose a blink pin",
-                board.id
-            )),
-        },
+        (None, None) => fail(format!(
+            "board {} has no `led`; set KISEKI_STATUS_PIN=<pin> to choose a blink pin",
+            board.id
+        )),
     };
     println!("cargo:rerun-if-env-changed=KISEKI_STATUS_PIN");
 
@@ -430,7 +431,8 @@ fn main() {
         .collect();
     // A KISEKI_STATUS_PIN (board without `led`) is driven by the firmware:
     // its input slot, if any, is unavailable (index kept).
-    let status_only = board.status_led().is_none().then_some(led_pin.as_str());
+    let status_only = (board.status_led().is_none() || env("KISEKI_STATUS_PIN").is_some())
+        .then_some(led_pin.as_str());
     let res = kiseki_fw_support::tables::resources(&device, &spare, status_only)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     // The parallel step slots are built and costed for STEP pins on one GPIO
