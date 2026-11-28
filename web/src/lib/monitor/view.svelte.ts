@@ -1,0 +1,132 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Display state shared by every chart on the monitor page: the time
+// window, pause, zoom, hidden devices, and the redraw tick.
+import { Feed, fetchHistory } from './feed';
+import { Store } from './store';
+
+export const WINDOWS: { label: string; s: number }[] = [
+  { label: '30 s', s: 30 },
+  { label: '2 min', s: 120 },
+  { label: '10 min', s: 600 },
+  { label: 'All', s: Infinity },
+];
+
+export class MonitorView {
+  store = new Store();
+  feed: Feed;
+  /** Moves on every redraw of the live data (at most 20 per second). */
+  tick = $state(0);
+  /** Moves on a stream reset or a colour change: charts are rebuilt. */
+  epoch = $state(0);
+  link = $state<'connecting' | 'open' | 'reconnecting'>('connecting');
+  windowS = $state(120);
+  paused = $state(false);
+  zoom = $state<[number, number] | null>(null);
+  hidden = $state<number[]>([]);
+  loading = $state(false);
+  note = $state<string | null>(null);
+  /** Shown range, fixed while paused or zoomed. */
+  range = $state<[number, number]>([0, 1]);
+  private seen = -1;
+  private epochSeen = 0;
+  private raf = 0;
+  private lastDraw = 0;
+
+  constructor() {
+    this.feed = new Feed(this.store, () => (this.link = this.feed.link));
+  }
+
+  start(): void {
+    this.feed.start();
+    const loop = (now: number) => {
+      this.raf = requestAnimationFrame(loop);
+      if (now - this.lastDraw < 45) return;
+      if (this.store.epoch !== this.epochSeen) {
+        this.epochSeen = this.store.epoch;
+        this.zoom = null;
+        this.epoch++;
+      }
+      if (this.store.version === this.seen) return;
+      this.seen = this.store.version;
+      this.lastDraw = now;
+      if (!this.paused && !this.zoom) this.range = this.liveRange();
+      this.tick++;
+    };
+    this.raf = requestAnimationFrame(loop);
+  }
+
+  stop(): void {
+    cancelAnimationFrame(this.raf);
+    this.feed.stop();
+  }
+
+  liveRange(): [number, number] {
+    const sp = this.store.span();
+    if (!sp) return [0, 1];
+    const end = sp[1];
+    const w = this.windowS;
+    const start = Number.isFinite(w) ? end - w : sp[0];
+    return [start, Math.max(end, start + 1)];
+  }
+
+  setWindow(s: number): void {
+    this.windowS = s;
+    this.zoom = null;
+    this.range = this.liveRange();
+    this.tick++;
+  }
+
+  togglePause(): void {
+    this.paused = !this.paused;
+    if (!this.paused) {
+      this.zoom = null;
+      this.range = this.liveRange();
+      this.tick++;
+    }
+  }
+
+  toggleDevice(i: number): void {
+    this.hidden = this.hidden.includes(i) ? this.hidden.filter((x) => x !== i) : [...this.hidden, i];
+    this.epoch++;
+  }
+
+  /** Zoom into [a, b]; older data than held comes from `/history`. */
+  async zoomTo(a: number, b: number): Promise<void> {
+    if (!(b > a)) return;
+    this.zoom = [a, b];
+    this.range = [a, b];
+    this.tick++;
+    const sp = this.store.span();
+    if (sp && a < sp[0]) {
+      this.loading = true;
+      try {
+        const h = await fetchHistory(a, sp[0], 3000);
+        const n = this.store.prepend(h.snaps);
+        for (const e of h.events) this.store.apply(e);
+        this.note = n ? null : 'The monitor holds nothing older.';
+      } catch (e) {
+        this.note = `History request failed: ${(e as Error).message}`;
+      } finally {
+        this.loading = false;
+        this.tick++;
+      }
+    }
+  }
+
+  /** Zoom out to twice the shown range, around its middle. */
+  zoomOut(): void {
+    const [a, b] = this.range;
+    const w = b - a;
+    void this.zoomTo(a - w / 2, b + w / 2);
+  }
+
+  resetZoom(): void {
+    this.zoom = null;
+    this.note = null;
+    this.range = this.liveRange();
+    this.tick++;
+  }
+}

@@ -6,16 +6,23 @@
 <title>Kiseki monitor</title>
 <style>
   :root { color-scheme: light dark; }
-  body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }
-  code { font-size: 0.95em; }
+  body { font-family: system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }
+  pre { padding: 0.75rem 1rem; border-radius: 6px; background: color-mix(in srgb, currentColor 8%, transparent); overflow-x: auto; }
   #n { font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
 <h1>Kiseki monitor</h1>
-<p>The web UI is not built yet. This page only shows that the feed works.</p>
-<p>WebSocket <code>/ws</code>: <span id="s">connecting</span>; records received: <span id="n">0</span>.</p>
-<p>For now use the terminal UI: <code>kiseki-monitor</code>.</p>
+<p>The web app is not built, so <code>kiseki-monitor</code> serves this page instead.
+Build it once (Node 22 and npm), then restart the monitor:</p>
+<pre>cd web
+npm ci
+npm run build</pre>
+<p>The monitor finds <code>web/dist</code> next to its binary or in the source tree it was
+built from; <code>--static DIR</code> names another directory. See <code>web/README.md</code>.</p>
+<p>Meanwhile the feed works: WebSocket <code>/ws</code> <span id="s">connecting</span>,
+records received: <span id="n">0</span>. The terminal UI (<code>kiseki-monitor</code>
+without <code>--plain</code>) shows the same data.</p>
 <script>
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
   let n = 0;

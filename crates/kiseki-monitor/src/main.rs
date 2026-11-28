@@ -117,6 +117,7 @@ fn run(o: Opts) -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("{}: {e}", p.display()))?,
         None => source::spawn_live(o.target.clone(), tx, rec.clone(), stop.clone())?,
     };
+    let mode = if o.replay.is_some() { "replay" } else { "live" };
     let shared = Arc::new(Mutex::new(kiseki_monitor::history::History::default()));
     let hub = web::Hub::default();
     if let Some(addr) = &o.web {
@@ -128,14 +129,21 @@ fn run(o: Opts) -> Result<(), Box<dyn std::error::Error>> {
                 "warning: --web {addr} is reachable from the network: no authentication; it serves the stream and the files of --static"
             );
         }
-        let a = web::serve(addr, o.static_dir.clone(), shared.clone(), hub.clone())?;
+        let dir = o.static_dir.clone().or_else(web::default_static_dir);
+        match &dir {
+            Some(d) => eprintln!("web: serving {}", d.display()),
+            None => eprintln!(
+                "web: the web app is not built (see web/README.md); serving a page that says how"
+            ),
+        }
+        let a = web::serve(addr, dir, shared.clone(), hub.clone())?;
         eprintln!("web: http://{a}/ (WebSocket feed at ws://{a}/ws)");
     }
     let tty = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
     let r = if o.plain || !tty {
-        plain(&rx, &shared, &hub, o.web.is_some(), &stop)
+        plain(mode, &rx, &shared, &hub, o.web.is_some(), &stop)
     } else {
-        ui(&rx, &shared, &hub, &stop)
+        ui(mode, &rx, &shared, &hub, &stop)
     };
     stop.store(true, Ordering::Relaxed);
     drop(rx);
@@ -147,7 +155,13 @@ fn run(o: Opts) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Apply one message to the shared history (and the web clients).
-fn apply(m: Msg, app: &mut App, shared: &Mutex<kiseki_monitor::history::History>, hub: &web::Hub) {
+fn apply(
+    m: Msg,
+    app: &mut App,
+    shared: &Mutex<kiseki_monitor::history::History>,
+    hub: &web::Hub,
+    mode: &str,
+) {
     match m {
         Msg::Record(r, line) => {
             use kiseki_monitor::history::Pushed;
@@ -180,15 +194,20 @@ fn apply(m: Msg, app: &mut App, shared: &Mutex<kiseki_monitor::history::History>
                 }
             }
         }
-        Msg::Status(s) => app.status = s,
+        Msg::Status(s) => {
+            hub.set_status(mode, &s, false);
+            app.status = s;
+        }
         Msg::End => {
             app.ended = true;
+            hub.set_status(mode, &app.status, true);
             app.status += " (replay ended)";
         }
     }
 }
 
 fn plain(
+    mode: &str,
     rx: &Receiver<Msg>,
     shared: &Mutex<kiseki_monitor::history::History>,
     hub: &web::Hub,
@@ -201,12 +220,15 @@ fn plain(
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(m) => {
                 let status = matches!(m, Msg::Status(_));
-                apply(m, &mut app, shared, hub);
+                apply(m, &mut app, shared, hub, mode);
                 if status {
                     eprintln!("{}", app.status);
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            // The source is gone (a replay ended): keep serving the web
+            // clients what was received until stopped.
+            Err(_) if serving => std::thread::sleep(Duration::from_millis(200)),
             Err(_) => break,
         }
         if app.ended && !serving {
@@ -244,6 +266,7 @@ fn plain(
 }
 
 fn ui(
+    mode: &str,
     rx: &Receiver<Msg>,
     shared: &Mutex<kiseki_monitor::history::History>,
     hub: &web::Hub,
@@ -256,7 +279,7 @@ fn ui(
         while !stop.load(Ordering::SeqCst) {
             // Take everything that arrived, then draw once.
             while let Ok(m) = rx.try_recv() {
-                apply(m, &mut app, shared, hub);
+                apply(m, &mut app, shared, hub, mode);
             }
             term.draw(|f| tui::draw(f, &app))?;
             if event::poll(Duration::from_millis(100))?

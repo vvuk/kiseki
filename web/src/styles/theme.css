@@ -1,0 +1,130 @@
+/*
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+*/
+
+/* Kiseki web theme: tokens for both schemes, following the system setting
+   (data-theme="light"|"dark" on <html> forces one). Colour has a fixed
+   meaning: --dev-N is device N everywhere, --warn and --fault are states,
+   --ser-N tells apart series inside one panel (motors, heaters). */
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-2: #eef0f3;
+  --border: #dde1e7;
+  --text: #151922;
+  --text-2: #4a5263;
+  --text-3: #737c8d;
+  --grid: #e7eaee;
+  --accent: #2563eb;
+  --ok: #15803d;
+  --warn: #b45f00;
+  --fault: #cf2b2b;
+  --dev-0: #2563eb;
+  --dev-1: #0d9488;
+  --dev-2: #7c3aed;
+  --dev-3: #c026d3;
+  --dev-4: #4d7c0f;
+  --dev-5: #0369a1;
+  --ser-0: #2563eb;
+  --ser-1: #db2777;
+  --ser-2: #0d9488;
+  --ser-3: #7c3aed;
+  --ser-4: #65a30d;
+  --ser-5: #0891b2;
+  --ser-6: #9333ea;
+  --ser-7: #475569;
+  --ramp-0: #3b4cc0;
+  --ramp-1: #2a9d8f;
+  --ramp-2: #8ab833;
+  --ramp-3: #e9a12c;
+  --ramp-4: #d9452b;
+  --shadow: 0 1px 2px rgb(16 24 40 / 6%);
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --r: 8px;
+  --f-xs: 11px;
+  --f-sm: 12px;
+  --f-md: 14px;
+  --f-lg: 16px;
+  --f-xl: 20px;
+  --font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'Roboto Mono', Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --bg: #0e1116;
+  --surface: #151a21;
+  --surface-2: #1c222b;
+  --border: #29303b;
+  --text: #e5e8ee;
+  --text-2: #a4acba;
+  --text-3: #707a8a;
+  --grid: #222832;
+  --accent: #6aa5ff;
+  --ok: #4cc38a;
+  --warn: #f0a73a;
+  --fault: #f46b6b;
+  --dev-0: #6aa5ff;
+  --dev-1: #34c6b4;
+  --dev-2: #b293f7;
+  --dev-3: #e47fd6;
+  --dev-4: #9fcc58;
+  --dev-5: #57b8e8;
+  --ser-0: #6aa5ff;
+  --ser-1: #f17fb2;
+  --ser-2: #34c6b4;
+  --ser-3: #b293f7;
+  --ser-4: #9fcc58;
+  --ser-5: #57b8e8;
+  --ser-6: #d39bff;
+  --ser-7: #a4acba;
+  --ramp-0: #5470e0;
+  --ramp-1: #34b3a3;
+  --ramp-2: #a2cf4a;
+  --ramp-3: #f2b544;
+  --ramp-4: #f2634a;
+  --shadow: none;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--f-md);
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+button {
+  font: inherit;
+  color: inherit;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

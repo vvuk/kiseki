@@ -1,0 +1,173 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Typed model of the telemetry stream (docs/monitor.md, "Stream format").
+// Mirrors crates/kiseki-telemetry/src/lib.rs; schema-check.ts makes the
+// type checker compare it with fixture.json, which a Rust test writes from
+// the Rust types. `null` stands for a Rust `None` (or a non-finite number).
+
+/** The stream format this page understands (`kiseki_telemetry::FORMAT`). */
+export const FORMAT = 1;
+
+type N = number | null;
+
+export interface MotorInfo {
+  name: string;
+  index: number;
+  usteps_per_mm: number;
+}
+
+export interface DeviceInfo {
+  name: string;
+  board: string;
+  link: string;
+  queue_depth: number;
+  motion_hz: number;
+  seg_rate_queue_per_s: N;
+  seg_rate_link_per_s: N;
+  motors: MotorInfo[];
+}
+
+export interface Hello {
+  type: 'hello';
+  format: number;
+  source: string;
+  printer: string;
+  virtual_time: boolean;
+  interval_s: number;
+  min_queue_time_s: number;
+  max_planned_ahead_s: number;
+  horizon_s: number;
+  devices: DeviceInfo[];
+  heaters: string[];
+  fans: string[];
+}
+
+export interface JobSnap {
+  name: string;
+  state: string;
+  line: number;
+  total_lines: N;
+  layer: N;
+  progress: N;
+  z_mm: N;
+  elapsed_s: number;
+  paused_s: number;
+  remaining_s: N;
+  waiting: string | null;
+}
+
+export interface MotionSnap {
+  idle: boolean;
+  ahead_s: number;
+  pending: number;
+  window: number;
+  toolhead_mm: N[];
+  extruder_mm: N;
+  speed_mm_s: N;
+  moves: number;
+  runs: number;
+  planned_s: number;
+  segments: number;
+  segments_per_s: N;
+  merged_share: N;
+  last_fault: string | null;
+}
+
+export interface LinkSnap {
+  tx_msgs: number;
+  tx_bytes: number;
+  rx_msgs: number;
+  rx_bytes: number;
+  tx_bytes_per_s: N;
+  rx_bytes_per_s: N;
+  tx_msgs_per_s: N;
+  rx_msgs_per_s: N;
+  prio_written: number;
+  prio_failed: number;
+  alive_dropped: number;
+  stop_dropped: number;
+  prio_max_wait_s: number;
+  inbox_dropped: number;
+  failed: string | null;
+}
+
+export interface ClockSnap {
+  ppm: number;
+  uncertainty_us: N;
+  samples: number;
+  rtt_us: N;
+  min_rtt_us: N;
+}
+
+export interface MotorSnap {
+  outstanding: N;
+  credit: N;
+  waiting: N;
+  usteps: number;
+  steps_per_s: N;
+}
+
+export interface DeviceSnap {
+  queued_s: N;
+  min_queued_s: N;
+  queued_min_interval_s: N;
+  below_guarantee_s: number;
+  segments: number;
+  segments_per_s: N;
+  link: LinkSnap;
+  clock: ClockSnap;
+  motors: MotorSnap[];
+}
+
+export interface HeaterSnap {
+  temp_c: N;
+  target_c: number;
+  duty: number;
+}
+
+export interface FanSnap {
+  duty: number;
+  forced: boolean;
+}
+
+export interface Snapshot {
+  type: 'snap';
+  seq: number;
+  t_s: number;
+  print_time_s: N;
+  state: string;
+  job: JobSnap | null;
+  motion: MotionSnap;
+  devices: DeviceSnap[];
+  relay: { stops: number; alive_forwarded: number };
+  heaters: HeaterSnap[];
+  fans: FanSnap[];
+  tap: { hold_us: number; hold_max_us: number; clients: number };
+}
+
+export interface Event {
+  type: 'event';
+  t_s: number;
+  level: string;
+  source: string;
+  message: string;
+}
+
+export interface BacklogEnd {
+  type: 'backlog_end';
+}
+
+/** Written by `kiseki-monitor` itself: how it gets its data. */
+export interface MonitorStatus {
+  type: 'monitor';
+  /** `live` (reading a tap) or `replay` (playing a recording). */
+  mode: 'live' | 'replay';
+  /** The monitor's own connection state, e.g. `connected to ...`. */
+  status: string;
+  /** A replay has played to its end. */
+  ended: boolean;
+}
+
+export type Record = Hello | Snapshot | Event | BacklogEnd | MonitorStatus;

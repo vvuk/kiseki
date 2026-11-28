@@ -6,7 +6,7 @@ links, clocks, heaters, events. Bean ksk-5pdk.
 User decisions (2026-11-28): the monitor is a **separate tool** that talks
 to the host; the host renders nothing and spends as close to nothing as
 possible on it; there is a terminal UI (useful over ssh) and a web UI with
-real charts (part 2, not built yet).
+real charts (part 2: `web/`, see "Web UI" below).
 
 The tap is a **diagnostic stream, not the host's public API**
 (`docs/extensions-and-api.md`): fields may change with any release.
@@ -31,7 +31,8 @@ kiseki-monitor
 # Record, replay (gzip when the name ends in .gz):
 kiseki-monitor --record run.jsonl.gz
 kiseki-monitor --replay run.jsonl.gz --speed 4
-# Web feed for the web UI (part 2), plus a summary line per second:
+# Web UI (build it once: cd web && npm ci && npm run build), plus a
+# summary line per second; open http://127.0.0.1:8765/
 kiseki-monitor --web 127.0.0.1:8765 --plain
 # Monitor on another machine: TCP on the host (bind to a LAN address on
 # purpose only; the stream is unauthenticated):
@@ -93,13 +94,18 @@ chart, heat strip, speed sparkline, thermal line, events) fits 80x24.
 ### Web (`--web [ADDR]`, default `127.0.0.1:8765`)
 
 One port, three kinds of request. Every path other than the first two is a
-file from `--static DIR` (`index.html` for a directory), else a built-in
-placeholder page that says the web UI is not built yet.
+file of the built web app: `--static DIR`, else the first `web/dist` with
+an `index.html` next to the binary or up to three directories above it,
+else the source tree's `web/dist`; without any, a built-in page that says
+how to build it.
 
 **`GET /ws[?full_s=60&every_s=1&cap=3600]`** is a WebSocket, one JSON text
 message per record (the tap's lines unchanged, plus one record only the
 monitor writes). A new client gets, in this order:
 
+0. `{"type":"monitor","mode":"live"|"replay","status":"...","ended":bool}`,
+   the monitor's own state (its connection to the tap; written only by the
+   monitor, sent again whenever it changes);
 1. the `hello` (absent only before the monitor has seen one);
 2. a bounded backlog of snapshots, oldest first: every snapshot of the
    last `full_s` seconds (default 60) at full rate, one per `every_s`
@@ -130,6 +136,56 @@ Memory: the history holds each snapshot once, shared with the TUI, as the
 parsed struct and the received line (about 5 KB each, 13200 snapshots at
 the defaults: about 65 MB after 2 hours); the history lock is held only to
 copy pointers, so a new client cannot stall the monitor.
+
+### Web UI (`web/`)
+
+A Svelte 5 + TypeScript app (`web/README.md`: build, dev server, checks).
+Hash-routed app shell (`#/monitor`; control and configuration sections
+later). Colour has a fixed meaning: one colour per device on every chart,
+amber for a warning (guarantee line, a drop), red for a fault; series
+within one panel (motors, heaters) use a separate palette. Dark and light
+follow the system; the "Theme" button forces one (remembered per browser).
+
+* **Header**: printer, machine state, connection (`live`, `loading` the
+  backlog, `reconnecting` with backoff 0.5 s to 8 s, `host away` when the
+  monitor has lost the tap, `replay`/`replay ended`), job file and state
+  (heater it waits for), progress bar, layer, Z, elapsed, remaining, line.
+* **Toolbar**: window 30 s / 2 min / 10 min / all (keys 1-4), pause the
+  display (space; data keeps arriving), zoom out (`-`), reset zoom (Esc),
+  device show/hide, dropped snapshot count. Dragging across any chart
+  zooms every chart to that range; a range older than the page holds is
+  fetched from `/history`.
+* **Queue health**: least queued motion per interval per device
+  (`queued_min_interval_s`), dashed the least since start, the guarantee
+  as a threshold line; now / least / time below guarantee per device.
+* **Segment queues**: per motor, `outstanding / queue_depth` as a heat
+  strip over the window (least fill per 3 px column, device colour from
+  light to full; blank while no run streams) and the current fill. Few
+  segments queued is normal (merged segments are long): starvation shows
+  in Queue health, in time, not here.
+* **Toolhead**: the last 30 s of the XY path coloured by speed, fitted to
+  the path (the hello carries no bed size yet: bean ksk-tcro).
+* **Motors**: step rate per motor (1 s mean, signed).
+* **Motion**: toolhead speed; segments/s per device (1 s rate from the
+  `segments` counters) against each link's limit; planned ahead against
+  the lookahead window; merged share; window, pending, moves.
+* **Links and clocks**: tx/rx bytes/s (1 s rates from the counters),
+  clock round trip and uncertainty per device; a table with messages/s,
+  drift, RTT (window minimum), drop counters, link state; relay counts.
+* **Thermal**: temperature with dashed target per heater, duty; fans
+  (`on (forced)` when the heater link forces one).
+* **Events**: newest first; selecting one zooms to +-15 s around it. Every
+  chart marks events on its time axis (grey info, amber warn, red fault).
+* **Host cost**: the tap's lock hold per snapshot and its maximum against
+  the 500 us budget of hardware test 141.
+
+Hovering a chart shows a crosshair on every chart at the same time and
+the values in each legend. Charts are created once per stream (or device
+set or theme) and fed decimated data (min and max per 2 px column) at
+most 20 times a second; the page keeps 30 min at full rate and thins the
+older half beyond that. Rates are computed client-side over 1 s from the
+cumulative counters. A hello with an unknown `format` shows a message and
+nothing else.
 
 ### Record and replay
 

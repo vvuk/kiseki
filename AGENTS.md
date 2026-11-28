@@ -51,7 +51,8 @@ Live print statistics: a host telemetry tap (`print FILE --telemetry`,
 20 Hz JSON snapshots on a local socket, nothing sampled without a client)
 and the separate `kiseki-monitor` (terminal UI, record/replay, WebSocket
 feed; `docs/monitor.md`) run on the simulator (`--pace N` holds a
-simulation to N x real time); the web UI is not built yet.
+simulation to N x real time); the web UI (`web/`, Svelte + TypeScript,
+uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
 
 ## Repo map
 
@@ -74,6 +75,7 @@ simulation to N x real time); the web UI is not built yet.
 | `crates/kiseki-telemetry` | telemetry tap stream format (newline-delimited JSON `hello`/`snap`/`event`), shared by the host tap (`kiseki-machine/src/telemetry.rs`) and the monitor; not the public API |
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
+| `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`), typed telemetry model checked against the Rust types; later the control and config front ends; `web/README.md` |
 | `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces; `fw/README.md` |
 | `boards/` | board definition files `<id>.board.kdl` |
 | `docs/` | agent-facing source of truth for design and decisions |
@@ -99,7 +101,7 @@ simulation to N x real time); the web UI is not built yet.
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
 | `docs/katapult-interface.md` | Katapult bootloader interface facts (entry request, app offset, USB ids, flashtool) and their sources |
-| `docs/monitor.md` | telemetry tap and `kiseki-monitor`: stream format with every field and unit, cost and non-blocking guarantees, how to run, what is not covered |
+| `docs/monitor.md` | telemetry tap and `kiseki-monitor`: stream format with every field and unit, cost and non-blocking guarantees, how to run, the web UI panels, what is not covered |
 | `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |
 | `fw/README.md` | building and flashing firmware |
 
@@ -209,6 +211,13 @@ cargo build --release --target thumbv6m-none-eabi \
   && cargo clippy --release \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
+```
+
+Web front end (`web/`, needs Node 22; only when `web/` or the telemetry
+format changed):
+
+```sh
+(cd web && npm ci && npm run check && npm run lint && npm test && npm run build)
 ```
 
 Details and optional SocketCAN tests: `docs/development.md`.

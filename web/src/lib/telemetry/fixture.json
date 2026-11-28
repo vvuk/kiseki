@@ -1,0 +1,153 @@
+{
+  "backlog_end": {
+    "type": "backlog_end"
+  },
+  "event": {
+    "level": "warn",
+    "message": "below the guarantee",
+    "source": "device 0",
+    "t_s": 1.0,
+    "type": "event"
+  },
+  "format": 1,
+  "hello": {
+    "devices": [
+      {
+        "board": "btt-octopus-v1.1-h723",
+        "link": "usb",
+        "motion_hz": 25000.0,
+        "motors": [
+          {
+            "index": 0,
+            "name": "stepper_x",
+            "usteps_per_mm": 80.0
+          }
+        ],
+        "name": "main",
+        "queue_depth": 64,
+        "seg_rate_link_per_s": 4000.0,
+        "seg_rate_queue_per_s": 256.0
+      }
+    ],
+    "fans": [
+      "part"
+    ],
+    "format": 1,
+    "heaters": [
+      "extruder"
+    ],
+    "horizon_s": 0.5,
+    "interval_s": 0.05,
+    "max_planned_ahead_s": 2.0,
+    "min_queue_time_s": 0.25,
+    "printer": "fixture",
+    "source": "kiseki-cli 0.1.0",
+    "type": "hello",
+    "virtual_time": true
+  },
+  "snap": {
+    "devices": [
+      {
+        "below_guarantee_s": 0.0,
+        "clock": {
+          "min_rtt_us": 200.0,
+          "ppm": 12.5,
+          "rtt_us": 250.0,
+          "samples": 40,
+          "uncertainty_us": 3.0
+        },
+        "link": {
+          "alive_dropped": 0,
+          "failed": "link down",
+          "inbox_dropped": 0,
+          "prio_failed": 0,
+          "prio_max_wait_s": 0.001,
+          "prio_written": 4,
+          "rx_bytes": 3000,
+          "rx_bytes_per_s": 4000.0,
+          "rx_msgs": 90,
+          "rx_msgs_per_s": 150.0,
+          "stop_dropped": 0,
+          "tx_bytes": 9000,
+          "tx_bytes_per_s": 20000.0,
+          "tx_msgs": 100,
+          "tx_msgs_per_s": 200.0
+        },
+        "min_queued_s": 0.3,
+        "motors": [
+          {
+            "credit": 34,
+            "outstanding": 30,
+            "steps_per_s": -9600.0,
+            "usteps": -1600,
+            "waiting": 2
+          }
+        ],
+        "queued_min_interval_s": 0.35,
+        "queued_s": 0.4,
+        "segments": 6000,
+        "segments_per_s": 400.0
+      }
+    ],
+    "fans": [
+      {
+        "duty": 0.5,
+        "forced": false
+      }
+    ],
+    "heaters": [
+      {
+        "duty": 0.4,
+        "target_c": 220.0,
+        "temp_c": 215.0
+      }
+    ],
+    "job": {
+      "elapsed_s": 30.0,
+      "layer": 2,
+      "line": 120,
+      "name": "test.gcode",
+      "paused_s": 0.0,
+      "progress": 0.1,
+      "remaining_s": 270.0,
+      "state": "printing",
+      "total_lines": 9000,
+      "waiting": "extruder",
+      "z_mm": 0.4
+    },
+    "motion": {
+      "ahead_s": 1.5,
+      "extruder_mm": 5.5,
+      "idle": false,
+      "last_fault": "none",
+      "merged_share": 0.3,
+      "moves": 900,
+      "pending": 3,
+      "planned_s": 60.0,
+      "runs": 2,
+      "segments": 12000,
+      "segments_per_s": 800.0,
+      "speed_mm_s": 120.0,
+      "toolhead_mm": [
+        10.0,
+        20.0,
+        0.4
+      ],
+      "window": 40
+    },
+    "print_time_s": 3.5,
+    "relay": {
+      "alive_forwarded": 20,
+      "stops": 1
+    },
+    "seq": 7,
+    "state": "ready (motors enabled)",
+    "t_s": 1.25,
+    "tap": {
+      "clients": 1,
+      "hold_max_us": 40.0,
+      "hold_us": 8.0
+    },
+    "type": "snap"
+  }
+}

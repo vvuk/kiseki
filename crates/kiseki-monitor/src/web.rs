@@ -11,11 +11,14 @@
 //!   seconds of snapshots at full rate, then one per `every_s` seconds
 //!   before that, at most `cap` snapshots, oldest first), then
 //!   every event kept (500 at most); `{"type":"backlog_end"}`; then every live record.
+//!   The monitor's own state (`{"type":"monitor",...}`, [`Hub::set_status`])
+//!   comes first and again whenever it changes.
 //! * `GET /history?from=T&to=T[&step=S]` returns the snapshots and events
 //!   with `from <= t_s <= to` (the tap's `t_s`) as NDJSON, one snapshot
 //!   per `step` seconds (default: chosen so that at most 3600 come back).
 //! * Anything else is a file from the static directory (`index.html` for
-//!   `/`), or the built-in placeholder page.
+//!   `/`), or, without one, a built-in page that says how to build the web
+//!   app.
 //!
 //! The history lock is held only to copy `Arc` pointers. A client that does
 //! not keep up loses live records (a bounded queue per client, dropped
@@ -49,13 +52,14 @@ pub const CLIENT_QUEUE: usize = 256;
 /// A blocked client write longer than this disconnects the client.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The placeholder page served without a static directory.
+/// The page served without a static directory (how to build the web app).
 pub const PLACEHOLDER: &str = include_str!("../web/index.html");
 
 /// The live side: fans records out to the WebSocket clients.
 #[derive(Clone, Default)]
 pub struct Hub {
     clients: Arc<Mutex<Vec<SyncSender<Arc<str>>>>>,
+    status: Arc<Mutex<Option<Arc<str>>>>,
 }
 
 impl Hub {
@@ -69,6 +73,24 @@ impl Hub {
                 )
             });
         }
+    }
+
+    /// The monitor's own state, for the web UI's connection indicator: a
+    /// `{"type":"monitor","mode":"live"|"replay","status":..,"ended":..}`
+    /// record, sent to every client now and first to every new one.
+    pub fn set_status(&self, mode: &str, status: &str, ended: bool) {
+        let line: Arc<str> = serde_json::json!({
+            "type": "monitor",
+            "mode": mode,
+            "status": status,
+            "ended": ended,
+        })
+        .to_string()
+        .into();
+        if let Ok(mut s) = self.status.lock() {
+            *s = Some(line.clone());
+        }
+        self.broadcast(&line);
     }
 
     /// Connected WebSocket clients.
@@ -187,10 +209,11 @@ fn websocket(
         .map(|h| h.backlog(full_s.max(0.0), every_s.max(0.0), cap))
         .unwrap_or_default();
     let end: Arc<str> = Record::BacklogEnd.to_line().into();
+    let status = hub.status.lock().ok().and_then(|s| s.clone());
     let mut n = 0usize;
-    for l in b
-        .hello
+    for l in status
         .iter()
+        .chain(&b.hello)
         .chain(&b.snaps)
         .chain(&b.events)
         .chain([&end])
@@ -314,8 +337,29 @@ fn content_type(p: &Path) -> &'static str {
         "png" => "image/png",
         "wasm" => "application/wasm",
         "woff2" => "font/woff2",
+        "ico" => "image/x-icon",
+        "txt" => "text/plain; charset=utf-8",
+        "map" => "application/json",
         _ => "application/octet-stream",
     }
+}
+
+/// Where the built web app is looked for without `--static`: `web/dist`
+/// next to the binary or up to three directories above it (a repo's
+/// `target/{debug,release}/`), then the source tree this binary was built
+/// from. The first holding an `index.html` wins.
+pub fn default_static_dir() -> Option<PathBuf> {
+    let mut c: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        let mut d = exe.parent().map(Path::to_path_buf);
+        for _ in 0..4 {
+            let Some(p) = d else { break };
+            c.push(p.join("web/dist"));
+            d = p.parent().map(Path::to_path_buf);
+        }
+    }
+    c.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist"));
+    c.into_iter().find(|p| p.join("index.html").is_file())
 }
 
 /// `path` under `dir`, refusing anything that climbs out.

@@ -116,3 +116,44 @@ fn backlog_marker_then_live_and_history_range() {
     assert!(n <= web::RANGE_AUTO_MAX + 2, "{n}");
     assert!(get(addr, "/history?from=abc").starts_with("HTTP/1.1 400"));
 }
+
+#[test]
+fn monitor_status_comes_first_and_on_change() {
+    let hist = filled();
+    let hub = Hub::default();
+    hub.set_status("replay", "replaying x", false);
+    let addr = web::serve("127.0.0.1:0", None, hist, hub.clone()).unwrap();
+    let s = std::net::TcpStream::connect(addr).unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{addr}/ws?cap=10"), s).unwrap();
+    let mut texts = Vec::new();
+    loop {
+        let Message::Text(t) = ws.read().unwrap() else {
+            continue;
+        };
+        let end = t.contains("\"backlog_end\"");
+        texts.push(t.to_string());
+        if end {
+            break;
+        }
+    }
+    let v: serde_json::Value = serde_json::from_str(&texts[0]).unwrap();
+    assert_eq!(v["type"], "monitor");
+    assert_eq!(v["mode"], "replay");
+    assert_eq!(v["ended"], false);
+    assert!(texts[1].contains("\"hello\""));
+    hub.set_status("replay", "replaying x", true);
+    let t = loop {
+        if let Message::Text(t) = ws.read().unwrap() {
+            break t;
+        }
+    };
+    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["ended"], true);
+}
+
+#[test]
+fn without_a_build_the_page_says_how_to_build() {
+    let addr = web::serve("127.0.0.1:0", None, filled(), Hub::default()).unwrap();
+    let body = get(addr, "/");
+    assert!(body.contains("npm run build"), "{body}");
+}

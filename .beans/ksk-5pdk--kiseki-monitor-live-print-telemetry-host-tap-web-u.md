@@ -27,7 +27,15 @@ User request 2026-11-28. Separate tool, not in the host process.
 
 ## Part 2 (web front end) needs
 
-- [ ] A web UI in `crates/kiseki-monitor/web/` (or a build output served with `--static`): connect to `ws://HOST/ws`, records are `hello`/`snap`/`event` JSON (docs/monitor.md "Stream format"); key snapshots by `seq` (history replay may repeat one); a new `hello` means a new stream (clear).
-- [ ] Charts at least for: queued motion per device vs `min_queue_time_s`; per-motor `outstanding`/`queue_depth` heat map; speed and `ahead_s`; segments/s vs `seg_rate_link_per_s` (use a 1 s mean: segments come in bursts); clock ppm/uncertainty/rtt; heater temp/target/duty; events list.
-- [ ] Develop against `kiseki-monitor --replay crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz --speed 1 --web --plain` (the replay feeds `/ws` exactly like live data) or a live `--sim print ... --telemetry --pace 1`.
-- [ ] Decide how the UI is built and shipped (framework allowed by the user; embed in the binary or serve a directory).
+- [x] A web UI in `crates/kiseki-monitor/web/` (or a build output served with `--static`): connect to `ws://HOST/ws`, records are `hello`/`snap`/`event` JSON (docs/monitor.md "Stream format"); key snapshots by `seq` (history replay may repeat one); a new `hello` means a new stream (clear).
+- [x] Charts at least for: queued motion per device vs `min_queue_time_s`; per-motor `outstanding`/`queue_depth` heat map; speed and `ahead_s`; segments/s vs `seg_rate_link_per_s` (use a 1 s mean: segments come in bursts); clock ppm/uncertainty/rtt; heater temp/target/duty; events list.
+- [x] Develop against `kiseki-monitor --replay crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz --speed 1 --web --plain` (the replay feeds `/ws` exactly like live data) or a live `--sim print ... --telemetry --pace 1`.
+- [x] Decide how the UI is built and shipped (framework allowed by the user; embed in the binary or serve a directory).
+
+## Part 2 status (bookmark monweb)
+
+- [x] `web/`: Svelte 5 + TypeScript + Vite + uPlot app shell, monitor page (header, queue health, segment-queue heat strips, toolhead XY, motors, motion, links and clocks, thermal, events, host cost), shared window/pause/zoom with `/history`, synced crosshair, device show/hide, dark/light.
+- [x] Typed stream model checked against the Rust types (fixture test `kiseki-monitor --test schema` + type-level check).
+- [x] `kiseki-monitor --web` finds `web/dist`; build-instructions page without it; `monitor` status record; replay keeps serving after its end.
+- [x] Data-layer tests (vitest) against the sample stream; screenshots at three sizes in both themes.
+- [ ] Review of part 2; host-side wishes in ksk-tcro.
