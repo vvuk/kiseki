@@ -1,11 +1,11 @@
 ---
 # ksk-7dhw
 title: Queued-time guarantee missed on the Trident example at 32 microsteps
-status: in-progress
+status: completed
 type: bug
 priority: normal
 created_at: 2026-11-28T07:00:46Z
-updated_at: 2026-11-28T07:38:09Z
+updated_at: 2026-11-28T07:52:22Z
 parent: ksk-ppoi
 ---
 
