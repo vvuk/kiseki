@@ -1,11 +1,11 @@
 ---
 # ksk-g84e
 title: 'Eddy-current Z probe: LDC1612 over I2C on the SKR Mini (frequency-threshold homing, calibration run)'
-status: in-progress
+status: completed
 type: feature
 priority: normal
 created_at: 2026-11-28T01:37:13Z
-updated_at: 2026-11-28T03:21:07Z
+updated_at: 2026-11-28T03:21:31Z
 parent: ksk-ppoi
 ---
 
