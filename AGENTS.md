@@ -19,7 +19,10 @@ transport-abstract protocol (USB, CAN, later others). Status: hardware-free
 spike done (protocol, CAN framing, simulated device, bit-exact streaming;
 triggered stops with host relay, simulator only);
 first hardware bring-up (SKR Mini E3 V3.0 over USB): firmware speaks the
-protocol over USB CDC-ACM, not yet verified on hardware. CAN firmware for
+protocol over USB CDC-ACM, not yet verified on hardware. The firmware crate
+serves several chip families behind `src/chip/` (STM32G0B1; STM32H723 for
+the Octopus V1.1 H723: USB, clock sync, thermal, inputs, no motors yet;
+`fw/README.md`), not yet run on hardware. CAN firmware for
 the EBB36 CAN V1.2 toolhead (FDCAN in classic mode, discovery, node
 traffic; `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and
@@ -59,7 +62,7 @@ simulator with progress, pause/resume/cancel and defined end states
 | `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
 | `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
-| `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, one crate per chip family (`fw/kiseki-fw-stm32`); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/README.md` |
+| `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces; `fw/README.md` |
 | `boards/` | board definition files `<id>.board.kdl` |
 | `docs/` | agent-facing source of truth for design and decisions |
 | `.beans/` | work tracking (beans); completed beans carry change summaries |
@@ -177,7 +180,15 @@ cargo clippy --workspace --all-targets   # also enforces: no direct clock/sleep/
 cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core
-(cd fw && cargo build --release)
+# every firmware image, one clippy per chip family, fw-support tests:
+(cd fw && cargo build --release \
+  && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release \
+  && KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release \
+  && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build --release \
+  && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
+  && cargo clippy --release \
+  && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
+  && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
 
 Details and optional SocketCAN tests: `docs/development.md`.

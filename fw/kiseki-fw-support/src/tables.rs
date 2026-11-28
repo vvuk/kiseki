@@ -828,7 +828,7 @@ pub fn render(r: &Resources) -> String {
         None => {
             let _ = writeln!(
                 s,
-                "/// No driver bus.\npub const DRIVER_BUS: &str = \"none\";"
+                "/// No driver bus.\n#[allow(dead_code)]\npub const DRIVER_BUS: &str = \"none\";"
             );
         }
     }
@@ -884,6 +884,62 @@ mod tests {
             "/../../boards/btt-skr-mini-e3-v3.0.board.kdl"
         );
         Board::load(p).unwrap()
+    }
+
+    fn octopus_h723() -> Board {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../boards/btt-octopus-v1.1-h723.board.kdl"
+        );
+        Board::load(p).unwrap()
+    }
+
+    #[test]
+    fn octopus_motors_parked_but_held_safe() {
+        let b = octopus_h723();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        assert_eq!(r.motors.len(), 8);
+        assert!(step_ports_split(&r));
+        let before = safe_levels(&r);
+        park_motors(&mut r);
+        assert!(r.motors.is_empty() && r.parked.len() == 8);
+        assert!(!step_ports_split(&r));
+        // Same safe levels: every ENABLE (active low: high) and STEP.
+        assert_eq!(safe_levels(&r), before);
+        // MOTOR3 ENABLE PA0 high, MOTOR1 STEP PG0 low, BED PA1 low.
+        assert!(before.contains(&(0, 0, true)) && before.contains(&(6, 0, false)));
+        assert!(before.contains(&(0, 1, false)));
+        let s = render(&r);
+        assert!(s.contains("pub const MOTOR_COUNT: usize = 0;"));
+        assert!(s.contains("pub const MOTORS_PARKED: [&str; 8]"));
+        // Port G is handled on the H7 only.
+        assert!(check_safe_ports(&r, &[0, 1, 2, 3, 4, 5, 6, 7]).is_ok());
+        let e = check_safe_ports(&r, &[0, 1, 2, 3, 5]).unwrap_err();
+        assert!(e.contains("port not handled"), "{e}");
+    }
+
+    #[test]
+    fn octopus_thermal_beyond_the_wire_is_held() {
+        let b = octopus_h723();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let r = resources(&d, &[], None).unwrap();
+        assert_eq!((r.heaters, r.held.len(), r.adc.len()), (5, 11, 5));
+        let (h, f, t) = thermal_beyond_wire(&r);
+        assert_eq!(h, ["HE3"]);
+        assert_eq!(f, ["FAN4", "FAN5"]);
+        assert_eq!(t, ["T3"]);
+        // All 11 outputs are forced inactive (active high: low).
+        let safe = safe_levels(&r);
+        for p in &r.held {
+            let (port, n) = port_pin(&p.sig.pin).unwrap();
+            assert!(safe.contains(&(port, n, false)), "{}", p.name);
+        }
+        let skr = skr();
+        let d = skr.resolve(&DeviceChoices::default()).unwrap();
+        let r = resources(&d, &[], None).unwrap();
+        let (h, f, t) = thermal_beyond_wire(&r);
+        assert!(h.is_empty() && f.is_empty() && t.is_empty());
     }
 
     #[test]

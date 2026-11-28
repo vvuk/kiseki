@@ -1,7 +1,8 @@
 # Kiseki device firmware
 
 A separate Cargo workspace (its own `Cargo.toml`, `Cargo.lock`, `target/` and
-`.cargo/config.toml` with `target = "thumbv6m-none-eabi"`), so the host
+`.cargo/config.toml` with `target = "thumbv6m-none-eabi"` and one build
+alias per further chip family), so the host
 workspace at the repository root and its `cargo test --workspace` are not
 affected.
 
@@ -10,10 +11,11 @@ affected.
 ```
 fw/
   Cargo.toml             workspace + size-tuned release profile
-  .cargo/config.toml     target thumbv6m-none-eabi, probe-rs runner, DEFMT_LOG
-  kiseki-fw-stm32/       one firmware crate per chip family (Embassy HAL)
-    build.rs             board file -> memory.x + board.rs (constants, pin tables)
-    src/main.rs          clocks, pins, link choice, task wiring
+  .cargo/config.toml     target thumbv6m-none-eabi (G0), probe-rs runners, build-h7/clippy-h7/run-h7 aliases, DEFMT_LOG
+  kiseki-fw-stm32/       the STM32 firmware crate, several chip families (Embassy HAL)
+    build.rs             board file -> chip family, memory.x + board.rs (constants, pin tables)
+    src/chip/            the chip boundary: mod.rs (what each family provides), g0.rs (STM32G0B1), h7.rs (STM32H723)
+    src/main.rs          init order, pins, link choice, task wiring
     src/motion.rs        shared Device (critical-section mutex), SysTick motion tick
     src/outbox.rs        outgoing datagram channel shared by every link
     src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core Device (KISEKI_LINK=usb)
@@ -33,14 +35,27 @@ fw/
 
 Host tests, run from `fw/` (the workspace default target is thumbv6m, so the host target must be named): `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)`. The unit-test line reports the tests (49 at the time of writing); the second `test result` line is the doc tests and reports 0. From the repo root without `cd fw` nothing of this crate runs (it is not in the root workspace).
 
-One crate per **chip family** (`kiseki-fw-stm32`, later e.g. `kiseki-fw-rp2040`),
-not per board: boards differ in data, and the data comes from the board file
-(`KISEKI_BOARD`) through `kiseki-board` in `build.rs`. The chip is a Cargo
-feature (`stm32g0b1re`, `stm32g0b1rc`, `stm32g0b1cb`) because Cargo features
-cannot be set from a build script; the build fails if the feature disagrees
-with the board file's `mcu`, except that the default `stm32g0b1re` builds for
-every STM32G0B1 package (one die; memory.x takes the flash size from the
-board file; a cargo warning names the exact feature). HAL-independent logic stays in `crates/kiseki-fw-core`.
+One crate for every **STM32 chip family** (`kiseki-fw-stm32`; another vendor
+would get its own crate, e.g. `kiseki-fw-rp2040`), not per board: boards
+differ in data, and the data comes from the board file (`KISEKI_BOARD`)
+through `kiseki-board` in `build.rs`. `build.rs` maps the board's `mcu` to a
+family (`kiseki_fw_support::chip::Family`: G0 = STM32G0B1, H7 = STM32H723)
+and sets `cfg(chip_family = "g0" | "h7")`; everything chip-specific is in
+`src/chip/<family>.rs` behind the items listed in `src/chip/mod.rs` (clock
+tree, GPIO clocks and blocks for the safe-pins-first sequence, IWDG, reset
+cause, USB driver, thermistor ADC, post-init checks), the rest is shared.
+The Rust target and the chip Cargo feature must be chosen before `build.rs`
+runs, so each family has **one build command** (below): the G0 is the
+default `cargo build --release`, the H7 is the alias `cargo build-h7`
+(`.cargo/config.toml`: `--target thumbv7em-none-eabihf --no-default-features
+--features stm32h723ze`). `build.rs` checks target and feature against the
+board file and, if they do not fit, fails naming the command that does.
+G0 chip features: `stm32g0b1re` (default, builds every STM32G0B1 package:
+one die; memory.x takes the flash size from the board file; a cargo warning
+names the exact feature), `stm32g0b1rc`, `stm32g0b1cb`. Adding a family
+(F4 next): `kiseki_fw_support::chip` (family, target, RAM, ports), a
+feature and an alias, and `src/chip/f4.rs` with the same items.
+HAL-independent logic stays in `crates/kiseki-fw-core`.
 
 ## Status
 
@@ -122,7 +137,8 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   device ticks) on 3 consecutive ticks while a motor is busy raises
   `Late` / `StopMotion` from `System` (detail = cost in device ticks); a
   single long tick is only counted. A board whose STEP pins span several
-  GPIO ports is refused at build time (`docs/motion.md`).
+  GPIO ports is built with its motors parked (0 motors, pins held
+  inactive; `docs/motion.md`, bean ksk-kv0j).
 * ENABLE: every driver starts released (pins inactive from init); only
   `kiseki/motor/enable` energises one (fw-core calls
   `StepOutput::set_enabled`). Halt and `StopMotion` faults keep the drivers
@@ -237,6 +253,24 @@ KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build --release   # EBB36 on i
 KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_CAN_BITRATE=500000 cargo build --release
 KISEKI_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-features --features stm32g0b1rc
                                                        # a board file whose mcu is "STM32G0B1RC"
+KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7      # Octopus V1.1 H723 (STM32H723ZE), USB
+```
+
+ELF: `target/thumbv6m-none-eabi/release/kiseki-fw-stm32` (G0),
+`target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` (H7).
+
+Targets: `rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf`.
+
+**Every image** (what a CI run builds; each command once, from `fw/`):
+
+```sh
+cargo build --release                                              # SKR Mini E3 V3.0, USB
+KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release                   # SKR with the eddy probe bus
+KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release                  # EBB36, CAN
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build --release  # EBB36, USB
+KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
+cargo clippy --release && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7   # one clippy per family
+cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
 
 Device-instance choices (a firmware image is built for one device instance;
@@ -564,6 +598,58 @@ Then the status LED slow-blinks. Without a probe there is no log output;
 use the USB check below.
 
 To go back to stock firmware, flash the vendor's `firmware.bin` the same way.
+
+## Octopus V1.1 H723
+
+**Nothing here has run on hardware** (tests 106-115 in
+`docs/hardware-test-queue.md`; do test 74 first). Read the chip marking:
+this is for an STM32H723ZET6 only.
+
+What the image does: USB link (CDC-ACM, same framing and 1200-baud
+Katapult rule as the G0), clock sync on the 8 MHz device tick, thermal
+(heaters BED, HE0..HE2, fans FAN0..FAN3, thermistors TB, T0..T2 on ADC3),
+inputs (DIAG0..7, PWR-DET, SENSOR, free header pins), status LED (PA13,
+which is SWDIO: `KISEKI_STATUS_PIN=<free pin>` keeps SWD/RTT), IWDG
+(Katapult default: off, as everywhere). What it does not do yet: **no
+motors** (STEP pins on four GPIO ports, bean ksk-kv0j; identify reports 0
+motors, every ENABLE and STEP is held inactive); HE3, FAN4, FAN5, T3 held
+off (wire limit 4 each, ksk-fqp8); no CAN (ksk-no9u); no eddy probe bus
+(ksk-19g5).
+
+Clocks and power (`src/chip/h7.rs`): internal **LDO** supply (no SMPS on
+this layout: VERIFY, test 106), 400 MHz SYSCLK from the 12 MHz crystal
+(PLL1 M 3, N 200, P 2; voltage scale 1), AHB 200 MHz, APB 100 MHz,
+TIM2 at 200 MHz / 25 = 8 MHz device tick, 20 kHz motion tick as on the
+G0; USB 48 MHz from HSI48 + CRS; I-cache on, D-cache off. The crystal is
+checked against the internal 64 MHz RC at boot: a board file with the
+wrong `hse-hz` refuses to run (no USB, LED blinking fast, outputs safe).
+Memory: application at `0x0802_0000` (Katapult's 128 KiB), RAM = the
+128 KiB AXI SRAM at `0x2400_0000` with Katapult's request slot in its
+last 8 bytes (`0x2401_FFF8`).
+
+```sh
+cd fw
+KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7
+arm-none-eabi-objcopy -O binary target/thumbv7em-none-eabihf/release/kiseki-fw-stm32 kiseki-h723.bin
+```
+
+**First time (no Katapult yet): ROM DFU.** Build Katapult for the
+STM32H723 with the 128 KiB application offset and "USB (on PA11/PA12)"
+(its menuconfig; docs/katapult-interface.md). Unpowered board: fit the
+BOOT0 jumper (J75, "B2S"), connect USB-C, power up; `dfu-util -l` shows
+the ST ROM bootloader (`0483:df11`). Then
+`dfu-util -a 0 -s 0x08000000:leave -D katapult.bin`, remove the jumper,
+power-cycle. Katapult enumerates (`1d50:6177` by default). The vendor
+SD-card bootloader at `0x0800_0000` is overwritten by this; to keep it
+instead, build Kiseki with `KISEKI_BOOTLOADER=sd-card@0x20000` and flash
+`firmware.bin` from the SD card.
+
+**With Katapult:** `python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki-h723.bin`;
+afterwards `kiseki-cli --serial <kiseki dev> bootloader` returns to
+Katapult for the next flash (as below for the G0).
+
+**Debug probe:** `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_STATUS_PIN=<free pin> cargo run-h7`
+(probe-rs, chip `STM32H723ZETx`; writes from `0x0802_0000` only).
 
 ## Flash with Katapult (switching between Klipper and Kiseki)
 

@@ -1,0 +1,480 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! STM32H723 (Cortex-M7): Octopus V1.1 H723.
+//!
+//! References: RM0468 (STM32H723/733, H725/735, H730 reference manual),
+//! DS13313 (STM32H723xE/G datasheet). Section names are given, not page
+//! numbers; neither document was available while this was written, so
+//! every register-level fact below that embassy-stm32 does not already
+//! encode is marked VERIFY and covered by a hardware test
+//! (docs/hardware-test-queue.md, Octopus H723 first power-up).
+//!
+//! * **Power supply: LDO.** The H723 can run its core domain from the
+//!   internal LDO or the internal SMPS; the setting (PWR_CR3) is
+//!   write-once per power-on, and a configuration that does not match the
+//!   board's wiring leaves the core supply unregulated or missing (the
+//!   chip then stops at the ACTVOSRDY wait in `embassy_stm32::init`, or
+//!   worse). The Octopus PCB is the F446 layout (board file: no H723
+//!   schematic published): it has no SMPS inductor, and the LQFP144 H723
+//!   is the SMPS-less part number (the SMPS variants are the H725/H735;
+//!   DS13313 product summary, VERIFY). So LDO, which is also embassy's
+//!   default and what a bootloader that ran before us (Katapult, the
+//!   vendor SD-card bootloader) must have chosen for the board to boot at
+//!   all; a mismatching second write is ignored by the hardware. VERIFY on
+//!   hardware: VCAP voltage ~1.2 V in VOS1 (hardware test).
+//! * **Clocks.** 400 MHz SYSCLK = HSE (board `hse-hz`, 12 MHz UNVERIFIED)
+//!   / M x N / 2 (`kiseki_fw_support::clock::h7_pll1`: 12 MHz -> M 3, 4 MHz
+//!   reference, N 200, VCO 800 MHz), voltage scale 1 (up to 400 MHz CPU,
+//!   so no VOS0 and no CPU_FREQ_BOOST option byte), AHB 200 MHz, APB1..4
+//!   100 MHz, APB timer clocks 200 MHz (TIM2 / 25 = the 8 MHz device tick,
+//!   exact). Conservative against the 520/550 MHz maximum; the motion
+//!   tick stays 20 kHz (faster tick: bean ksk-v2wx). USB's 48 MHz: HSI48
+//!   trimmed by the CRS against the host's start-of-frame packets, as on
+//!   the G0 (independent of the crystal). ADC kernel clock: per_ck = HSI
+//!   64 MHz. A wrong `hse-hz` is caught by [`after_init`] (crystal against
+//!   the HSI) and the image refuses to run.
+//! * **Caches.** I-cache on (instruction fetches only: nothing writes
+//!   flash, so no coherency question). D-cache **off**: no DMA buffer can
+//!   ever see stale data, and the MPU stays at its default map. At
+//!   400 MHz the motion tick has ample margin without it (bean ksk-v2wx
+//!   measures). RAM is the AXI SRAM (memory.x, `kiseki_fw_support::chip`).
+//! * **USB**: the OTG_HS core with its internal full-speed PHY on PA11/PA12
+//!   (the H723 has no OTG_FS core; RM0468 "USB on-the-go high-speed"),
+//!   full speed only; embassy's synopsys-otg driver; no VBUS sensing.
+//! * **ADC**: the thermistor pins PF3..PF7 are ADC3 inputs only (INP5, 9,
+//!   4, 8, 3). On the H72x/H73x, ADC3 is a separate 12-bit ADC with its own
+//!   register map (RM0468 has a chapter for ADC1/ADC2, 16-bit, and one for
+//!   ADC3, 12-bit; VERIFY). stm32-metapac 21 describes ADC3 with the
+//!   ADC1/2 ("v4") register blocks, whose RES and sample-time fields do
+//!   not match that, so embassy's ADC driver is not used for it: this
+//!   module programs ADC3 with whole-register values (raw bits below).
+//! * **IWDG**: IWDG1, same key/prescaler/reload design as the G0 (LSI
+//!   32 kHz nominal); frozen while a debug probe halts the core
+//!   (DBGMCU_APB4FZ1.WDGLSD1).
+//! * **Reset cause**: RCC_RSR, cleared with RMVF.
+
+use crate::board;
+use crate::hal::TickTimer;
+use embassy_stm32::gpio::Flex;
+use embassy_stm32::pac;
+use embassy_stm32::pac::iwdg::vals::{Key, Pr};
+use embassy_stm32::peripherals::ADC3;
+use embassy_stm32::rcc::{
+    Hse, HseMode, Hsi48Config, Pll, PllDiv, PllMul, PllPreDiv, PllSource, Sysclk, mux,
+};
+use embassy_stm32::time::Hertz;
+use embassy_stm32::{Peri, gpio::Pin};
+#[cfg(link_usb)]
+use embassy_stm32::{bind_interrupts, peripherals, usb};
+use kiseki_proto::ResetCause;
+
+/// Core clock (SYSCLK), set by [`rcc_config`].
+pub const SYSCLK_HZ: u32 = kiseki_fw_support::clock::H7_SYSCLK_HZ;
+
+/// APB1 timer clock (TIM2): HCLK 200 MHz, APB1 / 2, timers x 2.
+pub const TIM2_CLOCK_HZ: u32 = 200_000_000;
+const _: () = assert!(TIM2_CLOCK_HZ.is_multiple_of(crate::hal::TICK_HZ));
+
+/// Clock tree for the boot log.
+pub const CLOCK_DESC: &str = "400 MHz (PLL1, VOS1, LDO; I-cache on, D-cache off)";
+
+/// HSI frequency (RM0468 RCC; embassy `HSI_FREQ`): the crystal check's
+/// reference.
+const HSI_HZ: u32 = 64_000_000;
+
+/// 400 MHz from PLL1 (see the module docs).
+pub fn rcc_config() -> embassy_stm32::rcc::Config {
+    use embassy_stm32::rcc::{AHBPrescaler, APBPrescaler, SupplyConfig, VoltageScale};
+    let mut rcc = embassy_stm32::rcc::Config::default();
+    let source = match board::HSE_HZ {
+        Some(hz) => {
+            rcc.hse = Some(Hse {
+                freq: Hertz(hz),
+                mode: HseMode::Oscillator,
+            });
+            PllSource::HSE
+        }
+        None => PllSource::HSI,
+    };
+    rcc.pll1 = Some(Pll {
+        source,
+        prediv: PllPreDiv::from_bits(board::PLL_M),
+        mul: PllMul::from_bits(board::PLL_N - 1),
+        divp: Some(PllDiv::DIV2),
+        divq: None,
+        divr: None,
+    });
+    rcc.sys = Sysclk::PLL1_P;
+    rcc.d1c_pre = AHBPrescaler::DIV1;
+    rcc.ahb_pre = AHBPrescaler::DIV2;
+    rcc.apb1_pre = APBPrescaler::DIV2;
+    rcc.apb2_pre = APBPrescaler::DIV2;
+    rcc.apb3_pre = APBPrescaler::DIV2;
+    rcc.apb4_pre = APBPrescaler::DIV2;
+    rcc.voltage_scale = VoltageScale::Scale1;
+    rcc.supply_config = SupplyConfig::LDO;
+    rcc.hsi48 = Some(Hsi48Config {
+        sync_from_usb: true,
+    });
+    rcc.mux.usbsel = mux::Usbsel::HSI48;
+    // per_ck = HSI (reset value): ADC3's kernel clock and the crystal
+    // check's reference (LPTIM1).
+    rcc.mux.persel = mux::Persel::HSI;
+    rcc.mux.adcsel = mux::Adcsel::PER;
+    rcc.mux.lptim1sel = mux::Lptim1sel::PER;
+    rcc
+}
+
+/// After `embassy_stm32::init`: I-cache on, then the crystal check.
+///
+/// The check counts TIM2 (8 MHz from the HSE through PLL1) while LPTIM1
+/// counts 32 000 cycles of the HSI (64 MHz RC, 0.5 ms): 4000 TIM2 ticks
+/// expected, within 5 % (`kiseki_fw_support::clock`). A board file with a
+/// wrong `hse-hz` (8 or 16 MHz instead of 12) is 33 % off and refused:
+/// otherwise every clock, the device tick and so clock sync, step timing
+/// and the IWDG feed period would run at the wrong rate. Without a
+/// crystal (`hse-hz` absent: PLL from the HSI) there is nothing to check.
+pub fn after_init(cp: &mut cortex_m::Peripherals, clock: &TickTimer) -> Result<(), &'static str> {
+    cp.SCB.enable_icache();
+    if board::HSE_HZ.is_none() {
+        return Ok(());
+    }
+    const HSI_COUNTS: u32 = 32_000;
+    let expected =
+        (u64::from(crate::hal::TICK_HZ) * u64::from(HSI_COUNTS) / u64::from(HSI_HZ)) as u32;
+    let Some(measured) = tim2_ticks_per_hsi(clock, HSI_COUNTS, expected.saturating_mul(4)) else {
+        return Err("crystal check: LPTIM1 (HSI) did not count");
+    };
+    defmt::info!(
+        "crystal check: {} device ticks per {} HSI cycles (expected {}, +-{} permille)",
+        measured,
+        HSI_COUNTS,
+        expected,
+        kiseki_fw_support::clock::HSE_CHECK_TOLERANCE_PERMILLE
+    );
+    if kiseki_fw_support::clock::plausible(
+        measured,
+        expected,
+        kiseki_fw_support::clock::HSE_CHECK_TOLERANCE_PERMILLE,
+    ) {
+        Ok(())
+    } else {
+        Err(
+            "crystal check failed: the board file's hse-hz does not match the crystal (read Y1's marking)",
+        )
+    }
+}
+
+/// TIM2 ticks while LPTIM1 (clocked by per_ck = HSI) advances `counts`
+/// (< 65536); `None` if it does not advance within `limit` TIM2 ticks.
+fn tim2_ticks_per_hsi(clock: &TickTimer, counts: u32, limit: u32) -> Option<u32> {
+    let rcc = pac::RCC;
+    rcc.apb1lenr().modify(|w| w.set_lptim1en(true));
+    let lp = pac::LPTIM1;
+    lp.cr().write(|w| w.set_enable(false));
+    // Internal clock, no prescaler (CFGR reset value), written while
+    // disabled; ARR only while enabled (RM0468 LPTIM).
+    lp.cfgr().write_value(pac::lptim::regs::Cfgr(0));
+    lp.cr().write(|w| w.set_enable(true));
+    lp.arr().write(|w| w.set_arr(0xFFFF));
+    // The ARR write reaches the kernel-clock domain later (ISR.ARROK);
+    // until then the reset value 1 applies.
+    if !wait_us(1_000, || lp.isr().read().arrok()) {
+        stop_lptim();
+        return None;
+    }
+    lp.cr().write(|w| {
+        w.set_enable(true);
+        w.set_cntstrt(true);
+    });
+    // CNT runs on the asynchronous kernel clock: read until two reads agree.
+    let cnt = || -> u16 {
+        let mut a = lp.cnt().read().cnt();
+        for _ in 0..8 {
+            let b = lp.cnt().read().cnt();
+            if a == b {
+                break;
+            }
+            a = b;
+        }
+        a
+    };
+    let start_t = clock.now();
+    // Let the counter start (a few kernel clocks after CNTSTRT).
+    let lp0 = loop {
+        let c = cnt();
+        if c != 0 {
+            break c;
+        }
+        if clock.now().wrapping_sub(start_t) > limit {
+            stop_lptim();
+            return None;
+        }
+    };
+    let t0 = clock.now();
+    loop {
+        let c = cnt();
+        if u32::from(c.wrapping_sub(lp0)) >= counts {
+            let d = clock.now().wrapping_sub(t0);
+            stop_lptim();
+            return Some(d);
+        }
+        if clock.now().wrapping_sub(t0) > limit {
+            stop_lptim();
+            return None;
+        }
+    }
+}
+
+fn stop_lptim() {
+    pac::LPTIM1.cr().write(|w| w.set_enable(false));
+    pac::RCC.apb1lenr().modify(|w| w.set_lptim1en(false));
+}
+
+/// Clock the GPIO ports the safe-level code writes (before init).
+pub fn enable_gpio_clocks() {
+    pac::RCC.ahb4enr().modify(|w| {
+        w.set_gpioaen(true);
+        w.set_gpioben(true);
+        w.set_gpiocen(true);
+        w.set_gpioden(true);
+        w.set_gpioeen(true);
+        w.set_gpiofen(true);
+        w.set_gpiogen(true);
+        w.set_gpiohen(true);
+    });
+    // RM0468 RCC: after enabling a peripheral clock, wait before the first
+    // register access (a read back of the enable register suffices).
+    let _ = pac::RCC.ahb4enr().read();
+}
+
+/// GPIO register block of port `port` (A = 0).
+pub fn gpio_block(port: u8) -> Option<pac::gpio::Gpio> {
+    Some(match port {
+        0 => pac::GPIOA,
+        1 => pac::GPIOB,
+        2 => pac::GPIOC,
+        3 => pac::GPIOD,
+        4 => pac::GPIOE,
+        5 => pac::GPIOF,
+        6 => pac::GPIOG,
+        7 => pac::GPIOH,
+        _ => return None,
+    })
+}
+
+/// IWDG reload for `status::WATCHDOG_TIMEOUT_MS` at LSI 32 kHz / 4
+/// (8 kHz): 4000 counts = 500 ms (12-bit counter, at most 4095).
+const RELOAD: u16 = (crate::status::WATCHDOG_TIMEOUT_MS * 8 - 1) as u16;
+const _: () = assert!(crate::status::WATCHDOG_TIMEOUT_MS * 8 - 1 <= 0xFFF);
+
+/// Start IWDG1 (500 ms) before `embassy_stm32::init`; frozen while a debug
+/// probe halts the core. Cannot be undone (RM0468 IWDG).
+pub fn start_watchdog() {
+    pac::DBGMCU.apb4fzr1().modify(|w| w.set_iwdg1(true));
+    let iwdg = pac::IWDG1;
+    iwdg.kr().write(|w| w.set_key(Key::START));
+    iwdg.kr().write(|w| w.set_key(Key::ENABLE));
+    iwdg.pr().write(|w| w.set_pr(Pr::DIVIDE_BY4));
+    iwdg.rlr().write(|w| w.set_rl(RELOAD));
+    // Bounded wait for the new values (see the G0).
+    for _ in 0..1_000_000u32 {
+        let sr = iwdg.sr().read();
+        if !sr.pvu() && !sr.rvu() {
+            break;
+        }
+    }
+    feed();
+}
+
+/// Reload the IWDG counter.
+pub fn feed() {
+    pac::IWDG1.kr().write(|w| w.set_key(Key::RESET));
+}
+
+/// Read and clear the reset flags (RCC_RSR; RMVF clears them). The H7
+/// has no option-byte-loader reset flag; `power` is POR or BOR.
+pub fn take_reset_cause() -> ResetCause {
+    let rsr = pac::RCC.rsr().read();
+    let cause = ResetCause {
+        power: rsr.porrstf() || rsr.borrstf(),
+        pin: rsr.pinrstf(),
+        software: rsr.sftrstf(),
+        independent_watchdog: rsr.iwdg1rstf(),
+        window_watchdog: rsr.wwdg1rstf(),
+        low_power: rsr.lpwrrstf(),
+        option_byte: false,
+    };
+    pac::RCC.rsr().modify(|w| w.set_rmvf(true));
+    cause
+}
+
+/// OUT packet staging the OTG driver needs: control (64) + the CDC bulk
+/// OUT endpoint (64), with room to spare.
+#[cfg(link_usb)]
+pub const USB_EP_OUT_BYTES: usize = 256;
+
+#[cfg(link_usb)]
+bind_interrupts!(pub struct UsbIrqs {
+    OTG_HS => usb::InterruptHandler<peripherals::USB_OTG_HS>;
+});
+
+/// The USB device peripheral: OTG_HS with the internal FS PHY.
+#[cfg(link_usb)]
+pub type UsbPeriph = peripherals::USB_OTG_HS;
+
+/// The USB device driver.
+#[cfg(link_usb)]
+pub type UsbDriver<'d> = usb::Driver<'d, UsbPeriph>;
+
+/// The OTG driver on PA12 (D+) / PA11 (D-), full speed, no VBUS sensing
+/// (the board is self-powered from its main input; with no VBUS pin wired
+/// to the MCU the device assumes the cable is present).
+#[cfg(link_usb)]
+pub fn usb_driver<'d>(
+    periph: Peri<'d, UsbPeriph>,
+    dp: Peri<'d, impl usb::DpPin<UsbPeriph>>,
+    dm: Peri<'d, impl usb::DmPin<UsbPeriph>>,
+    ep_out: &'d mut [u8],
+) -> UsbDriver<'d> {
+    let mut config = usb::Config::default();
+    config.vbus_detection = false;
+    usb::Driver::new_fs(periph, UsbIrqs, dp, dm, ep_out, config)
+}
+
+/// One ADC3 input: the pin (owned, analog mode) and its channel.
+pub struct AnalogIn {
+    _pin: Flex<'static>,
+    ch: u8,
+}
+
+impl AnalogIn {
+    /// Take `pin` as ADC3 input `ch` (`kiseki_fw_support::chip`).
+    pub fn new(pin: Peri<'static, impl Pin>, ch: u8) -> Self {
+        let mut f = Flex::new(pin);
+        f.set_as_analog();
+        Self { _pin: f, ch }
+    }
+}
+
+// ADC3 register bits (RM0468 ADC3 chapter, VERIFY; whole-register writes
+// through the PAC's raw values, see the module docs).
+const ISR_ADRDY: u32 = 1 << 0;
+const ISR_EOC: u32 = 1 << 2;
+const CR_ADEN: u32 = 1 << 0;
+const CR_ADSTART: u32 = 1 << 2;
+const CR_ADVREGEN: u32 = 1 << 28;
+const CR_ADCAL: u32 = 1 << 31;
+/// CFGR: reset value (JQDIS) with RES = 00 (12 bit), right aligned,
+/// single conversion, software trigger; OVRMOD so a late read never stalls.
+const CFGR: u32 = (1 << 31) | (1 << 12);
+/// CCR: CKMODE = 00 (asynchronous kernel clock, per_ck = HSI 64 MHz),
+/// PRESC = 0010 (/4): 16 MHz ADC clock, as on the G0.
+const CCR: u32 = 0b0010 << 18;
+/// Sample time code 110: 247.5 ADC clocks (15.5 µs at 16 MHz). The pins'
+/// 0.1 µF at the ADC input (board file) makes the source stiff for the
+/// sampling capacitor; the long time also covers the 4.7 kΩ + 2 x 2.37 kΩ
+/// path. One conversion is about 16 µs.
+const SMP: u32 = 0b110;
+/// ADC3 resolution (bits): the wire's 12.
+const BITS: u8 = 12;
+
+/// The thermistor inputs on ADC3 (12 bit).
+pub struct Thermistors {
+    _adc: Peri<'static, ADC3>,
+    pins: [AnalogIn; board::ADC_COUNT],
+    ready: bool,
+}
+
+/// Busy-wait up to `us` microseconds for `done` (TIM2 runs from init).
+fn wait_us(us: u32, mut done: impl FnMut() -> bool) -> bool {
+    let t0 = TickTimer::now_raw();
+    let limit = us.saturating_mul(crate::hal::TICK_HZ / 1_000_000);
+    loop {
+        if done() {
+            return true;
+        }
+        if TickTimer::now_raw().wrapping_sub(t0) > limit {
+            return false;
+        }
+    }
+}
+
+impl Thermistors {
+    /// Bring up ADC3: clock, regulator, calibration, enable; sample times
+    /// of every channel used. A step that does not complete leaves it not
+    /// ready: every read is then `None` (fw-core reports the channels as
+    /// stale and nothing heats).
+    pub fn new(adc: Peri<'static, ADC3>, pins: [AnalogIn; board::ADC_COUNT]) -> Self {
+        let mut s = Self {
+            _adc: adc,
+            pins,
+            ready: false,
+        };
+        s.ready = s.init();
+        if !s.ready {
+            defmt::error!("ADC3 did not come up: no thermistor readings");
+        }
+        s
+    }
+
+    fn init(&mut self) -> bool {
+        use pac::adc::regs;
+        pac::RCC.ahb4enr().modify(|w| w.set_adc3en(true));
+        let _ = pac::RCC.ahb4enr().read();
+        let adc = pac::ADC3;
+        pac::ADC3_COMMON
+            .ccr()
+            .write_value(pac::adccommon::regs::Ccr(CCR));
+        // Out of deep power-down, regulator on, then tADCVREG_STUP
+        // (datasheet: tens of µs at most; 50 µs here).
+        adc.cr().write_value(regs::Cr(0));
+        adc.cr().write_value(regs::Cr(CR_ADVREGEN));
+        wait_us(50, || false);
+        // Single-ended calibration (ADCALDIF = 0), ADEN = 0.
+        adc.cr().write_value(regs::Cr(CR_ADVREGEN | CR_ADCAL));
+        if !wait_us(10_000, || adc.cr().read().0 & CR_ADCAL == 0) {
+            return false;
+        }
+        // At least 4 ADC clocks between the end of calibration and ADEN.
+        wait_us(2, || false);
+        adc.cfgr().write_value(regs::Cfgr(CFGR));
+        let (mut smpr1, mut smpr2) = (0u32, 0u32);
+        for p in &self.pins {
+            match p.ch {
+                0..=9 => smpr1 |= SMP << (3 * u32::from(p.ch)),
+                10..=19 => smpr2 |= SMP << (3 * (u32::from(p.ch) - 10)),
+                _ => {}
+            }
+        }
+        adc.smpr(0).write_value(regs::Smpr(smpr1));
+        adc.smpr(1).write_value(regs::Smpr(smpr2));
+        adc.isr().write_value(regs::Isr(ISR_ADRDY));
+        adc.cr().write_value(regs::Cr(CR_ADVREGEN | CR_ADEN));
+        wait_us(10_000, || adc.isr().read().0 & ISR_ADRDY != 0)
+    }
+
+    /// One conversion of channel `i` as a 12-bit value; `None` if ADC3
+    /// is not ready or the conversion did not end within 200 µs.
+    pub fn read(&mut self, i: usize) -> Option<u16> {
+        use pac::adc::regs;
+        if !self.ready {
+            return None;
+        }
+        let ch = self.pins.get(i)?.ch;
+        let adc = pac::ADC3;
+        // SQR1: one conversion (L = 0), SQ1 = ch (bits 10:6).
+        adc.sqr1()
+            .write_value(regs::Sqr1(u32::from(ch & 0x1F) << 6));
+        adc.cr()
+            .write_value(regs::Cr(CR_ADVREGEN | CR_ADEN | CR_ADSTART));
+        if !wait_us(200, || adc.isr().read().0 & ISR_EOC != 0) {
+            return None;
+        }
+        // Reading DR clears EOC.
+        let v = (adc.dr().read().0 & 0xFFFF) as u16;
+        Some(kiseki_fw_support::clock::adc_to_12bit(v, BITS))
+    }
+}

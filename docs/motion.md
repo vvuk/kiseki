@@ -296,10 +296,12 @@ poll) first emits what is buffered, so samples keep their order.
   correctly (each wait is still timed from a read after the last port's
   write) but costs roughly twice per slot (indexed loads and one store per
   port) and is not covered by the 25 above. Simplest safe rule, chosen:
-  `fw/kiseki-fw-stm32/build.rs` refuses such a board with a message until
-  the multi-port slot is measured and given its own lower limit. Both
-  boards today (SKR Mini E3 V3.0: PB13/PB10/PB0/PB3; EBB36: PD0) are one
-  port.
+  `fw/kiseki-fw-stm32/build.rs` builds such a board with its motors
+  **parked** (0 motors, ENABLE and STEP held inactive; build warning,
+  `kiseki_fw_support::tables::park_motors`) until the multi-port slot is
+  measured and given its own lower limit (bean ksk-kv0j). The SKR Mini E3
+  V3.0 (PB13/PB10/PB0/PB3) and EBB36 (PD0) are one port; the Octopus V1.1
+  (ports C, E, F, G) is parked.
 * Bunching: per motor the steps are no more clumped than with the old
   sequential bursts (same slot length); all motors now start together at
   the tick start instead of up to ~20 us apart. The new regime only makes

@@ -123,6 +123,26 @@ of the file). The user must build Katapult with the board file's offset.
 The F4 and H723 values equal the vendor SD-card bootloaders' offsets noted
 in the Octopus board files.
 
+## STM32H723 (Octopus V1.1 H723)
+
+Read 2026-11-28 from `src/stm32/Kconfig` and `src/stm32/Makefile`
+(`master`, commit not shown), for ksk-rm47.
+
+| fact | source | basis |
+|---|---|---|
+| RAM for every STM32H7: start `0x24000000` ("Use AXI SRAM to persist reboot flag"), size `0x20000` (128 KiB); so the request slot is `0x2401_FFF8`..`0x2401_FFFF` | `src/stm32/Kconfig` (`RAM_START`, `RAM_SIZE` defaults `if MACH_STM32H7`) | src |
+| Application start on the H723: the 128 KiB offset (`0x08020000`) is the only choice offered besides none | `src/stm32/Kconfig` (`STM32_APP_START_20000`, "128KiB offset" `if MACH_STM32H7 && !MACH_STM32H750`) | src |
+| USB on the H7 uses the OTG core; on the H723 only "USB (on PA11/PA12)" is offered (PB14/PB15 is H743/H750 only) | `src/stm32/Kconfig` (`HAVE_STM32_USBOTG`, `STM32_USB_PA11_PA12`) | src |
+| The same linker script (`src/generic/armcm_link.ld`) serves every STM32, so the slot rule "last 8 bytes of RAM" holds for the H7 too | `src/stm32/Makefile` | src |
+
+Kiseki's H723 image therefore links RAM as the AXI SRAM `0x2400_0000`,
+128 KiB, with the slot as its own region (as on the G0). STM32H7 fact (not
+Katapult's): the AXI SRAM has ECC and buffers partial (< 64-bit) writes;
+the slot is one aligned 64-bit word written by two 32-bit stores, which
+completes the word before the reset (`SCB::sys_reset` issues a DSB).
+Whether the word survives the system reset on hardware: test 107,
+**uncertain until tested**.
+
 ## USB enumeration
 
 | fact | source | basis |

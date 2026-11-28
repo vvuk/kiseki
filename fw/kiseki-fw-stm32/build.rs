@@ -414,7 +414,7 @@ fn main() {
         LinkKind::Can { periph, rx, tx } => {
             if family != Family::G0 {
                 fail(format!(
-                    "link \"{}\" of board {}: the CAN link is built for the STM32G0 only so far (FDCAN on {}: bean ksk-h7cn); build KISEKI_LINK=usb",
+                    "link \"{}\" of board {}: the CAN link is built for the STM32G0 only so far (FDCAN on {}: bean ksk-no9u); build KISEKI_LINK=usb",
                     device.link.name, board.id, mcu.chip
                 ));
             }
@@ -504,7 +504,7 @@ fn main() {
         let (h, f, t) = kiseki_fw_support::tables::thermal_beyond_wire(&res);
         if !(h.is_empty() && f.is_empty() && t.is_empty()) {
             println!(
-                "cargo::warning=board {}: only 4 heaters, fans and thermistors each are controllable (wire limit); held off and unused: heaters {h:?}, fans {f:?}, thermistors {t:?} (bean ksk-th8x)",
+                "cargo::warning=board {}: only 4 heaters, fans and thermistors each are controllable (wire limit); held off and unused: heaters {h:?}, fans {f:?}, thermistors {t:?} (bean ksk-fqp8)",
                 board.id
             );
         }
@@ -517,12 +517,18 @@ fn main() {
     let probe_spec = env("KISEKI_PROBE");
     if probe_spec.is_some() && family != Family::G0 {
         fail(format!(
-            "KISEKI_PROBE: the eddy probe bus is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-h7pr)",
+            "KISEKI_PROBE: the eddy probe bus is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-19g5)",
             mcu.chip
         ));
     }
-    let probe = kiseki_fw_support::tables::probe_bus(&device, probe_spec.as_deref(), &mut res)
-        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    // Without KISEKI_PROBE the board's default bus is used (G0 only).
+    let probe = match family {
+        Family::G0 => {
+            kiseki_fw_support::tables::probe_bus(&device, probe_spec.as_deref(), &mut res)
+                .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
+        }
+        Family::H7 => None,
+    };
     println!("cargo::rustc-check-cfg=cfg(probe_bus)");
     match &probe {
         Some(pb) => {

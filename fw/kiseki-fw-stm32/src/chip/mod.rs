@@ -35,3 +35,8 @@
 mod g0;
 #[cfg(chip_family = "g0")]
 pub use g0::*;
+
+#[cfg(chip_family = "h7")]
+mod h7;
+#[cfg(chip_family = "h7")]
+pub use h7::*;

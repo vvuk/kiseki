@@ -17,3 +17,23 @@ Hardware tests owed (add to docs/hardware-test-queue.md when built):
 - H723: crystal Y1 marking and clock tree at 550 MHz; FDCAN1 on PD0/PD1 through the MCP2542 at 1 Mbit/s classic CAN (alternate-function number also still to be checked in the datasheet); USB OTG_HS with the internal FS PHY on PA11/PA12; 16-bit ADC thermistor readings (PF3..PF7 channels); bootloader offset 0x20000 boots.
 - F4: bxCAN CAN1 on PD0/PD1, OTG_FS enumeration, 12-bit ADC, SD bootloader +32 KiB.
 - Each: heater/fan gate polarity (active-high), PA13/PA14 shared SWD pins, MOTOR3 enable level at reset (test #74).
+
+## Progress (H7 branch, 2026-11-28)
+
+- [x] Restructure: one crate, chip boundary `fw/kiseki-fw-stm32/src/chip/` (mod.rs lists the items; g0.rs, h7.rs), family from the board's mcu (`kiseki_fw_support::chip::Family`), `cfg(chip_family)`, one build command per family (`cargo build --release` G0, alias `cargo build-h7`), build.rs checks target + feature and names the command. G0 images unchanged in behaviour (text +72..+120 B from codegen).
+- [x] H723 USB image: 400 MHz PLL1/VOS1/LDO, I-cache on, D-cache off, AXI SRAM, Katapult at 0x08020000 + slot 0x2401FFF8, crystal check vs HSI, OTG_HS FS PHY on PA11/PA12 (HSI48+CRS), ADC3 thermistors by register (12 bit), IWDG1, RCC_RSR reset cause, safe pins first (5 heaters, 6 fans, 8 ENABLE/STEP).
+- [x] Motors parked on multi-port STEP boards (0 motors) until ksk-kv0j.
+- [x] Hardware tests 106-115 (Octopus H723 first power-up).
+- [ ] Hardware bring-up of the H723 (tests 106-115).
+- [ ] H723 CAN: ksk-no9u. Probe bus: ksk-19g5. >4 heaters/fans/thermistors: ksk-fqp8. Faster tick/D-cache: ksk-v2wx.
+- [ ] F4 family (F446/F407/F429).
+
+## What the F4 family still needs
+
+- `kiseki_fw_support::chip`: `Family::F4` (STM32F446/F407/F429 chip names), target `thumbv7em-none-eabihf` (Cortex-M4F), RAM (F446: 128 KiB SRAM at 0x2000_0000; F407: 112+16 KiB SRAM1/2 at 0x2000_0000 contiguous 128 KiB, plus 64 KiB CCM not DMA-reachable; F429: 192 KiB at 0x2000_0000 with 64 KiB CCM separate: check each RM and Katapult's Kconfig RAM_START/RAM_SIZE for the request slot), ports A..I.
+- Cargo features `stm32f446ze`, `stm32f407ze`, `stm32f429zg` and an alias `build-f4` (the feature differs per chip: one alias per chip, or `cargo build-f4 --features stm32f407ze`).
+- `src/chip/f4.rs`: RCC (embassy rcc f247: HSE 12 MHz, PLL to 168 MHz (F407) / 180 MHz (F446/F429), PLL48CLK = 48 MHz for USB from PLLQ (no HSI48 on the F4: USB clock must come from the crystal), APB1 timer clock a multiple of 8 MHz for TIM2), GPIO clocks (RCC.AHB1ENR), IWDG (F4 IWDG v1 key/pr/rlr; DBGMCU.APB1FZ), reset cause (RCC.CSR: PORRSTF/BORRSTF/PINRSTF/SFTRSTF/IWDGRSTF/WWDGRSTF/LPWRRSTF, RMVF), USB = OTG_FS on PA11/PA12 (`usb::Driver::new_fs`, interrupt OTG_FS), ADC: 12-bit ADC1..3, embassy adc v2 driver (PF3..PF10 are ADC3 inputs on the F4; check channel numbers), no caches to configure (ART accelerator: embassy sets flash latency).
+- CAN on F4 is bxCAN (CAN1 on PD0/PD1), not FDCAN: a different can_link backend (embassy `can::Can` bxCAN), timing calculator for bxCAN (BRP/TS1/TS2), Katapult CAN support (doc says F-series supported).
+- Crystal check: F4 has no LPTIM; use TIM5/TIM11 input capture of the LSI or HSE/HSI via MCO, or the RTC; or skip and rely on clock sync.
+- Safe pins first on F4: same PAC sequence (MODER + BSRR), ports A..G.
+

@@ -254,6 +254,8 @@ pub struct MotorPins {
 
 impl MotorPins {
     /// Configure all three pins inactive: driver disabled, STEP idle.
+    /// (Unused in an image whose motors are parked, `build.rs`.)
+    #[allow(dead_code)]
     pub fn new(
         step: Peri<'static, impl Pin>,
         step_low: bool,
