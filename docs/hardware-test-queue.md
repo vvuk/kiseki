@@ -2490,3 +2490,21 @@ ksk-4jsr.
   (c) "before the move reached its speed" twice, or a stop mid-travel
   (then it is a silent false home: note the position); (d) a back-off and a
   good home; after every failure the drivers are back in SpreadCycle.
+
+## 141. Telemetry tap: no cost to the print on a Raspberry Pi 5
+
+- [ ] **Closes:** the claim of `docs/monitor.md` ("Cost and isolation")
+  that the tap costs the print nothing measurable: one short machine-lock
+  hold per 50 ms with a client, nothing without (bean ksk-5pdk).
+- **Equipment:** the Trident with its Raspberry Pi 5 host, a real print of
+  at least 20 minutes with dense small moves (e.g. a gyroid infill test).
+- **Do:** print the file twice with the same config: (a) `print FILE
+  --telemetry` with no monitor attached; (b) `print FILE --telemetry` with
+  `kiseki-monitor` attached over ssh for the whole print and a second one
+  with `--web` and a browser tab open. Compare the end-of-job lines
+  "least queued motion ... below the guarantee" per device, and in (b) the
+  monitor's `dropped` count; note the Pi's load (`top`) during both.
+- **Expected:** least queued motion per device within 5 ms between (a) and
+  (b), 0 s below the guarantee in both; no `dropped` snapshots in (b) over
+  ssh on a LAN; the tap thread well under 5 % of one core.
+

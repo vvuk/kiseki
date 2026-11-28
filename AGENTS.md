@@ -45,6 +45,11 @@ on the simulator (the Ender 3 example homes Z by probe); the STM32 driver
 is in progress (ksk-g84e). Print jobs run on the
 simulator with progress, pause/resume/cancel and defined end states
 (`kiseki-cli --config printers/<x>.kdl --sim print FILE`, `kiseki_gcode::job`).
+Live print statistics: a host telemetry tap (`print FILE --telemetry`,
+20 Hz JSON snapshots on a local socket, nothing sampled without a client)
+and the separate `kiseki-monitor` (terminal UI, record/replay, WebSocket
+feed; `docs/monitor.md`) run on the simulator (`--pace N` holds a
+simulation to N x real time); the web UI is not built yet.
 
 ## Repo map
 
@@ -64,6 +69,8 @@ simulator with progress, pause/resume/cancel and defined end states
 | `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; print job runner (`job`: state machine, progress, pause/resume/cancel); `examples/gen_test_print` |
 | `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
 | `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer |
+| `crates/kiseki-telemetry` | telemetry tap stream format (newline-delimited JSON `hello`/`snap`/`event`), shared by the host tap (`kiseki-machine/src/telemetry.rs`) and the monitor; not the public API |
+| `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
 | `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces; `fw/README.md` |
 | `boards/` | board definition files `<id>.board.kdl` |
@@ -90,6 +97,7 @@ simulator with progress, pause/resume/cancel and defined end states
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
 | `docs/katapult-interface.md` | Katapult bootloader interface facts (entry request, app offset, USB ids, flashtool) and their sources |
+| `docs/monitor.md` | telemetry tap and `kiseki-monitor`: stream format with every field and unit, cost and non-blocking guarantees, how to run, what is not covered |
 | `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |
 | `fw/README.md` | building and flashing firmware |
 

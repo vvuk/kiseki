@@ -1,0 +1,214 @@
+# Monitor: telemetry tap and `kiseki-monitor`
+
+Live statistics while a print runs: queue health, segment rates, motion,
+links, clocks, heaters, events. Bean ksk-5pdk.
+
+User decisions (2026-11-28): the monitor is a **separate tool** that talks
+to the host; the host renders nothing and spends as close to nothing as
+possible on it; there is a terminal UI (useful over ssh) and a web UI with
+real charts (part 2, not built yet).
+
+The tap is a **diagnostic stream, not the host's public API**
+(`docs/extensions-and-api.md`): fields may change with any release.
+
+## Parts
+
+| part | where | what |
+|---|---|---|
+| stream format | `crates/kiseki-telemetry` | record types (serde), `FORMAT`, default socket path |
+| tap | `crates/kiseki-machine/src/telemetry.rs` | sampler thread, `Machine::telemetry_snapshot`, `Machine::telemetry_hello` |
+| CLI | `kiseki-cli ... print FILE --telemetry [PATH\|ADDR:PORT] [--pace N]` | starts the tap for a print |
+| monitor | `crates/kiseki-monitor` (`kiseki-monitor` binary) | reader, history, TUI, record/replay, WebSocket and static files |
+
+## Running
+
+```sh
+# Simulated Trident print, held to real time so it can be watched:
+kiseki-cli --config printers/trident-octopus-ebb36.kdl --sim \
+    print printers/test-print.gcode --telemetry --pace 1
+# In another terminal (same machine):
+kiseki-monitor
+# Record, replay (gzip when the name ends in .gz):
+kiseki-monitor --record run.jsonl.gz
+kiseki-monitor --replay run.jsonl.gz --speed 4
+# Web feed for the web UI (part 2), plus a summary line per second:
+kiseki-monitor --web 127.0.0.1:8765 --plain
+# Monitor on another machine: TCP on the host (bind to a LAN address on
+# purpose only; the stream is unauthenticated):
+kiseki-cli ... --telemetry 127.0.0.1:7654     # then ssh -L 7654:127.0.0.1:7654
+kiseki-monitor 127.0.0.1:7654
+```
+
+`--telemetry` without a value listens on
+`$XDG_RUNTIME_DIR/kiseki-telemetry.sock` (else the temporary directory),
+which is also the monitor's default. A stale socket file is replaced; a
+live one (another tap) is an error. `ADDR:PORT` (an IP socket address)
+selects TCP. The monitor reconnects every second while the host is away; a
+new hello clears its history.
+
+`--pace N` holds a virtual-time simulation to N times real time (a daemon
+participant sleeps in real time while it holds the run token, so the
+interleaving is that of an unpaced run with the same daemon). Without it a
+simulation runs as fast as the CPU allows and the monitor sees snapshots
+every 50 ms of *virtual* time, far faster than real time (they are dropped
+when the monitor cannot read them fast enough). `--realtime` (real-time
+simulation) works with the tap too.
+
+### TUI
+
+Default when stdin and stdout are terminals (`--plain` or no terminal: a
+summary line per second). Panels: header (printer, machine state, job,
+progress gauge, ETA, window, dropped snapshots); queued motion per device
+over time with the guarantee line; per-motor queue fill heat strip (segments
+outstanding / queue depth, red = low, the worst moment per column) for the
+selected device; toolhead speed and planned-ahead over time; segments/s per
+device (1 s mean) against the link limit with sparklines, merge share, step
+rates and directions per motor; links and clocks table (bytes and messages
+per second, clock ppm, uncertainty, round trip, drops, relay counts);
+heater temperatures and targets over time; events. Keys: `space`/`p` pause
+the display (data keeps arriving), `+`/`-` window 10 s .. 30 min, `tab`/`d`
+next device, `q`/`esc`/Ctrl-C quit. Below 120x40 a compact layout (queue
+chart, heat strip, speed sparkline, thermal line, events) fits 80x24.
+
+### Web (`--web [ADDR]`, default `127.0.0.1:8765`)
+
+One port: `GET /ws` is a WebSocket; on connect it sends the hello, the
+history (snapshots oldest first, then the events) and then every live
+record, one JSON text message per record (the tap's lines unchanged; a
+record arriving during the history copy may come twice: key snapshots by
+`seq`). A slow client loses live records (256 queued per client) and is
+disconnected after a 2 s blocked write. Every other path is a file from
+`--static DIR` (`index.html` for a directory), else a built-in placeholder
+page that says the web UI is not built yet.
+
+### Record and replay
+
+`--record FILE` appends every line received (the hello included) as it
+arrives; gzip when FILE ends in `.gz` (the trailer is written on a clean
+exit: `q`, Ctrl-C, SIGTERM, end of replay). `--replay FILE` (gzip
+detected) plays a recording through the same path as live data, at the
+recorded spacing divided by `--speed` (0: as fast as possible); gaps over
+2 s are skipped. Sample: `crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz`
+(about 75 s of a simulated Trident print: the end of heat-up, layer 1 and
+part of layer 2 of `printers/test-print.gcode`; recorded with the monitor
+from an unpaced `--sim print`, snapshots before t = 150 s removed, the
+events kept).
+
+## Stream format (`FORMAT` 1)
+
+Newline-delimited JSON, one object per line, each with `"type"`: `hello`,
+`snap` or `event`. Readers ignore unknown fields and default missing ones,
+so fields are added without a format change; `FORMAT` changes when a field
+changes meaning or is removed. Units are in the names: `_s` seconds, `_us`
+microseconds, `_mm` millimetres, `_c` °C, `_per_s` per second; duties and
+shares 0..1. Unknown or non-finite numbers are `null`. Times `t_s` are
+host monotonic seconds since the tap started (virtual seconds in a
+simulation: hello `virtual_time`). Rates are over the interval since the
+previous snapshot *of this tap* (the first snapshot after a client
+connects has none).
+
+### `hello` (first record of every connection)
+
+| field | meaning |
+|---|---|
+| `format` | `FORMAT` |
+| `source` | writer, e.g. `kiseki-cli 0.1.0` |
+| `printer` | config file stem |
+| `virtual_time` | the host runs in virtual time |
+| `interval_s` | nominal snapshot interval (0.05) |
+| `min_queue_time_s` | queued-time guarantee per device |
+| `max_planned_ahead_s` | lookahead window time |
+| `horizon_s` | commit horizon |
+| `devices[]` | `name`, `board`, `link` (`usb`, `can`, `uart`, `sim`), `queue_depth` (segments per motor), `motion_hz`, `seg_rate_queue_per_s` (per moving motor, from the guarantee), `seg_rate_link_per_s` (device link), `motors[]` (`name`, `index`, `usteps_per_mm`) |
+| `heaters[]`, `fans[]` | names, snapshot order |
+
+After the hello a new client gets the last 64 events.
+
+### `snap`
+
+| field | meaning |
+|---|---|
+| `seq` | 1, 2, ... per tap; a gap is a dropped snapshot |
+| `t_s` | see above |
+| `print_time_s` | print time of the streaming run, `null` without one |
+| `state` | machine state as printed (`ready (motors enabled)`, `faulted (reason)`, `shut down`, ...) |
+| `job` | `null`, or `name`, `state` (`printing`, `pausing`, `paused`, `done`, `cancelled`, `failed: ...`), `line` (executed), `total_lines`, `layer`, `progress` (executed bytes share), `z_mm`, `elapsed_s`, `paused_s`, `remaining_s`, `waiting` (heater an M109/M190 waits for) |
+| `motion.idle` | nothing queued or moving |
+| `motion.ahead_s` | motion queued ahead of the devices (committed + planned) |
+| `motion.pending` | items not yet in the lookahead window |
+| `motion.window` | moves in the lookahead window |
+| `motion.toolhead_mm` | X, Y, Z now (`null` per unhomed axis), from the streams and clock models |
+| `motion.extruder_mm` | extruder position (machine frame) |
+| `motion.speed_mm_s` | XYZ speed over the interval |
+| `motion.moves`, `runs`, `planned_s` | since connect |
+| `motion.segments`, `segments_per_s` | sent, all devices |
+| `motion.merged_share` | pieces absorbed by merging / (absorbed + segments generated), moves since connect |
+| `motion.last_fault` | last fault or abort while a run streamed |
+| `devices[].queued_s` | least queued motion over the device's motors at the last measurement (`null`: no run streams) |
+| `devices[].min_queued_s` | least since connect (compare with `min_queue_time_s`) |
+| `devices[].below_guarantee_s` | time below the guarantee since connect |
+| `devices[].segments`, `segments_per_s` | sent |
+| `devices[].link` | host side of the link: `tx_msgs`, `tx_bytes`, `rx_msgs`, `rx_bytes` (datagrams, before link framing) and their `_per_s`; `prio_written`, `prio_failed`, `alive_dropped`, `stop_dropped`, `prio_max_wait_s` (stop/keepalive writer), `inbox_dropped` (received datagrams the client did not read), `failed` |
+| `devices[].clock` | `ppm` (rate error), `uncertainty_us`, `samples`, `rtt_us` (newest clock exchange), `min_rtt_us` (window) |
+| `devices[].motors[]` | `outstanding` (sent, not reported completed; `null`: no run), `credit` (depth - outstanding), `waiting` (generated, not sent), `usteps` (position now), `steps_per_s` (signed: direction) |
+| `relay` | `stops` forwarded, `alive_forwarded` keepalives |
+| `heaters[]` | `temp_c`, `target_c`, `duty` (applied) |
+| `fans[]` | `duty`, `forced` (heater link) |
+
+### `event`
+
+`t_s`, `level` (`info`, `warn`, `fault`), `source` (`machine`, `job`,
+`queue`, `device N`), `message`. Derived by the tap from consecutive
+snapshots: machine state changes, job state changes, a new `last_fault`
+(fault when the machine is faulted, else warn), a device first falling
+below the guarantee, a link failing. Events happen only while a client is
+connected (the tap does nothing otherwise); the first snapshot after a
+connect emits the current machine and job state.
+
+## Cost and isolation
+
+* **No client: no work** beyond a non-blocking `accept` every 50 ms on a
+  daemon thread (a daemon participant in a virtual world).
+* **With clients**: every 50 ms the sampler takes the queue lock (one
+  length read) and the machine lock once for a copy: counters, the
+  per-motor stream fill, the motors' live positions (the same evaluation
+  `Machine::position` does), clock model numbers (`ClockModel::min_rtt`
+  scans the 64-sample window), heater and fan fields, hub counters. That
+  lock is the one the motion thread holds while it plans and feeds; the
+  motion thread can wait for it for at most that copy (not measured yet;
+  hardware test 141 checks on a Pi 5 that attaching a monitor does not
+  change the least queued time).
+  Rates, events, JSON and socket writes run after the lock is released.
+* **Never back-pressure**: sockets are non-blocking; a snapshot is
+  dropped for a client that still has unwritten bytes (events and the
+  final snapshot are queued); a client more than 1 MiB behind is
+  disconnected. A dead client is dropped on its first write error.
+* **Cannot fault the machine**: the tap only reads; its failures (bind,
+  socket errors) stay in the tap. `Tap::start` fails before anything runs
+  if it cannot bind.
+* **Counters added for it**: hub links count written bytes and received
+  datagrams/bytes (one more increment under the existing per-message
+  stats lock); the segment generator counts merged pieces; the queue
+  totals generated segments and merged pieces as moves commit.
+* **Determinism**: the tap is off unless asked for; virtual-time tests do
+  not start it. With it on, the run stays deterministic (the sampler is an
+  ordinary participant): `crates/kiseki-machine/tests/telemetry.rs` runs
+  the same scenario twice with a client attached and compares the motion
+  statistics and final positions.
+
+## Not covered (yet)
+
+* **Device-side counters** (a wire change, later phase, bean ksk-7h4j):
+  motion tick time against its budget, tick overruns, step-slot use per
+  tick, CAN interrupt latency, main-loop headroom, device queue
+  underruns as the device sees them.
+* **Transport counters below the hub**: `SerialLinkStats` (CRC, COBS,
+  overflow, write timeouts) and `CanLinkStats` (loss events, duplicates,
+  malformed, foreign frames) live inside the split link halves owned by
+  the hub's reader and writer threads; exposing them needs a shared stats
+  handle from `SplitLink` (bean ksk-7h4j). CAN has no retransmits to count.
+* **Planner internals** that are not counters: per-move junction speeds
+  and limits (which limit bounded a move), lookahead replans. Cheap to add
+  as counters if wanted.
+* **Wall-clock timestamps**: `t_s` is monotonic; recordings carry no date.
+* **Control**: the tap is read-only; pause/cancel stay on the CLI.

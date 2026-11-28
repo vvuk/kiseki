@@ -16,3 +16,18 @@ User request 2026-11-28. Separate tool, not in the host process.
 - Works with --sim.
 - Later phase (wire change): device-side counters (motion tick time vs budget, overruns, step-slot use, CAN ISR delay, main-loop headroom).
 - Dispatch after sensorless homing (blt-mupm) lands.
+
+## Part 1 delivered (2026-11-28, branch `monitor`)
+
+- [x] Host tap: `kiseki-telemetry` stream format (FORMAT 1), sampler in `kiseki-machine/src/telemetry.rs` (20 Hz, nothing without a client, non-blocking sockets, drops for slow clients), hub byte/rx counters, clock RTT, merge counters; `kiseki-cli ... print FILE --telemetry [PATH|ADDR:PORT] [--pace N]`.
+- [x] `kiseki-monitor`: reconnecting reader, bounded history, `--record`/`--replay [--speed]`, ratatui TUI (queue chart, per-motor fill heat strip, speed/planned-ahead chart, segment rates vs limit, step rates, links and clocks, thermal chart, events; compact layout at 80x24), render snapshot tests.
+- [x] `--web [ADDR]`: `/ws` WebSocket (hello + history + live, the tap's JSON lines) and static files (`--static DIR`; placeholder page).
+- [x] Sample stream `crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz`.
+- [x] docs/monitor.md, decisions, hardware test 141; follow-up bean ksk-7h4j (device-side and transport counters).
+
+## Part 2 (web front end) needs
+
+- [ ] A web UI in `crates/kiseki-monitor/web/` (or a build output served with `--static`): connect to `ws://HOST/ws`, records are `hello`/`snap`/`event` JSON (docs/monitor.md "Stream format"); key snapshots by `seq` (history replay may repeat one); a new `hello` means a new stream (clear).
+- [ ] Charts at least for: queued motion per device vs `min_queue_time_s`; per-motor `outstanding`/`queue_depth` heat map; speed and `ahead_s`; segments/s vs `seg_rate_link_per_s` (use a 1 s mean: segments come in bursts); clock ppm/uncertainty/rtt; heater temp/target/duty; events list.
+- [ ] Develop against `kiseki-monitor --replay crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz --speed 1 --web --plain` (the replay feeds `/ws` exactly like live data) or a live `--sim print ... --telemetry --pace 1`.
+- [ ] Decide how the UI is built and shipped (framework allowed by the user; embed in the binary or serve a directory).

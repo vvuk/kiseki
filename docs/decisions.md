@@ -293,6 +293,19 @@ discussion before the spike), no exact date.
 | Simulated TMC2209 DIAG: high while the axis is at/past its homing position and the registers arm StallGuard for the motor's TSTEP (computed in the simulator from the step rate); `StallFault::{NeverStalls, StallsImmediately}`; latched driver errors raise DIAG; bus fault after the stall | tests the register conditions and failure paths without a load model | impl | `crates/kiseki-sim/src/tmc.rs` |
 | Trident example homes X and Y sensorless (X on A's DIAG0, Y on B's DIAG1, threshold 80 VERIFY); Ender 3 stays on switches | user request | PROPOSED | `printers/trident-octopus-ebb36.kdl` |
 
+## Monitor (2026-11-28, ksk-5pdk)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Live print statistics come from a separate tool (`kiseki-monitor`) talking to the host; the host renders nothing and spends as close to nothing as possible; a terminal UI and a web UI with real charts | user request: helpful blinkenlights without risk to the print | DECIDED 2026-11-28 | [monitor](monitor.md) |
+| The tap is a diagnostic stream, not the public API; newline-delimited JSON records `hello`/`snap`/`event` with `FORMAT` 1, units in field names, unknown fields ignored and missing ones defaulted | simplest self-describing format both a TUI and a browser read; evolves by adding fields | PROPOSED | [monitor](monitor.md) |
+| Tap delivery: Unix socket by default (`$XDG_RUNTIME_DIR/kiseki-telemetry.sock`), optional TCP address (localhost unless the user binds otherwise); 20 Hz snapshots; nothing sampled with no client; snapshots dropped for a slow client, disconnected past 1 MiB behind | no back-pressure on the host; remote viewing through ssh forwarding | PROPOSED | [monitor](monitor.md) |
+| Sampler: a daemon thread on the machine clock copies counters under the machine lock once per interval; rates, events, JSON and writes outside the lock; non-blocking sockets | the only cost on the motion path is one short lock hold | impl | `crates/kiseki-machine/src/telemetry.rs` |
+| Events are derived by the tap from consecutive snapshots (state, job state, last fault, guarantee miss, link failure), only while a client is connected | no event plumbing in the machine | impl | [monitor](monitor.md) |
+| `kiseki-cli ... --telemetry [PATH\|ADDR:PORT]` and `--pace N` (virtual-time simulation held to N x real time by a daemon that sleeps in real time holding the run token) | watch a simulated print live; pacing keeps determinism | PROPOSED | [monitor](monitor.md) |
+| Monitor: history 5 min at full rate then 1 per s for 2 h; `--record`/`--replay` (gzip by extension / magic, gaps > 2 s skipped on replay); `--web` serves `/ws` (hello, history, live, same JSON) and static files on one port (default `127.0.0.1:8765`), placeholder page until part 2 | one code path for live and recorded data; part 2 develops against a recording | PROPOSED | [monitor](monitor.md) |
+| Monitor crates: ratatui (crossterm), tungstenite (sync), flate2, ctrlc; no async runtime | small, maintained, MIT/Apache; threads suffice at this rate | impl | `crates/kiseki-monitor/Cargo.toml` |
+
 ## Protocol and links
 
 | decision | reason | status | doc |
