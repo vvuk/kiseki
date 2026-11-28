@@ -624,14 +624,20 @@ G0; USB 48 MHz from HSI48 + CRS; I-cache on, D-cache off. The crystal is
 checked against the internal 64 MHz RC at boot, **before** the PLL is set
 up from it, so a board file with a wrong `hse-hz` (crystal faster or
 slower than declared) refuses to run (no USB, LED blinking fast on the
-HSI, outputs safe); a second check after init remains. If a bootloader
-left a non-reset clock tree, the first check is skipped with a warning
-and only crystals slower than declared are caught (a faster one then
-hangs at init or faults, outputs safe; test 108 says which path runs).
+HSI, outputs safe); a second check after init remains. Before that check the
+clock tree is brought back to its reset state from whatever a bootloader
+(Katapult) left (`kiseki_fw_support::rcc_reset`: flash latency up, SYSCLK
+to the HSI, prescalers / 1, PLLs off, HSE off and on again without bypass;
+every wait bounded, a step that does not complete is a refusal), so the
+check always runs; there is no skip path.
 The image also refuses to run if VDD33USB is not present (USB33RDY not
 set within 100 ms), instead of hanging in the USB driver. While refusing
 with `KISEKI_WATCHDOG=on`, the unfed IWDG resets the chip every 500 ms
-(a reset loop; outputs held safe throughout). Leave Katapult's "GPIO
+(a reset loop; outputs held safe throughout). A refusing board is
+reflashed by **double-tapping reset** into Katapult: `kiseki-cli
+bootloader` cannot reach it (the link never comes up). Over SWD, a
+refusing image with the default status pin (PA13 = SWDIO, toggled
+throughout) needs connect-under-reset. Leave Katapult's "GPIO
 pins to set at startup" option empty for this board.
 Memory: application at `0x0802_0000` (Katapult's 128 KiB), RAM = the
 128 KiB AXI SRAM at `0x2400_0000` with Katapult's request slot in its

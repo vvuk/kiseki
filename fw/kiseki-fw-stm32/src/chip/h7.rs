@@ -140,32 +140,25 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
 /// stays on for embassy (turned off again on failure).
 ///
 /// The check needs the reset clock tree (SYSCLK = HSI / 1, all bus
-/// prescalers / 1). If a bootloader left another one, it is skipped with a
-/// warning and only [`after_init`]'s check runs (which catches slower
-/// crystals; a faster one then hangs at init or faults, outputs safe).
-/// Whether Katapult leaves the reset clock tree when it starts the
-/// application is not established (VERIFY: hardware test 108 reads which
-/// of the two log lines appears).
+/// prescalers / 1), so it first brings the tree there from whatever a
+/// bootloader left ([`kiseki_fw_support::rcc_reset::normalise`]: flash
+/// latency up, SYSCLK to the HSI, prescalers / 1, PLLs off, HSE off; only
+/// frequency-lowering steps, every wait bounded). A step that does not
+/// complete is an `Err` (refusal). There is no skip path.
 ///
 /// `Err` = the image must not use the HSE: the caller then initialises
 /// from [`fallback_rcc_config`] and refuses to run.
 pub fn before_init() -> Result<(), &'static str> {
-    use pac::rcc::vals;
     let Some(declared) = board::HSE_HZ else {
         return Ok(());
     };
     let rcc = pac::RCC;
-    let d1 = rcc.d1cfgr().read();
-    if rcc.cfgr().read().sws() != vals::Sw::HSI
-        || rcc.cr().read().hsidiv() != vals::Hsidiv::DIV1
-        || d1.d1cpre() != vals::Hpre::DIV1
-        || d1.hpre() != vals::Hpre::DIV1
-        || rcc.d2cfgr().read().d2ppre1() != vals::Ppre::DIV1
-    {
-        defmt::warn!(
-            "crystal check before the PLL skipped: clock tree not at reset (checked after init only)"
-        );
-        return Ok(());
+    // Whatever a bootloader (Katapult) left: back to the reset tree first.
+    if let Err(step) = kiseki_fw_support::rcc_reset::normalise(
+        &mut ResetTree,
+        kiseki_fw_support::rcc_reset::SPIN_LIMIT,
+    ) {
+        return Err(step.message());
     }
     // TIM2 free-running at the HSI (64 MHz): the reference and the bounds.
     rcc.apb1lenr().modify(|w| w.set_tim2en(true));
@@ -176,10 +169,9 @@ pub fn before_init() -> Result<(), &'static str> {
     t.egr().write(|w| w.set_ug(true));
     t.cr1().write(|w| w.set_cen(true));
     let now = || t.cnt().read();
-    rcc.cr().modify(|w| {
-        w.set_hsebyp(false);
-        w.set_hseon(true);
-    });
+    // HSE off since the reset step: HSEBYP is writable now, then HSEON.
+    rcc.cr().modify(|w| w.set_hsebyp(false));
+    rcc.cr().modify(|w| w.set_hseon(true));
     // HSE start-up: 10 ms bound (crystal start-up is a few ms).
     let t0 = now();
     let started = loop {
@@ -238,6 +230,72 @@ pub fn before_init() -> Result<(), &'static str> {
     result
 }
 
+/// [`kiseki_fw_support::rcc_reset::ClockTree`] on the H7 RCC and flash.
+struct ResetTree;
+
+impl kiseki_fw_support::rcc_reset::ClockTree for ResetTree {
+    fn max_flash_latency(&mut self) -> bool {
+        // 7 wait states: the most the field holds (RM0468 FLASH_ACR); read
+        // back before any clock change, as RM0468 asks.
+        pac::FLASH.acr().modify(|w| w.set_latency(7));
+        pac::FLASH.acr().read().latency() == 7
+    }
+    fn hsi_on(&mut self) {
+        pac::RCC.cr().modify(|w| w.set_hsion(true));
+    }
+    fn hsi_ready(&mut self) -> bool {
+        pac::RCC.cr().read().hsirdy()
+    }
+    fn select_hsi(&mut self) {
+        pac::RCC
+            .cfgr()
+            .modify(|w| w.set_sw(pac::rcc::vals::Sw::HSI));
+    }
+    fn hsi_selected(&mut self) -> bool {
+        pac::RCC.cfgr().read().sws() == pac::rcc::vals::Sw::HSI
+    }
+    fn hsi_div1(&mut self) {
+        pac::RCC
+            .cr()
+            .modify(|w| w.set_hsidiv(pac::rcc::vals::Hsidiv::DIV1));
+    }
+    fn hsi_div1_done(&mut self) -> bool {
+        let cr = pac::RCC.cr().read();
+        cr.hsidivf() && cr.hsidiv() == pac::rcc::vals::Hsidiv::DIV1
+    }
+    fn prescalers_div1(&mut self) {
+        use pac::rcc::vals::{Hpre, Ppre};
+        let rcc = pac::RCC;
+        rcc.d1cfgr().modify(|w| {
+            w.set_d1cpre(Hpre::DIV1);
+            w.set_hpre(Hpre::DIV1);
+            w.set_d1ppre(Ppre::DIV1);
+        });
+        rcc.d2cfgr().modify(|w| {
+            w.set_d2ppre1(Ppre::DIV1);
+            w.set_d2ppre2(Ppre::DIV1);
+        });
+        rcc.d3cfgr().modify(|w| w.set_d3ppre(Ppre::DIV1));
+    }
+    fn plls_off(&mut self) {
+        pac::RCC.cr().modify(|w| {
+            for n in 0..3 {
+                w.set_pllon(n, false);
+            }
+        });
+    }
+    fn plls_stopped(&mut self) -> bool {
+        let cr = pac::RCC.cr().read();
+        (0..3).all(|n| !cr.pllrdy(n))
+    }
+    fn hse_off(&mut self) {
+        pac::RCC.cr().modify(|w| w.set_hseon(false));
+    }
+    fn hse_stopped(&mut self) -> bool {
+        !pac::RCC.cr().read().hserdy()
+    }
+}
+
 /// SYSCLK of [`fallback_rcc_config`].
 pub const FALLBACK_SYSCLK_HZ: u32 = HSI_HZ;
 
@@ -251,7 +309,7 @@ pub fn fallback_rcc_config() -> embassy_stm32::rcc::Config {
 
 /// After `embassy_stm32::init`: I-cache on, the crystal check again (now
 /// TIM2 from the HSE through PLL1 against the HSI; a second line of
-/// defence, and the only one when [`before_init`] had to skip), then the
+/// defence), then the
 /// USB supply.
 ///
 /// TIM2 (8 MHz from the HSE through PLL1) is counted while LPTIM1 counts
@@ -320,6 +378,9 @@ fn ticks_per_lptim(now: impl Fn() -> u32, counts: u32, limit: u32) -> Option<u32
     // disabled; ARR only while enabled (RM0468 LPTIM).
     lp.cfgr().write_value(pac::lptim::regs::Cfgr(0));
     lp.cr().write(|w| w.set_enable(true));
+    // ARROK may still be set from an earlier call: clear it, so the wait
+    // below sees this write's acknowledgement.
+    lp.icr().write(|w| w.set_arrokcf(true));
     lp.arr().write(|w| w.set_arr(0xFFFF));
     // The ARR write reaches the kernel-clock domain later (ISR.ARROK);
     // until then the reset value 1 applies.
@@ -646,6 +707,20 @@ impl Thermistors {
 /// ADC3 register access for `kiseki_fw_support::adc_seq`.
 struct Adc3Regs;
 
+/// ADC3 CR bits that act when written 1 (ADDIS, ADSTART, JADSTART, ADSTP,
+/// JADSTP, ADCAL): written 0 unless asked for.
+const CR_ACTION_BITS: u32 = 0b11_1110 | (1 << 31);
+
+/// Read-modify-write of ADC3 CR: every other bit keeps its value
+/// (DEEPPWD, ADVREGEN, ADEN, the calibration-mode bits, which ST allows
+/// to be written only with ADEN = 0), plus the one action bit `bit`.
+fn adc3_cr_set(bit: u32) {
+    let cr = pac::ADC3.cr().read().0;
+    pac::ADC3
+        .cr()
+        .write_value(pac::adc::regs::Cr((cr & !CR_ACTION_BITS) | bit));
+}
+
 impl kiseki_fw_support::adc_seq::AdcRegs for Adc3Regs {
     fn isr(&mut self) -> u32 {
         pac::ADC3.isr().read().0
@@ -657,14 +732,10 @@ impl kiseki_fw_support::adc_seq::AdcRegs for Adc3Regs {
         pac::ADC3.cr().read().0
     }
     fn start(&mut self) {
-        pac::ADC3
-            .cr()
-            .write_value(pac::adc::regs::Cr(CR_ADVREGEN | CR_ADEN | CR_ADSTART));
+        adc3_cr_set(CR_ADSTART);
     }
     fn stop(&mut self) {
-        pac::ADC3
-            .cr()
-            .write_value(pac::adc::regs::Cr(CR_ADVREGEN | CR_ADEN | CR_ADSTP));
+        adc3_cr_set(CR_ADSTP);
     }
     fn set_channel(&mut self, ch: u8) {
         // SQR1: one conversion (L = 0), SQ1 = ch (bits 10:6).

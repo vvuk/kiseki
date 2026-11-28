@@ -41,6 +41,7 @@ pub mod chip;
 pub mod clock;
 pub mod entropy;
 pub mod ldc1612;
+pub mod rcc_reset;
 pub mod stall;
 pub mod step;
 

@@ -1978,11 +1978,15 @@ is switched.
   With the board running its shipped firmware (or Katapult), measure
   against GND: the VCAP pins, and the MCU's VDD33USB pin (LQFP144; find it
   from the datasheet pinout, or on the decoupling capacitor next to it).
-  The LDO choice itself is settled by the part (ST's CMSIS header has no
+  Read the option bytes (STM32CubeProgrammer or `probe-rs` over SWD,
+  FLASH_OPTSR_CUR): IWDG1_SW must be 1 (software watchdog: the IWDG is
+  off after reset until the image starts it; tests 110 and 111 depend on
+  it). The LDO choice itself is settled by the part (ST's CMSIS header has no
   SMPS bits for the H723, `docs/decisions.md`); VCAP only confirms the
   core supply regulates.
 - **Expected:** STM32H723ZET6, a 12 MHz crystal, VCAP about 1.0 to 1.4 V,
-  VDD33USB 3.0 to 3.6 V. If VDD33USB is absent: the image refuses to run
+  VDD33USB 3.0 to 3.6 V, IWDG1_SW = 1 (0 = hardware watchdog, always
+  on: record it, the Katapult wait would be reset too). If VDD33USB is absent: the image refuses to run
   at boot (`refusing to run: USB: VDD33USB not present`, LED fast, never
   enumerates): record it, bean (the internal USB regulator from VDD50USB,
   PWR_CR3.USBREGEN, would be the change). A crystal other than 12 MHz:
@@ -2009,8 +2013,8 @@ is switched.
 ## 108. H723: boot log, crystal check, clocks
 
 - [ ] **Closes:** the 400 MHz clock tree, both crystal checks (before the
-  PLL and after init), I-cache on, whether Katapult leaves the reset
-  clock tree.
+  PLL and after init), I-cache on, the clock reset from Katapult's tree
+  (`kiseki_fw_support::rcc_reset`).
 - **Do:** with a debug probe (SWD on the J72 header; the status LED is on
   SWDIO, so build with `KISEKI_STATUS_PIN=<free pin>` for this test),
   `KISEKI_BOARD=btt-octopus-v1.1-h723 cargo run-h7`; read the defmt log.
@@ -2022,14 +2026,16 @@ is switched.
   12000 HSE cycles` (57600..70400) and `crystal check: ~4000 device
   ticks per 32000 HSI cycles` (3600..4400), clock `400 MHz (PLL1, VOS1,
   LDO ...)`, timer clock 200000000 Hz, no panic. Booted from Katapult:
-  the same two lines; a `crystal check before the PLL skipped` warning
-  instead means Katapult leaves its own clock tree (record it: then only
-  slower crystals are refused, a faster one hangs at init or faults with
-  the outputs safe). Both wrong-crystal images (declared 8 MHz: measured
+  the same two lines (the clock reset runs first; a `refusing to run:
+  clock reset: ...` line instead names the step that did not complete:
+  record it, bean ksk-rm47). Both wrong-crystal images booted from
+  Katapult too: the same refusal. Both wrong-crystal images (declared 8 MHz: measured
   ~42700; declared 16 MHz: ~85300; 64000 expected) log `refusing to run: crystal check
   failed` before the PLL is set up, never enumerate on USB, and blink the
   status LED fast (about 5 Hz on the HSI); nothing is driven (test 111
-  measures it).
+  measures it). Recover a refusing board by double-tapping reset into
+  Katapult and flashing (`kiseki-cli bootloader` cannot reach it); over
+  SWD, a default-status-pin image needs connect-under-reset.
 
 ## 109. H723: USB enumerate and identify
 
@@ -2116,9 +2122,14 @@ is switched.
   12 V lamp or a resistor load (not a heater) to each of BED-OUT,
   HE0..HE2 and a fan to FAN0..FAN3 in turn; configure the heater with a
   short command (and the printer config flag the image needs) and the fan
-  with a duty; then stop.
+  with a duty; then stop. Then, with a lamp-load heater on under a
+  thermistor channel (a 100 kΩ resistor in place of the thermistor),
+  unplug that resistor.
 - **Expected:** each output switches on when commanded and off at the
-  deadline, on `halt`, on USB unplug and on reboot into Katapult.
+  deadline, on `halt`, on USB unplug and on reboot into Katapult. The
+  unplugged resistor (open input, out of range) turns the lamp-load
+  heater off with a sensor fault (the nearest end-to-end check of the H7
+  ADC path; ADC3 out of service cannot be injected).
 
 ## 114. H723: clock sync quality
 
