@@ -65,13 +65,16 @@ use serde::Serialize;
 pub mod can_node;
 pub mod can_port;
 mod groups;
+pub mod probe;
 mod ring;
 pub mod thermal;
 pub use thermal::Thermal;
 use thermal::ThermalCore;
 pub mod tmc_uart;
 pub use groups::MAX_GROUPS;
-use groups::{Group, Trigger};
+use groups::{Group, Trigger, Watch};
+pub use probe::{MAX_PROBES, ProbeJob, Probes};
+use probe::{PendingProbe, ProbeState};
 pub use ring::Ring;
 
 #[cfg(test)]
@@ -82,6 +85,8 @@ mod tests_driver;
 mod tests_groups;
 #[cfg(test)]
 mod tests_host;
+#[cfg(test)]
+mod tests_probe;
 #[cfg(test)]
 mod tests_thermal;
 
@@ -212,8 +217,8 @@ pub trait DeviceIdentity {
 }
 
 /// Everything a board provides.
-pub trait Hal: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal {}
-impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal> Hal for T {}
+pub trait Hal: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes {}
+impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes> Hal for T {}
 
 /// Outgoing message sink full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,6 +418,8 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     /// `SupervisorLost` (bit 0) / `MotionStalled` (bit 1) raised since the
     /// last `ClearFault`.
     liveness_raised: u8,
+    probes: [ProbeState; MAX_PROBES],
+    probe_job: Option<PendingProbe>,
 }
 
 /// Host-loss watchdog state.
@@ -471,6 +478,8 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             inputs_configured: 0,
             thermal: ThermalCore::new(boot, cfg.tick_rate_hz),
             liveness_raised: 0,
+            probes: [const { ProbeState::new() }; MAX_PROBES],
+            probe_job: None,
             host: HostWatch {
                 timeout: HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS),
                 last: boot,
@@ -966,6 +975,25 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
+        } else if key_matches(k, ProbeConfigEp::REQ_ID) {
+            match decode::<ProbeConfig>(body) {
+                Ok(r) => {
+                    // Accepted jobs are answered by `finish_probe_job`.
+                    if let Err(e) = self.probe_request(hdr, r) {
+                        let res: ProbeConfigResult = Err(e);
+                        self.reply(out, &hdr, ProbeConfigEp::RESP_ID, &res);
+                    }
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
+        } else if key_matches(k, ProbeStreamEp::REQ_ID) {
+            match decode::<ProbeStream>(body) {
+                Ok(r) => {
+                    let res = self.probe_stream(r);
+                    self.reply(out, &hdr, ProbeStreamEp::RESP_ID, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
         } else if key_matches(k, SystemInfoEp::REQ_ID) {
             let info = SystemInfo {
                 bootloader: self.cfg.bootloader,
@@ -1227,6 +1255,153 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         Ok(())
     }
 
+    // ------------------------------------------------------------ probe
+
+    fn probe_count(&self) -> u8 {
+        self.hal.probe_count().min(MAX_PROBES as u8)
+    }
+
+    fn probe_armed(&self, probe: u8) -> bool {
+        self.groups.iter().flatten().any(|g| {
+            g.trigger.is_some_and(|t| {
+                matches!(t.watch, Watch::Probe { probe: p, .. } if p == probe)
+                    && t.fired.is_none()
+            })
+        })
+    }
+
+    fn probe_request(&mut self, hdr: Header, r: ProbeConfig) -> Result<(), ProbeError> {
+        if r.probe >= self.probe_count() {
+            return Err(ProbeError::NoSuchProbe);
+        }
+        probe::check(&r, (self.cfg.tick_rate_hz / 1000).max(1))?;
+        if self.probe_armed(r.probe) {
+            return Err(ProbeError::Armed);
+        }
+        if self.probe_job.is_some() {
+            return Err(ProbeError::Busy);
+        }
+        if let Some(st) = self.probes.get_mut(usize::from(r.probe)) {
+            // Not configured until the job succeeds: no stale sample of
+            // an older configuration can arm a trigger.
+            st.cfg = None;
+            st.latest = None;
+        }
+        self.probe_job = Some(PendingProbe {
+            seq: hdr.seq_no,
+            job: ProbeJob { probe: r.probe, cfg: r },
+            taken: false,
+        });
+        Ok(())
+    }
+
+    /// Take the pending probe configuration job, if one is waiting. The
+    /// slot stays busy until [`Device::finish_probe_job`]. Board code
+    /// writes the registers without holding the device, and stops pushing
+    /// samples for that probe until the job is finished.
+    pub fn take_probe_job(&mut self) -> Option<ProbeJob> {
+        let p = self.probe_job.as_mut()?;
+        if p.taken {
+            return None;
+        }
+        p.taken = true;
+        Some(p.job)
+    }
+
+    /// Finish the taken probe job: on success the probe counts as
+    /// configured (samples are accepted from now on); send the reply.
+    pub fn finish_probe_job(&mut self, result: ProbeConfigResult, out: &mut impl Outbox) {
+        let Some(p) = self.probe_job.filter(|p| p.taken) else {
+            return;
+        };
+        self.probe_job = None;
+        if let Some(st) = self.probes.get_mut(usize::from(p.job.probe)) {
+            st.cfg = result.ok().map(|_| p.job.cfg);
+            st.latest = None;
+        }
+        let hdr = Header {
+            key: ProbeConfigEp::RESP_ID,
+            seq_no: p.seq,
+        };
+        let _ = self.send_with(out, &hdr, &result);
+    }
+
+    /// Drop the pending or running probe job without a reply (host
+    /// session ended).
+    pub fn cancel_probe_job(&mut self) {
+        self.probe_job = None;
+    }
+
+    /// The configuration probe `probe` is sampling with, if any (board
+    /// code: what to poll).
+    pub fn probe_config(&self, probe: u8) -> Option<ProbeConfig> {
+        self.probes.get(usize::from(probe)).and_then(|s| s.cfg)
+    }
+
+    /// A new reading of probe `probe` (a conversion, or the error that
+    /// came instead), read at device tick `read_tick`. Ignored while the
+    /// probe is not configured. Constant work: call it under the device
+    /// lock right after the bus transaction.
+    pub fn probe_sample(&mut self, probe: u8, read_tick: Tick, reading: ProbeReading) {
+        let Some(st) = self.probes.get_mut(usize::from(probe)) else {
+            return;
+        };
+        let Some(cfg) = st.cfg else {
+            return;
+        };
+        st.push(ProbeSample {
+            tick: read_tick.wrapping_sub(cfg.sample_offset_ticks),
+            reading,
+        });
+    }
+
+    fn probe_stream(&mut self, r: ProbeStream) -> ProbeStreamResult {
+        if r.probe >= self.probe_count() {
+            return Err(ProbeError::NoSuchProbe);
+        }
+        let st = self
+            .probes
+            .get_mut(usize::from(r.probe))
+            .ok_or(ProbeError::NoSuchProbe)?;
+        st.decimate = r.decimate;
+        st.dec_count = 0;
+        st.fill = 0;
+        st.dropped = 0;
+        Ok(())
+    }
+
+    fn flush_probe_batches(&mut self, now: Tick, out: &mut impl Outbox) {
+        let min = u64::from(self.cfg.tick_rate_hz) * u64::from(PROBE_BATCH_MIN_MS) / 1000;
+        let min = u32::try_from(min).unwrap_or(u32::MAX);
+        for i in 0..MAX_PROBES {
+            let Some(st) = self.probes.get(i).copied() else {
+                continue;
+            };
+            if usize::from(st.fill) < PROBE_BATCH_LEN {
+                continue;
+            }
+            if let Some(last) = st.last_batch
+                && tick_diff(now, last) >= 0
+                && (tick_diff(now, last) as u32) < min
+            {
+                continue;
+            }
+            let b = ProbeBatch {
+                probe: i as u8,
+                dropped: st.dropped,
+                count: st.fill,
+                samples: st.buf,
+            };
+            if self.publish(out, ProbeTopic::TOPIC_ID, &b)
+                && let Some(st) = self.probes.get_mut(i)
+            {
+                st.fill = 0;
+                st.dropped = 0;
+                st.last_batch = Some(now);
+            }
+        }
+    }
+
     fn configure_sensor(&mut self, r: SensorConfig) -> SensorResult {
         let n = usize::from(self.hal.sensor_count()).min(MAX_SENSORS);
         let s = self
@@ -1459,8 +1634,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             return Err(InputConfigError::NoSuchInput);
         }
         let armed = self.groups.iter().flatten().any(|g| {
-            g.trigger
-                .is_some_and(|t| t.input == r.input && t.fired.is_none())
+            g.trigger.is_some_and(|t| {
+                matches!(t.watch, Watch::Digital { input, .. } if input == r.input)
+                    && t.fired.is_none()
+            })
         });
         if armed {
             return Err(InputConfigError::Armed);
@@ -1480,28 +1657,74 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if self.fault.is_some() {
             return Err(GroupError::Faulted);
         }
-        let TriggerCondition::Digital {
-            input,
-            level,
-            min_ticks,
-        } = r.condition;
-        if input >= self.hal.input_count() {
-            return Err(GroupError::NoSuchInput);
-        }
-        if !self.input_configured(input) {
-            return Err(GroupError::InputNotConfigured);
-        }
         let min_alive = (self.cfg.tick_rate_hz / 1000).max(1);
-        if min_ticks > Self::MAX_PARAM_TICKS
-            || r.alive_ticks > Self::MAX_PARAM_TICKS
-            || (r.alive_ticks > 0 && r.alive_ticks < min_alive)
+        if r.alive_ticks > Self::MAX_PARAM_TICKS || (r.alive_ticks > 0 && r.alive_ticks < min_alive)
         {
             return Err(GroupError::BadParameter);
         }
-        if self.hal.read_input(input) == level {
-            return Err(GroupError::AlreadyTriggered);
-        }
         let now = self.hal.now();
+        let watch = match r.condition {
+            TriggerCondition::Digital {
+                input,
+                level,
+                min_ticks,
+            } => {
+                if input >= self.hal.input_count() {
+                    return Err(GroupError::NoSuchInput);
+                }
+                if !self.input_configured(input) {
+                    return Err(GroupError::InputNotConfigured);
+                }
+                if min_ticks > Self::MAX_PARAM_TICKS {
+                    return Err(GroupError::BadParameter);
+                }
+                if self.hal.read_input(input) == level {
+                    return Err(GroupError::AlreadyTriggered);
+                }
+                Watch::Digital {
+                    input,
+                    level,
+                    min_ticks,
+                }
+            }
+            TriggerCondition::Probe {
+                probe,
+                above,
+                threshold,
+                count,
+            } => {
+                if probe >= self.probe_count() {
+                    return Err(GroupError::NoSuchInput);
+                }
+                if count == 0 || count > PROBE_MAX_COUNT || threshold >= 1 << 28 {
+                    return Err(GroupError::BadParameter);
+                }
+                let st = self
+                    .probes
+                    .get(usize::from(probe))
+                    .ok_or(GroupError::NoSuchInput)?;
+                let cfg = st.cfg.ok_or(GroupError::ProbeNotReady)?;
+                // A fresh, error-free sample is required: a stale or
+                // failing probe must never be armed.
+                let s = st.latest.ok_or(GroupError::ProbeNotReady)?;
+                let v = s.reading.value().ok_or(GroupError::ProbeNotReady)?;
+                let age = tick_diff(now, s.tick);
+                if age < 0 || age as u32 > cfg.stale_ticks {
+                    return Err(GroupError::ProbeNotReady);
+                }
+                if probe_past(v, above, threshold) {
+                    return Err(GroupError::AlreadyTriggered);
+                }
+                Watch::Probe {
+                    probe,
+                    above,
+                    threshold,
+                    count,
+                    run: 0,
+                    seen: st.seq,
+                }
+            }
+        };
         let g = self.group_slot(r.group)?;
         if g.stopped.is_some() || g.trigger.is_some_and(|t| t.fired.is_some()) {
             // Leftover of an earlier use of this (group, seq): only the
@@ -1512,9 +1735,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             return Err(GroupError::AlreadyArmed);
         }
         g.trigger = Some(Trigger {
-            input,
-            level,
-            min_ticks,
+            watch,
             since: None,
             alive_ticks: r.alive_ticks,
             next_alive: now,
@@ -1632,18 +1853,61 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 continue;
             };
             let mut stop = None;
+            let mut probe_fault = None;
             if let Some(t) = g.trigger.as_mut() {
                 if t.fired.is_none() {
-                    if self.hal.read_input(t.input) == t.level {
-                        let since = *t.since.get_or_insert(now);
-                        if tick_diff(now, since) >= 0 && tick_diff(now, since) as u32 >= t.min_ticks
-                        {
-                            t.fired = Some(since);
-                            g.report_triggered = true;
-                            stop = Some(StopCause::LocalTrigger);
+                    match &mut t.watch {
+                        Watch::Digital {
+                            input,
+                            level,
+                            min_ticks,
+                        } => {
+                            if self.hal.read_input(*input) == *level {
+                                let since = *t.since.get_or_insert(now);
+                                if tick_diff(now, since) >= 0
+                                    && tick_diff(now, since) as u32 >= *min_ticks
+                                {
+                                    t.fired = Some(since);
+                                    g.report_triggered = true;
+                                    stop = Some(StopCause::LocalTrigger);
+                                }
+                            } else {
+                                t.since = None;
+                            }
                         }
-                    } else {
-                        t.since = None;
+                        Watch::Probe {
+                            probe,
+                            above,
+                            threshold,
+                            count,
+                            run,
+                            seen,
+                        } => match probe_check(
+                            self.probes.get(usize::from(*probe)),
+                            now,
+                            *above,
+                            *threshold,
+                            seen,
+                        ) {
+                            ProbeCheck::Nothing => {}
+                            ProbeCheck::Below => {
+                                *run = 0;
+                                t.since = None;
+                            }
+                            ProbeCheck::Past(tick) => {
+                                let since = *t.since.get_or_insert(tick);
+                                *run = run.saturating_add(1);
+                                if *run >= *count {
+                                    t.fired = Some(since);
+                                    g.report_triggered = true;
+                                    stop = Some(StopCause::LocalTrigger);
+                                }
+                            }
+                            ProbeCheck::Fault(code, detail) => {
+                                stop = Some(StopCause::ProbeFault);
+                                probe_fault = Some((*probe, code, detail));
+                            }
+                        },
                     }
                 }
                 if t.alive_ticks > 0 && tick_diff(now, t.next_alive) >= 0 {
@@ -1678,6 +1942,23 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             }
             if let Some(cause) = stop {
                 self.stop_group(g.id, cause, now);
+            }
+            if let Some((probe, code, detail)) = probe_fault {
+                // Disarm the trigger (one fault per arming); the latched
+                // fault stops every motor of this device.
+                if let Some(Some(slot)) = self.groups.get_mut(i)
+                    && let Some(t) = slot.trigger.as_mut()
+                {
+                    t.fired = None;
+                    slot.trigger = None;
+                }
+                self.raise(Fault {
+                    source: FaultSource::Probe(probe),
+                    code,
+                    severity: Severity::StopMotion,
+                    tick: now,
+                    detail,
+                });
             }
             if expired {
                 self.raise(Fault {
@@ -1771,6 +2052,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.run_host_watch(now);
         self.run_thermal(now, out);
         self.run_sensors(now, out);
+        self.flush_probe_batches(now, out);
         // Group reports first: a Triggered is the most urgent message.
         self.flush_group_reports(out);
         self.flush_faults(out);
@@ -1982,4 +2264,52 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             }
         }
     }
+}
+
+/// `v` is past `threshold` in the trigger's direction.
+fn probe_past(v: u32, above: bool, threshold: u32) -> bool {
+    if above { v >= threshold } else { v <= threshold }
+}
+
+enum ProbeCheck {
+    /// No new sample, and the latest is not stale.
+    Nothing,
+    /// A new sample, not past the threshold.
+    Below,
+    /// A new sample past the threshold, with its tick.
+    Past(Tick),
+    /// Error reading, bus error or stale: fault code and detail.
+    Fault(FaultCode, u32),
+}
+
+/// One armed probe trigger's check at `now`: evaluates the latest sample
+/// if it is newer than `seen` (updated), and the stale bound.
+fn probe_check(
+    st: Option<&ProbeState>,
+    now: Tick,
+    above: bool,
+    threshold: u32,
+    seen: &mut u32,
+) -> ProbeCheck {
+    let Some(st) = st else {
+        return ProbeCheck::Fault(FaultCode::ProbeError, u32::MAX);
+    };
+    let (Some(cfg), Some(s)) = (st.cfg, st.latest) else {
+        // Reconfigured or reset under an armed trigger (refused by the
+        // request path; defensive).
+        return ProbeCheck::Fault(FaultCode::ProbeError, u32::MAX);
+    };
+    if st.seq != *seen {
+        *seen = st.seq;
+        return match s.reading.value() {
+            Some(v) if probe_past(v, above, threshold) => ProbeCheck::Past(s.tick),
+            Some(_) => ProbeCheck::Below,
+            None => ProbeCheck::Fault(FaultCode::ProbeError, s.reading.code()),
+        };
+    }
+    let age = tick_diff(now, s.tick);
+    if age > 0 && age as u32 > cfg.stale_ticks {
+        return ProbeCheck::Fault(FaultCode::ProbeStale, age as u32);
+    }
+    ProbeCheck::Nothing
 }

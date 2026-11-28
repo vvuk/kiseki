@@ -51,6 +51,7 @@ impl Sensors for Mock {
     }
 }
 impl DeviceIdentity for Mock {}
+impl crate::Probes for Mock {}
 impl Thermal for Mock {
     fn adc_count(&self) -> u8 {
         2

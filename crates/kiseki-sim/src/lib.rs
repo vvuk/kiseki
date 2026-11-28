@@ -8,9 +8,11 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod can;
+pub mod probe;
 pub mod thermal;
 pub mod tmc;
 pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
+pub use probe::{HeightFn, SimProbe, SimProbeFault, SimProbeSpec};
 pub use tmc::{SimTmc2209, SimTmcBus, TmcFault};
 
 use kiseki_fw_core::{
@@ -168,6 +170,8 @@ pub struct SimConfig {
     pub watchdog: bool,
     /// The image was built with `KISEKI_HEAT_WITHOUT_WATCHDOG`.
     pub heat_without_watchdog: bool,
+    /// A simulated LDC1612 eddy-current probe (probe 0), or none.
+    pub probe: Option<SimProbeSpec>,
 }
 
 /// Device id of a simulated device unless configured.
@@ -192,6 +196,7 @@ impl Default for SimConfig {
             thermal: SimThermalSpec::default(),
             watchdog: true,
             heat_without_watchdog: false,
+            probe: None,
         }
     }
 }
@@ -384,6 +389,7 @@ pub struct SimHal {
     unique_id: Vec<u8>,
     thermal: Arc<Mutex<SimThermal>>,
     heat_without_watchdog: bool,
+    probes: u8,
     therm_last: Tick,
     therm_secs: f64,
     tick_rate: f64,
@@ -447,6 +453,12 @@ impl Thermal for SimHal {
             t.power_cut = true;
             t.cutoffs += 1;
         }
+    }
+}
+
+impl kiseki_fw_core::Probes for SimHal {
+    fn probe_count(&self) -> u8 {
+        self.probes
     }
 }
 
@@ -629,6 +641,7 @@ pub struct SimHandle {
     inputs: Inputs,
     tmc: Arc<Mutex<SimTmcBus>>,
     thermal: Arc<Mutex<SimThermal>>,
+    probe: Arc<Mutex<SimProbe>>,
     join: Option<kiseki_time::Joiner<Result<(), SimError>>>,
     /// Virtual-time device: set when it ended (`""`: stopped, else the
     /// link error).
@@ -704,6 +717,11 @@ impl SimHandle {
     /// The simulated thermal hardware (plants, outputs, fault injection).
     pub fn thermal(&self) -> Arc<Mutex<SimThermal>> {
         self.thermal.clone()
+    }
+
+    /// The simulated eddy-current probe (fault injection, height source).
+    pub fn probe(&self) -> Arc<Mutex<SimProbe>> {
+        self.probe.clone()
     }
 
     /// Test hook: the device vanishes from the link (`true`): everything it
@@ -801,6 +819,7 @@ where
         host_alive: Arc::default(),
         identity: Arc::default(),
         thermal: Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone()))),
+        probe: new_probe(&cfg),
     };
     run_with(link, cfg, outputs, stop, hooks)
 }
@@ -819,6 +838,11 @@ struct Hooks {
     /// state-free `Device::identity` (set when the device is built).
     identity: Arc<Mutex<Vec<u8>>>,
     thermal: Arc<Mutex<SimThermal>>,
+    probe: Arc<Mutex<SimProbe>>,
+}
+
+fn new_probe(cfg: &SimConfig) -> Arc<Mutex<SimProbe>> {
+    Arc::new(Mutex::new(SimProbe::new(cfg.probe.unwrap_or_default())))
 }
 
 fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
@@ -843,6 +867,8 @@ struct CoreN<const M: usize> {
     out: VecOut,
     hooks: Hooks,
     cfg: SimConfig,
+    probe_last: Tick,
+    probe_secs: f64,
 }
 
 fn make_core(
@@ -885,6 +911,7 @@ impl<const M: usize> CoreN<M> {
             unique_id: cfg.unique_id.clone(),
             thermal: hooks.thermal.clone(),
             heat_without_watchdog: cfg.heat_without_watchdog,
+            probes: u8::from(cfg.probe.is_some()),
             therm_last: hooks.clock.now(),
             therm_secs: 0.0,
             tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
@@ -912,11 +939,14 @@ impl<const M: usize> CoreN<M> {
             let n = kiseki_fw_core::can_node::identity_reply(&dev.identity(), &mut b);
             *id = b[..n].to_vec();
         }
+        let probe_last = hooks.clock.now();
         Self {
             dev,
             out: VecOut(Vec::new(), vec![0; mtu]),
             hooks,
             cfg,
+            probe_last,
+            probe_secs: 0.0,
         }
     }
 }
@@ -967,6 +997,22 @@ impl<const M: usize> Core for CoreN<M> {
                 Err(_) => Err(kiseki_proto::DriverError::Bus),
             };
             dev.finish_driver_job(r, out);
+        }
+        // The probe's sampling task, outside `handle` as on hardware.
+        if self.cfg.probe.is_some() {
+            let now = dev.hal().clock.now();
+            self.probe_secs +=
+                f64::from(now.wrapping_sub(self.probe_last)) / f64::from(self.cfg.tick_rate_hz.max(1));
+            self.probe_last = now;
+            if let Ok(mut p) = hooks.probe.lock() {
+                if let Some(job) = dev.take_probe_job() {
+                    let r = p.configure(job.cfg, self.probe_secs);
+                    dev.finish_probe_job(r, out);
+                }
+                for (_, reading) in p.advance(self.probe_secs) {
+                    dev.probe_sample(0, now, reading);
+                }
+            }
         }
         if hooks.mute.load(Ordering::Relaxed) {
             out.0.clear();
@@ -1026,6 +1072,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let inputs = new_inputs(&cfg.resources);
     let tmc = new_tmc(&cfg.resources);
     let thermal = Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone())));
+    let probe = new_probe(cfg);
     let hooks = Hooks {
         halt: halt.clone(),
         mute: mute.clone(),
@@ -1036,6 +1083,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         host_alive: Arc::default(),
         identity: Arc::default(),
         thermal: thermal.clone(),
+        probe: probe.clone(),
     };
     Parts {
         handle: SimHandle {
@@ -1048,6 +1096,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             inputs,
             tmc,
             thermal,
+            probe,
             join: None,
             ended: Arc::default(),
         },

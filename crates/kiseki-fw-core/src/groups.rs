@@ -11,13 +11,29 @@ use kiseki_proto::{GroupRef, StopCause, Tick};
 /// uses one slot). PROVISIONAL.
 pub const MAX_GROUPS: usize = 2;
 
-/// An armed trigger watching a digital input.
+/// What an armed trigger watches.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Watch {
+    /// A digital input at `level` for `min_ticks`.
+    Digital { input: u8, level: bool, min_ticks: u32 },
+    /// Probe samples past `threshold`, `count` in a row; `run` = samples
+    /// of the current run, `seen` = probe sample counter last evaluated.
+    Probe {
+        probe: u8,
+        above: bool,
+        threshold: u32,
+        count: u8,
+        run: u8,
+        seen: u32,
+    },
+}
+
+/// An armed trigger.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Trigger {
-    pub input: u8,
-    pub level: bool,
-    pub min_ticks: u32,
-    /// First tick of the current run at `level`.
+    pub watch: Watch,
+    /// First tick of the current run (input at `level`, or probe samples
+    /// past the threshold: that run's first sample tick).
     pub since: Option<Tick>,
     pub alive_ticks: u32,
     pub next_alive: Tick,

@@ -742,6 +742,24 @@ pub enum TriggerCondition {
         /// Minimum duration filter in device ticks.
         min_ticks: u32,
     },
+    /// Eddy-current probe threshold (`docs/eddy-probe.md`): `count`
+    /// consecutive fresh samples of probe `probe` with their 28-bit data
+    /// value at or above (`above`) / at or below `threshold`. The trigger
+    /// tick is the tick of the first sample of that run (each sample's tick
+    /// is its conversion's estimated mid-point, [`ProbeConfig`]). While
+    /// armed, a sample with an error, a bus error or no fresh sample within
+    /// the probe's `stale_ticks` stops the group and latches a
+    /// `StopMotion` fault ([`FaultCode::ProbeError`], [`FaultCode::ProbeStale`]).
+    Probe {
+        /// Probe index.
+        probe: u8,
+        /// Fire at or above `threshold` (true) or at or below it.
+        above: bool,
+        /// Raw 28-bit data threshold (`DATA` of SNOSCY9A Eq. 6).
+        threshold: u32,
+        /// Consecutive samples needed (1..=16).
+        count: u8,
+    },
 }
 
 /// Watch a trigger source for a stop group ([`TriggerArmEp`]).
@@ -796,6 +814,10 @@ pub enum GroupError {
     Faulted,
     /// The input is not configured ([`InputConfigEp`]).
     InputNotConfigured,
+    /// The probe of a [`TriggerCondition::Probe`] is not configured, its
+    /// latest sample is older than its `stale_ticks` or carries an error:
+    /// nothing was armed.
+    ProbeNotReady,
 }
 
 /// Why a group's motors stopped.
@@ -810,6 +832,9 @@ pub enum StopCause {
     /// Disarmed while member motors still had motion ([`GroupDisarmEp`]
     /// stops them; reported only in [`DisarmAck`]).
     Disarm,
+    /// The probe of the armed [`TriggerCondition::Probe`] failed or went
+    /// stale (a fault is raised too).
+    ProbeFault,
 }
 
 /// Trigger fired (device -> host, [`TriggeredTopic`]).
@@ -867,6 +892,173 @@ pub struct DisarmAck {
     pub triggered: Option<Tick>,
     /// Stop tick and cause, if member motors on this device were stopped.
     pub stopped: Option<(Tick, StopCause)>,
+}
+
+// ---------------------------------------------------------------- eddy-current probe
+
+/// Samples per [`ProbeBatch`] (the batch fits [`MIN_LINK_MESSAGE`]).
+pub const PROBE_BATCH_LEN: usize = 4;
+/// Shortest interval between two [`ProbeBatch`]es of one probe, ms
+/// (device-enforced): at most 50 batches = 200 samples per second per
+/// probe; samples that would need more are dropped and counted. PROPOSED.
+pub const PROBE_BATCH_MIN_MS: u32 = 20;
+/// Largest `count` of a [`TriggerCondition::Probe`].
+pub const PROBE_MAX_COUNT: u8 = 16;
+
+/// Reference clock of an LDC1612 (`CONFIG.REF_CLK_SRC`, SNOSCY9A Table 27).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeClock {
+    /// Internal oscillator (43.4 MHz typical, 35 to 55 MHz, SNOSCY9A §6.5).
+    Internal,
+    /// A clock on the CLKIN pin (an oscillator on the coil board).
+    External,
+}
+
+/// Request of [`ProbeConfigEp`]: (re)configure probe `probe`, an LDC1612
+/// on the board's probe I2C bus, single channel, continuous conversion.
+/// The register values are the chip's (SNOSCY9A §7.6); the host computes
+/// them from the printer config. The device writes them in sleep mode
+/// (§7.4.1), checks the chip ids, starts conversions and sampling. Refused
+/// while a trigger on this probe is armed. RAM only.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeConfig {
+    /// Probe index.
+    pub probe: u8,
+    /// 7-bit I2C address (0x2A ADDR low, 0x2B ADDR high, §7.5.1).
+    pub address: u8,
+    /// Channel 0 or 1 (`CONFIG.ACTIVE_CHAN`).
+    pub channel: u8,
+    /// `RCOUNTx` (>= 0x0005, Table 9; > 8, Table 43).
+    pub rcount: u16,
+    /// `SETTLECOUNTx` (> 3, Table 43).
+    pub settlecount: u16,
+    /// `CLOCK_DIVIDERSx` (FIN_DIVIDER in 15:12, FREF_DIVIDER in 9:0, both
+    /// nonzero, bits 11:10 zero; Table 21).
+    pub clock_dividers: u16,
+    /// `IDRIVEx` code 0..=31 (`DRIVE_CURRENTx` 15:11, Table 30).
+    pub idrive: u8,
+    /// Reference clock source.
+    pub clock: ProbeClock,
+    /// `MUX_CONFIG.DEGLITCH` code: 1, 4, 5 or 7 (Table 28).
+    pub deglitch: u8,
+    /// Subtracted from the tick at which a conversion was read to give the
+    /// sample's tick (the host's estimate of the conversion's mid-point
+    /// age: half a conversion plus half a poll period).
+    pub sample_offset_ticks: u32,
+    /// Largest age of the latest sample while a trigger on this probe is
+    /// armed, device ticks (>= 1 ms of ticks, < 2^31).
+    pub stale_ticks: u32,
+}
+
+/// Chip ids read at configuration (`MANUFACTURER_ID`, `DEVICE_ID`).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeChipId {
+    /// 0x5449 for TI (Fig. 14).
+    pub manufacturer: u16,
+    /// 0x3055 for the LDC1612/LDC1614 (Fig. 14).
+    pub device: u16,
+}
+
+/// Why a probe request failed.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeError {
+    /// No such probe (this image has no probe bus, or the index is out of
+    /// range).
+    NoSuchProbe,
+    /// A register value or parameter is out of the allowed range.
+    BadParameter,
+    /// A configuration is already in progress.
+    Busy,
+    /// A trigger on this probe is armed; disarm first.
+    Armed,
+    /// No acknowledge at the address (chip missing, unpowered or wired
+    /// wrong).
+    NoChip,
+    /// The ids read back are not an LDC1612/LDC1614 ([`ProbeChipId`] as
+    /// `manufacturer << 16 | device`).
+    WrongChip(u32),
+    /// I2C bus error (arbitration, bus error, timeout) or the bus could
+    /// not be brought up.
+    Bus,
+    /// The probe is not configured.
+    NotConfigured,
+}
+
+/// Response of [`ProbeConfigEp`].
+pub type ProbeConfigResult = Result<ProbeChipId, ProbeError>;
+
+/// Request of [`ProbeStreamEp`]: publish every `decimate`-th sample of
+/// probe `probe` in [`ProbeBatch`]es (0 = off; boots off). Bounded by
+/// [`PROBE_BATCH_MIN_MS`].
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeStream {
+    /// Probe index.
+    pub probe: u8,
+    /// Every n-th sample; 0 stops.
+    pub decimate: u16,
+}
+
+/// Response of [`ProbeStreamEp`].
+pub type ProbeStreamResult = Result<(), ProbeError>;
+
+/// One reading of a probe.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeReading {
+    /// `DATAx_MSB << 16 | DATAx_LSB` as read (Tables 1 and 2): bits 27:0
+    /// the conversion, bits 31:28 the chip's flags ERR_UR, ERR_OR, ERR_WD,
+    /// ERR_AE. A value with any flag set is an error.
+    Data(u32),
+    /// `STATUS` reported an error (bits 15:8 nonzero, Table 25): the
+    /// register value.
+    Status(u16),
+    /// The I2C transaction failed (no acknowledge, bus error, timeout).
+    Bus,
+}
+
+impl ProbeReading {
+    /// Flag bits of [`ProbeReading::Data`] (ERR_UR, ERR_OR, ERR_WD, ERR_AE).
+    pub const DATA_FLAGS: u32 = 0xF000_0000;
+
+    /// The 28-bit conversion of an error-free reading.
+    pub const fn value(self) -> Option<u32> {
+        match self {
+            ProbeReading::Data(v) if v & Self::DATA_FLAGS == 0 => Some(v),
+            _ => None,
+        }
+    }
+
+    /// A fault detail for this reading: the data word (an error has a flag
+    /// in bits 31:28), the `STATUS` value (below 0x1_0000) or `0xFFFF_FFFF`
+    /// for a bus error.
+    pub const fn code(self) -> u32 {
+        match self {
+            ProbeReading::Data(v) => v,
+            ProbeReading::Status(s) => s as u32,
+            ProbeReading::Bus => u32::MAX,
+        }
+    }
+}
+
+/// One probe sample.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeSample {
+    /// Device tick (the conversion's estimated mid-point).
+    pub tick: Tick,
+    /// What was read.
+    pub reading: ProbeReading,
+}
+
+/// Probe samples (device -> host, [`ProbeTopic`]).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeBatch {
+    /// Probe index.
+    pub probe: u8,
+    /// Samples dropped since the previous batch (rate bound, full outbox).
+    pub dropped: u16,
+    /// Valid entries of `samples`.
+    pub count: u8,
+    /// Samples, oldest first.
+    pub samples: [ProbeSample; PROBE_BATCH_LEN],
 }
 
 // ---------------------------------------------------------------- thermal
@@ -1074,6 +1266,8 @@ pub enum FaultSource {
     Group(u8),
     /// A heater (heater index, `kiseki/heater/cfg`); thermal faults.
     Heater(u8),
+    /// An eddy-current probe (probe index, `kiseki/probe/cfg`).
+    Probe(u8),
 }
 
 /// What happened.
@@ -1130,6 +1324,14 @@ pub enum FaultCode {
     /// heater, fan and driver pin safe): every heater off and disarmed,
     /// `StopMotion`.
     MotionStalled,
+    /// The probe of an armed [`TriggerCondition::Probe`] reported an error:
+    /// the group stopped, `StopMotion`. `detail` = the reading
+    /// ([`ProbeReading::code`]).
+    ProbeError,
+    /// The probe of an armed [`TriggerCondition::Probe`] delivered no fresh
+    /// sample within its `stale_ticks`: the group stopped, `StopMotion`.
+    /// `detail` = age of the latest sample in device ticks.
+    ProbeStale,
 }
 
 /// Fault severity, ordered from mildest.
@@ -1324,6 +1526,9 @@ kiseki_endpoints! {
     0x29 HeaterConfigEp: HeaterConfig => ThermalResult, "kiseki/heater/cfg";
     0x2a FanConfigEp: FanConfigReq => ThermalResult, "kiseki/fan/cfg";
     0x2b HeaterReleaseEp: u8 => ThermalResult, "kiseki/heater/release";
+    // Eddy-current probe (0x30..).
+    0x30 ProbeConfigEp: ProbeConfig => ProbeConfigResult, "kiseki/probe/cfg";
+    0x31 ProbeStreamEp: ProbeStream => ProbeStreamResult, "kiseki/probe/stream";
 }
 
 kiseki_topics! {
@@ -1335,6 +1540,7 @@ kiseki_topics! {
     0x44 TriggerAliveTopic: GroupRef, "kiseki/trigger/alive";
     0x45 GroupStoppedTopic: GroupStopped, "kiseki/group/stopped";
     0x48 ThermalTopic: ThermalReport, "kiseki/thermal/report";
+    0x4c ProbeTopic: ProbeBatch, "kiseki/probe/batch";
 }
 
 kiseki_topics! {
@@ -1576,7 +1782,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 28);
+        assert_eq!(ENDPOINTS.len(), 30);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -1807,6 +2013,53 @@ mod tests {
             stopped: Some((u32::MAX, StopCause::KeepaliveLost)),
         };
         assert_eq!(encode(&mut buf, GroupDisarmEp::RESP_ID, 0, &d).unwrap(), 16);
+    }
+
+    #[test]
+    fn probe_messages_fit() {
+        // Worst cases incl. the header: the batch fits MIN_LINK_MESSAGE.
+        let mut buf = [0u8; 256];
+        let worst = ProbeSample {
+            tick: u32::MAX,
+            reading: ProbeReading::Data(u32::MAX),
+        };
+        let b = ProbeBatch {
+            probe: 255,
+            dropped: u16::MAX,
+            count: 255,
+            samples: [worst; PROBE_BATCH_LEN],
+        };
+        let n = encode(&mut buf, ProbeTopic::TOPIC_ID, 255, &b).unwrap();
+        assert!(n <= MIN_LINK_MESSAGE, "{n}");
+        let c = ProbeConfig {
+            probe: 255,
+            address: 255,
+            channel: 255,
+            rcount: u16::MAX,
+            settlecount: u16::MAX,
+            clock_dividers: u16::MAX,
+            idrive: 255,
+            clock: ProbeClock::External,
+            deglitch: 255,
+            sample_offset_ticks: u32::MAX,
+            stale_ticks: u32::MAX,
+        };
+        let n = encode(&mut buf, ProbeConfigEp::REQ_ID, 255, &c).unwrap();
+        assert!(n <= MIN_LINK_MESSAGE, "{n}");
+        let a = TriggerArm {
+            group: GroupRef { group: 255, seq: 255 },
+            condition: TriggerCondition::Probe {
+                probe: 255,
+                above: true,
+                threshold: u32::MAX,
+                count: 255,
+            },
+            alive_ticks: u32::MAX,
+        };
+        assert!(encode(&mut buf, TriggerArmEp::REQ_ID, 0, &a).unwrap() <= 20);
+        assert_eq!(ProbeReading::Data(0x0123_4567).value(), Some(0x0123_4567));
+        assert_eq!(ProbeReading::Data(0x1123_4567).value(), None);
+        assert_eq!(ProbeReading::Bus.value(), None);
     }
 
     #[test]

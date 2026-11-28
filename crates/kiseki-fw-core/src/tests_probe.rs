@@ -1,0 +1,444 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Eddy-current probe: configuration job, samples, stream, probe trigger.
+extern crate std;
+use super::*;
+use kiseki_motion_eval::ONE;
+use std::vec::Vec;
+
+const BUF: usize = 255;
+const MT: u32 = 10;
+
+#[derive(Default, Debug)]
+struct Mock {
+    now: Tick,
+    steps: [i64; 2],
+    probes: u8,
+}
+
+impl Clock for Mock {
+    fn now(&self) -> Tick {
+        self.now
+    }
+}
+impl Pins for Mock {
+    fn pin_count(&self) -> u8 {
+        0
+    }
+    fn toggle(&mut self, _pin: u8) {}
+}
+impl StepOutput for Mock {
+    fn step(&mut self, motor: u8, steps: i32) {
+        self.steps[usize::from(motor)] += i64::from(steps);
+    }
+}
+impl DeviceIdentity for Mock {}
+impl Probes for Mock {
+    fn probe_count(&self) -> u8 {
+        self.probes
+    }
+}
+impl Thermal for Mock {}
+impl Sensors for Mock {
+    fn sensor_count(&self) -> u8 {
+        0
+    }
+    fn read(&mut self, _s: u8) -> u16 {
+        0
+    }
+}
+
+#[derive(Default)]
+struct Out(Vec<Vec<u8>>);
+impl Outbox for Out {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        self.0.push(std::vec![0; BUF]);
+        Ok(self.0.last_mut().unwrap())
+    }
+    fn commit(&mut self, len: usize) {
+        self.0.last_mut().unwrap().truncate(len);
+    }
+}
+impl Out {
+    fn take<T: for<'a> serde::Deserialize<'a>>(&mut self, key: WireKey) -> Vec<T> {
+        let mut r = Vec::new();
+        self.0.retain(|m| {
+            let Ok((h, b)) = split(m) else { return false };
+            if key_matches(&h.key, key) {
+                r.push(decode::<T>(b).unwrap());
+                false
+            } else {
+                true
+            }
+        });
+        r
+    }
+}
+
+type Dev = Device<Mock, 2, 4, 0>;
+
+/// 10 kHz ticks (1 ms = 10 ticks).
+fn dev(probes: u8) -> Dev {
+    let mut d = Device::new(
+        Mock {
+            probes,
+            ..Mock::default()
+        },
+        Config {
+            board_hash: 0,
+            link: LinkKind::Virtual,
+            tick_rate_hz: 10_000,
+            motion_tick_ticks: MT,
+            max_segment_order: 3,
+            max_message: BUF as u16,
+            max_steps_per_tick: 8,
+            bootloader: BootloaderKind::Simulated,
+            reset_cause: ResetCause::default(),
+            watchdog: false,
+        },
+    );
+    d.hal_mut().now = 1000;
+    for motor in 0..2 {
+        d.motor_enable(MotorEnable {
+            motor,
+            enable: true,
+        })
+        .unwrap();
+    }
+    d
+}
+
+fn send<T: Serialize>(d: &mut Dev, out: &mut Out, key: WireKey, body: &T) {
+    let mut buf = [0u8; BUF];
+    let n = encode(&mut buf, key, 1, body).unwrap();
+    d.handle(&buf[..n], out);
+}
+
+fn reply<T: for<'a> serde::Deserialize<'a>>(d: &mut Dev, key: WireKey, body: &impl Serialize) -> T {
+    let mut o = Out::default();
+    send(d, &mut o, key, body);
+    let mut v: Vec<T> = o.take(key);
+    assert_eq!(v.len(), 1);
+    v.remove(0)
+}
+
+fn cfg() -> ProbeConfig {
+    ProbeConfig {
+        probe: 0,
+        address: 0x2A,
+        channel: 0,
+        rcount: 2999,
+        settlecount: 750,
+        clock_dividers: 0x2001,
+        idrive: 15,
+        clock: ProbeClock::External,
+        deglitch: 5,
+        sample_offset_ticks: 25,
+        stale_ticks: 140,
+    }
+}
+
+/// Configure probe 0 and finish the job successfully.
+fn configure(d: &mut Dev) {
+    let mut o = Out::default();
+    send(d, &mut o, ProbeConfigEp::REQ_ID, &cfg());
+    assert!(o.0.is_empty(), "accepted jobs answer later");
+    let job = d.take_probe_job().unwrap();
+    assert_eq!(job.cfg, cfg());
+    assert!(d.take_probe_job().is_none());
+    let id = ProbeChipId {
+        manufacturer: 0x5449,
+        device: 0x3055,
+    };
+    d.finish_probe_job(Ok(id), &mut o);
+    let r: Vec<ProbeConfigResult> = o.take(ProbeConfigEp::RESP_ID);
+    assert_eq!(r, std::vec![Ok(id)]);
+}
+
+fn sample(d: &mut Dev, v: u32) {
+    let now = d.hal().now;
+    d.probe_sample(0, now, ProbeReading::Data(v));
+}
+
+const G: GroupRef = GroupRef { group: 1, seq: 3 };
+
+fn arm(d: &mut Dev, threshold: u32, count: u8) -> ArmResult {
+    let a = TriggerArm {
+        group: G,
+        condition: TriggerCondition::Probe {
+            probe: 0,
+            above: true,
+            threshold,
+            count,
+        },
+        alive_ticks: 0,
+    };
+    reply(d, TriggerArmEp::REQ_ID, &a)
+}
+
+fn join_and_move(d: &mut Dev) {
+    let j = GroupJoin {
+        group: G,
+        motors: 1,
+        keepalive_ticks: 0,
+    };
+    let r: JoinResult = reply(d, GroupJoinEp::REQ_ID, &j);
+    r.unwrap();
+}
+
+fn stream(d: &mut Dev) {
+    let w = kiseki_motion_eval::Segment::from_internal(1000, ONE, 0, 0);
+    let now = d.hal().now;
+    let s = StreamStart {
+        motor: 0,
+        seq: 0,
+        start: now + 5,
+        end: false,
+        segment: WireSegment {
+            duration: 1000,
+            d1: w.d1,
+            d2: 0,
+            d3: 0,
+        },
+    };
+    let r: EnqueueResult = reply(d, StartStream::REQ_ID, &s);
+    r.unwrap();
+}
+
+fn tick(d: &mut Dev, out: &mut Out, n: u32) {
+    for _ in 0..n {
+        d.hal_mut().now = d.hal().now.wrapping_add(1);
+        d.poll(out);
+    }
+}
+
+#[test]
+fn no_probe_and_bad_parameters_are_refused() {
+    let mut d = dev(0);
+    let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &cfg());
+    assert_eq!(r, Err(ProbeError::NoSuchProbe));
+    let mut d = dev(1);
+    for bad in [
+        ProbeConfig { rcount: 8, ..cfg() },
+        ProbeConfig { settlecount: 3, ..cfg() },
+        ProbeConfig { clock_dividers: 0x0001, ..cfg() },
+        ProbeConfig { clock_dividers: 0x2000, ..cfg() },
+        ProbeConfig { clock_dividers: 0x2401, ..cfg() },
+        ProbeConfig { idrive: 32, ..cfg() },
+        ProbeConfig { deglitch: 3, ..cfg() },
+        ProbeConfig { channel: 2, ..cfg() },
+        ProbeConfig { address: 0x80, ..cfg() },
+        ProbeConfig { stale_ticks: 9, ..cfg() },
+    ] {
+        let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &bad);
+        assert_eq!(r, Err(ProbeError::BadParameter), "{bad:?}");
+    }
+    // One job at a time.
+    let mut o = Out::default();
+    send(&mut d, &mut o, ProbeConfigEp::REQ_ID, &cfg());
+    let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &cfg());
+    assert_eq!(r, Err(ProbeError::Busy));
+}
+
+#[test]
+fn samples_before_configuration_are_ignored_and_a_failed_job_leaves_it_unconfigured() {
+    let mut d = dev(1);
+    sample(&mut d, 1000);
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    let mut o = Out::default();
+    send(&mut d, &mut o, ProbeConfigEp::REQ_ID, &cfg());
+    let _ = d.take_probe_job().unwrap();
+    d.finish_probe_job(Err(ProbeError::NoChip), &mut o);
+    let r: Vec<ProbeConfigResult> = o.take(ProbeConfigEp::RESP_ID);
+    assert_eq!(r, std::vec![Err(ProbeError::NoChip)]);
+    assert!(d.probe_config(0).is_none());
+    sample(&mut d, 1000);
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+}
+
+#[test]
+fn arming_needs_a_fresh_good_sample_below_the_threshold() {
+    let mut d = dev(1);
+    configure(&mut d);
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    // Error flag (ERR_AE).
+    let now = d.hal().now;
+    d.probe_sample(0, now, ProbeReading::Data(0x1000_0400));
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    // Bus error.
+    d.probe_sample(0, now, ProbeReading::Bus);
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    // Already past: refused, like a switch that reads triggered.
+    sample(&mut d, 2500);
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::AlreadyTriggered));
+    // Stale: older than stale_ticks (sample tick = read - 25 offset).
+    sample(&mut d, 1500);
+    let mut o = Out::default();
+    tick(&mut d, &mut o, 120);
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    sample(&mut d, 1500);
+    assert_eq!(arm(&mut d, 0x1000_0000, 1), Err(GroupError::BadParameter));
+    assert_eq!(arm(&mut d, 2000, 0), Err(GroupError::BadParameter));
+    assert_eq!(arm(&mut d, 2000, PROBE_MAX_COUNT + 1), Err(GroupError::BadParameter));
+    assert!(arm(&mut d, 2000, 1).is_ok());
+    // Reconfiguring under an armed trigger is refused.
+    let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &cfg());
+    assert_eq!(r, Err(ProbeError::Armed));
+}
+
+#[test]
+fn threshold_fires_after_count_samples_and_stops_on_the_same_poll() {
+    let mut d = dev(1);
+    configure(&mut d);
+    sample(&mut d, 1000);
+    join_and_move(&mut d);
+    arm(&mut d, 2000, 2).unwrap();
+    stream(&mut d);
+    let mut o = Out::default();
+    tick(&mut d, &mut o, 30);
+    sample(&mut d, 1900);
+    tick(&mut d, &mut o, 30);
+    // First past sample: the run starts here.
+    let first = d.hal().now - 25;
+    sample(&mut d, 2100);
+    tick(&mut d, &mut o, 30);
+    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
+    let moved = d.hal().steps[0];
+    assert!(moved > 0);
+    sample(&mut d, 2200);
+    tick(&mut d, &mut o, 1);
+    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].tick, first, "trigger tick = first sample of the run");
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].cause, StopCause::LocalTrigger);
+    let at = d.hal().steps[0];
+    tick(&mut d, &mut o, 50);
+    assert_eq!(d.hal().steps[0], at, "no step after the trigger");
+    assert!(d.fault().is_none());
+}
+
+#[test]
+fn a_sample_below_resets_the_run() {
+    let mut d = dev(1);
+    configure(&mut d);
+    sample(&mut d, 1000);
+    arm(&mut d, 2000, 2).unwrap();
+    let mut o = Out::default();
+    for v in [2100, 1999, 2100, 1999, 2100] {
+        sample(&mut d, v);
+        tick(&mut d, &mut o, 10);
+    }
+    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
+    sample(&mut d, 2100);
+    tick(&mut d, &mut o, 1);
+    assert_eq!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).len(), 1);
+}
+
+fn armed_moving() -> (Dev, Out) {
+    let mut d = dev(1);
+    configure(&mut d);
+    sample(&mut d, 1000);
+    join_and_move(&mut d);
+    arm(&mut d, 2000, 1).unwrap();
+    stream(&mut d);
+    let mut o = Out::default();
+    tick(&mut d, &mut o, 30);
+    assert!(d.hal().steps[0] > 0);
+    (d, o)
+}
+
+fn assert_probe_fault(d: &mut Dev, o: &mut Out, code: FaultCode) {
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].code, code);
+    assert_eq!(f[0].source, FaultSource::Probe(0));
+    assert_eq!(f[0].severity, Severity::StopMotion);
+    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].cause, StopCause::ProbeFault);
+    let at = d.hal().steps[0];
+    tick(d, o, 50);
+    assert_eq!(d.hal().steps[0], at, "stopped");
+    assert!(d.fault().is_some());
+}
+
+#[test]
+fn an_error_reading_while_armed_stops_and_faults() {
+    for reading in [
+        ProbeReading::Data(0x8000_0100),
+        ProbeReading::Data(0x2000_0100),
+        ProbeReading::Status(0x0200),
+        ProbeReading::Bus,
+    ] {
+        let (mut d, mut o) = armed_moving();
+        let now = d.hal().now;
+        d.probe_sample(0, now, reading);
+        tick(&mut d, &mut o, 1);
+        assert_probe_fault(&mut d, &mut o, FaultCode::ProbeError);
+    }
+}
+
+#[test]
+fn no_fresh_sample_while_armed_stops_and_faults() {
+    let (mut d, mut o) = armed_moving();
+    // The last sample is 30 + 25 ticks old; stale at 140.
+    tick(&mut d, &mut o, 80);
+    assert!(d.fault().is_none());
+    tick(&mut d, &mut o, 10);
+    assert_probe_fault(&mut d, &mut o, FaultCode::ProbeStale);
+}
+
+#[test]
+fn stream_batches_are_decimated_and_rate_bounded() {
+    let mut d = dev(1);
+    configure(&mut d);
+    let r: ProbeStreamResult = reply(
+        &mut d,
+        ProbeStreamEp::REQ_ID,
+        &ProbeStream {
+            probe: 0,
+            decimate: 2,
+        },
+    );
+    r.unwrap();
+    let mut o = Out::default();
+    // 64 samples, one per tick: 32 kept, 4 per batch; batches at most one
+    // per 20 ms = 200 ticks, so most are dropped.
+    for i in 0..64 {
+        sample(&mut d, 1000 + i);
+        tick(&mut d, &mut o, 1);
+    }
+    let b: Vec<ProbeBatch> = o.take(ProbeTopic::TOPIC_ID);
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0].count, 4);
+    let v: Vec<u32> = b[0]
+        .samples
+        .iter()
+        .map(|s| s.reading.value().unwrap())
+        .collect();
+    assert_eq!(v, std::vec![1001, 1003, 1005, 1007]);
+    tick(&mut d, &mut o, 200);
+    let b: Vec<ProbeBatch> = o.take(ProbeTopic::TOPIC_ID);
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0].dropped, 24, "32 kept - 4 sent - 4 buffered");
+    // Off.
+    let r: ProbeStreamResult = reply(
+        &mut d,
+        ProbeStreamEp::REQ_ID,
+        &ProbeStream {
+            probe: 0,
+            decimate: 0,
+        },
+    );
+    r.unwrap();
+    for i in 0..10 {
+        sample(&mut d, i);
+        tick(&mut d, &mut o, 300);
+    }
+    assert!(o.take::<ProbeBatch>(ProbeTopic::TOPIC_ID).is_empty());
+}
