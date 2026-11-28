@@ -541,6 +541,9 @@ pub(crate) struct Inner {
     /// Per motor: segments per committed move after merging (EWMA), for
     /// the throughput and queue-time limits.
     pub seg_density: Vec<f64>,
+    /// Direction of the last move queued by `queue_move` (the corner floor
+    /// of `link_limit`).
+    pub last_dir: Option<[f64; 4]>,
     /// Periodic host tasks (`Machine::add_periodic`).
     pub periodic: Vec<crate::queue::Periodic>,
     /// Cold-extrusion guard override (`None`: thermal, see `may_extrude`).
@@ -957,6 +960,7 @@ impl Machine {
                 queue: queue.clone(),
                 periodic: Vec::new(),
                 seg_density: vec![crate::queue::model::DENSITY_PRIOR; n_motors],
+                last_dir: None,
                 // Simulators without the extruder's heater allow; with
                 // one the thermal guard applies as on hardware.
                 guard: (simulated && cfg.extruder.as_ref().is_some_and(|x| x.heater.is_none()))
@@ -1368,7 +1372,11 @@ impl Machine {
                 }
                 to[3] = e;
             }
-            (g.move_spec(from, to, feed)?, g0)
+            let spec = g.move_spec(from, to, feed)?;
+            if let Some(m) = &spec {
+                g.last_dir = Some(m.dir);
+            }
+            (spec, g0)
         };
         let Some(m) = spec else { return Ok(()) };
         // A long move that feeds filament is queued in pieces of at most
@@ -2177,7 +2185,7 @@ impl Inner {
                 v = v.min(0.995 * step_cap(d.info.caps.max_steps_per_tick) * f / share);
             }
         }
-        v = v.min(self.link_limit(&m));
+        v = v.min(self.link_limit(&m, v));
         if !(v.is_finite() && v > 0.0 && a.is_finite() && a > 0.0) {
             return Err(MachineError::Refused(format!(
                 "move {from:?} -> {to:?}: no usable speed ({v} mm/s, {a} mm/s^2)"
@@ -2204,9 +2212,21 @@ impl Inner {
     ///   `USB_USABLE_BYTES_PER_S`; UART: `UART_DEFAULT_BAUD` / 10, both over
     ///   `SERIAL_BYTES_PER_SEGMENT`), `v <= L rate_link / Σ d_m`.
     ///
-    /// The result is quantised down to `LIMIT_QUANTUM` steps so short moves
-    /// of slightly different lengths cruise at one speed.
-    pub(crate) fn link_limit(&self, m: &MoveSpec) -> f64 {
+    /// * Corner floor: `d_m` is learned from moves committed up to
+    ///   `MAX_PLANNED_AHEAD` earlier and adapts slowly, so a run of short
+    ///   moves after long ones (an arc after infill) would be planned with
+    ///   the old, low density. A move that turns motor `m` by more than
+    ///   merging absorbs (velocity step at speed `v` above the merge
+    ///   tolerance, at least `KINK_TOLERANCE`, µsteps per sample) starts a
+    ///   new segment after a kink, so there `d_m` is at least
+    ///   `CORNER_SEGMENTS` (kink, acceleration, deceleration).
+    ///   The step grows with microsteps per mm, which is why finer
+    ///   microstepping needs it (ksk-7dhw).
+    ///
+    /// `v` is the move's speed limit before this one (bounds the junction
+    /// speed). The result is quantised down to `LIMIT_QUANTUM` steps so
+    /// short moves of slightly different lengths cruise at one speed.
+    pub(crate) fn link_limit(&self, m: &MoveSpec, v_in: f64) -> f64 {
         use crate::queue::model::*;
         let frac = self.opts.queue.link_fraction;
         let tq = self.opts.queue.min_queue_time.as_secs_f64();
@@ -2217,6 +2237,9 @@ impl Inner {
         let mut v = f64::INFINITY;
         for (di, dc) in self.cfg.devices.iter().enumerate() {
             let depth = f64::from(self.devs[di].info.caps.queue_depth);
+            let caps = &self.devs[di].info.caps;
+            let period =
+                f64::from(caps.motion_tick_ticks.max(1)) / self.devs[di].clock.rate.max(1.0);
             let rate_q = if tq > 0.0 {
                 QUEUE_FILL * depth / tq
             } else {
@@ -2247,7 +2270,19 @@ impl Inner {
                 if g.abs() < 1e-12 {
                     continue;
                 }
-                let d = self.seg_density.get(i).copied().unwrap_or(DENSITY_PRIOR);
+                let mut d = self.seg_density.get(i).copied().unwrap_or(DENSITY_PRIOR);
+                if let Some(p) = self.last_dir {
+                    let gp = (0..4).map(|j| c[j] * p[j]).sum::<f64>();
+                    let tol = self
+                        .opts
+                        .queue
+                        .merge_tolerance
+                        .unwrap_or(dc.merge_tolerance)
+                        .max(crate::trajectory::KINK_TOLERANCE);
+                    if (g - gp).abs() * v_in * period > tol {
+                        d = d.max(CORNER_SEGMENTS);
+                    }
+                }
                 sum += d;
                 v = v.min(m.length * rate_q / d);
             }

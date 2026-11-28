@@ -2406,3 +2406,18 @@ ksk-4jsr.
   reported during normal heating (the runaway monitor limits in
   docs/thermal.md are the pass/fail numbers for a deliberately
   unplugged thermistor: heater off and fault).
+
+## 136. Trident at 32 microsteps: queued time on short arc moves
+
+- [ ] **Closes:** the corner floor of the segment-rate limit (ksk-7dhw) on
+  a real Octopus H723 over USB: the simulator showed 64 queued segments
+  covering only 76 ms without it.
+- **Equipment:** the Trident with `printers/trident-octopus-ebb36.kdl`
+  (A/B at 32 microsteps), heaters disconnected, no filament
+  (`allow-cold-extrusion` or no E moves); a G-code file of small circles
+  made of 0.2 mm segments (or the slicer's arcs) at 50 to 150 mm/s.
+- **Do:** `kiseki-cli --config ... print FILE` (or `gcode FILE`); read the
+  per-device `min_buffered` and `below_guarantee` the CLI prints.
+- **Expected:** no `QueueUnderrun`; Octopus least queued time at or above
+  100 ms, `below_guarantee` 0; the motion is smooth (no stutter at
+  segment joins).

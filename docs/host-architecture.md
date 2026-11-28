@@ -752,8 +752,21 @@ CDC full speed 400 kB/s usable (a third of the ~1.2 MB/s bulk maximum);
 UART 250 kbaud / 10 (no baud setting yet); 20 bytes per segment on stream
 links. With each motor's learned density `d_m`: `v <= L rate_link / Σ d_m`
 and `v <= L rate_queue / d_m`, quantised down in 5 % steps so neighbouring
-moves cruise (no oscillation: the dense/sparse test has no stops). Nothing
-is refused; the path slows. The simulated bus counts frames but does not
+moves cruise (no oscillation: the dense/sparse test has no stops). Corner
+floor (impl, ksk-7dhw): `d_m` is learned at commit and used when a move
+enters the window, up to 2 s earlier, and adapts over about 20 moves, so a
+run of short moves after long ones was planned with the old density. A
+move that turns motor `m` by more than merging absorbs (velocity step
+`|Δc_m·u| v period` above the merge tolerance, at least `KINK_TOLERANCE`,
+µstep per sample; `v` the move's other limits) gets a 1-sample kink
+segment and a new segment, so there `d_m >= CORNER_SEGMENTS` (3: kink,
+acceleration, deceleration). The step scales with microsteps per mm: the
+test print's 0.19 mm arc moves have about 0.075 µstep/sample at 16
+microsteps (below USB's 0.1) and 0.15 at 32. Without the floor they (4.7 ms,
+3 segments each, learned d 1.24..1.9) left 64 segments covering 76 ms on
+the Trident at 32 microsteps (Ender 3 at 64 microsteps: 79 ms; CoreXY
+example at 32: 80 ms); with it 150 ms on every device, Trident print time
++0.25 %. The 0.05 mm arc test (steps at most 0.021) is unaffected. Nothing is refused; the path slows. The simulated bus counts frames but does not
 model bit timing: the loads are computed.
 
 ## Print jobs (implemented, PROPOSED)

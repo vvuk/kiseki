@@ -62,6 +62,9 @@ pub mod model {
     pub const QUEUE_FILL: f64 = 0.6;
     /// Segment density assumed for a motor before any was measured.
     pub const DENSITY_PRIOR: f64 = 1.0;
+    /// Segments per move assumed for a motor the move turns (kink,
+    /// acceleration, deceleration; `Inner::link_limit`).
+    pub const CORNER_SEGMENTS: f64 = 3.0;
     /// Weight of one committed move in the density average.
     pub const DENSITY_WEIGHT: f64 = 0.05;
     /// Speed limits are quantised down to steps of this ratio.

@@ -33,8 +33,6 @@
 //     (ksk-lb6k); here a plain fan set by M106 P1.
 //   * PS-ON, the Octopus RGB header, the Stealthburner LEDs: `led` and
 //     `neopixel` are reserved (ksk-qlgv); PS-ON is ksk-jlm3 / blt-c07b.
-//   * 32 microsteps on A/B (Voron's usual choice) misses the queued-time
-//     guarantee on the simulator (ksk-7dhw); 16 here until that is fixed.
 //   * CAN through the Octopus (USB-CAN bridge, ksk-pg52, or the H723's own
 //     FDCAN link, ksk-no9u): not built; use a USB-CAN adapter.
 //   * An eddy probe on the EBB36 (ksk-b255): not built; this config uses a
@@ -85,11 +83,11 @@ kinematics "corexy" {
 }
 
 // A/B: 0.9 or 1.8 degree motors (LDO-42STH48-2004AC is the stock part),
-// GT2 belt on 20-tooth pulleys. Microsteps 16, not 32: ksk-7dhw.
+// GT2 belt on 20-tooth pulleys, 32 microsteps (160 per mm).
 stepper "belt-a" motor="main:MOTOR0" {   // VERIFY: A is MOTOR0
     rotation-distance 40
     full-steps-per-rotation 200     // VERIFY: 400 for 0.9 degree motors
-    microsteps 16
+    microsteps 32
     driver "tmc2209" sense-ohm=0.11 // VERIFY: the module's sense resistor
     run-current 0.8                 // VERIFY: A RMS, below the rating
     max-current 2.0                 // VERIFY: the motor's rated current
@@ -99,7 +97,7 @@ stepper "belt-a" motor="main:MOTOR0" {   // VERIFY: A is MOTOR0
 stepper "belt-b" motor="main:MOTOR1" {   // VERIFY: B is MOTOR1
     rotation-distance 40
     full-steps-per-rotation 200     // VERIFY
-    microsteps 16
+    microsteps 32
     driver "tmc2209" sense-ohm=0.11 // VERIFY
     run-current 0.8                 // VERIFY
     max-current 2.0                 // VERIFY

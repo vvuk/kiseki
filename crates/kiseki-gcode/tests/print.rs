@@ -165,8 +165,9 @@ fn heated_print_on_the_corexy_printer_with_the_can_toolhead() {
 /// endstop and Z probe on the simulated CAN bus. Asserted: the X endstop
 /// and the Z probe are on another device than the motors they stop; a bare
 /// X and Z homing reports a measured stop latency; then a
-/// heated print. Not covered: motion at the configured 300 mm/s and
-/// 3000 mm/s^2 limits (the test print is slow; ksk-7dhw is such a case).
+/// heated print (at 32 microsteps on A/B the arc moves need the
+/// corner floor of the segment-rate limit, ksk-7dhw). Not covered: motion
+/// at the configured 300 mm/s and 3000 mm/s^2 limits (the test print is slow).
 #[test]
 fn heated_print_on_the_trident_example() {
     use kiseki_config::Axis;
@@ -178,6 +179,11 @@ fn heated_print_on_the_trident_example() {
         .filter(|s| s.role.moves(Axis::Z))
         .count();
     assert_eq!(z, 3, "three Z motors on one axis");
+    // ksk-7dhw: 32 microsteps on A/B (160 per mm) once missed the
+    // queued-time guarantee in the print's short arc moves.
+    for s in cfg.steppers.iter().filter(|s| s.role.moves(Axis::X)) {
+        assert_eq!(s.steps_per_mm(), 160.0, "{}: 32 microsteps", s.name);
+    }
     // Cross-device homing: no local endstop exists for the A/B motors.
     for axis in [Axis::X, Axis::Z] {
         let es = cfg.axis(axis).endstop.as_ref().unwrap();
