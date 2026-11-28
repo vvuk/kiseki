@@ -106,6 +106,13 @@ simulator with progress, pause/resume/cancel and defined end states
   (other authors' copyright; read them for behaviour only, copy no
   comments or structure). The LDC1612 driver is written from TI's
   datasheet. Nothing else under `~/proj/k` may be read.
+- Reference PDFs (datasheets, reference manuals, vendor catalogues) live
+  outside the repo in `~/proj/kiseki-docs/`. Look there before downloading;
+  save any reference PDF you download there under a descriptive name
+  (`<part>_<kind>_<revision>.pdf`), and cite document, revision and page in
+  the docs. Never commit them. Currently: TMC2209 datasheet Rev. 1.09,
+  LDC1612/LDC1614 datasheet Rev. A, EPCOS B57560G104 NTC data sheet,
+  SEMITEC NTC catalogue 129M. No GPL firmware sources or configs go there.
 - Licence MPL-2.0. No personal names or emails in files.
 - The code is the truth. If a doc disagrees with code, fix the doc or open a bean.
   Record new decisions in `docs/decisions.md` (plus the detailed doc); mark
