@@ -441,6 +441,173 @@ pub fn stm32g0_fdcan_irqs(periph: &str) -> Option<(&'static str, &'static str)> 
     }
 }
 
+/// The eddy probe's I2C bus of this build (`KISEKI_PROBE`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProbeBus {
+    /// Peripheral (`"I2C1"`).
+    pub periph: String,
+    /// SCL pin.
+    pub scl: String,
+    /// SDA pin.
+    pub sda: String,
+    /// Where it came from (`board i2c-bus "I2C1"`, `EXP1.4/EXP1.5`).
+    pub source: String,
+    /// Its number among the board's `i2c-bus` nodes (file order) when it
+    /// is one of them (what the printer config's `ProbeBus::Board` names).
+    pub board_index: Option<u8>,
+}
+
+impl ProbeBus {
+    /// What the firmware compares the host's requested bus with.
+    pub fn built(&self) -> Option<crate::ldc1612::BuiltBus> {
+        let code = |p: &str| port_pin(p).map(|(port, n)| (port << 4) | n);
+        Some(crate::ldc1612::BuiltBus {
+            board_index: self.board_index,
+            scl: code(&self.scl)?,
+            sda: code(&self.sda)?,
+        })
+    }
+}
+
+/// Hardware I2C SCL/SDA alternate functions of the STM32G0B1 (every
+/// package): (peripheral, SCL pins, SDA pins). Source: ST DS13560
+/// (STM32G0B1xB/xC/xE datasheet), "Alternate function" tables (port A:
+/// AF6 I2C1 on PA9/PA10, I2C2 on PA11/PA12, AF8 I2C2 PA6/PA7/PA9/PA10,
+/// AF9 I2C3 PA6/PA7; port B: AF6 I2C1 PB6..PB9, I2C2 PB10/PB11/PB13/PB14,
+/// I2C3 PB3/PB4, AF8 I2C2 PB3/PB4; port C: AF6 I2C3 PC0/PC1), as encoded
+/// in stm32-metapac 21 (embassy-stm32 0.6's pin traits, which also refuse
+/// a wrong pin at compile time). Searched in this order (I2C1 first).
+pub const STM32G0B1_I2C: [(&str, &[&str], &[&str]); 3] = [
+    ("I2C1", &["PA9", "PB6", "PB8"], &["PA10", "PB7", "PB9"]),
+    (
+        "I2C2",
+        &["PA11", "PB10", "PB13", "PA7", "PA9", "PB3"],
+        &["PA12", "PB11", "PB14", "PA6", "PA10", "PB4"],
+    ),
+    ("I2C3", &["PA7", "PB3", "PC0"], &["PA6", "PB4", "PC1"]),
+];
+
+/// The first STM32G0B1 I2C peripheral that has `scl` as SCL and `sda` as
+/// SDA ([`STM32G0B1_I2C`]).
+pub fn stm32g0_i2c(scl: &str, sda: &str) -> Option<&'static str> {
+    STM32G0B1_I2C
+        .iter()
+        .find(|(_, s, d)| s.contains(&scl) && d.contains(&sda))
+        .map(|(p, _, _)| *p)
+}
+
+/// Interrupt of an I2C on the STM32G0B1 (event and error share it).
+pub fn stm32g0_i2c_irq(periph: &str) -> Option<&'static str> {
+    match periph {
+        "I2C1" => Some("I2C1"),
+        "I2C2" | "I2C3" => Some("I2C2_3"),
+        _ => None,
+    }
+}
+
+fn signal_pin(board: &kiseki_board::Board, reference: &str) -> Result<String, String> {
+    match board.lookup(reference)? {
+        Target::HeaderPin { pin, .. } => match &pin.kind {
+            HeaderPinKind::Signal { pin, .. } => Ok(pin.as_str().to_string()),
+            _ => Err(format!("`{reference}` is not a signal pin")),
+        },
+        Target::RawPin(p) => Ok(p.as_str().to_string()),
+        _ => Err(format!(
+            "`{reference}` must be a header pin (`<header>.<number>`) or `@<pin>`"
+        )),
+    }
+}
+
+/// The probe bus from `KISEKI_PROBE`: unset = the board's first `i2c-bus`
+/// (none: no probe); `off`; an `i2c-bus` name; or `<scl>,<sda>` as header
+/// references (`EXP1.4,EXP1.5`) or `@<pin>`, which must be free (not used
+/// on-board, not a spare output pin) and have a hardware I2C function
+/// ([`stm32g0_i2c`]). Input slots on those pins become unavailable.
+pub fn probe_bus(
+    device: &kiseki_board::Device<'_>,
+    spec: Option<&str>,
+    res: &mut Resources,
+) -> Result<Option<ProbeBus>, String> {
+    let board = device.board;
+    let first_bus = || {
+        board.buses.iter().find_map(|b| match &b.kind {
+            BusKind::I2c { periph, scl, sda } => Some(ProbeBus {
+                periph: periph.clone(),
+                scl: scl.as_str().to_string(),
+                sda: sda.as_str().to_string(),
+                source: format!("board i2c-bus \"{}\"", b.name),
+                board_index: Some(0),
+            }),
+            _ => None,
+        })
+    };
+    let index_of = |name: &str| {
+        board
+            .buses
+            .iter()
+            .filter(|b| matches!(b.kind, BusKind::I2c { .. }))
+            .position(|b| b.name == name)
+            .and_then(|i| u8::try_from(i).ok())
+    };
+    let bus = match spec.map(str::trim) {
+        None | Some("") => first_bus(),
+        Some("off") => None,
+        Some(s) if !s.contains(',') => match board.bus("i2c-bus", s).map(|b| &b.kind) {
+            Some(BusKind::I2c { periph, scl, sda }) => Some(ProbeBus {
+                periph: periph.clone(),
+                scl: scl.as_str().to_string(),
+                sda: sda.as_str().to_string(),
+                source: format!("board i2c-bus \"{s}\""),
+                board_index: index_of(s),
+            }),
+            _ => return Err(format!("KISEKI_PROBE={s}: no i2c-bus `{s}` on the board")),
+        },
+        Some(s) => {
+            let mut it = s.split(',').map(str::trim);
+            let (Some(a), Some(b), None) = (it.next(), it.next(), it.next()) else {
+                return Err(format!("KISEKI_PROBE={s}: expected `<scl>,<sda>`"));
+            };
+            let scl = signal_pin(board, a).map_err(|e| format!("KISEKI_PROBE SCL: {e}"))?;
+            let sda = signal_pin(board, b).map_err(|e| format!("KISEKI_PROBE SDA: {e}"))?;
+            for p in [&scl, &sda] {
+                let used = kiseki_board::model::Pin::parse(p)
+                    .is_some_and(|pin| device.reserved_pins.contains(&pin));
+                if used {
+                    return Err(format!("KISEKI_PROBE: {p} is used on-board"));
+                }
+                if res.pins.iter().any(|o| o.sig.pin == *p) {
+                    return Err(format!(
+                        "KISEKI_PROBE: {p} is also a spare output pin (KISEKI_SPARE_PINS)"
+                    ));
+                }
+            }
+            if scl == sda {
+                return Err("KISEKI_PROBE: SCL and SDA are the same pin".into());
+            }
+            let periph = stm32g0_i2c(&scl, &sda).ok_or_else(|| {
+                format!(
+                    "KISEKI_PROBE: no STM32G0B1 I2C has SCL on {scl} and SDA on {sda} (hardware I2C only; candidates in kiseki_fw_support::tables::STM32G0B1_I2C)"
+                )
+            })?;
+            Some(ProbeBus {
+                periph: periph.to_string(),
+                scl,
+                sda,
+                source: format!("{a}/{b}"),
+                board_index: None,
+            })
+        }
+    };
+    if let Some(b) = &bus {
+        for i in res.inputs.iter_mut() {
+            if i.pin == b.scl || i.pin == b.sda {
+                i.available = false;
+            }
+        }
+    }
+    Ok(bus)
+}
+
 /// Rust source for `board.rs`: counts, names and macros that move the pins
 /// out of Embassy's peripherals into `crate::hal` types. Expects
 /// `crate::hal::MotorPins::new(step, step_low, dir, dir_low, enable,
@@ -891,5 +1058,49 @@ mod tests {
         assert_eq!(stm32g0_usart_irq("UART9"), None);
         assert_eq!(stm32g0_fdcan_irqs("FDCAN2").unwrap().0, "TIM16_FDCAN_IT0");
         assert_eq!(stm32g0_fdcan_irqs("CAN1"), None);
+    }
+
+    #[test]
+    fn probe_bus_choices() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let def = probe_bus(&d, None, &mut r).unwrap().unwrap();
+        assert_eq!(
+            (def.periph.as_str(), def.scl.as_str(), def.sda.as_str()),
+            ("I2C1", "PB6", "PB7")
+        );
+        assert_eq!(probe_bus(&d, Some("off"), &mut r).unwrap(), None);
+        assert_eq!(probe_bus(&d, Some("I2C1"), &mut r).unwrap(), Some(def));
+        assert!(probe_bus(&d, Some("I2C9"), &mut r).is_err());
+        // EXP1 pins 4/5 (PB8/PB9): I2C1 AF6.
+        let exp = probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (exp.periph.as_str(), exp.scl.as_str(), exp.sda.as_str()),
+            ("I2C1", "PB8", "PB9")
+        );
+        assert!(
+            r.inputs
+                .iter()
+                .filter(|i| i.pin == "PB8" || i.pin == "PB9")
+                .all(|i| !i.available)
+        );
+        // EXP1 8/6 (TX1 PA9 / RX1 PA10): I2C1 too.
+        let tx = probe_bus(&d, Some("EXP1.8,EXP1.6"), &mut r)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tx.periph, "I2C1");
+        // Swapped, no I2C function, power pin, on-board pin.
+        assert!(probe_bus(&d, Some("EXP1.5,EXP1.4"), &mut r).is_err());
+        assert!(probe_bus(&d, Some("IO.1,IO.2"), &mut r).is_err());
+        assert!(probe_bus(&d, Some("EXP1.1,EXP1.5"), &mut r).is_err());
+        assert!(probe_bus(&d, Some("@PB6,@PB7"), &mut r).is_err());
+        // A spare output pin cannot also be the probe bus.
+        let mut r = resources(&d, &["EXP1.4"], None).unwrap();
+        assert!(probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r).is_err());
+        assert_eq!(stm32g0_i2c("PB3", "PB4"), Some("I2C2"));
+        assert_eq!(stm32g0_i2c_irq("I2C3"), Some("I2C2_3"));
     }
 }

@@ -835,6 +835,7 @@ name = "kiseki-fw-support"
 version = "0.1.0"
 dependencies = [
  "kiseki-board",
+ "kiseki-proto",
 ]
 
 [[package]]

@@ -20,7 +20,7 @@ Reference (user decision 2026-11-27): the user's own eddy-ng at ~/proj/k/ng/eddy
 - [x] fw-core: probe job/finish, samples, bounded stream, probe trigger (count, stale, error -> stop + StopMotion fault), unit tests
 - [x] Simulated LDC1612 (`kiseki_sim::SimProbe`) with faults
 - [x] Docs: protocol, triggered-stops, decisions, AGENTS.md (status, index, eddy-ng rule), hardware tests 90-96; deferred beans ksk-6i7g, ksk-3is6, ksk-azb8, ksk-b255, ksk-83g0, ksk-z4ke
-- [ ] STM32 LDC1612 driver (async I2C task, build.rs probe bus, sizes)
+- [x] STM32 LDC1612 driver (async I2C task, build.rs probe bus `KISEKI_PROBE`, fw-support ldc1612 logic + bus recovery, hardware tests 90a-90f, sizes; bit-bang/INTB deferred to ksk-7j8t)
 - [x] Config: `probe` node, `endstop probe=`, calibration file load/validate
 - [x] Host: client probe API, bring-up configuration, `machine "probe"` readout
 - [x] Host: calibration session (guarded manual Z jog, sweep, fit, atomic write)

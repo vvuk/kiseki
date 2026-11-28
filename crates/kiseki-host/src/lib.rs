@@ -694,7 +694,10 @@ where
                     ProbeError::WrongChip(id) =>
                         format!("ids 0x{id:08x} are not an LDC1612's (0x54493055)"),
                     ProbeError::Bus =>
-                        "I2C bus error, or the device cannot drive an I2C bus on those pins"
+                        "I2C bus error, or this firmware image was built for another I2C bus \
+                         than the config's (rebuild it with `KISEKI_PROBE=<the config's SCL,SDA \
+                         header pins>`, e.g. `EXP1.4,EXP1.5`; the device log names the pins it \
+                         was built for)"
                             .to_string(),
                     e => format!("{e:?}"),
                 }

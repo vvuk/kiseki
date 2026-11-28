@@ -13,3 +13,4 @@ build = ["dep:kiseki-board"]
 
 [dependencies]
 kiseki-board = { path = "../../crates/kiseki-board", optional = true }
+kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }

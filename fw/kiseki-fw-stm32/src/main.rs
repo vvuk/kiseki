@@ -32,6 +32,8 @@ mod hal;
 mod motion;
 mod outbox;
 mod panic;
+#[cfg(probe_bus)]
+mod probe;
 mod status;
 #[cfg(link_usb)]
 mod usb_link;
@@ -39,7 +41,7 @@ mod usb_link;
 use defmt::{error, info};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_futures::join::join4;
+use embassy_futures::join::{join, join4};
 use embassy_stm32::rcc::{
     Hse, HseMode, Hsi48Config, Pll, PllMul, PllPreDiv, PllRDiv, PllSource, Sysclk, mux,
 };
@@ -325,5 +327,11 @@ async fn main(_spawner: Spawner) {
     // Thermistor sampling (adc.rs).
     let adc_task = adc::run(adc1, board::adc_pins!(p));
 
-    join4(link_task, supervisor, bus, adc_task).await;
+    // Eddy probe sampling (probe.rs), when the build has a probe bus.
+    #[cfg(probe_bus)]
+    let probe_task = probe::run(board::probe_parts!(p));
+    #[cfg(not(probe_bus))]
+    let probe_task = async {};
+
+    join(join4(link_task, supervisor, bus, adc_task), probe_task).await;
 }

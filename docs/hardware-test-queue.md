@@ -1731,13 +1731,80 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 
 - [ ] **Closes:** the probe bus wiring and the LDC1612 configuration job
   (`docs/eddy-probe.md`; STM32 driver still to be built, ksk-g84e).
-- **Do:** note where the coil board's SCL/SDA are soldered (PB6/PB7 =
-  I2C1 with the EEPROM; no header exposes them in the board file) and
+- **Do:** note where the coil board's SCL/SDA are wired (firmware side:
+  see 90a, EXP1.4/EXP1.5 recommended; PB6/PB7 are not on a header) and
   whether the coil board has a CLKIN oscillator (VERIFY `reference-clock`).
   Bring up the machine; read the probe (`machine "probe"`).
 - **Expected:** configuration answers ids 0x5449 / 0x3055; with SDA or the
   coil board unplugged it fails `NoChip` and Z homing refuses with that
   message; X/Y still work.
+
+## 90a. (fw probe) Probe image, chip detect and ids
+
+- [ ] **Closes:** the STM32 LDC1612 driver's init (`fw/kiseki-fw-stm32/src/probe.rs`, ksk-g84e).
+- **Do:** wire the coil board to EXP1.4 (PB8, SCL), EXP1.5 (PB9, SDA),
+  GND and **3.3 V** (SPI1 pin 7; EXP1 pin 1 is 5 V: only if the coil board
+  has a regulator); build `(cd fw && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release)`;
+  check the defmt log line `probe bus I2C1 (SCL PB8, SDA PB9)`; send
+  `kiseki/probe/cfg` (host `probe` command once it exists).
+- **Expected:** reply `Ok` with ids 0x5449 / 0x3055 and the log line
+  `probe: LDC1612 at 0x2a`; address 0x2B (ADDR low) gives `NoChip`; with
+  the coil board unpowered `NoChip` or `Bus` within a few ms, USB and the
+  status LED unaffected.
+
+## 90b. (fw probe) I2C waveform on the analyser
+
+- [ ] **Closes:** 400 kHz timing and the pull-ups (`fw/README.md` wiring).
+- **Do:** logic analyser (and a scope for edges) on SCL/SDA during
+  configuration and sampling.
+- **Expected:** SCL 400 kHz or a little below; rise time (30 to 70 %) at
+  most 300 ns (fast mode); if slower, add 2.2 kOhm pull-ups to 3.3 V
+  (VERIFY which pull-ups the SKR's PB8/PB9 and the coil board have);
+  register reads as START, 0x54, reg, Sr, 0x55, 2 bytes, STOP; no early
+  STOP; reset write 0x1C 0x80 0x00 after the two id reads.
+
+## 90c. (fw probe) Sample rate and jitter
+
+- [ ] **Closes:** the poll loop (1 ms) and the sample ticks.
+- **Do:** stream with decimate 1 for 10 s at 250 samples/s (RCOUNT 2999,
+  12 MHz) with the machine idle, then while USB is busy (status polls,
+  a moving axis).
+- **Expected:** 250 ± 1 samples/s, none dropped, no error readings;
+  intervals between sample ticks 4.0 ms ± 1 ms (poll quantisation), never
+  above 6 ms; STATUS polls 1 ms apart on the analyser.
+
+## 90d. (fw probe) Latency from conversion end to the stop
+
+- [ ] **Closes:** the firmware share of the latency budget (about 1.95 ms,
+  `docs/eddy-probe.md`), the 0.5 ms task-latency estimate.
+- **Do:** spare pin toggled in a debug build when `probe_sample` pushes, and
+  analyser on SDA (end of the LSB byte) and on the Z STEP pin during an
+  armed approach.
+- **Expected:** last STEP pulse at most 2 ms after the LSB read of the
+  first sample past the threshold, and that read at most 1.5 ms after
+  UNREADCONV was set (STATUS poll times).
+
+## 90e. (fw probe) Bus faults mid-approach
+
+- [ ] **Closes:** timeouts, bus recovery and the stop on faults.
+- **Do:** during a Z approach from 30 mm at 5 mm/s (hand on the power
+  switch) pull in turn SDA, SCL, the coil board's power, and short SDA to
+  GND; then restore it.
+- **Expected:** each time Z stops within 15 ms (`ProbeError` on `Bus`,
+  or `ProbeStale` within `stale_ticks`); USB stays up, the IWDG does not
+  reset, the log shows `SdaStuck`/`SclStuck` at most every 100 failures;
+  after restoring the line the next `kiseki/probe/cfg` (or the
+  automatic restore) works without a reboot.
+
+## 90f. (fw probe) CPU cost at the step-rate limit
+
+- [ ] **Closes:** the sampling task's cost.
+- **Do:** run a Z move near the step-rate limit with the probe sampling
+  at 250 samples/s and streaming; read the longest motion tick (logged
+  every 10 s) and compare with the same move with the probe off
+  (`KISEKI_PROBE=off`).
+- **Expected:** no `Late` or tick-overrun fault; longest tick grows by at
+  most a few µs (I2C and DMA interrupts only).
 
 ## 91. Raw frequency sanity vs distance
 
@@ -1809,9 +1876,12 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
   firmware drives a bus there.
 - **Do:** wire the coil board to EXP1 pins 4 (PB8) and 5 (PB9), set
   `probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5"`, `machine "probe"`.
-- **Expected:** chip ids read, or a clear `Bus` refusal ("cannot drive an
-  I2C bus on those pins") if the image does not support it; Z homing then
-  refuses with that message.
+- **Expected:** chip ids read, or a clear `Bus` refusal ("built for another
+  I2C bus than the config's") if the image was built for other pins; Z
+  homing then refuses with that message. Also build once without `KISEKI_PROBE` (bus
+  PB6/PB7): configuration must be refused `Bus` with the host message
+  naming `KISEKI_PROBE`, and the device log must name the pins it was
+  built for (PB6/PB7).
 
 ## 99. [probe-host] Guarded zjog on the real machine
 

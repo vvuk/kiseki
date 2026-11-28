@@ -126,6 +126,7 @@ fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
     // interrupt, releases them if no host speaks within the timeout).
     motion::with_device(|d| {
         d.cancel_driver_job();
+        d.cancel_probe_job();
         d.host_link_lost();
     });
 }

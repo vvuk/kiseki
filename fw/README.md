@@ -23,10 +23,12 @@ fw/
     src/driver_bus.rs    TMC2209 UART (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the device lock
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
+    src/probe.rs         eddy probe (LDC1612) sampling task on async I2C (KISEKI_PROBE)
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
     src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
   kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule, CAN bit timing, nonce
-                         mixer (no_std), board -> resource tables (feature `build`, used by build.rs)
+                         mixer, LDC1612 registers + I2C bus recovery (no_std), board -> resource
+                         tables and probe bus choice (feature `build`, used by build.rs)
 ```
 
 Host tests: `cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu`.
@@ -275,6 +277,13 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
+Eddy probe driver (2026-11-27, `llvm-size`): SKR default (probe on I2C1)
+text 93032, data 12032, bss 17244 (was 81340 / 12032 / 16720 before the
+driver; `KISEKI_PROBE=EXP1.4,EXP1.5` 92952 / 12032 / 17244, `off` 81436 /
+12032 / 16728); EBB36 CAN 82552 / 4040 / 9668 (was 82420 / 4040 / 9660),
+EBB36 USB 80636 / 3952 / 8556 (was 80484 / 3952 / 8548), EBB36 CAN with
+`KISEKI_PROBE=I2C.3,I2C.4` 93616 / 4040 / 10180. The driver costs about
+11.6 KiB flash and 0.5 KiB RAM.
 Thermal (heaters, fans, ADC) with the motion queue depth 64
 (2026-11-27, `motion` on thermal `main`): text 77572, data 11832, bss 16456
 (about 87 KiB flash, 27.6 KiB static RAM of 144 KiB).
@@ -299,6 +308,66 @@ STM32G0B1RCT6 (256 KiB)**, build with `KISEKI_FLASH_KIB=256`, or change
 `--no-default-features --features stm32g0b1rc`; that combination is verified to
 build). The RE and RC differ only
 in flash size, so either build runs on either chip as long as the image fits.
+
+## Eddy probe (LDC1612 coil board)
+
+Design and register facts: `docs/eddy-probe.md`. **Not run on hardware**
+(hardware tests 90 and 90a to 90f).
+
+The probe bus is chosen at build time with `KISEKI_PROBE`:
+
+| `KISEKI_PROBE` | bus |
+|---|---|
+| unset | the board's first `i2c-bus` (SKR: I2C1 on PB6/PB7, the EEPROM pads; EBB36: none, so no probe) |
+| `off` | no probe (`probe_count` 0, every probe request `NoSuchProbe`) |
+| `<name>` | the board's `i2c-bus` of that name |
+| `<scl>,<sda>` | header pins (`EXP1.4,EXP1.5`) or `@PB8,@PB9`; must be free and have a hardware I2C function (build error otherwise) |
+
+The printer config names the bus too (`probe "eddy" scl=... sda=...` or
+`sensor=`); the host sends it with the probe configuration and the firmware
+**refuses a bus it was not built for** (`ProbeError::Bus` at bring-up,
+a warning in the device log naming the pins it was built for). So the
+config and the build must agree: `printers/ender3-skr-mini.kdl` uses
+`scl="main:EXP1.4" sda="main:EXP1.5"`, which needs the build line below.
+
+Hardware I2C only (async, DMA1 CH1/CH2, 400 kHz, 1 ms timeout per
+transfer, 9-clock bus recovery after a failure); a bit-banged master is
+bean ksk-7j8t, not needed on these boards.
+
+### Wiring on the SKR Mini E3 V3.0
+
+```sh
+(cd fw && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release)
+```
+
+| coil board | SKR Mini E3 V3.0 | note |
+|---|---|---|
+| SCL | EXP1 pin 4 (PB8, I2C1_SCL AF6) | label "A3" |
+| SDA | EXP1 pin 5 (PB9, I2C1_SDA AF6) | label "A1" |
+| GND | EXP1 pin 2 | |
+| VCC | SPI1 pin 7 (3.3 V) | EXP1 pin 1 is **5 V**: only for a coil board with its own regulator. A bare LDC1612 needs 2.7 to 3.6 V (SNOSCY9A §6.3). VERIFY the coil board |
+
+Alternative: EXP1 pin 8 (PA9, SCL) and pin 6 (PA10, SDA), also I2C1
+(`KISEKI_PROBE=EXP1.8,EXP1.6`). Either uses the display header: no Ender
+display at the same time. Not PB6/PB7: no header has them; they carry the
+on-board AT24C32 EEPROM (0x50, never used by this firmware) with 4.7 kOhm
+pull-ups R75/R76 to 3.3 V ([SCH], board file).
+
+**Pull-ups**: I2C needs them on both lines. The board file records none
+on PB8/PB9 (EXP1 is the encoder header; any pull-ups there are on the
+display side). **VERIFY** on the SKR schematic and on the coil board:
+if neither has them, fit 2.2 to 4.7 kOhm from SCL and SDA to 3.3 V (to
+3.3 V, never 5 V). The firmware does not enable the MCU's ~40 kOhm
+internal pull-ups for I2C (too weak for 400 kHz); hardware test 90b
+checks the rise time. Keep the cable short (a few tens of cm); the
+coil board's ADDR pin picks 0x2A (low) or 0x2B (high).
+
+### EBB36 V1.2
+
+The board file has a 4-pin `I2C` header (PB3 SCL, PB4 SDA, 5 V, GND)
+but no `i2c-bus`: default EBB36 images have no probe.
+`KISEKI_PROBE=I2C.3,I2C.4` builds one (I2C2, AF8); the toolhead-probe
+flow over CAN is bean ksk-b255.
 
 ## CAN link (EBB36 CAN V1.2)
 

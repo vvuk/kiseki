@@ -42,6 +42,11 @@ pub struct SimProbeSpec {
     /// Poll period of the sampling task, s (a conversion reaches fw-core
     /// half of it after its end).
     pub poll_s: f64,
+    /// The I2C bus the simulated image is "built for" (the firmware's
+    /// `KISEKI_PROBE`): a configuration naming another bus is refused
+    /// [`ProbeError::Bus`]. `None`: any bus is accepted (a simulator has no
+    /// build; the default, so every printer config simulates).
+    pub bus: Option<kiseki_proto::ProbeBus>,
 }
 
 impl Default for SimProbeSpec {
@@ -58,6 +63,7 @@ impl Default for SimProbeSpec {
             internal_hz: 43.4e6,
             address: 0x2A,
             poll_s: 0.001,
+            bus: None,
         }
     }
 }
@@ -157,6 +163,9 @@ impl SimProbe {
             SimProbeFault::Missing => return Err(ProbeError::NoChip),
             SimProbeFault::Bus => return Err(ProbeError::Bus),
             _ => {}
+        }
+        if self.spec.bus.is_some_and(|b| b != c.bus) {
+            return Err(ProbeError::Bus);
         }
         if c.address != self.spec.address {
             return Err(ProbeError::NoChip);
@@ -283,6 +292,27 @@ mod tests {
             let f = 2.0 * 12.0e6 * f64::from(d) / (1u64 << 28) as f64;
             assert!((f - spec.freq(2.0)).abs() <= spec.noise_hz + 0.2, "{f}");
         }
+    }
+
+    #[test]
+    fn a_bus_the_image_was_not_built_for_is_refused() {
+        use kiseki_proto::ProbeBus;
+        let pins = ProbeBus::Pins {
+            scl: 0x18,
+            sda: 0x19,
+        };
+        let mut p = SimProbe::new(SimProbeSpec {
+            bus: Some(pins),
+            ..SimProbeSpec::default()
+        });
+        assert_eq!(p.configure(cfg(), 0.0), Err(ProbeError::Bus));
+        assert!(p.configure(ProbeConfig { bus: pins, ..cfg() }, 0.0).is_ok());
+        // No built bus: anything goes.
+        let mut any = SimProbe::new(SimProbeSpec::default());
+        assert!(
+            any.configure(ProbeConfig { bus: pins, ..cfg() }, 0.0)
+                .is_ok()
+        );
     }
 
     #[test]

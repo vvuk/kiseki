@@ -2,8 +2,9 @@
 
 Status (2026-11-27, bean ksk-g84e): **PROPOSED design; wire types, fw-core
 logic, the simulated chip, the config, host calibration and Z homing
-implemented and tested end to end on the simulator; the STM32 driver NOT
-YET.** Nothing has run on hardware (`docs/hardware-test-queue.md`).
+(simulator) and the STM32 driver (`fw/`) are all implemented and tested
+(host end to end on the simulator, firmware by unit tests and builds).**
+Nothing has run on hardware (`docs/hardware-test-queue.md`).
 
 Scope (user decision 2026-11-27): basic support only. Z homing by a
 frequency threshold and a calibration run that records the frequency to
@@ -83,6 +84,12 @@ host.**
 `ProbeBus::Pins { scl, sda }` (pin codes `(port << 4) | number`, `PB8` =
 0x18): the printer config's choice; the device refuses a bus its image
 cannot drive with `ProbeError::Bus` (added in the host round, PROPOSED).
+The STM32 image drives one bus, fixed at build time; it compares the
+requested bus with it (`ldc1612::check_bus`: board number, or both pin
+codes) before any bus traffic, answers `Bus` on a mismatch (no bus
+recovery) and logs the pins it was built for. The reply carries no pins,
+so the host message says to rebuild with `KISEKI_PROBE=<the config's
+pins>`.
 
 `ProbeReading` = `Data(u32)` (MSB << 16 | LSB as read, flags in 31:28),
 `Status(u16)` (STATUS with an error bit), `Bus` (I2C failure). New
@@ -121,26 +128,78 @@ frames). Stream bound: at most one batch per `PROBE_BATCH_MIN_MS` = 20 ms
   never continue blind towards the bed. As strict as the switch path's
   keepalive (that also stops and latches).
 
-## Firmware (STM32, NOT YET)
+## Firmware (STM32, implemented, not run on hardware)
 
-Planned: async I2C (DMA + interrupts) in a thread-mode task, never in the
-motion interrupt; the build includes it when the board file has an
-`i2c-bus` (`KISEKI_PROBE=off` leaves it out; EBB36 has none, so its builds
-are unchanged). Per poll (1 ms): read STATUS; on UNREADCONVx read
-DATAx_MSB then DATAx_LSB; push the reading under the lock with the read
-tick. Init per job: RESET_DEV, read the ids (NACK -> `NoChip`), CONFIG
-with SLEEP_MODE_EN = 1, the channel registers, ERROR_CONFIG = 0xF8FC
-(UR/OR/WD/AH/AL to DATA, the same plus ZC to STATUS), MUX_CONFIG =
-0x0208 | deglitch, CONFIG = ACTIVE_CHAN | RP_OVERRIDE_EN | AUTO_AMP_DIS |
-REF_CLK_SRC | INTB_DIS | 0x0001 with sleep cleared.
+`fw/kiseki-fw-stm32/src/probe.rs` (board code) and
+`fw/kiseki-fw-support/src/ldc1612.rs` (register logic, STATUS decisions,
+timing constants, bus recovery; host-tested). Async embassy-stm32 I2C
+(DMA1 CH1/CH2 + the I2C interrupt) at 400 kHz in a thread-mode task,
+never in the motion interrupt. `probe_count` is 1 when the build has a
+probe bus, 0 otherwise.
 
-**I2C1 on the SKR Mini E3 V3.0** (PB6 SCL / PB7 SDA, 4.7 kOhm pull-ups,
-board file) also carries the on-board AT24C32 EEPROM at 0x50; the firmware
-never uses the EEPROM, so the probe task is the bus's only master and the
-addresses (0x2A/0x2B) do not collide. No header in the board file exposes
-PB6/PB7 ([PIN]): UNVERIFIED where the coil board is wired (EEPROM pads?).
-The STM32G0B1 can also route I2C1 to PB8/PB9 (EXP1 pins 4/5); that would
-be a board/device-instance change, not done (hardware test entry).
+* **Bus selection is a build-time choice** (`KISEKI_PROBE`, `build.rs`):
+  unset = the board's first `i2c-bus` (SKR: I2C1 on PB6/PB7); `off`; an
+  `i2c-bus` name; or `<scl>,<sda>` as header references (`EXP1.4,EXP1.5`)
+  or `@<pin>`. Header pins must be free (not on-board, not a spare output
+  pin) and must have a **hardware** I2C function on the STM32G0B1
+  (`tables::STM32G0B1_I2C`, from ST DS13560's alternate-function tables
+  as encoded in stm32-metapac 21; embassy's pin traits check it again at
+  compile time). Their input slots become unavailable. `kiseki/probe/cfg`
+  carries the config's bus (`ProbeBus`); the image compares it with the
+  bus it was built for (the board's `i2c-bus` number, and the two pin
+  codes, so naming the board bus's own pins also matches) and answers
+  `ProbeError::Bus` on a mismatch, so a config/build mismatch is refused at
+  bring-up. Ender 3 config: `scl="main:EXP1.4" sda="main:EXP1.5"` and
+  `KISEKI_PROBE=EXP1.4,EXP1.5`. The simulator's `SimProbeSpec.bus`
+  (default `None`: any bus) does the same when set.
+* **Init per job** (outside the device lock): read MANUFACTURER_ID and
+  DEVICE_ID (NACK -> `NoChip`, other failures -> `Bus`, other ids ->
+  `WrongChip`), RESET_DEV (bit 15), 1 ms, then CONFIG with SLEEP_MODE_EN,
+  RCOUNTx, SETTLECOUNTx, CLOCK_DIVIDERSx, DRIVE_CURRENTx (IDRIVE << 11),
+  ERROR_CONFIG 0xF8FC, MUX_CONFIG 0x0208 | deglitch, CONFIG = ACTIVE_CHAN
+  | RP_OVERRIDE_EN | AUTO_AMP_DIS | REF_CLK_SRC (external) | INTB_DIS |
+  0x0001 with sleep cleared (starts conversions). Ids are read before the
+  reset, so nothing is written to a chip that is not an LDC161x.
+* **Poll** every 1 ms (`Timer::at`, no catch-up bursts) while fw-core has
+  the probe configured: read STATUS; an error bit (13:8) pushes
+  `Status(v)`; else UNREADCONVx of the channel reads DATAx_MSB then
+  DATAx_LSB and pushes `Data(msb << 16 | lsb)` with the TIM2 tick read
+  under the lock right after the transfer.
+* **Faults**: every transfer has a 1 ms deadline (`Config::timeout`; it
+  also bounds embassy's busy waits on BUSY/START in thread mode, so a stuck
+  bus costs the other tasks at most 1 ms per attempt). A failed transfer
+  pushes `Bus` (an armed trigger stops on it at the next motion tick),
+  drops the driver, clears the bus with GPIO (up to 9 SCL clocks at
+  100 kHz until SDA is released, then a STOP: `ldc1612::recover`, at most
+  ~110 µs of busy wait), waits 10 ms, rebuilds the driver and rewrites the
+  configuration fw-core still holds (a chip that lost power is back in its
+  reset state). A dead bus therefore costs about 1 ms of thread time per
+  11 ms. If the task stalls completely, fw-core's `stale_ticks` rule stops
+  an armed trigger. Link loss cancels a pending job (`cancel_probe_job`,
+  next to `cancel_driver_job`).
+* **Clock stretching**: none needed; the LDC1612 does not stretch
+  (§7.5.1); the STM32 I2C supports it anyway.
+* Not done (bean ksk-7j8t): a bit-banged master (not needed on the SKR or
+  EBB36: their header candidates have hardware I2C) and INTB as a
+  data-ready line.
+
+**Which pins on the SKR Mini E3 V3.0**: no header exposes I2C1's PB6/PB7
+(board file, [PIN]); they carry the on-board AT24C32 EEPROM (0x50) with
+4.7 kOhm pull-ups (R75/R76). Header pins with a hardware I2C function
+(DS13560 AF tables): **EXP1.4 = PB8 (I2C1_SCL, AF6) and EXP1.5 = PB9
+(I2C1_SDA, AF6)**, the recommended wiring (`KISEKI_PROBE=EXP1.4,EXP1.5`),
+or EXP1.8 = PA9 (I2C1_SCL) / EXP1.6 = PA10 (I2C1_SDA). Either takes the
+EXP1 display header (no Ender display then). The SPI1 header's PA6/PA7
+(I2C2/I2C3 at AF8/AF9) are shared with the SD card: not recommended.
+EXP1 pin 1 is **5 V**; a bare LDC1612 needs 2.7 to 3.6 V (SNOSCY9A §6.3),
+so take 3.3 V from SPI1 pin 7 unless the coil board has its own
+regulator. Pull-ups on PB8/PB9: none recorded in the board file
+(VERIFY on the schematic and the coil board; `fw/README.md`).
+
+**EBB36 V1.2**: its board file has a 4-pin `I2C` header (PB3 SCL, PB4
+SDA, 5 V, GND) but no `i2c-bus`, so default EBB36 images have no probe;
+`KISEKI_PROBE=I2C.3,I2C.4` builds one on I2C2 (AF8) and fits. Probe on
+the toolhead over CAN is bean ksk-b255.
 
 **Reference clock**: a board/config fact. Coil boards made for printers
 with an LDC1612 (BTT Eddy Coil style) carry a 12 MHz oscillator on CLKIN
@@ -169,11 +228,16 @@ From the true crossing of the threshold height to the motors stopping
 | stage | worst |
 |---|---|
 | conversion: a sample is the mean over `t_C`; on a steady approach the first sample whose mean is past the threshold ends at most 1.5 `t_C` after the crossing | 6.0 ms |
-| poll period + the reads | 1.0 + 0.35 ms |
+| poll period (firmware: `Timer::at` every 1 ms) + STATUS, MSB, LSB reads (3 x 118 µs on the wire, DMA set-up extra) | 1.0 + 0.4 ms |
 | thread-mode task latency (executor busy with USB, estimate) | 0.5 ms |
 | motion tick (fw-core check, then the same poll stops) | 0.05 ms |
 | each extra consecutive sample (`count` > 1) | + 4.0 ms |
 | **total, count 1** | **about 8 ms** |
+
+Firmware share (conversion end to the trigger check): at most about
+1.0 + 0.5 + 0.4 + 0.05 = **1.95 ms** (design analysis of `probe.rs`;
+the 0.5 ms task latency is still an estimate, hardware test 90d). The
+~8 ms total stands.
 
 Overshoot past the trigger height = speed x 8 ms: 40 µm at 5 mm/s, 80 µm
 at 10 mm/s. It is harmless (the trigger height is 2 mm above the bed)

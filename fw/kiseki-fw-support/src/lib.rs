@@ -14,6 +14,8 @@
 //! * [`can_timing`] (no_std): classic CAN bit timing for the FDCAN from the
 //!   kernel clock (exact rates only), sample point and tolerance.
 //! * [`entropy`] (no_std): the mixer for the CAN twin-check nonce.
+//! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions,
+//!   I2C timing and timeouts, bus recovery (9 clocks + STOP).
 //! * [`tables`] (feature `build`, std): maps a resolved board file to the
 //!   firmware's resource tables (motors, exposed output pins) and renders them
 //!   as Rust source for `build.rs`.
@@ -28,6 +30,7 @@
 pub mod boot;
 pub mod can_timing;
 pub mod entropy;
+pub mod ldc1612;
 pub mod stall;
 pub mod step;
 

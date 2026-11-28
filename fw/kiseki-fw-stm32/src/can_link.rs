@@ -344,6 +344,7 @@ pub async fn rx_loop(
             // HostLost fault itself is dropped with them.
             motion::with_device(|d| {
                 d.cancel_driver_job();
+                d.cancel_probe_job();
                 d.host_link_lost();
                 ch.clear();
             });

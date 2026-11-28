@@ -125,12 +125,21 @@ axis "z" {
 }
 
 // Eddy-current probe: an LDC1612 on I2C.
-// VERIFY the bus: the board's I2C1 (PB6 SCL / PB7 SDA, shared with the
-// on-board EEPROM at 0x50) is on no header in the board file; where is your
-// coil board wired? If it is on EXP1 pins 4 (PB8) and 5 (PB9), use
-// `probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5"` instead (the firmware
-// decides whether it can drive I2C there).
-probe "eddy" sensor="main:I2C1" {
+// The coil board is wired to the display header EXP1: SCL on pin 4 (PB8),
+// SDA on pin 5 (PB9), the I2C1 pins at alternate function 6. The firmware
+// must be built for the same pins (the bus is chosen at build time and
+// the device refuses a different one when the probe is configured):
+//     (cd fw && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release)
+// VERIFY the wiring: SCL on EXP1 pin 4, SDA on EXP1 pin 5, GND on EXP1
+//   pin 2; no Ender display on that header at the same time.
+// VERIFY the supply: 3.3 V (SKR SPI1 pin 7). EXP1 pin 1 is 5 V: use it
+//   only for a coil board with its own regulator. A bare LDC1612 takes
+//   2.7 to 3.6 V.
+// VERIFY the pull-ups: I2C needs 2.2 to 4.7 kOhm from SCL and SDA to
+//   3.3 V (never 5 V). The board file records none on PB8/PB9; the coil
+//   board may have them. The firmware does not enable the MCU's weak
+//   internal ones. Measure the rise time (hardware test 90b).
+probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {
     chip "ldc1612" address=0x2a channel=0  // VERIFY: 0x2b if ADDR is high
     // VERIFY: the coil board's oscillator on CLKIN (BTT Eddy style boards:
     // 12 MHz); a board without one: `reference-clock "internal"`.

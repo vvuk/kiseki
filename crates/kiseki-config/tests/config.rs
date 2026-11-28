@@ -143,11 +143,19 @@ fn example_printers_load() {
         ),
         (0x2A, 0, 3000, 750, 0x2001)
     );
+    // Wired to EXP1.4 (PB8) / EXP1.5 (PB9): raw pins, which the firmware
+    // must have been built for (`KISEKI_PROBE=EXP1.4,EXP1.5`).
     assert!(matches!(
         &p.bus,
-        probe::ProbeBusConfig::Board { name, index: 0, scl, sda } if name == "I2C1" && scl == "PB6" && sda == "PB7"
+        probe::ProbeBusConfig::Pins { scl, sda } if scl == "PB8" && sda == "PB9"
     ));
-    assert_eq!(p.wire_bus(), kiseki_proto::ProbeBus::Board(0));
+    assert_eq!(
+        p.wire_bus(),
+        kiseki_proto::ProbeBus::Pins {
+            scl: 0x18,
+            sda: 0x19
+        }
+    );
     assert_eq!(p.calibration_xy, (117.5, 117.5));
     // No calibration is committed for the real machine.
     assert!(p.calibration.is_none());

@@ -462,6 +462,58 @@ fn main() {
             ));
         }
     }
+    // Eddy probe I2C bus (KISEKI_PROBE; docs/eddy-probe.md "Firmware"):
+    // marks its pins' input slots unavailable, so it goes before render.
+    let mut res = res;
+    println!("cargo:rerun-if-env-changed=KISEKI_PROBE");
+    let probe_spec = env("KISEKI_PROBE");
+    let probe = kiseki_fw_support::tables::probe_bus(&device, probe_spec.as_deref(), &mut res)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    println!("cargo::rustc-check-cfg=cfg(probe_bus)");
+    match &probe {
+        Some(pb) => {
+            let irq = kiseki_fw_support::tables::stm32g0_i2c_irq(&pb.periph).unwrap_or_else(|| {
+                fail(format!(
+                    "board {}: probe bus on {}: not an I2C this build supports",
+                    board.id, pb.periph
+                ))
+            });
+            let built = pb.built().unwrap_or_else(|| {
+                fail(format!(
+                    "board {}: probe bus pins {}/{}: not an STM32 port pin",
+                    board.id, pb.scl, pb.sda
+                ))
+            });
+            println!("cargo::rustc-cfg=probe_bus");
+            let _ = writeln!(
+                rs,
+                "/// Probe I2C: peripheral, SCL, SDA ({src}).\npub const PROBE_BUS: (&str, &str, &str) = ({periph:?}, {scl:?}, {sda:?});\n\
+                 /// The bus this image was built for, checked against the host's request.\npub const PROBE_BUILT: kiseki_fw_support::ldc1612::BuiltBus = kiseki_fw_support::ldc1612::BuiltBus {{ board_index: {bi}, scl: {sc}, sda: {sd} }};\n\
+                 pub type ProbeI2c = embassy_stm32::peripherals::{periph};\n\
+                 pub type ProbeScl = embassy_stm32::peripherals::{scl};\n\
+                 pub type ProbeSda = embassy_stm32::peripherals::{sda};\n\
+                 /// Takes (I2C, SCL, SDA, TX DMA, RX DMA) for the probe.\n\
+                 macro_rules! probe_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{scl}, $p.{sda}, $p.DMA1_CH1, $p.DMA1_CH2) }}; }}\npub(crate) use probe_parts;\n\
+                 embassy_stm32::bind_interrupts!(pub struct ProbeIrqs {{ {irq} => embassy_stm32::i2c::EventInterruptHandler<ProbeI2c>, embassy_stm32::i2c::ErrorInterruptHandler<ProbeI2c>; DMA1_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH1>; DMA1_CHANNEL2_3 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH2>; }});",
+                src = pb.source,
+                bi = match built.board_index {
+                    Some(i) => format!("Some({i})"),
+                    None => "None".to_string(),
+                },
+                sc = built.scl,
+                sd = built.sda,
+                periph = pb.periph,
+                scl = pb.scl,
+                sda = pb.sda,
+            );
+        }
+        None => {
+            let _ = writeln!(
+                rs,
+                "/// No probe bus in this build.\n#[allow(dead_code)]\npub const PROBE_BUS: Option<()> = None;"
+            );
+        }
+    }
     rs.push_str(&kiseki_fw_support::tables::render(&res));
     // Driver register bus: interrupt binding (chip-family knowledge) and a
     // cfg so main.rs builds the bus task only when the board has one.
