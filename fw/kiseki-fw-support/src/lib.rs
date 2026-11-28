@@ -13,6 +13,10 @@
 //!   interrupt and the supervisor task (heater safe state without the IWDG).
 //! * [`can_timing`] (no_std): classic CAN bit timing for the FDCAN from the
 //!   kernel clock (exact rates only), sample point and tolerance.
+//! * [`clock`] (no_std): H723 PLL1 settings, the crystal plausibility
+//!   check, ADC resolution scaling to the wire's 12 bits.
+//! * [`chip`] (feature `build`): chip families (target, RAM, ports, USB
+//!   peripheral, ADC channel code generation) for `build.rs`.
 //! * [`entropy`] (no_std): the mixer for the CAN twin-check nonce.
 //! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions,
 //!   I2C timing and timeouts, bus recovery (9 clocks + STOP).
@@ -29,6 +33,9 @@
 
 pub mod boot;
 pub mod can_timing;
+#[cfg(feature = "build")]
+pub mod chip;
+pub mod clock;
 pub mod entropy;
 pub mod ldc1612;
 pub mod stall;

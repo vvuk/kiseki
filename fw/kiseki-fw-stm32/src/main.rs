@@ -24,6 +24,7 @@ mod adc;
 mod boot;
 #[cfg(link_can)]
 mod can_link;
+mod chip;
 #[cfg(driver_bus)]
 mod driver_bus;
 #[cfg(link_can)]
@@ -42,10 +43,6 @@ use defmt::{error, info};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::{join, join4};
-use embassy_stm32::rcc::{
-    Hse, HseMode, Hsi48Config, Pll, PllMul, PllPreDiv, PllRDiv, PllSource, Sysclk, mux,
-};
-use embassy_stm32::time::Hertz;
 use kiseki_fw_core::{Config as CoreConfig, Device, DeviceIdentity};
 
 mod board {
@@ -66,46 +63,6 @@ mod link {
     pub use crate::can_link::session_open;
 }
 
-/// 64 MHz SYSCLK from the PLL: source / M = 4 MHz, x32 = 128 MHz VCO, / 2.
-///
-/// USB needs 48 MHz within 0.25 %. It comes from HSI48 trimmed by the CRS
-/// against the host's 1 kHz start-of-frame packets (the usual crystal-less
-/// USB setup on the G0): the PLL cannot make 48 MHz with a 64 MHz SYSCLK
-/// from this VCO, and HSI48 + CRS works on boards with or without a crystal.
-fn rcc_config() -> embassy_stm32::rcc::Config {
-    let mut rcc = embassy_stm32::rcc::Config::default();
-    let source = match board::HSE_HZ {
-        Some(hz) => {
-            rcc.hse = Some(Hse {
-                freq: Hertz(hz),
-                mode: HseMode::Oscillator,
-            });
-            PllSource::HSE
-        }
-        None => PllSource::HSI,
-    };
-    rcc.pll = Some(Pll {
-        source,
-        prediv: PllPreDiv::from_bits(board::PLL_M - 1),
-        mul: PllMul::MUL32,
-        divp: None,
-        divq: None,
-        divr: Some(PllRDiv::DIV2),
-    });
-    rcc.sys = Sysclk::PLL1_R;
-    rcc.hsi48 = Some(Hsi48Config {
-        sync_from_usb: true,
-    });
-    rcc.mux.usbsel = mux::Usbsel::HSI48;
-    // CAN: the FDCAN kernel clock straight from the crystal (build.rs
-    // requires one and derives the bit timing from it).
-    #[cfg(link_can)]
-    {
-        rcc.mux.fdcansel = mux::Fdcansel::HSE;
-    }
-    rcc
-}
-
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     // Power outputs and driver enables inactive first, before anything
@@ -116,8 +73,10 @@ async fn main(_spawner: Spawner) {
         status::start_watchdog();
     }
     let mut config = embassy_stm32::Config::default();
-    config.rcc = rcc_config();
+    config.rcc = chip::rcc_config();
     let p = embassy_stm32::init(config);
+    // Nothing else takes the core peripherals.
+    let mut cp = cortex_m::Peripherals::take();
     // Reset flags first (read and cleared; reported by kiseki/system/info).
     let reset_cause = status::take_reset_cause();
     if board::WATCHDOG {
@@ -137,7 +96,7 @@ async fn main(_spawner: Spawner) {
         embassy_stm32::uid::uid_hex()
     );
     info!(
-        "app at {=u32:#010x} (bootloader {}), link {}, clock {} 64 MHz, status LED {}",
+        "app at {=u32:#010x} (bootloader {}), link {}, clock {} {}, status LED {}",
         board::APP_ORIGIN,
         board::BOOTLOADER,
         board::LINK,
@@ -146,10 +105,18 @@ async fn main(_spawner: Spawner) {
         } else {
             "HSI ->"
         },
+        chip::CLOCK_DESC,
         board::STATUS_LED_PIN
     );
 
     let clock = hal::TickTimer::new(p.TIM2);
+    // Chip checks after init (H723: caches, crystal against the HSI). A
+    // failure stops here: link never up, heaters and drivers held off.
+    if let Some(cp) = cp.as_mut()
+        && let Err(why) = chip::after_init(cp, &clock)
+    {
+        refuse(board::status_led!(p), why);
+    }
     info!(
         "reset cause {}, watchdog {}",
         defmt::Debug2Format(&reset_cause),
@@ -192,20 +159,22 @@ async fn main(_spawner: Spawner) {
         board::ADC_NAMES
     );
     info!(
-        "motors {=[?]}, pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/s per motor",
+        "motors {=[?]} (parked, not driven: {=[?]}), pins {=[?]} ({=[?]}), motion tick {} Hz ({} device ticks), max {} steps/s per motor",
         board::MOTOR_NAMES,
+        board::MOTORS_PARKED,
         board::PIN_NAMES,
         board::PIN_MCU,
         motion::MOTION_HZ,
         motion::MOTION_TICK_TICKS,
         kiseki_fw_support::step::max_step_rate(motion::MOTION_HZ)
     );
-    // ADC1: the CAN nonce takes its noise first, then thermistor sampling.
+    // Thermistor ADC: the CAN nonce takes its noise first, then sampling.
+    let (adc_periph, adc_pins) = board::adc_parts!(p);
     #[cfg_attr(not(link_can), allow(unused_mut))]
-    let mut adc1 = embassy_stm32::adc::Adc::new(p.ADC1);
+    let mut thermistors = chip::Thermistors::new(adc_periph, adc_pins);
     #[cfg(link_can)]
     let nonce = {
-        let (n, lsi) = entropy::nonce(&mut adc1, &embassy_stm32::uid::uid());
+        let (n, lsi) = entropy::nonce(thermistors.adc_mut(), &embassy_stm32::uid::uid());
         info!("CAN nonce {=u32:08x} ({} LSI captures)", n, lsi);
         n
     };
@@ -238,7 +207,7 @@ async fn main(_spawner: Spawner) {
             core::cell::RefCell::new(port),
         )
     };
-    match cortex_m::Peripherals::take() {
+    match cp.take() {
         Some(cp) => motion::install(device, cp.SYST),
         // Nothing else takes the core peripherals; without SysTick there is
         // no motion tick, so do not install a device that cannot move.
@@ -248,8 +217,8 @@ async fn main(_spawner: Spawner) {
     // The link (only the chosen one is compiled in).
     #[cfg(link_usb)]
     let link_task = {
-        let (dp, dm) = board::usb_pins!(p);
-        usb_link::run(p.USB, dp, dm, &device_id)
+        let (periph, dp, dm) = board::usb_parts!(p);
+        usb_link::run(periph, dp, dm, &device_id)
     };
     #[cfg(link_can)]
     let link_task = {
@@ -325,7 +294,7 @@ async fn main(_spawner: Spawner) {
     let bus = async {};
 
     // Thermistor sampling (adc.rs).
-    let adc_task = adc::run(adc1, board::adc_pins!(p));
+    let adc_task = adc::run(thermistors);
 
     // Eddy probe sampling (probe.rs), when the build has a probe bus.
     #[cfg(probe_bus)]
@@ -334,4 +303,17 @@ async fn main(_spawner: Spawner) {
     let probe_task = async {};
 
     join(join4(link_task, supervisor, bus, adc_task), probe_task).await;
+}
+
+/// The chip cannot run safely as configured (`chip::after_init`): say why
+/// and stay here with every output at its safe level, the link down and
+/// the status LED blinking fast (about 5 Hz at the configured clock; a
+/// wrong crystal changes the rate). The watchdog, if running, is not fed
+/// and resets the chip, which then stops here again.
+fn refuse(mut led: hal::OutPin, why: &str) -> ! {
+    error!("refusing to run: {}", why);
+    loop {
+        led.toggle();
+        cortex_m::asm::delay(chip::SYSCLK_HZ / 10);
+    }
 }

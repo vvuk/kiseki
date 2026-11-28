@@ -26,7 +26,8 @@
 //!
 //! SysTick (core clock / [`SYSTICK_RELOAD`]) is used because its interrupt is
 //! enabled through a safe API (the crate forbids `unsafe`; unmasking an NVIC
-//! line is `unsafe`). It is derived from the same 64 MHz SYSCLK as TIM2, so
+//! line is `unsafe`). It is derived from the same SYSCLK as TIM2 (64 MHz on the G0, 400 MHz
+//! on the H723), so
 //! motion ticks and device ticks do not drift apart. fw-core decides what is
 //! due from TIM2 (`Device::poll` reads `now()`), so a late SysTick (the lock
 //! held by `handle`) delays work but loses nothing: poll catches up.
@@ -42,8 +43,8 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use kiseki_fw_core::Device;
 use kiseki_proto::{Fault, FaultCode, FaultSource, Severity};
 
-/// Core clock (SYSCLK), set by `rcc_config` in `main.rs`.
-pub const SYSCLK_HZ: u32 = 64_000_000;
+/// Core clock (SYSCLK), set by `chip::rcc_config`.
+pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 
 /// Motion tick rate: one evaluator sample per motor per tick. PROVISIONAL.
 pub const MOTION_HZ: u32 = 20_000;

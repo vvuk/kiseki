@@ -134,6 +134,9 @@ pub struct Resources {
     pub inputs: Vec<InPin>,
     /// Driver register bus, if any motor has one.
     pub driver_bus: Option<DriverBus>,
+    /// Motors this build does not drive ([`park_motors`]): pins held at
+    /// their safe level only, no motor index.
+    pub parked: Vec<Motor>,
 }
 
 /// One digital input slot.
@@ -171,7 +174,7 @@ pub fn safe_levels(r: &Resources) -> Vec<(u8, u8, bool)> {
             v.push((port, n, s.active_low));
         }
     };
-    for m in &r.motors {
+    for m in r.motors.iter().chain(r.parked.iter()) {
         add(&m.enable);
         add(&m.step);
     }
@@ -334,33 +337,6 @@ pub fn resources(
     if motors.len() > 255 || pins.len() > 255 || inputs.len() > 255 {
         return Err("more than 255 motors or pins".into());
     }
-    // fw-core thermal limits (kiseki-proto MAX_WIRE_*, fw-core MAX_FANS).
-    if heaters.len() > 4 || fans.len() > 4 || adc.len() > 4 {
-        return Err(format!(
-            "{} heaters, {} fans, {} thermistors: the firmware supports at most 4 of each",
-            heaters.len(),
-            fans.len(),
-            adc.len()
-        ));
-    }
-    // Every pin the firmware forces before init / in fault handlers must be
-    // on a port it handles (A, B, C, D, F on the G0B1): a build error,
-    // never a silently skipped pin.
-    for p in heaters
-        .iter()
-        .chain(fans.iter())
-        .map(|p| &p.sig.pin)
-        .chain(motors.iter().flat_map(|m| [&m.step.pin, &m.enable.pin]))
-    {
-        match port_pin(p) {
-            Some((0..=3 | 5, _)) => {}
-            _ => {
-                return Err(format!(
-                    "pin {p}: port not handled by the safe-level code (A, B, C, D, F)"
-                ));
-            }
-        }
-    }
     let n_heaters = heaters.len();
     let mut held = heaters;
     held.extend(fans);
@@ -373,7 +349,91 @@ pub fn resources(
         hiz,
         inputs,
         driver_bus,
+        parked: Vec::new(),
     })
+}
+
+/// Thermal outputs and inputs fw-core can control: kiseki-proto
+/// `MAX_WIRE_HEATERS` / `MAX_WIRE_ADC` and fw-core `MAX_FANS` (4 each).
+pub const THERMAL_WIRE_MAX: usize = 4;
+
+/// Thermal resources beyond what the wire carries ([`THERMAL_WIRE_MAX`]):
+/// (heaters, fans, thermistors) past the first four of each, by name.
+/// They are still held inactive from boot and forced in every safe-state
+/// path; fw-core ignores indices from 4 on (`heater_count().min(4)`), so
+/// they can never be switched. The build warns about them.
+pub fn thermal_beyond_wire(r: &Resources) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
+    let fans = r.held.get(r.heaters..).unwrap_or(&[]);
+    let heaters = r.held.get(..r.heaters).unwrap_or(&[]);
+    fn skip(v: &[OutPin]) -> Vec<&str> {
+        v.iter()
+            .skip(THERMAL_WIRE_MAX)
+            .map(|p| p.name.as_str())
+            .collect()
+    }
+    (
+        skip(heaters),
+        skip(fans),
+        r.adc
+            .iter()
+            .skip(THERMAL_WIRE_MAX)
+            .map(|a| a.0.as_str())
+            .collect(),
+    )
+}
+
+/// Every pin the firmware forces before init and in the fault handlers
+/// (heaters, fans, STEP and ENABLE of every motor, parked ones included)
+/// must be on a GPIO port the chip's safe-level code handles (`ports`:
+/// port indices, A = 0): a build error, never a silently skipped pin.
+pub fn check_safe_ports(r: &Resources, ports: &[u8]) -> Result<(), String> {
+    for (port, n, _) in safe_levels(r) {
+        if !ports.contains(&port) {
+            let names: String = ports
+                .iter()
+                .map(|p| char::from(b'A'.saturating_add(*p)))
+                .collect();
+            return Err(format!(
+                "pin P{}{n}: port not handled by the safe-level code (ports {names})",
+                char::from(b'A'.saturating_add(port))
+            ));
+        }
+    }
+    // A name that is not a port pin cannot be forced either.
+    for p in r.held.iter().map(|p| &p.sig.pin).chain(
+        r.motors
+            .iter()
+            .chain(r.parked.iter())
+            .flat_map(|m| [&m.step.pin, &m.enable.pin]),
+    ) {
+        if port_pin(p).is_none() {
+            return Err(format!("pin {p}: not a GPIO port pin"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the STEP pins of `r`'s motors span more than one GPIO port.
+pub fn step_ports_split(r: &Resources) -> bool {
+    let mut ports = r
+        .motors
+        .iter()
+        .filter_map(|m| port_pin(&m.step.pin).map(|(p, _)| p));
+    match ports.next() {
+        Some(first) => ports.any(|p| p != first),
+        None => false,
+    }
+}
+
+/// Take every motor out of the motor table (motor count 0) and keep them
+/// as **parked**: their STEP and ENABLE pins stay in [`safe_levels`]
+/// (driven inactive before clock init, forced by every fault path) and
+/// nothing else drives them. Used while a board's STEP pins span several
+/// GPIO ports, which the step output does not handle yet (bean ksk-kv0j):
+/// the image still brings up link, clock sync, thermal and inputs, and
+/// identify reports 0 motors. Removing the call restores the motors.
+pub fn park_motors(r: &mut Resources) {
+    r.parked.append(&mut r.motors);
 }
 
 /// The `uart-bus` named `name`, checked to be usable as a driver bus.
@@ -670,18 +730,14 @@ pub fn render(r: &Resources) -> String {
          pub const ADC_COUNT: usize = {};\n\
          /// ADC channel names and pins (for logs).\n\
          pub const ADC_NAMES: [&str; ADC_COUNT] = [{}];\n\
-         /// Takes the thermistor pins as ADC1 channels.\n\
-         macro_rules! adc_pins {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use adc_pins;",
+         /// Parked motors (pins held safe, not driven; `tables::park_motors`).\n\
+         pub const MOTORS_PARKED: [&str; {}] = [{}];",
         r.heaters,
         r.held.len().saturating_sub(r.heaters),
         r.adc.len(),
         names(r.adc.iter().map(|a| a.0.as_str()).collect()),
-        list(
-            r.adc
-                .iter()
-                .map(|a| format!("embassy_stm32::adc::AdcChannel::degrade_adc($p.{})", a.1))
-                .collect()
-        )
+        r.parked.len(),
+        names(r.parked.iter().map(|m| m.name.as_str()).collect()),
     );
     let _ = writeln!(
         s,

@@ -7,5 +7,17 @@ target = "thumbv6m-none-eabi"
 # writing an RC part as long as the image fits (the build checks flash-kib).
 runner = "probe-rs run --chip STM32G0B1RE"
 
+[target.thumbv7em-none-eabihf]
+runner = "probe-rs run --chip STM32H723ZETx"
+
+# One command per chip family (the board comes from KISEKI_BOARD and the
+# other KISEKI_* variables; build.rs checks that the board's `mcu` fits and
+# names the right command otherwise). The G0 family is the default build:
+# `cargo build --release`.
+[alias]
+build-h7 = "build --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
+clippy-h7 = "clippy --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
+run-h7 = "run --release --target thumbv7em-none-eabihf --no-default-features --features stm32h723ze"
+
 [env]
 DEFMT_LOG = "info"

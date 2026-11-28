@@ -47,8 +47,6 @@
 
 use crate::{boot, motion};
 use core::sync::atomic::{AtomicU32, Ordering};
-use embassy_stm32::pac;
-use embassy_stm32::pac::iwdg::vals::{Key, Pr};
 use embassy_time::Timer;
 use kiseki_proto::ResetCause;
 
@@ -58,39 +56,15 @@ pub const PERIOD_MS: u64 = 50;
 /// IWDG timeout. PROPOSED (docs/decisions.md).
 pub const WATCHDOG_TIMEOUT_MS: u32 = 500;
 
-/// IWDG reload for [`WATCHDOG_TIMEOUT_MS`] at LSI 32 kHz / 4 (8 kHz):
-/// 4000 counts = 500 ms (12-bit counter, at most 4095).
-const RELOAD: u16 = (WATCHDOG_TIMEOUT_MS * 8 - 1) as u16;
-const _: () = assert!(WATCHDOG_TIMEOUT_MS * 8 - 1 <= 0xFFF);
-
-/// Start the IWDG (500 ms) with plain register writes (no peripheral
-/// ownership needed, so it can run before `embassy_stm32::init`). Also
-/// freezes it while a debug probe halts the core (DBGMCU), so breakpoints
-/// do not reset the chip. Cannot be undone.
+/// Start the IWDG ([`WATCHDOG_TIMEOUT_MS`], frozen while a debug probe
+/// halts the core; cannot be undone): `chip::start_watchdog`.
 pub fn start_watchdog() {
-    pac::RCC.apbenr1().modify(|w| w.set_dbgen(true));
-    pac::DBGMCU.apb1fzr().modify(|w| w.set_iwdg(true));
-    let iwdg = pac::IWDG;
-    // Start first (this also forces the LSI on), then configure.
-    iwdg.kr().write(|w| w.set_key(Key::START));
-    iwdg.kr().write(|w| w.set_key(Key::ENABLE));
-    iwdg.pr().write(|w| w.set_pr(Pr::DIVIDE_BY4));
-    iwdg.rlr().write(|w| w.set_rl(RELOAD));
-    // The new values take effect after a few LSI cycles; wait for that,
-    // bounded (the reset values are /4 and 4095, i.e. 512 ms, so leaving
-    // early is harmless).
-    for _ in 0..100_000u32 {
-        let sr = iwdg.sr().read();
-        if !sr.pvu() && !sr.rvu() {
-            break;
-        }
-    }
-    feed();
+    crate::chip::start_watchdog();
 }
 
 /// Reload the IWDG counter.
 pub fn feed() {
-    pac::IWDG.kr().write(|w| w.set_key(Key::RESET));
+    crate::chip::feed();
 }
 
 /// Motion ticks run, incremented by the motion interrupt only (plain
@@ -109,21 +83,10 @@ pub fn note_motion_tick() {
     MOTION_TICKS.store(n.wrapping_add(1), Ordering::Relaxed);
 }
 
-/// Read and clear the reset flags (RCC_CSR; RMVF clears them, so the next
-/// boot reports only its own cause).
+/// Read and clear the reset flags (the next boot reports only its own
+/// cause): `chip::take_reset_cause`.
 pub fn take_reset_cause() -> ResetCause {
-    let csr = pac::RCC.csr().read();
-    let cause = ResetCause {
-        power: csr.pwrrstf(),
-        pin: csr.pinrstf(),
-        software: csr.sftrstf(),
-        independent_watchdog: csr.iwdgrstf(),
-        window_watchdog: csr.wwdgrstf(),
-        low_power: csr.lpwrrstf(),
-        option_byte: csr.oblrstf(),
-    };
-    pac::RCC.csr().modify(|w| w.set_rmvf(true));
-    cause
+    crate::chip::take_reset_cause()
 }
 
 /// LED state at step `n` (0..20) of a 1 s frame.

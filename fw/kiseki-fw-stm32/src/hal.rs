@@ -37,7 +37,8 @@ use kiseki_fw_core::{Clock, DeviceIdentity, Pins, Sensors, StepOutput, Thermal};
 use kiseki_fw_support::step::{self, PortWords, StepPin, StepTiming};
 use kiseki_proto::{DeviceId, DriverInfo, DriverKind, FirmwareVersion, InputPull, Tick};
 
-/// Device tick rate: TIM2 counts at 8 MHz (64 MHz timer clock / 8).
+/// Device tick rate: TIM2 counts at 8 MHz (timer clock / 8 on the G0's
+/// 64 MHz, / 25 on the H723's 200 MHz; `chip::rcc_config`).
 ///
 /// 125 ns resolution; the 32-bit counter wraps every 2^32 / 8 MHz = 536.9 s.
 /// The wire carries the raw `u32` and the host extends it to 64 bits, which
@@ -203,40 +204,18 @@ fn write_words(used: &[(embassy_stm32::pac::gpio::Gpio, usize)], w: &PortWords) 
     }
 }
 
-fn gpio_block(port: u8) -> Option<embassy_stm32::pac::gpio::Gpio> {
-    use embassy_stm32::pac;
-    Some(match port {
-        0 => pac::GPIOA,
-        1 => pac::GPIOB,
-        2 => pac::GPIOC,
-        3 => pac::GPIOD,
-        4 => pac::GPIOE,
-        5 => pac::GPIOF,
-        _ => return None,
-    })
-}
-
 fn write_level(port: u8, n: u8, high: bool) {
-    use embassy_stm32::pac;
-    {
-        let gpio = match port {
-            0 => pac::GPIOA,
-            1 => pac::GPIOB,
-            2 => pac::GPIOC,
-            3 => pac::GPIOD,
-            4 => pac::GPIOE,
-            5 => pac::GPIOF,
-            _ => return,
-        };
-        let n = usize::from(n);
-        gpio.bsrr().write(|w| {
-            if high {
-                w.set_bs(n, true);
-            } else {
-                w.set_br(n, true);
-            }
-        });
-    }
+    let Some(gpio) = crate::chip::gpio_block(port) else {
+        return;
+    };
+    let n = usize::from(n);
+    gpio.bsrr().write(|w| {
+        if high {
+            w.set_bs(n, true);
+        } else {
+            w.set_br(n, true);
+        }
+    });
 }
 
 /// Before `embassy_stm32::init` (which may wait forever on a dead HSE):
@@ -247,24 +226,12 @@ fn write_level(port: u8, n: u8, high: bool) {
 /// enables the GPIO clocks again (no port reset, `gpio-init-analog` is
 /// off), and every later `Output::new` drives the same inactive level.
 pub fn safe_outputs_early() {
-    use embassy_stm32::pac;
     use embassy_stm32::pac::gpio::vals::Moder;
-    pac::RCC.gpioenr().modify(|w| {
-        w.set_gpioaen(true);
-        w.set_gpioben(true);
-        w.set_gpiocen(true);
-        w.set_gpioden(true);
-        w.set_gpiofen(true);
-    });
+    crate::chip::enable_gpio_clocks();
     force_safe_levels();
     for &(port, n, _) in board::SAFE_LEVELS.iter() {
-        let gpio = match port {
-            0 => pac::GPIOA,
-            1 => pac::GPIOB,
-            2 => pac::GPIOC,
-            3 => pac::GPIOD,
-            5 => pac::GPIOF,
-            _ => continue,
+        let Some(gpio) = crate::chip::gpio_block(port) else {
+            continue;
         };
         let n = usize::from(n);
         if n < 16 {
@@ -433,7 +400,7 @@ impl BoardHal {
         let mut n_used = 0;
         for (port, w) in on.0.iter().enumerate() {
             if *w != 0
-                && let Some(g) = gpio_block(port as u8)
+                && let Some(g) = crate::chip::gpio_block(port as u8)
                 && let Some(u) = used.get_mut(n_used)
             {
                 *u = (g, port);

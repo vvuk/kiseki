@@ -1,10 +1,11 @@
 ---
 # ksk-rm47
 title: STM32F4 / STM32H7 firmware crate (Octopus V1.1)
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-11-27T23:59:13Z
-updated_at: 2026-11-27T23:59:13Z
+updated_at: 2026-11-28T03:29:11Z
 parent: ksk-ppoi
 ---
 

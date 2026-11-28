@@ -1,0 +1,215 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! STM32G0B1 (Cortex-M0+): SKR Mini E3 V3.0, EBB36.
+
+use crate::board;
+use embassy_stm32::Peri;
+use embassy_stm32::adc::{Adc, AnyAdcChannel, SampleTime};
+use embassy_stm32::pac;
+use embassy_stm32::pac::iwdg::vals::{Key, Pr};
+use embassy_stm32::peripherals::ADC1;
+#[cfg(link_usb)]
+use embassy_stm32::peripherals::USB;
+use embassy_stm32::rcc::{
+    Hse, HseMode, Hsi48Config, Pll, PllMul, PllPreDiv, PllRDiv, PllSource, Sysclk, mux,
+};
+use embassy_stm32::time::Hertz;
+#[cfg(link_usb)]
+use embassy_stm32::{bind_interrupts, peripherals, usb};
+use kiseki_proto::ResetCause;
+
+/// Core clock (SYSCLK), set by [`rcc_config`].
+pub const SYSCLK_HZ: u32 = 64_000_000;
+
+/// Clock tree for the boot log.
+pub const CLOCK_DESC: &str = "64 MHz";
+
+/// 64 MHz SYSCLK from the PLL: source / M = 4 MHz, x32 = 128 MHz VCO, / 2.
+///
+/// USB needs 48 MHz within 0.25 %. It comes from HSI48 trimmed by the CRS
+/// against the host's 1 kHz start-of-frame packets (the usual crystal-less
+/// USB setup on the G0): the PLL cannot make 48 MHz with a 64 MHz SYSCLK
+/// from this VCO, and HSI48 + CRS works on boards with or without a crystal.
+pub fn rcc_config() -> embassy_stm32::rcc::Config {
+    let mut rcc = embassy_stm32::rcc::Config::default();
+    let source = match board::HSE_HZ {
+        Some(hz) => {
+            rcc.hse = Some(Hse {
+                freq: Hertz(hz),
+                mode: HseMode::Oscillator,
+            });
+            PllSource::HSE
+        }
+        None => PllSource::HSI,
+    };
+    rcc.pll = Some(Pll {
+        source,
+        prediv: PllPreDiv::from_bits(board::PLL_M - 1),
+        mul: PllMul::MUL32,
+        divp: None,
+        divq: None,
+        divr: Some(PllRDiv::DIV2),
+    });
+    rcc.sys = Sysclk::PLL1_R;
+    rcc.hsi48 = Some(Hsi48Config {
+        sync_from_usb: true,
+    });
+    rcc.mux.usbsel = mux::Usbsel::HSI48;
+    // CAN: the FDCAN kernel clock straight from the crystal (build.rs
+    // requires one and derives the bit timing from it).
+    #[cfg(link_can)]
+    {
+        rcc.mux.fdcansel = mux::Fdcansel::HSE;
+    }
+    rcc
+}
+
+/// After `embassy_stm32::init`: nothing on the G0 (no caches; the PLL
+/// input is a fixed 4 MHz from a crystal the build checked to be a
+/// multiple of 4 MHz).
+pub fn after_init(
+    _cp: &mut cortex_m::Peripherals,
+    _clock: &crate::hal::TickTimer,
+) -> Result<(), &'static str> {
+    Ok(())
+}
+
+/// Clock the GPIO ports the safe-level code writes (before init).
+pub fn enable_gpio_clocks() {
+    pac::RCC.gpioenr().modify(|w| {
+        w.set_gpioaen(true);
+        w.set_gpioben(true);
+        w.set_gpiocen(true);
+        w.set_gpioden(true);
+        w.set_gpiofen(true);
+    });
+}
+
+/// GPIO register block of port `port` (A = 0).
+pub fn gpio_block(port: u8) -> Option<pac::gpio::Gpio> {
+    Some(match port {
+        0 => pac::GPIOA,
+        1 => pac::GPIOB,
+        2 => pac::GPIOC,
+        3 => pac::GPIOD,
+        4 => pac::GPIOE,
+        5 => pac::GPIOF,
+        _ => return None,
+    })
+}
+
+/// IWDG reload for `status::WATCHDOG_TIMEOUT_MS` at LSI 32 kHz / 4
+/// (8 kHz): 4000 counts = 500 ms (12-bit counter, at most 4095).
+const RELOAD: u16 = (crate::status::WATCHDOG_TIMEOUT_MS * 8 - 1) as u16;
+const _: () = assert!(crate::status::WATCHDOG_TIMEOUT_MS * 8 - 1 <= 0xFFF);
+
+/// Start the IWDG (500 ms) with plain register writes (no peripheral
+/// ownership needed, so it can run before `embassy_stm32::init`). Also
+/// freezes it while a debug probe halts the core (DBGMCU), so breakpoints
+/// do not reset the chip. Cannot be undone.
+pub fn start_watchdog() {
+    pac::RCC.apbenr1().modify(|w| w.set_dbgen(true));
+    pac::DBGMCU.apb1fzr().modify(|w| w.set_iwdg(true));
+    let iwdg = pac::IWDG;
+    // Start first (this also forces the LSI on), then configure.
+    iwdg.kr().write(|w| w.set_key(Key::START));
+    iwdg.kr().write(|w| w.set_key(Key::ENABLE));
+    iwdg.pr().write(|w| w.set_pr(Pr::DIVIDE_BY4));
+    iwdg.rlr().write(|w| w.set_rl(RELOAD));
+    // The new values take effect after a few LSI cycles; wait for that,
+    // bounded (the reset values are /4 and 4095, i.e. 512 ms, so leaving
+    // early is harmless).
+    for _ in 0..100_000u32 {
+        let sr = iwdg.sr().read();
+        if !sr.pvu() && !sr.rvu() {
+            break;
+        }
+    }
+    feed();
+}
+
+/// Reload the IWDG counter.
+pub fn feed() {
+    pac::IWDG.kr().write(|w| w.set_key(Key::RESET));
+}
+
+/// Read and clear the reset flags (RCC_CSR; RMVF clears them, so the next
+/// boot reports only its own cause).
+pub fn take_reset_cause() -> ResetCause {
+    let csr = pac::RCC.csr().read();
+    let cause = ResetCause {
+        power: csr.pwrrstf(),
+        pin: csr.pinrstf(),
+        software: csr.sftrstf(),
+        independent_watchdog: csr.iwdgrstf(),
+        window_watchdog: csr.wwdgrstf(),
+        low_power: csr.lpwrrstf(),
+        option_byte: csr.oblrstf(),
+    };
+    pac::RCC.csr().modify(|w| w.set_rmvf(true));
+    cause
+}
+
+/// OUT packet staging the USB driver needs: none (the FS device core
+/// has its own packet memory).
+#[cfg(link_usb)]
+pub const USB_EP_OUT_BYTES: usize = 0;
+
+#[cfg(link_usb)]
+bind_interrupts!(pub struct UsbIrqs {
+    USB_UCPD1_2 => usb::InterruptHandler<peripherals::USB>;
+});
+
+/// The USB device peripheral (USB FS device core).
+#[cfg(link_usb)]
+pub type UsbPeriph = USB;
+
+/// The USB device driver.
+#[cfg(link_usb)]
+pub type UsbDriver<'d> = usb::Driver<'d, USB>;
+
+/// The USB driver on the board's D+/D- pins (`_ep_out` is empty).
+#[cfg(link_usb)]
+pub fn usb_driver<'d>(
+    periph: Peri<'d, USB>,
+    dp: Peri<'d, impl usb::DpPin<USB>>,
+    dm: Peri<'d, impl usb::DmPin<USB>>,
+    _ep_out: &'d mut [u8],
+) -> UsbDriver<'d> {
+    usb::Driver::new(periph, UsbIrqs, dp, dm)
+}
+
+/// The thermistor inputs on ADC1 (12 bit, the wire's resolution).
+pub struct Thermistors {
+    adc: Adc<'static, ADC1>,
+    pins: [AnyAdcChannel<'static, ADC1>; board::ADC_COUNT],
+}
+
+impl Thermistors {
+    /// Bring up ADC1 (`Adc::new` calibrates, ADCAL).
+    pub fn new(
+        adc: Peri<'static, ADC1>,
+        pins: [AnyAdcChannel<'static, ADC1>; board::ADC_COUNT],
+    ) -> Self {
+        Self {
+            adc: Adc::new(adc),
+            pins,
+        }
+    }
+
+    /// The ADC, for the CAN nonce's noise samples (before sampling starts).
+    #[cfg_attr(not(link_can), allow(dead_code))]
+    pub fn adc_mut(&mut self) -> &mut Adc<'static, ADC1> {
+        &mut self.adc
+    }
+
+    /// One conversion of channel `i` (12 bit; 160.5 ADC clocks of sample
+    /// time for the high-impedance divider; about 11 µs at 16 MHz).
+    pub fn read(&mut self, i: usize) -> Option<u16> {
+        let pin = self.pins.get_mut(i)?;
+        let v = self.adc.blocking_read(pin, SampleTime::CYCLES160_5);
+        Some(kiseki_fw_support::clock::adc_to_12bit(v, 12))
+    }
+}

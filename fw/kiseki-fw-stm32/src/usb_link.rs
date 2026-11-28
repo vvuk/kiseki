@@ -19,17 +19,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use defmt::{debug, info, warn};
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
-use embassy_stm32::peripherals::USB;
-use embassy_stm32::usb::Driver;
-use embassy_stm32::{Peri, bind_interrupts, peripherals, usb};
+use embassy_stm32::{Peri, usb};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embassy_usb::class::cdc_acm::{ControlChanged, LineCoding, Receiver, Sender};
+use embassy_usb::driver::Driver;
 use kiseki_fw_support::boot::{LineEvent, TouchDetector};
 use kiseki_link::cobs::{self, Decoder};
-
-bind_interrupts!(struct Irqs {
-    USB_UCPD1_2 => usb::InterruptHandler<peripherals::USB>;
-});
 
 /// USB vendor id: pid.codes (0x1209). PLACEHOLDER: together with
 /// [`USB_PID`] this is pid.codes' shared test id, for private testing only;
@@ -38,18 +33,21 @@ const USB_VID: u16 = 0x1209;
 /// USB product id: pid.codes test PID 0x0001. PLACEHOLDER, see [`USB_VID`].
 const USB_PID: u16 = 0x0001;
 
-/// Bring up the USB device and run the link forever.
+/// Bring up the USB device (the chip's driver, `chip::usb_driver`) and
+/// run the link forever.
 ///
 /// CDC-ACM; strings identify the board; the device id is the serial
 /// number, so /dev/serial/by-id shows `usb-Kiseki_Kiseki_device_<id>-if00`
 /// (what the printer config's `link "usb" id=` finds).
 pub async fn run(
-    usb_periph: Peri<'static, USB>,
-    dp: Peri<'static, impl usb::DpPin<USB>>,
-    dm: Peri<'static, impl usb::DmPin<USB>>,
+    periph: Peri<'static, crate::chip::UsbPeriph>,
+    dp: Peri<'static, impl usb::DpPin<crate::chip::UsbPeriph>>,
+    dm: Peri<'static, impl usb::DmPin<crate::chip::UsbPeriph>>,
     device_id: &kiseki_proto::DeviceId,
 ) {
-    let driver = usb::Driver::new(usb_periph, Irqs, dp, dm);
+    // OUT packet staging for cores that need it (`chip::USB_EP_OUT_BYTES`).
+    let mut ep_out = [0u8; crate::chip::USB_EP_OUT_BYTES];
+    let driver = crate::chip::usb_driver(periph, dp, dm, &mut ep_out);
     let mut usb_config = embassy_usb::Config::new(USB_VID, USB_PID);
     usb_config.manufacturer = Some("Kiseki");
     usb_config.product = Some("Kiseki device");
@@ -132,8 +130,8 @@ fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
 }
 
 /// Receive loop: feeds the shared device.
-pub async fn rx_loop<'d>(
-    mut rx: Receiver<'d, Driver<'d, USB>>,
+pub async fn rx_loop<'d, D: Driver<'d>>(
+    mut rx: Receiver<'d, D>,
     ctl: ControlChanged<'d>,
     ch: &'static TxChannel,
 ) -> ! {
@@ -190,7 +188,7 @@ pub async fn rx_loop<'d>(
 }
 
 /// Transmit loop: frames queued datagrams onto the IN endpoint.
-pub async fn tx_loop<'d>(mut tx: Sender<'d, Driver<'d, USB>>, ch: &TxChannel) -> ! {
+pub async fn tx_loop<'d, D: Driver<'d>>(mut tx: Sender<'d, D>, ch: &TxChannel) -> ! {
     let mut frame = [0u8; cobs::max_frame_len(TX_MESSAGE)];
     loop {
         tx.wait_connection().await;
@@ -212,8 +210,8 @@ pub async fn tx_loop<'d>(mut tx: Sender<'d, Driver<'d, USB>>, ch: &TxChannel) ->
 
 /// Write one frame as full packets plus a short (possibly empty) last one,
 /// so the host sees the transfer end and hands the bytes up immediately.
-async fn write_frame<'d>(
-    tx: &mut Sender<'d, Driver<'d, USB>>,
+async fn write_frame<'d, D: Driver<'d>>(
+    tx: &mut Sender<'d, D>,
     frame: &[u8],
 ) -> Result<(), embassy_usb::driver::EndpointError> {
     for chunk in frame.chunks(PACKET) {

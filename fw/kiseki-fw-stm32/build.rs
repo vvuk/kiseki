@@ -10,13 +10,14 @@
 
 use kiseki_board::model::{Bootloader, LinkKind};
 use kiseki_board::{Board, DeviceChoices};
+use kiseki_fw_support::chip::Family;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 const DEFAULT_BOARD: &str = "boards/btt-skr-mini-e3-v3.0.board.kdl";
 
 /// Chips this crate has a Cargo feature for.
-const CHIP_FEATURES: &[&str] = &["stm32g0b1re", "stm32g0b1rc", "stm32g0b1cb"];
+const CHIP_FEATURES: &[&str] = &["stm32g0b1re", "stm32g0b1rc", "stm32g0b1cb", "stm32h723ze"];
 
 /// Whether the enabled chip feature `feature` can build for `chip`: the
 /// exact part, or the 64-pin 512 KiB G0B1RE for any STM32G0B1 (one die:
@@ -25,17 +26,6 @@ const CHIP_FEATURES: &[&str] = &["stm32g0b1re", "stm32g0b1rc", "stm32g0b1cb"];
 /// package has). So the default build works for every G0B1 board.
 fn feature_fits(feature: &str, chip: &str) -> bool {
     feature == chip || (feature == "stm32g0b1re" && chip.starts_with("stm32g0b1"))
-}
-
-/// RAM origin and size in KiB per chip. Temporary: this belongs in the chip
-/// database (bean blt-epcd).
-fn chip_ram(chip: &str) -> Option<(u32, u32)> {
-    match chip {
-        // STM32G0B1xx: 144 KiB SRAM (128 KiB with parity enabled; parity off here).
-        // Every G0B1 package has the same SRAM.
-        c if c.starts_with("STM32G0B1") => Some((0x2000_0000, 144)),
-        _ => None,
-    }
 }
 
 fn fail(msg: impl AsRef<str>) -> ! {
@@ -93,6 +83,31 @@ fn main() {
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     let mcu = &device.mcu;
 
+    // Chip family (kiseki_fw_support::chip): the code in src/chip/<family>.rs.
+    let Some(family) = Family::of_chip(&mcu.chip) else {
+        fail(format!(
+            "board {}: mcu \"{}\" is not a chip family this crate supports (STM32G0B1, STM32H723; F4 is bean ksk-rm47)",
+            board.id, mcu.chip
+        ))
+    };
+    println!("cargo::rustc-check-cfg=cfg(chip_family, values(\"g0\", \"h7\"))");
+    println!("cargo::rustc-cfg=chip_family=\"{}\"", family.name());
+    // The target and the chip feature are fixed before this script runs:
+    // check both and name the one command that builds this board.
+    let target = std::env::var("TARGET").unwrap_or_default();
+    if target != family.target() {
+        fail(format!(
+            "board {} has an {} ({} family) and builds for {}, not {target}.\n\
+             Build it from fw/ with: KISEKI_BOARD={} {}",
+            board.id,
+            mcu.chip,
+            family.name(),
+            family.target(),
+            board.id,
+            family.build_command()
+        ));
+    }
+
     // Chip feature must agree with the board file.
     let enabled: Vec<&str> = CHIP_FEATURES
         .iter()
@@ -109,10 +124,11 @@ fn main() {
         [] => fail("no chip feature enabled; enable exactly one of the stm32* features"),
         _ => fail(format!(
             "chip feature mismatch: board {} has mcu \"{}\" but the enabled chip feature(s) are {:?}.\n\
-             Build with `--no-default-features --features {want}`{}.",
+             Build with `{}` (G0 variants: `--no-default-features --features {want}`){}.",
             board.id,
             mcu.chip,
             enabled,
+            family.build_command(),
             if CHIP_FEATURES.contains(&want.as_str()) {
                 ""
             } else {
@@ -136,9 +152,9 @@ fn main() {
                 mcu.flash_kib
             ))
         });
-    let Some((ram_origin, ram_kib)) = chip_ram(&mcu.chip) else {
+    let Some((ram_origin, ram_kib)) = kiseki_fw_support::chip::ram(&mcu.chip) else {
         fail(format!(
-            "no RAM size known for {} (add it to chip_ram in build.rs)",
+            "no RAM size known for {} (add it to kiseki_fw_support::chip::ram)",
             mcu.chip
         ))
     };
@@ -183,15 +199,31 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
 
-    // Clock: PLL to 64 MHz SYSCLK from a 4 MHz PLL input (VCO 128 MHz, R /2).
-    // The PLL settings are firmware policy per chip family, not board data.
-    let src_hz = mcu.hse_hz.unwrap_or(16_000_000);
-    let pll_m = src_hz / 4_000_000;
-    if !src_hz.is_multiple_of(4_000_000) || !(1..=8).contains(&pll_m) {
-        fail(format!(
-            "clock source {src_hz} Hz is not supported yet (need a multiple of 4 MHz, 4..=32 MHz)"
-        ));
-    }
+    // Clock: the PLL settings are firmware policy per chip family, not
+    // board data. G0: 64 MHz SYSCLK from a 4 MHz PLL input (VCO 128 MHz,
+    // R /2). H7: 400 MHz from PLL1 (kiseki_fw_support::clock::h7_pll1).
+    let (pll_m, pll_n) = match family {
+        Family::G0 => {
+            let src_hz = mcu.hse_hz.unwrap_or(16_000_000);
+            let pll_m = src_hz / 4_000_000;
+            if !src_hz.is_multiple_of(4_000_000) || !(1..=8).contains(&pll_m) {
+                fail(format!(
+                    "clock source {src_hz} Hz is not supported yet (need a multiple of 4 MHz, 4..=32 MHz)"
+                ));
+            }
+            (pll_m, 32)
+        }
+        Family::H7 => {
+            let src_hz = mcu.hse_hz.unwrap_or(64_000_000);
+            let Some(p) = kiseki_fw_support::clock::h7_pll1(src_hz) else {
+                fail(format!(
+                    "clock source {src_hz} Hz: no exact PLL1 setting for {} Hz SYSCLK",
+                    kiseki_fw_support::clock::H7_SYSCLK_HZ
+                ))
+            };
+            (u32::from(p.m), u32::from(p.n))
+        }
+    };
 
     // Status LED.
     // KISEKI_STATUS_PIN overrides the board's `led` too: on the EBB36 the
@@ -290,7 +322,7 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// PLL input divider (M) for a 4 MHz PLL input.\npub const PLL_M: u8 = {pll_m};"
+        "/// PLL input divider (M) and multiplier (N), per chip family.\n#[allow(dead_code)]\npub const PLL_M: u8 = {pll_m};\n#[allow(dead_code)]\npub const PLL_N: u16 = {pll_n};"
     );
     let _ = writeln!(
         rs,
@@ -373,12 +405,19 @@ fn main() {
     match &device.link.kind {
         LinkKind::Usb { dp, dm } => {
             println!("cargo::rustc-cfg=link_usb");
+            let periph = family.usb_periph();
             let _ = writeln!(
                 rs,
-                "/// Takes the USB D+ and D- pins out of the peripherals.\nmacro_rules! usb_pins {{ ($p:ident) => {{ ($p.{dp}, $p.{dm}) }}; }}\npub(crate) use usb_pins;"
+                "/// Takes the USB peripheral and the D+ and D- pins out of the peripherals.\nmacro_rules! usb_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{dp}, $p.{dm}) }}; }}\npub(crate) use usb_parts;"
             );
         }
         LinkKind::Can { periph, rx, tx } => {
+            if family != Family::G0 {
+                fail(format!(
+                    "link \"{}\" of board {}: the CAN link is built for the STM32G0 only so far (FDCAN on {}: bean ksk-h7cn); build KISEKI_LINK=usb",
+                    device.link.name, board.id, mcu.chip
+                ));
+            }
             println!("cargo::rustc-cfg=link_can");
             let Some((it0, it1)) = kiseki_fw_support::tables::stm32g0_fdcan_irqs(periph) else {
                 fail(format!(
@@ -445,28 +484,43 @@ fn main() {
         .then_some(led_pin.as_str());
     let res = kiseki_fw_support::tables::resources(&device, &spare, status_only)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    let mut res = res;
     // The parallel step slots are built and costed for STEP pins on one GPIO
     // port (one BSRR store per edge). The multi-port loop is slower and
-    // unmeasured, so such a board is refused until it is (docs/motion.md).
+    // unmeasured (docs/motion.md), so such a board's motors are parked:
+    // the image runs with 0 motors (link, clock sync, thermal, inputs),
+    // their STEP and ENABLE pins held at the safe level. Bean ksk-kv0j
+    // replaces this with multi-port stepping.
+    if kiseki_fw_support::tables::step_ports_split(&res) {
+        println!(
+            "cargo::warning=board {}: STEP pins span several GPIO ports, which the step output does not handle yet (bean ksk-kv0j): this image has NO MOTORS (identify reports 0; driver enables and STEP held inactive)",
+            board.id
+        );
+        kiseki_fw_support::tables::park_motors(&mut res);
+    }
+    // More heaters, fans or thermistors than the wire carries (4 each):
+    // the extra ones are held inactive and can never be switched.
     {
-        let mut ports = res
-            .motors
-            .iter()
-            .filter_map(|m| kiseki_fw_support::tables::port_pin(&m.step.pin).map(|(p, _)| p));
-        if let Some(first) = ports.next()
-            && ports.any(|p| p != first)
-        {
-            fail(format!(
-                "board {}: STEP pins span several GPIO ports; the 25-steps-per-tick limit is only costed for one port (docs/motion.md, Step output). Put the STEP pins on one port or measure and add a lower multi-port limit first",
+        let (h, f, t) = kiseki_fw_support::tables::thermal_beyond_wire(&res);
+        if !(h.is_empty() && f.is_empty() && t.is_empty()) {
+            println!(
+                "cargo::warning=board {}: only 4 heaters, fans and thermistors each are controllable (wire limit); held off and unused: heaters {h:?}, fans {f:?}, thermistors {t:?} (bean ksk-th8x)",
                 board.id
-            ));
+            );
         }
     }
+    kiseki_fw_support::tables::check_safe_ports(&res, family.ports())
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     // Eddy probe I2C bus (KISEKI_PROBE; docs/eddy-probe.md "Firmware"):
     // marks its pins' input slots unavailable, so it goes before render.
-    let mut res = res;
     println!("cargo:rerun-if-env-changed=KISEKI_PROBE");
     let probe_spec = env("KISEKI_PROBE");
+    if probe_spec.is_some() && family != Family::G0 {
+        fail(format!(
+            "KISEKI_PROBE: the eddy probe bus is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-h7pr)",
+            mcu.chip
+        ));
+    }
     let probe = kiseki_fw_support::tables::probe_bus(&device, probe_spec.as_deref(), &mut res)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     println!("cargo::rustc-check-cfg=cfg(probe_bus)");
@@ -515,6 +569,10 @@ fn main() {
         }
     }
     rs.push_str(&kiseki_fw_support::tables::render(&res));
+    rs.push_str(
+        &kiseki_fw_support::chip::adc_parts(family, &res.adc)
+            .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id))),
+    );
     // Driver register bus: interrupt binding (chip-family knowledge) and a
     // cfg so main.rs builds the bus task only when the board has one.
     println!("cargo::rustc-check-cfg=cfg(driver_bus)");
@@ -522,6 +580,12 @@ fn main() {
         "cargo::rustc-check-cfg=cfg(driver_bus_wiring, values(\"resistor\", \"half_duplex_tx\", \"half_duplex_rx\"))"
     );
     if let Some(b) = &res.driver_bus {
+        if family != Family::G0 {
+            fail(format!(
+                "board {}: driver bus `{}`: built for the STM32G0 only so far",
+                board.id, b.name
+            ));
+        }
         let wiring = match b.wiring {
             kiseki_fw_support::tables::BusWiring::Resistor { .. } => "resistor",
             kiseki_fw_support::tables::BusWiring::HalfDuplexTx(_) => "half_duplex_tx",
