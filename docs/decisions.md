@@ -250,6 +250,19 @@ discussion before the spike), no exact date.
 | No loosening while configured (any duty); loosening only via `heater/release` while off; re-arm by configuration after every fault/host loss/disconnect; device caps (window ≤ 120 s, stuck rule required, jump ≤ ¼ full scale, ADC ≤ 12 bit) | the old guard applied only at duty > 0; stale commands after a clear must not reheat | impl | [protocol](protocol.md) |
 | Host rules added: falling while heating (5 s / 3 °C hotend, 15 s / 2 °C bed), model consistency at hold (ratio 1.2 over 60 s / 120 s; model controller only), model divergence at 50 %, NaN = fault | detachment at temperature and reads-low were uncaught | PROPOSED (implemented) | [thermal](thermal.md) |
 
+## Eddy-current probe (2026-11-27, ksk-g84e)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| Eddy probe: basic support only (Z homing by a frequency threshold, calibration run); no tap detection, bed mesh or temperature compensation now (beans ksk-6i7g, ksk-3is6, ksk-azb8) | quick first support for the Ender 3's eddy coil | DECIDED 2026-11-27 (user) | [eddy-probe](eddy-probe.md) |
+| Reference exception: the user's own eddy-ng (`~/proj/k/ng/eddy-ng`) may be read in full for behaviour; code is written fresh, nothing ported line by line from `sensor_ldc1612_ng.c`, `ldc1612_ng.py`, `probe_eddy_ng.py` (other authors' copyright); chip facts from TI SNOSCY9A; nothing else under `~/proj/k` | working behavioural reference without importing GPL code | DECIDED 2026-11-27 (user) | [eddy-probe](eddy-probe.md) |
+| Device reports raw 28-bit DATA and applies a raw threshold for N consecutive samples (`TriggerCondition::Probe`); frequency and height maths on the host | like thermal: raw limits on the device, generic for other LDC uses | PROPOSED, impl (fw-core, sim) | [eddy-probe](eddy-probe.md) |
+| Probe wire keys: `kiseki/probe/cfg` 0x30, `kiseki/probe/stream` 0x31, `kiseki/probe/batch` 0x4c; batches of 4 samples, at most one per 20 ms per probe, excess dropped and counted | bounded so the stream cannot flood the link | impl | [protocol](protocol.md) |
+| While a probe trigger is armed: an error reading (chip flags, STATUS error, bus error) or no fresh sample within `stale_ticks` stops the group and latches a `StopMotion` fault (`ProbeError` / `ProbeStale`); arming needs a fresh error-free sample, already past the threshold = `AlreadyTriggered` | a Z homing bug drives the nozzle into the bed: never continue blind; as strict as the switch keepalive | PROPOSED, impl | [eddy-probe](eddy-probe.md) |
+| I2C to the chip only in a thread-mode task with job/finish hand-off (as the driver bus), samples pushed under the device lock; never I2C in the motion interrupt | a register read is about 118 µs at 400 kHz | PROPOSED (design; STM32 driver not built) | [eddy-probe](eddy-probe.md) |
+| Defaults: 12 MHz external clock, FREF_DIVIDER 1, FIN_DIVIDER 2, 250 samples/s (RCOUNT 2999), IDRIVE 15, deglitch 10 MHz, trigger height 2 mm, safe start +1 mm, homing speed <= 10 mm/s (overshoot about 8 ms x speed) | eddy-ng defaults; Table 43 f_IN < f_REF/4 | PROPOSED | [eddy-probe](eddy-probe.md) |
+| Calibration model: height = degree-5 polynomial in normalised 1/f, least squares over stationary averaged steps from Z=0 (paper test) up; RMS <= 0.05 mm and monotonic or refused; stored in a generated `<printer>.probe.kdl` next to the config (atomic write), refused when its chip settings differ | eddy-ng fits h(1/f); generated file keeps the hand-written config untouched | PROPOSED (design; host not built) | [eddy-probe](eddy-probe.md) |
+
 ## Protocol and links
 
 | decision | reason | status | doc |

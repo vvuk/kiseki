@@ -688,6 +688,10 @@ impl DeviceIdentity for BoardHal {
     }
 }
 
+/// No probe bus in this image yet (the LDC1612 sampling task is bean
+/// ksk-g84e work in progress): every probe request is `NoSuchProbe`.
+impl kiseki_fw_core::Probes for BoardHal {}
+
 impl Sensors for BoardHal {
     fn sensor_count(&self) -> u8 {
         0

@@ -31,7 +31,10 @@ pressure advance, input shaping, extensions and API are design only. Heaters,
 fans, thermistors and device-side thermal safety are implemented and tested
 on the simulator (`docs/thermal.md`), not yet on hardware; thermal control
 runs in every machine state and heated prints run end to end on `--sim`
-(print-time M104/M106, cold-extrusion guard). Print jobs run on the
+(print-time M104/M106, cold-extrusion guard). Eddy-current Z probe (LDC1612 over I2C,
+`docs/eddy-probe.md`): wire types, the fw-core probe trigger and a
+simulated chip are implemented and unit-tested; config, calibration,
+probe homing and the STM32 driver are in progress (ksk-g84e). Print jobs run on the
 simulator with progress, pause/resume/cancel and defined end states
 (`kiseki-cli --config printers/<x>.kdl --sim print FILE`, `kiseki_gcode::job`).
 
@@ -73,6 +76,7 @@ simulator with progress, pause/resume/cancel and defined end states
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
 | `docs/prior-art.md` | Prunt and printhor compared with Kiseki: approaches, licensing limits, ideas, references |
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
+| `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/motion-shaping-proposal.md` | proposal (not implemented): where pressure advance and input shaping go, with offline numbers |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
@@ -86,6 +90,14 @@ simulator with progress, pause/resume/cancel and defined end states
 - Clean-room: never read or port Klipper, Kalico, Marlin or grbl code. Narrow
   exception (user-granted): Katapult's docs, and minimal source, may be read for
   its external interface facts only (`docs/katapult-interface.md`); no code.
+  Second exception (user-granted 2026-11-27): the user's own eddy-ng at
+  `~/proj/k/ng/eddy-ng` may be read in full as a reference for how a
+  working eddy probe behaves; write all code fresh for Kiseki and port
+  nothing line by line from `eddy-ng/sensor_ldc1612_ng.c`,
+  `probe_eddy_ng/ldc1612_ng.py` or `probe_eddy_ng/probe_eddy_ng.py`
+  (other authors' copyright; read them for behaviour only, copy no
+  comments or structure). The LDC1612 driver is written from TI's
+  datasheet. Nothing else under `~/proj/k` may be read.
 - Licence MPL-2.0. No personal names or emails in files.
 - The code is the truth. If a doc disagrees with code, fix the doc or open a bean.
   Record new decisions in `docs/decisions.md` (plus the detailed doc); mark

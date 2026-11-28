@@ -210,6 +210,15 @@ Thermal endpoints (keys 0x28..; section "Thermal" below):
 (0x29) `HeaterConfig` -> `Result<(), ThermalError>`; `kiseki/fan/cfg`
 (0x2a) `FanConfig` -> `Result<(), ThermalError>`.
 
+Eddy-current probe endpoints (keys 0x30..; [eddy-probe.md](eddy-probe.md)):
+`kiseki/probe/cfg` (0x30) `ProbeConfig` -> `Result<ProbeChipId,
+ProbeError>` (answered after the board's bus job, like
+`kiseki/driver/reg`); `kiseki/probe/stream` (0x31) `ProbeStream { probe,
+decimate }` -> `Result<(), ProbeError>`. Device -> host topic
+`kiseki/probe/batch` (0x4c, `ProbeBatch`, 4 samples, worst 52 B, at most
+one per 20 ms). `TriggerCondition::Probe { probe, above, threshold, count
+}` arms a probe threshold (worst `TriggerArm` 20 B).
+
 Topics, device -> host: `kiseki/fault` (`Fault`), `kiseki/motion/credit`
 (`Credit`), `kiseki/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),
 `kiseki/trigger/fired` (`Triggered { group, tick }`), `kiseki/trigger/alive`

@@ -222,15 +222,42 @@ fn no_probe_and_bad_parameters_are_refused() {
     let mut d = dev(1);
     for bad in [
         ProbeConfig { rcount: 8, ..cfg() },
-        ProbeConfig { settlecount: 3, ..cfg() },
-        ProbeConfig { clock_dividers: 0x0001, ..cfg() },
-        ProbeConfig { clock_dividers: 0x2000, ..cfg() },
-        ProbeConfig { clock_dividers: 0x2401, ..cfg() },
-        ProbeConfig { idrive: 32, ..cfg() },
-        ProbeConfig { deglitch: 3, ..cfg() },
-        ProbeConfig { channel: 2, ..cfg() },
-        ProbeConfig { address: 0x80, ..cfg() },
-        ProbeConfig { stale_ticks: 9, ..cfg() },
+        ProbeConfig {
+            settlecount: 3,
+            ..cfg()
+        },
+        ProbeConfig {
+            clock_dividers: 0x0001,
+            ..cfg()
+        },
+        ProbeConfig {
+            clock_dividers: 0x2000,
+            ..cfg()
+        },
+        ProbeConfig {
+            clock_dividers: 0x2401,
+            ..cfg()
+        },
+        ProbeConfig {
+            idrive: 32,
+            ..cfg()
+        },
+        ProbeConfig {
+            deglitch: 3,
+            ..cfg()
+        },
+        ProbeConfig {
+            channel: 2,
+            ..cfg()
+        },
+        ProbeConfig {
+            address: 0x80,
+            ..cfg()
+        },
+        ProbeConfig {
+            stale_ticks: 9,
+            ..cfg()
+        },
     ] {
         let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &bad);
         assert_eq!(r, Err(ProbeError::BadParameter), "{bad:?}");
@@ -281,7 +308,10 @@ fn arming_needs_a_fresh_good_sample_below_the_threshold() {
     sample(&mut d, 1500);
     assert_eq!(arm(&mut d, 0x1000_0000, 1), Err(GroupError::BadParameter));
     assert_eq!(arm(&mut d, 2000, 0), Err(GroupError::BadParameter));
-    assert_eq!(arm(&mut d, 2000, PROBE_MAX_COUNT + 1), Err(GroupError::BadParameter));
+    assert_eq!(
+        arm(&mut d, 2000, PROBE_MAX_COUNT + 1),
+        Err(GroupError::BadParameter)
+    );
     assert!(arm(&mut d, 2000, 1).is_ok());
     // Reconfiguring under an armed trigger is refused.
     let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &cfg());

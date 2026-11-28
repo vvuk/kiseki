@@ -182,7 +182,10 @@ pub async fn run(watchdog: bool) -> ! {
             let on = !reboot && pattern(step, fault, host);
             d.hal_mut().set_status(on);
             let cost = if step == 0 {
-                Some((d.hal_mut().take_tick_cost_max(), d.hal_mut().take_tick_stats()))
+                Some((
+                    d.hal_mut().take_tick_cost_max(),
+                    d.hal_mut().take_tick_stats(),
+                ))
             } else {
                 None
             };

@@ -1726,3 +1726,70 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
   no button pressed, no USB cable; after the interrupted flash the board
   stays in Katapult (no valid application) and the flash can be repeated
   over CAN.
+
+## 90. LDC1612 chip detect over I2C (SKR Mini E3 V3.0)
+
+- [ ] **Closes:** the probe bus wiring and the LDC1612 configuration job
+  (`docs/eddy-probe.md`; STM32 driver still to be built, ksk-g84e).
+- **Do:** note where the coil board's SCL/SDA are soldered (PB6/PB7 =
+  I2C1 with the EEPROM; no header exposes them in the board file) and
+  whether the coil board has a CLKIN oscillator (VERIFY `reference-clock`).
+  Bring up the machine; read the probe (`machine "probe"`).
+- **Expected:** configuration answers ids 0x5449 / 0x3055; with SDA or the
+  coil board unplugged it fails `NoChip` and Z homing refuses with that
+  message; X/Y still work.
+
+## 91. Raw frequency sanity vs distance
+
+- [ ] **Closes:** register defaults (dividers, IDRIVE, deglitch).
+- **Do:** with X/Y homed and the coil over the bed, read the probe at the
+  top of Z and at a few hand-jogged heights down to paper contact.
+- **Expected:** no error flags (UR/OR/WD/AE, STATUS); frequency rises
+  monotonically towards the bed, a spread of at least 0.3 % over 0 to
+  5 mm; f_IN below f_REF / 4 (otherwise raise `fin-divider`). Amplitude
+  errors: adjust `drive-current` (IDRIVE) or the coil height.
+
+## 92. Calibration run
+
+- [ ] **Closes:** the calibration procedure and fit (`probe-calibrate`).
+- **Do:** home X Y, `probe-calibrate start`, paper test with the guarded
+  manual Z jog, `probe-calibrate accept`.
+- **Expected:** fit RMS <= 0.05 mm (eddy-ng typically reports a few µm),
+  monotonic, the generated `<printer>.probe.kdl` written next to the
+  config; a reading after moving to Z 2 agrees with 2.0 within ±0.025 mm.
+
+## 93. Repeatability of Z homing
+
+- [ ] **Closes:** probe Z homing accuracy.
+- **Do:** home Z 10 times from different starting heights (5 to 50 mm);
+  after each, record Z and a dial indicator / feeler reading at the same
+  XY.
+- **Expected:** spread of the homed Z (or of the indicator) within about
+  ±0.01 mm; report the numbers.
+
+## 94. Trigger overshoot at speed
+
+- [ ] **Closes:** the latency budget (about 8 ms from crossing to stop at
+  250 samples/s, `docs/eddy-probe.md`).
+- **Do:** home Z at 2, 5 and 10 mm/s; record the reported overshoot and
+  stop latency.
+- **Expected:** overshoot at most about speed x 8 ms (80 µm at 10 mm/s);
+  the nozzle never touches the bed during the approach.
+
+## 95. Coil unplugged mid-approach
+
+- [ ] **Closes:** the armed-probe error path (`ProbeError` / `ProbeStale`).
+- **Do:** start a Z homing from 30 mm and pull the coil board's I2C cable
+  (or its power) during the approach. Hand on the power switch.
+- **Expected:** Z stops within milliseconds (bus error or stale), the
+  device latches a `ProbeError`/`ProbeStale` `StopMotion` fault, homing
+  fails, the machine faults; nothing continues towards the bed.
+
+## 96. Thermal drift observation (information only)
+
+- [ ] **Closes:** data for bean ksk-azb8 (temperature compensation).
+- **Do:** after calibrating cold, park the nozzle at Z 2 and log the probe
+  height while the bed heats to 60 °C and stays there 20 min (hotend cold,
+  then hot).
+- **Expected:** a record of the apparent height drift against bed and
+  hotend temperature; no pass/fail.

@@ -15,7 +15,11 @@ pub const MAX_GROUPS: usize = 2;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Watch {
     /// A digital input at `level` for `min_ticks`.
-    Digital { input: u8, level: bool, min_ticks: u32 },
+    Digital {
+        input: u8,
+        level: bool,
+        min_ticks: u32,
+    },
     /// Probe samples past `threshold`, `count` in a row; `run` = samples
     /// of the current run, `seen` = probe sample counter last evaluated.
     Probe {

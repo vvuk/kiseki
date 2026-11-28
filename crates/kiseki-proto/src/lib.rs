@@ -2047,7 +2047,10 @@ mod tests {
         let n = encode(&mut buf, ProbeConfigEp::REQ_ID, 255, &c).unwrap();
         assert!(n <= MIN_LINK_MESSAGE, "{n}");
         let a = TriggerArm {
-            group: GroupRef { group: 255, seq: 255 },
+            group: GroupRef {
+                group: 255,
+                seq: 255,
+            },
             condition: TriggerCondition::Probe {
                 probe: 255,
                 above: true,

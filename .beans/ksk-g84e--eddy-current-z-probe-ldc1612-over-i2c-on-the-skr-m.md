@@ -12,3 +12,18 @@ parent: ksk-ppoi
 User request 2026-11-27. The Ender 3 has X/Y switches but Z is an eddy-current sensor: a bare LDC1612 coil board wired to the SKR Mini's I2C pins. Scope now: basic support only: (1) firmware I2C driver for the LDC1612 and a sampling task, (2) a frequency-threshold trigger usable as a homing trigger source (stop groups), (3) a calibration run that moves Z and records the frequency-to-height map, (4) Z homing with it from the printer config. No tap support for now.
 
 Reference (user decision 2026-11-27): the user's own eddy-ng at ~/proj/k/ng/eddy-ng may be read in full as a reference (user-granted exception to the clean-room rule; the user chose 'whole directory' knowing three files there also carry Klipper/BIQU copyright). Coordinator's handling: code is written fresh for Kiseki, nothing ported line by line from the three mixed-copyright files (sensor_ldc1612_ng.c, ldc1612_ng.py, probe_eddy_ng.py); chip facts cited from TI's LDC1612 datasheet. Nothing else under ~/proj/k may be read (it is a Klipper tree).
+
+## Progress (round 1, 2026-11-27)
+
+- [x] Design note `docs/eddy-probe.md` (chip facts with SNOSCY9A refs, latency budget, calibration model, homing plan)
+- [x] Wire types: `kiseki/probe/cfg` 0x30, `kiseki/probe/stream` 0x31, `kiseki/probe/batch` 0x4c, `TriggerCondition::Probe`, probe faults
+- [x] fw-core: probe job/finish, samples, bounded stream, probe trigger (count, stale, error -> stop + StopMotion fault), unit tests
+- [x] Simulated LDC1612 (`kiseki_sim::SimProbe`) with faults
+- [x] Docs: protocol, triggered-stops, decisions, AGENTS.md (status, index, eddy-ng rule), hardware tests 90-96; deferred beans ksk-6i7g, ksk-3is6, ksk-azb8, ksk-b255, ksk-83g0, ksk-z4ke
+- [ ] STM32 LDC1612 driver (async I2C task, build.rs probe bus, sizes)
+- [ ] Config: `probe` node, `endstop probe=`, calibration file load/validate
+- [ ] Host: client probe API, bring-up configuration, `machine "probe"` readout
+- [ ] Host: calibration session (guarded manual Z jog, sweep, fit, atomic write)
+- [ ] Host: probe Z homing (lift-first, approach, stationary read, set Z, retract)
+- [ ] Sim printer wiring (height source from toolhead Z), ender3 config update, end-to-end tests (calibrate, home within tolerance, error mid-approach, already near bed, no calibration, full print)
+- [ ] Docs: config.md vocabulary, host-architecture homing, final numbers

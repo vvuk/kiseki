@@ -11,8 +11,8 @@ pub mod can;
 pub mod probe;
 pub mod thermal;
 pub mod tmc;
-pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
 pub use probe::{HeightFn, SimProbe, SimProbeFault, SimProbeSpec};
+pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
 pub use tmc::{SimTmc2209, SimTmcBus, TmcFault};
 
 use kiseki_fw_core::{
@@ -1001,8 +1001,8 @@ impl<const M: usize> Core for CoreN<M> {
         // The probe's sampling task, outside `handle` as on hardware.
         if self.cfg.probe.is_some() {
             let now = dev.hal().clock.now();
-            self.probe_secs +=
-                f64::from(now.wrapping_sub(self.probe_last)) / f64::from(self.cfg.tick_rate_hz.max(1));
+            self.probe_secs += f64::from(now.wrapping_sub(self.probe_last))
+                / f64::from(self.cfg.tick_rate_hz.max(1));
             self.probe_last = now;
             if let Ok(mut p) = hooks.probe.lock() {
                 if let Some(job) = dev.take_probe_job() {

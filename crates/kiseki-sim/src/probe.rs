@@ -214,7 +214,8 @@ impl SimProbe {
                     let fin = f64::from((c.clock_dividers >> 12).max(1));
                     let data = (f / fin / self.f_ref(&c) * (1u64 << 28) as f64)
                         .round()
-                        .clamp(0.0, f64::from(0x0FFF_FFFFu32)) as u32;
+                        .clamp(0.0, f64::from(0x0FFF_FFFFu32))
+                        as u32;
                     let data = if fault == SimProbeFault::Stuck {
                         *self.stuck.get_or_insert(data)
                     } else {
@@ -236,5 +237,79 @@ impl SimProbe {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> ProbeConfig {
+        ProbeConfig {
+            probe: 0,
+            address: 0x2A,
+            channel: 0,
+            rcount: 2999,
+            settlecount: 750,
+            clock_dividers: 0x2001,
+            idrive: 15,
+            clock: ProbeClock::External,
+            deglitch: 5,
+            sample_offset_ticks: 0,
+            stale_ticks: 1000,
+        }
+    }
+
+    #[test]
+    fn conversions_follow_eq7_and_eq6() {
+        let mut p = SimProbe::new(SimProbeSpec::default());
+        p.height = Some(Arc::new(|| 2.0));
+        assert!((p.conversion_s(&cfg()) - 0.003_999).abs() < 1e-6);
+        p.configure(cfg(), 0.0).unwrap();
+        let mut got = Vec::new();
+        let mut t = 0.0;
+        while t < 1.0 {
+            t += 0.000_05;
+            got.extend(p.advance(t));
+        }
+        // 1 s minus the wake-up and settle time, one per 4 ms.
+        assert!((248..=250).contains(&got.len()), "{}", got.len());
+        let spec = SimProbeSpec::default();
+        for (_, r) in got {
+            let d = r.value().unwrap();
+            // Eq. 6 with FIN_DIVIDER 2, f_REF 12 MHz.
+            let f = 2.0 * 12.0e6 * f64::from(d) / (1u64 << 28) as f64;
+            assert!((f - spec.freq(2.0)).abs() <= spec.noise_hz + 0.2, "{f}");
+        }
+    }
+
+    #[test]
+    fn injected_faults() {
+        let mut p = SimProbe::new(SimProbeSpec::default());
+        p.fault = SimProbeFault::Missing;
+        assert_eq!(p.configure(cfg(), 0.0), Err(ProbeError::NoChip));
+        p.fault = SimProbeFault::None;
+        assert_eq!(
+            p.configure(
+                ProbeConfig {
+                    address: 0x2B,
+                    ..cfg()
+                },
+                0.0
+            ),
+            Err(ProbeError::NoChip)
+        );
+        p.configure(cfg(), 0.0).unwrap();
+        p.fault = SimProbeFault::Amplitude;
+        let r = p.advance(0.1);
+        assert!(!r.is_empty() && r.iter().all(|(_, r)| r.value().is_none()));
+        p.fault = SimProbeFault::Bus;
+        assert!(p.advance(0.2).iter().all(|(_, r)| *r == ProbeReading::Bus));
+        p.fault = SimProbeFault::Silent;
+        assert!(p.advance(0.3).is_empty());
+        p.fault = SimProbeFault::Stuck;
+        let r = p.advance(0.4);
+        assert!(r.len() > 2 && r.iter().all(|(_, x)| *x == r[0].1));
     }
 }

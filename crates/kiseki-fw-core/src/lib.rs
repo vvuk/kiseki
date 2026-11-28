@@ -1264,8 +1264,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     fn probe_armed(&self, probe: u8) -> bool {
         self.groups.iter().flatten().any(|g| {
             g.trigger.is_some_and(|t| {
-                matches!(t.watch, Watch::Probe { probe: p, .. } if p == probe)
-                    && t.fired.is_none()
+                matches!(t.watch, Watch::Probe { probe: p, .. } if p == probe) && t.fired.is_none()
             })
         })
     }
@@ -1289,7 +1288,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         }
         self.probe_job = Some(PendingProbe {
             seq: hdr.seq_no,
-            job: ProbeJob { probe: r.probe, cfg: r },
+            job: ProbeJob {
+                probe: r.probe,
+                cfg: r,
+            },
             taken: false,
         });
         Ok(())
@@ -1371,7 +1373,8 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn flush_probe_batches(&mut self, now: Tick, out: &mut impl Outbox) {
-        let min = u64::from(self.cfg.tick_rate_hz) * u64::from(PROBE_BATCH_MIN_MS) / 1000;
+        let min =
+            u64::from(self.cfg.tick_rate_hz).saturating_mul(u64::from(PROBE_BATCH_MIN_MS)) / 1000;
         let min = u32::try_from(min).unwrap_or(u32::MAX);
         for i in 0..MAX_PROBES {
             let Some(st) = self.probes.get(i).copied() else {
@@ -2268,7 +2271,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
 /// `v` is past `threshold` in the trigger's direction.
 fn probe_past(v: u32, above: bool, threshold: u32) -> bool {
-    if above { v >= threshold } else { v <= threshold }
+    if above {
+        v >= threshold
+    } else {
+        v <= threshold
+    }
 }
 
 enum ProbeCheck {

@@ -100,6 +100,8 @@ impl SchemaFile {
                 ep::<HeaterConfigEp>(),
                 ep::<FanConfigEp>(),
                 ep::<HeaterReleaseEp>(),
+                ep::<ProbeConfigEp>(),
+                ep::<ProbeStreamEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),
@@ -109,6 +111,7 @@ impl SchemaFile {
                 tp::<TriggerAliveTopic>(),
                 tp::<GroupStoppedTopic>(),
                 tp::<ThermalTopic>(),
+                tp::<ProbeTopic>(),
             ],
             topics_in: vec![
                 tp::<GroupStopTopic>(),

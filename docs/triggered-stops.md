@@ -156,8 +156,12 @@ messages; 5 and 6 added the stricter arming rules, errors and
 | `kiseki/trigger/alive` | topic device -> host | `GroupRef` | 5 B |
 | `kiseki/group/stopped` | topic device -> host | `GroupStopped { group, tick, cause: LocalTrigger \| StopMessage \| KeepaliveLost }` | 11 B |
 
-`TriggerCondition::Digital { input, level, min_ticks }` is the only condition.
-It is an enum so a sampled-sensor threshold is one more variant (blt-bt37).
+`TriggerCondition::Digital { input, level, min_ticks }` and, since
+ksk-g84e, `TriggerCondition::Probe { probe, above, threshold, count }`: an
+eddy-current probe's raw DATA past a raw threshold for `count`
+consecutive samples, the trigger tick being the run's first sample; an
+error or stale sample while armed stops the group (`StopCause::ProbeFault`)
+and latches a `StopMotion` fault ([eddy-probe.md](eddy-probe.md)).
 The trigger tick is the first tick of the run at `level` that lasted
 `min_ticks`, so a debounce filter does not move the reference. There is no
 `from_tick`: the trigger is armed just before the move and watched from then.
