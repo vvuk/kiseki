@@ -29,3 +29,20 @@ Hardware tests owed (add to docs/hardware-test-queue.md when built):
 - DIAG/StallGuard path through the DIAG jumpers (J16..J23).
 
 Note (review of ksk-kv0j): the fw-core configured gate comes from the board-file address table only (`StepOutput::driver`). Sockets with a UART line whose config names a module need a host-supplied "expect driver" (e.g. a driver-attach message that sets the gate in fw-core), not a board-file change.
+
+## Progress (2026-11-28, workspace `sockets`)
+
+Built, all checks green once, not yet reviewed:
+- [x] proto `kiseki/driver/attach` (0x16), `DriverError::{BoardDriver, BadAddress}` (schema hash changed, no version bump)
+- [x] fw-core: `StepOutput::comm_line`, attach -> bus + gate, `DriverJob::socket`, socket jobs only while motion idle
+- [x] fw-support `sw_uart` (software single-wire UART, masked byte timing) + host tests (preemption model, tolerance, errors)
+- [x] H723 `socket_bus.rs`, `SOCKET_LINE` tables, lines idle input pull-up
+- [x] config: tmc2209 socket modules configured (address= default 0), `plain` kind, refusals kept for unconfigurable sockets
+- [x] host/machine attach -> setup -> verify, socket error hints; cli `driver attach`
+- [x] sim: comm lines, per-socket module; machine tests/octopus.rs (5 tests)
+- [x] ksk-kv0j delta minors (setup_all skip unavailable, emit guard, settle_gpio comment, ever_enabled)
+- [x] docs + hardware tests 122-126
+- [ ] review
+- [ ] hardware tests 122-126
+
+Deferred: ksk-fu66 (SPI modules), ksk-mted (StallGuard/DIAG), ksk-90f8 (other UART kinds).

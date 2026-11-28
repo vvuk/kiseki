@@ -1261,10 +1261,12 @@ kinematics "cartesian" {
 stepper "x" motor="main:MOTOR0" {
     rotation-distance 40
     driver "tmc2209" sense-ohm=0.11
+    run-current 0.8
 }
 stepper "y" motor="main:MOTOR1" {
     rotation-distance 40
-    driver "tmc2209" sense-ohm=0.11
+    driver "tmc2209" sense-ohm=0.11 address=2
+    run-current 0.6
 }
 stepper "z" motor="main:MOTOR2" {
     rotation-distance 8
@@ -1297,19 +1299,36 @@ fn socketed_tmc2209_modules() {
         x.module,
         Some(DriverModule {
             kind: ModuleKind::Tmc2209,
-            sense_ohm: 0.11
+            sense_ohm: Some(0.11),
+            address: 0,
         })
     );
-    assert!(x.driver.is_none());
-    assert!(c.steppers[2].module.is_none());
+    // Configured over the socket's line, like a soldered TMC2209.
+    let d = x.driver.as_ref().unwrap();
+    assert_eq!((d.address, d.sense_ohm, d.run_current), (0, 0.11, 0.8));
+    assert_eq!(d.socket.as_deref(), Some("MOTOR0"));
+    let y = c.steppers[1].driver.as_ref().unwrap();
+    assert_eq!((y.address, y.socket.as_deref()), (2, Some("MOTOR1")));
+    assert!(c.steppers[2].module.is_none() && c.steppers[2].driver.is_none());
 
-    // Current over the socket's UART line: not implemented yet, refused.
-    let t = OCTO.replacen(
-        "driver \"tmc2209\" sense-ohm=0.11\n}",
-        "driver \"tmc2209\" sense-ohm=0.11\n    run-current 0.8\n}",
-        1,
-    );
-    assert!(has(&errors("octo_current", &[("p.kdl", &t)]), "ksk-4jsr"));
+    // A tmc2209 module must get its current.
+    let t = OCTO.replacen("    run-current 0.8\n", "", 1);
+    assert!(has(
+        &errors("octo_nocurrent", &[("p.kdl", &t)]),
+        "needs `run-current`"
+    ));
+    // Above the module's maximum with its sense resistor.
+    let t = OCTO.replacen("run-current 0.8", "run-current 2.5", 1);
+    assert!(has(
+        &errors("octo_hw", &[("p.kdl", &t)]),
+        "above the TMC2209"
+    ));
+    // Address range.
+    let t = OCTO.replacen("address=2", "address=4", 1);
+    assert!(has(
+        &errors("octo_addr", &[("p.kdl", &t)]),
+        "address must be 0..=3"
+    ));
     // A socket with run-current but no module named.
     let t = OCTO.replacen(
         "rotation-distance 8\n",
@@ -1338,35 +1357,81 @@ fn socketed_tmc2209_modules() {
 }
 
 #[test]
-fn socket_steppers_refuse_ignored_settings_and_warn_about_current() {
+fn unconfigurable_socket_modules_refuse_settings_and_warn_about_current() {
     let c = load("octo_warn", &[("p.kdl", OCTO)]).unwrap();
-    // One warning per socket motor (x, y, z), each naming the VREF potentiometer.
+    // Only z (no module named) warns: x and y are configured over UART.
     let w: Vec<String> = c
         .warnings
         .iter()
         .map(|w| w.message.clone())
         .filter(|m| m.contains("VREF"))
         .collect();
-    assert_eq!(w.len(), 3, "{w:?}");
-    assert!(c.summary().contains("not controlled or checked"));
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("MOTOR2"));
+    // Driver settings on a tmc2209 socket module are accepted.
+    let t = OCTO.replacen(
+        "run-current 0.8\n",
+        "run-current 0.8\n    hold-fraction 0.3\n    driver-mode \"spreadcycle\"\n    interpolate #false\n    max-current 1.0\n",
+        1,
+    );
+    let c = load("octo_settings", &[("p.kdl", &t)]).unwrap();
+    let d = c.steppers[0].driver.as_ref().unwrap();
+    assert_eq!((d.hold_fraction, d.interpolate), (0.3, false));
 
-    // Every driver setting a socket would ignore is refused, pointing at ksk-4jsr.
+    // Refused on a socket without a module and on a `plain` module.
     for line in [
         "hold-fraction 0.3",
         "driver-mode \"spreadcycle\"",
         "interpolate #false",
     ] {
         let t = OCTO.replacen(
-            "driver \"tmc2209\" sense-ohm=0.11\n}",
-            &format!("driver \"tmc2209\" sense-ohm=0.11\n    {line}\n}}"),
+            "rotation-distance 8\n",
+            &format!("rotation-distance 8\n    {line}\n"),
             1,
         );
         let e = errors("octo_ignored", &[("p.kdl", &t)]);
         assert!(
-            has(&e, "silently ignored") && has(&e, "ksk-4jsr"),
+            has(&e, "silently ignored") && has(&e, "names no module"),
             "{line}: {e:?}"
         );
+        let t = OCTO.replacen(
+            "rotation-distance 8\n",
+            &format!("rotation-distance 8\n    driver \"plain\"\n    {line}\n"),
+            1,
+        );
+        let e = errors("octo_plain", &[("p.kdl", &t)]);
+        assert!(has(&e, "`plain` module"), "{line}: {e:?}");
     }
+    let t = OCTO.replacen(
+        "rotation-distance 8\n",
+        "rotation-distance 8\n    driver \"plain\"\n    run-current 0.5\n",
+        1,
+    );
+    assert!(has(
+        &errors("octo_plain_i", &[("p.kdl", &t)]),
+        "`plain` module"
+    ));
+    // A plain module loads, warns about VREF, has no driver config.
+    let t = OCTO.replacen(
+        "rotation-distance 8\n",
+        "rotation-distance 8\n    driver \"plain\"\n",
+        1,
+    );
+    let c = load("octo_plain_ok", &[("p.kdl", &t)]).unwrap();
+    assert_eq!(
+        c.steppers[2].module.as_ref().unwrap().kind,
+        ModuleKind::Plain
+    );
+    assert!(c.steppers[2].driver.is_none());
+    let t = OCTO.replacen(
+        "rotation-distance 8\n",
+        "rotation-distance 8\n    driver \"plain\" sense-ohm=0.1\n",
+        1,
+    );
+    assert!(has(
+        &errors("octo_plain_s", &[("p.kdl", &t)]),
+        "no `sense-ohm`"
+    ));
     // sense-ohm outside the stepper-module range.
     for v in ["0.001", "2.5"] {
         let t = OCTO.replacen("sense-ohm=0.11", &format!("sense-ohm={v}"), 1);

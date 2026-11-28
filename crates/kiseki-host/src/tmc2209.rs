@@ -591,8 +591,13 @@ pub fn setup_all<L: BlockingLink>(client: &mut Client<L>, s: &Settings) -> Resul
 where
     L::Error: std::fmt::Debug,
 {
-    let motors = client.request::<kiseki_proto::Describe>(&())?.caps.motors;
-    for m in 0..motors {
+    let caps = client.request::<kiseki_proto::Describe>(&())?.caps;
+    for m in 0..caps.motors {
+        // An inert slot (KISEKI_UNUSED_MOTORS) refuses every request: skip
+        // it so the other drivers still get set up.
+        if m < 8 && caps.unavailable_motors & (1 << m) != 0 {
+            continue;
+        }
         if client.driver_info(m)?.is_some() {
             setup(client, m, s)?;
         }

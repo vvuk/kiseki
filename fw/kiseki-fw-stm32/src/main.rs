@@ -35,6 +35,8 @@ mod outbox;
 mod panic;
 #[cfg(probe_bus)]
 mod probe;
+#[cfg(socket_bus)]
+mod socket_bus;
 mod status;
 #[cfg(link_usb)]
 mod usb_link;
@@ -313,7 +315,10 @@ async fn main(_spawner: Spawner) {
             }
         }
     };
-    #[cfg(not(driver_bus))]
+    // Socket lines (one software UART for every module socket's line).
+    #[cfg(socket_bus)]
+    let bus = socket_bus::run(board::socket_lines!(p));
+    #[cfg(not(any(driver_bus, socket_bus)))]
     let bus = async {};
 
     // Thermistor sampling (adc.rs).

@@ -33,7 +33,7 @@ fw/
                          tables and probe bus choice (feature `build`, used by build.rs)
 ```
 
-Host tests, run from `fw/` (the workspace default target is thumbv6m, so the host target must be named): `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)`. The unit-test line reports the tests (79 at the time of writing); the second `test result` line is the doc tests and reports 0. From the repo root without `cd fw` nothing of this crate runs (it is not in the root workspace).
+Host tests, run from `fw/` (the workspace default target is thumbv6m, so the host target must be named): `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)`. The unit-test line reports the tests (87 at the time of writing); the second `test result` line is the doc tests and reports 0. From the repo root without `cd fw` nothing of this crate runs (it is not in the root workspace).
 
 One crate for every **STM32 chip family** (`kiseki-fw-stm32`; another vendor
 would get its own crate, e.g. `kiseki-fw-rp2040`), not per board: boards
@@ -622,9 +622,21 @@ inputs (DIAG0..7, PWR-DET, SENSOR, free header pins), status LED (PA13,
 which is SWDIO: `KISEKI_STATUS_PIN=<free pin>` keeps SWD/RTT), IWDG
 (Katapult default: off, as everywhere). Motors: all 8 sockets (MOTOR0..MOTOR7) are steppers, STEP pins on ports
 C, E, F, G: 16 steps per motor per tick = 320 000 steps/s (estimate,
-`docs/motion.md`); module current is set on the module (no driver
-configuration over the socket lines yet, bean ksk-4jsr), and socket
-motors have no register bus, so fw-core does not gate them. **MOTOR7's
+`docs/motion.md`). Socket modules: a socket whose stepper names
+`driver "tmc2209" sense-ohm=...` is attached at bring-up
+(`kiseki/driver/attach`), gated, and configured over the socket's own
+line (DRIVERn_CS: PC4, PD11, PC6, PC7, PF2, PE4, PE1, PD3) by one
+software UART at 115200 baud (`src/socket_bus.rs`, design in
+`docs/tmc2209.md` "Socket lines"); other sockets (no module, `plain`)
+keep their VREF current, ungated. Lines idle as inputs with pull-up.
+**Jumpers for UART mode** (per socket, the board's 2x4 mode block, J1A..J1D
+for MOTOR0, per the vendor user guide section 3 and schematic sheet 1 as
+read for the board file): fit the UART jumper that joins DRIVERn_CS to
+the module's CS/MS2 position (MOTOR0: J1C, pin 7 = DRIVER0_CS to module
+pin 4, where TMC2209 modules have PDN_UART); no microstep (MS) jumpers
+(address 0; else set `address=` on the module); no SPI jumpers. The
+DIAG jumpers (J16..J23) only matter for sensorless homing (not
+supported yet). UNVERIFIED on hardware: tests 122-126. **MOTOR7's
 DIR is PA14 = SWCLK**: with MOTOR7 in the image SWD is gone after init
 (build warning); `KISEKI_UNUSED_MOTORS=MOTOR7 KISEKI_STATUS_PIN=<free pin>`
 keeps SWD/RTT for a debug session. What it does not do yet: HE3, FAN4, FAN5, T3 held

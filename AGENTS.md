@@ -22,7 +22,9 @@ first hardware bring-up (SKR Mini E3 V3.0 over USB): firmware speaks the
 protocol over USB CDC-ACM, not yet verified on hardware. The firmware crate
 serves several chip families behind `src/chip/` (STM32G0B1; STM32H723 for
 the Octopus V1.1 H723: USB, clock sync, thermal, inputs, 8 socket motors
-with STEP on 4 GPIO ports (multi-port step slots, estimated 16 steps/tick);
+with STEP on 4 GPIO ports (multi-port step slots, estimated 16 steps/tick),
+TMC2209 socket modules configured over each socket's own line by a software
+UART (`kiseki/driver/attach`, gated; tested on the simulator and host only);
 `fw/README.md`), not yet run on hardware. CAN firmware for
 the EBB36 CAN V1.2 toolhead (FDCAN in classic mode, discovery, node
 traffic; `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. First host machine

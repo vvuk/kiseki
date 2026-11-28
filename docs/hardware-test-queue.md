@@ -2242,3 +2242,61 @@ ksk-4jsr) only from 118 on; 116 and 117 with empty sockets.
   8 motors, half of them negative.
 - **Expected:** every changed DIR edge precedes the first STEP edge of the
   tick by >= 250 ns.
+
+## Octopus V1.1 H723 socket lines (122-126)
+
+Run after 121. Modules in UART mode (fw/README "Octopus V1.1 H723"); bean
+ksk-4jsr.
+
+## 122. Octopus H723: TMC2209 modules answer on each of the 8 socket lines
+
+- [ ] **Closes:** ksk-4jsr (socket lines, address 0, PDN_UART position).
+- **Setup:** a TMC2209 module in every socket, jumpers in UART mode (fw/README
+  "Octopus V1.1 H723"), MS jumpers off, motor power on. Default H723 image.
+- **Do:** for each motor 0..7: `$CLI driver attach <m>`, `$CLI driver read <m>
+  IOIN`, `$CLI driver read <m> IFCNT`, `$CLI driver read <m> GCONF`.
+- **Expected:** every attach `Ok`; IOIN VERSION 0x21; IFCNT a number; GCONF
+  the reset value. A failure on one socket only: its jumpers or module.
+
+## 123. Octopus H723: UART current vs VREF
+
+- [ ] **Closes:** ksk-4jsr (VREF-vs-UART precedence, `I_scale_analog = 0`).
+- **Do:** set a module's VREF potentiometer to a low current; bring up a config
+  with `run-current 0.8` on that socket; measure the coil current (clamp or
+  sense-resistor voltage) at standstill and moving; turn the potentiometer.
+- **Expected:** the current matches 0.8 A within the datasheet tolerance and does
+  not follow the potentiometer once configured; GCONF reads I_scale_analog 0.
+
+## 124. Octopus H723: socket line bit timing on the analyser, with motion running
+
+- [ ] **Closes:** the software UART timing argument (docs/tmc2209.md "Socket
+  lines").
+- **Do:** analyser on PC4 (MOTOR0 line) and a STEP pin. Socket jobs are refused
+  while a motor moves, so: (a) `driver read 0 IOIN` in a loop while idle; (b)
+  start a long move on MOTOR1 and issue `driver read 0 IOIN` during it; (c)
+  measure the masked window: STEP bursts of a move started right after a read.
+- **Expected:** (a) bits 8.68 us +- 0.4 us from each start edge, no gaps inside
+  a byte, gaps between request bytes < 50 us, the reply sampled cleanly
+  (no `Bus`/`NoReply` over 1000 reads); (b) `MotorActive`, no bytes on PC4
+  while MOTOR1 steps; (c) no `Late` fault; motion tick lateness
+  (the firmware's 10 s tick-stats log) <= 1.5 ms only around reads.
+
+## 125. Octopus H723: a non-UART stepstick or SPI module is left undisturbed
+
+- [ ] **Closes:** idle lines as inputs with pull-up; only attached sockets driven.
+- **Do:** a plain stepstick (A4988/DRV8825) in STEP/DIR jumpering in socket 2,
+  config `driver "plain"` there; another socket in SPI jumpering with no module
+  config. Scope DRIVER2_CS and that socket's CS during bring-up and a print.
+  Then `$CLI driver attach 2` by hand and a read.
+- **Expected:** both lines stay high (pull-up), never driven during bring-up;
+  socket 2 motor moves ungated with its VREF current; the hand attach + read
+  gives `NoReply` or `BadEcho`, no damage.
+
+## 126. Octopus H723: error path with a module removed or unpowered
+
+- [ ] **Closes:** bring-up error naming the socket.
+- **Do:** (a) remove the module from a socket the config names as `tmc2209`;
+  (b) refit it, motor power off (USB only); (c) jumpers in SPI mode.
+- **Expected:** bring-up fails with "the module in socket MOTORn does not answer
+  ... motor supply ..." for (a) and (b), and a `BadEcho` or no-answer message
+  for (c); no motor enabled in any case.

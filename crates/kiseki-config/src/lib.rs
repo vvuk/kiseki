@@ -476,8 +476,11 @@ pub struct MotorRef {
 /// printer-config stepper).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleKind {
-    /// A TMC2209 stepstick module.
+    /// A TMC2209 stepstick module, configured over the socket's line.
     Tmc2209,
+    /// A module without a register interface (A4988, DRV8825, or any
+    /// module left in STEP/DIR mode): current from its VREF.
+    Plain,
 }
 
 /// The driver module the printer config puts into a socket.
@@ -485,17 +488,23 @@ pub enum ModuleKind {
 pub struct DriverModule {
     /// Module kind.
     pub kind: ModuleKind,
-    /// The module's sense resistor, ohms.
-    pub sense_ohm: f64,
+    /// The module's sense resistor, ohms (`None` for [`ModuleKind::Plain`]).
+    pub sense_ohm: Option<f64>,
+    /// UART address (TMC2209: MS1/MS2 of the module, 0 with the socket's
+    /// MS jumpers open; default 0, VERIFY on hardware).
+    pub address: u8,
 }
 
 /// TMC2209 settings of one stepper.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DriverConfig {
-    /// UART address (board file).
+    /// UART address (board file, or the socket module's `address`).
     pub address: u8,
-    /// Sense resistor (board file), ohms.
+    /// Sense resistor (board file, or the socket module's), ohms.
     pub sense_ohm: f64,
+    /// `Some(socket)`: a module in that board socket, configured over the
+    /// socket's dedicated line after `kiseki/driver/attach`.
+    pub socket: Option<String>,
     /// RMS run current, A.
     pub run_current: f64,
     /// Hold current as a fraction of run current.
@@ -1503,6 +1512,14 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
         // Driver module in a socket (printer-config fact).
         let socket = bs.driver.as_ref().filter(|d| d.kind == DriverKind::Socket);
+        // A socketed TMC2209 on a socket with a line is configured like a
+        // soldered one (address and sense resistor from the module).
+        let socket_tmc = match (&s.module, socket) {
+            (Some(m), Some(sock)) if m.kind == ModuleKind::Tmc2209 && sock.comm_pin.is_some() => {
+                m.sense_ohm.map(|sense| (m.address, sense))
+            }
+            _ => None,
+        };
         match (&s.module, socket) {
             (Some(_), None) => e.at(
                 &s.origin,
@@ -1514,37 +1531,47 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 ),
                 Some("remove the `driver` line; the board file describes this driver".into()),
             ),
-            (Some(_), Some(sock)) if s.run_current.is_some() || s.max_current.is_some() => e.at(
-                &s.origin,
-                format!(
-                    "stepper `{}`: setting the current of a socketed module {} is not implemented yet (bean ksk-4jsr)",
-                    s.name,
-                    if sock.comm_pin.is_some() { "over the socket's UART line" } else { "(the socket has no UART line)" }
-                ),
-                Some("remove `run-current`/`max-current` and set the current with the module's VREF potentiometer for now".into()),
-            ),
             (None, Some(_)) if s.run_current.is_some() || s.max_current.is_some() => e.at(
                 &s.origin,
                 format!(
                     "stepper `{}`: board stepper `{}` is a module socket; say which module sits in it",
                     s.name, res.name
                 ),
-                Some("e.g. `driver \"tmc2209\" sense-ohm=0.11`; driver configuration over a socket is not implemented yet (bean ksk-4jsr)".into()),
+                Some("e.g. `driver \"tmc2209\" sense-ohm=0.11` (configured over the socket's line; its jumpers set to UART)".into()),
             ),
             _ => {}
         }
-        if socket.is_some() {
-            // Everything the socket's module would have to be told is refused,
-            // not silently ignored; the module runs on its own jumpers and VREF.
-            for key in ["hold-fraction", "driver-mode", "interpolate"] {
-                if s.written.iter().any(|w| w == key) {
+        if socket.is_some() && socket_tmc.is_none() {
+            // A module Kiseki cannot configure (none named, `plain`, or a
+            // socket without a line): everything it would have to be told
+            // is refused, not silently ignored.
+            let why = match (&s.module, socket.and_then(|d| d.comm_pin.as_ref())) {
+                (None, _) => "names no module".to_string(),
+                (Some(m), _) if m.kind == ModuleKind::Plain => {
+                    "holds a `plain` module (no register interface)".to_string()
+                }
+                (Some(_), None) => "has no UART line (`comm-pin`) on this board".to_string(),
+                (Some(_), Some(_)) => "cannot be configured".to_string(),
+            };
+            for key in [
+                "run-current",
+                "max-current",
+                "hold-fraction",
+                "driver-mode",
+                "interpolate",
+            ] {
+                if s.written.iter().any(|w| w == key)
+                    && (s.module.is_some() || !key.ends_with("current"))
+                {
                     e.at(
                         &s.origin,
                         format!(
-                            "stepper `{}`: `{key}` would be silently ignored: board stepper `{}` is a module socket and Kiseki does not configure the module yet (bean ksk-4jsr)",
+                            "stepper `{}`: `{key}` would be silently ignored: socket `{}` {why}",
                             s.name, res.name
                         ),
-                        Some(format!("remove `{key}`; set it on the module (jumpers, VREF) for now")),
+                        Some(format!(
+                            "remove `{key}`; set it on the module (jumpers, VREF)"
+                        )),
                     );
                 }
             }
@@ -1557,13 +1584,13 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             ));
         }
         if let Some(p) = socket.and_then(|d| d.comm_pin.as_ref())
-            && s.module.is_some()
+            && socket_tmc.is_some()
         {
             claim(&mut e, &mref.origin, di, p.as_str(), user.clone());
         }
         // Driver.
         let mut driver = None;
-        match &bs.driver {
+        let tmc = match &bs.driver {
             Some(d) if d.kind == DriverKind::Tmc2209 && d.uart.is_some() => {
                 let (Some(u), Some(sense)) = (&d.uart, d.sense_ohm) else {
                     e.at(
@@ -1576,46 +1603,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                     );
                     continue;
                 };
-                match s.run_current {
-                    None => e.at(
-                        &s.origin,
-                        format!("stepper `{}` needs `run-current` (A RMS): its TMC2209 must be configured before the motor can be enabled", s.name),
-                        Some("e.g. `run-current 0.8`; check the motor's rating".into()),
-                    ),
-                    Some(i) => {
-                        let hw = tmc2209_max_current(sense);
-                        if i > hw {
-                            e.at(
-                                &s.origin,
-                                format!(
-                                    "stepper `{}`: run-current {i} A is above the TMC2209's {hw:.3} A with the board's {sense} Ohm sense resistor",
-                                    s.name
-                                ),
-                                None,
-                            );
-                        }
-                        if let Some(m) = s.max_current
-                            && i > m
-                        {
-                            e.at(
-                                &s.origin,
-                                format!("stepper `{}`: run-current {i} A is above its max-current {m} A", s.name),
-                                None,
-                            );
-                        }
-                        driver = Some(DriverConfig {
-                            address: u.address,
-                            sense_ohm: sense,
-                            run_current: i,
-                            hold_fraction: s.hold_fraction,
-                            chopper: s.chopper,
-                            interpolate: s.interpolate,
-                            max_current: s.max_current,
-                        });
-                    }
-                }
+                Some((u.address, sense, None))
             }
-            Some(d) if d.kind == DriverKind::Socket => {}
+            Some(d) if d.kind == DriverKind::Socket => {
+                socket_tmc.map(|(a, sense)| (a, sense, Some(res.name.clone())))
+            }
             _ => {
                 if s.run_current.is_some() || s.max_current.is_some() {
                     e.at(
@@ -1627,8 +1619,51 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         Some("remove `run-current` and set the current on the driver module".into()),
                     );
                 }
+                None
+            }
+        };
+        if let Some((address, sense, socket_name)) = tmc {
+            match s.run_current {
+                None => e.at(
+                    &s.origin,
+                    format!("stepper `{}` needs `run-current` (A RMS): its TMC2209 must be configured before the motor can be enabled", s.name),
+                    Some("e.g. `run-current 0.8`; check the motor's rating".into()),
+                ),
+                Some(i) => {
+                    let hw = tmc2209_max_current(sense);
+                    if i > hw {
+                        e.at(
+                            &s.origin,
+                            format!(
+                                "stepper `{}`: run-current {i} A is above the TMC2209's {hw:.3} A with a {sense} Ohm sense resistor",
+                                s.name
+                            ),
+                            None,
+                        );
+                    }
+                    if let Some(m) = s.max_current
+                        && i > m
+                    {
+                        e.at(
+                            &s.origin,
+                            format!("stepper `{}`: run-current {i} A is above its max-current {m} A", s.name),
+                            None,
+                        );
+                    }
+                    driver = Some(DriverConfig {
+                        address,
+                        sense_ohm: sense,
+                        socket: socket_name,
+                        run_current: i,
+                        hold_fraction: s.hold_fraction,
+                        chopper: s.chopper,
+                        interpolate: s.interpolate,
+                        max_current: s.max_current,
+                    });
+                }
             }
         }
+
         steppers.push(StepperConfig {
             name: s.name.clone(),
             role,

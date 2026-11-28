@@ -73,6 +73,10 @@ pub struct Motor {
     pub enable: Sig,
     /// TMC2209 address on the driver bus, if the driver has one.
     pub driver_address: Option<u8>,
+    /// The socket's dedicated single-wire line (board `driver "socket" {
+    /// comm-pin }`), if any: idle as input with pull-up, driven only after
+    /// the host attached a module (`kiseki/driver/attach`).
+    pub comm_pin: Option<String>,
     /// Left unused by this build ([`park_motors`]): an inert slot that
     /// keeps its index; ENABLE held inactive, STEP left at its safe level,
     /// DIR never configured, reported unavailable.
@@ -258,6 +262,12 @@ pub fn resources(
                     dir: sig(&s.dir),
                     enable: sig(&s.enable),
                     driver_address,
+                    comm_pin: s
+                        .driver
+                        .as_ref()
+                        .filter(|d| d.kind == DriverKind::Socket)
+                        .and_then(|d| d.comm_pin.as_ref())
+                        .map(|p| p.as_str().to_string()),
                     unused: false,
                 });
             }
@@ -848,6 +858,43 @@ pub fn render(r: &Resources) -> String {
                 .collect()
         )
     );
+    let lines: Vec<Option<&str>> = r
+        .motors
+        .iter()
+        .map(|m| m.comm_pin.as_deref().filter(|_| !m.unused))
+        .collect();
+    let _ = writeln!(
+        s,
+        "/// Socket comm line per motor (`kiseki/driver/attach` possible).\n\
+         #[allow(dead_code)]\n\
+         pub const SOCKET_LINE: [bool; MOTOR_COUNT] = [{}];\n\
+         /// Socket line pins for the boot log.\n\
+         #[allow(dead_code)]\n\
+         pub const SOCKET_LINE_PINS: [&str; MOTOR_COUNT] = [{}];",
+        list(lines.iter().map(|l| l.is_some().to_string()).collect()),
+        list(
+            lines
+                .iter()
+                .map(|l| format!("{:?}", l.unwrap_or("-")))
+                .collect()
+        )
+    );
+    if lines.iter().any(Option::is_some) {
+        let _ = writeln!(
+            s,
+            "/// Takes the socket lines (idle: input with pull-up).\n\
+             macro_rules! socket_lines {{ ($p:ident) => {{ [{}] }}; }}\npub(crate) use socket_lines;",
+            list(
+                lines
+                    .iter()
+                    .map(|l| match l {
+                        Some(p) => format!("Some(crate::socket_bus::idle_line($p.{p}))"),
+                        None => "None".to_string(),
+                    })
+                    .collect()
+            )
+        );
+    }
     match &r.driver_bus {
         Some(b) => {
             let (desc, pins) = match &b.wiring {
@@ -961,6 +1008,16 @@ mod tests {
         // not gate them (docs/motion.md "Step output", socket rule).
         assert!(r.motors.iter().all(|m| m.driver_address.is_none()));
         assert!(r.driver_bus.is_none());
+        // Every socket has its comm line (DRIVERn_CS).
+        let lines: Vec<_> = r
+            .motors
+            .iter()
+            .map(|m| m.comm_pin.clone().unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            ["PC4", "PD11", "PC6", "PC7", "PF2", "PE4", "PE1", "PD3"]
+        );
         // MOTOR7's DIR is PA14 (SWCLK).
         assert_eq!(r.motors[7].dir.pin, "PA14");
         let s = render(&r);
@@ -988,6 +1045,12 @@ mod tests {
             r.motors[7].enable.pin
         )));
         assert!(!s.contains("$p.PA14"), "PA14 left alone");
+        // The unused socket's line is never taken.
+        assert!(s.contains(
+            "SOCKET_LINE: [bool; MOTOR_COUNT] = [true, true, true, true, true, true, true, false];"
+        ));
+        assert!(s.contains("Some(crate::socket_bus::idle_line($p.PC4))"));
+        assert!(!s.contains("$p.PD3"), "unused socket's PD3 left alone");
         // A middle motor keeps the others' indices: MOTOR2 unused, MOTOR3
         // is still index 3.
         let mut r2 = resources(&d, &[], None).unwrap();

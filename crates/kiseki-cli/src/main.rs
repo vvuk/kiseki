@@ -29,6 +29,9 @@
 //!                            timeout (1 s to 86400 s, or off = never release;
 //!                            RAM only, a device reset restores 5 s)
 //!   driver info <motor>      driver kind and bus address
+//!   driver attach <motor> [address]  a TMC2209 module in a socket with its own
+//!                            line (Octopus): gated until `driver setup` (use
+//!                            --sense-ohm there; RAM only)
 //!   driver read <motor> <reg>        read a register (name or number)
 //!   driver write <motor> <reg> <val> write a register, checked by IFCNT
 //!   driver status <motor>    GSTAT and DRV_STATUS decoded; a driver reset
@@ -503,8 +506,24 @@ where
 {
     use kiseki_host::tmc2209::{self, Chopper, MotorBus, Settings};
     let sub = cmd.get(1).map(String::as_str).unwrap_or("");
-    let motor: u8 = arg(cmd, 2, "driver info|read|write|status|setup <motor> ...")?;
+    let motor: u8 = arg(
+        cmd,
+        2,
+        "driver info|attach|read|write|status|setup <motor> ...",
+    )?;
     match sub {
+        "attach" => {
+            // A TMC2209 module in a socket with its own line (Octopus):
+            // gated from now on until `driver setup`.
+            let address: u8 = match cmd.get(3) {
+                Some(a) => a.parse().map_err(|e| format!("address `{a}`: {e}"))?,
+                None => 0,
+            };
+            c.attach_driver(motor, kiseki_proto::DriverKind::Tmc2209, address)?;
+            println!(
+                "motor {motor}: TMC2209 module attached at address {address} (unconfigured: run `driver setup {motor} ...`)"
+            );
+        }
         "info" => match c.driver_info(motor)? {
             Some(i) => println!("motor {motor}: {:?} at address {}", i.kind, i.address),
             None => println!("motor {motor}: no driver register bus"),
@@ -592,7 +611,11 @@ where
             c.set_driver_configured(motor, false)?;
             println!("motor {motor}: marked unconfigured (and released)");
         }
-        _ => return Err("driver info|read|write|status|setup|unconfigure <motor> ...".into()),
+        _ => {
+            return Err(
+                "driver info|attach|read|write|status|setup|unconfigure <motor> ...".into(),
+            );
+        }
     }
     Ok(())
 }
@@ -690,7 +713,8 @@ fn home_sim(delay: Duration) -> Res {
             &mut dev.client,
             &kiseki_host::tmc2209::Settings::new(0.11, 0.5),
         )?;
-        for m in 0..dev.info.caps.motors {
+        let caps = dev.info.caps;
+        for m in (0..caps.motors).filter(|&m| m >= 8 || caps.unavailable_motors & (1 << m) == 0) {
             dev.client.enable_motor(m, true)?;
         }
         for i in 0..dev.info.caps.inputs {

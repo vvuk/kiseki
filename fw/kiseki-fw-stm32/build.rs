@@ -615,6 +615,17 @@ fn main() {
     // Driver register bus: interrupt binding (chip-family knowledge) and a
     // cfg so main.rs builds the bus task only when the board has one.
     println!("cargo::rustc-check-cfg=cfg(driver_bus)");
+    println!("cargo::rustc-check-cfg=cfg(socket_bus)");
+    let sockets = res.motors.iter().any(|m| m.comm_pin.is_some() && !m.unused);
+    if sockets {
+        if res.driver_bus.is_some() {
+            fail(format!(
+                "board {}: a driver bus and socket lines on one board: one driver task is supported",
+                board.id
+            ));
+        }
+        println!("cargo::rustc-cfg=socket_bus");
+    }
     println!(
         "cargo::rustc-check-cfg=cfg(driver_bus_wiring, values(\"resistor\", \"half_duplex_tx\", \"half_duplex_rx\"))"
     );

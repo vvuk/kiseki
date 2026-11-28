@@ -60,6 +60,17 @@ pub struct SimResources {
     /// Motors that keep their index but are not driven (bit i = motor i):
     /// a firmware image built with `KISEKI_UNUSED_MOTORS`.
     pub unavailable_motors: u8,
+    /// Motors whose socket has a dedicated driver line (bit i = motor i;
+    /// board `driver "socket" { comm-pin }`). Each such socket holds a
+    /// simulated TMC2209 module at address 0 on its own line (bus
+    /// [`socket_bus`]`(i)`), reachable once the host attaches it; tests
+    /// change its address or fault through [`SimHooks::tmc`].
+    pub comm_lines: u8,
+}
+
+/// The simulated bus number of motor `motor`'s socket line.
+pub const fn socket_bus(motor: u8) -> u8 {
+    0x80 | motor
 }
 
 impl Default for SimResources {
@@ -73,6 +84,7 @@ impl Default for SimResources {
             pins: 4,
             board_hash: 0,
             unavailable_motors: 0,
+            comm_lines: 0,
         }
     }
 }
@@ -129,6 +141,16 @@ impl SimResources {
             pins: 0,
             board_hash: device.build_hash(),
             unavailable_motors: 0,
+            comm_lines: board
+                .steppers()
+                .enumerate()
+                .filter(|(i, (_, s))| {
+                    *i < 8
+                        && s.driver
+                            .as_ref()
+                            .is_some_and(|d| d.kind == DriverKind::Socket && d.comm_pin.is_some())
+                })
+                .fold(0u8, |a, (i, _)| a | (1 << i)),
         })
     }
 }
@@ -276,6 +298,8 @@ pub struct SimOutputs {
     pub toggles: Vec<(u8, Tick)>,
     /// Driver enable state per motor (`kiseki/motor/enable`).
     pub enabled: Vec<bool>,
+    /// The driver was enabled at some point since boot, per motor.
+    pub ever_enabled: Vec<bool>,
     /// Every step sample (device tick, motor, microsteps) when
     /// [`SimConfig::record_steps`] is on.
     pub step_log: Vec<(Tick, u8, i32)>,
@@ -288,6 +312,7 @@ impl SimOutputs {
             steps: vec![0; motors],
             toggles: Vec::new(),
             enabled: vec![false; motors],
+            ever_enabled: vec![false; motors],
             step_log: Vec::new(),
         }
     }
@@ -579,6 +604,9 @@ impl StepOutput for SimHal {
             && let Some(e) = o.enabled.get_mut(usize::from(motor))
         {
             *e = on;
+            if on && let Some(v) = o.ever_enabled.get_mut(usize::from(motor)) {
+                *v = true;
+            }
         }
         if let Ok(mut t) = self.tmc.lock()
             && let Some(c) = t.chips.get_mut(usize::from(motor))
@@ -589,6 +617,10 @@ impl StepOutput for SimHal {
     /// Per [`SimResources::unavailable_motors`].
     fn motor_available(&self, motor: u8) -> bool {
         motor >= 8 || self.resources.unavailable_motors & (1 << motor) == 0
+    }
+    /// Per [`SimResources::comm_lines`].
+    fn comm_line(&self, motor: u8) -> bool {
+        motor < 8 && self.resources.comm_lines & (1 << motor) != 0
     }
     /// Per [`SimResources::motors`].
     fn driver(&self, motor: u8) -> Option<DriverInfo> {
@@ -855,7 +887,15 @@ fn new_probe(cfg: &SimConfig) -> Arc<Mutex<SimProbe>> {
 }
 
 fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
-    Arc::new(Mutex::new(SimTmcBus::for_motors(&r.motors)))
+    let mut b = SimTmcBus::for_motors(&r.motors);
+    // A module at address 0 in every socket with a line.
+    for (i, c) in b.chips.iter_mut().enumerate().take(8) {
+        if r.comm_lines & (1 << i) != 0 {
+            c.bus = socket_bus(i as u8);
+            c.address = 0;
+        }
+    }
+    Arc::new(Mutex::new(b))
 }
 
 /// One simulated device without its transport: what the real-time thread
@@ -993,17 +1033,25 @@ impl<const M: usize> Core for CoreN<M> {
         }
         // The driver bus runs outside `handle`, as on hardware.
         if let Some(job) = dev.take_driver_job() {
-            let bus = self
-                .cfg
-                .resources
-                .motors
-                .get(usize::from(job.motor))
-                .copied()
-                .flatten()
-                .map_or(0, |(b, _)| b);
-            let r = match hooks.tmc.lock() {
-                Ok(mut b) => b.transact_on(bus, job.driver.address, job.op()),
-                Err(_) => Err(kiseki_proto::DriverError::Bus),
+            let bus = if job.socket {
+                socket_bus(job.motor)
+            } else {
+                self.cfg
+                    .resources
+                    .motors
+                    .get(usize::from(job.motor))
+                    .copied()
+                    .flatten()
+                    .map_or(0, |(b, _)| b)
+            };
+            let r = if job.socket && !dev.motion_idle() {
+                // As the firmware's socket task (socket_bus.rs).
+                Err(kiseki_proto::DriverError::MotorActive)
+            } else {
+                match hooks.tmc.lock() {
+                    Ok(mut b) => b.transact_on(bus, job.driver.address, job.op()),
+                    Err(_) => Err(kiseki_proto::DriverError::Bus),
+                }
             };
             dev.finish_driver_job(r, out);
         }

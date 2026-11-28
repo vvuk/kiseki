@@ -295,10 +295,13 @@ stepper "MOTOR0" connector="MOTOR0" {
 is a claimed MCU pin (`MOTOR0.comm` in references). The
 printer config says which module is plugged in, on the stepper:
 `driver "tmc2209" sense-ohm=0.11` ([config.md](config.md)). The socket's
-mode jumpers (step/dir, UART, SPI) are not modelled. Configuring a module
-over its socket line is not implemented (bean ksk-4jsr): the firmware has
-no per-socket UART yet, so the config loader refuses `run-current` on a
-socket.
+mode jumpers (step/dir, UART, SPI) are not modelled. A `tmc2209` module
+on a socket with a `comm-pin` is configured over that line: the firmware
+build gets the line per motor (`SOCKET_LINE`, idle as input with pull-up),
+the host attaches the module at bring-up (`kiseki/driver/attach`) and
+configures it ([tmc2209.md](tmc2209.md) "Socket lines"). A board with both
+a driver bus and socket lines is refused by the firmware build (one
+driver task).
 
 ## Revisions and variants
 

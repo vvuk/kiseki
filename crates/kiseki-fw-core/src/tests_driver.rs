@@ -16,6 +16,8 @@ struct Mock {
     enables: Vec<(u8, bool)>,
     /// A motor this image does not drive (inert slot), if any.
     unavailable: Option<u8>,
+    /// No socket comm lines at all.
+    no_line: bool,
 }
 
 impl Clock for Mock {
@@ -44,6 +46,11 @@ impl StepOutput for Mock {
     }
     fn motor_available(&self, motor: u8) -> bool {
         self.unavailable != Some(motor)
+    }
+    fn comm_line(&self, motor: u8) -> bool {
+        // Motor 1's socket has a dedicated line; motor 0 (board driver)
+        // claims one too, to prove the board driver wins.
+        motor <= 1 && !self.no_line
     }
 }
 impl DeviceIdentity for Mock {}
@@ -375,6 +382,7 @@ fn driver_job_lifecycle() {
             },
             reg: 0x06,
             write: None,
+            socket: false,
         }
     );
     assert_eq!(job.op(), tmc_uart::Op::Read { reg: 0x06 });
@@ -642,4 +650,153 @@ fn an_unavailable_motor_keeps_its_index_and_refuses_every_motor_request() {
     // (Motor 1 alone gets past the availability check: it is refused
     // only because its stream is running.)
     assert_eq!(join(&mut d, 0b10), Err(GroupError::MotorBusy));
+}
+
+fn attach(d: &mut Dev, motor: u8, address: u8) -> ConfiguredResult {
+    let mut o = out();
+    send(
+        d,
+        &mut o,
+        DriverAttachEp::REQ_ID,
+        3,
+        &DriverAttach {
+            motor,
+            kind: DriverKind::Tmc2209,
+            address,
+        },
+    );
+    o.one::<ConfiguredResult>(DriverAttachEp::RESP_ID).1
+}
+
+fn info(d: &mut Dev, motor: u8) -> DriverInfoResult {
+    let mut o = out();
+    send(d, &mut o, DriverInfoEp::REQ_ID, 4, &motor);
+    o.one::<DriverInfoResult>(DriverInfoEp::RESP_ID).1
+}
+
+/// Run one register job on `motor` (success), returning (reply, job).
+fn reg_on(d: &mut Dev, motor: u8, write: Option<u32>) -> (DriverRegResult, Option<DriverJob>) {
+    let mut o = out();
+    send(
+        d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        5,
+        &DriverReg {
+            motor,
+            reg: 0,
+            write,
+        },
+    );
+    let job = d.take_driver_job();
+    if let Some(j) = job {
+        d.finish_driver_job(Ok(j.write.unwrap_or(7)), &mut o);
+    }
+    (o.one::<DriverRegResult>(DriverRegEp::RESP_ID).1, job)
+}
+
+#[test]
+fn socket_attach_turns_the_gate_on() {
+    let mut d = dev();
+    // Unattached socket: no bus, ungated (VREF module or plain stepstick).
+    assert_eq!(info(&mut d, 1), Err(DriverError::NoBus));
+    assert_eq!(enable(&mut d, 1, true).map(|a| a.enabled), Ok(true));
+    // Attach is refused while energised: the gate must never close on
+    // an enabled motor.
+    assert_eq!(attach(&mut d, 1, 0), Err(DriverError::MotorActive));
+    assert_eq!(enable(&mut d, 1, false).map(|a| a.enabled), Ok(false));
+    assert_eq!(attach(&mut d, 1, 4), Err(DriverError::BadAddress));
+    assert_eq!(attach(&mut d, 1, 0), Ok(()));
+    assert_eq!(
+        info(&mut d, 1),
+        Ok(DriverInfo {
+            kind: DriverKind::Tmc2209,
+            address: 0,
+            configured: false
+        })
+    );
+    // Attached but not configured: enable, stream and group refused.
+    assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
+    assert_eq!(
+        start(&mut d, 1, 1000),
+        Err(EnqueueError::DriverUnconfigured)
+    );
+    assert_eq!(
+        set_configured(&mut d, 1, true),
+        Err(DriverError::NotWritten)
+    );
+    // A job on the socket line says so.
+    let (r, job) = reg_on(&mut d, 1, Some(0x1C0));
+    assert_eq!(r, Ok(0x1C0));
+    let job = job.unwrap();
+    assert!(job.socket);
+    assert_eq!(job.driver.address, 0);
+    assert_eq!(set_configured(&mut d, 1, true), Ok(()));
+    assert_eq!(enable(&mut d, 1, true).map(|a| a.enabled), Ok(true));
+    // Same attach again: a no-op, even enabled; another address is refused
+    // while enabled.
+    assert_eq!(attach(&mut d, 1, 0), Ok(()));
+    assert_eq!(info(&mut d, 1).map(|i| i.configured), Ok(true));
+    assert_eq!(attach(&mut d, 1, 1), Err(DriverError::MotorActive));
+    assert_eq!(enable(&mut d, 1, false).map(|a| a.enabled), Ok(false));
+    // Re-attach at another address restarts unconfigured.
+    assert_eq!(attach(&mut d, 1, 1), Ok(()));
+    assert_eq!(enable(&mut d, 1, true), Err(EnableError::NotConfigured));
+    // Host loss leaves attach and gate in place.
+    d.host_link_lost();
+    assert_eq!(info(&mut d, 1).map(|i| i.address), Ok(1));
+}
+
+#[test]
+fn socket_attach_refusals() {
+    let mut d = dev();
+    // Board driver: refused, and its info is unchanged.
+    assert_eq!(attach(&mut d, 0, 0), Err(DriverError::BoardDriver));
+    assert_eq!(info(&mut d, 0).map(|i| i.address), Ok(2));
+    assert_eq!(attach(&mut d, 2, 0), Err(DriverError::NoSuchMotor));
+    let mut d = Device::new(
+        Mock {
+            no_line: true,
+            ..Mock::default()
+        },
+        cfg(),
+    );
+    assert_eq!(attach(&mut d, 1, 0), Err(DriverError::NoBus));
+    let mut d = Device::new(
+        Mock {
+            unavailable: Some(1),
+            ..Mock::default()
+        },
+        cfg(),
+    );
+    assert_eq!(attach(&mut d, 1, 0), Err(DriverError::Unavailable));
+    assert!(d.hal().enables.is_empty());
+}
+
+#[test]
+fn socket_jobs_wait_for_every_motor_to_stand_still() {
+    let mut d = dev();
+    assert_eq!(attach(&mut d, 1, 0), Ok(()));
+    // Motor 0 (board bus) configured and streaming.
+    configure(&mut d);
+    assert_eq!(enable(&mut d, 0, true).map(|a| a.enabled), Ok(true));
+    assert!(start(&mut d, 0, 100_000).is_ok());
+    assert!(!d.motion_idle());
+    let (r, job) = reg_on(&mut d, 1, None);
+    assert_eq!(r, Err(DriverError::MotorActive));
+    assert!(job.is_none());
+    // The board bus is not restricted (reads during motion).
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        DriverRegEp::REQ_ID,
+        5,
+        &DriverReg {
+            motor: 0,
+            reg: 6,
+            write: None,
+        },
+    );
+    assert!(d.take_driver_job().is_some_and(|j| !j.socket));
 }

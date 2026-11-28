@@ -667,6 +667,28 @@ pub struct DriverConfigured {
     pub configured: bool,
 }
 
+/// Attach a driver module to a motor whose board socket has a dedicated
+/// single-wire line (board file `driver "socket" { comm-pin ... }`)
+/// ([`DriverAttachEp`]). The module kind is a printer-config fact, so the
+/// host says what sits in the socket at bring-up. From then on the motor
+/// has a driver register bus ([`DriverInfoEp`] reports it) and is gated
+/// like a board-soldered driver: unconfigured until a register write and
+/// [`DriverConfiguredEp`]. Refused for a board-soldered driver
+/// (`BoardDriver`), a motor without a comm line (`NoBus`), an unavailable
+/// motor, an address out of range (`BadAddress`) and an enabled or moving
+/// motor (`MotorActive`). Repeating the same attach is a no-op; a
+/// different address restarts unconfigured. RAM only: a device reset
+/// forgets it (the line is then idle again: input with pull-up).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DriverAttach {
+    /// Motor index.
+    pub motor: u8,
+    /// Module chip.
+    pub kind: DriverKind,
+    /// Address on the line (TMC2209: 0..=3, MS1/MS2 of the module).
+    pub address: u8,
+}
+
 /// Read (`write: None`) or write one driver register ([`DriverRegEp`]).
 /// The device frames the bus transaction (TMC2209: datagram, CRC, reply
 /// check); the host decides which registers and values.
@@ -715,6 +737,11 @@ pub enum DriverError {
     /// "Configuration done" without a successful register write to the
     /// driver since boot (or since the flag last changed).
     NotWritten,
+    /// Attach on a motor whose driver is on the board (it already has its
+    /// bus from the board file).
+    BoardDriver,
+    /// Attach with an address the chip cannot have (TMC2209: > 3).
+    BadAddress,
 }
 
 // ---------------------------------------------------------------- stop groups
@@ -1582,6 +1609,7 @@ kiseki_endpoints! {
     0x11 DriverInfoEp: u8 => DriverInfoResult, "kiseki/driver/info";
     0x12 DriverRegEp: DriverReg => DriverRegResult, "kiseki/driver/reg";
     0x13 DriverConfiguredEp: DriverConfigured => ConfiguredResult, "kiseki/driver/configured";
+    0x16 DriverAttachEp: DriverAttach => ConfiguredResult, "kiseki/driver/attach";
     0x14 HostTimeoutEp: HostTimeoutReq => HostTimeoutResult, "kiseki/host/timeout";
     // 0x1e/0x1f: chosen away from the next free key (0x15) on purpose, so
     // endpoints added in parallel work do not collide.
@@ -1851,7 +1879,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 30);
+        assert_eq!(ENDPOINTS.len(), 31);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -2181,6 +2209,12 @@ mod tests {
             encode(&mut buf, DriverConfiguredEp::REQ_ID, 0, &c).unwrap(),
             5
         );
+        let a = DriverAttach {
+            motor: 7,
+            kind: DriverKind::Tmc2209,
+            address: 3,
+        };
+        assert_eq!(encode(&mut buf, DriverAttachEp::REQ_ID, 0, &a).unwrap(), 6);
         let r: ConfiguredResult = Err(DriverError::NotWritten);
         assert_eq!(
             encode(&mut buf, DriverConfiguredEp::RESP_ID, 0, &r).unwrap(),

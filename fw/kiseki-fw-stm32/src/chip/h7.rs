@@ -459,16 +459,18 @@ pub fn enable_gpio_clocks() {
 /// Make the step output's BSRR stores reach the pins before the next
 /// counter read (`StepIo::settle`, used after the STEP stores of a slot
 /// and after the DIR stores): on the H723 a store to GPIO (AHB4) is posted
-/// through the AXI/AHB matrix, so read the last port's ODR back; the read
-/// returns only after the earlier stores to AHB4 (in order on that bus,
-/// DIR pins included) have been done. The value is not used, and the M7
-/// does not wait for an unused load before issuing the next one (the TIM2
-/// read that starts the wait, on another bus), so a DSB follows: no
-/// instruction after it executes before every earlier explicit memory
-/// access, this ODR read included, has completed (Armv7-M ARM, DSB). The
-/// wait therefore starts after the edge is on the pin. `dsb()` is a safe
-/// function (no `unsafe` here). Design argument, checked on the analyser
-/// (hardware test queue, Octopus step timing).
+/// through the AXI/AHB matrix, so read the last port's ODR back, then DSB.
+///
+/// Guaranteed (Armv7-M ARM, DSB; Device accesses in program order): no
+/// instruction after the DSB (the TIM2 read that starts the wait) executes
+/// before the ODR read has completed, i.e. the GPIO peripheral has
+/// performed it. Design argument, not a guarantee: that the earlier posted
+/// BSRR stores (this and the other ports, DIR included) were performed
+/// before that read (in-order handling through the single AXI->AHB4
+/// bridge; a DSB alone would not cover a bufferable store's early
+/// response), and that register -> pad adds only a few AHB4 clocks. Both
+/// are checked on the analyser (hardware test queue, Octopus step timing,
+/// test 118). `dsb()` is a safe function (no `unsafe` here).
 #[inline(always)]
 pub fn settle_gpio(g: pac::gpio::Gpio) {
     let _ = g.odr().read();

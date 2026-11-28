@@ -19,6 +19,8 @@
 //!   check, ADC resolution scaling to the wire's 12 bits.
 //! * [`chip`] (feature `build`): chip families (target, RAM, ports, USB
 //!   peripheral, ADC channel code generation) for `build.rs`.
+//! * [`sw_uart`] (no_std): software single-wire UART for a driver socket's
+//!   dedicated line (masked byte timing, echo check, reply sampling).
 //! * [`entropy`] (no_std): the mixer for the CAN twin-check nonce.
 //! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions,
 //!   I2C timing and timeouts, bus recovery (9 clocks + STOP).
@@ -44,6 +46,7 @@ pub mod ldc1612;
 pub mod rcc_reset;
 pub mod stall;
 pub mod step;
+pub mod sw_uart;
 
 #[cfg(feature = "build")]
 pub mod tables;

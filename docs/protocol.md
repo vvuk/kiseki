@@ -202,6 +202,7 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 | `kiseki/driver/info` | `u8` (motor) | `Result<DriverInfo { kind: DriverKind, address }, DriverError>` |
 | `kiseki/driver/reg` | `DriverReg { motor, reg, write: Option<u32> }` | `Result<u32, DriverError>` (value read, or value written) |
 | `kiseki/driver/configured` | `DriverConfigured { motor, configured }` | `Result<(), DriverError>` |
+| `kiseki/driver/attach` (key 0x16) | `DriverAttach { motor, kind: DriverKind, address }` | `Result<(), DriverError>` |
 | `kiseki/bootloader/enter` (key 0x1e) | `BootloaderEnter { magic }` (`BOOTLOADER_MAGIC` = 0x4B53424C) | `Result<BootloaderAck { kind: BootloaderKind, reboot_after_ms }, BootloaderError>` |
 | `kiseki/system/info` (key 0x1f) | `()` | `SystemInfo { bootloader: BootloaderKind, reset_cause: ResetCause, watchdog }` |
 
@@ -427,6 +428,36 @@ which registers and values ([tmc2209.md](tmc2209.md)).
   pending or running job without a reply; the STM32 firmware calls it at
   every USB session change so a late reply cannot reach the next session.
   If the bus UART cannot be configured every request gets `Bus`.
+
+### Socket lines and `kiseki/driver/attach` (2026-11-28, PROPOSED)
+
+A board socket with a dedicated single-wire line (board file `driver
+"socket" { comm-pin }`, BTT Octopus) has no driver bus until the host says
+what module sits in it: the module kind is a printer-config fact, not a
+board fact. `kiseki/driver/attach { motor, kind, address }`:
+
+- refused with `Unavailable` (inert slot), `NoSuchMotor`, `BoardDriver`
+  (the board file has a driver with its own bus there), `NoBus` (no comm
+  line in this image), `BadAddress` (TMC2209 > 3), `Busy` (a job for that
+  motor in flight), `MotorActive` (enabled or moving: the gate must hold
+  from attach on, so there is never an attached, unconfigured, enabled
+  motor);
+- `Ok`: `driver/info` reports the module; the motor is **gated** exactly as
+  a board driver (unconfigured until a write and `driver/configured`);
+  `driver/reg` jobs carry `DriverJob::socket` and board code runs them on
+  that socket's line;
+- the same attach again is a no-op (allowed enabled); another address
+  restarts unconfigured; RAM only (a device reset forgets it; host loss
+  does not, like the configured flags);
+- a socket job is accepted only while **no motor moves**
+  (`MotorActive` otherwise; firmware re-checks when it takes the job): the
+  software UART masks interrupts for up to 1.41 ms ([tmc2209.md](tmc2209.md)
+  "Socket lines").
+
+The host attaches at bring-up for every stepper whose config names a
+`tmc2209` module on a socket with a line, then configures and verifies as
+for a soldered driver. Sockets without a module, with a `plain` module or
+without a line are never attached: ungated, current from VREF.
 
 ## Configuration gate (protocol 8, DECIDED 2026-11-27)
 
@@ -1039,6 +1070,7 @@ case incl. the 3-byte header (unit test `group_messages_are_small`):
 test `driver_messages_are_small`): `driver/reg` write 11 B, read 6 B, reply
 9 B (`Ok(u32::MAX)`) or 5 B (error); `motor/enable` 5 B, reply 10 B;
 `driver/info` reply 7 B; `driver/configured` 5 B, reply 4 B (`Ok`) or 5 B;
+`driver/attach` 6 B, reply 4 B or 5 B;
 `host/timeout` set 9 B, query 4 B, reply 9 B or 5 B;
 all at most two classic CAN frames. Device state measured on the
 host: 1,672 B device state, 48 B queue slot; thumbv6m numbers pending

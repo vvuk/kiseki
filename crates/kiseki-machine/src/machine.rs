@@ -809,21 +809,51 @@ impl Machine {
                     ),
                 });
             }
-            let info = devs[s.motor.device]
+            let mut info = devs[s.motor.device]
                 .client
                 .driver_info(s.motor.index)
                 .map_err(|e| MachineError::Device {
                     device: dname.clone(),
                     source: e,
                 })?;
+            // A module in a socket with a line: tell the device what sits
+            // there (`kiseki/driver/attach`); the motor is gated from now
+            // until configured.
+            if let Some(want) = &s.driver
+                && let Some(sock) = &want.socket
+                && info.is_none()
+            {
+                let c = &mut devs[s.motor.device].client;
+                c.attach_driver(s.motor.index, DriverKind::Tmc2209, want.address)
+                    .map_err(|e| MachineError::DriverMismatch {
+                        stepper: s.name.clone(),
+                        msg: format!(
+                            "the device refused the TMC2209 module in socket {sock} (motor {}): {e} (firmware without socket lines for this board?)",
+                            s.motor.index
+                        ),
+                    })?;
+                info = c
+                    .driver_info(s.motor.index)
+                    .map_err(|e| MachineError::Device {
+                        device: dname.clone(),
+                        source: e,
+                    })?;
+            }
             match (&s.driver, info) {
                 (Some(want), Some(got)) => {
                     if got.kind != DriverKind::Tmc2209 || got.address != want.address {
                         return Err(MachineError::DriverMismatch {
                             stepper: s.name.clone(),
                             msg: format!(
-                                "device reports {:?} at address {}, the board file says TMC2209 at {}",
-                                got.kind, got.address, want.address
+                                "device reports {:?} at address {}, the {} says TMC2209 at {}",
+                                got.kind,
+                                got.address,
+                                if want.socket.is_some() {
+                                    "config's socket module"
+                                } else {
+                                    "board file"
+                                },
+                                want.address
                             ),
                         });
                     }
@@ -1053,7 +1083,10 @@ impl Machine {
             kiseki_host::tmc2209::setup(c, s.motor.index, &settings).map_err(|e| {
                 MachineError::DriverSetup {
                     stepper: s.name.clone(),
-                    source: e,
+                    source: match &d.socket {
+                        Some(sock) => socket_hint(sock, d.address, e),
+                        None => e,
+                    },
                 }
             })?;
         }
@@ -3655,4 +3688,26 @@ impl Machine {
         set(self, 0.0);
         Ok((amb, clk.elapsed(start).as_secs_f64()))
     }
+}
+
+/// A socket module's setup error, with what to check when it does not
+/// answer as a TMC2209 should.
+fn socket_hint(socket: &str, address: u8, e: HostError) -> HostError {
+    use kiseki_proto::DriverError as D;
+    let why = match &e {
+        HostError::Driver(D::NoReply) => format!(
+            "the module in socket {socket} does not answer at address {address}: check that it is a TMC2209 in UART mode (the socket's mode jumpers put its PDN_UART on the CS line), that the motor supply is on (the TMC2209's logic runs from VM) and its MS1/MS2 give address {address}"
+        ),
+        HostError::Driver(D::BadEcho) => format!(
+            "socket {socket}'s line does not follow what the MCU sends: another module kind (SPI, a plain stepstick) or jumpers in SPI mode drive it"
+        ),
+        HostError::Driver(D::BadCrc | D::BadReply | D::Bus) => format!(
+            "garbled replies from the module in socket {socket}: wiring or noise on the line"
+        ),
+        HostError::DriverCheck(m) if m.contains("VERSION") => {
+            format!("the module in socket {socket} is not a TMC2209 ({m})")
+        }
+        _ => return e,
+    };
+    HostError::DriverCheck(format!("{why} ({e})"))
 }

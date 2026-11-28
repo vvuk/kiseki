@@ -29,6 +29,16 @@
 //! are refused while the motor is enabled or moving. Motors without a
 //! register bus are not gated.
 //!
+//! Socket lines: a motor whose board socket has a dedicated single-wire
+//! line ([`StepOutput::comm_line`]) has no bus until the host attaches a
+//! module (`kiseki/driver/attach`, the module kind is a printer-config
+//! fact); from then on it is gated exactly like a board driver, and its
+//! jobs carry [`DriverJob::socket`]. A socket job is accepted only while
+//! no motor moves (the board code's software UART masks interrupts for
+//! the reply window). Attaching is refused on an enabled or moving motor,
+//! so there is no window in which an attached, unconfigured motor is
+//! enabled.
+//!
 //! Host-loss watchdog ([`HostTimeout`], `kiseki/host/timeout`): every
 //! request or topic from the host with a known key restarts it. When it
 //! expires, the device halts (motion, pin schedule, stop groups) and
@@ -146,6 +156,13 @@ pub trait StepOutput {
     fn driver(&self, _motor: u8) -> Option<DriverInfo> {
         None
     }
+    /// Whether `motor`'s socket has a dedicated driver line the board code
+    /// can run a register bus on once a module is attached
+    /// (`kiseki/driver/attach`). Only consulted when [`StepOutput::driver`]
+    /// is `None`. Default: no line.
+    fn comm_line(&self, _motor: u8) -> bool {
+        false
+    }
     /// Whether this image drives `motor` (< `M`). `false`: an inert slot
     /// (`KISEKI_UNUSED_MOTORS`): the index keeps its place, fw-core never
     /// enables, steps or addresses it and refuses every motor request to
@@ -167,6 +184,9 @@ pub struct DriverJob {
     pub reg: u8,
     /// Value to write, or `None` to read.
     pub write: Option<u32>,
+    /// On the motor's socket line (an attached module,
+    /// [`StepOutput::comm_line`]), not on a board driver bus.
+    pub socket: bool,
 }
 
 impl DriverJob {
@@ -325,6 +345,8 @@ struct Motor<const Q: usize> {
     /// A register write to the driver succeeded since `configured` last
     /// changed.
     wrote: bool,
+    /// Module attached to the socket line (`kiseki/driver/attach`).
+    attached: Option<DriverInfo>,
 }
 
 impl<const Q: usize> Motor<Q> {
@@ -349,6 +371,7 @@ impl<const Q: usize> Motor<Q> {
             enabled_since: 0,
             configured: false,
             wrote: false,
+            attached: None,
         }
     }
 
@@ -920,6 +943,14 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
             }
+        } else if key_matches(k, DriverAttachEp::REQ_ID) {
+            match decode::<DriverAttach>(body) {
+                Ok(r) => {
+                    let res = self.driver_attach(r);
+                    self.reply(out, &hdr, DriverAttachEp::RESP_ID, &res);
+                }
+                Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+            }
         } else if key_matches(k, DriverConfiguredEp::REQ_ID) {
             match decode::<DriverConfigured>(body) {
                 Ok(r) => {
@@ -1100,9 +1131,26 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         Ok(())
     }
 
+    /// The register bus behind `motor`: the board's driver, else an
+    /// attached socket module; `bool` = on the socket line.
+    fn bus(&self, motor: u8) -> Option<(DriverInfo, bool)> {
+        if let Some(d) = self.hal.driver(motor) {
+            return Some((d, false));
+        }
+        self.motors
+            .get(usize::from(motor))
+            .and_then(|m| m.attached)
+            .map(|d| (d, true))
+    }
+
+    /// No motor has a stream running or queued.
+    pub fn motion_idle(&self) -> bool {
+        self.motors.iter().all(|m| !m.active && m.queue.is_empty())
+    }
+
     /// The motor has a driver bus and is not configured.
     fn gated(&self, motor: u8) -> bool {
-        self.hal.driver(motor).is_some()
+        self.bus(motor).is_some()
             && self
                 .motors
                 .get(usize::from(motor))
@@ -1170,9 +1218,54 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             .motors
             .get(usize::from(motor))
             .ok_or(DriverError::NoSuchMotor)?;
-        let mut info = self.hal.driver(motor).ok_or(DriverError::NoBus)?;
+        let (mut info, _) = self.bus(motor).ok_or(DriverError::NoBus)?;
         info.configured = m.configured;
         Ok(info)
+    }
+
+    fn driver_attach(&mut self, r: DriverAttach) -> ConfiguredResult {
+        if self.unavailable(r.motor) {
+            return Err(DriverError::Unavailable);
+        }
+        if usize::from(r.motor) >= M {
+            return Err(DriverError::NoSuchMotor);
+        }
+        if self.hal.driver(r.motor).is_some() {
+            return Err(DriverError::BoardDriver);
+        }
+        if !self.hal.comm_line(r.motor) {
+            return Err(DriverError::NoBus);
+        }
+        let max = match r.kind {
+            DriverKind::Tmc2209 => 3,
+        };
+        if r.address > max {
+            return Err(DriverError::BadAddress);
+        }
+        if self.driver_job.is_some_and(|p| p.job.motor == r.motor) {
+            return Err(DriverError::Busy);
+        }
+        let want = DriverInfo {
+            kind: r.kind,
+            address: r.address,
+            configured: false,
+        };
+        let m = self
+            .motors
+            .get_mut(usize::from(r.motor))
+            .ok_or(DriverError::NoSuchMotor)?;
+        if m.attached == Some(want) {
+            return Ok(());
+        }
+        // Never gate a motor that is already energised or moving: the
+        // gate must hold from attach until "configured".
+        if m.enabled || m.active || !m.queue.is_empty() {
+            return Err(DriverError::MotorActive);
+        }
+        m.attached = Some(want);
+        m.configured = false;
+        m.wrote = false;
+        Ok(())
     }
 
     /// Enabled or with a stream running or queued.
@@ -1184,10 +1277,16 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     fn driver_request(&mut self, hdr: Header, r: DriverReg) -> Result<(), DriverError> {
         let driver = self.driver_info(r.motor)?;
+        let socket = self.bus(r.motor).is_some_and(|(_, s)| s);
         if r.reg > 0x7F {
             return Err(DriverError::BadRegister);
         }
         if r.write.is_some() && self.motor_active(r.motor) {
+            return Err(DriverError::MotorActive);
+        }
+        if socket && !self.motion_idle() {
+            // The socket line's software UART masks interrupts for the
+            // reply window: never while anything steps.
             return Err(DriverError::MotorActive);
         }
         if self.driver_job.is_some() {
@@ -1200,6 +1299,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 driver,
                 reg: r.reg,
                 write: r.write,
+                socket,
             },
             taken: false,
         });

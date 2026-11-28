@@ -398,6 +398,13 @@ impl BoardHal {
             *f = m.forward;
         }
         let mut pending = core::mem::replace(&mut self.pending, [0; board::MOTOR_COUNT]);
+        // An inert slot's `step_pin` is a placeholder (port 0, pin 0):
+        // never let a count reach `emit` for it, whatever happens above.
+        for (m, p) in self.motors.iter().zip(pending.iter_mut()) {
+            if !m.available {
+                *p = 0;
+            }
+        }
         let mut io = Io {
             clock: &self.clock,
             ports: STEP_GPIO,
@@ -620,6 +627,14 @@ impl StepOutput for BoardHal {
                 // Filled in by fw-core.
                 configured: false,
             })
+    }
+
+    /// The socket's dedicated line (`board::SOCKET_LINE`, `socket_bus.rs`).
+    fn comm_line(&self, motor: u8) -> bool {
+        board::SOCKET_LINE
+            .get(usize::from(motor))
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Buffer the sample's steps for `flush_steps`. A sample above the

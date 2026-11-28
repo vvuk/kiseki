@@ -726,11 +726,35 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
     ok.then_some(s)
 }
 
-/// `driver "tmc2209" sense-ohm=0.11`: the module in a board socket.
+/// `driver "tmc2209" sense-ohm=0.11 [address=0]` or `driver "plain"`: the
+/// module in a board socket.
 fn driver_module(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<crate::DriverModule> {
-    shape(ctx, node, 1, &["sense-ohm"], false);
-    let kind = arg(ctx, node, 0, "the module kind (\"tmc2209\")")
-        .and_then(|e| v_enum(ctx, e, &[("tmc2209", crate::ModuleKind::Tmc2209)]));
+    shape(ctx, node, 1, &["sense-ohm", "address"], false);
+    let kind = arg(ctx, node, 0, "the module kind (\"tmc2209\" or \"plain\")").and_then(|e| {
+        v_enum(
+            ctx,
+            e,
+            &[
+                ("tmc2209", crate::ModuleKind::Tmc2209),
+                ("plain", crate::ModuleKind::Plain),
+            ],
+        )
+    })?;
+    if kind == crate::ModuleKind::Plain {
+        for key in ["sense-ohm", "address"] {
+            if let Some(e) = prop(node, key) {
+                ctx.err(
+                    e.span().offset(),
+                    format!("a `plain` module (no register interface) has no `{key}`"),
+                );
+            }
+        }
+        return Some(crate::DriverModule {
+            kind,
+            sense_ohm: None,
+            address: 0,
+        });
+    }
     let sense = match req(ctx, node, "sense-ohm") {
         Some(e) => match v_f64(ctx, e) {
             Some(v) if v.is_finite() && (0.01..=1.0).contains(&v) => Some(v),
@@ -745,9 +769,24 @@ fn driver_module(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<crate::DriverModul
         },
         None => None,
     };
+    let address = match prop(node, "address") {
+        None => Some(0),
+        Some(e) => match v_int::<u8>(ctx, e) {
+            Some(v) if v <= 3 => Some(v),
+            None => None,
+            Some(_) => {
+                ctx.err(
+                    e.span().offset(),
+                    "address must be 0..=3 (the module's MS1/MS2 pins; 0 with the socket's MS jumpers open)".to_string(),
+                );
+                None
+            }
+        },
+    };
     Some(crate::DriverModule {
-        kind: kind?,
-        sense_ohm: sense?,
+        kind,
+        sense_ohm: Some(sense?),
+        address: address?,
     })
 }
 
