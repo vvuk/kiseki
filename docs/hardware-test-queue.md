@@ -2676,41 +2676,67 @@ ksk-4jsr.
 
 - [ ] **Closes:** ksk-2823 (idle cost), ksk-sta8 (re-run of #17).
 - **Equipment:** USB to the host; debug probe for the defmt log (optional
-  for (a)).
-- **Build:** measure the tick cost on the opt-level 3 release build
-  (the default since 2026-11-28); figures from an `"s"` build are not
-  comparable.
+  for (a)); logic analyser for (d) (#13 setup). Nothing configured: no
+  printer config, motor power (VM) off except for (d).
+- **Build:** the default release build, opt-level 2 (user decision
+  2026-11-28); figures from an `"s"` or level-3 build are not comparable.
 - **Do:** (a) power the board off, flash the default image
-  (`cd fw && cargo build --release`, Katapult as in #17), power on cold;
-  (b) leave it idle 30 s with the log attached.
+  (`cd fw && cargo build --release`, Katapult as in #17, or
+  `probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32`),
+  power on cold; `$CLI --serial $DEV identify`. (b) leave it idle 30 s
+  with the log attached. (c) with the probe attached, halt and resume the
+  core 10 times (`probe-rs attach ...`, Ctrl-C / reattach, or a debugger
+  breakpoint in `SysTick`), then `$CLI --serial $DEV identify` again.
+  (d) re-run #13 (pulse widths, DIR setup) on this build.
 - **Expected:** (a) the board enumerates within a few seconds and
-  `identify` answers; no `TickOverrun` fault (`kiseki/system/info`,
-  status LED not in the triple-flash pattern). (b) boot log
+  `identify` answers with no `fault reported: ... TickOverrun` line; status
+  LED not in the triple-flash pattern. (b) boot log
   `flash: FLASH_ACR ... (latency 2, prefetch true, I-cache true, I-cache
   reset false)`; every 10 s `motion tick cost max N typical T device ticks
-  (period 400)` with N well below 400 and T the idle cost: record both in
-  ksk-2823. A probe halt while the log runs no longer inflates N (TIM2 is
-  frozen in debug halt).
+  (period 400), max entry lateness ..., longest Device::handle ...` with N
+  well below 350 (the guard's per-tick budget) and T the idle cost:
+  record both in ksk-2823. (c) no trip (TIM2 is frozen in a debug halt;
+  pending SysTick is not a criterion) and N not inflated by the halts.
+  (d) #13's pulse-width and setup figures hold (they are timed on TIM2, not
+  by instruction count).
 - **Profile (optional):** `cargo build --release --features tick-profile`
   logs every 10 s each phase's max and typical cost (`tick-profile entry:`,
   `pins`, `motion`, `groups`, `host-watch`, `thermal`, `sensors`,
   `probe-flush`, `reports`, `stats`); record them in ksk-2823.
+- **Stack (optional):** record the `SysTick` frame from the disassembly
+  (`fw/README.md` "Stack"); once ksk-jtlj adds a high-water readout,
+  record it here.
 
 ## 149. Overrun guard: a deliberately slow tick trips it, USB stays up (ksk-2823)
 
 - [ ] **Closes:** ksk-2823 (guard on hardware), user requirement "USB must
   always come up" (docs/decisions.md, 2026-11-28).
-- **Equipment:** USB to the host; debug probe for the log (optional).
-- **Do:** flash `cd fw && cargo build --release --features slow-tick-test`;
-  wait 10 s; `identify`; `call kiseki/system/info`; try `enable 0`; then
-  `bootloader` (reboot into Katapult); flash the default image back.
-- **Expected:** USB enumerates (the slowing starts 5 s after boot); at 5 s
-  the log shows `motion tick over budget for 8 ticks in a row ...
-  TickOverrun`; the status LED switches to three 100 ms flashes per
-  second; every heater/fan/driver pin stays inactive (meter on a heater
-  MOSFET gate and a driver EN: inactive throughout); `identify` answers;
-  the `TickOverrun` fault (`System`, `Shutdown`, detail about 800) is
-  reported; `enable` is refused `Faulted`; `clear-fault` clears nothing;
+- **Equipment:** USB to the host; debug probe for the log (optional);
+  meter on a heater MOSFET gate and a driver EN. **No printer config, no
+  motor, heater or fan configured; motor power (VM) off**, so nothing can
+  be energised while a meter is on a gate.
+- **Do:** flash the slow-tick image
+  (`cd fw && cargo build --release --features slow-tick-test`, then
+  Katapult as in #17 or `probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32`);
+  wait 10 s; then, in this order:
+  `$CLI --serial $DEV identify`; `$CLI --serial $DEV motor enable 0`;
+  `$CLI --serial $DEV driver attach 0`; `$CLI --serial $DEV clear-fault`;
+  `$CLI --serial $DEV identify`; `$CLI --serial $DEV bootloader`; flash
+  the default image back.
+- **Expected:** USB enumerates (the slowing starts 5 s after boot). At
+  5 s the log shows `motion tick over budget (8 in a row or the 64-tick
+  window above 7/8; last N device ticks, period 400): TickOverrun ...`
+  with N about 800-850 (the body spins to two periods from entry; the cost
+  is read again after the lock), and then every 10 s `motion tick overrun
+  guard tripped (TickOverrun) ...`. The status LED switches to three
+  100 ms flashes per second. Both gates stay inactive throughout. The
+  first `identify` answers and prints
+  `fault reported: Fault { source: System, code: TickOverrun, severity: Shutdown, ... }`
+  (the fault goes out with the first reply after the trip; a later
+  `identify` does not print it again). `motor enable 0` and `driver
+  attach 0` fail with an error naming `Faulted` (refused at the source); `clear-fault` prints
+  `no fault was latched` (latched until reset; it clears nothing); the
+  second `identify` answers (the LED is the lasting sign of the trip);
   `bootloader` is accepted and Katapult enumerates. With
   `KISEKI_WATCHDOG=on` the board keeps running (no IWDG reset: the
   supervisor still sees motion ticks and feeds it).
@@ -2718,12 +2744,19 @@ ksk-4jsr.
 ## 150. Tick cost with four motors streaming (ksk-2823)
 
 - [ ] **Closes:** ksk-2823 (cost under motion), feeds #73.
-- **Equipment:** as #13, all four motors (or drivers without motors).
-- **Build:** measure the tick cost on the opt-level 3 release build
-  (the default since 2026-11-28); figures from an `"s"` build are not
-  comparable.
-- **Do:** with `--features tick-profile`, stream all four motors at their
-  step limit (#73's command) for 30 s.
-- **Expected:** `motion tick cost max` below 400 and no `TickOverrun`;
-  record max and typical, and the per-phase profile, in ksk-2823. If the
-  guard trips here, the step limit or the tick rate must come down.
+- **Equipment:** as #13 and #73: all four drivers configured (VM on,
+  `driver setup` per motor as in the common setup), motors or no motors.
+- **Build:** `cd fw && cargo build --release --features tick-profile`
+  (opt-level 2, the default since 2026-11-28); figures from an `"s"` or
+  level-3 build are not comparable.
+- **Do:** stream all four motors at their step limit (#73's command) for
+  30 s while the host polls (`$CLI --serial $DEV identify` in a loop, as
+  in #73), so `Device::handle` holds the lock often and SysTick enters
+  late.
+- **Expected:** no `TickOverrun` (no triple-flash LED, no
+  `motion tick over budget` log line, the stream completes); the 10 s log
+  line shows `motion tick cost max` at or below 320 (#73's pass figure;
+  the guard's per-tick budget is 350) and `longest Device::handle`:
+  record max, typical, max entry lateness, longest `Device::handle` and
+  the per-phase profile in ksk-2823. If the guard trips here, the step
+  limit or the tick rate must come down.

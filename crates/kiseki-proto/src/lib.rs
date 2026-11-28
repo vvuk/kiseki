@@ -206,6 +206,9 @@ pub struct SensorConfig {
 pub enum SensorError {
     /// No such sensor.
     NoSuchSensor,
+    /// The device tripped its motion-interrupt overrun guard
+    /// ([`FaultCode::TickOverrun`]): nothing is configured until reset.
+    Faulted,
 }
 
 /// A batch of evenly spaced sensor samples (device -> host topic).
@@ -751,6 +754,9 @@ pub enum DriverError {
     BoardDriver,
     /// Attach with an address the chip cannot have (TMC2209: > 3).
     BadAddress,
+    /// The device tripped its motion-interrupt overrun guard
+    /// ([`FaultCode::TickOverrun`]): nothing is configured until reset.
+    Faulted,
 }
 
 // ---------------------------------------------------------------- stop groups
@@ -1084,6 +1090,9 @@ pub enum ProbeError {
     Bus,
     /// The probe is not configured.
     NotConfigured,
+    /// The device tripped its motion-interrupt overrun guard
+    /// ([`FaultCode::TickOverrun`]): nothing is configured until reset.
+    Faulted,
 }
 
 /// Response of [`ProbeConfigEp`].
@@ -1440,14 +1449,17 @@ pub enum FaultCode {
     /// sample within its `stale_ticks`: the group stopped, `StopMotion`.
     /// `detail` = age of the latest sample in device ticks.
     ProbeStale,
-    /// The firmware's motion interrupt overran its budget (its body took
-    /// longer than its period, the next one already pending, for several
-    /// ticks in a row), which would starve the link and the supervisor:
+    /// The firmware's motion interrupt overran its budget (8 ticks in a
+    /// row at 7/8 of the period or more, or 7/8 of a 64-tick window), which
+    /// would starve the link and the supervisor:
     /// `System`, `Shutdown`, `detail` = the last tick's cost in device
     /// ticks. Everything was made safe and the interrupt stopped running
-    /// the device; the fault cannot be cleared (`ClearFault` answers
-    /// `None`) until the device is reset. Identify, describe, clock and
-    /// `kiseki/bootloader/enter` still work.
+    /// the device; the fault replaces any latched one (that one was
+    /// reported when it was raised) and cannot be cleared (`ClearFault`
+    /// answers `None`) until the device is reset. Configuration requests
+    /// answer `Faulted`. Identify, describe, clock and
+    /// `kiseki/bootloader/enter` still work. The device sends this fault
+    /// with its next reply (nothing else runs to send it).
     TickOverrun,
 }
 

@@ -6,30 +6,64 @@
 //! background work must never keep USB from coming up).
 //!
 //! The motion interrupt (SysTick) preempts thread mode, where USB, the
-//! supervisor and the driver bus run. A body that takes its whole period
-//! (or longer: the next SysTick is already pending when it returns) leaves
-//! thread mode nothing: on hardware test 17 the board never enumerated.
-//! The firmware's interrupt wrapper feeds every tick's cost and the
-//! "next tick already pending" flag to a [`TickGuard`]; after
-//! [`TRIP_TICKS`] over-budget ticks in a row it trips: the wrapper makes
-//! every output safe, latches `TickOverrun` and from then on runs only a
-//! liveness counter, so thread mode gets the core.
+//! supervisor and the driver bus run. A body that takes (nearly) its whole
+//! period leaves thread mode (nearly) nothing: on hardware test 17 the
+//! board never enumerated. The firmware's interrupt wrapper feeds every
+//! tick's body to a [`TickGuard`] as the TIM2 reading at handler entry and
+//! at its end. Two rules trip it; on a trip the wrapper makes every output
+//! safe, latches `TickOverrun` and from then on runs only a liveness
+//! counter, so thread mode gets the core.
 //!
-//! **Why [`TRIP_TICKS`] = 8.** A single long tick is legitimate (an ADC
-//! sample with the thermal checks, a probe batch, a catch-up after
-//! `Device::handle` held the lock), and so are two or three late ticks in a
-//! row after it (each catches up and may still end past the next
-//! period boundary). Eight in a row is never legitimate. Starvation of
-//! thread mode before the trip is at most `TRIP_TICKS` x the tick cost:
-//! 8 x 50 us = 0.4 ms at the period, 4 ms even at ten periods per tick.
+//! * **Per tick** (fast): [`TRIP_TICKS`] (8, DECIDED 2026-11-28) ticks in a
+//!   row whose body costs at least [`budget`] = 7/8 of the period.
+//! * **Window** (duty): over every [`WINDOW_TICKS`] (64) ticks, the bodies'
+//!   total cost is at least 7/8 of the time from the first body's entry to
+//!   the last body's end. This catches alternating long and short ticks
+//!   that the per-tick rule misses.
+//!
+//! Together they guarantee thread mode at least 1/8 of the core averaged
+//! over every 64-tick window (3.2 ms at 20 kHz: 0.4 ms, 25 600 cycles on the
+//! G0, far more than a USB control transfer needs); the per-tick rule ends
+//! a steady overload after 0.4 ms. Both fractions are PROPOSED.
+//!
+//! **Why 7/8, not 3/4.** A G0 streaming four motors at the step limit is
+//! budgeted at up to 40 us = 320 device ticks = 80 % of the period
+//! (hardware test 73's pass figure, `docs/motion.md`): a 3/4 budget would
+//! trip a legitimate print at the step limit. 7/8 (350) sits above that
+//! and below a body that leaves thread mode nearly nothing (the 443 of
+//! hardware test 17, or 95 %).
+//!
+//! **Only the body counts.** Cost is measured from handler entry, so a
+//! SysTick that entered late because thread mode held the lock
+//! (`Device::handle`) costs nothing extra: late entry is thread mode using
+//! the core, not starving. The window's elapsed time is wall time (TIM2),
+//! so one long tick (missed periods collapse into one pending SysTick) is
+//! weighed against the time it took, not against one period. "Next tick
+//! already pending" is not a criterion: late entry explains it too often
+//! (false trips while streaming), and a body that really overruns is
+//! caught by its cost. TIM2 is frozen in a debug halt, so a halt inside
+//! the body costs nothing either.
+//!
+//! **Why 8.** A single long tick is legitimate (an ADC sample with the
+//! thermal checks, a probe batch, a catch-up after the lock was held), and
+//! so are a few in a row; 8 in a row above 7/8 is not.
 //!
 //! **What it cannot catch.** A single tick that never returns (a loop in
 //! fw-core): nothing runs the check, and no second interrupt watches the
 //! first. The IWDG (when enabled) resets the chip then: the supervisor
 //! cannot feed it from a starved thread mode.
 
-/// Consecutive over-budget ticks that trip the guard. PROPOSED.
+/// Consecutive over-budget ticks that trip the guard (DECIDED 2026-11-28).
 pub const TRIP_TICKS: u8 = 8;
+
+/// Ticks per duty window. PROPOSED.
+pub const WINDOW_TICKS: u8 = 64;
+
+/// Budget: 7/8 of `period` (by shift, no divide), per tick and for the
+/// window's elapsed time. PROPOSED.
+pub const fn budget(period: u32) -> u32 {
+    period.saturating_sub(period >> 3)
+}
 
 /// Verdict for one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,17 +76,14 @@ pub enum Verdict {
     Tripped,
 }
 
-/// The guard's state: the current run of over-budget ticks, tripped.
+/// The guard's state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TickGuard {
     run: u8,
     tripped: bool,
-}
-
-/// A tick's body was over budget: it cost at least the period, or the
-/// next tick was already pending when it ended.
-pub const fn over_budget(cost: u32, period: u32, next_pending: bool) -> bool {
-    next_pending || cost >= period
+    window_n: u8,
+    window_start: u32,
+    window_cost: u32,
 }
 
 impl TickGuard {
@@ -61,6 +92,9 @@ impl TickGuard {
         Self {
             run: 0,
             tripped: false,
+            window_n: 0,
+            window_start: 0,
+            window_cost: 0,
         }
     }
 
@@ -69,19 +103,33 @@ impl TickGuard {
         self.tripped
     }
 
-    /// Record one tick: `cost` in device ticks against `period`,
-    /// `next_pending` = the next tick was already pending at the end of
-    /// this one. Moving or not makes no difference.
-    pub fn tick(&mut self, cost: u32, period: u32, next_pending: bool) -> Verdict {
+    /// Record one tick body: `start` = TIM2 at handler entry, `end` = TIM2
+    /// at its end (device ticks, wrapping), `period` = device ticks per
+    /// motion tick. Moving or not makes no difference.
+    pub fn tick(&mut self, start: u32, end: u32, period: u32) -> Verdict {
         if self.tripped {
             return Verdict::Tripped;
         }
-        if !over_budget(cost, period, next_pending) {
+        let cost = end.wrapping_sub(start);
+        let mut trip = false;
+        if cost >= budget(period) {
+            self.run = self.run.saturating_add(1);
+            trip |= self.run >= TRIP_TICKS;
+        } else {
             self.run = 0;
-            return Verdict::Ok;
         }
-        self.run = self.run.saturating_add(1);
-        if self.run >= TRIP_TICKS {
+        if self.window_n == 0 {
+            self.window_start = start;
+            self.window_cost = 0;
+        }
+        self.window_cost = self.window_cost.saturating_add(cost);
+        self.window_n = self.window_n.saturating_add(1);
+        if self.window_n >= WINDOW_TICKS {
+            self.window_n = 0;
+            let elapsed = end.wrapping_sub(self.window_start);
+            trip |= self.window_cost >= budget(elapsed);
+        }
+        if trip {
             self.tripped = true;
             Verdict::Trip
         } else {
@@ -133,71 +181,138 @@ mod tests {
 
     const P: u32 = 400;
 
-    #[test]
-    fn trips_after_trip_ticks_in_a_row() {
+    /// Feed ticks on the period grid (or right after the previous body
+    /// when it ran past the next boundary: SysTick pending), entering
+    /// `late(i)` after the grid point, with body costs `cost(i)`; returns
+    /// the tick index of the trip.
+    fn run(n: u32, cost: impl Fn(u32) -> u32, late: impl Fn(u32) -> u32) -> Option<u32> {
         let mut g = TickGuard::new();
-        for _ in 1..TRIP_TICKS {
-            assert_eq!(g.tick(443, P, true), Verdict::Ok);
-        }
-        assert_eq!(g.tick(443, P, true), Verdict::Trip);
-        assert!(g.tripped());
-    }
-
-    #[test]
-    fn pending_alone_or_cost_alone_counts() {
-        let mut g = TickGuard::new();
-        for i in 0..TRIP_TICKS {
-            // Alternate: a short body that ended with the next tick due
-            // (entered late), a body as long as the period.
-            let v = if i % 2 == 0 {
-                g.tick(10, P, true)
-            } else {
-                g.tick(P, P, false)
-            };
-            assert_eq!(v == Verdict::Trip, i + 1 == TRIP_TICKS);
-        }
-    }
-
-    #[test]
-    fn a_single_long_tick_does_not_trip() {
-        let mut g = TickGuard::new();
-        for _ in 0..10_000 {
-            assert_eq!(g.tick(200, P, false), Verdict::Ok);
-            // One very long tick (many periods) now and then.
-            assert_eq!(g.tick(40 * P, P, true), Verdict::Ok);
-            assert_eq!(g.tick(200, P, false), Verdict::Ok);
-        }
-        assert!(!g.tripped());
-    }
-
-    #[test]
-    fn a_good_tick_resets_the_run() {
-        let mut g = TickGuard::new();
-        for _ in 0..1000 {
-            for _ in 1..TRIP_TICKS {
-                assert_eq!(g.tick(500, P, true), Verdict::Ok);
+        let mut grid = 1_000u32;
+        let mut prev_end = 0u32;
+        for i in 0..n {
+            let start = grid.wrapping_add(late(i)).max(prev_end);
+            let end = start.wrapping_add(cost(i));
+            match g.tick(start, end, P) {
+                Verdict::Trip => return Some(i),
+                Verdict::Tripped => unreachable!(),
+                Verdict::Ok => {}
             }
-            assert_eq!(g.tick(P - 1, P, false), Verdict::Ok);
+            prev_end = end;
+            // Next grid point after the body (missed ticks collapse).
+            grid = grid.wrapping_add(P);
+            while grid < end {
+                grid = grid.wrapping_add(P);
+            }
         }
-        assert!(!g.tripped());
+        None
+    }
+
+    #[test]
+    fn steady_95_percent_trips_on_the_per_tick_rule() {
+        assert_eq!(
+            run(1000, |_| P * 95 / 100, |_| 0),
+            Some(u32::from(TRIP_TICKS) - 1)
+        );
+    }
+
+    #[test]
+    fn steady_70_percent_never_trips() {
+        assert_eq!(run(100_000, |_| P * 70 / 100, |_| 0), None);
+        // Four motors at the step limit (hardware test 73: <= 320 = 80 %).
+        assert_eq!(run(100_000, |_| 320, |_| 0), None);
+        assert_eq!(run(100_000, |_| 340, |_| 0), None);
+    }
+
+    #[test]
+    fn idle_30_percent_never_trips() {
+        assert_eq!(run(100_000, |_| P * 30 / 100, |_| 0), None);
+    }
+
+    #[test]
+    fn one_long_tick_plus_catch_up_does_not_trip() {
+        // Idle 0.3 P; every 1000 ticks one of 10 P, then a 0.6 P catch-up.
+        let cost = |i: u32| match i % 1000 {
+            500 => 10 * P,
+            501 => P * 6 / 10,
+            _ => P * 3 / 10,
+        };
+        assert_eq!(run(100_000, cost, |_| 0), None);
+        // A few long ticks in a row (fewer than TRIP_TICKS) as well.
+        let cost = |i: u32| if i % 1000 < 5 { 2 * P } else { P * 3 / 10 };
+        assert_eq!(run(100_000, cost, |_| 0), None);
+    }
+
+    #[test]
+    fn alternating_long_short_trips_on_the_window() {
+        // Per-tick rule never fires (every other tick is short) ...
+        let cost = |i: u32| if i % 2 == 0 { P * 99 / 100 } else { P * 8 / 10 };
+        let at = run(1000, cost, |_| 0).expect("must trip");
+        // ... the window does, at its first end.
+        assert_eq!(at, u32::from(WINDOW_TICKS) - 1);
+        // 7 over budget, 1 short, repeated: also the window.
+        let cost = |i: u32| if i % 8 == 7 { P / 5 } else { P * 98 / 100 };
+        assert!(run(1000, cost, |_| 0).is_some());
+        // Long ticks of 1.9 P back to back (each ends just before the
+        // boundary after next): 95 % of the wall time.
+        assert!(run(1000, |_| P * 19 / 10, |_| 0).is_some());
+        // Alternating 0.99 / 0.6 (79.5 %) does not: thread mode keeps 1/5.
+        let cost = |i: u32| if i % 2 == 0 { P * 99 / 100 } else { P * 6 / 10 };
+        assert_eq!(run(100_000, cost, |_| 0), None);
+    }
+
+    #[test]
+    fn late_entries_from_thread_mode_never_trip() {
+        // Healthy device streaming four motors: body 0.4 P, and
+        // `Device::handle` holding the lock so that every SysTick enters
+        // late by a pseudo-random 0..0.95 P (the next one then often is
+        // already pending when this body ends: not a criterion).
+        let mut x = 12345u32;
+        let lates: std::vec::Vec<u32> = (0..200_000)
+            .map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (x >> 8) % (P * 95 / 100)
+            })
+            .collect();
+        assert_eq!(run(200_000, |_| P * 4 / 10, |i| lates[i as usize]), None);
+        // Catch-up after a late entry costs more: 0.6 P after each late one.
+        assert_eq!(
+            run(
+                200_000,
+                |i| if lates[i as usize] > P / 2 {
+                    P * 6 / 10
+                } else {
+                    P * 4 / 10
+                },
+                |i| lates[i as usize]
+            ),
+            None
+        );
     }
 
     #[test]
     fn stays_tripped() {
         let mut g = TickGuard::new();
-        while g.tick(900, P, true) != Verdict::Trip {}
+        let mut t = 0u32;
+        while g.tick(t, t + P, P) != Verdict::Trip {
+            t += P;
+        }
         for _ in 0..100 {
-            assert_eq!(g.tick(0, P, false), Verdict::Tripped);
+            assert_eq!(g.tick(0, 0, P), Verdict::Tripped);
         }
         assert!(g.tripped());
     }
 
     #[test]
-    fn over_budget_edges() {
-        assert!(!over_budget(P - 1, P, false));
-        assert!(over_budget(P, P, false));
-        assert!(over_budget(0, P, true));
-        assert!(over_budget(u32::MAX, P, false));
+    fn budget_edges_and_wrap() {
+        assert_eq!(budget(400), 350);
+        assert_eq!(budget(0), 0);
+        let mut g = TickGuard::new();
+        for i in 0..u32::from(TRIP_TICKS) - 1 {
+            // Across the TIM2 wrap.
+            let s = (u32::MAX - 1000).wrapping_add(i * P);
+            assert_eq!(g.tick(s, s.wrapping_add(350), P), Verdict::Ok);
+        }
+        assert_eq!(g.tick(5000, 5349, P), Verdict::Ok, "349 is in budget");
     }
 
     #[test]

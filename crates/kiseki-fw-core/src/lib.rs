@@ -1048,7 +1048,13 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         } else if key_matches(k, FanConfigEp::REQ_ID) {
             match decode::<FanConfig>(body) {
                 Ok(r) => {
-                    let res = self.thermal.fan_config(&self.hal, r);
+                    // After a tick-overrun trip nothing is configured
+                    // (fans included): refused at the source.
+                    let res = if self.locked_out {
+                        Err(kiseki_proto::ThermalError::Faulted)
+                    } else {
+                        self.thermal.fan_config(&self.hal, r)
+                    };
                     self.reply(out, &hdr, FanConfigEp::RESP_ID, &res);
                 }
                 Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
@@ -1064,7 +1070,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             }
         } else if key_matches(k, FanSetTopic::TOPIC_ID) {
             match decode::<FanSet>(body) {
-                Ok(r) => self.thermal.fan_set(&self.hal, r),
+                // Ignored after a tick-overrun trip (a topic has no reply).
+                Ok(r) if !self.locked_out => self.thermal.fan_set(&self.hal, r),
+                Ok(_) => {}
                 Err(_) => self.count_bad(),
             }
         } else if key_matches(k, HostTimeoutEp::REQ_ID) {
@@ -1300,6 +1308,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn driver_attach(&mut self, r: DriverAttach) -> ConfiguredResult {
+        if self.locked_out {
+            return Err(DriverError::Faulted);
+        }
         if self.unavailable(r.motor) {
             return Err(DriverError::Unavailable);
         }
@@ -1352,6 +1363,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn driver_request(&mut self, hdr: Header, r: DriverReg) -> Result<(), DriverError> {
+        if self.locked_out {
+            return Err(DriverError::Faulted);
+        }
         let driver = self.driver_info(r.motor)?;
         let socket = self.bus(r.motor).is_some_and(|(_, s)| s);
         if r.reg > 0x7F {
@@ -1450,6 +1464,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn driver_configured(&mut self, r: DriverConfigured) -> ConfiguredResult {
+        if self.locked_out {
+            return Err(DriverError::Faulted);
+        }
         self.driver_info(r.motor)?;
         let now = self.hal.now();
         let writing = self.write_pending(r.motor);
@@ -1499,6 +1516,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn probe_request(&mut self, hdr: Header, r: ProbeConfig) -> Result<(), ProbeError> {
+        if self.locked_out {
+            return Err(ProbeError::Faulted);
+        }
         if r.probe >= self.probe_count() {
             return Err(ProbeError::NoSuchProbe);
         }
@@ -1587,6 +1607,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn probe_stream(&mut self, r: ProbeStream) -> ProbeStreamResult {
+        if self.locked_out {
+            return Err(ProbeError::Faulted);
+        }
         if r.probe >= self.probe_count() {
             return Err(ProbeError::NoSuchProbe);
         }
@@ -1639,6 +1662,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn configure_sensor(&mut self, r: SensorConfig) -> SensorResult {
+        if self.locked_out {
+            return Err(SensorError::Faulted);
+        }
         let n = usize::from(self.hal.sensor_count()).min(MAX_SENSORS);
         let s = self
             .sensors
@@ -2280,6 +2306,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Clear the latched fault (re-arm), returning it. Motion is already
     /// stopped while a fault is latched.
     pub fn clear_fault(&mut self) -> Option<Fault> {
+        // Clears the fault and the liveness bits together: `liveness_fault`
+        // skips `heaters_off` while one is latched, which is safe only
+        // because nothing clears `fault` without the bits.
         if self.locked_out {
             // `tick_overrun`: latched until reset.
             return None;
@@ -2294,7 +2323,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// schedule halted, every driver released, every heater off and
     /// disarmed), the fault replaces whatever was latched (it is the root
     /// cause) and it can never be cleared: `ClearFault` answers `None`
-    /// until reset, so motion, enables and heating stay refused. Requests
+    /// until reset, so motion, enables and heating stay refused, and so do
+    /// fan configuration (`fan/set` is ignored), driver attach, register
+    /// and configured requests, probe configuration and streams, and sensor
+    /// configuration (`Faulted`). Requests
     /// that only read (identify, describe, clock, position) and
     /// `kiseki/bootloader/enter` still work. Board code then stops calling
     /// [`Device::poll`].

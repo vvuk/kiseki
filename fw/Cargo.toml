@@ -12,7 +12,7 @@ license = "MPL-2.0"
 # Ordinary size tuning. Debug info stays in the ELF only (probe-rs and defmt
 # use it); it does not reach flash.
 [profile.release]
-opt-level = 3
+opt-level = 2
 lto = "fat"
 codegen-units = 1
 panic = "abort"

@@ -527,6 +527,17 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
 - `FaultCode::SupervisorLost` / `MotionStalled` (`System`, `StopMotion`,
   raised once per latch): board code saw the executor / the motion tick
   stall (layer 2); heaters disarmed.
+- `FaultCode::TickOverrun` (`System`, `Shutdown`, `detail` = last tick
+  cost in device ticks; ksk-2823): the firmware's motion-interrupt overrun
+  guard tripped. Latched until reset (`ClearFault` answers `None`); it
+  replaces a fault latched before (that one was sent when raised). After
+  it, motion, enables and heating are refused as for any fault, and fan
+  configuration, driver attach/register/configured, probe configuration
+  and streams and sensor configuration answer `Faulted`
+  (`ThermalError`, `DriverError`, `ProbeError`, `SensorError`;
+  `fan/set` is ignored). The device stops polling, so the fault goes out
+  with the next reply to any request (`kiseki-cli identify` prints it),
+  not spontaneously.
 - `ThermalReport::armed`: bit `i` = heater `i` armed (report now 34 B).
 - `HeaterSet { heater, duty, until }` (topic): duty cut to `max_duty`,
   `until` to now + `HEATER_MAX_HOLD_MS` (3 s); at `until` the output goes

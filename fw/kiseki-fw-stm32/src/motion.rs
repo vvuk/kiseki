@@ -37,7 +37,6 @@ use crate::hal::{BoardHal, TICK_HZ};
 use crate::outbox::{ChannelOutbox, TxChannel};
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, Ordering};
-use cortex_m::peripheral::SCB;
 use cortex_m::peripheral::SYST;
 use cortex_m::peripheral::syst::SystClkSource;
 use embassy_sync::blocking_mutex::Mutex;
@@ -150,17 +149,18 @@ pub static TICK_TRIPPED: AtomicBool = AtomicBool::new(false);
 /// One motion tick.
 ///
 /// **Overrun guard** (user requirement, DECIDED 2026-11-28): every tick's
-/// body cost (TIM2, from the first statement to after the statistics) and
-/// whether the next SysTick is already pending when it ends
-/// (ICSR.PENDSTSET: the hardware clears it on entry, so set here means the
-/// next tick came due during this body) go to a `TickGuard`. After
-/// `TRIP_TICKS` over-budget ticks in a row, moving or not, [`trip`] makes
-/// everything safe and latches `TickOverrun`; from then on this body is
-/// only the liveness counter and the safe levels, so thread mode (USB, the
-/// supervisor) always gets the core. The guard does not depend on fw-core
-/// being cheap or correct: the cost is measured here, and the tripped path
-/// never enters fw-core. A single tick that never returns is not caught
-/// (no second interrupt watches this one): the IWDG, when enabled, resets.
+/// body, as TIM2 at handler entry (the first statement) and at its end
+/// (after the statistics), goes to a `TickGuard`. It trips after
+/// `TRIP_TICKS` ticks in a row costing at least 7/8 of the period, or when
+/// the bodies of a 64-tick window cost at least 7/8 of its wall time;
+/// moving or not. [`trip`] then makes everything safe and latches
+/// `TickOverrun`; from then on this body is only the liveness counter and
+/// the safe levels, so thread mode (USB, the supervisor) always gets the
+/// core. Late entry (thread mode held the lock) is not counted, and TIM2 is
+/// frozen in a debug halt. The guard does not depend on fw-core being cheap
+/// or correct: the cost is measured here, and the tripped path never
+/// enters fw-core. A single tick that never returns is not caught (no
+/// second interrupt watches this one): the IWDG, when enabled, resets.
 fn tick() {
     // First statement: the start of the interrupt body for the cost, so
     // everything below (liveness note, guard, supervisor check, lock
@@ -232,13 +232,12 @@ fn tick() {
                 .mark(crate::hal::PROFILE_PHASES - 1, now);
         }
     });
-    // Outside the lock and fw-core: the whole body's cost, and the next
-    // tick already due.
-    let cost = crate::hal::TickTimer::now_raw().wrapping_sub(start);
-    let pending = SCB::is_pendst_pending();
+    // Outside the lock and fw-core: the end of the whole body.
+    let end = crate::hal::TickTimer::now_raw();
+    let cost = end.wrapping_sub(start);
     let verdict = GUARD.lock(|g| {
         let mut guard = g.get();
-        let v = guard.tick(cost, MOTION_TICK_TICKS, pending);
+        let v = guard.tick(start, end, MOTION_TICK_TICKS);
         g.set(guard);
         v
     });
@@ -262,8 +261,7 @@ fn trip(cost: u32) {
     });
     crate::hal::force_safe_levels();
     defmt::error!(
-        "motion tick over budget for {} ticks in a row (last {} device ticks, period {}): TickOverrun, every output safe, motion interrupt stopped until reset",
-        kiseki_fw_support::tick_guard::TRIP_TICKS,
+        "motion tick over budget (8 in a row or the 64-tick window above 7/8; last {} device ticks, period {}): TickOverrun, every output safe, motion interrupt stopped until reset",
         cost,
         MOTION_TICK_TICKS
     );

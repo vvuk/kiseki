@@ -103,7 +103,7 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   supervisor beats. The safe levels are driven through the PAC as the
   first thing in `main`; `HardFault` and `DefaultHandler` (the crate's
   only `unsafe`, `#![deny(unsafe_code)]`) force them too. Sizes:
-  see "Build" (table at opt-level 3).
+  see "Build" (table at opt-level 2).
   Hardware tests #51-#60.
 * `kiseki-fw-core::Device` handles every message: Identify (schema hash,
   protocol version, board hash, link `Usb`, capabilities), clock, halt,
@@ -139,12 +139,16 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   single long tick is only counted.
 * **Overrun guard** (ksk-2823; user requirement: USB must always come
   up): the SysTick wrapper (`motion.rs`) measures every tick body on TIM2
-  and reads ICSR.PENDSTSET at its end. 8 ticks in a row over budget (cost
-  >= the period, or the next tick already pending), moving or not, trip
-  it (`kiseki_fw_support::tick_guard`): heater, fan, driver and STEP pins
+  from handler entry to its end (late entry because thread mode held the
+  lock is not counted). It trips (`kiseki_fw_support::tick_guard`), moving
+  or not, on 8 ticks in a row costing >= 7/8 of the period (350 device
+  ticks), or when 64 consecutive bodies cost >= 7/8 of the wall time they
+  span (alternating long and short ticks); thread mode keeps at least 1/8
+  of the core per 3.2 ms. On a trip: heater, fan, driver and STEP pins
   forced safe by register writes, then `TickOverrun` (`System`,
   `Shutdown`, detail = cost) latched in fw-core for good (`ClearFault`
-  clears nothing until reset: motion, enables and heating refused), and
+  clears nothing until reset: motion, enables, heating and configuration
+  refused with `Faulted`), and
   from then on the interrupt only counts ticks and re-forces the safe
   levels, so USB, identify, the fault report and `kiseki/bootloader/enter`
   keep working; the status LED flashes three times per second. A single
@@ -351,19 +355,44 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
-Release profile `opt-level = 3` (speed; user decision 2026-11-28, was
-`"s"`), fat LTO, 1 codegen unit. Sizes (`arm-none-eabi-size`, text / data /
-bss in bytes; flash used = the `objcopy -O binary` image) at ksk-2823:
+Release profile `opt-level = 2` (speed; user decision 2026-11-28, was
+`"s"`; the user called 3 extreme), fat LTO, 1 codegen unit. Sizes
+(`arm-none-eabi-size`, text / data / bss in bytes; flash used = text +
+data) at ksk-2823:
 
-| image | `"s"` | `3` | flash image | app region | margin |
+| image | `"s"` | `2` | flash used | app region | margin |
 |---|---|---|---|---|---|
-| SKR Mini E3 V3.0 (default) | 95 424 / 12 096 / 17 364 | 126 952 / 12 096 / 17 344 | 139 056 | 504 KiB | 377 040 (73 %) |
-| SKR, `KISEKI_PROBE=EXP1.4,EXP1.5` | 95 352 / 12 096 / 17 364 | 126 976 / 12 096 / 17 344 | 139 088 | 504 KiB | 377 008 (73 %) |
-| EBB36 CAN | 83 668 / 4 080 / 9 740 | 100 744 / 4 080 / 9 728 | 104 832 | 120 KiB | 18 048 (15 %) |
-| EBB36 USB | 81 576 / 3 992 / 8 628 | 98 584 / 3 992 / 8 616 | 102 584 | 120 KiB | 20 296 (17 %) |
-| Octopus H723 | 92 340 / 23 060 / 27 912 | 123 148 / 23 060 / 27 900 | 146 228 | 384 KiB | 246 988 (63 %) |
+| SKR Mini E3 V3.0 (default) | 95 424 / 12 096 / 17 364 | 123 504 / 12 096 / 17 364 | 135 600 | 504 KiB | 380 496 (74 %) |
+| SKR, `KISEKI_PROBE=EXP1.4,EXP1.5` | 95 352 / 12 096 / 17 364 | 123 984 / 12 096 / 17 364 | 136 080 | 504 KiB | 380 016 (74 %) |
+| EBB36 CAN | 83 668 / 4 080 / 9 740 | 100 012 / 4 080 / 9 748 | 104 092 | 120 KiB | 18 788 (15 %) |
+| EBB36 USB | 81 576 / 3 992 / 8 628 | 99 880 / 3 992 / 8 636 | 103 872 | 120 KiB | 19 008 (15 %) |
+| Octopus H723 | 92 340 / 23 060 / 27 912 | 115 844 / 23 060 / 27 920 | 138 904 | 384 KiB | 254 312 (65 %) |
 
 The EBB36 (128 KiB part) is the tight one: 15 % left at speed.
+
+**Stack.** Fat LTO at level 2 inlines all of `Device::poll` into the
+`SysTick` handler, whose own frame then sits on the main stack on top of
+whatever thread mode holds (plus the 32-byte exception frame, 104 with
+FP state on the H7). Measured from the prologue at ksk-2823: G0
+`SysTick` frame 2 960 bytes at level 2 (`push` of 5 registers +
+`add sp, -2940`) against 392 at `"s"`; H723 2 864 bytes (9 registers +
+`subw sp, #2828`). Static RAM leaves about 114 KiB of stack on the G0B1
+and the H723 stack region far more, so this is not tight, but nothing
+guards an overflow (bean ksk-jtlj: stack paint or flip-link). Method:
+
+```sh
+arm-none-eabi-objdump -d --no-show-raw-insn target/thumbv6m-none-eabi/release/kiseki-fw-stm32 \
+  | awk '/<SysTick>:/{f=1} f&&/^$/{exit} f' | head -8
+# frame = 4 x pushed registers + the `sub sp, #N` (G0: `ldr rX, =-N; add sp, rX`)
+```
+
+Callees that are not inlined (`raise`, `flush_faults`, `emit_pending`,
+`thermal::check`, defmt) add their own frames; hardware test 148 records
+the high-water mark once bean ksk-jtlj exists.
+
+**Debugging.** TIM2 is frozen in a debug halt, so halting or
+single-stepping inside SysTick adds no tick cost and cannot trip the
+overrun guard (pending SysTick is not a criterion).
 
 Earlier figures (opt-level `"s"`): eddy probe driver (2026-11-27, `llvm-size`): SKR default (probe on I2C1)
 text 93032, data 12032, bss 17244 (was 81340 / 12032 / 16720 before the

@@ -87,6 +87,44 @@ fn injected_overrun_latches_refuses_and_stays_reachable() {
     }
     assert_eq!(c.clear_fault().unwrap(), None);
     assert_eq!(start(&mut c, 2), Err(EnqueueError::Faulted));
+    // Configuration is refused at the source, not just overridden by the
+    // pin re-forcing: fans, driver attach/register/configured, probes,
+    // sensors.
+    assert_eq!(
+        c.request::<FanConfigEp>(&FanConfig { fan: 0, link: None })
+            .unwrap(),
+        Err(ThermalError::Faulted)
+    );
+    c.send_topic::<FanSetTopic>(&FanSet {
+        fan: 0,
+        duty: u16::MAX,
+    })
+    .unwrap();
+    assert_eq!(
+        c.request::<DriverAttachEp>(&DriverAttach {
+            motor: 0,
+            kind: DriverKind::Tmc2209,
+            address: 0,
+        })
+        .unwrap(),
+        Err(DriverError::Faulted)
+    );
+    assert_eq!(
+        c.request::<DriverConfiguredEp>(&DriverConfigured {
+            motor: 0,
+            configured: true,
+        })
+        .unwrap(),
+        Err(DriverError::Faulted)
+    );
+    assert_eq!(
+        c.request::<ProbeStreamEp>(&ProbeStream {
+            probe: 0,
+            decimate: 1,
+        })
+        .unwrap(),
+        Err(ProbeError::Faulted)
+    );
     // The way out: reboot into the bootloader.
     let ack = c
         .request::<BootloaderEnterEp>(&BootloaderEnter {
