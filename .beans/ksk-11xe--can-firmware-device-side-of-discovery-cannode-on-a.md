@@ -1,10 +1,11 @@
 ---
 # ksk-11xe
 title: 'CAN firmware: device side of discovery (CanNode) on a real CAN peripheral'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-11-27T07:57:37Z
-updated_at: 2026-11-27T07:57:37Z
+updated_at: 2026-11-28T00:35:07Z
 ---
 
 When CAN firmware exists (blt-1x5e): feed every received frame to kiseki_fw_core::can_node::CanNode, send its reply frames, call Device::host_link_lost on forget, send only via CanNode::frames (silent without a node id), derive the discovery key from the 96-bit UID (kiseki_proto::identity::discovery_key). Accept filters must pass 0x7E0 and the node's host id. Hardware test: docs/hardware-test-queue.md #45.
