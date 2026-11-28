@@ -172,6 +172,13 @@ pub struct LinkWriteStats {
     pub prio_max_wait: Duration,
     /// Client (normal) messages written.
     pub normal_written: u64,
+    /// Bytes of the client messages written (datagram bytes, before link
+    /// framing).
+    pub normal_bytes: u64,
+    /// Datagrams received from the device (every one, relayed or not).
+    pub rx_messages: u64,
+    /// Bytes of those datagrams.
+    pub rx_bytes: u64,
 }
 
 /// Lock, recovering the data of a poisoned lock (the guarded state of
@@ -743,6 +750,7 @@ impl Hub {
             shared: shared.clone(),
             what: "reader",
         };
+        let watch_port = port.clone();
         self.spawn(format!("kiseki-rx{idx}"), move || {
             let _watch = watch;
             let mut buf = vec![0u8; mtu];
@@ -754,6 +762,11 @@ impl Hub {
                         // samples use this instant, not the client's.
                         let at = clock.now();
                         let m = buf.get(..n).unwrap_or_default();
+                        {
+                            let mut s = lock(&watch_port.stats);
+                            s.rx_messages += 1;
+                            s.rx_bytes += m.len() as u64;
+                        }
                         if shared.inspect(idx, m, at) {
                             // The client may be gone; the relay keeps going.
                             inbox.push(m.to_vec(), at);
@@ -873,6 +886,12 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    /// Number of stops forwarded so far (the length of
+    /// [`Hub::relay_log`], without copying it).
+    pub fn relay_count(&self) -> usize {
+        self.shared.log.lock().map(|l| l.len()).unwrap_or(0)
+    }
+
     /// Keepalives forwarded so far.
     pub fn alive_forwarded(&self) -> u64 {
         self.shared.alive_forwarded.load(Ordering::Relaxed)
@@ -945,7 +964,11 @@ impl HubLink {
         }
         let at = self.shared.clock().now();
         f(msg)?;
-        lock(&self.port.stats).normal_written += 1;
+        {
+            let mut s = lock(&self.port.stats);
+            s.normal_written += 1;
+            s.normal_bytes += msg.len() as u64;
+        }
         Ok(at)
     }
 

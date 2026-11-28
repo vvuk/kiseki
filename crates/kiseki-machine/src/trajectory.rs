@@ -271,6 +271,10 @@ pub struct MotorGen {
     pub worst_end_error: f64,
     /// 1-sample segments emitted for velocity steps.
     pub kinks: u64,
+    /// Pieces absorbed into an open segment (merged instead of starting
+    /// a segment of their own); `merged / (merged + emitted)` is the share
+    /// of pieces merging saved.
+    pub merged: u64,
     open: Option<Open>,
 }
 
@@ -288,6 +292,7 @@ impl MotorGen {
             emitted: 0,
             worst_end_error: 0.0,
             kinks: 0,
+            merged: 0,
             open: None,
         }
     }
@@ -310,6 +315,7 @@ impl MotorGen {
                     o.end_ideal = q.at(k + take - 1);
                     o.quad = cand;
                     o.parts.push((q, k, k + take - 1));
+                    self.merged += 1;
                     k += take;
                     continue;
                 }

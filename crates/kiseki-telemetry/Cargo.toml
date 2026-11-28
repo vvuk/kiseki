@@ -1,0 +1,15 @@
+[package]
+name = "kiseki-telemetry"
+description = "Kiseki telemetry tap stream format (newline-delimited JSON records shared by the host tap and kiseki-monitor). Not the public API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

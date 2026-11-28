@@ -492,6 +492,7 @@ dependencies = [
  "kiseki-motion-eval",
  "kiseki-proto",
  "kiseki-sim",
+ "kiseki-telemetry",
  "kiseki-thermal",
  "kiseki-time",
  "proptest",
@@ -528,6 +529,14 @@ dependencies = [
  "kiseki-time",
  "serialport",
  "thiserror",
+]
+
+[[package]]
+name = "kiseki-telemetry"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

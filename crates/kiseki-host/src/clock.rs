@@ -106,6 +106,16 @@ impl ClockModel {
         self.fit();
     }
 
+    /// Round-trip time of the newest exchange.
+    pub fn last_rtt(&self) -> Option<Duration> {
+        self.obs.last().map(|o| o.rtt)
+    }
+
+    /// Least round-trip time in the model's window.
+    pub fn min_rtt(&self) -> Option<Duration> {
+        self.obs.iter().map(|o| o.rtt).min()
+    }
+
     /// Number of observations.
     pub fn len(&self) -> usize {
         self.obs.len()

@@ -80,6 +80,13 @@ pub struct FanStatus {
     pub forced: bool,
 }
 
+impl HeaterRt {
+    /// Duty the device applies now, 0..1 (telemetry).
+    pub(crate) fn duty_now(&self) -> f64 {
+        self.applied
+    }
+}
+
 pub(crate) struct HeaterRt {
     pub cfg: HeaterConfig,
     /// The device configuration sent at connect (re-sent to re-arm).

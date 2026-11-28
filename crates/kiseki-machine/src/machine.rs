@@ -571,13 +571,13 @@ pub(crate) const INPUT_LEVEL_BITS: u8 = 32;
 
 /// A printer: its devices and motion.
 pub struct Machine {
-    inner: Arc<Lock<Inner>>,
+    pub(crate) inner: Arc<Lock<Inner>>,
     cfg: Arc<PrinterConfig>,
     stop: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
     service: Option<Joiner<()>>,
     motion: Option<Joiner<()>>,
-    queue: Queue,
+    pub(crate) queue: Queue,
     qopts: QueueOptions,
     cornering: Cornering,
     clock: Clock,
@@ -2240,6 +2240,45 @@ impl Inner {
         Ok(Some(m))
     }
 
+    /// Device `di`'s segment-rate limits (see [`Inner::link_limit`]):
+    /// (per moving motor from the queue-time guarantee, for the device's
+    /// link), segments/s; infinite when off.
+    pub(crate) fn seg_rate_limits(&self, di: usize) -> (f64, f64) {
+        use crate::queue::model::*;
+        let frac = self.opts.queue.link_fraction;
+        let tq = self.opts.queue.min_queue_time.as_secs_f64();
+        let bus = |d: &DeviceConfig| match &d.link.transport {
+            Transport::Can { interface, .. } => interface.clone(),
+            _ => String::new(),
+        };
+        let dc = &self.cfg.devices[di];
+        let depth = f64::from(self.devs[di].info.caps.queue_depth);
+        let rate_q = if tq > 0.0 {
+            QUEUE_FILL * depth / tq
+        } else {
+            f64::INFINITY
+        };
+        let rate_link = if frac <= 0.0 {
+            f64::INFINITY
+        } else if let Some(br) = dc.can_bitrate {
+            let sharing = self
+                .cfg
+                .devices
+                .iter()
+                .filter(|x| x.can_bitrate.is_some() && bus(x) == bus(dc))
+                .count()
+                .max(1);
+            f64::from(br) / CAN_BITS_PER_FRAME / CAN_FRAMES_PER_SEGMENT * frac / sharing as f64
+        } else {
+            let bytes = match dc.link.kind {
+                kiseki_config::LinkClass::Uart => UART_DEFAULT_BAUD / 10.0,
+                _ => USB_USABLE_BYTES_PER_S,
+            };
+            bytes / SERIAL_BYTES_PER_SEGMENT * frac
+        };
+        (rate_q, rate_link)
+    }
+
     /// Link throughput and device queue time as velocity limits
     /// (`docs/host-architecture.md`, "Segment rate limits"). Per motor `m`
     /// the planner knows its recent segment density `d_m` (segments per
@@ -2276,41 +2315,12 @@ impl Inner {
     /// of slightly different lengths cruise at one speed.
     pub(crate) fn link_limit(&self, m: &MoveSpec, v_in: f64) -> f64 {
         use crate::queue::model::*;
-        let frac = self.opts.queue.link_fraction;
-        let tq = self.opts.queue.min_queue_time.as_secs_f64();
-        let bus = |d: &DeviceConfig| match &d.link.transport {
-            Transport::Can { interface, .. } => interface.clone(),
-            _ => String::new(),
-        };
         let mut v = f64::INFINITY;
         for (di, dc) in self.cfg.devices.iter().enumerate() {
-            let depth = f64::from(self.devs[di].info.caps.queue_depth);
             let caps = &self.devs[di].info.caps;
             let period =
                 f64::from(caps.motion_tick_ticks.max(1)) / self.devs[di].clock.rate.max(1.0);
-            let rate_q = if tq > 0.0 {
-                QUEUE_FILL * depth / tq
-            } else {
-                f64::INFINITY
-            };
-            let rate_link = if frac <= 0.0 {
-                f64::INFINITY
-            } else if let Some(br) = dc.can_bitrate {
-                let sharing = self
-                    .cfg
-                    .devices
-                    .iter()
-                    .filter(|x| x.can_bitrate.is_some() && bus(x) == bus(dc))
-                    .count()
-                    .max(1);
-                f64::from(br) / CAN_BITS_PER_FRAME / CAN_FRAMES_PER_SEGMENT * frac / sharing as f64
-            } else {
-                let bytes = match dc.link.kind {
-                    kiseki_config::LinkClass::Uart => UART_DEFAULT_BAUD / 10.0,
-                    _ => USB_USABLE_BYTES_PER_S,
-                };
-                bytes / SERIAL_BYTES_PER_SEGMENT * frac
-            };
+            let (rate_q, rate_link) = self.seg_rate_limits(di);
             let mut sum = 0.0;
             for i in (0..self.motors.len()).filter(|&i| self.motors[i].device == di) {
                 let c = self.motor_map(i).c;

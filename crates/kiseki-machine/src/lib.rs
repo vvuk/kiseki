@@ -32,6 +32,7 @@ mod queue;
 #[cfg(feature = "sim")]
 pub mod sim;
 mod stall;
+pub mod telemetry;
 pub mod trajectory;
 
 pub use error::MachineError;

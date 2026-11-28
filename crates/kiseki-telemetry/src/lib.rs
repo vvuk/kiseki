@@ -1,0 +1,369 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The Kiseki telemetry tap's stream format (`docs/monitor.md`).
+//!
+//! The host's tap writes one JSON object per line; every object has a
+//! `type`: `hello` (first, once per connection: format version, printer,
+//! names and static limits), `snap` (one sample of the counters, about
+//! 20 per second) or `event` (a discrete record: state change, fault,
+//! warning). Readers ignore fields they do not know and default fields
+//! that are missing, so fields can be added without a version change;
+//! [`FORMAT`] changes when a field changes meaning or is removed.
+//!
+//! This is a diagnostic tap for `kiseki-monitor`, **not** the host's
+//! public API: it may change with any release.
+//!
+//! Units are in the field names: `_s` seconds, `_us` microseconds, `_mm`
+//! millimetres, `_c` degrees Celsius, `_per_s` per second; duties and
+//! shares are 0..1. A number that is not known (or not finite) is `null`.
+#![forbid(unsafe_code)]
+
+use serde::{Deserialize, Serialize};
+
+/// Stream format version (the hello's `format`).
+pub const FORMAT: u32 = 1;
+
+/// One line of the stream.
+// Records are short-lived (one per line): no boxing.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Record {
+    /// First record of every connection.
+    Hello(Hello),
+    /// One sample.
+    Snap(Snapshot),
+    /// A discrete record.
+    Event(Event),
+}
+
+impl Record {
+    /// The record as one JSON line (without the newline).
+    pub fn to_line(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// Parse one line.
+    pub fn from_line(line: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(line)
+    }
+}
+
+/// Static description of the printer and the stream.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hello {
+    /// Stream format version ([`FORMAT`]).
+    pub format: u32,
+    /// What wrote the stream (e.g. `kiseki-cli 0.1.0`).
+    pub source: String,
+    /// Printer name (the config file's stem).
+    pub printer: String,
+    /// The host runs in virtual time (a simulation): `t_s` is virtual.
+    pub virtual_time: bool,
+    /// Nominal interval between snapshots, s.
+    pub interval_s: f64,
+    /// The queued-time guarantee (`min_queue_time`), s.
+    pub min_queue_time_s: f64,
+    /// Most motion the queue plans ahead, s.
+    pub max_planned_ahead_s: f64,
+    /// Commit horizon, s.
+    pub horizon_s: f64,
+    /// Devices, in device index order (snapshots use the same order).
+    pub devices: Vec<DeviceInfo>,
+    /// Heater names (snapshot order).
+    pub heaters: Vec<String>,
+    /// Fan names (snapshot order).
+    pub fans: Vec<String>,
+}
+
+/// One device in the hello.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceInfo {
+    /// Config name.
+    pub name: String,
+    /// Board id.
+    pub board: String,
+    /// Link kind (`usb`, `can`, `uart`, `sim`).
+    pub link: String,
+    /// Segment queue depth per motor (segments).
+    pub queue_depth: u32,
+    /// Motion tick rate, Hz.
+    pub motion_hz: f64,
+    /// Segment-rate limit per moving motor from the queue-time guarantee,
+    /// segments/s.
+    pub seg_rate_queue_per_s: Option<f64>,
+    /// Segment-rate limit of the device's link (all its motors together),
+    /// segments/s.
+    pub seg_rate_link_per_s: Option<f64>,
+    /// Motors on this device, in snapshot order.
+    pub motors: Vec<MotorInfo>,
+}
+
+/// One motor in the hello.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MotorInfo {
+    /// Stepper name.
+    pub name: String,
+    /// Device motor index.
+    pub index: u8,
+    /// Microsteps per mm of the stepper's own travel.
+    pub usteps_per_mm: f64,
+}
+
+/// One sample.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Snapshot {
+    /// Sequence number (1, 2, ... per tap; a gap is a dropped snapshot).
+    pub seq: u64,
+    /// Host monotonic time since the tap started, s.
+    pub t_s: f64,
+    /// Print time of the run streaming now, s (`null`: no run).
+    pub print_time_s: Option<f64>,
+    /// Machine state (`Ready`, `Faulted: reason`, ...).
+    pub state: String,
+    /// The print job, if one runs.
+    pub job: Option<JobSnap>,
+    /// Motion and planning.
+    pub motion: MotionSnap,
+    /// Per device (hello order).
+    pub devices: Vec<DeviceSnap>,
+    /// Stop relay.
+    pub relay: RelaySnap,
+    /// Heaters (hello order).
+    pub heaters: Vec<HeaterSnap>,
+    /// Fans (hello order).
+    pub fans: Vec<FanSnap>,
+}
+
+/// The print job.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JobSnap {
+    /// File name.
+    pub name: String,
+    /// Job state (`printing`, `paused`, `done`, `failed: ...`).
+    pub state: String,
+    /// Executed lines.
+    pub line: u64,
+    /// Lines in the file.
+    pub total_lines: Option<u64>,
+    /// Layer of the executed line (1 = first).
+    pub layer: Option<u32>,
+    /// Executed share of the file's bytes, 0..1.
+    pub progress: Option<f64>,
+    /// Toolhead Z, mm.
+    pub z_mm: Option<f64>,
+    /// Since the job started, s.
+    pub elapsed_s: f64,
+    /// Spent paused, s.
+    pub paused_s: f64,
+    /// Estimated time left, s.
+    pub remaining_s: Option<f64>,
+    /// Heater an M109/M190 waits for.
+    pub waiting: Option<String>,
+}
+
+/// Motion and planning.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MotionSnap {
+    /// Nothing queued, nothing moving.
+    pub idle: bool,
+    /// Motion queued ahead of the devices (committed plus planned), s.
+    pub ahead_s: f64,
+    /// Items waiting for the motion thread (not in the lookahead yet).
+    pub pending: u64,
+    /// Moves in the lookahead window.
+    pub window: u64,
+    /// Toolhead X, Y, Z now, mm (`null` per axis: not homed).
+    pub toolhead_mm: [Option<f64>; 3],
+    /// Extruder position now (machine frame), mm.
+    pub extruder_mm: Option<f64>,
+    /// Toolhead XYZ speed over the last interval, mm/s.
+    pub speed_mm_s: Option<f64>,
+    /// Moves committed since connect.
+    pub moves: u64,
+    /// Runs since connect.
+    pub runs: u64,
+    /// Planned motion committed since connect, s.
+    pub planned_s: f64,
+    /// Segments sent, all devices, since connect.
+    pub segments: u64,
+    /// Segments sent per second over the last interval, all devices.
+    pub segments_per_s: Option<f64>,
+    /// Share of pieces merging absorbed (since connect), 0..1.
+    pub merged_share: Option<f64>,
+    /// The last fault or abort while a run streamed.
+    pub last_fault: Option<String>,
+}
+
+/// One device.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceSnap {
+    /// Queued motion (least over its motors) at the last measurement, s
+    /// (`null`: no run streams).
+    pub queued_s: Option<f64>,
+    /// Least queued motion seen since connect, s (compare with the hello's
+    /// `min_queue_time_s`).
+    pub min_queued_s: Option<f64>,
+    /// Time spent below the guarantee since connect, s.
+    pub below_guarantee_s: f64,
+    /// Segments sent since connect.
+    pub segments: u64,
+    /// Segments sent per second over the last interval.
+    pub segments_per_s: Option<f64>,
+    /// Link counters.
+    pub link: LinkSnap,
+    /// Clock model.
+    pub clock: ClockSnap,
+    /// Motors (hello order).
+    pub motors: Vec<MotorSnap>,
+}
+
+/// Host-side link counters of one device.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkSnap {
+    /// Datagrams written (client messages).
+    pub tx_msgs: u64,
+    /// Bytes of those.
+    pub tx_bytes: u64,
+    /// Datagrams received.
+    pub rx_msgs: u64,
+    /// Bytes of those.
+    pub rx_bytes: u64,
+    /// Bytes written per second over the last interval.
+    pub tx_bytes_per_s: Option<f64>,
+    /// Bytes received per second over the last interval.
+    pub rx_bytes_per_s: Option<f64>,
+    /// Datagrams written per second over the last interval.
+    pub tx_msgs_per_s: Option<f64>,
+    /// Datagrams received per second over the last interval.
+    pub rx_msgs_per_s: Option<f64>,
+    /// Priority (stop, keepalive) messages written.
+    pub prio_written: u64,
+    /// Priority writes that failed.
+    pub prio_failed: u64,
+    /// Keepalives dropped.
+    pub alive_dropped: u64,
+    /// Stops dropped.
+    pub stop_dropped: u64,
+    /// Longest wait of a priority message, s.
+    pub prio_max_wait_s: f64,
+    /// Received datagrams dropped because the client did not read them.
+    pub inbox_dropped: u64,
+    /// The link failed: why.
+    pub failed: Option<String>,
+}
+
+/// Clock model of one device.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClockSnap {
+    /// Rate error vs nominal, ppm.
+    pub ppm: f64,
+    /// Model uncertainty now, µs.
+    pub uncertainty_us: f64,
+    /// Samples in the model.
+    pub samples: u64,
+    /// Round trip of the newest sample, µs.
+    pub rtt_us: Option<f64>,
+    /// Least round trip in the model's window, µs.
+    pub min_rtt_us: Option<f64>,
+}
+
+/// One motor.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MotorSnap {
+    /// Segments sent but not reported completed (`null`: no run).
+    pub outstanding: Option<u64>,
+    /// Stream credit left: queue depth minus outstanding.
+    pub credit: Option<u64>,
+    /// Segments generated but not sent yet (waiting for credit).
+    pub waiting: Option<u64>,
+    /// Position now, whole microsteps.
+    pub usteps: i64,
+    /// Step rate over the last interval, microsteps/s (signed: the sign
+    /// is the direction).
+    pub steps_per_s: Option<f64>,
+}
+
+/// Stop relay.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RelaySnap {
+    /// Stops forwarded since connect.
+    pub stops: u64,
+    /// Keepalives forwarded since connect.
+    pub alive_forwarded: u64,
+}
+
+/// One heater.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HeaterSnap {
+    /// Temperature, °C (`null`: no valid reading).
+    pub temp_c: Option<f64>,
+    /// Target, °C (0: off).
+    pub target_c: f64,
+    /// Duty applied, 0..1.
+    pub duty: f64,
+}
+
+/// One fan.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FanSnap {
+    /// Commanded duty, 0..1.
+    pub duty: f64,
+    /// Forced to full by its heater link.
+    pub forced: bool,
+}
+
+/// A discrete record.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Event {
+    /// Host monotonic time since the tap started, s.
+    pub t_s: f64,
+    /// `info`, `warn` or `fault`.
+    pub level: String,
+    /// What it is about (`machine`, `job`, `queue`, a device name).
+    pub source: String,
+    /// Text.
+    pub message: String,
+}
+
+/// `Some(x)` when finite (JSON has no infinities).
+pub fn finite(x: f64) -> Option<f64> {
+    x.is_finite().then_some(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_and_tolerance() {
+        let r = Record::Snap(Snapshot {
+            seq: 3,
+            t_s: 1.5,
+            ..Snapshot::default()
+        });
+        let l = r.to_line();
+        assert!(l.starts_with("{\"type\":\"snap\""));
+        assert_eq!(Record::from_line(&l).ok(), Some(r));
+        // Unknown fields ignored, missing ones defaulted.
+        let x = Record::from_line(r#"{"type":"snap","seq":9,"new_field":[1,2]}"#);
+        assert!(matches!(x, Ok(Record::Snap(s)) if s.seq == 9));
+        assert_eq!(finite(f64::INFINITY), None);
+    }
+}

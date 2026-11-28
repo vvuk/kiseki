@@ -346,6 +346,12 @@ pub struct MotionStats {
     /// Per device: queued motion at the last measurement, s (while a run
     /// streams; see [`Engine::health`]).
     pub buffered: Vec<f64>,
+    /// Segments generated for moves (all motors; dwells and run ends
+    /// excluded), counted as moves commit.
+    pub generated: u64,
+    /// Pieces merging absorbed over the same moves: the share merged is
+    /// `merged / (merged + generated)`.
+    pub merged: u64,
 }
 
 impl MotionStats {
@@ -554,6 +560,8 @@ struct RunDev {
     sample: Option<(u8, Instant)>,
     /// Per motor slot: segments emitted when last counted (density).
     emitted_seen: Vec<u64>,
+    /// Per motor slot: pieces merged when last counted (statistics).
+    merged_seen: Vec<u64>,
 }
 
 struct Run {
@@ -628,6 +636,43 @@ impl Engine {
                 .map(|b| streaming.then_some(*b))
                 .collect(),
         }
+    }
+}
+
+impl Engine {
+    /// Telemetry: moves in the lookahead window.
+    pub(crate) fn window_len(&self) -> usize {
+        self.window.len()
+    }
+
+    /// Telemetry: print time of the streaming run at `now` (`None`: no
+    /// run, or not started).
+    pub(crate) fn print_time(&self, now: Instant) -> Option<f64> {
+        self.run
+            .as_ref()
+            .filter(|r| r.started)
+            .map(|r| pt(r.epoch, now))
+    }
+
+    /// Telemetry: per machine motor in a streaming run, (segments sent
+    /// but not completed, queue depth, generated but not sent).
+    pub(crate) fn stream_fill(&self, motors: usize) -> Vec<Option<(u64, u64, u64)>> {
+        let mut v = vec![None; motors];
+        if let Some(r) = &self.run {
+            for rd in &r.devs {
+                for (slot, st) in rd.streams.iter().enumerate() {
+                    let waiting = rd.tg.motors.get(slot).map_or(0, |m| m.1.out.len() as u64);
+                    if let Some(x) = v.get_mut(st.motor) {
+                        *x = Some((
+                            st.sent.saturating_sub(st.completions.total),
+                            st.depth,
+                            waiting,
+                        ));
+                    }
+                }
+            }
+        }
+        v
     }
 }
 
@@ -1287,6 +1332,7 @@ impl Inner {
                 done: false,
                 sample: None,
                 emitted_seen: vec![0; n_slots],
+                merged_seen: vec![0; n_slots],
             });
         }
         while eng.stats.per_device.len() < self.devs.len() {
@@ -1554,6 +1600,12 @@ impl Inner {
                     if let Some(x) = rd.emitted_seen.get_mut(slot) {
                         *x = g.emitted;
                     }
+                    let mseen = rd.merged_seen.get(slot).copied().unwrap_or(0);
+                    eng.stats.merged += g.merged.saturating_sub(mseen);
+                    if let Some(x) = rd.merged_seen.get_mut(slot) {
+                        *x = g.merged;
+                    }
+                    eng.stats.generated += delta as u64;
                     if let Some(d) = self.seg_density.get_mut(*i) {
                         let w = model::DENSITY_WEIGHT;
                         *d = ((1.0 - w) * *d + w * delta).max(0.01);

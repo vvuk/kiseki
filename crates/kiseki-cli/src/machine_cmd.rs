@@ -12,7 +12,15 @@
 //!            [--unknown harmless|error|warn|ignore=M104,...] [--stop-at-corners] [--merge-tolerance U]
 //!            gcode FILE|-                                  bring up, enable, run a G-code file
 //!            print FILE                                    run FILE as a print job
+//!            [--telemetry [PATH|ADDR:PORT]] [--pace N]
 //! ```
+//!
+//! `--telemetry` starts the telemetry tap (`docs/monitor.md`) for
+//! `kiseki-monitor`: a Unix socket at PATH (default
+//! `$XDG_RUNTIME_DIR/kiseki-telemetry.sock`) or a TCP listener at
+//! ADDR:PORT (use `127.0.0.1:PORT` unless the monitor runs on another
+//! machine). `--pace N` holds a virtual-time simulation to N times real
+//! time (1: watchable live; default: as fast as the CPU allows).
 //!
 //! `print` runs the file as a job (`kiseki_gcode::job`): a live progress
 //! line on a terminal (plain lines every 10 s of machine time otherwise:
@@ -86,6 +94,8 @@ struct Opts {
     stop_at_corners: bool,
     merge_tolerance: Option<f64>,
     force_can_reset: bool,
+    telemetry: Option<kiseki_machine::telemetry::Listen>,
+    pace: Option<f64>,
     rest: Vec<String>,
 }
 
@@ -104,10 +114,27 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         stop_at_corners: false,
         merge_tolerance: None,
         force_can_reset: false,
+        telemetry: None,
+        pace: None,
         rest: Vec::new(),
     };
-    let mut it = args.iter();
+    let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
+        use kiseki_machine::telemetry::Listen;
+        if a == "--telemetry" {
+            // The value is optional: the next argument unless it is an
+            // option or a command.
+            let v = it.next_if(|n| {
+                !n.starts_with("--")
+                    && !matches!(n.as_str(), "config" | "machine" | "gcode" | "print")
+            });
+            o.telemetry = Some(v.map_or_else(Listen::default_unix, |v| Listen::parse(v)));
+            continue;
+        }
+        if let Some(v) = a.strip_prefix("--telemetry=") {
+            o.telemetry = Some(Listen::parse(v));
+            continue;
+        }
         let mut val = |k: &str| it.next().cloned().ok_or(format!("{k} needs a value"));
         match a.as_str() {
             "--config" => o.config = val("--config")?,
@@ -144,6 +171,15 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     return Err("--sim-start needs X,Y,Z".into());
                 };
                 o.sim_start = Some([x, y, z]);
+            }
+            "--pace" => {
+                o.pace = Some(
+                    val("--pace")?
+                        .parse()
+                        .ok()
+                        .filter(|v: &f64| *v > 0.0 && v.is_finite())
+                        .ok_or("--pace: a positive number (1 = real time)".to_string())?,
+                );
             }
             "--sim-scale" => {
                 o.sim_scale = val("--sim-scale")?
@@ -274,6 +310,21 @@ pub fn main(args: &[String]) -> Res {
         }
         (None, l)
     };
+    // `--pace`: hold the virtual world to N times real time.
+    let pace_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pacer = match (o.pace, sim.as_ref()) {
+        (Some(n), Some(s)) if s.clock().is_virtual() => {
+            eprintln!("sim: paced at {n}x real time");
+            s.clock()
+                .pace(n, std::time::Duration::from_millis(10), pace_stop.clone())
+                .transpose()?
+        }
+        (Some(_), _) => {
+            eprintln!("note: --pace applies to a virtual-time simulation only; ignored");
+            None
+        }
+        _ => None,
+    };
     // SIGINT / SIGTERM (user decision 2026-11-27): inside a print job the
     // first one cancels the job cleanly; otherwise halt every device,
     // heaters off, motors kept enabled, exit 130. Installed before
@@ -367,6 +418,22 @@ pub fn main(args: &[String]) -> Res {
         exit(130);
     }
     eprintln!("machine {}", m.state());
+    let tap = match &o.telemetry {
+        Some(l) => {
+            let t = kiseki_machine::telemetry::Tap::start(
+                &m,
+                kiseki_machine::telemetry::TapOptions {
+                    listen: vec![l.clone()],
+                    source: format!("kiseki-cli {}", env!("CARGO_PKG_VERSION")),
+                    interval: kiseki_machine::telemetry::INTERVAL,
+                },
+            )
+            .map_err(|e| format!("--telemetry {l}: {e}"))?;
+            eprintln!("telemetry: listening on {l}");
+            Some(t)
+        }
+        None => None,
+    };
     let mut exit_code = 0;
     let r = match o.rest[0].as_str() {
         "gcode" => {
@@ -395,7 +462,13 @@ pub fn main(args: &[String]) -> Res {
             r
         }
         "print" => {
-            let code = run_print(&m, o.rest.get(1).map(String::as_str), &o.unknown, &job_slot);
+            let code = run_print(
+                &m,
+                o.rest.get(1).map(String::as_str),
+                &o.unknown,
+                &job_slot,
+                tap.as_ref(),
+            );
             if let Ok(mut g) = job_slot.lock() {
                 *g = None;
             }
@@ -431,6 +504,13 @@ pub fn main(args: &[String]) -> Res {
     }
     if let Ok(mut g) = slot.lock() {
         *g = None;
+    }
+    if let Some(t) = tap {
+        t.stop();
+    }
+    pace_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(p) = pacer {
+        let _ = p.join();
     }
     drop(m);
     if let Some(s) = sim {
@@ -511,6 +591,7 @@ fn run_print(
     file: Option<&str>,
     unknown: &kiseki_gcode::UnknownPolicy,
     slot: &std::sync::Mutex<Option<kiseki_gcode::job::JobHandle>>,
+    tap: Option<&kiseki_machine::telemetry::Tap>,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     use kiseki_gcode::job::{Job, JobOptions, JobState};
     use std::io::{IsTerminal, Read};
@@ -529,6 +610,10 @@ fn run_print(
     let h = job.handle();
     if let Ok(mut g) = slot.lock() {
         *g = Some(h.clone());
+    }
+    if let Some(t) = tap {
+        let h = h.clone();
+        t.set_job(Some(Box::new(move || Some(job_telemetry(&h.status())))));
     }
     let _cbreak = keys.then(Cbreak::new);
     if keys {
@@ -587,6 +672,23 @@ fn run_print(
     );
     print_queue_lines(m, &m.motion_stats());
     Ok(report.exit_code())
+}
+
+/// The job part of a telemetry snapshot.
+fn job_telemetry(s: &kiseki_gcode::job::JobStatus) -> kiseki_machine::telemetry::JobSnap {
+    kiseki_machine::telemetry::JobSnap {
+        name: s.name.clone(),
+        state: s.state.to_string(),
+        line: s.done.lines as u64,
+        total_lines: s.total_lines.map(|t| t as u64),
+        layer: s.done.layer,
+        progress: s.fraction(),
+        z_mm: s.z,
+        elapsed_s: s.elapsed.as_secs_f64(),
+        paused_s: s.paused.as_secs_f64(),
+        remaining_s: s.remaining.map(|r| r.as_secs_f64()),
+        waiting: s.waiting.clone(),
+    }
 }
 
 /// Per device: the least queued motion and the time below the guarantee.

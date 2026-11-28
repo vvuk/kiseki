@@ -24,8 +24,10 @@ kiseki-sim = { workspace = true, features = ["serial"], optional = true }
 thiserror.workspace = true
 kiseki-time.workspace = true
 kiseki-thermal.workspace = true
+kiseki-telemetry.workspace = true
 
 [dev-dependencies]
+kiseki-telemetry.workspace = true
 kiseki-time.workspace = true
 proptest.workspace = true
 kiseki-sim = { workspace = true, features = ["serial"] }
@@ -113,4 +115,8 @@ required-features = ["sim"]
 
 [[test]]
 name = "octopus"
+required-features = ["sim"]
+
+[[test]]
+name = "telemetry"
 required-features = ["sim"]

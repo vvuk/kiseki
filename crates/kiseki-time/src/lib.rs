@@ -236,6 +236,43 @@ impl Clock {
         }
     }
 
+    /// Virtual clock only (`None` on a real one): hold the world to at
+    /// most `speed` times real time, so a simulation can be watched live
+    /// (`speed` 1: real time). A daemon participant wakes every `step` of
+    /// virtual time and, when virtual time ran ahead of real time times
+    /// `speed`, sleeps in real time while it holds the run token (nothing
+    /// else in the world runs meanwhile, so the interleaving and every
+    /// virtual timestamp stay exactly those of an unpaced run with the
+    /// same daemon). It never speeds a world up. Ends when `stop` is set.
+    pub fn pace(
+        &self,
+        speed: f64,
+        step: Duration,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Option<std::io::Result<Joiner<()>>> {
+        self.world.as_ref()?;
+        let c = self.clone();
+        let speed = if speed.is_finite() && speed > 0.0 {
+            speed
+        } else {
+            1.0
+        };
+        let step = step.max(Duration::from_micros(100));
+        Some(self.spawn_daemon("kiseki-pace", move || {
+            let (r0, v0) = (Instant::now(), c.now());
+            while !stop.load(Ordering::Relaxed) {
+                c.sleep(step);
+                let v = c.now().saturating_duration_since(v0).as_secs_f64();
+                let target = r0 + Duration::from_secs_f64(v / speed);
+                let now = Instant::now();
+                if target > now {
+                    // Bounded well below the watchdog.
+                    std::thread::sleep((target - now).min(Duration::from_secs(5)));
+                }
+            }
+        }))
+    }
+
     /// A 64-bit random number: from the system (real), or from the world's
     /// seeded generator (virtual, deterministic).
     pub fn random_u64(&self) -> u64 {
