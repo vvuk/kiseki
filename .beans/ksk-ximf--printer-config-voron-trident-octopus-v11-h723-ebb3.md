@@ -1,11 +1,11 @@
 ---
 # ksk-ximf
 title: 'Printer config: Voron Trident (Octopus V1.1 H723 + EBB36 on CAN, Pi 5 host)'
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T23:59:13Z
-updated_at: 2026-11-28T06:57:27Z
+updated_at: 2026-11-28T07:20:25Z
 parent: ksk-ppoi
 ---
 
