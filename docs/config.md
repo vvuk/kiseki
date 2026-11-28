@@ -415,19 +415,16 @@ z-tilt {
     point 30 5                     // NOZZLE X/Y of each probe point (probe at + offset)
     point 150 270
     point 270 5
-    speed 100                      // travel between points, mm/s (default 100)
-    lift 5                         // Z for travel and each descent start (default 5)
-    probe-speed 5                  // descent speed (default 5; at most the Z homing speed)
-    samples 1                      // per point (1..20, default 1)
-    sample-retract 2               // lift between samples (default 2)
-    sample-tolerance 0.01          // largest spread of one point's samples (default 0.01)
-    tolerance 0.01                 // done when the points' heights agree within this (default 0.01; >= sample-tolerance)
+    tolerance 0.01                 // done when the points' heights agree within this (default 0.01; >= the probing sample-tolerance)
     max-iterations 5               // correction rounds (1..20, default 5)
     max-correction 1               // per motor per round, mm (default 1)
     max-total-correction 2         // per motor over a run, mm (default 2)
     max-skew 2                     // Z motors' accumulated corrections may differ by this (default max-total-correction)
 }
 ```
+
+How each point is probed (travel speed, lift, descent speed, samples) is
+the shared `probing` node (below, "Probing").
 
 Rules: every Z stepper has exactly one `pivot`, and only Z steppers; at
 least three Z motors (two-motor Z is refused for now); at least
@@ -436,7 +433,7 @@ span a triangle of at least 100 mm² (else "on one line"); no point twice;
 every point (nozzle) inside the X/Y limits; the Z endstop is a switch
 input (not `stall=`, not `probe=`: the eddy probe is refused for now) and
 Z homes toward `min` with an `xy-position`; `probe-offset` is required
-(only on Z, only with such an endstop); `lift` inside the Z limits and
+(only on Z, only with such an endstop); `lift` (of `probing`) inside the Z limits and
 at least the larger of `max-skew` and `max-total-correction` plus 1 mm
 above the homing `position` (the 1 mm covers the plane's extrapolation to
 probe points outside the pivot triangle; approximate), and `lift +
@@ -483,6 +480,67 @@ plus 0.5 mm (the descent floor), or a healthy probe would report "did not
 trigger"; the config computes the worst case over the allowed tilts and
 refuses it (home Z nearer the middle of the pivots or lower
 `max-correction`).
+
+### Probing (PROPOSED, 2026-11-28, ksk-lddy)
+
+How the bed is measured at a point, for Z tilt and the bed mesh alike.
+Code: `crates/kiseki-config/src/probing.rs`. Optional: without the node
+the defaults apply. The probe's X/Y offset from the nozzle stays with the
+probe: `probe-offset x= y=` on axis Z for a switch probe, `offset` in
+`probe` for the eddy probe.
+
+```kdl
+probing {
+    speed 100              // travel between points, mm/s (default 100)
+    lift 5                 // Z for travel; switch: each descent starts here; eddy: the readings' height (default 5)
+    probe-speed 5          // switch: descent speed (default 5; at most the Z homing speed and the Z limit)
+    samples 1              // per point: descents (switch) or readings (eddy), 1..20 (default 1)
+    sample-retract 2       // switch: lift between samples (default 2)
+    sample-tolerance 0.01  // largest spread of one point's samples, mm (default 0.01)
+    settle-ms 50           // eddy: wait after arriving before reading (default 50)
+    dwell-ms 100           // eddy: length of one averaged reading (default 100)
+}
+```
+
+Checked by the procedures that use it (Z tilt, bed mesh with a switch
+probe): Z homes toward `min` with an `xy-position` and `probe-offset` is
+given; `lift` inside the Z limits above the trigger `position`;
+`probe-speed` at most the homing speed and the Z `max-velocity`.
+
+### Bed mesh (PROPOSED, 2026-11-28, ksk-lddy)
+
+A grid of bed heights measured with the Z probe and applied as Z
+compensation during motion (procedure and maths:
+[host-architecture.md](host-architecture.md), "Bed mesh"). Code:
+`crates/kiseki-config/src/mesh.rs`.
+
+```kdl
+bed-mesh {
+    min 30 30          // BED X/Y of the first corner (required): where the probe measures
+    max 270 270        // the opposite corner (required)
+    count 5 5          // points along X and Y, 2..20 each (default 5 5)
+    max-range 1        // refuse a mesh with more than this between its high and low points, mm (default 1)
+    fade-start 1       // full compensation at and below this logical Z (default 1)
+    fade-end 10        // none at and above (default 10)
+    tolerance 0.005    // long moves follow the mesh within this, mm (default 0.005, at most 0.1)
+}
+```
+
+Rules: `min` below `max` on both axes; every grid point reachable by the
+probe: with the probe offset `(ox, oy)` (probe minus nozzle) the nozzle
+goes to `point - offset`, so the reachable region is `X position-min +
+ox .. position-max + ox`, the same for Y; the error states it. Z homes on
+the probe (a switch probe as the Z endstop with `probe-offset`, or
+`endstop probe=`) at an `xy-position` (the mesh is zero there).
+`fade-end` above `fade-start`, at most `position-max`, and the fade span
+at least twice `max-range` (motor Z then rises steadily with logical Z
+through the fade). Switch probe: the `probing` checks above, and `lift` at
+least `max-range + 1` mm above the trigger position (a high spot must not
+reach the probe while travelling); a descent goes at most to `position -
+max-range - 0.5`. Eddy probe: `lift` is the height of the readings, and
+`lift - max-range >= 0.5` and `lift + max-range <=` the calibrated height
+(`calibrate { height }`), so every reading of an acceptable mesh lies
+inside the calibration.
 
 ### Heaters and fans (PROPOSED, 2026-11-27)
 

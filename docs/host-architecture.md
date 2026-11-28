@@ -538,7 +538,8 @@ quiet device). Details: [tmc2209.md](tmc2209.md) "Sensorless homing".
 tilt". `Machine::z_tilt_adjust(progress)` (G-code `Z_TILT_ADJUST`, CLI
 `machine "z-tilt"`) and `Machine::probe_point(x, y)` (CLI `probe-at X Y`).
 
-**Probe at a point** (the primitive bed meshing will reuse): X, Y, Z
+**Probe at a point** (the primitive the bed mesh reuses; settings from the
+shared `probing` node, config.md "Probing"): X, Y, Z
 homed; Z up to `lift`, then X/Y to the nozzle point at `speed`; the probe
 must read open (else "reads triggered at Z<lift> before the descent");
 then `samples` descents at `probe-speed`, each a homing-style triggered
@@ -548,7 +549,9 @@ the height is logical Z at the trigger tick from the bit-exact mirror
 (the same trigger-time reference as homing, not where the motors
 stopped); nothing is re-referenced. Between samples Z lifts to trigger +
 `sample-retract`, after the last to `lift`. Errors, each after moving
-back to `lift`: no trigger down to `position - max-correction - 0.5` mm
+back to `lift`: no trigger down to `position - depth - 0.5` mm (`depth`:
+Z tilt's `max-correction`; the bed mesh's `max-range`; `probe-at` uses the
+mesh's if configured, else Z tilt's, else 1)
 (a dead probe presses the bed into the nozzle by at most that, from
 `lift`; a point lower than `max-correction` below the homing point would
 need more than `max-correction` at a screw, refused anyway; Trident: 2.5
@@ -628,6 +631,138 @@ Simulator (`SimOptions::bed_tilt`, `probe_noise`): from a 1.3 mm spread
 one round reaches 2.5 µm (a microstep) on the Trident example; tests in
 `crates/kiseki-machine/tests/ztilt.rs` and
 `crates/kiseki-gcode/tests/print.rs` (G28, Z_TILT_ADJUST, heated print).
+
+### Bed mesh (implemented, PROPOSED, 2026-11-28, ksk-lddy)
+
+`crates/kiseki-machine/src/mesh.rs`; config [config.md](config.md) "Bed
+mesh" and "Probing". `Machine::bed_mesh_calibrate(progress)` (G-code
+`BED_MESH_CALIBRATE`, alias `G29`; CLI `machine "mesh calibrate"`),
+`Machine::bed_mesh_clear()` (`BED_MESH_CLEAR`, `mesh clear`),
+`Machine::bed_mesh()` (`mesh show`: the grid and statistics).
+
+**Frames.** *Logical* coordinates are what G-code asks for and what
+M114, `position` and status report. *Motor* coordinates are those of every
+other part of the machine layer (kinematics, planner, lookahead, mirror,
+the queue's tail). With a mesh in force `motor = (x, y, z + M(x, y)
+F(z), e)`; `M` is the mesh at the nozzle's X/Y, `F` the fade (1 up to
+`fade-start`, 0 from `fade-end`, linear between). The inverse (for the
+reports and the start of the next move) is closed-form per fade region and
+unique because the fade span is at least twice `max-range` (`dz_motor/dz
+>= 1/2`).
+
+**Measuring.** X, Y, Z homed; refused while motion is queued (G-code
+flushes first); grid points in bed coordinates, rows along X, serpentine.
+Switch probe: the probe-at-point primitive with the nozzle at `point -
+probe-offset`, depth `max-range`; value = trigger Z - homing `position`.
+Eddy probe: Z to `lift` (the reading height), across, `settle-ms`, then
+`samples` stationary readings of `dwell-ms` each through the calibration
+(`Inner::probe_measure`, the path homing and `probe` use); value = motor Z
+- mean height; refused when a reading has errors, is far, below or above
+the calibrated range, or the readings spread more than
+`sample-tolerance` (eddy-probe.md, "Bed mesh by static readings"). Either
+probe: a value farther than `max-range` from the reference stops the run
+at once; after the last point the range (max - min) must be at most
+`max-range`. Any failure applies nothing (the mesh in force before, if
+any, stays); `Machine::abort` takes the fault path. The progress callback
+sees every point; the result carries min, max, range, mean and RMS from
+the least-squares plane (the part a Z tilt cannot remove).
+
+**The mesh's zero.** The measured grid is shifted so the bilinear mesh is
+exactly 0 at the nozzle's Z homing X/Y (`xy-position`; eddy:
+`xy-position - offset`, the nozzle under the coil's homing point). Homing
+makes Z right for the nozzle there (the switch probe's `position` comes
+from a paper test with the nozzle at that point; the eddy calibration's
+paper test is at `calibration-xy`, which defaults to the homing point),
+so a first layer at Z0.2 is 0.2 above the bed at the homing point with
+or without the mesh, and elsewhere follows the measured bed relative to
+it. No mean or plane removal. If the eddy `calibration-xy` differs from
+the homing point, the first layer at the homing point is off by the bed's
+height difference between the two at calibration time (as without a
+mesh). Trident sequence: G28, Z_TILT_ADJUST (which homes Z again after
+correcting), BED_MESH_CALIBRATE: the mesh is measured against the fresh
+reference of that last homing, so the Z tilt's re-homing is what the mesh
+is relative to.
+
+**Representation and interpolation (impl).** The grid values, row-major;
+bilinear inside each cell, clamped to the edge value outside the region.
+C0 with slope jumps at cell edges. Bilinear rather than bicubic: it never
+overshoots the measured values (so `max-range` bounds the compensation
+itself, which the limit and fade arguments use), along a straight line
+inside one cell it is a quadratic with constant second derivative
+`2 k u_x u_y` (`k` the cell's twist coefficient, `u` the direction), which
+gives an exact subdivision bound, and its kinks at cell edges are corners
+of the compensated path that the cornering model handles like any corner
+(Z velocity step `v |Δ dM/ds|`: about 0.6 mm/s at 300 mm/s across a 0.002
+slope change). A bicubic would replace those kinks by more, smaller ones
+(the path is a polyline either way) and need an estimated bound.
+
+**Applying it in motion.** `Machine::queue_move` takes the queued end in
+the motor frame (exact) and logically (inverse), builds the logical target
+as before (logical limits and homing checks unchanged), then
+`Inner::compensated_specs`: the logical line is broken at every X and Y
+grid line it crosses (the region edges included, where clamping starts)
+and at the fade heights, and each stretch is split evenly into `k` pieces
+with `k = ceil(L sqrt(c2 / (8 tolerance)))`, `c2 >= |M''| + 2 |M'| |F'|`
+the bound of the compensation's second derivative along the stretch (`M''
+= 2 k u_x u_y`, `|M'|` at the stretch's ends, `F' = u_z / (fade-end -
+fade-start)` inside the fade), so the chord error `L² c2 / 8 / k²` of every
+piece is at most `tolerance` (`BedMesh::split`). **Bound:** every point of
+the motor path is within `tolerance` of `z + M(x, y) F(z)` (breaks closer
+than 0.01 mm are merged: at most 0.01 mm times a slope change more, below
+1e-4 mm for any sane mesh); the trajectory adds its own merge tolerance
+(0.1 µstep USB) as before. Each piece is then an ordinary `MoveSpec`
+built by `move_spec` from its motor-frame endpoints: feed, toolhead,
+per-axis (Z velocity and acceleration along the piece's own direction),
+extruder, step-rate and segment-rate limits (`link_limit` with the corner
+floor updated piece by piece) all see the true per-axis motion, the
+lookahead plans the polyline (junction speeds from the small angles
+between pieces), long extruding pieces are cut for the cold-extrusion
+guard as before, and the bit-exact mirror and the queue's tail are motor
+positions as before. `Machine::move_to` with a mesh in force goes through
+the queue (one rest-to-rest run; its report then has no per-motor
+detail). Homing, probing, Z tilt and the mesh measurement move with
+`move_toolhead` / triggered moves in the motor frame: no compensation.
+A mesh with nothing queued is set or cleared only at rest (refused while
+motion is queued), so a queued move never mixes two meshes.
+
+**Limits (PROPOSED).** X/Y/Z limits apply to the logical target as without
+a mesh. The motor Z may go below `position-min` by up to the mesh's
+depth (at most `max-range`): the trigger height is the homing reference,
+not the bottom of the travel, and a bed lower than at the homing point
+needs the nozzle lower there. A piece whose motor Z would exceed
+`position-max` refuses the whole move with the numbers; with `fade-end <=
+position-max` and the fade span above `max-range` (config checks) it
+cannot happen, so it stays a guard.
+
+**Lifetime (PROPOSED).** In memory for the session. Discarded whenever Z
+is homed (any Z homing, including the one after a correcting Z tilt and
+the eddy re-homing after calibration): the mesh is relative to the Z
+reference it was measured against. Held but not applied while any axis
+is unhomed (after M84, a fault); a Z tilt that corrected nothing does not
+home, so the mesh stays. Not saved (bean ksk-j7ql); a stale mesh after
+the bed moved is dangerous only by its size, which `max-range` bounds.
+
+**Measured** (simulator, `--sim-bed-surface 0.3,0.1,0.05`: bowl 0.3 mm,
+twist 0.1 mm, 6 bumps of 0.05 mm over the X/Y travel; 5 x 5 mesh, ranges
+0.51 to 0.57 mm, RMS from plane 0.12 to 0.13 mm; `printers/test-print.gcode`
+with G29 after G28 (Trident: Z_TILT_ADJUST then G29), release CLI):
+
+| run | segments main (/s) | segments tool (/s) | planned motion | least queued |
+|---|---|---|---|---|
+| Trident, no mesh | 18486 (44) | 3392 (8) | 231.0 s | 150 ms |
+| Trident, mesh | 20257 (43) | 3411 (7) | 232.7 s | 150 ms |
+| Ender 3, no mesh | 11984 (27) | | 245.8 s | 150 ms |
+| Ender 3, mesh | 13956 (32) | | 244.3 s | 150 ms |
+
+The added segments are the Z motors moving under the first layers (below
+`fade-end`); the planned motion includes the probing moves. Tests:
+`crates/kiseki-machine/tests/mesh.rs` (both probes against an injected
+surface: shape error 3 µm switch with ±2 µm noise, 1 µm eddy; a 340 mm
+diagonal sampled every 2 ms: worst 3.3 µm from `0.2 + M` against the bound
+`tolerance` + a Z microstep; fade; limits; lifetime; refusals, range,
+noise, abort, eddy faults) and `crates/kiseki-gcode/tests/mesh.rs` (G28,
+Z_TILT_ADJUST, BED_MESH_CALIBRATE, heated print on the Trident; G28, G29,
+print on the Ender).
 
 ## Object model
 

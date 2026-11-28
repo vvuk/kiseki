@@ -2567,3 +2567,48 @@ ksk-4jsr.
   homed; the three `probe-at` heights match the ones before the run within
   the probe repeatability (the undo restored the bed).
 
+
+## 145. Bed mesh with the switch probe (Trident)
+
+- [ ] **Closes:** the bed mesh measurement and Z compensation on a real bed
+  (ksk-lddy).
+- **Equipment:** the Trident with its switch probe on the EBB36, bed at
+  printing temperature (heat-soaked 10 min), a feeler gauge or paper.
+- **Do:** `home; z-tilt; mesh calibrate; mesh show`; then `mesh
+  calibrate` again; then a single-layer 0.2 mm square of 250 x 250 mm
+  (or `move` the nozzle to Z0.2 over the four corner grid points and the
+  centre and check with the feeler gauge).
+- **Expected:** 25 points, serpentine, each within the probe repeatability
+  between the two runs (twice `sample-tolerance`); range below `max-range
+  1` (a bed with more is refused and says so); the mesh is 0 at X150 Y150;
+  the feeler gauge drag is the same at the corners and the centre (the
+  first layer's line width uniform across the bed); `position` reports
+  Z0.2 everywhere while the Z motors' millimetres differ by the mesh.
+  VERIFY the region (`min 30 30`, `max 270 270`) keeps the probe on the
+  bed and off the clips.
+
+## 146. Bed mesh with the eddy probe by static readings (Ender 3)
+
+- [ ] **Closes:** the eddy mesh by stationary calibrated readings
+  (ksk-lddy).
+- **Equipment:** the Ender 3 with the LDC1612 coil, calibrated
+  (`probe-calibrate`) at printing temperature, feeler gauge.
+- **Do:** `home; mesh calibrate; mesh show` twice; then the feeler-gauge
+  check at Z0.2 over the corners and the centre.
+- **Expected:** every reading numeric (no FAR, no errors); the two meshes
+  agree within twice `sample-tolerance 0.01` (record the worst; if larger,
+  raise `sample-tolerance`); range below `max-range`; uniform gauge drag.
+  A point with no metal under the coil (move the region off the sheet in a
+  scratch config) stops the run with "reads far" and applies nothing.
+
+## 147. Bed mesh: fade and a full print
+
+- [ ] **Closes:** the fade and the compensation's effect on print quality
+  and timing (ksk-lddy).
+- **Equipment:** either printer above, a 20 mm calibration cube.
+- **Do:** start G-code `G28` (Trident: `Z_TILT_ADJUST`), `G29`; print the
+  cube in a corner of the mesh; watch Z during the first 10 mm.
+- **Expected:** the Z motors move under the first layers and stop
+  following the bed by Z10 (fade-end); no "below the guarantee" warning
+  in the summary; the cube's bottom layers have even squish; top surfaces
+  are flat (no mesh imprint above the fade).

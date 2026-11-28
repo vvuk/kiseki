@@ -9,3 +9,16 @@ updated_at: 2026-11-28T18:03:55Z
 ---
 
 Reuse Machine::probe_point / Inner::probe_point (crates/kiseki-machine/src/ztilt.rs: switch probe, homing-style trigger-time reference, samples with spread check, lift-and-travel, failure paths) for bed meshing (ksk-3is6). Needs: its own settings (the probe settings now live in `z-tilt`: lift, speeds, samples, tolerances; split them into a probe-level node shared by both), a grid, mesh storage and application in the planner. Found by ksk-o3tw.
+
+## Progress (2026-11-28, builder)
+
+- [x] `probing` node shared by Z tilt and the mesh (settings moved out of `z-tilt`)
+- [x] `bed-mesh` config with reachability, fade, lift and eddy-range checks
+- [x] Measurement: switch probe (probe-at-point, depth max-range), eddy probe (static readings)
+- [x] Bilinear mesh, zero at the nozzle's homing point, stats, dump
+- [x] Z compensation in `queue_move` / `move_to` with bounded subdivision and fade; logical position reports
+- [x] Lifetime: discarded on Z homing, suspended while unhomed
+- [x] G-code BED_MESH_CALIBRATE / G29 / BED_MESH_CLEAR; CLI `mesh calibrate|clear|show`
+- [x] Simulated bed surface; tests (machine, G-code, config)
+- [x] Docs, decisions, hardware tests 145-147; follow-up beans ksk-j7ql (save/load), ksk-213c (adaptive), ksk-ce84 (visualisation); ksk-3is6 updated (rapid scan)
+- [ ] Independent review and fix round

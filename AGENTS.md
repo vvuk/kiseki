@@ -44,7 +44,11 @@ guarded `zjog`) and Z homing by probe are implemented and run end to end
 on the simulator (the Ender 3 example homes Z by probe); the STM32 driver
 is in progress (ksk-g84e). Z tilt levelling (three or more Z motors, switch probe, `z-tilt`,
 G-code `Z_TILT_ADJUST`) runs on the simulator (`docs/host-architecture.md`
-"Z tilt"). Print jobs run on the
+"Z tilt"). Bed mesh (`probing` and `bed-mesh` in the config, switch probe
+by probe-at-point, eddy probe by static readings; bilinear Z compensation
+with bounded subdivision and fade in the machine layer; G-code
+`BED_MESH_CALIBRATE`/`G29`, `BED_MESH_CLEAR`) runs on the simulator
+(`docs/host-architecture.md` "Bed mesh"); no rapid eddy scan yet. Print jobs run on the
 simulator with progress, pause/resume/cancel and defined end states
 (`kiseki-cli --config printers/<x>.kdl --sim print FILE`, `kiseki_gcode::job`).
 Live print statistics: a host telemetry tap (`print FILE --telemetry`,
@@ -66,9 +70,9 @@ uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
 | `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; simulated TMC2209 register files (fault injection); `kiseki-sim` bin |
 | `crates/kiseki-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
 | `crates/kiseki-kdl` | shared strict-KDL machinery (diagnostics, did-you-mean, include/replace/remove layering) for board files and printer configs |
-| `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing, heaters, fans, extruder), validated against board files |
+| `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing, heaters, fans, extruder, probe, probing, z-tilt, bed-mesh), validated against board files |
 | `crates/kiseki-thermal` | thermal maths: sensor curves (datasheet tables, beta, Steinhart-Hart, PT1000) and ADC dividers, controllers (bang-bang, model-based), model fit, runaway monitor, simulated plant |
-| `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, print-time queue (`queue.rs`), lookahead (`lookahead.rs`), segment generation (`trajectory.rs`), homing; `sim` feature: simulated printer from a config |
+| `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, print-time queue (`queue.rs`), lookahead (`lookahead.rs`), segment generation (`trajectory.rs`), homing, Z tilt (`ztilt.rs`), bed mesh (`mesh.rs`); `sim` feature: simulated printer from a config |
 | `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; print job runner (`job`: state machine, progress, pause/resume/cancel); `examples/gen_test_print` |
 | `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
 | `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer |

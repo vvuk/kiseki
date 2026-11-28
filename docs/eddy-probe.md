@@ -8,8 +8,9 @@ Nothing has run on hardware (`docs/hardware-test-queue.md`).
 
 Scope (user decision 2026-11-27): basic support only. Z homing by a
 frequency threshold and a calibration run that records the frequency to
-height map. No tap detection, bed mesh/scanning or temperature
-compensation (beans).
+height map. No tap detection, rapid scanning or temperature
+compensation (beans). Since 2026-11-28 (ksk-lddy): a bed mesh by static
+readings ("Bed mesh by static readings" below).
 
 Sources: TI LDC1612/LDC1614 datasheet SNOSCY9A (December 2014, revised
 March 2018) for every chip fact below (section, table, figure or equation
@@ -533,6 +534,40 @@ On `--sim` the probe uses a calibration from the simulator's own model
 it: `kiseki-cli --config printers/ender3-skr-mini.kdl --sim --sim-start
 30,30,6 machine "home x y; probe-calibrate start; zjog -1; ...;
 probe-calibrate accept; home z"`.
+
+## Bed mesh by static readings (implemented, PROPOSED, 2026-11-28, ksk-lddy)
+
+The bed mesh ([host-architecture.md](host-architecture.md), "Bed mesh";
+config `probing` and `bed-mesh`) with the eddy probe as the Z endstop
+measures each grid point without a descent and without a device trigger:
+
+1. Z to the `probing` `lift` (the reading height, e.g. 2.5 mm), then
+   across at `speed` with the coil over the grid point (the nozzle at
+   point - `offset`); the toolhead stops.
+2. Wait `settle-ms` (the machine serviced), then `samples` readings, each
+   `Inner::probe_measure(dwell-ms)`: the device streams samples, the host
+   averages those whose whole conversion lies after the call (the path Z
+   homing and `probe` use) and maps the mean frequency through the
+   calibration.
+3. Refused (no mesh applied): any sample with an error flag, any "far"
+   sample (amplitude-high tolerated by `far-flags`: no bed seen), a mean
+   below or above the calibrated range, readings that spread more than
+   `sample-tolerance`. An uncalibrated probe cannot get here (Z homing
+   refuses first); the run checks it anyway.
+4. The point's value is the motor Z minus the mean height: the bed
+   surface's Z in the frame Z homing set from such a reading at the
+   homing point.
+
+The config keeps `lift - max-range >= 0.5 mm` and `lift + max-range <=
+calibrate { height }`, so for every mesh the run accepts each reading lies
+inside the calibration. No continuous scan while moving (bean ksk-3is6).
+TEMPERATURE: the readings drift with coil and bed temperature exactly as
+homing does ("Temperature drift"): a mesh measured cold and used hot can
+be off by up to the drift's spatial variation; measure at printing
+temperature. Simulator: the eddy probe sees `SimOptions::bed_tilt` and
+`bed_surface` at the coil X/Y; a 5 x 5 mesh of a bowl, twist and bumps
+matches the injected surface within 1 µm (two 100 ms readings per point).
+Nothing of this has run on hardware (hardware test 146).
 
 ## Simulator (implemented)
 
