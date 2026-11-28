@@ -20,8 +20,8 @@
 // endstop polarity with `machine "endstops"`, directions by a short jog,
 // run currents against the motors' ratings, thermistor parts and readings).
 //
-// Z tilt levelling (the three Z motors corrected one by one from probed
-// heights, `z-tilt` below, G-code Z_TILT_ADJUST after G28; docs/config.md
+// Z tilt levelling (each of the three Z motors corrected by its own
+// amount from probed heights, `z-tilt` below, G-code Z_TILT_ADJUST after G28; docs/config.md
 // "Z tilt"): every pivot and point is a VERIFY.
 //
 // What a Trident needs that this config cannot express yet (see
@@ -274,7 +274,7 @@ fan "exhaust" output="main:FAN3"
 // screw centre's X/Y relative to the nozzle at X0 Y0, with a ruler from the
 // nozzle parked at a known position). A wrong ORDER (left and right
 // swapped) makes the correction diverge: the run stops after the second
-// round and says so.
+// probing pass, undoes its corrections and says so.
 z-tilt {
     pivot "z-front-left" -5 25      // VERIFY
     pivot "z-rear" 150 330          // VERIFY

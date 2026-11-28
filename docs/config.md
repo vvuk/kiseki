@@ -17,7 +17,7 @@ Z probe on the EBB36's `Probe` header pin on CAN).
 `printers/trident-octopus-ebb36.kdl` (Voron Trident: Octopus V1.1 H723 on USB
 with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the
 Z probe, X and Y homed sensorless on the A/B modules' DIAG; its header lists
-what a Trident needs that format 1 cannot express yet: Z tilt ksk-o3tw, chamber
+what a Trident needs that format 1 cannot express yet: chamber
 sensor ksk-ttnj, controller fan ksk-lb6k, LEDs ksk-qlgv, CAN through the
 Octopus ksk-pg52/ksk-no9u).
 
@@ -387,9 +387,60 @@ Rules (all PROPOSED unless noted):
 * A board file with `simulated #true` (in `board { }`) describes no real
   hardware: the firmware build refuses it and the host refuses it on a
   real link (only `--sim` uses it).
+* `probe-offset x= y=` (Z only, PROPOSED 2026-11-28): the switch probe's
+  X/Y offset from the nozzle, for probing at a point (`z-tilt`). Homing
+  `xy-position` stays the nozzle's position.
 * Reserved for later format versions (refused as "not supported yet"):
   `macro`, `led`, `neopixel`,
   `temperature-sensor`, `input-shaper`, `pressure-advance`.
+
+### Z tilt (PROPOSED, 2026-11-28, ksk-o3tw)
+
+Levelling of a bed (or gantry) carried by three or more Z lead screws, each
+on its own Z stepper: probe with the switch-type Z probe, fit the bed
+plane, move each Z motor alone by the plane's height at its pivot, repeat
+(procedure: [host-architecture.md](host-architecture.md), "Z tilt"). Code:
+`crates/kiseki-config/src/ztilt.rs`.
+
+```kdl
+axis "z" {
+    endstop "tool:Probe.1" trigger="low"   // the switch probe is the Z endstop
+    probe-offset x=0 y=25          // probe minus nozzle, mm (required with z-tilt; 0 0 for Tap)
+    homing { direction "min"; speed 8; xy-position 150 150; }
+}
+z-tilt {
+    pivot "z-front-left" -5 25     // per Z stepper: X Y where its screw carries the bed
+    pivot "z-rear" 150 330         //   (toolhead frame; may be outside the X/Y limits)
+    pivot "z-front-right" 305 25
+    point 30 5                     // NOZZLE X/Y of each probe point (probe at + offset)
+    point 150 270
+    point 270 5
+    speed 100                      // travel between points, mm/s (default 100)
+    lift 5                         // Z for travel and each descent start (default 5)
+    probe-speed 5                  // descent speed (default 5; at most the Z homing speed)
+    samples 1                      // per point (1..20, default 1)
+    sample-retract 2               // lift between samples (default 2)
+    sample-tolerance 0.025         // largest spread of one point's samples (default 0.025)
+    tolerance 0.01                 // done when the points' heights agree within this (default 0.01)
+    max-iterations 5               // correction rounds (1..20, default 5)
+    max-correction 1               // per motor per round, mm (default 1)
+    max-total-correction 2         // per motor over a run, mm (default 2)
+}
+```
+
+Rules: every Z stepper has exactly one `pivot`, and only Z steppers; at
+least three Z motors (two-motor Z is refused for now); at least
+max(3, Z motors) points; the pivots and the probe X/Y (point + offset) each
+span a triangle of at least 100 mm² (else "on one line"); no point twice;
+every point (nozzle) inside the X/Y limits; the Z endstop is a switch
+input (not `stall=`, not `probe=`: the eddy probe is refused for now) and
+Z homes toward `min` with an `xy-position`; `probe-offset` is required
+(only on Z, only with such an endstop); `lift` inside the Z limits and
+more than `max-total-correction` above the homing `position`;
+`probe-speed` at most the homing speed and the Z limit; `max-correction`
+at most `max-total-correction`. The Z motors may be on any devices (the
+probe's stop is relayed to them like a homing stop). A probe descent goes
+at most to `position - max-total-correction - 1` mm.
 
 ### Heaters and fans (PROPOSED, 2026-11-27)
 

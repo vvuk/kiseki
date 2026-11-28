@@ -42,7 +42,9 @@ runs in every machine state and heated prints run end to end on `--sim`
 simulated chip, the `probe` config, calibration (`probe-calibrate`,
 guarded `zjog`) and Z homing by probe are implemented and run end to end
 on the simulator (the Ender 3 example homes Z by probe); the STM32 driver
-is in progress (ksk-g84e). Print jobs run on the
+is in progress (ksk-g84e). Z tilt levelling (three or more Z motors, switch probe, `z-tilt`,
+G-code `Z_TILT_ADJUST`) runs on the simulator (`docs/host-architecture.md`
+"Z tilt"). Print jobs run on the
 simulator with progress, pause/resume/cancel and defined end states
 (`kiseki-cli --config printers/<x>.kdl --sim print FILE`, `kiseki_gcode::job`).
 Live print statistics: a host telemetry tap (`print FILE --telemetry`,

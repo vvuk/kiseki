@@ -532,6 +532,70 @@ two full steps or more is an error; then the retract. All driver register
 traffic happens before arming and after the stop (socket lines need a
 quiet device). Details: [tmc2209.md](tmc2209.md) "Sensorless homing".
 
+### Z tilt (implemented, PROPOSED, 2026-11-28, ksk-o3tw)
+
+`crates/kiseki-machine/src/ztilt.rs`; config [config.md](config.md) "Z
+tilt". `Machine::z_tilt_adjust(progress)` (G-code `Z_TILT_ADJUST`, CLI
+`machine "z-tilt"`) and `Machine::probe_point(x, y)` (CLI `probe-at X Y`).
+
+**Probe at a point** (the primitive bed meshing will reuse): X, Y, Z
+homed; Z up to `lift`, then X/Y to the nozzle point at `speed`; the probe
+must read open (else "reads triggered at Z<lift> before the descent");
+then `samples` descents at `probe-speed`, each a homing-style triggered
+move (`Inner::triggered`: stop group over every Z motor, the stop relayed
+by the host when the probe is on another device, clock-quality retries);
+the height is logical Z at the trigger tick from the bit-exact mirror
+(the same trigger-time reference as homing, not where the motors
+stopped); nothing is re-referenced. Between samples Z lifts to trigger +
+`sample-retract`, after the last to `lift`. Errors, each after moving
+back to `lift`: no trigger down to `position - max-total-correction - 1`
+mm, already triggered at arm, samples' spread over `sample-tolerance`;
+a device fault, an unconfirmed stop or a host link error faults the
+machine (as homing).
+
+**Geometry.** Motor `i` at pivot `P_i`; + motor travel = + Z = gap
+between nozzle and bed grows at `P_i`. A trigger at logical Z `h` means
+the bed there is `h` closer than at a trigger at 0. Fit `h(x, y) = a + b x
++ c y` by least squares over the probe X/Y (nozzle + `probe-offset`);
+motor `i` moves by `d_i = h(P_i) - mean_j h(P_j)` (corrections sum to
+zero: the least motion; with more than three motors each still moves by
+the plane at its pivot, so the bed stays planar). For an exactly planar,
+rigid bed one round converges up to a microstep; real beds need a few.
+
+**Moving one motor without losing position.** All Z motors of the round
+move together in one ordinary move (`Inner::execute` with per-motor
+targets and one profile over the largest |d_i|): segments, the bit-exact
+mirror, the device position check before the move and `raw` after it are
+those of every move. Then each motor's moved microsteps are folded into
+its `offset_mm`, so its machine-frame position (`Motor::mm`) is what it
+was: logical Z is unchanged, the kinematics see equal Z motors, and later
+moves (`target_for` works relative to `offset_mm`) keep the microstep
+differences, through homing too (homing re-references each pure-Z motor
+at its own trigger microstep, which preserves differences). Soft limits
+apply to logical Z as before. Not persistent: steppers are open loop; a
+power cycle or a motor release loses nothing physical (lead screws do not
+backdrive, assumed) but the next homing knows nothing of past
+corrections; run `Z_TILT_ADJUST` after each `G28` in the start G-code.
+
+**Procedure.** Pass 0 probes every point; done when the spread of the
+heights is at most `tolerance`; else check the corrections against
+`max-correction` (per round) and `max-total-correction` (summed) and
+refuse before moving; apply; probe again. Diverging (a pass's spread
+above the previous by more than `tolerance`, e.g. swapped pivots double
+the tilt): every correction of the run is undone (whole microsteps back:
+the Z reference is valid again, Z stays homed) and the error says the
+pivots are probably mis-declared. After `max-iterations` rounds without
+convergence: error. On success with any correction **Z is homed again**
+(ordinary Z homing at `xy-position`: the bed moved under the homing point);
+with nothing to correct nothing moves. On any failure after a correction
+Z is left unhomed and the message lists the corrections that stay
+applied; before any correction, Z stays homed. Refused while motion is
+queued (G-code flushes first); `Machine::abort` takes the fault path.
+Simulator (`SimOptions::bed_tilt`, `probe_noise`): from a 1.3 mm spread
+one round reaches 2.5 µm (a microstep) on the Trident example; tests in
+`crates/kiseki-machine/tests/ztilt.rs` and
+`crates/kiseki-gcode/tests/print.rs` (G28, Z_TILT_ADJUST, heated print).
+
 ## Object model
 
 Printer state is a tree of named objects (motors, heaters, sensors,

@@ -2513,3 +2513,46 @@ ksk-4jsr.
   ssh on a LAN; `tap.hold_max_us` under 500 on the Pi 5; the tap thread
   well under 5 % of one core.
 
+## 142. Z tilt: direction of each Z motor's correction
+
+- [ ] **Closes:** the sign convention of `z-tilt` on a real Trident (+
+  correction = the motor's +Z = bed away from the nozzle at its screw) and
+  the pivot order (bean ksk-o3tw).
+- **Equipment:** the Trident, homed; a feeler gauge or paper.
+- **Do:** `home`; `probe-at 30 5`, `probe-at 150 270`, `probe-at 270 5`
+  and note the three heights; then in a scratch config set
+  `max-iterations 1` and run `z-tilt`; read the printed round-1
+  corrections and watch which screw turns which way.
+- **Expected:** the motor nearest the highest probed point gets the
+  largest positive correction and lowers the bed at its corner; the
+  second pass's spread is smaller than the first. A wrong direction on one
+  motor shows as that corner moving the wrong way (fix `invert-direction`
+  first, homing would also be off).
+
+## 143. Z tilt: convergence on the real bed, probe repeatability
+
+- [ ] **Closes:** convergence within `tolerance 0.0075` on a real bed and
+  the probe's repeatability against `sample-tolerance 0.025`.
+- **Equipment:** the Trident with its switch probe on the EBB36, bed at
+  printing temperature (heat-soaked 10 min).
+- **Do:** (a) `probe-at 150 150` ten times; (b) loosen nothing, turn one
+  lead screw by hand about a quarter turn with the motors released, then
+  `home; z-tilt`; (c) `z-tilt` again right after.
+- **Expected:** (a) range of the ten heights below 0.01 mm (record it;
+  it bounds the tolerance worth asking for); (b) "done after" 2 to 4
+  rounds, final spread at most 0.0075 mm, the printed per-iteration
+  heights shrinking each round; (c) round 0 already within tolerance
+  ("already level, nothing moved") or one small round.
+
+## 144. Z tilt: a deliberately mis-declared pivot
+
+- [ ] **Closes:** the divergence detection and the undo on real hardware.
+- **Equipment:** the Trident, homed, with a deliberate bed tilt (one screw
+  turned a quarter turn by hand, motors released, then homed).
+- **Do:** swap the X of `z-front-left` and `z-front-right` in a scratch
+  copy of the config; `home; z-tilt`; then `probe-at` the three points.
+- **Expected:** the run stops after the second probing pass with
+  "diverging ... pivots are probably mis-declared ... undone", Z still
+  homed; the three `probe-at` heights match the ones before the run within
+  the probe repeatability (the undo restored the bed).
+
