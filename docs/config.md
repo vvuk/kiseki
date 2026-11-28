@@ -465,6 +465,25 @@ below the true top. The config checks only `lift + max-skew <=
 position-max` (the probing height); the mechanical travel is not known to
 it.
 
+The count is also unknown, and every run refused until the motors have
+been released once, after a correction or undo that stopped part way (a
+fault mid-move) and when the Z motors were already enabled when the host
+enabled them (a host restart with the motors holding): their racking
+cannot be known then. Releasing the motors resets the cap, so with an end
+G-code that sends M84 the cap is per print, not per machine lifetime;
+that is accepted (released screws can be turned by hand anyway). What
+still bounds each print's levelling is `max-total-correction` per run and
+the first round's `max-correction` refusal of a bed far off level;
+repeated print and level cycles with a systematic error can still walk the
+screws apart over many prints, so check the bed by hand now and then.
+
+Config check: a first-round tilt of up to `max-correction` at every screw
+must not put a probe point deeper below the homing point than `max-correction`
+plus 0.5 mm (the descent floor), or a healthy probe would report "did not
+trigger"; the config computes the worst case over the allowed tilts and
+refuses it (home Z nearer the middle of the pivots or lower
+`max-correction`).
+
 ### Heaters and fans (PROPOSED, 2026-11-27)
 
 Design, safety argument and sensor sources: [thermal.md](thermal.md).

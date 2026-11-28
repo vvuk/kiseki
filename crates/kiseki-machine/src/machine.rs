@@ -1129,6 +1129,11 @@ impl Machine {
                 });
             }
             changed |= !was;
+            if was {
+                // Enabled before this call (a host restart with the motors
+                // holding): how far the Z motors differ is unknown to Z tilt.
+                g.zt_skew = None;
+            }
         }
         if changed {
             let settle = g.opts.settle;
@@ -2762,8 +2767,6 @@ impl Inner {
     }
 
     pub(crate) fn release_all(&mut self) -> Result<(), (String, HostError)> {
-        // Released motors lose what Z tilt tracked (max-skew restarts).
-        self.zt_skew = Some(vec![0.0; self.motors.len()]);
         let mut first = None;
         for i in 0..self.motors.len() {
             let (d, m) = (self.motors[i].device, self.motors[i].index);
@@ -2774,6 +2777,14 @@ impl Inner {
                 first.get_or_insert((self.dname(d), e));
             }
         }
+        // Released motors lose what Z tilt tracked (max-skew restarts),
+        // but only once the release is known to have worked: a motor left
+        // energised keeps its racking, which is then unknown.
+        self.zt_skew = if first.is_none() {
+            Some(vec![0.0; self.motors.len()])
+        } else {
+            None
+        };
         first.map_or(Ok(()), Err)
     }
 

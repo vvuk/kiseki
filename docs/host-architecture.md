@@ -600,7 +600,12 @@ the Z reference is valid again, Z stays homed) and the error says the
 pivots are probably mis-declared; if the undo itself fails, the error
 says so ("FAILED") and what remains (unchanged, or unknown when it
 stopped part way), and Z is unhomed. After `max-iterations` rounds
-without convergence: "could not reach the tolerance".
+without convergence: "could not reach the tolerance"; when the spread did
+not shrink (above 0.7 of the best, after two or more corrections) the
+message names the pivot coordinates (position or scale) as the probable
+cause. A probe error (no trigger) in a pass after a correction undoes the
+run's corrections like a divergence does (a swapped pivot pair with a big
+first tilt doubles it past the descent floor), and mentions the pivots.
 
 Racking (`max-skew`): `Inner::zt_skew` accumulates each Z motor's
 corrections since the motors were last released (`release_all`: M84,
@@ -608,8 +613,12 @@ corrections since the motors were last released (`release_all`: M84,
 `max-skew` is refused before moving, with how to reset (release the
 motors, level by hand if far off, home, run again). When a correction or
 undo stops part way (a fault mid-move) the count becomes unknown and every
-run is refused until the motors are released. A fault after any
-correction reports the corrections that stay applied. On success with any correction **Z is homed again**
+run is refused until the motors are released; so it is when `enable` finds
+the Z motors already enabled (a host restart with the motors holding), and
+when a release fails part way (the count resets only after a successful
+release). A fault after any correction, or one that left the count
+unknown, reports the corrections that stay applied. M84 in an end G-code
+makes the cap per print (config.md "Racking and headroom"). On success with any correction **Z is homed again**
 (ordinary Z homing at `xy-position`: the bed moved under the homing point);
 with nothing to correct nothing moves. On any failure after a correction
 Z is left unhomed and the message lists the corrections that stay

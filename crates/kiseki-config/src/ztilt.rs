@@ -401,6 +401,26 @@ pub(crate) fn resolve(
                         Some("lower `lift` or `max-skew`".into()),
                     );
                 }
+                if let Some((hx, hy)) = h.xy
+                    && pivots.len() >= 3
+                    && span_area(&pivots.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>())
+                        >= MIN_SPAN_AREA
+                {
+                    let pv: Vec<(f64, f64)> = pivots.iter().map(|p| (p.1, p.2)).collect();
+                    let (ox, oy) = off.unwrap_or((0.0, 0.0));
+                    let depth = max_probe_depth(&pv, (hx + ox, hy + oy), &probe_xy, r.max_correction);
+                    if depth >= r.max_correction + PROBE_DEPTH_MARGIN {
+                        e.at(
+                            o,
+                            format!(
+                                "z-tilt: with a first-round tilt of up to max-correction {} at every screw, a probe point can lie {depth:.2} mm below the homing point, past the descent floor ({} mm below it): a healthy probe would report `did not trigger`",
+                                r.max_correction,
+                                r.max_correction + PROBE_DEPTH_MARGIN
+                            ),
+                            Some("lower `max-correction`, or home Z nearer the centre of the pivots (`xy-position`)".into()),
+                        );
+                    }
+                }
                 if r.probe_speed > z.max_velocity || r.probe_speed > h.speed {
                     e.at(
                         o,
@@ -468,4 +488,52 @@ pub(crate) fn resolve(
         max_skew: skew,
         origin: r.origin,
     })
+}
+
+/// Deepest a probe point can lie below the homing probe position, mm, for
+/// every bed plane whose screw corrections (height at each pivot minus the
+/// mean) are within `+-max_correction`. The depth is linear in the plane's
+/// gradient and the allowed gradients form a convex polygon, so the maximum
+/// is at a vertex: the crossing of two of the bounds `|g . (p_i - c)| = m`.
+fn max_probe_depth(
+    pivots: &[(f64, f64)],
+    homing: (f64, f64),
+    points: &[(f64, f64)],
+    max_correction: f64,
+) -> f64 {
+    let n = pivots.len() as f64;
+    let c = (
+        pivots.iter().map(|p| p.0).sum::<f64>() / n,
+        pivots.iter().map(|p| p.1).sum::<f64>() / n,
+    );
+    let a: Vec<(f64, f64)> = pivots.iter().map(|p| (p.0 - c.0, p.1 - c.1)).collect();
+    let m = max_correction;
+    let mut vertices: Vec<(f64, f64)> = Vec::new();
+    for i in 0..a.len() {
+        for j in i + 1..a.len() {
+            let det = a[i].0 * a[j].1 - a[i].1 * a[j].0;
+            if det.abs() < 1e-9 {
+                continue;
+            }
+            for (si, sj) in [(m, m), (m, -m), (-m, m), (-m, -m)] {
+                let g = (
+                    (si * a[j].1 - sj * a[i].1) / det,
+                    (a[i].0 * sj - a[j].0 * si) / det,
+                );
+                if a.iter()
+                    .all(|q| (g.0 * q.0 + g.1 * q.1).abs() <= m * (1.0 + 1e-9) + 1e-9)
+                {
+                    vertices.push(g);
+                }
+            }
+        }
+    }
+    let mut worst = 0.0f64;
+    for &(px, py) in points {
+        let v = (homing.0 - px, homing.1 - py);
+        for g in &vertices {
+            worst = worst.max(g.0 * v.0 + g.1 * v.1);
+        }
+    }
+    worst
 }

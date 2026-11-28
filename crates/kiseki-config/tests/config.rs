@@ -1851,6 +1851,10 @@ fn z_tilt_diagnostics() {
         t.replace("max-correction 2 ", "max-correction 5 ")
     });
     assert!(has(&e, "max-correction 5 is above max-total-correction 4"));
+    let e = trident_errors("zt-floor", |t| {
+        t.replace("xy-position 150 150", "xy-position 5 5")
+    });
+    assert!(has(&e, "below the homing point, past the descent floor"));
     let e = trident_errors("zt-speed", |t| t.replace("probe-speed 5", "probe-speed 9"));
     assert!(has(&e, "probe-speed 9 is above the Z homing speed"));
     let e = trident_errors("zt-unknown-child", |t| {

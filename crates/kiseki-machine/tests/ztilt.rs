@@ -470,3 +470,151 @@ fn fault_after_a_correction_lists_what_stays_applied() {
     let _ = m.shutdown();
     sim.stop();
 }
+
+/// A fault part way through the first correction: nothing is recorded as
+/// applied, but the motors' state is unknown, so the fault mentions it and
+/// every later run is refused until the motors are released.
+#[test]
+fn fault_during_the_first_correction_is_refused_until_release() {
+    let cfg = trident("fault-first", |t| t);
+    let (m, sim) = up(&cfg, &tilted(TILT, 0.0));
+    let r = std::thread::scope(|s| {
+        let mut spawned = None;
+        let r = m.z_tilt_adjust(&mut |e| {
+            if matches!(e, ZTiltEvent::Probed { round: 0, .. }) && spawned.is_none() {
+                spawned = Some(
+                    m.clock()
+                        .spawn_scoped(s, "aborter", || {
+                            m.clock().sleep(Duration::from_millis(60));
+                            m.abort();
+                        })
+                        .unwrap(),
+                );
+            }
+        });
+        if let Some(h) = spawned {
+            h.join().unwrap();
+        }
+        r
+    });
+    let s = format!("{r:?}");
+    println!("{s}");
+    assert!(
+        matches!(&r, Err(MachineError::Faulted(s)) if s.contains("stopped part way")
+            && s.contains("stay applied")),
+        "{s}"
+    );
+    m.recover().unwrap();
+    m.home(&[]).unwrap();
+    let e = m.z_tilt_adjust(&mut |_| {}).unwrap_err().to_string();
+    println!("{e}");
+    assert!(e.contains("unknown") && e.contains("M84"), "{e}");
+    // Released and homed again: the run goes.
+    m.disable().unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let (r, _) = run(&m);
+    r.unwrap();
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// The Z motors already enabled when the host enables them (a host
+/// restart with the motors holding): how far they differ is unknown, so Z
+/// tilt is refused until they have been released once.
+#[test]
+fn motors_enabled_before_the_host_connected_are_refused_until_release() {
+    let cfg = trident("restart", |t| t);
+    let (sim, links) = SimPrinter::spawn(&cfg, &tilted(TILT, 0.0)).unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    // Something outside this session left the motors holding.
+    m.with_devices(|devs, _| {
+        for s in &cfg.steppers {
+            devs[s.motor.device]
+                .client
+                .enable_motor(s.motor.index, true)
+                .unwrap();
+        }
+    });
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let e = m.z_tilt_adjust(&mut |_| {}).unwrap_err().to_string();
+    println!("{e}");
+    assert!(
+        e.contains("already enabled when the host connected") && e.contains("M84"),
+        "{e}"
+    );
+    m.disable().unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let (r, _) = run(&m);
+    r.unwrap();
+    m.shutdown().unwrap();
+    sim.stop();
+}
+
+/// Pivots scaled by 2 about their centroid: every round overshoots by a
+/// factor of 2 (eigenvalue -1), the spread never shrinks; the message
+/// blames the pivot geometry, not only the bed and the probe.
+#[test]
+fn oscillating_geometry_names_the_pivots() {
+    let real = trident("oscillate-real", |t| t);
+    let wrong = trident("oscillate", |t| {
+        t.replace(
+            "pivot \"z-front-left\" -5 25",
+            "pivot \"z-front-left\" -160 -76.7",
+        )
+        .replace("pivot \"z-rear\" 150 330", "pivot \"z-rear\" 150 533.3")
+        .replace(
+            "pivot \"z-front-right\" 305 25",
+            "pivot \"z-front-right\" 460 -76.7",
+        )
+    });
+    let (sim, links) = SimPrinter::spawn(&real, &tilted(TILT, 0.0)).unwrap();
+    let m = Machine::start(wrong, links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let (r, _) = run(&m);
+    let s = r.unwrap_err().to_string();
+    println!("{s}");
+    assert!(s.contains("pivot coordinates"), "{s}");
+    let _ = m.shutdown();
+    sim.stop();
+}
+
+/// Swapped pivots and a big first tilt: the doubled tilt puts the next
+/// point below the descent floor. The run undoes its corrections like a
+/// divergence and mentions the pivots.
+#[test]
+fn swapped_pivots_with_a_big_tilt_undo_when_the_probe_does_not_trigger() {
+    let real = trident("swap-big-real", |t| t);
+    let wrong = trident("swap-big", |t| {
+        t.replace("max-correction 2 ", "max-correction 1 ")
+            .replace(
+                "pivot \"z-front-left\" -5 25",
+                "pivot \"z-front-left\" 305 25",
+            )
+            .replace(
+                "pivot \"z-front-right\" 305 25",
+                "pivot \"z-front-right\" -5 25",
+            )
+    });
+    let (sim, links) = SimPrinter::spawn(&real, &tilted([0.0, 0.0063, 0.0], 0.0)).unwrap();
+    let m = Machine::start(wrong, links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let before = sim.motor_mm();
+    let (r, _) = run(&m);
+    let s = r.unwrap_err().to_string();
+    println!("{s}");
+    assert!(s.contains("pivots") && s.contains("undone"), "{s}");
+    let after = sim.motor_mm();
+    let us = 1.0 / spm(&real, Axis::Z);
+    let rel = |v: &[f64]| [v[2] - v[3], v[4] - v[3]];
+    for (a, b) in rel(&before).iter().zip(rel(&after)) {
+        assert!((a - b).abs() < us / 2.0, "{before:?} {after:?}");
+    }
+    assert_eq!(m.homed(), [true, true, true]);
+    m.shutdown().unwrap();
+    sim.stop();
+}
