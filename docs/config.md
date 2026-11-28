@@ -13,13 +13,15 @@ Board definition files are separate:
 Examples: `printers/ender3-skr-mini.kdl` (cartesian, SKR Mini E3 V3.0 on
 USB), `printers/corexy-4z-ebb36.kdl` (CoreXY, four Z motors on a
 simulator-only 7-port mainboard `printers/boards/kiseki-sim-mainboard`,
-Z probe on the EBB36's `Probe` header pin on CAN). `printers/trident-octopus-ebb36.kdl` (Voron Trident:
-Octopus V1.1 H723 on USB with TMC2209 socket modules, three Z motors,
-EBB36 toolhead on CAN with the X endstop and Z probe; its header lists
-what a Trident needs that format 1 cannot express yet: Z tilt ksk-o3tw,
-sensorless homing ksk-mted, chamber sensor ksk-ttnj, controller fan
-ksk-lb6k, LEDs ksk-qlgv, CAN through the Octopus ksk-pg52/ksk-no9u). Units are mm, mm/s, mm/s^2, A unless the
-property name says otherwise.
+Z probe on the EBB36's `Probe` header pin on CAN).
+`printers/trident-octopus-ebb36.kdl` (Voron Trident: Octopus V1.1 H723 on USB
+with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the
+X endstop and Z probe; its header lists what a Trident needs that format 1
+cannot express yet: Z tilt ksk-o3tw, sensorless homing ksk-mted, chamber
+sensor ksk-ttnj, controller fan ksk-lb6k, LEDs ksk-qlgv, CAN through the
+Octopus ksk-pg52/ksk-no9u).
+
+Units are mm, mm/s, mm/s^2, A unless the property name says otherwise.
 
 ```kdl
 format-version 1

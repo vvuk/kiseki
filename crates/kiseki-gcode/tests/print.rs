@@ -162,19 +162,41 @@ fn heated_print_on_the_corexy_printer_with_the_can_toolhead() {
 /// The Voron Trident example (printers/trident-octopus-ebb36.kdl): Octopus
 /// H723 with three Z socket motors (TMC2209 modules configured over their
 /// own lines) on USB, EBB36 toolhead with extruder, hotend and the X
-/// endstop and Z probe on the simulated CAN bus. Bring-up, homing (X on
-/// the toolhead stopping the mainboard's A/B through the host relay, Z on
-/// the toolhead probe) and a heated print.
+/// endstop and Z probe on the simulated CAN bus. Asserted: the X endstop
+/// and the Z probe are on another device than the motors they stop; a bare
+/// X and Z homing reports a measured stop latency; then a
+/// heated print. Not covered: motion at the configured 300 mm/s and
+/// 3000 mm/s^2 limits (the test print is slow; ksk-7dhw is such a case).
 #[test]
 fn heated_print_on_the_trident_example() {
+    use kiseki_config::Axis;
     let cfg = config("trident-octopus-ebb36.kdl");
     assert_eq!(cfg.devices.len(), 2);
     let z = cfg
         .steppers
         .iter()
-        .filter(|s| s.role.moves(kiseki_config::Axis::Z))
+        .filter(|s| s.role.moves(Axis::Z))
         .count();
     assert_eq!(z, 3, "three Z motors on one axis");
+    // Cross-device homing: no local endstop exists for the A/B motors.
+    for axis in [Axis::X, Axis::Z] {
+        let es = cfg.axis(axis).endstop.as_ref().unwrap();
+        for s in cfg.steppers.iter().filter(|s| s.role.moves(axis)) {
+            assert_ne!(es.device, s.motor.device, "{axis:?} endstop is local");
+        }
+    }
+    let (m, sim) = up(&cfg, 11, true);
+    for r in m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap() {
+        if r.axis == Axis::Y {
+            continue;
+        }
+        let s = r.approaches.last().unwrap();
+        let l = s.stop_latency.expect("relayed stop latency measured");
+        assert!(l > 0.0 && l < 0.05, "{:?}: stop latency {l} s", r.axis);
+    }
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
     heated_print("trident-octopus-ebb36.kdl", true);
 }
 

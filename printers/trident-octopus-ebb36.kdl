@@ -12,7 +12,10 @@
 //   kiseki-cli --config printers/trident-octopus-ebb36.kdl --sim print printers/test-print.gcode
 //
 // Values are stock-Trident defaults from public Voron build documentation;
-// NOTHING here has run on hardware. BEFORE THE FIRST REAL RUN, VERIFY every
+// NOTHING here has run on hardware. SAFETY: Z = 0 after homing means "the
+// probe triggered", NOT "nozzle on the bed". Measure the probe's Z offset
+// (homing `position` of the z axis) BEFORE any print, or G-code at Z 0.2
+// crashes the nozzle into the bed or hovers. BEFORE THE FIRST REAL RUN, VERIFY every
 // value marked VERIFY (the same checks as printers/ender3-skr-mini.kdl:
 // endstop polarity with `machine "endstops"`, directions by a short jog,
 // run currents against the motors' ratings, thermistor parts and readings).
@@ -68,9 +71,9 @@ device "tool" board="btt-ebb36-v1.2" {
 }
 
 // CoreXY: `a` moves x + y, `b` moves x - y (docs/config.md). On a Voron
-// the A motor is the rear right one (MOTOR0 in the Voron wiring), B the
-// rear left (MOTOR1). VERIFY with a jog after homing: a mirrored result
-// swaps the names or inverts one motor.
+// the A motor is commonly the rear right one (MOTOR0 in the usual wiring),
+// B the rear left (MOTOR1); not confirmed here. VERIFY with a jog after
+// homing: a mirrored result swaps the two `motor=` lines (or inverts one).
 kinematics "corexy" {
     max-velocity 300
     max-accel 3000
@@ -83,7 +86,7 @@ kinematics "corexy" {
 
 // A/B: 0.9 or 1.8 degree motors (LDO-42STH48-2004AC is the stock part),
 // GT2 belt on 20-tooth pulleys. Microsteps 16, not 32: ksk-7dhw.
-stepper "belt-a" motor="main:MOTOR0" {
+stepper "belt-a" motor="main:MOTOR0" {   // VERIFY: A is MOTOR0
     rotation-distance 40
     full-steps-per-rotation 200     // VERIFY: 400 for 0.9 degree motors
     microsteps 16
@@ -93,7 +96,7 @@ stepper "belt-a" motor="main:MOTOR0" {
     driver-mode "spreadcycle"
     invert-direction #false         // VERIFY
 }
-stepper "belt-b" motor="main:MOTOR1" {
+stepper "belt-b" motor="main:MOTOR1" {   // VERIFY: B is MOTOR1
     rotation-distance 40
     full-steps-per-rotation 200     // VERIFY
     microsteps 16
@@ -189,9 +192,11 @@ axis "z" {
     // pull-up on the board). VERIFY the probe type and polarity: an NPN
     // inductive probe (stock Omron TL-Q5MC2, normally open) or Tap pulls
     // low on trigger; a Klicky switch wired normally closed reads high.
-    // An inductive probe needs a 12/24 V supply and a level shift that the
-    // EBB36 Probe header does not provide: VERIFY the wiring.
-    endstop "tool:Probe.1" trigger="low" pull="up" min-duration-us=100
+    // The stock Omron TL-Q5MC2 is a 12-24 V NPN part: wired directly to
+    // the 3.3 V Probe pin it can damage the EBB36. It needs its own supply
+    // and a level shift or divider that the header does not provide.
+    // VERIFY the wiring before powering it.
+    endstop "tool:Probe.1" trigger="low" min-duration-us=100   // board pull-up already fitted
     homing {
         direction "min"
         // VERIFY: the nozzle height when the probe triggers (paper test).
@@ -222,8 +227,9 @@ heater "hotend" output="tool:HE0" sensor="tool:TH0" {
 // Bed: mains silicone pad through a solid-state relay. The Octopus
 // BED-OUT output drives the SSR's DC input (BED-OUT switches the separate
 // "BED Power" input, which must then be fed, e.g. from the 24 V supply).
-// VERIFY the SSR wiring and its input range, and that
-// the bed-pad thermal fuse is fitted. Bed thermistor on TB (Keenovo pads:
+// VERIFY: the SSR's DC input must accept the BED Power voltage (24 V or
+// 12 V) and the SSR must be rated for the pad's current; the pad needs its
+// own thermal fuse (the firmware limits below are no substitute). VERIFY the SSR wiring too. Bed thermistor on TB (Keenovo pads:
 // 100K NTC 3950).
 heater "bed" output="main:BED" sensor="main:TB" {
     sensor-type "ntc-100k-3950"     // VERIFY
@@ -233,7 +239,7 @@ heater "bed" output="main:BED" sensor="main:TB" {
     control "bang-bang" { hysteresis 1; }
 }
 fan "part" output="tool:FAN1"       // VERIFY: Stealthburner part-cooling blower
-fan "hotend-fan" output="tool:FAN2" {
+fan "hotend-fan" output="tool:FAN2" {   // VERIFY: hotend fan on FAN2 (a dead one heat-soaks the heatbreak)
     heater "hotend"
     on-above 50
 }

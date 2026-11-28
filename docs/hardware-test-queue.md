@@ -2353,8 +2353,12 @@ ksk-4jsr.
 - [ ] **Closes:** `printers/trident-octopus-ebb36.kdl` on a real Trident (ksk-ximf).
 - **Equipment:** Voron Trident with Octopus V1.1 H723 (USB) and EBB36 CAN V1.2
   on a USB-CAN adapter (`can0`, 1 Mbit/s), motor power on, heaters unplugged.
-- **Do:** fill in both device ids, `kiseki-cli --config ... config`, then
-  `... machine` (bring-up); `driver read` each of MOTOR0..MOTOR4.
+- **Do:** fill in both device ids; `kiseki-cli --config ... config`, then
+  `kiseki-cli --config ... machine` (bring-up) and quit it. With the machine
+  NOT running (it owns the devices), one device at a time:
+  `kiseki-cli --serial <octopus> driver read MOTOR0` .. `MOTOR4`, and
+  `kiseki-cli --can can0 --id <ebb36> driver read E` (single-device
+  commands; check `kiseki-cli --help` for the exact flags of the build).
 - **Expected:** both devices found; five socket TMC2209s attach and verify;
   the EBB36 TMC2209 answers; no config errors.
 
@@ -2362,29 +2366,43 @@ ksk-4jsr.
 
 - [ ] **Closes:** the VERIFY items for endstops, `invert-direction` and the A/B
   assignment; X homing on the toolhead switch stopping the Octopus's motors.
-- **Do:** `machine "endstops"` with each switch open and pressed (X on EBB36
-  PB6, Y on DIAG1, probe on Probe.1); jog each axis a few mm by hand position;
-  `home x`, `home y` with a hand on the power switch; repeat X homing 10 times
-  and read the reported trigger-to-stop latency.
+- **Do:** in `kiseki-cli --config ... machine`: `endstops` with each switch
+  open and pressed (X on EBB36 PB6, Y on DIAG1, probe on Probe.1); `move`
+  each axis a few mm (check `status` for the unit syntax) and watch the
+  direction; `home x`, `home y` with a hand on the power switch; repeat
+  `home x` 10 times, noting the "stop latency" printed by each and the
+  position at which the head ends up after each (ruler or dial gauge).
 - **Expected:** open reads "open", pressed "TRIGGERED"; + moves the head
-  right/back and the bed down; X stops within the relay latency budget
-  (docs/triggered-stops.md), repeat spread below one full step.
+  right/back and the bed down; the printed relayed stop latency is within
+  the "1 to 3 ms typical" of docs/triggered-stops.md (no hard bound; note
+  the maximum); the repeat spread of the end position is below one full
+  step (0.2 mm at 200 steps and 40 mm per rotation).
 
 ## 134. Trident: Z homing on the toolhead probe with three Z motors
 
 - [ ] **Closes:** three Z motors moving and stopping together on a CAN-side probe.
-- **Do:** level the bed by hand first (no Z tilt, ksk-o3tw); `home z` at
-  bed centre; mark each lead screw's coupler and compare before/after 10 homes.
-- **Expected:** all three motors stop on the same tick (no relative drift of
-  the couplers); Z repeat spread below 0.02 mm; probe polarity as configured.
+- **Do:** level the bed by hand first (no Z tilt, ksk-o3tw); in the machine
+  REPL `home x`, `home y`, `home z` at bed centre, 10 times; mark each lead
+  screw's coupler and compare before and after the 10 homes.
+- **Expected:** no relative drift of the three couplers across the homes
+  (the motors stop on near-identical ticks; the per-motor stop ticks in the
+  stop report, when printed, agree within one motion tick); Z repeat spread
+  below 0.02 mm; probe polarity as configured.
 
 ## 135. Trident: bed through the SSR, hotend on the EBB36
 
 - [ ] **Closes:** the BED-OUT -> SSR wiring, the 1 s PWM period on mains, and
   the hotend/thermistor VERIFY items.
-- **Do:** heaters connected, `M140 S60`, then `M104 S200`; meter the SSR input,
-  watch `machine "temps"`; pull the CAN cable while the hotend heats.
-- **Expected:** SSR input switches about once per second, bed reaches 60 °C and
-  holds within ±2 °C; hotend thermistor reads room temperature cold and holds
+- **Equipment:** heaters start DISCONNECTED (queue convention): first check
+  the thermistor readings cold, then connect the heaters, with the bed
+  pad's thermal fuse fitted and the SSR rated for it.
+- **Do:** in `kiseki-cli --config ... machine`: `temps` (cold readings), then
+  `heat bed 60`, `heat hotend 200`; meter the SSR input; watch `temps`;
+  pull the CAN cable while the hotend heats.
+- **Expected:** cold readings near room temperature; SSR input switches about
+  once per second; bed reaches 60 °C and holds within ±2 °C; hotend holds
   its target; with CAN pulled the EBB36 shuts its heater off within the
-  host-loss timeout.
+  host-loss timeout (docs/thermal.md); no runaway or sensor fault is
+  reported during normal heating (the runaway monitor limits in
+  docs/thermal.md are the pass/fail numbers for a deliberately
+  unplugged thermistor: heater off and fault).
