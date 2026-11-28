@@ -73,9 +73,13 @@ pub fn spm(cfg: &PrinterConfig, axis: Axis) -> f64 {
 
 /// The Ender 3 example with its Z homing on the Z-STOP switch instead of
 /// the eddy probe (two approaches, no `xy-position`), for the tests of
-/// switch homing.
+/// switch homing. Without the `bed-mesh` (it needs Z homing at an
+/// `xy-position`).
 pub fn ender_z_switch() -> String {
     let t = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let i = t.find("\nbed-mesh {").unwrap();
+    let j = i + t[i..].find("\n}\n").unwrap() + 3;
+    let t = format!("{}{}", &t[..i], &t[j..]);
     assert!(t.contains("endstop probe=\"eddy\"") && t.contains("xy-position 117.5 117.5"));
     t.replace(
         "endstop probe=\"eddy\"",
