@@ -412,7 +412,7 @@ fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
     })
 }
 
-fn uart_pins(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<UartPins> {
+fn comm_pins(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<UartPins> {
     shape(ctx, c, 1, &["tx", "rx"], false);
     let periph = str_arg(ctx, c, 0, "the peripheral instance");
     let tx = opt_pin(ctx, c, "tx");
@@ -458,7 +458,7 @@ fn link(ctx: &mut Ctx<'_>, node: &KdlNode, name: &str) -> Option<Link> {
             }
             "uart" => {
                 kinds += 1;
-                kind = uart_pins(ctx, c).map(LinkKind::Uart);
+                kind = comm_pins(ctx, c).map(LinkKind::Uart);
             }
             "connector" => connector = child_str(ctx, c).map(Some),
             "termination" => {
@@ -496,7 +496,7 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
         let cn = c.name().value();
         if cn == want {
             kind = match want {
-                "uart" => uart_pins(ctx, c).map(|pins| BusKind::Uart { pins, mode: None }),
+                "uart" => comm_pins(ctx, c).map(|pins| BusKind::Uart { pins, mode: None }),
                 "spi" => {
                     shape(ctx, c, 1, &["sck", "miso", "mosi"], false);
                     let p = str_arg(ctx, c, 0, "the peripheral instance");
@@ -625,7 +625,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
         )
     });
     let (mut uart, mut sense, mut diag) = (Some(None), Some(None), Some(None));
-    let mut uart_pin = Some(None);
+    let mut comm_pin = Some(None);
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
@@ -663,18 +663,18 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
                 let j = opt_str(ctx, c, "jumper");
                 diag = pin.zip(j).map(|(pin, jumper)| Some(Diag { pin, jumper }));
             }
-            "uart-pin" => {
+            "comm-pin" => {
                 shape(ctx, c, 1, &[], false);
-                uart_pin = pin_arg(ctx, c).map(Some);
+                comm_pin = pin_arg(ctx, c).map(Some);
             }
-            _ => unknown_child(ctx, "driver", c, "uart-bus, uart-pin, sense-ohm, diag"),
+            _ => unknown_child(ctx, "driver", c, "uart-bus, comm-pin, sense-ohm, diag"),
         }
     }
     let has = |n: &str| seen.iter().any(|s| s == n);
-    if has("uart-bus") && has("uart-pin") {
+    if has("uart-bus") && has("comm-pin") {
         ctx.err_help(
             node.span().offset(),
-            "a driver has either `uart-bus` (shared, addressed) or `uart-pin` (dedicated line), not both".to_string(),
+            "a driver has either `uart-bus` (shared, addressed) or `comm-pin` (dedicated line), not both".to_string(),
             None::<&str>,
         );
         return None;
@@ -691,7 +691,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
         ctx.err_help(
             node.span().offset(),
             "a socket has no `uart-bus` address: the address pins belong to the module".to_string(),
-            Some("give the socket's dedicated line with `uart-pin \"<pin>\"`"),
+            Some("give the socket's dedicated line with `comm-pin \"<pin>\"`"),
         );
         return None;
     }
@@ -700,7 +700,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
         uart: uart?,
         sense_ohm: sense?,
         diag: diag?,
-        uart_pin: uart_pin?,
+        comm_pin: comm_pin?,
     })
 }
 

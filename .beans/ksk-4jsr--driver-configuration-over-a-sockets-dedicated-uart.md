@@ -1,6 +1,6 @@
 ---
 # ksk-4jsr
-title: Driver configuration over a socket's dedicated UART line (Octopus uart-pin)
+title: Driver configuration over a socket's dedicated UART line (Octopus comm-pin)
 status: todo
 type: feature
 created_at: 2026-11-27T23:57:43Z
@@ -8,7 +8,7 @@ updated_at: 2026-11-27T23:57:43Z
 parent: ksk-ppoi
 ---
 
-Board files can now describe module sockets with a dedicated single-wire UART line (`driver "socket" { uart-pin "PC4" }`), and the printer config names the module (`driver "tmc2209" sense-ohm=0.11`). What is missing is configuring the module (run-current etc.), refused today by config validation.
+Board files can now describe module sockets with a dedicated single-wire UART line (`driver "socket" { comm-pin "PC4" }`), and the printer config names the module (`driver "tmc2209" sense-ohm=0.11`). What is missing is configuring the module (run-current etc.), refused today by config validation.
 
 Design (PROPOSED):
 - Firmware: one half-duplex single-wire UART per socket line. On the Octopus the CS/UART pins (PC4, PD11, PC6, PC7, PF2, PE4, PE1, PD3) are not one USART's pins, so this is a software (bit-banged, timer-paced) UART at e.g. 40 kbaud, or USART half-duplex where the pin has an AF. One line at a time (driver jobs are already serialized in fw-core).
@@ -16,3 +16,13 @@ Design (PROPOSED):
 - Address: 0 assumed (TMC2209 MS1/MS2 internal pull-downs with the socket's MS jumpers open) — verify on hardware.
 - Host: DriverConfig built from the module's sense-ohm instead of the board's; machine bring-up check unchanged otherwise.
 - Config: drop the 'not implemented' error in kiseki-config once the above exists.
+
+Notes from the ksk-ehqh review:
+- Bring-up (kiseki-machine machine.rs, driver check): a socket with config `driver` None and device `driver_info` None is accepted today. Once firmware reports a driver for a socket, bring-up errors "the device has a driver register bus the config does not configure"; this bean owns that path.
+- `comm-pin` (not `uart-pin`) because the same DRIVERn_CS line is the chip select in SPI mode; add SPI-mode modules here if wanted.
+- Config now refuses `hold-fraction`, `driver-mode`, `interpolate`, `run-current`, `max-current` on a socket stepper (pointing here) and warns per socket motor that the current is set by VREF; remove those when this lands.
+
+Hardware tests owed (add to docs/hardware-test-queue.md when built):
+- TMC2209 module's PDN_UART is on the socket's CS/MS2 position (J1C pin 8) and answers on address 0 with the MS jumpers open; read IFCNT/GCONF over each of the 8 socket lines.
+- Current set over UART matches a measured coil current; VREF-vs-UART precedence.
+- DIAG/StallGuard path through the DIAG jumpers (J16..J23).

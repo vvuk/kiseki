@@ -909,7 +909,11 @@ fn octopus_base_is_abstract_and_variants_load() {
         .unwrap_err()
         .0;
     assert!(has(&e, "missing `mcu` node"), "{e:?}");
-    assert!(e[0].help.as_deref().unwrap().contains("abstract base"));
+    let help = e[0].help.as_deref().unwrap();
+    assert!(help.contains("abstract base"), "{help}");
+    for v in ["f446", "f429", "f407", "h723"] {
+        assert!(help.contains(&format!("`btt-octopus-v1.1-{v}`")), "{help}");
+    }
     let mut hashes = Vec::new();
     for (v, chip, off, can) in [
         ("f446", "STM32F446ZE", 0x8000, "CAN1"),
@@ -925,7 +929,7 @@ fn octopus_base_is_abstract_and_variants_load() {
         assert!(format!("{:?}", l.kind).contains(can), "{:?}", l.kind);
         assert_eq!(b.steppers().count(), 8);
         assert_eq!(
-            b.lookup("MOTOR0.uart").unwrap().pin().unwrap().as_str(),
+            b.lookup("MOTOR0.comm").unwrap().pin().unwrap().as_str(),
             "PC4"
         );
         assert_eq!(
@@ -939,7 +943,7 @@ fn octopus_base_is_abstract_and_variants_load() {
 }
 
 #[test]
-fn socket_uart_pin_rules() {
+fn socket_comm_pin_rules() {
     let sock = |body: &str| {
         MINI.replace(
             "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=0\n        sense-ohm 0.11\n",
@@ -947,18 +951,32 @@ fn socket_uart_pin_rules() {
         )
     };
     // A dedicated line is a claimed pin.
-    let b = load_text(&sock("uart-pin \"PA3\"")).unwrap();
-    assert_eq!(b.lookup("X.uart").unwrap().pin().unwrap().as_str(), "PA3");
-    assert!(has(&errors(&sock("uart-pin \"PC8\"")), "PC8"));
+    let b = load_text(&sock("comm-pin \"PA3\"")).unwrap();
+    assert_eq!(b.lookup("X.comm").unwrap().pin().unwrap().as_str(), "PA3");
+    assert!(has(&errors(&sock("comm-pin \"PC8\"")), "PC8"));
     assert!(has(
-        &errors(&sock("uart-pin \"PA3\"\nsense-ohm 0.11")),
+        &errors(&sock("comm-pin \"PA3\"\nsense-ohm 0.11")),
         "module"
     ));
     assert!(has(
         &errors(&sock("uart-bus \"TMC\" address=0")),
         "socket has no `uart-bus`"
     ));
-    // Older boards keep their hash: an absent uart-pin is not serialized.
+    // Older boards keep their hash: an absent comm-pin is not serialized.
     let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
-    assert!(!serde_json::to_string(&skr).unwrap().contains("uart_pin"));
+    assert!(!serde_json::to_string(&skr).unwrap().contains("comm_pin"));
+}
+
+/// The hashes of the boards that existed before the Octopus, as computed on
+/// `main` before this branch. A format change that alters them breaks every
+/// firmware flashed against them: bump these only on purpose.
+#[test]
+fn existing_board_hashes_are_pinned() {
+    for (id, hash) in [
+        ("btt-skr-mini-e3-v3.0", 0x0b88_eecc_5b3d_b998_u64),
+        ("btt-ebb36-v1.2", 0x8c74_dd4e_9634_918a),
+    ] {
+        let b = Board::load(boards_dir().join(format!("{id}.board.kdl"))).unwrap();
+        assert_eq!(b.hash(), hash, "{id}: {:#018x}", b.hash());
+    }
 }

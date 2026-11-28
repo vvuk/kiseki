@@ -177,7 +177,7 @@ impl Board {
         let id = board_id(path).map_err(|d| Error(vec![d]))?;
         let mut stack = Vec::new();
         let items = resolve(path, &id, search_path, &mut stack)?;
-        build(id, items)
+        build(id, items, search_path)
     }
 
     /// The stable board hash (see the crate docs for its definition).
@@ -318,10 +318,10 @@ impl Board {
                             .and_then(|d| d.diag.as_ref())
                             .map(|d| &d.pin),
                     ),
-                    "uart" => ("uart", s.driver.as_ref().and_then(|d| d.uart_pin.as_ref())),
+                    "comm" => ("comm", s.driver.as_ref().and_then(|d| d.comm_pin.as_ref())),
                     _ => {
                         return Err(format!(
-                            "stepper parts are step, dir, enable, diag, uart; not `{part}`"
+                            "stepper parts are step, dir, enable, diag, comm; not `{part}`"
                         ));
                     }
                 };
@@ -448,11 +448,11 @@ fn resolve(
 
 // ------------------------------------------------------------------ build + validate
 
-fn build(id: String, items: Vec<Placed>) -> Result<Board, Error> {
+fn build(id: String, items: Vec<Placed>, search: &[PathBuf]) -> Result<Board, Error> {
     let mut info = None;
     let mut mcu = None;
     let mut b = Board {
-        id,
+        id: id.clone(),
         info: BoardInfo {
             name: String::new(),
             vendor: String::new(),
@@ -514,10 +514,32 @@ fn build(id: String, items: Vec<Placed>) -> Result<Board, Error> {
     }
     match mcu {
         Some(m) => b.mcu = m,
-        None => errs.push(file_origin.diag(
-            "missing `mcu` node".into(),
-            Some("every board needs `mcu \"<chip>\" { ... }`; a file without one is an abstract base: load one of the MCU variant files `based-on` it instead (e.g. `<id>-f446`)".into()),
-        )),
+        None => {
+            // Sibling files `<id>-<chip>.board.kdl` are the variants of an abstract base.
+            let mut variants: Vec<String> = search
+                .iter()
+                .filter_map(|d| std::fs::read_dir(d).ok())
+                .flat_map(|rd| rd.filter_map(Result::ok))
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter_map(|n| n.strip_suffix(FILE_SUFFIX).map(str::to_string))
+                .filter(|n| n.starts_with(&format!("{id}-")))
+                .collect();
+            variants.sort();
+            variants.dedup();
+            let list = if variants.is_empty() {
+                format!("`{id}-<chip>`")
+            } else {
+                variants
+                    .iter()
+                    .map(|v| format!("`{v}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            errs.push(file_origin.diag(
+                "missing `mcu` node".into(),
+                Some(format!("every board needs `mcu \"<chip>\" {{ ... }}`; a file without one is an abstract base: name one of its MCU variants instead: {list}")),
+            ));
+        }
     }
     if !errs.is_empty() {
         return Err(Error(errs));
@@ -754,8 +776,8 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
                 add(&s.step.pin, format!("{n}.step"), ro.clone());
                 add(&s.dir.pin, format!("{n}.dir"), ro.clone());
                 add(&s.enable.pin, format!("{n}.enable"), ro.clone());
-                if let Some(p) = s.driver.as_ref().and_then(|d| d.uart_pin.as_ref()) {
-                    add(p, format!("{n}.uart"), ro.clone());
+                if let Some(p) = s.driver.as_ref().and_then(|d| d.comm_pin.as_ref()) {
+                    add(p, format!("{n}.comm"), ro.clone());
                 }
                 if let Some(d) = s.driver.as_ref().and_then(|d| d.diag.as_ref()) {
                     add(&d.pin, format!("{n}.diag"), ro);

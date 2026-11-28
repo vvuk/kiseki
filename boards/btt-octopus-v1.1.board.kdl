@@ -90,11 +90,19 @@ i2c-bus "I2C1" {
 // not a board fact: the printer config names the module (`driver "tmc2209"
 // sense-ohm=0.11` on its stepper).
 // Per socket [SCH sheet 1]:
-// * EN: 10K pull-up to 3.3V, so the driver is disabled until the MCU drives EN low.
+// * EN: a 10K pull-up to VCC_3V3 on every socket's EN net, drawn without an NC mark on
+//   sheet 1 (R1, R3, R6, R5, R9, R10, R14, R13 for MOTOR0..MOTOR7), so each driver is
+//   disabled until the MCU drives EN low. MOTOR3's EN is PA0 (WKUP), where sheet 5 has
+//   a second 10K pull-up place, R188, marked "10K/NC" (not fitted); MOTOR3 still has R5
+//   from sheet 1. Each socket also has a 100K (R2, R4, R7, R8, R11, R12, R16, R15)
+//   from the module's SDI/MS0 line to ground; not modelled, its use is not known here.
+//   Hardware test #74 checks the level of every EN line at reset (MOTOR3 first).
 // * A 2x4 jumper block (J1A..J1D for MOTOR0) selects the mode [MAN 3]: step/dir
 //   (microstep pins to 0V or 3.3V), UART (the socket's CS line DRIVERn_CS reaches the
 //   module's CS/MS2 position, where TMC2209 modules have PDN_UART), or SPI (SDI/SCK/SDO
-//   to SPI1, CS to DRIVERn_CS). `uart-pin` is that DRIVERn_CS pin: one dedicated
+//   to SPI1, CS to DRIVERn_CS). In [SCH sheet 1] the jumper block J1C (MOTOR0) takes
+//   DRIVERn_CS on its pin 7 and passes it to the module's CS/MS2 position (module pin 4);
+//   its other end is 3.3V. `comm-pin` is that DRIVERn_CS pin: one dedicated
 //   line per socket, no shared addressed bus.
 //   UNVERIFIED: that TMC2209 modules have PDN_UART on that position (a module fact) and
 //   that their address is 0 with the MS jumpers open (module/datasheet fact).
@@ -110,7 +118,7 @@ stepper "MOTOR0" connector="MOTOR0" {
     dir "PF12"
     enable "PF14" active-low=#true
     driver "socket" {
-        uart-pin "PC4"                       // net DRIVER0_CS
+        comm-pin "PC4"                       // net DRIVER0_CS
         diag "PG6" jumper="MOTOR0-DIAG"      // J16
     }
 }
@@ -120,7 +128,7 @@ stepper "MOTOR1" connector="MOTOR1" {
     dir "PG1"
     enable "PF15" active-low=#true
     driver "socket" {
-        uart-pin "PD11"                      // net DRIVER1_CS
+        comm-pin "PD11"                      // net DRIVER1_CS
         diag "PG9" jumper="MOTOR1-DIAG"      // J17
     }
 }
@@ -133,7 +141,7 @@ stepper "MOTOR2" connector="MOTOR2_1" {
     dir "PG3"
     enable "PG5" active-low=#true
     driver "socket" {
-        uart-pin "PC6"                       // net DRIVER2_CS
+        comm-pin "PC6"                       // net DRIVER2_CS
         diag "PG10" jumper="MOTOR2-DIAG"     // J18
     }
 }
@@ -143,7 +151,7 @@ stepper "MOTOR3" connector="MOTOR3" {
     dir "PC1"
     enable "PA0" active-low=#true
     driver "socket" {
-        uart-pin "PC7"                       // net DRIVER3_CS
+        comm-pin "PC7"                       // net DRIVER3_CS
         diag "PG11" jumper="MOTOR3-DIAG"     // J19
     }
 }
@@ -153,7 +161,7 @@ stepper "MOTOR4" connector="MOTOR4" {
     dir "PF10"
     enable "PG2" active-low=#true
     driver "socket" {
-        uart-pin "PF2"                       // net DRIVER4_CS
+        comm-pin "PF2"                       // net DRIVER4_CS
         diag "PG12" jumper="MOTOR4-DIAG"     // J20
     }
 }
@@ -163,7 +171,7 @@ stepper "MOTOR5" connector="MOTOR5" {
     dir "PF0"
     enable "PF1" active-low=#true
     driver "socket" {
-        uart-pin "PE4"                       // net DRIVER5_CS
+        comm-pin "PE4"                       // net DRIVER5_CS
         diag "PG13" jumper="MOTOR5-DIAG"     // J21
     }
 }
@@ -173,7 +181,7 @@ stepper "MOTOR6" connector="MOTOR6" {
     dir "PE3"
     enable "PD4" active-low=#true
     driver "socket" {
-        uart-pin "PE1"                       // net DRIVER6_CS
+        comm-pin "PE1"                       // net DRIVER6_CS
         diag "PG14" jumper="MOTOR6-DIAG"     // J22
     }
 }
@@ -184,16 +192,18 @@ stepper "MOTOR7" connector="MOTOR7" {
     dir "PA14"
     enable "PE0" active-low=#true
     driver "socket" {
-        uart-pin "PD3"                       // net DRIVER7_CS
+        comm-pin "PD3"                       // net DRIVER7_CS
         diag "PG15" jumper="MOTOR7-DIAG"     // J23
     }
 }
 
 // ---------------------------------------------------------------- Power outputs
 
-// Heater gates: CD4504B level shifter U3 (non-inverting, 3.3V to VCC_12V) into low-side
-// N-MOSFETs, 10K pull-downs on the MCU side (R119, R75..R78), 12K gate pull-downs
-// [SCH sheet 3]. A high MCU pin turns the load on.
+// Heater gates: CD4504B level shifter U3 (non-inverting, 3.3V in, VDD from VCC_12V
+// through R79 0R; the VCC_5V alternative R107 is 0R/NC) into low-side N-MOSFETs through
+// 1K, 10K pull-downs on the MCU side (R119, R75..R78), 12K gate pull-downs [SCH sheet 3].
+// A high MCU pin turns the load on. UNVERIFIED: the CD4504B function (non-inverting
+// with its SELECT strapped as drawn) is read from the drawing, not from its datasheet.
 // HE0..HE3 switch the main input (V_FUSED, fuse F3). "BED-OUT" switches the separate
 // "BED Power" input (BED+, fuse F2) through Q2 IPD036N04L [SCH sheets 3, 4].
 // active-low=#false on every heater and fan: from the schematic; check on hardware
@@ -258,8 +268,8 @@ input "SENSOR" pin="PB7" external-pull="none" pull="down"
 
 // ---------------------------------------------------------------- Digital outputs
 
-// "PS ON" J36: PE11 through 100R (R37); the connector side has a 10K pull-up to 3.3V
-// (R35) and 0.1uF [SCH sheet 2]. No board-defined active level: polarity and use come
+// "PS ON" J36 (2-pin): PE11 through 100R (R37); the connector side has a 10K pull-up to
+// 3.3V (R35) and 0.1uF (C19) [SCH sheet 2]. No board-defined active level: polarity and use come
 // from the printer config; the firmware leaves it undriven until a config assigns it.
 // With the pin undriven the pull-up holds the line high.
 output "PS-ON" pin="PE11"
@@ -314,17 +324,19 @@ header "EXP2" {
 
 // "BL TOUCH" 5-pin header J43 [SCH sheet 2][PIN]. PB6 (servo) and PB7 (also the SENSOR
 // input) go straight to the header; R189 (10K pull-up on PB6) is marked NC [SCH sheet 5].
-// UNVERIFIED: pin numbers; the order is the silkscreen order from [PIN].
+// Pin numbers are the schematic's [SCH sheet 2]: 1 PB7, 2 GND, 3 PB6, 4 VCC_5V, 5 GND.
+// UNVERIFIED: that the silkscreen reads in this order (the PIN picture was not compared).
 header "BL-TOUCH" {
     label "BL TOUCH"
-    pin 1 gnd=#true
-    pin 2 power="5V"
+    pin 1 "PB7" label="PROBE" pull="down"
+    pin 2 gnd=#true
     pin 3 "PB6" label="SERVO"
-    pin 4 gnd=#true
-    pin 5 "PB7" label="PROBE" pull="down"
+    pin 4 power="5V"
+    pin 5 gnd=#true
 }
 
 // "TFT" J70: USART1 PA9 (TX) / PA10 (RX), RESET, GND, 5V [SCH sheet 5][PIN].
+// UNVERIFIED: pin numbers (not compared with the J70 drawing).
 header "TFT" {
     pin 1 reset=#true
     pin 2 "PA10" label="RX1"
@@ -333,7 +345,8 @@ header "TFT" {
     pin 5 power="5V"
 }
 
-// "I2C&EEPROM" header [PIN]. UNVERIFIED: pin numbers (silkscreen order).
+// "I2C&EEPROM" header [PIN] = J73 on [SCH sheet 5], a 2x4 header carrying SCL, SDA, 3V3 and
+// GND on several pins. UNVERIFIED: pin numbers (silkscreen order; not mapped to J73's).
 header "I2C" {
     pin 1 "PB8" label="SCL"
     pin 2 "PB9" label="SDA"

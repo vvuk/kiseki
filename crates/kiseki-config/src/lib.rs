@@ -103,6 +103,8 @@ pub(crate) struct RawStepper {
     pub interpolate: bool,
     pub max_accel: Option<f64>,
     pub module: Option<DriverModule>,
+    /// Child node names as written (to tell an explicit default from none).
+    pub written: Vec<String>,
     pub origin: Origin,
 }
 
@@ -1463,7 +1465,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 format!(
                     "stepper `{}`: setting the current of a socketed module {} is not implemented yet (bean ksk-4jsr)",
                     s.name,
-                    if sock.uart_pin.is_some() { "over the socket's UART line" } else { "(the socket has no UART line)" }
+                    if sock.comm_pin.is_some() { "over the socket's UART line" } else { "(the socket has no UART line)" }
                 ),
                 Some("remove `run-current`/`max-current` and set the current with the module's VREF potentiometer for now".into()),
             ),
@@ -1477,7 +1479,30 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             ),
             _ => {}
         }
-        if let Some(p) = socket.and_then(|d| d.uart_pin.as_ref())
+        if socket.is_some() {
+            // Everything the socket's module would have to be told is refused,
+            // not silently ignored; the module runs on its own jumpers and VREF.
+            for key in ["hold-fraction", "driver-mode", "interpolate"] {
+                if s.written.iter().any(|w| w == key) {
+                    e.at(
+                        &s.origin,
+                        format!(
+                            "stepper `{}`: `{key}` would be silently ignored: board stepper `{}` is a module socket and Kiseki does not configure the module yet (bean ksk-4jsr)",
+                            s.name, res.name
+                        ),
+                        Some(format!("remove `{key}`; set it on the module (jumpers, VREF) for now")),
+                    );
+                }
+            }
+            warnings.push(s.origin.diag(
+                format!(
+                    "stepper `{}`: motor current is set by the module in socket `{}` (VREF potentiometer) and is not controlled or checked by Kiseki; `microsteps` must match the module's own setting",
+                    s.name, res.name
+                ),
+                Some("set and verify the current on the module before enabling the motor".into()),
+            ));
+        }
+        if let Some(p) = socket.and_then(|d| d.comm_pin.as_ref())
             && s.module.is_some()
         {
             claim(&mut e, &mref.origin, di, p.as_str(), user.clone());

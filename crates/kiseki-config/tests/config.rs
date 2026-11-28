@@ -1299,3 +1299,40 @@ fn socketed_tmc2209_modules() {
         "soldered driver"
     ));
 }
+
+#[test]
+fn socket_steppers_refuse_ignored_settings_and_warn_about_current() {
+    let c = load("octo_warn", &[("p.kdl", OCTO)]).unwrap();
+    // One warning per socket motor (x, y, z), each naming the VREF potentiometer.
+    let w: Vec<String> = c
+        .warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .filter(|m| m.contains("VREF"))
+        .collect();
+    assert_eq!(w.len(), 3, "{w:?}");
+    assert!(c.summary().contains("not controlled or checked"));
+
+    // Every driver setting a socket would ignore is refused, pointing at ksk-4jsr.
+    for line in [
+        "hold-fraction 0.3",
+        "driver-mode \"spreadcycle\"",
+        "interpolate #false",
+    ] {
+        let t = OCTO.replacen(
+            "driver \"tmc2209\" sense-ohm=0.11\n}",
+            &format!("driver \"tmc2209\" sense-ohm=0.11\n    {line}\n}}"),
+            1,
+        );
+        let e = errors("octo_ignored", &[("p.kdl", &t)]);
+        assert!(
+            has(&e, "silently ignored") && has(&e, "ksk-4jsr"),
+            "{line}: {e:?}"
+        );
+    }
+    // sense-ohm outside the stepper-module range.
+    for v in ["0.001", "2.5"] {
+        let t = OCTO.replacen("sense-ohm=0.11", &format!("sense-ohm={v}"), 1);
+        assert!(has(&errors("octo_sense", &[("p.kdl", &t)]), "sense-ohm"));
+    }
+}

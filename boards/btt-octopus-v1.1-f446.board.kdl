@@ -31,6 +31,12 @@ mcu "STM32F446ZE" {
 // RJ11 "CAN" J42: PD0 (RX) / PD1 (TX) [SCH sheet 5], transceiver U11 MCP2542, fixed split
 // 2 x 59R termination (no jumper), so the board must sit at one end of the bus.
 // Project decision: classic CAN at 1 Mbit/s.
+// Also on [SCH sheet 5]: U11 MCP2542 (TXD1/RXD1 = CAN1TX/CAN1RX), common-mode choke L7,
+// the two 59R 1% resistors R157/R161 with C95 4.7nF from their midpoint to ground; on
+// [SCH sheet 2] J42 pins 3/4 = CAN_H/CAN_L, shield through R59 100K and C28 10nF.
+// ST open pin data lists CAN1_RX on PD0 and CAN1_TX on PD1 for this chip family
+// (STM32_open_pin_data, mcu/STM32F4xx...Tx.xml, read 2026-11-27).
+// UNVERIFIED: the alternate-function number (datasheet table not read).
 // bxCAN: the schematic nets are CAN1RX / CAN1TX.
 link "can" {
     can "CAN1" rx="PD0" tx="PD1"

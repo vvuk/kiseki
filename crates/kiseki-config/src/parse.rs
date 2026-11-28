@@ -604,6 +604,7 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
         interpolate: true,
         max_accel: None,
         module: None,
+        written: Vec::new(),
         origin: ctx.origin(node.span().offset()),
     };
     let mut seen = Vec::new();
@@ -714,6 +715,7 @@ fn stepper(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawStepper
         );
         ok = false;
     }
+    s.written = seen.iter().map(|n| n.to_string()).collect();
     s.motor = Some(motor?);
     ok.then_some(s)
 }
@@ -725,11 +727,11 @@ fn driver_module(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<crate::DriverModul
         .and_then(|e| v_enum(ctx, e, &[("tmc2209", crate::ModuleKind::Tmc2209)]));
     let sense = match req(ctx, node, "sense-ohm") {
         Some(e) => match v_f64(ctx, e) {
-            Some(v) if v.is_finite() && v > 0.0 && v < 10.0 => Some(v),
+            Some(v) if v.is_finite() && (0.01..=1.0).contains(&v) => Some(v),
             Some(v) => {
                 ctx.err(
                     e.span().offset(),
-                    format!("sense-ohm {v} is not a resistance in (0, 10) ohms"),
+                    format!("sense-ohm {v} is outside 0.01..=1.0 ohms, the range of stepper-module sense resistors (typically 0.075 to 0.22)"),
                 );
                 None
             }

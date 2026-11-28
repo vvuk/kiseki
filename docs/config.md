@@ -315,7 +315,13 @@ Rules (all PROPOSED unless noted):
   TMC2209 with UART and sense resistor, run-current required there and at
   most max-current, a stepper `driver "<module>" sense-ohm=` only on a
   board socket (`tmc2209` only; current over a socket's UART line is
-  refused until bean ksk-4jsr, so set it by VREF), one motor per stepper, homing position inside the
+  refused until bean ksk-4jsr, so set it by VREF; `sense-ohm` in 0.01..=1.0 ohm,
+  the range of stepper-module sense resistors; `hold-fraction`, `driver-mode` and
+  `interpolate` written on a socket stepper are refused, not ignored; every
+  socket motor gives a load-time warning that its current is set by the
+  module's VREF potentiometer and is not controlled or checked by Kiseki,
+  shown with the other config warnings by `kiseki-cli ... config`/`machine`),
+  one motor per stepper, homing position inside the
   limits, homing speed within the axis limit, the kinematics role mapping.
 * Includes: the same whole-node replace / explicit remove rules as board
   `based-on` (shared code in `crates/kiseki-kdl`); relative to the
