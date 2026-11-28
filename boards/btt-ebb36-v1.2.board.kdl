@@ -38,8 +38,12 @@ link "usb" {
 }
 
 uart-bus "TMC" {
-    // Single pin PA15 wired to PDN_UART [PIN][SCH].
-    uart "USART2" tx="PA15"     // UNVERIFIED: PA15 is USART2_RX on G0B1, not TX. The build may need half-duplex on the RX-capable pin, or a software UART.
+    // Single pin PA15 wired to PDN_UART [PIN][SCH]. PA15 is USART2_RX (AF1) on the
+    // G0B1 (datasheet DS13560, alternate function table), so it is named as rx=: the
+    // firmware runs USART2 single-wire half duplex (CR3.HDSEL) with TX/RX swapped
+    // (CR2.SWAP), which puts the transmitter on the RX pin (RM0444, USART "Single-wire
+    // half-duplex communication" and "Swapping TX/RX pins"). Hardware test queue.
+    uart "USART2" rx="PA15"
     mode "single-wire"
 }
 

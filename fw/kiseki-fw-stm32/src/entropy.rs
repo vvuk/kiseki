@@ -1,0 +1,104 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The per-boot CAN twin-check nonce (docs/protocol.md, "CAN firmware
+//! duties"): mixed by `kiseki_fw_support::entropy` from
+//!
+//! 1. **ADC noise**: 64 conversions each of the internal temperature
+//!    sensor and VREFINT at the shortest sampling time (1.5 ADC clocks), so
+//!    thermal and reference noise reaches the low bits; the full 12-bit
+//!    values are mixed in.
+//! 2. **Clock jitter between independent oscillators**: TIM16 input
+//!    capture of the LSI (the ~32 kHz internal RC oscillator, routed to
+//!    TIM16 channel 1 by TIM16_TISEL = 1, RM0444 TIM16/TIM17 "input
+//!    selection") counted at 64 MHz from the HSE-derived PLL: 64 captured
+//!    counter values; the RC oscillator's period jitter against the
+//!    crystal shows in their low bits. Bounded wait: if no edge arrives
+//!    (wrong routing, LSI off) the source is skipped and logged.
+//! 3. The device-tick counter (TIM2) after each ADC conversion, and the
+//!    UID (distinguishes non-clones only; never the sole input).
+//!
+//! **Not used: uninitialised RAM.** cortex-m-rt zeroes `.bss` and copies
+//! `.data` before `main`, and reading RAM outside a Rust object needs a raw
+//! pointer (`unsafe`), which this crate forbids. So the power-on RAM
+//! pattern is not available.
+//!
+//! **Honest assessment.** No source is characterised: how many bits of the
+//! ADC codes and the capture values differ between two boots of two clone
+//! boards is UNVERIFIED (hardware test queue: log the nonce over many
+//! boots and on two boards). The mixer spreads whatever differs over all
+//! 32 bits; it cannot add entropy. If two clones ever drew equal nonces,
+//! the twin check would miss them and their identical-key acknowledgements
+//! would collide on the bus, which bring-up detects as a collision.
+
+use embassy_stm32::adc::{Adc, SampleTime};
+use embassy_stm32::pac;
+use embassy_stm32::peripherals::ADC1;
+use kiseki_fw_support::entropy::Entropy;
+
+/// LSI capture samples.
+const LSI_SAMPLES: usize = 64;
+/// ADC samples per internal channel.
+const ADC_SAMPLES: usize = 64;
+
+/// Gather the nonce (about 3 ms at boot).
+pub fn nonce(adc: &mut Adc<'_, ADC1>, uid: &[u8]) -> (u32, u32) {
+    let mut e = Entropy::new();
+    e.add_bytes(uid);
+    let mut temp = adc.enable_temperature();
+    let mut vref = adc.enable_vrefint();
+    for _ in 0..ADC_SAMPLES {
+        e.add(u32::from(
+            adc.blocking_read(&mut temp, SampleTime::CYCLES1_5),
+        ));
+        e.add(pac::TIM2.cnt().read());
+        e.add(u32::from(
+            adc.blocking_read(&mut vref, SampleTime::CYCLES1_5),
+        ));
+    }
+    let lsi = lsi_jitter(&mut e);
+    (e.finish(), lsi)
+}
+
+/// TIM16 channel 1 captures of LSI edges; returns how many were taken.
+fn lsi_jitter(e: &mut Entropy) -> u32 {
+    pac::RCC.csr().modify(|w| w.set_lsion(true));
+    // LSI start-up is at most a few hundred microseconds (datasheet
+    // tLSI(start)); bounded wait in core cycles of the counting timer.
+    let mut spins: u32 = 0;
+    while !pac::RCC.csr().read().lsirdy() && spins < 200_000 {
+        spins = spins.saturating_add(1);
+    }
+    pac::RCC.apbenr2().modify(|w| w.set_tim16en(true));
+    let t = pac::TIM16;
+    t.cr1().modify(|w| w.set_cen(false));
+    t.psc().write_value(0);
+    t.arr().write(|w| w.set_arr(0xFFFF));
+    // TI1 input: LSI (TISEL.TI1SEL = 1).
+    t.tisel().modify(|w| w.set_tisel(0, 1));
+    // CC1 as input capture on TI1, no filter, rising edge, no prescaler.
+    t.ccmr_input(0)
+        .modify(|w| w.set_ccs(0, pac::timer::vals::CcmrInputCcs::TI4));
+    t.ccer().modify(|w| w.set_cce(0, true));
+    t.egr().write(|w| w.set_ug(true));
+    t.sr().write_value(pac::timer::regs::Sr1chCmp(0));
+    t.cr1().modify(|w| w.set_cen(true));
+    let mut taken: u32 = 0;
+    for _ in 0..LSI_SAMPLES {
+        // One LSI period is ~2000 counts; give up after ~10 periods.
+        let mut n: u32 = 0;
+        while !t.sr().read().ccif(0) && n < 20_000 {
+            n = n.saturating_add(1);
+        }
+        if n >= 20_000 {
+            break;
+        }
+        e.add(u32::from(t.ccr(0).read().ccr()));
+        taken = taken.saturating_add(1);
+    }
+    t.cr1().modify(|w| w.set_cen(false));
+    t.ccer().modify(|w| w.set_cce(0, false));
+    pac::RCC.apbenr2().modify(|w| w.set_tim16en(false));
+    taken
+}

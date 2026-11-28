@@ -22,7 +22,6 @@
 
 use crate::board;
 use core::sync::atomic::{AtomicU32, Ordering};
-use embassy_stm32::Peri;
 use embassy_stm32::adc::{Adc, AnyAdcChannel, SampleTime};
 use embassy_stm32::peripherals::ADC1;
 use embassy_time::Timer;
@@ -36,10 +35,9 @@ pub const PERIOD_MS: u64 = 1;
 
 /// The sampling task (never returns).
 pub async fn run(
-    adc: Peri<'static, ADC1>,
+    mut adc: Adc<'static, ADC1>,
     mut pins: [AnyAdcChannel<'static, ADC1>; board::ADC_COUNT],
 ) {
-    let mut adc = Adc::new(adc);
     let mut seq: u32 = 0;
     loop {
         seq = (seq % 0xFFFF) + 1;

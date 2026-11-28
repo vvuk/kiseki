@@ -1,0 +1,181 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#![allow(clippy::arithmetic_side_effects)] // bounded: clock <= u32, quanta <= 25
+//! Classic CAN nominal bit timing for the STM32 FDCAN (run in classic
+//! mode: no FD frames, no bit-rate switching).
+//!
+//! Register facts (RM0444, FDCAN "Nominal bit timing and prescaler
+//! register (FDCAN_NBTP)"): one bit is `1 + TSEG1 + TSEG2` time quanta
+//! (synchronisation segment, then TSEG1 = propagation + phase segment 1,
+//! then TSEG2 = phase segment 2); a quantum is `prescaler` kernel clock
+//! periods. Fields hold value - 1: NBRP 0..=511 (prescaler 1..=512),
+//! NTSEG1 0..=255 (1..=256), NTSEG2 0..=127 (1..=128), NSJW 0..=127.
+//!
+//! Policy (PROPOSED): the bit rate must divide the kernel clock exactly
+//! (no rounding: a rate that cannot be hit is refused at build time), 8 to
+//! 25 quanta per bit with the smallest prescaler (most quanta), the sample
+//! point closest to 87.5 % (the CiA 301 / CiA 601-3 recommendation;
+//! ties: the earlier point), SJW = phase segment 2.
+//!
+//! Oscillator tolerance (ISO 11898-1 conditions, as in Bosch's "The
+//! Configuration of the CAN Bit Timing"): each node's clock may deviate by
+//! `df <= min(SJW / (20 * NBT), min(PS1, PS2) / (2 * (13 * NBT - PS2)))`,
+//! NBT the quanta per bit. Kiseki puts all of TSEG1 before the sample
+//! point, so `min(PS1, PS2)` is taken as PS2 (the FDCAN does not split
+//! TSEG1; PS2 <= TSEG1 always holds here).
+
+/// A nominal bit timing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BitTiming {
+    /// Kernel clock periods per quantum (1..=512).
+    pub prescaler: u16,
+    /// Quanta from the end of the sync segment to the sample point (TSEG1).
+    pub seg1: u16,
+    /// Quanta after the sample point (TSEG2).
+    pub seg2: u16,
+    /// Resynchronisation jump width in quanta.
+    pub sjw: u16,
+}
+
+impl BitTiming {
+    /// Quanta per bit.
+    pub const fn quanta(&self) -> u32 {
+        1 + self.seg1 as u32 + self.seg2 as u32
+    }
+
+    /// Sample point in per mille of the bit.
+    pub const fn sample_point_permille(&self) -> u32 {
+        (1 + self.seg1 as u32) * 1000 / self.quanta()
+    }
+
+    /// Allowed oscillator deviation per node, in ppm (see the module docs).
+    pub const fn tolerance_ppm(&self) -> u32 {
+        let n = self.quanta() as u64;
+        let a = self.sjw as u64 * 1_000_000 / (20 * n);
+        let b = self.seg2 as u64 * 1_000_000 / (2 * (13 * n - self.seg2 as u64));
+        (if a < b { a } else { b }) as u32
+    }
+
+    /// Bit rate from kernel clock `clock_hz`.
+    pub const fn bitrate(&self, clock_hz: u32) -> u32 {
+        clock_hz / (self.prescaler as u32 * self.quanta())
+    }
+}
+
+/// Why no timing exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimingError {
+    /// Bit rate 0 or above 1 Mbit/s (the classic CAN maximum).
+    OutOfRange,
+    /// No prescaler gives 8..=25 quanta per bit exactly.
+    NotExact,
+}
+
+/// Fewest / most quanta per bit accepted.
+pub const MIN_QUANTA: u32 = 8;
+/// See [`MIN_QUANTA`].
+pub const MAX_QUANTA: u32 = 25;
+
+/// The timing for `bitrate` from a kernel clock of `clock_hz`.
+pub const fn nominal(clock_hz: u32, bitrate: u32) -> Result<BitTiming, TimingError> {
+    if bitrate == 0 || bitrate > 1_000_000 {
+        return Err(TimingError::OutOfRange);
+    }
+    if !clock_hz.is_multiple_of(bitrate) {
+        return Err(TimingError::NotExact);
+    }
+    let per_bit = clock_hz / bitrate;
+    let mut p: u32 = 1;
+    while p <= 512 {
+        if per_bit.is_multiple_of(p) {
+            let n = per_bit / p;
+            if n >= MIN_QUANTA && n <= MAX_QUANTA {
+                // Sample point closest to 7/8: (1 + seg1) / n ~ 0.875.
+                // Candidates floor and ceil of 7n/8; ties to the earlier.
+                let lo = 7 * n / 8;
+                let hi = (7 * n).div_ceil(8);
+                let err_lo = 7 * n - 8 * lo; // 8n * (7/8 - lo/n)
+                let err_hi = 8 * hi - 7 * n;
+                let before = if err_hi < err_lo { hi } else { lo };
+                // before = 1 + seg1; seg2 >= 1.
+                let seg1 = before - 1;
+                let seg2 = n - before;
+                return Ok(BitTiming {
+                    prescaler: p as u16,
+                    seg1: seg1 as u16,
+                    seg2: seg2 as u16,
+                    sjw: seg2 as u16,
+                });
+            }
+        }
+        p += 1;
+    }
+    Err(TimingError::NotExact)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hse_8mhz_standard_rates() {
+        // 1 Mbit/s: 8 quanta of 125 ns, sample at 7/8.
+        let t = nominal(8_000_000, 1_000_000).unwrap();
+        assert_eq!(
+            t,
+            BitTiming {
+                prescaler: 1,
+                seg1: 6,
+                seg2: 1,
+                sjw: 1
+            }
+        );
+        assert_eq!(t.sample_point_permille(), 875);
+        assert_eq!(t.tolerance_ppm(), 4854);
+        assert_eq!(t.bitrate(8_000_000), 1_000_000);
+        // 500 kbit/s: 16 quanta.
+        let t = nominal(8_000_000, 500_000).unwrap();
+        assert_eq!((t.prescaler, t.seg1, t.seg2, t.sjw), (1, 13, 2, 2));
+        assert_eq!(t.sample_point_permille(), 875);
+        // 250 kbit/s: prescaler 2, 16 quanta.
+        let t = nominal(8_000_000, 250_000).unwrap();
+        assert_eq!((t.prescaler, t.seg1, t.seg2), (2, 13, 2));
+        assert_eq!(t.bitrate(8_000_000), 250_000);
+        // 125 kbit/s.
+        let t = nominal(8_000_000, 125_000).unwrap();
+        assert_eq!((t.prescaler, t.quanta()), (4, 16));
+    }
+
+    #[test]
+    fn inexact_rates_refused() {
+        assert_eq!(nominal(8_000_000, 300_000), Err(TimingError::NotExact));
+        assert_eq!(nominal(8_000_000, 1_500_000), Err(TimingError::OutOfRange));
+        assert_eq!(nominal(8_000_000, 0), Err(TimingError::OutOfRange));
+        // 8 MHz / 1.6 MHz-ish: 5 quanta only.
+        assert_eq!(nominal(4_000_000, 800_000), Err(TimingError::NotExact));
+    }
+
+    #[test]
+    fn every_result_is_exact_and_near_seven_eighths() {
+        for clock in [8_000_000u32, 16_000_000, 24_000_000, 64_000_000] {
+            for rate in [
+                10_000u32, 20_000, 50_000, 100_000, 125_000, 250_000, 500_000, 800_000, 1_000_000,
+            ] {
+                if let Ok(t) = nominal(clock, rate) {
+                    assert_eq!(t.bitrate(clock) * t.prescaler as u32 * t.quanta(), clock);
+                    assert_eq!(t.bitrate(clock), rate);
+                    assert!((MIN_QUANTA..=MAX_QUANTA).contains(&t.quanta()));
+                    let sp = t.sample_point_permille();
+                    assert!((800..=900).contains(&sp), "{clock} {rate}: {sp}");
+                    assert!(t.seg2 >= 1 && t.sjw <= t.seg2 && t.seg1 >= t.seg2);
+                    assert!(t.prescaler >= 1 && t.seg1 <= 256 && t.seg2 <= 128);
+                }
+            }
+        }
+        // 64 MHz PCLK at 1 Mbit/s: prescaler 4, 16 quanta.
+        let t = nominal(64_000_000, 1_000_000).unwrap();
+        assert_eq!((t.prescaler, t.quanta()), (4, 16));
+    }
+}

@@ -13,19 +13,72 @@
 //!   packets. If the host stops reading, the channel fills and the device
 //!   counts dropped messages (`Counters::tx_dropped`) instead of blocking.
 
+use crate::outbox::{ChannelOutbox, TX_MESSAGE, TxChannel};
 use crate::{boot, motion};
 use core::sync::atomic::{AtomicBool, Ordering};
 use defmt::{debug, info, warn};
+use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
 use embassy_stm32::peripherals::USB;
 use embassy_stm32::usb::Driver;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Channel;
+use embassy_stm32::{Peri, bind_interrupts, peripherals, usb};
+use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embassy_usb::class::cdc_acm::{ControlChanged, LineCoding, Receiver, Sender};
-use kiseki_fw_core::{Outbox, OutboxFull};
 use kiseki_fw_support::boot::{LineEvent, TouchDetector};
 use kiseki_link::cobs::{self, Decoder};
-use kiseki_proto::MIN_LINK_MESSAGE;
+
+bind_interrupts!(struct Irqs {
+    USB_UCPD1_2 => usb::InterruptHandler<peripherals::USB>;
+});
+
+/// USB vendor id: pid.codes (0x1209). PLACEHOLDER: together with
+/// [`USB_PID`] this is pid.codes' shared test id, for private testing only;
+/// a real id is tracked by bean blt-pq1s.
+const USB_VID: u16 = 0x1209;
+/// USB product id: pid.codes test PID 0x0001. PLACEHOLDER, see [`USB_VID`].
+const USB_PID: u16 = 0x0001;
+
+/// Bring up the USB device and run the link forever.
+///
+/// CDC-ACM; strings identify the board; the device id is the serial
+/// number, so /dev/serial/by-id shows `usb-Kiseki_Kiseki_device_<id>-if00`
+/// (what the printer config's `link "usb" id=` finds).
+pub async fn run(
+    usb_periph: Peri<'static, USB>,
+    dp: Peri<'static, impl usb::DpPin<USB>>,
+    dm: Peri<'static, impl usb::DmPin<USB>>,
+    device_id: &kiseki_proto::DeviceId,
+) {
+    let driver = usb::Driver::new(usb_periph, Irqs, dp, dm);
+    let mut usb_config = embassy_usb::Config::new(USB_VID, USB_PID);
+    usb_config.manufacturer = Some("Kiseki");
+    usb_config.product = Some("Kiseki device");
+    usb_config.serial_number = Some(device_id.as_str());
+    usb_config.max_power = 100;
+    usb_config.max_packet_size_0 = 64;
+
+    let mut config_descriptor = [0u8; 256];
+    let mut bos_descriptor = [0u8; 256];
+    let mut control_buf = [0u8; 64];
+    let mut state = State::new();
+    let mut builder = embassy_usb::Builder::new(
+        driver,
+        usb_config,
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut [],
+        &mut control_buf,
+    );
+    let class = CdcAcmClass::new(&mut builder, &mut state, PACKET as u16);
+    let mut usb = builder.build();
+    let (tx, rx, ctl) = class.split_with_control();
+    join3(
+        usb.run(),
+        rx_loop(rx, ctl, &motion::TX),
+        tx_loop(tx, &motion::TX),
+    )
+    .await;
+}
 
 /// A host has the port open (DTR up), for the status LED.
 static SESSION: AtomicBool = AtomicBool::new(false);
@@ -44,58 +97,6 @@ pub const PACKET: usize = 64;
 /// against the G0B1's 144 KiB RAM: the only buffer it sizes is the frame
 /// decoder (~520 bytes). Raise it when a message needs more.
 pub const MAX_MESSAGE: usize = 512;
-
-/// Largest datagram the device sends. Every device -> host message is
-/// fixed-size and fits [`MIN_LINK_MESSAGE`] (unit-tested in kiseki-proto).
-pub const TX_MESSAGE: usize = MIN_LINK_MESSAGE;
-
-/// Outgoing datagrams buffered while USB is busy.
-pub const TX_SLOTS: usize = 8;
-
-/// One outgoing datagram.
-#[derive(Clone, Copy)]
-pub struct Datagram {
-    len: u8,
-    buf: [u8; TX_MESSAGE],
-}
-
-/// Outgoing queue: filled from the USB task and the motion interrupt.
-pub type TxChannel = Channel<CriticalSectionRawMutex, Datagram, TX_SLOTS>;
-
-/// [`Outbox`] that encodes into a staging datagram and queues it on commit.
-pub struct ChannelOutbox<'a> {
-    ch: &'a TxChannel,
-    staging: Datagram,
-}
-
-impl<'a> ChannelOutbox<'a> {
-    /// Outbox onto `ch`.
-    pub fn new(ch: &'a TxChannel) -> Self {
-        Self {
-            ch,
-            staging: Datagram {
-                len: 0,
-                buf: [0; TX_MESSAGE],
-            },
-        }
-    }
-}
-
-impl Outbox for ChannelOutbox<'_> {
-    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
-        if self.ch.is_full() {
-            return Err(OutboxFull);
-        }
-        Ok(&mut self.staging.buf)
-    }
-
-    fn commit(&mut self, len: usize) {
-        self.staging.len = len.min(TX_MESSAGE) as u8;
-        // Cannot fail: grant checked for space, and both senders run with
-        // the device locked (a critical section), so nothing sends between.
-        let _ = self.ch.try_send(self.staging);
-    }
-}
 
 /// Called whenever the host changes the line coding or DTR/RTS.
 ///
@@ -194,7 +195,7 @@ pub async fn tx_loop<'d>(mut tx: Sender<'d, Driver<'d, USB>>, ch: &TxChannel) ->
         tx.wait_connection().await;
         loop {
             let d = ch.receive().await;
-            let msg = d.buf.get(..usize::from(d.len)).unwrap_or(&[]);
+            let msg = d.bytes();
             let Ok(n) = cobs::encode(msg, &mut frame) else {
                 continue;
             };

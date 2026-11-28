@@ -33,7 +33,7 @@
 
 use crate::board;
 use crate::hal::{BoardHal, TICK_HZ};
-use crate::usb_link::{ChannelOutbox, TxChannel};
+use crate::outbox::{ChannelOutbox, TxChannel};
 use core::cell::RefCell;
 use cortex_m::peripheral::SYST;
 use cortex_m::peripheral::syst::SystClkSource;

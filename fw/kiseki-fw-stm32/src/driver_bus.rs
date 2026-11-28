@@ -35,7 +35,7 @@
 //! with `Bus` and the host retries.
 
 use crate::motion;
-use crate::usb_link::ChannelOutbox;
+use crate::outbox::ChannelOutbox;
 use defmt::{debug, info};
 use embassy_stm32::usart::BufferedUart;
 use embassy_time::{Duration, Instant, Timer, with_deadline};

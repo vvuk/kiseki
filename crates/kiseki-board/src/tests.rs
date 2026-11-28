@@ -969,12 +969,14 @@ fn socket_comm_pin_rules() {
 
 /// The hashes of the boards that existed before the Octopus, as computed on
 /// `main` before this branch. A format change that alters them breaks every
-/// firmware flashed against them: bump these only on purpose.
+/// firmware flashed against them: bump these only on purpose. Bumped on
+/// purpose: the EBB36's TMC UART pin PA15 is now named as the USART2 RX pin
+/// it is (`rx=`, was `tx=`; no EBB36 image existed yet).
 #[test]
 fn existing_board_hashes_are_pinned() {
     for (id, hash) in [
         ("btt-skr-mini-e3-v3.0", 0x0b88_eecc_5b3d_b998_u64),
-        ("btt-ebb36-v1.2", 0x8c74_dd4e_9634_918a),
+        ("btt-ebb36-v1.2", 0x0506_a27b_6cbd_a0de),
     ] {
         let b = Board::load(boards_dir().join(format!("{id}.board.kdl"))).unwrap();
         assert_eq!(b.hash(), hash, "{id}: {:#018x}", b.hash());

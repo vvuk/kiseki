@@ -82,10 +82,26 @@ pub struct DriverBus {
     pub name: String,
     /// Peripheral (`"USART4"`).
     pub periph: String,
-    /// TX pin.
-    pub tx: String,
-    /// RX pin.
-    pub rx: String,
+    /// How the pins are wired.
+    pub wiring: BusWiring,
+}
+
+/// Driver bus wiring.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BusWiring {
+    /// `"single-wire-resistor"`: TX through a resistor onto the line, RX
+    /// taps it (full duplex, own echo read back).
+    Resistor {
+        /// TX pin.
+        tx: String,
+        /// RX pin.
+        rx: String,
+    },
+    /// `"single-wire"` on the USART's TX pin: half duplex (HDSEL).
+    HalfDuplexTx(String),
+    /// `"single-wire"` on the USART's RX pin: half duplex with TX/RX
+    /// swapped (CR2.SWAP + CR3.HDSEL), so the RX-capable pin transmits too.
+    HalfDuplexRx(String),
 }
 
 /// One exposed output pin.
@@ -370,19 +386,37 @@ fn driver_uart_bus(board: &kiseki_board::Board, name: &str) -> Result<DriverBus,
     let BusKind::Uart { pins, mode } = &bus.kind else {
         return Err(format!("bus `{name}` is not a uart-bus"));
     };
-    if *mode != Some(UartMode::SingleWireResistor) {
-        return Err(format!(
-            "uart-bus `{name}`: only mode \"single-wire-resistor\" is implemented"
-        ));
-    }
-    let (Some(tx), Some(rx)) = (&pins.tx, &pins.rx) else {
-        return Err(format!("uart-bus `{name}`: needs both tx and rx"));
+    let wiring = match (mode, &pins.tx, &pins.rx) {
+        (Some(UartMode::SingleWireResistor), Some(tx), Some(rx)) => BusWiring::Resistor {
+            tx: tx.as_str().to_string(),
+            rx: rx.as_str().to_string(),
+        },
+        (Some(UartMode::SingleWireResistor), _, _) => {
+            return Err(format!(
+                "uart-bus `{name}`: mode \"single-wire-resistor\" needs both tx and rx"
+            ));
+        }
+        (Some(UartMode::SingleWire), Some(tx), None) => {
+            BusWiring::HalfDuplexTx(tx.as_str().to_string())
+        }
+        (Some(UartMode::SingleWire), None, Some(rx)) => {
+            BusWiring::HalfDuplexRx(rx.as_str().to_string())
+        }
+        (Some(UartMode::SingleWire), _, _) => {
+            return Err(format!(
+                "uart-bus `{name}`: mode \"single-wire\" needs exactly one pin (tx= or rx=, the USART function of the pin)"
+            ));
+        }
+        (None, _, _) => {
+            return Err(format!(
+                "uart-bus `{name}`: needs a mode (\"single-wire\" or \"single-wire-resistor\")"
+            ));
+        }
     };
     Ok(DriverBus {
         name: name.to_string(),
         periph: pins.periph.clone(),
-        tx: tx.as_str().to_string(),
-        rx: rx.as_str().to_string(),
+        wiring,
     })
 }
 
@@ -393,6 +427,16 @@ pub fn stm32g0_usart_irq(periph: &str) -> Option<&'static str> {
         "USART1" => Some("USART1"),
         "USART2" => Some("USART2_LPUART2"),
         "USART3" | "USART4" | "USART5" | "USART6" => Some("USART3_4_5_6_LPUART1"),
+        _ => None,
+    }
+}
+
+/// Interrupt lines (IT0, IT1) of an FDCAN on the STM32G0B1/G0C1: both
+/// instances share them with TIM16 and TIM17 (vector names in
+/// embassy-stm32 / stm32-metapac).
+pub fn stm32g0_fdcan_irqs(periph: &str) -> Option<(&'static str, &'static str)> {
+    match periph {
+        "FDCAN1" | "FDCAN2" => Some(("TIM16_FDCAN_IT0", "TIM17_FDCAN_IT1")),
         _ => None,
     }
 }
@@ -534,13 +578,28 @@ pub fn render(r: &Resources) -> String {
     );
     match &r.driver_bus {
         Some(b) => {
+            let (desc, pins) = match &b.wiring {
+                BusWiring::Resistor { tx, rx } => (
+                    format!("tx {tx} rx {rx}"),
+                    format!("$p.{}, $p.{rx}, $p.{tx}", b.periph),
+                ),
+                BusWiring::HalfDuplexTx(pin) => (
+                    format!("half duplex on {pin} (TX)"),
+                    format!("$p.{}, $p.{pin}", b.periph),
+                ),
+                BusWiring::HalfDuplexRx(pin) => (
+                    format!("half duplex on {pin} (RX, TX/RX swapped)"),
+                    format!("$p.{}, $p.{pin}", b.periph),
+                ),
+            };
             let _ = writeln!(
                 s,
                 "/// Driver bus, for the boot log.\n\
-                 pub const DRIVER_BUS: &str = \"{} on {} tx {} rx {}\";\n\
-                 /// Takes the driver bus peripheral and pins: (uart, rx, tx).\n\
-                 macro_rules! driver_uart {{ ($p:ident) => {{ ($p.{}, $p.{}, $p.{}) }}; }}\npub(crate) use driver_uart;",
-                b.name, b.periph, b.tx, b.rx, b.periph, b.rx, b.tx
+                 pub const DRIVER_BUS: &str = \"{} on {} {desc}\";\n\
+                 /// Takes the driver bus peripheral and pins: (uart, rx, tx), or\n\
+                 /// (uart, pin) for a single-wire bus.\n\
+                 macro_rules! driver_uart {{ ($p:ident) => {{ ({pins}) }}; }}\npub(crate) use driver_uart;",
+                b.name, b.periph
             );
         }
         None => {
@@ -793,6 +852,24 @@ mod tests {
     }
 
     #[test]
+    fn ebb36_single_wire_bus_on_the_rx_pin() {
+        let b = Board::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../boards/btt-ebb36-v1.2.board.kdl"),
+        )
+        .unwrap();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let r = resources(&d, &[], None).unwrap();
+        let bus = r.driver_bus.clone().unwrap();
+        assert_eq!(bus.periph, "USART2");
+        assert_eq!(bus.wiring, BusWiring::HalfDuplexRx("PA15".into()));
+        let s = render(&r);
+        assert!(s.contains("($p.USART2, $p.PA15)"));
+        assert_eq!(r.motors.len(), 1);
+        assert_eq!(r.motors[0].driver_address, Some(0));
+    }
+
+    #[test]
     fn skr_driver_bus() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
@@ -802,13 +879,17 @@ mod tests {
             Some(DriverBus {
                 name: "TMC".into(),
                 periph: "USART4".into(),
-                tx: "PC10".into(),
-                rx: "PC11".into(),
+                wiring: BusWiring::Resistor {
+                    tx: "PC10".into(),
+                    rx: "PC11".into(),
+                },
             })
         );
         let addrs: Vec<_> = r.motors.iter().map(|m| m.driver_address).collect();
         assert_eq!(addrs, [Some(0), Some(2), Some(1), Some(3)]);
         assert_eq!(stm32g0_usart_irq("USART4"), Some("USART3_4_5_6_LPUART1"));
         assert_eq!(stm32g0_usart_irq("UART9"), None);
+        assert_eq!(stm32g0_fdcan_irqs("FDCAN2").unwrap().0, "TIM16_FDCAN_IT0");
+        assert_eq!(stm32g0_fdcan_irqs("CAN1"), None);
     }
 }

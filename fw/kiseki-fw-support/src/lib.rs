@@ -11,6 +11,9 @@
 //!   detector and the Katapult request value and RAM slot.
 //! * [`stall`] (no_std): liveness cross-checks between the motion
 //!   interrupt and the supervisor task (heater safe state without the IWDG).
+//! * [`can_timing`] (no_std): classic CAN bit timing for the FDCAN from the
+//!   kernel clock (exact rates only), sample point and tolerance.
+//! * [`entropy`] (no_std): the mixer for the CAN twin-check nonce.
 //! * [`tables`] (feature `build`, std): maps a resolved board file to the
 //!   firmware's resource tables (motors, exposed output pins) and renders them
 //!   as Rust source for `build.rs`.
@@ -23,6 +26,8 @@
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub mod boot;
+pub mod can_timing;
+pub mod entropy;
 pub mod stall;
 pub mod step;
 

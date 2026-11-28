@@ -125,7 +125,9 @@ pub struct InPin {
 }
 
 impl InPin {
-    /// Configure as floating input (the board provides any pull).
+    /// Configure as floating input (the board provides any pull). Unused
+    /// on boards without hi-Z `output`s (EBB36).
+    #[allow(dead_code)]
     pub fn new(pin: Peri<'static, impl Pin>) -> Self {
         Self {
             _inp: Input::new(pin, Pull::None),

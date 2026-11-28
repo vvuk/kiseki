@@ -16,6 +16,9 @@ stm32g0b1re = ["embassy-stm32/stm32g0b1re"]
 # byte); embassy-stm32 needs the choice. It only affects the flash driver,
 # which is unused; the address range is the same either way.
 stm32g0b1rc = ["embassy-stm32/stm32g0b1rc", "embassy-stm32/single-bank"]
+# 128 KiB G0B1 (EBB36). The default `stm32g0b1re` also builds for it (same
+# die, build.rs), so this is only for an exact-part build.
+stm32g0b1cb = ["embassy-stm32/stm32g0b1cb"]
 
 # Hardware test only (docs/hardware-test-queue.md): panic in the motion
 # tick 0.1 s after a driver is enabled, to check the panic safe state.
@@ -36,6 +39,7 @@ defmt-rtt = "1.0.0"
 embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"] }
 embassy-sync = "0.8.0"
 embassy-futures = "0.1.2"
+embedded-can = "0.4.1"
 kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
 kiseki-link = { path = "../../crates/kiseki-link", default-features = false }

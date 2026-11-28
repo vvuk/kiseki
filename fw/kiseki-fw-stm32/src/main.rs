@@ -6,8 +6,11 @@
 //!
 //! Brings up the clocks from the board file, a free-running device tick on
 //! TIM2, the board's steppers and exposed output pins, the motion interrupt
-//! (SysTick, `motion.rs`) and the board's USB link as a CDC-ACM serial device
-//! carrying the Kiseki stream framing to `kiseki-fw-core`. A supervisor task
+//! (SysTick, `motion.rs`) and the board's link chosen at build time
+//! (`KISEKI_LINK`): USB as a CDC-ACM serial device carrying the Kiseki
+//! stream framing (`usb_link.rs`), or CAN, the FDCAN in classic mode
+//! carrying the Kiseki CAN framing and discovery (`can_link.rs`); only the
+//! chosen link is compiled in. A supervisor task
 //! (`status.rs`) feeds the independent watchdog and shows the device state
 //! on the status LED; defmt logs go over RTT.
 #![no_std]
@@ -19,41 +22,47 @@
 
 mod adc;
 mod boot;
+#[cfg(link_can)]
+mod can_link;
 #[cfg(driver_bus)]
 mod driver_bus;
+#[cfg(link_can)]
+mod entropy;
 mod hal;
 mod motion;
+mod outbox;
 mod panic;
 mod status;
+#[cfg(link_usb)]
 mod usb_link;
 
 use defmt::{error, info};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_futures::join::{join, join5};
+use embassy_futures::join::join4;
 use embassy_stm32::rcc::{
     Hse, HseMode, Hsi48Config, Pll, PllMul, PllPreDiv, PllRDiv, PllSource, Sysclk, mux,
 };
 use embassy_stm32::time::Hertz;
-use embassy_stm32::{bind_interrupts, peripherals, usb};
-use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use kiseki_fw_core::{Config as CoreConfig, Device, DeviceIdentity};
-use kiseki_proto::LinkKind;
 
 mod board {
     include!(concat!(env!("OUT_DIR"), "/board.rs"));
 }
 
-bind_interrupts!(struct Irqs {
-    USB_UCPD1_2 => usb::InterruptHandler<peripherals::USB>;
-});
-
-/// USB vendor id: pid.codes (0x1209). PLACEHOLDER: together with
-/// [`USB_PID`] this is pid.codes' shared test id, for private testing only;
-/// a real id is tracked by bean blt-pq1s.
-const USB_VID: u16 = 0x1209;
-/// USB product id: pid.codes test PID 0x0001. PLACEHOLDER, see [`USB_VID`].
-const USB_PID: u16 = 0x0001;
+/// The chosen link's kind, receive limit and "session open" (status LED).
+#[cfg(link_usb)]
+mod link {
+    pub const KIND: kiseki_proto::LinkKind = kiseki_proto::LinkKind::Usb;
+    pub const MAX_MESSAGE: usize = crate::usb_link::MAX_MESSAGE;
+    pub use crate::usb_link::session_open;
+}
+#[cfg(link_can)]
+mod link {
+    pub const KIND: kiseki_proto::LinkKind = kiseki_proto::LinkKind::Can;
+    pub const MAX_MESSAGE: usize = crate::can_link::MAX_MESSAGE;
+    pub use crate::can_link::session_open;
+}
 
 /// 64 MHz SYSCLK from the PLL: source / M = 4 MHz, x32 = 128 MHz VCO, / 2.
 ///
@@ -86,6 +95,12 @@ fn rcc_config() -> embassy_stm32::rcc::Config {
         sync_from_usb: true,
     });
     rcc.mux.usbsel = mux::Usbsel::HSI48;
+    // CAN: the FDCAN kernel clock straight from the crystal (build.rs
+    // requires one and derives the bit timing from it).
+    #[cfg(link_can)]
+    {
+        rcc.mux.fdcansel = mux::Fdcansel::HSE;
+    }
     rcc
 }
 
@@ -183,21 +198,44 @@ async fn main(_spawner: Spawner) {
         motion::MOTION_TICK_TICKS,
         kiseki_fw_support::step::max_step_rate(motion::MOTION_HZ)
     );
+    // ADC1: the CAN nonce takes its noise first, then thermistor sampling.
+    #[cfg_attr(not(link_can), allow(unused_mut))]
+    let mut adc1 = embassy_stm32::adc::Adc::new(p.ADC1);
+    #[cfg(link_can)]
+    let nonce = {
+        let (n, lsi) = entropy::nonce(&mut adc1, &embassy_stm32::uid::uid());
+        info!("CAN nonce {=u32:08x} ({} LSI captures)", n, lsi);
+        n
+    };
     let device: motion::KisekiDevice = Device::new(
         hal,
         CoreConfig {
             board_hash: board::BOARD_HASH,
-            link: LinkKind::Usb,
+            link: link::KIND,
             tick_rate_hz: hal::TICK_HZ,
             motion_tick_ticks: motion::MOTION_TICK_TICKS,
             max_segment_order: 3,
-            max_message: usb_link::MAX_MESSAGE as u16,
+            max_message: link::MAX_MESSAGE as u16,
             max_steps_per_tick: kiseki_fw_support::step::MAX_STEPS_PER_TICK as u8,
             bootloader: board::BOOTLOADER_KIND,
             reset_cause,
             watchdog: board::WATCHDOG,
         },
     );
+    // CAN: the port, with the state-free identity reply set before the
+    // device moves into the motion interrupt's lock.
+    #[cfg(link_can)]
+    let port = {
+        let key = kiseki_proto::identity::discovery_key(&embassy_stm32::uid::uid(), &device_id);
+        let mut port = kiseki_fw_core::can_port::CanPort::new(key, nonce);
+        let mut buf = [0u8; kiseki_fw_core::can_node::IDENTITY_MSG_MAX];
+        let n = kiseki_fw_core::can_node::identity_reply(&device.identity(), &mut buf);
+        port.set_identity(buf.get(..n).unwrap_or(&[]));
+        info!("CAN discovery key {=u64:012x}", key);
+        embassy_sync::blocking_mutex::Mutex::<embassy_sync::blocking_mutex::raw::NoopRawMutex, _>::new(
+            core::cell::RefCell::new(port),
+        )
+    };
     match cortex_m::Peripherals::take() {
         Some(cp) => motion::install(device, cp.SYST),
         // Nothing else takes the core peripherals; without SysTick there is
@@ -205,34 +243,18 @@ async fn main(_spawner: Spawner) {
         None => error!("core peripherals already taken: no motion interrupt"),
     }
 
-    // USB device: CDC-ACM, strings identify the board; the device id is
-    // the serial number, so /dev/serial/by-id shows
-    // `usb-Kiseki_Kiseki_device_<id>-if00` (what the printer config's
-    // `link "usb" id=` finds).
-    let (dp, dm) = board::usb_pins!(p);
-    let driver = usb::Driver::new(p.USB, Irqs, dp, dm);
-    let mut usb_config = embassy_usb::Config::new(USB_VID, USB_PID);
-    usb_config.manufacturer = Some("Kiseki");
-    usb_config.product = Some("Kiseki device");
-    usb_config.serial_number = Some(device_id.as_str());
-    usb_config.max_power = 100;
-    usb_config.max_packet_size_0 = 64;
-
-    let mut config_descriptor = [0u8; 256];
-    let mut bos_descriptor = [0u8; 256];
-    let mut control_buf = [0u8; 64];
-    let mut state = State::new();
-    let mut builder = embassy_usb::Builder::new(
-        driver,
-        usb_config,
-        &mut config_descriptor,
-        &mut bos_descriptor,
-        &mut [],
-        &mut control_buf,
-    );
-    let class = CdcAcmClass::new(&mut builder, &mut state, usb_link::PACKET as u16);
-    let mut usb = builder.build();
-    let (tx, rx, ctl) = class.split_with_control();
+    // The link (only the chosen one is compiled in).
+    #[cfg(link_usb)]
+    let link_task = {
+        let (dp, dm) = board::usb_pins!(p);
+        usb_link::run(p.USB, dp, dm, &device_id)
+    };
+    #[cfg(link_can)]
+    let link_task = {
+        let (periph, rx_pin, tx_pin) = board::can_parts!(p);
+        let can = embassy_stm32::can::CanConfigurator::new(periph, rx_pin, tx_pin, board::CanIrqs);
+        can_link::run(can, &port)
+    };
 
     // Watchdog feed, status LED patterns, reboot into the bootloader after
     // `kiseki/bootloader/enter`, and every 10 s the longest motion tick.
@@ -248,18 +270,47 @@ async fn main(_spawner: Spawner) {
     let mut bus_rx_buf = [0u8; 32];
     #[cfg(driver_bus)]
     let bus = async {
-        let (periph, rx_pin, tx_pin) = board::driver_uart!(p);
         let mut cfg = embassy_stm32::usart::Config::default();
         cfg.baudrate = driver_bus::BAUD;
-        match embassy_stm32::usart::BufferedUart::new(
-            periph,
-            rx_pin,
-            tx_pin,
-            &mut bus_tx_buf,
-            &mut bus_rx_buf,
-            board::DriverIrqs,
-            cfg,
-        ) {
+        #[cfg(driver_bus_wiring = "resistor")]
+        let uart = {
+            let (periph, rx_pin, tx_pin) = board::driver_uart!(p);
+            embassy_stm32::usart::BufferedUart::new(
+                periph,
+                rx_pin,
+                tx_pin,
+                &mut bus_tx_buf,
+                &mut bus_rx_buf,
+                board::DriverIrqs,
+                cfg,
+            )
+        };
+        // Single wire: half duplex (CR3.HDSEL), the pin open drain with the
+        // internal pull-up (RM0444, USART single-wire half-duplex: TX is
+        // released when idle and must be open drain), own bytes read back
+        // so the echo check works as on the resistor wiring.
+        #[cfg(any(
+            driver_bus_wiring = "half_duplex_rx",
+            driver_bus_wiring = "half_duplex_tx"
+        ))]
+        let uart = {
+            let (periph, pin) = board::driver_uart!(p);
+            cfg.tx_config = embassy_stm32::usart::OutputConfig::OpenDrainPullUp;
+            #[cfg(driver_bus_wiring = "half_duplex_rx")]
+            let new = embassy_stm32::usart::BufferedUart::new_half_duplex_on_rx;
+            #[cfg(driver_bus_wiring = "half_duplex_tx")]
+            let new = embassy_stm32::usart::BufferedUart::new_half_duplex;
+            new(
+                periph,
+                pin,
+                board::DriverIrqs,
+                &mut bus_tx_buf,
+                &mut bus_rx_buf,
+                cfg,
+                embassy_stm32::usart::HalfDuplexReadback::Readback,
+            )
+        };
+        match uart {
             Ok(uart) => driver_bus::run(uart).await,
             // Every driver request is then answered with `Bus`.
             Err(_) => {
@@ -272,17 +323,7 @@ async fn main(_spawner: Spawner) {
     let bus = async {};
 
     // Thermistor sampling (adc.rs).
-    let adc_task = adc::run(p.ADC1, board::adc_pins!(p));
+    let adc_task = adc::run(adc1, board::adc_pins!(p));
 
-    join(
-        join5(
-            usb.run(),
-            usb_link::rx_loop(rx, ctl, &motion::TX),
-            usb_link::tx_loop(tx, &motion::TX),
-            supervisor,
-            bus,
-        ),
-        adc_task,
-    )
-    .await;
+    join4(link_task, supervisor, bus, adc_task).await;
 }

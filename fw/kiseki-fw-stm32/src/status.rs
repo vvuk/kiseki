@@ -45,7 +45,7 @@
 //! * hang: frozen in whatever state, then the watchdog resets the chip;
 //! * reboot into the bootloader: off.
 
-use crate::{boot, motion, usb_link};
+use crate::{boot, motion};
 use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_stm32::pac;
 use embassy_stm32::pac::iwdg::vals::{Key, Pr};
@@ -174,7 +174,7 @@ pub async fn run(watchdog: bool) -> ! {
         }
         seen = now;
 
-        let session = usb_link::session_open();
+        let session = crate::link::session_open();
         let state = motion::with_device(|d| {
             let reboot = d.bootloader_pending();
             let fault = d.fault().is_some();

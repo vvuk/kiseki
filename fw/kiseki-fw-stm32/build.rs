@@ -4,7 +4,8 @@
 
 //! Reads the board definition file and generates `memory.x` and `board.rs`.
 //!
-//! The board file is `KISEKI_BOARD` (a path, relative paths are taken from
+//! The board file is `KISEKI_BOARD`: a board id (`btt-ebb36-v1.2`, the
+//! file `boards/<id>.board.kdl`) or a path (relative paths are taken from
 //! the repository root), defaulting to the SKR Mini E3 V3.0.
 
 use kiseki_board::model::{Bootloader, LinkKind};
@@ -15,14 +16,24 @@ use std::path::{Path, PathBuf};
 const DEFAULT_BOARD: &str = "boards/btt-skr-mini-e3-v3.0.board.kdl";
 
 /// Chips this crate has a Cargo feature for.
-const CHIP_FEATURES: &[&str] = &["stm32g0b1re", "stm32g0b1rc"];
+const CHIP_FEATURES: &[&str] = &["stm32g0b1re", "stm32g0b1rc", "stm32g0b1cb"];
+
+/// Whether the enabled chip feature `feature` can build for `chip`: the
+/// exact part, or the 64-pin 512 KiB G0B1RE for any STM32G0B1 (one die:
+/// the packages differ only in bonded pins and the flash size, which
+/// memory.x takes from the board file; the board file names only pins its
+/// package has). So the default build works for every G0B1 board.
+fn feature_fits(feature: &str, chip: &str) -> bool {
+    feature == chip || (feature == "stm32g0b1re" && chip.starts_with("stm32g0b1"))
+}
 
 /// RAM origin and size in KiB per chip. Temporary: this belongs in the chip
 /// database (bean blt-epcd).
 fn chip_ram(chip: &str) -> Option<(u32, u32)> {
     match chip {
         // STM32G0B1xx: 144 KiB SRAM (128 KiB with parity enabled; parity off here).
-        "STM32G0B1RE" | "STM32G0B1RC" => Some((0x2000_0000, 144)),
+        // Every G0B1 package has the same SRAM.
+        c if c.starts_with("STM32G0B1") => Some((0x2000_0000, 144)),
         _ => None,
     }
 }
@@ -39,6 +50,10 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let board_path = match std::env::var("KISEKI_BOARD") {
         Ok(p) if Path::new(&p).is_absolute() => PathBuf::from(p),
+        // A bare board id.
+        Ok(p) if !p.contains('/') && !p.ends_with(".kdl") => {
+            repo.join("boards").join(format!("{p}.board.kdl"))
+        }
         Ok(p) => repo.join(p),
         Err(_) => repo.join(DEFAULT_BOARD),
     };
@@ -87,6 +102,10 @@ fn main() {
     let want = mcu.chip.to_lowercase();
     match enabled.as_slice() {
         [one] if *one == want => {}
+        [one] if feature_fits(one, &want) => println!(
+            "cargo::warning=building {} with the `{one}` chip feature (same die, larger package); `--no-default-features --features {want}` builds for the exact part",
+            mcu.chip
+        ),
         [] => fail("no chip feature enabled; enable exactly one of the stm32* features"),
         _ => fail(format!(
             "chip feature mismatch: board {} has mcu \"{}\" but the enabled chip feature(s) are {:?}.\n\
@@ -220,8 +239,9 @@ fn main() {
             kiseki_proto::DEVICE_ID_MAX
         ));
     }
-    // CAN bit rate (for the CAN firmware, bean blt-1x5e; reported here so
-    // every image records it). PROPOSED default 1 Mbit/s.
+    // CAN bit rate (CAN links; reported in every image). Default 1 Mbit/s
+    // (DECIDED 2026-11-27); the bit timing is derived below and a rate the
+    // FDCAN clock cannot hit exactly fails the build.
     println!("cargo:rerun-if-env-changed=KISEKI_CAN_BITRATE");
     let can_bitrate: u32 = env("KISEKI_CAN_BITRATE")
         .map(|v| {
@@ -337,17 +357,61 @@ fn main() {
         rs,
         "/// Heat even without a watchdog (KISEKI_HEAT_WITHOUT_WATCHDOG, user override).\npub const HEAT_WITHOUT_WATCHDOG: bool = {heat_unguarded};"
     );
-    // Link pins. Only USB is brought up so far; other links fail the build
-    // here rather than producing an image that cannot talk.
+    // Link pins and the link cfg (`link_usb` / `link_can`).
+    println!("cargo::rustc-check-cfg=cfg(link_usb)");
+    println!("cargo::rustc-check-cfg=cfg(link_can)");
     match &device.link.kind {
         LinkKind::Usb { dp, dm } => {
+            println!("cargo::rustc-cfg=link_usb");
             let _ = writeln!(
                 rs,
                 "/// Takes the USB D+ and D- pins out of the peripherals.\nmacro_rules! usb_pins {{ ($p:ident) => {{ ($p.{dp}, $p.{dm}) }}; }}\npub(crate) use usb_pins;"
             );
         }
-        LinkKind::Can { .. } | LinkKind::Uart(_) => fail(format!(
-            "link \"{}\" of board {}: only USB links are implemented in kiseki-fw-stm32 so far",
+        LinkKind::Can { periph, rx, tx } => {
+            println!("cargo::rustc-cfg=link_can");
+            let Some((it0, it1)) = kiseki_fw_support::tables::stm32g0_fdcan_irqs(periph) else {
+                fail(format!(
+                    "link \"{}\" of board {}: {periph} is not an FDCAN this build supports",
+                    device.link.name, board.id
+                ))
+            };
+            // FDCAN kernel clock: the crystal (CCIPR2.FDCANSEL = HSE), so the
+            // bit rate is exactly as accurate as the crystal and independent
+            // of the PLL settings.
+            let Some(kernel_hz) = mcu.hse_hz else {
+                fail(format!(
+                    "board {}: a CAN link needs a crystal (`hse-hz`) as the FDCAN clock",
+                    board.id
+                ))
+            };
+            let t = kiseki_fw_support::can_timing::nominal(kernel_hz, can_bitrate)
+                .unwrap_or_else(|e| {
+                    fail(format!(
+                        "KISEKI_CAN_BITRATE={can_bitrate}: {e:?}: no bit timing with {} to {} quanta per bit hits it exactly from the {kernel_hz} Hz FDCAN clock (try 1000000, 500000, 250000 or 125000)",
+                        kiseki_fw_support::can_timing::MIN_QUANTA,
+                        kiseki_fw_support::can_timing::MAX_QUANTA
+                    ))
+                });
+            let _ = writeln!(
+                rs,
+                "/// FDCAN instance of the CAN link.\npub const CAN_PERIPH: &str = {periph:?};\n\
+                 /// The CAN link's registers (TXBRP/TXBCR/PSR/IR, read and cancel only).\npub const CAN_REGS: embassy_stm32::pac::can::Fdcan = embassy_stm32::pac::{periph};\n\
+                 /// Takes the CAN peripheral, RX and TX pins.\nmacro_rules! can_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{rx}, $p.{tx}) }}; }}\npub(crate) use can_parts;\n\
+                 embassy_stm32::bind_interrupts!(pub struct CanIrqs {{ {it0} => embassy_stm32::can::IT0InterruptHandler<embassy_stm32::peripherals::{periph}>; {it1} => embassy_stm32::can::IT1InterruptHandler<embassy_stm32::peripherals::{periph}>; }});\n\
+                 /// FDCAN kernel clock (HSE).\npub const CAN_CLOCK_HZ: u32 = {kernel_hz};\n\
+                 /// Nominal bit timing (kiseki_fw_support::can_timing): prescaler, TSEG1, TSEG2, SJW in quanta.\npub const CAN_TIMING: (u16, u16, u16, u16) = ({}, {}, {}, {});\n\
+                 /// Sample point (per mille) and oscillator tolerance (ppm) of [`CAN_TIMING`].\npub const CAN_SAMPLE_PERMILLE: u32 = {};\npub const CAN_TOLERANCE_PPM: u32 = {};",
+                t.prescaler,
+                t.seg1,
+                t.seg2,
+                t.sjw,
+                t.sample_point_permille(),
+                t.tolerance_ppm()
+            );
+        }
+        LinkKind::Uart(_) => fail(format!(
+            "link \"{}\" of board {}: UART links are not implemented in kiseki-fw-stm32 yet",
             device.link.name, board.id
         )),
     }
@@ -390,7 +454,16 @@ fn main() {
     // Driver register bus: interrupt binding (chip-family knowledge) and a
     // cfg so main.rs builds the bus task only when the board has one.
     println!("cargo::rustc-check-cfg=cfg(driver_bus)");
+    println!(
+        "cargo::rustc-check-cfg=cfg(driver_bus_wiring, values(\"resistor\", \"half_duplex_tx\", \"half_duplex_rx\"))"
+    );
     if let Some(b) = &res.driver_bus {
+        let wiring = match b.wiring {
+            kiseki_fw_support::tables::BusWiring::Resistor { .. } => "resistor",
+            kiseki_fw_support::tables::BusWiring::HalfDuplexTx(_) => "half_duplex_tx",
+            kiseki_fw_support::tables::BusWiring::HalfDuplexRx(_) => "half_duplex_rx",
+        };
+        println!("cargo::rustc-cfg=driver_bus_wiring=\"{wiring}\"");
         let irq = kiseki_fw_support::tables::stm32g0_usart_irq(&b.periph).unwrap_or_else(|| {
             fail(format!(
                 "board {}: driver bus `{}` on {}: not a USART this build supports",
