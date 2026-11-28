@@ -677,6 +677,7 @@ pub struct SimHandle {
     halt: Arc<AtomicBool>,
     mute: Arc<AtomicBool>,
     disconnect: Arc<AtomicBool>,
+    overrun: Arc<AtomicBool>,
     clock: SimClock,
     outputs: Arc<Mutex<SimOutputs>>,
     inputs: Inputs,
@@ -784,6 +785,15 @@ impl SimHandle {
         self.disconnect.store(true, Ordering::Relaxed);
     }
 
+    /// Test hook: the firmware's motion-interrupt overrun guard trips
+    /// (`Device::tick_overrun`, as `kiseki-fw-stm32/src/motion.rs` does):
+    /// `TickOverrun` latched until the simulator ends, and from then on the
+    /// motion tick no longer runs `Device::poll`; requests are still
+    /// answered.
+    pub fn inject_tick_overrun(&self) {
+        self.overrun.store(true, Ordering::Relaxed);
+    }
+
     /// Test hook: freeze the device clock where it is (`true`) or let it
     /// run again (`false`; it jumps to real time). While frozen nothing is
     /// sampled but requests are still answered.
@@ -854,6 +864,7 @@ where
         halt: Arc::default(),
         mute: Arc::default(),
         disconnect: Arc::default(),
+        overrun: Arc::default(),
         clock: SimClock::new(&cfg, &link.clock()),
         inputs: new_inputs(&cfg.resources),
         tmc: new_tmc(&cfg.resources),
@@ -869,6 +880,7 @@ struct Hooks {
     halt: Arc<AtomicBool>,
     mute: Arc<AtomicBool>,
     disconnect: Arc<AtomicBool>,
+    overrun: Arc<AtomicBool>,
     clock: SimClock,
     inputs: Inputs,
     tmc: Arc<Mutex<SimTmcBus>>,
@@ -1018,7 +1030,17 @@ impl<const M: usize> Core for CoreN<M> {
         if hooks.disconnect.swap(false, Ordering::Relaxed) {
             dev.host_link_lost();
         }
-        dev.poll(out);
+        if hooks.overrun.swap(false, Ordering::Relaxed) {
+            // Detail as the firmware's: the last tick's cost (here two
+            // motion periods).
+            let cost = self.cfg.motion_tick_ticks.saturating_mul(2);
+            dev.tick_overrun(cost);
+        }
+        // Tripped: the firmware's motion interrupt no longer runs the
+        // device (it only counts and re-forces the safe levels).
+        if !dev.locked_out() {
+            dev.poll(out);
+        }
         hooks.host_alive.store(dev.host_active(), Ordering::Relaxed);
         if let Some((motor, steps)) = dev.hal_mut().overrun.take() {
             // As the firmware: all steps were emitted, then the fault.
@@ -1122,6 +1144,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let halt = Arc::new(AtomicBool::new(false));
     let mute = Arc::new(AtomicBool::new(false));
     let disconnect = Arc::new(AtomicBool::new(false));
+    let overrun = Arc::new(AtomicBool::new(false));
     let inputs = new_inputs(&cfg.resources);
     let tmc = new_tmc(&cfg.resources);
     let thermal = Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone())));
@@ -1130,6 +1153,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         halt: halt.clone(),
         mute: mute.clone(),
         disconnect: disconnect.clone(),
+        overrun: overrun.clone(),
         clock: clock.clone(),
         inputs: inputs.clone(),
         tmc: tmc.clone(),
@@ -1144,6 +1168,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             halt,
             mute,
             disconnect,
+            overrun,
             clock,
             outputs,
             inputs,

@@ -980,3 +980,57 @@ fn dead_window(
     }
     off_at.expect("heater still on with the CAN link dead")
 }
+
+/// `tick_overrun`: heaters off, Shutdown latched over an older fault, never
+/// cleared, heating refused; the fault goes out on the next `handle` (the
+/// firmware no longer polls); bootloader entry still works.
+#[test]
+fn tick_overrun_locks_out_until_reset() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    assert!(d.hal().heater[0]);
+    d.supervisor_lost();
+    d.tick_overrun(777);
+    assert!(!d.hal().heater[0]);
+    assert!(d.locked_out());
+    let f = d.fault().unwrap();
+    assert_eq!(
+        (f.code, f.severity, f.detail),
+        (FaultCode::TickOverrun, Severity::Shutdown, 777)
+    );
+    // No poll from here on: identify answers and flushes the faults.
+    let mut o = out();
+    send(&mut d, &mut o, Identify::REQ_ID, &());
+    assert_eq!(o.all::<Identity>(Identify::RESP_ID).len(), 1);
+    let faults = o.all::<Fault>(FaultTopic::TOPIC_ID);
+    assert!(
+        faults.iter().any(|f| f.code == FaultCode::TickOverrun),
+        "{faults:?}"
+    );
+    // ClearFault clears nothing; heating stays refused.
+    let mut o = out();
+    send(&mut d, &mut o, ClearFaultEp::REQ_ID, &());
+    assert_eq!(
+        o.all::<ClearFaultAck>(ClearFaultEp::RESP_ID)[0].cleared,
+        None
+    );
+    assert!(d.clear_fault().is_none());
+    assert_eq!(d.fault().unwrap().code, FaultCode::TickOverrun);
+    assert_eq!(configure(&mut d, cfg(0)), Err(ThermalError::Faulted));
+    set(&mut d, 0, u16::MAX, 2000);
+    assert!(!d.hal().heater[0]);
+    // The way out: the bootloader.
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        BootloaderEnterEp::REQ_ID,
+        &BootloaderEnter {
+            magic: BOOTLOADER_MAGIC,
+        },
+    );
+    assert!(o.all::<BootloaderResult>(BootloaderEnterEp::RESP_ID)[0].is_ok());
+    assert!(d.bootloader_pending());
+}

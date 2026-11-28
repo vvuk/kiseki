@@ -326,6 +326,11 @@ pub fn fallback_rcc_config() -> embassy_stm32::rcc::Config {
 /// F446 layout): VERIFY, hardware test 106.
 pub fn after_init(cp: &mut cortex_m::Peripherals, clock: &TickTimer) -> Result<(), &'static str> {
     cp.SCB.enable_icache();
+    // TIM2 (the device tick) frozen while a debug probe halts the core, so
+    // a halt inside the motion interrupt is not counted as its cost
+    // (DBGMCU_APB1LFZ1.DBG_TIM2, bit 0; same reason as on the G0,
+    // hardware test 17).
+    pac::DBGMCU.apb1lfzr1().modify(|w| w.set_tim2(true));
     if board::HSE_HZ.is_some() {
         const HSI_COUNTS: u32 = 32_000;
         let expected =

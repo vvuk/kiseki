@@ -30,6 +30,13 @@ panic-test = []
 # Hardware test only: hang the executor (spin in thread mode, SysTick still
 # running) 10 s after boot, to check that the IWDG resets the chip.
 watchdog-test = []
+# Hardware test only: from 5 s after boot every motion tick body lasts two
+# periods, to check that the overrun guard trips (TickOverrun), USB stays
+# up and bootloader entry works.
+slow-tick-test = []
+# Diagnostics: per-phase cost of the motion tick (TIM2, 125 ns), logged
+# over defmt every 10 s. Off by default; nothing of it is built when off.
+tick-profile = []
 
 [dependencies]
 embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "time-driver-tim3", "unstable-pac"] }

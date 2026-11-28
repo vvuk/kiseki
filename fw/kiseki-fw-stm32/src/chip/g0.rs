@@ -83,13 +83,41 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
     rcc
 }
 
-/// After `embassy_stm32::init`: nothing on the G0 (no caches; the PLL
-/// input is a fixed 4 MHz from a crystal the build checked to be a
-/// multiple of 4 MHz).
+/// After `embassy_stm32::init`: flash prefetch on, the device tick
+/// frozen while a debug probe halts the core, and the flash settings in
+/// the boot log. Never fails on the G0 (no caches to check; the PLL input
+/// is a fixed 4 MHz from a crystal the build checked to be a multiple of
+/// 4 MHz).
+///
+/// **Prefetch** (FLASH_ACR.PRFTEN, bit 8 in stm32-metapac's `flash_g0x1`):
+/// embassy-stm32 sets LATENCY (2 wait states at 64 MHz) and leaves the
+/// instruction cache on (its reset value) but prefetch off (hardware test
+/// 17 read FLASH_ACR = 0x00040602). With 2 wait states every sequential
+/// fetch the cache misses stalls the M0+; prefetch reads the next flash
+/// word ahead. It only changes timing, never behaviour.
+///
+/// **TIM2 frozen in debug halt** (DBGMCU_APB1FZR.DBG_TIM2_STOP, bit 0): the
+/// motion interrupt's cost and lateness statistics subtract TIM2 readings;
+/// with TIM2 running while a probe halted the core inside the interrupt,
+/// the halt's duration was counted as cost (hardware test 17 read
+/// `tick_cost_max` 420 087 254 = 52 s). Frozen, device time stands still
+/// with the core. Only a debug halt is affected.
 pub fn after_init(
     _cp: &mut cortex_m::Peripherals,
     _clock: &crate::hal::TickTimer,
 ) -> Result<(), &'static str> {
+    pac::FLASH.acr().modify(|w| w.set_prften(true));
+    pac::RCC.apbenr1().modify(|w| w.set_dbgen(true));
+    pac::DBGMCU.apb1fzr().modify(|w| w.set_tim2(true));
+    let acr = pac::FLASH.acr().read();
+    defmt::info!(
+        "flash: FLASH_ACR {=u32:#010x} (latency {}, prefetch {}, I-cache {}, I-cache reset {})",
+        acr.0,
+        acr.latency().to_bits(),
+        acr.prften(),
+        acr.icen(),
+        acr.icrst()
+    );
     Ok(())
 }
 

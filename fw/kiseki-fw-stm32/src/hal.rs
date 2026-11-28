@@ -326,9 +326,12 @@ pub struct BoardHal {
     held: [OutPin; board::HELD_NAMES.len()],
     /// `output`s kept hi-Z.
     _hiz: [InPin; board::HIZ_NAMES.len()],
-    /// Longest motion tick (interrupt body) in device ticks since the last
-    /// [`BoardHal::take_tick_cost_max`].
-    tick_cost_max: u32,
+    /// Motion tick (interrupt body) cost in device ticks: maximum since the
+    /// last [`BoardHal::take_tick_cost_max`] and running mean.
+    tick_cost: kiseki_fw_support::tick_guard::CostStats,
+    /// `tick-profile`: per-phase costs of the tick.
+    #[cfg(feature = "tick-profile")]
+    pub profile: Profile,
     /// Expected device-tick time of the next motion tick entry (rebased to
     /// the earliest phase seen), `None` before the first tick.
     tick_expected: Option<u32>,
@@ -364,7 +367,9 @@ impl BoardHal {
             overrun: None,
             pending: [0; board::MOTOR_COUNT],
             status,
-            tick_cost_max: 0,
+            tick_cost: kiseki_fw_support::tick_guard::CostStats::new(),
+            #[cfg(feature = "tick-profile")]
+            profile: Profile::new(),
             tick_expected: None,
             tick_late_max: 0,
             handle_hold_max: 0,
@@ -444,7 +449,12 @@ impl BoardHal {
 
     /// Record one motion tick's cost.
     pub fn note_tick_cost(&mut self, ticks: u32) {
-        self.tick_cost_max = self.tick_cost_max.max(ticks);
+        self.tick_cost.note(ticks);
+    }
+
+    /// Running mean of the motion tick cost (device ticks).
+    pub fn tick_cost_mean(&self) -> u32 {
+        self.tick_cost.mean()
     }
 
     /// Record a motion tick's entry time (`start`, the interrupt's first
@@ -495,7 +505,7 @@ impl BoardHal {
 
     /// Take the largest tick cost since the last call.
     pub fn take_tick_cost_max(&mut self) -> u32 {
-        core::mem::take(&mut self.tick_cost_max)
+        self.tick_cost.take_max()
     }
 
     /// Take the recorded step overrun, if any.
@@ -563,6 +573,66 @@ impl StepIo for Io<'_> {
 impl Clock for BoardHal {
     fn now(&self) -> Tick {
         self.clock.now()
+    }
+
+    #[cfg(feature = "tick-profile")]
+    fn mark(&mut self, phase: kiseki_fw_core::TickPhase) {
+        let now = self.clock.now();
+        self.profile.mark(1 + phase.index(), now);
+    }
+}
+
+/// `tick-profile` phases: entry (liveness note, guard and supervisor
+/// checks, lock entry), fw-core's [`kiseki_fw_core::TickPhase`]s, then the
+/// wrapper's statistics.
+#[cfg(feature = "tick-profile")]
+pub const PROFILE_PHASES: usize = kiseki_fw_core::TickPhase::COUNT + 2;
+
+/// Names of the [`PROFILE_PHASES`], for the log.
+#[cfg(feature = "tick-profile")]
+pub const PROFILE_NAMES: [&str; PROFILE_PHASES] = [
+    "entry",
+    "pins",
+    "motion",
+    "groups",
+    "host-watch",
+    "thermal",
+    "sensors",
+    "probe-flush",
+    "reports",
+    "stats",
+];
+
+/// Per-phase cost of the motion tick (device ticks, 125 ns), from TIM2.
+#[cfg(feature = "tick-profile")]
+pub struct Profile {
+    last: u32,
+    /// Per phase: maximum since the last take and running mean.
+    pub phases: [kiseki_fw_support::tick_guard::CostStats; PROFILE_PHASES],
+}
+
+#[cfg(feature = "tick-profile")]
+impl Profile {
+    const fn new() -> Self {
+        Self {
+            last: 0,
+            phases: [kiseki_fw_support::tick_guard::CostStats::new(); PROFILE_PHASES],
+        }
+    }
+
+    /// The tick started at `start`; the entry phase ends now.
+    pub fn begin(&mut self, start: u32, now: u32) {
+        self.last = start;
+        self.mark(0, now);
+    }
+
+    /// Phase `i` ended at `now`.
+    pub fn mark(&mut self, i: usize, now: u32) {
+        let d = now.wrapping_sub(self.last);
+        self.last = now;
+        if let Some(p) = self.phases.get_mut(i) {
+            p.note(d);
+        }
     }
 }
 
@@ -663,7 +733,10 @@ impl StepOutput for BoardHal {
     }
 
     fn flush_steps(&mut self) {
-        self.emit_pending();
+        // Nothing buffered (every idle tick): no table copies, no `emit`.
+        if self.pending.iter().any(|p| *p != 0) {
+            self.emit_pending();
+        }
     }
 }
 

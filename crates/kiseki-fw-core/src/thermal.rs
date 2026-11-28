@@ -95,14 +95,28 @@ impl Pwm {
         if self.period == 0 {
             return false;
         }
-        self.phase = self.phase.wrapping_add(d);
-        if self.phase >= self.period {
-            self.phase = self.phase.checked_rem(self.period).unwrap_or(0);
-        }
+        // Normal case (one motion tick, `d` far below the period): one
+        // subtraction. The remainder (a software divide on Cortex-M0+) only
+        // after a gap longer than a period; same result either way.
+        let p = self.phase.wrapping_add(d);
+        self.phase = if p < self.period {
+            p
+        } else if let Some(q) = p.checked_sub(self.period)
+            && q < self.period
+        {
+            q
+        } else {
+            p.checked_rem(self.period).unwrap_or(0)
+        };
         self.phase < self.on
     }
 
     fn set_duty(&mut self, duty: u16) {
+        if duty == 0 {
+            // `heaters_off` path: no 64-bit multiply and divide.
+            self.on = 0;
+            return;
+        }
         let on = u64::from(self.period).saturating_mul(u64::from(duty)) / 65_535;
         self.on = u32::try_from(on).unwrap_or(u32::MAX);
     }
@@ -635,4 +649,69 @@ fn no_weaker(old: &HeaterConfig, new: &HeaterConfig) -> bool {
         && new.runaway.window_ms <= old.runaway.window_ms
         && new.runaway.min_rise >= old.runaway.min_rise
         && new.pwm_period_ms == old.pwm_period_ms
+}
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects)]
+mod pwm_tests {
+    use super::Pwm;
+
+    /// The subtraction fast path gives exactly the remainder's result.
+    #[test]
+    fn advance_matches_the_remainder() {
+        let mut x: u32 = 0x1234_5678;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for _ in 0..200_000 {
+            let period = match next() % 4 {
+                0 => next() % 2000 + 1,
+                1 => next(),
+                2 => u32::MAX - next() % 4,
+                _ => 0,
+            };
+            let phase = if period == 0 { 0 } else { next() % period };
+            let d = match next() % 4 {
+                0 => next() % 1000,
+                1 => period.wrapping_add(next() % 3),
+                _ => next(),
+            };
+            let on = next();
+            let mut p = Pwm {
+                period,
+                on,
+                phase,
+                level: false,
+            };
+            let lvl = p.advance(d);
+            let want = if period == 0 {
+                phase
+            } else {
+                phase.wrapping_add(d) % period
+            };
+            if period != 0 {
+                assert_eq!(p.phase, want, "period {period} phase {phase} d {d}");
+                assert_eq!(lvl, want < on);
+            } else {
+                assert!(!lvl);
+            }
+        }
+    }
+
+    #[test]
+    fn zero_duty_is_off() {
+        let mut p = Pwm {
+            period: 160_000,
+            on: 5,
+            phase: 0,
+            level: false,
+        };
+        p.set_duty(0);
+        assert_eq!(p.on, 0);
+        p.set_duty(65_535);
+        assert_eq!(p.on, 160_000);
+    }
 }

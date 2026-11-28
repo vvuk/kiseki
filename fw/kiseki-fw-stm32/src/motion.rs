@@ -35,12 +35,15 @@
 use crate::board;
 use crate::hal::{BoardHal, TICK_HZ};
 use crate::outbox::{ChannelOutbox, TxChannel};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
+use core::sync::atomic::{AtomicBool, Ordering};
+use cortex_m::peripheral::SCB;
 use cortex_m::peripheral::SYST;
 use cortex_m::peripheral::syst::SystClkSource;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use kiseki_fw_core::Device;
+use kiseki_fw_support::tick_guard::{TickGuard, Verdict};
 use kiseki_proto::{Fault, FaultCode, FaultSource, Severity};
 
 /// Core clock (SYSCLK), set by `chip::rcc_config`.
@@ -101,7 +104,6 @@ pub fn install(device: KisekiDevice, mut syst: SYST) {
     syst.enable_counter();
 }
 
-/// One motion tick.
 /// Layer 2 of the heater safety, motion side: the supervisor's beat,
 /// checked every [`BEAT_CHECK_TICKS`] motion ticks (50 ms).
 static SUPERVISOR_WATCH: embassy_sync::blocking_mutex::Mutex<
@@ -135,15 +137,52 @@ fn supervisor_stalled() -> bool {
     })
 }
 
+/// Overrun guard of the motion interrupt (`kiseki_fw_support::tick_guard`).
+/// Only [`tick`] touches it.
+static GUARD: Mutex<CriticalSectionRawMutex, Cell<TickGuard>> =
+    Mutex::new(Cell::new(TickGuard::new()));
+
+/// The guard tripped: the motion interrupt runs only the liveness counter
+/// and the safe levels. Written by [`tick`] only (plain store: no CAS on the
+/// M0+); read by the supervisor (LED, log).
+pub static TICK_TRIPPED: AtomicBool = AtomicBool::new(false);
+
+/// One motion tick.
+///
+/// **Overrun guard** (user requirement, DECIDED 2026-11-28): every tick's
+/// body cost (TIM2, from the first statement to after the statistics) and
+/// whether the next SysTick is already pending when it ends
+/// (ICSR.PENDSTSET: the hardware clears it on entry, so set here means the
+/// next tick came due during this body) go to a `TickGuard`. After
+/// `TRIP_TICKS` over-budget ticks in a row, moving or not, [`trip`] makes
+/// everything safe and latches `TickOverrun`; from then on this body is
+/// only the liveness counter and the safe levels, so thread mode (USB, the
+/// supervisor) always gets the core. The guard does not depend on fw-core
+/// being cheap or correct: the cost is measured here, and the tripped path
+/// never enters fw-core. A single tick that never returns is not caught
+/// (no second interrupt watches this one): the IWDG, when enabled, resets.
 fn tick() {
-    // First statement: the start of the interrupt body for the overrun
-    // check, so everything below (liveness note, supervisor check, lock
-    // entry) is counted in the cost.
+    // First statement: the start of the interrupt body for the cost, so
+    // everything below (liveness note, guard, supervisor check, lock
+    // entry) is counted.
     let start = crate::hal::TickTimer::now_raw();
-    // Liveness of this interrupt for the watchdog feed (`status.rs`).
+    // Liveness of this interrupt for the watchdog feed and the
+    // supervisor's motion-stall check (`status.rs`): keeps counting after
+    // a trip, so the device stays up and reachable.
     crate::status::note_motion_tick();
+    if TICK_TRIPPED.load(Ordering::Relaxed) {
+        // Tripped: the outputs are re-forced safe on every tick by
+        // register writes (whatever thread mode does), nothing else.
+        crate::hal::force_safe_levels();
+        return;
+    }
     let stalled = supervisor_stalled();
     with_device(|d| {
+        #[cfg(feature = "tick-profile")]
+        {
+            let now = d.hal().clock.now();
+            d.hal_mut().profile.begin(start, now);
+        }
         d.hal_mut().note_tick_entry(start, MOTION_TICK_TICKS);
         if stalled {
             d.supervisor_lost();
@@ -165,17 +204,17 @@ fn tick() {
         }
         #[cfg(feature = "panic-test")]
         panic_test(d);
+        #[cfg(feature = "slow-tick-test")]
+        slow_tick_test(d, start);
         let cost = d.hal().clock.now().wrapping_sub(start);
         d.hal_mut().note_tick_cost(cost);
         let moving = (0..board::MOTOR_COUNT).any(|i| d.motor_busy(i as u8));
         if d.hal_mut().note_overrun(cost, MOTION_TICK_TICKS, moving) {
             // The interrupt body took longer than its period for
-            // `OVERRUN_FAULT_TICKS` ticks in a row while moving: SysTick
-            // keeps pending, the ticks run late and thread mode (USB,
-            // supervisor) is starved. Positions are still right (fw-core
-            // catches up), but stop: `Late`, detail = cost in device
-            // ticks of the last one. Latched once like every StopMotion
-            // fault. A single long tick does not fault (it is counted).
+            // `OVERRUN_FAULT_TICKS` ticks in a row while moving: stop
+            // motion (`Late`, detail = cost in device ticks of the last
+            // one; latched once like every StopMotion fault). The guard
+            // below acts later and harder, moving or not.
             let tick = d.hal().clock.now();
             d.raise_fault(Fault {
                 source: FaultSource::System,
@@ -185,7 +224,49 @@ fn tick() {
                 detail: cost,
             });
         }
+        #[cfg(feature = "tick-profile")]
+        {
+            let now = d.hal().clock.now();
+            d.hal_mut()
+                .profile
+                .mark(crate::hal::PROFILE_PHASES - 1, now);
+        }
     });
+    // Outside the lock and fw-core: the whole body's cost, and the next
+    // tick already due.
+    let cost = crate::hal::TickTimer::now_raw().wrapping_sub(start);
+    let pending = SCB::is_pendst_pending();
+    let verdict = GUARD.lock(|g| {
+        let mut guard = g.get();
+        let v = guard.tick(cost, MOTION_TICK_TICKS, pending);
+        g.set(guard);
+        v
+    });
+    if verdict == Verdict::Trip {
+        trip(cost);
+    }
+}
+
+/// The guard tripped: everything safe first, by register writes that need
+/// nothing from fw-core (heaters, fans, driver enables, STEP), then through
+/// the device (every exposed pin and the LED inactive, `TickOverrun`
+/// latched, which stops motion, releases the drivers and disarms the
+/// heaters, and refuses motion, enables and heating until reset), then
+/// the tick body stops for good ([`TICK_TRIPPED`]).
+fn trip(cost: u32) {
+    crate::hal::force_safe_levels();
+    TICK_TRIPPED.store(true, Ordering::Relaxed);
+    with_device(|d| {
+        d.tick_overrun(cost);
+        d.hal_mut().all_off();
+    });
+    crate::hal::force_safe_levels();
+    defmt::error!(
+        "motion tick over budget for {} ticks in a row (last {} device ticks, period {}): TickOverrun, every output safe, motion interrupt stopped until reset",
+        kiseki_fw_support::tick_guard::TRIP_TICKS,
+        cost,
+        MOTION_TICK_TICKS
+    );
 }
 
 #[cortex_m_rt::exception]
@@ -210,4 +291,17 @@ fn panic_test(d: &mut KisekiDevice) {
     if n >= 2000 {
         panic!("panic-test: deliberate panic with a motor busy");
     }
+}
+
+/// `slow-tick-test` feature: from 5 s after boot (USB is up by then) every
+/// tick body spins until it has lasted two periods, as a too-slow fw-core
+/// would. The guard must trip within `TRIP_TICKS` ticks; USB stays up and
+/// the device answers identify and `kiseki/bootloader/enter`.
+#[cfg(feature = "slow-tick-test")]
+fn slow_tick_test(d: &mut KisekiDevice, start: u32) {
+    let n = crate::status::MOTION_TICKS.load(Ordering::Relaxed);
+    if n < 5 * MOTION_HZ {
+        return;
+    }
+    while d.hal().clock.now().wrapping_sub(start) < 2 * MOTION_TICK_TICKS {}
 }

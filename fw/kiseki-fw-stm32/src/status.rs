@@ -39,8 +39,10 @@
 //! * no host: slow blink, 500 ms on / 500 ms off;
 //! * host connected (USB port open and the host spoke within the host-loss
 //!   timeout): heartbeat, two 100 ms flashes then 700 ms off;
+//! * motion tick overrun guard tripped (`TickOverrun`, until reset):
+//!   three 100 ms flashes then 500 ms off (wins over the others; PROPOSED);
 //! * fault latched: fast blink, 100 ms on / 100 ms off (wins over the
-//!   others);
+//!   others but the guard);
 //! * panic: steady on (panic handler), then the watchdog resets the chip;
 //! * hang: frozen in whatever state, then the watchdog resets the chip;
 //! * reboot into the bootloader: off.
@@ -90,8 +92,10 @@ pub fn take_reset_cause() -> ResetCause {
 }
 
 /// LED state at step `n` (0..20) of a 1 s frame.
-fn pattern(n: u32, fault: bool, host: bool) -> bool {
-    if fault {
+fn pattern(n: u32, overrun: bool, fault: bool, host: bool) -> bool {
+    if overrun {
+        matches!(n, 0 | 1 | 4 | 5 | 8 | 9)
+    } else if fault {
         (n / 2).is_multiple_of(2)
     } else if host {
         matches!(n, 0 | 1 | 4 | 5)
@@ -142,11 +146,12 @@ pub async fn run(watchdog: bool) -> ! {
             let reboot = d.bootloader_pending();
             let fault = d.fault().is_some();
             let host = session && d.host_active();
-            let on = !reboot && pattern(step, fault, host);
+            let overrun = motion::TICK_TRIPPED.load(Ordering::Relaxed);
+            let on = !reboot && pattern(step, overrun, fault, host);
             d.hal_mut().set_status(on);
             let cost = if step == 0 {
                 Some((
-                    d.hal_mut().take_tick_cost_max(),
+                    (d.hal_mut().take_tick_cost_max(), d.hal().tick_cost_mean()),
                     d.hal_mut().take_tick_stats(),
                 ))
             } else {
@@ -155,18 +160,27 @@ pub async fn run(watchdog: bool) -> ! {
             (reboot, cost)
         });
         if let Some((reboot, cost)) = state {
-            if let Some((cost, (late, hold))) = cost {
+            if let Some(((cost, mean), (late, hold))) = cost {
                 frames = frames.wrapping_add(1);
                 if frames.is_multiple_of(10) {
                     let overruns = motion::with_device(|d| d.hal().overruns()).unwrap_or(0);
-                    defmt::info!(
-                        "motion tick max cost {} device ticks (period {}), max entry lateness {} device ticks, longest Device::handle {} device ticks, overrunning ticks while moving {}",
-                        cost,
-                        motion::MOTION_TICK_TICKS,
-                        late,
-                        hold,
-                        overruns
-                    );
+                    if motion::TICK_TRIPPED.load(Ordering::Relaxed) {
+                        defmt::error!(
+                            "motion tick overrun guard tripped (TickOverrun): motion interrupt runs only the liveness counter until reset"
+                        );
+                    } else {
+                        defmt::info!(
+                            "motion tick cost max {} typical {} device ticks (period {}), max entry lateness {} device ticks, longest Device::handle {} device ticks, overrunning ticks while moving {}",
+                            cost,
+                            mean,
+                            motion::MOTION_TICK_TICKS,
+                            late,
+                            hold,
+                            overruns
+                        );
+                    }
+                    #[cfg(feature = "tick-profile")]
+                    log_profile();
                 }
             }
             if reboot {
@@ -192,6 +206,29 @@ pub async fn run(watchdog: bool) -> ! {
 
         step = (step + 1) % 20;
         Timer::after_millis(PERIOD_MS).await;
+    }
+}
+
+/// `tick-profile` feature: per-phase maximum (since the last log) and
+/// running mean of the motion tick, in device ticks (125 ns).
+#[cfg(feature = "tick-profile")]
+fn log_profile() {
+    let phases = motion::with_device(|d| {
+        let mut out = [(0u32, 0u32); crate::hal::PROFILE_PHASES];
+        for (o, p) in out.iter_mut().zip(d.hal_mut().profile.phases.iter_mut()) {
+            *o = (p.take_max(), p.mean());
+        }
+        out
+    });
+    if let Some(phases) = phases {
+        for (name, (max, mean)) in crate::hal::PROFILE_NAMES.iter().zip(phases) {
+            defmt::info!(
+                "tick-profile {}: max {} typical {} device ticks",
+                name,
+                max,
+                mean
+            );
+        }
     }
 }
 

@@ -21,6 +21,8 @@
 //!   peripheral, ADC channel code generation) for `build.rs`.
 //! * [`sw_uart`] (no_std): software single-wire UART for a driver socket's
 //!   dedicated line (masked byte timing, echo check, reply sampling).
+//! * [`tick_guard`] (no_std): the motion interrupt's overrun guard (trip
+//!   after consecutive over-budget ticks) and tick-cost statistics.
 //! * [`entropy`] (no_std): the mixer for the CAN twin-check nonce.
 //! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions,
 //!   I2C timing and timeouts, bus recovery (9 clocks + STOP).
@@ -47,6 +49,7 @@ pub mod rcc_reset;
 pub mod stall;
 pub mod step;
 pub mod sw_uart;
+pub mod tick_guard;
 
 #[cfg(feature = "build")]
 pub mod tables;

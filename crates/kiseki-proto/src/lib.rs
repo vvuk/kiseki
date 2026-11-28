@@ -1440,6 +1440,15 @@ pub enum FaultCode {
     /// sample within its `stale_ticks`: the group stopped, `StopMotion`.
     /// `detail` = age of the latest sample in device ticks.
     ProbeStale,
+    /// The firmware's motion interrupt overran its budget (its body took
+    /// longer than its period, the next one already pending, for several
+    /// ticks in a row), which would starve the link and the supervisor:
+    /// `System`, `Shutdown`, `detail` = the last tick's cost in device
+    /// ticks. Everything was made safe and the interrupt stopped running
+    /// the device; the fault cannot be cleared (`ClearFault` answers
+    /// `None`) until the device is reset. Identify, describe, clock and
+    /// `kiseki/bootloader/enter` still work.
+    TickOverrun,
 }
 
 /// Fault severity, ordered from mildest.

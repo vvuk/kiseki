@@ -180,9 +180,13 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - **Equipment:** debug probe (defmt log).
 - **Do:** leave the board idle for 30 s with the log attached.
 - **Expected:** every 10 s
-  `motion tick max cost N device ticks (period 400)`. N is the longest
-  SysTick body in 125 ns ticks. Estimate (not measured): idle about 40..80
-  ticks (5..10 us). Anything near 400 means the tick overruns.
+  `motion tick cost max N typical T device ticks (period 400)`. N is the
+  longest SysTick body in 125 ns ticks, T the running mean. Measured on
+  2026-11-28 before ksk-2823 (main e560642, SWD at a reduced tick rate):
+  max 443, i.e. the idle tick took longer than its period and USB never
+  came up (ksk-sta8). After ksk-2823 (idle early-outs, flash prefetch):
+  unmeasured; #148 measures it. Anything near 400 means the tick overruns
+  (and the guard trips, #149).
 
 ## 11. Scheduled pin toggles: scheduled vs actual edge times
 
@@ -265,8 +269,9 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
     motion tick; DIR set >= 250 ns before the first
     STEP edge after a change (this demo only moves forward, so DIR changes
     once at most).
-  - Tick cost during the stream: estimate 80..200 ticks (10..25 us) with one
-    motor moving; must stay below 400.
+  - Tick cost during the stream: unmeasured (the old estimate 80..200
+    ticks was wrong: the idle tick alone measured 443 max before ksk-2823);
+    must stay below 400.
 
 ## 14. Step-burst limit faults cleanly
 
@@ -2666,3 +2671,53 @@ ksk-4jsr.
   following the bed by Z10 (fade-end); no "below the guarantee" warning
   in the summary; the cube's bottom layers have even squish; top surfaces
   are flat (no mesh imprint above the fade).
+
+## 148. Cold boot enumerates; idle tick cost and typical value (ksk-2823)
+
+- [ ] **Closes:** ksk-2823 (idle cost), ksk-sta8 (re-run of #17).
+- **Equipment:** USB to the host; debug probe for the defmt log (optional
+  for (a)).
+- **Do:** (a) power the board off, flash the default image
+  (`cd fw && cargo build --release`, Katapult as in #17), power on cold;
+  (b) leave it idle 30 s with the log attached.
+- **Expected:** (a) the board enumerates within a few seconds and
+  `identify` answers; no `TickOverrun` fault (`kiseki/system/info`,
+  status LED not in the triple-flash pattern). (b) boot log
+  `flash: FLASH_ACR ... (latency 2, prefetch true, I-cache true, I-cache
+  reset false)`; every 10 s `motion tick cost max N typical T device ticks
+  (period 400)` with N well below 400 and T the idle cost: record both in
+  ksk-2823. A probe halt while the log runs no longer inflates N (TIM2 is
+  frozen in debug halt).
+- **Profile (optional):** `cargo build --release --features tick-profile`
+  logs every 10 s each phase's max and typical cost (`tick-profile entry:`,
+  `pins`, `motion`, `groups`, `host-watch`, `thermal`, `sensors`,
+  `probe-flush`, `reports`, `stats`); record them in ksk-2823.
+
+## 149. Overrun guard: a deliberately slow tick trips it, USB stays up (ksk-2823)
+
+- [ ] **Closes:** ksk-2823 (guard on hardware), user requirement "USB must
+  always come up" (docs/decisions.md, 2026-11-28).
+- **Equipment:** USB to the host; debug probe for the log (optional).
+- **Do:** flash `cd fw && cargo build --release --features slow-tick-test`;
+  wait 10 s; `identify`; `call kiseki/system/info`; try `enable 0`; then
+  `bootloader` (reboot into Katapult); flash the default image back.
+- **Expected:** USB enumerates (the slowing starts 5 s after boot); at 5 s
+  the log shows `motion tick over budget for 8 ticks in a row ...
+  TickOverrun`; the status LED switches to three 100 ms flashes per
+  second; every heater/fan/driver pin stays inactive (meter on a heater
+  MOSFET gate and a driver EN: inactive throughout); `identify` answers;
+  the `TickOverrun` fault (`System`, `Shutdown`, detail about 800) is
+  reported; `enable` is refused `Faulted`; `clear-fault` clears nothing;
+  `bootloader` is accepted and Katapult enumerates. With
+  `KISEKI_WATCHDOG=on` the board keeps running (no IWDG reset: the
+  supervisor still sees motion ticks and feeds it).
+
+## 150. Tick cost with four motors streaming (ksk-2823)
+
+- [ ] **Closes:** ksk-2823 (cost under motion), feeds #73.
+- **Equipment:** as #13, all four motors (or drivers without motors).
+- **Do:** with `--features tick-profile`, stream all four motors at their
+  step limit (#73's command) for 30 s.
+- **Expected:** `motion tick cost max` below 400 and no `TickOverrun`;
+  record max and typical, and the per-phase profile, in ksk-2823. If the
+  guard trips here, the step limit or the tick rate must come down.

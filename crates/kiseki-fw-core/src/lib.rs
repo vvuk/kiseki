@@ -111,6 +111,44 @@ pub const MAX_SENSORS: usize = 2;
 pub trait Clock {
     /// Current tick (wrapping).
     fn now(&self) -> Tick;
+
+    /// Profiling hook: [`Device::poll`] finished `phase`. Board code may
+    /// read its own timer here (the firmware's `tick-profile` build); the
+    /// default does nothing and compiles away. fw-core never reads a timer
+    /// for this.
+    #[inline(always)]
+    fn mark(&mut self, _phase: TickPhase) {}
+}
+
+/// The phases of [`Device::poll`], in order, for [`Clock::mark`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickPhase {
+    /// Pin schedule.
+    Pins,
+    /// Segment evaluation and step output.
+    Motion,
+    /// Stop group triggers and keepalives.
+    Groups,
+    /// Host-loss watchdog.
+    HostWatch,
+    /// Heater and fan PWM, deadlines, ADC, thermal checks.
+    Thermal,
+    /// Sensor sampling.
+    Sensors,
+    /// Probe batches.
+    ProbeFlush,
+    /// Group reports, faults and credits.
+    Reports,
+}
+
+impl TickPhase {
+    /// Number of phases.
+    pub const COUNT: usize = 8;
+
+    /// Index `0..COUNT`, in poll order.
+    pub const fn index(self) -> usize {
+        self as usize
+    }
 }
 
 /// Digital output pins.
@@ -454,6 +492,12 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     liveness_raised: u8,
     probes: [ProbeState; MAX_PROBES],
     probe_job: Option<PendingProbe>,
+    /// [`PROBE_BATCH_MIN_MS`] in device ticks, computed once in
+    /// [`Device::new`] (the per-tick flush has no 64-bit divide).
+    probe_batch_min: u32,
+    /// [`Device::tick_overrun`] latched: the fault cannot be cleared until
+    /// reset.
+    locked_out: bool,
 }
 
 /// Host-loss watchdog state.
@@ -479,6 +523,12 @@ fn host_limit_ticks(t: HostTimeout, tick_rate_hz: u32) -> Option<u64> {
         }
         HostTimeout::Off => None,
     }
+}
+
+/// [`PROBE_BATCH_MIN_MS`] in device ticks.
+fn probe_batch_min(tick_rate_hz: u32) -> u32 {
+    let min = u64::from(tick_rate_hz).saturating_mul(u64::from(PROBE_BATCH_MIN_MS)) / 1000;
+    u32::try_from(min).unwrap_or(u32::MAX)
 }
 
 impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> {
@@ -514,6 +564,8 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             liveness_raised: 0,
             probes: [const { ProbeState::new() }; MAX_PROBES],
             probe_job: None,
+            probe_batch_min: probe_batch_min(cfg.tick_rate_hz),
+            locked_out: false,
             host: HostWatch {
                 timeout: HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS),
                 last: boot,
@@ -1550,16 +1602,20 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn flush_probe_batches(&mut self, now: Tick, out: &mut impl Outbox) {
-        let min =
-            u64::from(self.cfg.tick_rate_hz).saturating_mul(u64::from(PROBE_BATCH_MIN_MS)) / 1000;
-        let min = u32::try_from(min).unwrap_or(u32::MAX);
+        let min = self.probe_batch_min;
         for i in 0..MAX_PROBES {
+            // Checked by reference first: no copy of the sample buffer on
+            // the common path (batch not full).
+            if !self
+                .probes
+                .get(i)
+                .is_some_and(|st| usize::from(st.fill) >= PROBE_BATCH_LEN)
+            {
+                continue;
+            }
             let Some(st) = self.probes.get(i).copied() else {
                 continue;
             };
-            if usize::from(st.fill) < PROBE_BATCH_LEN {
-                continue;
-            }
             if let Some(last) = st.last_batch
                 && tick_diff(now, last) >= 0
                 && (tick_diff(now, last) as u32) < min
@@ -2052,6 +2108,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// chip this belongs in the motion-tick interrupt.
     fn run_groups(&mut self, now: Tick) {
         for i in 0..MAX_GROUPS {
+            // Empty slots cost no struct copy.
+            if !matches!(self.groups.get(i), Some(Some(_))) {
+                continue;
+            }
             let Some(Some(mut g)) = self.groups.get(i).copied() else {
                 continue;
             };
@@ -2177,6 +2237,12 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     fn flush_group_reports(&mut self, out: &mut impl Outbox) {
         for i in 0..MAX_GROUPS {
+            // Nothing to report: no struct copy and write-back.
+            if !matches!(self.groups.get(i), Some(Some(g))
+                if g.report_triggered || g.report_stopped || g.alive_due)
+            {
+                continue;
+            }
             let Some(Some(g)) = self.groups.get(i).copied() else {
                 continue;
             };
@@ -2214,8 +2280,40 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Clear the latched fault (re-arm), returning it. Motion is already
     /// stopped while a fault is latched.
     pub fn clear_fault(&mut self) -> Option<Fault> {
+        if self.locked_out {
+            // `tick_overrun`: latched until reset.
+            return None;
+        }
         self.liveness_raised = 0;
         self.fault.take()
+    }
+
+    /// Board code: the motion interrupt overran its budget
+    /// ([`FaultCode::TickOverrun`], `detail` = the cost in device ticks).
+    /// Everything stops at once as for any `Shutdown` fault (motion and pin
+    /// schedule halted, every driver released, every heater off and
+    /// disarmed), the fault replaces whatever was latched (it is the root
+    /// cause) and it can never be cleared: `ClearFault` answers `None`
+    /// until reset, so motion, enables and heating stay refused. Requests
+    /// that only read (identify, describe, clock, position) and
+    /// `kiseki/bootloader/enter` still work. Board code then stops calling
+    /// [`Device::poll`].
+    pub fn tick_overrun(&mut self, cost: u32) {
+        let f = Fault {
+            source: FaultSource::System,
+            code: FaultCode::TickOverrun,
+            severity: Severity::Shutdown,
+            tick: self.hal.now(),
+            detail: cost,
+        };
+        self.raise(f);
+        self.fault = Some(f);
+        self.locked_out = true;
+    }
+
+    /// [`Device::tick_overrun`] latched (until reset).
+    pub fn locked_out(&self) -> bool {
+        self.locked_out
     }
 
     fn raise(&mut self, f: Fault) {
@@ -2250,12 +2348,19 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     pub fn poll(&mut self, out: &mut impl Outbox) {
         let now = self.hal.now();
         self.run_pins(now);
+        self.hal.mark(TickPhase::Pins);
         self.run_motion(now);
+        self.hal.mark(TickPhase::Motion);
         self.run_groups(now);
+        self.hal.mark(TickPhase::Groups);
         self.run_host_watch(now);
+        self.hal.mark(TickPhase::HostWatch);
         self.run_thermal(now, out);
+        self.hal.mark(TickPhase::Thermal);
         self.run_sensors(now, out);
+        self.hal.mark(TickPhase::Sensors);
         self.flush_probe_batches(now, out);
+        self.hal.mark(TickPhase::ProbeFlush);
         // Group reports first: a Triggered is the most urgent message.
         self.flush_group_reports(out);
         self.flush_faults(out);
@@ -2279,6 +2384,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
             }
         }
+        self.hal.mark(TickPhase::Reports);
     }
 
     fn run_pins(&mut self, now: Tick) {
@@ -2412,10 +2518,15 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// `liveness_raised`, cleared by `ClearFault`), whatever else is
     /// latched: no queue flood from a per-tick caller.
     fn liveness_fault(&mut self, code: FaultCode, bit: u8) {
-        self.thermal.heaters_off(&mut self.hal);
         if self.liveness_raised & bit != 0 {
+            // Already latched: every heater was turned off and disarmed
+            // then, and only a `ClearFault` (which clears this bit) and a
+            // reconfiguration can arm one again. No repeated work from a
+            // periodic caller, which runs exactly when thread mode is
+            // starved.
             return;
         }
+        self.thermal.heaters_off(&mut self.hal);
         self.liveness_raised |= bit;
         let tick = self.hal.now();
         self.raise(Fault {
@@ -2436,12 +2547,17 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     fn run_sensors(&mut self, now: Tick, out: &mut impl Outbox) {
         let n = usize::from(self.hal.sensor_count()).min(MAX_SENSORS);
         for i in 0..n {
+            // Checked by reference: no copy of the batch buffer unless due.
+            if !self
+                .sensors
+                .get(i)
+                .is_some_and(|s| s.interval != 0 && tick_diff(now, s.next) >= 0)
+            {
+                continue;
+            }
             let Some(s) = self.sensors.get(i).copied() else {
                 continue;
             };
-            if s.interval == 0 || tick_diff(now, s.next) < 0 {
-                continue;
-            }
             let v = self.hal.read(i as u8);
             let mut s = s;
             if s.fill == 0 {

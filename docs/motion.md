@@ -302,6 +302,10 @@ poll) first emits what is buffered, so samples keep their order.
   | thermal sample, Credit/Fault encoding, stop groups, watchdog | about 2..5 us | about 1..2 us | estimate, not every tick |
   | total at the limit | about 30..55 us | about 16..46 us | against the 50 us period |
 
+  These are estimates and the G0 ones were too low: before ksk-2823 the
+  idle tick alone measured 443 device ticks max (hardware test 17,
+  ksk-sta8), above the 400-tick period; after ksk-2823's idle early-outs
+  and flash prefetch it is unmeasured (hardware tests 148 and 150).
   The G0 top does not fit, so 25 is a claim to verify, not a fact:
   hardware test #73 must show a worst-case motion-interrupt time
   (`tick_cost_max`, and a toggled spare pin on a scope) of at most 40 us

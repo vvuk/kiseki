@@ -137,6 +137,35 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   device ticks) on 3 consecutive ticks while a motor is busy raises
   `Late` / `StopMotion` from `System` (detail = cost in device ticks); a
   single long tick is only counted.
+* **Overrun guard** (ksk-2823; user requirement: USB must always come
+  up): the SysTick wrapper (`motion.rs`) measures every tick body on TIM2
+  and reads ICSR.PENDSTSET at its end. 8 ticks in a row over budget (cost
+  >= the period, or the next tick already pending), moving or not, trip
+  it (`kiseki_fw_support::tick_guard`): heater, fan, driver and STEP pins
+  forced safe by register writes, then `TickOverrun` (`System`,
+  `Shutdown`, detail = cost) latched in fw-core for good (`ClearFault`
+  clears nothing until reset: motion, enables and heating refused), and
+  from then on the interrupt only counts ticks and re-forces the safe
+  levels, so USB, identify, the fault report and `kiseki/bootloader/enter`
+  keep working; the status LED flashes three times per second. A single
+  tick that never returns is not caught (no second interrupt); the IWDG,
+  when on, resets then. Before this guard the idle tick measured 443
+  device ticks max (hardware test 17, ksk-sta8: USB never enumerated);
+  after ksk-2823 (idle early-outs, flash prefetch on, see below) it is
+  unmeasured (hardware test 148).
+* Idle tick cost: fw-core skips empty probe, group and sensor slots by
+  reference (no struct copies), the probe batch interval is computed once,
+  the heater/fan PWM uses a subtraction (remainder only after a gap longer
+  than a period), a latched `SupervisorLost` adds no per-tick work, the
+  step output does nothing without buffered steps. The G0 turns flash
+  prefetch on (FLASH_ACR.PRFTEN; embassy leaves it off) and logs
+  FLASH_ACR at boot. TIM2 is frozen while a debug probe halts the core
+  (both chips), so a halt no longer shows as tick cost (the 420 087 254
+  `tick_cost_max` of hardware test 17).
+* `--features tick-profile`: per-phase max and typical cost of the tick
+  (entry, pins, motion, groups, host watch, thermal, sensors, probe flush,
+  reports, statistics; TIM2, 125 ns) in the log every 10 s, through
+  fw-core's `Clock::mark` hook (a no-op otherwise).
 * Several STEP ports (`docs/motion.md`, "Several GPIO ports"): the slots
   write one BSRR per port that has a pulse; the build derives the step
   limit from the chip and the number of STEP ports
@@ -237,7 +266,8 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   |---|---|
   | slow blink, 500 ms on / 500 ms off | running, no host |
   | heartbeat: two 100 ms flashes, then 700 ms off | host connected (port open and the host spoke within the host-loss timeout) |
-  | fast blink, 100 ms on / 100 ms off | fault latched (`clear-fault`); wins over the others |
+  | three 100 ms flashes, then 500 ms off | motion tick overrun guard tripped (`TickOverrun`, until reset); wins over the others |
+  | fast blink, 100 ms on / 100 ms off | fault latched (`clear-fault`); wins over the others but the guard |
   | steady on | panic; the watchdog resets ~0.5 s later |
   | frozen (on or off, not changing) | hang; the watchdog resets ~0.5 s later |
   | off | rebooting into the bootloader |
@@ -247,8 +277,8 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   with `KISEKI_STATUS_PIN=PB9` keeps SWD and RTT usable). With a CAN link
   "host connected" means: a node id is assigned and the host spoke within
   the host-loss timeout.
-  Every 10 s the log reports the longest
-  motion tick (`motion tick max cost N device ticks (period 400)`). defmt
+  Every 10 s the log reports the longest and the typical
+  motion tick (`motion tick cost max N typical T device ticks (period 400)`). defmt
   logs over RTT; `panic-probe`. The Embassy time driver uses TIM3 at 1 MHz
   (embassy-time `tick-hz-1_000_000`), independent of the device tick.
 
