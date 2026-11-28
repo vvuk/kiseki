@@ -45,13 +45,25 @@ for (const scheme of ['dark', 'light']) {
     await page.screenshot({ path: `${out}/${s.name}-${scheme}.png`, fullPage: true });
     if (s.name === 'desktop') {
       // Hover a chart: synchronised crosshair and values.
-      const plot = page.locator('.u-over').first();
+      const plot = page.locator('.u-over:visible').first();
       await plot.waitFor({ timeout: 5000 }).catch(() => {});
       const b = await plot.boundingBox();
       if (b) {
-        await page.mouse.move(b.x + b.width * 0.6, b.y + b.height / 2);
+        await page.mouse.move(b.x + b.width * 0.85, b.y + b.height / 2);
         await page.waitForTimeout(300);
         await page.screenshot({ path: `${out}/${s.name}-${scheme}-hover.png` });
+        // Drag-zoom on the first chart: one /history request at most.
+        let hist = 0;
+        page.on('request', (r) => {
+          if (r.url().includes('/history')) hist++;
+        });
+        await page.mouse.move(b.x + b.width * 0.05, b.y + b.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(b.x + b.width * 0.35, b.y + b.height / 2, { steps: 8 });
+        await page.mouse.up();
+        await page.waitForTimeout(1200);
+        await page.screenshot({ path: `${out}/${s.name}-${scheme}-zoomed.png`, fullPage: true });
+        console.log(`[${scheme} ${s.name}] /history requests for one drag: ${hist}`);
       }
     }
     await ctx.close();

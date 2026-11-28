@@ -103,14 +103,30 @@ how to build it.
 message per record (the tap's lines unchanged, plus one record only the
 monitor writes). A new client gets, in this order:
 
-0. `{"type":"monitor","mode":"live"|"replay","status":"...","ended":bool}`,
-   the monitor's own state (its connection to the tap; written only by the
-   monitor, sent again whenever it changes);
+0. `{"type":"monitor","mode":"live"|"replay","status":"...","ended":bool,"session":N,"dropped":N}`
+   (`web::MonitorStatus`, checked against the page's types by
+   `tests/schema.rs`), the monitor's own state, written only by the monitor
+   and sent again whenever it changes: its connection to the tap; `session`,
+   bumped whenever the monitor starts a new stream (a different hello, or
+   `seq`/time going backwards: a second print with an identical hello, a
+   restarted host); `dropped`, gaps in the tap's `seq` as the monitor
+   received it at full rate (thinning is never counted). On a new session
+   this record goes out **before** the new stream's hello and snapshots, so
+   a page clears on it. Earlier sessions are not kept: the history, the
+   backlog and `/history` hold the current session only;
 1. the `hello` (absent only before the monitor has seen one);
 2. a bounded backlog of snapshots, oldest first: every snapshot of the
-   last `full_s` seconds (default 60) at full rate, one per `every_s`
-   seconds (default 1) before that, at most `cap` (default 3600, largest
-   20000; the oldest are left out first, so about 9 MB at most);
+   last `full_s` seconds (default 60; the web page asks for 600) at full
+   rate as far as the history holds them so, then **two per `every_s`
+   seconds** (default 1) before that, at most `cap` (default 3600, largest
+   20000; the oldest are left out first). Thinning never picks: each bucket
+   becomes a synthetic snapshot at its first time carrying every numeric
+   field's minimum and one at its last time carrying every maximum
+   (`history::thin`), so a queue dip or a lock-hold spike survives, and
+   cumulative counters stay exact at both ends (rates over a bucket are its
+   mean). Positions (`toolhead_mm`, `extruder_mm`, `usteps`), the job and
+   the state come from the real first and last snapshot. A page must not
+   count `seq` gaps in the backlog as drops;
 3. every event kept (500 at most), oldest first;
 4. **`{"type":"backlog_end"}`**: everything before it is history, everything
    after is live;
@@ -126,11 +142,17 @@ queued per client) and is disconnected after a 2 s blocked write.
 
 **`GET /history?from=T&to=T[&step=S]`** answers with NDJSON
 (`application/x-ndjson`), the same lines: every snapshot with
-`from <= t_s <= to` (the tap's `t_s`, seconds), thinned to one per `step`
-seconds, and the events of the range, ordered by `t_s`. Without `step` it is
-chosen so that at most 3600 snapshots come back; with it at most 20000. The
-UI's zoom-out and scroll-back use it (the monitor keeps 5 minutes at full
-rate and 2 hours at 1 s). A bad number is `400`.
+`from <= t_s <= to` (the tap's `t_s`, seconds), thinned to two (minima,
+maxima, as above) per `step` seconds, and the events of the range, ordered
+by `t_s`. Without `step` it is chosen so that at most 3600 snapshots come
+back; with it at most 20000. The UI's zoom-out and scroll-back use it (the
+monitor keeps 5 minutes at full rate and 2 hours as per-second minima and
+maxima). A bad number is `400`.
+
+Static files: `index.html` and other unhashed files are sent with
+`Cache-Control: no-cache`, files under `/assets/` (content-hashed names)
+with `public, max-age=31536000, immutable`; the feed and `/history` with
+`no-store`.
 
 Memory: the history holds each snapshot once, shared with the TUI, as the
 parsed struct and the received line (about 5 KB each, 13200 snapshots at
@@ -146,31 +168,49 @@ amber for a warning (guarantee line, a drop), red for a fault; series
 within one panel (motors, heaters) use a separate palette. Dark and light
 follow the system; the "Theme" button forces one (remembered per browser).
 
+* **Status strip** (always at the top): one tile per device with the
+  queued motion now and its least over the last 10 s against the guarantee
+  (red below it, amber within 1.2x), speed and planned-ahead, each heater
+  (temperature, target, duty; amber more than 10 °C off target), each
+  device's link (round trip, drops; red when failed), each with a 60 s
+  sparkline. Answers "is this print healthy?" at a glance.
+* **Empty states**: without a stream the page says whether it waits for
+  the monitor or for the host, and how to start a print with telemetry.
 * **Header**: printer, machine state, connection (`live`, `loading` the
   backlog, `reconnecting` with backoff 0.5 s to 8 s, `host away` when the
   monitor has lost the tap, `replay`/`replay ended`), job file and state
   (heater it waits for), progress bar, layer, Z, elapsed, remaining, line.
-* **Toolbar**: window 30 s / 2 min / 10 min / all (keys 1-4), pause the
-  display (space; data keeps arriving), zoom out (`-`), reset zoom (Esc),
-  device show/hide, dropped snapshot count. Dragging across any chart
-  zooms every chart to that range; a range older than the page holds is
-  fetched from `/history`.
+* **Toolbar**: window 30 s / 2 min / 10 min / all (keys 1-4, also after
+  clicking a button), pause (space: the whole page freezes, charts,
+  numbers and bars together; data keeps arriving), zoom out (`-`), reset
+  zoom (Esc), device show/hide, real drops only: "snapshots missing (tap)"
+  from the monitor's `dropped`, "lost on the way to this page" from `seq`
+  gaps in live records. Dragging across a chart zooms every chart to that
+  range; a range older than the page holds is fetched from `/history`
+  with one request per zoom (only the chart the drag started on acts,
+  never two requests at once, a range already asked for is not asked
+  again).
 * **Queue health**: least queued motion per interval per device
   (`queued_min_interval_s`), dashed the least since start, the guarantee
-  as a threshold line; now / least / time below guarantee per device.
+  as a threshold line; per device the labelled pairs now / least / time
+  below the guarantee. "No motion queued" over the chart while idle.
 * **Segment queues**: per motor, `outstanding / queue_depth` as a heat
   strip over the window (least fill per 3 px column, device colour from
   light to full; blank while no run streams) and the current fill. Few
   segments queued is normal (merged segments are long): starvation shows
   in Queue health, in time, not here.
-* **Toolhead**: the last 30 s of the XY path coloured by speed, fitted to
+* **Toolhead**: the last 30 s of the XY path, square, coloured by speed,
+  travel (no extrusion between two samples) thin and dashed, fitted to
   the path (the hello carries no bed size yet: bean ksk-tcro).
 * **Motors**: step rate per motor (1 s mean, signed).
 * **Motion**: toolhead speed; segments/s per device (1 s rate from the
-  `segments` counters) against each link's limit; planned ahead against
+  `segments` counters), scaled to the data (an off-scale link limit is an
+  edge label) with link use as a percentage of each link's limit below it;
+  planned ahead against
   the lookahead window; merged share; window, pending, moves.
 * **Links and clocks**: tx/rx bytes/s (1 s rates from the counters),
-  clock round trip and uncertainty per device; a table with messages/s,
+  clock round trip and uncertainty per device (1 s means); a table (stacked
+  label/value pairs on a phone) with messages/s,
   drift, RTT (window minimum), drop counters, link state; relay counts.
 * **Thermal**: temperature with dashed target per heater, duty; fans
   (`on (forced)` when the heater link forces one).
@@ -179,11 +219,15 @@ follow the system; the "Theme" button forces one (remembered per browser).
 * **Host cost**: the tap's lock hold per snapshot and its maximum against
   the 500 us budget of hardware test 141.
 
-Hovering a chart shows a crosshair on every chart at the same time and
-the values in each legend. Charts are created once per stream (or device
-set or theme) and fed decimated data (min and max per 2 px column) at
-most 20 times a second; the page keeps 30 min at full rate and thins the
-older half beyond that. Rates are computed client-side over 1 s from the
+Legends show the newest value of each series ("now") and, while hovering,
+the values at the cursor; the crosshair is synchronised across charts.
+Charts are created once per stream (or device set or theme) and fed
+decimated data (min and max per 2 px column) at most 20 times a second;
+the page keeps 30 min at full rate and beyond that thins the oldest half,
+every four samples into two (minima at the first time, maxima at the
+last; positions picked), so no dip is ever thinned away. The page resets
+on a new `session` in the monitor record, and as a fallback (an older
+monitor) when `seq` or time go backwards outside the held range. Rates are computed client-side over 1 s from the
 cumulative counters. A hello with an unknown `format` shows a message and
 nothing else.
 

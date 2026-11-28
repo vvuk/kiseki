@@ -8,16 +8,23 @@
 //! * `GET /ws[?full_s=60&every_s=1&cap=3600]` upgrades to a WebSocket (one
 //!   JSON record per text message, the tap's lines unchanged). A new client
 //!   gets, in order: the `hello`; a bounded backlog (the last `full_s`
-//!   seconds of snapshots at full rate, then one per `every_s` seconds
-//!   before that, at most `cap` snapshots, oldest first), then
-//!   every event kept (500 at most); `{"type":"backlog_end"}`; then every live record.
-//!   The monitor's own state (`{"type":"monitor",...}`, [`Hub::set_status`])
-//!   comes first and again whenever it changes.
+//!   seconds of snapshots at full rate, as far as the history holds them
+//!   at full rate, then two per `every_s` seconds before that carrying
+//!   each bucket's minima and maxima ([`crate::history::thin`]), at most
+//!   `cap` snapshots, oldest first), then every event kept (500 at most);
+//!   `{"type":"backlog_end"}`; then every live record. Only the current
+//!   session's data is served: earlier sessions are dropped.
+//!   The monitor's own state ([`MonitorStatus`], `{"type":"monitor",...}`)
+//!   comes first and again whenever it changes; on a new session it comes
+//!   before the new stream's hello.
 //! * `GET /history?from=T&to=T[&step=S]` returns the snapshots and events
-//!   with `from <= t_s <= to` (the tap's `t_s`) as NDJSON, one snapshot
-//!   per `step` seconds (default: chosen so that at most 3600 come back).
+//!   with `from <= t_s <= to` (the tap's `t_s`) as NDJSON, thinned to two
+//!   snapshots (minima, maxima) per `step` seconds (default: chosen so
+//!   that at most 3600 come back).
 //! * Anything else is a file from the static directory (`index.html` for
-//!   `/`), or, without one, a built-in page that says how to build the web
+//!   `/`; files under `/assets/` carry a content hash in their name and are
+//!   cached for a year, everything else is revalidated; symbolic links
+//!   inside the directory are followed: a local tool's own build), or, without one, a built-in page that says how to build the web
 //!   app.
 //!
 //! The history lock is held only to copy `Arc` pointers. A client that does
@@ -25,7 +32,7 @@
 //! when full); a client whose writes block for [`WRITE_TIMEOUT`] is
 //! disconnected.
 
-use crate::history::History;
+use crate::history::{History, range_lines};
 use kiseki_telemetry::Record;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -55,11 +62,42 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// The page served without a static directory (how to build the web app).
 pub const PLACEHOLDER: &str = include_str!("../web/index.html");
 
+/// The monitor's own state, sent to the web clients as
+/// `{"type":"monitor",...}` (`web/src/lib/telemetry/types.ts`
+/// `MonitorStatus`, checked by `tests/schema.rs`).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MonitorStatus {
+    /// `live` (reading a tap) or `replay` (playing a recording).
+    pub mode: String,
+    /// The monitor's connection state, e.g. `connected to ...`.
+    pub status: String,
+    /// A replay has played to its end.
+    pub ended: bool,
+    /// The stream session ([`History::session`]): a new value means a new
+    /// stream (a second print, a restarted host); a page clears what it
+    /// holds.
+    pub session: u64,
+    /// Snapshots missing from the tap's sequence as the monitor received
+    /// it at full rate (thinning is not counted).
+    pub dropped: u64,
+}
+
+impl MonitorStatus {
+    /// The record as a line.
+    pub fn to_line(&self) -> String {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.insert("type".into(), "monitor".into());
+        }
+        v.to_string()
+    }
+}
+
 /// The live side: fans records out to the WebSocket clients.
 #[derive(Clone, Default)]
 pub struct Hub {
     clients: Arc<Mutex<Vec<SyncSender<Arc<str>>>>>,
-    status: Arc<Mutex<Option<Arc<str>>>>,
+    status: Arc<Mutex<(MonitorStatus, Option<Arc<str>>)>>,
 }
 
 impl Hub {
@@ -75,21 +113,43 @@ impl Hub {
         }
     }
 
-    /// The monitor's own state, for the web UI's connection indicator: a
-    /// `{"type":"monitor","mode":"live"|"replay","status":..,"ended":..}`
-    /// record, sent to every client now and first to every new one.
+    /// Set the connection part of the monitor's state (sent now if it
+    /// changed, and first to every new client).
     pub fn set_status(&self, mode: &str, status: &str, ended: bool) {
-        let line: Arc<str> = serde_json::json!({
-            "type": "monitor",
-            "mode": mode,
-            "status": status,
-            "ended": ended,
-        })
-        .to_string()
-        .into();
-        if let Ok(mut s) = self.status.lock() {
-            *s = Some(line.clone());
-        }
+        self.update(|m| {
+            m.mode = mode.into();
+            m.status = status.into();
+            m.ended = ended;
+        });
+    }
+
+    /// Set the stream part (session, drops) of the monitor's state.
+    pub fn set_stream(&self, session: u64, dropped: u64) {
+        self.update(|m| {
+            m.session = session;
+            m.dropped = dropped;
+        });
+    }
+
+    /// The current state.
+    pub fn status(&self) -> MonitorStatus {
+        self.status.lock().map(|s| s.0.clone()).unwrap_or_default()
+    }
+
+    fn update(&self, f: impl FnOnce(&mut MonitorStatus)) {
+        let line = {
+            let Ok(mut s) = self.status.lock() else {
+                return;
+            };
+            let mut m = s.0.clone();
+            f(&mut m);
+            if s.1.is_some() && m == s.0 {
+                return;
+            }
+            let line: Arc<str> = m.to_line().into();
+            *s = (m, Some(line.clone()));
+            line
+        };
         self.broadcast(&line);
     }
 
@@ -206,15 +266,17 @@ fn websocket(
     // Pointers only under the lock; nothing is serialised or sent.
     let b = history
         .lock()
-        .map(|h| h.backlog(full_s.max(0.0), every_s.max(0.0), cap))
+        .map(|h| h.backlog(full_s.max(0.0)))
         .unwrap_or_default();
+    // Thinned outside the lock.
+    let snaps = b.snaps(every_s.max(0.0), cap);
     let end: Arc<str> = Record::BacklogEnd.to_line().into();
-    let status = hub.status.lock().ok().and_then(|s| s.clone());
+    let status = hub.status.lock().ok().and_then(|s| s.1.clone());
     let mut n = 0usize;
     for l in status
         .iter()
         .chain(&b.hello)
-        .chain(&b.snaps)
+        .chain(&snaps)
         .chain(&b.events)
         .chain([&end])
     {
@@ -297,10 +359,11 @@ fn range(
         RANGE_AUTO_MAX
     };
     // Pointers only under the lock.
-    let lines = history
+    let (snaps, events) = history
         .lock()
-        .map(|h| h.range(from, to, step, max))
+        .map(|h| h.range(from, to))
         .unwrap_or_default();
+    let lines = range_lines(&snaps, events, step, max);
     let mut body = Vec::with_capacity(lines.iter().map(|l| l.len() + 1).sum());
     for l in &lines {
         body.extend_from_slice(l.as_bytes());
@@ -309,6 +372,13 @@ fn range(
     reply(&mut s, method, "200 OK", "application/x-ndjson", &body)
 }
 
+/// Cache policy of a response.
+const NO_STORE: &str = "no-store";
+/// Revalidate every time (index.html, unhashed files).
+const NO_CACHE: &str = "no-cache";
+/// Hashed build assets (`/assets/<name>-<hash>.js`).
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+
 fn reply(
     s: &mut TcpStream,
     method: &str,
@@ -316,8 +386,19 @@ fn reply(
     ctype: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
+    reply_cached(s, method, code, ctype, NO_STORE, body)
+}
+
+fn reply_cached(
+    s: &mut TcpStream,
+    method: &str,
+    code: &str,
+    ctype: &str,
+    cache: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
     let head = format!(
-        "HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     s.write_all(head.as_bytes())?;
@@ -410,7 +491,14 @@ fn static_file(
         };
     };
     match resolve(dir, path).and_then(|p| std::fs::read(&p).ok().map(|b| (p, b))) {
-        Some((p, b)) => reply(&mut s, method, "200 OK", content_type(&p), &b),
+        Some((p, b)) => {
+            let cache = if path.starts_with("/assets/") {
+                IMMUTABLE
+            } else {
+                NO_CACHE
+            };
+            reply_cached(&mut s, method, "200 OK", content_type(&p), cache, &b)
+        }
         None => reply(
             &mut s,
             method,

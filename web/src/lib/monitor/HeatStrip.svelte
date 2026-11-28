@@ -15,7 +15,7 @@
   let { view, dev }: { view: MonitorView; dev: number } = $props();
   let canvas: HTMLCanvasElement;
   let wrap: HTMLDivElement;
-  const ROW = 14;
+  const ROW = 22;
 
   const info = $derived.by(() => {
     void view.epoch;
@@ -24,7 +24,7 @@
   const motors = $derived(info?.motors ?? []);
   const now = $derived.by(() => {
     void view.tick;
-    const d = view.store.last?.devices[dev];
+    const d = view.snap?.devices[dev];
     return { run: d?.queued_s != null, motors: d?.motors ?? [] };
   });
 
@@ -95,10 +95,10 @@
   </div>
   <div class="bars">
     {#each motors as m, j (m.index)}
-      {@const o = now.run ? now.motors[j]?.outstanding : null}
+      {@const o = now.motors[j]?.outstanding ?? null}
       {@const d = info?.queue_depth ?? 0}
       {@const f = o == null || !d ? null : o / d}
-      <div class="bar" style:height="{ROW}px" title="{m.name}: {o ?? '–'} of {d} segments queued">
+      <div class="bar" class:idle={!now.run} style:height="{ROW}px" title="{m.name}: {o ?? '–'} of {d} segments queued{now.run ? '' : ' (no motion run)'}">
         <span class="track">
           <span
             class="fill"
@@ -107,6 +107,7 @@
           ></span>
         </span>
         <span class="v num">{o ?? '–'}/{d}</span>
+        {#if !now.run}<span class="idle-t">idle</span>{/if}
       </div>
     {/each}
   </div>
@@ -115,7 +116,7 @@
 <style>
   .strip {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) 8.5rem;
+    grid-template-columns: auto minmax(0, 1fr) 10.5rem;
     gap: var(--s2);
     align-items: start;
   }
@@ -125,9 +126,9 @@
     flex-direction: column;
   }
   .name {
-    font-size: var(--f-xs);
+    font-size: var(--f-sm);
     color: var(--text-2);
-    line-height: 14px;
+    line-height: 22px;
     white-space: nowrap;
   }
   .canvas {
@@ -154,9 +155,16 @@
     border-radius: 4px;
   }
   .v {
-    font-size: var(--f-xs);
-    color: var(--text-2);
+    font-size: var(--f-sm);
+    color: var(--text);
     width: 3.6em;
     text-align: right;
+  }
+  .idle .fill {
+    opacity: 0.4;
+  }
+  .idle-t {
+    font-size: var(--f-xs);
+    color: var(--text-3);
   }
 </style>

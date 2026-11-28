@@ -3,10 +3,22 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Bounded history of one tap stream: every snapshot of the last
-//! [`History::recent_s`] seconds, one per [`History::old_every_s`] beyond
+//! [`History::recent_s`] seconds, two per [`History::old_every_s`] beyond
 //! that (up to a cap), and the recent events.
+//!
+//! Thinning never picks one snapshot out of many: [`thin`] turns every
+//! bucket of more than two snapshots into two synthetic ones, the first
+//! (at the bucket's first time) carrying every numeric field's minimum,
+//! the second (at its last time) every maximum. A queue dip or a lock-hold
+//! spike inside a bucket therefore survives any amount of thinning, and a
+//! cumulative counter (segments, bytes, `below_guarantee_s`) keeps its
+//! exact first and last value, so rates over buckets stay right. Positions
+//! and text (the toolhead and extruder position, motor `usteps`, the job,
+//! the state) are taken from the real first and last snapshot instead: a
+//! minimum X with a minimum Y would be a point the toolhead never visited.
 
 use kiseki_telemetry::{Event, Hello, Record, Snapshot};
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -21,6 +33,8 @@ pub const EVENTS_CAP: usize = 500;
 /// Events compared when dropping a repeat (a reconnect to the same tap
 /// replays its ring of recent events).
 const EVENT_DUP_WINDOW: usize = 128;
+/// Snapshots waiting for their thinning bucket to close, at most.
+const PENDING_CAP: usize = 4096;
 /// Longest line the readers accept, bytes.
 pub const MAX_LINE: usize = 1 << 20;
 
@@ -49,15 +63,128 @@ pub enum Pushed {
     Reset,
 }
 
-/// A bounded selection for a new web client: pointers only.
+/// A bounded selection for a new web client: pointers only (copied under
+/// the history lock; [`Backlog::snaps`] thins outside it).
 #[derive(Debug, Clone, Default)]
 pub struct Backlog {
     /// The hello line.
     pub hello: Option<Arc<str>>,
-    /// Snapshot lines, oldest first.
-    pub snaps: Vec<Arc<str>>,
-    /// Event lines in the range, oldest first.
+    /// Snapshots older than the full-rate part, oldest first (unthinned).
+    pub older: Vec<Entry>,
+    /// The full-rate part, oldest first.
+    pub recent: Vec<Entry>,
+    /// Event lines, oldest first.
     pub events: Vec<Arc<str>>,
+}
+
+impl Backlog {
+    /// Snapshot lines, oldest first: the older part thinned to two per
+    /// `every_s` (min and max, see [`thin`]), then the full-rate part, at
+    /// most `cap` (the newest kept).
+    pub fn snaps(&self, every_s: f64, cap: usize) -> Vec<Arc<str>> {
+        let mut v: Vec<Arc<str>> = thin(&self.older, every_s)
+            .into_iter()
+            .map(|e| e.line)
+            .chain(self.recent.iter().map(|e| e.line.clone()))
+            .collect();
+        if v.len() > cap {
+            v.drain(..v.len() - cap);
+        }
+        v
+    }
+}
+
+/// Keys whose values are taken from a real snapshot when thinning, never
+/// folded into a minimum or maximum (positions and text).
+const PICKED: &[&str] = &[
+    "toolhead_mm",
+    "extruder_mm",
+    "usteps",
+    "job",
+    "state",
+    "idle",
+    "last_fault",
+];
+
+fn fold(acc: &mut Value, v: &Value, lo: bool) {
+    match (acc, v) {
+        (Value::Number(a), Value::Number(b)) => {
+            if let (Some(x), Some(y)) = (a.as_f64(), b.as_f64())
+                && ((lo && y < x) || (!lo && y > x))
+            {
+                *a = b.clone();
+            }
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            for (x, y) in a.iter_mut().zip(b) {
+                fold(x, y, lo);
+            }
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, y) in b {
+                if PICKED.contains(&k.as_str()) {
+                    continue;
+                }
+                if let Some(x) = a.get_mut(k) {
+                    fold(x, y, lo);
+                }
+            }
+        }
+        // A value where the accumulator has none (an idle queue's `null`).
+        (a @ Value::Null, b) if !b.is_null() => *a = b.clone(),
+        _ => {}
+    }
+}
+
+/// One bucket as at most two entries (see the module comment).
+fn squash(b: &[Entry]) -> Vec<Entry> {
+    if b.len() <= 2 {
+        return b.to_vec();
+    }
+    let (Ok(mut lo), Ok(mut hi)) = (
+        serde_json::to_value(&*b[0].snap),
+        serde_json::to_value(&*b[b.len() - 1].snap),
+    ) else {
+        return vec![b[0].clone(), b[b.len() - 1].clone()];
+    };
+    for e in b {
+        if let Ok(v) = serde_json::to_value(&*e.snap) {
+            fold(&mut lo, &v, true);
+            fold(&mut hi, &v, false);
+        }
+    }
+    [(lo, &b[0]), (hi, &b[b.len() - 1])]
+        .into_iter()
+        .map(|(v, real)| match serde_json::from_value::<Snapshot>(v) {
+            Ok(s) => {
+                let line: Arc<str> = Record::Snap(s.clone()).to_line().into();
+                Entry {
+                    snap: Arc::new(s),
+                    line,
+                }
+            }
+            Err(_) => real.clone(),
+        })
+        .collect()
+}
+
+/// Thin snapshots (oldest first) to at most two per `step` seconds,
+/// preserving every field's minimum and maximum per bucket (see the module
+/// comment). `step <= 0` keeps everything.
+pub fn thin(entries: &[Entry], step: f64) -> Vec<Entry> {
+    if step <= 0.0 {
+        return entries.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..=entries.len() {
+        let key = |j: usize| (entries[j].snap.t_s / step).floor();
+        if i == entries.len() || key(i) != key(start) {
+            out.extend(squash(&entries[start..i]));
+            start = i;
+        }
+    }
+    out
 }
 
 /// History of one stream.
@@ -67,6 +194,9 @@ pub struct History {
     pub hello: Option<Hello>,
     hello_line: Option<Arc<str>>,
     recent: VecDeque<Entry>,
+    /// Snapshots out of the full-rate span waiting for their bucket to
+    /// close.
+    pending: Vec<Entry>,
     old: VecDeque<Entry>,
     /// Recent events, oldest first.
     pub events: VecDeque<Event>,
@@ -75,8 +205,12 @@ pub struct History {
     pub recent_s: f64,
     /// Decimated spacing, s.
     pub old_every_s: f64,
-    /// Decimated cap.
+    /// Decimated cap, buckets (two entries each).
     pub old_cap: usize,
+    /// Streams seen: bumped whenever the history is cleared for a new
+    /// stream (a different hello, or `seq` or time going backwards). The
+    /// web feed sends it in its `monitor` record so a page resets.
+    pub session: u64,
     /// Snapshots the tap dropped (gaps in `seq`, a reconnect included).
     pub dropped: u64,
     /// Records received.
@@ -98,12 +232,14 @@ impl History {
             hello: None,
             hello_line: None,
             recent: VecDeque::new(),
+            pending: Vec::new(),
             old: VecDeque::new(),
             events: VecDeque::new(),
             event_lines: VecDeque::new(),
             recent_s,
             old_every_s,
             old_cap,
+            session: 0,
             dropped: 0,
             received: 0,
             reconnects: 0,
@@ -123,9 +259,10 @@ impl History {
     }
 
     fn clear_stream(&mut self) {
-        let received = self.received;
+        let (received, session) = (self.received, self.session);
         *self = Self::new(self.recent_s, self.old_every_s, self.old_cap);
         self.received = received;
+        self.session = session + 1;
     }
 
     /// Add a record that arrived as `line`. A hello identical to the
@@ -202,16 +339,21 @@ impl History {
             let Some(f) = self.recent.pop_front() else {
                 break;
             };
-            if self
-                .old
-                .back()
-                .is_none_or(|o| f.snap.t_s >= o.snap.t_s + self.old_every_s)
+            let key = |t: f64| (t / self.old_every_s.max(1e-3)).floor();
+            // A stalled clock never closes a bucket: bounded anyway.
+            if self.pending.len() >= cap.min(PENDING_CAP)
+                || self
+                    .pending
+                    .first()
+                    .is_some_and(|p| key(p.snap.t_s) != key(f.snap.t_s))
             {
-                self.old.push_back(f);
-                if self.old.len() > self.old_cap {
+                let b = std::mem::take(&mut self.pending);
+                self.old.extend(squash(&b));
+                while self.old.len() > 2 * self.old_cap {
                     self.old.pop_front();
                 }
             }
+            self.pending.push(f);
         }
         out
     }
@@ -235,7 +377,7 @@ impl History {
 
     /// Snapshots kept (both tiers).
     pub fn len(&self) -> usize {
-        self.recent.len() + self.old.len()
+        self.recent.len() + self.pending.len() + self.old.len()
     }
 
     /// No snapshot yet.
@@ -244,7 +386,10 @@ impl History {
     }
 
     fn all(&self) -> impl DoubleEndedIterator<Item = &Entry> {
-        self.old.iter().chain(self.recent.iter())
+        self.old
+            .iter()
+            .chain(self.pending.iter())
+            .chain(self.recent.iter())
     }
 
     /// Snapshots with `end - span <= t_s <= end`, oldest first.
@@ -256,73 +401,80 @@ impl History {
             .collect()
     }
 
-    /// What a new web client starts with: the last `full_s` seconds at
-    /// full rate, one snapshot per `every_s` before that, at most `cap`
-    /// snapshots (the oldest are dropped first), and every event kept.
+    /// What a new web client starts with: every snapshot kept, split at
+    /// `full_s` seconds before the newest (the older part is thinned by
+    /// [`Backlog::snaps`], outside the lock), and every event kept.
     /// Copies pointers only.
-    pub fn backlog(&self, full_s: f64, every_s: f64, cap: usize) -> Backlog {
+    pub fn backlog(&self, full_s: f64) -> Backlog {
         let mut b = Backlog {
             hello: self.hello_line.clone(),
+            // Every event kept (at most 500): they explain the state,
+            // however far back the snapshots go.
+            events: self.event_lines.iter().cloned().collect(),
             ..Backlog::default()
         };
         let Some(newest) = self.recent.back().map(|e| e.snap.t_s) else {
-            b.events = self.event_lines.iter().cloned().collect();
             return b;
         };
         let split = newest - full_s;
-        // Newest first, so the cap keeps the newest.
-        let mut last_old: Option<f64> = None;
-        let mut picked: Vec<&Entry> = Vec::new();
-        for e in self.all().rev() {
-            if picked.len() >= cap {
-                break;
-            }
-            let t = e.snap.t_s;
-            if t >= split {
-                picked.push(e);
-            } else if last_old.is_none_or(|l| l - t >= every_s) {
-                last_old = Some(t);
-                picked.push(e);
+        for e in self.all() {
+            if e.snap.t_s >= split {
+                b.recent.push(e.clone());
+            } else {
+                b.older.push(e.clone());
             }
         }
-        b.snaps = picked.into_iter().rev().map(|e| e.line.clone()).collect();
-        // Every event kept (at most 500): they explain the state, however
-        // far back the snapshots go.
-        b.events = self.event_lines.iter().cloned().collect();
         b
     }
 
-    /// Snapshot and event lines with `from <= t_s <= to`, merged by time,
-    /// snapshots decimated to one per `step` seconds (`step <= 0`: choose
-    /// the step so that at most `max_snaps` snapshots result).
-    /// Pointers only.
-    pub fn range(&self, from: f64, to: f64, step: f64, max_snaps: usize) -> Vec<Arc<str>> {
-        let step = if step > 0.0 {
-            step
-        } else {
-            ((to - from) / max_snaps.max(1) as f64).max(0.0)
-        };
-        let mut out: Vec<(f64, Arc<str>)> = Vec::new();
-        let mut last: Option<f64> = None;
-        for e in self.all() {
-            let t = e.snap.t_s;
-            if t < from || t > to {
-                continue;
-            }
-            if last.is_none_or(|l| t - l >= step) {
-                last = Some(t);
-                out.push((t, e.line.clone()));
-            }
-        }
-        out.truncate(max_snaps.max(1));
-        for (e, l) in self.events.iter().zip(&self.event_lines) {
-            if e.t_s >= from && e.t_s <= to {
-                out.push((e.t_s, l.clone()));
-            }
-        }
-        out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        out.into_iter().map(|(_, l)| l).collect()
+    /// Snapshots and event lines with `from <= t_s <= to` (pointers;
+    /// [`range_lines`] thins and merges them outside the lock).
+    pub fn range(&self, from: f64, to: f64) -> (Vec<Entry>, Vec<(f64, Arc<str>)>) {
+        let snaps = self
+            .all()
+            .filter(|e| e.snap.t_s >= from && e.snap.t_s <= to)
+            .cloned()
+            .collect();
+        let events = self
+            .events
+            .iter()
+            .zip(&self.event_lines)
+            .filter(|(e, _)| e.t_s >= from && e.t_s <= to)
+            .map(|(e, l)| (e.t_s, l.clone()))
+            .collect();
+        (snaps, events)
     }
+}
+
+/// A [`History::range`] as lines merged by time, snapshots thinned to two
+/// per `step` seconds with every minimum and maximum kept (`step <= 0`:
+/// the step is chosen so that at most `max_snaps` result).
+pub fn range_lines(
+    snaps: &[Entry],
+    events: Vec<(f64, Arc<str>)>,
+    step: f64,
+    max_snaps: usize,
+) -> Vec<Arc<str>> {
+    let max = max_snaps.max(2);
+    let step = if step > 0.0 {
+        step
+    } else if snaps.len() > max {
+        let span = snaps[snaps.len() - 1].snap.t_s - snaps[0].snap.t_s;
+        span / (max / 2) as f64
+    } else {
+        0.0
+    };
+    let mut out: Vec<(f64, Arc<str>)> = thin(snaps, step)
+        .into_iter()
+        .map(|e| (e.snap.t_s, e.line))
+        .collect();
+    // The newest kept.
+    if out.len() > max {
+        out.drain(..out.len() - max);
+    }
+    out.extend(events);
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().map(|(_, l)| l).collect()
 }
 
 #[cfg(test)]
@@ -358,15 +510,18 @@ mod tests {
         }
         assert_eq!(h.dropped, 1);
         let w = h.window(100.0, 100.0);
-        // 10 s full rate (201 snapshots) plus at most 5 decimated.
-        assert!(w.len() <= 206 && w.len() > 200, "{}", w.len());
+        // 10 s full rate (201 snapshots), a pending bucket (at most 20)
+        // and at most 5 thinned buckets of two.
+        assert!(w.len() <= 232 && w.len() > 200, "{}", w.len());
         assert!(w.windows(2).all(|p| p[1].t_s > p[0].t_s));
         let other = Hello {
             printer: "other".into(),
             ..Hello::default()
         };
+        let session = h.session;
         assert_eq!(h.push_record(Record::Hello(other)), Pushed::Reset);
         assert!(h.is_empty());
+        assert_eq!(h.session, session + 1, "a new stream is a new session");
     }
 
     #[test]
@@ -391,10 +546,12 @@ mod tests {
         assert_eq!(h.len(), n + 1, "history kept");
         assert_eq!(h.events.len(), 1, "event not duplicated");
         assert_eq!(h.reconnects, 1);
+        let session = h.session;
         assert_eq!(h.dropped, 9, "the gap is counted");
         // The tap restarted without a hello seen: seq goes backwards.
         assert_eq!(h.push_record(snap(1, 0.0)), Pushed::Reset);
         assert_eq!(h.len(), 1);
+        assert_eq!(h.session, session + 1, "same hello, seq restarted");
         assert!(h.hello_line().is_some());
     }
 
@@ -408,7 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn the_backlog_is_bounded_and_decimated() {
+    fn the_backlog_is_bounded_and_thinned() {
         let mut h = History::new(300.0, 1.0, 7200);
         h.push_record(Record::Hello(Hello::default()));
         for i in 0..4000u64 {
@@ -416,24 +573,79 @@ mod tests {
         }
         h.push_record(ev(150.0, "old"));
         h.push_record(ev(199.0, "new"));
-        // 200 s of data. Last 60 s at 20 Hz (1200), the 140 s before at 1 Hz.
-        let b = h.backlog(60.0, 1.0, 3600);
+        // 200 s of data. Last 60 s at 20 Hz (1200), the 140 s before at
+        // two per second.
+        let b = h.backlog(60.0);
         assert!(b.hello.is_some());
-        assert!(
-            (1200..1200 + 145).contains(&b.snaps.len()),
-            "{}",
-            b.snaps.len()
-        );
+        let n = b.snaps(1.0, 20_000).len();
+        assert!((1200 + 270..1200 + 290).contains(&n), "{n}");
         assert_eq!(b.events.len(), 2);
         // The cap keeps the newest.
-        let c = h.backlog(60.0, 1.0, 100);
-        assert_eq!(c.snaps.len(), 100);
-        let newest = Record::from_line(c.snaps.last().unwrap()).unwrap();
+        let c = b.snaps(1.0, 100);
+        assert_eq!(c.len(), 100);
+        let newest = Record::from_line(c.last().unwrap()).unwrap();
         assert!(matches!(newest, Record::Snap(s) if s.seq == 4000));
-        // A range with a step.
-        let r = h.range(10.0, 20.0, 1.0, 3600);
-        assert!((10..=12).contains(&r.len()), "{}", r.len());
-        let auto = h.range(0.0, 200.0, 0.0, 100);
+        // A range with a step: two per second.
+        let (s, e) = h.range(10.0, 20.0);
+        let r = range_lines(&s, e, 1.0, 3600);
+        assert!((20..=24).contains(&r.len()), "{}", r.len());
+        let (s, e) = h.range(0.0, 200.0);
+        let auto = range_lines(&s, e, 0.0, 100);
         assert!(auto.len() <= 102, "{}", auto.len());
+    }
+
+    fn qsnap(seq: u64, t: f64, q: f64, hold: f64, segs: u64, x: f64) -> Record {
+        let mut s = Snapshot {
+            seq,
+            t_s: t,
+            ..Snapshot::default()
+        };
+        s.devices.push(kiseki_telemetry::DeviceSnap {
+            queued_s: Some(q),
+            queued_min_interval_s: Some(q),
+            segments: segs,
+            ..Default::default()
+        });
+        s.tap.hold_us = hold;
+        s.motion.toolhead_mm = [Some(x), Some(x), None];
+        Record::Snap(s)
+    }
+
+    #[test]
+    fn thinning_keeps_every_minimum_and_maximum() {
+        // A 10 s full-rate span: everything older lands in 1 s buckets.
+        let mut h = History::new(10.0, 1.0, 1000);
+        h.push_record(Record::Hello(Hello::default()));
+        for i in 0..1000u64 {
+            let t = i as f64 * 0.05;
+            // One dip (1 ms queued) and one spike (900 us hold) in second 7.
+            let q = if i == 143 { 0.001 } else { 0.3 };
+            let hold = if i == 147 { 900.0 } else { 5.0 };
+            h.push_record(qsnap(i + 1, t, q, hold, i * 10, t));
+        }
+        let old: Vec<&Snapshot> = h.window(7.999, 1.0);
+        assert_eq!(old.len(), 2, "one bucket, two records");
+        let (lo, hi) = (old[0], old[1]);
+        assert_eq!(lo.devices[0].queued_min_interval_s, Some(0.001), "dip kept");
+        assert_eq!(hi.tap.hold_us, 900.0, "spike kept");
+        // Counters exact at the bucket's ends; positions real.
+        assert_eq!((lo.seq, hi.seq), (141, 160));
+        assert_eq!(
+            (lo.devices[0].segments, hi.devices[0].segments),
+            (1400, 1590)
+        );
+        assert_eq!(lo.motion.toolhead_mm[0], Some(lo.t_s));
+        assert_eq!(hi.motion.toolhead_mm[0], Some(hi.t_s));
+        // /history with a coarse step keeps the dip too.
+        let (s, e) = h.range(0.0, 50.0);
+        let lines = range_lines(&s, e, 5.0, 1000);
+        let min = lines
+            .iter()
+            .filter_map(|l| match Record::from_line(l) {
+                Ok(Record::Snap(s)) => s.devices[0].queued_min_interval_s,
+                _ => None,
+            })
+            .fold(f64::MAX, f64::min);
+        assert_eq!(min, 0.001);
     }
 }

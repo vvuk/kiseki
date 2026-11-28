@@ -714,6 +714,7 @@ dependencies = [
  "flate2",
  "kiseki-telemetry",
  "ratatui",
+ "serde",
  "serde_json",
  "tungstenite",
 ]

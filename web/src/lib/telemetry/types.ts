@@ -168,6 +168,12 @@ export interface MonitorStatus {
   status: string;
   /** A replay has played to its end. */
   ended: boolean;
+  /** Stream session: a new value means a new stream (second print,
+   *  restarted host); the page clears what it holds. */
+  session: number;
+  /** Snapshots missing from the tap's sequence as the monitor received it
+   *  at full rate (thinning is not counted). */
+  dropped: number;
 }
 
 export type Record = Hello | Snapshot | Event | BacklogEnd | MonitorStatus;

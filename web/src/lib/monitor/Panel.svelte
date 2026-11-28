@@ -6,11 +6,17 @@
 
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  let { title, wide = false, aside, children }: { title: string; wide?: boolean; aside?: Snippet; children: Snippet } = $props();
+  let {
+    title,
+    wide = false,
+    span = 6,
+    aside,
+    children,
+  }: { title: string; wide?: boolean; span?: number; aside?: Snippet; children: Snippet } = $props();
   const id = $derived(`p-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`);
 </script>
 
-<section class="panel" class:wide aria-labelledby={id}>
+<section class="panel" class:wide style:--span={wide ? 12 : span} aria-labelledby={id}>
   <header>
     <h2 {id}>{title}</h2>
     {#if aside}<div class="aside">{@render aside()}</div>{/if}
@@ -30,8 +36,13 @@
     flex-direction: column;
     gap: var(--s3);
   }
-  .wide {
-    grid-column: 1 / -1;
+  .panel {
+    grid-column: span var(--span, 6);
+  }
+  @media (max-width: 1100px) {
+    .panel {
+      grid-column: 1 / -1;
+    }
   }
   header {
     display: flex;

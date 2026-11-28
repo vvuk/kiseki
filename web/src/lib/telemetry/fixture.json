@@ -45,6 +45,14 @@
     "type": "hello",
     "virtual_time": true
   },
+  "monitor": {
+    "dropped": 0,
+    "ended": false,
+    "mode": "live",
+    "session": 2,
+    "status": "connected to /run/kiseki-telemetry.sock",
+    "type": "monitor"
+  },
   "snap": {
     "devices": [
       {

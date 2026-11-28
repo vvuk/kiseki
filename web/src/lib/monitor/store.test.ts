@@ -94,10 +94,41 @@ describe('store', () => {
     }
   });
 
-  it('counts dropped snapshots', () => {
+  it('counts dropped snapshots only in live data', () => {
     const s = new Store();
     feed(s, [hello, snaps[0], snaps[3]]);
-    expect(s.dropped).toBe(snaps[3].seq - snaps[0].seq - 1);
+    expect(s.dropped).toBe(0);
+    s.apply({ type: 'backlog_end' });
+    feed(s, [snaps[4], snaps[8]]);
+    expect(s.dropped).toBe(snaps[8].seq - snaps[4].seq - 1);
+  });
+
+  const mon = (session: number) =>
+    ({ type: 'monitor', mode: 'live', status: 'connected', ended: false, session, dropped: 0 }) as const;
+
+  it('resets on a new monitor session (second print, same hello)', () => {
+    const s = new Store();
+    feed(s, [mon(1), hello, ...snaps.slice(0, 100)]);
+    s.apply({ type: 'backlog_end' });
+    const epoch = s.epoch;
+    expect(s.apply(mon(1))).toBe(false);
+    expect(s.apply(mon(2))).toBe(true);
+    expect(s.t.length).toBe(0);
+    expect(s.epoch).toBeGreaterThan(epoch);
+    feed(s, [hello, snaps[0], snaps[1]]);
+    expect(s.t.length).toBe(2);
+    expect(s.last?.seq).toBe(snaps[1].seq);
+  });
+
+  it('resets when seq restarts with the same hello (no session from the monitor)', () => {
+    const s = new Store();
+    feed(s, [hello, ...snaps.slice(0, 100)]);
+    s.apply({ type: 'backlog_end' });
+    feed(s, [hello, { ...snaps[0], seq: 1, t_s: 0 }, { ...snaps[1], seq: 2, t_s: 0.05 }]);
+    expect(s.t).toEqual([0, 0.05]);
+    // A backlog repeat is not a reset.
+    feed(s, [{ ...snaps[1], seq: 2, t_s: 0.05 }]);
+    expect(s.t.length).toBe(2);
   });
 
   it('prepends older history', () => {
@@ -117,6 +148,22 @@ describe('store', () => {
     expect(s.t.length).toBeLessThanOrEqual(MAX_POINTS);
     expect(s.t[0]).toBe(0);
     for (const c of s.cols.values()) expect(c.length).toBe(s.t.length);
+  });
+
+  it('thinning keeps every minimum and maximum', () => {
+    const s = new Store();
+    s.apply(hello);
+    const base = snaps.find((x) => x.devices[0]?.queued_s != null)!;
+    const total = 3 * MAX_POINTS;
+    for (let i = 0; i < total; i++) {
+      const d = { ...base.devices[0], queued_min_interval_s: i === 1001 ? 0.001 : 0.3 };
+      s.push({ ...base, seq: i + 1, t_s: i * 0.05, devices: [d, ...base.devices.slice(1)], tap: { ...base.tap, hold_us: i === 2002 ? 900 : 5 } });
+    }
+    expect(s.t.length).toBeLessThanOrEqual(MAX_POINTS);
+    const q = s.cols.get(col.dev(0, 'qmin'))!.filter((v): v is number => v !== null);
+    expect(Math.min(...q)).toBe(0.001);
+    expect(Math.max(...(s.cols.get(col.hold)! as number[]))).toBe(900);
+    for (let i = 1; i < s.t.length; i++) expect(s.t[i]).toBeGreaterThan(s.t[i - 1]);
   });
 
   it('dedupes events and keeps them in time order', () => {

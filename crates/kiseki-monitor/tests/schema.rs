@@ -147,8 +147,17 @@ fn fixture() -> serde_json::Value {
         source: "device 0".into(),
         message: "below the guarantee".into(),
     };
+    // The monitor's own record (kiseki-monitor, not the tap).
+    let monitor = kiseki_monitor::web::MonitorStatus {
+        mode: "live".into(),
+        status: "connected to /run/kiseki-telemetry.sock".into(),
+        ended: false,
+        session: 2,
+        dropped: 0,
+    };
     serde_json::json!({
         "format": FORMAT,
+        "monitor": serde_json::from_str::<serde_json::Value>(&monitor.to_line()).unwrap(),
         "hello": serde_json::to_value(Record::Hello(hello)).unwrap(),
         "snap": serde_json::to_value(Record::Snap(snap)).unwrap(),
         "event": serde_json::to_value(Record::Event(event)).unwrap(),

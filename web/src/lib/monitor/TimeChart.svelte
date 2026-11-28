@@ -14,6 +14,11 @@
     width?: number;
     /** Scale applied to the column before drawing (e.g. 1e3 for ms). */
     k?: number;
+    /** A soft fill under the line (single-quantity charts). */
+    fill?: boolean;
+    /** Left out of the legend (a reference line such as "least since start"
+     *  whose value an aside already shows). */
+    quiet?: boolean;
   }
   export interface Threshold {
     value: number;
@@ -25,10 +30,10 @@
 <script lang="ts">
   import uPlot from 'uplot';
   import 'uplot/dist/uPlot.min.css';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { cssVar, theme } from '../theme.svelte';
   import { decimate, lowerBound } from './decimate';
-  import { clock, dash as noValue } from './format';
+  import { clock, dash as noValue, fmtNum } from './format';
   import type { MonitorView } from './view.svelte';
 
   interface Props {
@@ -43,12 +48,66 @@
     yMax?: number;
     height?: number;
     label: string;
+    /** Thresholds always in view (false: the scale follows the data and an
+     *  off-scale threshold shows as an edge label). */
+    thresholdsInScale?: boolean;
+    /** Upper bound of the y scale (a spike above it is clipped at the
+     *  top: the interesting range stays readable). */
+    yCap?: number;
+    /** Shown over the plot when the window holds no value. */
+    empty?: string;
   }
-  let { view, series, thresholds = [], unit, digits = 0, yMin = 0, yMax, height = 150, label }: Props = $props();
+  let {
+    view,
+    series,
+    thresholds = [],
+    unit,
+    digits = 0,
+    yMin = 0,
+    yMax,
+    height = 150,
+    label,
+    thresholdsInScale = true,
+    yCap = Infinity,
+    empty = 'No data in this window',
+  }: Props = $props();
 
   let host: HTMLDivElement;
   let plot: uPlot | null = null;
   let width = 300;
+  /** Hovered data index (null: show the latest values). */
+  let hover = $state<number | null>(null);
+  let hoverT = $state<number | null>(null);
+  /** The chart a drag started on: only it turns the selection into a zoom
+   *  (the selection is synced to every chart). */
+  let dragging = false;
+  let hasData = true;
+
+  const fmtV = (v: number | null | undefined) => (v == null || !Number.isFinite(v) ? noValue : fmtNum(v, digits));
+
+  /** Legend values: hovered, or the newest non-null raw value. */
+  const legend = $derived.by(() => {
+    void view.tick;
+    const st = view.store;
+    const t1 = view.range[1];
+    return series.map((s, j) => {
+      let v: number | null = null;
+      if (hover != null && plot) {
+        const d = plot.data[j + 1] as (number | null)[] | undefined;
+        v = d?.[hover] ?? null;
+      } else {
+        const c = st.cols.get(s.id);
+        if (c) {
+          // Newest at or before the shown end (paused or zoomed: its end).
+          let i = Math.min(c.length, lowerBound(st.t, t1 + 1e-9)) - 1;
+          const stop = Math.max(0, i - 40);
+          while (i >= stop && c[i] == null) i--;
+          v = i >= stop && c[i] != null ? (c[i] as number) * (s.k ?? 1) : null;
+        }
+      }
+      return { s, v };
+    });
+  });
 
   const key = $derived(
     JSON.stringify([series.map((s) => [s.id, s.color, s.dash]), view.epoch, theme.version, height]),
@@ -59,7 +118,6 @@
     const axis = cssVar('--text-3');
     const grid = cssVar('--grid');
     const font = `11px ${cssVar('--font')}`;
-    const fmtV = (v: number | null) => (v == null ? noValue : `${v.toFixed(digits)} ${unit}`.trim());
     const opts: uPlot.Options = {
       width,
       height,
@@ -68,9 +126,13 @@
         x: { time: false },
         y: {
           range: (_u, lo, hi) => {
-            const tmax = Math.max(yMax ?? -Infinity, ...thresholds.map((t) => t.value * 1.15));
+            const tmax = Math.max(yMax ?? -Infinity, ...(thresholdsInScale ? thresholds.map((t) => t.value * 1.15) : []));
             let a = Math.min(lo ?? yMin, yMin);
             let b = Math.max(hi ?? 1, tmax, a + 1e-9);
+            // A flat series (all zero while idle) gets a unit span, not
+            // ticks of 1e-9 that all read "0".
+            if (b - a < 1e-6) b = a + 1;
+            b = Math.min(b, yCap);
             if (!Number.isFinite(a)) a = 0;
             if (!Number.isFinite(b)) b = 1;
             const pad = (b - a) * 0.06;
@@ -85,8 +147,8 @@
           stroke: s.color,
           width: s.width ?? 1.5,
           dash: s.dash,
+          fill: s.fill ? `color-mix(in srgb, ${s.color} 14%, transparent)` : undefined,
           points: { show: false },
-          value: (_u: uPlot, v: number | null) => fmtV(v),
         })),
       ],
       axes: [
@@ -113,13 +175,22 @@
         drag: { x: true, y: false, setScale: false },
         points: { size: 6 },
       },
-      legend: { live: true },
+      legend: { show: false },
       hooks: {
         draw: [drawOverlay],
+        setCursor: [
+          (u) => {
+            const i = u.cursor.idx;
+            hover = i ?? null;
+            hoverT = i == null ? null : (u.data[0][i] ?? null);
+          },
+        ],
         setSelect: [
           (u) => {
             const s = u.select;
-            if (s.width > 4) {
+            const mine = dragging;
+            dragging = false;
+            if (mine && s.width > 4) {
               const a = u.posToVal(s.left, 'x');
               const b = u.posToVal(s.left + s.width, 'x');
               void view.zoomTo(a, b);
@@ -130,6 +201,7 @@
       },
     };
     plot = new uPlot(opts, data(), host);
+    plot.over.addEventListener('mousedown', () => (dragging = true));
   }
 
   function trim(v: number): string {
@@ -172,7 +244,30 @@
     ctx.font = `${10 * dpr}px ${cssVar('--font')}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
+    if (!hasData) {
+      ctx.fillStyle = cssVar('--text-3');
+      ctx.font = `${12 * dpr}px ${cssVar('--font')}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(empty, left + w / 2, top + h / 2);
+      ctx.font = `${10 * dpr}px ${cssVar('--font')}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+    }
+    const ymax = u.scales.y.max ?? Infinity;
+    let edge = 0;
     for (const t of thresholds) {
+      if (t.value > ymax) {
+        // Off the scale: a label at the top edge instead of a line.
+        ctx.fillStyle = t.color;
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'top';
+        ctx.fillText(`${t.label} ↑`, left + w - 4 * dpr, top + 2 * dpr + edge);
+        edge += 12 * dpr;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        continue;
+      }
       const y = Math.round(u.valToPos(t.value, 'y', true)) + 0.5;
       ctx.strokeStyle = t.color;
       ctx.lineWidth = dpr;
@@ -196,6 +291,7 @@
     const cols = series.map((s) => st.cols.get(s.id) ?? []);
     const buckets = Math.max(50, Math.floor(width / 2));
     const out = decimate(st.t, cols, i0, i1, buckets);
+    hasData = out.slice(1).some((c) => (c as (number | null)[]).some((v) => v != null));
     series.forEach((s, j) => {
       const k = s.k;
       if (k && k !== 1) out[j + 1] = (out[j + 1] as (number | null)[]).map((v) => (v == null ? null : v * k));
@@ -210,12 +306,19 @@
       plot!.setData(data());
       plot!.setScale('x', { min: t0, max: t1 });
     });
+    // uPlot moves the cursor onto the new data itself and fires the
+    // setCursor hook (which sets the hovered index): nothing to do here.
   }
 
+  // Rebuilt only when the key changes: build and the first update read
+  // the range and the store, which must not become dependencies (that
+  // rebuilt every chart on every tick and lost the hover).
   $effect(() => {
     void key;
-    build();
-    update();
+    untrack(() => {
+      build();
+      update();
+    });
   });
 
   $effect(() => {
@@ -243,6 +346,17 @@
 <figure class="chart" aria-label={label}>
   <figcaption>{label}{unit ? ` (${unit})` : ''}</figcaption>
   <div bind:this={host} class="plot"></div>
+  <div class="legend" class:hovering={hover != null}>
+    <span class="lt num">{hover != null ? clock(hoverT) : 'now'}</span>
+    {#each legend as { s, v } (s.id)}
+      {#if !s.quiet}
+        <span class="li">
+          <i class="mk" class:dashed={!!s.dash} style:--c={s.color} aria-hidden="true"></i>{s.label}
+          <b class="num">{fmtV(v)}</b>{#if unit && v != null}<small>{unit}</small>{/if}
+        </span>
+      {/if}
+    {/each}
+  </div>
 </figure>
 
 <style>
@@ -263,29 +377,44 @@
     font-family: var(--font);
     width: 100% !important;
   }
-  .plot :global(.u-legend) {
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px var(--s3);
     font-size: var(--f-xs);
     color: var(--text-2);
-    text-align: left;
     margin-top: 2px;
-    font-variant-numeric: tabular-nums;
+    min-height: 1.4em;
   }
-  .plot :global(.u-legend .u-series) {
-    padding: 0 var(--s2) 0 0;
+  .lt {
+    color: var(--text-3);
+    min-width: 3.2em;
   }
-  .plot :global(.u-legend .u-series > *) {
-    padding: 1px 2px;
+  .hovering .lt {
+    color: var(--accent);
   }
-  .plot :global(.u-legend .u-marker) {
-    width: 10px;
-    height: 3px;
-    border-radius: 2px;
-    margin-right: 4px;
+  .li {
+    white-space: nowrap;
   }
-  .plot :global(.u-legend .u-value) {
+  .li b {
     color: var(--text);
-    min-width: 5.5em;
+    font-weight: 600;
+    margin-left: 4px;
+  }
+  .li small {
+    color: var(--text-3);
+    margin-left: 2px;
+  }
+  .mk {
     display: inline-block;
+    width: 12px;
+    height: 0;
+    border-top: 2px solid var(--c);
+    margin-right: 5px;
+    vertical-align: 3px;
+  }
+  .mk.dashed {
+    border-top-style: dashed;
   }
   .plot :global(.u-select) {
     background: color-mix(in srgb, var(--accent) 18%, transparent);

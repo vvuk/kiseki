@@ -5,7 +5,8 @@
 -->
 
 <script lang="ts">
-  // The recent toolhead path in XY, coloured by speed.
+  // The recent toolhead path in XY: printing moves coloured by speed,
+  // travel (no extrusion between two samples) thin and dashed.
   import { cssVar, theme } from '../theme.svelte';
   import { lowerBound } from './decimate';
   import { fmt } from './format';
@@ -19,7 +20,7 @@
 
   const pos = $derived.by(() => {
     void view.tick;
-    return view.store.last?.motion.toolhead_mm ?? [null, null, null];
+    return view.snap?.motion.toolhead_mm ?? [null, null, null];
   });
 
   function ramp(): string[] {
@@ -29,8 +30,9 @@
   function draw(): void {
     if (!canvas || !wrap) return;
     const dpr = devicePixelRatio || 1;
-    const w = Math.max(120, wrap.clientWidth);
-    const h = Math.min(w, 320);
+    // Square, as large as the card allows.
+    const w = Math.max(120, Math.min(wrap.clientWidth, 380));
+    const h = w;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
@@ -44,6 +46,7 @@
     const X = st.cols.get(col.x);
     const Y = st.cols.get(col.y);
     const V = st.cols.get(col.speed);
+    const E = st.cols.get(col.ext);
     if (!X || !Y || !V || !st.t.length) return;
     const t1 = view.range[1];
     const i1 = Math.min(st.t.length, lowerBound(st.t, t1) + 1);
@@ -68,7 +71,7 @@
     // Equal aspect, at least 20 mm across, padded.
     const span = Math.max(20, x1 - x0, y1 - y0) * 1.1;
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    const pad = 28;
+    const pad = 22;
     const s = Math.min(w - 2 * pad, h - 2 * pad) / span;
     const px = (x: number) => w / 2 + (x - cx) * s;
     const py = (y: number) => h / 2 - (y - cy) * s;
@@ -87,6 +90,7 @@
       ctx.fillText(String(g), 3, py(g) - 3);
     }
     const r = ramp();
+    const travelC = cssVar('--text-3');
     ctx.lineWidth = 1.6;
     ctx.lineCap = 'round';
     let px0: number | null = null, py0: number | null = null;
@@ -95,14 +99,27 @@
       if (x == null || y == null) { px0 = null; continue; }
       const a = px(x), b = py(y);
       if (px0 !== null && py0 !== null) {
-        const v = Math.max(0, Math.min(0.999, (V[i] ?? 0) / vm));
-        ctx.strokeStyle = r[Math.floor(v * r.length)];
-        ctx.globalAlpha = 0.35 + 0.65 * ((i - i0) / Math.max(1, i1 - i0));
+        const age = 0.35 + 0.65 * ((i - i0) / Math.max(1, i1 - i0));
+        const e1 = E?.[i], e0 = E?.[i - 1];
+        const travel = e1 != null && e0 != null && e1 - e0 <= 1e-6;
+        if (travel) {
+          ctx.strokeStyle = travelC;
+          ctx.globalAlpha = 0.5 * age;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 4]);
+        } else {
+          const v = Math.max(0, Math.min(0.999, (V[i] ?? 0) / vm));
+          ctx.strokeStyle = r[Math.floor(v * r.length)];
+          ctx.globalAlpha = age;
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([]);
+        }
         ctx.beginPath(); ctx.moveTo(px0, py0); ctx.lineTo(a, b); ctx.stroke();
       }
       px0 = a; py0 = b;
     }
     ctx.globalAlpha = 1;
+    ctx.setLineDash([]);
     if (px0 !== null && py0 !== null) {
       ctx.fillStyle = cssVar('--text');
       ctx.beginPath(); ctx.arc(px0, py0, 4, 0, Math.PI * 2); ctx.fill();
@@ -134,12 +151,14 @@
       <span class="num">{fmt(vmax, 0)} mm/s</span>
     </span>
   </div>
-  <p class="note">Last {seconds} s of the path; grid in mm. The stream carries no bed size yet, so the view fits the path.</p>
+  <p class="note">Last {seconds} s of the path, grid in mm; dashed: travel (no extrusion). The view fits the path (the stream has no bed size yet).</p>
 </div>
 
 <style>
   .canvas {
     width: 100%;
+    display: flex;
+    justify-content: center;
   }
   canvas {
     display: block;

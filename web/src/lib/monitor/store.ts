@@ -11,9 +11,10 @@ import { lowerBound } from './decimate';
 
 export type Num = number | null;
 
-/** Samples kept; above it the oldest half is thinned to every other one,
- *  so "all" keeps reaching back while memory stays bounded. 36000 is
- *  30 minutes at 20 Hz. */
+/** Samples kept; above it the oldest half is thinned: every four samples
+ *  become two (the first time with each series' minimum, the last time
+ *  with each maximum), so "all" keeps reaching back while memory stays
+ *  bounded and no dip or spike is lost. 36000 is 30 minutes at 20 Hz. */
 export const MAX_POINTS = 36000;
 /** Events kept. */
 export const MAX_EVENTS = 1000;
@@ -34,6 +35,7 @@ export const col = {
   hold: 'hold',
   holdMax: 'hold_max',
   segs: 'segs',
+  ext: 'ext',
   dev: (d: number, k: string) => `d${d}.${k}`,
   motor: (d: number, m: number, k: string) => `d${d}.m${m}.${k}`,
   heater: (h: number, k: string) => `h${h}.${k}`,
@@ -41,6 +43,10 @@ export const col = {
 };
 
 export type Phase = 'waiting' | 'backlog' | 'live';
+
+/** Columns thinned by picking real samples, never min/max (positions: a
+ *  minimum X with a minimum Y is a point the toolhead never visited). */
+const PICKED = new Set<string>([col.x, col.y, col.z, col.ext]);
 
 export class Store {
   hello: Hello | null = null;
@@ -54,8 +60,12 @@ export class Store {
   cols = new Map<string, Num[]>();
   events: Event[] = [];
   last: Snapshot | null = null;
-  /** Snapshots missing from the sequence (dropped by tap or monitor). */
+  /** Live snapshots missing from the sequence (the backlog and
+   *  `/history` are thinned on purpose and not counted): lost between the
+   *  monitor and this page. The tap's own losses are `monitor.dropped`. */
   dropped = 0;
+  /** The monitor's stream session this page holds. */
+  session: number | null = null;
   /** Bumped on every change; views redraw when it moves. */
   version = 0;
   /** Bumped when the stream is cleared (a new hello). */
@@ -77,10 +87,19 @@ export class Store {
         this.phase = 'live';
         this.version++;
         return false;
-      case 'monitor':
+      case 'monitor': {
+        // A new session (a second print, a restarted host): drop everything;
+        // the new stream's hello follows.
+        const reset = this.session !== null && r.session !== this.session;
+        this.session = r.session;
         this.monitor = r;
+        if (reset) {
+          this.clear();
+          this.epoch++;
+        }
         this.version++;
-        return false;
+        return reset;
+      }
     }
   }
 
@@ -141,12 +160,28 @@ export class Store {
     this.version++;
   }
 
-  /** Append one snapshot (ignored when its `seq` is not newer). */
+  /** Append one snapshot. A repeat (`seq` already held, as a reconnect's
+   *  backlog may send) is ignored; `seq` or time going backwards by more
+   *  than a backlog overlap means a new stream the monitor did not flag
+   *  (an older monitor): the page resets, keeping the hello. */
   push(s: Snapshot): void {
-    const n = this.t.length;
+    let n = this.t.length;
     const lastSeq = n ? this.seq[n - 1] : 0;
-    if (n && (s.seq <= lastSeq || s.t_s < this.t[n - 1])) return;
-    if (n && s.seq > lastSeq + 1) this.dropped += s.seq - lastSeq - 1;
+    if (n && (s.seq <= lastSeq || s.t_s < this.t[n - 1])) {
+      // A repeat: a held seq at its held time, or a seq inside the held
+      // span that thinning removed.
+      const i = lowerBound(this.seq, s.seq);
+      const held = i < n && this.seq[i] === s.seq;
+      if (held ? Math.abs(this.t[i] - s.t_s) < 1e-6 : s.seq > this.seq[0] && s.t_s >= this.t[0]) return;
+      const h = this.hello;
+      const key = this.helloKey;
+      this.clear();
+      this.hello = h;
+      this.helloKey = key;
+      this.epoch++;
+      n = 0;
+    }
+    if (n && this.phase === 'live' && s.seq > lastSeq + 1) this.dropped += s.seq - lastSeq - 1;
     this.t.push(s.t_s);
     this.seq.push(s.seq);
     const set = (id: string, v: Num) => this.column(id, this.t.length - 1).push(v);
@@ -158,6 +193,7 @@ export class Store {
     set(col.x, num(th[0]));
     set(col.y, num(th[1]));
     set(col.z, num(th[2]));
+    set(col.ext, num(m.extruder_mm));
     set(col.segs, num(m.segments));
     set(col.segps, this.rate(col.segs));
     set(col.hold, num(s.tap?.hold_us));
@@ -184,6 +220,9 @@ export class Store {
       set(id('ppm'), num(c.ppm));
       set(id('unc'), num(c.uncertainty_us));
       set(id('rtt'), num(c.rtt_us));
+      // 1 s means: a single exchange is noisy.
+      set(id('rttm'), this.mean(id('rtt.raw'), num(c.rtt_us)));
+      set(id('uncm'), this.mean(id('unc.raw'), num(c.uncertainty_us)));
       const depth = devs[i]?.queue_depth || 0;
       (d.motors ?? []).forEach((mo, j) => {
         const o = num(mo.outstanding);
@@ -243,14 +282,33 @@ export class Store {
   }
 
   private thin(): void {
-    const half = Math.floor(this.t.length / 2);
-    const keep = (a: unknown[]) => {
-      const old = a.slice(0, half).filter((_, i) => i % 2 === 0);
-      a.splice(0, half, ...old);
+    const half = Math.floor(this.t.length / 8) * 4;
+    const pairs = (a: number[]) => {
+      const out: number[] = [];
+      for (let i = 0; i < half; i += 4) out.push(a[i], a[i + 3]);
+      a.splice(0, half, ...out);
     };
-    keep(this.t);
-    keep(this.seq);
-    for (const c of this.cols.values()) keep(c);
+    pairs(this.t);
+    pairs(this.seq);
+    for (const [id, c] of this.cols) {
+      const out: Num[] = [];
+      for (let i = 0; i < half; i += 4) {
+        if (PICKED.has(id)) {
+          out.push(c[i], c[i + 3]);
+          continue;
+        }
+        let lo: Num = null;
+        let hi: Num = null;
+        for (let j = i; j < i + 4; j++) {
+          const v = c[j];
+          if (v == null) continue;
+          if (lo === null || v < lo) lo = v;
+          if (hi === null || v > hi) hi = v;
+        }
+        out.push(lo, hi);
+      }
+      c.splice(0, half, ...out);
+    }
   }
 
   /** Prepend snapshots older than the oldest held (a zoom into the past,
@@ -262,6 +320,7 @@ export class Store {
     if (!older.length) return 0;
     const tmp = new Store();
     tmp.hello = this.hello;
+    tmp.phase = 'backlog';
     for (const s of older) tmp.push(s);
     const n = tmp.t.length;
     this.t = tmp.t.concat(this.t);

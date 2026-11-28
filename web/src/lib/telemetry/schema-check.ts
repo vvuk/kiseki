@@ -6,8 +6,10 @@
 // fixture.json, which `cargo test -p kiseki-monitor --test schema` writes
 // from the Rust types, must equal the shape of the TypeScript types.
 // A field added, removed or retyped on either side fails the type check.
+// Nullability is not compared (`NonNullable`): a Rust `Option` declared
+// non-null here would pass, so keep `| null` on every `Option` field by hand.
 import type fixture from './fixture.json';
-import type { BacklogEnd, Event, Hello, Snapshot } from './types';
+import type { BacklogEnd, Event, Hello, MonitorStatus, Snapshot } from './types';
 
 type Leaf<T> = T extends string ? 'string' : T extends number ? 'number' : T extends boolean ? 'boolean' : never;
 type Shape<T> = T extends readonly (infer U)[]
@@ -25,4 +27,5 @@ export type Checks = [
   Assert<Equal<Shape<F['snap']>, Shape<Snapshot>>>,
   Assert<Equal<Shape<F['event']>, Shape<Event>>>,
   Assert<Equal<Shape<F['backlog_end']>, Shape<BacklogEnd>>>,
+  Assert<Equal<Shape<F['monitor']>, Shape<MonitorStatus>>>,
 ];

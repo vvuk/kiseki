@@ -168,18 +168,26 @@ fn apply(
             // The shared history is for the web clients, the app's for the
             // UI: both hold pointers to the same parsed snapshots.
             let is_snap = matches!(r, kiseki_telemetry::Record::Snap(_));
+            let mut stream = None;
             let pushed = if let kiseki_telemetry::Record::Snap(s) = r {
                 let s = Arc::new(s);
                 if let Ok(mut h) = shared.lock() {
                     h.push_snap(s.clone(), line.clone());
+                    stream = Some((h.session, h.dropped));
                 }
                 app.hist.push_snap(s, line.clone())
             } else {
                 if let Ok(mut h) = shared.lock() {
                     h.push(r.clone(), line.clone());
+                    stream = Some((h.session, h.dropped));
                 }
                 app.hist.push(r, line.clone())
             };
+            // Before the record: a new session reaches the pages ahead of
+            // the new stream's hello (no-op when unchanged).
+            if let Some((session, dropped)) = stream {
+                hub.set_stream(session, dropped);
+            }
             let hello = app.hist.hello_line().cloned();
             match pushed {
                 Pushed::Repeat => {}

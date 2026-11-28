@@ -78,7 +78,7 @@ fn backlog_marker_then_live_and_history_range() {
     assert_eq!(*kinds.last().unwrap(), "end");
     assert_eq!(kinds.iter().filter(|k| **k == "end").count(), 1);
     let snaps = seqs.len();
-    // Last 10 s at full rate (200) plus about 190 at 1 Hz, under the cap.
+    // Last 10 s at full rate (200) plus two per second before, under the cap.
     assert!((200..=500).contains(&snaps), "{snaps}");
     assert!(seqs.windows(2).all(|w| w[1] > w[0]), "oldest first");
     assert_eq!(*seqs.last().unwrap(), 4000);
@@ -102,13 +102,13 @@ fn backlog_marker_then_live_and_history_range() {
     }
     let _ = ws.close(None);
 
-    // Range request: NDJSON, one snapshot per second.
+    // Range request: NDJSON, two snapshots (minima, maxima) per second.
     let r = get(addr, "/history?from=10&to=20&step=1");
     let (head, body) = r.split_once("\r\n\r\n").unwrap();
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(head.contains("application/x-ndjson"));
     let n = body.lines().count();
-    assert!((10..=12).contains(&n), "{n}");
+    assert!((20..=24).contains(&n), "{n}");
     assert!(body.lines().all(|l| Record::from_line(l).is_ok()));
     // Without a step the answer is bounded.
     let r = get(addr, "/history?from=0&to=1000");
@@ -156,4 +156,90 @@ fn without_a_build_the_page_says_how_to_build() {
     let addr = web::serve("127.0.0.1:0", None, filled(), Hub::default()).unwrap();
     let body = get(addr, "/");
     assert!(body.contains("npm run build"), "{body}");
+}
+
+#[test]
+fn hashed_assets_are_cacheable_and_the_page_is_not() {
+    let dir = std::env::temp_dir().join(format!("kiseki-web-cache-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(dir.join("index.html"), "<p>x</p>").unwrap();
+    std::fs::write(dir.join("assets/app-abc123.js"), "1").unwrap();
+    let addr = web::serve("127.0.0.1:0", Some(dir.clone()), filled(), Hub::default()).unwrap();
+    let page = get(addr, "/");
+    let asset = get(addr, "/assets/app-abc123.js");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(page.contains("Cache-Control: no-cache\r\n"), "{page}");
+    assert!(
+        asset.contains("Cache-Control: public, max-age=31536000, immutable"),
+        "{asset}"
+    );
+}
+
+/// The blocker of the first review: a second print with an identical
+/// hello. The monitor's `monitor` record carries a new session before the
+/// new stream reaches a page, and a client connecting afterwards gets only
+/// the new session's data.
+#[test]
+fn a_new_stream_is_a_new_session_before_its_data() {
+    let mut h = History::default();
+    let hub = Hub::default();
+    let hello = Hello {
+        printer: "t".into(),
+        interval_s: 0.05,
+        ..Hello::default()
+    };
+    let push = |h: &mut History, r: Record| {
+        let line: Arc<str> = r.to_line().into();
+        h.push(r, line);
+        hub.set_stream(h.session, h.dropped);
+    };
+    push(&mut h, Record::Hello(hello.clone()));
+    for i in 0..100u64 {
+        push(
+            &mut h,
+            Record::Snap(Snapshot {
+                seq: i + 1,
+                t_s: i as f64 * 0.05,
+                ..Snapshot::default()
+            }),
+        );
+    }
+    let first = hub.status().session;
+    // The second print: the same hello again, then seq restarts at 1.
+    push(&mut h, Record::Hello(hello));
+    assert_eq!(
+        hub.status().session,
+        first,
+        "a reconnect is the same session"
+    );
+    push(
+        &mut h,
+        Record::Snap(Snapshot {
+            seq: 1,
+            t_s: 0.0,
+            ..Snapshot::default()
+        }),
+    );
+    assert_eq!(hub.status().session, first + 1);
+    assert_eq!(hub.status().dropped, 0);
+    let hist = Arc::new(Mutex::new(h));
+    let addr = web::serve("127.0.0.1:0", None, hist, hub.clone()).unwrap();
+    let s = std::net::TcpStream::connect(addr).unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://{addr}/ws"), s).unwrap();
+    let mut texts = Vec::new();
+    loop {
+        let Message::Text(t) = ws.read().unwrap() else {
+            continue;
+        };
+        let end = t.contains("\"backlog_end\"");
+        texts.push(t.to_string());
+        if end {
+            break;
+        }
+    }
+    let m: web::MonitorStatus = serde_json::from_str(&texts[0]).unwrap();
+    assert_eq!(m.session, first + 1);
+    assert!(texts[0].contains("\"type\":\"monitor\""));
+    let snaps = texts.iter().filter(|t| t.contains("\"snap\"")).count();
+    assert_eq!(snaps, 1, "only the new session's data");
 }

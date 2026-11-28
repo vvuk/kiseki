@@ -16,7 +16,9 @@ export function backoff(attempt: number): number {
 }
 
 export function wsUrl(loc: Location = location): string {
-  return (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host + '/ws';
+  // The 10-minute window at full rate as far as the monitor holds it; the
+  // monitor thins anything older to per-second minima and maxima.
+  return (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host + '/ws?full_s=600&cap=20000';
 }
 
 export class Feed {
@@ -90,7 +92,8 @@ export async function fetchHistory(
   to: number,
   points = 2000,
 ): Promise<{ snaps: Snapshot[]; events: Event[] }> {
-  const step = Math.max(0, (to - from) / points);
+  // Two snapshots (minima, maxima) come back per step.
+  const step = Math.max(0, (to - from) / Math.max(1, points / 2));
   const q = `/history?from=${from.toFixed(3)}&to=${to.toFixed(3)}&step=${step.toFixed(4)}`;
   const r = await fetch(q);
   if (!r.ok) throw new Error(`${q}: ${r.status}`);

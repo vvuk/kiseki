@@ -27,6 +27,8 @@ export function clock(s: number | null | undefined): string {
 export function ms(s: number | null | undefined): string {
   if (s == null || !Number.isFinite(s)) return dash;
   const v = s * 1e3;
+  if (v >= 10000) return `${s.toFixed(1)} s`;
+  if (v >= 1000) return `${s.toFixed(2)} s`;
   return v >= 100 ? `${v.toFixed(0)} ms` : `${v.toFixed(1)} ms`;
 }
 
@@ -43,4 +45,14 @@ export function si(v: number | null | undefined, unit = ''): string {
 export function pct(v: number | null | undefined, digits = 0): string {
   if (v == null || !Number.isFinite(v)) return dash;
   return `${(v * 100).toFixed(digits)} %`;
+}
+
+/** A plain number with fixed digits, thousands as `k` above 10 000
+ *  (chart legends, where the unit is shown separately). */
+export function fmtNum(v: number | null | undefined, digits = 0): string {
+  if (v == null || !Number.isFinite(v)) return dash;
+  const a = Math.abs(v);
+  if (a >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+  if (a >= 1e4) return `${(v / 1e3).toFixed(1)}k`;
+  return v.toFixed(digits);
 }

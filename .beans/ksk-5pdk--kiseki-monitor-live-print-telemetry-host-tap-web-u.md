@@ -38,4 +38,6 @@ User request 2026-11-28. Separate tool, not in the host process.
 - [x] Typed stream model checked against the Rust types (fixture test `kiseki-monitor --test schema` + type-level check).
 - [x] `kiseki-monitor --web` finds `web/dist`; build-instructions page without it; `monitor` status record; replay keeps serving after its end.
 - [x] Data-layer tests (vitest) against the sample stream; screenshots at three sizes in both themes.
-- [ ] Review of part 2; host-side wishes in ksk-tcro.
+- [x] Review of part 2 (1 blocker, 5 major, 9 minor, 7 polish); host-side wishes in ksk-tcro.
+- [x] Fix round: monitor sessions (a second print resets the page), min/max-preserving thinning everywhere (monitor history, backlog, /history, page), real drops only, one /history request per zoom, legends with latest values, status strip with sparklines, 12-column layout, readable segments/s with link-use gauges, travel dashed, phone table, cache headers, licence names.
+- [ ] Delta review of the fix round, then land.
