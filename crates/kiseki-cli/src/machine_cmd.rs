@@ -490,6 +490,11 @@ pub fn main(args: &[String]) -> Res {
         }
         _ => run_commands(&m, &o.rest[1..], sim.as_ref()),
     };
+    // The tap's last snapshot shows the end state of the job (before the
+    // shutdown below).
+    if let Some(t) = tap {
+        t.stop();
+    }
     // A print on real devices keeps the motors enabled (heaters are off).
     let keep = o.rest[0] == "print" && sim.is_none();
     if !keep
@@ -504,9 +509,6 @@ pub fn main(args: &[String]) -> Res {
     }
     if let Ok(mut g) = slot.lock() {
         *g = None;
-    }
-    if let Some(t) = tap {
-        t.stop();
     }
     pace_stop.store(true, std::sync::atomic::Ordering::SeqCst);
     if let Some(p) = pacer {

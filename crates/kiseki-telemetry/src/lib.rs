@@ -125,7 +125,8 @@ pub struct Snapshot {
     pub t_s: f64,
     /// Print time of the run streaming now, s (`null`: no run).
     pub print_time_s: Option<f64>,
-    /// Machine state (`Ready`, `Faulted: reason`, ...).
+    /// Machine state as the host prints it (`ready (motors enabled)`,
+    /// `faulted (reason)`, `shut down`, ...).
     pub state: String,
     /// The print job, if one runs.
     pub job: Option<JobSnap>,
@@ -340,6 +341,15 @@ pub struct Event {
     pub source: String,
     /// Text.
     pub message: String,
+}
+
+/// The tap's default Unix socket: `$XDG_RUNTIME_DIR/kiseki-telemetry.sock`,
+/// else in the temporary directory.
+pub fn default_socket() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("kiseki-telemetry.sock")
 }
 
 /// `Some(x)` when finite (JSON has no infinities).

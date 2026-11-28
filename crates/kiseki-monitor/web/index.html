@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiseki monitor</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }
+  code { font-size: 0.95em; }
+  #n { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<h1>Kiseki monitor</h1>
+<p>The web UI is not built yet. This page only shows that the feed works.</p>
+<p>WebSocket <code>/ws</code>: <span id="s">connecting</span>; records received: <span id="n">0</span>.</p>
+<p>For now use the terminal UI: <code>kiseki-monitor</code>.</p>
+<script>
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  let n = 0;
+  ws.onopen = () => { document.getElementById("s").textContent = "connected"; };
+  ws.onclose = () => { document.getElementById("s").textContent = "closed"; };
+  ws.onmessage = () => { n += 1; document.getElementById("n").textContent = n; };
+</script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+[package]
+name = "kiseki-monitor"
+description = "Live telemetry monitor for the Kiseki host: terminal UI, record/replay, WebSocket feed for a web UI. Talks to the host's telemetry tap."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+kiseki-telemetry.workspace = true
+serde_json.workspace = true
+# MIT. Terminal UI (crossterm backend, re-exported as ratatui::crossterm).
+ratatui = "0.29.0"
+# MIT OR Apache-2.0. Synchronous WebSocket server side (no async runtime).
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# MIT OR Apache-2.0. Gzip for recordings (pure Rust backend).
+flate2 = { version = "1.0.30", default-features = false, features = ["rust_backend"] }
+
+# MIT OR Apache-2.0. SIGINT/SIGTERM end the monitor cleanly (a recording
+# gets its gzip trailer).
+ctrlc = { version = "3.4", features = ["termination"] }
+
+[[bin]]
+name = "kiseki-monitor"
+path = "src/main.rs"
+
+[lints]
+workspace = true

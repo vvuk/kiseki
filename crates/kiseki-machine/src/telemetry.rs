@@ -64,10 +64,7 @@ impl Listen {
     /// The default: `$XDG_RUNTIME_DIR/kiseki-telemetry.sock`, else the
     /// temporary directory.
     pub fn default_unix() -> Self {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        Self::Unix(dir.join("kiseki-telemetry.sock"))
+        Self::Unix(kiseki_telemetry::default_socket())
     }
 }
 
@@ -274,7 +271,7 @@ impl Sampler {
             self.accept();
             if !self.clients.is_empty() {
                 let Some(m) = self.m.upgrade() else { break };
-                self.sample(&m);
+                self.sample(&m, false);
             } else {
                 // Rates and events restart with the next client.
                 self.prev = None;
@@ -289,6 +286,15 @@ impl Sampler {
                 next = now;
             }
             self.clock.sleep_until(next);
+        }
+        // A last snapshot (the final job state) for the clients still here.
+        if !self.clients.is_empty()
+            && let Some(m) = self.m.upgrade()
+        {
+            self.sample(&m, true);
+            for c in &mut self.clients {
+                c.flush();
+            }
         }
     }
 
@@ -338,7 +344,8 @@ impl Sampler {
         }
     }
 
-    fn sample(&mut self, m: &Machine) {
+    /// `last`: the final snapshot, queued even behind a backlog.
+    fn sample(&mut self, m: &Machine, last: bool) {
         let now = self.clock.now();
         let (mut s, toolhead) = m.telemetry_snapshot();
         let job = self
@@ -359,11 +366,14 @@ impl Sampler {
             self.diff_events(&p.snap, &s, t_s);
         } else {
             self.event(t_s, "info", "machine", format!("state {}", s.state));
+            if let Some(j) = &s.job {
+                self.event(t_s, "info", "job", format!("{}: {}", j.name, j.state));
+            }
         }
         let line = Record::Snap(s.clone()).to_line();
         for c in &mut self.clients {
             // A client still behind gets this snapshot dropped.
-            if c.out.is_empty() {
+            if c.out.is_empty() || last {
                 c.push(&line);
             }
         }
@@ -376,7 +386,7 @@ impl Sampler {
 
     fn diff_events(&mut self, a: &Snapshot, b: &Snapshot, t: f64) {
         if a.state != b.state {
-            let lvl = if b.state.starts_with("Faulted") {
+            let lvl = if b.state.starts_with("faulted") {
                 "fault"
             } else {
                 "info"
@@ -400,7 +410,12 @@ impl Sampler {
         if a.motion.last_fault != b.motion.last_fault
             && let Some(f) = &b.motion.last_fault
         {
-            self.event(t, "fault", "queue", f.clone());
+            let lvl = if b.state.starts_with("faulted") {
+                "fault"
+            } else {
+                "warn"
+            };
+            self.event(t, lvl, "queue", f.clone());
         }
         for (i, (da, db)) in a.devices.iter().zip(&b.devices).enumerate() {
             if db.below_guarantee_s > da.below_guarantee_s && da.below_guarantee_s == 0.0 {
