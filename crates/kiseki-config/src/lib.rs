@@ -1981,22 +1981,29 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         );
                     }
                 }
-                // The coil must be over the bed at both positions; the axis
-                // limits are the only bed geometry known here.
+                // Probe homing and calibration place the COIL over the
+                // given point (the nozzle goes to point - offset): both the
+                // coil point and the nozzle point must lie inside the X/Y
+                // limits (the only bed geometry known here). A point that
+                // is inside the limits but off the bed still homes into
+                // the bed: docs/eddy-probe.md, "No metal under the coil".
                 if let (Some(x), Some(y)) = (&axes[0], &axes[1]) {
-                    for (what, (px, py)) in [
+                    for (what, (cx, cy)) in [
                         ("xy-position", xy),
                         ("calibration-xy", Some(p.calibration_xy)),
                     ]
                     .into_iter()
                     .filter_map(|(w, v)| v.map(|v| (w, v)))
                     {
-                        let (cx, cy) = (px + p.offset.0, py + p.offset.1);
-                        if !(x.min..=x.max).contains(&cx) || !(y.min..=y.max).contains(&cy) {
-                            warnings.push(p.origin.diag(
-                                format!("probe `{}`: at {what} X{px} Y{py} the coil (offset {:?}) is at X{cx} Y{cy}, outside the X/Y limits: it may not be over the bed", p.name, p.offset),
-                                None,
-                            ));
+                        let (nx, ny) = (cx - p.offset.0, cy - p.offset.1);
+                        for (who, (px, py)) in [("coil", (cx, cy)), ("nozzle", (nx, ny))] {
+                            if !(x.min..=x.max).contains(&px) || !(y.min..=y.max).contains(&py) {
+                                e.at(
+                                    &p.origin,
+                                    format!("probe `{}`: for {what} X{cx} Y{cy} (the coil's position) the {who} is at X{px} Y{py}, outside the X/Y limits X{}..{} Y{}..{} (coil offset X{} Y{})", p.name, x.min, x.max, y.min, y.max, p.offset.0, p.offset.1),
+                                    Some("for probe homing `xy-position` and `calibration-xy` are where the coil goes; the nozzle goes there minus `offset`".into()),
+                                );
+                            }
                         }
                     }
                 }

@@ -1689,6 +1689,15 @@ impl Machine {
         g.probe_cal_accept()
     }
 
+    /// Reset the manual jog budget (`probe-calibrate reset-jog`): only
+    /// when the nozzle is known to be clear of the bed and of the top of
+    /// the axis; the bound exists because zjog moves blind. Returns the
+    /// budget it had used (down, up mm).
+    pub fn probe_jog_reset(&self) -> Result<(f64, f64), MachineError> {
+        let b = lock(&self.inner).probe_jog_reset()?;
+        Ok((b.down, b.up))
+    }
+
     /// Close a calibration session without a result (Z stays unhomed).
     pub fn probe_calibrate_abort(&self) {
         lock(&self.inner).probe_cal_abort();

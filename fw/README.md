@@ -312,7 +312,7 @@ in flash size, so either build runs on either chip as long as the image fits.
 ## Eddy probe (LDC1612 coil board)
 
 Design and register facts: `docs/eddy-probe.md`. **Not run on hardware**
-(hardware tests 90 and 90a to 90f).
+(hardware tests 90 to 105).
 
 The probe bus is chosen at build time with `KISEKI_PROBE`:
 
@@ -358,7 +358,7 @@ on PB8/PB9 (EXP1 is the encoder header; any pull-ups there are on the
 display side). **VERIFY** on the SKR schematic and on the coil board:
 if neither has them, fit 2.2 to 4.7 kOhm from SCL and SDA to 3.3 V (to
 3.3 V, never 5 V). The firmware does not enable the MCU's ~40 kOhm
-internal pull-ups for I2C (too weak for 400 kHz); hardware test 90b
+internal pull-ups for I2C (too weak for 400 kHz); hardware test 92
 checks the rise time. Keep the cable short (a few tens of cm); the
 coil board's ADDR pin picks 0x2A (low) or 0x2B (high).
 

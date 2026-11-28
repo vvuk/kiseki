@@ -129,6 +129,7 @@ pub(crate) fn check(c: &ProbeConfig, min_stale: u32) -> Result<(), ProbeError> {
         && c.clock_dividers & 0x0C00 == 0
         && c.idrive <= 31
         && matches!(c.deglitch, 1 | 4 | 5 | 7)
+        && c.far_status & !kiseki_proto::PROBE_FAR_ALLOWED == 0
         && c.stale_ticks >= min_stale
         && c.stale_ticks <= i32::MAX as u32
         && c.sample_offset_ticks <= i32::MAX as u32;

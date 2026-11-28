@@ -1727,19 +1727,11 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
   stays in Katapult (no valid application) and the flash can be repeated
   over CAN.
 
-## 90. LDC1612 chip detect over I2C (SKR Mini E3 V3.0)
+## Eddy-current Z probe: LDC1612 (90-105)
 
-- [ ] **Closes:** the probe bus wiring and the LDC1612 configuration job
-  (`docs/eddy-probe.md`; STM32 driver still to be built, ksk-g84e).
-- **Do:** note where the coil board's SCL/SDA are wired (firmware side:
-  see 90a, EXP1.4/EXP1.5 recommended; PB6/PB7 are not on a header) and
-  whether the coil board has a CLKIN oscillator (VERIFY `reference-clock`).
-  Bring up the machine; read the probe (`machine "probe"`).
-- **Expected:** configuration answers ids 0x5449 / 0x3055; with SDA or the
-  coil board unplugged it fails `NoChip` and Z homing refuses with that
-  message; X/Y still work.
+In bring-up order (fix round renumbering; formerly 90-99 and 90a-90f).
 
-## 90a. (fw probe) Probe image, chip detect and ids
+## 90. Probe image, chip detect and ids (SKR Mini E3 V3.0)
 
 - [ ] **Closes:** the STM32 LDC1612 driver's init (`fw/kiseki-fw-stm32/src/probe.rs`, ksk-g84e).
 - **Do:** wire the coil board to EXP1.4 (PB8, SCL), EXP1.5 (PB9, SDA),
@@ -1751,126 +1743,12 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
   `probe: LDC1612 at 0x2a`; address 0x2B (ADDR low) gives `NoChip`; with
   the coil board unpowered `NoChip` or `Bus` within a few ms, USB and the
   status LED unaffected.
+- **Also (merged former 90):** note whether the coil board has a CLKIN
+  oscillator (the config's `reference-clock` is required; VERIFY its
+  `hz=`); with SDA or the coil board unplugged configuration fails
+  `NoChip`, Z homing refuses with that message, X/Y still work.
 
-## 90b. (fw probe) I2C waveform on the analyser
-
-- [ ] **Closes:** 400 kHz timing and the pull-ups (`fw/README.md` wiring).
-- **Do:** logic analyser (and a scope for edges) on SCL/SDA during
-  configuration and sampling.
-- **Expected:** SCL 400 kHz or a little below; rise time (30 to 70 %) at
-  most 300 ns (fast mode); if slower, add 2.2 kOhm pull-ups to 3.3 V
-  (VERIFY which pull-ups the SKR's PB8/PB9 and the coil board have);
-  register reads as START, 0x54, reg, Sr, 0x55, 2 bytes, STOP; no early
-  STOP; reset write 0x1C 0x80 0x00 after the two id reads.
-
-## 90c. (fw probe) Sample rate and jitter
-
-- [ ] **Closes:** the poll loop (1 ms) and the sample ticks.
-- **Do:** stream with decimate 1 for 10 s at 250 samples/s (RCOUNT 2999,
-  12 MHz) with the machine idle, then while USB is busy (status polls,
-  a moving axis).
-- **Expected:** 250 ± 1 samples/s, none dropped, no error readings;
-  intervals between sample ticks 4.0 ms ± 1 ms (poll quantisation), never
-  above 6 ms; STATUS polls 1 ms apart on the analyser.
-
-## 90d. (fw probe) Latency from conversion end to the stop
-
-- [ ] **Closes:** the firmware share of the latency budget (about 1.95 ms,
-  `docs/eddy-probe.md`), the 0.5 ms task-latency estimate.
-- **Do:** spare pin toggled in a debug build when `probe_sample` pushes, and
-  analyser on SDA (end of the LSB byte) and on the Z STEP pin during an
-  armed approach.
-- **Expected:** last STEP pulse at most 2 ms after the LSB read of the
-  first sample past the threshold, and that read at most 1.5 ms after
-  UNREADCONV was set (STATUS poll times).
-
-## 90e. (fw probe) Bus faults mid-approach
-
-- [ ] **Closes:** timeouts, bus recovery and the stop on faults.
-- **Do:** during a Z approach from 30 mm at 5 mm/s (hand on the power
-  switch) pull in turn SDA, SCL, the coil board's power, and short SDA to
-  GND; then restore it.
-- **Expected:** each time Z stops within 15 ms (`ProbeError` on `Bus`,
-  or `ProbeStale` within `stale_ticks`); USB stays up, the IWDG does not
-  reset, the log shows `SdaStuck`/`SclStuck` at most every 100 failures;
-  after restoring the line the next `kiseki/probe/cfg` (or the
-  automatic restore) works without a reboot.
-
-## 90f. (fw probe) CPU cost at the step-rate limit
-
-- [ ] **Closes:** the sampling task's cost.
-- **Do:** run a Z move near the step-rate limit with the probe sampling
-  at 250 samples/s and streaming; read the longest motion tick (logged
-  every 10 s) and compare with the same move with the probe off
-  (`KISEKI_PROBE=off`).
-- **Expected:** no `Late` or tick-overrun fault; longest tick grows by at
-  most a few µs (I2C and DMA interrupts only).
-
-## 91. Raw frequency sanity vs distance
-
-- [ ] **Closes:** register defaults (dividers, IDRIVE, deglitch).
-- **Do:** with X/Y homed and the coil over the bed, read the probe at the
-  top of Z and at a few hand-jogged heights down to paper contact.
-- **Expected:** no error flags (UR/OR/WD/AE, STATUS); frequency rises
-  monotonically towards the bed, a spread of at least 0.3 % over 0 to
-  5 mm; f_IN below f_REF / 4 (otherwise raise `fin-divider`). Amplitude
-  errors: adjust `drive-current` (IDRIVE) or the coil height.
-
-## 92. Calibration run
-
-- [ ] **Closes:** the calibration procedure and fit (`probe-calibrate`).
-- **Do:** home X Y, `probe-calibrate start`, paper test with the guarded
-  manual Z jog, `probe-calibrate accept`.
-- **Expected:** fit RMS <= 0.05 mm (eddy-ng typically reports a few µm),
-  monotonic, the generated `<printer>.probe.kdl` written next to the
-  config; a reading after moving to Z 2 agrees with 2.0 within ±0.025 mm.
-
-## 93. Repeatability of Z homing
-
-- [ ] **Closes:** probe Z homing accuracy.
-- **Do:** home Z 10 times from different starting heights (5 to 50 mm);
-  after each, record Z and a dial indicator / feeler reading at the same
-  XY.
-- **Expected:** spread of the homed Z (or of the indicator) within about
-  ±0.01 mm; report the numbers.
-
-## 94. Trigger overshoot at speed
-
-- [ ] **Closes:** the latency budget (about 8 ms from crossing to stop at
-  250 samples/s, `docs/eddy-probe.md`).
-- **Do:** home Z at 2, 5 and 10 mm/s; record the reported overshoot and
-  stop latency.
-- **Expected:** overshoot at most about speed x 8 ms (80 µm at 10 mm/s);
-  the nozzle never touches the bed during the approach.
-
-## 95. Coil unplugged mid-approach
-
-- [ ] **Closes:** the armed-probe error path (`ProbeError` / `ProbeStale`).
-- **Do:** start a Z homing from 30 mm and pull the coil board's I2C cable
-  (or its power) during the approach. Hand on the power switch.
-- **Expected:** Z stops within milliseconds (bus error or stale), the
-  device latches a `ProbeError`/`ProbeStale` `StopMotion` fault, homing
-  fails, the machine faults; nothing continues towards the bed.
-
-## 96. Thermal drift observation (information only)
-
-- [ ] **Closes:** data for bean ksk-azb8 (temperature compensation).
-- **Do:** after calibrating cold, park the nozzle at Z 2 and log the probe
-  height while the bed heats to 60 °C and stays there 20 min (hotend cold,
-  then hot).
-- **Expected:** a record of the apparent height drift against bed and
-  hotend temperature; no pass/fail.
-
-## 97. [probe-host] Probe homing from near the bed
-
-- [ ] **Closes:** the lift-first path of probe Z homing (ksk-g84e, host round).
-- **Do:** after a calibration, jog/move Z to about 1 mm above the bed and
-  `home z`; then repeat from 2.5 mm (below trigger 2 + safe start 1).
-- **Expected:** homing first lifts 4 mm (`max(2 x retract, 2 + 1 + 1)`),
-  then approaches and homes normally; the nozzle never moves down before
-  the lift.
-
-## 98. [probe-host] I2C bus on header pins
+## 91. I2C bus on header pins and a build/config mismatch
 
 - [ ] **Closes:** the `scl=`/`sda=` form (`ProbeBus::Pins`), once the
   firmware drives a bus there.
@@ -1883,11 +1761,170 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
   naming `KISEKI_PROBE`, and the device log must name the pins it was
   built for (PB6/PB7).
 
-## 99. [probe-host] Guarded zjog on the real machine
+## 92. I2C waveform on the analyser
 
-- [ ] **Closes:** the manual jog bounds (`zjog`).
+- [ ] **Closes:** 400 kHz timing and the pull-ups (`fw/README.md` wiring).
+- **Do:** logic analyser (and a scope for edges) on SCL/SDA during
+  configuration and sampling.
+- **Expected:** SCL 400 kHz or a little below; rise time (30 to 70 %) at
+  most 300 ns (fast mode); if slower, add 2.2 kOhm pull-ups to 3.3 V
+  (VERIFY which pull-ups the SKR's PB8/PB9 and the coil board have);
+  register reads as START, 0x54, reg, Sr, 0x55, 2 bytes, STOP; no early
+  STOP; reset write 0x1C 0x80 0x00 after the two id reads.
+
+## 93. Sample rate and jitter
+
+- [ ] **Closes:** the poll loop (1 ms) and the sample ticks.
+- **Do:** stream with decimate 1 for 10 s at 250 samples/s (RCOUNT 2999,
+  12 MHz) with the machine idle, then while USB is busy (status polls,
+  a moving axis).
+- **Expected:** 250 ± 1 samples/s, none dropped (batch bound 15 ms = 266/s), no error readings;
+  intervals between sample ticks 4.0 ms ± 1 ms (poll quantisation), never
+  above 6 ms; STATUS polls 1 ms apart on the analyser.
+
+## 94. Raw frequency sanity vs distance; chip error flags
+
+- [ ] **Closes:** register defaults (dividers, IDRIVE, deglitch).
+- **Do:** with X/Y homed and the coil over the bed, read the probe at the
+  top of Z and at a few hand-jogged heights down to paper contact.
+- **Expected:** no error flags (UR/OR/WD/AE, STATUS); frequency rises
+  monotonically towards the bed, a spread of at least 0.3 % over 0 to
+  5 mm; f_IN below f_REF / 4 (otherwise raise `fin-divider`). Amplitude
+  errors: adjust `drive-current` (IDRIVE) or the coil height.
+- **Also (chip error flags, fix round):** log the raw readings (`machine
+  "probe"` prints FAR counts) from the top of Z down to the bed at the
+  configured `drive-current`. Expected: STATUS ERR_AHE (FAR) only far
+  from the bed (above the calibrated range) and none at 0 to 5 mm; no
+  ERR_ALE, UR, OR, WD, ZC anywhere; DATA bit 28 (ERR_AE) never set
+  (ERROR_CONFIG 0xE0FC routes no amplitude flag into DATA); the AHE flag
+  appears per conversion (cleared by the STATUS read). If AHE persists
+  inside 0 to 5 mm, lower `drive-current`.
+
+## 95. Guarded zjog on the real machine
+- [ ] **Closes:** the manual jog bounds (`zjog`, fix round budget).
 - **Do:** `home x y; probe-calibrate start`, then `zjog -1.5` (refused),
-  twenty `zjog -1` from 25 mm (the 21st refused), `zjog 1`, `probe-calibrate
-  abort`, `zjog -0.1` (refused).
+  fifteen `zjog -1` from 25 mm, `probe-calibrate abort`, `probe-calibrate
+  start`, five more `zjog -1` and a sixth (refused: the budget survives
+  the abort), `zjog -0.1` (refused), then `zjog 1` up to the net-up bound,
+  `probe-calibrate reset-jog` (prints the warning), `probe-calibrate
+  abort`, `zjog -0.1` (refused: no session).
 - **Expected:** each refusal says why and moves nothing; every accepted
   step moves Z by exactly the asked amount (feeler / ruler).
+
+## 96. Calibration run
+
+- [ ] **Closes:** the calibration procedure and fit (`probe-calibrate`).
+- **Do:** home X Y, `probe-calibrate start`, paper test with the guarded
+  manual Z jog, `probe-calibrate accept`.
+- **Expected:** fit RMS <= 0.05 mm (eddy-ng typically reports a few µm),
+  monotonic, the generated `<printer>.probe.kdl` written next to the
+  config; a reading after moving to Z 2 agrees with 2.0 within ±0.025 mm.
+- **Also (backlash, fix round):** watch the sweep: one move up to 5.5 mm,
+  then 0.1 mm steps **down** to the paper height, never below it. Then
+  home Z and read the probe at Z 0.5, approached once from above and once
+  from below: the difference is the screw's lash as the probe sees it
+  (the calibration and homing both approach downward, so it should not
+  enter the homed Z); report it.
+
+## 97. Repeatability of Z homing
+
+- [ ] **Closes:** probe Z homing accuracy.
+- **Do:** home Z 10 times from different starting heights (5 to 50 mm);
+  after each, record Z and a dial indicator / feeler reading at the same
+  XY.
+- **Expected:** spread of the homed Z (or of the indicator) within about
+  ±0.01 mm; report the numbers.
+
+## 98. Probe homing from near the bed
+
+- [ ] **Closes:** the lift-first path of probe Z homing (ksk-g84e, host round).
+- **Do:** after a calibration, jog/move Z to about 1 mm above the bed and
+  `home z`; then repeat from 2.5 mm (below trigger 2 + safe start 1).
+- **Expected:** homing first lifts 4 mm (`max(2 x retract, 2 + 1 + 1)`),
+  then approaches and homes normally; the nozzle never moves down before
+  the lift.
+- **Also (re-arm lift, fix round):** if a homing ever reports the probe
+  already past the trigger at arm, it lifts once (`2 x retract` clamped to
+  the axis top when Z was homed, else 3 mm = trigger 2 + 1), reads again
+  and either retries once or refuses; it never lifts a second time.
+
+## 99. Trigger overshoot at speed
+
+- [ ] **Closes:** the latency budget (about 8 ms from crossing to stop at
+  250 samples/s, `docs/eddy-probe.md`).
+- **Do:** home Z at 2, 5 and 10 mm/s; record the reported overshoot and
+  stop latency.
+- **Expected:** overshoot at most about speed x 8 ms (80 µm at 10 mm/s);
+  the nozzle never touches the bed during the approach.
+
+## 100. Latency from conversion end to the stop
+
+- [ ] **Closes:** the firmware share of the latency budget (about 1.95 ms,
+  `docs/eddy-probe.md`), the 0.5 ms task-latency estimate.
+- **Do:** spare pin toggled in a debug build when `probe_sample` pushes, and
+  analyser on SDA (end of the LSB byte) and on the Z STEP pin during an
+  armed approach.
+- **Expected:** last STEP pulse at most 2 ms after the LSB read of the
+  first sample past the threshold, and that read at most 1.5 ms after
+  UNREADCONV was set (STATUS poll times).
+
+## 101. Coil unplugged mid-approach
+
+- [ ] **Closes:** the armed-probe error path (`ProbeError` / `ProbeStale`).
+- **Do:** start a Z homing from 30 mm and pull the coil board's I2C cable
+  (or its power) during the approach. Hand on the power switch.
+- **Expected:** Z stops within milliseconds (bus error or stale), the
+  device latches a `ProbeError`/`ProbeStale` `StopMotion` fault, homing
+  fails, the machine faults; nothing continues towards the bed.
+
+## 102. Bus faults mid-approach
+
+- [ ] **Closes:** timeouts, bus recovery and the stop on faults.
+- **Do:** during a Z approach from 30 mm at 5 mm/s (hand on the power
+  switch) pull in turn SDA, SCL, the coil board's power, and short SDA to
+  GND; then restore it.
+- **Expected:** each time Z stops within 15 ms (`ProbeError` on `Bus`,
+  or `ProbeStale` within `stale_ticks`); USB stays up, the IWDG does not
+  reset, the log shows `SdaStuck`/`SclStuck` at most every 100 failures;
+  after restoring the line the next `kiseki/probe/cfg` (or the
+  automatic restore) works without a reboot.
+- **Also (fix round):** every bus await is under `with_timeout(1 ms)`:
+  with SDA shorted to GND the task must not hang (the log keeps showing
+  failures every 10 ms), and an armed approach stops on `Bus` or stale.
+
+## 103. CPU cost at the step-rate limit
+
+- [ ] **Closes:** the sampling task's cost.
+- **Do:** run a Z move near the step-rate limit with the probe sampling
+  at 250 samples/s and streaming; read the longest motion tick (logged
+  every 10 s) and compare with the same move with the probe off
+  (`KISEKI_PROBE=off`).
+- **Expected:** no `Late` or tick-overrun fault; longest tick grows by at
+  most a few µs (I2C and DMA interrupts only).
+- **Also:** the probe task shares the executor with the supervisor;
+  blocking parts (embassy BUSY waits up to 1 ms, bus recovery ~110 µs)
+  delay it: with SDA shorted, check no supervisor deadline or host-loss
+  timer misfires.
+
+## 104. Thermal drift observation (information only)
+
+- [ ] **Closes:** data for bean ksk-azb8 (temperature compensation).
+- **Do:** after calibrating cold, park the nozzle at Z 2 and log the probe
+  height while the bed heats to 60 °C and stays there 20 min (hotend cold,
+  then hot).
+- **Expected:** a record of the apparent height drift against bed and
+  hotend temperature; no pass/fail.
+- **Also:** home Z cold and hot (bed 60 °C) and compare with a feeler at
+  Z 0.2: the error the probe homing makes hot (expected up to about 1 mm,
+  undetected; docs/eddy-probe.md, "Temperature drift").
+
+## 105. Probe on the toolhead, Z on the mainboard (relay)
+- [ ] **Closes:** probe homing with the probe on another device than
+  the Z motors (host relay path; simulated in
+  `probe_on_another_device_than_the_z_motors`).
+- **Do:** only once an EBB36 image with a probe bus exists
+  (`KISEKI_PROBE=I2C.3,I2C.4`, bean ksk-b255): home Z at 2 and 5 mm/s
+  with the coil on the EBB36 and Z on the mainboard; record stop latency
+  and overshoot.
+- **Expected:** stop latency below the 8 ms budget plus one link round
+  trip; overshoot at most speed x that; homed Z as repeatable as in 97.

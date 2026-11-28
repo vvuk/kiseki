@@ -138,6 +138,7 @@ fn cfg() -> ProbeConfig {
         deglitch: 5,
         sample_offset_ticks: 25,
         stale_ticks: 140,
+        far_status: kiseki_proto::PROBE_STATUS_AHE,
     }
 }
 
@@ -424,6 +425,75 @@ fn no_fresh_sample_while_armed_stops_and_faults() {
     assert_probe_fault(&mut d, &mut o, FaultCode::ProbeStale);
 }
 
+/// Homing from far with amplitude-high present (`docs/eddy-probe.md`,
+/// "Chip error flags"): a tolerated "far" reading arms, keeps the trigger
+/// fresh, never counts toward it (it resets a run), and the approach then
+/// triggers on real data near the bed.
+#[test]
+fn far_readings_arm_stay_fresh_and_never_trigger() {
+    let mut d = dev(1);
+    configure(&mut d);
+    let far = |d: &mut Dev| {
+        let now = d.hal().now;
+        d.probe_sample(0, now, ProbeReading::Far(kiseki_proto::PROBE_STATUS_AHE));
+    };
+    far(&mut d);
+    join_and_move(&mut d);
+    // Far only: arms (not already triggered, not "not ready").
+    arm(&mut d, 2000, 2).unwrap();
+    stream(&mut d);
+    let mut o = Out::default();
+    // Far for longer than stale_ticks (140): fresh, no fault, no trigger.
+    for _ in 0..10 {
+        far(&mut d);
+        tick(&mut d, &mut o, 30);
+    }
+    assert!(d.fault().is_none());
+    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
+    // A far reading between two past samples resets the run.
+    sample(&mut d, 2100);
+    tick(&mut d, &mut o, 10);
+    far(&mut d);
+    tick(&mut d, &mut o, 10);
+    sample(&mut d, 2100);
+    tick(&mut d, &mut o, 10);
+    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
+    assert!(d.hal().steps[0] > 0, "still moving");
+    sample(&mut d, 2200);
+    tick(&mut d, &mut o, 1);
+    assert_eq!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).len(), 1);
+    assert!(d.fault().is_none());
+}
+
+/// Far readings stop coming: stale, as for any other sample.
+#[test]
+fn far_readings_that_stop_go_stale() {
+    let mut d = dev(1);
+    configure(&mut d);
+    let now = d.hal().now;
+    d.probe_sample(0, now, ProbeReading::Far(kiseki_proto::PROBE_STATUS_AHE));
+    join_and_move(&mut d);
+    arm(&mut d, 2000, 1).unwrap();
+    stream(&mut d);
+    let mut o = Out::default();
+    tick(&mut d, &mut o, 120);
+    assert_probe_fault(&mut d, &mut o, FaultCode::ProbeStale);
+}
+
+/// A far mask naming anything but amplitude-high is refused.
+#[test]
+fn far_mask_beyond_amplitude_high_is_refused() {
+    let mut d = dev(1);
+    for bad in [0x0200u16, 0x2000, 0x0100, 0x0800, 0x1000, 0x0001] {
+        let c = ProbeConfig {
+            far_status: kiseki_proto::PROBE_STATUS_AHE | bad,
+            ..cfg()
+        };
+        let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &c);
+        assert_eq!(r, Err(ProbeError::BadParameter), "{bad:#x}");
+    }
+}
+
 #[test]
 fn stream_batches_are_decimated_and_rate_bounded() {
     let mut d = dev(1);
@@ -439,7 +509,7 @@ fn stream_batches_are_decimated_and_rate_bounded() {
     r.unwrap();
     let mut o = Out::default();
     // 64 samples, one per tick: 32 kept, 4 per batch; batches at most one
-    // per 20 ms = 200 ticks, so most are dropped.
+    // per 15 ms = 150 ticks, so most are dropped.
     for i in 0..64 {
         sample(&mut d, 1000 + i);
         tick(&mut d, &mut o, 1);

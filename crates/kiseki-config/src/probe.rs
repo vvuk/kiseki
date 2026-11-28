@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 const PROBE_CHILDREN: &str = "chip, reference-clock, fin-divider, fref-divider, drive-current, \
      sample-rate, settle-us, deglitch, trigger-samples, offset, home-trigger-height, \
-     safe-start-offset, calibration-xy, calibration, calibrate";
+     safe-start-offset, calibration-xy, calibration, calibrate, far-flags";
 const CALIBRATE_CHILDREN: &str = "height, step, settle-ms, dwell-ms, speed, max-descent";
 
 /// Highest homing approach speed with a probe, mm/s (PROPOSED,
@@ -171,8 +171,14 @@ pub struct ProbeConfig {
     /// Homing lifts first when the probe reads below
     /// `trigger_height + safe_start`, mm.
     pub safe_start: f64,
-    /// Nozzle X/Y for calibration (default the Z homing `xy-position`).
+    /// Coil X/Y for calibration (default the Z homing `xy-position`, which
+    /// for probe homing is also where the coil goes; the nozzle goes to
+    /// this minus `offset`).
     pub calibration_xy: (f64, f64),
+    /// `STATUS` error bits tolerated as "far" ([`kiseki_proto::ProbeConfig::far_status`]):
+    /// `far-flags`, default amplitude-high (`docs/eddy-probe.md`, "Chip
+    /// error flags").
+    pub far_status: u16,
     /// The calibration file.
     pub calibration_file: PathBuf,
     /// Calibration run settings.
@@ -310,7 +316,10 @@ impl FreqMap {
         let (a, b) = (1.0 / self.f_hi, 1.0 / self.f_lo);
         (2.0 * (1.0 / f) - a - b) / (b - a)
     }
+    /// The series at `u`; only ever evaluated on [-1, 1] (callers clamp
+    /// or refuse outside: no extrapolation beyond the calibrated range).
     fn poly(&self, u: f64) -> f64 {
+        let u = u.clamp(-1.0, 1.0);
         cheb(u, self.coeffs.len())
             .iter()
             .zip(&self.coeffs)
@@ -395,38 +404,13 @@ impl FreqMap {
             points: points.to_vec(),
             settings,
         };
-        // Least squares by the normal equations in the Chebyshev basis (u in
-        // [-1, 1]: well conditioned), Gaussian elimination with partial pivoting.
-        let mut a = vec![vec![0.0f64; n + 1]; n];
-        for &(h, f) in points {
-            let pw = cheb(m.u(f), n);
-            for i in 0..n {
-                for j in 0..n {
-                    a[i][j] += pw[i] * pw[j];
-                }
-                a[i][n] += pw[i] * h;
-            }
-        }
-        for col in 0..n {
-            let piv = (col..n)
-                .max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs()))
-                .unwrap_or(col);
-            a.swap(col, piv);
-            let p = a[col][col];
-            if p.abs() < 1e-300 {
-                return Err("the calibration points do not determine a fit".into());
-            }
-            let prow = a[col].clone();
-            for (r, row) in a.iter_mut().enumerate() {
-                if r != col {
-                    let k = row[col] / p;
-                    for (v, pv) in row.iter_mut().zip(&prow).skip(col) {
-                        *v -= k * pv;
-                    }
-                }
-            }
-        }
-        m.coeffs = (0..n).map(|i| a[i][n] / a[i][i]).collect();
+        // Least squares by Householder QR of the Chebyshev design matrix
+        // (u in [-1, 1]); no normal equations, so the condition number is
+        // not squared. Refused if R is near singular.
+        m.coeffs = lstsq_qr(
+            points.iter().map(|&(_, f)| cheb(m.u(f), n)).collect(),
+            points.iter().map(|&(h, _)| h).collect(),
+        )?;
         let mut ss = 0.0;
         let mut worst = 0.0f64;
         for &(h, f) in points {
@@ -442,13 +426,19 @@ impl FreqMap {
                 m.rms, m.max_residual
             ));
         }
-        // Strictly increasing in u on a dense grid.
-        let grid = 2000;
+        // Strictly increasing in u: the derivative P'(u) positive on a fine
+        // grid (20 000 intervals) and the values strictly increasing. A
+        // degree-9 derivative changes sign at most 8 times, each sign
+        // change between two grid points would need a root pair closer
+        // than 1e-4 in u, which a fit of points 0.1 mm apart does not make.
+        let grid = 20_000;
+        let dc = cheb_derivative(&m.coeffs);
         let mut prev = m.poly(-1.0);
-        for i in 1..=grid {
+        for i in 0..=grid {
             let u = -1.0 + 2.0 * f64::from(i) / f64::from(grid);
             let v = m.poly(u);
-            if v.is_nan() || v <= prev {
+            let slope: f64 = cheb(u, dc.len()).iter().zip(&dc).map(|(t, c)| t * c).sum();
+            if v.is_nan() || (i > 0 && v <= prev) || slope.is_nan() || slope <= 0.0 {
                 return Err(format!(
                     "the fitted map is not monotonic (height must fall as the frequency rises) near {:.0} Hz: re-run the calibration",
                     1.0 / ((u * (1.0 / f_lo - 1.0 / f_hi) + 1.0 / f_hi + 1.0 / f_lo) / 2.0)
@@ -518,6 +508,72 @@ impl FreqMap {
 }
 
 /// T0(u)..T(n-1)(u).
+/// Least squares `min |A c - y|` by Householder QR (`a`: rows of the
+/// design matrix). Refused when R's diagonal spans more than 1e10 (the
+/// points do not determine the fit).
+#[allow(clippy::needless_range_loop)] // column-wise Householder updates
+fn lstsq_qr(mut a: Vec<Vec<f64>>, mut y: Vec<f64>) -> Result<Vec<f64>, String> {
+    let rows = a.len();
+    let n = a.first().map_or(0, Vec::len);
+    if rows < n || n == 0 {
+        return Err("the calibration points do not determine a fit".into());
+    }
+    for k in 0..n {
+        let norm = (k..rows).map(|i| a[i][k] * a[i][k]).sum::<f64>().sqrt();
+        if norm.is_nan() || norm <= 0.0 {
+            return Err("the calibration points do not determine a fit".into());
+        }
+        let alpha = if a[k][k] > 0.0 { -norm } else { norm };
+        let mut v: Vec<f64> = (k..rows).map(|i| a[i][k]).collect();
+        v[0] -= alpha;
+        let vv: f64 = v.iter().map(|x| x * x).sum();
+        if vv > 0.0 {
+            for j in k..n {
+                let d: f64 = (k..rows).map(|i| v[i - k] * a[i][j]).sum::<f64>() * 2.0 / vv;
+                for i in k..rows {
+                    a[i][j] -= d * v[i - k];
+                }
+            }
+            let d: f64 = (k..rows).map(|i| v[i - k] * y[i]).sum::<f64>() * 2.0 / vv;
+            for i in k..rows {
+                y[i] -= d * v[i - k];
+            }
+        }
+    }
+    let diag: Vec<f64> = (0..n).map(|i| a[i][i].abs()).collect();
+    let (lo, hi) = diag
+        .iter()
+        .fold((f64::INFINITY, 0.0f64), |(l, h), &d| (l.min(d), h.max(d)));
+    if !(lo > 0.0 && hi / lo < 1e10) {
+        return Err(format!(
+            "the calibration points do not determine a fit (ill-conditioned, R diagonal ratio {:.1e})",
+            hi / lo
+        ));
+    }
+    let mut c = vec![0.0; n];
+    for i in (0..n).rev() {
+        let s: f64 = (i + 1..n).map(|j| a[i][j] * c[j]).sum();
+        c[i] = (y[i] - s) / a[i][i];
+    }
+    Ok(c)
+}
+
+/// Chebyshev coefficients of the derivative of the series `c`.
+fn cheb_derivative(c: &[f64]) -> Vec<f64> {
+    let n = c.len();
+    if n < 2 {
+        return vec![0.0];
+    }
+    // D_{n-1} = D_n = 0, D_{k-1} = D_{k+1} + 2 k c_k, then D_0 halved.
+    let mut e = vec![0.0; n + 1];
+    for k in (1..n).rev() {
+        e[k - 1] = e[k + 1] + 2.0 * k as f64 * c[k];
+    }
+    e[0] *= 0.5;
+    e.truncate(n - 1);
+    e
+}
+
 fn cheb(u: f64, n: usize) -> Vec<f64> {
     let mut t = vec![1.0f64; n];
     if n > 1 {
@@ -645,7 +701,8 @@ pub(crate) struct RawProbe {
     scl: Option<Ref>,
     sda: Option<Ref>,
     chip: Option<(u8, u8)>,
-    clock: (ClockSource, Option<f64>),
+    clock: Option<(ClockSource, Option<f64>)>,
+    far_status: u16,
     fin_divider: u16,
     fref_divider: u16,
     drive_current: u8,
@@ -711,7 +768,8 @@ pub(crate) fn probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<R
         scl,
         sda,
         chip: None,
-        clock: (ClockSource::External, None),
+        clock: None,
+        far_status: kiseki_proto::PROBE_STATUS_AHE,
         fin_divider: 2,
         fref_divider: 1,
         drive_current: 15,
@@ -777,7 +835,34 @@ pub(crate) fn probe(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<R
                         None => None,
                         Some(e) => Some(v_finite(ctx, e)?),
                     };
-                    p.clock = (src, hz);
+                    p.clock = Some((src, hz));
+                }
+                "far-flags" => {
+                    shape(ctx, c, usize::MAX, &[], false);
+                    let mut m = 0u16;
+                    for (i, _) in c.entries().iter().enumerate() {
+                        let name = str_arg(ctx, c, i, "a chip flag name")?;
+                        match name.as_str() {
+                            "amplitude-high" => m |= kiseki_proto::PROBE_STATUS_AHE,
+                            "under-range" | "over-range" | "watchdog" | "amplitude-low"
+                            | "zero-count" => {
+                                ctx.err_help(
+                                    c.span().offset(),
+                                    format!("far-flags `{name}`: this flag stays fatal (it invalidates the conversion or means the coil is damped, not far)"),
+                                    Some("only \"amplitude-high\" may be tolerated as far (docs/eddy-probe.md, \"Chip error flags\")"),
+                                );
+                                return None;
+                            }
+                            _ => {
+                                ctx.err(
+                                    c.span().offset(),
+                                    format!("far-flags `{name}`: unknown flag (only \"amplitude-high\" may be tolerated)"),
+                                );
+                                return None;
+                            }
+                        }
+                    }
+                    p.far_status = m;
                 }
                 "fin-divider" => p.fin_divider = int_child(ctx, c, 1, 15)? as u16,
                 "fref-divider" => p.fref_divider = int_child(ctx, c, 1, 1023)? as u16,
@@ -997,7 +1082,17 @@ pub(crate) fn resolve(
                 continue;
             };
         let (address, channel) = r.chip.unwrap_or((0x2A, 0));
-        let clock_hz = match r.clock {
+        let Some(clock) = r.clock else {
+            // No default: coil boards differ (12 MHz, 40 MHz, none), and a
+            // wrong clock silently breaks the f_IN < f_REF / 4 check.
+            e.at(
+                &r.origin,
+                format!("probe `{}` needs `reference-clock`", r.name),
+                Some("`reference-clock \"external\" hz=<the coil board's CLKIN oscillator>` or `reference-clock \"internal\"` (VERIFY on your board)".into()),
+            );
+            continue;
+        };
+        let clock_hz = match clock {
             (ClockSource::External, Some(hz)) => hz,
             (ClockSource::External, None) => {
                 e.at(
@@ -1010,7 +1105,7 @@ pub(crate) fn resolve(
             (ClockSource::Internal, None) => 43.4e6,
             (ClockSource::Internal, Some(hz)) => hz,
         };
-        if !(1.0e6..=40.0e6).contains(&clock_hz) && r.clock.0 == ClockSource::External {
+        if !(1.0e6..=40.0e6).contains(&clock_hz) && clock.0 == ClockSource::External {
             e.at(
                 &r.origin,
                 format!(
@@ -1035,8 +1130,9 @@ pub(crate) fn resolve(
             bus,
             address,
             channel,
-            clock: r.clock.0,
+            clock: clock.0,
             clock_hz,
+            far_status: r.far_status,
             fin_divider: r.fin_divider,
             fref_divider: r.fref_divider,
             drive_current: r.drive_current,
@@ -1215,6 +1311,46 @@ mod tests {
             .map(|i| (f64::from(i) * 0.1, model(f64::from(i) * 0.1)))
             .collect();
         assert!(FreqMap::fit(&short, "s".into()).is_err());
+    }
+
+    #[test]
+    fn derivative_and_qr() {
+        // P = T0 + 2 T1 + 3 T2 + 4 T3: P' = (2 - 12) ... check numerically.
+        let c = [1.0, 2.0, 3.0, 4.0];
+        let d = cheb_derivative(&c);
+        for u in [-0.9, -0.3, 0.0, 0.4, 0.95] {
+            let p = |u: f64| cheb(u, 4).iter().zip(&c).map(|(t, k)| t * k).sum::<f64>();
+            let num = (p(u + 1e-6) - p(u - 1e-6)) / 2e-6;
+            let got: f64 = cheb(u, d.len()).iter().zip(&d).map(|(t, k)| t * k).sum();
+            assert!((num - got).abs() < 1e-6, "{u}: {num} vs {got}");
+        }
+        // QR recovers an exact series and refuses a rank-deficient design.
+        let rows: Vec<Vec<f64>> = (0..30).map(|i| cheb(-1.0 + i as f64 / 14.5, 4)).collect();
+        let y: Vec<f64> = rows
+            .iter()
+            .map(|r| r.iter().zip(&c).map(|(t, k)| t * k).sum())
+            .collect();
+        let got = lstsq_qr(rows, y).unwrap();
+        for (g, w) in got.iter().zip(&c) {
+            assert!((g - w).abs() < 1e-9, "{got:?}");
+        }
+        let flat: Vec<Vec<f64>> = (0..30).map(|_| cheb(0.5, 4)).collect();
+        assert!(lstsq_qr(flat, vec![1.0; 30]).is_err());
+    }
+
+    #[test]
+    fn no_evaluation_outside_the_calibrated_range() {
+        let pts: Vec<(f64, f64)> = (0..51)
+            .map(|i| {
+                let h = i as f64 * 0.1;
+                (h, model(h))
+            })
+            .collect();
+        let (m, _) = FreqMap::fit(&pts, String::new()).unwrap();
+        assert_eq!(m.height(model(-2.0)), MapHeight::BelowRange);
+        assert_eq!(m.height(model(20.0)), MapHeight::AboveRange);
+        assert_eq!(m.freq_at(-0.01), None);
+        assert_eq!(m.freq_at(5.01), None);
     }
 
     #[test]

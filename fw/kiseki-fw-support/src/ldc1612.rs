@@ -64,11 +64,15 @@ pub const DEVICE_LDC161X: u16 = 0x3055;
 /// register to its default.
 pub const RESET_VALUE: u16 = 0x8000;
 
-/// `ERROR_CONFIG` (Table 26): UR, OR, WD, AH, AL reported in the DATA
-/// words (bits 15:11, `*_ERR2OUT`) and UR, OR, WD, AH, AL, ZC in STATUS
-/// (bits 7:2, `*_ERR2INT`; STATUS error bits only update when unmasked
-/// here). DRDY_2INT (bit 0) off; bits 10:8 and 1 reserved 0.
-pub const ERROR_CONFIG_VALUE: u16 = 0xF8FC;
+/// `ERROR_CONFIG` (Table 26): UR, OR, WD reported in the DATA words
+/// (bits 15:13, `*_ERR2OUT`: the conversion itself is invalid) and UR, OR,
+/// WD, AH, AL, ZC in STATUS (bits 7:2, `*_ERR2INT`; STATUS error bits only
+/// update when unmasked here). AH_ERR2OUT and AL_ERR2OUT (bits 12, 11) are
+/// off: the amplitude flags are told apart in STATUS only (DATA's single
+/// ERR_AE bit cannot say high from low), so a tolerated amplitude-high
+/// ([`StatusLatch`]) never hides an amplitude-low. DRDY_2INT (bit 0) off;
+/// bits 10:8 and 1 reserved 0.
+pub const ERROR_CONFIG_VALUE: u16 = 0xE0FC;
 
 /// `MUX_CONFIG` without DEGLITCH (Table 28): AUTOSCAN_EN 0 (single
 /// channel, the one in `CONFIG.ACTIVE_CHAN`), RR_SEQUENCE 00, reserved
@@ -183,21 +187,56 @@ pub fn data(msb: u16, lsb: u16) -> u32 {
 pub enum StatusAction {
     /// No new conversion and no error.
     Idle,
-    /// An error bit is set: push [`ProbeReading::Status`] (reading STATUS
-    /// cleared it, §8.1.8). A pending conversion is read on the next poll.
+    /// A fatal error bit is set: push [`ProbeReading::Status`] (reading
+    /// STATUS cleared it, §8.1.8). A pending conversion is read on the next
+    /// poll.
     Error(ProbeReading),
-    /// A new conversion on our channel: read DATA MSB then LSB.
+    /// A new conversion on our channel: read DATA MSB then LSB and push
+    /// [`StatusLatch::reading`].
     ReadData,
 }
 
-/// Decide from a STATUS word (Table 25), for channel `ch`.
-pub fn on_status(status_word: u16, ch: u8) -> StatusAction {
-    if status_word & status::ERRORS != 0 {
-        StatusAction::Error(ProbeReading::Status(status_word))
-    } else if status_word & status::unreadconv(ch) != 0 {
-        StatusAction::ReadData
-    } else {
-        StatusAction::Idle
+/// The STATUS error bits since the last DATA read that the configuration
+/// tolerates as "far" (`ProbeConfig::far_status`, only ERR_AHE): the next
+/// conversion read is then pushed as [`ProbeReading::Far`], never as a
+/// value, so a tolerated flag can only ever mean "far" (it cannot count
+/// toward a trigger). A fresh latch per configuration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StatusLatch {
+    far: u16,
+}
+
+impl StatusLatch {
+    /// Decide from a STATUS word (Table 25), for channel `ch`, with the
+    /// tolerated bits `far_mask` (anything outside
+    /// [`kiseki_proto::PROBE_FAR_ALLOWED`] is fatal regardless).
+    pub fn on_status(&mut self, status_word: u16, ch: u8, far_mask: u16) -> StatusAction {
+        let errs = status_word & status::ERRORS;
+        let tolerated = far_mask & kiseki_proto::PROBE_FAR_ALLOWED;
+        if errs & !tolerated != 0 {
+            self.far = 0;
+            StatusAction::Error(ProbeReading::Status(status_word))
+        } else {
+            self.far |= errs;
+            if status_word & status::unreadconv(ch) != 0 {
+                StatusAction::ReadData
+            } else {
+                StatusAction::Idle
+            }
+        }
+    }
+
+    /// The reading of the DATA words just read (MSB, LSB): `Far` (the
+    /// latched bits) if a tolerated flag came since the last read, else
+    /// `Data`.
+    pub fn reading(&mut self, msb: u16, lsb: u16) -> ProbeReading {
+        if self.far != 0 {
+            let f = self.far;
+            self.far = 0;
+            ProbeReading::Far(f)
+        } else {
+            ProbeReading::Data(data(msb, lsb))
+        }
     }
 }
 
@@ -221,10 +260,10 @@ pub const fn read_us() -> u32 {
 
 /// Timeout of one bus transaction, µs. A read takes [`read_us`] on the
 /// wire; the motion interrupt can delay the driver's steps between the
-/// DMA phases, so allow about 8 times that. It bounds every wait on the
-/// peripheral (embassy also busy-waits on BUSY/START with this deadline in
-/// thread mode), so a stuck bus costs other tasks at most this long per
-/// attempt. PROPOSED.
+/// DMA phases, so allow about 8 times that. The firmware wraps every
+/// await on the bus in `with_timeout` of this, and embassy's own busy waits
+/// on BUSY/START use it as their deadline, so a stuck bus costs at most
+/// this long per attempt. PROPOSED.
 pub const TRANSACTION_TIMEOUT_US: u32 = 1_000;
 
 /// After a bus failure: wait this long before the next attempt, µs
@@ -441,6 +480,7 @@ mod tests {
             deglitch: 5,
             sample_offset_ticks: 0,
             stale_ticks: 80_000,
+            far_status: kiseki_proto::PROBE_STATUS_AHE,
         }
     }
 
@@ -465,7 +505,7 @@ mod tests {
         assert_eq!(w[2], (0x10, 750));
         assert_eq!(w[3], (0x14, 0x2001));
         assert_eq!(w[4], (0x1E, 15 << 11));
-        assert_eq!(w[5], (0x19, 0xF8FC));
+        assert_eq!(w[5], (0x19, 0xE0FC));
         assert_eq!(w[6], (0x1B, 0x020D));
         assert_eq!(w[7], (reg::CONFIG, w[0].1 & !0x2000));
         let w = init_writes(&cfg(1, ProbeClock::Internal));
@@ -502,20 +542,44 @@ mod tests {
 
     #[test]
     fn status_decisions() {
-        assert_eq!(on_status(0x0000, 0), StatusAction::Idle);
-        assert_eq!(on_status(0x0008, 0), StatusAction::ReadData);
-        assert_eq!(on_status(0x0004, 0), StatusAction::Idle);
-        assert_eq!(on_status(0x0004, 1), StatusAction::ReadData);
+        const AHE: u16 = kiseki_proto::PROBE_STATUS_AHE;
+        let mut l = StatusLatch::default();
+        assert_eq!(l.on_status(0x0000, 0, AHE), StatusAction::Idle);
+        assert_eq!(l.on_status(0x0008, 0, AHE), StatusAction::ReadData);
+        assert_eq!(l.reading(0x0123, 0x4567), ProbeReading::Data(0x0123_4567));
+        assert_eq!(l.on_status(0x0004, 0, AHE), StatusAction::Idle);
+        assert_eq!(l.on_status(0x0004, 1, AHE), StatusAction::ReadData);
         // DRDY alone is not ours to act on.
-        assert_eq!(on_status(0x0040, 0), StatusAction::Idle);
-        // Any error wins over a pending conversion (ERR_ALE, ERR_ZC).
+        assert_eq!(l.on_status(0x0040, 0, AHE), StatusAction::Idle);
+        // A fatal error wins over a pending conversion (ERR_ALE, ERR_ZC,
+        // ERR_UR, ERR_OR, ERR_WD), also next to a tolerated AHE.
+        for bit in [0x0200u16, 0x0100, 0x2000, 0x1000, 0x0800] {
+            assert_eq!(
+                l.on_status(bit | 0x0008, 0, AHE),
+                StatusAction::Error(ProbeReading::Status(bit | 0x0008))
+            );
+            assert_eq!(
+                l.on_status(bit | AHE | 0x0008, 0, AHE),
+                StatusAction::Error(ProbeReading::Status(bit | AHE | 0x0008))
+            );
+        }
+        // AHE tolerated: the conversion is read but pushed as Far.
+        assert_eq!(l.on_status(AHE | 0x0008, 0, AHE), StatusAction::ReadData);
+        assert_eq!(l.reading(0x0123, 0x4567), ProbeReading::Far(AHE));
+        assert_eq!(l.reading(0x0123, 0x4567), ProbeReading::Data(0x0123_4567));
+        // AHE before its conversion shows: the next read is still Far.
+        assert_eq!(l.on_status(AHE, 0, AHE), StatusAction::Idle);
+        assert_eq!(l.on_status(0x0008, 0, AHE), StatusAction::ReadData);
+        assert_eq!(l.reading(1, 2), ProbeReading::Far(AHE));
+        // Not tolerated (mask 0): AHE is fatal.
         assert_eq!(
-            on_status(0x0208, 0),
-            StatusAction::Error(ProbeReading::Status(0x0208))
+            l.on_status(AHE | 0x0008, 0, 0),
+            StatusAction::Error(ProbeReading::Status(AHE | 0x0008))
         );
+        // A mask beyond AHE is ignored: ALE stays fatal.
         assert_eq!(
-            on_status(0x0100, 0),
-            StatusAction::Error(ProbeReading::Status(0x0100))
+            l.on_status(0x0208, 0, 0xFFFF),
+            StatusAction::Error(ProbeReading::Status(0x0208))
         );
     }
 

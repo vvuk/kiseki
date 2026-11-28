@@ -1445,7 +1445,59 @@ fn probe_config_forms_and_checks() {
             ),
         )],
     );
+    assert!(has(&e, "needs `reference-clock`"), "{e:?}");
+    let e = errors(
+        "probe-hz2",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                "probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; reference-clock \"external\"; }",
+                ok_h,
+            ),
+        )],
+    );
     assert!(has(&e, "needs `hz=`"), "{e:?}");
+    // far-flags: default amplitude-high; none = all fatal; data-invalidating
+    // flags cannot be tolerated.
+    assert_eq!(p.far_status, kiseki_proto::PROBE_STATUS_AHE);
+    let c = load(
+        "probe-far0",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} far-flags; }}"),
+                ok_h,
+            ),
+        )],
+    )
+    .unwrap();
+    assert_eq!(c.probe.unwrap().far_status, 0);
+    for bad in ["under-range", "amplitude-low", "watchdog", "zero-count"] {
+        let e = errors(
+            &format!("probe-far-{bad}"),
+            &[(
+                "p.kdl",
+                &probe_cfg(
+                    &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} far-flags \"{bad}\"; }}"),
+                    ok_h,
+                ),
+            )],
+        );
+        assert!(has(&e, "stays fatal"), "{bad}: {e:?}");
+    }
+    // The coil goes to xy-position, the nozzle to xy-position - offset:
+    // both must be inside the X/Y limits (0..200 here).
+    let e = errors(
+        "probe-coil-xy",
+        &[(
+            "p.kdl",
+            &probe_cfg(
+                &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} offset x=-30 y=0; }}"),
+                "direction \"min\"; speed 5; xy-position 180 100;",
+            ),
+        )],
+    );
+    assert!(has(&e, "the nozzle is at X210"), "{e:?}");
     // Homing too fast for the latency budget, without xy-position, with
     // a second approach.
     let e = errors(

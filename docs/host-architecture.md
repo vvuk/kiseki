@@ -489,22 +489,28 @@ physical microstep (the earlier +0.5 µstep was the boot-origin bug under
 differently, checked whole before any motion: refused without a working
 probe (bring-up's `kiseki/probe/cfg` failed), without a matching
 calibration, during a calibration session, or with X/Y unhomed. Then: move
-to `xy-position`; a stationary 100 ms reading; below trigger height +
+the coil to `xy-position` (nozzle = it minus the coil offset); a stationary 100 ms reading (amplitude-high
+"far" samples read as above the range); below trigger height +
 safe-start offset (or below the calibrated range) -> lift `max(2 x retract,
 trigger + safe + 1)` mm (blind unless Z was homed, then limited by the axis
 top) and read again, still near -> `Homing` error; one triggered approach
 (`TriggerCondition::Probe`, `above`, threshold = DATA of the trigger
 height through the map, at most travel + 2 x retract); `AlreadyTriggered`
-lifts and retries once; a device fault during the approach (probe error or
+lifts once (`2 x retract` clamped to the axis top when Z was homed, else
+trigger height + 1 mm), reads again (must be far) and retries once;
+`NotTriggered` (the whole bound ran: the nozzle most likely reached the
+bed) -> machine fault, no retry; a device fault during the approach (probe error or
 stale stream: the device stopped the group itself) -> machine fault;
 `ProbeNotReady` at arm -> `Homing` error; then a stationary 100 ms reading
 through the map **sets Z** (it must lie within -0.5/+0.25 mm of the
 trigger height, else `Homing` error); retract to trigger height + retract
 (absolute). Calibration: `probe_calibrate_start` (X/Y homed, move to
 `calibration-xy`, Z unhomed), `probe_jog` (only in the session, at most
-1 mm per step at `calibrate { speed }`, downward total bounded by
-`max-descent`; upward steps do not give budget back), `probe_calibrate_accept`
-(Z = 0 here, stepped sweep upward with settle and dwell, fit, atomic write,
+1 mm per step at `calibrate { speed }`; budget M = `max-descent` kept
+across sessions until a successful Z homing or `probe_jog_reset`: down
+total <= M, net up <= M, up total <= 2 M), `probe_calibrate_accept`
+(Z = 0 here, one move up to the top + 0.5 mm, then sampling every step
+top-down to exactly 0, each approached downward like homing; fit by QR, atomic write with fsync,
 the new map in force, Z left unhomed). A fault ends the session.
 Measured on the simulator (bed 0.37 mm below toolhead Z 0, model
 calibration or a real calibration run): Z within 1 µm of the true height

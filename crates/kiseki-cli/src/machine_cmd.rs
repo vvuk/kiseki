@@ -45,7 +45,7 @@
 //! (absolute, F in mm/min), `enable`, `disable`, `position`, `recover`,
 //! `shutdown`, `sleep <s>`, or any G-code line of the supported subset
 //! (`G1 X10 F3000`, `G28`, `M114`, ...), and for an eddy probe `probe`
-//! (status and a reading), `probe-calibrate start|accept|abort` and
+//! (status and a reading), `probe-calibrate start|accept|abort|reset-jog` and
 //! `zjog <mm>` (docs/eddy-probe.md, "User procedure"). The machine is enabled before the
 //! first command that needs it. `--sim` simulates every device (in memory,
 //! or behind ptys with `--pty`); devices with `sim=#true` in the config
@@ -945,8 +945,15 @@ fn one(
                 ),
                 Err(e) => println!("  calibration: {e}"),
             }
-            if let Some((d, b)) = st.session {
-                println!("  calibration session open: jogged down {d:.2} of at most {b} mm");
+            if st.session {
+                println!("  calibration session open");
+            }
+            let (d, u, b) = st.jog;
+            if d > 0.0 || u > 0.0 {
+                println!(
+                    "  manual jog since Z was last homed: down {d:.2} of at most {b} mm, up {u:.2} (net up at most {b}, total up at most {} mm)",
+                    2.0 * b
+                );
             }
             match st.reading {
                 Some(Ok(r)) => println!("  reading: {r}"),
@@ -969,7 +976,9 @@ fn one(
                     );
                 }
                 Some("accept") => {
-                    println!("probe calibration: this position is Z = 0; sweeping up and sampling");
+                    println!(
+                        "probe calibration: this position is Z = 0; up to the top, then sampling every height on the way down to Z = 0"
+                    );
                     let r = m.probe_calibrate_accept()?;
                     println!(
                         "probe calibration: {} points {:.3}..{:.3} mm, {:.0}..{:.0} Hz, fit RMS {:.4} mm (largest {:.4} mm); written to {}",
@@ -989,9 +998,15 @@ fn one(
                 }
                 Some("abort") => {
                     m.probe_calibrate_abort();
-                    println!("probe calibration aborted; Z is not homed");
+                    println!("probe calibration aborted; Z is not homed (the jog budget is kept)");
                 }
-                _ => return Err("probe-calibrate start|accept|abort".into()),
+                Some("reset-jog") => {
+                    let (d, u) = m.probe_jog_reset()?;
+                    println!(
+                        "WARNING: manual jog budget reset (it had gone down {d:.2} mm, up {u:.2} mm). zjog moves blind: only do this with the nozzle visibly clear of the bed and of the top of the Z axis."
+                    );
+                }
+                _ => return Err("probe-calibrate start|accept|abort|reset-jog".into()),
             }
         }
         "zjog" => {

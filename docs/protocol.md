@@ -217,7 +217,10 @@ config's I2C bus: a board `i2c-bus` number or an SCL/SDA pin pair) ->
 like `kiseki/driver/reg`; `Bus` for a bus the image cannot drive); `kiseki/probe/stream` (0x31) `ProbeStream { probe,
 decimate }` -> `Result<(), ProbeError>`. Device -> host topic
 `kiseki/probe/batch` (0x4c, `ProbeBatch`, 4 samples, worst 52 B, at most
-one per 20 ms). `TriggerCondition::Probe { probe, above, threshold, count
+one per 15 ms). `ProbeConfig.far_status` names the STATUS bits tolerated
+as "far" (only ERR_AHE, `PROBE_FAR_ALLOWED`); such a conversion arrives as
+`ProbeReading::Far(bits)` with no value (eddy-probe.md, "Chip error
+flags"). `TriggerCondition::Probe { probe, above, threshold, count
 }` arms a probe threshold (worst `TriggerArm` 20 B).
 
 Topics, device -> host: `kiseki/fault` (`Fault`), `kiseki/motion/credit`

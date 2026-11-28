@@ -136,7 +136,13 @@ impl Inner {
         self.validate_homing(axis)?;
         let mut moved = false;
         match self.home_axis_run(axis, &mut moved) {
-            Ok(r) => Ok(r),
+            Ok(r) => {
+                if axis == Axis::Z {
+                    // Z known again: the manual jog budget restarts.
+                    self.probe_z_homed();
+                }
+                Ok(r)
+            }
             Err(MachineError::Refused(m)) if moved => {
                 // Not a refusal any more: the axis already moved.
                 self.homed[ai] = false;

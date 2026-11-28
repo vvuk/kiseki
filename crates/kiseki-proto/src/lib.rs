@@ -899,9 +899,11 @@ pub struct DisarmAck {
 /// Samples per [`ProbeBatch`] (the batch fits [`MIN_LINK_MESSAGE`]).
 pub const PROBE_BATCH_LEN: usize = 4;
 /// Shortest interval between two [`ProbeBatch`]es of one probe, ms
-/// (device-enforced): at most 50 batches = 200 samples per second per
-/// probe; samples that would need more are dropped and counted. PROPOSED.
-pub const PROBE_BATCH_MIN_MS: u32 = 20;
+/// (device-enforced): at most 66 batches = 266 samples per second per
+/// probe, above the default 250 conversions/s; samples that would need
+/// more are dropped and counted (the host decimates faster rates instead,
+/// so a stationary reading keeps every sample it asks for). PROPOSED.
+pub const PROBE_BATCH_MIN_MS: u32 = 15;
 /// Largest `count` of a [`TriggerCondition::Probe`].
 pub const PROBE_MAX_COUNT: u8 = 16;
 
@@ -968,7 +970,23 @@ pub struct ProbeConfig {
     /// Largest age of the latest sample while a trigger on this probe is
     /// armed, device ticks (>= 1 ms of ticks, < 2^31).
     pub stale_ticks: u32,
+    /// `STATUS` error bits (Table 25) that, alone, mark a conversion as
+    /// "far from metal" ([`ProbeReading::Far`]) instead of an error. Only
+    /// [`PROBE_FAR_ALLOWED`] may be set (the device refuses anything else,
+    /// [`ProbeError::BadParameter`]); 0 = every error bit is fatal.
+    pub far_status: u16,
 }
+
+/// `STATUS.ERR_AHE` (bit 10, Table 25): sensor amplitude above the
+/// chip's upper threshold, which a fixed drive current gives with the coil
+/// far from metal (little eddy-current loss).
+pub const PROBE_STATUS_AHE: u16 = 1 << 10;
+/// The only `STATUS` error bits a [`ProbeConfig::far_status`] may name
+/// (`docs/eddy-probe.md`, "Chip error flags"): under-range, over-range and
+/// watchdog invalidate the conversion, amplitude-low means strong damping
+/// (near metal or a fault), zero-count no measurement; none of those may
+/// pass as "far".
+pub const PROBE_FAR_ALLOWED: u16 = PROBE_STATUS_AHE;
 
 /// Chip ids read at configuration (`MANUFACTURER_ID`, `DEVICE_ID`).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
@@ -1033,6 +1051,12 @@ pub enum ProbeReading {
     Status(u16),
     /// The I2C transaction failed (no acknowledge, bus error, timeout).
     Bus,
+    /// A conversion arrived with only tolerated `STATUS` error bits
+    /// ([`ProbeConfig::far_status`], the bits as read): "far from metal".
+    /// Its value is not given: it never counts toward a trigger, never sets
+    /// a height, and is fresh (an armed trigger sees it as below the
+    /// threshold, not as an error and not as staleness).
+    Far(u16),
 }
 
 impl ProbeReading {
@@ -1053,7 +1077,7 @@ impl ProbeReading {
     pub const fn code(self) -> u32 {
         match self {
             ProbeReading::Data(v) => v,
-            ProbeReading::Status(s) => s as u32,
+            ProbeReading::Status(s) | ProbeReading::Far(s) => s as u32,
             ProbeReading::Bus => u32::MAX,
         }
     }
@@ -2064,6 +2088,7 @@ mod tests {
             deglitch: 255,
             sample_offset_ticks: u32::MAX,
             stale_ticks: u32::MAX,
+            far_status: u16::MAX,
         };
         let n = encode(&mut buf, ProbeConfigEp::REQ_ID, 255, &c).unwrap();
         assert!(n <= MIN_LINK_MESSAGE, "{n}");

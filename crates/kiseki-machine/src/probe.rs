@@ -16,7 +16,10 @@
 //! during the approach stops the motors on the device (fw-core) and faults
 //! the machine here; Z is set from a stationary reading after the stop,
 //! which must agree with the trigger height; the manual jog moves at most
-//! 1 mm per step and a bounded total, only during calibration.
+//! 1 mm per step and a bounded total (down, up net and up total, kept for
+//! the machine's life until Z homes or `probe-calibrate reset-jog`), only
+//! during calibration. An approach that does not trigger faults the
+//! machine (no automatic retry): the nozzle most likely reached the bed.
 
 use crate::MachineError;
 use crate::homing::{Approach, HomingReport, TrigErr};
@@ -39,6 +42,21 @@ pub const READ_MS: u64 = 100;
 pub const AGREE_BELOW: f64 = 0.5;
 /// ... and this much above it, mm (noise and the conversion's mean).
 pub const AGREE_ABOVE: f64 = 0.25;
+/// When the arm finds the probe already past the trigger height and Z
+/// position is unknown: one lift of `home-trigger-height` plus this, mm
+/// (3 mm on the Ender 3 example), then a fresh reading must be far.
+pub const REARM_LIFT_MARGIN: f64 = 1.0;
+/// Calibration: the sweep starts this far above its top point, so the top
+/// point is approached downward too, mm.
+pub const SWEEP_OVERSHOOT: f64 = 0.5;
+/// Stream rate the host asks for at most, samples/s: one batch of
+/// `PROBE_BATCH_LEN` per `PROBE_BATCH_MIN_MS` (266/s); faster conversion
+/// rates are decimated evenly, so no sample is dropped by the rate bound.
+fn stream_decimate(conversion_s: f64) -> u16 {
+    let cap =
+        kiseki_proto::PROBE_BATCH_LEN as f64 * 1000.0 / f64::from(kiseki_proto::PROBE_BATCH_MIN_MS);
+    ((1.0 / conversion_s) / cap).ceil().clamp(1.0, 1000.0) as u16
+}
 
 /// The probe at run time.
 #[derive(Debug, Clone)]
@@ -52,13 +70,99 @@ pub(crate) struct ProbeRt {
     pub problem: Option<String>,
     /// A calibration session is open.
     pub session: Option<Session>,
+    /// The manual jog budget: kept across sessions (abort and start again
+    /// does not reset it), reset only by a successful Z homing or
+    /// `probe-calibrate reset-jog`.
+    pub jog: JogBudget,
 }
 
 /// A calibration session.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Session {
-    /// Downward manual jog so far, mm (upward jogs are not credited).
+pub(crate) struct Session;
+
+/// Manual jog so far since the last reset, mm. Bounds (from
+/// `calibrate { max-descent }` = M): down at most M in total (upward jogs
+/// are not credited), net up at most M, up at most 2 M in total.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct JogBudget {
+    /// Total downward jog.
     pub down: f64,
+    /// Total upward jog.
+    pub up: f64,
+}
+
+impl JogBudget {
+    /// The budget after a jog of `d` mm, or why it is refused.
+    pub fn after(&self, d: f64, max_descent: f64) -> Result<JogBudget, String> {
+        let n = JogBudget {
+            down: self.down + (-d).max(0.0),
+            up: self.up + d.max(0.0),
+        };
+        if n.down > max_descent + 1e-9 {
+            return Err(format!(
+                "zjog {d}: the jog has gone down {:.2} mm since Z was last homed, the bound is {max_descent} mm (`calibrate {{ max-descent }}`); check the setup (`probe-calibrate reset-jog` resets it)",
+                self.down
+            ));
+        }
+        if n.up - n.down > max_descent + 1e-9 {
+            return Err(format!(
+                "zjog {d}: that is {:.2} mm net up since Z was last homed, the bound is {max_descent} mm (the top of the unhomed axis is not known)",
+                n.up - n.down
+            ));
+        }
+        if n.up > 2.0 * max_descent + 1e-9 {
+            return Err(format!(
+                "zjog {d}: the jog has gone up {:.2} mm in total since Z was last homed, the bound is {} mm; check the setup (`probe-calibrate reset-jog` resets it)",
+                self.up,
+                2.0 * max_descent
+            ));
+        }
+        Ok(n)
+    }
+}
+
+/// The Z targets of the calibration sweep from the accepted Z = 0: first
+/// up to the top point plus [`SWEEP_OVERSHOOT`], then every point from the
+/// top down to exactly 0 (each one approached downward, the direction of
+/// homing's stop, so screw backlash is taken up the same way). Nothing is
+/// ever below 0 (the paper height). `zmax`: the axis limit.
+pub fn sweep_plan(height: f64, step: f64, zmax: f64) -> Vec<f64> {
+    let top = height.min(zmax - SWEEP_OVERSHOOT).max(0.0);
+    let n = (top / step).floor() as usize;
+    let mut v = Vec::with_capacity(n + 2);
+    v.push(top + SWEEP_OVERSHOOT);
+    if (top - n as f64 * step).abs() > 1e-9 {
+        v.push(top);
+    }
+    for i in (0..=n).rev() {
+        v.push(i as f64 * step);
+    }
+    v
+}
+
+/// The lift after the arm found the probe already past the trigger: with
+/// Z's position known (`known_z`, Z homed before this homing), at most
+/// `2 x retract` but never above `zmax` (refused when there is no room);
+/// unknown, one blind lift of `trigger + REARM_LIFT_MARGIN`.
+pub fn rearm_lift(
+    known_z: Option<f64>,
+    zmax: f64,
+    retract: f64,
+    trigger: f64,
+) -> Result<f64, String> {
+    match known_z {
+        Some(z) => {
+            let d = (2.0 * retract).min(zmax - z);
+            if d < 0.1 {
+                Err(format!(
+                    "the probe reads past the trigger height at Z{z:.2}, at the top of the Z axis: check the probe"
+                ))
+            } else {
+                Ok(d)
+            }
+        }
+        None => Ok(trigger + REARM_LIFT_MARGIN),
+    }
 }
 
 /// A stationary probe reading.
@@ -68,6 +172,9 @@ pub struct ProbeMeasurement {
     pub samples: usize,
     /// Samples with an error (any error fails homing and calibration).
     pub errors: usize,
+    /// Tolerated "far" samples (amplitude-high, `far-flags`): no value;
+    /// a reading with any is "far" (above the range) and never a height.
+    pub far: usize,
     /// The first error seen.
     pub first_error: Option<ProbeReading>,
     /// Mean DATA.
@@ -87,6 +194,13 @@ impl std::fmt::Display for ProbeMeasurement {
             "{:.1} Hz (± {:.1} Hz, {} samples, DATA {:.0})",
             self.freq, self.freq_std, self.samples, self.data
         )?;
+        if self.far > 0 {
+            write!(
+                f,
+                ", {} FAR (amplitude-high: coil far from metal)",
+                self.far
+            )?;
+        }
         match self.height {
             Some(MapHeight::Height(h)) => write!(f, ", height {h:.4} mm")?,
             Some(MapHeight::BelowRange) => {
@@ -122,8 +236,10 @@ pub struct ProbeStatus {
     pub ready: Result<ProbeChipId, String>,
     /// The calibration in force, or why there is none.
     pub calibration: Result<FreqMap, String>,
-    /// A calibration session is open: downward jog so far and its bound, mm.
-    pub session: Option<(f64, f64)>,
+    /// A calibration session is open.
+    pub session: bool,
+    /// Manual jog since Z was last homed (down, up) and the bound M, mm.
+    pub jog: (f64, f64, f64),
     /// A reading now (if the probe is ready).
     pub reading: Option<Result<ProbeMeasurement, String>>,
 }
@@ -152,6 +268,7 @@ pub(crate) fn wire_config(p: &Cfg, rate: f64) -> kiseki_proto::ProbeConfig {
         // that is at most about 0.13 mm of blind travel before the device
         // stops on a stalled probe.
         stale_ticks: ticks(4.0 * t_c + 0.010).max(ticks(0.001)),
+        far_status: p.far_status,
     }
 }
 
@@ -196,6 +313,7 @@ impl ProbeRt {
             ready,
             problem,
             session: None,
+            jog: JogBudget::default(),
         })
     }
 }
@@ -251,12 +369,15 @@ impl Inner {
         let t_c = p.cfg.conversion_s();
         let rate = f64::from(self.devs[d].info.caps.tick_rate_hz.max(1));
         let _ = self.devs[d].client.take_probe();
-        self.devs[d].client.probe_stream(0, 1).map_err(dev_err)?;
+        let dec = stream_decimate(t_c);
+        self.devs[d].client.probe_stream(0, dec).map_err(dev_err)?;
         let start = clk.now();
         let from = self.devs[d].clock.tick_at(start) + (t_c * rate).ceil() as u64;
         let to = from + (dwell.as_secs_f64() * rate) as u64;
-        // A batch leaves the device at most every 20 ms.
-        let until = dwell + Duration::from_secs_f64(t_c) + Duration::from_millis(40);
+        // A batch leaves the device at most every PROBE_BATCH_MIN_MS.
+        let until = dwell
+            + Duration::from_secs_f64(t_c * f64::from(dec))
+            + Duration::from_millis(2 * u64::from(kiseki_proto::PROBE_BATCH_MIN_MS) + 10);
         let mut readings: Vec<ProbeReading> = Vec::new();
         let r = loop {
             if self.abort.load(std::sync::atomic::Ordering::Relaxed) {
@@ -292,14 +413,36 @@ impl Inner {
             .filter_map(|r| r.value())
             .map(f64::from)
             .collect();
-        let errors = readings.len() - good.len();
-        let first_error = readings.iter().copied().find(|r| r.value().is_none());
+        let is_far = |r: &ProbeReading| matches!(r, ProbeReading::Far(_));
+        let far = readings.iter().filter(|r| is_far(r)).count();
+        let errors = readings.len() - good.len() - far;
+        let first_error = readings
+            .iter()
+            .copied()
+            .find(|r| r.value().is_none() && !is_far(r));
+        if good.is_empty() && far > 0 {
+            return Ok(ProbeMeasurement {
+                samples: 0,
+                errors,
+                far,
+                first_error,
+                data: 0.0,
+                freq: 0.0,
+                freq_std: 0.0,
+                height: p.map.as_ref().map(|_| MapHeight::AboveRange),
+            });
+        }
         if good.is_empty() {
             return Err(MachineError::Probe(format!(
-                "no probe sample in {} ms ({} errors{}): is the probe sampling?",
+                "no probe sample in {} ms ({} errors{}): is the probe sampling?{}",
                 dwell.as_millis(),
                 errors,
-                first_error.map_or(String::new(), |e| format!(", first {e:?}"))
+                first_error.map_or(String::new(), |e| format!(", first {e:?}")),
+                match first_error {
+                    Some(ProbeReading::Status(w)) if w & kiseki_proto::PROBE_STATUS_AHE != 0 =>
+                        " (amplitude-high: the coil is far from metal; `far-flags \"amplitude-high\"` tolerates it as far)",
+                    _ => "",
+                }
             )));
         }
         let n = good.len() as f64;
@@ -310,11 +453,19 @@ impl Inner {
         Ok(ProbeMeasurement {
             samples: good.len(),
             errors,
+            far,
             first_error,
             data,
             freq,
             freq_std: var.sqrt(),
-            height: p.map.as_ref().map(|m| m.height(freq)),
+            // Any far sample: far (never a height from a mixed reading).
+            height: p.map.as_ref().map(|m| {
+                if far > 0 {
+                    MapHeight::AboveRange
+                } else {
+                    m.height(freq)
+                }
+            }),
         })
     }
 
@@ -332,7 +483,8 @@ impl Inner {
                 .map
                 .clone()
                 .ok_or_else(|| p.problem.clone().unwrap_or_default()),
-            session: p.session.map(|s| (s.down, p.cfg.calibrate.max_descent)),
+            session: p.session.is_some(),
+            jog: (p.jog.down, p.jog.up, p.cfg.calibrate.max_descent),
             reading,
         })
     }
@@ -359,7 +511,15 @@ impl Inner {
                 "probe calibration: home X and Y first (`home x y`)".into(),
             ));
         }
+        // `calibration-xy` is where the coil goes.
         let (x, y) = p.cfg.calibration_xy;
+        let (x, y) = (x - p.cfg.offset.0, y - p.cfg.offset.1);
+        if !p.cfg.calibrate.height.is_finite() {
+            return Err(MachineError::Refused(
+                "probe calibration: bad height".into(),
+            ));
+        }
+        check_writable(&p.cfg.calibration_file).map_err(MachineError::Refused)?;
         let cur = self.toolhead();
         let k = self.cfg.kinematics;
         self.move_toolhead(
@@ -371,7 +531,7 @@ impl Inner {
         )?;
         self.homed[2] = false;
         if let Some(pr) = self.probe.as_mut() {
-            pr.session = Some(Session { down: 0.0 });
+            pr.session = Some(Session);
         }
         self.probe_measure(Duration::from_millis(READ_MS))
     }
@@ -380,32 +540,45 @@ impl Inner {
     /// [`MAX_JOG_MM`], total descent bounded.
     pub(crate) fn probe_jog(&mut self, d: f64) -> Result<ProbeMeasurement, MachineError> {
         let p = self.probe_ready()?.clone();
-        let Some(s) = p.session else {
+        if p.session.is_none() {
             return Err(MachineError::Refused(
                 "zjog is only allowed during probe calibration (`probe-calibrate start`)".into(),
             ));
-        };
+        }
         if !(d.is_finite() && d != 0.0 && d.abs() <= MAX_JOG_MM) {
             return Err(MachineError::Refused(format!(
                 "zjog {d}: a step is a nonzero distance of at most {MAX_JOG_MM} mm"
             )));
         }
         let c = p.cfg.calibrate;
-        let down = s.down + (-d).max(0.0);
-        if down > c.max_descent + 1e-9 {
-            return Err(MachineError::Refused(format!(
-                "zjog {d}: the session has gone down {:.2} mm, the bound is {} mm (`calibrate {{ max-descent }}`); abort and check the setup",
-                s.down, c.max_descent
-            )));
+        let next = p
+            .jog
+            .after(d, c.max_descent)
+            .map_err(MachineError::Refused)?;
+        // Counted before the move: a move that fails half way still counts.
+        if let Some(pr) = self.probe.as_mut() {
+            pr.jog = next;
         }
         let accel = self.cfg.axis(Axis::Z).max_accel;
         self.axis_move(Axis::Z, d, c.speed, accel)?;
-        if let Some(pr) = self.probe.as_mut()
-            && let Some(s) = pr.session.as_mut()
-        {
-            s.down = down;
-        }
         self.probe_measure(Duration::from_millis(READ_MS))
+    }
+
+    /// Reset the manual jog budget (`probe-calibrate reset-jog`): the user
+    /// states the nozzle is clear of the bed. Returns what it was.
+    pub(crate) fn probe_jog_reset(&mut self) -> Result<JogBudget, MachineError> {
+        let pr = self
+            .probe
+            .as_mut()
+            .ok_or_else(|| MachineError::Refused("the config has no `probe`".into()))?;
+        Ok(std::mem::take(&mut pr.jog))
+    }
+
+    /// A successful Z homing: Z is known again, the jog budget restarts.
+    pub(crate) fn probe_z_homed(&mut self) {
+        if let Some(pr) = self.probe.as_mut() {
+            pr.jog = JogBudget::default();
+        }
     }
 
     /// End a calibration session without a result.
@@ -438,10 +611,14 @@ impl Inner {
         self.set_axis_here(Axis::Z, 0.0);
         let zmax = self.cfg.axis(Axis::Z).max;
         let accel = self.cfg.axis(Axis::Z).max_accel;
-        let n = (c.height / c.step).round() as usize;
-        let mut points = Vec::with_capacity(n + 1);
-        for i in 0..=n {
-            let z = (i as f64 * c.step).min(zmax);
+        let plan = sweep_plan(c.height, c.step, zmax);
+        let mut points = Vec::with_capacity(plan.len());
+        for (i, &z) in plan.iter().enumerate() {
+            if !(z >= 0.0 && z <= zmax) {
+                return Err(MachineError::Probe(format!(
+                    "calibration: sweep target Z{z} outside 0..{zmax} (bug)"
+                )));
+            }
             let cur = self.toolhead();
             self.move_toolhead(
                 cur,
@@ -451,8 +628,17 @@ impl Inner {
                 [false, false, true],
             )?;
             self.abort_point(Axis::Z)?;
+            if i == 0 {
+                // The overshoot above the top point: not sampled.
+                continue;
+            }
             self.wait_serviced(Duration::from_secs_f64(c.settle_ms / 1000.0))?;
             let m = self.probe_measure(Duration::from_secs_f64(c.dwell_ms / 1000.0))?;
+            if m.far > 0 {
+                return Err(MachineError::Probe(format!(
+                    "calibration at Z{z:.3}: {m}: amplitude-high inside the calibrated range; lower `drive-current` or `calibrate {{ height }}`"
+                )));
+            }
             if m.errors > 0 || m.samples < 3 {
                 return Err(MachineError::Probe(format!(
                     "calibration at Z{z:.3}: {m}: the probe must read cleanly at every height"
@@ -567,8 +753,11 @@ impl Inner {
         };
         let trig = p.cfg.trigger_height;
         let safe = trig + p.cfg.safe_start;
-        // 1. The coil over the bed.
+        // 1. The coil over the bed: `xy-position` is where the coil goes,
+        // the nozzle goes there minus the coil offset (both inside the X/Y
+        // limits, checked at config load).
         if let Some((x, y)) = h.xy {
+            let (x, y) = (x - p.cfg.offset.0, y - p.cfg.offset.1);
             let cur = self.toolhead();
             let k = self.cfg.kinematics;
             let homed = self.homed;
@@ -576,8 +765,9 @@ impl Inner {
             *moved = true;
             self.abort_point(axis)?;
         }
+        // Z's position is known for the lifts only if Z was homed before
+        // (the motors' position then stays valid through the lifts).
         let known = self.homed[2];
-        let here = self.toolhead()[2];
         self.homed[2] = false;
         // 2. Too close already: lift first (bounded), then it must read
         // far enough.
@@ -590,7 +780,7 @@ impl Inner {
         };
         let (_, now) = self.probe_height_now()?;
         if near(now) {
-            self.probe_lift(lift, known, here, &h)?;
+            self.probe_lift(lift, known, &h)?;
             *moved = true;
             lifted = true;
             let (m2, now2) = self.probe_height_now()?;
@@ -650,10 +840,23 @@ impl Inner {
                 Outcome::Triggered => break rep,
                 Outcome::AlreadyTriggered if !retried_trigger => {
                     // Read far enough a moment ago, past the threshold at
-                    // arm: lift once more and retry.
+                    // arm: one bounded lift (limit-checked when Z's
+                    // position is known), a fresh reading that must be far,
+                    // then one retry.
                     retried_trigger = true;
-                    self.probe_lift(lift, false, 0.0, &h)?;
+                    let zmax = self.cfg.axis(axis).max;
+                    let known_z = known.then(|| self.toolhead()[2]);
+                    let d = rearm_lift(known_z, zmax, h.retract, trig)
+                        .map_err(|m| self.homing_error(m))?;
+                    self.axis_move(axis, d, h.speed, h.accel)?;
+                    self.abort_point(axis)?;
                     lifted = true;
+                    let (m2, now2) = self.probe_height_now()?;
+                    if near(now2) {
+                        return Err(self.homing_error(format!(
+                            "the probe read past the trigger height at arm and still reads near the bed after lifting {d:.2} mm ({m2}): check the probe and its calibration"
+                        )));
+                    }
                     continue;
                 }
                 Outcome::AlreadyTriggered => {
@@ -662,9 +865,15 @@ impl Inner {
                     ));
                 }
                 Outcome::NotTriggered => {
-                    return Err(self.homing_error(format!(
-                        "the probe did not trigger within {travel:.1} mm: is the coil over the bed? check `probe`"
-                    )));
+                    // The whole bound ran without a trigger: the nozzle has
+                    // most likely reached the bed and the Z motors stalled
+                    // against it. Fault (no automatic retry; the user must
+                    // look and recover).
+                    let msg = format!(
+                        "homing z: the probe did not trigger within the approach bound {travel:.1} mm: the nozzle has most likely reached the bed. Check that the coil is over the metal bed at `xy-position`, the coil `offset`, the sheet and the probe before `recover`"
+                    );
+                    self.fault(msg.clone());
+                    return Err(MachineError::Faulted(msg));
                 }
                 Outcome::Fault(f) => {
                     let msg = format!(
@@ -685,6 +894,11 @@ impl Inner {
         // 4. Stationary reading through the map sets Z.
         let stop_z = self.toolhead()[2];
         let (m, now) = self.probe_height_now()?;
+        if m.far > 0 {
+            return Err(self.homing_error(format!(
+                "after the trigger the probe reads far (amplitude-high) ({m}): check the probe"
+            )));
+        }
         let MapHeight::Height(z) = now else {
             return Err(self.homing_error(format!(
                 "after the trigger the probe reads outside the calibration ({m})"
@@ -733,16 +947,17 @@ impl Inner {
         })
     }
 
-    /// Lift Z by `d` (blind unless the position is `known`).
+    /// Lift Z by `d` (blind unless the position is `known`: then never
+    /// above the axis maximum).
     fn probe_lift(
         &mut self,
         d: f64,
         known: bool,
-        here: f64,
         h: &kiseki_config::HomingConfig,
     ) -> Result<(), MachineError> {
         let mut d = d;
         if known {
+            let here = self.toolhead()[2];
             d = d.min((self.cfg.axis(Axis::Z).max - here).max(0.0));
         }
         if d <= 0.0 {
@@ -755,15 +970,144 @@ impl Inner {
     }
 }
 
-/// Write `text` to `path` atomically (a temporary file in the same
-/// directory, flushed, then renamed over it).
+/// Can a calibration file be written at `path`? Checked at
+/// `probe-calibrate start`, so a read-only directory is reported before
+/// the jog and the sweep, not after.
+fn check_writable(path: &std::path::Path) -> Result<(), String> {
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let probe = dir.join(".kiseki-write-test.tmp");
+    let r = std::fs::File::create(&probe).map(|_| ());
+    let _ = std::fs::remove_file(&probe);
+    r.map_err(|e| {
+        format!(
+            "probe calibration: cannot write the calibration file in {} ({e}): make the directory writable or set `calibration` to a writable path",
+            dir.display()
+        )
+    })
+}
+
+/// Write `text` to `path` atomically: a temporary file in the same
+/// directory, written and fsynced, renamed over it, then the directory
+/// fsynced (the rename is durable). The temporary file is removed on any
+/// error.
 fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     let tmp = path.with_extension("kdl.tmp");
-    {
+    let r = (|| {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return r;
     }
-    std::fs::rename(&tmp, path)
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        // Directory fsync (Unix); where a directory cannot be opened this
+        // is best effort.
+        if let Ok(d) = std::fs::File::open(dir) {
+            d.sync_all()?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_goes_up_once_then_only_down_to_exactly_zero() {
+        for (height, step, zmax) in [
+            (5.0, 0.1, 250.0),
+            (5.05, 0.1, 250.0),
+            (5.0, 0.1, 3.0),
+            (2.5, 0.3, 250.0),
+        ] {
+            let v = sweep_plan(height, step, zmax);
+            assert!(v[0] <= zmax + 1e-12, "{v:?}");
+            assert!(
+                (v[0] - v[1] - SWEEP_OVERSHOOT).abs() < 1e-9 || v[1] < v[0],
+                "{v:?}"
+            );
+            for w in v.windows(2).skip(1) {
+                assert!(w[1] < w[0], "downward only: {v:?}");
+            }
+            assert!(v.iter().all(|&z| z >= 0.0), "never below Z=0: {v:?}");
+            assert_eq!(*v.last().unwrap(), 0.0);
+            // No duplicate point (height above zmax).
+            let mut d = v.clone();
+            d.dedup();
+            assert_eq!(d.len(), v.len());
+        }
+        let v = sweep_plan(5.0, 0.1, 250.0);
+        assert_eq!(v.len(), 1 + 51);
+        assert!((v[1] - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn jog_budget_bounds_down_net_up_and_total_up() {
+        let b = JogBudget::default();
+        let mut b2 = b;
+        for _ in 0..20 {
+            b2 = b2.after(-1.0, 20.0).unwrap();
+        }
+        assert!(b2.after(-0.1, 20.0).is_err());
+        // Up does not give down back.
+        let b3 = b2.after(1.0, 20.0).unwrap();
+        assert!(b3.after(-0.5, 20.0).is_err());
+        // Net up bound: 20 mm above the start.
+        let mut u = b;
+        for _ in 0..20 {
+            u = u.after(1.0, 20.0).unwrap();
+        }
+        assert!(u.after(0.1, 20.0).is_err());
+        // Total up bound: down 20, up 40 = net +20: the 41st mm is refused.
+        let mut t = b2;
+        for _ in 0..40 {
+            t = t.after(1.0, 20.0).unwrap();
+        }
+        assert!(t.after(0.5, 20.0).is_err());
+    }
+
+    #[test]
+    fn rearm_lift_is_limit_checked_when_known_and_small_when_not() {
+        // Unknown Z: trigger height + 1 mm.
+        assert_eq!(rearm_lift(None, 250.0, 2.0, 2.0), Ok(3.0));
+        // Known: 2 x retract, clamped to the axis top.
+        assert_eq!(rearm_lift(Some(10.0), 250.0, 2.0, 2.0), Ok(4.0));
+        assert_eq!(rearm_lift(Some(248.5), 250.0, 2.0, 2.0), Ok(1.5));
+        assert!(rearm_lift(Some(249.95), 250.0, 2.0, 2.0).is_err());
+        assert!(rearm_lift(Some(250.0), 250.0, 2.0, 2.0).is_err());
+    }
+
+    #[test]
+    fn decimation_keeps_the_stream_under_its_rate_bound() {
+        assert_eq!(stream_decimate(1.0 / 250.0), 1);
+        assert_eq!(stream_decimate(1.0 / 500.0), 2);
+        assert_eq!(stream_decimate(1.0 / 1000.0), 4);
+    }
+
+    #[test]
+    fn atomic_write_and_read_only_directory() {
+        let dir = std::env::temp_dir().join(format!("kiseki-probe-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("p.probe.kdl");
+        write_atomic(&f, "a").unwrap();
+        write_atomic(&f, "b").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "b");
+        assert!(!f.with_extension("kdl.tmp").exists());
+        assert!(check_writable(&f).is_ok());
+        let missing = dir.join("no/such/dir/p.probe.kdl");
+        let e = check_writable(&missing).unwrap_err();
+        assert!(e.contains("cannot write"), "{e}");
+        assert!(write_atomic(&missing, "x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

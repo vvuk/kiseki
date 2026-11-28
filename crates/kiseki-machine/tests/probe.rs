@@ -301,3 +301,156 @@ fn noisy_or_reversed_probe_calibration_is_refused() {
         sim.stop();
     }
 }
+
+/// Homing from far with amplitude-high present (`docs/eddy-probe.md`,
+/// "Chip error flags"): the simulated coil reports amplitude-high above
+/// 8 mm, tolerated as "far" by default: the start reading is far (not an
+/// error), the arm accepts it, the approach passes through the far region
+/// and triggers on real data; Z is right.
+#[test]
+fn homing_from_far_with_amplitude_high() {
+    let cfg = config("ender3-skr-mini.kdl");
+    assert_eq!(
+        cfg.probe.as_ref().unwrap().far_status,
+        kiseki_proto::PROBE_STATUS_AHE
+    );
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 40.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let r = m.probe_status().unwrap().reading.unwrap().unwrap();
+    println!("far: {r}");
+    assert!(r.far > 0 && r.errors == 0 && r.samples == 0, "{r}");
+    assert_eq!(r.height, Some(MapHeight::AboveRange));
+    let rep = m.home(&[Axis::Z]).unwrap();
+    assert!(!rep[0].approaches[0].backed_off);
+    let err = m.position().toolhead[2].unwrap() - height(&sim);
+    assert!(err.abs() < HOME_TOL, "{err}");
+    drop(m);
+    sim.stop();
+}
+
+/// The same with `far-flags` empty (every flag fatal): the far start
+/// reading is an error and homing refuses before the approach; nothing
+/// moved Z.
+#[test]
+fn far_flags_none_makes_amplitude_high_fatal() {
+    let mut cfg = config("ender3-skr-mini.kdl");
+    cfg.probe.as_mut().unwrap().far_status = 0;
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 40.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let z0 = sim.toolhead()[2];
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(e.to_string().contains("error"), "{e}");
+    assert_eq!(sim.toolhead()[2], z0);
+    assert!(!m.homed()[2]);
+    drop(m);
+    sim.stop();
+}
+
+/// No metal under the coil (wrong `xy-position`, a removed sheet on a
+/// non-metal bed, a fallen coil): the probe never triggers. The approach
+/// runs to its bound (Z travel + 2 x retract) and ends there; homing fails,
+/// the machine faults (no automatic retry), Z stays unhomed and a second
+/// homing is refused.
+#[test]
+fn no_metal_under_the_coil_runs_to_the_bound_and_faults() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let mut so = opts(BED_Z + 20.0);
+    so.probe_spec = Some(kiseki_sim::SimProbeSpec {
+        delta: 0.0,
+        ahe_above_mm: f64::NEG_INFINITY,
+        ..Default::default()
+    });
+    let (m, sim) = bring_up(&cfg, &so);
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let z0 = sim.toolhead()[2];
+    let e = m.home(&[Axis::Z]).unwrap_err();
+    println!("{e}");
+    assert!(
+        matches!(e, MachineError::Faulted(ref s) if s.contains("did not trigger")),
+        "{e}"
+    );
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert!(!m.homed()[2]);
+    let z = cfg.axis(Axis::Z);
+    let bound = (z.max - z.min) + 2.0 * z.homing.as_ref().unwrap().retract;
+    let ran = z0 - sim.toolhead()[2];
+    println!("ran {ran:.3} mm of the {bound:.3} mm bound");
+    assert!((ran - bound).abs() < 0.01, "{ran} vs {bound}");
+    let a = sim.motor_steps();
+    assert!(m.home(&[Axis::Z]).is_err(), "no retry while faulted");
+    m.clock().sleep(Duration::from_millis(100));
+    assert_eq!(a, sim.motor_steps());
+    drop(m);
+    sim.stop();
+}
+
+/// The manual jog budget outlives abort/start, bounds upward jogs, and
+/// is reset only by `reset-jog` or a successful Z homing.
+#[test]
+fn zjog_budget_survives_abort_and_bounds_up() {
+    let cfg = uncalibrated("budget");
+    let (m, sim) = bring_up(&cfg, &opts(40.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    m.probe_calibrate_start().unwrap();
+    for _ in 0..15 {
+        m.probe_jog(-1.0).unwrap();
+    }
+    m.probe_calibrate_abort();
+    m.probe_calibrate_start().unwrap();
+    for _ in 0..5 {
+        m.probe_jog(-1.0).unwrap();
+    }
+    let e = m.probe_jog(-0.1).unwrap_err();
+    assert!(e.to_string().contains("max-descent"), "{e}");
+    // Up: net at most 20 above the start, total up at most 40.
+    for _ in 0..40 {
+        m.probe_jog(1.0).unwrap();
+    }
+    let e = m.probe_jog(0.5).unwrap_err();
+    println!("{e}");
+    assert!(m.probe_status().unwrap().jog.1 >= 40.0 - 1e-9);
+    assert_eq!(m.probe_jog_reset().unwrap(), (20.0, 40.0));
+    m.probe_jog(-1.0).unwrap();
+    m.probe_calibrate_abort();
+    drop(m);
+    sim.stop();
+}
+
+/// The probe on another device than the Z motors (EBB36 toolhead on CAN,
+/// Z on the mainboard): the stop goes through the host relay. Homes Z
+/// within tolerance on the simulator.
+#[test]
+fn probe_on_another_device_than_the_z_motors() {
+    let t = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl")).unwrap();
+    let a = t.find("    endstop \"tool:Probe.1\"").unwrap();
+    let b = a + t[a..].find("    }\n}\n").unwrap() + "    }\n".len();
+    let text = format!(
+        "{}    endstop probe=\"eddy\"\n    homing {{ direction \"min\"; speed 5; retract 2; xy-position 150 150; }}\n{}\nprobe \"eddy\" scl=\"tool:@PB8\" sda=\"tool:@PB9\" {{\n    chip \"ldc1612\"\n    reference-clock \"external\" hz=12_000_000\n}}\n",
+        &t[..a],
+        &t[b..]
+    );
+    let cfg = config_text("probe-other-device", &text);
+    let p = cfg.probe.as_ref().unwrap();
+    let zdev: Vec<usize> = cfg
+        .steppers
+        .iter()
+        .filter(|s| s.role.moves(Axis::Z))
+        .map(|s| s.motor.device)
+        .collect();
+    assert!(
+        zdev.iter().all(|&d| d != p.device),
+        "{zdev:?} vs {}",
+        p.device
+    );
+    let (m, sim) = bring_up(&cfg, &opts(BED_Z + 30.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    let r = m.home(&[Axis::Z]).unwrap();
+    println!("{:?}", r[0].approaches[0]);
+    let err = m.position().toolhead[2].unwrap() - height(&sim);
+    assert!(err.abs() < HOME_TOL, "{err}");
+    let low = sim.probe().unwrap().lock().unwrap().min_height;
+    assert!(low > 1.0, "{low}");
+    drop(m);
+    sim.stop();
+}

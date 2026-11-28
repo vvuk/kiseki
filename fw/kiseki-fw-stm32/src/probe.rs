@@ -15,13 +15,21 @@
 //! * while fw-core has the probe configured, reads STATUS every
 //!   millisecond; on a new conversion of the channel reads DATA MSB then
 //!   LSB and pushes `Data` with the device tick read right after the
-//!   transfer (`probe_sample`, a few µs under the lock); a STATUS error bit
-//!   pushes `Status`; a failed transfer pushes `Bus`.
+//!   transfer (`probe_sample`, a few µs under the lock); a fatal STATUS
+//!   error bit pushes `Status`; a conversion after a tolerated one
+//!   (`ProbeConfig::far_status`, amplitude-high) pushes `Far`
+//!   (`ldc1612::StatusLatch`); a failed transfer pushes `Bus`.
 //!
-//! Bounded everywhere: every transfer has a 1 ms deadline (embassy's
-//! `Config::timeout`, which also bounds its busy waits on BUSY/START), so a
-//! hung bus (SDA held low, chip unpowered) costs other tasks at most 1 ms
-//! per attempt. After a failure the task drops the driver, clears the bus
+//! Bounded everywhere: every await on the bus is one `read`/`write` below,
+//! each wrapped in `embassy_time::with_timeout` of 1 ms
+//! (`TRANSACTION_TIMEOUT_US`), so an async DMA wait that never completes
+//! is cut off too; embassy's `Config::timeout` (same value) bounds its own
+//! busy waits on BUSY/START inside a transfer. A hung bus (SDA held low,
+//! chip unpowered) costs at most 1 ms per attempt; a timed-out transfer is
+//! treated as a bus failure (driver dropped, bus cleared). VERIFY on
+//! hardware (hardware test queue, probe CPU budget): the busy-wait parts
+//! run in the same executor as the supervisor and delay it by at most
+//! about 1 ms per transfer and ~110 µs per recovery. After a failure the task drops the driver, clears the bus
 //! with GPIO (up to 9 SCL clocks until SDA is released, then a STOP,
 //! `ldc1612::recover`, ~110 µs of busy wait), waits 10 ms, builds the
 //! driver again and rewrites the chip's configuration (a chip that lost
@@ -39,8 +47,8 @@ use embassy_stm32::i2c::{self, I2c};
 use embassy_stm32::mode::Async;
 use embassy_stm32::peripherals::{DMA1_CH1, DMA1_CH2};
 use embassy_stm32::time::Hertz;
-use embassy_time::{Duration, Instant, Timer};
-use kiseki_fw_support::ldc1612::{self as ldc, StatusAction};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
+use kiseki_fw_support::ldc1612::{self as ldc, StatusAction, StatusLatch};
 use kiseki_proto::{ProbeChipId, ProbeConfig, ProbeError, ProbeReading};
 
 type Bus<'a> = I2c<'a, Async, i2c::Master>;
@@ -77,14 +85,23 @@ fn config() -> i2c::Config {
     c
 }
 
+fn deadline() -> Duration {
+    Duration::from_micros(u64::from(ldc::TRANSACTION_TIMEOUT_US))
+}
+
+/// The only awaits on the bus (with `write`): each under a deadline.
 async fn read(bus: &mut Bus<'_>, addr: u8, r: u8) -> Result<u16, Failed> {
     let mut b = [0u8; 2];
-    bus.write_read(addr, &[r], &mut b).await?;
+    with_timeout(deadline(), bus.write_read(addr, &[r], &mut b))
+        .await
+        .map_err(|_| Failed { nack: false })??;
     Ok(ldc::read_value(b))
 }
 
 async fn write(bus: &mut Bus<'_>, addr: u8, r: u8, v: u16) -> Result<(), Failed> {
-    bus.write(addr, &ldc::write_frame(r, v)).await?;
+    with_timeout(deadline(), bus.write(addr, &ldc::write_frame(r, v)))
+        .await
+        .map_err(|_| Failed { nack: false })??;
     Ok(())
 }
 
@@ -110,15 +127,15 @@ fn push(reading: ProbeReading) {
 }
 
 /// One poll: STATUS, and DATA on a new conversion.
-async fn poll(bus: &mut Bus<'_>, c: &ProbeConfig) -> Result<(), Failed> {
+async fn poll(bus: &mut Bus<'_>, c: &ProbeConfig, latch: &mut StatusLatch) -> Result<(), Failed> {
     let s = read(bus, c.address, ldc::reg::STATUS).await?;
-    match ldc::on_status(s, c.channel) {
+    match latch.on_status(s, c.channel, c.far_status) {
         StatusAction::Idle => {}
         StatusAction::Error(r) => push(r),
         StatusAction::ReadData => {
             let msb = read(bus, c.address, ldc::reg::data_msb(c.channel)).await?;
             let lsb = read(bus, c.address, ldc::reg::data_lsb(c.channel)).await?;
-            push(ProbeReading::Data(ldc::data(msb, lsb)));
+            push(latch.reading(msb, lsb));
         }
     }
     Ok(())
@@ -130,6 +147,7 @@ async fn poll(bus: &mut Bus<'_>, c: &ProbeConfig) -> Result<(), Failed> {
 async fn session(bus: &mut Bus<'_>, health: &mut ldc::BusHealth, mut restore: bool) {
     let period = Duration::from_micros(u64::from(ldc::POLL_US));
     let mut next = Instant::now();
+    let mut latch = StatusLatch::default();
     loop {
         if let Some(job) = motion::with_device(|d| d.take_probe_job()).flatten() {
             // The bus is fixed at build time: a config naming another bus is
@@ -164,6 +182,7 @@ async fn session(bus: &mut Bus<'_>, health: &mut ldc::BusHealth, mut restore: bo
                 return;
             }
             restore = false;
+            latch = StatusLatch::default();
             next = Instant::now();
             continue;
         }
@@ -180,7 +199,7 @@ async fn session(bus: &mut Bus<'_>, health: &mut ldc::BusHealth, mut restore: bo
             }
         }
         if let Some(c) = motion::with_device(|d| d.probe_config(PROBE)).flatten() {
-            if poll(bus, &c).await.is_err() {
+            if poll(bus, &c, &mut latch).await.is_err() {
                 push(ProbeReading::Bus);
                 return;
             }

@@ -47,11 +47,18 @@ pub struct SimProbeSpec {
     /// [`ProbeError::Bus`]. `None`: any bus is accepted (a simulator has no
     /// build; the default, so every printer config simulates).
     pub bus: Option<kiseki_proto::ProbeBus>,
+    /// Nozzle height above which every conversion carries `STATUS.ERR_AHE`
+    /// (amplitude high: the coil far from metal, little damping), mm;
+    /// infinite = never. Reported as [`ProbeReading::Far`] when the
+    /// configuration tolerates it (`far_status`), else as a `Status` error.
+    pub ahe_above_mm: f64,
 }
 
 impl Default for SimProbeSpec {
     /// About a BTT-Eddy-like coil: 3.0 MHz far, about 2.5 % rise at the
-    /// bed, coil 2.75 mm above the nozzle; 12 MHz CLKIN; ±5 Hz noise.
+    /// bed, coil 2.75 mm above the nozzle; 12 MHz CLKIN; ±5 Hz noise;
+    /// amplitude-high above 8 mm (so homing from any normal height starts
+    /// in the "far" state, as eddy-ng reports for real coils).
     fn default() -> Self {
         Self {
             f_far: 3.0e6,
@@ -64,6 +71,7 @@ impl Default for SimProbeSpec {
             address: 0x2A,
             poll_s: 0.001,
             bus: None,
+            ahe_above_mm: 8.0,
         }
     }
 }
@@ -85,7 +93,8 @@ pub enum SimProbeFault {
     Missing,
     /// Every transaction fails (bus error / unplugged mid-run).
     Bus,
-    /// Conversions carry the amplitude error flag (ERR_AE).
+    /// Conversions report amplitude-low (`STATUS.ERR_ALE`, fatal: a
+    /// damped or failing coil).
     Amplitude,
     /// Conversions keep coming with one frozen value.
     Stuck,
@@ -230,8 +239,16 @@ impl SimProbe {
                     } else {
                         data
                     };
+                    const AHE: u16 = kiseki_proto::PROBE_STATUS_AHE;
                     if fault == SimProbeFault::Amplitude {
-                        ProbeReading::Data(data | 0x1000_0000)
+                        // STATUS ERR_ALE with UNREADCONV0.
+                        ProbeReading::Status(0x0208)
+                    } else if mean > self.spec.ahe_above_mm {
+                        if c.far_status & AHE != 0 {
+                            ProbeReading::Far(AHE)
+                        } else {
+                            ProbeReading::Status(AHE | 0x0008)
+                        }
                     } else {
                         ProbeReading::Data(data)
                     }
@@ -268,6 +285,7 @@ mod tests {
             deglitch: 5,
             sample_offset_ticks: 0,
             stale_ticks: 1000,
+            far_status: kiseki_proto::PROBE_STATUS_AHE,
         }
     }
 
@@ -332,8 +350,23 @@ mod tests {
             Err(ProbeError::NoChip)
         );
         p.configure(cfg(), 0.0).unwrap();
-        p.fault = SimProbeFault::Amplitude;
+        // Far from the bed (no height source: 100 mm): amplitude-high,
+        // tolerated as Far, or an error when not tolerated.
+        let r = p.advance(0.05);
+        assert!(!r.is_empty() && r.iter().all(|(_, r)| matches!(r, ProbeReading::Far(_))));
+        p.configure(
+            ProbeConfig {
+                far_status: 0,
+                ..cfg()
+            },
+            0.05,
+        )
+        .unwrap();
         let r = p.advance(0.1);
+        assert!(!r.is_empty() && r.iter().all(|(_, r)| matches!(r, ProbeReading::Status(_))));
+        p.height = Some(Arc::new(|| 2.0));
+        p.fault = SimProbeFault::Amplitude;
+        let r = p.advance(0.15);
         assert!(!r.is_empty() && r.iter().all(|(_, r)| r.value().is_none()));
         p.fault = SimProbeFault::Bus;
         assert!(p.advance(0.2).iter().all(|(_, r)| *r == ProbeReading::Bus));

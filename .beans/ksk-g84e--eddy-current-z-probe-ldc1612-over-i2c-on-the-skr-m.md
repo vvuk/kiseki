@@ -35,3 +35,15 @@ Wire change: `ProbeConfig.bus: ProbeBus { Board(n) | Pins { scl, sda } }`
 cannot drive). Calibration fit is degree 9 Chebyshev (degree 5 left 16 um
 RMS). Sim: Z homing within 1 um of truth; probe faults mid-approach stop
 within 0.11 mm and fault. Hardware tests 97-99 ([probe-host]).
+
+## Fix round (2026-11-27, review REVIEW-eddy.md, bookmark eddy)
+
+- [x] 1 Chip flags: `far-flags` (default amplitude-high), ERROR_CONFIG 0xE0FC, `ProbeReading::Far`, `ProbeConfig.far_status`, fw-support `StatusLatch`, fw-core/sim/host handling and tests (VERIFY hw 94)
+- [x] 2 No metal: coil-based xy-position + config errors, NotTriggered faults (no retry), sim test, docs and Ender VERIFY comment; bean ksk-qp36 for an early no-change check
+- [x] 3 Temperature drift documented (docs, config, ksk-azb8)
+- [x] 4 Calibration sweeps top-down (downward approach, never below Z=0), plan unit-tested
+- [x] 5 zjog budget across sessions (down, net up, total up), `probe-calibrate reset-jog`, reset on Z homing
+- [x] 6 Re-arm lift: clamped when Z homed, trigger + 1 mm when not; fresh far reading before the retry
+- [x] 7 Minors: with_timeout on every bus await, batch bound 15 ms + decimation, reference-clock required, QR fit + derivative check, fsync'd atomic write + writability at start, hardware tests renumbered 90-105, probe-on-another-device sim test
+- [ ] Delta review of the fix round
+- [ ] Hardware tests 90-105

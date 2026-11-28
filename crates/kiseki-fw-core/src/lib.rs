@@ -1708,14 +1708,19 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     .ok_or(GroupError::NoSuchInput)?;
                 let cfg = st.cfg.ok_or(GroupError::ProbeNotReady)?;
                 // A fresh, error-free sample is required: a stale or
-                // failing probe must never be armed.
+                // failing probe must never be armed. A tolerated "far"
+                // reading (`ProbeReading::Far`) is fresh and below any
+                // threshold (the coil is far from metal).
                 let s = st.latest.ok_or(GroupError::ProbeNotReady)?;
-                let v = s.reading.value().ok_or(GroupError::ProbeNotReady)?;
+                let v = match s.reading {
+                    ProbeReading::Far(_) => None,
+                    r => Some(r.value().ok_or(GroupError::ProbeNotReady)?),
+                };
                 let age = tick_diff(now, s.tick);
                 if age < 0 || age as u32 > cfg.stale_ticks {
                     return Err(GroupError::ProbeNotReady);
                 }
-                if probe_past(v, above, threshold) {
+                if v.is_some_and(|v| probe_past(v, above, threshold)) {
                     return Err(GroupError::AlreadyTriggered);
                 }
                 Watch::Probe {
@@ -2308,6 +2313,11 @@ fn probe_check(
     };
     if st.seq != *seen {
         *seen = st.seq;
+        if let ProbeReading::Far(_) = s.reading {
+            // Tolerated flags only: fresh and "far", never toward the
+            // trigger (resets a run).
+            return ProbeCheck::Below;
+        }
         return match s.reading.value() {
             Some(v) if probe_past(v, above, threshold) => ProbeCheck::Past(s.tick),
             Some(_) => ProbeCheck::Below,
