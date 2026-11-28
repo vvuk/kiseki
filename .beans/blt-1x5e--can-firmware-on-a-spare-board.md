@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-28T00:57:55Z
+updated_at: 2026-11-28T01:28:37Z
 parent: blt-njl3
 ---
 
@@ -37,3 +37,14 @@ RAM data+bss): EBB36 CAN 80 944 / 11 220 B of 128 KiB / 144 KiB; EBB36 USB
 Remaining: the analyser sync test (hardware test 85) and every hardware test
 75-87. Follow-ups: ksk-6rtt (transmit pipelining), ksk-xuez (counters on the
 wire), ksk-74tr (CAN bootloader).
+
+
+
+### Fix round 2026-11-27 (review REVIEW-canfw.md)
+- 1 Mbit/s sample point 75 % (1+5+2, SJW 2, 9803 ppm); per-rate CiA 301 rule (75/80/87.5 %); README ip-link line sets sample-point.
+- Twin claim corrected (equal key + nonce are indistinguishable; bean ksk-49sm measures the entropy).
+- RX: embassy buffered FDCAN, ISR (P1, below SysTick) drains into 64 frames; rx_lost + rx_gaps counted.
+- ASSIGN of another id while assigned = forgotten then assigned (fw-core + sim tests); stale held datagram dropped by a session generation.
+- Dead-link test feeds discovery traffic; TX poll every frame time while error active; cancel waits for TXBRP to clear.
+- Katapult assumed on every board (user 2026-11-27): board files katapult (G0B1 0x2000, F4 0x8000, H723 0x20000), hashes re-pinned; kiseki-cli bootloader over CAN; hardware tests 88/89; heating gated on #45 everywhere.
+- Still owed: hardware tests 75-89.

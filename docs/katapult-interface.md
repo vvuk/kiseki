@@ -105,7 +105,23 @@ meaningful.
 | fact | source | basis |
 |---|---|---|
 | Katapult on STM32G0 can be built with an 8 KiB (`0x2000`) or 4 KiB (`0x1000`) bootloader; the application then starts at `0x0800_2000` or `0x0800_1000` | `src/stm32/Kconfig` | src |
-| Which of the two is the default for G0 | — | **uncertain**; the README says to match the application offset Katapult was built with. Kiseki uses `0x2000` (the SKR Mini E3 V3.0 stock layout) and lets `KISEKI_BOOTLOADER=katapult@0x1000` override it |
+| Which of the two is the default for G0 | `src/stm32/Kconfig` (read 2026-11-27): the application-start `choice` has **no `default` line**; 8 KiB is its first entry, which Kconfig selects when nothing else is chosen | src; the README says to match the application offset Katapult was built with. Kiseki uses `0x2000` (also the SKR Mini E3 V3.0 stock layout) and lets `KISEKI_BOOTLOADER=katapult@0x1000` override it |
+
+## Application offsets on other chips (board files, 2026-11-27)
+
+Read 2026-11-27 from `src/stm32/Kconfig` (commit not shown by the page).
+No application-start choice has a `default` line; "first" = the entry
+Kconfig selects when the user changes nothing (inference, not a statement
+of the file). The user must build Katapult with the board file's offset.
+
+| chip | application-start choices | first (used by Kiseki) |
+|---|---|---|
+| STM32G0B1 (SKR Mini E3 V3.0, EBB36) | 8 KiB `0x2000`, 4 KiB `0x1000` | `0x2000` |
+| STM32F446, STM32F407, STM32F429 (Octopus V1.1) | 32 KiB `0x8000`, 16 KiB `0x4000` | `0x8000` |
+| STM32H723 (Octopus V1.1 H723) | 128 KiB `0x20000` only | `0x20000` |
+
+The F4 and H723 values equal the vendor SD-card bootloaders' offsets noted
+in the Octopus board files.
 
 ## USB enumeration
 
@@ -117,13 +133,24 @@ meaningful.
 
 ## CAN
 
+Read 2026-11-27 (README, `src/Kconfig`, `src/stm32/Kconfig`,
+`src/bootentry.c`, `protocol.md`; commit not shown).
+
 | fact | source | basis |
 |---|---|---|
-| CAN is supported on STM32 F-series, RP2040 and RP2350 only, so not on the G0B1 | README | doc |
-| CAN flashing: `flashtool.py -i can0 -q` lists nodes, `flashtool.py -i can0 -f <bin> -u <uuid>` flashes | README | doc |
+| The README says CAN support "is currently limited to stm32 F-series, rp2040, and rp2350 devices" | README | doc |
+| But the STM32 Kconfig enables FDCAN for the G0B1 (`HAVE_STM32_FDCANBUS` default y for G0B1, H7, G4) and offers "CAN bus (on PB0/PB1)" for FDCAN chips: the EBB36's pins | `src/stm32/Kconfig` | src; the two disagree: **uncertain** until hardware test 88 |
+| F4 (F446, F407/F429) use bxCAN (`HAVE_STM32_CANBUS`) | `src/stm32/Kconfig` | src |
+| The CAN bit rate is a build option, `CANBUS_FREQUENCY`, default 1000000; nothing mentions autobaud, so Katapult runs at the rate it was built for | `src/Kconfig`, README | src + doc |
+| Boot entry (RAM request word, empty application, button, double reset) has no transport-specific branch: the same RAM request works for a USB or a CAN build | `src/bootentry.c` | src |
+| Katapult on CAN uses its own protocol and addresses a node by a 6-byte UUID ("Get CANbus id" command) | `protocol.md` | doc |
+| CAN flashing: `flashtool.py -i can0 -q` lists nodes (only with a single node waiting, per the README), `flashtool.py -i can0 -f <bin> -u <uuid>` flashes; `-i` defaults to `can0` | README | doc |
+| The CAN identifiers Katapult uses | not read | **uncertain**; they are not Kiseki's discovery ids, so a node in Katapult is invisible to `kiseki-cli devices` |
 
-Kiseki's CAN reboot request (blt-0fv4, not implemented) is our own design and
-does not use Katapult's CAN messages.
+Kiseki enters Katapult on CAN with its own `kiseki/bootloader/enter`
+request over the node link (heaters and drivers off, reply, RAM request,
+reset), as on USB; it does not use Katapult's CAN messages. The user's
+Katapult must be built for the bus's bit rate (Kiseki default 1 Mbit/s).
 
 ## Flashtool
 
@@ -139,8 +166,8 @@ flashtool is pointed at the Katapult device.
 
 ## What Kiseki relies on
 
-1. The 1200-baud touch and the `kiseki/bootloader/enter` endpoint
-   (`kiseki-cli bootloader`) are Kiseki's own triggers (the touch is a
+1. The 1200-baud touch (USB) and the `kiseki/bootloader/enter` endpoint
+   (`kiseki-cli bootloader`, USB or CAN) are Kiseki's own triggers (the touch is a
    widespread CDC-ACM convention, not a Katapult requirement); both use the
    same reset path.
 2. On it, a Katapult build writes `0x5984E3FA6CA1589B` to the last 8 bytes of

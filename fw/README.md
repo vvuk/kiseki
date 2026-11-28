@@ -310,10 +310,14 @@ tests 75-87 in `docs/hardware-test-queue.md`):
 
   | bit rate | prescaler | quanta (1 + TSEG1 + TSEG2) | sample point | SJW | tolerance |
   |---|---|---|---|---|---|
-  | 1 Mbit/s (default) | 1 | 1 + 6 + 1 = 8 | 87.5 % | 1 | 4854 ppm |
+  | 1 Mbit/s (default) | 1 | 1 + 5 + 2 = 8 | 75 % | 2 | 9803 ppm |
   | 500 kbit/s | 1 | 1 + 13 + 2 = 16 | 87.5 % | 2 | 4854 ppm |
   | 250 kbit/s | 2 | 1 + 13 + 2 = 16 | 87.5 % | 2 | 4854 ppm |
 
+  The sample point follows the rate (CiA 301, also the Linux default):
+  75 % above 800 kbit/s, 80 % above 500 kbit/s, 87.5 % at and below
+  500 kbit/s. Set the host adapter to the same point and check what it
+  really uses (`ip -details link show can0` prints `sample-point`).
   A rate the crystal cannot hit exactly fails the build. The tolerance is
   the per-node oscillator deviation the timing allows (ISO 11898-1
   conditions); the crystal is good to well under 100 ppm.
@@ -339,14 +343,18 @@ tests 75-87 in `docs/hardware-test-queue.md`):
 * TMC2209: one wire, PA15 (USART2_RX), run as USART2 half duplex with TX
   and RX swapped, open drain with the internal pull-up, own bytes read
   back for the echo check.
-* Reboot to bootloader: not supported (`bootloader "none"`;
-  `kiseki/bootloader/enter` answers `NotSupported`). Flash over USB DFU or
-  SWD (below).
+* Reboot to bootloader: Katapult (`bootloader "katapult" offset=0x2000`,
+  user decision 2026-11-27: every board has Katapult).
+  `kiseki-cli --can can0 --id <ID> bootloader` sends
+  `kiseki/bootloader/enter` over CAN; the device turns heaters and drivers
+  off, answers, and resets into Katapult by the same RAM request as on USB
+  (the request does not depend on the transport). Flashing: below.
 
 Host side (Linux SocketCAN, USB-CAN adapter or CAN bridge board):
 
 ```sh
-sudo ip link set can0 type can bitrate 1000000   # = KISEKI_CAN_BITRATE
+sudo ip link set can0 type can bitrate 1000000 sample-point 0.75   # = KISEKI_CAN_BITRATE; 0.875 at 500k and below
+ip -details link show can0                       # record the adapter's actual sample-point
 sudo ip link set can0 txqueuelen 128             # default 10: bursts hit ENOBUFS (the host backs off, slower)
 sudo ip link set up can0
 cargo build -p kiseki-cli --features socketcan
@@ -356,22 +364,55 @@ target/debug/kiseki-cli devices --can can0       # passive scan: lists the EBB36
 A printer config names the toolhead by device id on the CAN interface
 (`printers/corexy-4z-ebb36.kdl`: `link "can" interface="can0" id=...`).
 
-### Flash the EBB36 (no bootloader installed)
+### Flash the EBB36
 
-The EBB36 ships without a bootloader (`bootloader "none"`, image at
-`0x0800_0000`). Two ways:
+**Normal path: Katapult over CAN** (untested on hardware: tests 88, 89).
+Prerequisites, the user's job once per board: Katapult built for the
+STM32G0B1 with **CAN on PB0/PB1** as its interface (offered by Katapult's
+`src/stm32/Kconfig`, although its README lists CAN for F-series only:
+unverified on this chip until test 88), the **8 KiB** application offset
+(`0x2000`, the board file's value) and the **same CAN bit rate** as Kiseki
+(1 Mbit/s: Katapult's `CANBUS_FREQUENCY`, default 1000000; Katapult does
+not autobaud), installed through ROM DFU (below) with Katapult's own
+instructions. Katapult's `scripts/flashtool.py` on the host. Then:
 
-* **ROM DFU over USB-C** (no probe): with the board powered off, hold
+```sh
+cd fw
+KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release
+arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki-ebb36.bin
+cd ..
+# Kiseki running: reboot it into Katapult (refused while a motor moves)
+target/debug/kiseki-cli --can can0 --id <ID> bootloader
+# Katapult speaks its own CAN protocol and addresses nodes by its own UUID:
+python3 flashtool.py -i can0 -q                       # lists the node(s) waiting in Katapult
+python3 flashtool.py -i can0 -u <UUID> -f fw/kiseki-ebb36.bin
+```
+
+Katapult's README says to query only with a single Katapult node waiting.
+A board with no valid application (first install, or a failed flash)
+stays in Katapult by itself. Over USB-C (bench image, `KISEKI_LINK=usb`)
+the USB flow of the SKR applies ("Flash with Katapult").
+
+**Recovery path: ROM DFU over USB-C** (no probe, also the way to install
+Katapult itself). Writing a Kiseki image at `0x0800_0000` over DFU
+replaces Katapult; for that build with `KISEKI_BOOTLOADER=none`.
+
+* **ROM DFU over USB-C**: with the board powered off, hold
   BOOT, plug in USB-C (or press RESET while holding BOOT), release BOOT;
   the STM32 system bootloader enumerates as `0483:df11` "STM32 BOOTLOADER".
   Then:
 
   ```sh
   cd fw
-  KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release
+  KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_BOOTLOADER=none cargo build --release
   arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki-ebb36.bin
   dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D kiseki-ebb36.bin
   ```
+
+  If the BOOT button is ignored (the board boots the application
+  instead): on the STM32G0 the BOOT0 pin counts only when the option bit
+  nBOOT_SEL is 0; check the option bytes with STM32CubeProgrammer over SWD
+  (hardware test 75).
 
   `:leave` starts the application after the download (dfu-util may report
   an error at the very end when the device detaches; check that the image
@@ -400,9 +441,10 @@ cargo run --release
 probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
-This writes only the sectors from `0x0800_2000` up, so the stock SD-card
-bootloader at `0x0800_0000` stays in place. After reset the bootloader runs
-first (it checks the SD card, then jumps to `0x0800_2000`); the firmware sets
+This writes only the sectors from `0x0800_2000` up, so the bootloader at
+`0x0800_0000` (Katapult, the board file's assumption since 2026-11-27, or
+the stock SD-card bootloader) stays in place. After reset the bootloader
+runs first, then jumps to `0x0800_2000`; the firmware sets
 VTOR and the stack pointer itself (`cortex-m-rt` `set-vtor`, `set-sp`), so it
 does not rely on the bootloader for that.
 
@@ -414,7 +456,7 @@ What you should see:
 
   ```
   0.000000 INFO  kiseki-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash 4ff523eacb76c37f, serial 2E0019000F50533135363620
-  0.000000 INFO  app at 0x08002000 (bootloader sd-card), link usb, clock HSE -> 64 MHz, status LED PD8
+  0.000000 INFO  app at 0x08002000 (bootloader katapult), link usb, clock HSE -> 64 MHz, status LED PD8
   0.000000 INFO  device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)
   0.3xxxxx INFO  USB configured
   ```
@@ -430,9 +472,12 @@ to reconnect to running firmware without reflashing.
 
 ## Flash without a probe (stock SD-card bootloader)
 
+Only for a board that still has the vendor's SD-card bootloader instead of
+Katapult (the board file assumes Katapult since 2026-11-27):
+
 ```sh
 cd fw
-cargo build --release
+KISEKI_BOOTLOADER=sd-card@0x2000 cargo build --release
 arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 firmware.bin
 # or: llvm-objcopy -O binary ... / rust-objcopy -O binary ... (cargo-binutils)
 ```
@@ -457,14 +502,19 @@ Prerequisite: Katapult is installed on the board (built for STM32G0B1, USB,
 with the same application offset, `0x2000` here), and Katapult's
 `scripts/flashtool.py` is on the host (below as `flashtool.py`).
 
-Build Kiseki for Katapult. The bootloader kind must be `katapult`: only then
-does the 1200-baud touch reboot into it, and the build reserves the last 8
-bytes of RAM for Katapult's request (`boot.rs`; `memory.x` gets a `BOOTREQ`
-region and RAM ends 8 bytes early):
+Build Kiseki for Katapult. The bootloader kind must be `katapult` (the
+board files' default since 2026-11-27, user decision "every board has
+Katapult"): only then does the 1200-baud touch reboot into it, and the
+build reserves the last 8 bytes of RAM for Katapult's request (`boot.rs`;
+`memory.x` gets a `BOOTREQ` region and RAM ends 8 bytes early). A
+`katapult` build has the IWDG off by default, so it **does not heat**
+until hardware test #45 passes (then the default flips) or the image is
+built with `KISEKI_HEAT_WITHOUT_WATCHDOG=1` (and the printer config says
+`heat-without-watchdog #true`); this holds on every board:
 
 ```sh
 cd fw
-KISEKI_BOOTLOADER=katapult@0x2000 cargo build --release
+cargo build --release          # = KISEKI_BOOTLOADER=katapult@0x2000 (board file)
 arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki.bin
 ```
 
@@ -524,7 +574,9 @@ Rules (decided 2026-11-26, PROPOSED):
   same reset path; refused for other bootloader kinds (`NotSupported`) and
   while any motor stream runs or is queued (`MotorsMoving`); accepted: halt,
   every driver released, reply, reset 100 ms later (`docs/protocol.md`).
-* Not yet: the CAN reboot frame (blt-0fv4).
+* CAN: the same endpoint over the node's link (`kiseki-cli --can IF --id
+  ID bootloader`); Katapult then answers on CAN under its own protocol
+  (see "Flash the EBB36").
 
 ## Talk to the board over USB
 
@@ -574,9 +626,9 @@ charge-only one). The board can be powered from USB alone for this.
    }
    schema hash ..., board hash 4ff523eacb76c37f, link Usb, max message 512 (client uses 512)
    SystemInfo {
-       bootloader: SdCard,            # Katapult in a katapult build
+       bootloader: Katapult,          # SdCard in a KISEKI_BOOTLOADER=sd-card@0x2000 build
        reset_cause: ResetCause { power: true, pin: true, software: false, independent_watchdog: false, ... },
-       watchdog: true,
+       watchdog: false,               # IWDG off by default in a katapult build (test #45)
    }
    ```
 

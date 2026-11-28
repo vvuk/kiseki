@@ -971,12 +971,18 @@ fn socket_comm_pin_rules() {
 /// `main` before this branch. A format change that alters them breaks every
 /// firmware flashed against them: bump these only on purpose. Bumped on
 /// purpose: the EBB36's TMC UART pin PA15 is now named as the USART2 RX pin
-/// it is (`rx=`, was `tx=`; no EBB36 image existed yet).
+/// it is (`rx=`, was `tx=`; no EBB36 image existed yet). Bumped on purpose
+/// again (2026-11-27, user decision "every board has Katapult"): SKR,
+/// EBB36 and the Octopus variants declare `bootloader "katapult"`.
 #[test]
 fn existing_board_hashes_are_pinned() {
     for (id, hash) in [
-        ("btt-skr-mini-e3-v3.0", 0x0b88_eecc_5b3d_b998_u64),
-        ("btt-ebb36-v1.2", 0x0506_a27b_6cbd_a0de),
+        ("btt-skr-mini-e3-v3.0", 0x2ae4_bbb6_a61d_56e8_u64),
+        ("btt-ebb36-v1.2", 0xed3d_0767_9b3e_ab98),
+        ("btt-octopus-v1.1-f446", 0x0d18_1526_522b_98d0),
+        ("btt-octopus-v1.1-f407", 0x173d_ecd5_22ef_8410),
+        ("btt-octopus-v1.1-f429", 0xd9f1_ef3c_4052_9abd),
+        ("btt-octopus-v1.1-h723", 0xebe1_1126_4443_f325),
     ] {
         let b = Board::load(boards_dir().join(format!("{id}.board.kdl"))).unwrap();
         assert_eq!(b.hash(), hash, "{id}: {:#018x}", b.hash());

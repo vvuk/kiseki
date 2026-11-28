@@ -72,7 +72,7 @@ plant).
 | hazard | mechanism | where | bound |
 |---|---|---|---|
 | host crashes, hangs, is killed; control loop stops | every command expires: duty 0 at its deadline (2 s after the report; device cap 3 s) | device | off ≤ 2.25 s after the last report answered (test: 2.15 s); +≤ 2 s × 2.7 °C/s ≈ 5 °C |
-| link lost / USB unplugged / DTR drop / CAN node id dropped | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently (always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::poll`, fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
+| link lost / USB unplugged / DTR drop / CAN node id dropped or replaced (ASSIGN of another id) | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently (always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::poll`, fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
 | host never configured the heater / wrong channel | heater refuses commands until `HeaterConfig` binds a channel and limits | device | never on |
 | control bug or wrong target drives too hot | `raw_hot` (= `max-temp`): `OverTemp` fault, all heaters off, power cut-off hook | device | ≤ 250 ms after the reading reaches `max-temp`; the host refuses targets above the heater's own `max-target` (config, strictly below `max-temp`) |
 | sensor open (wire broken, connector out) | range check: reading colder than `min-temp` → `SensorRange` (or `SensorJump` mid-report) | device | ≤ 250 ms (test 190 ms) |
@@ -122,6 +122,13 @@ plant).
   covered only by layer 2 (the supervisor task forcing the pins), a full
   hang (both contexts stuck, interrupts masked) by nothing; a HardFault
   still forces the pins (handler).
+* **Heating is gated on every board** (2026-11-27): every board file
+  assumes Katapult (user decision), and `katapult` builds have the IWDG
+  off by default, so no default image heats until hardware test #45 shows
+  the reset into Katapult stops the IWDG (then the default flips to on),
+  or the image is built with `KISEKI_HEAT_WITHOUT_WATCHDOG=1` plus
+  `heat-without-watchdog #true` in the printer config. A
+  `KISEKI_WATCHDOG=on` build heats normally (at the risk test #45 covers).
 * **A thermal fuse or another hardware cut-off is REQUIRED for unattended
   use**: everything here is firmware on the same chip that drives the
   heater; a shorted switch, a chip that stops with a pin stuck, or a

@@ -9,6 +9,12 @@ fails, open a bug bean and link it here.
 Board: BTT SKR Mini E3 V3.0 (STM32G0B1) in the Ender 3, firmware
 `fw/kiseki-fw-stm32` (see `fw/README.md` for building and flashing).
 
+**Since 2026-11-27 every board file assumes Katapult** (user decision):
+the default image is a `katapult` build (IWDG off, so it does not heat
+until #45 passes). A test written for the stock SD-card bootloader (SD
+card flashing, `NotSupported` in #46 (c)) needs `KISEKI_BOOTLOADER=sd-card@0x2000`
+on the build.
+
 ## Common setup
 
 From the repository root unless noted:
@@ -957,7 +963,10 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 - [ ] **Closes:** ksk-898b ("Katapult with IWDG"); the UNVERIFIED reset fact
   in `docs/katapult-interface.md`. **When it passes, the default for
   `katapult` builds flips to watchdog on** (build.rs, fw/README,
-  decisions.md).
+  decisions.md). Since 2026-11-27 every board file assumes Katapult, so
+  until this passes **no default image heats on any board** (override:
+  `KISEKI_HEAT_WITHOUT_WATCHDOG=1`). Repeat it on the EBB36 (CAN Katapult,
+  #88) once it passes on the SKR.
 - **Have an SWD probe on hand** (probe-rs can flash the board: `cd fw &&
   cargo run --release`). If the IWDG survives the reset, this test makes
   Katapult's software entry unusable for that image; see Recovery (power
@@ -1504,10 +1513,11 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
   pull-downs per schematic). Then, with Kiseki firmware once it exists,
   driving each gate high turns its output on (active-high).
 
-## CAN toolhead: EBB36 CAN V1.2 (75-87)
+## CAN toolhead: EBB36 CAN V1.2 (75-89)
 
 Firmware: `(cd fw && KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release)`
-(CAN, 1 Mbit/s); `KISEKI_LINK=usb` for the USB-C bench image;
+(CAN, 1 Mbit/s, Katapult at `0x2000`; `KISEKI_BOOTLOADER=none` for an
+image flashed over ROM DFU at `0x0800_0000`); `KISEKI_LINK=usb` for the USB-C bench image;
 `KISEKI_STATUS_PIN=PB9` keeps SWD/RTT usable (the board LED is on SWDIO).
 Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 `fw/README.md` "CAN link"; `kiseki-cli` built with `--features socketcan`;
@@ -1518,9 +1528,13 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 - [ ] **Closes:** the flashing instructions in `fw/README.md`; board facts
   (crystal 8 MHz, LED on PA13).
 - **Do:** heater and fans disconnected. Enter ROM DFU (BOOT held while
-  plugging USB-C), flash the `KISEKI_LINK=usb` image with the `dfu-util`
-  command from `fw/README.md`; then `kiseki-cli devices --usb` and
-  `identify`. Repeat with the CAN image.
+  plugging USB-C), flash the `KISEKI_LINK=usb KISEKI_BOOTLOADER=none`
+  image with the `dfu-util` command from `fw/README.md`; then
+  `kiseki-cli devices --usb` and `identify`. Repeat with the CAN image.
+  If BOOT is ignored (the application starts instead of DFU): read the
+  option bytes with STM32CubeProgrammer over SWD; on the G0 the BOOT0 pin
+  counts only with nBOOT_SEL = 0. Record the observed nBOOT_SEL / nBOOT0
+  values as a board fact.
 - **Expected:** `0483:df11` appears in DFU; after `:leave` the status LED
   slow-blinks; the USB image enumerates and identifies with board
   `btt-ebb36-v1.2`; with the CAN image the LED also slow-blinks (no node
@@ -1546,8 +1560,14 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 - **Equipment:** logic analyser on the transceiver RXD/TXD (PB0/PB1) or a
   scope on CANH/CANL.
 - **Do:** builds with `KISEKI_CAN_BITRATE=1000000`, `500000`, `250000`
-  (interface set to match), a passive scan each.
-- **Expected:** bit time 1.000 / 2.000 / 4.000 us within the crystal
+  (interface set to match: `ip link set can0 type can bitrate 1000000
+  sample-point 0.75`, `0.875` for 500 k and 250 k), a passive scan each.
+  Record the adapter's actual timing from `ip -details link show can0`
+  (`sample-point`, `tq`, `prop-seg`, `phase-seg1/2`, `sjw`) next to the
+  firmware's boot log line.
+- **Expected:** the firmware samples at 75 % (1 M) / 87.5 % (500 k,
+  250 k), the adapter at the same point (within one quantum; a mismatch:
+  record it, set the adapter explicitly); bit time 1.000 / 2.000 / 4.000 us within the crystal
   tolerance; the analyser's CAN decoder decodes every frame with no
   errors; a mismatched interface rate gives error frames and no answers
   (the firmware does not autobaud).
@@ -1573,7 +1593,10 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 
 - [ ] **Closes:** bus-off policy (`can_link.rs`).
 - **Do:** with a session running (motors idle, heaters off), short CANH
-  to CANL for about 1 s while the device sends, then remove the short.
+  to CANL for about 1 s while the device sends (it must be transmitting:
+  the short makes the bus recessive, so its own frames give bit errors and
+  TEC climbs to bus-off; a silent device never goes bus-off), then remove
+  the short.
 - **Expected:** the log shows `CAN bus-off ... recovering automatically`,
   then error active; the device answers again without a reset; the host
   sees a supervision fault or recovers; nothing on the toolhead turns on.
@@ -1586,7 +1609,10 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
   (PB13) on the analyser; #52 done first.
 - **Do:** heat at low duty over CAN (`M104` via the machine), then pull the
   CAN cable (and separately: kill the host process; stop the adapter with
-  `ip link set can0 down`).
+  `ip link set can0 down`; and stop the host process with `kill -STOP`:
+  the adapter stays up and keeps acknowledging, so the device sees a live
+  bus with no traffic, a different case from no ACK; `kill -CONT`
+  afterwards).
 - **Expected:** HE0 off within the heater deadline (at most 2 s) in every
   case, and the host-loss fault (default 5 s) releases the driver; the
   device keeps running (no reset); after reconnecting, a new bring-up
@@ -1606,11 +1632,17 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 ## 83. Error counters under load
 
 - [ ] **Closes:** receive-overrun and throughput claims.
-- **Do:** a print-like stream to the EBB36 extruder with thermal reports
-  for 10 minutes (or `kiseki-cli move` loops), with `candump` running.
-- **Expected:** `rx lost 0`, `tx timeouts 0`, TEC/REC 0 in the 10 s log
-  line; record frames per second from candump and the bus load; host-side
-  no framing loss counted.
+- **Do:** a print-like stream to the EBB36 extruder at the step-rate
+  limit (#70) with full thermal reporting for 10 minutes (or `kiseki-cli
+  move` loops at that rate), with `candump` running. Also the `motion tick
+  max cost` line.
+- **Expected:** `rx lost 0` (hardware FIFO), `rx gaps 0` (64-frame RAM
+  buffer, framing), `tx timeouts 0`, TEC/REC 0 in the 10 s log line;
+  record frames per second from candump and the bus load; host-side no
+  framing loss counted. This is the gate before any CAN print: an overrun
+  on a node frame stops a print (`SequenceGap`). The motion tick max cost
+  is unchanged from the USB build (the FDCAN interrupt runs below
+  SysTick).
 
 ## 84. Clock sync quality over CAN
 
@@ -1637,7 +1669,11 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
   the number of writes, the motor turns; analyser on PA15 shows the
   request and the driver's reply on the one wire with clean edges (rise
   time well under a bit at 115200 with the internal pull-up; if not, an
-  external pull-up is needed: record).
+  external pull-up is needed: record). Also measure the idle level and
+  rise time with the driver powered: the TMC2209's PDN_UART pin has an
+  internal pull-down (datasheet) that works against the MCU's ~40 kOhm
+  pull-up (the board file states no external pull-up); record the idle
+  voltage (must read high) and whether the line still rises in time.
 
 ## 87. EBB36 thermistor and heater
 
@@ -1647,3 +1683,36 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 - **Expected:** TH0 reads room temperature (PT1000 jumper off: 4.7K
   pull-up); heating follows the controller; all thermal faults behave as
   on the SKR (#52 and the thermal tests).
+
+## 88. Katapult over CAN on the EBB36: enter from Kiseki
+
+- [ ] **Closes:** "every board has Katapult" on the EBB36 (CAN entry;
+  `docs/katapult-interface.md` CAN facts: G0B1 FDCAN support, transport-
+  independent RAM request, bit rate).
+- **Do:** install Katapult once over ROM DFU, built for STM32G0B1, CAN on
+  PB0/PB1, 8 KiB application offset, 1 Mbit/s. Flash the Kiseki CAN image
+  through it (it starts the application by itself when the application
+  area was empty, so the first Kiseki image goes in with `flashtool.py -i
+  can0 -q` / `-u <UUID>`). Then, Kiseki running with a heater on at low
+  duty: `kiseki-cli --can can0 --id <ID> bootloader`; once with a motor
+  stream running (must be refused).
+- **Expected:** refused while moving (`MotorsMoving`); otherwise accepted,
+  HE0 off before the reset (analyser on PB13), the device disappears from
+  `kiseki-cli devices --can can0`, and `flashtool.py -i can0 -q` lists one
+  Katapult node with a UUID. If Katapult never appears on CAN: check its
+  build (CAN pins, bit rate) and record whether the README's "F-series
+  only" CAN statement holds for the G0B1.
+
+## 89. Reflash an EBB36 over CAN without touching it
+
+- [ ] **Closes:** the normal flashing path in `fw/README.md` ("Flash the
+  EBB36").
+- **Do:** with the toolhead mounted and only the CAN cable connected:
+  build a new image (e.g. a changed `KISEKI_DEVICE_ID`), `kiseki-cli
+  bootloader` as in #88, `flashtool.py -i can0 -u <UUID> -f
+  fw/kiseki-ebb36.bin`; then `kiseki-cli devices --can can0` and a
+  bring-up. Also cut power during a flash once, then power up.
+- **Expected:** the new image runs (new id listed, board hash unchanged),
+  no button pressed, no USB cable; after the interrupted flash the board
+  stays in Katapult (no valid application) and the flash can be repeated
+  over CAN.

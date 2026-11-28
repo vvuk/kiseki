@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-27T07:57:37Z
-updated_at: 2026-11-28T00:57:55Z
+updated_at: 2026-11-28T01:28:37Z
 ---
 
 When CAN firmware exists (blt-1x5e): feed every received frame to kiseki_fw_core::can_node::CanNode, send its reply frames, call Device::host_link_lost on forget, send only via CanNode::frames (silent without a node id), derive the discovery key from the 96-bit UID (kiseki_proto::identity::discovery_key). Accept filters must pass 0x7E0 and the node's host id. Hardware test: docs/hardware-test-queue.md #45.
@@ -44,3 +44,14 @@ VREFINT), TIM16 captures of LSI vs the crystal clock, device tick and UID,
 mixed by kiseki_fw_support::entropy; no uninitialised RAM (needs unsafe).
 Accept filters 0x7E0 + node host id. Not run on hardware: tests 75-87
 (#76 first identify, #79 nonce quality, #78/#50 two boards).
+
+
+
+### Fix round 2026-11-27 (review REVIEW-canfw.md)
+- 1 Mbit/s sample point 75 % (1+5+2, SJW 2, 9803 ppm); per-rate CiA 301 rule (75/80/87.5 %); README ip-link line sets sample-point.
+- Twin claim corrected (equal key + nonce are indistinguishable; bean ksk-49sm measures the entropy).
+- RX: embassy buffered FDCAN, ISR (P1, below SysTick) drains into 64 frames; rx_lost + rx_gaps counted.
+- ASSIGN of another id while assigned = forgotten then assigned (fw-core + sim tests); stale held datagram dropped by a session generation.
+- Dead-link test feeds discovery traffic; TX poll every frame time while error active; cancel waits for TXBRP to clear.
+- Katapult assumed on every board (user 2026-11-27): board files katapult (G0B1 0x2000, F4 0x8000, H723 0x20000), hashes re-pinned; kiseki-cli bootloader over CAN; hardware tests 88/89; heating gated on #45 everywhere.
+- Still owed: hardware tests 75-89.

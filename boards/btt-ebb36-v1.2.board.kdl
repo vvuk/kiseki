@@ -18,10 +18,14 @@ board {
 // U3 STM32G0B1CBT6 per [SCH]: LQFP48, 128 KiB flash. Same family as the SKR, different part.
 mcu "STM32G0B1CB" {
     hse-hz 8_000_000            // X1 8MHz [SCH]
-    // No vendor bootloader is preinstalled. The board has a BOOT button for ST's ROM DFU [SCH].
-    // UNVERIFIED: whether to reserve space for a CAN bootloader. A CAN bootloader is our own
-    // choice, not a board fact, so it should probably be a build option (see the doc).
-    bootloader "none"
+    // No vendor bootloader is preinstalled. The board has a BOOT button for ST's ROM DFU [SCH]
+    // (first install of Katapult, and recovery).
+    // Katapult is assumed installed (user decision 2026-11-27). Application offset 0x2000:
+    // the first of the two G0B1 application-start choices (8 KiB / 4 KiB) in Katapult src/stm32/Kconfig (github.com/Arksine/katapult, read 2026-11-27; docs/katapult-interface.md);
+    // the Kconfig has no explicit default. Katapult must be built with the same offset (and,
+    // for CAN, the same bit rate as KISEKI_CAN_BITRATE, 1 Mbit/s); KISEKI_BOOTLOADER
+    // overrides it, `KISEKI_BOOTLOADER=none` builds for a board without Katapult.
+    bootloader "katapult" offset=0x2000
     flash-kib 128
     swd swdio="PA13" swclk="PA14"
 }

@@ -5,6 +5,12 @@
 //! A simulated device's CAN side: [`kiseki_fw_core::can_port::CanPort`]
 //! (the same discovery and transmit scheduling as the firmware) over a
 //! frame I/O, seen by the device loop as a [`Link`].
+//!
+//! Not modelled (firmware only, hardware tests 80-83): frames leave at once
+//! ([`CanPort::tx_done`] right after each send), so the 50 ms transmit
+//! cancel, the completion-poll latency, receive FIFO / buffer overruns,
+//! error states and bus-off never happen here. Frame loss can be injected
+//! on the in-memory bus (`kiseki_link::membus::MemCanBus::set_fault`).
 
 use kiseki_fw_core::can_port::CanPort;
 use kiseki_link::can::{CanFrame, MAX_MESSAGE, TrySendError};

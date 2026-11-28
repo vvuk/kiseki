@@ -28,9 +28,21 @@
 //! ADC codes and the capture values differ between two boots of two clone
 //! boards is UNVERIFIED (hardware test queue: log the nonce over many
 //! boots and on two boards). The mixer spreads whatever differs over all
-//! 32 bits; it cannot add entropy. If two clones ever drew equal nonces,
-//! the twin check would miss them and their identical-key acknowledgements
-//! would collide on the bus, which bring-up detects as a collision.
+//! 32 bits; it cannot add entropy.
+//!
+//! **Equal nonces are undetectable.** Two clones (same UID, same device
+//! id, so the same key) that also drew the same nonce send bit-identical
+//! twin replies and bit-identical acknowledgements: identical frames merge
+//! on the bus without an error, so the host sees one device and both take
+//! node N and both act on every host command. The chance is about 2^-k
+//! for k effective bits of nonce entropy; k is unmeasured (hardware test
+//! queue #79), at most 32. What limits the damage within the existing
+//! design: the nonce is drawn again at every boot, so a miss does not
+//! repeat after a power cycle; and the first replies that differ between
+//! the two boards (clock-sync timestamps, thermal reports) collide on the
+//! node's id as bit errors, so such a pair shows up as a broken link
+//! (error frames, framing loss, supervision faults) rather than running
+//! quietly. That is a likely symptom, not a guaranteed detection.
 
 use embassy_stm32::adc::{Adc, SampleTime};
 use embassy_stm32::pac;

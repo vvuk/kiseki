@@ -40,6 +40,9 @@ pub struct CanRx {
     /// A host asked for the stable identity by key: send
     /// [`CanNode::identity_frames`].
     pub read_identity: bool,
+    /// The framing saw lost node frames (a frame counter or sequence gap,
+    /// a length mismatch): the partial message was dropped.
+    pub lost: bool,
 }
 
 /// Sequence number of the identity-by-key reply datagram.
@@ -131,6 +134,7 @@ impl CanNode {
             message: None,
             forgotten: ev.forgotten,
             read_identity: ev.read_identity,
+            lost: false,
         };
         if let Some(n) = ev.assigned {
             let (host_tx, dev_tx) = node_ids(n);
@@ -143,7 +147,9 @@ impl CanNode {
             self.reasm.reset();
         }
         if self.disc.node().is_some() && f.id == self.rx_id {
-            out.message = self.reasm.push(f).complete;
+            let p = self.reasm.push(f);
+            out.message = p.complete;
+            out.lost = p.lost;
         }
         out
     }

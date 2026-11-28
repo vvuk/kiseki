@@ -860,40 +860,122 @@ fn dead_can_link_heater_deadline_and_host_loss_still_act() {
     d.hal_mut().now = d.hal().now.wrapping_add(50);
     d.poll(&mut o);
     assert!(d.hal().heater[0]);
-    // The link dies: no frame arrives any more. Within the 1 s host-loss
-    // timeout (shorter than the 2 s heater deadline) the heater is off.
-    let mut off_at = None;
-    for i in 0..(1100 * 1000 / 50) {
-        d.hal_mut().now = d.hal().now.wrapping_add(50);
-        d.poll(&mut o);
-        if off_at.is_none() && !d.hal().heater[0] {
-            off_at = Some(i * 50);
-        }
-    }
-    let off_at = off_at.expect("heater still on with the CAN link dead");
+    // The host is gone: no node frame arrives any more, but discovery
+    // traffic from other hosts or passive scans goes on (every 10 ms a
+    // QUERY of each scope, PROBE, READ_ID, TWIN and an unforced RESET for
+    // our key), handled exactly as the firmware does. None of it may keep
+    // the device alive. Within the 1 s host-loss timeout (shorter than the
+    // 2 s heater deadline) the heater is off.
+    let off_at = dead_window(&mut d, &mut port, KEY, &mut o, 1100);
     assert!(off_at <= 1_000_050, "off after {off_at} us");
     assert!(!d.host_active());
     assert_eq!(d.fault().unwrap().code, FaultCode::HostLost);
 
-    // With the host-loss timeout off, the heater deadline alone ends it.
+    // With the host-loss timeout off, the heater deadline alone ends it,
+    // again under discovery traffic (the unforced RESET is refused for
+    // ever: with the timeout off the host counts as alive).
     let mut d = dev();
-    configure(&mut d, cfg(0)).unwrap();
+    let mut port = CanPort::new(KEY, 99);
+    port.on_frame(&Msg::Assign { node: 0, key: KEY }.to_frame(), false);
+    while port.next_frame().is_some() {
+        port.tx_done();
+    }
+    let mut host = Fragmenter::new(0x100);
+    let mut over_can = |d: &mut Dev, port: &mut CanPort, body: &dyn Fn(&mut [u8]) -> usize| {
+        let mut buf = [0u8; BUF];
+        let n = body(&mut buf);
+        let mut o = out();
+        for f in host.frames(&buf[..n]).unwrap() {
+            let r = port.on_frame(&f, d.host_active());
+            if let Some(len) = r.message {
+                let msg = port.message()[..len].to_vec();
+                d.handle(&msg, &mut o);
+            }
+        }
+    };
+    over_can(&mut d, &mut port, &|b| {
+        encode(b, HostTimeoutEp::REQ_ID, 1, &Some(HostTimeout::Off)).unwrap()
+    });
+    over_can(&mut d, &mut port, &|b| {
+        encode(b, HeaterConfigEp::REQ_ID, 2, &c).unwrap()
+    });
+    let until = d.hal().now.wrapping_add(2000 * (HZ / 1000));
+    over_can(&mut d, &mut port, &|b| {
+        encode(
+            b,
+            HeaterSetTopic::TOPIC_ID,
+            3,
+            &HeaterSet {
+                heater: 0,
+                duty: u16::MAX,
+                until,
+            },
+        )
+        .unwrap()
+    });
     let mut o2 = out();
-    send(
-        &mut d,
-        &mut o2,
-        HostTimeoutEp::REQ_ID,
-        &Some(HostTimeout::Off),
-    );
-    set(&mut d, 0, u16::MAX, 2000);
+    d.hal_mut().now = d.hal().now.wrapping_add(50);
+    d.poll(&mut o2);
+    assert!(d.hal().heater[0]);
+    let off_at = dead_window(&mut d, &mut port, KEY, &mut o2, 2100);
+    assert!(off_at <= 2_000_050, "off after {off_at} us");
+    assert_eq!(port.node().node(), Some(0), "unforced reset accepted");
+}
+
+/// Run `ms` of 50 us motion ticks with no host frame but discovery traffic
+/// for `key` every 10 ms; the board code's reaction to a dropped node id
+/// (`host_link_lost`) included. Returns when (us) the heater went off.
+fn dead_window(
+    d: &mut Dev,
+    port: &mut crate::can_port::CanPort,
+    key: u64,
+    o: &mut Out,
+    ms: u32,
+) -> u32 {
+    use kiseki_link::can_discovery::{Msg, Scope};
+    let noise = [
+        Msg::Query {
+            scope: Scope::Unassigned,
+            k: 0,
+            prefix: 0,
+        },
+        Msg::Query {
+            scope: Scope::All,
+            k: 0,
+            prefix: 0,
+        },
+        Msg::Query {
+            scope: Scope::Assigned,
+            k: 0,
+            prefix: 0,
+        },
+        Msg::Probe { key },
+        Msg::ReadId { key },
+        Msg::Twin { round: 3, key },
+        Msg::Reset { force: false },
+    ];
     let mut off_at = None;
-    for i in 0..(2100 * 1000 / 50) {
+    for i in 0..(ms * 1000 / 50) {
+        if i % 200 == 0 {
+            for m in &noise {
+                let r = port.on_frame(&m.to_frame(), d.host_active());
+                assert_eq!(r.message, None, "discovery reached the device");
+                if r.forgotten {
+                    // Only possible once the host-loss timer has acted.
+                    assert!(!d.host_active() && !d.hal().heater[0]);
+                    d.host_link_lost();
+                }
+            }
+            // Replies leave (nobody needs them here).
+            while port.next_frame().is_some() {
+                port.tx_done();
+            }
+        }
         d.hal_mut().now = d.hal().now.wrapping_add(50);
-        d.poll(&mut o2);
+        d.poll(o);
         if off_at.is_none() && !d.hal().heater[0] {
             off_at = Some(i * 50);
         }
     }
-    let off_at = off_at.expect("heater on past its deadline");
-    assert!(off_at <= 2_000_050, "off after {off_at} us");
+    off_at.expect("heater still on with the CAN link dead")
 }

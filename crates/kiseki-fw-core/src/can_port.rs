@@ -129,6 +129,13 @@ pub struct CanCounters {
     pub rx_lost: u32,
     /// Bus-off events ([`CanPort::note_bus_off`]).
     pub bus_off: u32,
+    /// Node messages the framing dropped because frames were missing
+    /// (whatever lost them: a hardware FIFO overrun, a full software
+    /// receive buffer, a cancelled frame at the sender).
+    pub rx_gaps: u32,
+    /// Times the node id changed from one id to another while assigned
+    /// (treated as forgotten, then assigned).
+    pub reassigned: u32,
 }
 
 /// What one received frame asks the board code to do.
@@ -136,7 +143,10 @@ pub struct CanCounters {
 pub struct PortRx {
     /// A node message of this length is in [`CanPort::message`].
     pub message: Option<usize>,
-    /// The node id was dropped: `Device::host_link_lost`.
+    /// The node id was dropped, or replaced by a different one (an
+    /// `ASSIGN` of another id while assigned is "forgotten, then
+    /// assigned"): `Device::host_link_lost`, and clear any outgoing
+    /// datagrams the board code still holds for the old session.
     pub forgotten: bool,
     /// [`CanPort::accept_ids`] changed: reprogram the accept filters.
     pub filters_changed: bool,
@@ -221,10 +231,21 @@ impl CanPort {
     pub fn on_frame(&mut self, f: &CanFrame, host_alive: bool) -> PortRx {
         let before = self.node.node();
         let r = self.node.on_frame(f, host_alive);
+        let after = self.node.node();
+        // An ASSIGN of a different id while assigned ends the old session
+        // exactly as a FORGET would (the node framing was already
+        // restarted by the assignment).
+        let reassigned = before.is_some() && after.is_some() && before != after;
+        if reassigned {
+            self.counters.reassigned = self.counters.reassigned.saturating_add(1);
+        }
+        if r.lost {
+            self.counters.rx_gaps = self.counters.rx_gaps.saturating_add(1);
+        }
         let mut out = PortRx {
             message: r.message,
-            forgotten: r.forgotten,
-            filters_changed: self.node.node() != before,
+            forgotten: r.forgotten || reassigned,
+            filters_changed: after != before,
             tx_ready: false,
         };
         if out.filters_changed {
@@ -242,8 +263,15 @@ impl CanPort {
         }
         if r.read_identity {
             if self.identity.is_empty() && self.in_flight != Some(Source::Identity) {
-                if let Some(frames) = self.node.identity_frames() {
-                    self.identity.fill(frames);
+                let filled = match self.node.identity_frames() {
+                    Some(frames) => self.identity.fill(frames),
+                    None => false,
+                };
+                if !filled {
+                    // Unreachable today (IDENTITY_FRAMES is derived from
+                    // IDENTITY_MSG_MAX); counted, never silent.
+                    self.counters.dropped_too_long =
+                        self.counters.dropped_too_long.saturating_add(1);
                 }
             } else {
                 self.counters.read_id_ignored = self.counters.read_id_ignored.saturating_add(1);
@@ -501,6 +529,75 @@ mod tests {
         assert!(drain(&mut p).is_empty());
         assert_eq!(p.accept_ids().node, None);
         assert_eq!(p.queue_message(b"x"), Queued::Dropped);
+    }
+
+    #[test]
+    fn assign_of_another_id_while_live_is_forgotten_then_assigned() {
+        let mut p = port();
+        assign(&mut p, 1);
+        // A half-received host message on node 1.
+        let mut host = Fragmenter::new(node_ids(1).0);
+        let fs: Vec<_> = host.frames(&[5u8; 30]).unwrap().collect();
+        assert!(p.on_frame(&fs[0], true).message.is_none());
+        // Queued replies of the old session, one frame in flight.
+        p.queue_message(&[1u8; 30]);
+        let _ = p.next_frame().unwrap();
+        // A (second) host assigns node 4 to our key while the host is live.
+        let r = p.on_frame(&Msg::Assign { node: 4, key: KEY }.to_frame(), true);
+        assert!(r.forgotten && r.filters_changed && r.tx_ready);
+        assert_eq!(p.counters().reassigned, 1);
+        assert!(p.in_flight_is_stale());
+        p.tx_done();
+        // Only the acknowledgement goes out: nothing of the old session.
+        let out = drain(&mut p);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, ACK_ID);
+        assert_eq!(p.accept_ids().node, Some(node_ids(4).0));
+        // The rest of the old message on the old id is not accepted; a
+        // fresh message on the new id starts from frame counter 0.
+        for f in &fs[1..] {
+            assert!(p.on_frame(f, true).message.is_none());
+        }
+        let mut host = Fragmenter::new(node_ids(4).0);
+        let done = host
+            .frames(b"new")
+            .unwrap()
+            .fold(None, |d, f| d.or(p.on_frame(&f, true).message));
+        assert_eq!(done, Some(3));
+        assert_eq!(p.message(), b"new");
+        // New replies leave on the new id from frame counter 0.
+        p.queue_message(b"r");
+        let out = drain(&mut p);
+        assert_eq!(out[0].id, node_ids(4).1);
+        let mut ra = Reassembler::new();
+        assert_eq!(ra.push(&out[0]).complete, Some(1));
+        // An ASSIGN of the same id is not a session change.
+        let r = p.on_frame(&Msg::Assign { node: 4, key: KEY }.to_frame(), true);
+        assert!(!r.forgotten && !r.filters_changed);
+        assert_eq!(p.counters().reassigned, 1);
+    }
+
+    #[test]
+    fn lost_node_frames_are_counted_as_gaps() {
+        let mut p = port();
+        assign(&mut p, 0);
+        let mut host = Fragmenter::new(node_ids(0).0);
+        let fs: Vec<_> = host.frames(&[9u8; 30]).unwrap().collect();
+        // Frame 1 lost (an overrun): the message is dropped and counted.
+        let mut got = None;
+        for (i, f) in fs.iter().enumerate() {
+            if i != 1 {
+                got = got.or(p.on_frame(f, true).message);
+            }
+        }
+        assert_eq!(got, None);
+        assert_eq!(p.counters().rx_gaps, 1);
+        // The next message resyncs.
+        let done = host
+            .frames(b"ok")
+            .unwrap()
+            .fold(None, |d, f| d.or(p.on_frame(&f, true).message));
+        assert_eq!(done, Some(2));
     }
 
     #[test]

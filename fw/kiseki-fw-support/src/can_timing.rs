@@ -16,8 +16,23 @@
 //! Policy (PROPOSED): the bit rate must divide the kernel clock exactly
 //! (no rounding: a rate that cannot be hit is refused at build time), 8 to
 //! 25 quanta per bit with the smallest prescaler (most quanta), the sample
-//! point closest to 87.5 % (the CiA 301 / CiA 601-3 recommendation;
-//! ties: the earlier point), SJW = phase segment 2.
+//! point closest to a target that depends on the rate ([`target_sample_point`],
+//! the CiA 301 recommendation, also the Linux SocketCAN bit-timing default):
+//! 75 % above 800 kbit/s, 80 % above 500 kbit/s, otherwise 87.5 % (ties:
+//! the earlier point), SJW = phase segment 2. All nodes on a bus should
+//! sample at the same point; the host adapter is set to match
+//! (`ip link set can0 type can bitrate 1000000 sample-point 0.75`).
+//!
+//! From the 8 MHz HSE kernel clock this gives:
+//!
+//! | rate | prescaler | quanta (sync+TSEG1+TSEG2) | SP | SJW | tolerance |
+//! |---|---|---|---|---|---|
+//! | 1 Mbit/s | 1 | 1+5+2 = 8 | 75 % | 2 | 9803 ppm |
+//! | 500 kbit/s | 1 | 1+13+2 = 16 | 87.5 % | 2 | 4854 ppm |
+//! | 250 kbit/s | 2 | 1+13+2 = 16 | 87.5 % | 2 | 4854 ppm |
+//! | 125 kbit/s | 4 | 1+13+2 = 16 | 87.5 % | 2 | 4854 ppm |
+//!
+//! A crystal (tens of ppm) is far inside every one of these.
 //!
 //! Oscillator tolerance (ISO 11898-1 conditions, as in Bosch's "The
 //! Configuration of the CAN Bit Timing"): each node's clock may deviate by
@@ -78,6 +93,18 @@ pub const MIN_QUANTA: u32 = 8;
 /// See [`MIN_QUANTA`].
 pub const MAX_QUANTA: u32 = 25;
 
+/// Target sample point in per mille for `bitrate` (CiA 301; the same
+/// thresholds as the Linux bit-timing calculator).
+pub const fn target_sample_point(bitrate: u32) -> u32 {
+    if bitrate > 800_000 {
+        750
+    } else if bitrate > 500_000 {
+        800
+    } else {
+        875
+    }
+}
+
 /// The timing for `bitrate` from a kernel clock of `clock_hz`.
 pub const fn nominal(clock_hz: u32, bitrate: u32) -> Result<BitTiming, TimingError> {
     if bitrate == 0 || bitrate > 1_000_000 {
@@ -92,13 +119,23 @@ pub const fn nominal(clock_hz: u32, bitrate: u32) -> Result<BitTiming, TimingErr
         if per_bit.is_multiple_of(p) {
             let n = per_bit / p;
             if n >= MIN_QUANTA && n <= MAX_QUANTA {
-                // Sample point closest to 7/8: (1 + seg1) / n ~ 0.875.
-                // Candidates floor and ceil of 7n/8; ties to the earlier.
-                let lo = 7 * n / 8;
-                let hi = (7 * n).div_ceil(8);
-                let err_lo = 7 * n - 8 * lo; // 8n * (7/8 - lo/n)
-                let err_hi = 8 * hi - 7 * n;
-                let before = if err_hi < err_lo { hi } else { lo };
+                // Sample point closest to the target t (per mille):
+                // (1 + seg1) / n ~ t / 1000. Candidates floor and ceil of
+                // t n / 1000; ties to the earlier.
+                let t = target_sample_point(bitrate);
+                let lo = t * n / 1000;
+                let hi = (t * n).div_ceil(1000);
+                let err_lo = t * n - 1000 * lo;
+                let err_hi = 1000 * hi - t * n;
+                let mut before = if err_hi < err_lo { hi } else { lo };
+                // Keep seg1 >= 1 and seg2 >= 1 (n >= 8 makes both hold
+                // for every target above; clamp anyway).
+                if before < 2 {
+                    before = 2;
+                }
+                if before > n - 1 {
+                    before = n - 1;
+                }
                 // before = 1 + seg1; seg2 >= 1.
                 let seg1 = before - 1;
                 let seg2 = n - before;
@@ -121,24 +158,29 @@ mod tests {
 
     #[test]
     fn hse_8mhz_standard_rates() {
-        // 1 Mbit/s: 8 quanta of 125 ns, sample at 7/8.
+        // 1 Mbit/s: 8 quanta of 125 ns, sample at 75 %.
         let t = nominal(8_000_000, 1_000_000).unwrap();
         assert_eq!(
             t,
             BitTiming {
                 prescaler: 1,
-                seg1: 6,
-                seg2: 1,
-                sjw: 1
+                seg1: 5,
+                seg2: 2,
+                sjw: 2
             }
         );
-        assert_eq!(t.sample_point_permille(), 875);
-        assert_eq!(t.tolerance_ppm(), 4854);
+        assert_eq!(t.sample_point_permille(), 750);
+        assert_eq!(t.tolerance_ppm(), 9803);
         assert_eq!(t.bitrate(8_000_000), 1_000_000);
         // 500 kbit/s: 16 quanta.
         let t = nominal(8_000_000, 500_000).unwrap();
         assert_eq!((t.prescaler, t.seg1, t.seg2, t.sjw), (1, 13, 2, 2));
         assert_eq!(t.sample_point_permille(), 875);
+        assert_eq!(t.tolerance_ppm(), 4854);
+        // 800 kbit/s: 10 quanta, 80 %.
+        let t = nominal(8_000_000, 800_000).unwrap();
+        assert_eq!((t.prescaler, t.seg1, t.seg2, t.sjw), (1, 7, 2, 2));
+        assert_eq!(t.sample_point_permille(), 800);
         // 250 kbit/s: prescaler 2, 16 quanta.
         let t = nominal(8_000_000, 250_000).unwrap();
         assert_eq!((t.prescaler, t.seg1, t.seg2), (2, 13, 2));
@@ -158,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn every_result_is_exact_and_near_seven_eighths() {
+    fn every_result_is_exact_and_near_its_target() {
         for clock in [8_000_000u32, 16_000_000, 24_000_000, 64_000_000] {
             for rate in [
                 10_000u32, 20_000, 50_000, 100_000, 125_000, 250_000, 500_000, 800_000, 1_000_000,
@@ -168,8 +210,9 @@ mod tests {
                     assert_eq!(t.bitrate(clock), rate);
                     assert!((MIN_QUANTA..=MAX_QUANTA).contains(&t.quanta()));
                     let sp = t.sample_point_permille();
-                    assert!((800..=900).contains(&sp), "{clock} {rate}: {sp}");
-                    assert!(t.seg2 >= 1 && t.sjw <= t.seg2 && t.seg1 >= t.seg2);
+                    let target = target_sample_point(rate);
+                    assert!(sp.abs_diff(target) <= 50, "{clock} {rate}: {sp}");
+                    assert!(t.seg2 >= 1 && t.seg1 >= 1 && t.sjw <= t.seg2 && t.seg1 >= t.seg2);
                     assert!(t.prescaler >= 1 && t.seg1 <= 256 && t.seg2 <= 128);
                 }
             }

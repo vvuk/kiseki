@@ -40,6 +40,10 @@ embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"
 embassy-sync = "0.8.0"
 embassy-futures = "0.1.2"
 embedded-can = "0.4.1"
+# `&'static mut` receive/transmit buffers for embassy's buffered FDCAN without `unsafe`.
+static_cell = "2.1.1"
+# Atomics for static_cell on the M0+ (no CAS): through the critical section.
+portable-atomic = { version = "1.15.0", features = ["critical-section"] }
 kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
 kiseki-link = { path = "../../crates/kiseki-link", default-features = false }

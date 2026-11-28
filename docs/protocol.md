@@ -676,8 +676,16 @@ harmlessly; devices whose identities differ have different keys and are
 never asked together. The acknowledgement is per-device data on one id;
 before it, bring-up runs the twin check (8 rounds over the nonce: two
 holders of one key answer on different ids in some round unless their
-nonces are equal, 2^-32 with real entropy), and two acknowledgements are
-also a collision. A key held by more than one device is **never
+nonces are equal). **Two clones with equal key and equal nonce are
+indistinguishable on the bus**: their twin replies and acknowledgements
+are bit-identical and merge without error, so both take node N. The
+chance is 2^-k for k effective bits of nonce entropy (at most 32; k is
+unmeasured, hardware test #79). Limits within this design: the nonce is
+drawn anew at every boot, so a miss does not survive a power cycle; and
+the first per-device replies that differ (clock-sync timestamps, thermal
+reports) collide on the node id as bit errors, so such a pair most likely
+shows as a broken link (error frames, framing loss, supervision faults),
+which is a likely symptom, not a detection. A key held by more than one device is **never
 assigned**; machine bring-up fails naming it. A probe puts the node id in
 the identifier, so two holders of one key with different nodes are seen
 (and reported) instead of colliding.
@@ -805,10 +813,15 @@ also runs (one implementation). **Not run on hardware**
   `can_node::identity_reply(&device.identity())`); never pass discovery
   frames to `Device::handle`. **Done** (`CanPort::on_frame`).
 - Answer every discovery command within 1 ms (`DEVICE_LATENCY`). **Done
-  by construction, unmeasured**: the reply is queued at once and waits
-  behind at most the one node frame in flight (135 us at 1 Mbit/s); on a
-  bus saturated by higher-priority traffic it waits longer, as
-  arbitration would make it anyway.
+  where the bus allows, unmeasured**: the reply is queued at once and
+  waits behind at most the one node frame in flight. Bound without lost
+  arbitration at 1 Mbit/s: receive-task latency + the frame in flight
+  (<= 135 us) + one completion poll (every frame time, 135 us, while the
+  controller is error active) + the reply (<= 135 us), about 0.4 ms plus
+  the task latency. Frames with lower ids (host node traffic, other
+  nodes' node traffic) win arbitration and delay the reply without any
+  bound a node could give: on a bus saturated by higher-priority traffic
+  the 1 ms is not guaranteed, and the host's discovery retries cover it.
 - Transmit queue **priority ordered** (STM32 FDCAN: `TFQM = 1`, queue
   mode, not FIFO), so discovery frames (low priority) never sit ahead of
   a stop, trigger or motion frame. **Done, with one frame in flight**: in
@@ -839,17 +852,42 @@ also runs (one implementation). **Not run on hardware**
   broadcast `0x000` is not accepted yet (blt-q5qq).
 - Bit rate from `KISEKI_CAN_BITRATE` (default 1 Mbit/s). **Done**: timing
   derived at build time from the crystal (FDCAN kernel clock = HSE),
-  exact rates only, sample point nearest 87.5 % (8 MHz, 1 Mbit/s:
-  1 + 6 + 1 quanta, SJW 1).
+  exact rates only, sample point by rate as CiA 301 and Linux: 75 %
+  above 800 kbit/s, 80 % above 500 kbit/s, else 87.5 % (8 MHz, 1 Mbit/s:
+  1 + 5 + 2 quanta, SJW 2, oscillator tolerance 9803 ppm; 500 k and
+  250 k: 1 + 13 + 2, SJW 2, 4854 ppm). The host adapter must use the same
+  sample point (`sample-point 0.75` at 1 Mbit/s).
 - Not sent within 50 ms (`can_port::TX_TIMEOUT_US`, nobody acknowledges):
   cancel the frame and drop the rest of its message (the receiver's frame
   counter sees the gap). **Done**: a lone node never spins and never
   blocks the motion tick or the supervisor.
-- Receive overruns (RX FIFO full: the controller drops the newest frame)
-  are counted, never silent; a lost fragment is caught by the framing
-  (the partial message is dropped, the next START resyncs; codec test
-  `fifo_overrun_loss_detected_then_resync`). **Done** (logged, not yet
-  reported on the wire).
+- Receive without overruns: the FDCAN interrupt (priority below the
+  motion tick) drains the 3-deep hardware FIFOs into a 64-frame RAM
+  buffer (embassy's buffered FDCAN mode); sizing: at most 21.3 frames/ms
+  at 1 Mbit/s (47-bit empty frames) x 2 ms longest plausible task latency
+  = 43 frames. The hardware FIFO can still overflow only if the interrupt
+  is held off for 3 frame times (>= 141 us; one motion tick is ~30 us).
+  Every loss is counted, never silent: hardware overruns (IR.RF0L/RF1L,
+  `rx lost`) and messages the framing dropped (`rx gaps`, whatever lost
+  the frame); a lost fragment drops its message (the next START resyncs;
+  codec test `fifo_overrun_loss_detected_then_resync`). **A lost node
+  frame during a print stops the print**: a lost `enq` gives
+  `SequenceGap` (StopMotion), there is no link-level retransmission.
+  **Done** (logged, not yet reported on the wire: ksk-xuez); hardware
+  test #83 measures it at the step-rate limit with thermal reports.
+- An `ASSIGN` of a different node id while assigned is treated as
+  "forgotten, then assigned": `Device::host_link_lost` (motion stops,
+  heaters off), queued datagrams and frames of the old session dropped,
+  the node framing restarted on the new id. An `ASSIGN` of the same id
+  only restarts the framing. **Done** (fw-core test
+  `assign_of_another_id_while_live_is_forgotten_then_assigned`, simulator
+  test `assign_of_another_id_to_a_live_node_ends_its_session`).
+- Simulator fidelity: the simulated CAN device runs the same `CanPort`,
+  but its in-memory bus "sends" every frame at once. It does **not**
+  model the 50 ms transmit cancel, completion-poll latency, receive FIFO
+  or buffer overruns, error states or bus-off; those are firmware-only
+  and covered by hardware tests 80-83. Frame loss itself can be injected
+  on the in-memory bus (`MemCanBus::set_fault`).
 - Bus-off: automatic recovery (128 x 11 recessive bits), logged. Link
   loss of any kind (cable, host stopped, bus-off) has no event on CAN; it
   is detected by the device's host-loss timer, and heaters end at their

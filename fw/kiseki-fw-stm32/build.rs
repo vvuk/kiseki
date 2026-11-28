@@ -217,6 +217,15 @@ fn main() {
         )),
     };
     println!("cargo:rerun-if-env-changed=KISEKI_STATUS_PIN");
+    // A board LED on an SWD pin (EBB36: PA13 = SWDIO) takes SWD and RTT
+    // away once the firmware runs: say so in every such build.
+    if let Some(swd) = &device.mcu.swd
+        && (led_pin == swd.swdio.to_string() || led_pin == swd.swclk.to_string())
+    {
+        println!(
+            "cargo::warning=status LED on {led_pin}, an SWD pin: no SWD/RTT while this image runs (flash under reset); KISEKI_STATUS_PIN=<free pin> keeps the debug port usable"
+        );
+    }
 
     let mut rs = String::new();
     let _ = writeln!(
@@ -400,6 +409,7 @@ fn main() {
                  /// The CAN link's registers (TXBRP/TXBCR/PSR/IR, read and cancel only).\npub const CAN_REGS: embassy_stm32::pac::can::Fdcan = embassy_stm32::pac::{periph};\n\
                  /// Takes the CAN peripheral, RX and TX pins.\nmacro_rules! can_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{rx}, $p.{tx}) }}; }}\npub(crate) use can_parts;\n\
                  embassy_stm32::bind_interrupts!(pub struct CanIrqs {{ {it0} => embassy_stm32::can::IT0InterruptHandler<embassy_stm32::peripherals::{periph}>; {it1} => embassy_stm32::can::IT1InterruptHandler<embassy_stm32::peripherals::{periph}>; }});\n\
+                 /// The FDCAN's interrupt line 0 (embassy's handler drains the receive FIFOs there).\npub const CAN_IT0: embassy_stm32::interrupt::Interrupt = embassy_stm32::interrupt::Interrupt::{it0};\n\
                  /// FDCAN kernel clock (HSE).\npub const CAN_CLOCK_HZ: u32 = {kernel_hz};\n\
                  /// Nominal bit timing (kiseki_fw_support::can_timing): prescaler, TSEG1, TSEG2, SJW in quanta.\npub const CAN_TIMING: (u16, u16, u16, u16) = ({}, {}, {}, {});\n\
                  /// Sample point (per mille) and oscillator tolerance (ppm) of [`CAN_TIMING`].\npub const CAN_SAMPLE_PERMILLE: u32 = {};\npub const CAN_TOLERANCE_PPM: u32 = {};",

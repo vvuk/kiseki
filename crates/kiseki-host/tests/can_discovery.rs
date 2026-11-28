@@ -649,3 +649,83 @@ fn one_lost_search_reply_is_not_a_silent_miss() {
         b.stop().unwrap();
     }
 }
+
+/// An `ASSIGN` of a different node id to a node whose host is alive and
+/// driving it is "forgotten, then assigned" (`Device::host_link_lost`):
+/// the running stream stops at once, the old node id goes silent, and the
+/// new id answers with `HostLost` latched (fresh framing).
+#[test]
+fn assign_of_another_id_to_a_live_node_ends_its_session() {
+    use kiseki_host::motion::segment_from_poly;
+    use kiseki_proto::{FaultCode, GetClock, StartStream, StreamStart};
+    let (clock, bus) = world();
+    let a = dev(&clock, &bus, "a", b"1", None);
+    let (s, mut links) = up(&clock, &bus);
+    let key = s.devices[0].key;
+    let mut c = Client::new(take(&mut links, 0));
+    let caps = c.identify().unwrap().caps;
+    kiseki_host::tmc2209::setup_all(&mut c, &kiseki_host::tmc2209::Settings::new(0.11, 0.5))
+        .unwrap();
+    for m in 0..caps.motors {
+        assert!(c.enable_motor(m, true).unwrap().enabled);
+    }
+    let now = c.request::<GetClock>(&()).unwrap().tick;
+    let r = c
+        .request::<StartStream>(&StreamStart {
+            motor: 0,
+            seq: 0,
+            start: now.wrapping_add(200_000),
+            end: false,
+            segment: segment_from_poly(0.05, 0.0, 0.0, 1 << 24),
+        })
+        .unwrap();
+    assert!(r.is_ok(), "{r:?}");
+    let t0 = clock.now();
+    while a.outputs().steps[0] < 50 {
+        assert!(clock.elapsed(t0) < Duration::from_secs(1), "never moved");
+        clock.sleep(Duration::from_millis(1));
+    }
+    // A second host assigns node 5 to our key while host 1 is live.
+    let mut h2 = bus.endpoint();
+    h2.try_send_frame(&Msg::Assign { node: 5, key }.to_frame())
+        .unwrap();
+    clock.sleep(Duration::from_millis(2));
+    let s0 = a.outputs().steps[0];
+    clock.sleep(Duration::from_millis(50));
+    assert_eq!(a.outputs().steps[0], s0, "motion did not stop");
+    // Node 0 is gone; node 5 answers with a fresh framing.
+    assert!(c.request::<GetClock>(&()).is_err());
+    let p = passive(&clock, &bus);
+    assert_eq!(p.with_id("a")[0].node, Some(5));
+    let mut c5 = Client::new(node_link(&clock, &bus, 5));
+    c5.identify().unwrap();
+    let f = c5.clear_fault().unwrap().unwrap();
+    assert_eq!(f.code, FaultCode::HostLost);
+    a.stop().unwrap();
+}
+
+/// `kiseki-cli --can IF --id ID bootloader`: the bootloader request reaches
+/// a CAN device by device id (after bring-up), is accepted, and the device
+/// then leaves the bus (the simulated "reset into the bootloader").
+#[test]
+fn bootloader_enter_over_can_by_device_id() {
+    use kiseki_proto::{BOOTLOADER_MAGIC, BootloaderEnter, BootloaderEnterEp, BootloaderKind};
+    let (clock, bus) = world();
+    let a = dev(&clock, &bus, "a", b"1", None);
+    let b = dev(&clock, &bus, "b", b"2", None);
+    let (s, mut links) = up(&clock, &bus);
+    let node = s.with_id("b")[0].node.unwrap();
+    let mut c = Client::new(take(&mut links, node));
+    let ack = c
+        .request::<BootloaderEnterEp>(&BootloaderEnter {
+            magic: BOOTLOADER_MAGIC,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(ack.kind, BootloaderKind::Simulated);
+    clock.sleep(Duration::from_millis(500));
+    let p = passive(&clock, &bus);
+    assert_eq!(ids(&p), ["a"]);
+    a.stop().unwrap();
+    let _ = b.stop();
+}

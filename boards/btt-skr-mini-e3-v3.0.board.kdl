@@ -35,7 +35,10 @@ mcu "STM32G0B1RE" {
     // There is no 32 kHz crystal: PC14/PC15 are used as signals (probe, E0-STOP).
     // The stock SD-card bootloader occupies the first 8 KiB [FW]. The application
     // is linked at 0x0800_2000. A device instance can override this.
-    bootloader "sd-card" offset=0x2000
+    // Katapult is assumed installed (user decision 2026-11-27) at the same 8 KiB offset,
+    // the first G0B1 application-start choice in Katapult src/stm32/Kconfig (github.com/Arksine/katapult, read 2026-11-27; docs/katapult-interface.md);
+    // KISEKI_BOOTLOADER=sd-card@0x2000 builds for the stock bootloader.
+    bootloader "katapult" offset=0x2000
     // Total flash, bootloader included. UNVERIFIED: 512 KiB assumes the RE part
     // ([MAN]); the schematic symbol says RC (256 KiB). A device instance can override it.
     flash-kib 512

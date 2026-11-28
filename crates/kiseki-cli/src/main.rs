@@ -8,8 +8,9 @@
 //! kiseki-cli [--serial PATH | --can IFNAME] [--schema-dir DIR] <command>
 //!   identify                 identify + schema check, bootloader kind, reset
 //!                            cause and watchdog state (kiseki/system/info)
-//!   bootloader               reboot the device into its bootloader (Katapult)
-//!                            and print the flashing command; refused while a
+//!   bootloader               reboot the device into its bootloader (Katapult;
+//!                            USB, or CAN with `--can IF --id ID`) and print
+//!                            the flashing command; refused while a
 //!                            motor moves or for bootloaders without software
 //!                            entry (SD card)
 //!   clock                    estimate clock offset/rate
@@ -149,7 +150,17 @@ where
                     "device accepted: resetting into {:?} in {} ms; it leaves the link now",
                     ack.kind, ack.reboot_after_ms
                 );
-                if ack.kind == BootloaderKind::Katapult {
+                if ack.kind == BootloaderKind::Katapult && info.link == LinkKind::Can {
+                    // Katapult speaks its own CAN protocol and addresses nodes
+                    // by its own UUID (docs/katapult-interface.md); its CAN
+                    // bit rate is fixed when Katapult is built and must equal
+                    // the bus rate (1 Mbit/s by default).
+                    println!(
+                        "next: wait ~1 s, then (Katapult's flashtool, same interface)\n  \
+                         python3 flashtool.py -i <IFNAME> -q          # lists Katapult nodes and their UUIDs\n  \
+                         python3 flashtool.py -i <IFNAME> -u <UUID> -f fw/kiseki.bin"
+                    );
+                } else if ack.kind == BootloaderKind::Katapult {
                     println!(
                         "next: wait ~2 s, find Katapult (USB 1d50:6177) in /dev/serial/by-id/, then\n  \
                          python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki.bin"
