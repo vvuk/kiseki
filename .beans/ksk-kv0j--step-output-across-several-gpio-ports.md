@@ -1,10 +1,11 @@
 ---
 # ksk-kv0j
 title: Step output across several GPIO ports
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-11-27T23:59:13Z
-updated_at: 2026-11-27T23:59:13Z
+updated_at: 2026-11-28T04:20:35Z
 parent: ksk-ppoi
 ---
 
