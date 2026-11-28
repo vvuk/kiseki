@@ -2421,3 +2421,69 @@ ksk-4jsr.
 - **Expected:** no `QueueUnderrun`; Octopus least queued time at or above
   100 ms, `below_guarantee` 0; the motion is smooth (no stutter at
   segment joins).
+
+## 137. Sensorless homing: DIAG jumpers and the DIAG input at rest
+
+- [ ] **Closes:** the DIAG route of `endstop stall=` (blt-mupm, ksk-mted):
+  the board files' `diag` pins and jumpers (Octopus J16/J17, SKR X-DIAG),
+  the polarity (DIAG active high, idle low through the 10K pull-up).
+- **Equipment:** the Trident (`printers/trident-octopus-ebb36.kdl`, jumpers
+  MOTOR0-DIAG and MOTOR1-DIAG fitted, no switches on DIAG0/DIAG1), motor
+  supply on; optionally a scope on DIAG0.
+- **Do:** `machine`, then `endstops` with the motors enabled and still;
+  then pull one jumper and read again; then `driver status` on MOTOR0.
+- **Expected:** both DIAG inputs read not triggered at rest with the
+  jumpers fitted (the module drives DIAG low; idle high would mean the
+  jumper is missing and the board pull-up wins, or the module's DIAG is
+  not push-pull: then homing refuses with "reads active at standstill");
+  with a jumper pulled the input reads high (pull-up). Record what was
+  seen.
+
+## 138. Sensorless homing: SGTHRS tuning on the Trident
+
+- [ ] **Closes:** the `threshold=80` VERIFY placeholders and the 50 mm/s
+  homing speed of the Trident example; TCOOLTHRS at half the homing speed.
+- **Equipment:** the Trident, head in the middle, hand on the power switch;
+  start with a LOW threshold (e.g. 40: less sensitive) so a missed stall
+  is the failure mode, not a false one.
+- **Do:** `home x`; raise `threshold` in steps of 10 until X stops at the
+  end on the first contact without a loud knock; note the value; then raise
+  it until homing fails with "before the move reached its speed" or stops
+  mid-travel (too sensitive); set the final value between the two
+  (datasheet 11.2: check 75 % to 150 % of the speed). Repeat for Y. Then
+  home ten times each and record `position` repeatability with a dial
+  indicator or by jogging to a fixed mark.
+- **Expected:** a window of working thresholds; repeatability within 0.05 mm
+  (one full step at 40 mm / 200 steps is 0.2 mm; worse means the stall is
+  detected at varying load). Record the window, the final value, the motor
+  type and temperature.
+
+## 139. Sensorless homing: SpreadCycle switch and restore keep the position
+
+- [ ] **Closes:** the PROPOSED claim that releasing only the DIAG motor for
+  the StealthChop switch (and back) does not move the head (the driver keeps
+  its microstep counter; the rotor returns at enable).
+- **Equipment:** the Trident (A/B `driver-mode "spreadcycle"`), a dial
+  indicator on the X carriage.
+- **Do:** home X and Y; jog to X 150 Y 150; note the indicator; `home y`
+  (which releases B twice) and jog back to X 150 Y 150; repeat five times;
+  then `driver status` on MOTOR0/1 (stealth flag clear = SpreadCycle).
+- **Expected:** X reading unchanged within 0.02 mm after each Y homing;
+  drivers back in SpreadCycle. A shift means the homed state of the other
+  axis must be cleared after a switch (report it; bean).
+
+## 140. Sensorless homing: false and missing stalls, DIAG pulse width
+
+- [ ] **Closes:** the failure paths of sensorless homing on hardware and the
+  unknown DIAG pulse width (the device samples every 50 us tick).
+- **Equipment:** the Trident; a scope or logic analyser on DIAG0.
+- **Do:** (a) scope DIAG0 during `home x` and measure the stall pulse width
+  and repetition; (b) set `threshold 1`, `home x`; (c) set `threshold 255`,
+  `home x`; (d) start `home x` with the head 1 mm from the end; (e) pull
+  the MOTOR0-DIAG jumper and `home x`.
+- **Expected:** (a) pulses wider than 50 us, or repeated while stalled
+  (record both); (b) and (e) "no stall detected" after travel + 10 mm at
+  most, belts skipping at the end meanwhile (keep it short: power switch);
+  (c) "before the move reached its speed" twice, or a stop mid-travel
+  (then it is a silent false home: note the position); (d) a back-off and a
+  good home; after every failure the drivers are back in SpreadCycle.

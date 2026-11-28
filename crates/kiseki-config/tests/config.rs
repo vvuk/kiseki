@@ -1639,3 +1639,103 @@ fn probe_calibration_file_is_loaded_and_checked() {
     );
     assert!(has(&e, "rmz"), "{e:?}");
 }
+
+/// `endstop stall=`: sensorless homing on a TMC2209's DIAG.
+#[test]
+fn sensorless_homing() {
+    let stall = |s: &str| {
+        MIN.replace("jumper \"X-DIAG\" off", "jumper \"X-DIAG\" on")
+            .replacen("endstop \"main:X-STOP\" trigger=\"high\"", s, 1)
+            .replacen("speed 20; }", "speed 40; }", 1)
+    };
+    let c = load(
+        "stall-ok",
+        &[("p.kdl", &stall("endstop stall=\"x\" threshold=70"))],
+    )
+    .unwrap();
+    let a = c.axis(Axis::X);
+    let st = a.stall.as_ref().unwrap();
+    assert_eq!(
+        (c.steppers[st.stepper].name.as_str(), st.threshold),
+        ("x", 70)
+    );
+    assert_eq!(st.jumper.as_deref(), Some("X-DIAG"));
+    let es = a.endstop.as_ref().unwrap();
+    assert!(es.active_high && es.name == "X-STOP" && es.min_duration_us == 0.0);
+    assert_eq!(
+        a.homing.as_ref().unwrap().second_speed,
+        None,
+        "one approach"
+    );
+    assert!(
+        c.summary().contains("jumper X-DIAG must be fitted"),
+        "{}",
+        c.summary()
+    );
+    for (name, src, msg) in [
+        (
+            "stall-unknown",
+            stall("endstop stall=\"xx\" threshold=70"),
+            "no such stepper",
+        ),
+        (
+            "stall-axis",
+            stall("endstop stall=\"y\" threshold=70"),
+            "does not move axis",
+        ),
+        (
+            "stall-thr0",
+            stall("endstop stall=\"x\" threshold=0"),
+            "not in 1..=255",
+        ),
+        (
+            "stall-thr",
+            stall("endstop stall=\"x\" threshold=256"),
+            "not in 1..=255",
+        ),
+        ("stall-nothr", stall("endstop stall=\"x\""), "threshold"),
+        (
+            "stall-jumper-off",
+            stall("endstop stall=\"x\" threshold=70")
+                .replace("jumper \"X-DIAG\" on", "jumper \"X-DIAG\" off"),
+            "set `off`",
+        ),
+        (
+            "stall-jumper-unstated",
+            stall("endstop stall=\"x\" threshold=70").replace("    jumper \"X-DIAG\" on\n", ""),
+            "state that it is fitted",
+        ),
+        (
+            "stall-slow",
+            stall("endstop stall=\"x\" threshold=70").replacen("speed 40; }", "speed 10; }", 1),
+            "StallGuard needs at least",
+        ),
+        (
+            "stall-second",
+            stall("endstop stall=\"x\" threshold=70").replacen(
+                "speed 40; }",
+                "speed 40; second-speed 5; }",
+                1,
+            ),
+            "one approach",
+        ),
+        (
+            "stall-two-endstops",
+            stall("endstop stall=\"x\" threshold=70\n    endstop \"main:X-STOP\" trigger=\"high\""),
+            "",
+        ),
+    ] {
+        let e = errors(name, &[("p.kdl", &src)]);
+        assert!(has(&e, msg), "{name}: {e:?}");
+    }
+    // 0.5 .. 1 rev/s: a warning.
+    let c = load(
+        "stall-warn",
+        &[(
+            "p.kdl",
+            &stall("endstop stall=\"x\" threshold=70").replacen("speed 40; }", "speed 25; }", 1),
+        )],
+    )
+    .unwrap();
+    assert!(has(&c.warnings, "below 1 rev/s"), "{:?}", c.warnings);
+}

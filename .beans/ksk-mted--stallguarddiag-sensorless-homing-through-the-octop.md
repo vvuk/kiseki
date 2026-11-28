@@ -1,10 +1,20 @@
 ---
 # ksk-mted
 title: StallGuard/DIAG sensorless homing through the Octopus DIAG jumpers
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-11-28T05:21:46Z
-updated_at: 2026-11-28T05:21:46Z
+updated_at: 2026-11-28T07:52:57Z
 ---
 
 Deferred from ksk-4jsr (socket lines). See docs/tmc2209.md 'Socket lines' and 'Not done'.
+
+## Progress (2026-11-27, branch `sensorless`)
+
+- [x] Config `endstop stall="<stepper>" threshold=N` with validation
+- [x] Host: TPWMTHRS/TCOOLTHRS/SGTHRS in `tmc2209::apply`; `tstep`
+- [x] Machine: sensorless homing sequence, SpreadCycle switch and restore
+- [x] Simulator: StallGuard DIAG model with fault injection; tests
+- [x] Trident example on sensorless X/Y; docs; hardware tests 137-140
+- [ ] Review, then hardware tests 137-140

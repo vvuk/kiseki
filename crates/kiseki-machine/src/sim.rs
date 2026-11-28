@@ -18,6 +18,7 @@ use crate::kinematics::Kinematics;
 use kiseki_config::{Axis, Direction, LinkClass, PrinterConfig};
 use kiseki_link::mem::{DelayHandle, link_pair};
 use kiseki_proto::LinkKind;
+use kiseki_sim::tmc::TSTEP_STANDSTILL;
 use kiseki_sim::{InputFn, InputSource, SimConfig, SimHandle, SimOutputs, SimResources};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -445,6 +446,7 @@ impl SimPrinter {
             };
             let (axis, pos, dir) = (ac.axis, h.position, h.direction);
             let wiring = opts.wiring[axis.index()].unwrap_or_else(|| EndstopWiring::expected(es));
+            let (outs_all, clk) = (phys.outs.clone(), clock.clone());
             let (phys, truths, clock) = (phys.clone(), truths.clone(), clock.clone());
             let was = AtomicBool::new(false);
             let hit_now = move || {
@@ -467,6 +469,72 @@ impl SimPrinter {
                 }
                 hit
             };
+            if let Some(st) = &ac.stall {
+                // Sensorless: DIAG of the stall stepper's simulated TMC2209,
+                // asserted while the axis is at/past its end ("blocked")
+                // and the chip's StallGuard conditions hold for the motor's
+                // current speed (TSTEP from its step rate over >= 2 ms).
+                let s = &cfg.steppers[st.stepper];
+                let (dev, mi) = (s.motor.device, usize::from(s.motor.index));
+                let tmc = handles[dev].tmc();
+                let outs = outs_all[dev].clone();
+                let usteps = f64::from(s.microsteps);
+                // (window start, steps then, TSTEP, previous call, last
+                // step change, steps at the previous call). The device samples the input every tick
+                // while a trigger is armed; a gap over 1 ms since the
+                // previous call restarts the estimate at standstill.
+                type Win = (Instant, i64, u32, Instant, Instant, i64);
+                let win: Mutex<Option<Win>> = Mutex::new(None);
+                let diag = move || {
+                    let blocked = hit_now();
+                    let steps = outs
+                        .lock()
+                        .ok()
+                        .and_then(|o| o.steps.get(mi).copied())
+                        .unwrap_or(0);
+                    let now = clk.now();
+                    let Ok(mut w) = win.lock() else { return false };
+                    let ms = Duration::from_millis(1);
+                    let (mut t0, mut s0, mut ts, _, mut change, last) = match *w {
+                        Some(x) if now.saturating_duration_since(x.3) <= ms => x,
+                        _ => (now, steps, TSTEP_STANDSTILL, now, now, steps),
+                    };
+                    if now.saturating_duration_since(t0) >= Duration::from_millis(2) {
+                        let dt = now.saturating_duration_since(t0).as_secs_f64();
+                        let v = (steps - s0) as f64 / dt;
+                        // Full steps per second (TSTEP is per 1/256 step,
+                        // independent of MRES).
+                        ts = if v == 0.0 {
+                            TSTEP_STANDSTILL
+                        } else {
+                            kiseki_host::tmc2209::tstep(v / usteps, 1)
+                        };
+                        t0 = now;
+                        s0 = steps;
+                    }
+                    if last != steps {
+                        change = now;
+                    }
+                    *w = Some((t0, s0, ts, now, change, steps));
+                    // No step for 1 ms: standing.
+                    let tstep = if now.saturating_duration_since(change) > ms {
+                        TSTEP_STANDSTILL
+                    } else {
+                        ts
+                    };
+                    let Ok(mut t) = tmc.lock() else { return false };
+                    let Some(c) = t.chips.get_mut(mi) else {
+                        return false;
+                    };
+                    c.tstep = tstep;
+                    c.diag(blocked, tstep)
+                };
+                handles[es.device].set_input(
+                    usize::from(es.index),
+                    InputSource::Custom(InputFn(Arc::new(diag))),
+                );
+                continue;
+            }
             let source = match wiring {
                 EndstopWiring::Driven { high_when_hit } => {
                     InputSource::Custom(InputFn(Arc::new(move || hit_now() == high_when_hit)))

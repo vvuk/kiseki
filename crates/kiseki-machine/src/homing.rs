@@ -190,7 +190,7 @@ impl Inner {
         // almost certainly a wiring or config mistake (e.g. an
         // open-collector probe without a pull-up): refuse before any
         // motion instead of backing off blind.
-        if es.floating() && self.endstop_state(axis)?.is_some_and(|e| e.2) {
+        if ac.stall.is_none() && es.floating() && self.endstop_state(axis)?.is_some_and(|e| e.2) {
             return Err(MachineError::Refused(format!(
                 "homing {axis}: endstop {} reads triggered and nothing pulls its line (no resistor on the board, `pull=\"none\"`): a floating input; set `pull=\"up\"` (switch or open-collector probe to GND) or check the wiring",
                 es.name
@@ -241,6 +241,9 @@ impl Inner {
     ) -> Result<HomingReport, MachineError> {
         if axis == Axis::Z && self.cfg.axis(axis).probe.is_some() {
             return self.home_probe_run(moved);
+        }
+        if self.cfg.axis(axis).stall.is_some() {
+            return self.home_stall_run(axis, moved);
         }
         let cfg = self.cfg.clone();
         let ac = cfg.axis(axis);
@@ -628,7 +631,7 @@ impl Inner {
     /// Shift the axis so that its position at the trigger tick is
     /// `position`.
     #[allow(clippy::too_many_arguments)]
-    fn set_reference(
+    pub(crate) fn set_reference(
         &mut self,
         axis: Axis,
         rep: &TriggeredReport,

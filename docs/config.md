@@ -16,8 +16,8 @@ simulator-only 7-port mainboard `printers/boards/kiseki-sim-mainboard`,
 Z probe on the EBB36's `Probe` header pin on CAN).
 `printers/trident-octopus-ebb36.kdl` (Voron Trident: Octopus V1.1 H723 on USB
 with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the
-X endstop and Z probe; its header lists what a Trident needs that format 1
-cannot express yet: Z tilt ksk-o3tw, sensorless homing ksk-mted, chamber
+Z probe, X and Y homed sensorless on the A/B modules' DIAG; its header lists
+what a Trident needs that format 1 cannot express yet: Z tilt ksk-o3tw, chamber
 sensor ksk-ttnj, controller fan ksk-lb6k, LEDs ksk-qlgv, CAN through the
 Octopus ksk-pg52/ksk-no9u).
 
@@ -124,9 +124,9 @@ Rules (all PROPOSED unless noted):
   driver) stay on `stepper`; limits, homing and the trigger input on
   `axis`. One endstop per axis; several Z motors home together on it and
   stop on the same motion tick. Room is left, not built, for per-motor Z
-  endstops (one input per Z stepper) and per-stepper DIAG inputs for
-  sensorless homing. Homing needs an endstop; an endstop without homing is
-  a warning.
+  endstops (one input per Z stepper). Sensorless homing: see
+  `endstop stall=` below. Homing needs an endstop; an endstop without
+  homing is a warning.
 * **Trigger inputs** (user decision 2026-11-26, bean blt-hrs4): any free
   pin the board file breaks out: a board `input` resource (`main:X-STOP`),
   a header pin (`main:EXP1.8`, `main:Z-PROBE.2`, `tool:Probe.1`) or a raw
@@ -136,7 +136,8 @@ Rules (all PROPOSED unless noted):
   modelled: the board file does not name them, so only a header that
   wrongly lists one could expose it), an MCU pin the board file
   does not break out (describe it in a board file `based-on` the vendor
-  one), another resource kind, a stepper DIAG pin (not yet), and the same
+  one), another resource kind, a stepper DIAG pin by its `X.diag` name (use
+  `endstop stall=`), and the same
   MCU pin used twice in the config (by two axes, or by an axis and
   another use). The device numbers these pins in its input table (see
   [board-definition.md](board-definition.md)).
@@ -160,6 +161,32 @@ Rules (all PROPOSED unless noted):
   followed by the final retract (pre-check and back-off as before). Default
   `#true`. `second-speed` together with `#false` is an error. The whole
   homing plan is still validated before any motion.
+* **Sensorless homing** (PROPOSED 2026-11-27, beans blt-mupm, ksk-mted):
+  `endstop stall="<stepper>" threshold=N` instead of a switch input homes
+  the axis on that stepper's TMC2209 StallGuard4 DIAG output. The input is
+  the board input on the stepper's `diag` pin (board file); a DIAG jumper on
+  the way must be stated fitted (`jumper "MOTOR0-DIAG" on`; `off` or
+  unstated is an error naming the jumper), and the config summary repeats
+  that it must be fitted. `threshold` is SGTHRS, 1..=255, higher = more
+  sensitive, required, tuned on the machine (hardware test 138). Errors: no
+  such stepper (did-you-mean), a stepper that does not move the axis, no
+  TMC2209 on UART, a board that does not route that DIAG, a homing speed
+  turning the motor slower than 0.5 rev/s (`STALL_MIN_RPS`; below 1 rev/s
+  a warning), `second-speed` or `second-approach #true` (one approach),
+  both `stall=` and another endstop on the axis, no `homing`. The stop
+  covers every motor of the axis (CoreXY: A and B; either motor's DIAG
+  sees an X or a Y stall). Drivers in `driver-mode "spreadcycle"` switch to
+  StealthChop for the homing move and back. Details:
+  [tmc2209.md](tmc2209.md) "Sensorless homing".
+
+  ```kdl
+  device "main" board="btt-octopus-v1.1-h723" { link "usb" id="..."; jumper "MOTOR0-DIAG" on; }
+  axis "x" {
+      position-min 0; position-max 300
+      endstop stall="belt-a" threshold=80     // VERIFY: tune on the machine
+      homing { direction "max"; speed 50; retract 5; }
+  }
+  ```
 * **`machine` node** (optional, at most once): `faulted-release-timeout`
   (bean ksk-5w78; user decision 2026-11-26: default 600 s = 10 minutes):
   after the machine has been Faulted that long, every driver on every
@@ -210,9 +237,9 @@ Rules (all PROPOSED unless noted):
   driver) stay on `stepper`; limits, homing and the trigger input on
   `axis`. One endstop per axis; several Z motors home together on it and
   stop on the same motion tick. Room is left, not built, for per-motor Z
-  endstops (one input per Z stepper) and per-stepper DIAG inputs for
-  sensorless homing. Homing needs an endstop; an endstop without homing is
-  a warning.
+  endstops (one input per Z stepper). Sensorless homing: see
+  `endstop stall=` below. Homing needs an endstop; an endstop without
+  homing is a warning.
 * **Trigger inputs** (user decision 2026-11-26, bean blt-hrs4): any free
   pin the board file breaks out: a board `input` resource (`main:X-STOP`),
   a header pin (`main:EXP1.8`, `main:Z-PROBE.2`, `tool:Probe.1`) or a raw
@@ -222,7 +249,8 @@ Rules (all PROPOSED unless noted):
   modelled: the board file does not name them, so only a header that
   wrongly lists one could expose it), an MCU pin the board file
   does not break out (describe it in a board file `based-on` the vendor
-  one), another resource kind, a stepper DIAG pin (not yet), and the same
+  one), another resource kind, a stepper DIAG pin by its `X.diag` name (use
+  `endstop stall=`), and the same
   MCU pin used twice in the config (by two axes, or by an axis and
   another use). The device numbers these pins in its input table (see
   [board-definition.md](board-definition.md)).

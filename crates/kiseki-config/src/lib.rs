@@ -24,7 +24,10 @@
 
 mod parse;
 pub mod probe;
+mod stall;
 pub mod thermal;
+use stall::resolve_stall;
+pub use stall::{STALL_MIN_RPS, StallConfig};
 pub use thermal::{ControlConfig, FanConfig, HeaterConfig, RunawayConfig, ThermalRef};
 
 pub use kiseki_board::model::Bootloader;
@@ -157,6 +160,14 @@ pub(crate) struct RawHoming {
     pub origin: Origin,
 }
 
+/// `endstop stall="<stepper>" threshold=N` as written.
+#[derive(Clone, Debug)]
+pub(crate) struct RawStall {
+    pub stepper: String,
+    pub threshold: u8,
+    pub origin: Origin,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct RawAxis {
     pub name: String,
@@ -167,6 +178,8 @@ pub(crate) struct RawAxis {
     pub endstop: Option<RawEndstop>,
     /// `endstop probe="<name>"`.
     pub probe: Option<(String, Origin)>,
+    /// `endstop stall="<stepper>" threshold=N`.
+    pub stall: Option<RawStall>,
     pub homing: Option<RawHoming>,
     pub origin: Origin,
 }
@@ -622,6 +635,9 @@ pub struct AxisConfig {
     /// per-motor Z endstops (one input per Z stepper, for gantry levelling
     /// at homing) and per-stepper DIAG inputs for sensorless homing.
     pub endstop: Option<EndstopConfig>,
+    /// Sensorless homing: `endstop` is then the DIAG input of this
+    /// stepper's TMC2209 (`endstop stall="<stepper>" threshold=N`).
+    pub stall: Option<StallConfig>,
     /// Homes against the probe of this name instead (`endstop
     /// probe="eddy"`; Z only, [`PrinterConfig::probe`]).
     pub probe: Option<String>,
@@ -859,6 +875,17 @@ impl PrinterConfig {
                     h.retract
                 ))
             );
+            if let Some(st) = &a.stall {
+                let _ = writeln!(
+                    s,
+                    "    sensorless: DIAG of stepper {} (SGTHRS {}, StealthChop while homing){}",
+                    self.steppers[st.stepper].name,
+                    st.threshold,
+                    st.jumper.as_ref().map_or(String::new(), |j| format!(
+                        "; jumper {j} must be fitted on the board"
+                    ))
+                );
+            }
         }
         if let Some(z) = self.axes.get(2)
             && let Some(p) = &z.probe
@@ -1826,6 +1853,30 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 }
             }
         }
+        let mut stall = None;
+        if let Some(rs) = &a.stall {
+            if a.endstop.is_some() || a.probe.is_some() {
+                e.at(
+                    &rs.origin,
+                    format!(
+                        "axis {ax}: one `endstop` per axis (a switch input, a probe or `stall=`)"
+                    ),
+                    None,
+                );
+            }
+            if let Some((es, st)) = resolve_stall(
+                &mut e,
+                &mut claim,
+                &devices,
+                &steppers,
+                ax,
+                rs,
+                &mut warnings,
+            ) {
+                endstop = Some(es);
+                stall = Some(st);
+            }
+        }
         let homing = a.homing.as_ref().and_then(|h| {
             let direction = h.direction?;
             let speed = h.speed?;
@@ -1871,6 +1922,48 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 xy: h.xy,
             })
         });
+        let mut homing = homing;
+        if let (Some(st), Some(rh)) = (&stall, &a.homing) {
+            if rh.second_speed.is_some() || rh.second_approach == Some(true) {
+                e.at(
+                    &rh.origin,
+                    format!("axis {ax}: sensorless homing has one approach: `second-speed` and `second-approach #true` do not apply"),
+                    Some("StallGuard needs speed (datasheet 11.5): a slow second approach would not detect the stall; remove the lines".into()),
+                );
+            }
+            if let Some(h) = &mut homing {
+                h.second_speed = None;
+                let s = &steppers[st.stepper];
+                // Belt (motor) speed of the homing move: CoreXY moves A and
+                // B by the axis distance each, cartesian the axis motor.
+                let rps = h.speed * s.role.row()[ax.index()].abs() / s.rotation_distance;
+                if rps < STALL_MIN_RPS {
+                    e.at(
+                        &rh.origin,
+                        format!(
+                            "axis {ax}: homing speed {} mm/s turns stepper `{}` at {rps:.2} rev/s; StallGuard needs at least {STALL_MIN_RPS} rev/s (datasheet 11.5: unstable well below 1 rev/s)",
+                            h.speed, s.name
+                        ),
+                        Some(format!(
+                            "raise `speed` to at least {} mm/s",
+                            (STALL_MIN_RPS * s.rotation_distance).ceil()
+                        )),
+                    );
+                } else if rps < 1.0 {
+                    warnings.push(rh.origin.diag(
+                        format!("axis {ax}: homing speed {} mm/s turns stepper `{}` at {rps:.2} rev/s, below 1 rev/s: StallGuard may be unreliable (datasheet 11.5)", h.speed, s.name),
+                        Some(format!("try {} mm/s or more", s.rotation_distance.ceil())),
+                    ));
+                }
+            }
+        }
+        if stall.is_some() && a.homing.is_none() {
+            e.at(
+                &a.origin,
+                format!("axis {ax}: `endstop stall=` needs a `homing` block"),
+                None,
+            );
+        }
         axes[ax.index()] = Some(AxisConfig {
             axis: ax,
             min,
@@ -1878,6 +1971,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             max_velocity,
             max_accel,
             endstop,
+            stall,
             probe: a.probe.as_ref().map(|p| p.0.clone()),
             // Probe homing: one approach, the probe's reading sets Z.
             homing: homing.map(|mut h| {

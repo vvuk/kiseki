@@ -16,6 +16,14 @@
 //! set after power-up, `IOIN` reports VERSION 0x21 and ENN, `DRV_STATUS`
 //! reports standstill and `CS_ACTUAL` (IRUN when enabled, 0 when not).
 //! Faults are injected per chip ([`TmcFault`]).
+//!
+//! StallGuard4 to DIAG ([`SimTmc2209::diag`]) is modelled at the level the
+//! host can rely on (datasheet Rev. 1.09 section 11.2, p. 59; section 5.3,
+//! p. 29): DIAG signals a stall only with the driver enabled, in
+//! StealthChop (`GCONF.en_SpreadCycle` = 0), with `SGTHRS` > 0 and
+//! `TCOOLTHRS >= TSTEP > TPWMTHRS`; the caller says whether the motor is
+//! blocked (at an axis end) and gives its TSTEP. No SG_RESULT curve, no
+//! load model; [`StallFault`] injects "never stalls" and "stalls at once".
 
 use kiseki_fw_core::tmc_uart::{self, Request};
 use kiseki_proto::DriverError;
@@ -36,8 +44,16 @@ pub mod reg {
     pub const IHOLD_IRUN: u8 = 0x10;
     /// TPOWERDOWN.
     pub const TPOWERDOWN: u8 = 0x11;
+    /// TSTEP.
+    pub const TSTEP: u8 = 0x12;
     /// TPWMTHRS.
     pub const TPWMTHRS: u8 = 0x13;
+    /// TCOOLTHRS.
+    pub const TCOOLTHRS: u8 = 0x14;
+    /// SGTHRS.
+    pub const SGTHRS: u8 = 0x40;
+    /// SG_RESULT.
+    pub const SG_RESULT: u8 = 0x41;
     /// CHOPCONF.
     pub const CHOPCONF: u8 = 0x6C;
     /// DRV_STATUS.
@@ -69,6 +85,22 @@ pub enum TmcFault {
     DropWrites,
 }
 
+/// Injected StallGuard behaviour of one simulated chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StallFault {
+    /// DIAG follows the blocked motor (when the register conditions hold).
+    #[default]
+    None,
+    /// DIAG never signals a stall (threshold far too low, jumper missing).
+    NeverStalls,
+    /// DIAG signals a stall whenever the register conditions hold, blocked
+    /// or not (threshold far too high).
+    StallsImmediately,
+}
+
+/// Largest TSTEP (standstill reading, Rev. 1.09 p. 28).
+pub const TSTEP_STANDSTILL: u32 = (1 << 20) - 1;
+
 /// One simulated chip.
 #[derive(Debug, Clone)]
 pub struct SimTmc2209 {
@@ -84,6 +116,11 @@ pub struct SimTmc2209 {
     ifcnt: u8,
     /// Every accepted write, in order (register, value).
     pub writes: Vec<(u8, u32)>,
+    /// Injected StallGuard behaviour.
+    pub stall_fault: StallFault,
+    /// TSTEP the chip reports (set by whoever models the motor;
+    /// standstill by default).
+    pub tstep: u32,
 }
 
 /// Is `reg` readable? (R, RW and R+WC registers in the register map.)
@@ -115,6 +152,8 @@ impl SimTmc2209 {
             regs,
             ifcnt: 0,
             writes: Vec::new(),
+            stall_fault: StallFault::None,
+            tstep: TSTEP_STANDSTILL,
         }
     }
 
@@ -131,10 +170,37 @@ impl SimTmc2209 {
     /// Power cycle: registers back to defaults (as after VM returns).
     pub fn power_cycle(&mut self) {
         let keep = (self.address, self.fault, self.enabled, self.bus);
+        let sf = self.stall_fault;
         *self = Self::new(keep.0);
+        self.stall_fault = sf;
         self.bus = keep.3;
         self.fault = keep.1;
         self.enabled = keep.2;
+    }
+
+    /// Whether StallGuard is armed to DIAG now: enabled, powered,
+    /// StealthChop, SGTHRS > 0 and TCOOLTHRS >= `tstep` > TPWMTHRS
+    /// (Rev. 1.09 pp. 29, 59).
+    pub fn stall_armed(&self, tstep: u32) -> bool {
+        self.enabled
+            && self.fault != TmcFault::Unpowered
+            && self.raw(reg::GCONF) & (1 << 2) == 0
+            && self.raw(reg::SGTHRS) & 0xFF != 0
+            && tstep <= self.raw(reg::TCOOLTHRS)
+            && tstep > self.raw(reg::TPWMTHRS)
+    }
+
+    /// DIAG level from StallGuard: `blocked` = the motor is held (an axis
+    /// end), `tstep` = its commanded step interval (TSTEP units).
+    pub fn diag(&self, blocked: bool, tstep: u32) -> bool {
+        if !self.stall_armed(tstep) {
+            return false;
+        }
+        match self.stall_fault {
+            StallFault::None => blocked,
+            StallFault::NeverStalls => false,
+            StallFault::StallsImmediately => true,
+        }
     }
 
     fn read(&self, r: u8) -> u32 {
@@ -143,6 +209,7 @@ impl SimTmc2209 {
         }
         match r {
             reg::IFCNT => u32::from(self.ifcnt),
+            reg::TSTEP => self.tstep,
             // VERSION 0x21 (p. 25), ENN (bit 0: 1 = disabled), others 0.
             reg::IOIN => (0x21 << 24) | u32::from(!self.enabled),
             reg::DRV_STATUS => {
@@ -319,6 +386,27 @@ mod tests {
             ),
             Ok(0)
         );
+        // StallGuard conditions.
+        let mut c = SimTmc2209::new(0);
+        c.enabled = true;
+        assert!(!c.diag(true, 100), "SGTHRS 0, TCOOLTHRS 0");
+        c.write(reg::SGTHRS, 50);
+        c.write(reg::TCOOLTHRS, 200);
+        assert!(c.diag(true, 100) && !c.diag(false, 100));
+        assert!(!c.diag(true, 201), "below the TCOOLTHRS velocity");
+        assert!(!c.diag(true, TSTEP_STANDSTILL), "standstill");
+        c.write(reg::TPWMTHRS, 100);
+        assert!(!c.diag(true, 100), "TSTEP must exceed TPWMTHRS");
+        c.write(reg::TPWMTHRS, 0);
+        c.write(reg::GCONF, 1 << 2);
+        assert!(!c.diag(true, 100), "SpreadCycle: no StallGuard4");
+        c.write(reg::GCONF, 0);
+        c.stall_fault = StallFault::NeverStalls;
+        assert!(!c.diag(true, 100));
+        c.stall_fault = StallFault::StallsImmediately;
+        assert!(c.diag(false, 100) && !c.diag(false, 300));
+        c.enabled = false;
+        assert!(!c.diag(true, 100));
         // Nobody at address 3.
         assert_eq!(
             b.transact(3, Op::Read { reg: 0 }),

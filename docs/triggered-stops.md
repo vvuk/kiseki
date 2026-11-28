@@ -442,6 +442,15 @@ groups}`.
   `Hub::rt_status` lists the result per thread. Client threads (the
   planner side) are not changed. Core pinning: not done.
 
+### Sensorless homing (DIAG)
+
+A TMC2209's StallGuard4 DIAG output is an ordinary digital trigger
+(active high, `min_ticks` 0) on the device that drives the motors, so the
+stop is local. The chip gates DIAG by velocity (TCOOLTHRS, set to half the
+homing speed), which covers the acceleration phase without a host arming
+delay. No wire change. Sequence and datasheet facts:
+[tmc2209.md](tmc2209.md) "Sensorless homing".
+
 ### Halt is not "stop group 0"
 
 The sketch proposed `Halt` as "stop group 0, every motor". Kept separate:

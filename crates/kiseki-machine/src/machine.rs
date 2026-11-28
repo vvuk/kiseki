@@ -1069,21 +1069,13 @@ impl Machine {
                         source: e,
                     })?;
             }
-            let settings = kiseki_host::tmc2209::Settings {
-                sense_ohm: d.sense_ohm,
-                run_current: d.run_current,
-                hold_fraction: d.hold_fraction,
-                microsteps: s.microsteps,
-                interpolate: d.interpolate,
-                chopper: match d.chopper {
-                    kiseki_config::Chopper::StealthChop => {
-                        kiseki_host::tmc2209::Chopper::StealthChop
-                    }
-                    kiseki_config::Chopper::SpreadCycle => {
-                        kiseki_host::tmc2209::Chopper::SpreadCycle
-                    }
-                },
-                ..kiseki_host::tmc2209::Settings::new(d.sense_ohm, d.run_current)
+            let si = cfg
+                .steppers
+                .iter()
+                .position(|x| x.name == s.name)
+                .unwrap_or(0);
+            let Some(settings) = driver_settings(&cfg, si, None) else {
+                continue;
             };
             kiseki_host::tmc2209::setup(c, s.motor.index, &settings).map_err(|e| {
                 MachineError::DriverSetup {
@@ -1973,6 +1965,49 @@ fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool, health: &crate::health::
         // the pass above did not reach yet.
         clock.sleep(wait.max(Duration::from_micros(1)));
     }
+}
+
+/// Fraction of the homing speed above which StallGuard drives DIAG
+/// (TCOOLTHRS is the TSTEP of this speed): DIAG stays gated off while the
+/// homing move accelerates through the low speeds where StallGuard4 is
+/// unstable (datasheet Rev. 1.09 section 11.5, p. 59; TCOOLTHRS gate p. 29).
+/// PROPOSED 2026-11-27.
+pub(crate) const STALL_ENABLE_FRACTION: f64 = 0.5;
+
+/// The TMC2209 settings of stepper `si` (`None` without a register bus):
+/// the config's values, with `chopper` overriding the driver mode, and
+/// StallGuard (SGTHRS, TCOOLTHRS) when an axis homes on its DIAG.
+pub(crate) fn driver_settings(
+    cfg: &PrinterConfig,
+    si: usize,
+    chopper: Option<kiseki_config::Chopper>,
+) -> Option<kiseki_host::tmc2209::Settings> {
+    use kiseki_host::tmc2209;
+    let s = cfg.steppers.get(si)?;
+    let d = s.driver.as_ref()?;
+    let stall = cfg.axes.iter().find_map(|a| {
+        let st = a.stall.as_ref().filter(|st| st.stepper == si)?;
+        let h = a.homing.as_ref()?;
+        let share = s.role.row()[a.axis.index()].abs();
+        let rps = STALL_ENABLE_FRACTION * h.speed * share / s.rotation_distance;
+        Some(tmc2209::Stall {
+            sgthrs: st.threshold,
+            tcoolthrs: tmc2209::tstep(rps, s.full_steps),
+        })
+    });
+    Some(tmc2209::Settings {
+        sense_ohm: d.sense_ohm,
+        run_current: d.run_current,
+        hold_fraction: d.hold_fraction,
+        microsteps: s.microsteps,
+        interpolate: d.interpolate,
+        chopper: match chopper.unwrap_or(d.chopper) {
+            kiseki_config::Chopper::StealthChop => tmc2209::Chopper::StealthChop,
+            kiseki_config::Chopper::SpreadCycle => tmc2209::Chopper::SpreadCycle,
+        },
+        stall,
+        ..tmc2209::Settings::new(d.sense_ohm, d.run_current)
+    })
 }
 
 /// Bring-up check: every axis's configured velocity must be reachable

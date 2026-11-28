@@ -982,6 +982,7 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
         max_accel: None,
         endstop: None,
         probe: None,
+        stall: None,
         homing: None,
         origin: ctx.origin(node.span().offset()),
     };
@@ -1020,6 +1021,36 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
                 match e.and_then(|e| v_str(ctx, e)) {
                     Some(n) => a.probe = Some((n, ctx.origin(c.span().offset()))),
                     None => ok = false,
+                }
+            }
+            "endstop" if prop(c, "stall").is_some() => {
+                // `endstop stall="<stepper>" threshold=N`: sensorless homing
+                // on that stepper's TMC2209 DIAG output.
+                shape(ctx, c, 0, &["stall", "threshold"], false);
+                let st = prop(c, "stall").and_then(|e| v_str(ctx, e));
+                let th = match req(ctx, c, "threshold") {
+                    Some(e) => match v_int::<u32>(ctx, e) {
+                        Some(v) if (1..=255).contains(&v) => Some(v as u8),
+                        Some(v) => {
+                            ctx.err(
+                                e.span().offset(),
+                                format!("threshold {v} is not in 1..=255 (the TMC2209 SGTHRS register; higher = more sensitive)"),
+                            );
+                            None
+                        }
+                        None => None,
+                    },
+                    None => None,
+                };
+                match (st, th) {
+                    (Some(stepper), Some(threshold)) => {
+                        a.stall = Some(crate::RawStall {
+                            stepper,
+                            threshold,
+                            origin: ctx.origin(c.span().offset()),
+                        })
+                    }
+                    _ => ok = false,
                 }
             }
             "endstop" => {

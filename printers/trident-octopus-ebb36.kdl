@@ -25,8 +25,6 @@
 //   * Z tilt levelling: the three Z motors move as one; there is no probe-
 //     and-correct of their relative heights (bean ksk-o3tw). Level the bed
 //     by hand (each lead screw) until then.
-//   * Sensorless X/Y homing (TMC2209 DIAG): not supported (ksk-mted); this
-//     config homes X and Y on switches.
 //   * Chamber thermistor (temperature-only sensor): `temperature-sensor`
 //     is reserved (ksk-ttnj).
 //   * Electronics-bay fan tied to the motors' enable: no such fan kind
@@ -47,10 +45,11 @@ device "main" board="btt-octopus-v1.1-h723" {
     // id below is a PLACEHOLDER.
     link "usb" id="trident-octopus"
     // The DIAG inputs share their pins with the sockets' DIAG outputs
-    // through jumpers J16..J23. Mechanical switches need them removed (and
-    // DIAG1 carries the Y endstop). VERIFY on the board.
-    jumper "MOTOR0-DIAG" off
-    jumper "MOTOR1-DIAG" off
+    // through jumpers J16..J23. Sensorless X/Y homing needs the jumpers of
+    // MOTOR0 (A) and MOTOR1 (B) FITTED; mechanical switches on DIAGn need
+    // that socket's jumper removed. VERIFY on the board.
+    jumper "MOTOR0-DIAG" on
+    jumper "MOTOR1-DIAG" on
     jumper "MOTOR2-DIAG" off
     jumper "MOTOR3-DIAG" off
     jumper "MOTOR4-DIAG" off
@@ -153,34 +152,45 @@ extruder {
     nozzle-diameter 0.4
 }
 
-// X and Y home to max (rear right). The X switch is on the toolhead,
-// wired to the EBB36's Endstop connector; the Y switch is on the frame,
-// wired to the Octopus DIAG1. An endstop on another device than the motors
-// it stops works through the host relay (docs/triggered-stops.md): the
-// stop reaches the Octopus a few milliseconds later than a local one, so
-// keep the first approach moderate. VERIFY the inputs and polarity.
+// X and Y home to max (rear right) without switches: sensorless homing
+// on the TMC2209s' StallGuard4 (docs/tmc2209.md "Sensorless homing").
+// A move along X or along Y loads both belt motors, so either DIAG sees
+// the stall; X listens to A's DIAG (DIAG0), Y to B's (DIAG1), and the stop
+// covers both motors. The drivers run SpreadCycle for printing and are
+// switched to StealthChop (StallGuard4 needs it) for the homing move.
+// VERIFY: `threshold` (SGTHRS, 1..255, higher = more sensitive) MUST be
+// tuned on the machine (docs/hardware-test-queue.md): start low, raise it
+// until the axis stops at the end without a hard knock, and back off if it
+// stops early. The speed must give the motor at least 1 rev/s (40 mm/s on
+// 40 mm pulleys); keep it constant once the threshold is tuned.
 axis "x" {
     position-min 0
     position-max 300                // VERIFY: 250 / 350 for other sizes
-    endstop "tool:PB6" trigger="low"   // NO switch to GND, board pull-up
+    endstop stall="belt-a" threshold=80   // VERIFY: tune on the machine
     homing {
         direction "max"
         speed 50
-        second-speed 10
         retract 5
     }
 }
 axis "y" {
     position-min 0
     position-max 300                // VERIFY
-    endstop "main:DIAG1" trigger="low"
+    endstop stall="belt-b" threshold=80   // VERIFY: tune on the machine
     homing {
         direction "max"
         speed 50
-        second-speed 10
         retract 5
     }
 }
+// Switch alternative (as on a stock Trident): X switch on the toolhead
+// (EBB36 Endstop connector, stop relayed by the host, docs/triggered-
+// stops.md), Y switch on the Octopus DIAG1 (then `jumper "MOTOR1-DIAG"
+// off` above):
+//   axis "x" { ...; endstop "tool:PB6" trigger="low"
+//              homing { direction "max"; speed 50; second-speed 10; retract 5; } }
+//   axis "y" { ...; endstop "main:DIAG1" trigger="low"
+//              homing { direction "max"; speed 50; second-speed 10; retract 5; } }
 axis "z" {
     position-min 0
     position-max 250                // VERIFY: the Trident 300's Z travel

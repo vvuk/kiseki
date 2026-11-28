@@ -177,10 +177,11 @@ fn heated_print_on_the_corexy_printer_with_the_can_toolhead() {
 
 /// The Voron Trident example (printers/trident-octopus-ebb36.kdl): Octopus
 /// H723 with three Z socket motors (TMC2209 modules configured over their
-/// own lines) on USB, EBB36 toolhead with extruder, hotend and the X
-/// endstop and Z probe on the simulated CAN bus. Asserted: the X endstop
-/// and the Z probe are on another device than the motors they stop; a bare
-/// X and Z homing reports a measured stop latency; then a
+/// own lines) on USB, EBB36 toolhead with extruder, hotend and the Z
+/// probe on the simulated CAN bus; X and Y home sensorless (StallGuard on
+/// the A/B modules' DIAG, local to the Octopus). Asserted: the Z probe is
+/// on another device than the motors it stops and its homing reports a
+/// measured stop latency; X and Y home on DIAG; then a
 /// heated print (at 32 microsteps on A/B the arc moves need the
 /// corner floor of the segment-rate limit, ksk-7dhw). Not covered: motion
 /// at the configured 300 mm/s and 3000 mm/s^2 limits (the test print is slow).
@@ -200,8 +201,11 @@ fn heated_print_on_the_trident_example() {
     for s in cfg.steppers.iter().filter(|s| s.role.moves(Axis::X)) {
         assert_eq!(s.steps_per_mm(), 160.0, "{}: 32 microsteps", s.name);
     }
-    // Cross-device homing: no local endstop exists for the A/B motors.
-    for axis in [Axis::X, Axis::Z] {
+    for axis in [Axis::X, Axis::Y] {
+        assert!(cfg.axis(axis).stall.is_some(), "{axis:?} sensorless");
+    }
+    // Cross-device homing: the Z probe is on the toolhead.
+    for axis in [Axis::Z] {
         let es = cfg.axis(axis).endstop.as_ref().unwrap();
         for s in cfg.steppers.iter().filter(|s| s.role.moves(axis)) {
             assert_ne!(es.device, s.motor.device, "{axis:?} endstop is local");
@@ -209,7 +213,7 @@ fn heated_print_on_the_trident_example() {
     }
     let (m, sim) = up(&cfg, 11, true);
     for r in m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap() {
-        if r.axis == Axis::Y {
+        if r.axis != Axis::Z {
             continue;
         }
         let s = r.approaches.last().unwrap();

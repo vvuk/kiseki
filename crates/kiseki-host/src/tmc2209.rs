@@ -41,6 +41,21 @@ pub mod reg {
     pub const IHOLD_IRUN: u8 = 0x10;
     /// TPOWERDOWN, standstill to power-down delay (W, p. 28).
     pub const TPOWERDOWN: u8 = 0x11;
+    /// TSTEP, measured time between 1/256 microsteps in 1/fCLK, (2^20)-1
+    /// at standstill (R, Rev. 1.09 p. 28).
+    pub const TSTEP: u8 = 0x12;
+    /// TPWMTHRS, upper StealthChop velocity: StealthChop while TSTEP >=
+    /// TPWMTHRS (W, Rev. 1.09 p. 28; 0 = always StealthChop).
+    pub const TPWMTHRS: u8 = 0x13;
+    /// TCOOLTHRS, lower velocity for CoolStep and StallGuard to DIAG: DIAG
+    /// enabled while TCOOLTHRS >= TSTEP > TPWMTHRS (W, Rev. 1.09 p. 29).
+    pub const TCOOLTHRS: u8 = 0x14;
+    /// SGTHRS, stall threshold: stall when SG_RESULT <= 2 x SGTHRS (W,
+    /// Rev. 1.09 p. 29).
+    pub const SGTHRS: u8 = 0x40;
+    /// SG_RESULT, StallGuard4 load value 0..510, updated every full step
+    /// (R, Rev. 1.09 p. 29).
+    pub const SG_RESULT: u8 = 0x41;
     /// CHOPCONF, chopper configuration (RW, pp. 32-34).
     pub const CHOPCONF: u8 = 0x6C;
     /// DRV_STATUS, driver status (R, p. 37).
@@ -96,6 +111,42 @@ pub struct Settings {
     /// `TPOWERDOWN` (0..=255, x 2^18 clocks; at least 2 for StealthChop
     /// tuning, p. 28).
     pub power_down: u8,
+    /// StallGuard4 to DIAG for sensorless homing (`None`: SGTHRS and
+    /// TCOOLTHRS stay at their reset value 0, DIAG never signals a stall).
+    pub stall: Option<Stall>,
+}
+
+/// StallGuard4 settings (datasheet Rev. 1.09 chapter 11, pp. 58-60).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stall {
+    /// SGTHRS (stall when SG_RESULT <= 2 x SGTHRS, p. 29).
+    pub sgthrs: u8,
+    /// TCOOLTHRS: DIAG is enabled only while TSTEP <= TCOOLTHRS, i.e. above
+    /// the velocity whose TSTEP this is ([`tstep`]).
+    pub tcoolthrs: u32,
+}
+
+/// Nominal TMC2209 clock: internal oscillator 12.0 MHz typ. (11.5..12.5
+/// MHz at 25 °C, factory calibrated; Rev. 1.09 p. 77).
+pub const FCLK_NOMINAL: f64 = 12.0e6;
+
+/// Largest TSTEP / TCOOLTHRS value (20 bits; TSTEP reads (2^20)-1 at
+/// standstill, Rev. 1.09 p. 28).
+pub const TSTEP_MAX: u32 = (1 << 20) - 1;
+
+/// TSTEP of a motor turning at `rps` revolutions per second with
+/// `full_steps` full steps per revolution: TSTEP = fCLK / f256STEP, the
+/// time between 1/256 microsteps in clock cycles, independent of MRES
+/// (Rev. 1.09 pp. 28, 67), at the nominal clock. Saturates at
+/// [`TSTEP_MAX`]; at least 1.
+pub fn tstep(rps: f64, full_steps: u32) -> u32 {
+    let f256 = rps.abs() * f64::from(full_steps) * 256.0;
+    if !(f256.is_finite() && f256 > 0.0) {
+        return TSTEP_MAX;
+    }
+    (FCLK_NOMINAL / f256)
+        .round()
+        .clamp(1.0, f64::from(TSTEP_MAX)) as u32
 }
 
 impl Settings {
@@ -112,6 +163,7 @@ impl Settings {
             chopper: Chopper::StealthChop,
             hold_delay: 8,
             power_down: 20,
+            stall: None,
         }
     }
 }
@@ -488,7 +540,8 @@ pub struct Applied {
 
 /// Configure a driver and verify. Sequence: SLAVECONF (SENDDELAY 2), IOIN
 /// VERSION check, IFCNT, GSTAT + CHOPCONF read, five writes (GSTAT clear,
-/// GCONF, CHOPCONF, IHOLD_IRUN, TPOWERDOWN), IFCNT = before + 5, GCONF and
+/// GCONF, CHOPCONF, IHOLD_IRUN, TPOWERDOWN; with [`Settings::stall`] also
+/// TPWMTHRS 0, TCOOLTHRS, SGTHRS), IFCNT = before + writes, GCONF and
 /// CHOPCONF read back equal, status check. Safe with the driver enabled
 /// or not; call it before enabling.
 pub fn apply(bus: &mut impl RegBus, s: &Settings) -> Result<Applied, HostError> {
@@ -506,14 +559,27 @@ pub fn apply(bus: &mut impl RegBus, s: &Settings) -> Result<Applied, HostError> 
     let was_reset = bus.read(reg::GSTAT)? & 1 != 0;
     let chop_now = bus.read(reg::CHOPCONF)?;
     let r = registers(s, chop_now)?;
-    let writes = [
+    let mut writes = vec![
         (reg::GSTAT, 0b111),
         (reg::GCONF, r.gconf),
         (reg::CHOPCONF, r.chopconf),
         (reg::IHOLD_IRUN, r.ihold_irun),
         (reg::TPOWERDOWN, r.tpowerdown),
     ];
-    for (a, v) in writes {
+    if let Some(st) = s.stall {
+        // DIAG signals a stall only in StealthChop and while TCOOLTHRS >=
+        // TSTEP > TPWMTHRS (Rev. 1.09 p. 59): TPWMTHRS 0 keeps StealthChop
+        // at every speed (its reset value comes from OTP, p. 26, so it is
+        // written), TCOOLTHRS gates DIAG below the homing speed (the
+        // acceleration), SGTHRS sets the sensitivity. COOLCONF stays at its
+        // reset value 0 (SEMIN 0: CoolStep off, p. 30).
+        writes.extend([
+            (reg::TPWMTHRS, 0),
+            (reg::TCOOLTHRS, st.tcoolthrs.min(TSTEP_MAX)),
+            (reg::SGTHRS, u32::from(st.sgthrs)),
+        ]);
+    }
+    for &(a, v) in &writes {
         bus.write(a, v)?;
     }
     let after = bus.read(reg::IFCNT)? as u8;

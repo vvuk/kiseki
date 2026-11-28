@@ -31,6 +31,7 @@ pub use thermal::{FanStatus, HeaterStatus, HoldStats};
 mod queue;
 #[cfg(feature = "sim")]
 pub mod sim;
+mod stall;
 pub mod trajectory;
 
 pub use error::MachineError;

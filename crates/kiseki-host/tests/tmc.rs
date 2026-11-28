@@ -93,6 +93,38 @@ fn apply_configures_and_verifies() {
 }
 
 #[test]
+fn apply_writes_stallguard_registers() {
+    let (mut c, _sim, tmc) = setup();
+    let mut s = Settings::new(0.11, 0.8);
+    s.stall = Some(tmc2209::Stall {
+        sgthrs: 80,
+        tcoolthrs: 1172,
+    });
+    let a = tmc2209::apply(&mut MotorBus::new(&mut c, 0).unwrap(), &s).unwrap();
+    assert_eq!(
+        a.ifcnt, 9,
+        "SLAVECONF + 5 writes + TPWMTHRS, TCOOLTHRS, SGTHRS"
+    );
+    let t = tmc.lock().unwrap();
+    let chip = &t.chips[0];
+    assert_eq!(chip.raw(reg::TPWMTHRS), 0);
+    assert_eq!(chip.raw(reg::TCOOLTHRS), 1172);
+    assert_eq!(chip.raw(reg::SGTHRS), 80);
+    // Without `stall` nothing StallGuard-related is written.
+    assert!(t.chips[1].writes.iter().all(|w| w.0 != reg::SGTHRS));
+}
+
+#[test]
+fn tstep_from_speed() {
+    // 200 full steps at 1 rev/s: f256 = 51200 Hz, 12 MHz / 51200 = 234.4.
+    assert_eq!(tmc2209::tstep(1.0, 200), 234);
+    assert_eq!(tmc2209::tstep(-1.0, 200), 234);
+    assert_eq!(tmc2209::tstep(0.0, 200), tmc2209::TSTEP_MAX);
+    assert_eq!(tmc2209::tstep(1e-9, 200), tmc2209::TSTEP_MAX);
+    assert_eq!(tmc2209::tstep(1e9, 200), 1);
+}
+
+#[test]
 fn apply_reports_bus_faults() {
     let (mut c, _sim, tmc) = setup();
     let s = Settings::new(0.11, 0.8);

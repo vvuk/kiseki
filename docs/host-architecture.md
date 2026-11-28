@@ -518,6 +518,17 @@ above the paper-test zero, overshoot 13 µm at 5 mm/s, stop latency 2.6 ms;
 a probe bus error, amplitude flag or silent stream 20 mm above the bed
 stopped Z within 0.11 mm and faulted.
 
+**Sensorless homing** (`endstop stall=`, `crates/kiseki-machine/src/stall.rs`,
+PROPOSED 2026-11-27): DIAG must read inactive at standstill (else refused
+before motion); a SpreadCycle DIAG stepper is switched to StealthChop
+(released alone, re-setup, enabled, settle) before the approach and back
+after the retract and on every failure path; one approach at the homing
+speed with the stop group over every motor of the axis; a stall within the
+acceleration distance backs off 2 x retract and retries once; overshoot of
+two full steps or more is an error; then the retract. All driver register
+traffic happens before arming and after the stop (socket lines need a
+quiet device). Details: [tmc2209.md](tmc2209.md) "Sensorless homing".
+
 ## Object model
 
 Printer state is a tree of named objects (motors, heaters, sensors,
