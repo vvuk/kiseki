@@ -1,0 +1,246 @@
+// Voron Trident, 300 mm build: CoreXY, bed moves in Z on three
+// independent lead-screw motors (front left, rear, front right).
+// Mainboard: BigTreeTech Octopus V1.1 with STM32H723 on USB, TMC2209
+// modules in its stepstick sockets (configured over each socket's own
+// line). Toolhead: BigTreeTech EBB36 CAN V1.2 on CAN at 1 Mbit/s through
+// a separate USB-CAN adapter on the host (`can0`), carrying the extruder,
+// hotend heater and thermistor, part and hotend fans, the X endstop and
+// the Z probe. Host: Raspberry Pi 5.
+//
+// Run it on the simulator:
+//   kiseki-cli --config printers/trident-octopus-ebb36.kdl --sim machine
+//   kiseki-cli --config printers/trident-octopus-ebb36.kdl --sim print printers/test-print.gcode
+//
+// Values are stock-Trident defaults from public Voron build documentation;
+// NOTHING here has run on hardware. BEFORE THE FIRST REAL RUN, VERIFY every
+// value marked VERIFY (the same checks as printers/ender3-skr-mini.kdl:
+// endstop polarity with `machine "endstops"`, directions by a short jog,
+// run currents against the motors' ratings, thermistor parts and readings).
+//
+// What a Trident needs that this config cannot express yet (see
+// docs/config.md, "Voron Trident example"):
+//   * Z tilt levelling: the three Z motors move as one; there is no probe-
+//     and-correct of their relative heights (bean ksk-o3tw). Level the bed
+//     by hand (each lead screw) until then.
+//   * Sensorless X/Y homing (TMC2209 DIAG): not supported (ksk-mted); this
+//     config homes X and Y on switches.
+//   * Chamber thermistor (temperature-only sensor): `temperature-sensor`
+//     is reserved (ksk-ttnj).
+//   * Electronics-bay fan tied to the motors' enable: no such fan kind
+//     (ksk-lb6k); here a plain fan set by M106 P1.
+//   * PS-ON, the Octopus RGB header, the Stealthburner LEDs: `led` and
+//     `neopixel` are reserved (ksk-qlgv); PS-ON is ksk-jlm3 / blt-c07b.
+//   * 32 microsteps on A/B (Voron's usual choice) misses the queued-time
+//     guarantee on the simulator (ksk-7dhw); 16 here until that is fixed.
+//   * CAN through the Octopus (USB-CAN bridge, ksk-pg52, or the H723's own
+//     FDCAN link, ksk-no9u): not built; use a USB-CAN adapter.
+//   * An eddy probe on the EBB36 (ksk-b255): not built; this config uses a
+//     switch-type probe (inductive, Klicky or Tap) on the Probe header.
+format-version 1
+
+device "main" board="btt-octopus-v1.1-h723" {
+    // VERIFY: the chip on your Octopus is marked STM32H723ZET6 (else name
+    // the matching btt-octopus-v1.1-f446/-f429/-f407 board; no firmware
+    // for those yet).
+    // VERIFY: your board's device id (`kiseki-cli devices` lists it). The
+    // id below is a PLACEHOLDER.
+    link "usb" id="trident-octopus"
+    // The DIAG inputs share their pins with the sockets' DIAG outputs
+    // through jumpers J16..J23. Mechanical switches need them removed (and
+    // DIAG1 carries the Y endstop). VERIFY on the board.
+    jumper "MOTOR0-DIAG" off
+    jumper "MOTOR1-DIAG" off
+    jumper "MOTOR2-DIAG" off
+    jumper "MOTOR3-DIAG" off
+    jumper "MOTOR4-DIAG" off
+    jumper "MOTOR5-DIAG" off
+    jumper "MOTOR6-DIAG" off
+    jumper "MOTOR7-DIAG" off
+}
+device "tool" board="btt-ebb36-v1.2" {
+    // NTC hotend thermistor on TH0: the PT1000 pull-up jumper is off.
+    // VERIFY (with a PT1000 fit the jumper and use sensor-type "pt1000").
+    jumper "PT1000" off
+    // VERIFY: the EBB36's id on the bus (`kiseki-cli devices --can can0`),
+    // the adapter named can0 at 1 Mbit/s (`ip link set can0 up type can
+    // bitrate 1000000`), the 120R jumper fitted on the EBB36 (bus end).
+    link "can" interface="can0" id="trident-ebb36"
+}
+
+// CoreXY: `a` moves x + y, `b` moves x - y (docs/config.md). On a Voron
+// the A motor is the rear right one (MOTOR0 in the Voron wiring), B the
+// rear left (MOTOR1). VERIFY with a jog after homing: a mirrored result
+// swaps the names or inverts one motor.
+kinematics "corexy" {
+    max-velocity 300
+    max-accel 3000
+    a "belt-a"
+    b "belt-b"
+    // Three Z motors in parallel on one axis: they move and stop together.
+    z "z-front-left" "z-rear" "z-front-right"
+    e "extruder"
+}
+
+// A/B: 0.9 or 1.8 degree motors (LDO-42STH48-2004AC is the stock part),
+// GT2 belt on 20-tooth pulleys. Microsteps 16, not 32: ksk-7dhw.
+stepper "belt-a" motor="main:MOTOR0" {
+    rotation-distance 40
+    full-steps-per-rotation 200     // VERIFY: 400 for 0.9 degree motors
+    microsteps 16
+    driver "tmc2209" sense-ohm=0.11 // VERIFY: the module's sense resistor
+    run-current 0.8                 // VERIFY: A RMS, below the rating
+    max-current 2.0                 // VERIFY: the motor's rated current
+    driver-mode "spreadcycle"
+    invert-direction #false         // VERIFY
+}
+stepper "belt-b" motor="main:MOTOR1" {
+    rotation-distance 40
+    full-steps-per-rotation 200     // VERIFY
+    microsteps 16
+    driver "tmc2209" sense-ohm=0.11 // VERIFY
+    run-current 0.8                 // VERIFY
+    max-current 2.0                 // VERIFY
+    driver-mode "spreadcycle"
+    invert-direction #false         // VERIFY
+}
+
+// Z: integrated T8x8 lead-screw motors (8 mm per rotation). Voron wiring
+// puts them on MOTOR2 (connector MOTOR2_1), MOTOR3 and MOTOR4. VERIFY the
+// sockets and that + moves the bed DOWN (nozzle away from the bed) on each.
+stepper "z-front-left" motor="main:MOTOR2" {
+    rotation-distance 8
+    microsteps 16
+    driver "tmc2209" sense-ohm=0.11 // VERIFY
+    run-current 0.8                 // VERIFY
+    max-current 1.7                 // VERIFY: LDO-42STH40-1684L300E rating
+    invert-direction #false         // VERIFY
+}
+stepper "z-rear" motor="main:MOTOR3" {
+    rotation-distance 8
+    microsteps 16
+    driver "tmc2209" sense-ohm=0.11
+    run-current 0.8                 // VERIFY
+    max-current 1.7                 // VERIFY
+    invert-direction #false         // VERIFY
+}
+stepper "z-front-right" motor="main:MOTOR4" {
+    rotation-distance 8
+    microsteps 16
+    driver "tmc2209" sense-ohm=0.11
+    run-current 0.8                 // VERIFY
+    max-current 1.7                 // VERIFY
+    invert-direction #false         // VERIFY
+}
+
+// Extruder on the EBB36 (its soldered TMC2209 on UART). Clockwork 2
+// (Stealthburner): 50:10 gearing on a drive gear of about 22.68 mm per
+// rotation, so 22.68 / 5 = 4.536 mm of filament per motor rotation. There
+// is no gear-ratio key: give the effective distance.
+stepper "extruder" motor="tool:E" {
+    rotation-distance 4.536         // VERIFY: mark, extrude 100 mm, measure
+    microsteps 16
+    run-current 0.5                 // VERIFY: LDO-36STH20-1004AHG rating 1.0 A
+    max-current 1.0                 // VERIFY
+    invert-direction #false         // VERIFY: + feeds filament in
+}
+extruder {
+    max-velocity 30
+    max-accel 5000
+    max-extrude-only-velocity 60
+    max-extrude-only-accel 5000
+    filament-diameter 1.75
+    nozzle-diameter 0.4
+}
+
+// X and Y home to max (rear right). The X switch is on the toolhead,
+// wired to the EBB36's Endstop connector; the Y switch is on the frame,
+// wired to the Octopus DIAG1. An endstop on another device than the motors
+// it stops works through the host relay (docs/triggered-stops.md): the
+// stop reaches the Octopus a few milliseconds later than a local one, so
+// keep the first approach moderate. VERIFY the inputs and polarity.
+axis "x" {
+    position-min 0
+    position-max 300                // VERIFY: 250 / 350 for other sizes
+    endstop "tool:PB6" trigger="low"   // NO switch to GND, board pull-up
+    homing {
+        direction "max"
+        speed 50
+        second-speed 10
+        retract 5
+    }
+}
+axis "y" {
+    position-min 0
+    position-max 300                // VERIFY
+    endstop "main:DIAG1" trigger="low"
+    homing {
+        direction "max"
+        speed 50
+        second-speed 10
+        retract 5
+    }
+}
+axis "z" {
+    position-min 0
+    position-max 250                // VERIFY: the Trident 300's Z travel
+    max-velocity 15
+    max-accel 350
+    // Z homes on the probe on the EBB36 Probe header pin 1 (PB8, 4.7K
+    // pull-up on the board). VERIFY the probe type and polarity: an NPN
+    // inductive probe (stock Omron TL-Q5MC2, normally open) or Tap pulls
+    // low on trigger; a Klicky switch wired normally closed reads high.
+    // An inductive probe needs a 12/24 V supply and a level shift that the
+    // EBB36 Probe header does not provide: VERIFY the wiring.
+    endstop "tool:Probe.1" trigger="low" pull="up" min-duration-us=100
+    homing {
+        direction "min"
+        // VERIFY: the nozzle height when the probe triggers (paper test).
+        // A non-eddy probe has no offset setting yet: the trigger point is
+        // this Z position, measured with the nozzle.
+        position 0
+        speed 8
+        second-speed 2
+        retract 3
+        // Where to home Z: bed centre. VERIFY that the PROBE (not only the
+        // nozzle) is over the bed there.
+        xy-position 150 150
+    }
+}
+
+// Heaters and fans. VERIFY before the first heat-up
+// (docs/hardware-test-queue.md, thermal section).
+// Hotend on the EBB36: heater HE0, thermistor TH0. The common Voron
+// hotends ship a Semitec 104NT-4-R025H42G ("ATC Semitec 104NT").
+heater "hotend" output="tool:HE0" sensor="tool:TH0" {
+    sensor-type "semitec-104nt-4-r025h42g"   // VERIFY the part
+    max-temp 285
+    max-target 275
+    min-extrude-temp 170
+    control "bang-bang" { hysteresis 2; }
+    // After calibration: control "model" { gain ...; time-constant ...; dead-time ...; fan "part"; }
+}
+// Bed: mains silicone pad through a solid-state relay. The Octopus
+// BED-OUT output drives the SSR's DC input (BED-OUT switches the separate
+// "BED Power" input, which must then be fed, e.g. from the 24 V supply).
+// VERIFY the SSR wiring and its input range, and that
+// the bed-pad thermal fuse is fitted. Bed thermistor on TB (Keenovo pads:
+// 100K NTC 3950).
+heater "bed" output="main:BED" sensor="main:TB" {
+    sensor-type "ntc-100k-3950"     // VERIFY
+    max-temp 130
+    max-target 120
+    pwm-period-ms 1000              // SSR on mains: slow time-proportioning
+    control "bang-bang" { hysteresis 1; }
+}
+fan "part" output="tool:FAN1"       // VERIFY: Stealthburner part-cooling blower
+fan "hotend-fan" output="tool:FAN2" {
+    heater "hotend"
+    on-above 50
+}
+// Electronics-bay fans on Octopus FAN2: no motor-enable link yet
+// (ksk-lb6k); run them with M106 P1 S255 in the start G-code, or set the
+// FAN2 jumper to always-on fan supply. VERIFY.
+fan "controller" output="main:FAN2"
+// Exhaust (or nevermore) fan on FAN3: M106 P2.
+fan "exhaust" output="main:FAN3"
+// Chamber thermistor on Octopus T1: not expressible yet (ksk-ttnj).

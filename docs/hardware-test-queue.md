@@ -2347,3 +2347,44 @@ ksk-4jsr.
   GPIO around the masked section in a debug build.
 - **Expected:** worst masked window <= 1.41 ms; tick lateness <= 1.5 ms only
   around reads.
+
+## 132. Trident: bring-up of the two-device example config
+
+- [ ] **Closes:** `printers/trident-octopus-ebb36.kdl` on a real Trident (ksk-ximf).
+- **Equipment:** Voron Trident with Octopus V1.1 H723 (USB) and EBB36 CAN V1.2
+  on a USB-CAN adapter (`can0`, 1 Mbit/s), motor power on, heaters unplugged.
+- **Do:** fill in both device ids, `kiseki-cli --config ... config`, then
+  `... machine` (bring-up); `driver read` each of MOTOR0..MOTOR4.
+- **Expected:** both devices found; five socket TMC2209s attach and verify;
+  the EBB36 TMC2209 answers; no config errors.
+
+## 133. Trident: endstops, directions and cross-device X homing
+
+- [ ] **Closes:** the VERIFY items for endstops, `invert-direction` and the A/B
+  assignment; X homing on the toolhead switch stopping the Octopus's motors.
+- **Do:** `machine "endstops"` with each switch open and pressed (X on EBB36
+  PB6, Y on DIAG1, probe on Probe.1); jog each axis a few mm by hand position;
+  `home x`, `home y` with a hand on the power switch; repeat X homing 10 times
+  and read the reported trigger-to-stop latency.
+- **Expected:** open reads "open", pressed "TRIGGERED"; + moves the head
+  right/back and the bed down; X stops within the relay latency budget
+  (docs/triggered-stops.md), repeat spread below one full step.
+
+## 134. Trident: Z homing on the toolhead probe with three Z motors
+
+- [ ] **Closes:** three Z motors moving and stopping together on a CAN-side probe.
+- **Do:** level the bed by hand first (no Z tilt, ksk-o3tw); `home z` at
+  bed centre; mark each lead screw's coupler and compare before/after 10 homes.
+- **Expected:** all three motors stop on the same tick (no relative drift of
+  the couplers); Z repeat spread below 0.02 mm; probe polarity as configured.
+
+## 135. Trident: bed through the SSR, hotend on the EBB36
+
+- [ ] **Closes:** the BED-OUT -> SSR wiring, the 1 s PWM period on mains, and
+  the hotend/thermistor VERIFY items.
+- **Do:** heaters connected, `M140 S60`, then `M104 S200`; meter the SSR input,
+  watch `machine "temps"`; pull the CAN cable while the hotend heats.
+- **Expected:** SSR input switches about once per second, bed reaches 60 °C and
+  holds within ±2 °C; hotend thermistor reads room temperature cold and holds
+  its target; with CAN pulled the EBB36 shuts its heater off within the
+  host-loss timeout.

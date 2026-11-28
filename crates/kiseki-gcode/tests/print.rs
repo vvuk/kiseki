@@ -159,6 +159,25 @@ fn heated_print_on_the_corexy_printer_with_the_can_toolhead() {
     heated_print("corexy-4z-ebb36.kdl", true);
 }
 
+/// The Voron Trident example (printers/trident-octopus-ebb36.kdl): Octopus
+/// H723 with three Z socket motors (TMC2209 modules configured over their
+/// own lines) on USB, EBB36 toolhead with extruder, hotend and the X
+/// endstop and Z probe on the simulated CAN bus. Bring-up, homing (X on
+/// the toolhead stopping the mainboard's A/B through the host relay, Z on
+/// the toolhead probe) and a heated print.
+#[test]
+fn heated_print_on_the_trident_example() {
+    let cfg = config("trident-octopus-ebb36.kdl");
+    assert_eq!(cfg.devices.len(), 2);
+    let z = cfg
+        .steppers
+        .iter()
+        .filter(|s| s.role.moves(kiseki_config::Axis::Z))
+        .count();
+    assert_eq!(z, 3, "three Z motors on one axis");
+    heated_print("trident-octopus-ebb36.kdl", true);
+}
+
 /// The cold-extrusion guard: refused below `min-extrude-temp` (default
 /// 170 °C) at queue time; `allow-cold-extrusion` bypasses; the threshold
 /// is per extruder.
