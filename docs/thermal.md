@@ -122,7 +122,11 @@ plant).
   covered only by layer 2 (the supervisor task forcing the pins), a full
   hang (both contexts stuck, interrupts masked) by nothing; a HardFault
   still forces the pins (handler).
-* **Heating is gated on every board** (2026-11-27): every board file
+* **Heating is gated on every board** (2026-11-27): since every board is
+  now assumed to run Katapult, every default image has the watchdog off
+  and refuses to heat until hardware test 45 passes or
+  `KISEKI_HEAT_WITHOUT_WATCHDOG=1` is set at build time, the SKR Mini
+  included. Every board file
   assumes Katapult (user decision), and `katapult` builds have the IWDG
   off by default, so no default image heats until hardware test #45 shows
   the reset into Katapult stops the IWDG (then the default flips to on),

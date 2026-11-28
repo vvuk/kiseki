@@ -1635,14 +1635,24 @@ Host: a USB-CAN adapter (or CAN bridge mainboard) as `can0`, set up as in
 - **Do:** a print-like stream to the EBB36 extruder at the step-rate
   limit (#70) with full thermal reporting for 10 minutes (or `kiseki-cli
   move` loops at that rate), with `candump` running. Also the `motion tick
-  max cost` line.
+  max cost` line, which now also carries `max entry lateness` (the
+  largest delay of the motion tick's entry versus its expected time, in
+  8 MHz device ticks; the FDCAN interrupt drain runs in a critical section
+  and can delay SysTick) and `longest Device::handle` (the longest
+  critical section of the receive task). Run it once idle and once under
+  the load, and record both.
 - **Expected:** `rx lost 0` (hardware FIFO), `rx gaps 0` (64-frame RAM
   buffer, framing), `tx timeouts 0`, TEC/REC 0 in the 10 s log line;
   record frames per second from candump and the bus load; host-side no
   framing loss counted. This is the gate before any CAN print: an overrun
   on a node frame stops a print (`SequenceGap`). The motion tick max cost
-  is unchanged from the USB build (the FDCAN interrupt runs below
-  SysTick).
+  is about the USB build's, but `max entry lateness` is NOT expected to be
+  zero under load: it is bounded by the FDCAN interrupt drain (estimated
+  20..90 us = 160..720 device ticks, unmeasured). Record the real value;
+  anything near the 50 us tick period under load means step jitter and is
+  the case for bean ksk-03gf (own handler without a critical section).
+  `longest Device::handle` must stay well under 141 us (1128 device
+  ticks).
 
 ## 84. Clock sync quality over CAN
 

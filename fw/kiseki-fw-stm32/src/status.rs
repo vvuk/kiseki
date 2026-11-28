@@ -182,21 +182,23 @@ pub async fn run(watchdog: bool) -> ! {
             let on = !reboot && pattern(step, fault, host);
             d.hal_mut().set_status(on);
             let cost = if step == 0 {
-                Some(d.hal_mut().take_tick_cost_max())
+                Some((d.hal_mut().take_tick_cost_max(), d.hal_mut().take_tick_stats()))
             } else {
                 None
             };
             (reboot, cost)
         });
         if let Some((reboot, cost)) = state {
-            if let Some(cost) = cost {
+            if let Some((cost, (late, hold))) = cost {
                 frames = frames.wrapping_add(1);
                 if frames.is_multiple_of(10) {
                     let overruns = motion::with_device(|d| d.hal().overruns()).unwrap_or(0);
                     defmt::info!(
-                        "motion tick max cost {} device ticks (period {}), overrunning ticks while moving {}",
+                        "motion tick max cost {} device ticks (period {}), max entry lateness {} device ticks, longest Device::handle {} device ticks, overrunning ticks while moving {}",
                         cost,
                         motion::MOTION_TICK_TICKS,
+                        late,
+                        hold,
                         overruns
                     );
                 }

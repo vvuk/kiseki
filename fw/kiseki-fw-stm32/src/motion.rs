@@ -143,6 +143,7 @@ fn tick() {
     crate::status::note_motion_tick();
     let stalled = supervisor_stalled();
     with_device(|d| {
+        d.hal_mut().note_tick_entry(start, MOTION_TICK_TICKS);
         if stalled {
             d.supervisor_lost();
         }

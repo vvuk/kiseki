@@ -861,15 +861,26 @@ also runs (one implementation). **Not run on hardware**
   cancel the frame and drop the rest of its message (the receiver's frame
   counter sees the gap). **Done**: a lone node never spins and never
   blocks the motion tick or the supervisor.
-- Receive without overruns: the FDCAN interrupt (priority below the
-  motion tick) drains the 3-deep hardware FIFOs into a 64-frame RAM
+- Receive without overruns: the FDCAN interrupt (priority P1, below the
+  motion tick, but see the next paragraph) drains the 3-deep hardware FIFOs into a 64-frame RAM
   buffer (embassy's buffered FDCAN mode); sizing: at most 21.3 frames/ms
   at 1 Mbit/s (47-bit empty frames) x 2 ms longest plausible task latency
   = 43 frames. The hardware FIFO can still overflow only if the interrupt
-  is held off for 3 frame times (>= 141 us; one motion tick is ~30 us).
-  Every loss is counted, never silent: hardware overruns (IR.RF0L/RF1L,
-  `rx lost`) and messages the framing dropped (`rx gaps`, whatever lost
-  the frame); a lost fragment drops its message (the next START resyncs;
+  is held off for 3 frame times (>= 141 us). The longest sections that mask
+  it are the FDCAN interrupt drain itself, the motion tick body (~30 us)
+  and `Device::handle` (unmeasured; the firmware logs the longest hold).
+  **The FDCAN interrupt delays the motion tick:** embassy-stm32 0.6.0 runs
+  its whole body in a critical section, so a tick can start late by up to
+  one drain (estimated 20..90 us, unmeasured): step jitter up to that, the
+  tick catches up, a sustained storm that starves the executor trips the
+  supervisor check (heaters off). The firmware logs the largest tick entry
+  lateness (test #83); bean ksk-03gf removes the critical section.
+  Counted losses: hardware overruns (IR.RF0L/RF1L, `rx lost`) exactly;
+  lost node fragments (`rx gaps`) when the next fragment arrives (a lost
+  last fragment: at the next message or never); NOT counted: frames
+  dropped when the 64-frame RAM channel is full (embassy discards them
+  silently) and lost discovery frames (the host retries). The receive task
+  yields every 8 frames, so a storm cannot starve the other tasks. A lost fragment drops its message (the next START resyncs;
   codec test `fifo_overrun_loss_detected_then_resync`). **A lost node
   frame during a print stops the print**: a lost `enq` gives
   `SequenceGap` (StopMotion), there is no link-level retransmission.

@@ -55,18 +55,44 @@
 //!   is taken as the longest plausible latency (no USB on the EBB36 CAN
 //!   build). 21.3 x 2 = 43 frames; [`RX_BUF_FRAMES`] = 64 covers 3 ms of
 //!   back-to-back empty frames or 7 ms of 8-byte frames. A frame dropped
-//!   because the buffer is full is not counted by the driver; the framing
-//!   counts the lost message (`rx_gaps`), never silent.
-//! * Interrupt priority: the FDCAN interrupt runs at [`CAN_IRQ_PRIORITY`],
-//!   below SysTick (priority 0, the motion tick), so it never delays a
-//!   motion tick (it shares only the short critical sections of the
-//!   channel push). The motion tick in turn holds the FDCAN interrupt off
-//!   for at most one tick body, ~30 us at the 500 k steps/s burst; the
-//!   3-deep hardware FIFO overflows only when the interrupt is held off for
-//!   3 frame times, >= 141 us at 1 Mbit/s (3 x 47 bit times), 405 us for
-//!   8-byte frames: a margin of 4.7x (13x) over one tick. `Device::handle`
-//!   runs in a critical section too and must stay well under 141 us
-//!   (hardware test #83 measures `rx lost`).
+//!   because the buffer is full is not counted by the driver (embassy
+//!   discards it after reading it out of the hardware FIFO, so `rx lost`
+//!   stays 0 too). What is counted: a lost fragment of a node message is
+//!   noticed by the framing's frame counter when the next node fragment
+//!   arrives (`rx_gaps`); a lost *last* fragment is noticed at the next
+//!   message, or never if none follows; lost discovery frames are not
+//!   counted anywhere (the host retries). Hardware FIFO overruns are
+//!   counted exactly (`rx lost`).
+//! * Interrupt priority and the motion tick (HONEST LIMIT): the FDCAN
+//!   interrupt runs at [`CAN_IRQ_PRIORITY`] (P1, below SysTick P0), but
+//!   that does **not** keep it from delaying the motion tick. embassy-stm32
+//!   0.6.0 runs the whole FDCAN interrupt body (transmit hand-off, then the
+//!   drain of both receive FIFOs) inside its state lock, a critical
+//!   section (`cpsid i`), which masks SysTick too; nesting priorities do
+//!   not matter while interrupts are masked. So a motion tick can start
+//!   late by up to one drain: up to six frames (two 3-deep FIFOs) plus
+//!   one error push, each a 64-byte copy, a timestamp and a channel push;
+//!   estimated 3..15 us per frame, so up to about 20..90 us, UNMEASURED.
+//!   Consequence: step timing jitter up to the drain time; the tick
+//!   catches up (the evaluator is sample-exact, only the step edges move);
+//!   a sustained storm (one interrupt per frame, up to 21.3 frames/ms)
+//!   costs an estimated 6..30 % of the CPU at interrupt level, and if it
+//!   starves the executor the supervisor beat check (run in SysTick) turns
+//!   heaters off. The firmware measures the real effect: the largest
+//!   lateness of the motion tick's entry versus its expected time is
+//!   logged next to the tick cost (hardware test #83). Bean: own FDCAN
+//!   receive handler without a global critical section (or an upstream
+//!   fix; bean ksk-03gf), so CAN traffic cannot delay the motion tick.
+//! * Critical sections that mask the FDCAN interrupt (and SysTick): the
+//!   FDCAN interrupt drain itself (above), the motion tick body (~30 us
+//!   in a full step burst; a body over 50 us while moving raises `Late`)
+//!   and `Device::handle` per completed message (unmeasured, plausibly
+//!   tens of us; the firmware logs the longest hold). The hardware FIFO
+//!   overflows only when the interrupt is held off for 3 frame times,
+//!   at least 141 us at 1 Mbit/s (3 x 47 bit times), 405 us for 8-byte frames;
+//!   no single section is measured to approach that, and a pending
+//!   interrupt runs between two sections, so they do not add up (hardware
+//!   test #83 measures `rx lost`).
 //! * Receive: every accepted frame goes to `CanPort::on_frame` with
 //!   `Device::host_active()`; discovery is answered from the port (never
 //!   through `Device::handle`, which would count as host traffic); a
@@ -240,7 +266,15 @@ pub async fn rx_loop(
 ) -> ! {
     let mut out = crate::outbox::ChannelOutbox::new(ch);
     let mut bus_errors: u32 = 0;
+    let mut since_yield: u8 = 0;
     loop {
+        // Under a frame storm `receive` is always ready: give the other
+        // tasks (transmit, monitor, ADC, supervisor) a turn every 8 frames.
+        since_yield += 1;
+        if since_yield >= 8 {
+            since_yield = 0;
+            embassy_futures::yield_now().await;
+        }
         let env = match rx.receive().await {
             Ok(e) => e,
             Err(e) => {
@@ -274,7 +308,12 @@ pub async fn rx_loop(
             let r = p.on_frame(&f, host_alive);
             if let Some(n) = r.message {
                 let msg = p.message().get(..n).unwrap_or(&[]);
-                motion::with_device(|d| d.handle(msg, &mut out));
+                motion::with_device(|d| {
+                    let t0 = crate::hal::TickTimer::now_raw();
+                    d.handle(msg, &mut out);
+                    let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
+                    d.hal_mut().note_handle_hold(held);
+                });
             }
             if r.filters_changed {
                 set_filters(props, &p);
@@ -299,10 +338,14 @@ pub async fn rx_loop(
                 SESSION.load(Ordering::Relaxed).wrapping_add(1),
                 Ordering::Relaxed,
             );
-            ch.clear();
+            // Clearing inside the same critical section as `host_link_lost`
+            // (after it): no motion tick can queue an old-session datagram
+            // between the two (it would leave on the new node id). The
+            // HostLost fault itself is dropped with them.
             motion::with_device(|d| {
                 d.cancel_driver_job();
                 d.host_link_lost();
+                ch.clear();
             });
         }
         if r.filters_changed {
@@ -320,6 +363,9 @@ pub async fn rx_loop(
 /// Longest classic data frame on the bus in bit times (8 data bytes,
 /// standard id, worst-case stuffing, interframe space).
 const FRAME_BITS: u32 = 135;
+
+/// Longest wait for the controller to release a cancelled buffer.
+const CANCEL_WAIT_MS: u32 = 2000;
 
 /// How a transmission ended.
 enum Sent {
@@ -357,7 +403,11 @@ async fn wait_sent(idx: usize) -> Sent {
         // Woken early by new work only to look again (the work itself is
         // picked up after this frame).
         let _ = select(Timer::after(step), KICK.wait()).await;
-        step = if regs.psr().read().ep() {
+        // Error passive by the counters (ECR): reading PSR here would
+        // reset its last-error code (LEC), which the driver's error path
+        // reports.
+        let ecr = regs.ecr().read();
+        step = if ecr.tec() >= 128 || ecr.rp() {
             (step * 2).min(Duration::from_millis(1))
         } else {
             frame
@@ -367,17 +417,27 @@ async fn wait_sent(idx: usize) -> Sent {
     // one frame time) or at once in bus-off / when idle (RM0444). Until the
     // controller has released the buffer the port stays busy: a new frame
     // written next to a still-pending same-id one could leave out of order.
+    // Bounded: if the controller still has not released the buffer after
+    // `CANCEL_WAIT_MS` (stuck in INIT on a dead bus), give up waiting and
+    // report the message as failed, so the transmit side keeps draining
+    // (and dropping) work instead of wedging; a later frame may then
+    // overtake a stale pending one (ordering is not guaranteed on a link
+    // that broken). Heater safety is device-local and unaffected.
     cancel_pending();
     let mut waited: u32 = 0;
     while regs.txbrp().read().trp(idx) {
+        if waited >= CANCEL_WAIT_MS * 5 {
+            warn!(
+                "CAN: cancelled frame still pending after {} ms: link treated as failed",
+                CANCEL_WAIT_MS
+            );
+            return Sent::TimedOut;
+        }
         Timer::after_micros(200).await;
         waited = waited.saturating_add(1);
         if waited.is_multiple_of(50) {
             // Every 10 ms: ask again, and say so once a second.
             cancel_pending();
-            if waited.is_multiple_of(5000) {
-                warn!("CAN: cancelled frame still pending after {} ms", waited / 5);
-            }
         }
     }
     // The last attempt may have succeeded after all.

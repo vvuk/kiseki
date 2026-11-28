@@ -73,6 +73,10 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   3 s). Panic and the Katapult reboot force them inactive as before.
   Heater i / fan i / ADC channel i = board order (at most 4 each).
   `power_cutoff` (stuck MOSFET) drives nothing yet (bean ksk-jlm3).
+  Since every board is now assumed to run Katapult, every default image
+  has the watchdog off and refuses to heat until hardware test 45 passes
+  or `KISEKI_HEAT_WITHOUT_WATCHDOG=1` is set at build time, the SKR Mini
+  included.
   **No watchdog, no heating**: without the IWDG (Katapult default) fw-core
   refuses every heater configuration; `KISEKI_HEAT_WITHOUT_WATCHDOG=1`
   overrides (build warning; the printer config must also say

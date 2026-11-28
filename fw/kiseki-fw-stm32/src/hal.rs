@@ -335,6 +335,15 @@ pub struct BoardHal {
     /// Longest motion tick (interrupt body) in device ticks since the last
     /// [`BoardHal::take_tick_cost_max`].
     tick_cost_max: u32,
+    /// Expected device-tick time of the next motion tick entry (rebased to
+    /// the earliest phase seen), `None` before the first tick.
+    tick_expected: Option<u32>,
+    /// Largest lateness of a motion tick's entry versus its expected time,
+    /// in device ticks, since the last [`BoardHal::take_tick_stats`].
+    tick_late_max: u32,
+    /// Longest `Device::handle` (run in a critical section by the CAN
+    /// receive task) in device ticks, since the last take.
+    handle_hold_max: u32,
     /// Consecutive-overrun logic of the motion interrupt.
     overrun_mon: step::OverrunMonitor,
     /// The MCU's 96-bit unique id.
@@ -362,6 +371,9 @@ impl BoardHal {
             pending: [0; board::MOTOR_COUNT],
             status,
             tick_cost_max: 0,
+            tick_expected: None,
+            tick_late_max: 0,
+            handle_hold_max: 0,
             overrun_mon: step::OverrunMonitor::new(),
             inputs,
             held,
@@ -510,7 +522,41 @@ impl BoardHal {
         self.tick_cost_max = self.tick_cost_max.max(ticks);
     }
 
-    /// Longest motion tick since the last call, then reset.
+    /// Record a motion tick's entry time (`start`, the interrupt's first
+    /// statement, device ticks): its lateness versus the expected time
+    /// (previous expected + one period). An entry earlier than expected
+    /// rebases the expectation (the first ticks may themselves have been
+    /// late), so the maximum is the worst delay seen against the best
+    /// phase. Wrapping arithmetic; the timers share the core clock.
+    pub fn note_tick_entry(&mut self, start: u32, period: u32) {
+        let expected = match self.tick_expected {
+            Some(e) => e,
+            None => start,
+        };
+        // Signed distance of this entry from the expectation.
+        let late = start.wrapping_sub(expected) as i32;
+        let base = if late < 0 { start } else { expected };
+        if late > 0 {
+            self.tick_late_max = self.tick_late_max.max(late as u32);
+        }
+        self.tick_expected = Some(base.wrapping_add(period));
+    }
+
+    /// Record how long `Device::handle` held the device lock.
+    #[cfg_attr(not(link_can), allow(dead_code))]
+    pub fn note_handle_hold(&mut self, ticks: u32) {
+        self.handle_hold_max = self.handle_hold_max.max(ticks);
+    }
+
+    /// Take (and reset) the largest tick entry lateness and the longest
+    /// `Device::handle` hold since the last call.
+    pub fn take_tick_stats(&mut self) -> (u32, u32) {
+        (
+            core::mem::take(&mut self.tick_late_max),
+            core::mem::take(&mut self.handle_hold_max),
+        )
+    }
+
     /// Record one tick's cost; true when the overrun fault must be raised
     /// (`step::OVERRUN_FAULT_TICKS` overruns in a row while moving).
     pub fn note_overrun(&mut self, cost: u32, period: u32, moving: bool) -> bool {
