@@ -790,3 +790,110 @@ fn supervisor_lost_is_raised_once_even_with_another_fault_latched() {
         "{f:?}"
     );
 }
+
+/// CAN has no disconnect event: a dead link (cable unplugged, host
+/// stopped, controller bus-off) just means no more frames. The heater
+/// deadline and the host-loss timer, both run from `poll`, must still act.
+#[test]
+fn dead_can_link_heater_deadline_and_host_loss_still_act() {
+    use crate::can_port::{CanPort, Queued};
+    use kiseki_link::can::Fragmenter;
+    use kiseki_link::can_discovery::Msg;
+
+    const KEY: u64 = 0x0102_0304_0506;
+    let mut d = dev();
+    let mut port = CanPort::new(KEY, 99);
+    port.on_frame(&Msg::Assign { node: 0, key: KEY }.to_frame(), false);
+    while port.next_frame().is_some() {
+        port.tx_done();
+    }
+    let mut host = Fragmenter::new(0x100);
+    // Deliver host messages over CAN frames only.
+    let mut over_can = |d: &mut Dev, port: &mut CanPort, body: &dyn Fn(&mut [u8]) -> usize| {
+        let mut buf = [0u8; BUF];
+        let n = body(&mut buf);
+        let mut o = out();
+        for f in host.frames(&buf[..n]).unwrap() {
+            let r = port.on_frame(&f, d.host_active());
+            if let Some(len) = r.message {
+                let msg = port.message()[..len].to_vec();
+                d.handle(&msg, &mut o);
+            }
+        }
+        for m in o.0 {
+            // Replies go out as frames (and are simply never acknowledged).
+            assert_eq!(port.queue_message(&m), Queued::Queued);
+            while port.next_frame().is_some() {
+                port.tx_failed();
+            }
+        }
+    };
+    over_can(&mut d, &mut port, &|b| {
+        encode(
+            b,
+            HostTimeoutEp::REQ_ID,
+            1,
+            &Some(HostTimeout::Millis(1000)),
+        )
+        .unwrap()
+    });
+    let c = cfg(0);
+    over_can(&mut d, &mut port, &|b| {
+        encode(b, HeaterConfigEp::REQ_ID, 2, &c).unwrap()
+    });
+    let until = d.hal().now.wrapping_add(2000 * (HZ / 1000));
+    over_can(&mut d, &mut port, &|b| {
+        encode(
+            b,
+            HeaterSetTopic::TOPIC_ID,
+            3,
+            &HeaterSet {
+                heater: 0,
+                duty: u16::MAX,
+                until,
+            },
+        )
+        .unwrap()
+    });
+    assert!(d.host_active());
+    let mut o = out();
+    d.hal_mut().now = d.hal().now.wrapping_add(50);
+    d.poll(&mut o);
+    assert!(d.hal().heater[0]);
+    // The link dies: no frame arrives any more. Within the 1 s host-loss
+    // timeout (shorter than the 2 s heater deadline) the heater is off.
+    let mut off_at = None;
+    for i in 0..(1100 * 1000 / 50) {
+        d.hal_mut().now = d.hal().now.wrapping_add(50);
+        d.poll(&mut o);
+        if off_at.is_none() && !d.hal().heater[0] {
+            off_at = Some(i * 50);
+        }
+    }
+    let off_at = off_at.expect("heater still on with the CAN link dead");
+    assert!(off_at <= 1_000_050, "off after {off_at} us");
+    assert!(!d.host_active());
+    assert_eq!(d.fault().unwrap().code, FaultCode::HostLost);
+
+    // With the host-loss timeout off, the heater deadline alone ends it.
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    let mut o2 = out();
+    send(
+        &mut d,
+        &mut o2,
+        HostTimeoutEp::REQ_ID,
+        &Some(HostTimeout::Off),
+    );
+    set(&mut d, 0, u16::MAX, 2000);
+    let mut off_at = None;
+    for i in 0..(2100 * 1000 / 50) {
+        d.hal_mut().now = d.hal().now.wrapping_add(50);
+        d.poll(&mut o2);
+        if off_at.is_none() && !d.hal().heater[0] {
+            off_at = Some(i * 50);
+        }
+    }
+    let off_at = off_at.expect("heater on past its deadline");
+    assert!(off_at <= 2_000_050, "off after {off_at} us");
+}

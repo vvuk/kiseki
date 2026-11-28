@@ -63,6 +63,7 @@ use kiseki_proto::*;
 use serde::Serialize;
 
 pub mod can_node;
+pub mod can_port;
 mod groups;
 mod ring;
 pub mod thermal;

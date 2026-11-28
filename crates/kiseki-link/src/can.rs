@@ -516,6 +516,36 @@ mod tests {
         assert_eq!(ra.message(), &[2u8; 20]);
     }
 
+    /// A receive-FIFO overrun on a CAN controller discards the newest
+    /// frames: here the END of one message and the whole single-frame
+    /// message after it. The receiver reports the loss, never delivers the
+    /// truncated message, and delivers the next one intact.
+    #[test]
+    fn fifo_overrun_loss_detected_then_resync() {
+        let mut fr = Fragmenter::new(0x100);
+        let mut ra = Reassembler::new();
+        let a = frames(&mut fr, &[1u8; 20]);
+        let b = frames(&mut fr, &[2u8; 3]);
+        let c = frames(&mut fr, &[3u8; 12]);
+        let mut lost = false;
+        for f in &a[..a.len() - 1] {
+            let p = ra.push(f);
+            assert!(p.complete.is_none());
+            lost |= p.lost;
+        }
+        assert!(!lost);
+        let _ = b; // lost in the overrun
+        let mut got = None;
+        for f in &c {
+            let p = ra.push(f);
+            lost |= p.lost;
+            got = got.or(p.complete);
+        }
+        assert!(lost);
+        assert_eq!(got, Some(12));
+        assert_eq!(ra.message(), &[3u8; 12]);
+    }
+
     #[test]
     fn duplicate_ignored() {
         let mut fr = Fragmenter::new(0);

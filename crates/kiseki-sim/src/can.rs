@@ -2,10 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A simulated device's CAN side: [`kiseki_fw_core::can_node::CanNode`]
-//! over a frame I/O, seen by the device loop as a [`Link`].
+//! A simulated device's CAN side: [`kiseki_fw_core::can_port::CanPort`]
+//! (the same discovery and transmit scheduling as the firmware) over a
+//! frame I/O, seen by the device loop as a [`Link`].
 
-use kiseki_fw_core::can_node::CanNode;
+use kiseki_fw_core::can_port::CanPort;
 use kiseki_link::can::{CanFrame, MAX_MESSAGE, TrySendError};
 use kiseki_link::mem::BlockingCanIo;
 use kiseki_link::vlink::{DeliveryHook, VirtualIo};
@@ -31,7 +32,7 @@ pub struct DeviceState {
 /// has no node id.
 pub struct CanDeviceLink<IO> {
     io: IO,
-    node: CanNode,
+    port: CanPort,
     state: DeviceState,
     identity_set: bool,
     clock: kiseki_time::Clock,
@@ -40,7 +41,7 @@ pub struct CanDeviceLink<IO> {
 impl<IO> std::fmt::Debug for CanDeviceLink<IO> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CanDeviceLink")
-            .field("node", &self.node.node())
+            .field("node", &self.port.node().node())
             .finish()
     }
 }
@@ -60,7 +61,7 @@ where
     ) -> Self {
         Self {
             io,
-            node: CanNode::new(key, nonce),
+            port: CanPort::new(key, nonce),
             state,
             identity_set: false,
             clock,
@@ -75,37 +76,35 @@ where
         }
     }
 
+    /// Send every pending frame (the in-memory bus never blocks, so each
+    /// frame "leaves" at once).
+    fn flush(&mut self) -> Result<(), String> {
+        while let Some(f) = self.port.next_frame() {
+            self.send_frame(&f)?;
+            self.port.tx_done();
+        }
+        Ok(())
+    }
+
     /// Feed one frame; `Some(len)` when a message completed into `buf`.
     fn take(&mut self, f: &CanFrame, buf: &mut [u8]) -> Result<Option<usize>, String> {
-        let alive = self.state.host_alive.load(Ordering::Relaxed);
-        let r = self.node.on_frame(f, alive);
-        if let Some(reply) = r.reply {
-            self.send_frame(&reply)?;
+        if !self.identity_set
+            && let Ok(id) = self.state.identity.lock()
+            && !id.is_empty()
+        {
+            self.port.set_identity(&id);
+            self.identity_set = true;
         }
+        let alive = self.state.host_alive.load(Ordering::Relaxed);
+        let r = self.port.on_frame(f, alive);
         if r.forgotten {
             self.state.forgotten.store(true, Ordering::Relaxed);
         }
-        if r.read_identity {
-            if !self.identity_set
-                && let Ok(id) = self.state.identity.lock()
-                && !id.is_empty()
-            {
-                self.node.set_identity(&id);
-                self.identity_set = true;
-            }
-            let frames: Vec<CanFrame> = self
-                .node
-                .identity_frames()
-                .map(|f| f.collect())
-                .unwrap_or_default();
-            for f in &frames {
-                self.send_frame(f)?;
-            }
-        }
+        self.flush()?;
         match r.message {
             Some(n) => {
                 let dst = buf.get_mut(..n).ok_or("receive buffer too small")?;
-                dst.copy_from_slice(self.node.message());
+                dst.copy_from_slice(self.port.message());
                 Ok(Some(n))
             }
             None => Ok(None),
@@ -124,14 +123,10 @@ where
     }
 
     fn send(&mut self, msg: &[u8]) -> Result<(), String> {
-        let frames: Vec<CanFrame> = match self.node.frames(msg) {
-            Some(f) => f.collect(),
-            None => return Ok(()), // no node id: drop the outbox
-        };
-        for f in &frames {
-            self.send_frame(f)?;
-        }
-        Ok(())
+        // Dropped (and counted) without a node id; never busy here, the
+        // previous message was flushed.
+        let _ = self.port.queue_message(msg);
+        self.flush()
     }
 
     fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, String> {
