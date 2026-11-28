@@ -1,10 +1,11 @@
 ---
 # ksk-o3tw
 title: 'Z tilt: independent levelling of several Z motors on one axis'
-status: todo
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-11-28T07:00:46Z
-updated_at: 2026-11-28T07:00:46Z
+updated_at: 2026-11-28T17:05:29Z
 parent: ksk-ppoi
 ---
 
