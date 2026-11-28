@@ -24,8 +24,9 @@ mcu "STM32H723ZE" {
     // flash (hardware test queue).
     // Stock SD-card bootloader: the vendor image is named "128KB" (one H7 flash sector);
     // its data ends at 0x0800_6A50 (hex address records), so the app is at +128 KiB.
-    // Differences that are not board-file facts (chip database / firmware): ADC (16-bit
-    // ADC1..3 on the H7, 12-bit on the F4; PF3..PF7 map to other ADC channels), USB is
+    // Differences that are not board-file facts (chip database / firmware): ADC (the
+    // thermistor pins PF3..PF7 are ADC3 inputs, a separate 12-bit ADC on the H72x/H73x;
+    // other channel numbers than on the F4), USB is
     // the OTG_HS core with its internal full-speed PHY on PA11/PA12, 550 MHz core.
     hse-hz 12_000_000
     // Katapult is assumed installed (user decision 2026-11-27): application offset 0x20000

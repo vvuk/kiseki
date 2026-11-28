@@ -778,8 +778,16 @@ impl Machine {
                 return Err(MachineError::MissingResource {
                     device: dname.clone(),
                     what: format!(
-                        "stepper `{}` uses motor {} ({}), the device has {} motors",
-                        s.name, s.motor.index, s.motor.name, caps.motors
+                        "stepper `{}` uses motor {} ({}), the device has {} motors{}",
+                        s.name,
+                        s.motor.index,
+                        s.motor.name,
+                        caps.motors,
+                        if caps.motors == 0 {
+                            " (firmware built with its motors parked? the build log says so; bean ksk-kv0j)"
+                        } else {
+                            ""
+                        }
                     ),
                 });
             }

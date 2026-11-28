@@ -74,12 +74,28 @@ pub fn plausible(measured: u32, expected: u32, tolerance_permille: u32) -> bool 
     diff.saturating_mul(1000) <= u64::from(expected).saturating_mul(u64::from(tolerance_permille))
 }
 
-/// The crystal check's tolerance: 5 %. The reference is the H723's HSI
-/// (64 MHz RC, factory trimmed; its spread over temperature is a few
-/// percent at most, DS13313 HSI characteristics, VERIFY); the crystal
-/// values a board could plausibly carry instead of a 12 MHz one (8, 16,
-/// 24, 25 MHz) are at least 33 % off.
-pub const HSE_CHECK_TOLERANCE_PERMILLE: u32 = 50;
+/// The crystal check's tolerance: 10 %. The reference is the H723's HSI
+/// (64 MHz RC, factory trimmed; its spread over temperature is not
+/// verified against DS13313, so the window is wide); the crystal values a
+/// board could plausibly carry instead of a 12 MHz one (8, 16, 24,
+/// 25 MHz) are at least 33 % off, so the width costs nothing.
+pub const HSE_CHECK_TOLERANCE_PERMILLE: u32 = 100;
+
+/// HSE cycles counted by the crystal check before the PLL: 1 ms of the
+/// declared crystal, at most 60 000 (a 16-bit LPTIM counter).
+pub fn hse_check_counts(declared_hz: u32) -> u32 {
+    (declared_hz / 1000).clamp(1, 60_000)
+}
+
+/// Reference-clock ticks expected while the HSE advances `hse_counts`
+/// cycles, if the crystal is `declared_hz` and the reference `ref_hz`.
+pub fn hse_check_expected(declared_hz: u32, hse_counts: u32, ref_hz: u32) -> u32 {
+    let e = u64::from(hse_counts)
+        .saturating_mul(u64::from(ref_hz))
+        .checked_div(u64::from(declared_hz))
+        .unwrap_or(0);
+    u32::try_from(e).unwrap_or(u32::MAX)
+}
 
 /// A conversion of `bits` resolution (1..=16) as a 12-bit value: the wire
 /// contract (`docs/thermal.md`: sums of 12-bit samples, `adc_bits` 12).
@@ -119,13 +135,44 @@ mod tests {
     #[test]
     fn plausibility_window() {
         assert!(plausible(4000, 4000, HSE_CHECK_TOLERANCE_PERMILLE));
-        assert!(plausible(4190, 4000, HSE_CHECK_TOLERANCE_PERMILLE));
-        assert!(!plausible(4300, 4000, HSE_CHECK_TOLERANCE_PERMILLE));
+        assert!(plausible(4390, 4000, HSE_CHECK_TOLERANCE_PERMILLE));
+        assert!(!plausible(4500, 4000, HSE_CHECK_TOLERANCE_PERMILLE));
         // A 8 MHz crystal declared as 12 MHz: everything runs at 2/3.
         assert!(!plausible(2667, 4000, HSE_CHECK_TOLERANCE_PERMILLE));
         // 16 MHz declared as 12 MHz.
         assert!(!plausible(5333, 4000, HSE_CHECK_TOLERANCE_PERMILLE));
         assert!(!plausible(0, 4000, HSE_CHECK_TOLERANCE_PERMILLE));
+    }
+
+    #[test]
+    fn crystal_check_before_the_pll_catches_every_wrong_crystal() {
+        let declared = 12_000_000;
+        let n = hse_check_counts(declared);
+        let expected = hse_check_expected(declared, n, 64_000_000);
+        assert_eq!((n, expected), (12_000, 64_000));
+        // HSI ticks measured with the real crystal `real` counting `n`.
+        let measured = |real: u32| hse_check_expected(real, n, 64_000_000);
+        assert!(plausible(
+            measured(12_000_000),
+            expected,
+            HSE_CHECK_TOLERANCE_PERMILLE
+        ));
+        // HSI 8 % off (beyond any trim spread expected) still passes.
+        assert!(plausible(
+            expected * 108 / 100,
+            expected,
+            HSE_CHECK_TOLERANCE_PERMILLE
+        ));
+        for real in [
+            4_000_000, 8_000_000, 16_000_000, 24_000_000, 25_000_000, 48_000_000,
+        ] {
+            assert!(
+                !plausible(measured(real), expected, HSE_CHECK_TOLERANCE_PERMILLE),
+                "{real}"
+            );
+        }
+        assert_eq!(hse_check_counts(100_000_000), 60_000);
+        assert_eq!(hse_check_expected(0, 1, 1), 0);
     }
 
     #[test]

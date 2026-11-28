@@ -23,6 +23,23 @@ use kiseki_proto::ResetCause;
 /// Core clock (SYSCLK), set by [`rcc_config`].
 pub const SYSCLK_HZ: u32 = 64_000_000;
 
+/// TIM2's clock (APB timer clock = SYSCLK at these prescalers).
+pub const TIM2_CLOCK_HZ: u32 = 64_000_000;
+
+/// Nothing to check before init on the G0 (no crystal check: its PLL
+/// input range admits every crystal the board files declare).
+pub fn before_init() -> Result<(), &'static str> {
+    Ok(())
+}
+
+/// SYSCLK of [`fallback_rcc_config`] (never used on the G0).
+pub const FALLBACK_SYSCLK_HZ: u32 = SYSCLK_HZ;
+
+/// The clock tree for a refused start (never used on the G0).
+pub fn fallback_rcc_config() -> embassy_stm32::rcc::Config {
+    rcc_config()
+}
+
 /// Clock tree for the boot log.
 pub const CLOCK_DESC: &str = "64 MHz";
 
@@ -207,6 +224,16 @@ impl Thermistors {
 
     /// One conversion of channel `i` (12 bit; 160.5 ADC clocks of sample
     /// time for the high-impedance divider; about 11 µs at 16 MHz).
+    ///
+    /// No channel shift is possible here (the H723's ADC3 hazard,
+    /// `kiseki_fw_support::adc_seq`): embassy-stm32 0.6 `adc/v3.rs`
+    /// `blocking_read` stops any running conversion (ADSTP, waits for
+    /// ADSTART = 0), clears EOS and EOC before ADSTART, and waits for EOS
+    /// of this conversion before reading DR. Its waits are unbounded: an
+    /// ADC that never ends a conversion hangs this task, which fails safe
+    /// (no new samples: fw-core's stale rule turns the heaters off; the
+    /// executor stalls, so the supervisor stops feeding the IWDG, or the
+    /// stall check in `kiseki_fw_support::stall` acts without it).
     pub fn read(&mut self, i: usize) -> Option<u16> {
         let pin = self.pins.get_mut(i)?;
         let v = self.adc.blocking_read(pin, SampleTime::CYCLES160_5);

@@ -125,7 +125,7 @@ in the Octopus board files.
 
 ## STM32H723 (Octopus V1.1 H723)
 
-Read 2026-11-28 from `src/stm32/Kconfig` and `src/stm32/Makefile`
+Read 2026-11-27 from `src/stm32/Kconfig` and `src/stm32/Makefile`
 (`master`, commit not shown), for ksk-rm47.
 
 | fact | source | basis |
@@ -133,6 +133,8 @@ Read 2026-11-28 from `src/stm32/Kconfig` and `src/stm32/Makefile`
 | RAM for every STM32H7: start `0x24000000` ("Use AXI SRAM to persist reboot flag"), size `0x20000` (128 KiB); so the request slot is `0x2401_FFF8`..`0x2401_FFFF` | `src/stm32/Kconfig` (`RAM_START`, `RAM_SIZE` defaults `if MACH_STM32H7`) | src |
 | Application start on the H723: the 128 KiB offset (`0x08020000`) is the only choice offered besides none | `src/stm32/Kconfig` (`STM32_APP_START_20000`, "128KiB offset" `if MACH_STM32H7 && !MACH_STM32H750`) | src |
 | USB on the H7 uses the OTG core; on the H723 only "USB (on PA11/PA12)" is offered (PB14/PB15 is H743/H750 only) | `src/stm32/Kconfig` (`HAVE_STM32_USBOTG`, `STM32_USB_PA11_PA12`) | src |
+| Flash size default for the H723: `FLASH_SIZE` `0x40000` (256 KiB) `if MACH_STM32H723`; behind the 128 KiB offset Katapult writes at most 128 KiB of application, although the chip (and Kiseki's memory.x) has 384 KiB after the offset. Kiseki's H723 image is about 75 KiB | `src/stm32/Kconfig` (`FLASH_SIZE`), read in review 2026-11-27 | src |
+| Katapult's "GPIO pins to set at startup" option drives the listed pins during Katapult's own wait, before Kiseki runs: leave it empty on boards whose power outputs are held off by pull-downs (the Octopus) | Katapult menuconfig option, as named in the H7 review (not re-read here) | review |
 | The same linker script (`src/generic/armcm_link.ld`) serves every STM32, so the slot rule "last 8 bytes of RAM" holds for the H7 too | `src/stm32/Makefile` | src |
 
 Kiseki's H723 image therefore links RAM as the AXI SRAM `0x2400_0000`,

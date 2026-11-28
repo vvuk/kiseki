@@ -15,9 +15,13 @@
 //! Every family module provides:
 //!
 //! * clocks: `rcc_config()` (embassy RCC config from the board's crystal),
-//!   `SYSCLK_HZ` (SysTick source, motion tick), `CLOCK_DESC` (boot log),
-//!   `after_init(&mut cortex_m::Peripherals) -> Result<(), &str>` (caches,
-//!   clock checks; `Err` = do not run);
+//!   `SYSCLK_HZ` (SysTick source, motion tick), `TIM2_CLOCK_HZ` (checked
+//!   against embassy's timer clock at boot), `CLOCK_DESC` (boot log),
+//!   `before_init() -> Result<(), &str>` (checks while the reset clocks
+//!   run; `Err` = init from `fallback_rcc_config()`, core clock
+//!   `FALLBACK_SYSCLK_HZ`, and do not run),
+//!   `after_init(&mut cortex_m::Peripherals, &TickTimer) -> Result<(), &str>`
+//!   (caches, clock and supply checks; `Err` = do not run);
 //! * pins before init: `enable_gpio_clocks()`, `gpio_block(port)`: the
 //!   safe-pins-first PAC sequence (`hal::safe_outputs_early`) and the
 //!   fault handlers' BSRR writes;

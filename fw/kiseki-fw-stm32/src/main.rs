@@ -72,8 +72,18 @@ async fn main(_spawner: Spawner) {
     if board::WATCHDOG {
         status::start_watchdog();
     }
+    // Chip checks before the clocks are set up (H723: the crystal against
+    // the HSI, before the PLL is configured from it). A failure initialises
+    // from a crystal-free clock tree and refuses to run (below).
+    let pre_init = chip::before_init();
     let mut config = embassy_stm32::Config::default();
-    config.rcc = chip::rcc_config();
+    let core_hz = if pre_init.is_ok() {
+        config.rcc = chip::rcc_config();
+        chip::SYSCLK_HZ
+    } else {
+        config.rcc = chip::fallback_rcc_config();
+        chip::FALLBACK_SYSCLK_HZ
+    };
     let p = embassy_stm32::init(config);
     // Nothing else takes the core peripherals.
     let mut cp = cortex_m::Peripherals::take();
@@ -87,6 +97,9 @@ async fn main(_spawner: Spawner) {
     // is in its reset state (analog, hi-Z).
     let held = board::hold_power_outputs!(p);
     let hiz = board::hiz_outputs!(p);
+    if let Err(why) = pre_init {
+        refuse(board::status_led!(p), why, core_hz);
+    }
     info!(
         "kiseki-fw-stm32 {} on {} ({}), board hash {=u64:016x}, UID {}",
         env!("CARGO_PKG_VERSION"),
@@ -110,12 +123,20 @@ async fn main(_spawner: Spawner) {
     );
 
     let clock = hal::TickTimer::new(p.TIM2);
-    // Chip checks after init (H723: caches, crystal against the HSI). A
-    // failure stops here: link never up, heaters and drivers held off.
+    // Chip checks after init (H723: caches, crystal against the HSI, the
+    // USB supply). A failure stops here: link never up, heaters and
+    // drivers held off.
+    if clock.clock_hz() != chip::TIM2_CLOCK_HZ {
+        refuse(
+            board::status_led!(p),
+            "TIM2 clock differs from the chip's TIM2_CLOCK_HZ: device tick rate wrong",
+            core_hz,
+        );
+    }
     if let Some(cp) = cp.as_mut()
         && let Err(why) = chip::after_init(cp, &clock)
     {
-        refuse(board::status_led!(p), why);
+        refuse(board::status_led!(p), why, core_hz);
     }
     info!(
         "reset cause {}, watchdog {}",
@@ -305,15 +326,19 @@ async fn main(_spawner: Spawner) {
     join(join4(link_task, supervisor, bus, adc_task), probe_task).await;
 }
 
-/// The chip cannot run safely as configured (`chip::after_init`): say why
-/// and stay here with every output at its safe level, the link down and
-/// the status LED blinking fast (about 5 Hz at the configured clock; a
-/// wrong crystal changes the rate). The watchdog, if running, is not fed
-/// and resets the chip, which then stops here again.
-fn refuse(mut led: hal::OutPin, why: &str) -> ! {
+/// The chip cannot run safely as configured (`chip::before_init`, the
+/// TIM2 clock, `chip::after_init`): say why and stay here with every
+/// output at its safe level (heaters and fans held low, `output`s hi-Z,
+/// driver enables off), the link down and the status LED blinking fast
+/// (about 5 Hz at `core_hz`, the core clock in use). The watchdog, if
+/// running, is not fed: it resets the chip after 500 ms, which then stops
+/// here again (a reset loop with a short LED burst each time; outputs
+/// stay safe throughout, the reset state holds them by the board's
+/// pull-downs and the boot sets them before anything else).
+fn refuse(mut led: hal::OutPin, why: &str, core_hz: u32) -> ! {
     error!("refusing to run: {}", why);
     loop {
         led.toggle();
-        cortex_m::asm::delay(chip::SYSCLK_HZ / 10);
+        cortex_m::asm::delay(core_hz / 10);
     }
 }

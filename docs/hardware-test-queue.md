@@ -1957,26 +1957,36 @@ Firmware: `(cd fw && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7)`
 pins on four ports, bean ksk-kv0j: identify reports 0 motors, every
 driver ENABLE and STEP held inactive), no CAN (ksk-no9u), no probe bus
 (ksk-19g5); heaters BED/HE0..HE2, fans FAN0..FAN3 and thermistors
-TB/T0..T2 are usable, HE3, FAN4, FAN5 and T3 are held off (ksk-fqp8).
-Do test 74 first. No driver modules in the sockets, no heaters, fans or
-thermistors connected until the test says so. Bean ksk-rm47.
+TB/T0..T2 are usable, HE3, FAN4 and FAN5 are held off and T3 is sampled
+but not reported (ksk-fqp8). Bean ksk-rm47.
 
-## 106. H723: chip, crystal and supply configuration
+The order is a safe first power-up: run the tests in this order and stop
+at the first unexpected result. Do test 74 first. Until test 113, no
+driver modules in the sockets and no heaters, fans or thermistors
+connected (resistors from test 112 on, lamp loads only in 113). The
+watchdog is established (110) and the outputs are measured in every
+state, the refusal and reset-loop states included (111), before any load
+is switched.
 
-- [ ] **Closes:** the board file's UNVERIFIED crystal (12 MHz), the LDO
-  supply choice (`fw/kiseki-fw-stm32/src/chip/h7.rs`), the chip marking.
+## 106. H723: chip, crystal and supply configuration (no Kiseki yet)
+
+- [ ] **Closes:** the board file's UNVERIFIED crystal (12 MHz), the chip
+  marking, VDD33USB (`chip/h7.rs` `after_init`), the LDO sanity check.
 - **Equipment:** magnifier, multimeter.
 - **Do:** read the MCU marking (must say STM32H723ZET6; anything else:
   stop, wrong variant file) and the marking on Y1 (12.000 MHz expected).
-  Look for an SMPS inductor near the MCU's VLXSMPS/VFBSMPS pins (none
-  expected: the H723 has no SMPS on this layout). With the board running
-  its shipped firmware (or Katapult), measure the VCAP pins against GND.
-- **Expected:** STM32H723ZET6, a 12 MHz crystal, no SMPS inductor, VCAP
-  about 1.0 to 1.4 V (LDO regulating). If an SMPS inductor is fitted or
-  the crystal is not 12 MHz: do not flash this image; the supply setting
-  (LDO) and `hse-hz` must change first (a wrong supply setting can stop
-  the chip at boot; a wrong crystal value is refused by the image's
-  crystal check, test 108).
+  With the board running its shipped firmware (or Katapult), measure
+  against GND: the VCAP pins, and the MCU's VDD33USB pin (LQFP144; find it
+  from the datasheet pinout, or on the decoupling capacitor next to it).
+  The LDO choice itself is settled by the part (ST's CMSIS header has no
+  SMPS bits for the H723, `docs/decisions.md`); VCAP only confirms the
+  core supply regulates.
+- **Expected:** STM32H723ZET6, a 12 MHz crystal, VCAP about 1.0 to 1.4 V,
+  VDD33USB 3.0 to 3.6 V. If VDD33USB is absent: the image refuses to run
+  at boot (`refusing to run: USB: VDD33USB not present`, LED fast, never
+  enumerates): record it, bean (the internal USB regulator from VDD50USB,
+  PWR_CR3.USBREGEN, would be the change). A crystal other than 12 MHz:
+  change `hse-hz` first (the image would refuse to run, test 108).
 
 ## 107. H723: Katapult and first flash
 
@@ -1985,8 +1995,11 @@ thermistors connected until the test says so. Bean ksk-rm47.
   SRAM) and the flashing steps in `fw/README.md`.
 - **Do:** install Katapult for the H723 with the 128 KiB application
   offset and USB on PA11/PA12 (first time: ROM DFU, `fw/README.md`).
-  Flash the image with `flashtool.py`. Then `kiseki-cli bootloader` and
-  check Katapult enumerates again (its own USB ids); flash again.
+  Leave Katapult's "GPIO pins to set at startup" option **empty**:
+  anything there is driven by Katapult itself during its wait, before
+  Kiseki's safe levels (a heater pin there would be switched on). Flash
+  the image with `flashtool.py`. Then `kiseki-cli bootloader` and check
+  Katapult enumerates again (its own USB ids); flash again.
 - **Expected:** Kiseki enumerates after the flash (test 109); the
   bootloader request lands in Katapult every time (10 of 10). A miss
   means the request word did not survive the system reset (AXI SRAM ECC
@@ -1995,32 +2008,119 @@ thermistors connected until the test says so. Bean ksk-rm47.
 
 ## 108. H723: boot log, crystal check, clocks
 
-- [ ] **Closes:** the 400 MHz clock tree, the crystal check, I-cache on.
+- [ ] **Closes:** the 400 MHz clock tree, both crystal checks (before the
+  PLL and after init), I-cache on, whether Katapult leaves the reset
+  clock tree.
 - **Do:** with a debug probe (SWD on the J72 header; the status LED is on
   SWDIO, so build with `KISEKI_STATUS_PIN=<free pin>` for this test),
   `KISEKI_BOARD=btt-octopus-v1.1-h723 cargo run-h7`; read the defmt log.
-  Then build once with a deliberately wrong crystal (a copy of the board
-  file with `hse-hz 8_000_000`) and flash it.
-- **Expected:** `crystal check: ~4000 device ticks per 32000 HSI cycles`
-  (3800..4200), clock `400 MHz (PLL1, VOS1, LDO ...)`, timer clock
-  200000000 Hz, no panic. The wrong-crystal image logs `refusing to run:
-  crystal check failed`, never enumerates on USB, and blinks the status
-  LED fast; nothing is driven.
+  Boot it once from Katapult too (flash, then reset) and read the log.
+  Then build twice with a deliberately wrong crystal (copies of the board
+  file with `hse-hz 8_000_000` and with `hse-hz 16_000_000`) and flash
+  each.
+- **Expected:** `crystal check before the PLL: ~64000 HSI cycles per
+  12000 HSE cycles` (57600..70400) and `crystal check: ~4000 device
+  ticks per 32000 HSI cycles` (3600..4400), clock `400 MHz (PLL1, VOS1,
+  LDO ...)`, timer clock 200000000 Hz, no panic. Booted from Katapult:
+  the same two lines; a `crystal check before the PLL skipped` warning
+  instead means Katapult leaves its own clock tree (record it: then only
+  slower crystals are refused, a faster one hangs at init or faults with
+  the outputs safe). Both wrong-crystal images (declared 8 MHz: measured
+  ~42700; declared 16 MHz: ~85300; 64000 expected) log `refusing to run: crystal check
+  failed` before the PLL is set up, never enumerate on USB, and blink the
+  status LED fast (about 5 Hz on the HSI); nothing is driven (test 111
+  measures it).
 
 ## 109. H723: USB enumerate and identify
 
 - [ ] **Closes:** OTG_HS with the internal FS PHY on PA11/PA12, HSI48 +
-  CRS for 48 MHz, CDC-ACM link.
+  CRS for 48 MHz, CDC-ACM link, the reset cause on the H7.
 - **Do:** plug USB-C; `lsusb`, `ls /dev/serial/by-id/`,
   `kiseki-cli --serial <dev> identify`, then `kiseki-cli --serial <dev>
-  call kiseki/system/info`. Unplug and replug 5 times.
+  call kiseki/system/info`. Unplug and replug 5 times. If it never
+  enumerates and the log stops after the `app at ...` line with no
+  `refusing to run`, the USB supply wait is the suspect (test 106).
 - **Expected:** a full-speed device `1209:0001` "Kiseki device" with the
   UID-derived serial; identify shows board `btt-octopus-v1.1-h723`, 0
   motors, 4 heaters, 4 fans, 4 ADC channels, max_message 512; system/info
-  shows the reset cause (software after Katapult); every replug
-  re-enumerates.
+  shows the reset cause: `software` after Katapult (`pin` alone only for
+  the reset button: the image reports `pin` only when no other flag is
+  set, because the H7 drives NRST on every internal reset, unverified;
+  after pressing reset, `pin` must appear); every replug re-enumerates.
 
-## 110. H723: clock sync quality
+## 110. H723: IWDG with Katapult (before any load)
+
+- [ ] **Closes:** test 45's question on the H7 (does the reset into
+  Katapult stop a running IWDG1?), the IWDG1 start/feed, the DBGMCU
+  freeze while halted.
+- **Do:** build with `KISEKI_WATCHDOG=on`; (a) with `--features
+  watchdog-test` (`cargo build-h7 --features watchdog-test`): the
+  executor hangs 10 s after boot; (b) the normal image under the debug
+  probe (`KISEKI_STATUS_PIN=<free pin>`): halt the core in probe-rs for
+  2 s, resume; (c) the normal image: `kiseki-cli bootloader`, then wait
+  5 s in Katapult and flash.
+- **Expected:** (a) reset about 0.5 s after the hang, `system/info`
+  shows `independent_watchdog`; (b) no reset after the resume (the IWDG
+  is frozen while halted), the link carries on; (c) Katapult stays and
+  flashes (if it resets after 0.5 s: the IWDG survives the system reset
+  on the H7 too, keep `KISEKI_WATCHDOG=off` the default; recovery as in
+  docs/katapult-interface.md: power cycle and enter Katapult before
+  Kiseki starts).
+
+## 111. H723: safe pin levels in every state, before connecting anything
+
+- [ ] **Closes:** safe-pins-first on the H7 (every heater, fan, driver
+  ENABLE and STEP driven inactive before clock init), the parked motors,
+  the outputs while the image refuses to run or resets in a loop.
+- **Equipment:** multimeter, 24 V on the main and bed inputs, NO heaters,
+  fans or driver modules connected.
+- **Do:** measure each heater output (BED-OUT, HE0..HE3) and fan output
+  (FAN0..FAN5) against its supply, and every socket's EN (3.3 V =
+  disabled) and STEP (0 V) pin: at power-on, during Katapult's wait,
+  after Kiseki boots, after `kiseki-cli bootloader`, after a reset; while
+  the wrong-crystal image of test 108 runs (refusing, LED fast); while
+  that image is built with `KISEKI_WATCHDOG=on` (refuse, IWDG reset,
+  refuse: a reset loop); and while the `watchdog-test` image of test 110
+  is hung and resetting.
+- **Expected:** every heater and fan output off in every phase (HE3,
+  FAN4 and FAN5 too); every EN at 3.3 V, every STEP at 0 V, MOTOR3 EN
+  (PA0) included. No glitch visible on a meter during the reset loop
+  (the board's pull-downs hold the gates across each reset; a scope on
+  BED-OUT's gate, if available, shows no pulse).
+
+## 112. H723: ADC against known resistors
+
+- [ ] **Closes:** ADC3 bring-up by register (12-bit resolution,
+  247.5-cycle sampling, calibration; register facts confirmed against
+  ST's CMSIS/LL sources, behaviour not yet on hardware), channel numbers
+  of PF3..PF7, the conversion sequencer (`kiseki_fw_support::adc_seq`).
+- **Do:** fit 1 kΩ, 4.7 kΩ, 10 kΩ and 100 kΩ 1 % resistors in turn on TB,
+  T0, T1, T2 (and T3: not reported, only check nothing breaks); read the
+  thermal report raw sums (`kiseki-cli` thermal monitor or `call`), open
+  input and shorted input too. Each channel gets a different resistor at
+  the same time once (TB 1 kΩ, T0 4.7 kΩ, T1 10 kΩ, T2 100 kΩ).
+- **Expected:** raw = 16 x 4095 x R / (R + 4700) within 1 % (each channel
+  its own resistor: confirms the channel order TB, T0, T1, T2 and that no
+  channel reads its neighbour); open input near full scale, short near 0;
+  no `SensorStale`. A boot log line `ADC3 did not come up` or `ADC3 out
+  of service`, or all readings stuck: stop; bean.
+
+## 113. H723: heater and fan output polarity
+
+- [ ] **Closes:** the active-high heater and fan gates on the H723 build
+  (board file, test 74 Expected).
+- **Requires:** tests 110 (a) and 111 passed.
+- **Do:** with a `KISEKI_WATCHDOG=on` image (test 110 established it;
+  only if 110 (c) showed the IWDG survives into Katapult, use
+  `KISEKI_HEAT_WITHOUT_WATCHDOG=1` instead, operator present), connect a
+  12 V lamp or a resistor load (not a heater) to each of BED-OUT,
+  HE0..HE2 and a fan to FAN0..FAN3 in turn; configure the heater with a
+  short command (and the printer config flag the image needs) and the fan
+  with a duty; then stop.
+- **Expected:** each output switches on when commanded and off at the
+  deadline, on `halt`, on USB unplug and on reboot into Katapult.
+
+## 114. H723: clock sync quality
 
 - [ ] **Closes:** the 8 MHz device tick on TIM2 from the 400 MHz tree.
 - **Do:** `kiseki-cli --serial <dev> clock` for 10 minutes (covers one
@@ -2028,62 +2128,6 @@ thermistors connected until the test says so. Bean ksk-rm47.
 - **Expected:** rate within the crystal tolerance (a few tens of ppm),
   residual jitter comparable to the SKR Mini (bean data), no step at the
   wrap.
-
-## 111. H723: safe pin levels before connecting anything
-
-- [ ] **Closes:** safe-pins-first on the H7 (every heater, fan, driver
-  ENABLE and STEP driven inactive before clock init), the parked motors.
-- **Equipment:** multimeter, 24 V on the main and bed inputs, NO heaters,
-  fans or driver modules connected.
-- **Do:** measure each heater output (BED-OUT, HE0..HE3) and fan output
-  (FAN0..FAN5) against its supply: at power-on, during Katapult's wait,
-  after Kiseki boots, after `kiseki-cli bootloader`, and after a reset.
-  Measure every socket's EN (3.3 V = disabled) and STEP (0 V) pin.
-- **Expected:** every heater and fan output off in every phase (HE3,
-  FAN4 and FAN5 too); every EN at 3.3 V, every STEP at 0 V, MOTOR3 EN
-  (PA0) included.
-
-## 112. H723: ADC against known resistors
-
-- [ ] **Closes:** ADC3 bring-up by register (the RM0468 ADC3 register
-  layout, 12-bit resolution, 247.5-cycle sampling, calibration; VERIFY in
-  `chip/h7.rs`), channel numbers of PF3..PF7.
-- **Do:** fit 1 kΩ, 4.7 kΩ, 10 kΩ and 100 kΩ 1 % resistors in turn on TB,
-  T0, T1, T2 (and T3: not reported, only check nothing breaks); read the
-  thermal report raw sums (`kiseki-cli` thermal monitor or `call`), open
-  input and shorted input too.
-- **Expected:** raw = 16 x 4095 x R / (R + 4700) within 1 % (each channel
-  its own resistor: confirms the channel order TB, T0, T1, T2); open
-  input near full scale, short near 0; no `SensorStale`. A boot log line
-  `ADC3 did not come up` or all readings stuck: the register layout
-  assumption is wrong (stop; bean).
-
-## 113. H723: heater and fan output polarity
-
-- [ ] **Closes:** the active-high heater and fan gates on the H723 build
-  (board file, test 74 Expected).
-- **Do:** connect a 12 V lamp or a resistor load (not a heater) to each
-  of BED-OUT, HE0..HE2 and a fan to FAN0..FAN3 in turn; configure the
-  heater with a short command (`KISEKI_HEAT_WITHOUT_WATCHDOG=1` image
-  and the printer config flag, operator present) and the fan with a
-  duty; then stop.
-- **Expected:** each output switches on when commanded and off at the
-  deadline, on `halt`, on USB unplug and on reboot into Katapult.
-
-## 114. H723: IWDG with Katapult
-
-- [ ] **Closes:** test 45's question on the H7 (does the reset into
-  Katapult stop a running IWDG1?), the IWDG1 start/feed and DBGMCU freeze.
-- **Do:** build with `KISEKI_WATCHDOG=on`; (a) with `--features
-  watchdog-test` (`cargo build-h7 --features watchdog-test`): the
-  executor hangs 10 s after boot; (b) the normal image: `kiseki-cli
-  bootloader`, then wait 5 s in Katapult and flash.
-- **Expected:** (a) reset about 0.5 s after the hang, `system/info`
-  shows `independent_watchdog`; (b) Katapult stays and flashes (if it
-  resets after 0.5 s: the IWDG survives the system reset on the H7 too,
-  keep `KISEKI_WATCHDOG=off` the default; recovery as in
-  docs/katapult-interface.md: power cycle and enter Katapult before
-  Kiseki starts).
 
 ## 115. H723: inputs
 

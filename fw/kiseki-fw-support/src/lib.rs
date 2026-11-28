@@ -13,6 +13,8 @@
 //!   interrupt and the supervisor task (heater safe state without the IWDG).
 //! * [`can_timing`] (no_std): classic CAN bit timing for the FDCAN from the
 //!   kernel clock (exact rates only), sample point and tolerance.
+//! * [`adc_seq`] (no_std): one bounded ADC conversion at a time with
+//!   every failure discarded (H723 ADC3: no channel shift after a timeout).
 //! * [`clock`] (no_std): H723 PLL1 settings, the crystal plausibility
 //!   check, ADC resolution scaling to the wire's 12 bits.
 //! * [`chip`] (feature `build`): chip families (target, RAM, ports, USB
@@ -31,6 +33,7 @@
 #![forbid(unsafe_code)]
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+pub mod adc_seq;
 pub mod boot;
 pub mod can_timing;
 #[cfg(feature = "build")]

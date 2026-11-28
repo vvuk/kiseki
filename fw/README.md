@@ -616,13 +616,23 @@ motors, every ENABLE and STEP is held inactive); HE3, FAN4, FAN5, T3 held
 off (wire limit 4 each, ksk-fqp8); no CAN (ksk-no9u); no eddy probe bus
 (ksk-19g5).
 
-Clocks and power (`src/chip/h7.rs`): internal **LDO** supply (no SMPS on
-this layout: VERIFY, test 106), 400 MHz SYSCLK from the 12 MHz crystal
+Clocks and power (`src/chip/h7.rs`): internal **LDO** supply (the H723 has no
+SMPS: ST's CMSIS header defines no SMPS bits for it), 400 MHz SYSCLK from the 12 MHz crystal
 (PLL1 M 3, N 200, P 2; voltage scale 1), AHB 200 MHz, APB 100 MHz,
 TIM2 at 200 MHz / 25 = 8 MHz device tick, 20 kHz motion tick as on the
 G0; USB 48 MHz from HSI48 + CRS; I-cache on, D-cache off. The crystal is
-checked against the internal 64 MHz RC at boot: a board file with the
-wrong `hse-hz` refuses to run (no USB, LED blinking fast, outputs safe).
+checked against the internal 64 MHz RC at boot, **before** the PLL is set
+up from it, so a board file with a wrong `hse-hz` (crystal faster or
+slower than declared) refuses to run (no USB, LED blinking fast on the
+HSI, outputs safe); a second check after init remains. If a bootloader
+left a non-reset clock tree, the first check is skipped with a warning
+and only crystals slower than declared are caught (a faster one then
+hangs at init or faults, outputs safe; test 108 says which path runs).
+The image also refuses to run if VDD33USB is not present (USB33RDY not
+set within 100 ms), instead of hanging in the USB driver. While refusing
+with `KISEKI_WATCHDOG=on`, the unfed IWDG resets the chip every 500 ms
+(a reset loop; outputs held safe throughout). Leave Katapult's "GPIO
+pins to set at startup" option empty for this board.
 Memory: application at `0x0802_0000` (Katapult's 128 KiB), RAM = the
 128 KiB AXI SRAM at `0x2400_0000` with Katapult's request slot in its
 last 8 bytes (`0x2401_FFF8`).
@@ -646,7 +656,10 @@ instead, build Kiseki with `KISEKI_BOOTLOADER=sd-card@0x20000` and flash
 
 **With Katapult:** `python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki-h723.bin`;
 afterwards `kiseki-cli --serial <kiseki dev> bootloader` returns to
-Katapult for the next flash (as below for the G0).
+Katapult for the next flash (as below for the G0). Katapult's own
+`FLASH_SIZE` default for the H723 is 256 KiB, so behind its 128 KiB
+offset it writes at most 128 KiB of application (today about 75 KiB),
+although memory.x allows 384 KiB.
 
 **Debug probe:** `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_STATUS_PIN=<free pin> cargo run-h7`
 (probe-rs, chip `STM32H723ZETx`; writes from `0x0802_0000` only).
