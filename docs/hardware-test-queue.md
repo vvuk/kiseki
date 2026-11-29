@@ -1522,7 +1522,7 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
 
 ## CAN toolhead: EBB36 CAN V1.2 (75-89)
 
-Firmware: `(cd fw && KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small   )`
+Firmware: `(cd fw && KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small)`
 (CAN, 1 Mbit/s, Katapult at `0x2000`; `KISEKI_BOOTLOADER=none` for an
 image flashed over ROM DFU at `0x0800_0000`); `KISEKI_LINK=usb` for the USB-C bench image;
 `KISEKI_STATUS_PIN=PB9` keeps SWD/RTT usable (the board LED is on SWDIO).
@@ -2980,7 +2980,7 @@ ksk-4jsr.
   1 Mbit/s (set up as in test 50), `candump can0` in a second terminal;
   VM off, nothing configured.
 - **Build:** from `fw/`: `KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_WATCHDOG=on
-  cargo build --release --features boot-crystal-test`; flash through
+  cargo build-small --features boot-crystal-test`; flash through
   Katapult over CAN as usual.
 - **Do:** wait 10 s, then `$CLI devices --can can0 --reset`, `$CLI --can
   can0 --id <toolhead id> identify`, `$CLI --can can0 --id <toolhead id>
@@ -3104,3 +3104,24 @@ ksk-4jsr.
 - **Expected:** outputs safe and LED on exactly as before; the log shows
   `panic at kiseki-fw-stm32/src/motion.rs:<line>: panic-test: deliberate
   panic with a motor busy` (location and message).
+
+## 162. EBB36 128 KiB code shape: device in .bss, locked-out build (ksk-184d)
+
+- [ ] **Closes:** ksk-184d (the `small_flash` shape: `DEVICE` holds a
+  reference to a zero-initialised `StaticCell`; nothing else exercises it).
+- **Equipment:** as #160; CAN adapter `can0`, `CLI` = `kiseki-cli` built
+  with `--features socketcan`.
+- **Build:** from `fw/`, two images: (a) `KISEKI_BOARD=btt-ebb36-v1.2
+  KISEKI_STATUS_PIN=PB9 cargo build-small`; (b) the same with
+  `KISEKI_WATCHDOG=on cargo build-small --features boot-crystal-test`
+  (the fake-failure build, as #157).
+- **Do:** with (a): boot, `$CLI devices --can can0 --reset`, `$CLI --can
+  can0 --id <ID> identify`, `$CLI --can can0 --id <ID> clock`, then 30 s
+  idle and read the 10 s `motion tick cost` / `tick split` lines over SWD.
+  Repeat identify and clock with (b), 10 s after power-up.
+- **Expected:** (a) boots without a hard fault (the motion tick runs from
+  the first SysTick with the device in .bss), identify answers with board
+  `btt-ebb36-v1.2`, clock offset/rate settle, tick cost lines as #160.
+  (b) log has `boot check failed: boot-crystal-test ...` and `BootCheck
+  latched`, the board is reachable (identify answers) and locked out, no
+  watchdog reset loop.

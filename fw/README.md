@@ -438,8 +438,10 @@ Before (2026-11-28, all at level 2): SKR 157 732, EBB36 CAN 119 580
 (97 %), EBB36 CAN with the probe 2 716 bytes over the region, H723
 164 668. Besides the level: the EBB36 device static moved to `.bss`
 (6 KiB), panic and log formatting moved from `core::fmt` to defmt
-(about 3 KiB; a panic logs its location and a plain-string message,
-a formatted message is not rendered), `sites::leave` out of line
+(about 3 KiB; a panic always logs file and line; the message only for
+`panic!("literal")` and `assert!(c, "literal")`; `unwrap`, `expect` (its
+literal too), index and `assert_eq!` messages are lost; the safe-pin order is
+unchanged), `sites::leave` out of line
 (0.7 KiB). On the SKR and H723 every function of the motion tick
 (`SysTick`, `fast_path_busy`, `settle_with`, the cores' `absorb_news`)
 disassembles the same as before; only thread-mode code changed.
@@ -736,7 +738,7 @@ flow over CAN is bean ksk-b255.
 
 ## CAN link (EBB36 CAN V1.2)
 
-`KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small   ` builds the CAN image
+`KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` builds the CAN image
 (the board's first link; USB is not compiled in). What it does
 (`src/can_link.rs`, `kiseki_fw_core::can_port`; **not run on hardware**,
 tests 75-87 in `docs/hardware-test-queue.md`):

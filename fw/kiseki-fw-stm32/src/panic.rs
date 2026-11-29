@@ -36,9 +36,11 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     // draining (at most 100 ms, logger.rs; pins are already safe), then
     // replaces the oldest lines. A watchdog reset clears the ring.
     if crate::logger::enter_panic() {
-        // Location and the message when it is a plain string; a formatted
-        // message (arguments) is not rendered: core::fmt would cost about
-        // 5 KiB of flash (ksk-184d).
+        // File and line always. The message only when it is a plain string
+        // (`panic!("lit")`, `assert!(c, "lit")`); `unwrap`, `expect` (its
+        // literal too), index and `assert_eq!` carry formatting arguments,
+        // which are not rendered: core::fmt would cost about 5 KiB of flash
+        // (ksk-184d).
         let (file, line) = info.location().map_or(("?", 0), |l| (l.file(), l.line()));
         defmt::error!(
             "panic at {=str}:{=u32}: {=str}",

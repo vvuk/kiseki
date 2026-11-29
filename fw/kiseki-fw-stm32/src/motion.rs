@@ -79,7 +79,8 @@ pub type KisekiDevice = Device<BoardHal, { board::MOTOR_COUNT }, QUEUE_DEPTH, PI
 ///
 /// On 128 KiB boards (`small_flash`, build.rs) a reference to
 /// [`DEVICE_STORE`]: `None` is a null pointer, so the static is
-/// zero-initialised (.bss). `Option<KisekiDevice>` puts its whole initial
+/// zero-initialised (.bss). The device is still built on the stack and
+/// moved in once at boot. `Option<KisekiDevice>` puts its whole initial
 /// image (6 KiB on the EBB36, 16 KiB on the SKR; all but the niche byte
 /// zero) into flash as .data. The other boards keep the value in place:
 /// the reference costs the motion tick a pointer load, and their tick
@@ -176,6 +177,9 @@ pub fn install(device: KisekiDevice, mut syst: SYST) {
     // Called once at boot; a second call (none exists) keeps the first.
     #[cfg(small_flash)]
     let Some(device) = DEVICE_STORE.try_init(device) else {
+        // Unreachable (one call site); not silent if it ever happens, and
+        // the motion interrupt is not started a second time.
+        defmt::error!("motion::install called twice: ignored");
         return;
     };
     DEVICE.lock(|cell| {

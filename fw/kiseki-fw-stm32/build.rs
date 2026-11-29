@@ -712,7 +712,9 @@ const SMALL_FLASH_KIB: u32 = 128;
 /// level 2 (`--release`) above [`SMALL_FLASH_KIB`], `s` (`--profile
 /// release-small`, `cargo build-small`) at or below. `KISEKI_OPT_LEVEL`
 /// names the level an experiment expects instead (`2`, `s`, `z`; set the
-/// profile's level to match, e.g. `CARGO_PROFILE_RELEASE_OPT_LEVEL=z`).
+/// profile's level to match, e.g. `KISEKI_OPT_LEVEL=z CARGO_PROFILE_RELEASE_OPT_LEVEL=z` for a large
+/// board, `KISEKI_OPT_LEVEL=z CARGO_PROFILE_RELEASE_SMALL_OPT_LEVEL=z` for a
+/// 128 KiB one).
 /// Debug builds are not checked.
 fn check_opt_level(board: &str, flash_kib: u32) {
     println!("cargo:rerun-if-env-changed=KISEKI_OPT_LEVEL");
