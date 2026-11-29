@@ -608,7 +608,7 @@ pub struct TimingReq {
 
 /// One page of the motion tick statistics of the window since the last
 /// reset (or boot), in device ticks, saturated to `u16` (8.2 ms at
-/// 8 MHz) except the entry lateness. Maxima cover the window; typical values are running means
+/// 8 MHz) except the entry lateness and the counters. Maxima cover the window; typical values are running means
 /// (exponential, weight 1/16) and are never reset.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingPage {
@@ -661,6 +661,15 @@ pub enum TimingPage {
         /// Segment requests handed over with their work done before the
         /// lock: longest device-lock hold, longest work (outside the lock).
         seg: [u16; 2],
+        /// Received frames that passed the framing but did not parse as a
+        /// message (fw-core's bad-message count, since boot, wrapping).
+        rx_bad: u32,
+        /// Replies and reports the device could not queue for sending,
+        /// every core, since boot (saturating).
+        tx_dropped: u32,
+        /// Partial received frames discarded when the link started a new
+        /// session (USB line-state change), since boot (wrapping).
+        rx_reset: u32,
     },
 }
 
@@ -712,6 +721,12 @@ pub struct TickTiming {
     pub seg_hold: u32,
     /// Segment requests: longest work before the lock.
     pub seg_work: u32,
+    /// Frames that failed to parse since boot.
+    pub rx_bad: u32,
+    /// Replies and reports not queued since boot.
+    pub tx_dropped: u32,
+    /// Partial frames lost on a session reset since boot.
+    pub rx_reset: u32,
 }
 
 fn sat16(v: u32) -> u16 {
@@ -744,6 +759,9 @@ impl TickTiming {
                 plain_fast: [sat16(self.plain_fast_max), sat16(self.plain_fast_typical)],
                 start_ticks: self.start_ticks,
                 seg: [sat16(self.seg_hold), sat16(self.seg_work)],
+                rx_bad: self.rx_bad,
+                tx_dropped: self.tx_dropped,
+                rx_reset: self.rx_reset,
             }),
             _ => None,
         }
@@ -791,7 +809,13 @@ impl TickTiming {
                 plain_fast,
                 start_ticks,
                 seg,
+                rx_bad,
+                tx_dropped,
+                rx_reset,
             } => {
+                self.rx_bad = rx_bad;
+                self.tx_dropped = tx_dropped;
+                self.rx_reset = rx_reset;
                 self.seg_hold = u32::from(seg[0]);
                 self.seg_work = u32::from(seg[1]);
                 self.start_fast_max = u32::from(start_fast[0]);
@@ -2378,6 +2402,9 @@ mod tests {
             start_ticks: u32::MAX,
             seg_hold: u32::MAX,
             seg_work: u32::MAX,
+            rx_bad: u32::MAX,
+            tx_dropped: u32::MAX,
+            rx_reset: u32::MAX,
         };
         for page in 0..TIMING_PAGES {
             let mut back = TickTiming::default();

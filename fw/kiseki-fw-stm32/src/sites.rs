@@ -89,6 +89,10 @@ pub const NAMES: [&str; SITES] = [
 /// request shows up at the device as the next one's `SequenceGap`.
 pub static RX_DROPPED: AtomicU32 = AtomicU32::new(0);
 
+/// Partial received frames discarded by a new link session (USB line-state
+/// change) since boot (wrapping; bench statistics).
+pub static RX_RESET: AtomicU32 = AtomicU32::new(0);
+
 /// The site thread mode is in now.
 pub static SITE: AtomicU8 = AtomicU8::new(0);
 

@@ -944,7 +944,15 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 } else {
                     hal.timing(r.page, r.reset && r.page == last)
                         .ok_or(TimingError::NotMeasured)
-                        .and_then(|t| t.page(r.page).ok_or(TimingError::NoSuchPage))
+                        .and_then(|mut t| {
+                            // fw-core's own receive and transmit counters.
+                            t.rx_bad = self.bad_messages();
+                            t.tx_dropped = self
+                                .tx_dropped()
+                                .saturating_add(p.mw().tx_dropped())
+                                .saturating_add(p.hw().tx_dropped());
+                            t.page(r.page).ok_or(TimingError::NoSuchPage)
+                        })
                 };
                 self.reply(out, &hdr, TimingEp::RESP_ID, &res);
             });

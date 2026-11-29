@@ -206,6 +206,11 @@ impl<const N: usize> Decoder<N> {
         self.max
     }
 
+    /// A partial frame is buffered (bytes since the last delimiter).
+    pub const fn partial(&self) -> bool {
+        self.len != 0 || self.overflow
+    }
+
     /// Drop any partial frame.
     pub fn reset(&mut self) {
         self.len = 0;

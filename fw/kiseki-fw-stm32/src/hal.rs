@@ -907,6 +907,10 @@ impl Clock for BoardHal {
             start_ticks: split.start_ticks,
             seg_hold: w.seg_hold,
             seg_work: w.seg_work,
+            // fw-core fills in the bad-message and transmit-drop counts.
+            rx_bad: 0,
+            tx_dropped: 0,
+            rx_reset: crate::sites::RX_RESET.load(Ordering::Relaxed),
         };
         if reset {
             bench_windows(|b| {

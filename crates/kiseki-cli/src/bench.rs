@@ -831,6 +831,11 @@ pub fn report(
     );
     let _ = writeln!(
         s,
+        "  since boot: frames that failed to parse {}, partial frames lost on a session reset {}, replies and reports not queued (tx dropped) {}",
+        t1.rx_bad, t1.rx_reset, t1.tx_dropped
+    );
+    let _ = writeln!(
+        s,
         "  segment requests: lock hold max {}, work before the lock max {}",
         max(&|t| t.seg_hold),
         max(&|t| t.seg_work)

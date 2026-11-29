@@ -116,6 +116,11 @@ fn on_line_state(coding: LineCoding, dtr: bool, rts: bool, touch: &mut TouchDete
 /// (its sequence numbers could match the new session's) and stop the old
 /// session's motion.
 fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
+    if dec.partial() {
+        // Thread mode is the only writer (no RMW on the M0+).
+        let n = crate::sites::RX_RESET.load(Ordering::Relaxed);
+        crate::sites::RX_RESET.store(n.wrapping_add(1), Ordering::Relaxed);
+    }
     dec.reset();
     ch.clear();
     // A driver transaction of the old session must not answer the new one.
