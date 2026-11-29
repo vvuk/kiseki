@@ -206,6 +206,14 @@ impl<const N: usize> SeqCell<N> {
     pub(crate) fn write_for_test(&self, w: [u32; N]) {
         self.write(w);
     }
+    /// Tests: the writer is mid-way (`true`) or done (`false`).
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self, mid: bool) {
+        let v = self.ver.load(Ordering::Relaxed);
+        if (v & 1 != 0) != mid {
+            self.ver.store(v.wrapping_add(1), Ordering::Release);
+        }
+    }
     /// A consistent copy, or `None` if the writer was mid-way.
     pub(crate) fn read(&self) -> Option<[u32; N]> {
         let v1 = self.ver.load(Ordering::Acquire);
@@ -494,9 +502,6 @@ impl<const M: usize> MotionWords<M> {
 
 /// Everything H publishes.
 pub(crate) struct HouseWords<const M: usize> {
-    /// Free slots last reported to the host, per motor (by an enqueue
-    /// acknowledgement, merged in by H, or a Credit).
-    reported_free: [AtomicU16; M],
     latched: AtomicBool,
     host_expired: AtomicBool,
     heaters_active: AtomicBool,
@@ -508,9 +513,8 @@ pub(crate) struct HouseWords<const M: usize> {
 }
 
 impl<const M: usize> HouseWords<M> {
-    fn new(q: u16) -> Self {
+    fn new() -> Self {
         Self {
-            reported_free: core::array::from_fn(|_| AtomicU16::new(q)),
             latched: AtomicBool::new(false),
             host_expired: AtomicBool::new(false),
             heaters_active: AtomicBool::new(false),
@@ -518,11 +522,6 @@ impl<const M: usize> HouseWords<M> {
             stop: StopWord::new(),
             tx_dropped: AtomicU32::new(0),
         }
-    }
-    pub(crate) fn reported_free(&self, i: usize) -> u16 {
-        self.reported_free
-            .get(i)
-            .map_or(0, |a| a.load(Ordering::Acquire))
     }
     pub(crate) fn latched(&self) -> bool {
         self.latched.load(Ordering::Acquire)
@@ -535,11 +534,6 @@ impl<const M: usize> HouseWords<M> {
     }
     pub(crate) fn tx_dropped(&self) -> u32 {
         self.tx_dropped.load(Ordering::Relaxed)
-    }
-    pub(crate) fn set_reported_free(&self, _: HW, i: usize, v: u16) {
-        if let Some(a) = self.reported_free.get(i) {
-            a.store(v, Ordering::Release);
-        }
     }
     pub(crate) fn set_latched(&self, _: HW, v: bool) {
         self.latched.store(v, Ordering::Release);
@@ -581,12 +575,12 @@ pub(crate) struct LinkWords<const M: usize> {
     heard: AtomicU32,
     heard_tick: AtomicU32,
     host_seen: AtomicBool,
-    /// Per motor: free slots in the last enqueue acknowledgement and a
-    /// wrapping count of acknowledgements.
+    /// Per motor: free slots last reported to the host (an enqueue
+    /// acknowledgement or a Credit L sent). M reads it directly when it
+    /// decides a Credit is due, so the decision never waits for H to take
+    /// an acknowledgement in (a step-3 interleaving would otherwise miss a
+    /// Credit for a whole segment: `tests_schedule`).
     ack_free: [AtomicU16; M],
-    ack_count: [AtomicU8; M],
-    /// Wrapping total of acknowledgements.
-    acks: AtomicU32,
     /// Per motor: wrapping count of Credits H handed over that L could
     /// not send (H owes the Credit again), and the total.
     credit_lost: [AtomicU8; M],
@@ -609,15 +603,13 @@ pub(crate) struct LinkWords<const M: usize> {
 }
 
 impl<const M: usize> LinkWords<M> {
-    const fn new() -> Self {
+    fn new(q: u16) -> Self {
         Self {
             latched: AtomicBool::new(false),
             heard: AtomicU32::new(0),
             heard_tick: AtomicU32::new(0),
             host_seen: AtomicBool::new(false),
-            ack_free: [const { AtomicU16::new(0) }; M],
-            ack_count: [const { AtomicU8::new(0) }; M],
-            acks: AtomicU32::new(0),
+            ack_free: core::array::from_fn(|_| AtomicU16::new(q)),
             credit_lost: [const { AtomicU8::new(0) }; M],
             lost: AtomicU32::new(0),
             pushes: AtomicU32::new(0),
@@ -641,19 +633,11 @@ impl<const M: usize> LinkWords<M> {
     pub(crate) fn host_seen(&self) -> bool {
         self.host_seen.load(Ordering::Acquire)
     }
-    pub(crate) fn ack(&self, i: usize) -> (u8, u16) {
-        let c = self
-            .ack_count
+    /// Free slots last reported to the host for motor `i`.
+    pub(crate) fn reported_free(&self, i: usize) -> u16 {
+        self.ack_free
             .get(i)
-            .map_or(0, |a| a.load(Ordering::Acquire));
-        let f = self
-            .ack_free
-            .get(i)
-            .map_or(0, |a| a.load(Ordering::Relaxed));
-        (c, f)
-    }
-    pub(crate) fn acks(&self) -> u32 {
-        self.acks.load(Ordering::Acquire)
+            .map_or(0, |a| a.load(Ordering::Relaxed))
     }
     pub(crate) fn lost(&self) -> u32 {
         self.lost.load(Ordering::Acquire)
@@ -701,13 +685,8 @@ impl<const M: usize> LinkWords<M> {
         bump_news(&self.news_h);
     }
     pub(crate) fn publish_ack(&self, _: LW, i: usize, free: u16) {
-        if let (Some(f), Some(c)) = (self.ack_free.get(i), self.ack_count.get(i)) {
+        if let Some(f) = self.ack_free.get(i) {
             f.store(free, Ordering::Relaxed);
-            let n = c.load(Ordering::Relaxed);
-            c.store(n.wrapping_add(1), Ordering::Release);
-            let t = self.acks.load(Ordering::Relaxed);
-            self.acks.store(t.wrapping_add(1), Ordering::Release);
-            bump_news(&self.news_h);
         }
     }
     pub(crate) fn pushed(&self, _: LW) {
@@ -770,6 +749,11 @@ pub struct Shared<const M: usize, const Q: usize> {
     mw: MotionWords<M>,
     hw: HouseWords<M>,
     lw: LinkWords<M>,
+    /// A port was built since the last settle (`Device` clears it): only
+    /// a port carries a writer token, so this is set by every path that
+    /// can publish, and `Device` settles before trusting its "nothing
+    /// new" shortcuts (no entry point has to remember to settle).
+    unsettled: bool,
 }
 
 impl<const M: usize, const Q: usize> Default for Shared<M, Q> {
@@ -796,9 +780,27 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
             hfault: spsc::Ring::new(),
             hmsg: spsc::Ring::new(),
             mw: MotionWords::new(),
-            hw: HouseWords::new(Q as u16),
-            lw: LinkWords::new(),
+            hw: HouseWords::new(),
+            lw: LinkWords::new(Q as u16),
+            unsettled: false,
         }
+    }
+
+    /// A port was built since [`Shared::mark_settled`].
+    #[inline(always)]
+    pub(crate) fn unsettled(&self) -> bool {
+        self.unsettled
+    }
+    /// Every core took in what the others published.
+    #[inline(always)]
+    pub(crate) fn mark_settled(&mut self) {
+        self.unsettled = false;
+    }
+
+    /// Tests: probe `p`'s cell.
+    #[cfg(test)]
+    pub(crate) fn probe_cell_for_test(&self, p: usize) -> &SeqCell<6> {
+        &self.lw.probes[p]
     }
 
     /// Segments in motor `i`'s ring.
@@ -821,6 +823,7 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
     /// M's port.
     #[inline(always)]
     pub fn motion(&mut self) -> MotionPort<'_, M, Q> {
+        self.unsettled = true;
         MotionPort {
             sh: self,
             tok: MW(()),
@@ -830,6 +833,7 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
     /// H's port.
     #[inline(always)]
     pub fn house(&mut self) -> HousePort<'_, M, Q> {
+        self.unsettled = true;
         HousePort {
             sh: self,
             tok: HW(()),
@@ -839,6 +843,7 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
     /// L's port.
     #[inline(always)]
     pub fn link(&mut self) -> LinkPort<'_, M, Q> {
+        self.unsettled = true;
         LinkPort {
             sh: self,
             tok: LW(()),

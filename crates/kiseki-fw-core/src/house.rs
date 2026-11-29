@@ -78,7 +78,6 @@ pub struct HouseCore<const M: usize, const Q: usize> {
     credit_due: [bool; M],
     /// Some `credit_due` may be set (the Credits chore's idle check).
     credit_any: bool,
-    reported_free: [u16; M],
     fault: Option<Fault>,
     /// `SupervisorLost` raised since the last `ClearFault`.
     supervisor_lost: bool,
@@ -95,9 +94,7 @@ pub struct HouseCore<const M: usize, const Q: usize> {
     backlog: bool,
     seen_heard: u32,
     seen_kicks: u32,
-    seen_acks: u32,
     seen_kick: [u8; M],
-    seen_ack: [u8; M],
     seen_lost: u32,
     seen_lost_m: [u8; M],
 }
@@ -122,7 +119,6 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             },
             credit_due: [false; M],
             credit_any: false,
-            reported_free: [Q as u16; M],
             fault: None,
             supervisor_lost: false,
             rotation: 0,
@@ -136,9 +132,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             backlog: false,
             seen_heard: 0,
             seen_kicks: 0,
-            seen_acks: 0,
             seen_kick: [0; M],
-            seen_ack: [0; M],
             seen_lost: 0,
             seen_lost_m: [0; M],
         }
@@ -270,21 +264,6 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             self.host.silent = 0;
             self.host.expired = false;
             p.hw().set_host_expired(p.tok, false);
-        }
-        let acks = p.lw().acks();
-        if acks != self.seen_acks {
-            self.seen_acks = acks;
-            for i in 0..M {
-                let (c, free) = p.lw().ack(i);
-                if let (Some(s), Some(r)) =
-                    (self.seen_ack.get_mut(i), self.reported_free.get_mut(i))
-                    && *s != c
-                {
-                    *s = c;
-                    *r = free;
-                    p.hw().set_reported_free(p.tok, i, free);
-                }
-            }
         }
         let lost = p.lw().lost();
         if lost != self.seen_lost {

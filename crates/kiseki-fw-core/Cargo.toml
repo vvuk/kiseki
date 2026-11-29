@@ -16,5 +16,10 @@ serde.workspace = true
 # reviewed `unsafe` module there; fw-core stays free of `unsafe`).
 kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
 
+[features]
+# `Device::run_m`/`run_h`/`run_l_*`: the cores one at a time, in any order
+# (simulator schedules, adversarial tests). Not in firmware images.
+schedule = []
+
 [lints]
 workspace = true

@@ -818,3 +818,109 @@ fn topic_sequence_is_one_counter_across_cores() {
         assert_eq!(w[1], w[0].wrapping_add(1), "sequence {seqs:?}");
     }
 }
+
+// ------------------------------------------------------------ contexts
+//
+// Safety-table rows (`docs/firmware-contexts-proposal.md` section 4) with
+// the cores run one at a time (`schedule.rs`): triggers and keepalive are
+// M's alone, so their ticks do not depend on when H or L run.
+
+/// One tick: M on time; H runs only when `h` (late or starved otherwise).
+fn step_m(d: &mut Dev, o: &mut Out, h: bool) {
+    d.hal_mut().now = d.hal().now.wrapping_add(1);
+    let now = d.run_m(o);
+    let c = d.next_chore();
+    if h {
+        d.run_h(c, now, o);
+    }
+    while d.run_l_work(o, 1) {}
+}
+
+fn l_send<T: Serialize>(d: &mut Dev, o: &mut Out, key: WireKey, body: &T) {
+    let mut buf = [0u8; BUF];
+    let n = encode(&mut buf, key, 1, body).unwrap();
+    d.run_l_handle(&buf[..n], o);
+}
+
+/// Row "trigger stops its motors": a trigger while L refills the
+/// triggered motor's queue (the refill lands between M's ticks, H never
+/// runs) stops on the trigger tick with the same samples as the firmware
+/// order; the refill never runs.
+#[test]
+fn ctx_trigger_while_l_refills_stops_on_the_trigger_tick() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b011, 0).unwrap();
+    arm(&mut d, G, 0, 0, 0).unwrap();
+    for m in 0..3 {
+        stream(&mut d, m, 1000);
+    }
+    while d.hal().now != 1234 {
+        step_m(&mut d, &mut o, false);
+    }
+    d.hal_mut().inputs[0] = true;
+    // The refill lands after the input went high, before M samples it.
+    let w = kiseki_motion_eval::Segment::from_internal(1000, ONE, 0, 0);
+    let refill = EnqueueSegment {
+        motor: 0,
+        seq: 1,
+        segment: WireSegment {
+            duration: 1000,
+            d1: w.d1,
+            d2: 0,
+            d3: 0,
+        },
+    };
+    l_send(&mut d, &mut o, Enqueue::REQ_ID, &refill);
+    step_m(&mut d, &mut o, false);
+    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
+    assert_eq!(
+        t,
+        [Triggered {
+            group: G,
+            tick: 1235
+        }]
+    );
+    while d.hal().now != 1400 {
+        step_m(&mut d, &mut o, false);
+    }
+    let (p0, p1) = (pos(&d, 0), pos(&d, 1));
+    assert_eq!((p0.stream_ticks, p1.stream_ticks), (24, 24));
+    assert_eq!(p0.position, 24 * ONE as i128);
+    assert!(!p0.moving && !p1.moving);
+    assert!(pos(&d, 2).moving);
+}
+
+/// Row "keepalive expiry": checked per tick in M; with H never running
+/// and every renewal taken in by M one tick after it arrived, the group
+/// stops on the same tick as in the firmware order
+/// (`keepalive_expiry_stops_group_and_faults`): L stamps the arrival tick
+/// (before: the deadline ran from M's intake, one tick late).
+#[test]
+fn ctx_keepalive_expires_in_m_without_h() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b001, 100).unwrap();
+    d.hal_mut().now = 999;
+    l_send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &G);
+    // M takes the alive in before L validates the stream start against
+    // M's published group state (L's own forwarded command is not visible
+    // to L until then: a step-3 race, bean in HANDOFF.md).
+    step_m(&mut d, &mut o, false);
+    stream(&mut d, 0, 1000);
+    for t in [1080, 1160, 1240] {
+        while d.hal().now != t {
+            step_m(&mut d, &mut o, false);
+        }
+        l_send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &G);
+    }
+    while d.hal().now != 1340 {
+        step_m(&mut d, &mut o, false);
+    }
+    assert!(pos(&d, 0).moving);
+    step_m(&mut d, &mut o, false);
+    assert!(!pos(&d, 0).moving);
+    let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
+    assert_eq!(s[0].cause, StopCause::KeepaliveLost);
+    assert_eq!(s[0].tick, 1341);
+}

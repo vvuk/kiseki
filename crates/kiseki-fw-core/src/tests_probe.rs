@@ -543,3 +543,35 @@ fn stream_batches_are_decimated_and_rate_bounded() {
     }
     assert!(o.take::<ProbeBatch>(ProbeTopic::TOPIC_ID).is_empty());
 }
+
+/// Row "probe trigger" (`docs/firmware-contexts-proposal.md` section 4):
+/// M reads the probe cell while L is mid-write (a collision): it sees no
+/// new sample that tick and fires on the next, with the same trigger tick;
+/// the stop is late by one motion tick, no fault.
+#[test]
+fn ctx_probe_cell_collision_fires_one_tick_later_with_the_same_trigger_tick() {
+    let mut d = dev(1);
+    configure(&mut d);
+    sample(&mut d, 1000);
+    join_and_move(&mut d);
+    arm(&mut d, 2000, 2).unwrap();
+    stream(&mut d);
+    let mut o = Out::default();
+    tick(&mut d, &mut o, 30);
+    sample(&mut d, 1900);
+    tick(&mut d, &mut o, 30);
+    // As `threshold_fires_after_count_samples_and_stops_on_the_same_poll`.
+    let first = d.hal().now - 25;
+    sample(&mut d, 2100);
+    tick(&mut d, &mut o, 30);
+    sample(&mut d, 2200);
+    d.sh.probe_cell_for_test(0).hold_for_test(true);
+    tick(&mut d, &mut o, 1);
+    assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
+    d.sh.probe_cell_for_test(0).hold_for_test(false);
+    tick(&mut d, &mut o, 1);
+    let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].tick, first, "trigger tick = first sample of the run");
+    assert!(d.fault().is_none());
+}

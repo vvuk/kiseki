@@ -11,10 +11,10 @@ const P1: i128 = ONE as i128;
 use std::vec::Vec;
 
 #[derive(Default, Debug)]
-struct Mock {
-    now: Tick,
+pub(crate) struct Mock {
+    pub(crate) now: Tick,
     toggles: Vec<(u8, Tick)>,
-    steps: [i64; 2],
+    pub(crate) steps: [i64; 2],
     /// Buffered like the STM32 HAL: only `flush_steps` moves them to
     /// `steps`, so every test also checks that poll flushes.
     pending: [i64; 2],
@@ -55,7 +55,7 @@ impl Sensors for Mock {
     }
 }
 
-struct Out(Vec<Vec<u8>>, [u8; BUF]);
+pub(crate) struct Out(pub(crate) Vec<Vec<u8>>, [u8; BUF]);
 impl Default for Out {
     fn default() -> Self {
         Self(Vec::new(), [0; BUF])
@@ -72,7 +72,7 @@ impl Outbox for Out {
 
 impl Out {
     /// All enqueue-family responses, in order.
-    fn acks(&mut self) -> Vec<EnqueueResult> {
+    pub(crate) fn acks(&mut self) -> Vec<EnqueueResult> {
         let keys = [Enqueue::RESP_ID, EnqueueEnd::RESP_ID, StartStream::RESP_ID];
         let mut r = Vec::new();
         self.0.retain(|m| {
@@ -87,7 +87,7 @@ impl Out {
         r
     }
 
-    fn take<T: for<'a> serde::Deserialize<'a>>(&mut self, key: WireKey) -> Vec<T> {
+    pub(crate) fn take<T: for<'a> serde::Deserialize<'a>>(&mut self, key: WireKey) -> Vec<T> {
         let mut r = Vec::new();
         self.0.retain(|m| {
             let (h, b) = split(m).unwrap();
@@ -102,10 +102,10 @@ impl Out {
     }
 }
 
-type Dev = Device<Mock, 2, 4, 4>;
+pub(crate) type Dev = Device<Mock, 2, 4, 4>;
 
 /// A device with every motor enabled (streams need an enabled driver).
-fn dev() -> Dev {
+pub(crate) fn dev() -> Dev {
     let mut d: Dev = Device::new(
         Mock::default(),
         Config {
@@ -131,7 +131,7 @@ fn dev() -> Dev {
     d
 }
 
-fn req<T: Serialize>(d: &mut Dev, out: &mut Out, key: WireKey, body: &T) {
+pub(crate) fn req<T: Serialize>(d: &mut Dev, out: &mut Out, key: WireKey, body: &T) {
     let mut buf = [0u8; BUF];
     let n = encode(&mut buf, key, 1, body).unwrap();
     d.handle(&buf[..n], out);
@@ -139,7 +139,7 @@ fn req<T: Serialize>(d: &mut Dev, out: &mut Out, key: WireKey, body: &T) {
 
 /// Test-side stream position of a segment (selects the endpoint).
 #[derive(Clone, Copy, Debug)]
-enum StreamMark {
+pub(crate) enum StreamMark {
     Mid,
     End,
     Start(Tick),
@@ -147,15 +147,15 @@ enum StreamMark {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Seg {
-    motor: u8,
+pub(crate) struct Seg {
+    pub(crate) motor: u8,
     seq: u8,
     mark: StreamMark,
-    segment: WireSegment,
+    pub(crate) segment: WireSegment,
 }
 
 /// A constant-velocity segment; `d1` in internal (Q.55) units.
-fn seg(seq: u8, mark: StreamMark, duration: u32, d1: i64) -> Seg {
+pub(crate) fn seg(seq: u8, mark: StreamMark, duration: u32, d1: i64) -> Seg {
     let w = kiseki_motion_eval::Segment::from_internal(duration, d1, 0, 0);
     Seg {
         motor: 0,
@@ -172,7 +172,7 @@ fn seg(seq: u8, mark: StreamMark, duration: u32, d1: i64) -> Seg {
 
 /// Send a segment on the endpoint its mark selects (responses are
 /// collected, in order, by `Out::acks`).
-fn enq(d: &mut Dev, out: &mut Out, s: &Seg) {
+pub(crate) fn enq(d: &mut Dev, out: &mut Out, s: &Seg) {
     let body = EnqueueSegment {
         motor: s.motor,
         seq: s.seq,

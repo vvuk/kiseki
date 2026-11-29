@@ -885,3 +885,52 @@ fn stream_stopped_stalled_and_long_lead() {
         Err(_) => panic!("sim handle still shared"),
     }
 }
+
+/// The simulated device's cores interleaved (`SimSchedule::Interleaved`):
+/// requests land anywhere around M's tick, H's chores and L's transmit
+/// work run late by up to 3 motion ticks. A few hundred segments stream
+/// bit-exactly with no fault and no rejection, as in the firmware order.
+#[test]
+fn interleaved_cores_stream_bit_exactly() {
+    for seed in [1, 2, 3] {
+        let (mut c, sim, _inj, _dev_inj) = setup_cfg(SimConfig {
+            schedule: kiseki_sim::SimSchedule::Interleaved { seed, max_lag: 3 },
+            ..SimConfig::default()
+        });
+        let caps = c.identify().unwrap().caps;
+        let clock = sync_clock(&mut c, &caps, 10);
+        let segs = plan(200, seed);
+        let pos0 = c
+            .request::<Position>(&GetPosition { motor: 0 })
+            .unwrap()
+            .unwrap()
+            .position;
+        let start = clock.tick_in(Duration::from_millis(100));
+        let mut st = Streamer::new(0, &caps, &clock, 0, pos0, start);
+        let rep = st.run(&mut c, &segs, 50).unwrap();
+        assert!(!rep.final_report.moving);
+        assert!(
+            !c.drain_events()
+                .iter()
+                .any(|e| matches!(e, kiseki_host::Event::Fault(_))),
+            "seed {seed}"
+        );
+        assert!(rep.max_outstanding <= usize::from(caps.queue_depth));
+        assert_eq!(rep.final_report.position, st.mirror.end_position());
+        assert_eq!(
+            u64::from(rep.final_report.stream_ticks),
+            st.mirror.total_ticks()
+        );
+        assert_eq!(
+            sim.outputs().steps[0],
+            (st.mirror.end_position() >> FRAC_BITS) as i64,
+            "seed {seed}"
+        );
+        assert!(
+            st.mirror.total_ticks() > 1000,
+            "a real stream ran: {}",
+            st.mirror.total_ticks()
+        );
+        sim.stop().unwrap();
+    }
+}

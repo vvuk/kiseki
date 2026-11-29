@@ -357,10 +357,21 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             match m {
                 HouseMsg::Thermal(r) => self.publish(p.topic(), out, ThermalTopic::TOPIC_ID, &r),
                 HouseMsg::Credit(c) => {
+                    // Rebuilt from the state now: H's snapshot may predate
+                    // enqueue acknowledgements L sent since (deferred
+                    // send), and the last report must be the newest, or
+                    // M would wait for more free slots than the host was
+                    // told about before the next Credit (an underrun found
+                    // by `tests_schedule`).
+                    let i = usize::from(c.motor);
+                    let c = Credit {
+                        motor: c.motor,
+                        free: Q.saturating_sub(p.seg_len(i)) as u16,
+                        completed: p.mw().completed(i),
+                    };
                     // Only a Credit that went out counts as reported
                     // (an acknowledgement to H); otherwise H owes it again.
                     let ok = self.publish(p.topic(), out, CreditTopic::TOPIC_ID, &c);
-                    let i = usize::from(c.motor);
                     if ok {
                         p.lw().publish_ack(p.tok, i, c.free);
                     } else {
@@ -583,7 +594,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 p,
                 out,
                 None,
-                MotionCmd::GroupAlive(r)
+                // Stamped on arrival: M renews from it, not from when it
+                // takes the command in (a late M must not extend it).
+                MotionCmd::GroupAlive(r, now)
             ));
         } else if key_matches(k, GroupJoinEp::REQ_ID) {
             req!(GroupJoin, |r| self.forward_m(

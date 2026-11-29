@@ -96,6 +96,8 @@ pub use probe::{MAX_PROBES, ProbeJob, Probes};
 pub use ring::Ring;
 pub use shared::{HousePort, LinkPort, MotionPort, Shared};
 
+#[cfg(any(test, feature = "schedule"))]
+mod schedule;
 #[cfg(test)]
 mod test_api;
 #[cfg(test)]
@@ -108,6 +110,8 @@ mod tests_groups;
 mod tests_host;
 #[cfg(test)]
 mod tests_probe;
+#[cfg(test)]
+mod tests_schedule;
 #[cfg(test)]
 mod tests_thermal;
 
@@ -530,6 +534,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             let mut hp = self.sh.house();
             self.h.absorb(&mut self.hal, &mut hp, out, usize::MAX);
         }
+        self.sh.mark_settled();
     }
 
     /// Board code: from now on [`Device::tick`] and
@@ -832,11 +837,12 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// reports), then L publishes the fault records. Returns `now`.
     pub fn fast_path(&mut self, out: &mut impl Outbox) -> Tick {
         let (mw, hw, lw) = self.sh.words();
-        if self.m.quiet(hw, lw) {
+        let unsettled = self.sh.unsettled();
+        if !unsettled && self.m.quiet(hw, lw) {
             // Idle: what `MotionCore::fast_path` does with nothing to do,
-            // without building M's port. M published nothing, and every
-            // other entry point settles before it returns, so H and L have
-            // nothing new either.
+            // without building M's port. M published nothing, and no port
+            // was built since the last settle (`Shared::unsettled`), so H
+            // and L have nothing new either.
             self.hal.mark(TickPhase::MotionIntake);
             let now = self.hal.now();
             self.hal.mark(TickPhase::Pins);
@@ -862,6 +868,15 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             let mut lp = self.sh.link();
             self.l.collect_faults(&mut lp);
         }
+        if unsettled {
+            // An entry point that does not settle itself published
+            // (`halt`, the job calls): take it in now.
+            let send = if self.defer_link { 0 } else { usize::MAX };
+            self.settle_with(out, send);
+        }
+        // M took in everything (bounded backlog stays M's news), H and L
+        // took in what M published this tick.
+        self.sh.mark_settled();
         self.hal.mark(TickPhase::HouseIntake);
         self.l.flush_faults(self.sh.topic_seq(), out);
         self.hal.mark(TickPhase::Reports);
@@ -875,10 +890,13 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             Chore::ProbeFlush => self.l.flush_probe_batches(self.sh.topic_seq(), now, out),
             Chore::Board => {}
             c => {
-                // Nothing new for H here: every entry point settles before
-                // it returns and the fast path lets H take in what M
-                // published, so H's intake is not repeated (step 3: H's
-                // own entry takes in first).
+                // Nothing new for H here unless a port was built since the
+                // last settle (one byte load): the fast path lets H take in
+                // what M published (step 3: H's own entry takes in first).
+                if self.sh.unsettled() {
+                    let send = if self.defer_link { 0 } else { usize::MAX };
+                    self.settle_with(out, send);
+                }
                 #[cfg(test)]
                 {
                     let (mw, _, lw) = self.sh.words();
@@ -900,6 +918,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     let send = if self.defer_link { 0 } else { usize::MAX };
                     self.settle_with(out, send);
                 }
+                self.sh.mark_settled();
             }
         }
     }

@@ -43,7 +43,8 @@ pub(crate) enum MotionCmd {
     /// Release one driver (it was marked unconfigured).
     Release(u8),
     GroupStop(GroupRef),
-    GroupAlive(GroupRef),
+    /// A renewal and its arrival tick.
+    GroupAlive(GroupRef, Tick),
     Join(Header, GroupJoin),
     Arm(Header, TriggerArm),
     List(Header),
@@ -438,12 +439,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 let now = hal.now();
                 self.stop_group(p, r, StopCause::StopMessage, now);
             }
-            MotionCmd::GroupAlive(r) => {
-                let now = hal.now();
+            MotionCmd::GroupAlive(r, at) => {
                 for g in self.groups.iter_mut().flatten() {
                     if g.id == r && g.keepalive_ticks > 0 && g.stopped.is_none() {
                         g.alive_seen = true;
-                        g.deadline = now.wrapping_add(g.keepalive_ticks);
+                        g.deadline = at.wrapping_add(g.keepalive_ticks);
                     }
                 }
             }
@@ -1035,7 +1035,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                         // A quarter of the queue came free since the last
                         // report: a Credit is due (H sends it).
                         let free = Q.saturating_sub(left) as u16;
-                        if free >= p.hw().reported_free(i).saturating_add(step) {
+                        if free >= p.lw().reported_free(i).saturating_add(step) {
                             p.mw().kick_credit(p.tok, i);
                         }
                         if left == 0 {

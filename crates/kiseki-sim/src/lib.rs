@@ -199,10 +199,31 @@ pub struct SimConfig {
     pub heat_without_watchdog: bool,
     /// A simulated LDC1612 eddy-current probe (probe 0), or none.
     pub probe: Option<SimProbeSpec>,
-    /// Latched with `Device::lock_out` right after start, in order, as
-    /// the firmware does for a failed priority or boot check (the last
-    /// one is the fault the device holds).
-    pub boot_lock_out: Vec<kiseki_proto::Fault>,
+    /// How the device's three cores are run (default: the firmware's order).
+    pub schedule: SimSchedule,
+}
+
+/// How the simulated device runs its cores (motion M, housekeeping H,
+/// link L; `docs/firmware-contexts-proposal.md`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SimSchedule {
+    /// The firmware's fixed order: every request handled on arrival,
+    /// then one motion tick (M, then H's chore), every core settled in
+    /// between.
+    #[default]
+    Firmware,
+    /// The cores one at a time in a deterministic pseudo-random order
+    /// (from `seed`) a preemptive build can produce: requests land before
+    /// M, between M and H, or after H; H's chore is late by up to
+    /// `max_lag` motion ticks; L's transmit work is late by up to
+    /// `max_lag` ticks. Nothing is settled between them.
+    Interleaved {
+        /// Pseudo-random seed.
+        seed: u64,
+        /// Longest delay of H's chores and L's transmit work, in motion
+        /// ticks.
+        max_lag: u32,
+    },
 }
 
 /// Device id of a simulated device unless configured.
@@ -228,7 +249,7 @@ impl Default for SimConfig {
             watchdog: true,
             heat_without_watchdog: false,
             probe: None,
-            boot_lock_out: Vec::new(),
+            schedule: SimSchedule::Firmware,
         }
     }
 }
@@ -935,6 +956,33 @@ struct CoreN<const M: usize> {
     cfg: SimConfig,
     probe_last: Tick,
     probe_secs: f64,
+    /// [`SimSchedule::Interleaved`] state.
+    inter: Option<Interleave>,
+}
+
+/// State of an interleaved schedule.
+struct Interleave {
+    rng: u64,
+    max_lag: u32,
+    /// Requests not yet handled by L.
+    inbox: Vec<Vec<u8>>,
+    /// Chores (with their due tick) H has not run yet.
+    chores: Vec<(kiseki_fw_core::Chore, Tick)>,
+    h_late: u32,
+    l_late: u32,
+}
+
+impl Interleave {
+    fn next(&mut self) -> u64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        self.rng
+    }
+    /// A delay in `0..=max_lag`.
+    fn lag(&mut self) -> u32 {
+        (self.next() % (u64::from(self.max_lag) + 1)) as u32
+    }
 }
 
 fn make_core(
@@ -982,7 +1030,7 @@ impl<const M: usize> CoreN<M> {
             therm_secs: 0.0,
             tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
         };
-        let mut dev: SimDevice<M> = Device::new(
+        let dev: SimDevice<M> = Device::new(
             hal,
             Config {
                 board_hash: cfg.resources.board_hash,
@@ -1000,9 +1048,6 @@ impl<const M: usize> CoreN<M> {
                 watchdog: cfg.watchdog,
             },
         );
-        for f in &cfg.boot_lock_out {
-            dev.lock_out(*f);
-        }
         if let Ok(mut id) = hooks.identity.lock() {
             let mut b = [0u8; 64];
             let n = kiseki_fw_core::can_node::identity_reply(&dev.identity(), &mut b);
@@ -1013,9 +1058,20 @@ impl<const M: usize> CoreN<M> {
             dev,
             out: VecOut(Vec::new(), vec![0; mtu]),
             hooks,
-            cfg,
             probe_last,
             probe_secs: 0.0,
+            inter: match cfg.schedule {
+                SimSchedule::Firmware => None,
+                SimSchedule::Interleaved { seed, max_lag } => Some(Interleave {
+                    rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+                    max_lag,
+                    inbox: Vec::new(),
+                    chores: Vec::new(),
+                    h_late: 0,
+                    l_late: 0,
+                }),
+            },
+            cfg,
         }
     }
 }
@@ -1023,6 +1079,12 @@ impl<const M: usize> CoreN<M> {
 impl<const M: usize> Core for CoreN<M> {
     fn handle(&mut self, msg: &[u8]) {
         if !self.hooks.mute.load(Ordering::Relaxed) {
+            if let Some(i) = self.inter.as_mut() {
+                // L handles it during the next service, at a point the
+                // schedule picks.
+                i.inbox.push(msg.to_vec());
+                return;
+            }
             self.dev.handle(msg, &mut self.out);
             self.hooks
                 .host_alive
@@ -1050,7 +1112,12 @@ impl<const M: usize> Core for CoreN<M> {
             // One motion tick as the firmware's interrupt runs it: the fast
             // path and one housekeeping item of the rotation (ksk-2v2n).
             // `Chore::Board` has nothing to do here (no supervisor task).
-            dev.tick(out);
+            match self.inter.as_mut() {
+                None => {
+                    dev.tick(out);
+                }
+                Some(i) => interleaved_tick(dev, out, i),
+            }
         }
         hooks.host_alive.store(dev.host_active(), Ordering::Relaxed);
         if let Some((motor, steps)) = dev.hal_mut().overrun.take() {
@@ -1111,6 +1178,47 @@ impl<const M: usize> Core for CoreN<M> {
 
     fn rebooting(&self) -> bool {
         self.dev.bootloader_pending()
+    }
+}
+
+/// One motion tick of [`SimSchedule::Interleaved`]: M runs on time; L's
+/// requests land before M, between M and H, or after H; H's chores and
+/// L's transmit work run late by up to `max_lag` ticks, in order.
+fn interleaved_tick<const M: usize>(dev: &mut SimDevice<M>, out: &mut VecOut, i: &mut Interleave) {
+    let at = i.next() % 3;
+    let handle = |dev: &mut SimDevice<M>, out: &mut VecOut, i: &mut Interleave| {
+        for m in i.inbox.drain(..) {
+            dev.run_l_handle(&m, out);
+        }
+    };
+    if at == 0 {
+        handle(dev, out, i);
+    }
+    let now = dev.run_m(out);
+    if at == 1 {
+        handle(dev, out, i);
+    }
+    let c = dev.next_chore();
+    i.chores.push((c, now));
+    if i.h_late == 0 {
+        for (c, t) in i.chores.drain(..) {
+            dev.run_h(c, t, out);
+            if c == kiseki_fw_core::Chore::ProbeFlush {
+                dev.run_l_probe(t, out);
+            }
+        }
+        i.h_late = i.lag();
+    } else {
+        i.h_late -= 1;
+    }
+    if at == 2 {
+        handle(dev, out, i);
+    }
+    if i.l_late == 0 {
+        while dev.run_l_work(out, 1) {}
+        i.l_late = i.lag();
+    } else {
+        i.l_late -= 1;
     }
 }
 
