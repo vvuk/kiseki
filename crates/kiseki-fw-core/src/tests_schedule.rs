@@ -280,7 +280,8 @@ fn random_schedules_end_where_the_firmware_order_ends() {
     assert_eq!(base.steps, i64::from(SEGS - 1) * i64::from(SEG_TICKS / 10));
     assert_eq!(base.seen.rejected, 0);
     assert!(consecutive(&base.seen.topic_seqs));
-    for seed in 0..64 {
+    let seeds = if cfg!(miri) { 2 } else { 64 };
+    for seed in 0..seeds {
         // Starved stretches stay below the Credit slack: a Credit is due
         // with half the queue (2 x SEG_TICKS) still to run, so a link
         // task late by less than that never starves the stream. Longer

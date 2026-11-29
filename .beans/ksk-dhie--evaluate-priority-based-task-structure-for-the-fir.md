@@ -42,6 +42,6 @@ refusing; the older boot refusals are bean ksk-naox.
 - [x] Tick-cost rework after the failed hardware gate (news words, out-of-line intake, link work in thread mode)
 - [x] Topic sequence numbers one device-wide counter again; discarding outboxes send nothing
 - [x] Hardware #156 first run recorded (2026-11-28, idle +14 %, gate not met; see the queue entry); round-3 trims
-- [ ] Simulator drives the three cores directly, adversarial schedules
-- [ ] Remaining safety-table tests (see HANDOFF.md)
-- [ ] Review, delta review; hardware #156 (tick cost)
+- [x] Simulator drives the three cores directly, adversarial schedules
+- [x] Remaining safety-table tests (see HANDOFF.md)
+- [ ] Review, delta review; hardware #156 (tick cost), #157 (credits under traffic)

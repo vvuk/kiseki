@@ -1,9 +1,11 @@
-# Firmware execution contexts (design; steps 1 and 2 built)
+# Firmware execution contexts (design; steps 1 and 2 built, step 2 done)
 
 Status: ACCEPTED by the user 2026-11-28, including all six
 recommendations of section 11 (see `docs/decisions.md`); steps 1-3 go
 ahead, step 4 is decided after step 3's numbers. Step 1 (interrupt
-priorities) and step 2 (the fw-core split, section 12) are built; section
+priorities) and step 2 (the fw-core split, section 12) are built (step 2
+done: cores driven one at a time in tests and the simulator, one test per
+section 4 row fw-core can show; hardware #156, #157 open); section
 12 lists where the build deviates from the text above, which is kept as
 written. Every claim about hardware is marked **measured**
 (with the number and where), **source** (crate, version, file) or
@@ -518,13 +520,17 @@ Mechanisms as built (section 3 table, differences only):
 | motion commands | 16-slot ring; M answers forwarded requests itself (enable, position, halt, toggle, group join/arm/disarm/list); L passes its own facts (gated, write pending) in the command and publishes the rest (gate mask, socket job taken, inputs configured) |
 | housekeeping commands | 8-slot ring; H answers thermal, sensor and host-timeout requests |
 | H's messages | thermal reports, credits, sensor batches go to L as data (8-slot ring); L serialises (coordinator note 2026-11-28, 442-tick thermal slot). H's request replies are still serialised by H (to move in step 4) |
-| credits | M decides "a quarter came free" against H's published `reported_free` and kicks a per-motor counter; L acknowledges enqueues and sent Credits (same word), H merges them into `reported_free` |
+| credits | M decides "a quarter came free" against the free slots L last reported (`LinkWords::reported_free`, written by L's enqueue acknowledgement and by every Credit L sends) and kicks a per-motor counter; H builds a Credit when kicked, L rebuilds it from the ring fill and completed count when it sends it (a deferred snapshot could otherwise overwrite a newer acknowledgement: found by `tests_schedule`, an underrun under interleaving) |
 | topic sequence numbers | one device-wide counter (`shared::TopicSeq`) for every topic, whether M or L serialises it, as on `main` (the first build counted per core: duplicate numbers across topics on the wire). The one word with two writers; sound in step 2 (both inside the device lock). Step 3 (decided): L's merged transmit path stamps the 1-byte sequence into each topic datagram as it enters the link; M and H queue with a placeholder; one writer, wire unchanged (`docs/decisions.md`) |
 | faults | M and H push records into 4-slot rings, L publishes (one publisher, user decision); L latches the first `StopMotion`+ record, a lock-out record replaces it (M publishes a lock-out count before the record) |
 | probe cell | `SeqCell<6>` (configured, stale ticks, reading kind and value, tick, sample count), L -> M only; batches stay in L (`ProbeFlush` is L's) |
 | link lost | L forces every heater pin off directly (`heaters_safe`) and requests halt and heater disarm; wired now through the one HAL; step 3 needs heater pin writes in L's HAL |
 | H write-then-check | `Guarded` wraps H's HAL for the thermal run: an on-write is undone when an unabsorbed heater-off request or the lock-out is visible |
 | `GetClock` timestamp | read in `Device::handle` before decoding (first statement), passed into `LinkCore::handle` |
+| news bumps | every ring push goes through one port method that pushes and bumps the reader's news word (`push_seg`, `send_m`, `send_h`, `hand`, `push_fault`); the bump functions are private to `shared` |
+| settle | building any port sets `Shared::unsettled`; the fast path and housekeeping settle first when it is set, so an entry point that does not settle (`halt`, job calls, the schedule calls) is taken in on the next tick by construction |
+| keepalive renewal | L stamps the arrival tick into `MotionCmd::GroupAlive`; M renews from it (from its own intake tick the deadline ran one tick late when M took the renewal in a tick later) |
+| adversarial schedules | `schedule` feature (`Device::run_m`, `run_h`, `run_l_handle`, `run_l_work`, `run_l_probe`); `tests_schedule.rs` (random interleavings with L starved up to 250 ticks against the firmware order: same steps, last Credits, gap-free topic numbers, no rejection, fault or drop; TX full; stop between push and intake; stop racing a refill; ring edges; bounded drain; safety rows); simulator `SimSchedule::Interleaved`, `kiseki-host` `e2e::interleaved_cores_stream_bit_exactly`. OPEN for step 3: L validates stream starts against M's published group state, so a stream start sent right after the first GroupAlive (a topic, no reply) before M took it in is refused (`GroupNotArmed`; Join and Arm are answered by M, so the host's next request already sees them) (bean ksk-gati; test `ctx_keepalive_expires_in_m_without_h` steps M in between) |
 | model checking | not `loom` (it needs `cfg(loom)` atomics swapped through the no_std crates); instead an exhaustive operation-sequence test against a model queue (capacities 1-3, every sequence of 9 operations) and two-thread tests, both under Miri (ring, seqlock cell) |
 
 ### Tick cost rework (hardware gate failed on the first build)

@@ -636,10 +636,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if f.severity >= Severity::Shutdown {
             self.release_all(hal, p);
         }
-        if p.faults().push(f).is_err() {
-            p.mw().count_dropped(p.tok);
-        }
-        p.mw().fault_pushed(p.tok);
+        p.push_fault(f);
         self.publish_summary(p);
     }
 

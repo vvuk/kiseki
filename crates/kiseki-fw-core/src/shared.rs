@@ -26,7 +26,7 @@
 use crate::Queued;
 use crate::probe::MAX_PROBES;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering, fence};
-use kiseki_fw_support::spsc::{self, Consumers, Observers, Producers, RingSet};
+use kiseki_fw_support::spsc::{self, Consumers, Observers, RingSet};
 use kiseki_proto::{Fault, ProbeReading, ProbeSample, Tick};
 
 pub(crate) use crate::house::HouseCmd;
@@ -457,7 +457,7 @@ impl<const M: usize> MotionWords<M> {
         self.news.load(Ordering::Relaxed)
     }
     /// M pushed a fault record (after the push).
-    pub(crate) fn fault_pushed(&self, _: MW) {
+    fn fault_pushed(&self, _: MW) {
         bump_news(&self.news);
     }
     pub(crate) fn set_groups(&self, _: MW, groups: u32, inputs: u32, probes: u8) {
@@ -549,7 +549,7 @@ impl<const M: usize> HouseWords<M> {
         bump_news(&self.news);
     }
     /// H pushed a fault record or a message for L (after the push).
-    pub(crate) fn published(&self, _: HW) {
+    fn published(&self, _: HW) {
         bump_news(&self.news);
     }
     /// H's "anything new" word (see `news`).
@@ -689,7 +689,7 @@ impl<const M: usize> LinkWords<M> {
             f.store(free, Ordering::Relaxed);
         }
     }
-    pub(crate) fn pushed(&self, _: LW) {
+    fn pushed(&self, _: LW) {
         let c = self.pushes.load(Ordering::Relaxed);
         self.pushes.store(c.wrapping_add(1), Ordering::Release);
         bump_news(&self.news_m);
@@ -714,11 +714,11 @@ impl<const M: usize> LinkWords<M> {
         bump_news(&self.news_h);
     }
     /// L pushed a motion command (after the push).
-    pub(crate) fn notify_m(&self, _: LW) {
+    fn notify_m(&self, _: LW) {
         bump_news(&self.news_m);
     }
     /// L pushed a house command (after the push).
-    pub(crate) fn notify_h(&self, _: LW) {
+    fn notify_h(&self, _: LW) {
         bump_news(&self.news_h);
     }
     /// M's "anything new from L" word.
@@ -903,9 +903,14 @@ impl<const M: usize, const Q: usize> MotionPort<'_, M, Q> {
     pub(crate) fn cmds(&mut self) -> spsc::Consumer<'_, MotionCmd, MOTION_CMDS> {
         self.sh.mcmd.split().1
     }
+    /// Queue a fault record for L and announce it (one place: a push
+    /// can never miss its news bump). A full ring is counted.
     #[inline(always)]
-    pub(crate) fn faults(&mut self) -> spsc::Producer<'_, Fault, FAULT_RING> {
-        self.sh.mfault.split().0
+    pub(crate) fn push_fault(&mut self, f: Fault) {
+        if self.sh.mfault.split().0.push(f).is_err() {
+            self.sh.mw.count_dropped(self.tok);
+        }
+        self.sh.mw.fault_pushed(self.tok);
     }
     #[inline(always)]
     pub(crate) fn mw(&self) -> &MotionWords<M> {
@@ -940,13 +945,26 @@ impl<const M: usize, const Q: usize> HousePort<'_, M, Q> {
     pub(crate) fn cmds(&mut self) -> spsc::Consumer<'_, HouseCmd, HOUSE_CMDS> {
         self.sh.hcmd.split().1
     }
+    /// Queue a fault record for L and announce it (a full ring is
+    /// counted).
     #[inline(always)]
-    pub(crate) fn faults(&mut self) -> spsc::Producer<'_, Fault, FAULT_RING> {
-        self.sh.hfault.split().0
+    pub(crate) fn push_fault(&mut self, f: Fault) {
+        if self.sh.hfault.split().0.push(f).is_err() {
+            self.sh.hw.count_dropped(self.tok);
+        }
+        self.sh.hw.published(self.tok);
     }
+    /// Hand a message to L and announce it; `false` (and counted) when
+    /// the ring is full.
     #[inline(always)]
-    pub(crate) fn msgs(&mut self) -> spsc::Producer<'_, HouseMsg, HOUSE_MSGS> {
-        self.sh.hmsg.split().0
+    pub(crate) fn hand(&mut self, m: HouseMsg) -> bool {
+        let ok = self.sh.hmsg.split().0.push(m).is_ok();
+        if ok {
+            self.sh.hw.published(self.tok);
+        } else {
+            self.sh.hw.count_dropped(self.tok);
+        }
+        ok
     }
     #[inline(always)]
     pub(crate) fn mw(&self) -> &MotionWords<M> {
@@ -970,22 +988,38 @@ pub struct LinkPort<'a, const M: usize, const Q: usize> {
 }
 
 impl<const M: usize, const Q: usize> LinkPort<'_, M, Q> {
+    /// Push a segment for M and announce it; `false` when the ring is
+    /// full.
     #[inline(always)]
-    pub(crate) fn segs(&mut self) -> Producers<'_, Queued, Q, M> {
-        self.sh.segs.split().0
+    pub(crate) fn push_seg(&mut self, i: usize, q: Queued) -> bool {
+        let ok = self.sh.segs.split().0.push(i, q).is_ok();
+        if ok {
+            self.sh.lw.pushed(self.tok);
+        }
+        ok
     }
     /// Segments in motor `i`'s ring (read-only).
     #[inline(always)]
     pub(crate) fn seg_len(&self, i: usize) -> usize {
         self.sh.segs.len(i)
     }
+    /// Queue a command for M and announce it; `false` when full.
     #[inline(always)]
-    pub(crate) fn mcmd(&mut self) -> spsc::Producer<'_, MotionCmd, MOTION_CMDS> {
-        self.sh.mcmd.split().0
+    pub(crate) fn send_m(&mut self, c: MotionCmd) -> bool {
+        let ok = self.sh.mcmd.split().0.push(c).is_ok();
+        if ok {
+            self.sh.lw.notify_m(self.tok);
+        }
+        ok
     }
+    /// Queue a command for H and announce it; `false` when full.
     #[inline(always)]
-    pub(crate) fn hcmd(&mut self) -> spsc::Producer<'_, HouseCmd, HOUSE_CMDS> {
-        self.sh.hcmd.split().0
+    pub(crate) fn send_h(&mut self, c: HouseCmd) -> bool {
+        let ok = self.sh.hcmd.split().0.push(c).is_ok();
+        if ok {
+            self.sh.lw.notify_h(self.tok);
+        }
+        ok
     }
     #[inline(always)]
     pub(crate) fn mfault(&mut self) -> spsc::Consumer<'_, Fault, FAULT_RING> {

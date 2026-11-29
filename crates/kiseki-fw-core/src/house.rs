@@ -173,13 +173,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
     /// Hand a message to L (which numbers, serialises and sends it).
     /// `false` (and counted) when the ring is full.
     fn hand(&mut self, p: &mut HousePort<'_, M, Q>, m: HouseMsg) -> bool {
-        let ok = p.msgs().push(m).is_ok();
-        if ok {
-            p.hw().published(p.tok);
-        } else {
-            p.hw().count_dropped(p.tok);
-        }
-        ok
+        p.hand(m)
     }
 
     /// The next item of [`CHORE_ROTATION`] (advances the rotation).
@@ -426,10 +420,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
         if f.severity >= Severity::Shutdown {
             p.hw().stop_req(p.tok, &[STOP_RELEASE]);
         }
-        if p.faults().push(f).is_err() {
-            p.hw().count_dropped(p.tok);
-        }
-        p.hw().published(p.tok);
+        p.push_fault(f);
         p.hw().set_heaters_active(p.tok, self.thermal.any_active());
     }
 

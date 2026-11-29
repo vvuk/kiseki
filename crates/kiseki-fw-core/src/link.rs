@@ -260,9 +260,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         hdr: Option<&Header>,
         c: MotionCmd,
     ) {
-        if p.mcmd().push(c).is_ok() {
-            p.lw().notify_m(p.tok);
-        } else {
+        if !p.send_m(c) {
             match hdr {
                 Some(h) => self.wire_error(out, h, WireError::FailedToSpawn),
                 None => self.count_bad(),
@@ -277,9 +275,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         hdr: Option<&Header>,
         c: HouseCmd,
     ) {
-        if p.hcmd().push(c).is_ok() {
-            p.lw().notify_h(p.tok);
-        } else {
+        if !p.send_h(c) {
             match hdr {
                 Some(h) => self.wire_error(out, h, WireError::FailedToSpawn),
                 None => self.count_bad(),
@@ -394,10 +390,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         self.motion_stalled = false;
         p.lw().set_latched(p.tok, false);
         // Never full under the step-2 lock; without it L would retry.
-        let _ = p.mcmd().push(MotionCmd::ClearFault);
-        p.lw().notify_m(p.tok);
-        let _ = p.hcmd().push(HouseCmd::ClearFault);
-        p.lw().notify_h(p.tok);
+        let _ = p.send_m(MotionCmd::ClearFault);
+        let _ = p.send_h(HouseCmd::ClearFault);
         self.latched.take()
     }
 
@@ -1183,10 +1177,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             start: if idle { r.start } else { None },
             epoch: m.epoch,
         };
-        if p.segs().push(i, q).is_err() {
+        if !p.push_seg(i, q) {
             return Err(EnqueueError::QueueFull);
         }
-        p.lw().pushed(p.tok);
         m.closed = r.end;
         m.tail_position = end.position;
         m.expected_seq = Some(r.seq.wrapping_add(1));

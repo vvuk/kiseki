@@ -905,7 +905,7 @@ fn ctx_keepalive_expires_in_m_without_h() {
     l_send(&mut d, &mut o, GroupAliveTopic::TOPIC_ID, &G);
     // M takes the alive in before L validates the stream start against
     // M's published group state (L's own forwarded command is not visible
-    // to L until then: a step-3 race, bean in HANDOFF.md).
+    // to L until then: a step-3 race, bean ksk-gati).
     step_m(&mut d, &mut o, false);
     stream(&mut d, 0, 1000);
     for t in [1080, 1160, 1240] {
