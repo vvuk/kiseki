@@ -446,6 +446,13 @@ impl Streamer {
                         acked_after += 1;
                         completed.observe(a.completed);
                     }
+                    // A wire error reply to one of the stream's requests (an
+                    // enqueue the device could not decode): that segment is
+                    // not queued and the next would be a SequenceGap. Stop.
+                    Event::Response { key, body, .. } if key_matches(&key, ERROR_KEY) => {
+                        let e = decode(&body).map_err(|_| HostError::Decode("WireError"))?;
+                        return Err(HostError::Wire(e));
+                    }
                     _ => {}
                 }
             }

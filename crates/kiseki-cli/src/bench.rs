@@ -593,6 +593,21 @@ where
                         }
                     }
                 }
+                // An error reply to an enqueue (`DeserFailed`, ...): the
+                // segment was not queued, and the next one would be refused
+                // as a SequenceGap. Stop (the caller halts the device).
+                Event::Response { key, seq, body, .. } if key_matches(&key, ERROR_KEY) => {
+                    let VarSeq::Seq1(s) = seq else { continue };
+                    let Some(&(_, i)) = inflight.iter().find(|x| x.0 == s) else {
+                        continue;
+                    };
+                    let e: Result<WireError, _> = decode(&body);
+                    return Err(format!(
+                        "motor {}: segment refused with a wire error: {e:?}",
+                        runs[i].motor
+                    )
+                    .into());
+                }
                 _ => {}
             }
         }
