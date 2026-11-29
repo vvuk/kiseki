@@ -313,15 +313,17 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
 cd fw
 cargo build --release                                  # SKR Mini E3 V3.0, STM32G0B1RE
 KISEKI_BOARD=boards/other.board.kdl cargo build --release   # another board (path from repo root)
-KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release      # EBB36 CAN V1.2 toolhead, CAN link, 1 Mbit/s
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build --release   # EBB36 on its USB-C port (bench)
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_CAN_BITRATE=500000 cargo build --release
+KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small         # EBB36 CAN V1.2 toolhead, CAN link, 1 Mbit/s
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small   # EBB36 on its USB-C port (bench)
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_CAN_BITRATE=500000 cargo build-small
 KISEKI_BOARD=path/to/skr-rc.board.kdl cargo build --release --no-default-features --features stm32g0b1rc
                                                        # a board file whose mcu is "STM32G0B1RC"
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7      # Octopus V1.1 H723 (STM32H723ZE), USB
 ```
 
 ELF: `target/thumbv6m-none-eabi/release/kiseki-fw-stm32` (G0),
+`target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32` (G0, 128 KiB
+boards: `cargo build-small`, see "Size"),
 `target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` (H7).
 
 Targets: `rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf`.
@@ -331,10 +333,12 @@ Targets: `rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf`.
 ```sh
 cargo build --release                                              # SKR Mini E3 V3.0, USB
 KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release                   # SKR with the eddy probe bus
-KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release                  # EBB36, CAN
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build --release  # EBB36, USB
+KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small                      # EBB36, CAN
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small      # EBB36, USB
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
-cargo clippy --release && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7   # one clippy per family
+cargo clippy --release && KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
+  && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7            # one clippy per family and profile
 cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
 ```
 
@@ -376,20 +380,69 @@ The ELF is `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`. Size:
 arm-none-eabi-size target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
-Release profile `opt-level = 2` (speed; user decision 2026-11-28, was
-`"s"`; the user called 3 extreme), fat LTO, 1 codegen unit. Sizes
-(`arm-none-eabi-size`, text / data / bss in bytes; flash used = text +
-data) at ksk-2823:
+**Optimisation level per board** (ksk-184d; user decision 2026-11-28,
+`docs/decisions.md`). Boards with more than 128 KiB of flash build the
+`release` profile: `opt-level = 2` (speed) everywhere, fat LTO, 1 codegen
+unit. Boards with 128 KiB or less (EBB36: STM32G0B1CB, 120 KiB after
+Katapult) build `release-small` (`cargo build-small`, `clippy-small`,
+`run-small`): the firmware crate and every dependency at `s`,
+`kiseki-motion-eval` at 2. `build.rs` reads the level Cargo built with
+(`OPT_LEVEL`) and fails with the right command when it does not fit the
+board's `flash-kib`; the build prints `optimisation level ...` and the
+boot log names it (`opt-level s`). For an experiment `KISEKI_OPT_LEVEL`
+(`2`, `s`, `z`) names the level expected instead; set the profile's
+level to match, e.g.
+`KISEKI_OPT_LEVEL=z CARGO_PROFILE_RELEASE_SMALL_OPT_LEVEL=z cargo build-small`.
 
-| image | `"s"` | `2` | flash used | app region | margin |
+Why only the evaluator keeps level 2: under fat LTO a per-package level
+holds only for non-generic code (`validate`/`end_state` are byte for byte
+the same at every image level). `kiseki-fw-core` is generic over the HAL
+and embassy is generic or inlined, so their code is compiled at the
+firmware crate's level, the motion tick included; firmware crate at 2
+with every dependency at `s` saved 200 bytes. Measured on the SKR Mini
+(G0B1, 64 MHz, idle, device ticks of 8 CPU cycles, period 400) at the
+whole-image level 2 / `s` / `z`: tick typical 53 / 52-57 / 54-57, fast
+path 24-25 / 25 / 23, thermal slot max (host silent / talking) 164/221 /
+205/276 / 335/426, host-loss action 350 / 500 / 801, SysTick entry
+lateness 43 / about 460 / about 860. `z` is not used: a tick exceeds the
+period with a host connected. Streaming cost (the evaluator's 64-bit
+arithmetic) is not measured at any level.
+
+On 128 KiB boards the device itself lives in a zero-initialised static
+(`small_flash` cfg, `src/motion.rs`): an `Option<Device>` static put its
+whole initial image into flash as `.data` (6 KiB on the EBB36). The
+other boards keep it in place (the reference costs the tick a pointer
+load; their tick code is unchanged).
+
+**Size budget.** The link fails when an image uses more than 85 % of its
+FLASH region (text + rodata + the `.data` load image; an `ASSERT` in the
+generated `size_budget.x`, `build.rs` `SIZE_BUDGET_PCT`). Listed
+exceptions (`SIZE_BUDGET_EXCEPTIONS`, each with a bean that removes it):
+EBB36 with the eddy probe at 90 % (bean ksk-01vg).
+`KISEKI_SIZE_BUDGET_PCT=<1..100>` overrides the budget for an experiment.
+
+Sizes 2026-11-28 (ksk-184d; `arm-none-eabi-size`, bytes; flash used =
+text + data):
+
+| image | profile | text / data / bss | flash used | app region | used |
 |---|---|---|---|---|---|
-| SKR Mini E3 V3.0 (default) | 95 424 / 12 096 / 17 364 | 123 504 / 12 096 / 17 364 | 135 600 | 504 KiB | 380 496 (74 %) |
-| SKR, `KISEKI_PROBE=EXP1.4,EXP1.5` | 95 352 / 12 096 / 17 364 | 123 984 / 12 096 / 17 364 | 136 080 | 504 KiB | 380 016 (74 %) |
-| EBB36 CAN | 83 668 / 4 080 / 9 740 | 100 012 / 4 080 / 9 748 | 104 092 | 120 KiB | 18 788 (15 %) |
-| EBB36 USB | 81 576 / 3 992 / 8 628 | 99 880 / 3 992 / 8 636 | 103 872 | 120 KiB | 19 008 (15 %) |
-| Octopus H723 | 92 340 / 23 060 / 27 912 | 115 844 / 23 060 / 27 920 | 138 904 | 384 KiB | 254 312 (65 %) |
+| SKR Mini E3 V3.0 (default, probe on I2C1) | `release` | 138 332 / 16 328 / 21 872 | 154 660 | 504 KiB | 30 % |
+| SKR, `KISEKI_PROBE=EXP1.4,EXP1.5` | `release` | 138 296 / 16 328 / 21 872 | 154 624 | 504 KiB | 30 % |
+| EBB36 CAN | `release-small` | 95 996 / 272 / 18 560 | 96 268 | 120 KiB | 78 % |
+| EBB36 CAN, `KISEKI_PROBE=I2C.3,I2C.4` | `release-small` | 107 356 / 272 / 19 104 | 107 628 | 120 KiB | 88 % |
+| EBB36 USB | `release-small` | 94 300 / 184 / 17 464 | 94 484 | 120 KiB | 77 % |
+| EBB36 USB, `KISEKI_PROBE=I2C.3,I2C.4` | `release-small` | 105 840 / 184 / 18 008 | 106 024 | 120 KiB | 86 % |
+| Octopus H723 | `release` | 131 292 / 29 780 / 34 944 | 161 072 | 384 KiB | 41 % |
 
-The EBB36 (128 KiB part) is the tight one: 15 % left at speed.
+Before (2026-11-28, all at level 2): SKR 157 732, EBB36 CAN 119 580
+(97 %), EBB36 CAN with the probe 2 716 bytes over the region, H723
+164 668. Besides the level: the EBB36 device static moved to `.bss`
+(6 KiB), panic and log formatting moved from `core::fmt` to defmt
+(about 3 KiB; a panic logs its location and a plain-string message,
+a formatted message is not rendered), `sites::leave` out of line
+(0.7 KiB). On the SKR and H723 every function of the motion tick
+(`SysTick`, `fast_path_busy`, `settle_with`, the cores' `absorb_news`)
+disassembles the same as before; only thread-mode code changed.
 
 **Stack.** Fat LTO at level 2 inlines most of `Device::tick` into the
 `SysTick` handler, whose frame sits on the main stack on top of whatever
@@ -683,7 +736,7 @@ flow over CAN is bean ksk-b255.
 
 ## CAN link (EBB36 CAN V1.2)
 
-`KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release` builds the CAN image
+`KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small   ` builds the CAN image
 (the board's first link; USB is not compiled in). What it does
 (`src/can_link.rs`, `kiseki_fw_core::can_port`; **not run on hardware**,
 tests 75-87 in `docs/hardware-test-queue.md`):
@@ -763,8 +816,8 @@ instructions. Katapult's `scripts/flashtool.py` on the host. Then:
 
 ```sh
 cd fw
-KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release
-arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki-ebb36.bin
+KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small
+arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
 cd ..
 # Kiseki running: reboot it into Katapult (refused while a motor moves)
 target/debug/kiseki-cli --can can0 --id <ID> bootloader
@@ -789,8 +842,8 @@ replaces Katapult; for that build with `KISEKI_BOOTLOADER=none`.
 
   ```sh
   cd fw
-  KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_BOOTLOADER=none cargo build --release
-  arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki-ebb36.bin
+  KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_BOOTLOADER=none cargo build-small
+  arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
   dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D kiseki-ebb36.bin
   ```
 
@@ -807,7 +860,7 @@ replaces Katapult; for that build with `KISEKI_BOOTLOADER=none`.
   status LED, which the firmware drives, so after the first boot the probe
   cannot attach while the firmware runs. Flash under reset:
   `probe-rs download --chip STM32G0B1CBTx --connect-under-reset
-  target/thumbv6m-none-eabi/release/kiseki-fw-stm32`, and build with
+  target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32`, and build with
   `KISEKI_STATUS_PIN=PB9` (probe header pin 3) when you want RTT logs.
 
 Bench bring-up before any CAN wiring: `KISEKI_LINK=usb` builds the same

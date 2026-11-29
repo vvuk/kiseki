@@ -296,11 +296,7 @@ pub async fn rx_loop(
                 // the controller's own handling (error frames, counters)
                 // already happened; this is diagnostics only.
                 bus_errors = bus_errors.wrapping_add(1);
-                debug!(
-                    "CAN bus error {} ({} so far)",
-                    defmt::Debug2Format(&e),
-                    bus_errors
-                );
+                debug!("CAN bus error {} ({} so far)", &e, bus_errors);
                 continue;
             }
         };

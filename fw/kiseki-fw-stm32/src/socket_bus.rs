@@ -124,9 +124,7 @@ pub async fn run(mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT]) -> ! {
         if let Err(e) = r {
             debug!(
                 "socket line: motor {} reg {:#x}: {}",
-                job.motor,
-                job.reg,
-                defmt::Debug2Format(&e)
+                job.motor, job.reg, &e
             );
         }
         motion::with_device_at(crate::sites::Site::SocketBus, |d| {

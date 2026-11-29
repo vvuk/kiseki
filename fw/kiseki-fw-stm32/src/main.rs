@@ -120,10 +120,11 @@ async fn main(_spawner: Spawner) {
     let held = board::hold_power_outputs!(p);
     let hiz = board::hiz_outputs!(p);
     info!(
-        "kiseki-fw-stm32 {} on {} ({}), board hash {=u64:016x}, UID {}",
+        "kiseki-fw-stm32 {} on {} ({}, opt-level {}), board hash {=u64:016x}, UID {}",
         env!("CARGO_PKG_VERSION"),
         board::BOARD_ID,
         board::CHIP,
+        board::OPT_LEVEL,
         board::BOARD_HASH,
         embassy_stm32::uid::uid_hex()
     );
@@ -194,7 +195,7 @@ async fn main(_spawner: Spawner) {
     let prio_ok = status::check_priorities("boot", prio.as_ref());
     info!(
         "reset cause {}, watchdog {}",
-        defmt::Debug2Format(&reset_cause),
+        &reset_cause,
         if board::WATCHDOG {
             "IWDG 500 ms"
         } else {

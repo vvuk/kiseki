@@ -9,10 +9,13 @@ license.workspace = true
 
 [features]
 default = []
+# Firmware logging: defmt::Format for the types the firmware logs (ksk-184d).
+defmt = ["dep:defmt"]
 # Host-side helpers: schema dump (JSON), owned schema types.
 std = ["postcard/use-std", "postcard-schema/use-std", "dep:serde_json", "serde/std"]
 
 [dependencies]
+defmt = { version = "1.0.1", optional = true }
 serde.workspace = true
 postcard.workspace = true
 postcard-rpc.workspace = true

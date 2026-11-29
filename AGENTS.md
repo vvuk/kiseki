@@ -209,13 +209,17 @@ cargo clippy --workspace --all-targets   # also enforces: no direct clock/sleep/
 cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core
-# every firmware image, one clippy per chip family, fw fmt, fw-support tests:
+# every firmware image (each link fails above its flash size budget,
+# fw/README.md "Size"), one clippy per chip family and profile, fw fmt,
+# fw-support tests:
 (cd fw && cargo fmt --check && cargo build --release \
   && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release \
-  && KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release \
-  && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build --release \
+  && KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small \
+  && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
+  && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_PROBE=I2C.3,I2C.4 cargo build-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
   && cargo clippy --release \
+  && KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
   && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```

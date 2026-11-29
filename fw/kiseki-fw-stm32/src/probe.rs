@@ -178,7 +178,7 @@ async fn session(bus: &mut Bus<'_>, health: &mut ldc::BusHealth, mut restore: bo
                     "probe: LDC1612 at {=u8:#x} ({=u16:#x}/{=u16:#x}), channel {}",
                     job.cfg.address, id.manufacturer, id.device, job.cfg.channel
                 ),
-                Err(e) => warn!("probe: configuration failed: {}", defmt::Debug2Format(e)),
+                Err(e) => warn!("probe: configuration failed: {}", e),
             }
             let bus_failed = matches!(r, Err(ProbeError::Bus));
             motion::with_device_at(crate::sites::Site::Probe, |d| {
@@ -290,11 +290,7 @@ pub async fn run(parts: Parts) -> ! {
     loop {
         let rec = clear_bus(scl.reborrow(), sda.reborrow());
         if rec != ldc::Recovery::Free && health.should_log() {
-            warn!(
-                "probe bus: {} ({} failures)",
-                defmt::Debug2Format(&rec),
-                health.failures
-            );
+            warn!("probe bus: {} ({} failures)", &rec, health.failures);
         }
         {
             let mut bus = I2c::new(

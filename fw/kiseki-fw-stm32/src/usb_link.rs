@@ -156,11 +156,7 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                             }
                             Some(Err(e)) => {
                                 frame_errors = frame_errors.wrapping_add(1);
-                                warn!(
-                                    "dropped frame: {} ({} so far)",
-                                    defmt::Debug2Format(&e),
-                                    frame_errors
-                                );
+                                warn!("dropped frame: {} ({} so far)", &e, frame_errors);
                             }
                             None => {}
                         }

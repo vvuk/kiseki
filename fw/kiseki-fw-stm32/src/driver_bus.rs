@@ -80,12 +80,7 @@ pub async fn run(mut uart: BufferedUart<'_>) -> ! {
         };
         let r = transact(&mut uart, job.driver.address, job.op()).await;
         if let Err(e) = r {
-            debug!(
-                "driver bus: motor {} reg {:#x}: {}",
-                job.motor,
-                job.reg,
-                defmt::Debug2Format(&e)
-            );
+            debug!("driver bus: motor {} reg {:#x}: {}", job.motor, job.reg, &e);
         }
         motion::with_device_at(crate::sites::Site::DriverBus, |d| {
             let mut out = ChannelOutbox::new(&motion::TX);

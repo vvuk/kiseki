@@ -1522,7 +1522,7 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
 
 ## CAN toolhead: EBB36 CAN V1.2 (75-89)
 
-Firmware: `(cd fw && KISEKI_BOARD=btt-ebb36-v1.2 cargo build --release)`
+Firmware: `(cd fw && KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small   )`
 (CAN, 1 Mbit/s, Katapult at `0x2000`; `KISEKI_BOOTLOADER=none` for an
 image flashed over ROM DFU at `0x0800_0000`); `KISEKI_LINK=usb` for the USB-C bench image;
 `KISEKI_STATUS_PIN=PB9` keeps SWD/RTT usable (the board LED is on SWDIO).
@@ -3073,3 +3073,34 @@ ksk-4jsr.
   than `main` (test `starved_link_work_sends_no_more_credits_than_firmware_order`);
   under traffic the log's Credit count per stream should not exceed
   `main`'s.
+
+## 160. EBB36 at the size profile: boot, CAN link, tick cost (ksk-184d)
+
+- [ ] **Closes:** ksk-184d (128 KiB boards at `s`, device static in
+  `.bss`).
+- **Equipment:** EBB36 CAN V1.2 with Katapult, CAN adapter as #157, 24 V,
+  thermistor fitted, no motor needed; SWD under reset for the log
+  (`KISEKI_STATUS_PIN=PB9`).
+- **Build:** `cd fw && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STATUS_PIN=PB9
+  cargo build-small` (and once with `KISEKI_PROBE=I2C.3,I2C.4` if an
+  LDC1612 is fitted).
+- **Do:** flash, boot, `$CLI --can can0 --id <ID> identify`, read the
+  thermistor (`thermal` status), let it run 60 s idle with the host
+  connected.
+- **Expected:** boot log `... (STM32G0B1CB..., opt-level s) ...`; the
+  device answers; temperature plausible; the 10 s tick-cost line stays
+  below the period (400) with the host connected, at about the SKR's `s`
+  numbers (thermal slot max about 205/276, host-loss action about 500).
+- **Notes:** before this the EBB36 image was built at level 2. Not
+  measured at any level: cost with motors streaming.
+
+## 161. Panic log after the defmt switch (ksk-184d)
+
+- [ ] **Closes:** ksk-184d (panic message through defmt).
+- **Equipment:** as #151 (SKR Mini, debug probe), 12/24 V, no motor.
+- **Build:** `cd fw && cargo build --release --features panic-test`.
+- **Do:** as the existing panic test: enable a driver and let the
+  deliberate panic fire.
+- **Expected:** outputs safe and LED on exactly as before; the log shows
+  `panic at kiseki-fw-stm32/src/motion.rs:<line>: panic-test: deliberate
+  panic with a motor busy` (location and message).

@@ -76,8 +76,24 @@ pub const PIN_SLOTS: usize = 8;
 pub type KisekiDevice = Device<BoardHal, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>;
 
 /// The device, shared between the motion interrupt and the USB task.
+///
+/// On 128 KiB boards (`small_flash`, build.rs) a reference to
+/// [`DEVICE_STORE`]: `None` is a null pointer, so the static is
+/// zero-initialised (.bss). `Option<KisekiDevice>` puts its whole initial
+/// image (6 KiB on the EBB36, 16 KiB on the SKR; all but the niche byte
+/// zero) into flash as .data. The other boards keep the value in place:
+/// the reference costs the motion tick a pointer load, and their tick
+/// code stays as it was (ksk-184d).
+#[cfg(small_flash)]
+pub static DEVICE: Mutex<CriticalSectionRawMutex, RefCell<Option<&'static mut KisekiDevice>>> =
+    Mutex::new(RefCell::new(None));
+#[cfg(not(small_flash))]
 pub static DEVICE: Mutex<CriticalSectionRawMutex, RefCell<Option<KisekiDevice>>> =
     Mutex::new(RefCell::new(None));
+
+/// Storage of the device (uninitialised until [`install`], .bss).
+#[cfg(small_flash)]
+static DEVICE_STORE: static_cell::StaticCell<KisekiDevice> = static_cell::StaticCell::new();
 
 /// Outgoing datagrams from both contexts.
 pub static TX: TxChannel = TxChannel::new();
@@ -124,7 +140,11 @@ fn lock_device<R>(f: impl FnOnce(&mut KisekiDevice) -> R) -> Option<R> {
         // Cannot be borrowed already: the lock is a critical section and
         // nothing re-enters it. try_ keeps this panic-free regardless.
         let mut guard = cell.try_borrow_mut().ok()?;
-        guard.as_mut().map(f)
+        #[cfg(small_flash)]
+        let r = guard.as_mut().map(|d| f(d));
+        #[cfg(not(small_flash))]
+        let r = guard.as_mut().map(f);
+        r
     })
 }
 
@@ -153,6 +173,11 @@ pub async fn link_work() {
 
 /// Store the device and start the motion interrupt.
 pub fn install(device: KisekiDevice, mut syst: SYST) {
+    // Called once at boot; a second call (none exists) keeps the first.
+    #[cfg(small_flash)]
+    let Some(device) = DEVICE_STORE.try_init(device) else {
+        return;
+    };
     DEVICE.lock(|cell| {
         if let Ok(mut g) = cell.try_borrow_mut() {
             *g = Some(device);

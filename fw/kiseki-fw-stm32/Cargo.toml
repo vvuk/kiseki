@@ -71,9 +71,9 @@ static_cell = "2.1.1"
 # Atomics for static_cell on the M0+ (no CAS): through the critical section.
 portable-atomic = { version = "1.15.0", features = ["critical-section"] }
 kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
-kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
-kiseki-link = { path = "../../crates/kiseki-link", default-features = false }
-kiseki-fw-support = { path = "../kiseki-fw-support" }
+kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false, features = ["defmt"] }
+kiseki-link = { path = "../../crates/kiseki-link", default-features = false, features = ["defmt"] }
+kiseki-fw-support = { path = "../kiseki-fw-support", features = ["defmt"] }
 
 [build-dependencies]
 kiseki-board = { path = "../../crates/kiseki-board" }

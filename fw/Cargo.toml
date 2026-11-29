@@ -18,6 +18,21 @@ codegen-units = 1
 panic = "abort"
 debug = 2
 
+# Boards with a flash part of 128 KiB or less (EBB36: STM32G0B1CB) build
+# with this profile (`cargo build-small`; build.rs refuses the wrong
+# profile for the board). Size level `s` for the firmware crate and every
+# dependency; only kiseki-motion-eval keeps level 2. Under fat LTO a
+# per-package level holds only for non-generic code: kiseki-fw-core and
+# embassy are generic over the HAL and are compiled at the firmware
+# crate's level, so that is the level of the motion tick too
+# (docs/decisions.md, ksk-184d).
+[profile.release-small]
+inherits = "release"
+opt-level = "s"
+
+[profile.release-small.package.kiseki-motion-eval]
+opt-level = 2
+
 [profile.dev]
 opt-level = "s"
 panic = "abort"

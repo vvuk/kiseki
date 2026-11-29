@@ -363,6 +363,7 @@ pub trait OpenDrainPair {
 
 /// Result of [`recover`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Recovery {
     /// Both lines high after the clocks and a STOP.
     Free,

@@ -773,10 +773,7 @@ impl Thermistors {
             Err(why) => {
                 if !self.seq.is_ready() && self.reported_ready {
                     self.reported_ready = false;
-                    defmt::error!(
-                        "ADC3 out of service ({}): no thermistor readings",
-                        defmt::Debug2Format(&why)
-                    );
+                    defmt::error!("ADC3 out of service ({}): no thermistor readings", &why);
                 }
                 None
             }

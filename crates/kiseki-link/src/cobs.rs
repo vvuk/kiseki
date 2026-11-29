@@ -138,6 +138,7 @@ pub fn encode(msg: &[u8], out: &mut [u8]) -> Result<usize, BufferTooSmall> {
 
 /// Errors reported by [`Decoder::push`] for a dropped frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum FrameError {
     /// Frame longer than the decoder buffer, or message longer than the
     /// decoder's maximum.

@@ -824,6 +824,7 @@ dependencies = [
 name = "kiseki-fw-support"
 version = "0.1.0"
 dependencies = [
+ "defmt 1.2.0",
  "kiseki-board",
  "kiseki-fw-core",
  "kiseki-proto",
@@ -839,6 +840,9 @@ dependencies = [
 [[package]]
 name = "kiseki-link"
 version = "0.1.0"
+dependencies = [
+ "defmt 1.2.0",
+]
 
 [[package]]
 name = "kiseki-motion-eval"
@@ -848,6 +852,7 @@ version = "0.1.0"
 name = "kiseki-proto"
 version = "0.1.0"
 dependencies = [
+ "defmt 1.2.0",
  "postcard",
  "postcard-rpc",
  "postcard-schema",

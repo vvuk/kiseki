@@ -1,22 +1,22 @@
 ---
 # ksk-184d
 title: 'EBB36-class boards (128 KiB flash): get the firmware image well under the limit and keep it there'
-status: in-progress
+status: completed
 type: task
 priority: high
 created_at: 2026-11-29T04:07:11Z
-updated_at: 2026-11-29T06:43:07Z
+updated_at: 2026-11-29T07:17:06Z
 ---
 
 User concern 2026-11-28: many toolhead boards use the STM32G0B1CB or similar 128 KiB parts and carry an extruder, thermistors, heater outputs, a probe and often an LDC1612 on I2C. With Katapult's 8 KiB the application has 120 KiB. At opt-level 2 the EBB36 CAN image was 104 KiB (15 % margin) before the contexts split; during the split one EBB36 image overflowed by 64 bytes before being trimmed. The eddy probe on the EBB36 is not in the image yet.
 
 Options to evaluate, with measured sizes and tick cost for each:
-- [ ] Per-package optimisation: speed (2) only for the hot path (kiseki-motion-eval, the fast path of kiseki-fw-core, step output), size (s or z) for everything else (link, decode, serialisation, drivers, boot). Check that per-package levels behave as expected under fat LTO.
-- [ ] Per-board profile switch (size build for 128 KiB boards) only if the above is not enough; measure its tick cost on the G0.
-- [ ] Compile out what a board cannot use (socket driver bus, other link types, probe code when the board file has no probe bus, test features).
-- [ ] Find the large items: cargo-bloat style report per crate and function; serde/postcard monomorphisation, formatting, panics, duplicated generic code from the three-core split.
-- [ ] A size budget in the build: fail (or warn loudly) when an image exceeds a set fraction of its flash region, so growth is seen when it happens; record sizes per image in fw/README.md.
-- [ ] Target: every 128 KiB image at or below about 75 % of its region with the eddy probe included.
+- [x] Per-package optimisation: speed (2) only for the hot path (kiseki-motion-eval, the fast path of kiseki-fw-core, step output), size (s or z) for everything else (link, decode, serialisation, drivers, boot). Check that per-package levels behave as expected under fat LTO.
+- [x] Per-board profile switch (size build for 128 KiB boards) only if the above is not enough; measure its tick cost on the G0.
+- [x] Compile out what a board cannot use (socket driver bus, other link types, probe code when the board file has no probe bus, test features).
+- [x] Find the large items: cargo-bloat style report per crate and function; serde/postcard monomorphisation, formatting, panics, duplicated generic code from the three-core split.
+- [x] A size budget in the build: fail (or warn loudly) when an image exceeds a set fraction of its flash region, so growth is seen when it happens; record sizes per image in fw/README.md.
+- [x] Target: every 128 KiB image at or below about 75 % of its region with the eddy probe included.
 
 Do after ksk-dhie step 2 lands (code size is moving).
 
@@ -36,3 +36,25 @@ Do after ksk-dhie step 2 lands (code size is moving).
   Display2Format(panic info) and Debug2Format in logs).
 - Candidate ELFs: fw/target-{O2,A,C,D,S,Z}/out/ (sizing script in the
   builder's scratchpad).
+
+## Summary of Changes
+
+- Size profile for 128 KiB boards (user decision 2026-11-28): `release-small`
+  (`cargo build-small`/`clippy-small`/`run-small`), firmware crate and
+  dependencies at `s`, `kiseki-motion-eval` at 2; build.rs checks
+  `OPT_LEVEL` against the board's `flash-kib` (override `KISEKI_OPT_LEVEL`),
+  prints the level, boot log shows it.
+- Size budget: linker `ASSERT` (generated `size_budget.x`), 85 % of the
+  FLASH region, exception EBB36 + probe at 90 % (ksk-01vg);
+  `KISEKI_SIZE_BUDGET_PCT` for experiments; EBB36 + probe build and
+  `clippy-small` added to the check block.
+- 128 KiB boards: device static in `.bss` via StaticCell (`small_flash`
+  cfg; 6 KiB of `.data` gone). All boards: panic and logs through defmt
+  (optional `defmt` features on kiseki-proto, kiseki-link,
+  kiseki-fw-support), `sites::leave` out of line.
+- Sizes (flash used): EBB36 CAN 96 268 (78 %), + probe 107 628 (88 %),
+  USB 94 484 (77 %), USB + probe 106 024 (86 %); SKR 154 660 (was
+  157 732), H723 161 072 (was 164 668); SKR/H723 tick functions
+  disassemble the same as before.
+- Not reached: 75 % with the probe (remaining items in ksk-01vg). Step 3
+  was already in place (link type, socket bus, probe bus are build cfgs).

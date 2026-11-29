@@ -72,6 +72,7 @@ pub trait AdcRegs {
 
 /// Why a conversion gave nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Failure {
     /// Out of service (init failed, a stop that did not stop, or too many
     /// failures in a row).

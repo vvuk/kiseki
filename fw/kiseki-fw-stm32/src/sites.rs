@@ -100,6 +100,8 @@ pub fn enter(site: Site) -> u8 {
 
 /// Restore the mark `prev` and record a lock hold of `held` device ticks
 /// for `site` (0: none).
+/// Not inlined: thread mode only, called from every lock site (size, ksk-184d).
+#[inline(never)]
 pub fn leave(prev: u8, site: Site, held: u32) {
     if held > 0 {
         HOLDS.lock(|h| {

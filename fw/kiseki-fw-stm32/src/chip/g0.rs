@@ -94,7 +94,7 @@ pub fn fallback_rcc_config() -> embassy_stm32::rcc::Config {
 #[cfg(link_can)]
 pub const CAN_FALLBACK_PRESCALER_MUL: u16 = {
     const KERNEL: u32 = 16_000_000;
-    assert!(KERNEL % board::CAN_CLOCK_HZ == 0);
+    assert!(KERNEL.is_multiple_of(board::CAN_CLOCK_HZ));
     (KERNEL / board::CAN_CLOCK_HZ) as u16
 };
 

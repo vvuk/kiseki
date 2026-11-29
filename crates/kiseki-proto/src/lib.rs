@@ -545,6 +545,7 @@ impl BootloaderKind {
 /// also pulses the reset pin on STM32, so `pin` usually accompanies the
 /// others). All `false` on a simulated device.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ResetCause {
     /// Power-on / brown-out reset.
     pub power: bool,
@@ -725,6 +726,7 @@ pub struct DriverReg {
 
 /// Why a driver request failed.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DriverError {
     /// No such motor.
     NoSuchMotor,
@@ -1081,6 +1083,7 @@ pub struct ProbeChipId {
 
 /// Why a probe request failed.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ProbeError {
     /// No such probe (this image has no probe bus, or the index is out of
     /// range).

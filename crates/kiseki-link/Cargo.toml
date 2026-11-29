@@ -9,11 +9,14 @@ license.workspace = true
 
 [features]
 default = []
+# Firmware logging: defmt::Format for the types the firmware logs (ksk-184d).
+defmt = ["dep:defmt"]
 std = ["dep:thiserror", "dep:kiseki-time"]
 socketcan = ["std", "dep:socketcan"]
 serial = ["std", "dep:serialport", "dep:nix"]
 
 [dependencies]
+defmt = { version = "1.0.1", optional = true }
 thiserror = { workspace = true, optional = true }
 kiseki-time = { workspace = true, optional = true }
 socketcan = { workspace = true, optional = true }
