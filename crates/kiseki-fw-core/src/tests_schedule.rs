@@ -280,7 +280,7 @@ fn random_schedules_end_where_the_firmware_order_ends() {
     assert_eq!(base.steps, i64::from(SEGS - 1) * i64::from(SEG_TICKS / 10));
     assert_eq!(base.seen.rejected, 0);
     assert!(consecutive(&base.seen.topic_seqs));
-    let seeds = if cfg!(miri) { 2 } else { 64 };
+    let seeds = if cfg!(miri) { 1 } else { 64 };
     for seed in 0..seeds {
         // Starved stretches stay below the Credit slack: a Credit is due
         // with half the queue (2 x SEG_TICKS) still to run, so a link
@@ -574,6 +574,7 @@ fn row_h_fault_mid_stream_stops_m_on_its_next_tick() {
 /// Row "host loss": motors halt within timeout + 400 us + (H lateness +
 /// 1) motion periods, with H late by up to 3 periods at random.
 #[test]
+#[cfg_attr(miri, ignore = "5 s of ticks: too slow under Miri")]
 fn row_host_loss_halts_within_the_bound() {
     const P: Tick = 10; // `tests::dev`: 1 MHz, 10-tick motion period
     let mut d = dev();
