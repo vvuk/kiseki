@@ -2832,3 +2832,55 @@ ksk-4jsr.
   the capture (100 periods) is 50 % within 0.1 % (the remainder is carried
   across periods, `thermal::Pwm`; it holds by construction, the capture
   checks the firmware does it).
+
+## 153. Logger: log lines no longer delay the motion interrupt (ksk-z0tu)
+
+- [ ] **Closes:** ksk-z0tu (hardware check).
+- **Equipment:** USB to the host; debug probe attached; for (c) as #150
+  (VM on, four drivers configured).
+- **Build:** the default image (`cd fw && cargo build --release`).
+- **Do:** (a) probe attached: `cd fw && cargo run --release`, then
+  `$CLI --serial $DEV identify`, idle 60 s with the log attached. (b)
+  probe detached: flash, unplug the probe's SWD cable (or stop
+  `probe-rs`), leave the board idle 60 s, then reattach
+  (`probe-rs attach --chip STM32G0B1RE fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32`)
+  and read the next 10 s lines (the max is held since the last line, so
+  the first line after reattaching covers part of the detached time; read
+  two). (c) probe attached: #150's stream of four motors at their step
+  limit for 30 s with the host polling.
+- **Expected:** every `max entry lateness L device ticks (site S)` line
+  has L below 400 (one motion tick, 50 us) in (a), (b) and (c); site `log`
+  is no longer the worst (before ksk-z0tu: 2897 at `log`). `log lines
+  dropped` stays 0 in (a) and (c) unless the host read slowly; in (b) the
+  lines written while nobody read are dropped and reported once by an
+  `N log lines dropped (T since boot)` line after reattaching. Record L,
+  S and the holds in ksk-z0tu.
+- **Notes:** the logger masks interrupts for about 45 instructions per
+  line (ownership and counters only); L above 400 here means another
+  site, which S names.
+
+## 154. Logger: flood the log, drop report (ksk-z0tu)
+
+- [ ] **Closes:** ksk-z0tu (drop accounting on hardware).
+- **Equipment:** USB to the host; debug probe attached. No printer
+  config, VM off.
+- **Build:** `cd fw && CARGO_TARGET_DIR=target-flood cargo build --release --features log-flood-test`
+  (ELF under `fw/target-flood/thumbv6m-none-eabi/release/`).
+- **Do:** `cd fw && CARGO_TARGET_DIR=target-flood cargo run --release --features log-flood-test`;
+  `$CLI --serial $DEV identify`; watch 30 s of the log.
+- **Expected:** `log-flood-test: interrupt line N` about 400 times a
+  second with no gaps while nothing else logs; every 10 s a burst of
+  `log-flood-test: thread line i of a 200-line burst` after the
+  statistics lines; whenever lines were lost (the ring full during the
+  burst, or an interrupt line arriving while a thread line was being
+  written) a warning `N log lines dropped (T since boot)` follows the
+  next line written, and the numbers in each burst plus the reported N
+  account for every line (gaps in the `i` and interrupt sequence numbers
+  sum to N, plus any report line that was itself dropped); T grows by
+  each N; the lateness line's `log lines dropped`
+  equals the latest T. No garbled or undecodable frame (probe-rs prints
+  a decode error for a torn one). `max entry lateness` stays below 400,
+  burst included. USB stays up (`identify` answers).
+- **Notes:** the interrupt lines that land while a thread line is mid-way
+  are dropped by design, so their sequence has gaps during a burst.
+

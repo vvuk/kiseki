@@ -24,6 +24,8 @@
 //! * [`tick_guard`] (no_std): the motion interrupt's overrun guard (trip
 //!   after consecutive over-budget ticks) and tick-cost statistics.
 //! * [`entropy`] (no_std): the mixer for the CAN twin-check nonce.
+//! * [`log_ring`] (no_std): the defmt logger without the hardware:
+//!   frame-atomic RTT ring writes, the busy gate, drop accounting.
 //! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions,
 //!   I2C timing and timeouts, bus recovery (9 clocks + STOP).
 //! * [`tables`] (feature `build`, std): maps a resolved board file to the
@@ -45,6 +47,7 @@ pub mod chip;
 pub mod clock;
 pub mod entropy;
 pub mod ldc1612;
+pub mod log_ring;
 pub mod rcc_reset;
 pub mod stall;
 pub mod step;

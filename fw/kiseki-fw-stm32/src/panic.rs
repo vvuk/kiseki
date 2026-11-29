@@ -10,7 +10,8 @@
 //! driver enable and STEP inactive and every heater and fan inactive
 //! (`hal::force_safe_levels`; it does not take the device lock, which the
 //! panic may hold), and light the status LED steadily. Then the message
-//! goes out over defmt and `udf` raises a HardFault, which probe-rs
+//! goes out over defmt (the logger is taken over even if some context was
+//! mid-line, `logger.rs`) and `udf` raises a HardFault, which probe-rs
 //! reports; the default HardFault handler spins with the pins as set.
 //!
 //! With the independent watchdog running (`status.rs`, default) nothing
@@ -29,7 +30,11 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     cortex_m::interrupt::disable();
     crate::hal::force_safe_levels();
     crate::hal::force_status_led_on();
-    defmt::error!("panic: {}", defmt::Display2Format(info));
+    // Take the logger whatever its state (logger.rs): a frame some context
+    // was writing is abandoned unpublished; a nested panic logs nothing.
+    if crate::logger::enter_panic() {
+        defmt::error!("panic: {}", defmt::Display2Format(info));
+    }
     cortex_m::asm::udf()
 }
 
@@ -45,10 +50,14 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 /// HardFault (any fault that is not a panic): outputs safe, then halt.
 #[allow(unsafe_code)]
 #[cortex_m_rt::exception]
-unsafe fn HardFault(_frame: &cortex_m_rt::ExceptionFrame) -> ! {
+unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
     cortex_m::interrupt::disable();
     crate::hal::force_safe_levels();
     crate::hal::force_status_led_on();
+    // After a panic (its `udf`) the logger is already taken: nothing more.
+    if crate::logger::enter_panic() {
+        defmt::error!("hard fault at pc {=u32:#010x}", frame.pc());
+    }
     loop {
         cortex_m::asm::nop();
     }

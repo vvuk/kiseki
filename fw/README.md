@@ -290,7 +290,8 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   the host-loss timeout.
   Every 10 s the log reports the longest and the typical
   motion tick (`motion tick cost max N typical T device ticks (period 400)`). defmt
-  logs over RTT; `panic-probe`. The Embassy time driver uses TIM3 at 1 MHz
+  logs over RTT (the firmware's own logger, see "Logging" below; no
+  `panic-probe`). The Embassy time driver uses TIM3 at 1 MHz
   (embassy-time `tick-hz-1_000_000`), independent of the device tick.
 
 ## Build
@@ -417,16 +418,45 @@ Hardware test 148 records the high-water mark once bean ksk-jtlj exists.
 single-stepping inside SysTick adds no tick cost and cannot trip the
 overrun guard (pending SysTick is not a criterion).
 
-**Logging and the motion tick (ksk-2v2n).** defmt-rtt encodes every log
-line inside one critical section, which holds off SysTick. probe-rs
-switches the RTT channel to blocking mode, so with a slow reader a line
-could wait inside that critical section until the buffer drained. The
-image enables defmt-rtt's `disable-blocking-mode`: a line that does not
-fit is dropped instead (PROPOSED). The 10 s statistics are three lines:
+**Logging (ksk-z0tu).** The firmware has its own defmt global logger
+(`src/logger.rs`; rules in `kiseki-fw-support/src/log_ring.rs`, host
+tested) instead of defmt-rtt, on the same RTT control block (`_SEGGER_RTT`,
+one up-channel `defmt`, 1024 bytes), so `probe-rs run` decodes it as
+before. Guarantees:
+
+* A log line never masks interrupts while it is encoded or copied. The
+  only critical sections are the logger's ownership and counter updates,
+  about 45 instructions at most (under 1 us at 64 MHz) whatever the line
+  length; defmt-rtt held one for the whole line (measured 2897 device
+  ticks of SysTick lateness at the statistics lines).
+* It never waits: not for the host (probe-rs's blocking-mode flag is
+  ignored, `defmt::flush` returns at once), not for another context.
+* A line is **dropped whole** when the ring has no room for all of it
+  (host not reading, no probe attached), or when another context is
+  mid-line: an interrupt (SysTick, a USB/CAN/DMA/timer interrupt through
+  embassy) that logs while thread mode or a lower-priority interrupt is
+  writing a line. Bytes go past the published write cursor and the
+  cursor moves once at the end, so the reader never sees a torn frame.
+* After the next line that is written, the logger adds
+  `N log lines dropped (T since boot)` (a warning): N lines were dropped
+  since the last line written, T since boot; then N restarts. A dropped
+  report line is counted too. The 10 s lateness line ends with
+  `log lines dropped T`.
+* The panic and HardFault handlers (interrupts off for good) take the
+  logger whatever its state, on a frame state of their own: a line some
+  context was writing is abandoned unpublished (counted) and the panic
+  message is written after the last complete line, if it fits in the free
+  part of the ring. A HardFault after a panic (its `udf`), or a fault
+  while the panic message is written, logs nothing more.
+
+No safety path depends on a log line (trips and faults reach the host over
+the protocol and the LED). The 10 s statistics are three lines:
 `motion tick cost`, `tick split` (fast path and each housekeeping item,
 max/typical), and `max entry lateness L (site S)` with the longest
 device-lock hold per thread-mode site (`src/sites.rs`): S is the site
-marked while SysTick was held off at its worst entry.
+marked while SysTick was held off at its worst entry (the `log` site is
+kept to show that the lines no longer delay it). The `log-flood-test`
+feature (hardware test only) floods the log to show the drop report.
 
 Earlier figures (opt-level `"s"`): eddy probe driver (2026-11-27, `llvm-size`): SKR default (probe on I2C1)
 text 93032, data 12032, bss 17244 (was 81340 / 12032 / 16720 before the

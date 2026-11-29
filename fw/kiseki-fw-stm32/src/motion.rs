@@ -324,6 +324,16 @@ fn trip(cost: u32) {
 #[cortex_m_rt::exception]
 fn SysTick() {
     tick();
+    #[cfg(feature = "log-flood-test")]
+    {
+        use core::sync::atomic::AtomicU32;
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.load(Ordering::Relaxed).wrapping_add(1);
+        N.store(n, Ordering::Relaxed);
+        if n.is_multiple_of(50) {
+            defmt::info!("log-flood-test: interrupt line {=u32}", n / 50);
+        }
+    }
 }
 
 /// `panic-test` feature: panic 2000 motion ticks (0.1 s) after any motor

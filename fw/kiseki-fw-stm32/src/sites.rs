@@ -5,7 +5,7 @@
 //! Lateness attribution for the motion interrupt (ksk-2v2n).
 //!
 //! SysTick enters late when thread mode masks interrupts (a critical
-//! section: the device lock, the TX channel, defmt's logger, embassy
+//! section: the device lock, the TX channel, embassy
 //! internals) or an interrupt of equal priority runs. Hardware measured an
 //! entry up to 2.3 ms late with the cause unknown. To find it on hardware:
 //!
@@ -56,8 +56,8 @@ pub enum Site {
     /// state and set the LED pin; take the statistics (copies); the
     /// motion-stall latch. Every log line is after the lock.
     Supervisor,
-    /// The supervisor's defmt log lines (defmt-rtt holds a critical
-    /// section for a whole line).
+    /// The supervisor's defmt log lines (with defmt-rtt a whole line was one
+    /// critical section; `logger.rs` masks only a few instructions).
     Log,
     /// Any other `motion::with_device`.
     Other,

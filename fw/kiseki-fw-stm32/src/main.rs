@@ -15,9 +15,10 @@
 //! on the status LED; defmt logs go over RTT.
 #![no_std]
 #![no_main]
-// `deny`, not `forbid`: the one exception is the HardFault/default
-// exception handler in panic.rs (user decision 2026-11-27), whose
-// signature the runtime requires to be `unsafe fn`.
+// `deny`, not `forbid`: the exceptions, each allowed on its item and listed
+// in docs/decisions.md, are the HardFault/default exception handlers in
+// panic.rs (the runtime requires `unsafe fn`) and the defmt global logger
+// in logger.rs (RTT control block symbol, `Sync` impls, the frame state).
 #![deny(unsafe_code)]
 
 mod adc;
@@ -30,6 +31,7 @@ mod driver_bus;
 #[cfg(link_can)]
 mod entropy;
 mod hal;
+mod logger;
 mod motion;
 mod outbox;
 mod panic;
@@ -43,7 +45,6 @@ mod status;
 mod usb_link;
 
 use defmt::{error, info};
-use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::{join, join4};
 use kiseki_fw_core::{Config as CoreConfig, Device, DeviceIdentity};

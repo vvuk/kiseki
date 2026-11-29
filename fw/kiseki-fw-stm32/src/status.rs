@@ -188,8 +188,9 @@ pub async fn run(watchdog: bool) -> ! {
 /// running mean, device ticks of 125 ns): whole body, fast path, each
 /// housekeeping item, entry lateness with the thread-mode site marked at
 /// the worst entry, the longest device-lock hold per site. Read under the
-/// lock, logged after it; every log line is marked as the `log` site (a
-/// defmt line is one critical section).
+/// lock, logged after it; the log lines are marked as the `log` site
+/// (kept for the hardware check that a line no longer delays the motion
+/// interrupt: `logger.rs` masks interrupts only for a few instructions).
 fn log_stats() {
     let Some(((cost, mean), (late, late_site, hold), split, overruns)) =
         motion::with_device_at(crate::sites::Site::Supervisor, |d| {
@@ -238,7 +239,7 @@ fn log_stats() {
         );
     }
     defmt::info!(
-        "max entry lateness {} device ticks (site {}), longest Device::handle (CAN) {}; lock hold max: usb-handle {} can-handle {} driver-bus {} socket-bus {} probe {} supervisor {} other {}",
+        "max entry lateness {} device ticks (site {}), longest Device::handle (CAN) {}; lock hold max: usb-handle {} can-handle {} driver-bus {} socket-bus {} probe {} supervisor {} other {}; log lines dropped {}",
         late,
         crate::sites::name(late_site),
         hold,
@@ -248,10 +249,15 @@ fn log_stats() {
         holds[4],
         holds[5],
         holds[6],
-        holds[8]
+        holds[8],
+        crate::logger::dropped_total()
     );
     #[cfg(feature = "tick-profile")]
     log_profile();
+    #[cfg(feature = "log-flood-test")]
+    for i in 0..200u32 {
+        defmt::info!("log-flood-test: thread line {=u32} of a 200-line burst", i);
+    }
     crate::sites::leave(prev, crate::sites::Site::Log, 0);
 }
 

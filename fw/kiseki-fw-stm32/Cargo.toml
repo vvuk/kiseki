@@ -34,6 +34,11 @@ watchdog-test = []
 # periods, to check that the overrun guard trips (TickOverrun), USB stays
 # up and bootloader entry works.
 slow-tick-test = []
+# Hardware test only (ksk-z0tu): flood the log to show drops and the drop
+# report. Every 10 s the supervisor writes 200 lines in a burst (more than
+# the 1 KiB RTT ring holds), and the motion interrupt writes one line every
+# 50 ticks (some land while thread mode is mid-line: dropped as busy).
+log-flood-test = []
 # Diagnostics: per-phase cost of the motion tick (TIM2, 125 ns), logged
 # over defmt every 10 s. Off by default; nothing of it is built when off.
 tick-profile = []
@@ -46,12 +51,8 @@ embedded-io-async = "0.7.0"
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.5", features = ["set-vtor", "set-sp"] }
 defmt = "1.0.1"
-# Never block on a full RTT buffer (ksk-2v2n): defmt-rtt holds a critical
-# section for a whole log line, and probe-rs switches the channel to
-# blocking mode, so a slow host reader would hold off the motion interrupt
-# for as long as the buffer stays full. Lines are dropped instead.
-# PROPOSED (docs/decisions.md).
-defmt-rtt = { version = "1.0.0", features = ["disable-blocking-mode"] }
+# No defmt-rtt: the firmware's own global logger (src/logger.rs, ksk-z0tu)
+# writes the same RTT channel without masking interrupts for a frame.
 embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"] }
 embassy-sync = "0.8.0"
 embassy-futures = "0.1.2"
