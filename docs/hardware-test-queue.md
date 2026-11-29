@@ -3303,3 +3303,25 @@ fit. Results: (pending hardware run).
   fix: b failed within seconds with motor 0 `SequenceGap` 77/78.
   Results: (pending hardware run).
 
+
+## 165. Normal image with the tick from SRAM (tick-in-ram default, ksk-t9n3)
+
+- [ ] **Closes:** the `tick-in-ram` board option (DECIDED 2026-11-29;
+  `fw/README.md` "Tick from SRAM") on hardware.
+- **Equipment:** SKR Mini E3 V3.0 (USB, debug probe for the log); later
+  the EBB36 (CAN) with its normal image.
+- **Build:** `(cd fw && cargo build --release)` (tick from SRAM by
+  default); the fault path: `(cd fw && CARGO_TARGET_DIR=target-ramfail
+  cargo build --release --features boot-ramtext-test)`.
+- **Do:** flash the normal image; boot log; `kiseki-cli --serial $DEV
+  identify`; a short `--config printers/ender3-skr-mini.kdl machine`
+  session (home, a few moves) with the motors as usual. Then the
+  `boot-ramtext-test` image: boot log, `identify`, `kiseki-cli fault`.
+- **Expected:** normal image: boot log `tick-in-ram: 12924 bytes of tick
+  code run from SRAM` (the count of this build), identify answers, the
+  machine moves as with a flash image, no `TickOverrun`. Fault image: log
+  `boot check failed: motion tick code in SRAM does not match its flash
+  image`, `BootCheck` latched with detail cause 9, the board enumerates
+  on USB and answers identify, LED shows the boot-check pattern, the
+  motion interrupt never starts (no motion; `MotionStalled` may follow),
+  the board does not reset by itself. Results: (pending hardware run).

@@ -176,8 +176,8 @@ pub async fn link_work() {
     }
 }
 
-/// Store the device and start the motion interrupt.
-pub fn install(device: KisekiDevice, mut syst: SYST) {
+/// Store the device and, when `start`, start the motion interrupt.
+pub fn install(device: KisekiDevice, mut syst: SYST, start: bool) {
     // Called once at boot; a second call (none exists) keeps the first.
     #[cfg(small_flash)]
     let Some(device) = DEVICE_STORE.try_init(device) else {
@@ -191,6 +191,10 @@ pub fn install(device: KisekiDevice, mut syst: SYST) {
             *g = Some(device);
         }
     });
+    if !start {
+        defmt::error!("motion interrupt not started (boot check)");
+        return;
+    }
     syst.set_clock_source(SystClkSource::Core);
     syst.set_reload(SYSTICK_RELOAD);
     syst.clear_current();

@@ -466,6 +466,7 @@ fn build(id: String, items: Vec<Placed>, search: &[PathBuf]) -> Result<Board, Er
             bootloader: Bootloader::None,
             flash_kib: 0,
             swd: None,
+            tick_in_ram: None,
         },
         links: Vec::new(),
         buses: Vec::new(),

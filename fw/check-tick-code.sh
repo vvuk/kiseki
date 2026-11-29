@@ -49,21 +49,38 @@ SysTick|3550|__aeabi_uidiv=1 __aeabi_uldivmod=1
 # __aeabi_uidiv: the entry-lateness statistics (`note_tick_entry`, lost
 # ticks when an entry is a whole period late or more; rare).
 
+NM=${NM:-llvm-nm}
 dis=$(mktemp)
-trap 'rm -f "$dis"' EXIT
+syms=$(mktemp)
+trap 'rm -f "$dis" "$syms"' EXIT
 "$OBJDUMP" -d -C --no-show-raw-insn "$ELF" >"$dis"
+# Function ranges from the symbol table (locals included: in a
+# `tick-in-ram` image the linker's global section markers share the tick
+# functions' addresses and would hide their names in objdump's labels).
+"$NM" -C -S --defined-only "$ELF" | awk '$3 ~ /^[tT]$/' >"$syms"
 fail=0
 echo "$CHECKS" | while IFS='|' read -r name max allow; do
-  body=$(awk -v f="$name" '
-    /^[0-9a-f]+ <.*>:$/ { s=$0; sub(/^[0-9a-f]+ </,"",s); sub(/>:$/,"",s);
+  range=$(awk -v f="$name" '{
+      s=$0; sub(/^[0-9a-f]+ [0-9a-f]+ [tT] /,"",s);
       if (substr(f,1,1) == "~") p = index(s, substr(f,2)) > 0;
-      else p = (s == f || index(s, f "::<") == 1 || index(s, f "<") == 1); next }
-    p && /^ *[0-9a-f]+:/' "$dis")
+      else p = (s == f || index(s, f "::<") == 1 || index(s, f "<") == 1);
+      if (p) { print $1, $2; exit } }' "$syms")
+  if [ -z "$range" ]; then
+    echo "check-tick-code: $name not found (inlined or renamed?)"; exit 1
+  fi
+  start=$((0x${range% *} & ~1))
+  end=$((start + 0x${range#* }))
+  body=$(awk -v a="$start" -v b="$end" '
+    /^ *[0-9a-f]+:/ { x=$1; sub(/:$/,"",x); v=0;
+      for (i=1;i<=length(x);i++) v = v*16 + index("0123456789abcdef", substr(x,i,1)) - 1;
+      if (v >= a && v < b) print }' "$dis")
   n=$(printf '%s\n' "$body" | grep -c . || true)
   if [ "$n" -eq 0 ]; then
     echo "check-tick-code: $name not found (inlined or renamed?)"; exit 1
   fi
-  calls=$(printf '%s\n' "$body" | grep -E '\bblx?\b' | grep -oE "<($WIDE)>" | tr -d '<>' | sort | uniq -c | awk '{print $2"="$1}' | tr '\n' ' ' | sed 's/ $//')
+  # A call from SRAM code goes through a long-branch thunk named after
+  # its target: counted as the target.
+  calls=$(printf '%s\n' "$body" | grep -E '\bblx?\b' | sed 's/__Thumbv6MABSLongThunk_//' | grep -oE "<($WIDE)>" | tr -d '<>' | sort | uniq -c | awk '{print $2"="$1}' | tr '\n' ' ' | sed 's/ $//')
   echo "check-tick-code: $name: $n instructions (bound $max), wide calls: ${calls:-none} (allowed: ${allow:-none})"
   if [ "$n" -gt "$max" ]; then
     echo "check-tick-code: FAIL $name over its bound"; exit 1

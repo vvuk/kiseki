@@ -80,6 +80,12 @@ pub struct Mcu {
     pub flash_kib: u32,
     /// SWD pins, if the board exposes them.
     pub swd: Option<Swd>,
+    /// Firmware build option `tick-in-ram`: run the motion tick's code
+    /// from SRAM (`None`: the firmware's default for the chip family).
+    /// Not in the board hash: it changes how the image is built, not what
+    /// the board is.
+    #[serde(skip)]
+    pub tick_in_ram: Option<bool>,
 }
 
 impl Mcu {

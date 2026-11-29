@@ -90,7 +90,9 @@ pub const NAMES: [&str; SITES] = [
 pub static RX_DROPPED: AtomicU32 = AtomicU32::new(0);
 
 /// Partial received frames discarded by a new link session (USB line-state
-/// change) since boot (wrapping; bench statistics).
+/// change) since boot (wrapping; bench statistics). Unused by a CAN image
+/// without the bench statistics.
+#[cfg_attr(link_can, allow(dead_code))]
 pub static RX_RESET: AtomicU32 = AtomicU32::new(0);
 
 /// The site thread mode is in now.

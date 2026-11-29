@@ -44,7 +44,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 |---|---|---|---|
 | `format-version` R | `1` | | |
 | `board` R | none (the board id is the file stem) | `name` R, `vendor` R, `revision` R, `constrained` O (see below), `simulated` O (`#true`: simulator-only board; the firmware build and real host links refuse it; not in the hash when absent) | |
-| `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=`, `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
+| `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=`, `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O, `tick-in-ram #true\|#false` O (firmware build option, see "How the firmware build uses it") | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
 | `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
 | `uart-bus`/`spi-bus`/`i2c-bus` | name | `uart "<periph>" tx= rx=` (as above), `spi "<periph>" sck= miso= mosi=`, `i2c "<periph>" scl= sda=`; `mode` O (`uart-bus` only: `"single-wire"`\|`"single-wire-resistor"`) | only buses that the board wiring dedicates to something |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
@@ -146,6 +146,12 @@ A `kiseki-board` crate (std; used from `build.rs`, not linked into firmware) rea
    without decoding the part number. RAM length comes from the chip database.
 3. **Clock setup** (`rcc::Config`): HSE at `hse-hz`, or internal if absent. The
    system clock and PLL settings are firmware policy per chip family, not board data.
+   **Build option `tick-in-ram`** (DECIDED 2026-11-29): run the motion
+   tick's code from SRAM. Absent = the family's default (STM32G0 on,
+   H723 off: not implemented there, OPEN); `KISEKI_TICK_IN_RAM=on|off`
+   overrides it per build, like the other device-instance choices. A build
+   option, not a board fact: not in the board hash. Details:
+   `fw/README.md` "Tick from SRAM".
 4. **Link init** for the chosen `link` (a build option, defaulting to the first
    listed): the USB driver on the given pins, FDCAN with its pins, or a UART.
 5. **Bus init** for the declared buses, such as the single-wire USART for the TMC

@@ -15,3 +15,5 @@ Ideas measured or estimated in ksk-184d:
 - [ ] Remaining core::fmt (about 1.7 KiB): Display impls referenced by panic messages (usize, BorrowMutError) and from_utf8.
 - [ ] The probe costs about 11.6 KiB (embassy async I2C with DMA about 2.3 KiB, probe.rs tasks about 5 KiB).
 - [ ] postcard (de)serialisation inlined per message type (varint, flavors: about 8 KiB in all).
+
+Update 2026-11-29 (ksk-t9n3 round 4): 111 932 bytes (91.1 %) after the transmit fix and the tick from SRAM; the exception was raised to 92 % (PROPOSED).

@@ -64,11 +64,10 @@ tick-profile = []
 # typical with `bench-stream`'s measures the instrumentation itself. The
 # missing statistics read 0.
 bench-lean = ["bench-stream"]
-# Bench experiment (ksk-t9n3): the motion tick's fast path
-# (`Device::fast_path_busy` and what it calls per tick: evaluator, step
-# output) runs from SRAM instead of flash (2 wait states at 64 MHz).
-# Bench only until the user decides.
-tick-in-ram = ["bench-stream"]
+# Test only: fake a failed verification of the motion tick's code copied
+# to SRAM (`tick-in-ram` builds): the device must come up on its link
+# locked out (BootCheck RAM_CODE) with no motion tick.
+boot-ramtext-test = []
 
 [dependencies]
 embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "time-driver-tim3", "unstable-pac"] }

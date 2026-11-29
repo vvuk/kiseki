@@ -988,3 +988,21 @@ fn existing_board_hashes_are_pinned() {
         assert_eq!(b.hash(), hash, "{id}: {:#018x}", b.hash());
     }
 }
+
+#[test]
+fn tick_in_ram_is_a_build_option_outside_the_hash() {
+    let plain = load_text(MINI).unwrap();
+    assert_eq!(plain.mcu.tick_in_ram, None);
+    for (v, want) in [("#true", Some(true)), ("#false", Some(false))] {
+        let text = MINI.replace(
+            "flash-kib 512",
+            &format!("flash-kib 512\n    tick-in-ram {v}"),
+        );
+        let b = load_text(&text).unwrap();
+        assert_eq!(b.mcu.tick_in_ram, want);
+        // A build choice, not a board fact: the host's board check is unchanged.
+        assert_eq!(b.hash(), plain.hash());
+    }
+    let bad = MINI.replace("flash-kib 512", "flash-kib 512\n    tick-in-ram 1");
+    assert!(load_text(&bad).is_err());
+}

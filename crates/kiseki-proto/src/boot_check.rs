@@ -31,6 +31,10 @@ pub const CRYSTAL_AFTER: u8 = 7;
 /// The USB transceiver supply is absent (H7 VDD33USB; value 0). No USB
 /// link is possible, so a host never sees this one.
 pub const USB_SUPPLY: u8 = 8;
+/// The motion tick's code copied to SRAM at boot (`tick-in-ram`) does not
+/// read back as its flash image (value = index of the first differing
+/// word). The motion tick is not started.
+pub const RAM_CODE: u8 = 9;
 
 /// `detail` for `cause` and `value`.
 pub const fn detail(cause: u8, value: u32) -> u32 {
@@ -55,6 +59,7 @@ pub const fn describe(detail: u32) -> &'static str {
         HSI_COUNT => "crystal re-check timer did not count after init",
         CRYSTAL_AFTER => "crystal re-check after init failed",
         USB_SUPPLY => "USB transceiver supply absent",
+        RAM_CODE => "motion tick code copied to SRAM did not verify (no motion tick)",
         _ => "unknown boot check",
     }
 }

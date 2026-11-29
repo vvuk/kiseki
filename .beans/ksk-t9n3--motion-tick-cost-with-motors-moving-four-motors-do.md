@@ -84,8 +84,8 @@ Open:
   exact v0 path, an ASSERT per function and one on the copied size (minor
   5; `motion::step_out` added, `flush_steps` dropped: inlined); `pos_check`
   comment corrected.
-- [ ] User decision: `tick-in-ram` for the normal build (OPEN in
-  decisions.md).
+- [x] User decision: `tick-in-ram` for the normal build: DECIDED
+  2026-11-29, a board build option, default on (round 4, Task C).
 
 ## Round 4: the four-motor stream failure (2026-11-29)
 
@@ -115,4 +115,21 @@ limited transmit path. Tests: `profile_b_survives_lost_replies_on_the_old_transm
 kiseki-host inflight unit tests. Hardware: #164.
 
 - [ ] Hardware #164: profile b on the SKR with the round-4 bench image.
+
+## Round 4, tick from SRAM as a board build option (Task C)
+
+- `mcu { tick-in-ram #true|#false }` (kiseki-board, not hashed),
+  `KISEKI_TICK_IN_RAM=on|off`; default on for the G0, off and refused on
+  the H723 (OPEN). The `tick-in-ram` Cargo feature is gone.
+- Layout: `.kiseki_ramtext` `INSERT BEFORE .text`, load image after the
+  vector table (no reserved region, no `.bin` padding, size budget counts
+  it). Boot copy verifies every word; failure = boot check `RAM_CODE`,
+  no SysTick, no watchdog, link up (`boot-ramtext-test` fakes it).
+- Sizes and RAM per image: fw/README "Tick from SRAM" (flash +0.6..0.8
+  KiB, RAM +8.2 KiB EBB36 .. +12.6 KiB SKR). EBB36 + probe at 91.1 %:
+  exception raised 90 -> 92 % (PROPOSED).
+- check-tick-code.sh reads function ranges from the symbol table and
+  counts thunked calls: same counts from flash and SRAM.
+- [ ] Hardware #165: normal SKR image with the tick from SRAM, and the
+  `boot-ramtext-test` lock-out.
 

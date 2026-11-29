@@ -326,6 +326,7 @@ fn board(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<BoardInfo> {
 fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
     let chip = str_arg(ctx, node, 0, "the chip name");
     let (mut hse, mut boot, mut flash, mut swd) = (Some(None), None, None, Some(None));
+    let mut tick_in_ram = Some(None);
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
@@ -386,7 +387,18 @@ fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
                     _ => None,
                 };
             }
-            _ => unknown_child(ctx, "mcu", c, "hse-hz, bootloader, flash-kib, swd"),
+            "tick-in-ram" => {
+                shape(ctx, c, 1, &[], false);
+                tick_in_ram = arg(ctx, c, 0, "#true or #false")
+                    .and_then(|e| v_bool(ctx, e))
+                    .map(Some);
+            }
+            _ => unknown_child(
+                ctx,
+                "mcu",
+                c,
+                "hse-hz, bootloader, flash-kib, swd, tick-in-ram",
+            ),
         }
     }
     if !seen.iter().any(|s| s == "flash-kib") {
@@ -409,6 +421,7 @@ fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
         bootloader: boot?,
         flash_kib: flash?,
         swd: swd?,
+        tick_in_ram: tick_in_ram?,
     })
 }
 

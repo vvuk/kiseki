@@ -41,6 +41,7 @@ Checked 2026-11-27 for ksk-898b against `github.com/Arksine/katapult`
 | Katapult's STM32 code neither starts, configures nor feeds the IWDG (no IWDG/watchdog register access anywhere under `src/stm32/` or the shared `src/*.c`; only the LPC176x and RP2040 ports have watchdog code) | search of `src/` | src |
 | Katapult enters the application with its "start application" request + `NVIC_SystemReset`, then jumps from early boot code | `src/generic/armcm_canboot.c` (`application_jump`, `boot_start_application`) | src |
 | With double-reset entry enabled, every boot waits up to ~500 ms in Katapult before the application starts | `src/bootentry.c` (`DOUBLE_CLICK_MAX_US`) | src |
+| Katapult on the SKR Mini E3 V3.0 here enters on a quick double reset: two quick probe resets left the board in the bootloader, one more reset booted the application. Tooling consequence: leave a pause (over ~500 ms) between resets | user statement; observed 2026-11-29 on the bench SKR | observed |
 | Katapult does not read the reset-cause flags (RCC_CSR), so Kiseki still sees them after Katapult hands over (they are cleared only by RMVF, which Kiseki writes) | `src/bootentry.c`, `src/stm32/stm32g0.c` | src (absence of access) |
 
 STM32G0 facts this depends on (not Katapult facts). RM0444 (STM32G0x1

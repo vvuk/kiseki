@@ -39,7 +39,7 @@ mod outbox;
 mod panic;
 #[cfg(probe_bus)]
 mod probe;
-#[cfg(feature = "tick-in-ram")]
+#[cfg(tick_in_ram)]
 mod ramtext;
 mod sites;
 #[cfg(socket_bus)]
@@ -78,16 +78,17 @@ async fn main(_spawner: Spawner) {
     // that can hang (hal.rs); then the watchdog (LSI, independent of the
     // clocks being set up next), so a hang in init resets too.
     hal::safe_outputs_early();
-    // Bench experiment: the tick's code into RAM before anything can run it.
-    #[cfg(feature = "tick-in-ram")]
-    {
-        ramtext::init();
-        defmt::warn!(
-            "tick-in-ram: {} bytes of tick code run from SRAM",
-            ramtext::bytes()
-        );
-    }
-    if board::WATCHDOG {
+    // `tick-in-ram`: the tick's code into RAM before anything can run it.
+    // If it does not verify, no motion tick and no watchdog (the
+    // supervisor feeds it only while the tick runs): the device stays up
+    // locked out, reachable on its link.
+    #[cfg(tick_in_ram)]
+    let ram_code = ramtext::init();
+    #[cfg(not(tick_in_ram))]
+    let ram_code: Result<(), boot_check::Fail> = Ok(());
+    let ram_ok = ram_code.is_ok();
+    let watchdog = board::WATCHDOG && ram_ok;
+    if watchdog {
         status::start_watchdog();
     }
     // Chip checks before the clocks are set up (H723: the crystal against
@@ -124,7 +125,7 @@ async fn main(_spawner: Spawner) {
     }
     // Reset flags first (read and cleared; reported by kiseki/system/info).
     let reset_cause = status::take_reset_cause();
-    if board::WATCHDOG {
+    if watchdog {
         status::feed();
     }
     // Safety first: heaters and fans driven inactive, `output`s (PS-ON)
@@ -184,7 +185,14 @@ async fn main(_spawner: Spawner) {
         0,
         "boot-usb-supply-test: USB supply check faked as failed",
     )));
-    let checks = [pre_init, tick_clock, after_crystal, usb_supply];
+    #[cfg(tick_in_ram)]
+    if ram_code.is_ok() {
+        info!(
+            "tick-in-ram: {} bytes of tick code run from SRAM",
+            ramtext::bytes()
+        );
+    }
+    let checks = [pre_init, tick_clock, after_crystal, usb_supply, ram_code];
     for f in checks.iter().filter_map(|r| r.err()) {
         error!(
             "boot check failed: {} (BootCheck detail {=u32:#010x})",
@@ -209,7 +217,7 @@ async fn main(_spawner: Spawner) {
     info!(
         "reset cause {}, watchdog {}",
         &reset_cause,
-        if board::WATCHDOG {
+        if watchdog {
             "IWDG 500 ms"
         } else {
             "off (KISEKI_WATCHDOG=off)"
@@ -285,7 +293,7 @@ async fn main(_spawner: Spawner) {
             max_steps_per_tick: board::MAX_STEPS_PER_TICK as u8,
             bootloader: board::BOOTLOADER_KIND,
             reset_cause,
-            watchdog: board::WATCHDOG,
+            watchdog,
             bench: cfg!(feature = "bench-stream"),
         },
     );
@@ -319,7 +327,10 @@ async fn main(_spawner: Spawner) {
     let mut nvic = None;
     match cp.take() {
         Some(cp) => {
-            motion::install(device, cp.SYST);
+            // A tick whose code did not verify in RAM is never started
+            // (its vector points there): the device is stored, locked out,
+            // for the link, and nothing runs the motion interrupt.
+            motion::install(device, cp.SYST, ram_ok);
             nvic = Some(cp.NVIC);
         }
         // Nothing else takes the core peripherals; without SysTick there is
@@ -354,10 +365,10 @@ async fn main(_spawner: Spawner) {
 
     // Watchdog feed, status LED patterns, reboot into the bootloader after
     // `kiseki/bootloader/enter`, and every 10 s the longest motion tick.
-    if board::WATCHDOG {
+    if watchdog {
         status::feed();
     }
-    let supervisor = status::run(board::WATCHDOG, nvic);
+    let supervisor = status::run(watchdog, nvic);
 
     // Driver register bus (TMC2209 UART), when the board has one.
     #[cfg(driver_bus)]

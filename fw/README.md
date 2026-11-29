@@ -430,7 +430,9 @@ load; their tick code is unchanged).
 FLASH region (text + rodata + the `.data` load image; an `ASSERT` in the
 generated `size_budget.x`, `build.rs` `SIZE_BUDGET_PCT`). Listed
 exceptions (`SIZE_BUDGET_EXCEPTIONS`, each with a bean that removes it):
-EBB36 with the eddy probe at 90 % (bean ksk-01vg).
+EBB36 with the eddy probe at 92 % (raised from 90 % on 2026-11-29,
+PROPOSED: 111 932 bytes, 91.1 %, after the transmit fix and the tick
+from SRAM; bean ksk-01vg).
 `KISEKI_SIZE_BUDGET_PCT=<1..100>` overrides the budget for an experiment.
 
 Sizes 2026-11-28 (ksk-184d; `arm-none-eabi-size`, bytes; flash used =
@@ -722,44 +724,91 @@ only when an entry is a whole period or more late. Hardware numbers
 attributed to "statistics fixes" in #163 include it.
 
 Bench variants (SKR, level 2, each into its own target dir; #163 says
-what each comparison isolates):
+what each comparison isolates). The tick runs from SRAM by default (see
+"Tick from SRAM"); `KISEKI_TICK_IN_RAM=off` builds it from flash:
 
 ```sh
-CARGO_TARGET_DIR=target-bench3 cargo build --release --features bench-stream    # full instrumentation
-CARGO_TARGET_DIR=target-bench3-lean cargo build --release --features bench-lean # per-tick statistics compiled out except the whole-tick cost
-CARGO_TARGET_DIR=target-bench3-ram cargo build --release --features tick-in-ram # bench-stream with the tick code from SRAM
+CARGO_TARGET_DIR=target-bench4 cargo build --release --features bench-stream                         # full instrumentation, tick from SRAM (default)
+KISEKI_TICK_IN_RAM=off CARGO_TARGET_DIR=target-bench4-flash cargo build --release --features bench-stream # the same from flash
+CARGO_TARGET_DIR=target-bench4-lean cargo build --release --features bench-lean                      # per-tick statistics compiled out except the whole-tick cost
 ```
 
 (Earlier rounds: `target-bench` at `18f917c2`; `target-bench2`,
-`target-bench-lean`, `target-bench-ram` at `fe319bc0`.) ELF:
-`<dir>/thumbv6m-none-eabi/release/kiseki-fw-stm32`. `bench-lean` and
-`tick-in-ram` imply `bench-stream`; both are bench-only, the normal image
-is unchanged by them. Whether the tick runs from SRAM in the normal build
-is an OPEN user decision (`docs/decisions.md`), after the hardware run.
+`target-bench-lean`, `target-bench-ram` at `fe319bc0`; `target-bench3*`
+at `b3bd30b7`, where `tick-in-ram` was a bench-only Cargo feature.) ELF:
+`<dir>/thumbv6m-none-eabi/release/kiseki-fw-stm32`. `bench-lean` implies
+`bench-stream`.
 
-`tick-in-ram`: `build.rs` adds to `memory.x` an output section
-`.kiseki_ramtext` (VMA at the start of RAM, load image in a 32 KiB flash
-region `RAMTEXT_LMA` carved from the end of the image region) that takes
-`SysTick`, `fast_path_busy`, `start_segment`, `segment_done`,
-`emit_pending`, `pulse_run_one` and `flush_steps` by section name
-(memory.x's SECTIONS come before link.x's `.text`, so its patterns win;
-no `#[link_section]`, fw-core untouched). `ramtext.rs` copies it as the
-first thing in `main` (the only `unsafe` added, bench only); lld adds
-long-branch thunks between flash and RAM. RAM: 12,520 bytes (SysTick
-with all its chores is 7.4 KiB of it). The size budget does not count the
-load image (its region is separate). Gain: pending hardware run.
+## Tick from SRAM
 
-Each function is named by its v0-mangled path (`build.rs`
-`RAMTEXT_FUNCTIONS`: length-prefixed identifiers, wildcards only for crate
-disambiguators, generic arguments and the `.text.unlikely.` prefix of
-`#[cold]` functions), with an `ASSERT` per function that it matched (a
-rename or an inlined function fails the link) and one that the copied
-code fits its load region (review minor 5). `motion::step_out` (out of
-line since round 2, called per step) is in the list; `flush_steps` is
-not (inlined into SysTick).
-A `.bin` made from this ELF is padded up to the load image at
-0x08078000 (about 340 KiB of filler), so a Katapult flash of it is slow;
-flash the ELF with a probe, or accept the wait.
+User decision 2026-11-29 (DECIDED): running the motion tick's code from
+SRAM is a board build option, default on. Measured on the SKR (#163,
+bench3 images): one moving motor's tick typical 124 -> 98 device ticks,
+fast path 79 -> 63 (the G0 runs SRAM with no wait states, flash with 2
+at 64 MHz).
+
+* **Option.** `mcu { tick-in-ram #true|#false }` in the board file
+  (`docs/board-definition.md`; not in the board hash), absent = the
+  family's default: on for the STM32G0 (every SKR and EBB36 image,
+  size profile included), off for the H723 (see below).
+  `KISEKI_TICK_IN_RAM=on|off` overrides it for one build. `#true` on a
+  family without support fails the build.
+* **Placement** (`build.rs` `ramtext_sections`): an output section
+  `.kiseki_ramtext` inserted before link.x's `.text` (`INSERT BEFORE
+  .text`, so its input patterns win; no `#[link_section]`, fw-core
+  untouched), VMA at the start of RAM, load image in FLASH right after
+  the vector table (`_stext` moved past it), so it is ordinary flash: the
+  size budget counts it and a `.bin` has no padding. Contents
+  (`RAMTEXT_FUNCTIONS`): `SysTick`, `Device::fast_path_busy`,
+  `motion::start_segment`, `motion::segment_done`, `motion::step_out`,
+  `BoardHal::emit_pending`, `step::pulse_run_one`, each named by its
+  v0-mangled path (length-prefixed identifiers; wildcards only for crate
+  disambiguators, generic arguments and the `.text.unlikely.` prefix of
+  `#[cold]` functions) with an `ASSERT` per function that it matched (a
+  rename or an inlined function fails the link) and ASSERTs on the
+  placement. lld adds long-branch thunks for calls between flash and RAM.
+* **Boot copy** (`src/ramtext.rs`, the one `unsafe` item, listed in
+  `docs/decisions.md`): first thing in `main` (after the early safe
+  levels), before the watchdog and before SysTick is started: a word
+  copy, then a read-back of every word against the load image. A
+  mismatch is boot check `RAM_CODE` (9): the device is locked out
+  (`BootCheck`, as every boot check), the motion interrupt is never
+  started (its vector points into this RAM) and the watchdog is not
+  started (the supervisor feeds it only while the tick runs), so the
+  board comes up on its link, locked out, and nothing jumps into the
+  RAM code. Test build: `--features boot-ramtext-test` fakes the failure.
+* **Check tool.** `check-tick-code.sh` takes the function ranges from the
+  symbol table (the section's marker symbols hide the local names in
+  objdump's labels) and counts a call through a long-branch thunk as a
+  call to its target; counts are the same from flash and from SRAM.
+
+Sizes 2026-11-29 (`llvm-size`, bytes; text includes the load image;
+flash used = text + data; RAM used = RAM code + data + bss, the rest of
+the 144 KiB is the stack):
+
+| image | tick | text / data / bss | RAM code | flash used (of the app region) | RAM used / left |
+|---|---|---|---|---|---|
+| SKR (release) | flash | 139 824 / 16 488 / 22 240 | 0 | 156 312 (30.3 %) | 38 728 / 108 720 |
+| SKR (release) | SRAM | 140 612 / 16 488 / 22 240 | 12 924 | 157 100 (30.4 %) | 51 652 / 95 796 |
+| SKR + probe (`KISEKI_PROBE=EXP1.4,EXP1.5`) | flash | 139 840 / 16 488 / 22 240 | 0 | 156 328 (30.3 %) | 38 728 / 108 720 |
+| SKR + probe | SRAM | 140 604 / 16 488 / 22 240 | 12 924 | 157 092 (30.4 %) | 51 652 / 95 796 |
+| EBB36 CAN (`build-small`) | flash | 99 228 / 272 / 19 008 | 0 | 99 500 (81.0 %) | 19 280 / 128 168 |
+| EBB36 CAN | SRAM | 99 880 / 272 / 19 008 | 8 408 | 100 152 (81.5 %) | 27 688 / 119 760 |
+| EBB36 USB | flash | 97 160 / 184 / 17 880 | 0 | 97 344 (79.2 %) | 18 064 / 129 384 |
+| EBB36 USB | SRAM | 97 732 / 184 / 17 880 | 8 428 | 97 916 (79.7 %) | 26 492 / 120 956 |
+| EBB36 CAN + probe | flash | 110 900 / 272 / 19 592 | 0 | 111 172 (90.5 %) | 19 864 / 127 584 |
+| EBB36 CAN + probe | SRAM | 111 660 / 272 / 19 592 | 8 232 | 111 932 (91.1 %) | 28 096 / 119 352 |
+
+Flash delta of SRAM execution: +0.6 to +0.8 KiB (thunks, the copy and
+check); RAM: +8.2 KiB (EBB36, size profile) to +12.6 KiB (SKR). RAM
+left assumes the whole 144 KiB minus the Katapult slot (8 B) for the
+stack; nothing else bounds it.
+
+**H723: off, OPEN.** Not implemented: the M7 runs flash code through the
+ART/cache and has ITCM (zero-wait-state instruction RAM at 0x0000_0000)
+where a copy would go, so neither the gain nor the mechanism carries over
+from the G0, and nothing is measured. `tick-in-ram #true` fails the H723
+build. Recorded OPEN in `docs/decisions.md`.
 
 ## Interrupt priorities
 
