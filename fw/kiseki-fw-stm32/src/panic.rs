@@ -32,6 +32,8 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     crate::hal::force_status_led_on();
     // Take the logger whatever its state (logger.rs): a frame some context
     // was writing is abandoned unpublished; a nested panic logs nothing.
+    // Without room in the ring the message waits up to about 200 ms for
+    // the host (pins are already safe), then replaces the oldest lines.
     if crate::logger::enter_panic() {
         defmt::error!("panic: {}", defmt::Display2Format(info));
     }
@@ -55,6 +57,8 @@ unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
     crate::hal::force_safe_levels();
     crate::hal::force_status_led_on();
     // After a panic (its `udf`) the logger is already taken: nothing more.
+    // A HardFault from a stack overflow may fault again here (lockup on the
+    // M0+); the pins are already safe, only the message is lost.
     if crate::logger::enter_panic() {
         defmt::error!("hard fault at pc {=u32:#010x}", frame.pc());
     }

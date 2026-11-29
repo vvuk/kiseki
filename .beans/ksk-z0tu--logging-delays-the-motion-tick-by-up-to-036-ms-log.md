@@ -25,3 +25,14 @@ device lock in thread mode; interrupt-context lines (tick overrun trip,
 H723 ADC3 out of service, flood test) drop when busy. Hardware tests #153,
 #154 owed.
 
+Measured 2026-11-28 (first logger commit, SKR Mini, idle, probe attached):
+max entry lateness 45-53 device ticks (was 2897), tick typical 62 max 199,
+log lines dropped 0, probe-rs decodes normally. Still owed: #153 (b)
+detached/reattached and (c) streaming, #154 flood.
+
+Fix round (review): nested same-context lines dropped by a depth in the
+gate; owner/panic decisions moved into `Gate` (`owned`, `finish`) and
+tested through a Sim that mirrors the glue; panic message waits up to
+200 x 1 ms for room, then discards the oldest unread lines; report is a
+`println!` (every DEFMT_LOG level).
+

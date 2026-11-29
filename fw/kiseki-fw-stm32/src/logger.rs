@@ -21,16 +21,22 @@
 //!   and counts it; one that finds the ring too full drops its frame whole
 //!   (the write cursor moves once, at the end). It never waits; the
 //!   channel's blocking-mode flag (set by probe-rs) is ignored.
+//! * A line logged inside a line by the same context (a `Format` impl that
+//!   logs) is dropped and counted; the outer line completes intact.
 //! * After the next line that is written, a line
-//!   "N log lines dropped (T since boot)" follows (user decision
+//!   "N log lines dropped (T since boot)" follows (`println!`: present at
+//!   every `DEFMT_LOG` level) (user decision
 //!   2026-11-28); [`dropped_total`] gives T for the statistics line.
 //! * The panic and fault handlers call [`enter_panic`] with interrupts
 //!   disabled for good: they take the logger whatever its state, on a frame
 //!   state of their own, after the last published frame; a frame that was
 //!   mid-way is abandoned (never published) and its context never resumes.
+//!   Without room the panic frame waits up to about 200 ms (G0) for the
+//!   host, then discards the oldest unread frames whole, so a probe that
+//!   attaches later still finds the panic message.
 
 use core::cell::{Cell, UnsafeCell};
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use cortex_m::peripheral::SCB;
 use cortex_m::peripheral::scb::VectActive;
 use embassy_sync::blocking_mutex::Mutex;
@@ -68,8 +74,9 @@ struct Header {
 
 // SAFETY: the raw pointers only name `NAME` (immutable) and `BUFFER`
 // (atomics); the firmware never dereferences them (it writes the buffer
-// through `BUFFER`), they exist for the host. Every other field is atomic
-// or immutable.
+// through `BUFFER`), they exist for the host. The host writes `read` and
+// `flags` concurrently over SWD, which is why they (and `write`) are
+// atomics; the remaining fields are immutable.
 #[allow(unsafe_code)]
 unsafe impl Sync for Header {}
 
@@ -108,6 +115,17 @@ impl Ring for Rtt {
     fn read(&self) -> usize {
         _SEGGER_RTT.up_channel.read.load(Ordering::Relaxed) as usize
     }
+    fn set_read(&self, r: usize) {
+        // Panic mode only (nothing else runs; no host is reading, or the
+        // wait would have made room).
+        _SEGGER_RTT
+            .up_channel
+            .read
+            .store(r as u32, Ordering::Relaxed);
+    }
+    fn get(&self, i: usize) -> u8 {
+        BUFFER.get(i).map_or(0, |x| x.load(Ordering::Relaxed))
+    }
     fn write(&self) -> usize {
         _SEGGER_RTT.up_channel.write.load(Ordering::Relaxed) as usize
     }
@@ -130,12 +148,6 @@ impl Ring for Rtt {
 /// critical section).
 static GATE: Mutex<CriticalSectionRawMutex, Cell<Gate>> = Mutex::new(Cell::new(Gate::new()));
 
-/// Owner context + 1 (0: none), for `write`/`release` from a context whose
-/// `acquire` dropped the line (defmt calls all three regardless).
-static OWNER: AtomicU16 = AtomicU16::new(0);
-/// Set once by [`enter_panic`]; from then on only the panic slot is used.
-static PANIC: AtomicBool = AtomicBool::new(false);
-
 /// Frame state of one slot: encoder and stager.
 struct Frame {
     enc: defmt::Encoder,
@@ -144,11 +156,12 @@ struct Frame {
 
 struct Frames([UnsafeCell<Frame>; 2]);
 
-// SAFETY: a slot is only accessed through `with_frame` by its owner: the
-// normal slot by the context the gate made owner (no other context gets
-// ownership until it releases, and a preempting context that is not the
-// owner never touches it); the panic slot only after `enter_panic`, by the
-// panic or fault handler, with interrupts disabled for good.
+// SAFETY: a slot is only accessed through `with_frame` by its owner, as the
+// gate decides (`Gate::owned`/`finish`: the owner context with no nested
+// line of its own open): the normal slot by the context the gate made owner
+// (a preempting context is not the owner and never touches it); the panic
+// slot only after `enter_panic`, by the panic or fault handler, with
+// interrupts disabled for good.
 #[allow(unsafe_code)]
 unsafe impl Sync for Frames {}
 
@@ -189,17 +202,20 @@ fn context() -> u16 {
     }
 }
 
-/// The slot the calling context owns, if any.
+/// The slot the calling context may write now, if it owns the line.
 fn owned_slot() -> Option<Slot> {
-    if PANIC.load(Ordering::Relaxed) {
-        return Some(Slot::Panic);
-    }
-    if OWNER.load(Ordering::Relaxed) == context() + 1 {
-        Some(Slot::Normal)
-    } else {
-        None
-    }
+    let ctx = context();
+    GATE.lock(|g| g.get().owned(ctx))
 }
+
+/// Panic-mode wait step while the host has not made room: about 1 ms at
+/// 64 MHz (`log_ring::PANIC_WAIT_STEPS` of them at most per message).
+fn panic_wait() {
+    cortex_m::asm::delay(64_000);
+}
+
+/// Normal lines never wait.
+fn no_wait() {}
 
 /// Lines dropped since boot (statistics line).
 pub fn dropped_total() -> u32 {
@@ -210,16 +226,12 @@ pub fn dropped_total() -> u32 {
 /// the logger. False if already taken (nested panic or a fault in the
 /// panic handler): log nothing more.
 pub fn enter_panic() -> bool {
-    let first = GATE.lock(|g| {
+    GATE.lock(|g| {
         let mut x = g.get();
         let r = x.enter_panic();
         g.set(x);
         r
-    });
-    if first {
-        PANIC.store(true, Ordering::Relaxed);
-    }
-    first
+    })
 }
 
 #[defmt::global_logger]
@@ -237,17 +249,19 @@ unsafe impl defmt::Logger for Logger {
         let got = GATE.lock(|g| {
             let mut x = g.get();
             let r = x.acquire(ctx);
-            if let Acquire::Owner(Slot::Normal) = r {
-                OWNER.store(ctx + 1, Ordering::Relaxed);
-            }
             g.set(x);
             r
         });
         if let Acquire::Owner(slot) = got {
             with_frame(slot, |f| {
-                f.st = Stager::begin(&Rtt);
+                let panic = slot == Slot::Panic;
+                f.st = Stager::begin(&Rtt, panic);
                 let Frame { enc, st } = f;
-                enc.start_frame(|b| st.stage(&Rtt, b));
+                if panic {
+                    enc.start_frame(|b| st.stage(&Rtt, b, &mut panic_wait));
+                } else {
+                    enc.start_frame(|b| st.stage(&Rtt, b, &mut no_wait));
+                }
             });
         }
     }
@@ -256,7 +270,11 @@ unsafe impl defmt::Logger for Logger {
         if let Some(slot) = owned_slot() {
             with_frame(slot, |f| {
                 let Frame { enc, st } = f;
-                enc.write(bytes, |b| st.stage(&Rtt, b));
+                if slot == Slot::Panic {
+                    enc.write(bytes, |b| st.stage(&Rtt, b, &mut panic_wait));
+                } else {
+                    enc.write(bytes, |b| st.stage(&Rtt, b, &mut no_wait));
+                }
             });
         }
     }
@@ -266,27 +284,38 @@ unsafe impl defmt::Logger for Logger {
     }
 
     unsafe fn release() {
-        let Some(slot) = owned_slot() else {
+        let ctx = context();
+        // A dropped line (another context's, or nested in this context's
+        // own line) ends here without touching the owner's frame.
+        let Some(slot) = GATE.lock(|g| {
+            let mut x = g.get();
+            let r = x.finish(ctx);
+            g.set(x);
+            r
+        }) else {
             return;
         };
         let written = with_frame(slot, |f| {
             let Frame { enc, st } = f;
-            enc.end_frame(|b| st.stage(&Rtt, b));
+            if slot == Slot::Panic {
+                enc.end_frame(|b| st.stage(&Rtt, b, &mut panic_wait));
+            } else {
+                enc.end_frame(|b| st.stage(&Rtt, b, &mut no_wait));
+            }
             let s = core::mem::replace(st, Stager::idle());
             s.commit(&Rtt)
         });
-        if slot == Slot::Panic {
-            return;
-        }
         let report = GATE.lock(|g| {
             let mut x = g.get();
             let r = x.release(written);
-            OWNER.store(0, Ordering::Relaxed);
             g.set(x);
             r
         });
         if let Some(r) = report {
-            defmt::warn!(
+            // `println!` is never compiled out by DEFMT_LOG, so the report
+            // (which the gate expects as this context's next line) exists
+            // at every log level.
+            defmt::println!(
                 "{=u32} log lines dropped ({=u32} since boot)",
                 r.dropped,
                 r.total

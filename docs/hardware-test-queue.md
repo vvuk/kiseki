@@ -2855,9 +2855,13 @@ ksk-4jsr.
   lines written while nobody read are dropped and reported once by an
   `N log lines dropped (T since boot)` line after reattaching. Record L,
   S and the holds in ksk-z0tu.
-- **Notes:** the logger masks interrupts for about 45 instructions per
-  line (ownership and counters only); L above 400 here means another
+- **Notes:** the logger masks interrupts for about 50 instructions per
+  call (ownership and counters only); L above 400 here means another
   site, which S names.
+- **Observed** (2026-11-28, first logger commit, SKR Mini, idle, probe
+  attached; (a) only): max entry lateness 45-53 device ticks (was 2897
+  at `log`), tick typical 62 max 199, `log lines dropped` 0, probe-rs
+  decodes normally. (b) and (c) still owed.
 
 ## 154. Logger: flood the log, drop report (ksk-z0tu)
 
@@ -2873,7 +2877,7 @@ ksk-4jsr.
   `log-flood-test: thread line i of a 200-line burst` after the
   statistics lines; whenever lines were lost (the ring full during the
   burst, or an interrupt line arriving while a thread line was being
-  written) a warning `N log lines dropped (T since boot)` follows the
+  written) a line `N log lines dropped (T since boot)` follows the
   next line written, and the numbers in each burst plus the reported N
   account for every line (gaps in the `i` and interrupt sequence numbers
   sum to N, plus any report line that was itself dropped); T grows by

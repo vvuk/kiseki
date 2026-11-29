@@ -426,7 +426,7 @@ before. Guarantees:
 
 * A log line never masks interrupts while it is encoded or copied. The
   only critical sections are the logger's ownership and counter updates,
-  about 45 instructions at most (under 1 us at 64 MHz) whatever the line
+  about 50 instructions at most (under 1.6 us at 64 MHz) whatever the line
   length; defmt-rtt held one for the whole line (measured 2897 device
   ticks of SysTick lateness at the statistics lines).
 * It never waits: not for the host (probe-rs's blocking-mode flag is
@@ -435,18 +435,24 @@ before. Guarantees:
   (host not reading, no probe attached), or when another context is
   mid-line: an interrupt (SysTick, a USB/CAN/DMA/timer interrupt through
   embassy) that logs while thread mode or a lower-priority interrupt is
-  writing a line. Bytes go past the published write cursor and the
+  writing a line, or a line logged inside a line by the same context (a
+  `Format` impl that logs; the outer line completes intact). Bytes go past the published write cursor and the
   cursor moves once at the end, so the reader never sees a torn frame.
 * After the next line that is written, the logger adds
-  `N log lines dropped (T since boot)` (a warning): N lines were dropped
+  `N log lines dropped (T since boot)` (a `println!`, so present at every
+  `DEFMT_LOG` level): N lines were dropped
   since the last line written, T since boot; then N restarts. A dropped
   report line is counted too. The 10 s lateness line ends with
   `log lines dropped T`.
 * The panic and HardFault handlers (interrupts off for good) take the
   logger whatever its state, on a frame state of their own: a line some
   context was writing is abandoned unpublished (counted) and the panic
-  message is written after the last complete line, if it fits in the free
-  part of the ring. A HardFault after a panic (its `udf`), or a fault
+  message is written after the last complete line. Without room it waits
+  up to 200 steps of 1 ms at 64 MHz (about 200 ms on the G0, 32 ms on the
+  H723) for the host to read; then it discards the oldest unread lines
+  whole so the panic message is the newest in the ring for a probe that
+  attaches later (dropped only if larger than the ring). Pins are already
+  safe; with the IWDG on the reset comes about 0.5 s after the panic. A HardFault after a panic (its `udf`), or a fault
   while the panic message is written, logs nothing more.
 
 No safety path depends on a log line (trips and faults reach the host over
