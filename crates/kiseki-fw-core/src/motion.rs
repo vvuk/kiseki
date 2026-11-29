@@ -1,0 +1,1244 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! M, the motion core: per-motor evaluators and the consumer side of the
+//! segment rings, the pin schedule, stop groups and triggers, driver
+//! enables, the tick-overrun lockout and M's fault latch
+//! (`docs/firmware-contexts-proposal.md` sections 2 and 3).
+//!
+//! Reaches the other cores only through its [`MotionPort`]: it consumes
+//! segments and [`MotionCmd`]s, reads the stop words of H and L, and
+//! publishes its state in [`crate::shared::MotionWords`]. Requests L
+//! forwards here are answered here (into the same outbox).
+
+use crate::groups::{Group, Trigger, Watch};
+use crate::shared::{
+    ACTIVE, ENABLED, G_IN_USE, G_PINS, MotionPort, ProbeSnap, STOP_HALT, STOP_HEAT, STOP_MOTION,
+    STOP_RELEASE, StopSeen,
+};
+use crate::{
+    Clock, MAX_GROUPS, MAX_PROBES, Outbox, Pins, Probes, StepOutput, Thermal, TickPhase, send_with,
+};
+use kiseki_motion_eval::Evaluator;
+use kiseki_proto::*;
+use serde::Serialize;
+
+/// What M needs of the board.
+pub trait MotionHal: Clock + Pins + StepOutput + Thermal + Probes {}
+impl<T: Clock + Pins + StepOutput + Thermal + Probes> MotionHal for T {}
+
+/// Commands from L to M. Requests carry their header: M answers them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum MotionCmd {
+    Toggle(Header, ScheduleToggle),
+    Position(Header, u8),
+    Halt(Header),
+    Enable {
+        hdr: Header,
+        r: MotorEnable,
+        gated: bool,
+        writing: bool,
+    },
+    /// Release one driver (it was marked unconfigured).
+    Release(u8),
+    GroupStop(GroupRef),
+    GroupAlive(GroupRef),
+    Join(Header, GroupJoin),
+    Arm(Header, TriggerArm),
+    List(Header),
+    Disarm(Header, GroupRef),
+    ClearFault,
+}
+
+/// Commands M applies per motion tick at most (bounded work); the step-2
+/// wrapper drains the queue completely after every request.
+pub(crate) const CMDS_PER_TICK: usize = 4;
+
+#[derive(Debug)]
+struct MMotor {
+    eval: Evaluator,
+    /// Stop epoch as published (even).
+    epoch: u32,
+    current_seq: u8,
+    current_end: bool,
+    active: bool,
+    next_sample: Tick,
+    last_sample: Tick,
+    stream_ticks: u32,
+    completed: u8,
+    last_completed_seq: Option<u8>,
+    enabled: bool,
+    enabled_since: Tick,
+}
+
+impl MMotor {
+    const fn new() -> Self {
+        Self {
+            eval: Evaluator::new(0),
+            epoch: 0,
+            current_seq: 0,
+            current_end: false,
+            active: false,
+            next_sample: 0,
+            last_sample: 0,
+            stream_ticks: 0,
+            completed: 0,
+            last_completed_seq: None,
+            enabled: false,
+            enabled_since: 0,
+        }
+    }
+    fn status(&self) -> u8 {
+        (if self.active { ACTIVE } else { 0 }) | (if self.enabled { ENABLED } else { 0 })
+    }
+}
+
+/// The motion core: `M` motors, ring depth `Q`, `P` pin slots.
+#[derive(Debug)]
+pub struct MotionCore<const M: usize, const Q: usize, const P: usize> {
+    motors: [MMotor; M],
+    pins: [Option<(u8, Tick)>; P],
+    groups: [Option<Group>; MAX_GROUPS],
+    fault: Option<Fault>,
+    locked_out: bool,
+    motion_tick_ticks: u32,
+    tick_rate_hz: u32,
+    topic_seq: u8,
+    /// Fast-path hints: `false` only when M saw nothing of the kind.
+    hint_pins: bool,
+    hint_motion: bool,
+    hint_groups: bool,
+    seen_pushes: u32,
+    seen_h: StopSeen,
+    seen_l: StopSeen,
+    /// Last consistent copy of each probe cell.
+    probes: [ProbeSnap; MAX_PROBES],
+}
+
+/// Largest tick parameter: wrapping tick arithmetic compares signed
+/// 32-bit differences.
+const MAX_PARAM_TICKS: u32 = i32::MAX as u32;
+
+impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
+    pub(crate) fn new(motion_tick_ticks: u32, tick_rate_hz: u32) -> Self {
+        Self {
+            motors: [const { MMotor::new() }; M],
+            pins: [None; P],
+            groups: [None; MAX_GROUPS],
+            fault: None,
+            locked_out: false,
+            motion_tick_ticks,
+            tick_rate_hz,
+            topic_seq: 0,
+            hint_pins: true,
+            hint_motion: true,
+            hint_groups: true,
+            seen_pushes: 0,
+            seen_h: StopSeen::default(),
+            seen_l: StopSeen::default(),
+            probes: [ProbeSnap::default(); MAX_PROBES],
+        }
+    }
+
+    // ------------------------------------------------------------ getters
+
+    pub(crate) fn fault(&self) -> Option<Fault> {
+        self.fault
+    }
+    pub(crate) fn locked_out(&self) -> bool {
+        self.locked_out
+    }
+    pub(crate) fn motion_hint(&self) -> bool {
+        self.hint_motion
+    }
+    pub(crate) fn motor_active(&self, motor: u8) -> bool {
+        self.motors
+            .get(usize::from(motor))
+            .is_some_and(|m| m.active)
+    }
+
+    fn faulted(&self, p: &MotionPort<'_, M, Q>) -> bool {
+        self.fault.is_some() || p.hw.latched() || p.lw.latched()
+    }
+
+    fn busy(&self, p: &MotionPort<'_, M, Q>, i: usize) -> bool {
+        self.motors.get(i).is_some_and(|m| m.active) || p.segs.len(i) != 0
+    }
+
+    fn unavailable<H: MotionHal>(hal: &H, motor: u8) -> bool {
+        usize::from(motor) < M && !hal.motor_available(motor)
+    }
+
+    fn unavailable_mask<H: MotionHal>(hal: &H) -> u8 {
+        (0..M.min(8) as u8)
+            .filter(|&i| !hal.motor_available(i))
+            .fold(0u8, |a, i| a | (1u8 << i))
+    }
+
+    // ------------------------------------------------------------ output
+
+    fn reply<T: Serialize>(
+        &self,
+        p: &MotionPort<'_, M, Q>,
+        out: &mut impl Outbox,
+        req: &Header,
+        key: WireKey,
+        body: &T,
+    ) {
+        let hdr = Header {
+            key,
+            seq_no: req.seq_no,
+        };
+        if !send_with(out, &hdr, body) {
+            p.mw.count_dropped(p.tok);
+        }
+    }
+
+    fn publish<T: Serialize>(
+        &mut self,
+        p: &MotionPort<'_, M, Q>,
+        out: &mut impl Outbox,
+        key: WireKey,
+        body: &T,
+    ) -> bool {
+        let hdr = Header {
+            key,
+            seq_no: VarSeq::Seq1(self.topic_seq),
+        };
+        self.topic_seq = self.topic_seq.wrapping_add(1);
+        let ok = send_with(out, &hdr, body);
+        if !ok {
+            p.mw.count_dropped(p.tok);
+        }
+        ok
+    }
+
+    /// Publish every summary word from the state (after a change).
+    fn publish_summary(&self, p: &MotionPort<'_, M, Q>) {
+        let (mut member, mut stopped, mut armed) = (0u32, 0u32, 0u32);
+        let (mut inputs, mut probes) = (0u32, 0u8);
+        let mut in_use = false;
+        for g in self.groups.iter().flatten() {
+            in_use = true;
+            let m = u32::from(g.motors);
+            member |= m;
+            if g.stopped.is_some() {
+                stopped |= m;
+            }
+            let ok = if g.keepalive_ticks > 0 {
+                g.alive_seen
+            } else {
+                g.trigger.is_some()
+            };
+            if ok {
+                armed |= m;
+            }
+            if let Some(t) = g.trigger
+                && t.fired.is_none()
+            {
+                match t.watch {
+                    Watch::Digital { input, .. } if input < 32 => inputs |= 1 << input,
+                    Watch::Probe { probe, .. } if probe < 8 => probes |= 1 << probe,
+                    _ => {}
+                }
+            }
+        }
+        let mut w = member | (stopped << 8) | (armed << 16);
+        if in_use {
+            w |= G_IN_USE;
+        }
+        if self.pins.iter().any(Option::is_some) {
+            w |= G_PINS;
+        }
+        p.mw.set_groups(p.tok, w, inputs, probes);
+        for (i, m) in self.motors.iter().enumerate() {
+            p.mw.set_status(p.tok, i, m.status());
+        }
+    }
+
+    fn refresh_hints(&mut self) {
+        self.hint_pins = self.pins.iter().any(Option::is_some);
+        self.hint_motion = self.motors.iter().any(|m| m.active);
+        self.hint_groups = self.groups.iter().any(Option::is_some);
+    }
+
+    // ------------------------------------------------------------ absorb
+
+    /// Apply what H and L asked for: their stop words, up to `max`
+    /// commands, and stream starts L pushed. Returns whether anything
+    /// changed.
+    pub(crate) fn absorb<H: MotionHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut MotionPort<'_, M, Q>,
+        out: &mut impl Outbox,
+        max: usize,
+    ) -> bool {
+        let mut changed = false;
+        let bits = self.seen_h.take(p.hw.stop.load()) | self.seen_l.take(p.lw.stop.load());
+        if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT) | (1 << STOP_RELEASE)) != 0 {
+            if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT)) != 0 {
+                self.stop_all(p);
+                self.pins = [None; P];
+            }
+            if bits & (1 << STOP_HALT) != 0 {
+                self.groups = [None; MAX_GROUPS];
+            }
+            if bits & (1 << STOP_RELEASE) != 0 {
+                self.release_all(hal, p);
+            }
+            changed = true;
+        }
+        let mut n = 0;
+        while n < max {
+            let Some(c) = p.cmds.pop() else { break };
+            self.apply(c, hal, p, out);
+            n += 1;
+            changed = true;
+        }
+        let pushes = p.lw.pushes();
+        if pushes != self.seen_pushes {
+            self.seen_pushes = pushes;
+            self.scan_starts(p);
+            changed = true;
+        }
+        if changed {
+            self.refresh_hints();
+            self.publish_summary(p);
+        }
+        changed
+    }
+
+    /// Activate idle motors whose ring starts with a stream start of the
+    /// current epoch; drop entries that cannot belong to a stream (stale
+    /// epoch, or a continuation for an idle motor: pushed across a stop).
+    fn scan_starts(&mut self, p: &mut MotionPort<'_, M, Q>) {
+        for i in 0..M {
+            let Some(m) = self.motors.get_mut(i) else {
+                continue;
+            };
+            if m.active {
+                continue;
+            }
+            while let Some(q) = p.segs.peek(i) {
+                if q.epoch != m.epoch || q.start.is_none() {
+                    let _ = p.segs.pop(i);
+                    continue;
+                }
+                if let Some(t) = q.start {
+                    m.active = true;
+                    m.next_sample = t;
+                    m.last_sample = t;
+                    m.stream_ticks = 0;
+                }
+                break;
+            }
+        }
+    }
+
+    fn apply<H: MotionHal>(
+        &mut self,
+        c: MotionCmd,
+        hal: &mut H,
+        p: &mut MotionPort<'_, M, Q>,
+        out: &mut impl Outbox,
+    ) {
+        match c {
+            MotionCmd::Toggle(hdr, r) => {
+                let res = self.schedule_toggle(hal, p, r);
+                self.reply(p, out, &hdr, ScheduleToggleEp::RESP_ID, &res);
+            }
+            MotionCmd::Position(hdr, motor) => {
+                let res = self.position(hal, motor);
+                self.reply(p, out, &hdr, Position::RESP_ID, &res);
+            }
+            MotionCmd::Halt(hdr) => {
+                self.halt(p);
+                let ack = HaltAck { tick: hal.now() };
+                self.reply(p, out, &hdr, HaltEp::RESP_ID, &ack);
+            }
+            MotionCmd::Enable {
+                hdr,
+                r,
+                gated,
+                writing,
+            } => {
+                let res = self.motor_enable(hal, p, r, gated, writing);
+                self.reply(p, out, &hdr, MotorEnableEp::RESP_ID, &res);
+            }
+            MotionCmd::Release(motor) => {
+                let now = hal.now();
+                if let Some(m) = self.motors.get_mut(usize::from(motor))
+                    && m.enabled
+                {
+                    m.enabled = false;
+                    m.enabled_since = now;
+                    hal.set_enabled(motor, false);
+                }
+            }
+            MotionCmd::GroupStop(r) => {
+                let now = hal.now();
+                self.stop_group(p, r, StopCause::StopMessage, now);
+            }
+            MotionCmd::GroupAlive(r) => {
+                let now = hal.now();
+                for g in self.groups.iter_mut().flatten() {
+                    if g.id == r && g.keepalive_ticks > 0 && g.stopped.is_none() {
+                        g.alive_seen = true;
+                        g.deadline = now.wrapping_add(g.keepalive_ticks);
+                    }
+                }
+            }
+            MotionCmd::Join(hdr, r) => {
+                let res = self.group_join(hal, p, r);
+                self.reply(p, out, &hdr, GroupJoinEp::RESP_ID, &res);
+            }
+            MotionCmd::Arm(hdr, r) => {
+                let res = self.trigger_arm(hal, p, r);
+                self.reply(p, out, &hdr, TriggerArmEp::RESP_ID, &res);
+            }
+            MotionCmd::List(hdr) => {
+                let mut l = GroupList {
+                    armings: [None; MAX_WIRE_GROUPS],
+                };
+                for (dst, g) in l.armings.iter_mut().zip(self.groups.iter()) {
+                    *dst = g.map(|g| g.id);
+                }
+                self.reply(p, out, &hdr, GroupListEp::RESP_ID, &l);
+            }
+            MotionCmd::Disarm(hdr, r) => {
+                let ack = self.group_disarm(hal, p, r);
+                self.reply(p, out, &hdr, GroupDisarmEp::RESP_ID, &ack);
+            }
+            MotionCmd::ClearFault => {
+                if !self.locked_out {
+                    self.fault = None;
+                    p.mw.set_latched(p.tok, false);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ requests
+
+    fn schedule_toggle<H: MotionHal>(
+        &mut self,
+        hal: &H,
+        p: &MotionPort<'_, M, Q>,
+        r: ScheduleToggle,
+    ) -> ToggleResult {
+        if self.faulted(p) {
+            return Err(PinError::Faulted);
+        }
+        if p.lw.socket_taken() {
+            return Err(PinError::SocketBusy);
+        }
+        if r.pin >= hal.pin_count() {
+            return Err(PinError::NoSuchPin);
+        }
+        if tick_diff(r.tick, hal.now()) < 0 {
+            return Err(PinError::InPast);
+        }
+        let slot = self
+            .pins
+            .iter_mut()
+            .find(|s| s.is_none())
+            .ok_or(PinError::ScheduleFull)?;
+        *slot = Some((r.pin, r.tick));
+        Ok(())
+    }
+
+    pub(crate) fn position<H: MotionHal>(&self, hal: &H, motor: u8) -> PositionResult {
+        if Self::unavailable(hal, motor) {
+            return Err(MotorError::Unavailable);
+        }
+        let m = self
+            .motors
+            .get(usize::from(motor))
+            .ok_or(MotorError::NoSuchMotor)?;
+        Ok(PositionReport {
+            motor,
+            tick: if m.active { m.last_sample } else { hal.now() },
+            stream_ticks: m.stream_ticks,
+            last_completed_seq: m.last_completed_seq,
+            position: m.eval.position(),
+            moving: m.active,
+            enabled: m.enabled,
+        })
+    }
+
+    fn motor_enable<H: MotionHal>(
+        &mut self,
+        hal: &mut H,
+        p: &MotionPort<'_, M, Q>,
+        r: MotorEnable,
+        gated: bool,
+        writing: bool,
+    ) -> EnableResult {
+        if Self::unavailable(hal, r.motor) {
+            return Err(EnableError::Unavailable);
+        }
+        let now = hal.now();
+        let faulted = self.faulted(p);
+        let i = usize::from(r.motor);
+        let busy = self.busy(p, i);
+        let m = self.motors.get_mut(i).ok_or(EnableError::NoSuchMotor)?;
+        if r.enable != m.enabled {
+            if r.enable && gated {
+                return Err(EnableError::NotConfigured);
+            }
+            if r.enable && writing {
+                return Err(EnableError::DriverBusy);
+            }
+            if r.enable && faulted {
+                return Err(EnableError::Faulted);
+            }
+            if !r.enable && busy {
+                return Err(EnableError::Busy);
+            }
+            m.enabled = r.enable;
+            m.enabled_since = now;
+            hal.set_enabled(r.motor, r.enable);
+        }
+        Ok(EnableAck {
+            since: m.enabled_since,
+            enabled: m.enabled,
+        })
+    }
+
+    /// Release every driver (a `Shutdown` fault, bootloader entry).
+    fn release_all<H: MotionHal>(&mut self, hal: &mut H, p: &MotionPort<'_, M, Q>) {
+        let now = hal.now();
+        for (i, m) in self.motors.iter_mut().enumerate() {
+            if m.enabled {
+                m.enabled = false;
+                m.enabled_since = now;
+                hal.set_enabled(i as u8, false);
+                p.mw.set_status(p.tok, i, m.status());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ stops
+
+    /// Stop motor `i`: discard its ring in O(1), publish the new epoch
+    /// and the stop position (L resets its stream bookkeeping from them).
+    fn stop_motor(&mut self, p: &mut MotionPort<'_, M, Q>, i: usize) {
+        let had = self.busy(p, i);
+        let Some(m) = self.motors.get_mut(i) else {
+            return;
+        };
+        if had {
+            p.mw.kick_credit(p.tok, i);
+        }
+        m.eval.stop();
+        m.active = false;
+        p.mw.publish_stop(p.tok, i, m.eval.position());
+        m.epoch = p.mw.epoch(i);
+        p.segs.discard(i);
+        p.mw.set_status(p.tok, i, m.status());
+    }
+
+    fn stop_all(&mut self, p: &mut MotionPort<'_, M, Q>) {
+        for i in 0..M {
+            self.stop_motor(p, i);
+        }
+    }
+
+    /// Immediate halt: discard queues and scheduled toggles, and disarm
+    /// every stop group and trigger. A latched fault stays latched.
+    pub(crate) fn halt(&mut self, p: &mut MotionPort<'_, M, Q>) {
+        self.stop_all(p);
+        self.pins = [None; P];
+        self.groups = [None; MAX_GROUPS];
+        self.refresh_hints();
+        self.publish_summary(p);
+    }
+
+    /// Latch and act on a fault raised by M (or reported to M by board
+    /// code); the record goes to L for publishing.
+    pub(crate) fn raise<H: MotionHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut MotionPort<'_, M, Q>,
+        f: Fault,
+    ) {
+        if f.severity >= Severity::StopMotion {
+            self.stop_all(p);
+            self.pins = [None; P];
+            // Every heater off at once: announce first (H's write-then-
+            // check sees it), then the pin writes; H disarms on its run.
+            p.mw.stop_req(p.tok, &[STOP_HEAT]);
+            heaters_safe(hal);
+            if self.fault.is_none() {
+                self.fault = Some(f);
+            }
+            p.mw.set_latched(p.tok, true);
+        }
+        if f.severity >= Severity::Shutdown {
+            self.release_all(hal, p);
+        }
+        if p.faults.push(f).is_err() {
+            p.mw.count_dropped(p.tok);
+        }
+        self.publish_summary(p);
+    }
+
+    /// Board code: the motion interrupt overran its budget (see
+    /// [`crate::Device::tick_overrun`]).
+    pub(crate) fn tick_overrun<H: MotionHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut MotionPort<'_, M, Q>,
+        cost: u32,
+    ) {
+        let f = Fault {
+            source: FaultSource::System,
+            code: FaultCode::TickOverrun,
+            severity: Severity::Shutdown,
+            tick: hal.now(),
+            detail: cost,
+        };
+        self.lock_out(hal, p, f);
+    }
+
+    /// Latch `f` with the tick-overrun lock-out: raised at once, replaces
+    /// any latched fault, never cleared until reset (main's
+    /// `Device::lock_out`, ksk-dhie step 1).
+    pub(crate) fn lock_out<H: MotionHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut MotionPort<'_, M, Q>,
+        f: Fault,
+    ) {
+        // Published before the record, so L, taking the record, knows it
+        // is the lock-out fault (it replaces L's latched one).
+        self.locked_out = true;
+        p.mw.set_locked_out(p.tok);
+        p.mw.set_lockout_seq(p.tok);
+        self.raise(hal, p, f);
+        self.fault = Some(f);
+    }
+
+    // ------------------------------------------------------------ groups
+
+    fn group_slot(&mut self, id: GroupRef) -> Result<&mut Group, GroupError> {
+        let idx = match self
+            .groups
+            .iter()
+            .position(|g| g.is_some_and(|g| g.id.group == id.group))
+        {
+            Some(i) => i,
+            None => self
+                .groups
+                .iter()
+                .position(Option::is_none)
+                .ok_or(GroupError::NoSlot)?,
+        };
+        let slot = self.groups.get_mut(idx).ok_or(GroupError::NoSlot)?;
+        match slot {
+            Some(g) if g.id != id => return Err(GroupError::GroupBusy),
+            Some(_) => {}
+            None => *slot = Some(Group::new(id)),
+        }
+        slot.as_mut().ok_or(GroupError::NoSlot)
+    }
+
+    fn group_join<H: MotionHal>(
+        &mut self,
+        hal: &H,
+        p: &MotionPort<'_, M, Q>,
+        r: GroupJoin,
+    ) -> JoinResult {
+        if self.faulted(p) {
+            return Err(GroupError::Faulted);
+        }
+        if p.lw.socket_taken() {
+            return Err(GroupError::SocketBusy);
+        }
+        let all: u8 = if M >= 8 {
+            u8::MAX
+        } else {
+            (1u8 << M).wrapping_sub(1)
+        };
+        if r.motors == 0 || r.motors & !all != 0 {
+            return Err(GroupError::NoSuchMotor);
+        }
+        if r.motors & Self::unavailable_mask(hal) != 0 {
+            return Err(GroupError::Unavailable);
+        }
+        if r.keepalive_ticks > MAX_PARAM_TICKS {
+            return Err(GroupError::BadParameter);
+        }
+        let other = self
+            .groups
+            .iter()
+            .flatten()
+            .any(|g| g.id.group != r.group.group && g.motors & r.motors != 0);
+        if other {
+            return Err(GroupError::MotorInOtherGroup);
+        }
+        let busy = (0..M.min(8)).any(|i| r.motors & (1u8 << i) != 0 && self.busy(p, i));
+        if busy {
+            return Err(GroupError::MotorBusy);
+        }
+        if r.motors & p.lw.gated() != 0 {
+            return Err(GroupError::NotConfigured);
+        }
+        let g = self.group_slot(r.group)?;
+        if g.stopped.is_some() || g.trigger.is_some_and(|t| t.fired.is_some()) {
+            *g = Group::new(r.group);
+        } else if g.motors != 0 || g.alive_seen {
+            return Err(GroupError::AlreadyJoined);
+        }
+        g.motors |= r.motors;
+        g.keepalive_ticks = r.keepalive_ticks;
+        g.alive_seen = false;
+        Ok(())
+    }
+
+    /// Probe `probe` as L last published it (the last consistent copy on
+    /// a collision with L's write).
+    fn probe_snap(&mut self, p: &MotionPort<'_, M, Q>, probe: u8) -> Option<ProbeSnap> {
+        let i = usize::from(probe);
+        let slot = self.probes.get_mut(i)?;
+        if let Some(s) = p.lw.probe(i) {
+            *slot = s;
+        }
+        Some(*slot)
+    }
+
+    fn trigger_arm<H: MotionHal>(
+        &mut self,
+        hal: &mut H,
+        p: &MotionPort<'_, M, Q>,
+        r: TriggerArm,
+    ) -> ArmResult {
+        if self.faulted(p) {
+            return Err(GroupError::Faulted);
+        }
+        if p.lw.socket_taken() {
+            return Err(GroupError::SocketBusy);
+        }
+        let min_alive = (self.tick_rate_hz / 1000).max(1);
+        if r.alive_ticks > MAX_PARAM_TICKS || (r.alive_ticks > 0 && r.alive_ticks < min_alive) {
+            return Err(GroupError::BadParameter);
+        }
+        let now = hal.now();
+        let watch = match r.condition {
+            TriggerCondition::Digital {
+                input,
+                level,
+                min_ticks,
+            } => {
+                if input >= hal.input_count() {
+                    return Err(GroupError::NoSuchInput);
+                }
+                if !(input < 32 && p.lw.inputs_configured() & (1u32 << input) != 0) {
+                    return Err(GroupError::InputNotConfigured);
+                }
+                if min_ticks > MAX_PARAM_TICKS {
+                    return Err(GroupError::BadParameter);
+                }
+                if hal.read_input(input) == level {
+                    return Err(GroupError::AlreadyTriggered);
+                }
+                Watch::Digital {
+                    input,
+                    level,
+                    min_ticks,
+                }
+            }
+            TriggerCondition::Probe {
+                probe,
+                above,
+                threshold,
+                count,
+            } => {
+                if probe >= hal.probe_count().min(MAX_PROBES as u8) {
+                    return Err(GroupError::NoSuchInput);
+                }
+                if count == 0 || count > PROBE_MAX_COUNT || threshold >= 1 << 28 {
+                    return Err(GroupError::BadParameter);
+                }
+                let st = self.probe_snap(p, probe).ok_or(GroupError::NoSuchInput)?;
+                let stale = st.stale_ticks.ok_or(GroupError::ProbeNotReady)?;
+                let s = st.latest.ok_or(GroupError::ProbeNotReady)?;
+                let v = match s.reading {
+                    ProbeReading::Far(_) => None,
+                    r => Some(r.value().ok_or(GroupError::ProbeNotReady)?),
+                };
+                let age = tick_diff(now, s.tick);
+                if age < 0 || age as u32 > stale {
+                    return Err(GroupError::ProbeNotReady);
+                }
+                if v.is_some_and(|v| probe_past(v, above, threshold)) {
+                    return Err(GroupError::AlreadyTriggered);
+                }
+                Watch::Probe {
+                    probe,
+                    above,
+                    threshold,
+                    count,
+                    run: 0,
+                    seen: st.seq,
+                }
+            }
+        };
+        let g = self.group_slot(r.group)?;
+        if g.stopped.is_some() || g.trigger.is_some_and(|t| t.fired.is_some()) {
+            return Err(GroupError::GroupBusy);
+        }
+        if g.trigger.is_some() {
+            return Err(GroupError::AlreadyArmed);
+        }
+        g.trigger = Some(Trigger {
+            watch,
+            since: None,
+            alive_ticks: r.alive_ticks,
+            next_alive: now,
+            fired: None,
+        });
+        Ok(ArmAck { tick: now })
+    }
+
+    fn group_disarm<H: MotionHal>(
+        &mut self,
+        hal: &H,
+        p: &mut MotionPort<'_, M, Q>,
+        r: GroupRef,
+    ) -> DisarmAck {
+        let now = hal.now();
+        let none = DisarmAck {
+            triggered: None,
+            stopped: None,
+        };
+        let Some(idx) = self
+            .groups
+            .iter()
+            .position(|g| g.is_some_and(|g| g.id == r))
+        else {
+            return none;
+        };
+        let Some(mut g) = self.groups.get_mut(idx).and_then(Option::take) else {
+            return none;
+        };
+        if g.stopped.is_none() && g.motors != 0 {
+            let mut any = false;
+            for i in 0..M.min(8) {
+                if g.motors & (1u8 << i) != 0 && self.busy(p, i) {
+                    self.stop_motor(p, i);
+                    any = true;
+                }
+            }
+            if any {
+                g.stopped = Some((now, StopCause::Disarm));
+            }
+        }
+        DisarmAck {
+            triggered: g.trigger.and_then(|t| t.fired),
+            stopped: g.stopped,
+        }
+    }
+
+    /// Stop the member motors of arming `r` now, once.
+    fn stop_group(
+        &mut self,
+        p: &mut MotionPort<'_, M, Q>,
+        r: GroupRef,
+        cause: StopCause,
+        now: Tick,
+    ) {
+        let Some(g) = self
+            .groups
+            .iter_mut()
+            .flatten()
+            .find(|g| g.id == r && g.motors != 0)
+        else {
+            return;
+        };
+        if g.stopped.is_some() {
+            return;
+        }
+        g.stopped = Some((now, cause));
+        g.report_stopped = true;
+        let mask = g.motors;
+        for i in 0..M.min(8) {
+            if mask & (1u8 << i) != 0 {
+                self.stop_motor(p, i);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ tick
+
+    /// The fast path: absorb (bounded), then pins, motion, triggers and
+    /// the group reports. Returns `now`. Faults go to L's ring.
+    pub(crate) fn fast_path<H: MotionHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut MotionPort<'_, M, Q>,
+        out: &mut impl Outbox,
+    ) -> Tick {
+        self.absorb(hal, p, out, crate::motion::CMDS_PER_TICK);
+        #[cfg(test)]
+        {
+            assert!(self.hint_pins || self.pins.iter().all(Option::is_none));
+            assert!(self.hint_motion || self.motors.iter().all(|m| !m.active));
+            assert!(self.hint_groups || self.groups.iter().all(Option::is_none));
+        }
+        let now = hal.now();
+        if self.hint_pins {
+            self.run_pins(hal, p, now);
+        }
+        hal.mark(TickPhase::Pins);
+        if self.hint_motion {
+            self.run_motion(hal, p, now);
+        }
+        hal.mark(TickPhase::Motion);
+        if self.hint_groups {
+            self.run_groups(hal, p, now);
+            self.flush_group_reports(p, out);
+        }
+        hal.mark(TickPhase::Groups);
+        now
+    }
+
+    fn run_pins<H: MotionHal>(&mut self, hal: &mut H, p: &MotionPort<'_, M, Q>, now: Tick) {
+        let mut left = false;
+        for slot in &mut self.pins {
+            if let Some((pin, t)) = *slot {
+                if tick_diff(now, t) >= 0 {
+                    hal.toggle(pin);
+                    *slot = None;
+                } else {
+                    left = true;
+                }
+            }
+        }
+        if !left {
+            p.mw.set_pins(p.tok, false);
+        }
+        self.hint_pins = left;
+    }
+
+    fn run_motion<H: MotionHal>(&mut self, hal: &mut H, p: &mut MotionPort<'_, M, Q>, now: Tick) {
+        let mt = self.motion_tick_ticks.max(1);
+        let step = (Q / 4).max(2) as u16;
+        let mut live = false;
+        for i in 0..M {
+            let mut fault = None;
+            if let Some(m) = self.motors.get_mut(i) {
+                while m.active && tick_diff(now, m.next_sample) >= 0 {
+                    if m.eval.is_idle() {
+                        // Entries of an older epoch were pushed across a
+                        // stop: dropped.
+                        let q = loop {
+                            match p.segs.pop(i) {
+                                Some(q) if q.epoch != m.epoch => continue,
+                                q => break q,
+                            }
+                        };
+                        let Some(q) = q else {
+                            // Unreachable by construction (we stop or fault at
+                            // segment end), kept as a defensive stop.
+                            m.active = false;
+                            p.mw.set_status(p.tok, i, m.status());
+                            break;
+                        };
+                        if m.eval.load(&q.seg).is_err() {
+                            // Cannot happen: validated at enqueue from tail.
+                            m.active = false;
+                            p.mw.set_status(p.tok, i, m.status());
+                            break;
+                        }
+                        m.current_seq = q.seq;
+                        m.current_end = q.end;
+                    }
+                    let Some(s) = m.eval.tick() else { break };
+                    if s.steps != 0 {
+                        hal.step(i as u8, s.steps);
+                    }
+                    m.last_sample = m.next_sample;
+                    m.next_sample = m.next_sample.wrapping_add(mt);
+                    m.stream_ticks = m.stream_ticks.wrapping_add(1);
+                    if s.segment_done {
+                        m.completed = m.completed.wrapping_add(1);
+                        m.last_completed_seq = Some(m.current_seq);
+                        p.mw.set_completed(p.tok, i, m.completed);
+                        let left = p.segs.len(i);
+                        // A quarter of the queue came free since the last
+                        // report: a Credit is due (H sends it).
+                        let free = Q.saturating_sub(left) as u16;
+                        if free >= p.hw.reported_free(i).saturating_add(step) {
+                            p.mw.kick_credit(p.tok, i);
+                        }
+                        if left == 0 {
+                            if !m.current_end {
+                                fault = Some(Fault {
+                                    source: FaultSource::Motor(i as u8),
+                                    code: FaultCode::QueueUnderrun,
+                                    severity: Severity::StopMotion,
+                                    tick: m.last_sample,
+                                    detail: u32::from(m.current_seq),
+                                });
+                            }
+                            m.active = false;
+                            p.mw.kick_credit(p.tok, i);
+                            p.mw.set_status(p.tok, i, m.status());
+                            m.eval.stop();
+                            break;
+                        }
+                    }
+                }
+            }
+            if self.motors.get(i).is_some_and(|m| m.active) {
+                live = true;
+            }
+            if let Some(f) = fault {
+                self.raise(hal, p, f);
+            }
+        }
+        hal.flush_steps();
+        self.hint_motion = live;
+    }
+
+    fn run_groups<H: MotionHal>(&mut self, hal: &mut H, p: &mut MotionPort<'_, M, Q>, now: Tick) {
+        self.hint_groups = self.groups.iter().any(Option::is_some);
+        let mut changed = false;
+        for i in 0..MAX_GROUPS {
+            if !matches!(self.groups.get(i), Some(Some(_))) {
+                continue;
+            }
+            let Some(Some(mut g)) = self.groups.get(i).copied() else {
+                continue;
+            };
+            let mut stop = None;
+            let mut probe_fault = None;
+            if let Some(t) = g.trigger.as_mut() {
+                if t.fired.is_none() {
+                    match &mut t.watch {
+                        Watch::Digital {
+                            input,
+                            level,
+                            min_ticks,
+                        } => {
+                            if hal.read_input(*input) == *level {
+                                let since = *t.since.get_or_insert(now);
+                                if tick_diff(now, since) >= 0
+                                    && tick_diff(now, since) as u32 >= *min_ticks
+                                {
+                                    t.fired = Some(since);
+                                    g.report_triggered = true;
+                                    stop = Some(StopCause::LocalTrigger);
+                                }
+                            } else {
+                                t.since = None;
+                            }
+                        }
+                        Watch::Probe {
+                            probe,
+                            above,
+                            threshold,
+                            count,
+                            run,
+                            seen,
+                        } => {
+                            let snap = {
+                                let k = usize::from(*probe);
+                                match self.probes.get_mut(k) {
+                                    Some(slot) => {
+                                        if let Some(s) = p.lw.probe(k) {
+                                            *slot = s;
+                                        }
+                                        Some(*slot)
+                                    }
+                                    None => None,
+                                }
+                            };
+                            match probe_check(snap.as_ref(), now, *above, *threshold, seen) {
+                                ProbeCheck::Nothing => {}
+                                ProbeCheck::Below => {
+                                    *run = 0;
+                                    t.since = None;
+                                }
+                                ProbeCheck::Past(tick) => {
+                                    let since = *t.since.get_or_insert(tick);
+                                    *run = run.saturating_add(1);
+                                    if *run >= *count {
+                                        t.fired = Some(since);
+                                        g.report_triggered = true;
+                                        stop = Some(StopCause::LocalTrigger);
+                                    }
+                                }
+                                ProbeCheck::Fault(code, detail) => {
+                                    stop = Some(StopCause::ProbeFault);
+                                    probe_fault = Some((*probe, code, detail));
+                                }
+                            }
+                        }
+                    }
+                }
+                if t.alive_ticks > 0 && tick_diff(now, t.next_alive) >= 0 {
+                    if t.fired.is_some() {
+                        g.report_triggered = true;
+                    } else {
+                        g.alive_due = true;
+                    }
+                    t.next_alive = t.next_alive.wrapping_add(t.alive_ticks);
+                    if tick_diff(now, t.next_alive) >= 0 {
+                        t.next_alive = now.wrapping_add(t.alive_ticks);
+                    }
+                }
+            }
+            let expired = stop.is_none()
+                && g.keepalive_ticks > 0
+                && g.alive_seen
+                && g.stopped.is_none()
+                && g.motors != 0
+                && tick_diff(now, g.deadline) > 0;
+            if expired {
+                stop = Some(StopCause::KeepaliveLost);
+            }
+            if let Some(slot) = self.groups.get_mut(i) {
+                *slot = Some(g);
+            }
+            if let Some(cause) = stop {
+                self.stop_group(p, g.id, cause, now);
+                changed = true;
+            }
+            if let Some((probe, code, detail)) = probe_fault {
+                if let Some(Some(slot)) = self.groups.get_mut(i)
+                    && let Some(t) = slot.trigger.as_mut()
+                {
+                    t.fired = None;
+                    slot.trigger = None;
+                }
+                self.raise(
+                    hal,
+                    p,
+                    Fault {
+                        source: FaultSource::Probe(probe),
+                        code,
+                        severity: Severity::StopMotion,
+                        tick: now,
+                        detail,
+                    },
+                );
+            }
+            if expired {
+                self.raise(
+                    hal,
+                    p,
+                    Fault {
+                        source: FaultSource::Group(g.id.group),
+                        code: FaultCode::KeepaliveLost,
+                        severity: Severity::StopMotion,
+                        tick: now,
+                        detail: u32::from(g.id.seq),
+                    },
+                );
+            }
+        }
+        if changed {
+            self.publish_summary(p);
+        }
+    }
+
+    /// `Triggered`, `GroupStopped`, `TriggerAlive`: M's own path.
+    pub(crate) fn flush_group_reports(&mut self, p: &MotionPort<'_, M, Q>, out: &mut impl Outbox) {
+        for i in 0..MAX_GROUPS {
+            if !matches!(self.groups.get(i), Some(Some(g))
+                if g.report_triggered || g.report_stopped || g.alive_due)
+            {
+                continue;
+            }
+            let Some(Some(g)) = self.groups.get(i).copied() else {
+                continue;
+            };
+            let mut g2 = g;
+            if g.report_triggered
+                && let Some(tick) = g.trigger.and_then(|t| t.fired)
+            {
+                let m = Triggered { group: g.id, tick };
+                if self.publish(p, out, TriggeredTopic::TOPIC_ID, &m) {
+                    g2.report_triggered = false;
+                }
+            }
+            if g.report_stopped
+                && let Some((tick, cause)) = g.stopped
+            {
+                let m = GroupStopped {
+                    group: g.id,
+                    tick,
+                    cause,
+                };
+                if self.publish(p, out, GroupStoppedTopic::TOPIC_ID, &m) {
+                    g2.report_stopped = false;
+                }
+            }
+            if g.alive_due && self.publish(p, out, TriggerAliveTopic::TOPIC_ID, &g.id) {
+                g2.alive_due = false;
+            }
+            if let Some(slot) = self.groups.get_mut(i) {
+                *slot = Some(g2);
+            }
+        }
+    }
+}
+
+/// Every heater pin inactive, from any context (register writes; the
+/// state stays H's, which disarms on its next run).
+pub(crate) fn heaters_safe<H: Thermal>(hal: &mut H) {
+    for i in 0..hal.heater_count() {
+        hal.set_heater(i, false);
+    }
+}
+
+/// `v` is past `threshold` in the trigger's direction.
+pub(crate) fn probe_past(v: u32, above: bool, threshold: u32) -> bool {
+    if above {
+        v >= threshold
+    } else {
+        v <= threshold
+    }
+}
+
+enum ProbeCheck {
+    Nothing,
+    Below,
+    Past(Tick),
+    Fault(FaultCode, u32),
+}
+
+fn probe_check(
+    st: Option<&ProbeSnap>,
+    now: Tick,
+    above: bool,
+    threshold: u32,
+    seen: &mut u32,
+) -> ProbeCheck {
+    let Some(st) = st else {
+        return ProbeCheck::Fault(FaultCode::ProbeError, u32::MAX);
+    };
+    let (Some(stale), Some(s)) = (st.stale_ticks, st.latest) else {
+        return ProbeCheck::Fault(FaultCode::ProbeError, u32::MAX);
+    };
+    if st.seq != *seen {
+        *seen = st.seq;
+        if let ProbeReading::Far(_) = s.reading {
+            return ProbeCheck::Below;
+        }
+        return match s.reading.value() {
+            Some(v) if probe_past(v, above, threshold) => ProbeCheck::Past(s.tick),
+            Some(_) => ProbeCheck::Below,
+            None => ProbeCheck::Fault(FaultCode::ProbeError, s.reading.code()),
+        };
+    }
+    let age = tick_diff(now, s.tick);
+    if age > 0 && age as u32 > stale {
+        return ProbeCheck::Fault(FaultCode::ProbeStale, age as u32);
+    }
+    ProbeCheck::Nothing
+}

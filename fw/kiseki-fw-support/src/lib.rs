@@ -30,6 +30,9 @@
 //!   frame-atomic RTT ring writes, the busy gate, drop accounting.
 //! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions,
 //!   I2C timing and timeouts, bus recovery (9 clocks + STOP).
+//! * [`spsc`] (no_std): single-producer single-consumer rings between
+//!   execution contexts (load/store atomics only, O(1) consumer discard);
+//!   the one `unsafe` module.
 //! * [`tables`] (feature `build`, std): maps a resolved board file to the
 //!   firmware's resource tables (motors, exposed output pins) and renders them
 //!   as Rust source for `build.rs`.
@@ -38,7 +41,8 @@
 //! `cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu`
 //! (from `fw/`; the workspace default target is the MCU).
 #![cfg_attr(not(feature = "build"), no_std)]
-#![forbid(unsafe_code)]
+// `unsafe` only where allowed on the item (the SPSC ring's slots, `spsc`).
+#![deny(unsafe_code)]
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 pub mod adc_seq;
@@ -53,6 +57,7 @@ pub mod irq_prio;
 pub mod ldc1612;
 pub mod log_ring;
 pub mod rcc_reset;
+pub mod spsc;
 pub mod stall;
 pub mod step;
 pub mod sw_uart;

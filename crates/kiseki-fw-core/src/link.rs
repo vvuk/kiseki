@@ -1,0 +1,1338 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! L, the link core: request decode and routing, replies for L-owned
+//! requests, configuration and identity, stream bookkeeping (expected
+//! sequence, tail position, closed) and the producer side of the segment
+//! rings, driver and probe jobs, probe sampling and batches, input
+//! configuration, and the single publisher of `Fault` records (user
+//! decision 2026-11-28) and of H's messages
+//! (`docs/firmware-contexts-proposal.md` sections 2 and 3).
+//!
+//! Requests owned by M or H are forwarded as commands; the owner answers.
+//! Nothing L does for a request needs M to be held off: decode, checks
+//! against published words, serialisation and clock reads are L's.
+
+use crate::house::HouseCmd;
+use crate::motion::{MotionCmd, heaters_safe};
+use crate::probe::{self, PendingProbe, ProbeState};
+use crate::ring::Ring;
+use crate::shared::{
+    ACTIVE, ENABLED, G_IN_USE, G_PINS, HouseMsg, LinkPort, ProbeSnap, STOP_HALT, STOP_HEAT,
+    STOP_MOTION, STOP_RELEASE,
+};
+use crate::{
+    BOOTLOADER_REBOOT_DELAY_MS, Clock, Config, DeviceIdentity, DriverJob, MAX_GROUPS, MAX_PROBES,
+    MAX_SENSORS, Outbox, Pins, ProbeJob, Probes, Queued, Sensors, StepOutput, Thermal, send_with,
+};
+use kiseki_motion_eval::{Segment, end_state, ends_at_rest, validate};
+use kiseki_proto::*;
+use serde::Serialize;
+
+/// What L needs of the board.
+pub trait LinkHal: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes {}
+impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes> LinkHal for T {}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingDriver {
+    hdr: Header,
+    job: DriverJob,
+    taken: bool,
+}
+
+/// Any of the three enqueue requests, normalised.
+#[derive(Clone, Copy, Debug)]
+struct SegReq {
+    motor: u8,
+    seq: u8,
+    start: Option<Tick>,
+    end: bool,
+    segment: WireSegment,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LMotor {
+    /// The last queued segment closed the stream.
+    closed: bool,
+    tail_position: i128,
+    expected_seq: Option<u8>,
+    /// M's stop epoch this bookkeeping belongs to.
+    epoch: u32,
+    configured: bool,
+    wrote: bool,
+    attached: Option<DriverInfo>,
+}
+
+impl LMotor {
+    const fn new() -> Self {
+        Self {
+            closed: false,
+            tail_position: 0,
+            expected_seq: None,
+            epoch: 0,
+            configured: false,
+            wrote: false,
+            attached: None,
+        }
+    }
+}
+
+/// The link core for `M` motors with ring depth `Q`, `P` pin slots.
+#[derive(Debug)]
+pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
+    pub(crate) cfg: Config,
+    motors: [LMotor; M],
+    driver_job: Option<PendingDriver>,
+    probes: [ProbeState; MAX_PROBES],
+    probe_job: Option<PendingProbe>,
+    probe_batch_min: u32,
+    bootloader_pending: bool,
+    host_seen: bool,
+    inputs_configured: u32,
+    bad_messages: u32,
+    tx_dropped: u32,
+    topic_seq: u8,
+    /// The latched fault (L's own, or the first one M or H published);
+    /// "faulted" is this or M's or H's latch word.
+    latched: Option<Fault>,
+    pending: Ring<Fault, 4>,
+    /// `MotionStalled` raised since the last `ClearFault`.
+    motion_stalled: bool,
+    /// Test-only entry points (`test_api`) are not host traffic.
+    #[cfg(test)]
+    pub(crate) not_host: bool,
+    seen_lockout: u32,
+}
+
+/// [`PROBE_BATCH_MIN_MS`] in device ticks.
+fn probe_batch_min(tick_rate_hz: u32) -> u32 {
+    let min = u64::from(tick_rate_hz).saturating_mul(u64::from(PROBE_BATCH_MIN_MS)) / 1000;
+    u32::try_from(min).unwrap_or(u32::MAX)
+}
+
+impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
+    pub(crate) fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            motors: [const { LMotor::new() }; M],
+            driver_job: None,
+            probes: [const { ProbeState::new() }; MAX_PROBES],
+            probe_job: None,
+            probe_batch_min: probe_batch_min(cfg.tick_rate_hz),
+            bootloader_pending: false,
+            host_seen: false,
+            inputs_configured: 0,
+            bad_messages: 0,
+            tx_dropped: 0,
+            topic_seq: 0,
+            latched: None,
+            pending: Ring::new(),
+            motion_stalled: false,
+            #[cfg(test)]
+            not_host: false,
+            seen_lockout: 0,
+        }
+    }
+
+    // ------------------------------------------------------------ getters
+
+    pub(crate) fn bootloader_pending(&self) -> bool {
+        self.bootloader_pending
+    }
+    pub(crate) fn host_seen(&self) -> bool {
+        self.host_seen
+    }
+    pub(crate) fn fault(&self) -> Option<Fault> {
+        self.latched
+    }
+    pub(crate) fn bad_messages(&self) -> u32 {
+        self.bad_messages
+    }
+    pub(crate) fn tx_dropped(&self) -> u32 {
+        self.tx_dropped
+    }
+
+    fn faulted(&self, p: &LinkPort<'_, M, Q>) -> bool {
+        self.latched.is_some() || p.mw.latched() || p.hw.latched()
+    }
+
+    /// Motor `i` runs a stream or has segments queued.
+    fn busy(p: &LinkPort<'_, M, Q>, i: usize) -> bool {
+        p.mw.status(i) & ACTIVE != 0 || p.segs.len(i) != 0
+    }
+
+    pub(crate) fn motion_idle(&self, p: &LinkPort<'_, M, Q>) -> bool {
+        (0..M).all(|i| !Self::busy(p, i))
+    }
+
+    pub(crate) fn socket_quiet(&self, p: &LinkPort<'_, M, Q>) -> bool {
+        self.motion_idle(p) && p.mw.groups() & (G_IN_USE | G_PINS) == 0
+    }
+
+    fn socket_job_taken(&self) -> bool {
+        self.driver_job.is_some_and(|p| p.taken && p.job.socket)
+    }
+
+    pub(crate) fn identity<H: LinkHal>(&self, hal: &H) -> Identity {
+        Identity {
+            protocol_version: PROTOCOL_VERSION,
+            schema_hash: SCHEMA_HASH,
+            build_hash: self.cfg.board_hash,
+            device_id: hal.device_id(),
+            firmware: hal.firmware_version(),
+        }
+    }
+
+    pub(crate) fn capabilities<H: LinkHal>(&self, hal: &H) -> Capabilities {
+        Capabilities {
+            tick_rate_hz: self.cfg.tick_rate_hz,
+            motion_tick_ticks: self.cfg.motion_tick_ticks,
+            max_segment_order: self.cfg.max_segment_order.min(3),
+            motors: M as u8,
+            queue_depth: Q as u16,
+            pins: hal.pin_count(),
+            pin_schedule_depth: P as u8,
+            sensors: hal.sensor_count().min(MAX_SENSORS as u8),
+            inputs: hal.input_count(),
+            groups: MAX_GROUPS as u8,
+            max_message: self.cfg.max_message.max(MIN_LINK_MESSAGE as u16),
+            max_steps_per_tick: self.cfg.max_steps_per_tick,
+            unavailable_motors: Self::unavailable_mask(hal),
+        }
+    }
+
+    fn unavailable_mask<H: LinkHal>(hal: &H) -> u8 {
+        (0..M.min(8) as u8)
+            .filter(|&i| !hal.motor_available(i))
+            .fold(0u8, |a, i| a | (1u8 << i))
+    }
+
+    fn unavailable<H: LinkHal>(hal: &H, motor: u8) -> bool {
+        usize::from(motor) < M && !hal.motor_available(motor)
+    }
+
+    // ------------------------------------------------------------ output
+
+    fn reply<T: Serialize>(&mut self, out: &mut impl Outbox, req: &Header, key: WireKey, body: &T) {
+        let hdr = Header {
+            key,
+            seq_no: req.seq_no,
+        };
+        self.send(out, &hdr, body);
+    }
+
+    fn send<T: Serialize>(&mut self, out: &mut impl Outbox, hdr: &Header, body: &T) -> bool {
+        let ok = send_with(out, hdr, body);
+        if !ok {
+            self.tx_dropped = self.tx_dropped.saturating_add(1);
+        }
+        ok
+    }
+
+    fn wire_error(&mut self, out: &mut impl Outbox, req: &Header, e: WireError) {
+        self.bad_messages = self.bad_messages.saturating_add(1);
+        self.reply(out, req, ERROR_KEY, &e);
+    }
+
+    fn publish<T: Serialize>(&mut self, out: &mut impl Outbox, key: WireKey, body: &T) -> bool {
+        let hdr = Header {
+            key,
+            seq_no: VarSeq::Seq1(self.topic_seq),
+        };
+        self.topic_seq = self.topic_seq.wrapping_add(1);
+        self.send(out, &hdr, body)
+    }
+
+    fn count_bad(&mut self) {
+        self.bad_messages = self.bad_messages.saturating_add(1);
+    }
+
+    /// Forward a request to M; a full queue (never under the step-2
+    /// lock) answers `FailedToSpawn`.
+    fn to_m(
+        &mut self,
+        p: &mut LinkPort<'_, M, Q>,
+        out: &mut impl Outbox,
+        hdr: Option<&Header>,
+        c: MotionCmd,
+    ) {
+        if p.mcmd.push(c).is_err() {
+            match hdr {
+                Some(h) => self.wire_error(out, h, WireError::FailedToSpawn),
+                None => self.count_bad(),
+            }
+        }
+    }
+
+    fn to_h(
+        &mut self,
+        p: &mut LinkPort<'_, M, Q>,
+        out: &mut impl Outbox,
+        hdr: Option<&Header>,
+        c: HouseCmd,
+    ) {
+        if p.hcmd.push(c).is_err() {
+            match hdr {
+                Some(h) => self.wire_error(out, h, WireError::FailedToSpawn),
+                None => self.count_bad(),
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ faults
+
+    /// Latch and act on a fault raised by L.
+    pub(crate) fn raise<H: LinkHal>(&mut self, hal: &mut H, p: &mut LinkPort<'_, M, Q>, f: Fault) {
+        if f.severity >= Severity::StopMotion {
+            p.lw.stop_req(p.tok, &[STOP_MOTION, STOP_HEAT]);
+            heaters_safe(hal);
+            if self.latched.is_none() {
+                self.latched = Some(f);
+            }
+            p.lw.set_latched(p.tok, true);
+        }
+        if f.severity >= Severity::Shutdown {
+            p.lw.stop_req(p.tok, &[STOP_RELEASE]);
+        }
+        if self.pending.push(f).is_err() {
+            self.tx_dropped = self.tx_dropped.saturating_add(1);
+        }
+    }
+
+    /// Take M's and H's fault records into L's queue (raise order per
+    /// producer; M first). The first `StopMotion` or worse is latched; a
+    /// tick overrun replaces it (the root cause).
+    pub(crate) fn collect_faults(&mut self, p: &mut LinkPort<'_, M, Q>) {
+        loop {
+            let (f, from_m) = match p.mfault.pop() {
+                Some(f) => (f, true),
+                None => match p.hfault.pop() {
+                    Some(f) => (f, false),
+                    None => break,
+                },
+            };
+            // The first M record after a lock-out was announced is the
+            // lock-out fault (M publishes the count before pushing).
+            let lock = from_m && p.mw.lockout_seq() != self.seen_lockout;
+            if lock {
+                self.seen_lockout = p.mw.lockout_seq();
+                self.latched = Some(f);
+            } else if f.severity >= Severity::StopMotion && self.latched.is_none() {
+                self.latched = Some(f);
+            }
+            if self.latched.is_some() {
+                p.lw.set_latched(p.tok, true);
+            }
+            if self.pending.push(f).is_err() {
+                self.tx_dropped = self.tx_dropped.saturating_add(1);
+            }
+        }
+    }
+
+    /// Publish every queued fault record.
+    pub(crate) fn flush_faults(&mut self, out: &mut impl Outbox) {
+        while let Some(f) = self.pending.pop() {
+            let _ = self.publish(out, FaultTopic::TOPIC_ID, &f);
+        }
+    }
+
+    /// Serialise and send what H handed over (thermal reports, credits,
+    /// sensor batches), in H's order.
+    pub(crate) fn flush_house(&mut self, p: &mut LinkPort<'_, M, Q>, out: &mut impl Outbox) {
+        while let Some(m) = p.hmsg.pop() {
+            match m {
+                HouseMsg::Thermal(r) => self.publish(out, ThermalTopic::TOPIC_ID, &r),
+                HouseMsg::Credit(c) => {
+                    // Only a Credit that went out counts as reported
+                    // (an acknowledgement to H); otherwise H owes it again.
+                    let ok = self.publish(out, CreditTopic::TOPIC_ID, &c);
+                    let i = usize::from(c.motor);
+                    if ok {
+                        p.lw.publish_ack(p.tok, i, c.free);
+                    } else {
+                        p.lw.lose_credit(p.tok, i);
+                    }
+                    ok
+                }
+                HouseMsg::Sensor(b) => self.publish(out, SensorTopic::TOPIC_ID, &b),
+            };
+        }
+    }
+
+    /// `ClearFault`: the latched fault, and every core's latch cleared
+    /// (refused after a tick overrun).
+    pub(crate) fn clear_fault(&mut self, p: &mut LinkPort<'_, M, Q>) -> Option<Fault> {
+        self.collect_faults(p);
+        if p.mw.locked_out() {
+            return None;
+        }
+        self.motion_stalled = false;
+        p.lw.set_latched(p.tok, false);
+        // Never full under the step-2 lock; without it L would retry.
+        let _ = p.mcmd.push(MotionCmd::ClearFault);
+        let _ = p.hcmd.push(HouseCmd::ClearFault);
+        self.latched.take()
+    }
+
+    /// Board code (supervisor task): the motion interrupt stalled.
+    pub(crate) fn motion_stalled<H: LinkHal>(&mut self, hal: &mut H, p: &mut LinkPort<'_, M, Q>) {
+        if self.motion_stalled {
+            return;
+        }
+        self.motion_stalled = true;
+        let tick = hal.now();
+        self.raise(
+            hal,
+            p,
+            Fault {
+                source: FaultSource::System,
+                code: FaultCode::MotionStalled,
+                severity: Severity::StopMotion,
+                tick,
+                detail: 0,
+            },
+        );
+    }
+
+    /// Board code: the link reported a disconnect. Motion halts (M, next
+    /// run), heater pins are forced off here at once (user decision
+    /// 2026-11-28) and H disarms them on its next run.
+    pub(crate) fn host_link_lost<H: LinkHal>(&mut self, hal: &mut H, p: &mut LinkPort<'_, M, Q>) {
+        let busy = (0..M).any(|i| Self::busy(p, i))
+            || p.mw.groups() & G_PINS != 0
+            || p.hw.heaters_active();
+        p.lw.stop_req(p.tok, &[STOP_HALT, STOP_HEAT]);
+        heaters_safe(hal);
+        if busy {
+            let tick = hal.now();
+            self.raise(
+                hal,
+                p,
+                Fault {
+                    source: FaultSource::System,
+                    code: FaultCode::HostLost,
+                    severity: Severity::StopMotion,
+                    tick,
+                    detail: 0,
+                },
+            );
+        }
+    }
+
+    // ------------------------------------------------------------ dispatch
+
+    /// Handle one received datagram. `now` is the tick read on entry,
+    /// before decoding (the `kiseki/clock` timestamp).
+    pub(crate) fn handle<H: LinkHal>(
+        &mut self,
+        msg: &[u8],
+        now: Tick,
+        hal: &mut H,
+        p: &mut LinkPort<'_, M, Q>,
+        out: &mut impl Outbox,
+    ) {
+        self.handle_inner(msg, now, hal, p, out);
+        self.publish_gates(hal, p);
+    }
+
+    /// The per-motor configuration gate as M reads it.
+    fn publish_gates<H: LinkHal>(&self, hal: &H, p: &LinkPort<'_, M, Q>) {
+        let mut g = 0u8;
+        for i in 0..M.min(8) {
+            if self.gated(hal, i as u8) {
+                g |= 1 << i;
+            }
+        }
+        p.lw.set_gated(p.tok, g);
+        p.lw.set_socket_taken(p.tok, self.socket_job_taken());
+    }
+
+    fn handle_inner<H: LinkHal>(
+        &mut self,
+        msg: &[u8],
+        now: Tick,
+        hal: &mut H,
+        p: &mut LinkPort<'_, M, Q>,
+        out: &mut impl Outbox,
+    ) {
+        let Ok((hdr, body)) = split(msg) else {
+            self.count_bad();
+            return;
+        };
+        if self.bootloader_pending {
+            return;
+        }
+        let k = &hdr.key;
+        let mut known = true;
+        macro_rules! req {
+            ($t:ty, |$r:ident| $e:expr) => {
+                match decode::<$t>(body) {
+                    Ok($r) => $e,
+                    Err(_) => self.wire_error(out, &hdr, WireError::DeserFailed),
+                }
+            };
+        }
+        macro_rules! topic {
+            ($t:ty, |$r:ident| $e:expr) => {
+                match decode::<$t>(body) {
+                    Ok($r) => $e,
+                    Err(_) => self.count_bad(),
+                }
+            };
+        }
+        if key_matches(k, Identify::REQ_ID) {
+            let id = self.identity(hal);
+            self.reply(out, &hdr, Identify::RESP_ID, &id);
+        } else if key_matches(k, Describe::REQ_ID) {
+            let info = DeviceInfo {
+                schema_hash: SCHEMA_HASH,
+                protocol_version: PROTOCOL_VERSION,
+                board_hash: self.cfg.board_hash,
+                link: self.cfg.link,
+                caps: self.capabilities(hal),
+            };
+            self.reply(out, &hdr, Describe::RESP_ID, &info);
+        } else if key_matches(k, GetClock::REQ_ID) {
+            let s = ClockSample { tick: now };
+            self.reply(out, &hdr, GetClock::RESP_ID, &s);
+        } else if key_matches(k, ScheduleToggleEp::REQ_ID) {
+            req!(ScheduleToggle, |r| self.to_m(
+                p,
+                out,
+                Some(&hdr),
+                MotionCmd::Toggle(hdr, r)
+            ));
+        } else if key_matches(k, ConfigureSensor::REQ_ID) {
+            req!(SensorConfig, |r| self.to_h(
+                p,
+                out,
+                Some(&hdr),
+                HouseCmd::Sensor(hdr, r)
+            ));
+        } else if key_matches(k, StartStream::REQ_ID) {
+            req!(StreamStart, |r| {
+                let q = SegReq {
+                    motor: r.motor,
+                    seq: r.seq,
+                    start: Some(r.start),
+                    end: r.end,
+                    segment: r.segment,
+                };
+                let res = self.enqueue(hal, p, q);
+                self.reply(out, &hdr, StartStream::RESP_ID, &res);
+            });
+        } else if key_matches(k, Enqueue::REQ_ID) || key_matches(k, EnqueueEnd::REQ_ID) {
+            let end = key_matches(k, EnqueueEnd::REQ_ID);
+            let resp = if end {
+                EnqueueEnd::RESP_ID
+            } else {
+                Enqueue::RESP_ID
+            };
+            req!(EnqueueSegment, |r| {
+                let q = SegReq {
+                    motor: r.motor,
+                    seq: r.seq,
+                    start: None,
+                    end,
+                    segment: r.segment,
+                };
+                let res = self.enqueue(hal, p, q);
+                self.reply(out, &hdr, resp, &res);
+            });
+        } else if key_matches(k, Position::REQ_ID) {
+            req!(GetPosition, |r| self.to_m(
+                p,
+                out,
+                Some(&hdr),
+                MotionCmd::Position(hdr, r.motor)
+            ));
+        } else if key_matches(k, HaltEp::REQ_ID) {
+            self.to_m(p, out, Some(&hdr), MotionCmd::Halt(hdr));
+        } else if key_matches(k, ClearFaultEp::REQ_ID) {
+            let cleared = self.clear_fault(p);
+            let ack = ClearFaultAck {
+                tick: hal.now(),
+                cleared,
+            };
+            self.reply(out, &hdr, ClearFaultEp::RESP_ID, &ack);
+        } else if key_matches(k, GroupStopTopic::TOPIC_ID) {
+            topic!(GroupRef, |r| self.to_m(
+                p,
+                out,
+                None,
+                MotionCmd::GroupStop(r)
+            ));
+        } else if key_matches(k, GroupAliveTopic::TOPIC_ID) {
+            topic!(GroupRef, |r| self.to_m(
+                p,
+                out,
+                None,
+                MotionCmd::GroupAlive(r)
+            ));
+        } else if key_matches(k, GroupJoinEp::REQ_ID) {
+            req!(GroupJoin, |r| self.to_m(
+                p,
+                out,
+                Some(&hdr),
+                MotionCmd::Join(hdr, r)
+            ));
+        } else if key_matches(k, TriggerArmEp::REQ_ID) {
+            req!(TriggerArm, |r| self.to_m(
+                p,
+                out,
+                Some(&hdr),
+                MotionCmd::Arm(hdr, r)
+            ));
+        } else if key_matches(k, GroupListEp::REQ_ID) {
+            self.to_m(p, out, Some(&hdr), MotionCmd::List(hdr));
+        } else if key_matches(k, InputReadEp::REQ_ID) {
+            let count = hal.input_count();
+            let configured = self.inputs_configured;
+            let mut levels = 0u32;
+            for i in 0..count.min(32) {
+                if configured & (1 << i) != 0 && hal.read_input(i) {
+                    levels |= 1 << i;
+                }
+            }
+            self.reply(
+                out,
+                &hdr,
+                InputReadEp::RESP_ID,
+                &InputLevels {
+                    count,
+                    levels,
+                    configured,
+                },
+            );
+        } else if key_matches(k, InputConfigEp::REQ_ID) {
+            req!(InputConfig, |r| {
+                let res = self.configure_input(hal, p, r);
+                self.reply(out, &hdr, InputConfigEp::RESP_ID, &res);
+            });
+        } else if key_matches(k, MotorEnableEp::REQ_ID) {
+            req!(MotorEnable, |r| {
+                let gated = self.gated(hal, r.motor);
+                let writing = self.write_pending(r.motor);
+                self.to_m(
+                    p,
+                    out,
+                    Some(&hdr),
+                    MotionCmd::Enable {
+                        hdr,
+                        r,
+                        gated,
+                        writing,
+                    },
+                );
+            });
+        } else if key_matches(k, DriverInfoEp::REQ_ID) {
+            req!(u8, |motor| {
+                let res = self.driver_info(hal, motor);
+                self.reply(out, &hdr, DriverInfoEp::RESP_ID, &res);
+            });
+        } else if key_matches(k, DriverRegEp::REQ_ID) {
+            req!(DriverReg, |r| {
+                if let Err(e) = self.driver_request(hal, p, hdr, r) {
+                    let res: DriverRegResult = Err(e);
+                    self.reply(out, &hdr, DriverRegEp::RESP_ID, &res);
+                }
+            });
+        } else if key_matches(k, DriverAttachEp::REQ_ID) {
+            req!(DriverAttach, |r| {
+                let res = self.driver_attach(hal, p, r);
+                self.reply(out, &hdr, DriverAttachEp::RESP_ID, &res);
+            });
+        } else if key_matches(k, DriverConfiguredEp::REQ_ID) {
+            req!(DriverConfigured, |r| {
+                let res = self.driver_configured(hal, p, out, r);
+                self.reply(out, &hdr, DriverConfiguredEp::RESP_ID, &res);
+            });
+        } else if key_matches(k, GroupDisarmEp::REQ_ID) {
+            req!(GroupRef, |r| self.to_m(
+                p,
+                out,
+                Some(&hdr),
+                MotionCmd::Disarm(hdr, r)
+            ));
+        } else if key_matches(k, ThermalInfoEp::REQ_ID) {
+            self.to_h(p, out, Some(&hdr), HouseCmd::Info(hdr));
+        } else if key_matches(k, HeaterConfigEp::REQ_ID) {
+            req!(HeaterConfig, |r| self.to_h(
+                p,
+                out,
+                Some(&hdr),
+                HouseCmd::HeaterConfig(hdr, r)
+            ));
+        } else if key_matches(k, HeaterReleaseEp::REQ_ID) {
+            req!(u8, |h| self.to_h(
+                p,
+                out,
+                Some(&hdr),
+                HouseCmd::HeaterRelease(hdr, h)
+            ));
+        } else if key_matches(k, FanConfigEp::REQ_ID) {
+            req!(FanConfig, |r| self.to_h(
+                p,
+                out,
+                Some(&hdr),
+                HouseCmd::FanConfig(hdr, r)
+            ));
+        } else if key_matches(k, HeaterSetTopic::TOPIC_ID) {
+            topic!(HeaterSet, |r| self.to_h(
+                p,
+                out,
+                None,
+                HouseCmd::HeaterSet(r)
+            ));
+        } else if key_matches(k, FanSetTopic::TOPIC_ID) {
+            topic!(FanSet, |r| self.to_h(p, out, None, HouseCmd::FanSet(r)));
+        } else if key_matches(k, HostTimeoutEp::REQ_ID) {
+            req!(HostTimeoutReq, |r| self.to_h(
+                p,
+                out,
+                Some(&hdr),
+                HouseCmd::HostTimeout(hdr, r)
+            ));
+        } else if key_matches(k, BootloaderEnterEp::REQ_ID) {
+            req!(BootloaderEnter, |r| {
+                let res = self.enter_bootloader(hal, p, r);
+                self.reply(out, &hdr, BootloaderEnterEp::RESP_ID, &res);
+            });
+        } else if key_matches(k, ProbeConfigEp::REQ_ID) {
+            req!(ProbeConfig, |r| {
+                if let Err(e) = self.probe_request(hal, p, hdr, r) {
+                    let res: ProbeConfigResult = Err(e);
+                    self.reply(out, &hdr, ProbeConfigEp::RESP_ID, &res);
+                }
+            });
+        } else if key_matches(k, ProbeStreamEp::REQ_ID) {
+            req!(ProbeStream, |r| {
+                let res = self.probe_stream(hal, p, r);
+                self.reply(out, &hdr, ProbeStreamEp::RESP_ID, &res);
+            });
+        } else if key_matches(k, SystemInfoEp::REQ_ID) {
+            let info = SystemInfo {
+                bootloader: self.cfg.bootloader,
+                reset_cause: self.cfg.reset_cause,
+                watchdog: self.cfg.watchdog,
+            };
+            self.reply(out, &hdr, SystemInfoEp::RESP_ID, &info);
+        } else {
+            known = false;
+            self.wire_error(out, &hdr, WireError::UnknownKey);
+        }
+        #[cfg(test)]
+        if self.not_host {
+            known = false;
+        }
+        if known {
+            self.host_seen = true;
+            p.lw.heard_now(p.tok, hal.now());
+        }
+    }
+
+    // ------------------------------------------------------------ bootloader
+
+    fn enter_bootloader<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut LinkPort<'_, M, Q>,
+        r: BootloaderEnter,
+    ) -> BootloaderResult {
+        if r.magic != BOOTLOADER_MAGIC {
+            return Err(BootloaderError::BadMagic);
+        }
+        if !self.cfg.bootloader.software_entry() {
+            return Err(BootloaderError::NotSupported);
+        }
+        if (0..M).any(|i| Self::busy(p, i)) {
+            return Err(BootloaderError::MotorsMoving);
+        }
+        p.lw.stop_req(p.tok, &[STOP_HALT, STOP_RELEASE, STOP_HEAT]);
+        heaters_safe(hal);
+        self.bootloader_pending = true;
+        Ok(BootloaderAck {
+            kind: self.cfg.bootloader,
+            reboot_after_ms: BOOTLOADER_REBOOT_DELAY_MS,
+        })
+    }
+
+    // ------------------------------------------------------------ drivers
+
+    fn bus<H: LinkHal>(&self, hal: &H, motor: u8) -> Option<(DriverInfo, bool)> {
+        if let Some(d) = hal.driver(motor) {
+            return Some((d, false));
+        }
+        self.motors
+            .get(usize::from(motor))
+            .and_then(|m| m.attached)
+            .map(|d| (d, true))
+    }
+
+    fn gated<H: LinkHal>(&self, hal: &H, motor: u8) -> bool {
+        self.bus(hal, motor).is_some()
+            && self
+                .motors
+                .get(usize::from(motor))
+                .is_some_and(|m| !m.configured)
+    }
+
+    fn write_pending(&self, motor: u8) -> bool {
+        self.driver_job
+            .is_some_and(|p| p.job.motor == motor && p.job.write.is_some())
+    }
+
+    fn motor_active(p: &LinkPort<'_, M, Q>, motor: u8) -> bool {
+        let i = usize::from(motor);
+        i < M && (p.mw.status(i) & ENABLED != 0 || Self::busy(p, i))
+    }
+
+    fn driver_info<H: LinkHal>(&self, hal: &H, motor: u8) -> DriverInfoResult {
+        if Self::unavailable(hal, motor) {
+            return Err(DriverError::Unavailable);
+        }
+        let m = self
+            .motors
+            .get(usize::from(motor))
+            .ok_or(DriverError::NoSuchMotor)?;
+        let (mut info, _) = self.bus(hal, motor).ok_or(DriverError::NoBus)?;
+        info.configured = m.configured;
+        Ok(info)
+    }
+
+    fn driver_attach<H: LinkHal>(
+        &mut self,
+        hal: &H,
+        p: &LinkPort<'_, M, Q>,
+        r: DriverAttach,
+    ) -> ConfiguredResult {
+        if p.mw.locked_out() {
+            return Err(DriverError::Faulted);
+        }
+        if Self::unavailable(hal, r.motor) {
+            return Err(DriverError::Unavailable);
+        }
+        if usize::from(r.motor) >= M {
+            return Err(DriverError::NoSuchMotor);
+        }
+        if hal.driver(r.motor).is_some() {
+            return Err(DriverError::BoardDriver);
+        }
+        if !hal.comm_line(r.motor) {
+            return Err(DriverError::NoBus);
+        }
+        let max = match r.kind {
+            DriverKind::Tmc2209 => 3,
+        };
+        if r.address > max {
+            return Err(DriverError::BadAddress);
+        }
+        if self.driver_job.is_some_and(|j| j.job.motor == r.motor) {
+            return Err(DriverError::Busy);
+        }
+        let want = DriverInfo {
+            kind: r.kind,
+            address: r.address,
+            configured: false,
+        };
+        let active = Self::motor_active(p, r.motor);
+        let m = self
+            .motors
+            .get_mut(usize::from(r.motor))
+            .ok_or(DriverError::NoSuchMotor)?;
+        if m.attached == Some(want) {
+            return Ok(());
+        }
+        if active {
+            return Err(DriverError::MotorActive);
+        }
+        m.attached = Some(want);
+        m.configured = false;
+        m.wrote = false;
+        Ok(())
+    }
+
+    fn driver_request<H: LinkHal>(
+        &mut self,
+        hal: &H,
+        p: &LinkPort<'_, M, Q>,
+        hdr: Header,
+        r: DriverReg,
+    ) -> Result<(), DriverError> {
+        if p.mw.locked_out() {
+            return Err(DriverError::Faulted);
+        }
+        let driver = self.driver_info(hal, r.motor)?;
+        let socket = self.bus(hal, r.motor).is_some_and(|(_, s)| s);
+        if r.reg > 0x7F {
+            return Err(DriverError::BadRegister);
+        }
+        if r.write.is_some() && Self::motor_active(p, r.motor) {
+            return Err(DriverError::MotorActive);
+        }
+        if socket && !self.motion_idle(p) {
+            return Err(DriverError::MotorActive);
+        }
+        if socket && !self.socket_quiet(p) {
+            return Err(DriverError::Busy);
+        }
+        if self.driver_job.is_some() {
+            return Err(DriverError::Busy);
+        }
+        self.driver_job = Some(PendingDriver {
+            hdr,
+            job: DriverJob {
+                motor: r.motor,
+                driver,
+                reg: r.reg,
+                write: r.write,
+                socket,
+            },
+            taken: false,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn take_driver_job(&mut self, p: &LinkPort<'_, M, Q>) -> Option<DriverJob> {
+        let j = self.driver_job.as_mut()?;
+        if j.taken {
+            return None;
+        }
+        j.taken = true;
+        let job = j.job;
+        p.lw.set_socket_taken(p.tok, self.socket_job_taken());
+        Some(job)
+    }
+
+    pub(crate) fn take_socket_job(
+        &mut self,
+        p: &LinkPort<'_, M, Q>,
+        out: &mut impl Outbox,
+    ) -> Option<DriverJob> {
+        let job = self.take_driver_job(p)?;
+        if job.socket && !self.socket_quiet(p) {
+            let e = if self.motion_idle(p) {
+                DriverError::Busy
+            } else {
+                DriverError::MotorActive
+            };
+            self.finish_driver_job(p, Err(e), out);
+            return None;
+        }
+        Some(job)
+    }
+
+    pub(crate) fn finish_driver_job(
+        &mut self,
+        p: &LinkPort<'_, M, Q>,
+        result: Result<u32, DriverError>,
+        out: &mut impl Outbox,
+    ) {
+        let Some(j) = self.driver_job.filter(|j| j.taken) else {
+            return;
+        };
+        self.driver_job = None;
+        p.lw.set_socket_taken(p.tok, false);
+        if result.is_ok()
+            && j.job.write.is_some()
+            && let Some(m) = self.motors.get_mut(usize::from(j.job.motor))
+        {
+            m.wrote = true;
+            m.configured = false;
+        }
+        let res: DriverRegResult = result;
+        self.reply(out, &j.hdr, DriverRegEp::RESP_ID, &res);
+    }
+
+    pub(crate) fn cancel_driver_job(&mut self, p: &LinkPort<'_, M, Q>) {
+        self.driver_job = None;
+        p.lw.set_socket_taken(p.tok, false);
+    }
+
+    pub(crate) fn refresh_gates<H: LinkHal>(&self, hal: &H, p: &LinkPort<'_, M, Q>) {
+        self.publish_gates(hal, p);
+    }
+
+    fn driver_configured<H: LinkHal>(
+        &mut self,
+        hal: &H,
+        p: &mut LinkPort<'_, M, Q>,
+        out: &mut impl Outbox,
+        r: DriverConfigured,
+    ) -> ConfiguredResult {
+        if p.mw.locked_out() {
+            return Err(DriverError::Faulted);
+        }
+        self.driver_info(hal, r.motor)?;
+        let writing = self.write_pending(r.motor);
+        let i = usize::from(r.motor);
+        let busy = Self::busy(p, i);
+        let enabled = p.mw.status(i) & ENABLED != 0;
+        let m = self.motors.get_mut(i).ok_or(DriverError::NoSuchMotor)?;
+        if busy {
+            return Err(DriverError::MotorActive);
+        }
+        if r.configured {
+            if enabled {
+                return Err(DriverError::MotorActive);
+            }
+            if writing {
+                return Err(DriverError::Busy);
+            }
+            if !m.wrote {
+                return Err(DriverError::NotWritten);
+            }
+            m.configured = true;
+            m.wrote = false;
+        } else {
+            m.configured = false;
+            m.wrote = false;
+            if enabled {
+                // The driver is in an unknown state: M releases it.
+                self.to_m(p, out, None, MotionCmd::Release(r.motor));
+            }
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ inputs
+
+    fn configure_input<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        p: &LinkPort<'_, M, Q>,
+        r: InputConfig,
+    ) -> InputConfigResult {
+        if p.mw.locked_out() {
+            return Err(InputConfigError::Faulted);
+        }
+        if r.input >= hal.input_count() || r.input >= 32 {
+            return Err(InputConfigError::NoSuchInput);
+        }
+        if p.mw.armed_inputs() & (1u32 << r.input) != 0 {
+            return Err(InputConfigError::Armed);
+        }
+        if !hal.configure_input(r.input, r.pull) {
+            return Err(InputConfigError::Unavailable);
+        }
+        let bit = 1u32 << r.input;
+        match r.pull {
+            Some(_) => self.inputs_configured |= bit,
+            None => self.inputs_configured &= !bit,
+        }
+        p.lw.set_inputs_configured(p.tok, self.inputs_configured);
+        Ok(r.pull)
+    }
+
+    // ------------------------------------------------------------ streams
+
+    /// Stream bookkeeping of motor `i` after M stopped it: reset as the
+    /// stop left it (no sequence expected, tail at the stop position).
+    fn sync_epoch(&mut self, p: &LinkPort<'_, M, Q>, i: usize) {
+        let Some(m) = self.motors.get_mut(i) else {
+            return;
+        };
+        // M writes the stop position between an odd and an even epoch;
+        // L never preempts M, so on one core this loop runs once. On two
+        // cores it waits out M's few stores.
+        for _ in 0..64 {
+            let e = p.mw.epoch(i);
+            if e == m.epoch {
+                return;
+            }
+            if let Some(pos) = p.mw.stop_position(i, e) {
+                m.epoch = e;
+                m.tail_position = pos;
+                m.expected_seq = None;
+                m.closed = false;
+                return;
+            }
+        }
+    }
+
+    fn enqueue<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut LinkPort<'_, M, Q>,
+        r: SegReq,
+    ) -> EnqueueResult {
+        let i = usize::from(r.motor);
+        self.sync_epoch(p, i);
+        if self.faulted(p) {
+            return Err(EnqueueError::Faulted);
+        }
+        if Self::unavailable(hal, r.motor) {
+            return Err(EnqueueError::Unavailable);
+        }
+        if r.start.is_some() && self.socket_job_taken() {
+            return Err(EnqueueError::SocketBusy);
+        }
+        if r.motor < 8 {
+            let g = p.mw.groups();
+            let bit = 1u32 << r.motor;
+            if g & bit != 0 {
+                if g & (bit << 8) != 0 {
+                    return Err(EnqueueError::GroupStopped);
+                }
+                if r.start.is_some() && g & (bit << 16) == 0 {
+                    return Err(EnqueueError::GroupNotArmed);
+                }
+            }
+        }
+        let gated = self.gated(hal, r.motor);
+        let now = hal.now();
+        let max_order = self.cfg.max_segment_order;
+        if i >= M {
+            return Err(EnqueueError::NoSuchMotor);
+        }
+        let status = p.mw.status(i);
+        let queued = p.segs.len(i);
+        let idle = status & ACTIVE == 0 && queued == 0;
+        let m = self.motors.get_mut(i).ok_or(EnqueueError::NoSuchMotor)?;
+        let restart = idle && r.start.is_some();
+        if r.start.is_some() && !idle {
+            return Err(EnqueueError::BadStart);
+        }
+        if r.start.is_some() && gated {
+            return Err(EnqueueError::DriverUnconfigured);
+        }
+        if r.start.is_some() && status & ENABLED == 0 {
+            return Err(EnqueueError::MotorDisabled);
+        }
+        if let Some(exp) = m.expected_seq
+            && !restart
+            && r.seq != exp
+        {
+            let f = Fault {
+                source: FaultSource::Motor(r.motor),
+                code: FaultCode::SequenceGap,
+                severity: Severity::StopMotion,
+                tick: now,
+                detail: (u32::from(exp) << 16) | u32::from(r.seq),
+            };
+            self.raise(hal, p, f);
+            return Err(EnqueueError::SequenceGap {
+                expected: exp,
+                got: r.seq,
+            });
+        }
+        if queued >= Q {
+            return Err(EnqueueError::QueueFull);
+        }
+        let seg = Segment {
+            duration: r.segment.duration,
+            d1: r.segment.d1,
+            d2: r.segment.d2,
+            d3: r.segment.d3,
+        };
+        if seg.order() > max_order || validate(m.tail_position, &seg).is_err() {
+            return Err(EnqueueError::BadSegment);
+        }
+        match (idle, r.start) {
+            (true, Some(t)) => {
+                if tick_diff(t, now) < 0 {
+                    return Err(EnqueueError::StartInPast);
+                }
+            }
+            (false, None) if !m.closed => {}
+            _ => return Err(EnqueueError::BadStart),
+        }
+        let end = end_state(m.tail_position, &seg).map_err(|_| EnqueueError::BadSegment)?;
+        if r.end && !ends_at_rest(&end) {
+            return Err(EnqueueError::EndNotAtRest);
+        }
+        let q = Queued {
+            seg,
+            seq: r.seq,
+            end: r.end,
+            start: if idle { r.start } else { None },
+            epoch: m.epoch,
+        };
+        if p.segs.push(i, q).is_err() {
+            return Err(EnqueueError::QueueFull);
+        }
+        p.lw.pushed(p.tok);
+        m.closed = r.end;
+        m.tail_position = end.position;
+        m.expected_seq = Some(r.seq.wrapping_add(1));
+        let free = Q.saturating_sub(p.segs.len(i)) as u16;
+        p.lw.publish_ack(p.tok, i, free);
+        Ok(EnqueueAck {
+            free,
+            completed: p.mw.completed(i),
+        })
+    }
+
+    // ------------------------------------------------------------ probe
+
+    fn probe_count<H: LinkHal>(hal: &H) -> u8 {
+        hal.probe_count().min(MAX_PROBES as u8)
+    }
+
+    fn publish_probe(&self, p: &LinkPort<'_, M, Q>, i: usize) {
+        if let Some(st) = self.probes.get(i) {
+            let s = ProbeSnap {
+                stale_ticks: st.cfg.map(|c| c.stale_ticks),
+                latest: st.latest,
+                seq: st.seq,
+            };
+            p.lw.set_probe(p.tok, i, &s);
+        }
+    }
+
+    fn probe_request<H: LinkHal>(
+        &mut self,
+        hal: &H,
+        p: &LinkPort<'_, M, Q>,
+        hdr: Header,
+        r: ProbeConfig,
+    ) -> Result<(), ProbeError> {
+        if p.mw.locked_out() {
+            return Err(ProbeError::Faulted);
+        }
+        if r.probe >= Self::probe_count(hal) {
+            return Err(ProbeError::NoSuchProbe);
+        }
+        probe::check(&r, (self.cfg.tick_rate_hz / 1000).max(1))?;
+        if r.probe < 8 && p.mw.armed_probes() & (1 << r.probe) != 0 {
+            return Err(ProbeError::Armed);
+        }
+        if self.probe_job.is_some() {
+            return Err(ProbeError::Busy);
+        }
+        if let Some(st) = self.probes.get_mut(usize::from(r.probe)) {
+            st.cfg = None;
+            st.latest = None;
+        }
+        self.publish_probe(p, usize::from(r.probe));
+        self.probe_job = Some(PendingProbe {
+            seq: hdr.seq_no,
+            job: ProbeJob {
+                probe: r.probe,
+                cfg: r,
+            },
+            taken: false,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn take_probe_job(&mut self) -> Option<ProbeJob> {
+        let j = self.probe_job.as_mut()?;
+        if j.taken {
+            return None;
+        }
+        j.taken = true;
+        Some(j.job)
+    }
+
+    pub(crate) fn finish_probe_job(
+        &mut self,
+        p: &LinkPort<'_, M, Q>,
+        result: ProbeConfigResult,
+        out: &mut impl Outbox,
+    ) {
+        let Some(j) = self.probe_job.filter(|j| j.taken) else {
+            return;
+        };
+        self.probe_job = None;
+        if let Some(st) = self.probes.get_mut(usize::from(j.job.probe)) {
+            st.cfg = result.ok().map(|_| j.job.cfg);
+            st.latest = None;
+        }
+        self.publish_probe(p, usize::from(j.job.probe));
+        let hdr = Header {
+            key: ProbeConfigEp::RESP_ID,
+            seq_no: j.seq,
+        };
+        self.send(out, &hdr, &result);
+    }
+
+    pub(crate) fn cancel_probe_job(&mut self) {
+        self.probe_job = None;
+    }
+
+    pub(crate) fn probe_config(&self, probe: u8) -> Option<ProbeConfig> {
+        self.probes.get(usize::from(probe)).and_then(|s| s.cfg)
+    }
+
+    pub(crate) fn probe_sample(
+        &mut self,
+        p: &LinkPort<'_, M, Q>,
+        probe: u8,
+        read_tick: Tick,
+        reading: ProbeReading,
+    ) {
+        let Some(st) = self.probes.get_mut(usize::from(probe)) else {
+            return;
+        };
+        let Some(cfg) = st.cfg else {
+            return;
+        };
+        st.push(ProbeSample {
+            tick: read_tick.wrapping_sub(cfg.sample_offset_ticks),
+            reading,
+        });
+        self.publish_probe(p, usize::from(probe));
+    }
+
+    fn probe_stream<H: LinkHal>(
+        &mut self,
+        hal: &H,
+        p: &LinkPort<'_, M, Q>,
+        r: ProbeStream,
+    ) -> ProbeStreamResult {
+        if p.mw.locked_out() {
+            return Err(ProbeError::Faulted);
+        }
+        if r.probe >= Self::probe_count(hal) {
+            return Err(ProbeError::NoSuchProbe);
+        }
+        let st = self
+            .probes
+            .get_mut(usize::from(r.probe))
+            .ok_or(ProbeError::NoSuchProbe)?;
+        st.decimate = r.decimate;
+        st.dec_count = 0;
+        st.fill = 0;
+        st.dropped = 0;
+        Ok(())
+    }
+
+    /// Probe sample batches (the `ProbeFlush` chore; L's because L owns
+    /// the samples and their batch).
+    pub(crate) fn flush_probe_batches(&mut self, now: Tick, out: &mut impl Outbox) {
+        let min = self.probe_batch_min;
+        for i in 0..MAX_PROBES {
+            if !self
+                .probes
+                .get(i)
+                .is_some_and(|st| usize::from(st.fill) >= PROBE_BATCH_LEN)
+            {
+                continue;
+            }
+            let Some(st) = self.probes.get(i).copied() else {
+                continue;
+            };
+            if let Some(last) = st.last_batch
+                && tick_diff(now, last) >= 0
+                && (tick_diff(now, last) as u32) < min
+            {
+                continue;
+            }
+            let b = ProbeBatch {
+                probe: i as u8,
+                dropped: st.dropped,
+                count: st.fill,
+                samples: st.buf,
+            };
+            if self.publish(out, ProbeTopic::TOPIC_ID, &b)
+                && let Some(st) = self.probes.get_mut(i)
+            {
+                st.fill = 0;
+                st.dropped = 0;
+                st.last_batch = Some(now);
+            }
+        }
+    }
+}

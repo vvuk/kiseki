@@ -750,18 +750,21 @@ fn trailing_bytes_rejected() {
 #[test]
 fn size_report() {
     use core::mem::size_of;
-    let q = size_of::<Option<Queued>>();
-    let motor = size_of::<Motor<8>>();
+    let q = size_of::<Queued>();
+    let sh8 = size_of::<Shared<1, 8>>();
+    let sh16 = size_of::<Shared<1, 16>>();
     let dev = size_of::<Device<Mock, 3, 8, 4>>() - size_of::<Mock>();
     std::println!(
-        "fw-core sizes: queue slot {q} B, Motor<Q=8> {motor} B (base {} B + {q} B/slot), Device<3 motors,Q=8,P=4> {dev} B (excl. HAL), Evaluator {} B, Fault {} B",
-        size_of::<Motor<0>>(),
-        size_of::<Evaluator>(),
+        "fw-core sizes: queue slot {q} B, Device<3 motors,Q=8,P=4> {dev} B (excl. HAL), Shared<1,8> {sh8} B, Fault {} B",
         size_of::<Fault>()
     );
-    assert_eq!(size_of::<Motor<16>>() - size_of::<Motor<8>>(), 8 * q);
+    // A segment slot stays 48 B (the stop epoch and stream start fit the
+    // former padding); the ring has one spare slot.
+    assert_eq!(q, 48);
+    assert_eq!(sh16 - sh8, 8 * q);
     // Thermal state (4 heaters, 4 fans, 4 channels) added about 0.6 KiB.
-    assert!(dev < 3072, "Device grew past 3 KiB: {dev}");
+    // The split added the command, fault and message rings (about 1.6 KiB).
+    assert!(dev < 5120, "Device grew past 5 KiB: {dev}");
 }
 
 // ------------------------------------------------------------ bootloader / system info
@@ -799,15 +802,15 @@ fn bootloader_needs_the_magic() {
 
 fn dev_with_bootloader(kind: BootloaderKind) -> Dev {
     let mut d = dev();
-    d.cfg.bootloader = kind;
+    d.cfg_mut().bootloader = kind;
     d
 }
 
 #[test]
 fn system_info_reports_config() {
     let mut d = dev();
-    d.cfg.reset_cause.independent_watchdog = true;
-    d.cfg.watchdog = true;
+    d.cfg_mut().reset_cause.independent_watchdog = true;
+    d.cfg_mut().watchdog = true;
     let mut o = Out::default();
     req(&mut d, &mut o, SystemInfoEp::REQ_ID, &());
     let v: Vec<SystemInfo> = o.take(SystemInfoEp::RESP_ID);

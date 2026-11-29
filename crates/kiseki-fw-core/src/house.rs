@@ -1,0 +1,632 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! H, the housekeeping core: thermal control (heater and fan PWM,
+//! deadlines, checks, reports), sensor batches, the host-loss watch,
+//! credit reporting, the housekeeping rotation and H's fault latch
+//! (`docs/firmware-contexts-proposal.md` sections 2 and 3).
+//!
+//! Reaches the other cores only through its [`HousePort`]: it consumes
+//! [`HouseCmd`]s, reads M's and L's words and stop words, and publishes
+//! [`crate::shared::HouseWords`]. Requests L forwards here are answered
+//! here.
+
+use crate::shared::{
+    ACTIVE, ENABLED, G_PINS, HouseMsg, HousePort, STOP_HALT, STOP_HEAT, STOP_MOTION, STOP_RELEASE,
+    StopSeen,
+};
+use crate::thermal::ThermalCore;
+use crate::{
+    CHORE_ROTATION, Chore, Clock, MAX_SENSORS, Outbox, Sensors, Thermal, chore_spacing, send_with,
+};
+use kiseki_proto::*;
+use serde::Serialize;
+
+/// What H needs of the board.
+pub trait HouseHal: Clock + Sensors + Thermal {}
+impl<T: Clock + Sensors + Thermal> HouseHal for T {}
+
+/// Commands from L to H. Requests carry their header: H answers them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum HouseCmd {
+    Info(Header),
+    HeaterConfig(Header, HeaterConfig),
+    HeaterRelease(Header, u8),
+    FanConfig(Header, FanConfig),
+    HeaterSet(HeaterSet),
+    FanSet(FanSet),
+    HostTimeout(Header, HostTimeoutReq),
+    Sensor(Header, SensorConfig),
+    ClearFault,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SensorState {
+    interval: u32,
+    next: Tick,
+    first: Tick,
+    fill: usize,
+    buf: [u16; SENSOR_BATCH_LEN],
+}
+
+/// Host-loss watchdog state.
+#[derive(Debug, Clone, Copy)]
+struct HostWatch {
+    timeout: HostTimeout,
+    last: Tick,
+    silent: u64,
+    expired: bool,
+    limit_ticks: Option<u64>,
+}
+
+pub(crate) fn host_limit_ticks(t: HostTimeout, tick_rate_hz: u32) -> Option<u64> {
+    match t {
+        HostTimeout::Millis(ms) => {
+            Some(u64::from(ms).saturating_mul(u64::from(tick_rate_hz)) / 1000)
+        }
+        HostTimeout::Off => None,
+    }
+}
+
+/// The housekeeping core for `M` motors with ring depth `Q`.
+#[derive(Debug)]
+pub struct HouseCore<const M: usize, const Q: usize> {
+    thermal: ThermalCore,
+    sensors: [SensorState; MAX_SENSORS],
+    host: HostWatch,
+    credit_due: [bool; M],
+    reported_free: [u16; M],
+    fault: Option<Fault>,
+    /// `SupervisorLost` raised since the last `ClearFault`.
+    supervisor_lost: bool,
+    rotation: u8,
+    tick_rate_hz: u32,
+    motion_tick_ticks: u32,
+    watchdog: bool,
+    seen_m: StopSeen,
+    seen_l: StopSeen,
+    seen_heard: u32,
+    seen_kicks: u32,
+    seen_acks: u32,
+    seen_kick: [u8; M],
+    seen_ack: [u8; M],
+    seen_lost: u32,
+    seen_lost_m: [u8; M],
+}
+
+impl<const M: usize, const Q: usize> HouseCore<M, Q> {
+    pub(crate) fn new(
+        boot: Tick,
+        tick_rate_hz: u32,
+        motion_tick_ticks: u32,
+        watchdog: bool,
+    ) -> Self {
+        let t = HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS);
+        Self {
+            thermal: ThermalCore::new(boot, tick_rate_hz),
+            sensors: [SensorState::default(); MAX_SENSORS],
+            host: HostWatch {
+                timeout: t,
+                last: boot,
+                silent: 0,
+                expired: false,
+                limit_ticks: host_limit_ticks(t, tick_rate_hz),
+            },
+            credit_due: [false; M],
+            reported_free: [Q as u16; M],
+            fault: None,
+            supervisor_lost: false,
+            rotation: 0,
+            tick_rate_hz,
+            motion_tick_ticks,
+            watchdog,
+            seen_m: StopSeen::default(),
+            seen_l: StopSeen::default(),
+            seen_heard: 0,
+            seen_kicks: 0,
+            seen_acks: 0,
+            seen_kick: [0; M],
+            seen_ack: [0; M],
+            seen_lost: 0,
+            seen_lost_m: [0; M],
+        }
+    }
+
+    pub(crate) fn host_timeout(&self) -> HostTimeout {
+        self.host.timeout
+    }
+    #[cfg(test)]
+    pub(crate) fn host_limit(&self) -> Option<u64> {
+        self.host.limit_ticks
+    }
+    pub(crate) fn thermal_refused(&self) -> u32 {
+        self.thermal.refused
+    }
+
+    fn faulted(&self, p: &HousePort<'_, M, Q>) -> bool {
+        self.fault.is_some() || p.mw.latched() || p.lw.latched()
+    }
+
+    fn reply<T: Serialize>(
+        &self,
+        p: &HousePort<'_, M, Q>,
+        out: &mut impl Outbox,
+        req: &Header,
+        key: WireKey,
+        body: &T,
+    ) {
+        let hdr = Header {
+            key,
+            seq_no: req.seq_no,
+        };
+        if !send_with(out, &hdr, body) {
+            p.hw.count_dropped(p.tok);
+        }
+    }
+
+    /// Hand a message to L (which numbers, serialises and sends it).
+    /// `false` (and counted) when the ring is full.
+    fn hand(&mut self, p: &mut HousePort<'_, M, Q>, m: HouseMsg) -> bool {
+        let ok = p.msgs.push(m).is_ok();
+        if !ok {
+            p.hw.count_dropped(p.tok);
+        }
+        ok
+    }
+
+    /// The next item of [`CHORE_ROTATION`] (advances the rotation).
+    pub(crate) fn next_chore(&mut self) -> Chore {
+        const _: () = assert!(CHORE_ROTATION.len() == 8);
+        let slot = self.rotation & 7;
+        self.rotation = slot.wrapping_add(1) & 7;
+        CHORE_ROTATION
+            .get(usize::from(slot))
+            .copied()
+            .unwrap_or(Chore::Board)
+    }
+
+    // ------------------------------------------------------------ absorb
+
+    /// Apply what M and L published since the last run: heater-off
+    /// requests, host traffic, enqueue acknowledgements, credit events, up
+    /// to `max` commands. Cheap when nothing moved (one load per source).
+    pub(crate) fn absorb<H: HouseHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut HousePort<'_, M, Q>,
+        out: &mut impl Outbox,
+        max: usize,
+    ) {
+        let bits = self.seen_m.take(p.mw.stop.load()) | self.seen_l.take(p.lw.stop.load());
+        if bits & (1 << STOP_HEAT) != 0 {
+            self.thermal.heaters_off(hal);
+        }
+        let (heard, tick) = p.lw.heard();
+        if heard != self.seen_heard {
+            self.seen_heard = heard;
+            self.host.last = tick;
+            self.host.silent = 0;
+            self.host.expired = false;
+            p.hw.set_host_expired(p.tok, false);
+        }
+        let acks = p.lw.acks();
+        if acks != self.seen_acks {
+            self.seen_acks = acks;
+            for i in 0..M {
+                let (c, free) = p.lw.ack(i);
+                if let (Some(s), Some(r)) =
+                    (self.seen_ack.get_mut(i), self.reported_free.get_mut(i))
+                    && *s != c
+                {
+                    *s = c;
+                    *r = free;
+                    p.hw.set_reported_free(p.tok, i, free);
+                }
+            }
+        }
+        let lost = p.lw.lost();
+        if lost != self.seen_lost {
+            self.seen_lost = lost;
+            for i in 0..M {
+                let k = p.lw.credit_lost(i);
+                if let (Some(s), Some(d)) =
+                    (self.seen_lost_m.get_mut(i), self.credit_due.get_mut(i))
+                    && *s != k
+                {
+                    *s = k;
+                    *d = true;
+                }
+            }
+        }
+        let kicks = p.mw.kicks();
+        if kicks != self.seen_kicks {
+            self.seen_kicks = kicks;
+            for i in 0..M {
+                let k = p.mw.credit_kick(i);
+                if let (Some(s), Some(d)) = (self.seen_kick.get_mut(i), self.credit_due.get_mut(i))
+                    && *s != k
+                {
+                    *s = k;
+                    *d = true;
+                }
+            }
+        }
+        let mut n = 0;
+        while n < max {
+            let Some(c) = p.cmds.pop() else { break };
+            self.apply(c, hal, p, out);
+            n += 1;
+        }
+        p.hw.set_heaters_active(p.tok, self.thermal.any_active());
+    }
+
+    fn apply<H: HouseHal>(
+        &mut self,
+        c: HouseCmd,
+        hal: &mut H,
+        p: &mut HousePort<'_, M, Q>,
+        out: &mut impl Outbox,
+    ) {
+        match c {
+            HouseCmd::Info(hdr) => {
+                let info = self.thermal.info(hal, self.watchdog);
+                self.reply(p, out, &hdr, ThermalInfoEp::RESP_ID, &info);
+            }
+            HouseCmd::HeaterConfig(hdr, r) => {
+                let faulted = self.faulted(p);
+                let res = self.thermal.configure(hal, r, self.watchdog, faulted);
+                self.reply(p, out, &hdr, HeaterConfigEp::RESP_ID, &res);
+            }
+            HouseCmd::HeaterRelease(hdr, h) => {
+                let res = self.thermal.release(hal, h);
+                self.reply(p, out, &hdr, HeaterReleaseEp::RESP_ID, &res);
+            }
+            HouseCmd::FanConfig(hdr, r) => {
+                // After a tick-overrun trip nothing is configured.
+                let res = if p.mw.locked_out() {
+                    Err(ThermalError::Faulted)
+                } else {
+                    self.thermal.fan_config(hal, r)
+                };
+                self.reply(p, out, &hdr, FanConfigEp::RESP_ID, &res);
+            }
+            HouseCmd::HeaterSet(r) => {
+                let now = hal.now();
+                let faulted = self.faulted(p);
+                self.thermal.heater_set(hal, r, now, faulted);
+            }
+            HouseCmd::FanSet(r) => {
+                if !p.mw.locked_out() {
+                    self.thermal.fan_set(hal, r);
+                }
+            }
+            HouseCmd::HostTimeout(hdr, r) => {
+                let res = self.set_host_timeout(r);
+                self.reply(p, out, &hdr, HostTimeoutEp::RESP_ID, &res);
+            }
+            HouseCmd::Sensor(hdr, r) => {
+                let res = self.configure_sensor(hal, p, r);
+                self.reply(p, out, &hdr, ConfigureSensor::RESP_ID, &res);
+            }
+            HouseCmd::ClearFault => {
+                self.supervisor_lost = false;
+                self.fault = None;
+                p.hw.set_latched(p.tok, false);
+            }
+        }
+    }
+
+    fn set_host_timeout(&mut self, r: HostTimeoutReq) -> HostTimeoutResult {
+        match r {
+            Some(HostTimeout::Millis(ms))
+                if !(HOST_TIMEOUT_MIN_MS..=HOST_TIMEOUT_MAX_MS).contains(&ms) =>
+            {
+                return Err(HostTimeoutError::OutOfRange);
+            }
+            Some(t) => {
+                self.host.timeout = t;
+                self.host.limit_ticks = host_limit_ticks(t, self.tick_rate_hz);
+            }
+            None => {}
+        }
+        Ok(self.host.timeout)
+    }
+
+    fn configure_sensor<H: HouseHal>(
+        &mut self,
+        hal: &H,
+        p: &HousePort<'_, M, Q>,
+        r: SensorConfig,
+    ) -> SensorResult {
+        if p.mw.locked_out() {
+            return Err(SensorError::Faulted);
+        }
+        let n = usize::from(hal.sensor_count()).min(MAX_SENSORS);
+        let s = self
+            .sensors
+            .get_mut(usize::from(r.sensor))
+            .filter(|_| usize::from(r.sensor) < n);
+        let s = s.ok_or(SensorError::NoSuchSensor)?;
+        let min_ticks = chore_spacing(Chore::Sensors).saturating_mul(self.motion_tick_ticks);
+        if r.interval_ticks != 0 && r.interval_ticks < min_ticks {
+            return Err(SensorError::IntervalTooShort { min_ticks });
+        }
+        let now = hal.now();
+        *s = SensorState {
+            interval: r.interval_ticks,
+            next: now,
+            first: now,
+            ..SensorState::default()
+        };
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ faults
+
+    /// Latch and act on a fault raised by H; the record goes to L.
+    pub(crate) fn raise<H: HouseHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut HousePort<'_, M, Q>,
+        f: Fault,
+    ) {
+        if f.severity >= Severity::StopMotion {
+            p.hw.stop_req(p.tok, &[STOP_MOTION]);
+            self.thermal.heaters_off(hal);
+            if self.fault.is_none() {
+                self.fault = Some(f);
+            }
+            p.hw.set_latched(p.tok, true);
+        }
+        if f.severity >= Severity::Shutdown {
+            p.hw.stop_req(p.tok, &[STOP_RELEASE]);
+        }
+        if p.faults.push(f).is_err() {
+            p.hw.count_dropped(p.tok);
+        }
+        p.hw.set_heaters_active(p.tok, self.thermal.any_active());
+    }
+
+    /// Board code (the motion interrupt's board chore today): the
+    /// supervisor stalled. Every heater off and disarmed, `SupervisorLost`
+    /// latched once until `ClearFault`.
+    pub(crate) fn supervisor_lost<H: HouseHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut HousePort<'_, M, Q>,
+    ) {
+        if self.supervisor_lost {
+            return;
+        }
+        self.thermal.heaters_off(hal);
+        self.supervisor_lost = true;
+        let tick = hal.now();
+        self.raise(
+            hal,
+            p,
+            Fault {
+                source: FaultSource::System,
+                code: FaultCode::SupervisorLost,
+                severity: Severity::StopMotion,
+                tick,
+                detail: 0,
+            },
+        );
+    }
+
+    // ------------------------------------------------------------ chores
+
+    /// Run housekeeping item `c` for `now` (absorbing first). `ProbeFlush`
+    /// and `Board` are not H's (L and board code).
+    pub(crate) fn housekeeping<H: HouseHal>(
+        &mut self,
+        c: Chore,
+        now: Tick,
+        hal: &mut H,
+        p: &mut HousePort<'_, M, Q>,
+    ) {
+        match c {
+            Chore::Thermal => self.run_thermal(hal, p, now),
+            Chore::Credits => self.flush_credits(p),
+            Chore::HostWatch => self.run_host_watch(hal, p, now),
+            Chore::Sensors => self.run_sensors(hal, p, now),
+            Chore::ProbeFlush | Chore::Board => {}
+        }
+    }
+
+    fn run_host_watch<H: HouseHal>(&mut self, hal: &mut H, p: &mut HousePort<'_, M, Q>, now: Tick) {
+        let d = u64::from(tick_diff(now, self.host.last).max(0) as u32);
+        self.host.last = now;
+        self.host.silent = self.host.silent.saturating_add(d);
+        let Some(limit) = self.host.limit_ticks else {
+            return;
+        };
+        if self.host.expired || self.host.silent < limit {
+            return;
+        }
+        self.host.expired = true;
+        p.hw.set_host_expired(p.tok, true);
+        let busy = (0..M).any(|i| p.mw.status(i) & (ACTIVE | ENABLED) != 0 || p.segs.len(i) != 0)
+            || p.mw.groups() & G_PINS != 0
+            || self.thermal.any_active();
+        p.hw.stop_req(p.tok, &[STOP_HALT]);
+        self.thermal.heaters_off(hal);
+        if busy {
+            self.raise(
+                hal,
+                p,
+                Fault {
+                    source: FaultSource::System,
+                    code: FaultCode::HostLost,
+                    severity: Severity::Shutdown,
+                    tick: now,
+                    detail: match self.host.timeout {
+                        HostTimeout::Millis(ms) => ms,
+                        HostTimeout::Off => 0,
+                    },
+                },
+            );
+        }
+        p.hw.set_heaters_active(p.tok, self.thermal.any_active());
+    }
+
+    fn flush_credits(&mut self, p: &mut HousePort<'_, M, Q>) {
+        for i in 0..M {
+            if !self.credit_due.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let c = Credit {
+                motor: i as u8,
+                free: Q.saturating_sub(p.segs.len(i)) as u16,
+                completed: p.mw.completed(i),
+            };
+            // Reported once L sent it (an acknowledgement comes back);
+            // L returns a Credit it could not send.
+            if self.hand(p, HouseMsg::Credit(c))
+                && let Some(d) = self.credit_due.get_mut(i)
+            {
+                *d = false;
+            }
+        }
+    }
+
+    fn run_thermal<H: HouseHal>(&mut self, hal: &mut H, p: &mut HousePort<'_, M, Q>, now: Tick) {
+        if self.thermal.idle(now) {
+            return;
+        }
+        let host_active = p.lw.host_seen() && !self.host.expired;
+        let want_report = hal.adc_count() > 0 && host_active;
+        let mut faults = [None; MAX_WIRE_HEATERS + 1];
+        let report = {
+            let mut g = Guarded {
+                hal: &mut *hal,
+                p,
+                seen_m: self.seen_m,
+                seen_l: self.seen_l,
+            };
+            self.thermal.run(&mut g, now, want_report, &mut faults)
+        };
+        for (heater, code, detail) in faults.into_iter().flatten() {
+            let severity = if code == FaultCode::HeaterDeadline {
+                Severity::Warning
+            } else {
+                Severity::StopMotion
+            };
+            if code == FaultCode::OverTemp {
+                hal.power_cutoff();
+            }
+            if severity >= Severity::StopMotion && self.faulted(p) {
+                continue;
+            }
+            self.raise(
+                hal,
+                p,
+                Fault {
+                    source: FaultSource::Heater(heater),
+                    code,
+                    severity,
+                    tick: now,
+                    detail,
+                },
+            );
+        }
+        if let Some(r) = report {
+            let _ = self.hand(p, HouseMsg::Thermal(r));
+        }
+        p.hw.set_heaters_active(p.tok, self.thermal.any_active());
+    }
+
+    fn run_sensors<H: HouseHal>(&mut self, hal: &mut H, p: &mut HousePort<'_, M, Q>, now: Tick) {
+        let n = usize::from(hal.sensor_count()).min(MAX_SENSORS);
+        for i in 0..n {
+            if !self
+                .sensors
+                .get(i)
+                .is_some_and(|s| s.interval != 0 && tick_diff(now, s.next) >= 0)
+            {
+                continue;
+            }
+            let Some(s) = self.sensors.get(i).copied() else {
+                continue;
+            };
+            let v = hal.read(i as u8);
+            let mut s = s;
+            if s.fill == 0 {
+                s.first = s.next;
+            }
+            if let Some(slot) = s.buf.get_mut(s.fill) {
+                *slot = v;
+            }
+            s.fill = s.fill.saturating_add(1);
+            s.next = s.next.wrapping_add(s.interval);
+            let behind = i32::try_from(s.interval).unwrap_or(i32::MAX);
+            if tick_diff(now, s.next) >= behind {
+                s.next = now.wrapping_add(s.interval);
+                s.fill = 0;
+            }
+            if s.fill >= SENSOR_BATCH_LEN {
+                let b = SensorBatch {
+                    sensor: i as u8,
+                    first_tick: s.first,
+                    interval_ticks: s.interval,
+                    samples: s.buf,
+                };
+                s.fill = 0;
+                let _ = self.hand(p, HouseMsg::Sensor(b));
+            }
+            if let Some(slot) = self.sensors.get_mut(i) {
+                *slot = s;
+            }
+        }
+    }
+}
+
+/// H's heater writes, "write, then check": after a write that turns a
+/// heater on, a heater-off request from M or L that H has not acted on
+/// yet (or the overrun lockout) turns it off again at once. On one core M
+/// or L cannot run between the write and the check without the check
+/// seeing it; on two cores the window is the few cycles between the two.
+struct Guarded<'a, 'b, H, const M: usize, const Q: usize> {
+    hal: &'a mut H,
+    p: &'a HousePort<'b, M, Q>,
+    seen_m: StopSeen,
+    seen_l: StopSeen,
+}
+
+impl<H: Thermal, const M: usize, const Q: usize> Thermal for Guarded<'_, '_, H, M, Q> {
+    fn adc_count(&self) -> u8 {
+        self.hal.adc_count()
+    }
+    fn adc_bits(&self) -> u8 {
+        self.hal.adc_bits()
+    }
+    fn adc_read(&mut self, channel: u8) -> Option<u16> {
+        self.hal.adc_read(channel)
+    }
+    fn heater_count(&self) -> u8 {
+        self.hal.heater_count()
+    }
+    fn set_heater(&mut self, heater: u8, on: bool) {
+        self.hal.set_heater(heater, on);
+        if on
+            && (self.seen_m.moved(self.p.mw.stop.load(), STOP_HEAT)
+                || self.seen_l.moved(self.p.lw.stop.load(), STOP_HEAT)
+                || self.p.mw.locked_out())
+        {
+            self.hal.set_heater(heater, false);
+        }
+    }
+    fn fan_count(&self) -> u8 {
+        self.hal.fan_count()
+    }
+    fn set_fan(&mut self, fan: u8, on: bool) {
+        self.hal.set_fan(fan, on);
+    }
+    fn heat_without_watchdog(&self) -> bool {
+        self.hal.heat_without_watchdog()
+    }
+    fn power_cutoff(&mut self) {
+        self.hal.power_cutoff();
+    }
+}

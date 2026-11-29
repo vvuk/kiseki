@@ -1,0 +1,796 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The cross-context mechanisms between the three cores
+//! (`docs/firmware-contexts-proposal.md` section 3): single-writer atomic
+//! words, stop words, sequence-locked cells and SPSC rings.
+//!
+//! Rules, each checked by construction:
+//!
+//! * Every atomic word has exactly one writing context. The words are
+//!   grouped by writer ([`MotionWords`], [`HouseWords`], [`LinkWords`]);
+//!   their setters take a writer token ([`MW`], [`HW`], [`LW`]) that only
+//!   the matching port carries, so a core cannot store into another
+//!   core's word. Readers use the plain getters.
+//! * Only atomic `load` and `store` (no compare-and-swap, no
+//!   read-modify-write): a counter is "load, add, store" by its sole
+//!   writer. Correct on the Cortex-M0+ and between two cores. Release on
+//!   publishing stores, Acquire on the loads that read what they publish.
+//! * Nothing here relies on the device lock. Under today's lock (step 2)
+//!   every exchange completes within the call that started it because the
+//!   wrapper (`Device`) runs the receiving core right after; without it
+//!   (steps 3 and 4) the receiver sees it on its next run.
+//! * No `unsafe`: the rings' storage is in `kiseki_fw_support::spsc`.
+
+use crate::Queued;
+use crate::probe::MAX_PROBES;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering, fence};
+use kiseki_fw_support::spsc::{self, Consumers, Observers, Producers, RingSet};
+use kiseki_proto::{Fault, ProbeReading, ProbeSample, Tick};
+
+pub(crate) use crate::house::HouseCmd;
+pub(crate) use crate::motion::MotionCmd;
+
+/// Motion command queue depth (L -> M).
+pub(crate) const MOTION_CMDS: usize = 16;
+/// Housekeeping command queue depth (L -> H).
+pub(crate) const HOUSE_CMDS: usize = 8;
+/// H's messages for L to serialise and send (coordinator measurement
+/// 2026-11-28: building the thermal report inside the tick cost up to 442
+/// device ticks; H now only hands over plain data).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum HouseMsg {
+    Thermal(kiseki_proto::ThermalReport),
+    Credit(kiseki_proto::Credit),
+    Sensor(kiseki_proto::SensorBatch),
+}
+
+/// Depth of the H -> L message ring.
+pub(crate) const HOUSE_MSGS: usize = 8;
+
+/// Fault records per producing core waiting for L to publish them.
+pub(crate) const FAULT_RING: usize = 4;
+
+// ---------------------------------------------------------------- tokens
+
+/// Writer token of the motion context.
+#[derive(Clone, Copy)]
+pub(crate) struct MW(());
+/// Writer token of the housekeeping context.
+#[derive(Clone, Copy)]
+pub(crate) struct HW(());
+/// Writer token of the link context.
+#[derive(Clone, Copy)]
+pub(crate) struct LW(());
+
+// ---------------------------------------------------------------- stop words
+
+/// Stop requests from one context to the others: four wrapping byte
+/// counters in one word, stored whole by the single writer. A reader keeps
+/// the last value it acted on ([`StopSeen`]) and acts on every byte that
+/// moved. Never full: a request made twice before the reader looked is
+/// acted on once, which is all a stop needs.
+pub(crate) struct StopWord(AtomicU32);
+
+/// Stop the motion of every motor and drop the pin schedule (a fault of
+/// severity `StopMotion` or higher).
+pub(crate) const STOP_MOTION: u32 = 0;
+/// Halt: as [`STOP_MOTION`], and disarm every stop group.
+pub(crate) const STOP_HALT: u32 = 1;
+/// Release every driver (`Shutdown`).
+pub(crate) const STOP_RELEASE: u32 = 2;
+/// Every heater off and disarmed.
+pub(crate) const STOP_HEAT: u32 = 3;
+
+impl StopWord {
+    const fn new() -> Self {
+        Self(AtomicU32::new(0))
+    }
+    fn bump(&self, actions: &[u32]) {
+        let mut w = self.0.load(Ordering::Relaxed);
+        for &a in actions {
+            let sh = a.wrapping_mul(8) & 31;
+            let byte = (w >> sh).wrapping_add(1) & 0xFF;
+            w = (w & !(0xFF << sh)) | (byte << sh);
+        }
+        self.0.store(w, Ordering::Release);
+    }
+    pub(crate) fn load(&self) -> u32 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// A reader's last seen value of one [`StopWord`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StopSeen(u32);
+
+impl StopSeen {
+    /// The actions requested since the last call (bit `a` = action `a`),
+    /// and remember `w` as seen.
+    #[inline]
+    pub(crate) fn take(&mut self, w: u32) -> u8 {
+        if w == self.0 {
+            return 0;
+        }
+        let d = w ^ self.0;
+        self.0 = w;
+        let mut bits = 0u8;
+        for a in 0..4u32 {
+            if (d >> a.wrapping_mul(8)) & 0xFF != 0 {
+                bits |= 1 << a;
+            }
+        }
+        bits
+    }
+    /// Whether `w` moved in `action` since last seen (no update).
+    pub(crate) fn moved(&self, w: u32, action: u32) -> bool {
+        let sh = action.wrapping_mul(8) & 31;
+        (w ^ self.0) >> sh & 0xFF != 0
+    }
+}
+
+// ---------------------------------------------------------------- cells
+
+/// A sequence-locked cell of `N` words with one writer; the reader never
+/// spins: on a collision it gets `None` and keeps its last good copy
+/// (one tick late at most, the writer cannot be interrupted by the
+/// reader's context on one core for longer than the reader's run).
+pub(crate) struct SeqCell<const N: usize> {
+    ver: AtomicU32,
+    words: [AtomicU32; N],
+}
+
+impl<const N: usize> SeqCell<N> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            ver: AtomicU32::new(0),
+            words: [const { AtomicU32::new(0) }; N],
+        }
+    }
+    /// Writer only (the owning words struct's setter checks the token).
+    fn write(&self, w: [u32; N]) {
+        let v = self.ver.load(Ordering::Relaxed);
+        self.ver.store(v.wrapping_add(1), Ordering::Relaxed);
+        // The odd version is visible before any word changes.
+        fence(Ordering::Release);
+        for (a, x) in self.words.iter().zip(w) {
+            a.store(x, Ordering::Relaxed);
+        }
+        self.ver.store(v.wrapping_add(2), Ordering::Release);
+    }
+    /// A consistent copy, or `None` if the writer was mid-way.
+    pub(crate) fn read(&self) -> Option<[u32; N]> {
+        let v1 = self.ver.load(Ordering::Acquire);
+        if v1 & 1 != 0 {
+            return None;
+        }
+        let mut out = [0u32; N];
+        for (o, a) in out.iter_mut().zip(self.words.iter()) {
+            *o = a.load(Ordering::Relaxed);
+        }
+        // The word loads complete before the second version load.
+        fence(Ordering::Acquire);
+        let v2 = self.ver.load(Ordering::Relaxed);
+        (v1 == v2).then_some(out)
+    }
+}
+
+/// What the motion core needs of a probe (written by L).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct ProbeSnap {
+    /// Configured (`ProbeConfig::stale_ticks`), `None` = not sampling.
+    pub stale_ticks: Option<u32>,
+    /// Latest sample (tick already offset).
+    pub latest: Option<ProbeSample>,
+    /// Samples since configuration (wrapping).
+    pub seq: u32,
+}
+
+impl ProbeSnap {
+    fn encode(&self) -> [u32; 6] {
+        let (kind, val, tick) = match self.latest {
+            None => (0, 0, 0),
+            Some(s) => {
+                let (k, v) = match s.reading {
+                    ProbeReading::Data(v) => (1, v),
+                    ProbeReading::Status(v) => (2, u32::from(v)),
+                    ProbeReading::Bus => (3, 0),
+                    ProbeReading::Far(v) => (4, u32::from(v)),
+                };
+                (k, v, s.tick)
+            }
+        };
+        [
+            u32::from(self.stale_ticks.is_some()),
+            self.stale_ticks.unwrap_or(0),
+            kind,
+            val,
+            tick,
+            self.seq,
+        ]
+    }
+    fn decode(w: [u32; 6]) -> Self {
+        let [cfg, stale, kind, val, tick, seq] = w;
+        let reading = match kind {
+            1 => Some(ProbeReading::Data(val)),
+            2 => Some(ProbeReading::Status(val as u16)),
+            3 => Some(ProbeReading::Bus),
+            4 => Some(ProbeReading::Far(val as u16)),
+            _ => None,
+        };
+        Self {
+            stale_ticks: (cfg != 0).then_some(stale),
+            latest: reading.map(|reading| ProbeSample { tick, reading }),
+            seq,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- M words
+
+/// Per-motor words written by M.
+pub(crate) struct MotorWords {
+    /// Stop epoch: +2 per stop (odd while the stop position is written);
+    /// segments are stamped with the epoch L saw.
+    epoch: AtomicU32,
+    /// The motor's position at its last stop (an i128, 4 words), valid
+    /// for the even epoch around it.
+    stop_pos: [AtomicU32; 4],
+    /// Segments completed (wrapping).
+    completed: AtomicU8,
+    /// [`ACTIVE`] | [`ENABLED`].
+    status: AtomicU8,
+    /// Wrapping count of "a Credit is due" events (stop with something to
+    /// stop, stream end, a quarter of the queue freed).
+    credit_kick: AtomicU8,
+}
+
+/// [`MotorWords`] status: a stream is running.
+pub const ACTIVE: u8 = 1;
+/// [`MotorWords`] status: the driver is energised.
+pub const ENABLED: u8 = 2;
+
+/// Group summary bits of [`MotionWords::groups`].
+pub(crate) const G_IN_USE: u32 = 1 << 24;
+/// A pin toggle is scheduled.
+pub(crate) const G_PINS: u32 = 1 << 25;
+
+/// Everything M publishes.
+pub(crate) struct MotionWords<const M: usize> {
+    motors: [MotorWords; M],
+    /// Bits 0-7 group member motors, 8-15 motors of a stopped group,
+    /// 16-23 motors whose group allows a stream start, [`G_IN_USE`],
+    /// [`G_PINS`].
+    groups: AtomicU32,
+    /// Inputs watched by an unfired digital trigger.
+    armed_inputs: AtomicU32,
+    /// Probes watched by an unfired probe trigger.
+    armed_probes: AtomicU8,
+    /// M's fault latch is set.
+    latched: AtomicBool,
+    /// The tick-overrun lockout (until reset).
+    locked_out: AtomicBool,
+    lockout_seq: AtomicU32,
+    /// Wrapping total of credit kicks (one load tells H nothing moved).
+    kicks: AtomicU32,
+    pub(crate) stop: StopWord,
+    tx_dropped: AtomicU32,
+}
+
+impl<const M: usize> MotionWords<M> {
+    fn new() -> Self {
+        Self {
+            motors: [const {
+                MotorWords {
+                    epoch: AtomicU32::new(0),
+                    stop_pos: [const { AtomicU32::new(0) }; 4],
+                    completed: AtomicU8::new(0),
+                    status: AtomicU8::new(0),
+                    credit_kick: AtomicU8::new(0),
+                }
+            }; M],
+            groups: AtomicU32::new(0),
+            armed_inputs: AtomicU32::new(0),
+            armed_probes: AtomicU8::new(0),
+            latched: AtomicBool::new(false),
+            locked_out: AtomicBool::new(false),
+            kicks: AtomicU32::new(0),
+            lockout_seq: AtomicU32::new(0),
+            stop: StopWord::new(),
+            tx_dropped: AtomicU32::new(0),
+        }
+    }
+    pub(crate) fn kicks(&self) -> u32 {
+        self.kicks.load(Ordering::Acquire)
+    }
+    fn m(&self, i: usize) -> Option<&MotorWords> {
+        self.motors.get(i)
+    }
+    // ---- getters (any context)
+    pub(crate) fn epoch(&self, i: usize) -> u32 {
+        self.m(i).map_or(0, |m| m.epoch.load(Ordering::Acquire))
+    }
+    /// The stop position for an even `epoch`, or `None` if M moved on
+    /// (or is mid-write): the caller retries.
+    pub(crate) fn stop_position(&self, i: usize, epoch: u32) -> Option<i128> {
+        let m = self.m(i)?;
+        let mut w = [0u32; 4];
+        for (o, a) in w.iter_mut().zip(m.stop_pos.iter()) {
+            *o = a.load(Ordering::Relaxed);
+        }
+        fence(Ordering::Acquire);
+        if epoch & 1 != 0 || m.epoch.load(Ordering::Relaxed) != epoch {
+            return None;
+        }
+        let mut v = 0u128;
+        for x in w.iter().rev() {
+            v = (v << 32) | u128::from(*x);
+        }
+        Some(v as i128)
+    }
+    pub(crate) fn completed(&self, i: usize) -> u8 {
+        self.m(i).map_or(0, |m| m.completed.load(Ordering::Acquire))
+    }
+    pub(crate) fn status(&self, i: usize) -> u8 {
+        self.m(i).map_or(0, |m| m.status.load(Ordering::Acquire))
+    }
+    pub(crate) fn credit_kick(&self, i: usize) -> u8 {
+        self.m(i)
+            .map_or(0, |m| m.credit_kick.load(Ordering::Acquire))
+    }
+    pub(crate) fn groups(&self) -> u32 {
+        self.groups.load(Ordering::Acquire)
+    }
+    pub(crate) fn armed_inputs(&self) -> u32 {
+        self.armed_inputs.load(Ordering::Acquire)
+    }
+    pub(crate) fn armed_probes(&self) -> u8 {
+        self.armed_probes.load(Ordering::Acquire)
+    }
+    pub(crate) fn latched(&self) -> bool {
+        self.latched.load(Ordering::Acquire)
+    }
+    pub(crate) fn locked_out(&self) -> bool {
+        self.locked_out.load(Ordering::Acquire)
+    }
+    pub(crate) fn tx_dropped(&self) -> u32 {
+        self.tx_dropped.load(Ordering::Relaxed)
+    }
+    // ---- setters (M only)
+    /// A stop of motor `i` at `position`: odd epoch, position, even epoch.
+    pub(crate) fn publish_stop(&self, _: MW, i: usize, position: i128) {
+        let Some(m) = self.m(i) else { return };
+        let e = m.epoch.load(Ordering::Relaxed);
+        m.epoch.store(e.wrapping_add(1) | 1, Ordering::Relaxed);
+        fence(Ordering::Release);
+        let v = position as u128;
+        for (k, a) in m.stop_pos.iter().enumerate() {
+            a.store((v >> (32 * k)) as u32, Ordering::Relaxed);
+        }
+        m.epoch.store(e.wrapping_add(2) & !1, Ordering::Release);
+    }
+    pub(crate) fn set_completed(&self, _: MW, i: usize, v: u8) {
+        if let Some(m) = self.m(i) {
+            m.completed.store(v, Ordering::Release);
+        }
+    }
+    pub(crate) fn set_status(&self, _: MW, i: usize, v: u8) {
+        if let Some(m) = self.m(i)
+            && m.status.load(Ordering::Relaxed) != v
+        {
+            m.status.store(v, Ordering::Release);
+        }
+    }
+    pub(crate) fn kick_credit(&self, _: MW, i: usize) {
+        if let Some(m) = self.m(i) {
+            let k = m.credit_kick.load(Ordering::Relaxed);
+            m.credit_kick.store(k.wrapping_add(1), Ordering::Release);
+            let t = self.kicks.load(Ordering::Relaxed);
+            self.kicks.store(t.wrapping_add(1), Ordering::Release);
+        }
+    }
+    pub(crate) fn set_groups(&self, _: MW, groups: u32, inputs: u32, probes: u8) {
+        self.groups.store(groups, Ordering::Release);
+        self.armed_inputs.store(inputs, Ordering::Release);
+        self.armed_probes.store(probes, Ordering::Release);
+    }
+    pub(crate) fn set_pins(&self, _: MW, pending: bool) {
+        let g = self.groups.load(Ordering::Relaxed);
+        let n = if pending { g | G_PINS } else { g & !G_PINS };
+        if n != g {
+            self.groups.store(n, Ordering::Release);
+        }
+    }
+    pub(crate) fn set_latched(&self, _: MW, v: bool) {
+        self.latched.store(v, Ordering::Release);
+    }
+    /// Lock-out records pushed (wrapping); L replaces its latched fault
+    /// with the record that follows each increment.
+    pub(crate) fn lockout_seq(&self) -> u32 {
+        self.lockout_seq.load(Ordering::Acquire)
+    }
+    pub(crate) fn set_lockout_seq(&self, _: MW) {
+        let v = self.lockout_seq.load(Ordering::Relaxed);
+        self.lockout_seq.store(v.wrapping_add(1), Ordering::Release);
+    }
+    pub(crate) fn set_locked_out(&self, _: MW) {
+        self.locked_out.store(true, Ordering::Release);
+    }
+    pub(crate) fn stop_req(&self, _: MW, actions: &[u32]) {
+        self.stop.bump(actions);
+    }
+    pub(crate) fn count_dropped(&self, _: MW) {
+        let v = self.tx_dropped.load(Ordering::Relaxed);
+        self.tx_dropped
+            .store(v.saturating_add(1), Ordering::Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------- H words
+
+/// Everything H publishes.
+pub(crate) struct HouseWords<const M: usize> {
+    /// Free slots last reported to the host, per motor (by an enqueue
+    /// acknowledgement, merged in by H, or a Credit).
+    reported_free: [AtomicU16; M],
+    latched: AtomicBool,
+    host_expired: AtomicBool,
+    heaters_active: AtomicBool,
+    pub(crate) stop: StopWord,
+    tx_dropped: AtomicU32,
+}
+
+impl<const M: usize> HouseWords<M> {
+    fn new(q: u16) -> Self {
+        Self {
+            reported_free: core::array::from_fn(|_| AtomicU16::new(q)),
+            latched: AtomicBool::new(false),
+            host_expired: AtomicBool::new(false),
+            heaters_active: AtomicBool::new(false),
+            stop: StopWord::new(),
+            tx_dropped: AtomicU32::new(0),
+        }
+    }
+    pub(crate) fn reported_free(&self, i: usize) -> u16 {
+        self.reported_free
+            .get(i)
+            .map_or(0, |a| a.load(Ordering::Acquire))
+    }
+    pub(crate) fn latched(&self) -> bool {
+        self.latched.load(Ordering::Acquire)
+    }
+    pub(crate) fn host_expired(&self) -> bool {
+        self.host_expired.load(Ordering::Acquire)
+    }
+    pub(crate) fn heaters_active(&self) -> bool {
+        self.heaters_active.load(Ordering::Acquire)
+    }
+    pub(crate) fn tx_dropped(&self) -> u32 {
+        self.tx_dropped.load(Ordering::Relaxed)
+    }
+    pub(crate) fn set_reported_free(&self, _: HW, i: usize, v: u16) {
+        if let Some(a) = self.reported_free.get(i) {
+            a.store(v, Ordering::Release);
+        }
+    }
+    pub(crate) fn set_latched(&self, _: HW, v: bool) {
+        self.latched.store(v, Ordering::Release);
+    }
+    pub(crate) fn set_host_expired(&self, _: HW, v: bool) {
+        self.host_expired.store(v, Ordering::Release);
+    }
+    pub(crate) fn set_heaters_active(&self, _: HW, v: bool) {
+        self.heaters_active.store(v, Ordering::Release);
+    }
+    pub(crate) fn stop_req(&self, _: HW, actions: &[u32]) {
+        self.stop.bump(actions);
+    }
+    pub(crate) fn count_dropped(&self, _: HW) {
+        let v = self.tx_dropped.load(Ordering::Relaxed);
+        self.tx_dropped
+            .store(v.saturating_add(1), Ordering::Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------- L words
+
+/// Everything L publishes.
+pub(crate) struct LinkWords<const M: usize> {
+    /// L holds a latched fault (its own, or one M or H published).
+    latched: AtomicBool,
+    /// Wrapping count of host messages with a known key, and the tick of
+    /// the last one (stored before the count).
+    heard: AtomicU32,
+    heard_tick: AtomicU32,
+    host_seen: AtomicBool,
+    /// Per motor: free slots in the last enqueue acknowledgement and a
+    /// wrapping count of acknowledgements.
+    ack_free: [AtomicU16; M],
+    ack_count: [AtomicU8; M],
+    /// Wrapping total of acknowledgements.
+    acks: AtomicU32,
+    /// Per motor: wrapping count of Credits H handed over that L could
+    /// not send (H owes the Credit again), and the total.
+    credit_lost: [AtomicU8; M],
+    lost: AtomicU32,
+    /// Segments pushed (wrapping): M scans for stream starts when it moves.
+    pushes: AtomicU32,
+    inputs_configured: AtomicU32,
+    /// A socket-line driver job is taken (tick-timed work is refused).
+    socket_taken: AtomicBool,
+    /// Per motor bit (< 8): a register bus and not configured.
+    gated: AtomicU8,
+    probes: [SeqCell<6>; MAX_PROBES],
+    pub(crate) stop: StopWord,
+}
+
+impl<const M: usize> LinkWords<M> {
+    const fn new() -> Self {
+        Self {
+            latched: AtomicBool::new(false),
+            heard: AtomicU32::new(0),
+            heard_tick: AtomicU32::new(0),
+            host_seen: AtomicBool::new(false),
+            ack_free: [const { AtomicU16::new(0) }; M],
+            ack_count: [const { AtomicU8::new(0) }; M],
+            acks: AtomicU32::new(0),
+            credit_lost: [const { AtomicU8::new(0) }; M],
+            lost: AtomicU32::new(0),
+            pushes: AtomicU32::new(0),
+            inputs_configured: AtomicU32::new(0),
+            socket_taken: AtomicBool::new(false),
+            gated: AtomicU8::new(0),
+            probes: [const { SeqCell::new() }; MAX_PROBES],
+            stop: StopWord::new(),
+        }
+    }
+    pub(crate) fn latched(&self) -> bool {
+        self.latched.load(Ordering::Acquire)
+    }
+    /// (count, tick) of the last host message.
+    pub(crate) fn heard(&self) -> (u32, Tick) {
+        let c = self.heard.load(Ordering::Acquire);
+        (c, self.heard_tick.load(Ordering::Relaxed))
+    }
+    pub(crate) fn host_seen(&self) -> bool {
+        self.host_seen.load(Ordering::Acquire)
+    }
+    pub(crate) fn ack(&self, i: usize) -> (u8, u16) {
+        let c = self
+            .ack_count
+            .get(i)
+            .map_or(0, |a| a.load(Ordering::Acquire));
+        let f = self
+            .ack_free
+            .get(i)
+            .map_or(0, |a| a.load(Ordering::Relaxed));
+        (c, f)
+    }
+    pub(crate) fn acks(&self) -> u32 {
+        self.acks.load(Ordering::Acquire)
+    }
+    pub(crate) fn lost(&self) -> u32 {
+        self.lost.load(Ordering::Acquire)
+    }
+    pub(crate) fn credit_lost(&self, i: usize) -> u8 {
+        self.credit_lost
+            .get(i)
+            .map_or(0, |a| a.load(Ordering::Acquire))
+    }
+    pub(crate) fn lose_credit(&self, _: LW, i: usize) {
+        if let Some(c) = self.credit_lost.get(i) {
+            let n = c.load(Ordering::Relaxed);
+            c.store(n.wrapping_add(1), Ordering::Release);
+            let t = self.lost.load(Ordering::Relaxed);
+            self.lost.store(t.wrapping_add(1), Ordering::Release);
+        }
+    }
+    pub(crate) fn pushes(&self) -> u32 {
+        self.pushes.load(Ordering::Acquire)
+    }
+    pub(crate) fn inputs_configured(&self) -> u32 {
+        self.inputs_configured.load(Ordering::Acquire)
+    }
+    pub(crate) fn socket_taken(&self) -> bool {
+        self.socket_taken.load(Ordering::Acquire)
+    }
+    pub(crate) fn gated(&self) -> u8 {
+        self.gated.load(Ordering::Acquire)
+    }
+    /// Probe `p` as last written, `None` on a collision with the writer.
+    pub(crate) fn probe(&self, p: usize) -> Option<ProbeSnap> {
+        self.probes.get(p)?.read().map(ProbeSnap::decode)
+    }
+    pub(crate) fn set_latched(&self, _: LW, v: bool) {
+        self.latched.store(v, Ordering::Release);
+    }
+    pub(crate) fn heard_now(&self, _: LW, tick: Tick) {
+        self.heard_tick.store(tick, Ordering::Relaxed);
+        let c = self.heard.load(Ordering::Relaxed);
+        self.heard.store(c.wrapping_add(1), Ordering::Release);
+        if !self.host_seen.load(Ordering::Relaxed) {
+            self.host_seen.store(true, Ordering::Release);
+        }
+    }
+    pub(crate) fn publish_ack(&self, _: LW, i: usize, free: u16) {
+        if let (Some(f), Some(c)) = (self.ack_free.get(i), self.ack_count.get(i)) {
+            f.store(free, Ordering::Relaxed);
+            let n = c.load(Ordering::Relaxed);
+            c.store(n.wrapping_add(1), Ordering::Release);
+            let t = self.acks.load(Ordering::Relaxed);
+            self.acks.store(t.wrapping_add(1), Ordering::Release);
+        }
+    }
+    pub(crate) fn pushed(&self, _: LW) {
+        let c = self.pushes.load(Ordering::Relaxed);
+        self.pushes.store(c.wrapping_add(1), Ordering::Release);
+    }
+    pub(crate) fn set_inputs_configured(&self, _: LW, v: u32) {
+        self.inputs_configured.store(v, Ordering::Release);
+    }
+    pub(crate) fn set_socket_taken(&self, _: LW, v: bool) {
+        self.socket_taken.store(v, Ordering::Release);
+    }
+    pub(crate) fn set_gated(&self, _: LW, v: u8) {
+        self.gated.store(v, Ordering::Release);
+    }
+    pub(crate) fn set_probe(&self, _: LW, p: usize, s: &ProbeSnap) {
+        if let Some(c) = self.probes.get(p) {
+            c.write(s.encode());
+        }
+    }
+    pub(crate) fn stop_req(&self, _: LW, actions: &[u32]) {
+        self.stop.bump(actions);
+    }
+}
+
+// ---------------------------------------------------------------- the whole
+
+/// Every cross-context mechanism of one device. On a chip it can live in a
+/// `static` (split once at boot); in step 2 the [`crate::Device`] owns it
+/// and splits it at every entry (the split is a few references).
+pub struct Shared<const M: usize, const Q: usize> {
+    segs: RingSet<Queued, Q, M>,
+    mcmd: spsc::Ring<MotionCmd, MOTION_CMDS>,
+    hcmd: spsc::Ring<HouseCmd, HOUSE_CMDS>,
+    mfault: spsc::Ring<Fault, FAULT_RING>,
+    hfault: spsc::Ring<Fault, FAULT_RING>,
+    hmsg: spsc::Ring<HouseMsg, HOUSE_MSGS>,
+    mw: MotionWords<M>,
+    hw: HouseWords<M>,
+    lw: LinkWords<M>,
+}
+
+impl<const M: usize, const Q: usize> Default for Shared<M, Q> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const M: usize, const Q: usize> core::fmt::Debug for Shared<M, Q> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Shared")
+    }
+}
+
+impl<const M: usize, const Q: usize> Shared<M, Q> {
+    /// Everything empty, every word zero (reported free counts: `Q`).
+    pub fn new() -> Self {
+        Self {
+            segs: RingSet::new(),
+            mcmd: spsc::Ring::new(),
+            hcmd: spsc::Ring::new(),
+            mfault: spsc::Ring::new(),
+            hfault: spsc::Ring::new(),
+            hmsg: spsc::Ring::new(),
+            mw: MotionWords::new(),
+            hw: HouseWords::new(Q as u16),
+            lw: LinkWords::new(),
+        }
+    }
+
+    /// Segments in motor `i`'s ring.
+    pub fn seg_len(&self, i: usize) -> usize {
+        self.segs.len(i)
+    }
+    /// Motor `i`'s published status ([`ACTIVE`], [`ENABLED`]).
+    pub fn motor_status(&self, i: usize) -> u8 {
+        self.mw.status(i)
+    }
+    /// H's host-loss watch expired (published by H).
+    pub fn host_expired(&self) -> bool {
+        self.hw.host_expired()
+    }
+    /// Messages M and H could not send (their counters).
+    pub fn dropped(&self) -> (u32, u32) {
+        (self.mw.tx_dropped(), self.hw.tx_dropped())
+    }
+
+    /// The three contexts' ends. Only one set can exist at a time.
+    pub fn split(
+        &mut self,
+    ) -> (
+        MotionPort<'_, M, Q>,
+        HousePort<'_, M, Q>,
+        LinkPort<'_, M, Q>,
+    ) {
+        let (sp, sc, so) = self.segs.split_observed();
+        let (mcp, mcc) = self.mcmd.split();
+        let (hcp, hcc) = self.hcmd.split();
+        let (mfp, mfc) = self.mfault.split();
+        let (hfp, hfc) = self.hfault.split();
+        let (hmp, hmc) = self.hmsg.split();
+        let (mw, hw, lw) = (&self.mw, &self.hw, &self.lw);
+        (
+            MotionPort {
+                segs: sc,
+                cmds: mcc,
+                faults: mfp,
+                mw,
+                hw,
+                lw,
+                tok: MW(()),
+            },
+            HousePort {
+                segs: so,
+                cmds: hcc,
+                faults: hfp,
+                msgs: hmp,
+                mw,
+                hw,
+                lw,
+                tok: HW(()),
+            },
+            LinkPort {
+                segs: sp,
+                mcmd: mcp,
+                hcmd: hcp,
+                mfault: mfc,
+                hfault: hfc,
+                hmsg: hmc,
+                mw,
+                hw,
+                lw,
+                tok: LW(()),
+            },
+        )
+    }
+}
+
+/// The motion core's ends.
+pub struct MotionPort<'a, const M: usize, const Q: usize> {
+    pub(crate) segs: Consumers<'a, Queued, Q, M>,
+    pub(crate) cmds: spsc::Consumer<'a, MotionCmd, MOTION_CMDS>,
+    pub(crate) faults: spsc::Producer<'a, Fault, FAULT_RING>,
+    pub(crate) mw: &'a MotionWords<M>,
+    pub(crate) hw: &'a HouseWords<M>,
+    pub(crate) lw: &'a LinkWords<M>,
+    pub(crate) tok: MW,
+}
+
+/// The housekeeping core's ends.
+pub struct HousePort<'a, const M: usize, const Q: usize> {
+    pub(crate) segs: Observers<'a, Queued, Q, M>,
+    pub(crate) cmds: spsc::Consumer<'a, HouseCmd, HOUSE_CMDS>,
+    pub(crate) faults: spsc::Producer<'a, Fault, FAULT_RING>,
+    pub(crate) msgs: spsc::Producer<'a, HouseMsg, HOUSE_MSGS>,
+    pub(crate) mw: &'a MotionWords<M>,
+    pub(crate) hw: &'a HouseWords<M>,
+    pub(crate) lw: &'a LinkWords<M>,
+    pub(crate) tok: HW,
+}
+
+/// The link core's ends.
+pub struct LinkPort<'a, const M: usize, const Q: usize> {
+    pub(crate) segs: Producers<'a, Queued, Q, M>,
+    pub(crate) mcmd: spsc::Producer<'a, MotionCmd, MOTION_CMDS>,
+    pub(crate) hcmd: spsc::Producer<'a, HouseCmd, HOUSE_CMDS>,
+    pub(crate) mfault: spsc::Consumer<'a, Fault, FAULT_RING>,
+    pub(crate) hfault: spsc::Consumer<'a, Fault, FAULT_RING>,
+    pub(crate) hmsg: spsc::Consumer<'a, HouseMsg, HOUSE_MSGS>,
+    pub(crate) mw: &'a MotionWords<M>,
+    pub(crate) hw: &'a HouseWords<M>,
+    pub(crate) lw: &'a LinkWords<M>,
+    pub(crate) tok: LW,
+}

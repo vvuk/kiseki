@@ -363,16 +363,16 @@ fn limit_is_cached_in_ticks_when_set() {
     // follow every change of the setting (default, set, off, set again).
     let mut d = dev_at(0);
     assert_eq!(
-        d.host.limit_ticks,
+        d.host_limit_ticks(),
         Some(u64::from(HOST_TIMEOUT_DEFAULT_MS) * 1000)
     );
     set(&mut d, Some(HostTimeout::Millis(1500))).unwrap();
-    assert_eq!(d.host.limit_ticks, Some(1_500_000));
+    assert_eq!(d.host_limit_ticks(), Some(1_500_000));
     set(&mut d, Some(HostTimeout::Off)).unwrap();
-    assert_eq!(d.host.limit_ticks, None);
+    assert_eq!(d.host_limit_ticks(), None);
     // A refused value leaves the cache alone.
     assert!(set(&mut d, Some(HostTimeout::Millis(1))).is_err());
-    assert_eq!(d.host.limit_ticks, None);
+    assert_eq!(d.host_limit_ticks(), None);
     set(&mut d, Some(HostTimeout::Millis(1000))).unwrap();
     enable(&mut d, 0);
     assert!(run(&mut d, 990, 10).is_empty());
@@ -380,7 +380,7 @@ fn limit_is_cached_in_ticks_when_set() {
     assert_eq!(f.len(), 1);
     assert_eq!((f[0].code, f[0].detail), (FaultCode::HostLost, 1000));
     assert_eq!(
-        host_limit_ticks(HostTimeout::Millis(u32::MAX), u32::MAX),
+        crate::house::host_limit_ticks(HostTimeout::Millis(u32::MAX), u32::MAX),
         Some(u64::from(u32::MAX) * u64::from(u32::MAX) / 1000)
     );
 }

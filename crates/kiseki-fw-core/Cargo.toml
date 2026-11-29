@@ -12,6 +12,9 @@ kiseki-proto.workspace = true
 kiseki-motion-eval.workspace = true
 kiseki-link.workspace = true
 serde.workspace = true
+# SPSC rings between execution contexts (the shared storage is the one
+# reviewed `unsafe` module there; fw-core stays free of `unsafe`).
+kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
 
 [lints]
 workspace = true

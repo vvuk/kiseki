@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# A separate workspace (firmware); fw-core uses fw/kiseki-fw-support by path.
+exclude = ["fw"]
 
 [workspace.package]
 version = "0.1.0"
