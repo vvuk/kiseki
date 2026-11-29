@@ -1,10 +1,11 @@
 ---
 # ksk-sta8
 title: Kiseki image does not enumerate on USB after Katapult flash (SKR Mini E3 V3.0)
-status: in-progress
+status: completed
 type: bug
+priority: normal
 created_at: 2026-11-28T22:20:45Z
-updated_at: 2026-11-28T22:20:45Z
+updated_at: 2026-11-29T08:27:50Z
 ---
 
 Hardware test 17, 2026-11-28, firmware from main e560642 (default katapult build, IWDG off).
@@ -78,3 +79,9 @@ design choice (profile and cut the body, and/or lower MOTION_HZ for the G0,
 and enable PRFTEN) and review. Also worth a fw-core/fw guard: a boot-time
 self-check that fails loudly if the first ticks exceed the period, instead
 of starving USB silently (today the overrun fault only triggers while moving).
+
+
+
+## Resolved (2026-11-28/29)
+
+Fixed by ksk-2823 (idle tick cost, overrun guard), ksk-2v2n (tick split) and ksk-dhie step 2: the SKR Mini enumerates about 0.4 s after reset; idle tick 53 of 400 device ticks. Cost with motors moving is tracked separately in ksk-t9n3.
