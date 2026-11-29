@@ -51,3 +51,38 @@ cycles) did not move. Table in #163.
   whose reply was lost in a full transmit channel. Not reproduced on the
   simulator (`--sim-bench` profile b streams clean). Next run decides.
 
+
+## Round 2 (branch movecost, up to `b3bd30b7` and tests/docs after; not measured)
+
+- Busy fast path gate, one-pass motor loop, step hand-over out of line,
+  segment-start position check (`PositionMismatch`), host ends a stream on
+  a wire error reply, Motion-page diagnostics (`rx_bad`, `tx_dropped`,
+  `rx_reset`).
+- Static counts (SKR, level 2, instructions / literal loads, fe319bc0 ->
+  b3bd30b7): fast_path_busy head 43/7 -> 31/5, tail 23 -> 17, motion
+  setup + post-loop 53/10 -> 26/4, 3 inactive motor slots 51/3 -> 38/1,
+  moving motor without a step ~89/5 -> ~79/2, a step 33 inline -> 5 +
+  `step_out`, start_segment 110 -> 145 static (~6 more executed). Fixed
+  busy part above idle about 170 -> 110 (target 60 fixed + 45 per motor
+  not reached: 64-bit d-term loads/stores and spills). Guard counts:
+  fast_path_busy 1482, start_segment 145, segment_done 143, SysTick 3453,
+  emit_pending 638, pulse_run_one 50.
+- Equivalence with the frozen pre-change evaluator (test-only
+  `kiseki-motion-eval` `reference` module): no accept/reject, error or
+  value difference over 200 000 random cases, extremes and every class's
+  limit/limit+1.
+- Hardware plan: #163 "Next run: plan" (seven saved ELFs, cli per
+  commit, profiles a, d, b, then c).
+
+Open:
+- [ ] Hardware run of #163's plan; record the tables here and in #163.
+- [ ] CAN reassembly drops into `RX_DROPPED` (review finding 3, firmware).
+- [ ] After the hardware run (firmware changes held back so the saved
+  ELFs match the source): `SegmentWork::compute` `#[inline(never)]` and
+  used by the inline fallback too (one copy; measured: EBB36 CAN + probe
+  text 109 668 -> 109 556, -112 B, flash 89.47 % -> 89.38 % of 120 KiB
+  against its 90 % exception; EBB36 CAN 98 304 -> 98 192; SKR 142 620 ->
+  139 716, -2 904 B); `tick-in-ram` exact symbol names instead of
+  substring patterns and an `ASSERT` on the copied size (minor 5).
+- [ ] User decision: `tick-in-ram` for the normal build (OPEN in
+  decisions.md).

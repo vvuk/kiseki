@@ -2487,6 +2487,46 @@ mod tests {
     }
 
     #[test]
+    fn timing_pages_fit() {
+        // Every page with every field at its maximum, incl. the header and
+        // the Result wrapper: each reply fits MIN_LINK_MESSAGE.
+        let mut buf = [0u8; 256];
+        let pages = [
+            TimingPage::Costs {
+                period: u16::MAX,
+                ticks: u32::MAX,
+                tick: [u16::MAX; 2],
+                fast: [u16::MAX; 2],
+                chore_max: [u16::MAX; TIMING_CHORES],
+                chore_typical: [u16::MAX; TIMING_CHORES],
+            },
+            TimingPage::Waits {
+                late_max: u32::MAX,
+                lost: u32::MAX,
+                rx_dropped: u32::MAX,
+                late_site: u8::MAX,
+                holds: [u16::MAX; TIMING_SITES],
+                overruns: u32::MAX,
+                tripped: true,
+            },
+            TimingPage::Motion {
+                start_fast: [u16::MAX; 2],
+                plain_fast: [u16::MAX; 2],
+                start_ticks: u32::MAX,
+                seg: [u16::MAX; 2],
+                rx_bad: u32::MAX,
+                tx_dropped: u32::MAX,
+                rx_reset: u32::MAX,
+            },
+        ];
+        for p in pages {
+            let r: Result<TimingPage, TimingError> = Ok(p);
+            let n = encode(&mut buf, TimingEp::RESP_ID, 255, &r).unwrap();
+            assert!(n <= MIN_LINK_MESSAGE, "{n}: {p:?}");
+        }
+    }
+
+    #[test]
     fn probe_messages_fit() {
         // Worst cases incl. the header: the batch fits MIN_LINK_MESSAGE.
         let mut buf = [0u8; 256];

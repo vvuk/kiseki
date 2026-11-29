@@ -3154,8 +3154,9 @@ ksk-4jsr.
   does. Unattended runs only after that first run behaved.
 - **Equipment:** SKR Mini E3 V3.0 (USB) with the debug probe (for the log
   cross-check only), motor supply on or off; optionally EBB36 for (d).
-- **Build:** level 2 and `s`, each flashed in turn (`KISEKI_OPT_LEVEL`
-  override for `s` on a 512 KiB board):
+- **Build:** for the ksk-t9n3 runs, the saved ELFs and rebuild
+  commands of "163, ksk-t9n3" below (each needs its own `kiseki-cli`).
+  First bench build (kept for reference), level 2 and `s`:
   ```sh
   (cd fw && CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream)
   (cd fw && KISEKI_OPT_LEVEL=s CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s cargo build --release --features bench-stream)
@@ -3213,25 +3214,72 @@ link-work 356; supervisor 248. The entry lateness of that image
 (132,772 / 1,284,789 / 3,352,285) was cumulative (the baseline never
 recovered after a lost tick); fixed after stop 1 (below).
 
-**Next run (pending hardware run).** Four bench ELFs, each flashed in
-turn, the host `kiseki-cli` of this branch's tip for all but stop 1
-(stop 1's ELF needs the `kiseki-cli` of `18f917c2`: the timing pages
-changed):
+**Next run: plan (pending hardware run).** SKR Mini E3 V3.0 over USB,
+level 2, period 400 device ticks. Seven saved ELFs under `fw/`, each
+`<dir>/thumbv6m-none-eabi/release/kiseki-fw-stm32`; do not rebuild them
+(the saved ones are what was built from these commits):
 
-| ELF | build | isolates |
-|---|---|---|
-| `fw/target-bench/.../kiseki-fw-stm32` | stop 1 (`18f917c2`), saved | measured above |
-| `fw/target-bench2/.../kiseki-fw-stm32` | branch tip, `--features bench-stream` | enqueue work outside the lock; lateness/lost-tick fix; new counters |
-| `fw/target-bench-lean/.../kiseki-fw-stm32` | branch tip, `--features bench-lean` | the instrumentation's own cost (only the whole-tick cost is measured; other rows read 0) |
-| `fw/target-bench-ram/.../kiseki-fw-stm32` | branch tip, `--features tick-in-ram` | the tick code run from SRAM (no flash wait states) |
+| # | dir | commit | features | `kiseki-cli` of |
+|---|---|---|---|---|
+| 1 | `target-bench` | `18f917c2` (stop 1) | `bench-stream` | `18f917c2` |
+| 2 | `target-bench2` | `fe319bc0` | `bench-stream` | `fe319bc0` |
+| 3 | `target-bench-lean` | `fe319bc0` | `bench-lean` | `fe319bc0` |
+| 4 | `target-bench-ram` | `fe319bc0` | `tick-in-ram` | `fe319bc0` |
+| 5 | `target-bench3` | `b3bd30b7` | `bench-stream` | `b3bd30b7` (or the `movecost` tip: later commits change only tests, scripts and docs) |
+| 6 | `target-bench3-lean` | `b3bd30b7` | `bench-lean` | as 5 |
+| 7 | `target-bench3-ram` | `b3bd30b7` | `tick-in-ram` | as 5 |
 
-For each: profiles a, b, d at level 2, then c. Record per profile: tick
-max/typical, fast path max/typical, segment-start ticks vs other moving
-ticks (max/typical, count), lock holds per site, `segment requests: lock
-hold max / work before the lock max` (expected (estimate, pending
-hardware run): hold a few hundred device ticks, was 855 / 3255; work
-1000-4000), `motion ticks lost`, `received frames dropped`, overruns,
-entry lateness (now the longest single delay), and for b whether the
-`SequenceGap` recurs (with `received frames dropped` and the device's
-`tx_dropped`). Results: (pending hardware run).
+The timing pages changed at `fe319bc0` and again at `b3bd30b7`, so a
+mismatched cli fails to decode them. Build each cli in a scratch
+workspace, e.g. `jj workspace add --name cli-fe31 -r fe319bc0
+../kiseki-cli-fe31 && (cd ../kiseki-cli-fe31 && cargo build --release -p
+kiseki-cli)`, then `jj workspace forget cli-fe31` and remove the
+directory. Rebuilding an ELF (only if one is lost), from `fw/` at its
+commit: `CARGO_TARGET_DIR=<dir> cargo build --release --features
+<features>`.
+
+What each comparison isolates:
+
+| compare | isolates |
+|---|---|
+| 1 -> 2 | segment work before the device lock (lock holds, `segment requests` line), the entry-lateness fix (longest single delay, `lost` counted apart), new counters |
+| 2 -> 3, 5 -> 6 | the cost of the per-tick instrumentation itself (lean reads only the whole-tick cost; other rows 0) |
+| 2 -> 4, 5 -> 7 | flash wait states: the tick code run from SRAM |
+| 2 -> 5 | per-tick round 2: busy fast path gate, one-pass motor loop, step hand-over out of line, the segment-start position check; and the new diagnostics |
+| 6 vs 7 | the leanest flash build against SRAM with instrumentation: does four-motor (c) fit the 400 period at all |
+
+Order per ELF: `identify` (version `...-bench`, `bench: true`), then
+profiles a (30 s), d (60 s), b (60 s), then c (30 s), each a separate
+command so a fault in one leaves the others measured:
+```sh
+$CLI --serial $DEV identify
+$CLI --serial $DEV bench stream --profile a --seconds 30
+$CLI --serial $DEV bench stream --profile d --seconds 60
+$CLI --serial $DEV bench stream --profile b --seconds 60
+$CLI --serial $DEV bench stream --profile c --seconds 30
+```
+c last: it may trip the guard (`TickOverrun`, lock-out until reset, LED
+triple flash); record and reset. If time runs short, the priority is 5,
+7, 6, then 2, 4, 3; 1 is measured already (re-run only profile a, as a
+check that the setup matches the earlier day).
+
+Record per ELF and profile: tick max / typical (min/med/max), fast path
+max / typical, segment-start ticks vs other moving ticks (max /
+typical, count), lock holds per site, `segment requests: lock hold max,
+work before the lock max` (estimate, pending hardware run: hold a few
+hundred device ticks, was 855 / 3255; work 1000-4000), entry lateness
+(longest single delay) and site, `motion ticks lost`, `received frames
+dropped`, overruns, guard tripped, fault, `final positions bit-exact`.
+ELFs 5-7 also: `frames that failed to parse`, `partial frames lost on a
+session reset`, `replies and reports not queued (tx dropped)`. Profile
+b: whether the `SequenceGap` recurs; with the cli of 5 a wire error
+reply to an enqueue now ends the stream with "segment refused with a
+wire error" (that would be candidate (c) of the review); a gap with
+`received frames dropped` up is a USB framing error (a), with `frames
+that failed to parse` up a frame that failed the header split (b).
+
+Expectation (static counts, not measured): one moving motor's fast-path
+typical about 97 -> 80 device ticks from flash (5 vs 2), lower again from
+SRAM (7); four motors from flash near or over the 400 period, SRAM may
+fit. Results: (pending hardware run).
 

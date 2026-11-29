@@ -695,23 +695,47 @@ the drivers on board, each with its own EN pin.
 
 `./check-tick-code.sh` (in the check block, right after `cargo build
 --release`) disassembles the SKR image and fails if
-`Device::fast_path_busy`, `motion::start_segment`, `motion::segment_done`
-or `SysTick` call a wide-arithmetic helper (`__multi3`, `__aeabi_lmul`,
-`__aeabi_[u]ldivmod`, the 128-bit helpers) beyond the allowed ones
-(SysTick: one `__aeabi_uldivmod`, the thermal chore) or grow beyond their
-bounds (lines of code, literal words included). Symbols are matched
-demangled by path, so hashes do not matter. To change a bound: run it,
-read the counts, edit `CHECKS` in the script in the same change, with the
-reason in the commit message.
+`Device::fast_path_busy`, `motion::start_segment`, `motion::segment_done`,
+`SysTick`, `BoardHal::emit_pending` or `pulse_run_one` call a
+wide-arithmetic helper (`__multi3`, `__aeabi_lmul`,
+`__aeabi_[u]ldivmod`, the 32-bit `__aeabi_[u]idiv[mod]`, the 128-bit
+helpers; `bl` and `blx <symbol>`) beyond the allowed ones (SysTick: one
+`__aeabi_uldivmod`, the thermal chore, and one `__aeabi_uidiv`, the
+entry-lateness statistics) or grow beyond their bounds (lines of code,
+literal words included). Symbols are matched demangled by path, so
+hashes do not matter. It does not see: callees of the listed functions
+(a helper call moved into a new out-of-line function passes until that
+function is listed), calls through a register, and images other than the
+SKR. Counts at `b3bd30b7`: fast_path_busy 1482, start_segment 145,
+segment_done 143, SysTick 3453, emit_pending 638, pulse_run_one 50.
 
-Bench variants (each into its own target dir; see #163 for what each
-isolates):
+To change a bound or the allowed set: build (`cargo build --release`),
+run the script, read the counts it prints, edit `CHECKS` in the script in
+the same change that grew the code, with the reason in the commit
+message (and a bench run if the per-tick path grew). An allowed helper is
+added only with its call site named in the script.
+
+Normal-image cost of the statistics (review minor 7): the entry-lateness
+bookkeeping (`hal.rs` `note_tick_entry`) is in every image except
+`bench-lean`: a lost-tick counter on every tick and a 32-bit division,
+only when an entry is a whole period or more late. Hardware numbers
+attributed to "statistics fixes" in #163 include it.
+
+Bench variants (SKR, level 2, each into its own target dir; #163 says
+what each comparison isolates):
 
 ```sh
-CARGO_TARGET_DIR=target-bench2 cargo build --release --features bench-stream    # enqueue work outside the lock
-CARGO_TARGET_DIR=target-bench-lean cargo build --release --features bench-lean  # per-tick statistics compiled out except the whole-tick cost
-CARGO_TARGET_DIR=target-bench-ram cargo build --release --features tick-in-ram  # tick code from SRAM
+CARGO_TARGET_DIR=target-bench3 cargo build --release --features bench-stream    # full instrumentation
+CARGO_TARGET_DIR=target-bench3-lean cargo build --release --features bench-lean # per-tick statistics compiled out except the whole-tick cost
+CARGO_TARGET_DIR=target-bench3-ram cargo build --release --features tick-in-ram # bench-stream with the tick code from SRAM
 ```
+
+(Earlier rounds: `target-bench` at `18f917c2`; `target-bench2`,
+`target-bench-lean`, `target-bench-ram` at `fe319bc0`.) ELF:
+`<dir>/thumbv6m-none-eabi/release/kiseki-fw-stm32`. `bench-lean` and
+`tick-in-ram` imply `bench-stream`; both are bench-only, the normal image
+is unchanged by them. Whether the tick runs from SRAM in the normal build
+is an OPEN user decision (`docs/decisions.md`), after the hardware run.
 
 `tick-in-ram`: `build.rs` adds to `memory.x` an output section
 `.kiseki_ramtext` (VMA at the start of RAM, load image in a 32 KiB flash
@@ -723,7 +747,17 @@ no `#[link_section]`, fw-core untouched). `ramtext.rs` copies it as the
 first thing in `main` (the only `unsafe` added, bench only); lld adds
 long-branch thunks between flash and RAM. RAM: 12,520 bytes (SysTick
 with all its chores is 7.4 KiB of it). The size budget does not count the
-load image (its region is separate). Gain: (pending hardware run).
+load image (its region is separate). Gain: pending hardware run.
+
+Cautions (review minor 5): the patterns match substrings of section
+names, so any function whose mangled name contains `segment_done`,
+`emit_pending` or `pulse_run_one` goes to SRAM, including one called
+before `main`'s copy (it would run uninitialised RAM; none is today:
+`flush_steps` matches nothing, it is inlined). Naming the symbols exactly
+and an `ASSERT` on the copied size are listed for after the hardware run.
+A `.bin` made from this ELF is padded up to the load image at
+0x08078000 (about 340 KiB of filler), so a Katapult flash of it is slow;
+flash the ELF with a probe, or accept the wait.
 
 ## Interrupt priorities
 

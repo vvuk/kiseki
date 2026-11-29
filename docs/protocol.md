@@ -205,7 +205,7 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 | `kiseki/driver/attach` (key 0x16) | `DriverAttach { motor, kind: DriverKind, address }` | `Result<(), DriverError>` |
 | `kiseki/bootloader/enter` (key 0x1e) | `BootloaderEnter { magic }` (`BOOTLOADER_MAGIC` = 0x4B53424C) | `Result<BootloaderAck { kind: BootloaderKind, reboot_after_ms }, BootloaderError>` |
 | `kiseki/system/info` (key 0x1f) | `()` | `SystemInfo { bootloader: BootloaderKind, reset_cause: ResetCause, watchdog, bench }` |
-| `kiseki/system/timing` (key 0x21) | `TimingReq { page, reset }` | `Result<TimingPage, TimingError>` (`Costs { period, ticks, tick, fast, chore_max, chore_typical }` or `Waits { late_max, late_site, holds, overruns, tripped }`) |
+| `kiseki/system/timing` (key 0x21) | `TimingReq { page, reset }` | `Result<TimingPage, TimingError>` (`Costs { period, ticks, tick, fast, chore_max, chore_typical }`, `Waits { late_max, lost, rx_dropped, late_site, holds, overruns, tripped }` or `Motion { start_fast, plain_fast, start_ticks, seg, rx_bad, tx_dropped, rx_reset }`; see "Timing pages") |
 
 Thermal endpoints (keys 0x28..; section "Thermal" below):
 `kiseki/thermal/info` (0x28) `()` -> `ThermalInfo`; `kiseki/heater/cfg`
@@ -1046,8 +1046,21 @@ also runs (one implementation). **Not run on hardware**
 - `GroupNotArmed`: stream start on a member of a group that cannot stop it
   yet (no first keepalive, or no local trigger for a keepalive-less group).
 - `StartInPast`: start tick already passed. `BadSegment`: order above
-  `max_segment_order` or outside evaluator ranges (validated against the
-  queue tail position). `QueueFull`: host exceeded credit.
+  `max_segment_order` or outside evaluator ranges (validated once, at
+  enqueue, against the queue tail position: [motion.md](motion.md)
+  "Validation at enqueue"). `QueueFull`: host exceeded credit (or a stop
+  raced the enqueue). The host never retries a `QueueFull`: its credit
+  accounting makes one a host bug or a stop, and either ends the stream.
+- A refused segment (any `EnqueueError`) is not queued; neither is a
+  request the device answers with a wire error (`ERROR_KEY`, e.g.
+  `DeserFailed` for a body that does not decode). Either ends the stream
+  for that motor on the host: the next segment would only be refused as a
+  `SequenceGap`. The host (`motion::Streamer::run`, `kiseki-cli bench`)
+  reports the first refusal or wire error with the device's own error and
+  sends nothing more for that motor. Requests already in flight when that
+  reply arrives (within the credit window) reach the device and are
+  refused as gaps; the host does not report those (test
+  `kiseki-host/tests/enqueue_error.rs`).
 - End at rest: the end segment must leave |next per-tick delta| <=
   `END_D1_TOLERANCE` (2^-12 µstep/tick), else `EndNotAtRest`. The device
   drops that residual at the stop; position is untouched. Host helper:
@@ -1092,12 +1105,49 @@ also runs (one implementation). **Not run on hardware**
   (`HostError::PositionMismatch`). This is the periodic position-at-tick
   integrity check.
 
+## Timing pages (bench diagnostics, ksk-t9n3)
+
+`kiseki/system/timing` reads one page of the device's tick statistics
+(`TimingReq { page, reset }`; `reset` starts a new window). Units are
+device ticks (the timer the motion tick runs on) unless said otherwise.
+Maxima and typicals are saturated to u16; the counters (`late_max`,
+`lost`, `rx_dropped`, `start_ticks`, `rx_bad`, `rx_reset` wrapping;
+`overruns`, `tx_dropped` saturating) are not. Which fields an image
+fills depends on its bench feature (`fw/README.md`, "Bench variants";
+`bench-lean` keeps only the whole-tick cost).
+
+- `Costs`: period, ticks in the window, whole interrupt body and fast
+  path (max, typical), per chore max and typical.
+- `Waits`: longest single entry delay and the thread-mode site marked at
+  it; motion ticks lost (merged into a later entry); received frames the
+  link's framing dropped (USB COBS/CRC/size; CAN reassembly drops are not
+  counted yet); longest device-lock hold per site; overruns; guard
+  tripped.
+- `Motion`: fast path of ticks with a segment start vs other moving ticks
+  (max, typical); ticks with a segment start; segment requests handed over
+  with their work done before the lock (longest lock hold, longest work
+  outside the lock); frames that passed the framing but did not parse
+  (fw-core's bad-message count; silent, no reply); replies and reports
+  not queued for sending, every core; partial frames discarded on a USB
+  session reset.
+
+Measured values: pending hardware run (`docs/hardware-test-queue.md`
+#163). Worst-case encodings are below the 64-byte reply limit (Waits
+57 B, Motion 28 B by the review's count; kiseki-proto test
+`timing_pages_fit` checks every page with every field at its maximum).
+
 ## Faults, halt, clear-fault
 
 - `Fault { source: System|Protocol|Motor(n)|Pin(n)|Sensor(n)|Group(g), code,
   severity, tick, detail }`. Codes: `QueueUnderrun`, `SequenceGap`, `Late`,
   `BadMessage`, `TxOverflow`, `KeepaliveLost` (`StopMotion`, detail = seq). Severity ordered `Warning < Pause < StopMotion
   < Shutdown`.
+- `PositionMismatch` (`Motor(i)`, `StopMotion`, detail = the segment's
+  seq; ksk-t9n3): at a segment start the motor's position is not the one
+  the segment was validated at when it was queued (a 32-bit check word of
+  the position, [motion.md](motion.md) "Validation at enqueue"). The
+  segment is not loaded. Defensive: no known path leads here (every stop
+  bumps the epoch and drops older entries).
 - Severity >= `StopMotion`: all motors stop, scheduled toggles discarded,
   first such fault latched; motion and pin requests then return `Faulted`.
 - `kiseki/halt`: stop all motion, discard queues and toggles, disarm every

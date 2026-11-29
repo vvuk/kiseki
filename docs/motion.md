@@ -437,11 +437,29 @@ Code: `crates/kiseki-motion-eval/src/lib.rs` (`prepare`,
   position (where it will start): `prepare` gives the internal Q.55 terms
   (`Prepared`), `prepared_end_state` the closed-form end state (the next
   tail; also the end-at-rest check). Both are the wide (i128) arithmetic.
-* The queue slot holds `Prepared` (three i64 terms and the duration: the
-  same 28 bytes as the wire terms), the sequence number, the end flag,
-  the start tick and the stop epoch. M's segment start copies the terms
-  into the evaluator (`load_prepared`); the interrupt does no validation
-  and no wide arithmetic (guarded by `fw/check-tick-code.sh`).
+* The queue slot (`Queued`, 48 bytes) holds `Prepared` (three i64 terms
+  and the duration: the same 28 bytes as the wire terms), the sequence
+  number, the end flag, the stream start (a tick and a flag, not an
+  `Option`, to keep the size), the stop epoch and `at`, a 32-bit check
+  word of the tail position the segment was validated at. M's segment
+  start copies the terms into the evaluator (`load_prepared`); the
+  interrupt does no validation and no wide arithmetic (guarded by
+  `fw/check-tick-code.sh`).
+* Position check at segment start (defensive, review finding 1):
+  `start_segment` compares `Evaluator::position_check` (low word of the
+  fraction XOR low word of the whole microsteps, no 128-bit value) with
+  the slot's `at`. On a mismatch it loads nothing and raises
+  `FaultCode::PositionMismatch` (`Motor(i)`, `StopMotion`, detail = seq;
+  [protocol.md](protocol.md) "Faults"). No known path leads there: only
+  a stop (which bumps the epoch; older entries are dropped at pop) and a
+  successful enqueue move the tail. It is a check word, not a full
+  comparison (a change that flips the same bits in both halves would
+  pass), and it replaces the old load-time re-validation, which was
+  unreachable. `current_seq`/`current_end` are written only on a load.
+  Cost: once per segment start (pending hardware run; the static count
+  of `start_segment` went from 110 to 145 lines, about 6 more executed).
+  Tests: `segment_prepared_elsewhere_faults_at_start`,
+  `position_check_matches_pos_check`.
 * The receiving task computes the work before taking the device lock
   (`EnqueuePrep::work`: decode, then `prepare` and `prepared_end_state`
   at its copy of the motor's tail position, learnt from the previous
@@ -452,6 +470,16 @@ Code: `crates/kiseki-motion-eval/src/lib.rs` (`prepare`,
   inline. Replies, refusals and their order are identical either way
   (`tests_prepared.rs`: randomized streams with halts, gaps and bad
   segments, byte-identical output; mismatched work never used).
+* Equivalence with the pre-change evaluator: `kiseki-motion-eval`'s
+  test-only `reference` module is a frozen copy of `validate`,
+  `state_after`, `end_state` and `Evaluator::load`/`tick` as they were
+  before this work. Its tests compare the current path against it:
+  accept/reject with the same error, every sample's steps and state, and
+  the end state, over 200 000 random cases, every extreme coefficient
+  combination at boundary durations and positions, and limit/limit+1 for
+  each rejection class (BadDuration, TermRange, PositionRange,
+  VelocityRange linear at k = 0 and k = n and cubic, AccelRange). No
+  difference found.
 * Left under the lock: header split and body decode, the checks against
   published words, the comparison (an i128 and the segment), the ring
   push, the epoch check and the credit bookkeeping, the reply encode.
