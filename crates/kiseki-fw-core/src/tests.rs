@@ -826,10 +826,13 @@ fn system_info_reports_config() {
                 ..ResetCause::default()
             },
             watchdog: true,
-            bench: true,
+            // Reported only with the `bench` feature (the workspace turns
+            // it on through kiseki-sim; `-p kiseki-fw-core` alone does not).
+            bench: cfg!(feature = "bench"),
         }]
     );
-    // No board timing here: the default hook answers NotMeasured.
+    // No board timing here: the default hook answers NotMeasured (without
+    // the `bench` feature the endpoint is unknown).
     req(
         &mut d,
         &mut o,
@@ -840,7 +843,12 @@ fn system_info_reports_config() {
         },
     );
     let t: Vec<TimingResult> = o.take(TimingEp::RESP_ID);
-    assert_eq!(t, [Err(TimingError::NotMeasured)]);
+    if cfg!(feature = "bench") {
+        assert_eq!(t, [Err(TimingError::NotMeasured)]);
+    } else {
+        assert!(t.is_empty());
+        assert_eq!(o.0.len(), 1, "one wire error");
+    }
 }
 
 #[test]

@@ -72,6 +72,10 @@ pub const QUEUE_DEPTH: usize = 64;
 /// Scheduled pin toggles held at once (same as the simulator).
 pub const PIN_SLOTS: usize = 8;
 
+/// The receiving task's tail copies for segment work done before the
+/// device lock (`Device::handle_prepared`, ksk-t9n3).
+pub type Prep = kiseki_fw_core::EnqueuePrep<{ board::MOTOR_COUNT }>;
+
 /// The device of this build: the board's motors and pins.
 pub type KisekiDevice = Device<BoardHal, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>;
 

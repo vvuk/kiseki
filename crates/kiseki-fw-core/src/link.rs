@@ -26,7 +26,9 @@ use crate::{
     BOOTLOADER_REBOOT_DELAY_MS, Clock, Config, DeviceIdentity, DriverJob, MAX_GROUPS, MAX_PROBES,
     MAX_SENSORS, Outbox, Pins, ProbeJob, Probes, Queued, Sensors, StepOutput, Thermal, send_with,
 };
-use kiseki_motion_eval::{Segment, ends_at_rest, prepare, prepared_end_state};
+use kiseki_motion_eval::{
+    EvalError, Prepared, Segment, State, ends_at_rest, prepare, prepared_end_state,
+};
 use kiseki_proto::*;
 use serde::Serialize;
 
@@ -53,6 +55,110 @@ struct SegReq {
     start: Option<Tick>,
     end: bool,
     segment: WireSegment,
+}
+
+/// The wide arithmetic of one segment request ([`prepare`] and
+/// [`prepared_end_state`]), done by the receiving task before it takes the
+/// device lock (`docs/motion.md` "Validation at enqueue").
+///
+/// Pure: a function of the motor, the tail position it was computed at and
+/// the segment. The hand-over under the lock uses it only when all three
+/// equal what the enqueue sees there; otherwise the enqueue computes the
+/// same thing inline. Either way every check runs in the same order with
+/// the same result.
+#[derive(Clone, Copy, Debug)]
+pub struct SegmentWork {
+    motor: u8,
+    tail: i128,
+    seg: Segment,
+    prep: Result<Prepared, EvalError>,
+    end: Result<State, EvalError>,
+}
+
+impl SegmentWork {
+    /// Compute the work for `seg` starting at `tail`.
+    pub fn compute(motor: u8, tail: i128, seg: Segment) -> Self {
+        let prep = prepare(tail, &seg);
+        let end = match &prep {
+            Ok(p) => prepared_end_state(tail, p),
+            Err(e) => Err(*e),
+        };
+        Self {
+            motor,
+            tail,
+            seg,
+            prep,
+            end,
+        }
+    }
+}
+
+/// The receiving task's copy of each motor's tail position (where the next
+/// segment starts), as of the last segment request it handed over: what it
+/// needs to compute [`SegmentWork`] without the device lock. A stale entry
+/// (a stop moved the tail) only costs the inline computation.
+#[derive(Clone, Copy, Debug)]
+pub struct EnqueuePrep<const M: usize> {
+    tails: [Option<i128>; M],
+}
+
+impl<const M: usize> Default for EnqueuePrep<M> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const M: usize> EnqueuePrep<M> {
+    /// No tail known yet.
+    pub const fn new() -> Self {
+        Self { tails: [None; M] }
+    }
+
+    /// Outside the lock: if `msg` is a segment request (stream start,
+    /// enqueue, enqueue-end) for a motor whose tail is known, its work.
+    pub fn work(&self, msg: &[u8]) -> Option<SegmentWork> {
+        let (motor, seg) = segment_request(msg)?;
+        let tail = (*self.tails.get(usize::from(motor))?)?;
+        Some(SegmentWork::compute(motor, tail, seg))
+    }
+
+    /// Work for `seg` on `motor` at the tail known for it.
+    #[cfg(test)]
+    pub(crate) fn work_at(&self, motor: u8, seg: Segment) -> Option<SegmentWork> {
+        let tail = (*self.tails.get(usize::from(motor))?)?;
+        Some(SegmentWork::compute(motor, tail, seg))
+    }
+
+    pub(crate) fn set_tail(&mut self, motor: u8, tail: i128) {
+        if let Some(t) = self.tails.get_mut(usize::from(motor)) {
+            *t = Some(tail);
+        }
+    }
+}
+
+/// The motor and segment of a segment request (decoded as `handle` does).
+pub(crate) fn segment_request(msg: &[u8]) -> Option<(u8, Segment)> {
+    let (hdr, body) = split(msg).ok()?;
+    let k = &hdr.key;
+    let (motor, w) = if key_matches(k, StartStream::REQ_ID) {
+        let r = decode::<StreamStart>(body).ok()?;
+        (r.motor, r.segment)
+    } else if key_matches(k, Enqueue::REQ_ID) || key_matches(k, EnqueueEnd::REQ_ID) {
+        let r = decode::<EnqueueSegment>(body).ok()?;
+        (r.motor, r.segment)
+    } else {
+        return None;
+    };
+    Some((motor, wire_segment(&w)))
+}
+
+fn wire_segment(w: &WireSegment) -> Segment {
+    Segment {
+        duration: w.duration,
+        d1: w.d1,
+        d2: w.d2,
+        d3: w.d3,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -108,6 +214,15 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     /// M's fault records popped (wrapping), matched against
     /// `MotionWords::lockout_at`.
     m_popped: u32,
+    /// Work for the request being handled, computed outside the lock
+    /// ([`SegmentWork`]); taken by the enqueue.
+    work: Option<SegmentWork>,
+    /// The motor of the segment request just handled (any result), for
+    /// the receiving task's tail copy.
+    touched: Option<u8>,
+    /// Enqueues that used work computed before the lock.
+    #[cfg(test)]
+    pub(crate) work_hits: u32,
 }
 
 /// [`PROBE_BATCH_MIN_MS`] in device ticks.
@@ -136,6 +251,28 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             #[cfg(test)]
             not_host: false,
             m_popped: 0,
+            work: None,
+            touched: None,
+            #[cfg(test)]
+            work_hits: 0,
+        }
+    }
+
+    /// Hand over `work` for the next request; afterwards
+    /// [`LinkCore::end_work`].
+    pub(crate) fn begin_work(&mut self, work: Option<SegmentWork>) {
+        self.work = work;
+        self.touched = None;
+    }
+
+    /// After the request: drop unused work and update `prep` with the tail
+    /// of the motor the request was for.
+    pub(crate) fn end_work<const N: usize>(&mut self, prep: &mut EnqueuePrep<N>) {
+        self.work = None;
+        if let Some(i) = self.touched.take()
+            && let Some(m) = self.motors.get(usize::from(i))
+        {
+            prep.set_tail(i, m.tail_position);
         }
     }
 
@@ -1156,6 +1293,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         p: &mut LinkPort<'_, M, Q>,
         r: SegReq,
     ) -> EnqueueResult {
+        let work = self.work.take();
+        self.touched = Some(r.motor);
         let i = usize::from(r.motor);
         if !self.sync_epoch(p, i) {
             // M is mid-stop. Retryable; the wire has no `Busy` yet (a
@@ -1224,18 +1363,27 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if queued >= Q {
             return Err(EnqueueError::QueueFull);
         }
-        let seg = Segment {
-            duration: r.segment.duration,
-            d1: r.segment.d1,
-            d2: r.segment.d2,
-            d3: r.segment.d3,
-        };
+        let seg = wire_segment(&r.segment);
         if seg.order() > max_order {
             return Err(EnqueueError::BadSegment);
         }
-        // Validated once here, against the tail position (where the segment
-        // will start); M only copies the result in.
-        let prep = prepare(m.tail_position, &seg).map_err(|_| EnqueueError::BadSegment)?;
+        // Validated once, against the tail position (where the segment
+        // will start); M only copies the result in. Normally computed
+        // before the lock (`SegmentWork`, used only for exactly this
+        // motor, tail and segment); inline otherwise. Same results either
+        // way, checked at the same points.
+        let work = work.filter(|w| w.motor == r.motor && w.tail == m.tail_position && w.seg == seg);
+        let (prep, end) = match work {
+            Some(w) => {
+                #[cfg(test)]
+                {
+                    self.work_hits += 1;
+                }
+                (w.prep, Some(w.end))
+            }
+            None => (prepare(m.tail_position, &seg), None),
+        };
+        let prep = prep.map_err(|_| EnqueueError::BadSegment)?;
         match (idle, r.start) {
             (true, Some(t)) => {
                 if tick_diff(t, now) < 0 {
@@ -1245,8 +1393,11 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             (false, None) if !m.closed => {}
             _ => return Err(EnqueueError::BadStart),
         }
-        let end =
-            prepared_end_state(m.tail_position, &prep).map_err(|_| EnqueueError::BadSegment)?;
+        let end = match end {
+            Some(e) => e,
+            None => prepared_end_state(m.tail_position, &prep),
+        }
+        .map_err(|_| EnqueueError::BadSegment)?;
         if r.end && !ends_at_rest(&end) {
             return Err(EnqueueError::EndNotAtRest);
         }

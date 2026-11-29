@@ -129,3 +129,26 @@ pub fn name(s: u8) -> &'static str {
 pub fn take_holds() -> [u32; SITES] {
     HOLDS.lock(|h| h.replace([0; SITES]))
 }
+
+/// Segment requests handed over with their work done before the lock
+/// (`Device::handle_prepared`, ksk-t9n3): longest device-lock hold of such
+/// a request and longest computation of its work (outside the lock), in
+/// device ticks, since the last take. Logged with the statistics line
+/// (the wire's per-site holds are unchanged: during a bench stream nearly
+/// every `usb-handle`/`can-handle` hold is one of these).
+static SEGMENT: Mutex<CriticalSectionRawMutex, Cell<[u32; 2]>> = Mutex::new(Cell::new([0; 2]));
+
+/// Record one segment request: lock hold `held`, work outside `work`.
+#[inline(never)]
+pub fn note_segment(held: u32, work: u32) {
+    SEGMENT.lock(|c| {
+        let [h, w] = c.get();
+        c.set([h.max(held), w.max(work)]);
+    });
+}
+
+/// Take (and reset) [`note_segment`]'s maxima: (hold, work).
+pub fn take_segment() -> (u32, u32) {
+    let [h, w] = SEGMENT.lock(|c| c.replace([0; 2]));
+    (h, w)
+}

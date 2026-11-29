@@ -279,6 +279,7 @@ pub async fn rx_loop(
     ch: &TxChannel,
 ) -> ! {
     let mut out = crate::outbox::ChannelOutbox::new(ch);
+    let mut prep = motion::Prep::new();
     let mut bus_errors: u32 = 0;
     let mut since_yield: u8 = 0;
     loop {
@@ -319,12 +320,20 @@ pub async fn rx_loop(
             let r = p.on_frame(&f, host_alive);
             if let Some(n) = r.message {
                 let msg = p.message().get(..n).unwrap_or(&[]);
-                motion::with_device_at(crate::sites::Site::CanHandle, |d| {
+                // Segment arithmetic before the device lock (ksk-t9n3).
+                let t0 = crate::hal::TickTimer::now_raw();
+                let work = prep.work(msg);
+                let t1 = crate::hal::TickTimer::now_raw();
+                let held = motion::with_device_at(crate::sites::Site::CanHandle, |d| {
                     let t0 = crate::hal::TickTimer::now_raw();
-                    d.handle(msg, &mut out);
+                    d.handle_prepared(msg, work, &mut prep, &mut out);
                     let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
                     d.hal_mut().note_handle_hold(held);
+                    held
                 });
+                if work.is_some() {
+                    crate::sites::note_segment(held.unwrap_or(0), t1.wrapping_sub(t0));
+                }
             }
             if r.filters_changed {
                 set_filters(props, &p);

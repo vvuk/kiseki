@@ -90,7 +90,7 @@ pub use thermal::Thermal;
 pub mod tmc_uart;
 pub use groups::MAX_GROUPS;
 pub use house::{HouseCore, HouseHal};
-pub use link::{LinkCore, LinkHal};
+pub use link::{EnqueuePrep, LinkCore, LinkHal, SegmentWork};
 pub use motion::{MotionCore, MotionHal};
 pub use probe::{MAX_PROBES, ProbeJob, Probes};
 pub use ring::Ring;
@@ -108,6 +108,8 @@ mod tests_driver;
 mod tests_groups;
 #[cfg(test)]
 mod tests_host;
+#[cfg(test)]
+mod tests_prepared;
 #[cfg(test)]
 mod tests_probe;
 #[cfg(test)]
@@ -688,8 +690,29 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     /// Handle one received datagram, sending the response to `out`.
     pub fn handle(&mut self, msg: &[u8], out: &mut impl Outbox) {
+        self.handle_inner(msg, None, out);
+    }
+
+    /// [`Device::handle`] with the segment arithmetic done before the lock:
+    /// board code calls `let w = prep.work(msg);` outside the device lock,
+    /// then this inside it. Replies, refusals and their order are those of
+    /// [`Device::handle`]; `prep` learns the tail of the motor the request
+    /// was for (a copy, no lock needed to read it next time).
+    pub fn handle_prepared(
+        &mut self,
+        msg: &[u8],
+        work: Option<SegmentWork>,
+        prep: &mut EnqueuePrep<M>,
+        out: &mut impl Outbox,
+    ) {
+        self.handle_inner(msg, work, out);
+        self.l.end_work(prep);
+    }
+
+    fn handle_inner(&mut self, msg: &[u8], work: Option<SegmentWork>, out: &mut impl Outbox) {
         // The clock request's timestamp: first thing, before decoding.
         let now = self.hal.now();
+        self.l.begin_work(work);
         {
             let mut lp = self.sh.link();
             self.l.handle(msg, now, &mut self.hal, &mut lp, out);

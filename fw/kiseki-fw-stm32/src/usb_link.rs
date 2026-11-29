@@ -140,6 +140,7 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
     let mut pkt = [0u8; PACKET];
     let mut frame_errors: u32 = 0;
     let mut touch = TouchDetector::new();
+    let mut prep = motion::Prep::new();
     loop {
         rx.wait_connection().await;
         info!("USB configured");
@@ -150,9 +151,22 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                     for &b in pkt.get(..n).unwrap_or(&[]) {
                         match dec.push(b) {
                             Some(Ok(msg)) => {
-                                motion::with_device_at(crate::sites::Site::UsbHandle, |d| {
-                                    d.handle(msg, &mut out)
-                                });
+                                // Segment arithmetic before the lock (ksk-t9n3).
+                                let t0 = crate::hal::TickTimer::now_raw();
+                                let work = prep.work(msg);
+                                let t1 = crate::hal::TickTimer::now_raw();
+                                let held =
+                                    motion::with_device_at(crate::sites::Site::UsbHandle, |d| {
+                                        let h0 = crate::hal::TickTimer::now_raw();
+                                        d.handle_prepared(msg, work, &mut prep, &mut out);
+                                        crate::hal::TickTimer::now_raw().wrapping_sub(h0)
+                                    });
+                                if work.is_some() {
+                                    crate::sites::note_segment(
+                                        held.unwrap_or(0),
+                                        t1.wrapping_sub(t0),
+                                    );
+                                }
                             }
                             Some(Err(e)) => {
                                 frame_errors = frame_errors.wrapping_add(1);

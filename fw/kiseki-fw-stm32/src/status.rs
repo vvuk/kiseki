@@ -376,6 +376,12 @@ fn log_stats() {
         holds[9],
         crate::logger::dropped_total()
     );
+    let (seg_hold, seg_work) = crate::sites::take_segment();
+    defmt::info!(
+        "segment requests: lock hold max {} device ticks, work before the lock max {}",
+        seg_hold,
+        seg_work
+    );
     #[cfg(feature = "tick-profile")]
     log_profile();
     #[cfg(feature = "log-flood-test")]
