@@ -102,6 +102,7 @@ uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/motion-shaping-proposal.md` | proposal (not implemented): where pressure advance and input shaping go, with offline numbers |
+| `docs/step-timing-proposal.md` | proposal (not implemented): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |
 | `docs/firmware-contexts-proposal.md` | proposal (not implemented, ksk-dhie): firmware split into motion, housekeeping and link contexts with lock-free queues, priorities, budgets, dual-core outline |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
@@ -129,7 +130,10 @@ uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
   (`<part>_<kind>_<revision>.pdf`), and cite document, revision and page in
   the docs. Never commit them. Currently: TMC2209 datasheet Rev. 1.09,
   LDC1612/LDC1614 datasheet Rev. A, EPCOS B57560G104 NTC data sheet,
-  SEMITEC NTC catalogue 129M. No GPL firmware sources or configs go there.
+  SEMITEC NTC catalogue 129M, TMC2660 datasheet Rev. 1.07, TMC5160A
+  datasheet Rev. 1.17, STM32G0x1 reference manual RM0444 Rev 6, STM32G0B1
+  datasheet DS13560 Rev 6, STM32H723 reference manual RM0468 Rev 3,
+  STM32H723 datasheet DS13313 Rev 5. No GPL firmware sources or configs go there.
 - Licence MPL-2.0. No personal names or emails in files.
 - The code is the truth. If a doc disagrees with code, fix the doc or open a bean.
   Record new decisions in `docs/decisions.md` (plus the detailed doc); mark
