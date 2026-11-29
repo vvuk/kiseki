@@ -367,12 +367,61 @@ pub fn validate(position: RawPosition, seg: &Segment) -> Result<(i64, i64, i64),
     Ok((i1, i2, i3))
 }
 
+/// A segment [`validate`]d for one start position, in the form the sample
+/// loop loads: the internal-scale terms [`validate`] returned and the
+/// duration. Built once (off the per-tick path) by [`prepare`]; loading it
+/// with [`Evaluator::load_prepared`] is a copy, and the evaluator then
+/// computes exactly what [`Evaluator::load`] of the segment would have
+/// (the same terms, the same sample loop).
+///
+/// Valid only for the position it was prepared at: loaded anywhere else
+/// the documented ranges may not hold (the sample loop still never
+/// panics; it wraps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
+pub struct Prepared {
+    /// Internal Q.55 terms.
+    pub d1: i64,
+    /// Internal Q.55 second difference.
+    pub d2: i64,
+    /// Internal Q.55 third difference.
+    pub d3: i64,
+    /// Samples (>= 1 when prepared by [`prepare`]).
+    pub duration: u32,
+}
+
+/// [`validate`] `seg` for a start at `position`, keeping the result for
+/// [`Evaluator::load_prepared`] and [`prepared_end_state`].
+pub fn prepare(position: RawPosition, seg: &Segment) -> Result<Prepared, EvalError> {
+    let (d1, d2, d3) = validate(position, seg)?;
+    Ok(Prepared {
+        d1,
+        d2,
+        d3,
+        duration: seg.duration,
+    })
+}
+
 /// Closed-form state after `k` samples of `seg` starting at `position`
 /// (`0 <= k <= duration`). Bit-identical to running [`Evaluator::tick`] `k`
 /// times, provided [`validate`] accepted the segment.
 pub fn state_after(position: RawPosition, seg: &Segment, k: u32) -> Result<State, EvalError> {
-    let (d1, d2, d3) = validate(position, seg)?;
-    if k > seg.duration {
+    prepared_state_after(position, &prepare(position, seg)?, k)
+}
+
+/// [`end_state`] of a segment already [`prepare`]d at `position` (no second
+/// validation; the same result).
+pub fn prepared_end_state(position: RawPosition, prep: &Prepared) -> Result<State, EvalError> {
+    prepared_state_after(position, prep, prep.duration)
+}
+
+/// [`state_after`] for a segment already [`prepare`]d at `position`.
+pub fn prepared_state_after(
+    position: RawPosition,
+    prep: &Prepared,
+    k: u32,
+) -> Result<State, EvalError> {
+    let (d1, d2, d3) = (prep.d1, prep.d2, prep.d3);
+    if k > prep.duration {
         return Err(EvalError::OutOfSegment);
     }
     let ku = u128::from(k);
@@ -483,18 +532,49 @@ impl Evaluator {
         if self.remaining != 0 {
             return Err(EvalError::Busy);
         }
-        let (d1, d2, d3) = validate(self.position(), seg)?;
-        self.d1 = d1;
-        self.d2 = d2;
-        self.d3 = d3;
-        self.remaining = seg.duration;
+        let prep = prepare(self.position(), seg)?;
+        self.load_prepared(&prep)
+    }
+
+    /// Start a segment [`prepare`]d at the current position: a copy, no
+    /// validation (the per-tick path's segment start). The caller
+    /// guarantees the position is the one it was prepared at; `Busy` as
+    /// [`Evaluator::load`].
+    #[inline(always)]
+    pub fn load_prepared(&mut self, prep: &Prepared) -> Result<(), EvalError> {
+        if self.remaining != 0 {
+            return Err(EvalError::Busy);
+        }
+        self.d1 = prep.d1;
+        self.d2 = prep.d2;
+        self.d3 = prep.d3;
+        self.remaining = prep.duration;
         Ok(())
     }
 
     /// Evaluate one sample. Returns `None` when idle.
+    #[inline]
     pub fn tick(&mut self) -> Option<Sample> {
         if self.remaining == 0 {
             return None;
+        }
+        let steps = self.advance();
+        Some(Sample {
+            steps,
+            segment_done: self.remaining == 0,
+        })
+    }
+
+    /// One sample of a segment in progress (`remaining() != 0`; the caller
+    /// checks): the forward-difference step, returning the signed step
+    /// count. [`Evaluator::tick`] is this plus the idle check. Inline, no
+    /// wide-arithmetic helper calls: 64-bit adds, an arithmetic shift of
+    /// the high word and a mask. On an idle evaluator it is a no-op
+    /// returning 0.
+    #[inline(always)]
+    pub fn advance(&mut self) -> i32 {
+        if self.remaining == 0 {
+            return 0;
         }
         // frac < 2^55 and |d1| <= 2^62 within ranges: no i64 overflow.
         let t = self.frac.wrapping_add(self.d1);
@@ -503,12 +583,9 @@ impl Evaluator {
         self.frac = t & FRAC_MASK;
         self.d1 = self.d1.wrapping_add(self.d2);
         self.d2 = self.d2.wrapping_add(self.d3);
-        self.remaining = self.remaining.saturating_sub(1);
-        Some(Sample {
-            // |carry| <= 128 within documented ranges.
-            steps: carry as i32,
-            segment_done: self.remaining == 0,
-        })
+        self.remaining = self.remaining.wrapping_sub(1);
+        // |carry| <= 128 within documented ranges.
+        carry as i32
     }
 
     /// Abandon the current segment, keeping position, and zero the motion
@@ -752,6 +829,72 @@ mod tests {
             assert_eq!(e.position(), p);
             assert_eq!(e.whole_steps(), whole_steps(p));
         }
+    }
+
+    /// Small deterministic generator (no dependency).
+    fn rng(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    #[test]
+    fn prepared_path_matches_canonical() {
+        // load_prepared + advance against load + tick, and the prepared
+        // closed form against end_state, over random and edge segments.
+        let mut r = 0x9e37_79b9_7f4a_7c15u64;
+        let edges = [0i64, 1, -1, i64::MAX, i64::MIN, 1 << 40, -(1 << 40)];
+        let mut accepted = 0u32;
+        for case in 0..4000u32 {
+            let pick = |r: &mut u64, bits: u32| {
+                let v = rng(r);
+                if v.is_multiple_of(8) {
+                    edges[(v >> 8) as usize % edges.len()]
+                } else {
+                    (rng(r) as i64) >> (64 - bits)
+                }
+            };
+            let duration = match case % 4 {
+                0 => (rng(&mut r) % 64) as u32 + 1,
+                1 => (rng(&mut r) % 5000) as u32 + 1,
+                2 => 1,
+                _ => (rng(&mut r) % 70_000) as u32,
+            };
+            let seg = Segment {
+                duration,
+                d1: pick(&mut r, 30),
+                d2: pick(&mut r, 24),
+                d3: if case % 3 == 0 { pick(&mut r, 18) } else { 0 },
+            };
+            let pos = (i128::from(pick(&mut r, 40)) << 20) | i128::from(rng(&mut r) as u16);
+            let mut a = Evaluator::new(pos);
+            let mut b = Evaluator::new(pos);
+            let la = a.load(&seg);
+            let prep = prepare(pos, &seg);
+            assert_eq!(la.map(|_| ()), prep.map(|_| ()));
+            let Ok(prep) = prep else { continue };
+            accepted += 1;
+            assert_eq!(validate(pos, &seg), Ok((prep.d1, prep.d2, prep.d3)));
+            b.load_prepared(&prep).unwrap();
+            assert_eq!(a, b);
+            if duration > 6000 {
+                assert_eq!(prepared_end_state(pos, &prep), end_state(pos, &seg));
+                continue;
+            }
+            while let Some(s) = a.tick() {
+                let steps = b.advance();
+                assert_eq!(s.steps, steps);
+                assert_eq!(s.segment_done, b.is_idle());
+                assert_eq!(a, b);
+            }
+            assert!(b.is_idle());
+            assert_eq!(b.advance(), 0);
+            assert_eq!(Ok(b.state()), prepared_end_state(pos, &prep));
+            assert_eq!(prepared_end_state(pos, &prep), end_state(pos, &seg));
+        }
+        // Most cases must reach the sample loop for the test to mean much.
+        assert!(accepted > 1500, "only {accepted} segments accepted");
     }
 
     #[test]

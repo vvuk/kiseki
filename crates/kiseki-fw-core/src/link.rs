@@ -26,7 +26,7 @@ use crate::{
     BOOTLOADER_REBOOT_DELAY_MS, Clock, Config, DeviceIdentity, DriverJob, MAX_GROUPS, MAX_PROBES,
     MAX_SENSORS, Outbox, Pins, ProbeJob, Probes, Queued, Sensors, StepOutput, Thermal, send_with,
 };
-use kiseki_motion_eval::{Segment, end_state, ends_at_rest, validate};
+use kiseki_motion_eval::{Segment, ends_at_rest, prepare, prepared_end_state};
 use kiseki_proto::*;
 use serde::Serialize;
 
@@ -800,11 +800,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             self.reply(out, &hdr, SystemInfoEp::RESP_ID, &info);
         } else if cfg!(feature = "bench") && key_matches(k, TimingEp::REQ_ID) {
             req!(TimingReq, |r| {
-                // Page 1 is the last: the reset applies after it.
-                let res: TimingResult = if r.page > 1 {
+                // The reset applies after the last page.
+                let last = TIMING_PAGES.saturating_sub(1);
+                let res: TimingResult = if r.page > last {
                     Err(TimingError::NoSuchPage)
                 } else {
-                    hal.timing(r.reset && r.page == 1)
+                    hal.timing(r.page, r.reset && r.page == last)
                         .ok_or(TimingError::NotMeasured)
                         .and_then(|t| t.page(r.page).ok_or(TimingError::NoSuchPage))
                 };
@@ -1229,9 +1230,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             d2: r.segment.d2,
             d3: r.segment.d3,
         };
-        if seg.order() > max_order || validate(m.tail_position, &seg).is_err() {
+        if seg.order() > max_order {
             return Err(EnqueueError::BadSegment);
         }
+        // Validated once here, against the tail position (where the segment
+        // will start); M only copies the result in.
+        let prep = prepare(m.tail_position, &seg).map_err(|_| EnqueueError::BadSegment)?;
         match (idle, r.start) {
             (true, Some(t)) => {
                 if tick_diff(t, now) < 0 {
@@ -1241,12 +1245,13 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             (false, None) if !m.closed => {}
             _ => return Err(EnqueueError::BadStart),
         }
-        let end = end_state(m.tail_position, &seg).map_err(|_| EnqueueError::BadSegment)?;
+        let end =
+            prepared_end_state(m.tail_position, &prep).map_err(|_| EnqueueError::BadSegment)?;
         if r.end && !ends_at_rest(&end) {
             return Err(EnqueueError::EndNotAtRest);
         }
         let q = Queued {
-            seg,
+            prep,
             seq: r.seq,
             end: r.end,
             start: if idle { r.start } else { None },

@@ -589,21 +589,26 @@ pub const TIMING_CHORES: usize = 6;
 /// supervisor, log, link-work, other).
 pub const TIMING_SITES: usize = 10;
 
+/// Pages of [`TimingEp`] ([`TimingPage`] variants, in order); the reset
+/// applies after the last.
+pub const TIMING_PAGES: u8 = 3;
+
 /// Request of [`TimingEp`].
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimingReq {
-    /// Which half of the statistics: 0 = [`TimingPage::Costs`], 1 =
-    /// [`TimingPage::Waits`] (each fits [`MIN_LINK_MESSAGE`]).
+    /// Which part of the statistics: 0 = [`TimingPage::Costs`], 1 =
+    /// [`TimingPage::Waits`], 2 = [`TimingPage::Motion`] (each fits
+    /// [`MIN_LINK_MESSAGE`]).
     pub page: u8,
     /// Start a new measurement window after this reply (maxima to 0,
-    /// tick count from now). Read page 0 first, then page 1 with the
-    /// reset.
+    /// tick count from now). Read the pages in order, the last
+    /// ([`TIMING_PAGES`] - 1) with the reset.
     pub reset: bool,
 }
 
-/// One half of the motion tick statistics of the window since the last
+/// One page of the motion tick statistics of the window since the last
 /// reset (or boot), in device ticks, saturated to `u16` (8.2 ms at
-/// 8 MHz). Maxima cover the window; typical values are running means
+/// 8 MHz) except the entry lateness. Maxima cover the window; typical values are running means
 /// (exponential, weight 1/16) and are never reset.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingPage {
@@ -624,8 +629,9 @@ pub enum TimingPage {
     },
     /// Waits, overruns.
     Waits {
-        /// Largest lateness of a tick's entry versus its expected time.
-        late_max: u16,
+        /// Largest lateness of a tick's entry versus its expected time
+        /// (not saturated: a dropped tick adds a whole period).
+        late_max: u32,
         /// Thread-mode site marked at that entry ([`TIMING_SITES`] order).
         late_site: u8,
         /// Longest device-lock hold per thread-mode site.
@@ -634,6 +640,17 @@ pub enum TimingPage {
         overruns: u32,
         /// The overrun guard tripped (`TickOverrun`, until reset).
         tripped: bool,
+    },
+    /// The fast path of moving ticks, split by whether a segment started
+    /// in the tick.
+    Motion {
+        /// Ticks in which at least one segment started: (maximum,
+        /// typical).
+        start_fast: [u16; 2],
+        /// Other ticks with a motor moving: (maximum, typical).
+        plain_fast: [u16; 2],
+        /// Ticks in which a segment started, in the window.
+        start_ticks: u32,
     },
 }
 
@@ -667,6 +684,16 @@ pub struct TickTiming {
     pub overruns: u32,
     /// The overrun guard tripped.
     pub tripped: bool,
+    /// Fast path of ticks in which a segment started: maximum.
+    pub start_fast_max: u32,
+    /// Fast path of ticks in which a segment started: typical.
+    pub start_fast_typical: u32,
+    /// Fast path of other moving ticks: maximum.
+    pub plain_fast_max: u32,
+    /// Fast path of other moving ticks: typical.
+    pub plain_fast_typical: u32,
+    /// Ticks in which a segment started.
+    pub start_ticks: u32,
 }
 
 fn sat16(v: u32) -> u16 {
@@ -686,11 +713,16 @@ impl TickTiming {
                 chore_typical: self.chore_typical.map(sat16),
             }),
             1 => Some(TimingPage::Waits {
-                late_max: sat16(self.late_max),
+                late_max: self.late_max,
                 late_site: self.late_site,
                 holds: self.holds.map(sat16),
                 overruns: self.overruns,
                 tripped: self.tripped,
+            }),
+            2 => Some(TimingPage::Motion {
+                start_fast: [sat16(self.start_fast_max), sat16(self.start_fast_typical)],
+                plain_fast: [sat16(self.plain_fast_max), sat16(self.plain_fast_typical)],
+                start_ticks: self.start_ticks,
             }),
             _ => None,
         }
@@ -723,11 +755,22 @@ impl TickTiming {
                 overruns,
                 tripped,
             } => {
-                self.late_max = u32::from(late_max);
+                self.late_max = late_max;
                 self.late_site = late_site;
                 self.holds = holds.map(u32::from);
                 self.overruns = overruns;
                 self.tripped = tripped;
+            }
+            TimingPage::Motion {
+                start_fast,
+                plain_fast,
+                start_ticks,
+            } => {
+                self.start_fast_max = u32::from(start_fast[0]);
+                self.start_fast_typical = u32::from(start_fast[1]);
+                self.plain_fast_max = u32::from(plain_fast[0]);
+                self.plain_fast_typical = u32::from(plain_fast[1]);
+                self.start_ticks = start_ticks;
             }
         }
     }
@@ -2298,8 +2341,15 @@ mod tests {
             holds: [u32::MAX; TIMING_SITES],
             overruns: u32::MAX,
             tripped: true,
+            start_fast_max: u32::MAX,
+            start_fast_typical: u32::MAX,
+            plain_fast_max: u32::MAX,
+            plain_fast_typical: u32::MAX,
+            start_ticks: u32::MAX,
         };
-        for page in 0..2 {
+        for page in 0..TIMING_PAGES {
+            let mut back = TickTiming::default();
+            back.apply(&full.page(page).unwrap());
             let t: TimingResult = full.page(page).ok_or(TimingError::NoSuchPage);
             assert!(encode(&mut buf, TimingEp::RESP_ID, 0, &t).is_ok());
         }

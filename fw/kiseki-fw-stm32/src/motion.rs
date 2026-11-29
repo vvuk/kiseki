@@ -286,6 +286,8 @@ fn tick() {
         // supervisor-beat check.
         // `link`: the chore handed the link something (no ring loads on
         // a tick whose chore announced nothing).
+        #[cfg(feature = "bench-stream")]
+        let starts0 = d.segment_starts();
         let (chore, link) = d.tick_link(&mut out);
         if link {
             LINK_WORK.signal(());
@@ -294,7 +296,11 @@ fn tick() {
             d.supervisor_lost();
         }
         let chore_end = d.hal().clock.now();
-        d.hal_mut().note_split(start, chore, chore_end);
+        let _fast = d.hal_mut().note_split(start, chore, chore_end);
+        #[cfg(feature = "bench-stream")]
+        if d.motion_hint() || d.segment_starts() != starts0 {
+            crate::hal::note_moving_fast(_fast, d.segment_starts() != starts0);
+        }
         if let Some((motor, steps)) = d.hal_mut().take_overrun() {
             // All steps were emitted (position is right) but the tick ran
             // long: stop everything. `Late` = "a scheduled action was

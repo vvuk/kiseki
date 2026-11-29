@@ -778,6 +778,16 @@ pub fn report(
         typ(&|t| t.tick_typical),
     );
     row("fast path", max(&|t| t.fast_max), typ(&|t| t.fast_typical));
+    row(
+        "  segment-start ticks",
+        max(&|t| t.start_fast_max),
+        typ(&|t| t.start_fast_typical),
+    );
+    row(
+        "  other moving ticks",
+        max(&|t| t.plain_fast_max),
+        typ(&|t| t.plain_fast_typical),
+    );
     for (i, n) in CHORES.iter().enumerate() {
         row(
             &format!("chore {n}"),
@@ -785,6 +795,11 @@ pub fn report(
             typ(&|t| t.chore_typical[i]),
         );
     }
+    let _ = writeln!(
+        s,
+        "  ticks with a segment start: {}",
+        sm.iter().map(|t| u64::from(t.start_ticks)).sum::<u64>()
+    );
     let late = sm.iter().max_by_key(|t| t.late_max);
     let _ = writeln!(
         s,
@@ -845,11 +860,11 @@ where
     L::Error: std::fmt::Debug,
 {
     let mut t = TickTiming::default();
-    for page in 0..2 {
+    for page in 0..TIMING_PAGES {
         let p = c
             .request::<TimingEp>(&TimingReq {
                 page,
-                reset: reset && page == 1,
+                reset: reset && page + 1 == TIMING_PAGES,
             })?
             .map_err(|e| format!("timing: {e:?}"))?;
         t.apply(&p);

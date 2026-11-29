@@ -370,6 +370,68 @@ struct BenchWindows {
     host: Window,
     /// `status::MOTION_TICKS` when the host window started.
     host_ticks0: u32,
+    /// Host window: the fast path of moving ticks by kind, folded from
+    /// [`SPLIT`].
+    split: MotionSplit,
+}
+
+/// Fast path of moving ticks, split by whether a segment started in the
+/// tick (host window maxima, running means).
+#[cfg(feature = "bench-stream")]
+#[derive(Clone, Copy, Default)]
+struct MotionSplit {
+    start_max: u32,
+    start_mean: u32,
+    plain_max: u32,
+    plain_mean: u32,
+    start_ticks: u32,
+}
+
+#[cfg(feature = "bench-stream")]
+impl MotionSplit {
+    const ZERO: MotionSplit = MotionSplit {
+        start_max: 0,
+        start_mean: 0,
+        plain_max: 0,
+        plain_mean: 0,
+        start_ticks: 0,
+    };
+}
+
+/// What the tick records for [`MotionSplit`] (take-and-reset maxima,
+/// running means), outside [`BoardHal`] like the windows.
+#[cfg(feature = "bench-stream")]
+#[derive(Clone, Copy)]
+struct SplitStats {
+    start: kiseki_fw_support::tick_guard::CostStats,
+    plain: kiseki_fw_support::tick_guard::CostStats,
+    start_ticks: u32,
+}
+
+#[cfg(feature = "bench-stream")]
+static SPLIT: embassy_sync::blocking_mutex::Mutex<
+    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+    core::cell::Cell<SplitStats>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(SplitStats {
+    start: kiseki_fw_support::tick_guard::CostStats::new(),
+    plain: kiseki_fw_support::tick_guard::CostStats::new(),
+    start_ticks: 0,
+}));
+
+/// Bench image, from the motion tick (inside the device lock): one moving
+/// tick's fast-path cost, `start` when a segment started in it.
+#[cfg(feature = "bench-stream")]
+pub fn note_moving_fast(fast: u32, start: bool) {
+    SPLIT.lock(|c| {
+        let mut s = c.get();
+        if start {
+            s.start.note(fast);
+            s.start_ticks = s.start_ticks.wrapping_add(1);
+        } else {
+            s.plain.note(fast);
+        }
+        c.set(s);
+    });
 }
 
 #[cfg(feature = "bench-stream")]
@@ -380,6 +442,7 @@ static BENCH_WINDOWS: embassy_sync::blocking_mutex::Mutex<
     log: Window::ZERO,
     host: Window::ZERO,
     host_ticks0: 0,
+    split: MotionSplit::ZERO,
 }));
 
 #[cfg(feature = "bench-stream")]
@@ -499,9 +562,27 @@ impl BoardHal {
         for (o, c) in w.chores.iter_mut().zip(self.chore_cost.iter_mut()) {
             *o = c.take_max();
         }
+        let (start_max, plain_max, start_mean, plain_mean, start_ticks) = SPLIT.lock(|c| {
+            let mut s = c.get();
+            let r = (
+                s.start.take_max(),
+                s.plain.take_max(),
+                s.start.mean(),
+                s.plain.mean(),
+                core::mem::take(&mut s.start_ticks),
+            );
+            c.set(s);
+            r
+        });
         bench_windows(|b| {
             b.log.merge(&w);
             b.host.merge(&w);
+            let t = &mut b.split;
+            t.start_max = t.start_max.max(start_max);
+            t.plain_max = t.plain_max.max(plain_max);
+            t.start_mean = start_mean;
+            t.plain_mean = plain_mean;
+            t.start_ticks = t.start_ticks.wrapping_add(start_ticks);
         });
     }
 
@@ -639,11 +720,14 @@ impl BoardHal {
 
     /// Record this tick's split: fast path from `start` to the fast-path
     /// mark, chore `chore` from there to `chore_end`.
-    pub fn note_split(&mut self, start: u32, chore: kiseki_fw_core::Chore, chore_end: u32) {
-        self.fast_cost.note(self.fast_end.wrapping_sub(start));
+    /// Returns the fast-path cost.
+    pub fn note_split(&mut self, start: u32, chore: kiseki_fw_core::Chore, chore_end: u32) -> u32 {
+        let fast = self.fast_end.wrapping_sub(start);
+        self.fast_cost.note(fast);
         if let Some(c) = self.chore_cost.get_mut(chore.index()) {
             c.note(chore_end.wrapping_sub(self.fast_end));
         }
+        fast
     }
 
     /// Take the fast-path (max, typical) and each chore's (max, typical)
@@ -758,16 +842,16 @@ impl Clock for BoardHal {
     /// `kiseki/system/timing`: the host window (request handling, under
     /// the lock; nothing of it runs in the tick).
     #[cfg(feature = "bench-stream")]
-    fn timing(&mut self, reset: bool) -> Option<kiseki_proto::TickTiming> {
+    fn timing(&mut self, page: u8, reset: bool) -> Option<kiseki_proto::TickTiming> {
         use core::sync::atomic::Ordering;
         // Fold on the first page only (fw-core passes `reset` with the
-        // last page): both pages then come from one snapshot, and maxima
-        // recorded between the two reads stay in the tick's own maxima
-        // for the next window instead of being cleared unseen.
-        if !reset {
+        // last page): every page then comes from one snapshot, and maxima
+        // recorded between the reads stay in the tick's own maxima for
+        // the next window instead of being cleared unseen.
+        if page == 0 {
             self.fold();
         }
-        let (w, ticks0) = bench_windows(|b| (b.host, b.host_ticks0));
+        let (w, ticks0, split) = bench_windows(|b| (b.host, b.host_ticks0, b.split));
         let now = crate::status::MOTION_TICKS.load(Ordering::Relaxed);
         let (tick_typical, fast_typical, chore_typical) = self.typicals();
         let t = kiseki_proto::TickTiming {
@@ -784,10 +868,16 @@ impl Clock for BoardHal {
             holds: w.holds,
             overruns: self.overruns(),
             tripped: crate::motion::TICK_TRIPPED.load(Ordering::Relaxed),
+            start_fast_max: split.start_max,
+            start_fast_typical: split.start_mean,
+            plain_fast_max: split.plain_max,
+            plain_fast_typical: split.plain_mean,
+            start_ticks: split.start_ticks,
         };
         if reset {
             bench_windows(|b| {
                 b.host = Window::ZERO;
+                b.split = MotionSplit::ZERO;
                 b.host_ticks0 = now;
             });
         }

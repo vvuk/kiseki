@@ -72,7 +72,7 @@
     )
 )]
 
-use kiseki_motion_eval::Segment;
+use kiseki_motion_eval::Prepared;
 use kiseki_proto::*;
 use serde::Serialize;
 
@@ -131,10 +131,11 @@ pub trait Clock {
     fn mark(&mut self, _phase: TickPhase) {}
 
     /// Motion tick statistics for `kiseki/system/timing` (board code
-    /// measures them; fw-core only relays). `reset`: start a new window
-    /// after this reading. Called from request handling only. Default:
-    /// not measured.
-    fn timing(&mut self, _reset: bool) -> Option<TickTiming> {
+    /// measures them; fw-core only relays). `page`: the page being read
+    /// (pages are read in order, so page 0 may take the snapshot the
+    /// others reuse); `reset`: start a new window after this reading.
+    /// Called from request handling only. Default: not measured.
+    fn timing(&mut self, _page: u8, _reset: bool) -> Option<TickTiming> {
         None
     }
 }
@@ -268,7 +269,9 @@ pub trait StepOutput {
     fn step(&mut self, motor: u8, steps: i32);
     /// Every sample of this poll has been handed to [`StepOutput::step`]:
     /// emit what is buffered. Called once per poll after motion evaluation
-    /// and before stop groups read their inputs. Default: nothing buffered.
+    /// and before stop groups read their inputs, on every poll in which
+    /// [`StepOutput::step`] was called (a poll without steps may skip it).
+    /// Default: nothing buffered.
     fn flush_steps(&mut self) {}
     /// Energise (`true`) or release `motor`'s driver. Called only when the
     /// state changes; every driver starts released. Default: no enable pin.
@@ -421,9 +424,17 @@ pub struct Config {
 pub const BOOTLOADER_REBOOT_DELAY_MS: u16 = 100;
 
 /// A queued segment: what L pushes into a motor's ring for M.
+///
+/// L validated the segment against the stream's tail position when it
+/// queued it and keeps the result ([`Prepared`]: the internal-scale terms
+/// `validate` returned and the duration, the same 28 bytes as the wire
+/// terms). M's segment start is then a copy
+/// ([`kiseki_motion_eval::Evaluator::load_prepared`]): the tail position
+/// is M's position when the segment starts (a stop changes the epoch and
+/// discards the ring), so this is what `Evaluator::load` would compute.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Queued {
-    pub(crate) seg: Segment,
+    pub(crate) prep: Prepared,
     pub(crate) seq: u8,
     pub(crate) end: bool,
     /// A stream start at this tick (the first segment of a stream).
@@ -692,6 +703,12 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// A motor may be streaming (cheap fast-path hint).
     pub fn motion_hint(&self) -> bool {
         self.m.motion_hint()
+    }
+
+    /// Segments started since boot (wrapping): board code compares it
+    /// around a tick to attribute that tick's cost (bench statistics).
+    pub fn segment_starts(&self) -> u32 {
+        self.m.segment_starts()
     }
 
     /// No motor has a stream running or queued.

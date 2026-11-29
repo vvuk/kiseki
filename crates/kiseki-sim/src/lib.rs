@@ -561,7 +561,7 @@ impl Clock for SimHal {
     }
     /// A bench image answers with zero costs (the simulator measures no
     /// motion tick); other images: not measured.
-    fn timing(&mut self, _reset: bool) -> Option<kiseki_proto::TickTiming> {
+    fn timing(&mut self, _page: u8, _reset: bool) -> Option<kiseki_proto::TickTiming> {
         self.bench.then_some(kiseki_proto::TickTiming::default())
     }
 }

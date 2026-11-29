@@ -121,6 +121,8 @@ pub struct MotionCore<const M: usize, const Q: usize, const P: usize> {
     seen_l: StopSeen,
     /// Last consistent copy of each probe cell.
     probes: [ProbeSnap; MAX_PROBES],
+    /// Segments started (wrapping; statistics only).
+    starts: u32,
 }
 
 /// Largest tick parameter: wrapping tick arithmetic compares signed
@@ -147,6 +149,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             seen_h: StopSeen::default(),
             seen_l: StopSeen::default(),
             probes: [ProbeSnap::default(); MAX_PROBES],
+            starts: 0,
         }
     }
 
@@ -160,6 +163,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     }
     pub(crate) fn motion_hint(&self) -> bool {
         self.hint_motion
+    }
+    pub(crate) fn segment_starts(&self) -> u32 {
+        self.starts
     }
     pub(crate) fn motor_active(&self, motor: u8) -> bool {
         self.motors
@@ -999,84 +1005,54 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         self.sync_busy();
     }
 
+    /// Per moving motor and tick: the due check, the inline evaluator
+    /// step ([`Evaluator::advance`]), the step hand-over when it crossed a
+    /// microstep and three stores. Segment start (a copy of the terms L
+    /// prepared) and segment end (completion, credit, stream end) are out
+    /// of line; nothing here depends on the queue depth or reads a shared
+    /// word unless a segment starts or ends.
     fn run_motion<H: MotionHal>(&mut self, hal: &mut H, p: &mut MotionPort<'_, M, Q>, now: Tick) {
         let mt = self.motion_tick_ticks.max(1);
-        let step = (Q / 4).max(2) as u16;
         let mut live = false;
+        let mut stepped = false;
+        let mut starts = self.starts;
         for i in 0..M {
             let mut fault = None;
-            if let Some(m) = self.motors.get_mut(i) {
-                while m.active && tick_diff(now, m.next_sample) >= 0 {
+            if let Some(m) = self.motors.get_mut(i)
+                && m.active
+            {
+                while tick_diff(now, m.next_sample) >= 0 {
                     if m.eval.is_idle() {
-                        // Entries of an older epoch were pushed across a
-                        // stop: dropped.
-                        let q = loop {
-                            match p.segs().pop(i) {
-                                Some(q) if q.epoch != m.epoch => continue,
-                                q => break q,
-                            }
-                        };
-                        let Some(q) = q else {
-                            // Unreachable by construction (we stop or fault at
-                            // segment end), kept as a defensive stop.
-                            m.active = false;
-                            p.mw().set_status(p.tok(), i, m.status());
-                            break;
-                        };
-                        if m.eval.load(&q.seg).is_err() {
-                            // Cannot happen: validated at enqueue from tail.
-                            m.active = false;
-                            p.mw().set_status(p.tok(), i, m.status());
+                        if !start_segment(m, p, i) {
                             break;
                         }
-                        m.current_seq = q.seq;
-                        m.current_end = q.end;
+                        starts = starts.wrapping_add(1);
                     }
-                    let Some(s) = m.eval.tick() else { break };
-                    if s.steps != 0 {
-                        hal.step(i as u8, s.steps);
+                    let steps = m.eval.advance();
+                    if steps != 0 {
+                        hal.step(i as u8, steps);
+                        stepped = true;
                     }
                     m.last_sample = m.next_sample;
                     m.next_sample = m.next_sample.wrapping_add(mt);
                     m.stream_ticks = m.stream_ticks.wrapping_add(1);
-                    if s.segment_done {
-                        m.completed = m.completed.wrapping_add(1);
-                        m.last_completed_seq = Some(m.current_seq);
-                        p.mw().set_completed(p.tok(), i, m.completed);
-                        let left = p.seg_len(i);
-                        // A quarter of the queue came free since the last
-                        // report: a Credit is due (H sends it).
-                        let free = Q.saturating_sub(left) as u16;
-                        if free >= p.lw().reported_free(i).saturating_add(step) {
-                            p.mw().kick_credit(p.tok(), i);
-                        }
-                        if left == 0 {
-                            if !m.current_end {
-                                fault = Some(Fault {
-                                    source: FaultSource::Motor(i as u8),
-                                    code: FaultCode::QueueUnderrun,
-                                    severity: Severity::StopMotion,
-                                    tick: m.last_sample,
-                                    detail: u32::from(m.current_seq),
-                                });
-                            }
-                            m.active = false;
-                            p.mw().kick_credit(p.tok(), i);
-                            p.mw().set_status(p.tok(), i, m.status());
-                            m.eval.stop();
+                    if m.eval.is_idle() {
+                        fault = segment_done::<M, Q>(m, p, i);
+                        if !m.active {
                             break;
                         }
                     }
                 }
-            }
-            if self.motors.get(i).is_some_and(|m| m.active) {
-                live = true;
+                live |= m.active;
             }
             if let Some(f) = fault {
                 self.raise(hal, p, f);
             }
         }
-        hal.flush_steps();
+        if stepped {
+            hal.flush_steps();
+        }
+        self.starts = starts;
         self.hint_motion = live;
         self.sync_busy();
     }
@@ -1264,6 +1240,78 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             }
         }
     }
+}
+
+/// Segment start of an active motor whose evaluator is idle: pop the next
+/// entry of its epoch and copy its prepared terms in. `false` (motor made
+/// inactive) when there is none, which cannot happen by construction (the
+/// motor stops or faults at a segment end with an empty ring). Out of line
+/// and cold: once per segment.
+#[inline(never)]
+#[cold]
+fn start_segment<const M: usize, const Q: usize>(
+    m: &mut MMotor,
+    p: &mut MotionPort<'_, M, Q>,
+    i: usize,
+) -> bool {
+    // Entries of an older epoch were pushed across a stop: dropped.
+    let q = loop {
+        match p.segs().pop(i) {
+            Some(q) if q.epoch != m.epoch => continue,
+            q => break q,
+        }
+    };
+    // `load_prepared` refuses only a busy evaluator (idle here). The
+    // terms were validated by L at enqueue against the tail position,
+    // which is this motor's position now.
+    let loaded = q.is_some_and(|q| {
+        m.current_seq = q.seq;
+        m.current_end = q.end;
+        m.eval.load_prepared(&q.prep).is_ok()
+    });
+    if !loaded {
+        m.active = false;
+        p.mw().set_status(p.tok(), i, m.status());
+    }
+    loaded
+}
+
+/// Segment end bookkeeping: completion count, a credit kick when a
+/// quarter of the ring came free, and the stream end (or an underrun
+/// fault) when the ring is empty. Out of line and cold: once per segment.
+#[inline(never)]
+#[cold]
+fn segment_done<const M: usize, const Q: usize>(
+    m: &mut MMotor,
+    p: &mut MotionPort<'_, M, Q>,
+    i: usize,
+) -> Option<Fault> {
+    let step = (Q / 4).max(2) as u16;
+    m.completed = m.completed.wrapping_add(1);
+    m.last_completed_seq = Some(m.current_seq);
+    p.mw().set_completed(p.tok(), i, m.completed);
+    let left = p.seg_len(i);
+    // A quarter of the queue came free since the last report: a Credit
+    // is due (H sends it).
+    let free = Q.saturating_sub(left) as u16;
+    if free >= p.lw().reported_free(i).saturating_add(step) {
+        p.mw().kick_credit(p.tok(), i);
+    }
+    if left != 0 {
+        return None;
+    }
+    let fault = (!m.current_end).then(|| Fault {
+        source: FaultSource::Motor(i as u8),
+        code: FaultCode::QueueUnderrun,
+        severity: Severity::StopMotion,
+        tick: m.last_sample,
+        detail: u32::from(m.current_seq),
+    });
+    m.active = false;
+    p.mw().kick_credit(p.tok(), i);
+    p.mw().set_status(p.tok(), i, m.status());
+    m.eval.stop();
+    fault
 }
 
 /// Every heater pin inactive, from any context (register writes; the
