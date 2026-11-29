@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: high
 created_at: 2026-11-29T00:22:30Z
-updated_at: 2026-11-29T00:23:44Z
+updated_at: 2026-11-29T01:17:37Z
 ---
 
 From ksk-2823 / ksk-sta8. Measured on the SKR Mini (G0B1, 64 MHz, opt-level 2, prefetch on): idle tick typical 183, max 255 of 400 device ticks. Too much: target idle under 10-15 % and four motors moving under 50 %.
@@ -41,3 +41,9 @@ because of the thermal slot.
   was timed after the critical section ended and the pending SysTick ran first. Now timed
   inside the lock. Probe sample tick read before locking.
 - Re-run #151 (a) on the fix-round image; the `log` lateness (about 250 us) is still open.
+
+
+
+## Hardware measurement after the fix round (2026-11-28, SKR Mini, default image, idle, nothing configured)
+
+Tick typical 62, max 199 of 400 device ticks; fast path 33; thermal typical 10, max 150; credits 19; host-watch 15; sensors 5; probe-flush 14; board 10. Lock holds 4-14 ticks (usb-handle 97 once). Max entry lateness 2897 device ticks at site log (see follow-up bean). USB configured 0.35 s after reset. Delta review: land. Not yet measured: heaters configured, motors moving, guard trip (tests 148-152).
