@@ -214,9 +214,10 @@ cargo fmt --check
 cargo build --release --target thumbv6m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core
 # every firmware image (each link fails above its flash size budget,
-# fw/README.md "Size"), one clippy per chip family and profile, fw fmt,
+# fw/README.md "Size"; check-tick-code.sh: no wide arithmetic in the
+# SKR motion tick, fw/README.md "Tick code guard"), one clippy per chip family and profile, fw fmt,
 # fw-support tests:
-(cd fw && cargo fmt --check && cargo build --release \
+(cd fw && cargo fmt --check && cargo build --release && ./check-tick-code.sh \
   && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release \
   && KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small \
   && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
