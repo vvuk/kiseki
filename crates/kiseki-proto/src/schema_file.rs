@@ -96,6 +96,7 @@ impl SchemaFile {
                 ep::<BootloaderEnterEp>(),
                 ep::<SystemInfoEp>(),
                 ep::<InputConfigEp>(),
+                ep::<TimingEp>(),
                 ep::<Describe>(),
                 ep::<ThermalInfoEp>(),
                 ep::<HeaterConfigEp>(),

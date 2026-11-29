@@ -45,6 +45,13 @@
 //!                            stepper in motor order, default the SKR Mini E3 V3.0)
 //!   halt                     stop all motion (a latched fault stays latched)
 //!   clear-fault              clear the latched fault and re-arm the device
+//!   bench stream [--profile a|b|c|d|all] [--seconds N] [--config FILE]
+//!         [--gcode FILE] [--motor M]
+//!                            measure the motion tick with motors streaming
+//!                            (`bench.rs`); refused unless the device is a
+//!                            bench image (firmware feature `bench-stream`).
+//!                            `--sim-bench` instead of `--serial`/`--can`: a
+//!                            simulated bench device in virtual time
 //!   call <path> <json>       call an endpoint by name using the schema file
 //!   board check <file>       load a board definition file and print a summary
 //!   devices [--by-id-dir DIR] [--usb-details] [--can IFNAME]... [--reset [--force]] [--sim-bus N]
@@ -100,6 +107,7 @@
 //! device).
 #![forbid(unsafe_code)]
 
+mod bench;
 mod can_open;
 mod devices_cmd;
 mod machine_cmd;
@@ -301,6 +309,10 @@ where
             }
         }
         Some("driver") => driver_cmd(c, cmd)?,
+        Some("bench") => {
+            let o = bench::Opts::parse(&cmd[1..])?;
+            bench::main(c, &caps, &o)?;
+        }
         Some("halt") => println!("{:?}", c.halt()?),
         Some("clear-fault") => match c.clear_fault()? {
             Some(f) => println!("cleared {f:?}"),
@@ -1147,6 +1159,7 @@ fn real_main() -> Res {
     #[cfg_attr(not(feature = "socketcan"), allow(unused_variables))]
     let can_flags = can_open::CanFlags::from_args(&args);
     let mut serial = None;
+    let mut sim_bench = false;
     let mut schema_dir = "schema-out".to_string();
     let mut cmd = Vec::new();
     let mut it = args.into_iter();
@@ -1159,12 +1172,36 @@ fn real_main() -> Res {
                 it.next().ok_or("--bitrate N")?;
             }
             "--serial" => serial = Some(it.next().ok_or("--serial PATH")?),
+            "--sim-bench" => sim_bench = true,
             "--schema-dir" => schema_dir = it.next().ok_or("--schema-dir DIR")?,
             _ => cmd.push(a),
         }
     }
     if can_id.is_some() && can.is_none() {
         return Err("--id needs --can IFNAME".into());
+    }
+    if sim_bench {
+        // A simulated bench image (four motors) in virtual time.
+        use kiseki_link::canlink::CanLink;
+        let clock = kiseki_time::World::new(1);
+        let (h, d) = kiseki_link::vlink::can_pair(&clock, 5);
+        let sim = kiseki_sim::spawn_virtual(
+            CanLink::with_clock(d, 0x101, 0x100, clock.clone()),
+            kiseki_sim::SimConfig {
+                bench: true,
+                resources: kiseki_sim::SimResources {
+                    motors: (0..4).map(|m| Some((0, m))).collect(),
+                    ..kiseki_sim::SimResources::default()
+                },
+                ..kiseki_sim::SimConfig::default()
+            },
+        );
+        let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock));
+        let r = run(&mut c, &cmd, &schema_dir);
+        drop(c);
+        let s = sim.stop();
+        r?;
+        return Ok(s?);
     }
     if let Some(path) = serial {
         let link = kiseki_link::serial::SerialLink::open(&path)?;

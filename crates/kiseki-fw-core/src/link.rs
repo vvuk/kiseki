@@ -776,8 +776,21 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 bootloader: self.cfg.bootloader,
                 reset_cause: self.cfg.reset_cause,
                 watchdog: self.cfg.watchdog,
+                bench: self.cfg.bench,
             };
             self.reply(out, &hdr, SystemInfoEp::RESP_ID, &info);
+        } else if key_matches(k, TimingEp::REQ_ID) {
+            req!(TimingReq, |r| {
+                // Page 1 is the last: the reset applies after it.
+                let res: TimingResult = if r.page > 1 {
+                    Err(TimingError::NoSuchPage)
+                } else {
+                    hal.timing(r.reset && r.page == 1)
+                        .ok_or(TimingError::NotMeasured)
+                        .and_then(|t| t.page(r.page).ok_or(TimingError::NoSuchPage))
+                };
+                self.reply(out, &hdr, TimingEp::RESP_ID, &res);
+            });
         } else {
             known = false;
             self.wire_error(out, &hdr, WireError::UnknownKey);

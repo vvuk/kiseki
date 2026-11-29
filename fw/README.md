@@ -183,6 +183,17 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   `link-work`, one message per lock hold), woken by the motion
   interrupt, not inside it (`Device::set_link_deferred`, ksk-dhie step 2).
   The status log's lock-hold line prints `link-work` and `other`.
+* `--features bench-stream`: a **bench measurement image** (see "Bench
+  image" below): driver enables never driven, no driver bus, no heaters
+  or fans; streams run with real STEP/DIR writes so `kiseki-cli bench
+  stream` can measure the motion tick with motors streaming. Not run on
+  hardware (test 163).
+* `kiseki/system/timing` (bench image only; other images answer
+  `NotMeasured`, which keeps the 128 KiB EBB36 CAN image within flash): the 10 s log's tick statistics
+  (whole tick, fast path, chores, entry lateness, lock holds, overruns,
+  guard) for the host, in a window of their own (`hal::Window`; the tick
+  records exactly as before, thread mode folds its maxima into the log's
+  and the host's windows).
 * `--features tick-profile`: per-phase max and typical cost of the tick
   (entry, m-intake, pins, motion, groups, h-intake, reports, chore,
   statistics; TIM2, 125 ns; per-chore costs are in the always-on split
@@ -591,6 +602,57 @@ STM32G0B1RCT6 (256 KiB)**, build with `KISEKI_FLASH_KIB=256`, or change
 `--no-default-features --features stm32g0b1rc`; that combination is verified to
 build). The RE and RC differ only
 in flash size, so either build runs on either chip as long as the image fits.
+
+## Bench image (`bench-stream`)
+
+A build for measuring the motion tick on the bench with motors
+streaming, unattended, with the motor supply on and motors wired, and
+nothing able to move (user decision 2026-11-28: build it, with the real
+pin writes included).
+
+```sh
+cd fw
+CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream        # SKR Mini E3 V3.0, opt-level 2
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s \
+    cargo build --release --features bench-stream                                  # the same at opt-level "s"
+KISEKI_BOARD=btt-ebb36-v1.2 CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream   # EBB36 (CAN)
+```
+
+(`CARGO_PROFILE_RELEASE_OPT_LEVEL` until the profile switch lands.)
+ELF: `target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32`.
+
+What the image guarantees (every difference from the normal image is a
+`bench-stream` cfg at one of these points; with the feature off the code
+is the normal image's):
+
+| site | bench image |
+|---|---|
+| `hal.rs` `StepOutput::set_enabled` | a separate empty function: the ENABLE pin is never written. It keeps the inactive level `safe_outputs_early` and `MotorPins::new` gave it at boot; the only other writers (`all_off`, `force_safe_levels`) drive it inactive |
+| `hal.rs` `StepOutput::driver`, `comm_line` | `None` / `false`: no driver register bus, so fw-core's "driver configured" gate does not apply (it gates only motors with a bus) and every `kiseki/driver/*` request is refused (`NoBus`): no UART datagram is ever sent to a driver |
+| `hal.rs` `Thermal::heater_count`, `fan_count`, `set_heater`, `set_fan` | 0 heaters, 0 fans (fw-core refuses every heater and fan request); the setters write nothing. The pins stay at their boot-time inactive level |
+| `hal.rs` `Clock::timing` | answers `kiseki/system/timing` (other images: `NotMeasured`) |
+| `hal.rs` `DeviceIdentity::firmware_version` | `0.1.0-bench` (shown by `kiseki-cli identify`) |
+| `main.rs` `CoreConfig::bench` | `true`: `kiseki/system/info` reports `bench: true` (the host's `bench stream` refuses any other device); boot log `BENCH IMAGE (bench-stream): ...` (warn) |
+| `status.rs` `pattern` | host connected: one 300 ms flash, one 100 ms flash, then off (instead of the two-flash heartbeat) |
+
+Everything else is the normal image: fw-core's evaluator, queues,
+credits, the step-slot code and its timing writing STEP and DIR through
+BSRR, the overrun monitor and guard (`Late`, `TickOverrun`), lock-outs,
+host-loss, faults and the IWDG.
+
+**Why nothing can move.** Every supported board drives its motors with
+TMC2209s whose ENN input switches the power stage off, all motor outputs
+floating, when high (TMC2209 datasheet Rev. 1.09 p. 9;
+`docs/tmc2209.md`); the board files give every `enable` as active-low
+(SKR Mini E3 V3.0: PB14, PB11, PB1, PD1; EBB36: PD2), so the inactive
+level the image holds is high. STEP and DIR pulses into a disabled
+TMC2209 move nothing. What could contradict it on a board: a wrong
+`active-low` in the board file (then the "inactive" level enables the
+driver; every image would energise the motors at boot, which hardware
+test 20 checks), an EN line strapped or solder-bridged to GND, or a
+driver module of another kind (an external driver with an inverted
+enable, a driver without ENN). The SKR Mini E3 V3.0 and the EBB36 have
+the drivers on board, each with its own EN pin.
 
 ## Interrupt priorities
 

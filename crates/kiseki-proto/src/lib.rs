@@ -572,7 +572,178 @@ pub struct SystemInfo {
     pub reset_cause: ResetCause,
     /// Independent watchdog running (resets the MCU on a hang).
     pub watchdog: bool,
+    /// Bench measurement image (firmware feature `bench-stream`): driver
+    /// enable pins are held inactive whatever the host asks, no driver
+    /// register bus is used, heaters and fans do not exist. Streams run
+    /// with real STEP/DIR writes; nothing can move. `false` on every
+    /// normal image.
+    pub bench: bool,
 }
+
+/// Number of housekeeping chores in [`TickTiming`] (fw-core's `Chore`
+/// order: thermal, credits, host-watch, sensors, probe-flush, board).
+pub const TIMING_CHORES: usize = 6;
+
+/// Number of thread-mode lock sites in [`TickTiming::holds`] (firmware
+/// order: unmarked, usb-handle, can-handle, driver-bus, socket-bus, probe,
+/// supervisor, log, link-work, other).
+pub const TIMING_SITES: usize = 10;
+
+/// Request of [`TimingEp`].
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimingReq {
+    /// Which half of the statistics: 0 = [`TimingPage::Costs`], 1 =
+    /// [`TimingPage::Waits`] (each fits [`MIN_LINK_MESSAGE`]).
+    pub page: u8,
+    /// Start a new measurement window after this reply (maxima to 0,
+    /// tick count from now). Read page 0 first, then page 1 with the
+    /// reset.
+    pub reset: bool,
+}
+
+/// One half of the motion tick statistics of the window since the last
+/// reset (or boot), in device ticks, saturated to `u16` (8.2 ms at
+/// 8 MHz). Maxima cover the window; typical values are running means
+/// (exponential, weight 1/16) and are never reset.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimingPage {
+    /// Costs.
+    Costs {
+        /// Motion tick period.
+        period: u16,
+        /// Motion ticks run in the window (wrapping).
+        ticks: u32,
+        /// Whole interrupt body: (maximum, typical).
+        tick: [u16; 2],
+        /// Fast path (entry to the end of the urgent reports).
+        fast: [u16; 2],
+        /// Per chore ([`TIMING_CHORES`]): maximum.
+        chore_max: [u16; TIMING_CHORES],
+        /// Per chore: typical.
+        chore_typical: [u16; TIMING_CHORES],
+    },
+    /// Waits, overruns.
+    Waits {
+        /// Largest lateness of a tick's entry versus its expected time.
+        late_max: u16,
+        /// Thread-mode site marked at that entry ([`TIMING_SITES`] order).
+        late_site: u8,
+        /// Longest device-lock hold per thread-mode site.
+        holds: [u16; TIMING_SITES],
+        /// Overrunning ticks while moving since boot (saturating).
+        overruns: u32,
+        /// The overrun guard tripped (`TickOverrun`, until reset).
+        tripped: bool,
+    },
+}
+
+/// The whole statistics as board code measures them (not on the wire:
+/// [`TimingPage`] carries them in two halves).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TickTiming {
+    /// Motion tick period (device ticks).
+    pub period: u32,
+    /// Motion ticks run in the window (wrapping).
+    pub ticks: u32,
+    /// Whole interrupt body: maximum.
+    pub tick_max: u32,
+    /// Whole interrupt body: typical.
+    pub tick_typical: u32,
+    /// Fast path: maximum.
+    pub fast_max: u32,
+    /// Fast path: typical.
+    pub fast_typical: u32,
+    /// Per chore ([`TIMING_CHORES`]): maximum.
+    pub chore_max: [u32; TIMING_CHORES],
+    /// Per chore: typical.
+    pub chore_typical: [u32; TIMING_CHORES],
+    /// Largest entry lateness.
+    pub late_max: u32,
+    /// Site marked at that entry.
+    pub late_site: u8,
+    /// Longest lock hold per site.
+    pub holds: [u32; TIMING_SITES],
+    /// Overrunning ticks while moving since boot.
+    pub overruns: u32,
+    /// The overrun guard tripped.
+    pub tripped: bool,
+}
+
+fn sat16(v: u32) -> u16 {
+    u16::try_from(v).unwrap_or(u16::MAX)
+}
+
+impl TickTiming {
+    /// Page `page` (0 or 1) of these statistics; `None` for another page.
+    pub fn page(&self, page: u8) -> Option<TimingPage> {
+        match page {
+            0 => Some(TimingPage::Costs {
+                period: sat16(self.period),
+                ticks: self.ticks,
+                tick: [sat16(self.tick_max), sat16(self.tick_typical)],
+                fast: [sat16(self.fast_max), sat16(self.fast_typical)],
+                chore_max: self.chore_max.map(sat16),
+                chore_typical: self.chore_typical.map(sat16),
+            }),
+            1 => Some(TimingPage::Waits {
+                late_max: sat16(self.late_max),
+                late_site: self.late_site,
+                holds: self.holds.map(sat16),
+                overruns: self.overruns,
+                tripped: self.tripped,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Fill in from a page (host side).
+    pub fn apply(&mut self, p: &TimingPage) {
+        match *p {
+            TimingPage::Costs {
+                period,
+                ticks,
+                tick,
+                fast,
+                chore_max,
+                chore_typical,
+            } => {
+                self.period = u32::from(period);
+                self.ticks = ticks;
+                self.tick_max = u32::from(tick[0]);
+                self.tick_typical = u32::from(tick[1]);
+                self.fast_max = u32::from(fast[0]);
+                self.fast_typical = u32::from(fast[1]);
+                self.chore_max = chore_max.map(u32::from);
+                self.chore_typical = chore_typical.map(u32::from);
+            }
+            TimingPage::Waits {
+                late_max,
+                late_site,
+                holds,
+                overruns,
+                tripped,
+            } => {
+                self.late_max = u32::from(late_max);
+                self.late_site = late_site;
+                self.holds = holds.map(u32::from);
+                self.overruns = overruns;
+                self.tripped = tripped;
+            }
+        }
+    }
+}
+
+/// Why [`TimingEp`] has no statistics.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimingError {
+    /// This device does not measure its motion tick.
+    NotMeasured,
+    /// No such page.
+    NoSuchPage,
+}
+
+/// Response of [`TimingEp`].
+pub type TimingResult = Result<TimingPage, TimingError>;
 
 /// Magic value [`BootloaderEnter::magic`] must carry ("KSBL" in ASCII,
 /// big-endian reading). A request acts on its key alone otherwise, so a
@@ -1680,6 +1851,8 @@ kiseki_endpoints! {
     0x1f SystemInfoEp: () => SystemInfo, "kiseki/system/info";
     // 0x20: kept apart from the keys other work adds after 0x14.
     0x20 InputConfigEp: InputConfig => InputConfigResult, "kiseki/input/cfg";
+    // 0x21: motion tick statistics (bench measurements, ksk-7h4j).
+    0x21 TimingEp: TimingReq => TimingResult, "kiseki/system/timing";
     0x15 Describe: () => DeviceInfo, "kiseki/describe";
     // Thermal (0x28..; other ranges are taken by work in flight).
     0x28 ThermalInfoEp: () => ThermalInfo, "kiseki/thermal/info";
@@ -1942,7 +2115,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 31);
+        assert_eq!(ENDPOINTS.len(), 32);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -2105,8 +2278,28 @@ mod tests {
             bootloader: BootloaderKind::Simulated,
             reset_cause: all,
             watchdog: true,
+            bench: true,
         };
         assert!(encode(&mut buf, SystemInfoEp::RESP_ID, 0, &sys).is_ok());
+        let full = TickTiming {
+            period: u32::MAX,
+            ticks: u32::MAX,
+            tick_max: u32::MAX,
+            tick_typical: u32::MAX,
+            fast_max: u32::MAX,
+            fast_typical: u32::MAX,
+            chore_max: [u32::MAX; TIMING_CHORES],
+            chore_typical: [u32::MAX; TIMING_CHORES],
+            late_max: u32::MAX,
+            late_site: u8::MAX,
+            holds: [u32::MAX; TIMING_SITES],
+            overruns: u32::MAX,
+            tripped: true,
+        };
+        for page in 0..2 {
+            let t: TimingResult = full.page(page).ok_or(TimingError::NoSuchPage);
+            assert!(encode(&mut buf, TimingEp::RESP_ID, 0, &t).is_ok());
+        }
         let b: BootloaderResult = Ok(BootloaderAck {
             kind: BootloaderKind::Simulated,
             reboot_after_ms: u16::MAX,

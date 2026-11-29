@@ -48,6 +48,12 @@ boot-usb-supply-test = []
 # the 1 KiB RTT ring holds), and the motion interrupt writes one line every
 # 50 ticks (some land while thread mode is mid-line: dropped as busy).
 log-flood-test = []
+# Bench measurement image (docs/hardware-test-queue.md, `kiseki-cli bench
+# stream`): driver ENABLE pins are never driven active (outputs stay off,
+# nothing can move), no driver register bus traffic, no heaters or fans;
+# streams run through the real evaluator, queues and STEP/DIR writes.
+# Reported in identify (firmware version `-bench`) and system info.
+bench-stream = []
 # Diagnostics: per-phase cost of the motion tick (TIM2, 125 ns), logged
 # over defmt every 10 s. Off by default; nothing of it is built when off.
 tick-profile = []

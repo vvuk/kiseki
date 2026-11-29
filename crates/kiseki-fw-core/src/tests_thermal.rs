@@ -139,6 +139,7 @@ fn dev_with(hal: Mock, bootloader: BootloaderKind) -> Dev {
             bootloader,
             reset_cause: ResetCause::default(),
             watchdog: true,
+            bench: false,
         },
     )
 }
@@ -569,6 +570,7 @@ fn no_watchdog_no_heating_fans_still_work() {
             bootloader: BootloaderKind::Simulated,
             reset_cause: ResetCause::default(),
             watchdog: false,
+            bench: false,
         },
     );
     assert_eq!(configure(&mut d, cfg(0)), Err(ThermalError::NoWatchdog));

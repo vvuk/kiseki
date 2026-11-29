@@ -106,6 +106,7 @@ fn dev() -> Dev {
             bootloader: BootloaderKind::Simulated,
             reset_cause: ResetCause::default(),
             watchdog: false,
+            bench: false,
         },
     );
     d.hal_mut().now = 1000;

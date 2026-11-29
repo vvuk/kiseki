@@ -129,6 +129,14 @@ pub trait Clock {
     /// for this.
     #[inline(always)]
     fn mark(&mut self, _phase: TickPhase) {}
+
+    /// Motion tick statistics for `kiseki/system/timing` (board code
+    /// measures them; fw-core only relays). `reset`: start a new window
+    /// after this reading. Called from request handling only. Default:
+    /// not measured.
+    fn timing(&mut self, _reset: bool) -> Option<TickTiming> {
+        None
+    }
 }
 
 /// The phases of [`Device::tick`] and [`Device::poll`], in order, for
@@ -399,6 +407,10 @@ pub struct Config {
     pub reset_cause: ResetCause,
     /// Whether board code runs a hardware watchdog (`kiseki/system/info`).
     pub watchdog: bool,
+    /// Bench measurement image (`kiseki/system/info`): board code holds
+    /// the driver enables inactive and has no driver bus, heaters or fans.
+    /// fw-core only reports it.
+    pub bench: bool,
 }
 
 /// Delay board code leaves between accepting `kiseki/bootloader/enter`

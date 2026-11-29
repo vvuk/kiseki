@@ -50,6 +50,9 @@ pub struct SimOptions {
     /// Record every device's step samples with ticks
     /// (`SimOutputs::step_log`).
     pub record_steps: bool,
+    /// Record every segment each device is sent
+    /// (`SimOutputs::segment_log`; the bench replay of a print).
+    pub record_segments: bool,
     /// Physical toolhead start; `None`: the middle of every axis.
     pub start: Option<[f64; 3]>,
     /// Serve each device on a pty (serial framing) instead of in memory.
@@ -234,6 +237,7 @@ impl Default for SimOptions {
             delay_up: Vec::new(),
             jitter: Vec::new(),
             record_steps: false,
+            record_segments: false,
             start: None,
             pty: false,
             board_hash: Vec::new(),
@@ -422,6 +426,7 @@ impl SimPrinter {
                     .max_steps_per_tick
                     .unwrap_or(kiseki_sim::SIM_MAX_STEPS_PER_TICK),
                 record_steps: opts.record_steps,
+                record_segments: opts.record_segments,
                 device_id: sim_device_id(d),
                 // Deterministic per device position: distinct discovery keys.
                 unique_id: format!("sim-uid-{i}").into_bytes(),

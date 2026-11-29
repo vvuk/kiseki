@@ -119,6 +119,7 @@ pub(crate) fn dev() -> Dev {
             bootloader: BootloaderKind::Simulated,
             reset_cause: ResetCause::default(),
             watchdog: false,
+            bench: false,
         },
     );
     for motor in 0..2 {
@@ -608,6 +609,7 @@ fn identify_reports_link_limit() {
             bootloader: BootloaderKind::Simulated,
             reset_cause: ResetCause::default(),
             watchdog: false,
+            bench: false,
         },
     );
     let mut o = Out::default();
@@ -811,6 +813,7 @@ fn system_info_reports_config() {
     let mut d = dev();
     d.cfg_mut().reset_cause.independent_watchdog = true;
     d.cfg_mut().watchdog = true;
+    d.cfg_mut().bench = true;
     let mut o = Out::default();
     req(&mut d, &mut o, SystemInfoEp::REQ_ID, &());
     let v: Vec<SystemInfo> = o.take(SystemInfoEp::RESP_ID);
@@ -823,8 +826,21 @@ fn system_info_reports_config() {
                 ..ResetCause::default()
             },
             watchdog: true,
+            bench: true,
         }]
     );
+    // No board timing here: the default hook answers NotMeasured.
+    req(
+        &mut d,
+        &mut o,
+        TimingEp::REQ_ID,
+        &TimingReq {
+            page: 1,
+            reset: true,
+        },
+    );
+    let t: Vec<TimingResult> = o.take(TimingEp::RESP_ID);
+    assert_eq!(t, [Err(TimingError::NotMeasured)]);
 }
 
 #[test]

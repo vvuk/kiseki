@@ -3125,3 +3125,57 @@ ksk-4jsr.
   (b) log has `boot check failed: boot-crystal-test ...` and `BootCheck
   latched`, the board is reachable (identify answers) and locked out, no
   watchdog reset loop.
+
+## 163. Bench image: tick cost with motors streaming, enables held off (bench-stream)
+
+- [ ] **Closes:** the bench measurement build (bean in `.beans/`, "Bench
+  stream image"); feeds #73 and #150 (cost with motors streaming, without
+  configuring or energising a driver).
+- **Safety precondition (read first).** The motor supply may be on and
+  motors wired: in this image the driver ENABLE pins are held at their
+  inactive level (TMC2209 ENN high = power stage off, outputs floating)
+  from boot on and nothing writes them, so STEP/DIR activity moves
+  nothing (`fw/README.md` "Bench image"). This rests on the board file's
+  `enable ... active-low=#true` being right and EN not strapped to GND.
+  The first time: before any stream, check with `identify` that the
+  firmware version ends in `-bench` and system info shows `bench: true`,
+  that the LED shows the bench pattern (one long, one short flash), and
+  touch-test a motor shaft (it must turn freely by hand: no holding
+  torque). During the first profile keep a hand near the motor supply
+  switch and watch for a shaft turning or humming; stop at once if one
+  does. Unattended runs only after that first run behaved.
+- **Equipment:** SKR Mini E3 V3.0 (USB) with the debug probe (for the log
+  cross-check only), motor supply on or off; optionally EBB36 for (d).
+- **Build:** level 2 and `s`, each flashed in turn (until the profile
+  switch lands, `s` is the environment override):
+  ```sh
+  (cd fw && CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream)
+  (cd fw && CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s cargo build --release --features bench-stream)
+  # ELFs: fw/target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32, fw/target-bench-s/...
+  ```
+- **Do (per build):**
+  ```sh
+  $CLI --serial $DEV identify          # firmware ...-bench, SystemInfo bench: true
+  $CLI --serial $DEV bench stream --profile a --seconds 30
+  $CLI --serial $DEV bench stream --profile b --seconds 60
+  $CLI --serial $DEV bench stream --profile c --seconds 30
+  $CLI --serial $DEV bench stream --profile d --seconds 60
+  ```
+  (`--profile all` runs the four in a row; `b` and `d` first record
+  `printers/test-print.gcode` on a simulated `printers/ender3-skr-mini.kdl`
+  printer, a few seconds of CPU.) Optionally repeat `c` with
+  `while :; do $CLI --serial $DEV identify; done` in another shell (USB
+  traffic, as #73). EBB36: the EBB36 bench build, `--profile d --motor 0`.
+- **Expected:** each profile prints a table: tick max/typical, fast path,
+  each chore, entry lateness with its site, lock holds per site,
+  overrunning ticks, guard tripped, queue low-water and longest Credit
+  gap per motor, fault, `final positions bit-exact`. Shape: (a) close to
+  the idle figures of #158 (tick typical about 70, max a few hundred
+  with host traffic); (b) and (d) a little above (a); (c) the worst: the
+  tick max is the #73 figure (pass there: <= 320 device ticks; the guard
+  trips at 350 for 8 ticks in a row), no `TickOverrun`, no fault. `s`
+  slower than 2. No fault in any profile; if `c` trips the guard (the
+  device locks out until reset, LED triple flash), record the figures
+  and reset. The 10 s defmt log lines should agree with the tables (they
+  read the same maxima in their own window).
+- **Record:** both builds' tables, in this entry.

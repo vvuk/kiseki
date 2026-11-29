@@ -202,6 +202,10 @@ async fn main(_spawner: Spawner) {
             "off (KISEKI_WATCHDOG=off)"
         }
     );
+    #[cfg(feature = "bench-stream")]
+    defmt::warn!(
+        "BENCH IMAGE (bench-stream): driver enables held inactive, no driver bus, no heaters or fans; streams step STEP/DIR for measurement only"
+    );
     info!(
         "device tick {} Hz on TIM2 (timer clock {} Hz)",
         hal::TICK_HZ,
@@ -269,6 +273,7 @@ async fn main(_spawner: Spawner) {
             bootloader: board::BOOTLOADER_KIND,
             reset_cause,
             watchdog: board::WATCHDOG,
+            bench: cfg!(feature = "bench-stream"),
         },
     );
     // Thermal reports, Credits and sensor batches are serialised by the

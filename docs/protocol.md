@@ -204,7 +204,8 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 | `kiseki/driver/configured` | `DriverConfigured { motor, configured }` | `Result<(), DriverError>` |
 | `kiseki/driver/attach` (key 0x16) | `DriverAttach { motor, kind: DriverKind, address }` | `Result<(), DriverError>` |
 | `kiseki/bootloader/enter` (key 0x1e) | `BootloaderEnter { magic }` (`BOOTLOADER_MAGIC` = 0x4B53424C) | `Result<BootloaderAck { kind: BootloaderKind, reboot_after_ms }, BootloaderError>` |
-| `kiseki/system/info` (key 0x1f) | `()` | `SystemInfo { bootloader: BootloaderKind, reset_cause: ResetCause, watchdog }` |
+| `kiseki/system/info` (key 0x1f) | `()` | `SystemInfo { bootloader: BootloaderKind, reset_cause: ResetCause, watchdog, bench }` |
+| `kiseki/system/timing` (key 0x21) | `TimingReq { page, reset }` | `Result<TimingPage, TimingError>` (`Costs { period, ticks, tick, fast, chore_max, chore_typical }` or `Waits { late_max, late_site, holds, overruns, tripped }`) |
 
 Thermal endpoints (keys 0x28..; section "Thermal" below):
 `kiseki/thermal/info` (0x28) `()` -> `ThermalInfo`; `kiseki/heater/cfg`
@@ -266,6 +267,22 @@ bring-up refuses an axis whose `max-velocity` needs more
 cleared at boot; an internal reset also sets `pin`; all false on the
 simulator); `watchdog` = the IWDG runs. `independent_watchdog: true` means
 the firmware hung or faulted and was reset (`kiseki-cli identify` warns).
+`bench` = a bench measurement image (firmware feature `bench-stream`:
+driver enables never driven, no driver bus, no heaters or fans; `false`
+on every normal image).
+
+`kiseki/system/timing` (PROPOSED, ksk-7h4j): the motion tick statistics
+board code measures (the firmware's 10 s log values), in two pages so each
+reply fits `MIN_LINK_MESSAGE` (page 0 `Costs`: period, motion ticks in the
+window, whole tick and fast path max/typical, per-chore max/typical; page
+1 `Waits`: entry lateness max and its site, lock hold max per site,
+overrunning ticks since boot, guard tripped). Device ticks saturated to
+`u16`. Maxima cover the window since the last `reset` (applied after a
+page-1 reply); typicals are running means. The window is the host's own:
+the firmware's log keeps a separate one. `NotMeasured` on a device that
+does not answer it (every firmware image but the bench image, to keep the
+128 KiB EBB36 image within flash; the simulator, except a simulated bench
+image, which reports zeros); `NoSuchPage` for page > 1.
 
 `kiseki/bootloader/enter` (PROPOSED, ksk-79bs): refused with `BadMagic`
 unless the body carries `BOOTLOADER_MAGIC` (a missing body is a

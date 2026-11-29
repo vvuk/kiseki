@@ -49,6 +49,8 @@
 //! * interrupt priorities wrong (`InterruptPriority`, until reset): four
 //!   100 ms flashes then 300 ms off (wins over the others but the guard
 //!   and a boot check; PROPOSED);
+//! * bench image (`bench-stream`), host connected: one 300 ms flash, one
+//!   100 ms flash 200 ms later, then off (instead of the heartbeat);
 //! * panic: steady on (panic handler), then the watchdog resets the chip;
 //! * hang: frozen in whatever state, then the watchdog resets the chip;
 //! * reboot into the bootloader: off.
@@ -107,6 +109,10 @@ fn pattern(n: u32, overrun: bool, boot: bool, prio: bool, fault: bool, host: boo
         matches!(n, 0 | 1 | 4 | 5 | 8 | 9 | 12 | 13)
     } else if fault {
         (n / 2).is_multiple_of(2)
+    } else if host && cfg!(feature = "bench-stream") {
+        // Bench image (`bench-stream`), host connected: one long 300 ms
+        // flash, one short, then off (PROPOSED).
+        matches!(n, 0..=5 | 10 | 11)
     } else if host {
         matches!(n, 0 | 1 | 4 | 5)
     } else {
@@ -284,20 +290,28 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
 /// (kept for the hardware check that a line no longer delays the motion
 /// interrupt: `logger.rs` masks interrupts only for a few instructions).
 fn log_stats() {
-    let Some(((cost, mean), (late, late_site, hold), split, overruns)) =
+    // The log's own window (`hal::Window`): `kiseki/system/timing` reads
+    // the same maxima through a window of its own.
+    let Some(((cost, mean), (late, late_site, hold), split, overruns, holds)) =
         motion::with_device_at(crate::sites::Site::Supervisor, |d| {
             let h = d.hal_mut();
+            let w = h.take_log_window();
+            let (tm, fm, cm) = h.typicals();
+            let mut c = [(0, 0); kiseki_fw_core::Chore::COUNT];
+            for ((o, mx), mn) in c.iter_mut().zip(w.chores).zip(cm) {
+                *o = (mx, mn);
+            }
             (
-                (h.take_tick_cost_max(), h.tick_cost_mean()),
-                h.take_tick_stats(),
-                h.take_split_stats(),
+                (w.tick, tm),
+                (w.late, w.late_site, w.handle),
+                ((w.fast, fm), c),
                 h.overruns(),
+                w.holds,
             )
         })
     else {
         return;
     };
-    let holds = crate::sites::take_holds();
     let prev = crate::sites::enter(crate::sites::Site::Log);
     if motion::TICK_TRIPPED.load(Ordering::Relaxed) {
         defmt::error!(

@@ -205,6 +205,13 @@ pub struct SimConfig {
     pub boot_lock_out: Vec<kiseki_proto::Fault>,
     /// How the device's three cores are run (default: the firmware's order).
     pub schedule: SimSchedule,
+    /// A bench measurement image (firmware feature `bench-stream`): the
+    /// device reports it (`SystemInfo::bench`), driver enables are never
+    /// applied (`SimOutputs::enabled` stays `false`), there is no driver
+    /// bus and no heater or fan; streams step as usual.
+    pub bench: bool,
+    /// Record every segment the device is sent ([`SimOutputs::segment_log`]).
+    pub record_segments: bool,
 }
 
 /// How the simulated device runs its cores (motion M, housekeeping H,
@@ -255,6 +262,8 @@ impl Default for SimConfig {
             probe: None,
             boot_lock_out: Vec::new(),
             schedule: SimSchedule::Firmware,
+            bench: false,
+            record_segments: false,
         }
     }
 }
@@ -334,6 +343,9 @@ pub struct SimOutputs {
     /// Every step sample (device tick, motor, microsteps) when
     /// [`SimConfig::record_steps`] is on.
     pub step_log: Vec<(Tick, u8, i32)>,
+    /// Every segment request received, in order (motor, stream start,
+    /// segment) when [`SimConfig::record_segments`] is on.
+    pub segment_log: Vec<(u8, bool, kiseki_proto::WireSegment)>,
 }
 
 impl SimOutputs {
@@ -345,6 +357,7 @@ impl SimOutputs {
             enabled: vec![false; motors],
             ever_enabled: vec![false; motors],
             step_log: Vec::new(),
+            segment_log: Vec::new(),
         }
     }
 }
@@ -451,6 +464,8 @@ pub struct SimHal {
     thermal: Arc<Mutex<SimThermal>>,
     heat_without_watchdog: bool,
     probes: u8,
+    /// Bench image ([`SimConfig::bench`]).
+    bench: bool,
     therm_last: Tick,
     therm_secs: f64,
     tick_rate: f64,
@@ -481,6 +496,9 @@ impl Thermal for SimHal {
         self.thermal_now()?.convert(usize::from(ch))
     }
     fn heater_count(&self) -> u8 {
+        if self.bench {
+            return 0;
+        }
         self.thermal
             .lock()
             .map(|t| t.spec.heaters.len() as u8)
@@ -494,6 +512,9 @@ impl Thermal for SimHal {
         }
     }
     fn fan_count(&self) -> u8 {
+        if self.bench {
+            return 0;
+        }
         self.thermal
             .lock()
             .map(|t| t.spec.fans.len() as u8)
@@ -535,6 +556,11 @@ impl DeviceIdentity for SimHal {
 impl Clock for SimHal {
     fn now(&self) -> Tick {
         self.clock.now()
+    }
+    /// A bench image answers with zero costs (the simulator measures no
+    /// motion tick); other images: not measured.
+    fn timing(&mut self, _reset: bool) -> Option<kiseki_proto::TickTiming> {
+        self.bench.then_some(kiseki_proto::TickTiming::default())
     }
 }
 impl Pins for SimHal {
@@ -631,6 +657,10 @@ impl StepOutput for SimHal {
         }
     }
     fn set_enabled(&mut self, motor: u8, on: bool) {
+        if self.bench {
+            // As the bench firmware: the enable pin is never written.
+            return;
+        }
         if let Ok(mut o) = self.outputs.lock()
             && let Some(e) = o.enabled.get_mut(usize::from(motor))
         {
@@ -651,10 +681,13 @@ impl StepOutput for SimHal {
     }
     /// Per [`SimResources::comm_lines`].
     fn comm_line(&self, motor: u8) -> bool {
-        motor < 8 && self.resources.comm_lines & (1 << motor) != 0
+        !self.bench && motor < 8 && self.resources.comm_lines & (1 << motor) != 0
     }
     /// Per [`SimResources::motors`].
     fn driver(&self, motor: u8) -> Option<DriverInfo> {
+        if self.bench {
+            return None;
+        }
         let (_, address) = (*self.resources.motors.get(usize::from(motor))?)?;
         Some(DriverInfo {
             kind: DriverKind::Tmc2209,
@@ -1009,6 +1042,32 @@ fn make_core(
     }
 }
 
+/// Append the segment of a stream request in `msg` (start, enqueue,
+/// end) to the segment log; anything else is ignored. Recorded as sent,
+/// accepted or not.
+fn record_segment(outputs: &Arc<Mutex<SimOutputs>>, msg: &[u8]) {
+    use kiseki_proto::{EndpointId, Enqueue, EnqueueEnd, EnqueueSegment, StartStream, StreamStart};
+    let Ok((h, body)) = kiseki_proto::split(msg) else {
+        return;
+    };
+    let rec = if h.key == StartStream::REQ_ID {
+        kiseki_proto::decode::<StreamStart>(body)
+            .ok()
+            .map(|r| (r.motor, true, r.segment))
+    } else if h.key == Enqueue::REQ_ID || h.key == EnqueueEnd::REQ_ID {
+        kiseki_proto::decode::<EnqueueSegment>(body)
+            .ok()
+            .map(|r| (r.motor, false, r.segment))
+    } else {
+        None
+    };
+    if let Some(r) = rec
+        && let Ok(mut o) = outputs.lock()
+    {
+        o.segment_log.push(r);
+    }
+}
+
 impl<const M: usize> CoreN<M> {
     fn new(cfg: SimConfig, outputs: Arc<Mutex<SimOutputs>>, hooks: Hooks, mtu: usize) -> Self {
         if let Ok(mut o) = outputs.lock() {
@@ -1031,6 +1090,7 @@ impl<const M: usize> CoreN<M> {
             thermal: hooks.thermal.clone(),
             heat_without_watchdog: cfg.heat_without_watchdog,
             probes: u8::from(cfg.probe.is_some()),
+            bench: cfg.bench,
             therm_last: hooks.clock.now(),
             therm_secs: 0.0,
             tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
@@ -1051,6 +1111,7 @@ impl<const M: usize> CoreN<M> {
                 bootloader: kiseki_proto::BootloaderKind::Simulated,
                 reset_cause: kiseki_proto::ResetCause::default(),
                 watchdog: cfg.watchdog,
+                bench: cfg.bench,
             },
         );
         for f in &cfg.boot_lock_out {
@@ -1087,6 +1148,9 @@ impl<const M: usize> CoreN<M> {
 impl<const M: usize> Core for CoreN<M> {
     fn handle(&mut self, msg: &[u8]) {
         if !self.hooks.mute.load(Ordering::Relaxed) {
+            if self.cfg.record_segments {
+                record_segment(&self.dev.hal().outputs, msg);
+            }
             if let Some(i) = self.inter.as_mut() {
                 // L handles it during the next service, at a point the
                 // schedule picks.
