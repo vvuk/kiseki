@@ -860,6 +860,17 @@ list of remaining interrupt-masked sections. In short:
   over its 92 % budget by 2 639 bytes, does not link** (the step-3
   round-1 base was 113 956, already over by 907; not raised, OPEN for the
   user).
+* Sizes after the review fix round (flash used = text + data): SKR
+  146 544 (-320), EBB36 CAN 101 920 (-1 464), EBB36 USB 100 172
+  (-1 172), **EBB36 CAN + probe 114 560: still over its 92 % budget by
+  1 511 bytes** (was 2 639), H723 136 356. Saved: `motion::install` out
+  of line with the halves never dropped (`ManuallyDrop`, no drop glue for
+  `BoardHal`/`BoardLink`), `IrqCell::install_with` (built in place),
+  `end_session`'s wait out of line. Measured and rejected:
+  `with_link_at` out of line (generic `#[inline(never)]`: +1 980 B;
+  `&mut dyn FnMut` body: +3 240 B: the closures then stop inlining into
+  the task state machines), package-level `opt-level = "z"` for the
+  non-tick dependencies (+2 160 B).
 
 ## Interrupt priorities
 

@@ -609,6 +609,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         let busy = (0..M).any(|i| Self::busy(p, i))
             || p.mw().groups() & G_PINS != 0
             || p.hw().heaters_active();
+        // The order matters: the stop is posted before the pins are forced
+        // off, so a motion tick landing between the two already sees
+        // STOP_HEAT and H cannot drive a heater on after this write.
         p.lw().stop_req(p.tok(), &[STOP_HALT, STOP_HEAT]);
         heaters_safe(hal);
         if busy {

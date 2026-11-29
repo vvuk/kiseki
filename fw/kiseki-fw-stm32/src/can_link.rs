@@ -266,10 +266,12 @@ fn cancel_pending() {
     board::CAN_REGS.txbcr().write(|w| w.0 = 0b111);
 }
 
-/// Hand the node message the port just completed (`n` bytes) to the device.
+/// Hand the node message the port just completed (`n` bytes, `arrived`:
+/// TIM2 when it completed, its `now`) to the device.
 fn handle_message(
     port: &Port,
     n: usize,
+    arrived: u32,
     prep: &mut motion::Prep,
     out: &mut crate::outbox::ChannelOutbox<'_>,
 ) {
@@ -284,7 +286,8 @@ fn handle_message(
         let t1 = crate::hal::TickTimer::now_raw();
         let held = motion::with_link_at(crate::sites::Site::CanHandle, |l| {
             let t0 = crate::hal::TickTimer::now_raw();
-            l.ctx.handle_prepared(&mut l.hal, msg, t0, work, prep, out);
+            l.ctx
+                .handle_prepared(&mut l.hal, msg, arrived, work, prep, out);
             let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
             l.hal.note_handle_hold(held);
             held
@@ -363,6 +366,9 @@ pub async fn rx_loop(
             // And only once M and H answered what L forwarded before
             // (`LinkCtx::ready`: replies in request order, ksk-gati): at
             // most a motion tick while TX has room.
+            // Arrival time, before any wait: the request's `now` (review
+            // ctx3b major 1).
+            let arrived = crate::hal::TickTimer::now_raw();
             let mut ok = true;
             loop {
                 if crate::outbox::wait_room(ch).await.is_err() {
@@ -375,7 +381,7 @@ pub async fn rx_loop(
                 embassy_futures::yield_now().await;
             }
             if ok {
-                handle_message(port, n, &mut prep, &mut out);
+                handle_message(port, n, arrived, &mut prep, &mut out);
             }
         }
         if r.lost {

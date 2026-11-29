@@ -28,6 +28,7 @@
 
 use crate::shared::{TX_RING, TxConsumer, TxMsg, TxProducer};
 use crate::*;
+use core::sync::atomic::Ordering;
 
 /// Split `sh` once into the two contexts. The borrow lasts as long as the
 /// contexts: on a chip `sh` is a `'static` (split at boot, before the
@@ -64,6 +65,7 @@ pub fn split<'a, H: Hal, const M: usize, const Q: usize, const P: usize>(
             l,
             p: ports.link,
             rx: ports.tx_rx,
+            replies_out: 0,
         },
     )
 }
@@ -99,6 +101,13 @@ impl Outbox for RingOutbox<'_> {
     }
     fn commit(&mut self, len: usize) {
         self.stage.len = len.min(self.stage.buf.len()) as u8;
+        if !self.stage.topic {
+            // Counted before the push (load and store: this end is the
+            // only writer): L may see the count before the datagram,
+            // never the reverse, so `LinkCtx::ready` errs on waiting.
+            let n = self.p.1.load(Ordering::Relaxed);
+            self.p.1.store(n.wrapping_add(1), Ordering::Release);
+        }
         // Cannot fail: grant checked for room and only this end pushes.
         let _ = self.p.0.push(self.stage);
     }
@@ -241,6 +250,9 @@ pub struct LinkCtx<'a, const M: usize, const Q: usize, const P: usize> {
     l: LinkCore<M, Q, P>,
     p: LinkPort<'a, M, Q>,
     rx: TxConsumer<'a>,
+    /// Replies taken out of the transmit ring (wrapping; compared with
+    /// the producer's count of replies pushed).
+    replies_out: u32,
 }
 
 impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
@@ -274,11 +286,16 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
     }
 
     /// The next request may be handled: M and H took in every command L
-    /// forwarded and their datagrams were pumped (call [`LinkCtx::pump`]
-    /// while this is `false`). On one core a context that took a command
+    /// forwarded and every reply they queued was pumped (call
+    /// [`LinkCtx::pump`] while this is `false`), so a reply L sends itself
+    /// cannot overtake one of theirs. Topics still in the ring do not hold
+    /// the next request back (second review of ctx3, major 1: a relayed
+    /// group stop must not wait behind telemetry while the link is at its
+    /// topic limit); the ring keeps [`REPLY_RESERVE`] slots for the one
+    /// reply a request can owe. On one core a context that took a command
     /// in has also answered it: it runs whole above thread mode.
     pub fn ready(&self) -> bool {
-        !self.p.cmds_queued() && self.rx.0.is_empty()
+        !self.p.cmds_queued() && self.rx.1.load(Ordering::Acquire) == self.replies_out
     }
 
     /// Something to send or take in ([`LinkCtx::pump`] has work).
@@ -304,7 +321,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
             let (Some(dst), Some(src)) = (buf.get_mut(..n), d.buf.get(..n)) else {
                 // Cannot happen (the outbox grants at least
                 // MIN_LINK_MESSAGE); dropped rather than looping.
-                let _ = self.rx.0.pop();
+                self.take_head(d.topic);
                 continue;
             };
             dst.copy_from_slice(src);
@@ -318,7 +335,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
             if d.topic {
                 self.p.topic().advance();
             }
-            let _ = self.rx.0.pop();
+            self.take_head(d.topic);
         }
         self.l.collect_faults(&mut self.p);
         // Faults before H's messages (as the fast path sent them before
@@ -331,6 +348,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         }
         self.l.flush_house(&mut self.p, out, usize::MAX);
         self.pending()
+    }
+
+    /// Remove the ring's head (a reply when `!topic`: counted out).
+    fn take_head(&mut self, topic: bool) {
+        let _ = self.rx.0.pop();
+        if !topic {
+            self.replies_out = self.replies_out.wrapping_add(1);
+        }
     }
 
     /// L's probe batch flush ([`Chore::ProbeFlush`]).

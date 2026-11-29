@@ -641,12 +641,20 @@ pub enum TimingPage {
         rx_dropped: u32,
         /// Thread-mode site marked at that entry ([`TIMING_SITES`] order).
         late_site: u8,
+        /// Longest part of an entry's delay spent while the previous tick
+        /// body still ran (the tick's own overrun; not in `late_max`,
+        /// which then counts from the end of that body; not saturated).
+        late_own: u32,
         /// Longest device-lock hold per thread-mode site.
         holds: [u16; TIMING_SITES],
         /// Overrunning ticks while moving since boot (saturating).
         overruns: u32,
         /// The overrun guard tripped (`TickOverrun`, until reset).
         tripped: bool,
+        /// The motion interrupt did not answer the snapshot request (it
+        /// tripped or is not running): the tick statistics of this read
+        /// are the last ones it served, not live.
+        stale: bool,
     },
     /// The fast path of moving ticks, split by whether a segment started
     /// in the tick.
@@ -701,12 +709,16 @@ pub struct TickTiming {
     pub rx_dropped: u32,
     /// Site marked at that entry.
     pub late_site: u8,
+    /// Longest entry delay from the tick's own overrun.
+    pub late_own: u32,
     /// Longest lock hold per site.
     pub holds: [u32; TIMING_SITES],
     /// Overrunning ticks while moving since boot.
     pub overruns: u32,
     /// The overrun guard tripped.
     pub tripped: bool,
+    /// The tick statistics are the last snapshot again, not live.
+    pub stale: bool,
     /// Fast path of ticks in which a segment started: maximum.
     pub start_fast_max: u32,
     /// Fast path of ticks in which a segment started: typical.
@@ -750,9 +762,11 @@ impl TickTiming {
                 lost: self.lost,
                 rx_dropped: self.rx_dropped,
                 late_site: self.late_site,
+                late_own: self.late_own,
                 holds: self.holds.map(sat16),
                 overruns: self.overruns,
                 tripped: self.tripped,
+                stale: self.stale,
             }),
             2 => Some(TimingPage::Motion {
                 start_fast: [sat16(self.start_fast_max), sat16(self.start_fast_typical)],
@@ -792,10 +806,14 @@ impl TickTiming {
                 lost,
                 rx_dropped,
                 late_site,
+                late_own,
                 holds,
                 overruns,
                 tripped,
+                stale,
             } => {
+                self.late_own = late_own;
+                self.stale = stale;
                 self.late_max = late_max;
                 self.lost = lost;
                 self.rx_dropped = rx_dropped;
@@ -2397,9 +2415,11 @@ mod tests {
             lost: u32::MAX,
             rx_dropped: u32::MAX,
             late_site: u8::MAX,
+            late_own: u32::MAX,
             holds: [u32::MAX; TIMING_SITES],
             overruns: u32::MAX,
             tripped: true,
+            stale: true,
             start_fast_max: u32::MAX,
             start_fast_typical: u32::MAX,
             plain_fast_max: u32::MAX,
@@ -2505,9 +2525,11 @@ mod tests {
                 lost: u32::MAX,
                 rx_dropped: u32::MAX,
                 late_site: u8::MAX,
+                late_own: u32::MAX,
                 holds: [u16::MAX; TIMING_SITES],
                 overruns: u32::MAX,
                 tripped: true,
+                stale: true,
             },
             TimingPage::Motion {
                 start_fast: [u16::MAX; 2],

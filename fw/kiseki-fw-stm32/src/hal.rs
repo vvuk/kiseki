@@ -412,6 +412,17 @@ pub struct BoardHal {
     tick_lost: u32,
     /// Thread-mode site (`sites.rs`) marked at that entry.
     tick_late_site: u8,
+    /// `bench-stream`: TIM2 at the end of the previous tick body
+    /// ([`BoardHal::note_tick_end`]).
+    #[cfg(feature = "bench-stream")]
+    tick_prev_end: u32,
+    /// `bench-stream`: largest part of an entry's lateness spent while
+    /// the previous tick body still ran (the tick's own overrun), since the
+    /// last snapshot. [`Self::tick_late_max`] is then the rest: what held
+    /// the entry off after the previous body ended (masked sections,
+    /// another exception), measured from max(expected, previous end).
+    #[cfg(feature = "bench-stream")]
+    tick_late_own: u32,
     /// TIM2 at the end of this tick's fast path (`TickPhase::Reports`).
     #[cfg_attr(feature = "bench-lean", allow(dead_code))]
     fast_end: u32,
@@ -446,8 +457,11 @@ pub mod stat {
     /// Bench split (`motion.rs`): start max, start mean, plain max, plain
     /// mean, segment-start ticks.
     pub const SPLIT: usize = LATE + 4;
+    /// `bench-stream`: largest entry lateness from the tick's own overrun
+    /// (the previous body still running), see `BoardHal::note_tick_entry`.
+    pub const LATE_OWN: usize = SPLIT + 5;
     /// `tick-profile`: per phase maximum and mean.
-    pub const PROFILE: usize = SPLIT + 5;
+    pub const PROFILE: usize = LATE_OWN + 1;
     #[cfg(feature = "tick-profile")]
     const PROFILE_WORDS: usize = 2 * crate::hal::PROFILE_PHASES;
     #[cfg(not(feature = "tick-profile"))]
@@ -465,13 +479,23 @@ pub struct Stats {
     pub fast: (u32, u32),
     /// Per chore.
     pub chores: [(u32, u32); kiseki_fw_core::Chore::COUNT],
-    /// Largest entry lateness and the site marked at it.
+    /// Largest entry lateness and the site marked at it (`bench-stream`:
+    /// measured from the end of the previous body when that was later
+    /// than the expected time; the rest is [`Stats::late_own`]).
     pub late: (u32, u8),
+    /// `bench-stream`: largest entry lateness from the tick's own overrun.
+    #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
+    pub late_own: u32,
     /// Motion ticks lost since boot.
     #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
     pub lost: u32,
     /// Overrunning ticks while moving since boot.
     pub overruns: u32,
+    /// The interrupt did not serve this request in time (tripped, locked
+    /// out before start, not running): these are the last snapshot's
+    /// values again, not live ones.
+    #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
+    pub stale: bool,
     /// Bench split words (`stat::SPLIT`).
     #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
     pub split: [u32; 5],
@@ -505,8 +529,10 @@ impl Stats {
             fast: (g(stat::FAST), g(stat::FAST + 1)),
             chores,
             late: (g(stat::LATE), g(stat::LATE + 1) as u8),
+            late_own: g(stat::LATE_OWN),
             lost: g(stat::LATE + 2),
             overruns: g(stat::LATE + 3),
+            stale: false,
             split,
             #[cfg(feature = "tick-profile")]
             profile,
@@ -519,14 +545,16 @@ impl Stats {
 /// the request, at most four motion periods (a busy wait in thread mode:
 /// nothing the interrupt needs is held); without an answer (the
 /// interrupt tripped, locked out before start, or not running) the last
-/// snapshot served is returned again.
+/// snapshot served is returned again, marked [`Stats::stale`].
 pub fn take_stats() -> Stats {
     let g = STATS.request();
     let t0 = TickTimer::now_raw();
     while !STATS.answered(g)
         && TickTimer::now_raw().wrapping_sub(t0) < 4 * crate::motion::MOTION_TICK_TICKS
     {}
-    Stats::from_words(&STATS.read())
+    let mut s = Stats::from_words(&STATS.read());
+    s.stale = !STATS.answered(g);
+    s
 }
 
 /// `bench-stream` statistics windows (the link half's).
@@ -567,6 +595,8 @@ pub struct Window {
     pub chores: [u32; kiseki_fw_core::Chore::COUNT],
     pub late: u32,
     pub late_site: u8,
+    /// Entry lateness from the tick's own overrun (no site).
+    pub late_own: u32,
     pub handle: u32,
     pub holds: [u32; crate::sites::SITES],
     pub seg_hold: u32,
@@ -585,6 +615,7 @@ impl Window {
             self.late = o.late;
             self.late_site = o.late_site;
         }
+        self.late_own = self.late_own.max(o.late_own);
         self.handle = self.handle.max(o.handle);
         for (a, b) in self.holds.iter_mut().zip(o.holds) {
             *a = (*a).max(b);
@@ -622,6 +653,10 @@ impl BoardHal {
             tick_late_max: 0,
             tick_lost: 0,
             tick_late_site: 0,
+            #[cfg(feature = "bench-stream")]
+            tick_prev_end: 0,
+            #[cfg(feature = "bench-stream")]
+            tick_late_own: 0,
             fast_end: 0,
             fast_cost: kiseki_fw_support::tick_guard::CostStats::new(),
             chore_cost: [kiseki_fw_support::tick_guard::CostStats::new();
@@ -662,6 +697,8 @@ impl BoardHal {
         );
         put(stat::LATE + 2, self.tick_lost);
         put(stat::LATE + 3, self.overrun_mon.singles);
+        #[cfg(feature = "bench-stream")]
+        put(stat::LATE_OWN, core::mem::take(&mut self.tick_late_own));
         #[cfg(feature = "tick-profile")]
         for (i, p) in self.profile.phases.iter_mut().enumerate() {
             put(stat::PROFILE + 2 * i, p.take_max());
@@ -753,6 +790,15 @@ impl BoardHal {
     /// pending to the entry. Wrapping arithmetic; the timers share the
     /// core clock.
     /// `site`: the thread-mode site marked at entry, kept with the maximum.
+    ///
+    /// `bench-stream`: the lateness is split at the end of the previous
+    /// body ([`Self::note_tick_end`]). The part before it is the tick's
+    /// own overrun (the trigger came while the previous body still ran;
+    /// the entry tail-chains): kept apart as `late_own`, no site. The
+    /// part after it is what held the entry off once the core was free
+    /// (an interrupt-masked section in thread mode, or another exception):
+    /// the maximum with its site. Without the feature (normal image, no
+    /// extra tick cost) the maximum is the whole lateness.
     #[cfg_attr(feature = "bench-lean", allow(dead_code))]
     pub fn note_tick_entry(&mut self, start: u32, period: u32, site: u8) {
         let expected = match self.tick_expected {
@@ -763,19 +809,40 @@ impl BoardHal {
         let late = start.wrapping_sub(expected) as i32;
         let mut base = if late < 0 { start } else { expected };
         if late > 0 {
-            let l = late as u32;
+            #[cfg_attr(not(feature = "bench-stream"), allow(unused_mut))]
+            let mut l = late as u32;
+            #[cfg(feature = "bench-stream")]
+            {
+                // The previous body ended this far after the expected
+                // time (signed; at most the whole lateness).
+                let own = self.tick_prev_end.wrapping_sub(expected) as i32;
+                if own > 0 {
+                    let own = (own as u32).min(l);
+                    self.tick_late_own = self.tick_late_own.max(own);
+                    l -= own;
+                }
+            }
             if l > self.tick_late_max {
                 self.tick_late_max = l;
                 self.tick_late_site = site;
             }
-            if l >= period && period > 0 {
+            // Lost triggers count from the whole lateness.
+            let all = late as u32;
+            if all >= period && period > 0 {
                 // Rare (a lost tick): the 32-bit division is fine here.
-                let k = l / period;
+                let k = all / period;
                 self.tick_lost = self.tick_lost.wrapping_add(k);
                 base = base.wrapping_add(k.wrapping_mul(period));
             }
         }
         self.tick_expected = Some(base.wrapping_add(period));
+    }
+
+    /// `bench-stream`: the tick body ended at TIM2 `end` (the base of the
+    /// next entry's lateness split, [`Self::note_tick_entry`]).
+    #[cfg(feature = "bench-stream")]
+    pub fn note_tick_end(&mut self, end: u32) {
+        self.tick_prev_end = end;
     }
 
     /// Record this tick's split: fast path from `start` to the fast-path
@@ -882,6 +949,7 @@ impl BoardLink {
             fast: s.fast.0,
             late: s.late.0,
             late_site: s.late.1,
+            late_own: s.late_own,
             handle: self.take_handle_hold(),
             holds: crate::sites::take_holds(),
             ..Window::default()
@@ -1281,9 +1349,11 @@ impl Clock for BoardLink {
             lost: s.lost,
             rx_dropped: crate::sites::RX_DROPPED.load(Ordering::Relaxed),
             late_site: w.late_site,
+            late_own: w.late_own,
             holds: w.holds,
             overruns: s.overruns,
             tripped: crate::motion::TICK_TRIPPED.load(Ordering::Relaxed),
+            stale: s.stale,
             start_fast_max: split.start_max,
             start_fast_typical: split.start_mean,
             plain_fast_max: split.plain_max,

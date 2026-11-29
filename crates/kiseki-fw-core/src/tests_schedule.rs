@@ -967,6 +967,8 @@ fn ctx_two_threads_never_acknowledge_a_dropped_segment() {
         let lt = s.spawn(move || {
             let mut acked = Vec::new();
             let mut id = 0u32;
+            // Capped: a stuck ring fails with its name instead of spinning.
+            let mut full = 0u64;
             while id < n {
                 let q = Queued {
                     start_at: id,
@@ -983,7 +985,11 @@ fn ctx_two_threads_never_acknowledge_a_dropped_segment() {
                         id += 1;
                         std::thread::yield_now();
                     }
-                    None => std::thread::yield_now(),
+                    None => {
+                        full += 1;
+                        assert!(full < 1000 * u64::from(n), "L stuck: ring never drained");
+                        std::thread::yield_now();
+                    }
                 }
             }
             acked_n.store(acked.len() as u32, Ordering::Relaxed);
@@ -996,6 +1002,7 @@ fn ctx_two_threads_never_acknowledge_a_dropped_segment() {
         loop {
             let finished = done.load(Ordering::Acquire);
             polls += 1;
+            assert!(polls < 1000 * u64::from(n), "M stuck: L never finished");
             if polls.is_multiple_of(13) {
                 epoch = m.stop(0);
             }

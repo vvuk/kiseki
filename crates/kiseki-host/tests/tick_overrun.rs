@@ -74,8 +74,9 @@ fn injected_overrun_latches_refuses_and_stays_reachable() {
     clk.sleep(Duration::from_millis(50));
     assert_eq!(sim.outputs().steps[0], a, "still stepping");
     assert!(sim.outputs().enabled.iter().all(|e| !*e), "driver still on");
-    // The fault arrives at once (the tripped interrupt still wakes L's
-    // transmit path, ksk-dhie step 3); then the device is reachable.
+    // The fault arrives within the 10 ms pump below, with no exchange
+    // needed (the tripped interrupt still wakes L's transmit path,
+    // ksk-dhie step 3); then the device is reachable.
     c.pump(Duration::from_millis(10)).unwrap();
     let ev = c.drain_events();
     let caps = c.identify().unwrap().caps;

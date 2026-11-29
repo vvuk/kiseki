@@ -2,18 +2,19 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Outgoing datagrams, shared by every link: the device (USB receive task,
-//! CAN receive task, driver bus task, motion interrupt) commits replies and
-//! Credit/Fault messages into [`TxChannel`]; the link's transmit task
-//! drains it. If the link stops draining, the channel fills and the device
+//! Outgoing datagrams, shared by every link: thread mode alone (L, ksk-dhie
+//! step 3: the receive tasks, the bus and probe tasks, and `link_work`,
+//! which pumps what the motion interrupt put in fw-core's transmit ring)
+//! commits replies and Credit/Fault messages into [`TxChannel`]; the
+//! link's transmit task drains it. If the link stops draining, the channel fills and the device
 //! counts dropped messages (`Counters::tx_dropped`) instead of blocking.
 //!
 //! Replies are never dropped (ksk-t9n3, hardware 2026-11-29): topics
 //! (`Outbox::grant_topic`: Credits, faults, reports) leave the last
 //! [`REPLY_RESERVE`] slots free, and every task that answers a request
 //! waits for a free slot first ([`wait_room`]); between that check and
-//! the reply nothing but the motion interrupt runs, and it sends topics
-//! only. Refused topics are retried (Credit, fault records) or periodic.
+//! the reply no other task runs (cooperative), and the motion interrupt
+//! never touches this queue. Refused topics are retried (Credit, fault records) or periodic.
 //! The wait ends early when the host session ends ([`end_session`]): the
 //! queue is cleared and the old session's requests are dropped, so a new
 //! session never receives an old reply (review round 4, major 1).
@@ -115,13 +116,14 @@ impl Datagram {
     }
 }
 
-/// Outgoing queue: filled from the link and bus tasks and the motion interrupt.
+/// Outgoing queue: filled in thread mode only (the link, bus and probe
+/// tasks, and `motion::link_work` pumping the motion interrupt's ring).
 pub type TxChannel = Channel<CriticalSectionRawMutex, Datagram, TX_SLOTS>;
 
 /// [`Outbox`] that encodes into a staging datagram and queues it on commit.
-/// The staging buffer is created (zeroed) on the first `grant` only: the
-/// motion interrupt builds one of these every tick and most ticks send
-/// nothing (ksk-ta0q: the 64-byte clear was paid every tick).
+/// The staging buffer is created (zeroed) on the first `grant` only: a
+/// pump builds one of these and often sends nothing (ksk-ta0q: the
+/// 64-byte clear used to be paid every motion tick).
 pub struct ChannelOutbox<'a> {
     ch: &'a TxChannel,
     staging: Option<Datagram>,

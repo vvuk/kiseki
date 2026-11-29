@@ -12,6 +12,9 @@ license.workspace = true
 defmt = ["dep:defmt"]
 # std + kiseki-board: resource mapping and code generation for build.rs.
 build = ["dep:kiseki-board"]
+# The firmware runs on one core: `irq_cell::IrqCell` is `Sync` (on a target
+# without an OS). Never for a dual-core chip (RP2040), see `irq_cell`.
+single-core = []
 # Waiting for a transmit slot bounded by the host session (`tx_room`).
 tx-room = ["dep:embassy-sync"]
 

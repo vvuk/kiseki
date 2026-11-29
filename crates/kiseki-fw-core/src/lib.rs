@@ -520,7 +520,10 @@ fn send_class<T: Serialize>(out: &mut impl Outbox, hdr: &Header, body: &T, topic
 /// Diagnostic counters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counters {
-    /// Messages that could not be queued for sending (all three cores).
+    /// Refusals to queue a message for sending (all three cores). A topic
+    /// that is retried (Credit, fault record, Triggered, GroupStopped) and
+    /// delivered later is counted too, so this counts refusals, not
+    /// losses (second review of ctx3, minor 4).
     pub tx_dropped: u32,
     /// Requests that failed to decode or had unknown keys.
     pub bad_messages: u32,

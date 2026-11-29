@@ -829,11 +829,18 @@ pub fn report(
     let late = sm.iter().max_by_key(|t| t.late_max);
     let _ = writeln!(
         s,
-        "  entry lateness max {} ({:.1} us), site {}",
+        "  entry lateness max {} ({:.1} us) after the previous tick body ended, site {}",
         late.map_or(0, |t| t.late_max),
         us(late.map_or(0, |t| t.late_max)),
         late.and_then(|t| SITES.get(usize::from(t.late_site)))
             .unwrap_or(&"-")
+    );
+    let own = sm.iter().map(|t| t.late_own).max().unwrap_or(0);
+    let _ = writeln!(
+        s,
+        "  entry lateness from the tick's own overrun (previous body still running) max {} ({:.1} us)",
+        own,
+        us(own)
     );
     let _ = writeln!(
         s,
@@ -862,10 +869,15 @@ pub fn report(
     let _ = writeln!(s, "  lock holds max: {}", holds.join(", "));
     let _ = writeln!(
         s,
-        "  overrunning ticks while moving (whole profile): {} (since boot {}), guard tripped: {}",
+        "  overrunning ticks while moving (whole profile): {} (since boot {}), guard tripped: {}{}",
         t1.overruns.saturating_sub(t0.overruns),
         t1.overruns,
-        t1.tripped
+        t1.tripped,
+        if sm.iter().any(|t| t.stale) {
+            " (some tick statistics stale: the interrupt did not answer)"
+        } else {
+            ""
+        }
     );
     let lw: Vec<String> = v
         .low_water

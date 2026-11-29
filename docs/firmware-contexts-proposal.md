@@ -617,7 +617,7 @@ hardware (`docs/hardware-test-queue.md` #167).
 | faults | L publishes fault records after the first host message only, and before H's messages in each pump |
 | link loss | L forces heater pins off itself (`LinkCtx::host_link_lost`, unchanged from step 2; the firmware's link half of the HAL must provide the register writes) |
 | lock-out from thread mode | `LinkCtx::lock_out` forwards `MotionCmd::LockOut`; M latches it on its next tick |
-| tests | `tests_ctx.rs`: forwarded reply order, gap-free topic numbers across M and L, ksk-gati, boot lock-out, and a two-thread `LinkCtx`/`MotionCtx` stream (bit-exact against `Device`, under Miri with the `ctx_` filter); the simulator (`kiseki-sim`) runs the two contexts, so every host end-to-end test runs this path |
+| tests | `tests_ctx.rs`: forwarded reply order, gap-free topic numbers across M and L, ksk-gati, boot lock-out, and a two-thread `LinkCtx`/`MotionCtx` stream (bit-exact against `Device`, under Miri with the `ctx_` filter); `ctx_group_stop_is_not_held_behind_a_queued_topic` (a queued topic does not hold a request back; `ready` waits only for M's replies). The simulator (`kiseki-sim`) runs the two contexts, so every host end-to-end test runs these types, but L's `handle` + `pump` run whole between ticks: nothing preempts L mid-operation as SysTick does. The seeded adversarial suite (`tests_schedule.rs`) still drives `Device` (the step-2 wrapper), not `MotionCtx`/`LinkCtx` (ksk-pwpe). Triggered now leaves through one task hop more (ring, `link_work`, TX): one executor poll; the trigger tick itself is M's (#167 measures the wire latency) |
 
 ### Firmware (round 2)
 
@@ -631,11 +631,14 @@ hardware (`docs/hardware-test-queue.md` #167).
 | statistics | the tick's maxima and means stay plain values in `BoardHal`; thread mode asks for a snapshot (`hal::STATS`, `fw-support::mailbox`: request word thread mode's, acknowledgement and words the interrupt's) and waits at most four motion periods; the interrupt copies, resets its maxima and acknowledges after its guard check. `bench stream` pages and the 10 s log fold snapshots into their windows as before. Per-site "lock holds" now measure the thread-mode link lock, which no longer holds M off |
 | tick code | the fast path is inlined into `SysTick` (in SRAM with `tick-in-ram`); the chore is `motion::run_chore` (out of line, flash), replacing `Device::fast_path_busy` in `RAMTEXT_FUNCTIONS` and `check-tick-code.sh` |
 | `Device` | no longer in any firmware image; kept in fw-core as the step-2 reference (unit tests, the two-thread test's bit-exact comparison) |
+| second user | `IrqCell::with` gives `None` to an access during another; each such refusal is counted (`motion::cell_refusals`, an error in the supervisor's 10 s log); a refused motion tick forces the safe levels; `all_off_masked` falls back to `force_safe_levels`. `Sync` needs the fw-support feature `single-core` (a dual-core chip needs a cross-core claim instead) |
+| lateness (bench) | the entry lateness is split at the end of the previous body: `late_max` (with its site) counts from max(expected, previous end), the part before it is the tick's own overrun (`late_own`, no site). Once the core is free only masking or another exception delays SysTick, so `late_max` is also the longest masked stretch seen. Normal image: the whole lateness, as before. Snapshot not answered: `stale` |
 
 Thread-mode interrupt-masked sections left (SKR image, instructions
 from `cpsid` to the restoring `msr primask`/`cpsie` in address order, a
 rough bound, not a path count): the TX channel's `try_send` with its
-65-byte copy (`ChannelOutbox::commit`, 44), `outbox::end_session` (30-32),
+65-byte copy (`ChannelOutbox::commit`, 44), `outbox::end_session` (30-32; `Channel::clear` now once per session
+end plus only when TX is full during the wait),
 `poll_room` (21), `grant_topic` (5-7), the `LINK_WORK` signal wait and
 the executor's run queue (3-13), embassy's time queue insert
 (`_embassy_time_schedule_wake`, 217), defmt acquire/release (75/42),

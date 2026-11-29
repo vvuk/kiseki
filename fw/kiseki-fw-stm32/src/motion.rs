@@ -176,6 +176,7 @@ fn intake_if_off() {
 /// L forwarded taken in and answered, the ring empty). A receive loop
 /// handles a request only after this (and a free [`TX`] slot); the wait
 /// is at most one motion tick while [`TX`] has room.
+#[inline(never)]
 pub fn link_ready(site: crate::sites::Site) -> bool {
     intake_if_off();
     with_link_at(site, |l| {
@@ -194,14 +195,23 @@ pub fn link_ready(site: crate::sites::Site) -> bool {
 /// interrupt tripped or locked out still runs its intake).
 pub fn end_session(site: crate::sites::Site, f: impl FnOnce(&mut LinkSide)) {
     let _ = with_link_at(site, f);
+    end_session_wait(site);
+}
+
+/// [`end_session`] after `f`: the bounded wait, then the new session.
+#[inline(never)]
+fn end_session_wait(site: crate::sites::Site) {
     let t0 = crate::hal::TickTimer::now_raw();
     let n0 = crate::status::MOTION_TICKS.load(Ordering::Relaxed);
     loop {
         intake_if_off();
-        // Pumped into TX and dropped there (one monomorphisation of the
-        // pump, flash): TX is cleared below anyway.
+        // Pumped into TX and dropped with it below (one monomorphisation
+        // of the pump, flash); TX is cleared only when full, so the pump
+        // always has room, and once at the end (`outbox::end_session`).
         let ready = with_link_at(site, |l| {
-            TX.clear();
+            if TX.is_full() {
+                TX.clear();
+            }
             l.ctx.pump(&mut ChannelOutbox::new(&TX));
             l.ctx.ready()
         })
@@ -254,6 +264,7 @@ pub async fn link_work() {
 /// Split fw-core's state into the two contexts, store them, apply the
 /// boot lock-outs (`lock_outs`, in order: the last is the fault the
 /// device holds) and, when `start`, start the motion interrupt.
+#[inline(never)]
 pub fn install(
     hal: BoardHal,
     link_hal: BoardLink,
@@ -262,32 +273,38 @@ pub fn install(
     mut syst: SYST,
     start: bool,
 ) {
+    // The halves are never dropped: on the error returns below (which
+    // cannot happen) they are forgotten, so no drop code is in the image.
+    let hal = core::mem::ManuallyDrop::new(hal);
+    let link_hal = core::mem::ManuallyDrop::new(link_hal);
     // Called once at boot; a second call (none exists) changes nothing.
     let Some(sh) = SHARED.try_init_with(Shared::new) else {
         defmt::error!("motion::install called twice: ignored");
         return;
     };
-    let (mut m, l) = kiseki_fw_core::ctx::split(sh, &link_hal, cfg);
-    let mut hal = hal;
-    for f in lock_outs.iter().flatten() {
-        m.lock_out(&mut hal, *f);
-    }
-    let side = MotionSide {
-        ctx: m,
-        hal,
-        guard: TickGuard::new(),
-        watch: None,
-        stats_seen: 0,
-        #[cfg(feature = "bench-stream")]
-        split: SplitStats::new(),
-    };
-    if MOTION.install(side).is_err() {
-        return;
-    }
-    let Some(link) = LINK_STORE.try_init(LinkSide {
-        ctx: l,
-        hal: link_hal,
-    }) else {
+    let mut link = None;
+    let installed = MOTION.install_with(|| {
+        let (mut m, l) = kiseki_fw_core::ctx::split(sh, &*link_hal, cfg);
+        let mut hal = core::mem::ManuallyDrop::into_inner(hal);
+        for f in lock_outs.iter().flatten() {
+            m.lock_out(&mut hal, *f);
+        }
+        link = LINK_STORE.try_init_with(|| LinkSide {
+            ctx: l,
+            hal: core::mem::ManuallyDrop::into_inner(link_hal),
+        });
+        MotionSide {
+            ctx: m,
+            hal,
+            guard: TickGuard::new(),
+            watch: None,
+            stats_seen: 0,
+            #[cfg(feature = "bench-stream")]
+            split: SplitStats::new(),
+        }
+    });
+    // Neither fails (SHARED above refuses a second call).
+    let (true, Some(link)) = (installed, link) else {
         return;
     };
     LINK.lock(|cell| {
@@ -311,7 +328,18 @@ pub fn install(
 /// the motion half off. Sound against the motion interrupt: it cannot run
 /// inside the critical section, so the cell is free.
 pub fn all_off_masked(_cs: &cortex_m::interrupt::CriticalSection) {
-    let _ = MOTION.with(|m| m.hal.all_off());
+    // Refused (cannot happen masked, but never rely on it) or not
+    // installed: the register writes that need no state.
+    if MOTION.with(|m| m.hal.all_off()).is_none() {
+        crate::hal::force_safe_levels();
+    }
+}
+
+/// Accesses to the motion interrupt's state refused because another was
+/// in progress (`IrqCell::refusals`): a second user, a bug; reported by
+/// the supervisor.
+pub fn cell_refusals() -> u8 {
+    MOTION.refusals()
 }
 
 /// Supervisor checks every [`BEAT_CHECK_TICKS`] board chores (50 ms; the
@@ -488,6 +516,10 @@ impl MotionSide {
             #[cfg(feature = "bench-stream")]
             split.fill(w);
         });
+        // `bench-stream`: the body's last statement, for the next entry's
+        // lateness split (`BoardHal::note_tick_entry`).
+        #[cfg(feature = "bench-stream")]
+        hal.note_tick_end(crate::hal::TickTimer::now_raw());
     }
 
     /// The guard tripped: everything safe first, by register writes that
@@ -567,7 +599,12 @@ fn tick() {
     // The thread-mode site marked at entry: a hint, not proof of the
     // cause of a late entry.
     let site = crate::sites::current();
-    let _ = MOTION.with(|m| m.run(start, site));
+    if MOTION.with(|m| m.run(start, site)).is_none() {
+        // Refused (a second user held the cell; counted for the
+        // supervisor): this tick's work is skipped, so the outputs go
+        // safe by register writes.
+        crate::hal::force_safe_levels();
+    }
 }
 
 #[cortex_m_rt::exception]

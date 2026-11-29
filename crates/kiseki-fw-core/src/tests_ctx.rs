@@ -251,6 +251,89 @@ fn ctx_stream_start_right_after_the_first_alive_is_accepted() {
     assert!(acks[0].is_ok(), "{acks:?}");
 }
 
+/// The board outbox at its topic limit: replies pass, topics are refused.
+struct NoTopics(Out);
+impl Outbox for NoTopics {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        self.0.grant()
+    }
+    fn grant_topic(&mut self) -> Result<&mut [u8], OutboxFull> {
+        Err(OutboxFull)
+    }
+    fn commit(&mut self, len: usize) {
+        self.0.commit(len);
+    }
+}
+
+#[test]
+fn ctx_group_stop_is_not_held_behind_a_queued_topic() {
+    // Second review of ctx3, major 1: a topic of M's waiting in the ring
+    // (the link at its topic limit) must not hold a relayed group stop
+    // back; only replies order the next request.
+    let mut sh = shared();
+    let mut r = Rig::new(&mut sh);
+    let g1 = GroupRef { group: 1, seq: 7 };
+    let g2 = GroupRef { group: 2, seq: 7 };
+    for (m, g) in [(0u8, g1), (1, g2)] {
+        r.send(
+            MotorEnableEp::REQ_ID,
+            &MotorEnable {
+                motor: m,
+                enable: true,
+            },
+        );
+        r.send(
+            GroupJoinEp::REQ_ID,
+            &GroupJoin {
+                group: g,
+                motors: 1 << m,
+                keepalive_ticks: 50_000,
+            },
+        );
+        r.send(GroupAliveTopic::TOPIC_ID, &g);
+    }
+    let start = r.hm.now + 100;
+    for m in 0..2u8 {
+        let s = seg(0, StreamMark::Start(start), 100_000, 0);
+        r.send(
+            StartStream::REQ_ID,
+            &StreamStart {
+                motor: m,
+                seq: 0,
+                start,
+                end: true,
+                segment: s.segment,
+            },
+        );
+    }
+    r.settle();
+    for _ in 0..100 {
+        r.tick();
+        r.l.pump(&mut r.out);
+    }
+    let acks = r.out.acks();
+    assert!(acks.iter().all(Result::is_ok), "{acks:?}");
+    assert!(r.m.motor_busy(0) && r.m.motor_busy(1));
+    let mut full = NoTopics(Out::default());
+    let msg = encode_req(GroupStopTopic::TOPIC_ID, 0, &g1);
+    r.l.handle(&mut r.hl, &msg, r.hm.now, &mut full);
+    r.tick();
+    assert!(!r.m.motor_busy(0) && r.m.motor_busy(1));
+    // GroupStopped for g1 is in the ring and the link refuses topics.
+    r.l.pump(&mut full);
+    assert!(r.l.pending());
+    assert!(r.l.ready(), "a queued topic held the next request back");
+    let msg = encode_req(GroupStopTopic::TOPIC_ID, 0, &g2);
+    r.l.handle(&mut r.hl, &msg, r.hm.now, &mut full);
+    r.tick();
+    assert!(!r.m.motor_busy(1), "the second stop waited");
+    // Both reports go out, in order, once the link takes topics again.
+    r.l.pump(&mut r.out);
+    let s: Vec<GroupStopped> = r.out.take(GroupStoppedTopic::TOPIC_ID);
+    let groups: Vec<GroupRef> = s.iter().map(|g| g.group).collect();
+    assert_eq!(groups, [g1, g2]);
+}
+
 /// L on one thread, M and H on another, a stream of segments under the
 /// credit scheme: never a refusal, no fault, and the steps equal the
 /// single-context device's (bit-exact).
@@ -276,11 +359,17 @@ fn ctx_two_threads_stream_without_refusal_bit_exactly() {
     let (mut m, mut l) = contexts(&mut sh);
     let clock = AtomicU32::new(0);
     let done = AtomicBool::new(false);
+    // Every wait below is capped: a stuck condition fails the test with
+    // its name instead of spinning (Miri's scheduler included).
+    let cap: u32 = if cfg!(miri) { 20_000 } else { 20_000_000 };
     let steps = std::thread::scope(|s| {
         let (clock, done) = (&clock, &done);
         let mt = s.spawn(move || {
             let mut hm = Mock::default();
+            let mut ticks = 0u32;
             while !done.load(Ordering::Acquire) {
+                ticks += 1;
+                assert!(ticks < cap, "M thread: `done` never set");
                 hm.now = clock.load(Ordering::Relaxed).wrapping_add(10);
                 clock.store(hm.now, Ordering::Relaxed);
                 m.tick(&mut hm);
@@ -293,7 +382,10 @@ fn ctx_two_threads_stream_without_refusal_bit_exactly() {
         let mut seq = 0u8;
         let mut send = |l: &mut LC<'_>, out: &mut Out, key: WireKey, body: &dyn erased::Body| {
             l.pump(out);
+            let mut i = 0u32;
             while !l.ready() {
+                i += 1;
+                assert!(i < cap, "stuck waiting for `LinkCtx::ready` (key {key:?})");
                 std::thread::yield_now();
                 l.pump(out);
             }
@@ -315,7 +407,13 @@ fn ctx_two_threads_stream_without_refusal_bit_exactly() {
         let mut free = 16u16;
         let start = clock.load(Ordering::Relaxed).wrapping_add(2000);
         for k in 0..n {
+            let mut i = 0u32;
             while free == 0 {
+                i += 1;
+                assert!(
+                    i < cap,
+                    "stuck waiting for a Credit with room (segment {k})"
+                );
                 std::thread::yield_now();
                 l.pump(&mut out);
                 for c in out.take::<Credit>(CreditTopic::TOPIC_ID) {
@@ -350,7 +448,10 @@ fn ctx_two_threads_stream_without_refusal_bit_exactly() {
             }
         }
         // Wait for the stream to finish.
+        let mut i = 0u32;
         while !l.motion_idle() {
+            i += 1;
+            assert!(i < cap, "stuck waiting for `motion_idle` after the stream");
             std::thread::yield_now();
             l.pump(&mut out);
         }

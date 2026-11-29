@@ -214,6 +214,12 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                                 // forwarded before (`LinkCtx::ready`:
                                 // replies in request order, ksk-gati): at
                                 // most a motion tick while TX has room.
+                                // Arrival time, before any wait: the
+                                // request's `now` (a relayed group stop
+                                // or keepalive is stamped when it came,
+                                // not when the wait ended; review ctx3b
+                                // major 1).
+                                let arrived = crate::hal::TickTimer::now_raw();
                                 let mut ended = false;
                                 loop {
                                     if !room_or_session_end(&rx, &ctl, ch, &mut touch).await {
@@ -239,7 +245,7 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                                     motion::with_link_at(crate::sites::Site::UsbHandle, |l| {
                                         let h0 = crate::hal::TickTimer::now_raw();
                                         l.ctx.handle_prepared(
-                                            &mut l.hal, msg, h0, work, &mut prep, &mut out,
+                                            &mut l.hal, msg, arrived, work, &mut prep, &mut out,
                                         );
                                         crate::hal::TickTimer::now_raw().wrapping_sub(h0)
                                     });

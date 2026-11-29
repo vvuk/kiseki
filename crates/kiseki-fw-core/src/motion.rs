@@ -387,8 +387,15 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         }
         let mut n = 0;
         while n < max {
-            let Some(c) = p.cmds().pop() else { break };
+            // Taken off the ring only once applied (and answered): L's
+            // `ready` then cannot see an empty ring before the reply,
+            // whatever the interleaving (two threads, a later second core).
+            let Some(c) = p.cmds().peek() else { break };
             self.apply(c, hal, p, out);
+            // Its effect published (status and group words) before the
+            // command leaves the ring: L reads them for the next request.
+            self.publish_summary(p);
+            let _ = p.cmds().pop();
             n = n.saturating_add(1);
             changed = true;
         }

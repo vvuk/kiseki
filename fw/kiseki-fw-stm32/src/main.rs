@@ -317,7 +317,11 @@ async fn main(_spawner: Spawner) {
         }
         // Nothing else takes the core peripherals; without SysTick there is
         // no motion tick, so do not install a device that cannot move.
-        None => error!("core peripherals already taken: no motion interrupt"),
+        // The halves are forgotten, not dropped (no drop code in the image).
+        None => {
+            core::mem::forget((hal, link_hal));
+            error!("core peripherals already taken: no motion interrupt");
+        }
     }
     // CAN: the port, with the state-free identity reply.
     #[cfg(link_can)]

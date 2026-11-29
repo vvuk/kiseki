@@ -338,6 +338,15 @@ fn log_stats() {
         return;
     };
     let prev = crate::sites::enter(crate::sites::Site::Log);
+    let refused = motion::cell_refusals();
+    if refused != 0 {
+        // A second user of the motion interrupt's state (a bug): its work
+        // was skipped (the interrupt then forced the outputs safe).
+        defmt::error!(
+            "motion interrupt state refused {} accesses (a second user; work skipped)",
+            refused
+        );
+    }
     if motion::TICK_TRIPPED.load(Ordering::Relaxed) {
         defmt::error!(
             "motion tick overrun guard tripped (TickOverrun): motion interrupt runs only the liveness counter until reset"

@@ -3400,3 +3400,34 @@ fit. Results: (pending hardware run).
   delaying the tick. A timing read waits up to four motion periods for
   the snapshot. Faults: none; bit-exact final positions as before.
 - **Record:** the four profiles' tables and the log lines, in this entry.
+- **Result 2026-11-29 (`d17517ff`, SKR, bench image, period 400 device
+  ticks; raw tables kept outside the repo):** steps (1) to (3) done;
+  (4) not yet.
+
+  | profile | entry lateness max (site) | lost ticks | tick max / typical | fast max / typical | overrunning ticks |
+  |---|---|---|---|---|---|
+  | a (one motor) | 88 (unmarked) | 0 | 309 / 105 | 180 / 55 | 0 |
+  | b (print mix, four motors) | 239 (usb-handle) | 0 (step 2: about 8 200) | 528 / 187 | 461 / 138 | 647 of 1.18 M |
+  | c | fails with System/Late (ksk-afus) | | | | |
+  | d (extruder) | 90 (usb-handle) | 0 | 381 / 100 | 293 / 51 | 0 |
+
+  Profile b's entry lateness was about 1 500 on step 2. All bit-exact,
+  0 enqueue replies lost, guard not tripped; b counted 6 topic messages
+  not queued (`tx dropped`), d 1. Chore maxima (b): thermal 239, credits 171, others
+  82 to 92. Lock holds (b): usb-handle 3 561, link-work 1 244. The
+  lateness on this build counts the tick's own overrun too (review
+  ctx3 major 1): with a tick max of 528 the next SysTick tail-chains up
+  to 128 or more late, and two long ticks in a row explain 239, so the
+  `usb-handle` label most likely does not point at a masked section.
+  The fix round splits the figure (bench image: `late_max` from the end
+  of the previous body, `late_own` apart, `stale`); **re-run (1) on
+  the fix-round build** to get the thread-caused part on its own. That
+  part is also the longest masked stretch in thread mode (SysTick has
+  the highest priority, so only masking or another exception holds it
+  off once the core is free).
+- **Owed on the fix-round build:** (5) trigger-to-wire latency of a
+  `Triggered` report (now ring, `link_work`, TX: one executor poll more
+  than main), measured against main on the same setup; (6) a relayed
+  group stop while the link is busy with telemetry: the stop takes
+  effect within a motion tick of its arrival (`ready` no longer waits
+  behind queued topics, second review of ctx3, major 1).

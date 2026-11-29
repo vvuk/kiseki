@@ -838,6 +838,10 @@ pub struct Shared<const M: usize, const Q: usize> {
     hw: HouseWords<M>,
     lw: LinkWords<M>,
     tx: spsc::Ring<TxMsg, TX_RING>,
+    /// Replies (not topics) the interrupt side put into `tx`, wrapping;
+    /// written by the producer only, before each push (L compares it with
+    /// its own count of replies taken out: `LinkCtx::ready`).
+    tx_replies: AtomicU32,
     /// Step-2 wrapper only: core M, H, L (index) announced news (any
     /// `bump_news` through its writer token) since the last settle
     /// (`Device` clears them). `Device` settles before trusting its
@@ -875,6 +879,7 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
             hw: HouseWords::new(),
             lw: LinkWords::new(Q as u16),
             tx: spsc::Ring::new(),
+            tx_replies: AtomicU32::new(0),
             announced: [const { AtomicBool::new(false) }; 3],
         }
     }
@@ -1000,8 +1005,8 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
                 topic,
                 ann: al,
             },
-            tx: TxProducer(txp),
-            tx_rx: TxConsumer(txc),
+            tx: TxProducer(txp, &self.tx_replies),
+            tx_rx: TxConsumer(txc, &self.tx_replies),
         }
     }
 
@@ -1326,10 +1331,18 @@ impl TxMsg {
     };
 }
 
-/// The producing end of the transmit ring.
-pub struct TxProducer<'a>(pub(crate) spsc::Producer<'a, TxMsg, TX_RING>);
-/// The consuming end of the transmit ring.
-pub struct TxConsumer<'a>(pub(crate) spsc::Consumer<'a, TxMsg, TX_RING>);
+/// The producing end of the transmit ring, with the count of replies
+/// pushed (its only writer).
+pub struct TxProducer<'a>(
+    pub(crate) spsc::Producer<'a, TxMsg, TX_RING>,
+    pub(crate) &'a AtomicU32,
+);
+/// The consuming end of the transmit ring, with the producer's count of
+/// replies pushed (read only).
+pub struct TxConsumer<'a>(
+    pub(crate) spsc::Consumer<'a, TxMsg, TX_RING>,
+    pub(crate) &'a AtomicU32,
+);
 
 /// M's end of the segment rings (test only: [`Shared::split_ends`]).
 #[cfg(test)]

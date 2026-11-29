@@ -236,10 +236,16 @@ fw-core's users of them; add each new such module to the filter). Miri needs the
 (`rustup +nightly component add miri`); only this line uses nightly,
 everything else builds on stable (user decision 2026-11-28):
 
+Both lines run under `timeout 600` (each takes a few minutes); a timeout
+is a failure to be diagnosed (a wait that cannot end in some
+interleaving, or a test without an iteration cap), never retried. Every
+wait loop in a threaded test has an iteration cap that fails the test
+with the name of the stuck condition.
+
 ```sh
-(cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri cargo +nightly miri test \
+(cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri timeout 600 cargo +nightly miri test \
     -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu -- log_ring spsc irq_cell mailbox)
-cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule   # seqlock cell, rings under interleaved cores
+timeout 600 cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule   # seqlock cell, rings under interleaved cores
 ```
 
 Web front end (`web/`, needs Node 22; only when `web/` or the telemetry

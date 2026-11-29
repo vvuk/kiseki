@@ -20,9 +20,27 @@
 //! always gets it (thread mode uses it only with interrupts masked or when
 //! the motion interrupt was never started).
 //!
-//! Not for two cores or host threads: `Sync` is implemented only for
-//! targets without an operating system (the firmware's single-core chips);
-//! host tests use a local cell and model preemption by nesting.
+//! **One user while it runs.** The protocol keeps a second user from
+//! getting a second `&mut`, but not from being refused: a context that
+//! preempts the owner's access gets `None` and its work is skipped. So the
+//! owning interrupt must be the only caller while it runs, and thread mode
+//! may call only where the owner cannot run (interrupts masked, or the
+//! interrupt never started). A refusal is never silent: each `None` given
+//! while another access was in progress is counted
+//! ([`IrqCell::refusals`]) for the firmware to report, and callers whose
+//! skipped work would leave something unsafe check the result and fall
+//! back (the firmware's `all_off_masked` forces the safe levels by
+//! register writes).
+//!
+//! **Single core only.** `Sync` needs the `single-core` feature on a target
+//! without an operating system; the STM32 firmware enables it (every chip
+//! it builds is one core). Host builds get no `Sync` (host tests use a
+//! local cell and model preemption by nesting). A dual-core chip (RP2040,
+//! thumbv6m like the G0, so the target alone cannot tell) must not enable
+//! the feature: there the two cores' load and store can interleave, and
+//! the cell would need an atomic claim across cores (the RP2040's SIO
+//! hardware spinlocks, or pinning the owner and every user to one core and
+//! proving the other never touches it).
 //!
 //! The `unsafe` code (`SAFETY` comments below) is run under Miri
 //! (`AGENTS.md`).
@@ -39,6 +57,8 @@ const READY: u8 = 2;
 /// module documentation for the single-core argument).
 pub struct IrqCell<T> {
     state: AtomicU8,
+    /// `None`s given while another access was in progress (saturating).
+    refused: AtomicU8,
     val: UnsafeCell<MaybeUninit<T>>,
 }
 
@@ -46,10 +66,12 @@ pub struct IrqCell<T> {
 // (`T: Send`). Exclusive access is the state word's protocol on one core
 // (module documentation): every access stores "in use" before it touches
 // the value and "ready" after, and a preempting context runs to completion
-// inside the preempted one's window. Only targets without an OS are the
-// firmware's single-core chips; host builds get no `Sync`, so a static
-// shared between host threads cannot be written.
-#[cfg(target_os = "none")]
+// inside the preempted one's window. That argument needs one core: the
+// `single-core` feature (enabled by the STM32 firmware, whose chips all
+// are) on a target without an OS; host builds and a dual-core chip that
+// leaves the feature off get no `Sync`, so a static shared between
+// threads or cores cannot be written.
+#[cfg(all(target_os = "none", feature = "single-core"))]
 #[allow(unsafe_code)]
 unsafe impl<T: Send> Sync for IrqCell<T> {}
 
@@ -64,6 +86,7 @@ impl<T> IrqCell<T> {
     pub const fn new() -> Self {
         Self {
             state: AtomicU8::new(EMPTY),
+            refused: AtomicU8::new(0),
             val: UnsafeCell::new(MaybeUninit::uninit()),
         }
     }
@@ -91,17 +114,50 @@ impl<T> IrqCell<T> {
         Ok(())
     }
 
+    /// [`IrqCell::install`] of `f()`, built straight into the storage
+    /// (no copy of a large value through the stack). `false`, and `f` not
+    /// called, if a value is already there (or an access is in progress).
+    #[allow(unsafe_code)]
+    pub fn install_with(&self, f: impl FnOnce() -> T) -> bool {
+        if self.state.load(Ordering::Acquire) != EMPTY {
+            return false;
+        }
+        self.state.store(BUSY, Ordering::Relaxed);
+        compiler_fence(Ordering::SeqCst);
+        // SAFETY: as in `install`: "empty" then "in use", so no other
+        // access to the storage is in progress and nothing is overwritten.
+        unsafe {
+            (*self.val.get()).write(f());
+        }
+        compiler_fence(Ordering::SeqCst);
+        self.state.store(READY, Ordering::Release);
+        true
+    }
+
     /// Whether a value is installed (and not lent out right now).
     pub fn ready(&self) -> bool {
         self.state.load(Ordering::Acquire) == READY
     }
 
+    /// `None`s [`IrqCell::with`] gave while another access was in
+    /// progress (a second user: a bug), saturating at 255. Not counted:
+    /// `None` before the value was installed.
+    pub fn refusals(&self) -> u8 {
+        self.refused.load(Ordering::Relaxed)
+    }
+
     /// Run `f` on the value. `None` before [`IrqCell::install`] or while
     /// another access is in progress (a nested call from `f`, or a
-    /// preempted context's access).
+    /// preempted context's access): `f` did not run, its work is skipped.
+    /// The second case is counted ([`IrqCell::refusals`]); a caller whose
+    /// skipped work matters must check the result.
     #[allow(unsafe_code)]
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        if self.state.load(Ordering::Acquire) != READY {
+        let st = self.state.load(Ordering::Acquire);
+        if st != READY {
+            if st == BUSY {
+                count_refusal(&self.refused);
+            }
             return None;
         }
         self.state.store(BUSY, Ordering::Relaxed);
@@ -116,6 +172,16 @@ impl<T> IrqCell<T> {
         self.state.store(READY, Ordering::Release);
         Some(r)
     }
+}
+
+/// One refused access (cold, out of line: one copy for every caller).
+/// Load and store (no read-modify-write on the M0+): a count lost to a
+/// race still leaves it non-zero.
+#[cold]
+#[inline(never)]
+fn count_refusal(n: &AtomicU8) {
+    let v = n.load(Ordering::Relaxed);
+    n.store(v.saturating_add(1), Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -160,6 +226,36 @@ mod tests {
         });
         assert_eq!(r, Some((None, true)));
         assert_eq!(c.with(|v| *v), Some(2));
+        // The refused nested access was counted.
+        assert_eq!(c.refusals(), 1);
+    }
+
+    #[test]
+    fn refusals_count_only_accesses_during_another_and_saturate() {
+        let c: IrqCell<u8> = IrqCell::new();
+        // Before install: refused but not counted.
+        assert_eq!(c.with(|v| *v), None);
+        assert_eq!(c.refusals(), 0);
+        assert!(c.install_with(|| 7));
+        for _ in 0..300 {
+            assert_eq!(c.with(|_| c.with(|w| *w)), Some(None));
+        }
+        assert_eq!(c.refusals(), u8::MAX);
+        assert_eq!(c.with(|v| *v), Some(7));
+    }
+
+    #[test]
+    fn install_with_builds_once_and_not_during_access() {
+        let c: IrqCell<[u32; 4]> = IrqCell::new();
+        assert!(c.install_with(|| [1, 2, 3, 4]));
+        let mut called = false;
+        assert!(!c.install_with(|| {
+            called = true;
+            [0; 4]
+        }));
+        assert!(!called);
+        assert_eq!(c.with(|_| c.install_with(|| [9; 4])), Some(false));
+        assert_eq!(c.with(|v| v[3]), Some(4));
     }
 
     #[test]
