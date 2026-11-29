@@ -41,7 +41,7 @@ refusing; the older boot refusals are bean ksk-naox.
 - [x] H hands thermal reports, credits, sensor batches to L as data
 - [x] Tick-cost rework after the failed hardware gate (news words, out-of-line intake, link work in thread mode)
 - [x] Topic sequence numbers one device-wide counter again; discarding outboxes send nothing
-- [x] Hardware #156 first run recorded (2026-11-28, idle +14 %, gate not met; see the queue entry); round-3 trims
+- [x] Hardware #158 first run recorded (2026-11-28, idle +14 %, gate not met; see the queue entry); round-3 trims
 - [x] Simulator drives the three cores directly, adversarial schedules
 - [x] Remaining safety-table tests (see HANDOFF.md)
-- [ ] Review, delta review; hardware #156 (tick cost), #157 (credits under traffic)
+- [ ] Review, delta review; hardware #158 (tick cost), #159 (credits under traffic)

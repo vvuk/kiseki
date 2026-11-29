@@ -141,7 +141,7 @@ pub async fn link_work() {
     loop {
         LINK_WORK.wait().await;
         // One message per lock hold: the motion interrupt waits for at
-        // most one serialisation (hardware queue #156: the whole batch
+        // most one serialisation (hardware queue #158: the whole batch
         // held the lock 306-353 device ticks).
         while with_device_at(crate::sites::Site::LinkWork, |d| {
             let mut out = ChannelOutbox::new(&TX);

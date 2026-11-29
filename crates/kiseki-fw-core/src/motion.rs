@@ -671,7 +671,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         // is the lock-out fault (it replaces L's latched one).
         self.locked_out = true;
         p.mw().set_locked_out(p.tok);
-        p.mw().set_lockout_seq(p.tok);
+        p.mw().mark_next_lockout(p.tok);
         self.raise(hal, p, f);
         self.fault = Some(f);
     }

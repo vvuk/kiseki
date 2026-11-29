@@ -326,7 +326,11 @@ pub(crate) struct MotionWords<const M: usize> {
     latched: AtomicBool,
     /// The tick-overrun lockout (until reset).
     locked_out: AtomicBool,
-    lockout_seq: AtomicU32,
+    /// Fault records M pushed into L's ring (wrapping; M only).
+    fault_pushes: AtomicU32,
+    /// The ring index (`fault_pushes` after its push) of the newest
+    /// lock-out record, 0 for none.
+    lockout_at: AtomicU32,
     /// Wrapping total of credit kicks (one load tells H nothing moved).
     kicks: AtomicU32,
     /// Wrapping count bumped after every M publication H or L takes in
@@ -356,7 +360,8 @@ impl<const M: usize> MotionWords<M> {
             locked_out: AtomicBool::new(false),
             kicks: AtomicU32::new(0),
             news: AtomicU32::new(0),
-            lockout_seq: AtomicU32::new(0),
+            fault_pushes: AtomicU32::new(0),
+            lockout_at: AtomicU32::new(0),
             stop: StopWord::new(),
             tx_dropped: AtomicU32::new(0),
         }
@@ -475,14 +480,33 @@ impl<const M: usize> MotionWords<M> {
     pub(crate) fn set_latched(&self, _: MW, v: bool) {
         self.latched.store(v, Ordering::Release);
     }
-    /// Lock-out records pushed (wrapping); L replaces its latched fault
-    /// with the record that follows each increment.
-    pub(crate) fn lockout_seq(&self) -> u32 {
-        self.lockout_seq.load(Ordering::Acquire)
+    /// The index (1-based count of M's records, wrapping) of the newest
+    /// lock-out record, 0 for none: L replaces its latched fault with
+    /// the record it pops at that index, so the held fault is the last
+    /// lock-out whatever else M queued around it.
+    pub(crate) fn lockout_at(&self) -> u32 {
+        self.lockout_at.load(Ordering::Acquire)
     }
-    pub(crate) fn set_lockout_seq(&self, _: MW) {
-        let v = self.lockout_seq.load(Ordering::Relaxed);
-        self.lockout_seq.store(v.wrapping_add(1), Ordering::Release);
+    /// The next record M pushes is a lock-out (stored before the push:
+    /// L can pop that record only after this is visible).
+    pub(crate) fn mark_next_lockout(&self, _: MW) {
+        let k = self.fault_pushes.load(Ordering::Relaxed).wrapping_add(1);
+        self.lockout_at.store(k, Ordering::Release);
+    }
+    /// A record went into the ring (M only).
+    fn count_fault_push(&self, _: MW) {
+        let v = self.fault_pushes.load(Ordering::Relaxed);
+        self.fault_pushes
+            .store(v.wrapping_add(1), Ordering::Relaxed);
+    }
+    /// A push failed: if it was the marked lock-out record, unmark it so
+    /// the next record is not taken for it (the lock-out still holds; L
+    /// keeps the fault it has latched).
+    fn unmark_failed_push(&self, _: MW) {
+        let k = self.fault_pushes.load(Ordering::Relaxed).wrapping_add(1);
+        if self.lockout_at.load(Ordering::Relaxed) == k {
+            self.lockout_at.store(0, Ordering::Release);
+        }
     }
     pub(crate) fn set_locked_out(&self, _: MW) {
         self.locked_out.store(true, Ordering::Release);
@@ -908,7 +932,10 @@ impl<const M: usize, const Q: usize> MotionPort<'_, M, Q> {
     #[inline(always)]
     pub(crate) fn push_fault(&mut self, f: Fault) {
         if self.sh.mfault.split().0.push(f).is_err() {
+            self.sh.mw.unmark_failed_push(self.tok);
             self.sh.mw.count_dropped(self.tok);
+        } else {
+            self.sh.mw.count_fault_push(self.tok);
         }
         self.sh.mw.fault_pushed(self.tok);
     }

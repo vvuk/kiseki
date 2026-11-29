@@ -101,7 +101,9 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     /// Test-only entry points (`test_api`) are not host traffic.
     #[cfg(test)]
     pub(crate) not_host: bool,
-    seen_lockout: u32,
+    /// M's fault records popped (wrapping), matched against
+    /// `MotionWords::lockout_at`.
+    m_popped: u32,
 }
 
 /// [`PROBE_BATCH_MIN_MS`] in device ticks.
@@ -129,7 +131,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             motion_stalled: false,
             #[cfg(test)]
             not_host: false,
-            seen_lockout: 0,
+            m_popped: 0,
         }
     }
 
@@ -315,13 +317,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     None => break,
                 },
             };
-            // The first M record after a lock-out was announced is the
-            // lock-out fault (M publishes the count before pushing).
-            let lock = from_m && p.mw().lockout_seq() != self.seen_lockout;
-            if lock {
-                self.seen_lockout = p.mw().lockout_seq();
-                self.latched = Some(f);
-            } else if f.severity >= Severity::StopMotion && self.latched.is_none() {
+            // M's record at the marked index is the newest lock-out fault
+            // (M marks the index before pushing): it replaces the latch.
+            if from_m {
+                self.m_popped = self.m_popped.wrapping_add(1);
+            }
+            let at = p.mw().lockout_at();
+            let lock = from_m && at != 0 && self.m_popped == at;
+            if lock || (f.severity >= Severity::StopMotion && self.latched.is_none()) {
                 self.latched = Some(f);
             }
             if self.latched.is_some() {
@@ -385,6 +388,16 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     pub(crate) fn clear_fault(&mut self, p: &mut LinkPort<'_, M, Q>) -> Option<Fault> {
         self.collect_faults(p);
         if p.mw().locked_out() {
+            // `tick_overrun`/`lock_out`: latched until reset; queued again
+            // so a host that missed it (boot-time lock-out) learns why.
+            // `latched` is M's lock-out record: `collect_faults` just took
+            // it in (M announces the lock-out before pushing it, and its
+            // run is atomic to L). The caller publishes it ahead of the ack.
+            if let Some(f) = self.latched
+                && self.pending.push(f).is_err()
+            {
+                self.tx_dropped = self.tx_dropped.saturating_add(1);
+            }
             return None;
         }
         self.motion_stalled = false;
@@ -571,6 +584,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             self.forward_m(p, out, Some(&hdr), MotionCmd::Halt(hdr));
         } else if key_matches(k, ClearFaultEp::REQ_ID) {
             let cleared = self.clear_fault(p);
+            // A locked-out device's fault goes out ahead of the ack (L is
+            // the only fault publisher, so the order is decided here).
+            self.flush_faults(p.topic(), out);
             let ack = ClearFaultAck {
                 tick: hal.now(),
                 cleared,

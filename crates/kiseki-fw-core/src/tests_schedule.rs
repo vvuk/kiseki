@@ -659,3 +659,137 @@ fn bounded_drain_and_command_ring_back_pressure() {
     }
     assert_eq!(tx.msgs.len(), total, "each answered once");
 }
+
+/// What one `ClearFault` request put on the wire, in order: `true` for
+/// a fault record (checked to be `f`), `false` for the ack (checked to
+/// clear nothing).
+fn clear_fault_wire(msgs: &mut Vec<Vec<u8>>, f: &Fault) -> Vec<bool> {
+    let mut order = Vec::new();
+    for m in msgs.drain(..) {
+        let (h, b) = split(&m).unwrap();
+        if key_matches(&h.key, FaultTopic::TOPIC_ID) {
+            let g: Fault = decode(b).unwrap();
+            assert_eq!((g.code, g.detail), (f.code, f.detail));
+            order.push(true);
+        } else if key_matches(&h.key, ClearFaultEp::RESP_ID) {
+            let a: ClearFaultAck = decode(b).unwrap();
+            assert_eq!(a.cleared, None, "a lock-out is never cleared");
+            order.push(false);
+        } else if !key_matches(&h.key, ThermalTopic::TOPIC_ID)
+            && !key_matches(&h.key, CreditTopic::TOPIC_ID)
+        {
+            panic!("unexpected message {:?}", h.key);
+        }
+    }
+    order
+}
+
+/// Boot lock-out re-send (ksk-naox) under interleaving: M latches the
+/// lock-out in its own run (no settle), `ClearFault` requests arrive
+/// between M and H runs and between L's transmit work, in random orders.
+/// Each request puts the fault on the wire exactly once, ahead of its
+/// ack (the very first one also carries M's original record, which L
+/// had not collected yet); L's transmit work in between sends no fault;
+/// the device stays locked out and motion stays refused.
+#[test]
+fn lock_out_resend_on_clear_fault_under_interleaving() {
+    let seeds: u64 = if cfg!(miri) { 1 } else { 16 };
+    for seed in 1..=seeds {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut d = dev();
+        let mut tx = Tx::default();
+        let f = Fault {
+            source: FaultSource::System,
+            code: FaultCode::BootCheck,
+            severity: Severity::Shutdown,
+            tick: 0,
+            detail: kiseki_proto::boot_check::detail(kiseki_proto::boot_check::HSE_START, 7),
+        };
+        tick_cores(&mut d, &mut tx, true);
+        tx.msgs.clear();
+        {
+            let mut mp = d.sh.motion();
+            d.m.lock_out(&mut d.hal, &mut mp, f);
+        }
+        let mut b = [0u8; 16];
+        let mut req = |s: u8| {
+            let n = encode(&mut b, ClearFaultEp::REQ_ID, s, &()).unwrap();
+            b[..n].to_vec()
+        };
+        // First request before L took M's record in: the original and
+        // the re-send, then the ack.
+        d.run_l_handle(&req(0), &mut tx);
+        assert_eq!(clear_fault_wire(&mut tx.msgs, &f), [true, true, false]);
+        for s in 1..=32u8 {
+            d.hal_mut().now += 1;
+            let now = d.run_m(&mut tx);
+            assert!(
+                clear_fault_wire(&mut tx.msgs, &f).is_empty(),
+                "M sends no fault"
+            );
+            let early = rng.chance(50);
+            if early {
+                d.run_l_handle(&req(s), &mut tx);
+                assert_eq!(clear_fault_wire(&mut tx.msgs, &f), [true, false]);
+            }
+            let c = d.next_chore();
+            if rng.chance(70) {
+                d.run_h(c, now, &mut tx);
+            }
+            if !early {
+                d.run_l_handle(&req(s), &mut tx);
+                assert_eq!(clear_fault_wire(&mut tx.msgs, &f), [true, false]);
+            }
+            if rng.chance(50) {
+                while d.run_l_work(&mut tx, 1) {}
+                assert!(
+                    clear_fault_wire(&mut tx.msgs, &f).is_empty(),
+                    "no extra copy"
+                );
+            }
+            assert!(d.locked_out());
+        }
+        d.run_l_handle(&encode_seg_of(0, 2), &mut tx);
+        d.run_l_handle(&encode_seg_of(1, 2), &mut tx);
+        let mut seen = Seen::default();
+        seen.take(&mut tx.msgs);
+        assert_eq!(seen.rejected, 2, "seed {seed}: motion stays refused");
+        assert_eq!(d.fault().map(|g| g.code), Some(FaultCode::BootCheck));
+        assert_eq!(d.counters().tx_dropped, 0);
+    }
+}
+
+/// L latches the newest lock-out record whatever M queued around it
+/// before L ran: an ordinary M fault ahead of it, an earlier lock-out,
+/// a fault after it. The `ClearFault` re-send names that one.
+#[test]
+fn lock_out_record_is_found_among_queued_m_faults() {
+    let mk = |code, severity, detail| Fault {
+        source: FaultSource::System,
+        code,
+        severity,
+        tick: 0,
+        detail,
+    };
+    let before = mk(FaultCode::MotionStalled, Severity::StopMotion, 1);
+    let first = mk(FaultCode::InterruptPriority, Severity::Shutdown, 2);
+    let last = mk(FaultCode::BootCheck, Severity::Shutdown, 3);
+    let after = mk(FaultCode::MotionStalled, Severity::StopMotion, 4);
+    let mut d = dev();
+    let mut tx = Tx::default();
+    {
+        let mut mp = d.sh.motion();
+        d.m.raise(&mut d.hal, &mut mp, before);
+        d.m.lock_out(&mut d.hal, &mut mp, first);
+        d.m.lock_out(&mut d.hal, &mut mp, last);
+        d.m.raise(&mut d.hal, &mut mp, after);
+    }
+    while d.run_l_work(&mut tx, 1) {}
+    tx.msgs.clear();
+    assert_eq!(d.fault(), Some(last));
+    let mut b = [0u8; 16];
+    let n = encode(&mut b, ClearFaultEp::REQ_ID, 1, &()).unwrap();
+    d.run_l_handle(&b[..n], &mut tx);
+    assert_eq!(clear_fault_wire(&mut tx.msgs, &last), [true, false]);
+    assert_eq!(d.counters().tx_dropped, 0);
+}

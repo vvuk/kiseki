@@ -5,7 +5,7 @@ recommendations of section 11 (see `docs/decisions.md`); steps 1-3 go
 ahead, step 4 is decided after step 3's numbers. Step 1 (interrupt
 priorities) and step 2 (the fw-core split, section 12) are built (step 2
 done: cores driven one at a time in tests and the simulator, one test per
-section 4 row fw-core can show; hardware #156, #157 open); section
+section 4 row fw-core can show; hardware #158, #159 open); section
 12 lists where the build deviates from the text above, which is kept as
 written. Every claim about hardware is marked **measured**
 (with the number and where), **source** (crate, version, file) or
@@ -566,7 +566,7 @@ mean 140 on main, 166 now including two more profile marks. The
 nothing-new fast path loads M's `busy`, L's `news_m`, M's seen value, H's
 stop word and M's seen copy (no store, no barrier), then the clock, then
 L's pending-fault queue; a chore with nothing to do loads H's `news`
-before and after. Not measured on hardware (#156).
+before and after. Not measured on hardware (#158).
 
 Not done in step 2 (HANDOFF.md has the order): the simulator still calls
 the wrapper (it drives the three cores only through it); adversarial
