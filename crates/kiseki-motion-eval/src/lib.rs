@@ -499,6 +499,15 @@ impl Evaluator {
         }
     }
 
+    /// A 32-bit check word of [`Evaluator::position`]: the low word of the
+    /// fraction XOR the low word of the whole microsteps, i.e.
+    /// `(p as u32) ^ ((p >> FRAC_BITS) as u32)` of the raw position `p`,
+    /// without building the 128-bit value.
+    #[inline]
+    pub fn position_check(&self) -> u32 {
+        (self.frac as u32) ^ (self.whole as u32)
+    }
+
     /// Current position, Q.55 microsteps.
     pub fn position(&self) -> RawPosition {
         // frac is in 0..2^55, so OR-ing it into the shifted whole part is

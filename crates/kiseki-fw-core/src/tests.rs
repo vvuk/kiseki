@@ -354,6 +354,50 @@ fn pin_schedule_full() {
     assert_eq!(r[4], Err(PinError::ScheduleFull));
 }
 
+/// Defensive check at segment start: an entry whose check word is not the
+/// motor's position is not loaded; the motor stops with `PositionMismatch`.
+#[test]
+fn segment_prepared_elsewhere_faults_at_start() {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(100), 10, ONE / 2));
+    let epoch = d.shared().epoch_for_test(0);
+    assert!(d.sh.link().push_seg(
+        0,
+        Queued {
+            epoch,
+            seq: 1,
+            at: 0xdead,
+            ..Queued::default()
+        }
+    ));
+    advance(&mut d, &mut o, 100 + 30 * 10);
+    let f = d.fault().expect("fault");
+    assert_eq!(f.code, FaultCode::PositionMismatch);
+    assert_eq!(f.source, FaultSource::Motor(0));
+    assert_eq!(f.detail, 1);
+    // The first segment ran in full, the second not at all.
+    assert_eq!(d.hal().steps[0], 5);
+    assert!(!d.motor_busy(0));
+}
+
+/// The evaluator's check word is `pos_check` of its position (negative
+/// positions and fractions included): L's word and M's compare alike.
+#[test]
+fn position_check_matches_pos_check() {
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    for k in 0..10_000u32 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let lim = kiseki_motion_eval::POSITION_LIMIT;
+        let p = (i128::from(x as i64) << (k % 64)) % lim;
+        let e = kiseki_motion_eval::Evaluator::new(p);
+        assert_eq!(e.position(), p);
+        assert_eq!(e.position_check(), crate::pos_check(p), "{p}");
+    }
+}
+
 #[test]
 fn motion_runs_and_credit() {
     let mut d = dev();

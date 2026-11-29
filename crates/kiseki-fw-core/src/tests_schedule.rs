@@ -969,7 +969,8 @@ fn ctx_two_threads_never_acknowledge_a_dropped_segment() {
             let mut id = 0u32;
             while id < n {
                 let q = Queued {
-                    start: Some(id),
+                    start_at: id,
+                    is_start: true,
                     ..Queued::default()
                 };
                 match l.enqueue(0, q) {
@@ -999,7 +1000,7 @@ fn ctx_two_threads_never_acknowledge_a_dropped_segment() {
                 epoch = m.stop(0);
             }
             match m.pop(0) {
-                Some(q) if q.epoch != epoch => stale.push(q.start.unwrap_or(0)),
+                Some(q) if q.epoch != epoch => stale.push(q.start().unwrap_or(0)),
                 Some(_) => {}
                 None if finished => break,
                 None => std::thread::yield_now(),

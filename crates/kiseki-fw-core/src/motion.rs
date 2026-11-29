@@ -412,11 +412,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 continue;
             }
             while let Some(q) = p.segs().peek(i) {
-                if q.epoch != m.epoch || q.start.is_none() {
+                if q.epoch != m.epoch || q.start().is_none() {
                     let _ = p.segs().pop(i);
                     continue;
                 }
-                if let Some(t) = q.start {
+                if let Some(t) = q.start() {
                     m.active = true;
                     m.next_sample = t;
                     m.last_sample = t;
@@ -1132,10 +1132,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             }
             while tick_diff(now, m.next_sample) >= 0 {
                 if m.eval.is_idle() {
-                    if !start_segment(m, p, i) {
-                        break;
+                    match start_segment(m, p, i) {
+                        Start::Loaded => *starts = starts.wrapping_add(1),
+                        Start::Empty => break,
+                        Start::Mismatch => return Some((i, mismatch_fault(m, i))),
                     }
-                    *starts = starts.wrapping_add(1);
                 }
                 let steps = m.eval.advance();
                 if steps != 0 {
@@ -1346,18 +1347,42 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     }
 }
 
+/// Result of [`start_segment`].
+enum Start {
+    Loaded,
+    /// No entry (the motor is made inactive).
+    Empty,
+    /// The entry was prepared at another position (`PositionMismatch`;
+    /// the motor is made inactive, nothing loaded).
+    Mismatch,
+}
+
+/// The `PositionMismatch` fault of motor `i` (cold; `current_seq` holds the
+/// refused entry's sequence number).
+#[inline(never)]
+#[cold]
+fn mismatch_fault(m: &MMotor, i: usize) -> Fault {
+    Fault {
+        source: FaultSource::Motor(i as u8),
+        code: FaultCode::PositionMismatch,
+        severity: Severity::StopMotion,
+        tick: m.next_sample,
+        detail: u32::from(m.current_seq),
+    }
+}
+
 /// Segment start of an active motor whose evaluator is idle: pop the next
-/// entry of its epoch and copy its prepared terms in. `false` (motor made
-/// inactive) when there is none, which cannot happen by construction (the
-/// motor stops or faults at a segment end with an empty ring). Out of line
-/// and cold: once per segment.
+/// entry of its epoch, check its position word and copy its prepared terms
+/// in. `Empty` (motor made inactive) when there is none, which cannot
+/// happen by construction (the motor stops or faults at a segment end with
+/// an empty ring). Out of line and cold: once per segment.
 #[inline(never)]
 #[cold]
 fn start_segment<const M: usize, const Q: usize>(
     m: &mut MMotor,
     p: &mut MotionPort<'_, M, Q>,
     i: usize,
-) -> bool {
+) -> Start {
     // Entries of an older epoch were pushed across a stop: dropped.
     let q = loop {
         match p.segs().pop(i) {
@@ -1365,19 +1390,28 @@ fn start_segment<const M: usize, const Q: usize>(
             q => break q,
         }
     };
-    // `load_prepared` refuses only a busy evaluator (idle here). The
-    // terms were validated by L at enqueue against the tail position,
-    // which is this motor's position now.
-    let loaded = q.is_some_and(|q| {
-        m.current_seq = q.seq;
-        m.current_end = q.end;
-        m.eval.load_prepared(&q.prep).is_ok()
-    });
-    if !loaded {
+    let Some(q) = q else {
         m.active = false;
         p.mw().set_status(p.tok(), i, m.status());
+        return Start::Empty;
+    };
+    // The terms were validated by L at enqueue against the tail position,
+    // which is this motor's position now by construction; checked anyway.
+    if m.eval.position_check() != q.at {
+        m.active = false;
+        p.mw().set_status(p.tok(), i, m.status());
+        m.current_seq = q.seq;
+        return Start::Mismatch;
     }
-    loaded
+    // `load_prepared` refuses only a busy evaluator (idle here).
+    if m.eval.load_prepared(&q.prep).is_err() {
+        m.active = false;
+        p.mw().set_status(p.tok(), i, m.status());
+        return Start::Empty;
+    }
+    m.current_seq = q.seq;
+    m.current_end = q.end;
+    Start::Loaded
 }
 
 /// The step hand-over, out of line: the board's per-motor buffer address

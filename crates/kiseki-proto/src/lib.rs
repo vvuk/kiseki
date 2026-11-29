@@ -1760,6 +1760,11 @@ pub enum FaultCode {
     /// causes): `System`, `Shutdown`, latched like
     /// [`FaultCode::InterruptPriority`], link up.
     BootCheck,
+    /// A motor's position at a segment start is not the position the
+    /// segment was validated at when it was queued (a defensive check; no
+    /// known path leads here): `Motor(i)`, `StopMotion`, `detail` the
+    /// segment's sequence number. The segment is not loaded.
+    PositionMismatch,
 }
 
 /// Fault severity, ordered from mildest.

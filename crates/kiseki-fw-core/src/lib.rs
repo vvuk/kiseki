@@ -439,10 +439,32 @@ pub(crate) struct Queued {
     pub(crate) prep: Prepared,
     pub(crate) seq: u8,
     pub(crate) end: bool,
-    /// A stream start at this tick (the first segment of a stream).
-    pub(crate) start: Option<Tick>,
+    /// With `is_start`: a stream start at this tick (the first segment of
+    /// a stream). Not an `Option`: the slot stays 48 B with `at`.
+    pub(crate) start_at: Tick,
+    pub(crate) is_start: bool,
     /// M's stop epoch L saw when it pushed; M drops older ones.
     pub(crate) epoch: u32,
+    /// [`pos_check`] of the tail position `prep` was validated at: M
+    /// compares it with its position at the segment start (one compare,
+    /// once per segment) and faults on a mismatch instead of running the
+    /// terms from another position.
+    pub(crate) at: u32,
+}
+
+impl Queued {
+    /// The stream start tick, if this entry starts a stream.
+    pub(crate) fn start(&self) -> Option<Tick> {
+        self.is_start.then_some(self.start_at)
+    }
+}
+
+/// A 32-bit check word of a raw position: the low word of the whole
+/// microsteps XOR the low word of the fraction (any change of the low 32
+/// whole bits or of the low 32 fraction bits changes it).
+#[inline]
+pub(crate) fn pos_check(pos: kiseki_motion_eval::RawPosition) -> u32 {
+    (pos as u32) ^ ((pos >> kiseki_motion_eval::FRAC_BITS) as u32)
 }
 
 /// Encode `body` under `hdr` into `out`; whether it was committed.

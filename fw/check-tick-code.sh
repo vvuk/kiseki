@@ -29,8 +29,8 @@ WIDE='__multi3|__aeabi_lmul|__muldi3|__aeabi_uldivmod|__aeabi_ldivmod|__udivti3|
 # name|max lines of code (instructions and literal-pool words)|allowed wide calls (count per helper, "" for none).
 # A name starting with "~" matches anywhere in the demangled symbol
 # (generic methods print as `<Type<..>>::name::<..>`).
-CHECKS='~>::fast_path_busy::<|1460|
-kiseki_fw_core::motion::start_segment|130|
+CHECKS='~>::fast_path_busy::<|1500|
+kiseki_fw_core::motion::start_segment|160|
 kiseki_fw_core::motion::segment_done|165|
 SysTick|3550|__aeabi_uldivmod=1'
 # SysTick's one __aeabi_uldivmod: the thermal chore (not motion).

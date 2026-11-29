@@ -1413,8 +1413,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             prep,
             seq: r.seq,
             end: r.end,
-            start: if idle { r.start } else { None },
+            start_at: r.start.unwrap_or(0),
+            is_start: idle && r.start.is_some(),
             epoch: m.epoch,
+            at: crate::pos_check(m.tail_position),
         };
         if !p.push_seg(i, q) {
             return Err(EnqueueError::QueueFull);
