@@ -861,9 +861,12 @@ impl Clock for BoardHal {
             let now = self.clock.now();
             self.profile.mark(1 + phase.index(), now);
         }
+        #[cfg(not(feature = "bench-lean"))]
         if phase == kiseki_fw_core::TickPhase::Reports {
             self.fast_end = self.clock.now();
         }
+        #[cfg(feature = "bench-lean")]
+        let _ = phase;
     }
 
     /// `kiseki/system/timing`: the host window (request handling, under

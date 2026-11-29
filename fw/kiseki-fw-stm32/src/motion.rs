@@ -283,14 +283,17 @@ fn tick() {
             let now = d.hal().clock.now();
             d.hal_mut().profile.begin(start, now);
         }
+        #[cfg(not(feature = "bench-lean"))]
         d.hal_mut().note_tick_entry(start, MOTION_TICK_TICKS, site);
+        #[cfg(feature = "bench-lean")]
+        let _ = site;
         let mut out = ChannelOutbox::new(&TX);
         // Fast path every tick, then one housekeeping item
         // (`Device::tick`, ksk-2v2n). The board chore is ours: the
         // supervisor-beat check.
         // `link`: the chore handed the link something (no ring loads on
         // a tick whose chore announced nothing).
-        #[cfg(feature = "bench-stream")]
+        #[cfg(all(feature = "bench-stream", not(feature = "bench-lean")))]
         let starts0 = d.segment_starts();
         let (chore, link) = d.tick_link(&mut out);
         if link {
@@ -299,9 +302,11 @@ fn tick() {
         if chore == kiseki_fw_core::Chore::Board && supervisor_stalled() {
             d.supervisor_lost();
         }
+        #[cfg(not(feature = "bench-lean"))]
         let chore_end = d.hal().clock.now();
+        #[cfg(not(feature = "bench-lean"))]
         let _fast = d.hal_mut().note_split(start, chore, chore_end);
-        #[cfg(feature = "bench-stream")]
+        #[cfg(all(feature = "bench-stream", not(feature = "bench-lean")))]
         if d.motion_hint() || d.segment_starts() != starts0 {
             crate::hal::note_moving_fast(_fast, d.segment_starts() != starts0);
         }

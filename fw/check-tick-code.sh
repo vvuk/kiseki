@@ -10,9 +10,10 @@
 #    (`kiseki_fw_core::motion::start_segment`, `segment_done`, out of line)
 #    exist, call no wide-arithmetic helper and stay under an instruction
 #    bound;
-#  * the motion interrupt (`SysTick`: the per-tick moving path,
-#    `Evaluator::advance` and `load_prepared` are inlined into it) calls no
-#    wide-arithmetic helper beyond the allowed ones and stays under a bound.
+#  * the busy fast path (`Device::fast_path_busy`, out of line: the
+#    per-tick moving path with `Evaluator::advance` inlined) and the motion
+#    interrupt (`SysTick`: everything else of the tick, the chores) call no
+#    wide-arithmetic helper beyond the allowed ones and stay under a bound.
 # Symbols are matched demangled and by path (no hash), so rebuilds with new
 # hashes still match.
 #
@@ -25,8 +26,11 @@ ELF=${1:-target/thumbv6m-none-eabi/release/kiseki-fw-stm32}
 OBJDUMP=${OBJDUMP:-llvm-objdump}
 WIDE='__multi3|__aeabi_lmul|__muldi3|__aeabi_uldivmod|__aeabi_ldivmod|__udivti3|__divti3|__umodti3|__modti3|__udivmodti4|__ashlti3|__lshrti3|__ashrti3|__mulodi4|__muloti4'
 
-# name|max instructions|allowed wide calls (count per helper, "" for none)
-CHECKS='kiseki_fw_core::motion::start_segment|160|
+max instructions|max instructions|allowed wide calls (count per helper, "" for none).
+# A name starting with "~" matches anywhere in the demangled symbol
+# (generic methods print as `<Type<..>>::name::<..>`).
+CHECKS='~>::fast_path_busy::<|1500|
+kiseki_fw_core::motion::start_segment|160|
 kiseki_fw_core::motion::segment_done|200|
 SysTick|3800|__aeabi_uldivmod=1'
 # SysTick's one __aeabi_uldivmod: the thermal chore (not motion).
@@ -38,7 +42,8 @@ fail=0
 echo "$CHECKS" | while IFS='|' read -r name max allow; do
   body=$(awk -v f="$name" '
     /^[0-9a-f]+ <.*>:$/ { s=$0; sub(/^[0-9a-f]+ </,"",s); sub(/>:$/,"",s);
-      p = (s == f || index(s, f "::<") == 1 || index(s, f "<") == 1); next }
+      if (substr(f,1,1) == "~") p = index(s, substr(f,2)) > 0;
+      else p = (s == f || index(s, f "::<") == 1 || index(s, f "<") == 1); next }
     p && /^ *[0-9a-f]+:/' "$dis")
   n=$(printf '%s\n' "$body" | grep -c . || true)
   if [ "$n" -eq 0 ]; then

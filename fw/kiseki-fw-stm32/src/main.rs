@@ -39,6 +39,8 @@ mod outbox;
 mod panic;
 #[cfg(probe_bus)]
 mod probe;
+#[cfg(feature = "tick-in-ram")]
+mod ramtext;
 mod sites;
 #[cfg(socket_bus)]
 mod socket_bus;
@@ -76,6 +78,15 @@ async fn main(_spawner: Spawner) {
     // that can hang (hal.rs); then the watchdog (LSI, independent of the
     // clocks being set up next), so a hang in init resets too.
     hal::safe_outputs_early();
+    // Bench experiment: the tick's code into RAM before anything can run it.
+    #[cfg(feature = "tick-in-ram")]
+    {
+        ramtext::init();
+        defmt::warn!(
+            "tick-in-ram: {} bytes of tick code run from SRAM",
+            ramtext::bytes()
+        );
+    }
     if board::WATCHDOG {
         status::start_watchdog();
     }

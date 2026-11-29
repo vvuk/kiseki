@@ -58,6 +58,17 @@ bench-stream = ["kiseki-fw-core/bench"]
 # Diagnostics: per-phase cost of the motion tick (TIM2, 125 ns), logged
 # over defmt every 10 s. Off by default; nothing of it is built when off.
 tick-profile = []
+# Bench variant (ksk-t9n3): `bench-stream` with the per-tick statistics
+# compiled out except the whole-tick cost (no entry lateness, no fast-path
+# mark, no fast/chore split, no segment-start split): comparing its tick
+# typical with `bench-stream`'s measures the instrumentation itself. The
+# missing statistics read 0.
+bench-lean = ["bench-stream"]
+# Bench experiment (ksk-t9n3): the motion tick's fast path
+# (`Device::fast_path_busy` and what it calls per tick: evaluator, step
+# output) runs from SRAM instead of flash (2 wait states at 64 MHz).
+# Bench only until the user decides.
+tick-in-ram = ["bench-stream"]
 
 [dependencies]
 embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "time-driver-tim3", "unstable-pac"] }
