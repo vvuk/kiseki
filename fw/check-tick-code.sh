@@ -14,8 +14,18 @@
 #    per-tick moving path with `Evaluator::advance` inlined) and the motion
 #    interrupt (`SysTick`: everything else of the tick, the chores) call no
 #    wide-arithmetic helper beyond the allowed ones and stay under a bound.
+#  * the per-tick callees that stay out of line (`BoardHal::emit_pending`,
+#    the step pulse `pulse_run_one`) likewise.
 # Symbols are matched demangled and by path (no hash), so rebuilds with new
-# hashes still match.
+# hashes still match. "Wide-arithmetic helper" includes the 32-bit division
+# helpers (`__aeabi_uidiv` and friends, 40+ cycles on the M0+).
+#
+# Limits: only the functions listed are scanned, not their callees: a helper
+# call moved into some other out-of-line function they call passes unseen
+# (re-list a function here when it is split out of the tick). Calls are
+# found as `bl`/`blx <symbol>`; a `blx rN` through a register is not
+# resolved (rare on v6-M). Only the SKR image is checked, not the EBB36 or
+# the H723 images.
 #
 # Updating a bound deliberately: build, run this script, read the counts it
 # prints, and change the bound below in the same change that grew the code,
@@ -24,7 +34,7 @@
 set -eu
 ELF=${1:-target/thumbv6m-none-eabi/release/kiseki-fw-stm32}
 OBJDUMP=${OBJDUMP:-llvm-objdump}
-WIDE='__multi3|__aeabi_lmul|__muldi3|__aeabi_uldivmod|__aeabi_ldivmod|__udivti3|__divti3|__umodti3|__modti3|__udivmodti4|__ashlti3|__lshrti3|__ashrti3|__mulodi4|__muloti4'
+WIDE='__aeabi_uidiv|__aeabi_uidivmod|__aeabi_idiv|__aeabi_idivmod|__multi3|__aeabi_lmul|__muldi3|__aeabi_uldivmod|__aeabi_ldivmod|__udivti3|__divti3|__umodti3|__modti3|__udivmodti4|__ashlti3|__lshrti3|__ashrti3|__mulodi4|__muloti4'
 
 # name|max lines of code (instructions and literal-pool words)|allowed wide calls (count per helper, "" for none).
 # A name starting with "~" matches anywhere in the demangled symbol
@@ -32,8 +42,12 @@ WIDE='__multi3|__aeabi_lmul|__muldi3|__aeabi_uldivmod|__aeabi_ldivmod|__udivti3|
 CHECKS='~>::fast_path_busy::<|1500|
 kiseki_fw_core::motion::start_segment|160|
 kiseki_fw_core::motion::segment_done|165|
-SysTick|3550|__aeabi_uldivmod=1'
-# SysTick's one __aeabi_uldivmod: the thermal chore (not motion).
+SysTick|3550|__aeabi_uidiv=1 __aeabi_uldivmod=1
+<kiseki_fw_stm32::hal::BoardHal>::emit_pending|700|
+~::pulse_run_one::<|70|'
+# SysTick's one __aeabi_uldivmod: the thermal chore (not motion). Its one
+# __aeabi_uidiv: the entry-lateness statistics (`note_tick_entry`, lost
+# ticks when an entry is a whole period late or more; rare).
 
 dis=$(mktemp)
 trap 'rm -f "$dis"' EXIT
@@ -49,7 +63,7 @@ echo "$CHECKS" | while IFS='|' read -r name max allow; do
   if [ "$n" -eq 0 ]; then
     echo "check-tick-code: $name not found (inlined or renamed?)"; exit 1
   fi
-  calls=$(printf '%s\n' "$body" | grep -E '\bbl\b' | grep -oE "<($WIDE)>" | tr -d '<>' | sort | uniq -c | awk '{print $2"="$1}' | tr '\n' ' ' | sed 's/ $//')
+  calls=$(printf '%s\n' "$body" | grep -E '\bblx?\b' | grep -oE "<($WIDE)>" | tr -d '<>' | sort | uniq -c | awk '{print $2"="$1}' | tr '\n' ' ' | sed 's/ $//')
   echo "check-tick-code: $name: $n instructions (bound $max), wide calls: ${calls:-none} (allowed: ${allow:-none})"
   if [ "$n" -gt "$max" ]; then
     echo "check-tick-code: FAIL $name over its bound"; exit 1
