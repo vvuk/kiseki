@@ -204,7 +204,7 @@ async fn main(_spawner: Spawner) {
     );
     #[cfg(feature = "bench-stream")]
     defmt::warn!(
-        "BENCH IMAGE (bench-stream): driver enables held inactive, no driver bus, no heaters or fans; streams step STEP/DIR for measurement only"
+        "BENCH IMAGE (bench-stream): driver enables held inactive, no driver bus, heater and fan pins never written; streams step STEP/DIR for measurement only"
     );
     info!(
         "device tick {} Hz on TIM2 (timer clock {} Hz)",

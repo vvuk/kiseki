@@ -268,8 +268,13 @@ cleared at boot; an internal reset also sets `pin`; all false on the
 simulator); `watchdog` = the IWDG runs. `independent_watchdog: true` means
 the firmware hung or faulted and was reset (`kiseki-cli identify` warns).
 `bench` = a bench measurement image (firmware feature `bench-stream`:
-driver enables never driven, no driver bus, no heaters or fans; `false`
-on every normal image).
+driver enables never driven, no driver bus, heater and fan pins never
+written; `false` on every normal image). Such a device refuses
+`kiseki/heater/config` and `kiseki/fan/config` with `ThermalError::Bench`
+and drops `kiseki/heater/set` and `kiseki/fan/set`. It still accepts
+`kiseki/motor/enable` (the stream gate) and then reports `enabled: true`
+in `EnableAck` and `PositionReport` although the pin is never driven: a
+UI showing a bench device would show "energised" motors that are not.
 
 `kiseki/system/timing` (PROPOSED, ksk-7h4j): the motion tick statistics
 board code measures (the firmware's 10 s log values), in two pages so each
@@ -278,11 +283,14 @@ window, whole tick and fast path max/typical, per-chore max/typical; page
 1 `Waits`: entry lateness max and its site, lock hold max per site,
 overrunning ticks since boot, guard tripped). Device ticks saturated to
 `u16`. Maxima cover the window since the last `reset` (applied after a
-page-1 reply); typicals are running means. The window is the host's own:
-the firmware's log keeps a separate one. `NotMeasured` on a device that
-does not answer it (every firmware image but the bench image, to keep the
-128 KiB EBB36 image within flash; the simulator, except a simulated bench
-image, which reports zeros); `NoSuchPage` for page > 1.
+page-1 reply); typicals are running means. Read page 0 first: the
+firmware folds the tick's maxima into the window on page 0 only, so both
+pages are one snapshot and maxima arriving between the two reads count in
+the next window. The window is the host's own: the firmware's log keeps a
+separate one. Only fw-core built with its `bench` feature answers it
+(the bench image; normal firmware images answer `UnknownKey`, nothing of
+it is built); a simulated device answers `NotMeasured`, a simulated bench
+image zeros; `NoSuchPage` for page > 1.
 
 `kiseki/bootloader/enter` (PROPOSED, ksk-79bs): refused with `BadMagic`
 unless the body carries `BOOTLOADER_MAGIC` (a missing body is a

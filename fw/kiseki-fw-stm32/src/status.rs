@@ -290,8 +290,25 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
 /// (kept for the hardware check that a line no longer delays the motion
 /// interrupt: `logger.rs` masks interrupts only for a few instructions).
 fn log_stats() {
-    // The log's own window (`hal::Window`): `kiseki/system/timing` reads
-    // the same maxima through a window of its own.
+    #[cfg(not(feature = "bench-stream"))]
+    let Some(((cost, mean), (late, late_site, hold), split, overruns)) =
+        motion::with_device_at(crate::sites::Site::Supervisor, |d| {
+            let h = d.hal_mut();
+            (
+                (h.take_tick_cost_max(), h.tick_cost_mean()),
+                h.take_tick_stats(),
+                h.take_split_stats(),
+                h.overruns(),
+            )
+        })
+    else {
+        return;
+    };
+    #[cfg(not(feature = "bench-stream"))]
+    let holds = crate::sites::take_holds();
+    // `bench-stream`: the log's own window (`hal::Window`);
+    // `kiseki/system/timing` reads the same maxima through its own.
+    #[cfg(feature = "bench-stream")]
     let Some(((cost, mean), (late, late_site, hold), split, overruns, holds)) =
         motion::with_device_at(crate::sites::Site::Supervisor, |d| {
             let h = d.hal_mut();

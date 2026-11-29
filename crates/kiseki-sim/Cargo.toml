@@ -13,7 +13,7 @@ socketcan = ["kiseki-link/socketcan"]
 serial = ["kiseki-link/serial", "dep:serialport"]
 
 [dependencies]
-kiseki-fw-core = { workspace = true, features = ["schedule"] }
+kiseki-fw-core = { workspace = true, features = ["schedule", "bench"] }
 kiseki-proto = { workspace = true, features = ["std"] }
 kiseki-link = { workspace = true, features = ["std"] }
 kiseki-board.workspace = true

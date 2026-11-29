@@ -1077,7 +1077,7 @@ fn refused_requests_after_a_trip_have_no_effect() {
         &FanConfig { fan: 0, link: None },
     );
     assert_eq!(
-        o.all::<ThermalResult>(FanConfigEp::RESP_ID),
+        o.all::<ThermalResult>(FanConfigEp::RESP_ID)[..],
         [Err(ThermalError::Faulted)]
     );
     set(&mut d, 0, u16::MAX, 2000);
@@ -1289,4 +1289,45 @@ fn boot_check_lock_out_per_cause_resends_on_clear() {
         );
         assert_eq!(d.fault().unwrap().detail, detail);
     }
+}
+
+#[cfg(feature = "bench")]
+#[test]
+fn bench_image_refuses_heater_and_fan_requests_but_still_reports() {
+    let mut d = dev();
+    d.cfg_mut().bench = true;
+    assert_eq!(configure(&mut d, cfg(0)), Err(ThermalError::Bench));
+    let mut o = out();
+    send(
+        &mut d,
+        &mut o,
+        FanConfigEp::REQ_ID,
+        &FanConfig { fan: 0, link: None },
+    );
+    assert_eq!(
+        o.all::<ThermalResult>(FanConfigEp::RESP_ID)[..],
+        [Err(ThermalError::Bench)]
+    );
+    set(&mut d, 0, u16::MAX, 2000);
+    send(
+        &mut d,
+        &mut o,
+        FanSetTopic::TOPIC_ID,
+        &FanSet {
+            fan: 0,
+            duty: u16::MAX,
+        },
+    );
+    let (f, r) = run(&mut d, 1001);
+    assert!(f.is_empty());
+    // The thermal chore samples and reports as in the normal image.
+    assert_eq!(r.len(), 4);
+    assert_eq!(r[1].raw[0], 48_000);
+    assert!(
+        r.iter()
+            .all(|r| r.duty == [0; MAX_WIRE_HEATERS] && r.armed == 0)
+    );
+    assert!(!d.hal().heater.iter().any(|&h| h) && !d.hal().fan.iter().any(|&f| f));
+    // Dropped at the link: H never saw the heater command.
+    assert_eq!(d.thermal_refused(), 0);
 }

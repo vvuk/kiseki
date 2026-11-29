@@ -613,32 +613,68 @@ pin writes included).
 ```sh
 cd fw
 CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream        # SKR Mini E3 V3.0, opt-level 2
-CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s \
+KISEKI_OPT_LEVEL=s CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s \
     cargo build --release --features bench-stream                                  # the same at opt-level "s"
-KISEKI_BOARD=btt-ebb36-v1.2 CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream   # EBB36 (CAN)
+KISEKI_BOARD=btt-ebb36-v1.2 CARGO_TARGET_DIR=target-bench-ebb36 cargo build-small --features bench-stream   # EBB36 (CAN), level s
 ```
 
-(`CARGO_PROFILE_RELEASE_OPT_LEVEL` until the profile switch lands.)
-ELF: `target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32`.
+ELFs: `target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32`,
+`target-bench-s/thumbv6m-none-eabi/release/kiseki-fw-stm32`,
+`target-bench-ebb36/thumbv6m-none-eabi/release-small/kiseki-fw-stm32`.
+Run with `kiseki-cli --serial DEV bench stream` (`crates/kiseki-cli/src/bench.rs`,
+hardware test 163).
 
 What the image guarantees (every difference from the normal image is a
-`bench-stream` cfg at one of these points; with the feature off the code
-is the normal image's):
+`bench-stream` cfg at one of these points, or fw-core's `bench` feature
+which `bench-stream` turns on; with the feature off the normal image's
+motion tick and step code disassemble as before the bench work, up to
+literal-pool addresses):
 
 | site | bench image |
 |---|---|
 | `hal.rs` `StepOutput::set_enabled` | a separate empty function: the ENABLE pin is never written. It keeps the inactive level `safe_outputs_early` and `MotorPins::new` gave it at boot; the only other writers (`all_off`, `force_safe_levels`) drive it inactive |
 | `hal.rs` `StepOutput::driver`, `comm_line` | `None` / `false`: no driver register bus, so fw-core's "driver configured" gate does not apply (it gates only motors with a bus) and every `kiseki/driver/*` request is refused (`NoBus`): no UART datagram is ever sent to a driver |
-| `hal.rs` `Thermal::heater_count`, `fan_count`, `set_heater`, `set_fan` | 0 heaters, 0 fans (fw-core refuses every heater and fan request); the setters write nothing. The pins stay at their boot-time inactive level |
-| `hal.rs` `Clock::timing` | answers `kiseki/system/timing` (other images: `NotMeasured`) |
+| `hal.rs` `Thermal::set_heater`, `set_fan` | the pin write is skipped (behind `core::hint::black_box(false)`, so the optimiser keeps the work before it); the pins stay at their boot-time inactive level. Heater and fan counts are the board's, so the thermal chore (ADC sampling, PWM bookkeeping, reports) runs as in the normal image |
+| fw-core `link.rs` (feature `bench`, `Config::bench`) | `kiseki/heater/config` and `kiseki/fan/config` refused (`ThermalError::Bench`): no heater is ever armed, no fan link set; `kiseki/heater/set` and `kiseki/fan/set` dropped |
+| `hal.rs` `Clock::timing`, fw-core `kiseki/system/timing` | answered (normal images: `UnknownKey`); statistics windows for it and the 10 s log (`hal::Window`, `status.rs` `log_stats`) exist only here |
 | `hal.rs` `DeviceIdentity::firmware_version` | `0.1.0-bench` (shown by `kiseki-cli identify`) |
 | `main.rs` `CoreConfig::bench` | `true`: `kiseki/system/info` reports `bench: true` (the host's `bench stream` refuses any other device); boot log `BENCH IMAGE (bench-stream): ...` (warn) |
 | `status.rs` `pattern` | host connected: one 300 ms flash, one 100 ms flash, then off (instead of the two-flash heartbeat) |
 
 Everything else is the normal image: fw-core's evaluator, queues,
 credits, the step-slot code and its timing writing STEP and DIR through
-BSRR, the overrun monitor and guard (`Late`, `TickOverrun`), lock-outs,
-host-loss, faults and the IWDG.
+BSRR, the thermal chore, the overrun monitor and guard (`Late`,
+`TickOverrun`), lock-outs, host-loss, faults and the IWDG.
+
+What the measured tick then excludes: the GPIO stores for heater and fan
+pins (a few cycles each) and, because no heater can be configured
+without arming it, the per-heater safety checks (`thermal::check`: range,
+jump, stuck, runaway) that a print runs on every report; the thermal
+chore's ADC sampling, report assembly and PWM bookkeeping (at duty 0) are
+included. Fan links (forced fans) are excluded likewise.
+
+Tick equivalence (SKR, level 2, `llvm-objdump` of both builds,
+literal-pool words ignored): the normal image's `SysTick` (3244
+instructions), `emit_pending`, `pulse_run_one`, `all_off`, `TIM3_TIM4`,
+`HardFault` and `DefaultHandler` are instruction for instruction those
+of `main` before the bench work. The bench image's `SysTick` calls
+exactly the same functions as the normal one (`thermal::check`,
+`Pwm::advance`, `Pwm::set_duty`, `__aeabi_uldivmod`, ...) and is 156
+instructions shorter (3088), the inlined heater and fan GPIO stores (6
+fewer BSRR stores, with their pin-mask arithmetic); `emit_pending`
+(STEP/DIR), `pulse_run_one`, `all_off`, `TIM3_TIM4`, `HardFault` and
+`DefaultHandler` are identical (the bench statistics windows live in a
+static outside `BoardHal`, so its layout is the normal one).
+
+The TMC2209's UART and registers stay accessible while ENN is high: the
+datasheet's application figure says to start with ENN high and set GCONF
+before enabling the driver (TMC2209 datasheet Rev. 1.09 p. 12), and the
+normal firmware configures every driver over UART before it enables it.
+The bench image nevertheless sends no UART traffic by design: driver
+configuration is not on the per-tick path, so leaving it out changes
+nothing the measurement is for. GCONF bit 9 `test_mode` would make the
+driver treat ENN as enabled (p. 23); it resets to 0 at power-on and
+Kiseki's host never sets it.
 
 **Why nothing can move.** Every supported board drives its motors with
 TMC2209s whose ENN input switches the power stage off, all motor outputs

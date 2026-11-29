@@ -356,13 +356,42 @@ pub struct BoardHal {
     uid: [u8; 12],
     /// Per ADC channel: sequence number of the last conversion taken.
     adc_seen: [u16; board::ADC_COUNT],
-    /// Statistics window of the 10 s log (`status.rs`).
-    log_win: Window,
-    /// Statistics window of `kiseki/system/timing` (reset by the host).
-    host_win: Window,
+}
+
+/// `bench-stream` statistics windows, outside [`BoardHal`] so the bench
+/// image's `BoardHal` layout (and with it the tick's code) is the normal
+/// image's. Touched only in thread mode under the device lock.
+#[cfg(feature = "bench-stream")]
+#[derive(Clone, Copy, Default)]
+struct BenchWindows {
+    /// Window of the 10 s log (`status.rs`).
+    log: Window,
+    /// Window of `kiseki/system/timing` (reset by the host).
+    host: Window,
     /// `status::MOTION_TICKS` when the host window started.
-    #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
     host_ticks0: u32,
+}
+
+#[cfg(feature = "bench-stream")]
+static BENCH_WINDOWS: embassy_sync::blocking_mutex::Mutex<
+    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
+    core::cell::Cell<BenchWindows>,
+> = embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(BenchWindows {
+    log: Window::ZERO,
+    host: Window::ZERO,
+    host_ticks0: 0,
+}));
+
+#[cfg(feature = "bench-stream")]
+fn bench_windows<R>(f: impl FnOnce(&mut BenchWindows) -> R) -> R {
+    // Already inside the device lock's critical section (nesting is
+    // free); the copy in and out is a few dozen words.
+    BENCH_WINDOWS.lock(|c| {
+        let mut w = c.get();
+        let r = f(&mut w);
+        c.set(w);
+        r
+    })
 }
 
 /// Maxima of one statistics window (device ticks). The tick keeps
@@ -370,6 +399,7 @@ pub struct BoardHal {
 /// moves them into both windows (thread mode, under the lock), so the
 /// 10 s log and the host's `kiseki/system/timing` each see every tick
 /// without the tick doing anything extra.
+#[cfg(feature = "bench-stream")]
 #[derive(Clone, Copy, Default)]
 pub struct Window {
     pub tick: u32,
@@ -381,7 +411,18 @@ pub struct Window {
     pub holds: [u32; crate::sites::SITES],
 }
 
+#[cfg(feature = "bench-stream")]
 impl Window {
+    const ZERO: Window = Window {
+        tick: 0,
+        fast: 0,
+        chores: [0; kiseki_fw_core::Chore::COUNT],
+        late: 0,
+        late_site: 0,
+        handle: 0,
+        holds: [0; crate::sites::SITES],
+    };
+
     fn merge(&mut self, o: &Window) {
         self.tick = self.tick.max(o.tick);
         self.fast = self.fast.max(o.fast);
@@ -439,13 +480,11 @@ impl BoardHal {
             _hiz: hiz,
             uid: embassy_stm32::uid::uid(),
             adc_seen: [0; board::ADC_COUNT],
-            log_win: Window::default(),
-            host_win: Window::default(),
-            host_ticks0: 0,
         }
     }
 
     /// Move the maxima recorded since the last fold into both windows.
+    #[cfg(feature = "bench-stream")]
     fn fold(&mut self) {
         let (late, late_site, handle) = self.take_tick_stats();
         let mut w = Window {
@@ -460,17 +499,21 @@ impl BoardHal {
         for (o, c) in w.chores.iter_mut().zip(self.chore_cost.iter_mut()) {
             *o = c.take_max();
         }
-        self.log_win.merge(&w);
-        self.host_win.merge(&w);
+        bench_windows(|b| {
+            b.log.merge(&w);
+            b.host.merge(&w);
+        });
     }
 
     /// The 10 s log's window since its last take (and reset).
+    #[cfg(feature = "bench-stream")]
     pub fn take_log_window(&mut self) -> Window {
         self.fold();
-        core::mem::take(&mut self.log_win)
+        bench_windows(|b| core::mem::take(&mut b.log))
     }
 
     /// Typical (running mean) costs: whole tick, fast path, per chore.
+    #[cfg(feature = "bench-stream")]
     pub fn typicals(&self) -> (u32, u32, [u32; kiseki_fw_core::Chore::COUNT]) {
         let mut c = [0; kiseki_fw_core::Chore::COUNT];
         for (o, s) in c.iter_mut().zip(self.chore_cost.iter()) {
@@ -549,6 +592,12 @@ impl BoardHal {
         self.tick_cost.note(ticks);
     }
 
+    /// Running mean of the motion tick cost (device ticks).
+    #[cfg(not(feature = "bench-stream"))]
+    pub fn tick_cost_mean(&self) -> u32 {
+        self.tick_cost.mean()
+    }
+
     /// Record a motion tick's entry time (`start`, the interrupt's first
     /// statement, device ticks): its lateness versus the expected time
     /// (previous expected + one period). An entry earlier than expected
@@ -595,6 +644,18 @@ impl BoardHal {
         if let Some(c) = self.chore_cost.get_mut(chore.index()) {
             c.note(chore_end.wrapping_sub(self.fast_end));
         }
+    }
+
+    /// Take the fast-path (max, typical) and each chore's (max, typical)
+    /// since the last call (maxima reset, means kept).
+    #[cfg(not(feature = "bench-stream"))]
+    pub fn take_split_stats(&mut self) -> ((u32, u32), [(u32, u32); kiseki_fw_core::Chore::COUNT]) {
+        let fast = (self.fast_cost.take_max(), self.fast_cost.mean());
+        let mut chores = [(0, 0); kiseki_fw_core::Chore::COUNT];
+        for (o, c) in chores.iter_mut().zip(self.chore_cost.iter_mut()) {
+            *o = (c.take_max(), c.mean());
+        }
+        (fast, chores)
     }
 
     /// Record one tick's cost; true when the overrun fault must be raised
@@ -699,13 +760,19 @@ impl Clock for BoardHal {
     #[cfg(feature = "bench-stream")]
     fn timing(&mut self, reset: bool) -> Option<kiseki_proto::TickTiming> {
         use core::sync::atomic::Ordering;
-        self.fold();
-        let w = self.host_win;
+        // Fold on the first page only (fw-core passes `reset` with the
+        // last page): both pages then come from one snapshot, and maxima
+        // recorded between the two reads stay in the tick's own maxima
+        // for the next window instead of being cleared unseen.
+        if !reset {
+            self.fold();
+        }
+        let (w, ticks0) = bench_windows(|b| (b.host, b.host_ticks0));
         let now = crate::status::MOTION_TICKS.load(Ordering::Relaxed);
         let (tick_typical, fast_typical, chore_typical) = self.typicals();
         let t = kiseki_proto::TickTiming {
             period: crate::motion::MOTION_TICK_TICKS,
-            ticks: now.wrapping_sub(self.host_ticks0),
+            ticks: now.wrapping_sub(ticks0),
             tick_max: w.tick,
             tick_typical,
             fast_max: w.fast,
@@ -719,8 +786,10 @@ impl Clock for BoardHal {
             tripped: crate::motion::TICK_TRIPPED.load(Ordering::Relaxed),
         };
         if reset {
-            self.host_win = Window::default();
-            self.host_ticks0 = now;
+            bench_windows(|b| {
+                b.host = Window::ZERO;
+                b.host_ticks0 = now;
+            });
         }
         Some(t)
     }
@@ -944,31 +1013,49 @@ impl Thermal for BoardHal {
         let seen = self.adc_seen.get_mut(usize::from(channel))?;
         crate::adc::take(usize::from(channel), seen)
     }
-    /// `bench-stream`: none (every heater request is refused).
     fn heater_count(&self) -> u8 {
-        if cfg!(feature = "bench-stream") {
-            return 0;
-        }
         board::HEATER_COUNT as u8
     }
+    /// `bench-stream`: everything as in the normal image except the pin
+    /// write itself, which is skipped: the heater pin keeps its safe boot
+    /// level (`safe_outputs_early`). The skip hangs on
+    /// `core::hint::black_box(false)` so the optimiser cannot fold the
+    /// thermal chore's PWM and level bookkeeping away: the tick measured
+    /// is the normal one minus one GPIO store. fw-core also refuses every
+    /// heater request (`Config::bench`), so the duty is 0 anyway.
+    #[cfg(feature = "bench-stream")]
     fn set_heater(&mut self, heater: u8, on: bool) {
-        if !cfg!(feature = "bench-stream")
-            && usize::from(heater) < board::HEATER_COUNT
+        if usize::from(heater) < board::HEATER_COUNT
+            && let Some(p) = self.held.get_mut(usize::from(heater))
+            && core::hint::black_box(false)
+        {
+            p.set(on);
+        }
+    }
+    #[cfg(not(feature = "bench-stream"))]
+    fn set_heater(&mut self, heater: u8, on: bool) {
+        if usize::from(heater) < board::HEATER_COUNT
             && let Some(p) = self.held.get_mut(usize::from(heater))
         {
             p.set(on);
         }
     }
-    /// `bench-stream`: none.
     fn fan_count(&self) -> u8 {
-        if cfg!(feature = "bench-stream") {
-            return 0;
-        }
         board::FAN_COUNT as u8
     }
+    /// `bench-stream`: no pin write (as `set_heater`).
+    #[cfg(feature = "bench-stream")]
     fn set_fan(&mut self, fan: u8, on: bool) {
-        if !cfg!(feature = "bench-stream")
-            && usize::from(fan) < board::FAN_COUNT
+        if usize::from(fan) < board::FAN_COUNT
+            && let Some(p) = self.held.get_mut(board::HEATER_COUNT + usize::from(fan))
+            && core::hint::black_box(false)
+        {
+            p.set(on);
+        }
+    }
+    #[cfg(not(feature = "bench-stream"))]
+    fn set_fan(&mut self, fan: u8, on: bool) {
+        if usize::from(fan) < board::FAN_COUNT
             && let Some(p) = self.held.get_mut(board::HEATER_COUNT + usize::from(fan))
         {
             p.set(on);

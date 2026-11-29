@@ -1481,6 +1481,9 @@ pub enum ThermalError {
     NoWatchdog,
     /// A fault is latched: clear it, then configure (this re-arms).
     Faulted,
+    /// Bench measurement image (`SystemInfo::bench`): no heater or fan is
+    /// configured or commanded.
+    Bench,
 }
 
 /// Response of [`HeaterConfigEp`] and [`FanConfigEp`].

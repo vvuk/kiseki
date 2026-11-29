@@ -3134,24 +3134,33 @@ ksk-4jsr.
 - **Safety precondition (read first).** The motor supply may be on and
   motors wired: in this image the driver ENABLE pins are held at their
   inactive level (TMC2209 ENN high = power stage off, outputs floating)
-  from boot on and nothing writes them, so STEP/DIR activity moves
-  nothing (`fw/README.md` "Bench image"). This rests on the board file's
-  `enable ... active-low=#true` being right and EN not strapped to GND.
-  The first time: before any stream, check with `identify` that the
-  firmware version ends in `-bench` and system info shows `bench: true`,
-  that the LED shows the bench pattern (one long, one short flash), and
-  touch-test a motor shaft (it must turn freely by hand: no holding
-  torque). During the first profile keep a hand near the motor supply
+  from boot on and nothing writes them, so STEP/DIR activity produces
+  no torque (TMC2209 Rev. 1.09 p. 9: outputs floating with ENN high;
+  that the driver's microstep counter only advances meanwhile is an
+  assumption, not a datasheet statement). Heater and fan pins are never
+  written and no heater can be configured (`fw/README.md` "Bench
+  image"). This rests on the board file's `enable ... active-low=#true`
+  being right and EN not strapped to GND. The host command checks twice
+  before streaming: `bench: true` in system info, and for every motor no
+  driver bus (`kiseki/driver/info` = `NoBus`) and not enabled or moving
+  (`kiseki/motor/position`). On any exit (end, error, Ctrl-C) it halts
+  the device and disables every motor. The first time: before any
+  stream, check with `identify` that the firmware version ends in
+  `-bench` and system info shows `bench: true`, that the LED shows the
+  bench pattern (one long, one short flash), and, with the 24 V motor
+  supply on, turn a motor shaft by hand: it must turn freely (no holding
+  torque). Do this hand-turn test before the first profile. During the first profile keep a hand near the motor supply
   switch and watch for a shaft turning or humming; stop at once if one
   does. Unattended runs only after that first run behaved.
 - **Equipment:** SKR Mini E3 V3.0 (USB) with the debug probe (for the log
   cross-check only), motor supply on or off; optionally EBB36 for (d).
-- **Build:** level 2 and `s`, each flashed in turn (until the profile
-  switch lands, `s` is the environment override):
+- **Build:** level 2 and `s`, each flashed in turn (`KISEKI_OPT_LEVEL`
+  override for `s` on a 512 KiB board):
   ```sh
   (cd fw && CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream)
-  (cd fw && CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s cargo build --release --features bench-stream)
+  (cd fw && KISEKI_OPT_LEVEL=s CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_TARGET_DIR=target-bench-s cargo build --release --features bench-stream)
   # ELFs: fw/target-bench/thumbv6m-none-eabi/release/kiseki-fw-stm32, fw/target-bench-s/...
+  # EBB36: (cd fw && KISEKI_BOARD=btt-ebb36-v1.2 CARGO_TARGET_DIR=target-bench-ebb36 cargo build-small --features bench-stream)
   ```
 - **Do (per build):**
   ```sh
@@ -3163,11 +3172,17 @@ ksk-4jsr.
   ```
   (`--profile all` runs the four in a row; `b` and `d` first record
   `printers/test-print.gcode` on a simulated `printers/ender3-skr-mini.kdl`
-  printer, a few seconds of CPU.) Optionally repeat `c` with
-  `while :; do $CLI --serial $DEV identify; done` in another shell (USB
-  traffic, as #73). EBB36: the EBB36 bench build, `--profile d --motor 0`.
-- **Expected:** each profile prints a table: tick max/typical, fast path,
-  each chore, entry lateness with its site, lock holds per site,
+  printer, a few seconds of CPU.) No second process on the same tty
+  (two readers of one CDC-ACM port steal each other's bytes); the bench
+  command itself polls `kiseki/system/timing` during the run, which is
+  host traffic. EBB36: the EBB36 bench build, `--profile d --motor 0`.
+- **Expected:** each profile prints a table over the streaming window
+  only (sampled from shortly after the streams start to shortly before
+  the stop ramp): tick, fast path and each chore as max (largest of any
+  sample) and typical (running mean, min / median / max over the
+  samples); the thermal chore includes ADC sampling, reports and PWM
+  bookkeeping but not the per-heater checks (no heater can be configured
+  in this image); entry lateness with its site, lock holds per site,
   overrunning ticks, guard tripped, queue low-water and longest Credit
   gap per motor, fault, `final positions bit-exact`. Shape: (a) close to
   the idle figures of #158 (tick typical about 70, max a few hundred

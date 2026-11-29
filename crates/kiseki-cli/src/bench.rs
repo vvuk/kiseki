@@ -28,11 +28,26 @@
 //!   the device has it, else 0) replaying the extruder's segments of the
 //!   same recording (extrusion with retractions).
 //!
-//! The command refuses to run unless `kiseki/system/info` reports
-//! `bench: true`. Statistics come from `kiseki/system/timing` (reset
-//! before each profile, read after it); the host adds what it saw of the
-//! queues (low-water mark of the device queue as the host counts it, the
+//! Two independent guards before anything streams: `kiseki/system/info`
+//! must report `bench: true`, and for every motor of the device
+//! `kiseki/driver/info` must answer `NoBus` (no driver bus, so nothing
+//! configured) and `kiseki/motor/position` must report it neither
+//! enabled nor moving ([`require_idle_unconfigured`]). A normal image has
+//! a driver bus on the SKR's motors and is refused by the second guard
+//! even if the first were bypassed.
+//!
+//! Statistics come from `kiseki/system/timing`, sampled during the
+//! streaming window only (opened after every stream is established,
+//! closed before the motors come to rest; each sample starts a new
+//! device window): max columns are the largest maximum of any sample,
+//! typical columns the min / median / max over the samples of the
+//! device's running mean. The host adds what it saw of the queues
+//! (low-water mark of the device queue as the host counts it, the
 //! longest gap between two Credits per motor) and any fault.
+//!
+//! On every exit (a profile's end, an error, Ctrl-C) the command sends
+//! `kiseki/system/halt` and disables every motor of the device, best
+//! effort, so the device is left stopped.
 
 use kiseki_host::clock::ClockModel;
 use kiseki_host::motion::{Mirror, decel_to_rest, segment_from_poly};
@@ -40,7 +55,11 @@ use kiseki_host::{Client, Event};
 use kiseki_link::BlockingLink;
 use kiseki_proto::*;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Set by the Ctrl-C handler (`main`): the stream loop stops at once.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -391,6 +410,9 @@ pub struct HostView {
     pub fault: Option<Fault>,
     /// Final positions matched the host mirror (bit-exact).
     pub exact: bool,
+    /// `kiseki/system/timing` samples taken in the streaming window (each
+    /// covers the time since the previous one).
+    pub samples: Vec<TickTiming>,
 }
 
 struct Run {
@@ -405,8 +427,15 @@ struct Run {
     end: i128,
 }
 
-/// Stream `p` (all motors from one start tick, credit as granted).
-pub fn stream<L: BlockingLink>(c: &mut Client<L>, caps: &Capabilities, p: &Profile) -> Res<HostView>
+/// Stream `p` (all motors from one start tick, credit as granted),
+/// sampling `kiseki/system/timing` in the streaming window. `stop`:
+/// polled every loop; true ends the stream with an error (Ctrl-C).
+pub fn stream<L: BlockingLink>(
+    c: &mut Client<L>,
+    caps: &Capabilities,
+    p: &Profile,
+    stop: &dyn Fn() -> bool,
+) -> Res<HostView>
 where
     L::Error: std::fmt::Debug,
 {
@@ -459,7 +488,18 @@ where
         .max()
         .unwrap_or(0);
     let begin = clk.now() + Duration::from_millis(300);
-    let deadline = begin + Duration::from_secs_f64(total_ticks as f64 / hz(caps) + 3.0);
+    let secs = total_ticks as f64 / hz(caps);
+    let deadline = begin + Duration::from_secs_f64(secs + 3.0);
+    // The statistics window: from shortly after every stream runs to
+    // shortly before the last segments (the stop ramp) begin. The
+    // shortest segments' end is ignored: the margin is a quarter of the
+    // run at most 0.5 s on each side.
+    let margin = (secs / 4.0).min(0.5);
+    let win_open = begin + Duration::from_secs_f64(margin);
+    let win_close = begin + Duration::from_secs_f64((secs - margin).max(margin));
+    let period = Duration::from_secs_f64(((secs - 2.0 * margin) / 4.0).clamp(0.01, 1.0));
+    let mut next_sample: Option<std::time::Instant> = None;
+    let mut win_done = false;
     let mut inflight: VecDeque<(u8, usize)> = VecDeque::new();
     let mut last_alive = clk.now();
     let mut view = HostView {
@@ -495,8 +535,26 @@ where
             c.send_request::<GetClock>(&())?;
             last_alive = clk.now();
         }
+        if stop() {
+            return Err("bench stream: interrupted".into());
+        }
         c.pump(Duration::from_micros(500))?;
         let now = clk.now();
+        if !win_done && now >= win_open {
+            match next_sample {
+                // Open: start a fresh device window.
+                None => {
+                    timing(c, true)?;
+                    next_sample = Some(now + period);
+                }
+                Some(t) if now >= t || now >= win_close => {
+                    view.samples.push(timing(c, true)?);
+                    next_sample = Some(now + period);
+                    win_done = now >= win_close;
+                }
+                Some(_) => {}
+            }
+        }
         for ev in c.drain_events() {
             match ev {
                 Event::Fault(f) => view.fault = view.fault.or(Some(f)),
@@ -590,6 +648,66 @@ where
     Ok(view)
 }
 
+/// Minimum, median and maximum of `v` (zeros when empty).
+fn spread(mut v: Vec<u32>) -> (u32, u32, u32) {
+    v.sort_unstable();
+    match (v.first(), v.get(v.len() / 2), v.last()) {
+        (Some(a), Some(m), Some(b)) => (*a, *m, *b),
+        _ => (0, 0, 0),
+    }
+}
+
+/// Second guard, independent of `SystemInfo::bench`: every motor of the
+/// device has no driver bus (`kiseki/driver/info` answers `NoBus`, so no
+/// driver can be configured) and is neither enabled nor moving
+/// (`kiseki/motor/position`). Refuses otherwise.
+pub fn require_idle_unconfigured<L: BlockingLink>(c: &mut Client<L>, caps: &Capabilities) -> Res
+where
+    L::Error: std::fmt::Debug,
+{
+    for m in usable(caps) {
+        match c.driver_info(m) {
+            Ok(None) => {}
+            Ok(Some(i)) => {
+                return Err(format!(
+                    "refused: motor {m} has a driver bus ({:?} at address {}, configured: {}); \
+                     a bench image has none",
+                    i.kind, i.address, i.configured
+                )
+                .into());
+            }
+            Err(e) => return Err(format!("refused: motor {m}: driver info: {e}").into()),
+        }
+        let p = c
+            .request::<Position>(&GetPosition { motor: m })?
+            .map_err(|e| format!("refused: motor {m}: position: {e:?}"))?;
+        if p.enabled || p.moving {
+            return Err(format!(
+                "refused: motor {m} is {} before the bench stream",
+                if p.moving { "moving" } else { "enabled" }
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Leave the device stopped: halt, then disable every motor (best effort;
+/// errors are only printed).
+pub fn leave_stopped<L: BlockingLink>(c: &mut Client<L>, caps: &Capabilities)
+where
+    L::Error: std::fmt::Debug,
+{
+    if let Err(e) = c.halt() {
+        eprintln!("bench: halt failed: {e}");
+    }
+    for m in usable(caps) {
+        if let Err(e) = c.enable_motor(m, false) {
+            eprintln!("bench: disabling motor {m} failed: {e}");
+        }
+    }
+}
+
 /// Names of the chores and sites in [`TickTiming`] order.
 const CHORES: [&str; TIMING_CHORES] = [
     "thermal",
@@ -612,62 +730,84 @@ const SITES: [&str; TIMING_SITES] = [
     "other",
 ];
 
-/// The report table of one profile.
+/// The report table of one profile. `t0`/`t1`: readings before and
+/// after the profile (overrun counters only); the costs come from the
+/// window samples in `v`.
 pub fn report(
     p: &Profile,
     caps: &Capabilities,
-    t: &TickTiming,
-    overruns0: u32,
+    t0: &TickTiming,
+    t1: &TickTiming,
     v: &HostView,
 ) -> String {
     use std::fmt::Write;
     let us = |ticks: u32| f64::from(ticks) * 1e6 / f64::from(caps.tick_rate_hz.max(1));
+    let sm = &v.samples;
+    let max = |f: &dyn Fn(&TickTiming) -> u32| sm.iter().map(f).max().unwrap_or(0);
+    let typ = |f: &dyn Fn(&TickTiming) -> u32| spread(sm.iter().map(f).collect());
+    let ticks: u64 = sm.iter().map(|t| u64::from(t.ticks)).sum();
     let mut s = String::new();
     let _ = writeln!(s, "profile {}", p.name);
     let _ = writeln!(
         s,
-        "  {} motion ticks measured, {} segments sent; device ticks (us), period {} ({:.1} us)",
-        t.ticks,
+        "  streaming window: {} samples, {ticks} motion ticks; {} segments sent; device ticks (us), period {} ({:.1} us)",
+        sm.len(),
         v.sent,
-        t.period,
-        us(t.period)
+        caps.motion_tick_ticks,
+        us(caps.motion_tick_ticks)
     );
-    let _ = writeln!(s, "  {:<22} {:>14} {:>14}", "", "max", "typical");
-    let mut row = |name: &str, max: u32, typ: u32| {
+    let _ = writeln!(
+        s,
+        "  {:<22} {:>14}   typical (running mean) min / median / max",
+        "", "max"
+    );
+    let mut row = |name: &str, mx: u32, (a, m, b): (u32, u32, u32)| {
         let _ = writeln!(
             s,
-            "  {name:<22} {:>6} ({:>5.1}) {:>6} ({:>5.1})",
-            max,
-            us(max),
-            typ,
-            us(typ)
+            "  {name:<22} {:>6} ({:>5.1})   {a} / {m} / {b} ({:.1} / {:.1} / {:.1})",
+            mx,
+            us(mx),
+            us(a),
+            us(m),
+            us(b)
         );
     };
-    row("tick (whole body)", t.tick_max, t.tick_typical);
-    row("fast path", t.fast_max, t.fast_typical);
+    row(
+        "tick (whole body)",
+        max(&|t| t.tick_max),
+        typ(&|t| t.tick_typical),
+    );
+    row("fast path", max(&|t| t.fast_max), typ(&|t| t.fast_typical));
     for (i, n) in CHORES.iter().enumerate() {
-        row(&format!("chore {n}"), t.chore_max[i], t.chore_typical[i]);
+        row(
+            &format!("chore {n}"),
+            max(&|t| t.chore_max[i]),
+            typ(&|t| t.chore_typical[i]),
+        );
     }
+    let late = sm.iter().max_by_key(|t| t.late_max);
     let _ = writeln!(
         s,
         "  entry lateness max {} ({:.1} us), site {}",
-        t.late_max,
-        us(t.late_max),
-        SITES.get(usize::from(t.late_site)).unwrap_or(&"?")
+        late.map_or(0, |t| t.late_max),
+        us(late.map_or(0, |t| t.late_max)),
+        late.and_then(|t| SITES.get(usize::from(t.late_site)))
+            .unwrap_or(&"-")
     );
     let holds: Vec<String> = SITES
         .iter()
-        .zip(t.holds)
+        .enumerate()
+        .map(|(i, n)| (n, max(&|t| t.holds[i])))
         .filter(|(_, h)| *h > 0)
         .map(|(n, h)| format!("{n} {h}"))
         .collect();
     let _ = writeln!(s, "  lock holds max: {}", holds.join(", "));
     let _ = writeln!(
         s,
-        "  overrunning ticks while moving: {} (since boot {}), guard tripped: {}",
-        t.overruns.saturating_sub(overruns0),
-        t.overruns,
-        t.tripped
+        "  overrunning ticks while moving (whole profile): {} (since boot {}), guard tripped: {}",
+        t1.overruns.saturating_sub(t0.overruns),
+        t1.overruns,
+        t1.tripped
     );
     let lw: Vec<String> = v
         .low_water
@@ -697,8 +837,9 @@ pub fn report(
     s
 }
 
-/// Read both pages of `kiseki/system/timing`; `reset` starts a new
-/// window after the reading.
+/// Read both pages of `kiseki/system/timing` (one device snapshot: the
+/// firmware folds on page 0); `reset` starts a new window after the
+/// reading.
 pub fn timing<L: BlockingLink>(c: &mut Client<L>, reset: bool) -> Res<TickTiming>
 where
     L::Error: std::fmt::Debug,
@@ -742,6 +883,36 @@ where
     L::Error: std::fmt::Debug,
 {
     require_bench(c)?;
+    require_idle_unconfigured(c, caps)?;
+    // Ctrl-C stops the stream; the device is then halted below. A second
+    // Ctrl-C exits at once (the device's host-loss timeout stops it).
+    // Only one handler per process: a later `main` keeps the first. Not
+    // in unit tests (other tests in the process install their own; the
+    // interrupt path is tested through `run_profiles`' `stop`).
+    INTERRUPTED.store(false, Ordering::SeqCst);
+    #[cfg(not(test))]
+    let _ = ctrlc::set_handler(|| {
+        if INTERRUPTED.swap(true, Ordering::SeqCst) {
+            std::process::exit(130);
+        }
+        eprintln!("\nbench: interrupted, halting the device");
+    });
+    let r = run_profiles(c, caps, o, &|| INTERRUPTED.load(Ordering::SeqCst));
+    leave_stopped(c, caps);
+    r
+}
+
+/// The profiles of `main` (guards done; the caller leaves the device
+/// stopped whatever this returns).
+pub fn run_profiles<L: BlockingLink>(
+    c: &mut Client<L>,
+    caps: &Capabilities,
+    o: &Opts,
+    stop: &dyn Fn() -> bool,
+) -> Res<Vec<String>>
+where
+    L::Error: std::fmt::Debug,
+{
     let needs_rec = o.profiles.iter().any(|p| matches!(p, 'b' | 'd'));
     let rec = if needs_rec {
         eprintln!("recording {} on a simulated {} ...", o.gcode, o.config);
@@ -766,10 +937,11 @@ where
         if prof.motors.is_empty() {
             return Err(format!("profile {}: no motor of this device in it", prof.name).into());
         }
+        require_idle_unconfigured(c, caps)?;
         let t0 = timing(c, true)?;
-        let view = stream(c, caps, &prof)?;
-        let t = timing(c, false)?;
-        let r = report(&prof, caps, &t, t0.overruns, &view);
+        let view = stream(c, caps, &prof, stop)?;
+        let t1 = timing(c, false)?;
+        let r = report(&prof, caps, &t0, &t1, &view);
         println!("{r}");
         out.push(r);
         if let Some(f) = view.fault {
@@ -840,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn bench_image_enables_nothing_and_has_no_heaters() {
+    fn bench_image_enables_nothing_and_configures_no_heater_or_fan() {
         let (mut c, sim) = setup(true);
         let caps = c.identify().unwrap().caps;
         assert!(c.request::<SystemInfoEp>(&()).unwrap().bench);
@@ -849,10 +1021,118 @@ mod tests {
             c.enable_motor(m, true).unwrap();
         }
         assert!(sim.outputs().ever_enabled.iter().all(|e| !*e));
-        // No driver bus, no heaters, no fans.
+        // No driver bus. Heaters and fans exist (the thermal chore runs as
+        // in the normal image) but nothing configures or commands them.
         assert_eq!(c.driver_info(0).ok().flatten(), None);
         let ti = c.request::<ThermalInfoEp>(&()).unwrap();
-        assert_eq!((ti.heaters, ti.fans), (0, 0));
+        assert_eq!(ti.fans, 1);
+        assert_eq!(
+            c.request::<FanConfigEp>(&FanConfig { fan: 0, link: None })
+                .unwrap(),
+            Err(ThermalError::Bench)
+        );
+        drop(c);
+        sim.stop().unwrap();
+    }
+
+    #[test]
+    fn second_guard_refuses_a_driver_bus_or_an_enabled_motor() {
+        // A normal image (driver bus on every motor), the bench flag aside.
+        let (mut c, sim) = setup(false);
+        let caps = c.identify().unwrap().caps;
+        let e = require_idle_unconfigured(&mut c, &caps)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("has a driver bus"), "{e}");
+        drop(c);
+        sim.stop().unwrap();
+        // A bench image with a motor left enabled.
+        let (mut c, sim) = setup(true);
+        let caps = c.identify().unwrap().caps;
+        require_idle_unconfigured(&mut c, &caps).unwrap();
+        c.enable_motor(2, true).unwrap();
+        let e = require_idle_unconfigured(&mut c, &caps)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("motor 2 is enabled"), "{e}");
+        drop(c);
+        sim.stop().unwrap();
+    }
+
+    /// Every motor stopped and disabled, as the device reports it.
+    fn assert_stopped(c: &mut Client<CanLink<VirtualCan>>, caps: &Capabilities) {
+        for m in usable(caps) {
+            let p = c
+                .request::<Position>(&GetPosition { motor: m })
+                .unwrap()
+                .unwrap();
+            assert!(!p.moving && !p.enabled, "motor {m}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn interrupt_mid_stream_leaves_the_device_halted() {
+        let (mut c, sim) = setup(true);
+        let caps = c.identify().unwrap().caps;
+        let n = std::cell::Cell::new(0u32);
+        // "Ctrl-C" after a few hundred loop turns, the motors streaming.
+        let stop = || {
+            n.set(n.get() + 1);
+            n.get() > 300
+        };
+        let mut o = opts("c");
+        o.seconds = 5.0;
+        let e = run_profiles(&mut c, &caps, &o, &stop)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("interrupted"), "{e}");
+        // Still streaming before the guard runs.
+        let moving = (0..4).any(|m| {
+            c.request::<Position>(&GetPosition { motor: m })
+                .unwrap()
+                .unwrap()
+                .moving
+        });
+        assert!(moving);
+        leave_stopped(&mut c, &caps);
+        assert_stopped(&mut c, &caps);
+        drop(c);
+        sim.stop().unwrap();
+    }
+
+    #[test]
+    fn error_mid_profile_leaves_the_device_halted() {
+        let (mut c, sim) = setup(true);
+        let caps = c.identify().unwrap().caps;
+        // A segment the device refuses (above the step limit) after a
+        // good start: the stream errors out with motors enabled.
+        let v = f64::from(caps.max_steps_per_tick);
+        let mut segs = constant(v * 0.5, 20_000, 2_000, false);
+        segs.insert(3, segment_from_poly(v * 50.0, 0.0, 0.0, 100));
+        let p = Profile {
+            name: "bad".into(),
+            motors: vec![(0, segs)],
+        };
+        let r = stream(&mut c, &caps, &p, &|| false);
+        assert!(
+            r.is_err() || r.as_ref().is_ok_and(|v| v.fault.is_some()),
+            "{r:?}"
+        );
+        leave_stopped(&mut c, &caps);
+        assert_stopped(&mut c, &caps);
+        drop(c);
+        sim.stop().unwrap();
+    }
+
+    #[test]
+    fn statistics_are_sampled_inside_the_streaming_window() {
+        let (mut c, sim) = setup(true);
+        let caps = c.identify().unwrap().caps;
+        let p = profile_a(&caps, 0, 2.0);
+        let v = stream(&mut c, &caps, &p, &|| false).unwrap();
+        // 2 s run: window 0.5 s .. 1.5 s, a sample every 0.25 s.
+        assert!((3..=6).contains(&v.samples.len()), "{}", v.samples.len());
+        leave_stopped(&mut c, &caps);
         drop(c);
         sim.stop().unwrap();
     }
@@ -866,6 +1146,7 @@ mod tests {
         for t in &r {
             assert!(t.contains("fault: none; final positions bit-exact"), "{t}");
         }
+        assert_stopped(&mut c, &caps);
         assert!(sim.outputs().ever_enabled.iter().all(|e| !*e));
         assert!(sim.outputs().steps.iter().any(|s| *s != 0));
         drop(c);

@@ -712,6 +712,25 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             ));
         } else if key_matches(k, ThermalInfoEp::REQ_ID) {
             self.forward_h(p, out, Some(&hdr), HouseCmd::Info(hdr));
+        } else if cfg!(feature = "bench")
+            && self.cfg.bench
+            && (key_matches(k, HeaterConfigEp::REQ_ID) || key_matches(k, FanConfigEp::REQ_ID))
+        {
+            // Bench image: nothing heats or blows. Configuring a heater
+            // arms it and a fan link can force a fan on, so both are
+            // refused; the thermal chore still samples and reports.
+            let res: ThermalResult = Err(ThermalError::Bench);
+            let id = if key_matches(k, HeaterConfigEp::REQ_ID) {
+                HeaterConfigEp::RESP_ID
+            } else {
+                FanConfigEp::RESP_ID
+            };
+            self.reply(out, &hdr, id, &res);
+        } else if cfg!(feature = "bench")
+            && self.cfg.bench
+            && (key_matches(k, HeaterSetTopic::TOPIC_ID) || key_matches(k, FanSetTopic::TOPIC_ID))
+        {
+            // Bench image: heater and fan commands are dropped.
         } else if key_matches(k, HeaterConfigEp::REQ_ID) {
             req!(HeaterConfig, |r| self.forward_h(
                 p,
@@ -776,10 +795,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 bootloader: self.cfg.bootloader,
                 reset_cause: self.cfg.reset_cause,
                 watchdog: self.cfg.watchdog,
-                bench: self.cfg.bench,
+                bench: cfg!(feature = "bench") && self.cfg.bench,
             };
             self.reply(out, &hdr, SystemInfoEp::RESP_ID, &info);
-        } else if key_matches(k, TimingEp::REQ_ID) {
+        } else if cfg!(feature = "bench") && key_matches(k, TimingEp::REQ_ID) {
             req!(TimingReq, |r| {
                 // Page 1 is the last: the reset applies after it.
                 let res: TimingResult = if r.page > 1 {

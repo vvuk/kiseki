@@ -408,8 +408,10 @@ pub struct Config {
     /// Whether board code runs a hardware watchdog (`kiseki/system/info`).
     pub watchdog: bool,
     /// Bench measurement image (`kiseki/system/info`): board code holds
-    /// the driver enables inactive and has no driver bus, heaters or fans.
-    /// fw-core only reports it.
+    /// the driver enables inactive, has no driver bus and skips the heater
+    /// and fan pin writes. With feature `bench` fw-core also refuses every
+    /// heater and fan configuration (`ThermalError::Bench`) and drops
+    /// heater and fan commands; the thermal chore runs as usual.
     pub bench: bool,
 }
 

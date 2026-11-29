@@ -208,7 +208,8 @@ pub struct SimConfig {
     /// A bench measurement image (firmware feature `bench-stream`): the
     /// device reports it (`SystemInfo::bench`), driver enables are never
     /// applied (`SimOutputs::enabled` stays `false`), there is no driver
-    /// bus and no heater or fan; streams step as usual.
+    /// bus; heater and fan pins are never written (fw-core refuses every
+    /// heater and fan request); streams step as usual.
     pub bench: bool,
     /// Record every segment the device is sent ([`SimOutputs::segment_log`]).
     pub record_segments: bool,
@@ -496,15 +497,16 @@ impl Thermal for SimHal {
         self.thermal_now()?.convert(usize::from(ch))
     }
     fn heater_count(&self) -> u8 {
-        if self.bench {
-            return 0;
-        }
         self.thermal
             .lock()
             .map(|t| t.spec.heaters.len() as u8)
             .unwrap_or(0)
     }
     fn set_heater(&mut self, h: u8, on: bool) {
+        if self.bench {
+            // As the bench firmware: the pin keeps its safe level.
+            return;
+        }
         if let Some(mut t) = self.thermal_now()
             && let Some(x) = t.heater_on.get_mut(usize::from(h))
         {
@@ -512,15 +514,15 @@ impl Thermal for SimHal {
         }
     }
     fn fan_count(&self) -> u8 {
-        if self.bench {
-            return 0;
-        }
         self.thermal
             .lock()
             .map(|t| t.spec.fans.len() as u8)
             .unwrap_or(0)
     }
     fn set_fan(&mut self, f: u8, on: bool) {
+        if self.bench {
+            return;
+        }
         if let Some(mut t) = self.thermal_now()
             && let Some(x) = t.fan_on.get_mut(usize::from(f))
         {

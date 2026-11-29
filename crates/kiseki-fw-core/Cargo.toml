@@ -20,6 +20,11 @@ kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
 # `Device::run_m`/`run_h`/`run_l_*`: the cores one at a time, in any order
 # (simulator schedules, adversarial tests). Not in firmware images.
 schedule = []
+# Bench measurement image support: `kiseki/system/timing` and, when
+# `Config::bench` is set, refusal of every heater and fan request. Off in
+# normal firmware images (nothing of it is built); the firmware's
+# `bench-stream` and the simulator turn it on.
+bench = []
 
 [lints]
 workspace = true
