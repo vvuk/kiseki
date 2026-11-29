@@ -43,6 +43,7 @@
 
 pub mod adc_seq;
 pub mod boot;
+pub mod boot_check;
 pub mod can_timing;
 #[cfg(feature = "build")]
 pub mod chip;

@@ -199,6 +199,9 @@ pub struct SimConfig {
     pub heat_without_watchdog: bool,
     /// A simulated LDC1612 eddy-current probe (probe 0), or none.
     pub probe: Option<SimProbeSpec>,
+    /// Latched with `Device::lock_out` right after start, as the
+    /// firmware does for a failed boot check (`BootCheck`).
+    pub boot_lock_out: Option<kiseki_proto::Fault>,
 }
 
 /// Device id of a simulated device unless configured.
@@ -224,6 +227,7 @@ impl Default for SimConfig {
             watchdog: true,
             heat_without_watchdog: false,
             probe: None,
+            boot_lock_out: None,
         }
     }
 }
@@ -977,7 +981,7 @@ impl<const M: usize> CoreN<M> {
             therm_secs: 0.0,
             tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
         };
-        let dev: SimDevice<M> = Device::new(
+        let mut dev: SimDevice<M> = Device::new(
             hal,
             Config {
                 board_hash: cfg.resources.board_hash,
@@ -995,6 +999,9 @@ impl<const M: usize> CoreN<M> {
                 watchdog: cfg.watchdog,
             },
         );
+        if let Some(f) = cfg.boot_lock_out {
+            dev.lock_out(f);
+        }
         if let Ok(mut id) = hooks.identity.lock() {
             let mut b = [0u8; 64];
             let n = kiseki_fw_core::can_node::identity_reply(&dev.identity(), &mut b);

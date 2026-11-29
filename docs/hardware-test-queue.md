@@ -1993,11 +1993,12 @@ is switched.
   core supply regulates.
 - **Expected:** STM32H723ZET6, a 12 MHz crystal, VCAP about 1.0 to 1.4 V,
   VDD33USB 3.0 to 3.6 V, IWDG1_SW = 1 (0 = hardware watchdog, always
-  on: record it, the Katapult wait would be reset too). If VDD33USB is absent: the image refuses to run
-  at boot (`refusing to run: USB: VDD33USB not present`, LED fast, never
-  enumerates): record it, bean (the internal USB regulator from VDD50USB,
-  PWR_CR3.USBREGEN, would be the change). A crystal other than 12 MHz:
-  change `hse-hz` first (the image would refuse to run, test 108).
+  on: record it, the Katapult wait would be reset too). If VDD33USB is absent: the image runs
+  locked out without a link (`boot check failed: USB: VDD33USB not
+  present`, `BootCheck`, LED five flashes, never enumerates): record it,
+  bean (the internal USB regulator from VDD50USB, PWR_CR3.USBREGEN, would
+  be the change). A crystal other than 12 MHz: change `hse-hz` first (the
+  image would run locked out from the HSI, test 108).
 
 ## 107. H723: Katapult and first flash
 
@@ -2033,16 +2034,18 @@ is switched.
   12000 HSE cycles` (57600..70400) and `crystal check: ~4000 device
   ticks per 32000 HSI cycles` (3600..4400), clock `400 MHz (PLL1, VOS1,
   LDO ...)`, timer clock 200000000 Hz, no panic. Booted from Katapult:
-  the same two lines (the clock reset runs first; a `refusing to run:
+  the same two lines (the clock reset runs first; a `boot check failed:
   clock reset: ...` line instead names the step that did not complete:
   record it, bean ksk-rm47). Both wrong-crystal images booted from
-  Katapult too: the same refusal. Both wrong-crystal images (declared 8 MHz: measured
-  ~42700; declared 16 MHz: ~85300; 64000 expected) log `refusing to run: crystal check
-  failed` before the PLL is set up, never enumerate on USB, and blink the
-  status LED fast (about 5 Hz on the HSI); nothing is driven (test 111
-  measures it). Recover a refusing board by double-tapping reset into
-  Katapult and flashing (`kiseki-cli bootloader` cannot reach it); over
-  SWD, a default-status-pin image needs connect-under-reset.
+  Katapult too: the same lock-out. Both wrong-crystal images (declared 8 MHz: measured
+  ~42700; declared 16 MHz: ~85300; 64000 expected) log `boot check failed:
+  crystal check failed` before the PLL is set up, then run the 400 MHz
+  tree from the HSI locked out (`BootCheck`, detail `0x04` in the top
+  byte and the measured count below; LED five flashes then off), enumerate
+  on USB, `$CLI --serial $DEV identify` prints `fault reported: ...
+  BootCheck ...` and the cause, and `$CLI --serial $DEV bootloader`
+  reaches Katapult; nothing is driven (test 111 measures it). Test 156
+  covers the same states with a faked failure on the real crystal.
 
 ## 109. H723: USB enumerate and identify
 
@@ -2929,3 +2932,36 @@ ksk-4jsr.
   pre-existing, not caused by this change, for steps 2-3 of the proposal.
   Still owed: (a) on the fix-round image (the `after start` line) and an
   L under (c) that matches the holds.
+
+
+## 156. Boot checks lock out with the link up (ksk-naox)
+
+- [ ] **Closes:** ksk-naox hardware check (each failed boot check runs
+  locked out, reachable, no watchdog reset loop).
+- **Equipment:** SKR Mini E3 V3.0 and, when on hand, the Octopus V1.1
+  H723, USB to the host; VM off, nothing configured.
+- **Build:** one image per fake, each with the IWDG on, from `fw/`:
+  `KISEKI_WATCHDOG=on cargo build --release --features boot-crystal-test`
+  (a), `--features boot-tick-clock-test` (b), `--features
+  boot-after-test` (c), `--features boot-usb-supply-test` (d; H723:
+  `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_WATCHDOG=on cargo build-h7
+  --features ...`). Flash each through Katapult as usual.
+- **Do:** per image: wait 10 s after power-up, then `$CLI --serial $DEV
+  identify`, `$CLI --serial $DEV driver setup 0 --current 0.5`, then
+  `$CLI --serial $DEV bootloader`; read the defmt log where a probe is
+  attached. For (d) only watch the LED and `lsusb` for 10 s, then
+  double-tap reset.
+- **Expected:** (a)-(c): the log has `boot check failed: boot-...-test:
+  ... faked as failed (BootCheck detail 0x0N......)` (N = 4, 5, 7) and
+  `BootCheck latched: ... link up`; the board enumerates and stays up
+  (no reset loop: identify's `reset_cause` after the run shows no
+  `independent_watchdog`); the status LED shows five 100 ms flashes then
+  100 ms off; identify prints `fault reported: Fault { ... code:
+  BootCheck ... }` and `locked out until reset: <cause>`; driver setup is
+  refused (`Faulted`); `bootloader` reaches Katapult. (a) on the H723
+  also logs clock `HSI -> 400 MHz` and timer clock 200000000 Hz (the
+  crystal-free fallback tree). (d): never enumerates, LED five flashes
+  steadily for the whole 10 s (no reset loop: the pattern never
+  restarts).
+- **Notes:** a real failure of the same check gives the same states with
+  the real cause (test 108 for the crystal).

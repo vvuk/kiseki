@@ -741,7 +741,18 @@ impl Machine {
                 device: d.name.clone(),
                 source: e,
             })?;
-            dev.client.drain_events();
+            // A locked-out device answers `None` and sends its fault again.
+            for e in dev.client.drain_events() {
+                if let Event::Fault(f) = e
+                    && let Some(why) = lock_out_cause(&f)
+                {
+                    return Err(MachineError::LockedOut {
+                        device: d.name.clone(),
+                        fault: f,
+                        why,
+                    });
+                }
+            }
             if let Some(f) = cleared {
                 cleared_faults.push(ClearedFault {
                     device: d.name.clone(),
@@ -3990,4 +4001,16 @@ fn socket_hint(socket: &str, address: u8, e: HostError) -> HostError {
         _ => return e,
     };
     HostError::DriverCheck(format!("{why} ({e})"))
+}
+
+/// The cause in words if `f` is a lock-out fault (latched until reset).
+pub fn lock_out_cause(f: &kiseki_proto::Fault) -> Option<&'static str> {
+    match f.code {
+        FaultCode::TickOverrun => Some("the motion interrupt overran its budget"),
+        FaultCode::InterruptPriority => {
+            Some("interrupt priorities differ from the firmware's scheme")
+        }
+        FaultCode::BootCheck => Some(kiseki_proto::boot_check::describe(f.detail)),
+        _ => None,
+    }
 }

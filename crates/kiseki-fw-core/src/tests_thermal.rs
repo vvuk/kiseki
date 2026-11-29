@@ -1123,3 +1123,47 @@ fn lock_out_with_polling_keeps_heating_refused() {
     assert!(!d.hal().heater[0]);
     assert_eq!(d.fault().unwrap().code, FaultCode::InterruptPriority);
 }
+
+/// A boot-check lock-out per cause (board code latches it before the
+/// first poll, as the firmware does): heating refused, `ClearFault`
+/// clears nothing and sends the fault again ahead of its ack.
+#[test]
+fn boot_check_lock_out_per_cause_resends_on_clear() {
+    use kiseki_proto::boot_check as bc;
+    for cause in [
+        bc::RCC_RESET,
+        bc::HSE_START,
+        bc::HSE_COUNT,
+        bc::CRYSTAL_BEFORE,
+        bc::TICK_CLOCK,
+        bc::HSI_COUNT,
+        bc::CRYSTAL_AFTER,
+        bc::USB_SUPPLY,
+    ] {
+        let mut d = dev();
+        let detail = bc::detail(cause, 1234);
+        d.lock_out(Fault {
+            source: kiseki_proto::FaultSource::System,
+            code: FaultCode::BootCheck,
+            severity: Severity::Shutdown,
+            tick: 0,
+            detail,
+        });
+        run(&mut d, 5);
+        assert_eq!(configure(&mut d, cfg(0)), Err(ThermalError::Faulted));
+        let mut o = out();
+        send(&mut d, &mut o, ClearFaultEp::REQ_ID, &());
+        assert_eq!(
+            o.all::<ClearFaultAck>(ClearFaultEp::RESP_ID)[0].cleared,
+            None
+        );
+        let faults = o.all::<Fault>(FaultTopic::TOPIC_ID);
+        assert!(
+            faults
+                .iter()
+                .any(|f| f.code == FaultCode::BootCheck && f.detail == detail),
+            "cause {cause}: {faults:?}"
+        );
+        assert_eq!(d.fault().unwrap().detail, detail);
+    }
+}

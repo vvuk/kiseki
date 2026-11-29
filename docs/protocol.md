@@ -534,6 +534,18 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   priority read-back (boot, and 2 s after start) failed. Same lock-out as
   `TickOverrun` (`Device::lock_out`), but the device keeps polling and the
   link stays up.
+- `FaultCode::BootCheck` (`System`, `Shutdown`, `detail` = cause in bits
+  31..24, a cause value in 23..0, `kiseki_proto::boot_check`: 1 clock
+  reset step, 2 crystal did not start, 3 crystal timer did not count, 4
+  crystal before the PLL (measured count), 5 TIM2 clock (kHz), 6 HSI
+  timer did not count, 7 crystal after init (measured), 8 USB supply;
+  ksk-naox): a firmware boot check failed. Same lock-out as
+  `InterruptPriority`, link up (except 8, where no USB link is possible).
+- A locked-out device (`TickOverrun`, `InterruptPriority`, `BootCheck`)
+  answers `ClearFault` with `None` and sends its fault again just before
+  that ack, so a host that missed the boot-time report learns the cause;
+  host bring-up refuses such a device (`MachineError::LockedOut`, naming
+  the cause).
 - `FaultCode::TickOverrun` (`System`, `Shutdown`, `detail` = last tick
   cost in device ticks; ksk-2823): the firmware's motion-interrupt overrun
   guard tripped. Latched until reset (`ClearFault` answers `None`); it

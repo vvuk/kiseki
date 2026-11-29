@@ -34,6 +34,15 @@ watchdog-test = []
 # periods, to check that the overrun guard trips (TickOverrun), USB stays
 # up and bootloader entry works.
 slow-tick-test = []
+# Hardware tests only (ksk-naox): fake one failed boot check, to see the
+# device run locked out (BootCheck, LED five flashes) with the link up
+# (USB supply: down) and without a watchdog reset loop. Crystal check
+# before init (the image then runs the crystal-free fallback tree), TIM2
+# clock, crystal check after init, USB supply (no link: LED only).
+boot-crystal-test = []
+boot-tick-clock-test = []
+boot-after-test = []
+boot-usb-supply-test = []
 # Hardware test only (ksk-z0tu): flood the log to show drops and the drop
 # report. Every 10 s the supervisor writes 200 lines in a burst (more than
 # the 1 KiB RTT ring holds), and the motion interrupt writes one line every

@@ -1,0 +1,74 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! [`crate::FaultCode::BootCheck`]: the `detail` layout and the causes.
+//!
+//! `detail` = cause in bits 31..24, a cause-specific value in bits 23..0
+//! (saturated). The device sends the first failed check; every failure
+//! is in its boot log.
+
+/// The clock tree could not be brought back to its reset state before
+/// the crystal check (H7; value = the step, 0-based, in
+/// `kiseki_fw_support::rcc_reset::Step` order).
+pub const RCC_RESET: u8 = 1;
+/// The crystal did not start within 10 ms (H7; value 0).
+pub const HSE_START: u8 = 2;
+/// The timer counting the crystal did not count (H7; value 0).
+pub const HSE_COUNT: u8 = 3;
+/// Crystal against the internal oscillator before the PLL: outside the
+/// tolerance (H7; value = measured internal-oscillator cycles).
+pub const CRYSTAL_BEFORE: u8 = 4;
+/// The device tick timer's clock is not the one the image was built
+/// for (value = timer clock in kHz).
+pub const TICK_CLOCK: u8 = 5;
+/// The timer counting the internal oscillator did not count after init
+/// (H7; value 0).
+pub const HSI_COUNT: u8 = 6;
+/// Crystal against the internal oscillator after init: outside the
+/// tolerance (H7; value = measured device ticks).
+pub const CRYSTAL_AFTER: u8 = 7;
+/// The USB transceiver supply is absent (H7 VDD33USB; value 0). No USB
+/// link is possible, so a host never sees this one.
+pub const USB_SUPPLY: u8 = 8;
+
+/// `detail` for `cause` and `value`.
+pub const fn detail(cause: u8, value: u32) -> u32 {
+    let v = if value > 0x00FF_FFFF {
+        0x00FF_FFFF
+    } else {
+        value
+    };
+    ((cause as u32) << 24) | v
+}
+
+/// What failed, for a `detail`.
+pub const fn describe(detail: u32) -> &'static str {
+    match (detail >> 24) as u8 {
+        RCC_RESET => "clock tree reset before the crystal check did not complete",
+        HSE_START => "crystal did not start (running from the internal oscillator)",
+        HSE_COUNT => "crystal check timer did not count (running from the internal oscillator)",
+        CRYSTAL_BEFORE => {
+            "crystal frequency differs from the board file's hse-hz (running from the internal oscillator)"
+        }
+        TICK_CLOCK => "device tick timer clock differs from the build's (tick rate wrong)",
+        HSI_COUNT => "crystal re-check timer did not count after init",
+        CRYSTAL_AFTER => "crystal re-check after init failed",
+        USB_SUPPLY => "USB transceiver supply absent",
+        _ => "unknown boot check",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_and_names() {
+        assert_eq!(detail(TICK_CLOCK, 200_000), 0x0503_0D40);
+        assert_eq!(detail(CRYSTAL_BEFORE, u32::MAX), 0x04FF_FFFF);
+        assert!(describe(detail(TICK_CLOCK, 1)).contains("tick"));
+        assert!(describe(detail(CRYSTAL_BEFORE, 1)).contains("hse-hz"));
+        assert_eq!(describe(0), "unknown boot check");
+    }
+}

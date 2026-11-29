@@ -1,11 +1,11 @@
 ---
 # ksk-naox
 title: Boot refusals keep the board off USB (no recovery without a probe)
-status: todo
+status: completed
 type: bug
 priority: high
 created_at: 2026-11-29T03:04:52Z
-updated_at: 2026-11-29T03:04:52Z
+updated_at: 2026-11-29T04:52:22Z
 ---
 
 User requirement: USB must always come up so the board can be recovered (identify, fault report, kiseki/bootloader/enter). Three boot checks in fw/kiseki-fw-stm32/src/main.rs instead call refuse(), which blinks the LED forever with the link never up (and, with the IWDG, reset-loops):
@@ -15,3 +15,15 @@ User requirement: USB must always come up so the board can be recovered (identif
 - chip::after_init() failure (H723: caches, crystal check, USB supply).
 
 Same problem the interrupt-priority check had (fixed in ksk-dhie step 1 by latching a lock-out fault via Device::lock_out and bringing the link up). For each: decide whether the link can run safely in that state (the fallback clock may not give a valid USB clock; a wrong TIM2 rate breaks clock sync), and if so latch a fault (own FaultCode) with the link up instead of refuse().
+
+## Summary of Changes
+
+Boot checks never refuse. Each failure is logged; the first latches
+`FaultCode::BootCheck` (detail = cause byte + value, `kiseki_proto::boot_check`)
+via `Device::lock_out`; the link comes up (H723 crystal failure: fallback
+400 MHz tree from the HSI, USB on HSI48 + CRS). Only a missing VDD33USB
+leaves no link (USB driver not started, LED only, IWDG fed). Status LED
+five flashes. A locked-out device re-sends its fault ahead of the
+`ClearFault` ack; machine bring-up refuses it (`MachineError::LockedOut`);
+`kiseki-cli identify` names the cause. Fake-failure features
+`boot-{crystal,tick-clock,after,usb-supply}-test`; hardware test 156.

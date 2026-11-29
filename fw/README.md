@@ -68,6 +68,11 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   V3.0). USB's 48 MHz comes from HSI48, trimmed by the CRS against the host's
   start-of-frame packets (the PLL cannot make 48 MHz alongside a 64 MHz
   SYSCLK from its 128 MHz VCO, and this works on crystal-less boards too).
+* Boot checks (TIM2 clock on every chip; H723: crystal before and after
+  init, VDD33USB) never stop the boot: a failure latches `BootCheck`
+  (locked out until reset, like `InterruptPriority`) and the link still
+  comes up, except without VDD33USB (no USB possible; see "Octopus V1.1
+  H723"). Not run on hardware (test 156).
 * USB: a standard CDC-ACM serial device (`/dev/ttyACM*` on Linux) on the
   board file's `link "usb"` pins. Each Kiseki datagram is one frame of the
   stream framing (COBS, zero delimiters, CRC-16; `docs/protocol.md`). The
@@ -278,6 +283,8 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   | slow blink, 500 ms on / 500 ms off | running, no host |
   | heartbeat: two 100 ms flashes, then 700 ms off | host connected (port open and the host spoke within the host-loss timeout) |
   | three 100 ms flashes, then 500 ms off | motion tick overrun guard tripped (`TickOverrun`, until reset); wins over the others |
+  | five 100 ms flashes, then 100 ms off | a boot check failed (`BootCheck`, until reset: crystal, TIM2 clock, USB supply); wins over the others but the guard (PROPOSED) |
+  | four 100 ms flashes, then 300 ms off | interrupt priorities wrong (`InterruptPriority`, until reset); wins over the others but the guard and a boot check (PROPOSED) |
   | fast blink, 100 ms on / 100 ms off | fault latched (`clear-fault`); wins over the others but the guard |
   | steady on | panic; the watchdog resets ~0.5 s later |
   | frozen (on or off, not changing) | hang; the watchdog resets ~0.5 s later |
@@ -909,17 +916,34 @@ HSI, outputs safe); a second check after init remains. Before that check the
 clock tree is brought back to its reset state from whatever a bootloader
 (Katapult) left (`kiseki_fw_support::rcc_reset`: flash latency up, SYSCLK
 to the HSI, prescalers / 1, PLLs off, HSE off and on again without bypass;
-every wait bounded, a step that does not complete is a refusal), so the
+every wait bounded, a step that does not complete is a failure), so the
 check always runs; there is no skip path.
-The image also refuses to run if VDD33USB is not present (USB33RDY not
-set within 100 ms), instead of hanging in the USB driver. While refusing
-with `KISEKI_WATCHDOG=on`, the unfed IWDG resets the chip every 500 ms
-(a reset loop; outputs held safe throughout). A refusing board is
-reflashed by **double-tapping reset** into Katapult: `kiseki-cli
-bootloader` cannot reach it (the link never comes up). Over SWD, a
-refusing image with the default status pin (PA13 = SWDIO, toggled
-throughout) needs connect-under-reset. Leave Katapult's "GPIO
-pins to set at startup" option empty for this board.
+The image also checks VDD33USB (USB33RDY within 100 ms) instead of
+hanging in the USB driver.
+
+**Boot checks never stop the boot** (ksk-naox; user requirement: the link
+must always come up for recovery). Every failure is logged (`boot check
+failed: ...`) and the first one latches `BootCheck` (`System`,
+`Shutdown`, the `Device::lock_out` of `InterruptPriority`: motion,
+enables, heating and configuration refused until reset; detail = cause
+in the top byte, `kiseki_proto::boot_check`). Per check:
+
+| check | clocks afterwards | link |
+|---|---|---|
+| H723 crystal before the PLL (or the clock reset before it) | fallback tree: the same 400 MHz PLL1 from the HSI (M 16, N 200), TIM2 200 MHz, USB from HSI48 + CRS (needs no crystal) | up |
+| TIM2 clock not `TIM2_CLOCK_HZ` (any chip) | as configured (tick rate wrong, clock sync off) | up (USB on HSI48, CAN on the crystal: neither uses TIM2) |
+| H723 crystal re-check after init | as configured | up (USB on HSI48) |
+| H723 VDD33USB absent | as configured | **none possible**: the USB driver is not started (the transceiver has no supply); the board runs locked out, LED only |
+
+The supervisor keeps feeding the IWDG in every case (motion tick and
+executor run), so there is no reset loop. Recover with `kiseki-cli
+bootloader` (or by double-tapping reset when VDD33USB is absent). A clock
+reset step that never completes may still hang embassy's init (then the
+IWDG resets): that is a chip fault, not a configuration one. Build
+features `boot-crystal-test`, `boot-tick-clock-test`, `boot-after-test`
+and `boot-usb-supply-test` fake one failed check each (hardware test
+156). Leave Katapult's "GPIO pins to set at startup" option empty for
+this board.
 Memory: application at `0x0802_0000` (Katapult's 128 KiB), RAM = the
 128 KiB AXI SRAM at `0x2400_0000` with Katapult's request slot in its
 last 8 bytes (`0x2401_FFF8`).

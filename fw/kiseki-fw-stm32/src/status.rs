@@ -43,9 +43,12 @@
 //!   three 100 ms flashes then 500 ms off (wins over the others; PROPOSED);
 //! * fault latched: fast blink, 100 ms on / 100 ms off (wins over the
 //!   others but the guard);
+//! * a boot check failed (`BootCheck`, until reset; clocks, tick timer
+//!   clock, USB supply): five 100 ms flashes then 100 ms off (wins over
+//!   the others but the guard; PROPOSED);
 //! * interrupt priorities wrong (`InterruptPriority`, until reset): four
-//!   100 ms flashes then 300 ms off (wins over the others but the guard;
-//!   PROPOSED);
+//!   100 ms flashes then 300 ms off (wins over the others but the guard
+//!   and a boot check; PROPOSED);
 //! * panic: steady on (panic handler), then the watchdog resets the chip;
 //! * hang: frozen in whatever state, then the watchdog resets the chip;
 //! * reboot into the bootloader: off.
@@ -95,9 +98,11 @@ pub fn take_reset_cause() -> ResetCause {
 }
 
 /// LED state at step `n` (0..20) of a 1 s frame.
-fn pattern(n: u32, overrun: bool, prio: bool, fault: bool, host: bool) -> bool {
+fn pattern(n: u32, overrun: bool, boot: bool, prio: bool, fault: bool, host: bool) -> bool {
     if overrun {
         matches!(n, 0 | 1 | 4 | 5 | 8 | 9)
+    } else if boot {
+        matches!(n, 0 | 1 | 4 | 5 | 8 | 9 | 12 | 13 | 16 | 17)
     } else if prio {
         matches!(n, 0 | 1 | 4 | 5 | 8 | 9 | 12 | 13)
     } else if fault {
@@ -106,6 +111,21 @@ fn pattern(n: u32, overrun: bool, prio: bool, fault: bool, host: bool) -> bool {
         matches!(n, 0 | 1 | 4 | 5)
     } else {
         n < 10
+    }
+}
+
+/// A boot check failed (`kiseki_fw_support::boot_check`): set once at
+/// boot, never cleared; the device is locked out ([`boot_fault`]).
+pub static BOOT_CHECK: AtomicBool = AtomicBool::new(false);
+
+/// The lock-out fault for a failed boot check.
+pub fn boot_fault(f: &kiseki_fw_support::boot_check::Fail) -> kiseki_proto::Fault {
+    kiseki_proto::Fault {
+        source: kiseki_proto::FaultSource::System,
+        code: kiseki_proto::FaultCode::BootCheck,
+        severity: kiseki_proto::Severity::Shutdown,
+        tick: crate::hal::TickTimer::now_raw(),
+        detail: f.detail(),
     }
 }
 
@@ -209,7 +229,8 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
             let host = session && d.host_active();
             let overrun = motion::TICK_TRIPPED.load(Ordering::Relaxed);
             let prio = PRIO_WRONG.load(Ordering::Relaxed);
-            let on = !reboot && pattern(step, overrun, prio, fault, host);
+            let boot = BOOT_CHECK.load(Ordering::Relaxed);
+            let on = !reboot && pattern(step, overrun, boot, prio, fault, host);
             d.hal_mut().set_status(on);
             (reboot, step == 0)
         });

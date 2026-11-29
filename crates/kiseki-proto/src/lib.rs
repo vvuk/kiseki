@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 pub use postcard_rpc::header::{VarHeader, VarKey, VarKeyKind, VarSeq};
 pub use postcard_rpc::{Endpoint, Key, Topic};
 
+pub mod boot_check;
 #[cfg(feature = "std")]
 pub mod schema_file;
 
@@ -1482,6 +1483,11 @@ pub enum FaultCode {
     /// and configuration refused), and the link stays up so the device
     /// can be identified and sent to its bootloader.
     InterruptPriority,
+    /// A firmware check at boot failed (clocks, the device tick's timer
+    /// clock, a supply; [`boot_check`] has the `detail` layout and the
+    /// causes): `System`, `Shutdown`, latched like
+    /// [`FaultCode::InterruptPriority`], link up.
+    BootCheck,
 }
 
 /// Fault severity, ordered from mildest.

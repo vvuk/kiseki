@@ -88,6 +88,21 @@ pub enum MachineError {
         /// Reported kind.
         got: kiseki_proto::LinkKind,
     },
+    /// The device is locked out until reset (`TickOverrun`,
+    /// `InterruptPriority`, `BootCheck`): it answers, but refuses motion,
+    /// enables and heating.
+    #[error(
+        "device `{device}` is locked out until reset: {fault:?} (detail {:#010x}): {why}; it still answers identify and `kiseki/bootloader/enter`",
+        fault.detail
+    )]
+    LockedOut {
+        /// Device name.
+        device: String,
+        /// The latched fault.
+        fault: kiseki_proto::Fault,
+        /// The cause in words.
+        why: &'static str,
+    },
     /// A resource the config uses is not on the device.
     #[error("device `{device}`: {what}")]
     MissingResource {

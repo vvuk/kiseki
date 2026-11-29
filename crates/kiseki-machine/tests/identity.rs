@@ -132,3 +132,31 @@ fn absent_and_extra_can_devices() {
     extra.stop().unwrap();
     sim.stop();
 }
+
+#[test]
+fn device_locked_out_at_boot_is_refused_naming_the_cause() {
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let f = kiseki_proto::Fault {
+        source: kiseki_proto::FaultSource::System,
+        code: kiseki_proto::FaultCode::BootCheck,
+        severity: kiseki_proto::Severity::Shutdown,
+        tick: 0,
+        detail: kiseki_proto::boot_check::detail(kiseki_proto::boot_check::TICK_CLOCK, 64_000),
+    };
+    let opts = SimOptions {
+        boot_lock_out: vec![None, Some(f)],
+        ..sim_opts([150.0, 150.0, 10.0])
+    };
+    let (sim, links) = SimPrinter::spawn(&cfg, &opts).unwrap();
+    match Machine::connect(cfg, links, MachineOptions::default()) {
+        Err(e @ MachineError::LockedOut { .. }) => {
+            let msg = e.to_string();
+            println!("{msg}");
+            assert!(msg.contains("device `tool`"), "{msg}");
+            assert!(msg.contains("locked out until reset"), "{msg}");
+            assert!(msg.contains("tick rate wrong"), "{msg}");
+        }
+        r => panic!("{r:?}"),
+    }
+    sim.stop();
+}

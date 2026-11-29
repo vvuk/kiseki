@@ -154,6 +154,9 @@ where
             for e in c.drain_events() {
                 if let kiseki_host::Event::Fault(f) = e {
                     println!("fault reported: {f:?}");
+                    if let Some(why) = kiseki_machine::lock_out_cause(&f) {
+                        println!("locked out until reset: {why}");
+                    }
                 }
             }
         }

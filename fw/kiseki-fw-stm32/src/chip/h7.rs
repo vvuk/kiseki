@@ -29,8 +29,10 @@
 //!   trimmed by the CRS against the host's start-of-frame packets, as on
 //!   the G0 (independent of the crystal). ADC kernel clock: per_ck = HSI
 //!   64 MHz. A wrong `hse-hz` is caught by [`before_init`] (crystal
-//!   against the HSI, before the PLL is configured from it) and the image
-//!   refuses to run; [`after_init`] checks again.
+//!   against the HSI, before the PLL is configured from it): the image
+//!   then runs the same 400 MHz tree from the HSI
+//!   ([`fallback_rcc_config`]; USB unaffected) locked out (`BootCheck`)
+//!   with the link up; [`after_init`] checks again.
 //! * **USB supply**: VDD33USB must be present; [`after_init`] checks
 //!   USB33RDY with a bound (embassy's driver would wait forever).
 //! * **Caches.** I-cache on (instruction fetches only: nothing writes
@@ -66,7 +68,9 @@ use embassy_stm32::time::Hertz;
 use embassy_stm32::{Peri, gpio::Pin};
 #[cfg(link_usb)]
 use embassy_stm32::{bind_interrupts, peripherals, usb};
+use kiseki_fw_support::boot_check::Fail;
 use kiseki_proto::ResetCause;
+use kiseki_proto::boot_check as cause;
 
 /// Core clock (SYSCLK), set by [`rcc_config`].
 pub const SYSCLK_HZ: u32 = kiseki_fw_support::clock::H7_SYSCLK_HZ;
@@ -84,7 +88,6 @@ const HSI_HZ: u32 = 64_000_000;
 
 /// 400 MHz from PLL1 (see the module docs).
 pub fn rcc_config() -> embassy_stm32::rcc::Config {
-    use embassy_stm32::rcc::{AHBPrescaler, APBPrescaler, SupplyConfig, VoltageScale};
     let mut rcc = embassy_stm32::rcc::Config::default();
     let source = match board::HSE_HZ {
         Some(hz) => {
@@ -96,10 +99,18 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
         }
         None => PllSource::HSI,
     };
+    pll1_tree(&mut rcc, source, board::PLL_M, board::PLL_N);
+    rcc
+}
+
+/// The 400 MHz tree from PLL1 on `source` (reference / `m` x `n` / 2),
+/// USB from HSI48 + CRS, ADC3 and LPTIM1 from the HSI.
+fn pll1_tree(rcc: &mut embassy_stm32::rcc::Config, source: PllSource, m: u8, n: u16) {
+    use embassy_stm32::rcc::{AHBPrescaler, APBPrescaler, SupplyConfig, VoltageScale};
     rcc.pll1 = Some(Pll {
         source,
-        prediv: PllPreDiv::from_bits(board::PLL_M),
-        mul: PllMul::from_bits(board::PLL_N - 1),
+        prediv: PllPreDiv::from_bits(m),
+        mul: PllMul::from_bits(n.saturating_sub(1)),
         divp: Some(PllDiv::DIV2),
         divq: None,
         divr: None,
@@ -122,7 +133,6 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
     rcc.mux.persel = mux::Persel::HSI;
     rcc.mux.adcsel = mux::Adcsel::PER;
     rcc.mux.lptim1sel = mux::Lptim1sel::PER;
-    rcc
 }
 
 /// Before `embassy_stm32::init`, while SYSCLK is still the HSI: start the
@@ -144,11 +154,11 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
 /// bootloader left ([`kiseki_fw_support::rcc_reset::normalise`]: flash
 /// latency up, SYSCLK to the HSI, prescalers / 1, PLLs off, HSE off; only
 /// frequency-lowering steps, every wait bounded). A step that does not
-/// complete is an `Err` (refusal). There is no skip path.
+/// complete is an `Err`. There is no skip path.
 ///
 /// `Err` = the image must not use the HSE: the caller then initialises
-/// from [`fallback_rcc_config`] and refuses to run.
-pub fn before_init() -> Result<(), &'static str> {
+/// from [`fallback_rcc_config`] and runs locked out (`BootCheck`).
+pub fn before_init() -> Result<(), Fail> {
     let Some(declared) = board::HSE_HZ else {
         return Ok(());
     };
@@ -158,7 +168,7 @@ pub fn before_init() -> Result<(), &'static str> {
         &mut ResetTree,
         kiseki_fw_support::rcc_reset::SPIN_LIMIT,
     ) {
-        return Err(step.message());
+        return Err(Fail::new(cause::RCC_RESET, step as u32, step.message()));
     }
     // TIM2 free-running at the HSI (64 MHz): the reference and the bounds.
     rcc.apb1lenr().modify(|w| w.set_tim2en(true));
@@ -193,7 +203,11 @@ pub fn before_init() -> Result<(), &'static str> {
         rcc.d2ccip2r()
             .modify(|w| w.set_lptim1sel(mux::Lptim1sel::PCLK1));
         match measured {
-            None => Err("crystal check: LPTIM1 (HSE) did not count"),
+            None => Err(Fail::new(
+                cause::HSE_COUNT,
+                0,
+                "crystal check: LPTIM1 (HSE) did not count",
+            )),
             Some(m) => {
                 defmt::info!(
                     "crystal check before the PLL: {} HSI cycles per {} HSE cycles (expected {} for {} Hz, +-{} permille)",
@@ -210,14 +224,20 @@ pub fn before_init() -> Result<(), &'static str> {
                 ) {
                     Ok(())
                 } else {
-                    Err(
+                    Err(Fail::new(
+                        cause::CRYSTAL_BEFORE,
+                        m,
                         "crystal check failed: the board file's hse-hz does not match the crystal (read Y1's marking)",
-                    )
+                    ))
                 }
             }
         }
     } else {
-        Err("crystal check: the HSE did not start within 10 ms (no crystal?)")
+        Err(Fail::new(
+            cause::HSE_START,
+            0,
+            "crystal check: the HSE did not start within 10 ms (no crystal?)",
+        ))
     };
     // TIM2 back to its reset state for embassy (TickTimer).
     t.cr1().write(|w| w.set_cen(false));
@@ -296,21 +316,31 @@ impl kiseki_fw_support::rcc_reset::ClockTree for ResetTree {
     }
 }
 
-/// SYSCLK of [`fallback_rcc_config`].
-pub const FALLBACK_SYSCLK_HZ: u32 = HSI_HZ;
+/// PLL1 from the HSI for [`fallback_rcc_config`]: 64 MHz / 16 = 4 MHz
+/// reference, x 200 = 800 MHz VCO, / 2 = 400 MHz (the same VCO and
+/// SYSCLK as from a 12 MHz crystal; the reference is inside PLL1's
+/// 2..16 MHz input range).
+const FALLBACK_PLL: (u8, u16) = (16, 200);
+const _: () = assert!(HSI_HZ / FALLBACK_PLL.0 as u32 * FALLBACK_PLL.1 as u32 / 2 == SYSCLK_HZ);
 
-/// The clock tree for a refused start (`before_init` failed): embassy's
-/// default, the HSI at 64 MHz, nothing from the crystal.
+/// The clock tree after a failed [`before_init`] (locked-out start):
+/// the normal 400 MHz tree with PLL1 on the HSI, the crystal unused. Every
+/// derived clock is as in [`rcc_config`] (SYSCLK, TIM2 200 MHz, so the
+/// device tick is 8 MHz to the HSI's accuracy; SysTick and the motion
+/// tick as built), and USB keeps HSI48 + CRS, which needs no crystal
+/// (RM0468 RCC, "HSI48" and "CRS"): the link runs.
 pub fn fallback_rcc_config() -> embassy_stm32::rcc::Config {
     let mut rcc = embassy_stm32::rcc::Config::default();
-    rcc.supply_config = embassy_stm32::rcc::SupplyConfig::LDO;
+    pll1_tree(&mut rcc, PllSource::HSI, FALLBACK_PLL.0, FALLBACK_PLL.1);
     rcc
 }
 
 /// After `embassy_stm32::init`: I-cache on, the crystal check again (now
 /// TIM2 from the HSE through PLL1 against the HSI; a second line of
-/// defence), then the
-/// USB supply.
+/// defence; skipped unless `crystal`, the tree from [`rcc_config`] with a
+/// crystal), then the USB supply. Returns both checks' results (crystal,
+/// USB supply); each failure locks the device out, a missing USB supply
+/// also leaves no link.
 ///
 /// TIM2 (8 MHz from the HSE through PLL1) is counted while LPTIM1 counts
 /// 32 000 cycles of the HSI (64 MHz RC, 0.5 ms): 4000 TIM2 ticks
@@ -321,24 +351,56 @@ pub fn fallback_rcc_config() -> embassy_stm32::rcc::Config {
 /// supply detector (PWR_CR3.USB33DEN, USBREGEN = 0: VDD33USB supplied
 /// with 3.3 V directly) and then waits for USB33RDY without a bound. This
 /// does the same with a 100 ms bound first, so an unpowered VDD33USB pin
-/// is a visible refusal instead of a silent hang. That the Octopus H723
+/// is a visible lock-out (LED; no link possible) instead of a silent hang:
+/// the USB driver is then never created. That the Octopus H723
 /// wires VDD33USB to 3.3 V is not documented anywhere (the PCB is the
 /// F446 layout): VERIFY, hardware test 106.
-pub fn after_init(cp: &mut cortex_m::Peripherals, clock: &TickTimer) -> Result<(), &'static str> {
+pub fn after_init(
+    cp: &mut cortex_m::Peripherals,
+    clock: &TickTimer,
+    crystal: bool,
+) -> [Result<(), Fail>; 2] {
+    let mut out = [Ok(()), Ok(())];
     cp.SCB.enable_icache();
     // TIM2 (the device tick) frozen while a debug probe halts the core, so
     // a halt inside the motion interrupt is not counted as its cost
     // (DBGMCU_APB1LFZ1.DBG_TIM2, bit 0; same reason as on the G0,
     // hardware test 17).
     pac::DBGMCU.apb1lfzr1().modify(|w| w.set_tim2(true));
-    if board::HSE_HZ.is_some() {
+    if crystal && board::HSE_HZ.is_some() {
+        out[0] = crystal_after(clock);
+    }
+    #[cfg(link_usb)]
+    {
+        pac::PWR.cr3().modify(|w| {
+            w.set_usb33den(true);
+            w.set_usbregen(false);
+        });
+        if !wait_us(100_000, || pac::PWR.cr3().read().usb33rdy()) {
+            out[1] = Err(Fail::new(
+                cause::USB_SUPPLY,
+                0,
+                "USB: VDD33USB not present (PWR_CR3.USB33RDY not set within 100 ms)",
+            ));
+        }
+    }
+    out
+}
+
+/// The crystal re-check of [`after_init`].
+fn crystal_after(clock: &TickTimer) -> Result<(), Fail> {
+    {
         const HSI_COUNTS: u32 = 32_000;
         let expected =
             (u64::from(crate::hal::TICK_HZ) * u64::from(HSI_COUNTS) / u64::from(HSI_HZ)) as u32;
         let Some(measured) =
             ticks_per_lptim(|| clock.now(), HSI_COUNTS, expected.saturating_mul(4))
         else {
-            return Err("crystal check: LPTIM1 (HSI) did not count");
+            return Err(Fail::new(
+                cause::HSI_COUNT,
+                0,
+                "crystal check: LPTIM1 (HSI) did not count",
+            ));
         };
         defmt::info!(
             "crystal check: {} device ticks per {} HSI cycles (expected {}, +-{} permille)",
@@ -352,19 +414,11 @@ pub fn after_init(cp: &mut cortex_m::Peripherals, clock: &TickTimer) -> Result<(
             expected,
             kiseki_fw_support::clock::HSE_CHECK_TOLERANCE_PERMILLE,
         ) {
-            return Err(
+            return Err(Fail::new(
+                cause::CRYSTAL_AFTER,
+                measured,
                 "crystal check failed: the board file's hse-hz does not match the crystal (read Y1's marking)",
-            );
-        }
-    }
-    #[cfg(link_usb)]
-    {
-        pac::PWR.cr3().modify(|w| {
-            w.set_usb33den(true);
-            w.set_usbregen(false);
-        });
-        if !wait_us(100_000, || pac::PWR.cr3().read().usb33rdy()) {
-            return Err("USB: VDD33USB not present (PWR_CR3.USB33RDY not set within 100 ms)");
+            ));
         }
     }
     Ok(())

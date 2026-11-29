@@ -48,6 +48,7 @@ use defmt::{error, info};
 use embassy_executor::Spawner;
 use embassy_futures::join::{join, join4};
 use kiseki_fw_core::{Config as CoreConfig, Device, DeviceIdentity};
+use kiseki_fw_support::boot_check;
 
 mod board {
     include!(concat!(env!("OUT_DIR"), "/board.rs"));
@@ -78,15 +79,21 @@ async fn main(_spawner: Spawner) {
     }
     // Chip checks before the clocks are set up (H723: the crystal against
     // the HSI, before the PLL is configured from it). A failure initialises
-    // from a crystal-free clock tree and refuses to run (below).
+    // from a crystal-free clock tree with the same derived clocks and runs
+    // locked out with the link up (below).
     let pre_init = chip::before_init();
+    #[cfg(feature = "boot-crystal-test")]
+    let pre_init = pre_init.and(Err(boot_check::Fail::new(
+        kiseki_proto::boot_check::CRYSTAL_BEFORE,
+        0,
+        "boot-crystal-test: crystal check before init faked as failed",
+    )));
+    let crystal = pre_init.is_ok();
     let mut config = embassy_stm32::Config::default();
-    let core_hz = if pre_init.is_ok() {
-        config.rcc = chip::rcc_config();
-        chip::SYSCLK_HZ
+    config.rcc = if crystal {
+        chip::rcc_config()
     } else {
-        config.rcc = chip::fallback_rcc_config();
-        chip::FALLBACK_SYSCLK_HZ
+        chip::fallback_rcc_config()
     };
     chip::hal_interrupt_config(&mut config);
     let p = embassy_stm32::init(config);
@@ -110,9 +117,6 @@ async fn main(_spawner: Spawner) {
     // is in its reset state (analog, hi-Z).
     let held = board::hold_power_outputs!(p);
     let hiz = board::hiz_outputs!(p);
-    if let Err(why) = pre_init {
-        refuse(board::status_led!(p), why, core_hz);
-    }
     info!(
         "kiseki-fw-stm32 {} on {} ({}), board hash {=u64:016x}, UID {}",
         env!("CARGO_PKG_VERSION"),
@@ -126,7 +130,7 @@ async fn main(_spawner: Spawner) {
         board::APP_ORIGIN,
         board::BOOTLOADER,
         board::LINK,
-        if board::HSE_HZ.is_some() {
+        if board::HSE_HZ.is_some() && crystal {
             "HSE ->"
         } else {
             "HSI ->"
@@ -136,20 +140,53 @@ async fn main(_spawner: Spawner) {
     );
 
     let clock = hal::TickTimer::new(p.TIM2);
-    // Chip checks after init (H723: caches, crystal against the HSI, the
-    // USB supply). A failure stops here: link never up, heaters and
-    // drivers held off.
-    if clock.clock_hz() != chip::TIM2_CLOCK_HZ {
-        refuse(
-            board::status_led!(p),
-            "TIM2 clock differs from the chip's TIM2_CLOCK_HZ: device tick rate wrong",
-            core_hz,
+    // Boot checks after init: the device tick's timer clock, then the chip
+    // (H723: caches, crystal against the HSI, the USB supply). No failure
+    // stops the boot (`kiseki_fw_support::boot_check`): the device is
+    // locked out (`BootCheck`, the first failure) once it exists, and the
+    // link comes up unless it cannot run (no USB supply).
+    let tick_clock = boot_check::tick_clock(clock.clock_hz(), chip::TIM2_CLOCK_HZ);
+    #[cfg(feature = "boot-tick-clock-test")]
+    let tick_clock = tick_clock.and(Err(boot_check::Fail::new(
+        kiseki_proto::boot_check::TICK_CLOCK,
+        clock.clock_hz() / 1000,
+        "boot-tick-clock-test: TIM2 clock check faked as failed",
+    )));
+    let [after_crystal, usb_supply] = match cp.as_mut() {
+        Some(cp) => chip::after_init(cp, &clock, crystal),
+        None => [Ok(()), Ok(())],
+    };
+    #[cfg(feature = "boot-after-test")]
+    let after_crystal = after_crystal.and(Err(boot_check::Fail::new(
+        kiseki_proto::boot_check::CRYSTAL_AFTER,
+        0,
+        "boot-after-test: crystal check after init faked as failed",
+    )));
+    #[cfg(feature = "boot-usb-supply-test")]
+    let usb_supply = usb_supply.and(Err(boot_check::Fail::new(
+        kiseki_proto::boot_check::USB_SUPPLY,
+        0,
+        "boot-usb-supply-test: USB supply check faked as failed",
+    )));
+    let checks = [pre_init, tick_clock, after_crystal, usb_supply];
+    for f in checks.iter().filter_map(|r| r.err()) {
+        error!(
+            "boot check failed: {} (BootCheck detail {=u32:#010x})",
+            f.why,
+            f.detail()
         );
     }
-    if let Some(cp) = cp.as_mut()
-        && let Err(why) = chip::after_init(cp, &clock)
-    {
-        refuse(board::status_led!(p), why, core_hz);
+    let boot = boot_check::decide(&checks);
+    if boot.lock_out.is_some() {
+        status::BOOT_CHECK.store(true, core::sync::atomic::Ordering::Relaxed);
+        error!(
+            "BootCheck latched: motion, enables and heating refused until reset; link {}",
+            if boot.link {
+                "up"
+            } else {
+                "not possible (stays down; LED only)"
+            }
+        );
     }
     let prio = cp.as_ref().map(|cp| chip::read_priorities(&cp.NVIC));
     let prio_ok = status::check_priorities("boot", prio.as_ref());
@@ -234,6 +271,11 @@ async fn main(_spawner: Spawner) {
     if !prio_ok {
         device.lock_out(status::priority_fault(prio.as_ref()));
     }
+    // A failed boot check is the root cause: latched last, so it is the
+    // fault the device holds.
+    if let Some(f) = boot.lock_out {
+        device.lock_out(status::boot_fault(&f));
+    }
     // CAN: the port, with the state-free identity reply set before the
     // device moves into the motion interrupt's lock.
     #[cfg(link_can)]
@@ -261,11 +303,23 @@ async fn main(_spawner: Spawner) {
     }
 
     // The link (only the chosen one is compiled in).
+    // USB: not started without its supply (embassy's driver would wait
+    // for it forever); the device then runs locked out, reachable by the
+    // LED only, and the watchdog stays fed.
     #[cfg(link_usb)]
     let link_task = {
         let (periph, dp, dm) = board::usb_parts!(p);
-        usb_link::run(periph, dp, dm, &device_id)
+        let up = boot.link;
+        async move {
+            if up {
+                usb_link::run(periph, dp, dm, &device_id).await;
+            } else {
+                core::future::pending::<()>().await;
+            }
+        }
     };
+    // CAN (G0 only): every boot check leaves its link runnable (FDCAN from
+    // the crystal, which no G0 check fails; `Fail::link_ok`).
     #[cfg(link_can)]
     let link_task = {
         let (periph, rx_pin, tx_pin) = board::can_parts!(p);
@@ -352,21 +406,4 @@ async fn main(_spawner: Spawner) {
     let probe_task = async {};
 
     join(join4(link_task, supervisor, bus, adc_task), probe_task).await;
-}
-
-/// The chip cannot run safely as configured (`chip::before_init`, the
-/// TIM2 clock, `chip::after_init`): say why and stay here with every
-/// output at its safe level (heaters and fans held low, `output`s hi-Z,
-/// driver enables off), the link down and the status LED blinking fast
-/// (about 5 Hz at `core_hz`, the core clock in use). The watchdog, if
-/// running, is not fed: it resets the chip after 500 ms, which then stops
-/// here again (a reset loop with a short LED burst each time; outputs
-/// stay safe throughout, the reset state holds them by the board's
-/// pull-downs and the boot sets them before anything else).
-fn refuse(mut led: hal::OutPin, why: &str, core_hz: u32) -> ! {
-    error!("refusing to run: {}", why);
-    loop {
-        led.toggle();
-        cortex_m::asm::delay(core_hz / 10);
-    }
 }

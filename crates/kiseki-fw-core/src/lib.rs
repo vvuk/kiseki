@@ -990,6 +990,8 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             self.reply(out, &hdr, HaltEp::RESP_ID, &ack);
         } else if key_matches(k, ClearFaultEp::REQ_ID) {
             let cleared = self.clear_fault();
+            // A locked-out device's fault goes out ahead of the ack.
+            self.flush_faults(out);
             let ack = ClearFaultAck {
                 tick: self.hal.now(),
                 cleared,
@@ -2409,7 +2411,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         // skips `heaters_off` while one is latched, which is safe only
         // because nothing clears `fault` without the bits.
         if self.locked_out {
-            // `tick_overrun`: latched until reset.
+            // `tick_overrun`/`lock_out`: latched until reset; sent again
+            // so a host that missed it (boot-time lock-out) learns why.
+            if let Some(f) = self.fault {
+                let _ = self.pending_faults.push(f);
+            }
             return None;
         }
         self.liveness_raised = 0;

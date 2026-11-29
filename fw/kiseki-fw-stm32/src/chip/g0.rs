@@ -28,14 +28,12 @@ pub const TIM2_CLOCK_HZ: u32 = 64_000_000;
 
 /// Nothing to check before init on the G0 (no crystal check: its PLL
 /// input range admits every crystal the board files declare).
-pub fn before_init() -> Result<(), &'static str> {
+pub fn before_init() -> Result<(), kiseki_fw_support::boot_check::Fail> {
     Ok(())
 }
 
-/// SYSCLK of [`fallback_rcc_config`] (never used on the G0).
-pub const FALLBACK_SYSCLK_HZ: u32 = SYSCLK_HZ;
-
-/// The clock tree for a refused start (never used on the G0).
+/// The clock tree after a failed [`before_init`] (only with the
+/// `boot-crystal-test` feature on the G0): the normal one.
 pub fn fallback_rcc_config() -> embassy_stm32::rcc::Config {
     rcc_config()
 }
@@ -87,7 +85,8 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
 /// frozen while a debug probe halts the core, and the flash settings in
 /// the boot log. Never fails on the G0 (no caches to check; the PLL input
 /// is a fixed 4 MHz from a crystal the build checked to be a multiple of
-/// 4 MHz).
+/// 4 MHz; no USB supply to check): both results (crystal, USB supply, as
+/// on the H7) are `Ok`.
 ///
 /// **Prefetch** (FLASH_ACR.PRFTEN, bit 8 in stm32-metapac's `flash_g0x1`):
 /// embassy-stm32 sets LATENCY (2 wait states at 64 MHz) and leaves the
@@ -105,7 +104,8 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
 pub fn after_init(
     _cp: &mut cortex_m::Peripherals,
     _clock: &crate::hal::TickTimer,
-) -> Result<(), &'static str> {
+    _crystal: bool,
+) -> [Result<(), kiseki_fw_support::boot_check::Fail>; 2] {
     pac::FLASH.acr().modify(|w| w.set_prften(true));
     pac::RCC.apbenr1().modify(|w| w.set_dbgen(true));
     pac::DBGMCU.apb1fzr().modify(|w| w.set_tim2(true));
@@ -118,7 +118,7 @@ pub fn after_init(
         acr.icen(),
         acr.icrst()
     );
-    Ok(())
+    [Ok(()), Ok(())]
 }
 
 /// Clock the GPIO ports the safe-level code writes (before init).
