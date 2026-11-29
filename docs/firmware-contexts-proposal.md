@@ -1,7 +1,8 @@
 # Firmware execution contexts (proposal, not implemented)
 
-Status: PROPOSAL for bean ksk-dhie, written 2026-11-28 for user review.
-Nothing here is built. Every claim about hardware is marked **measured**
+Status: ACCEPTED by the user 2026-11-28, including all six
+recommendations of section 11 (see `docs/decisions.md`); steps 1-3 go
+ahead, step 4 is decided after step 3's numbers. Nothing here is built yet. Every claim about hardware is marked **measured**
 (with the number and where), **source** (crate, version, file) or
 **assumed**. Device ticks are TIM2 ticks at 8 MHz (125 ns); one motion
 tick is 400 device ticks (50 us) at 20 kHz.

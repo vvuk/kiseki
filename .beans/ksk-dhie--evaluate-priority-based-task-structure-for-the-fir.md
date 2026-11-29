@@ -1,11 +1,11 @@
 ---
 # ksk-dhie
 title: Evaluate priority-based task structure for the firmware (RTIC or Embassy interrupt executors)
-status: draft
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-29T00:25:29Z
-updated_at: 2026-11-29T00:28:05Z
+updated_at: 2026-11-29T02:47:18Z
 ---
 
 User question 2026-11-28: should the firmware be built on a lightweight Rust RTOS instead of managing tasks by hand?
