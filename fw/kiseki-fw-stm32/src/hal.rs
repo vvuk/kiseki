@@ -338,6 +338,8 @@ pub struct BoardHal {
     /// Largest lateness of a motion tick's entry versus its expected time,
     /// in device ticks, since the last [`BoardHal::take_tick_stats`].
     tick_late_max: u32,
+    /// Motion ticks lost since boot (merged triggers, wrapping).
+    tick_lost: u32,
     /// Thread-mode site (`sites.rs`) marked at that entry.
     tick_late_site: u8,
     /// TIM2 at the end of this tick's fast path (`TickPhase::Reports`).
@@ -472,6 +474,8 @@ pub struct Window {
     pub late_site: u8,
     pub handle: u32,
     pub holds: [u32; crate::sites::SITES],
+    pub seg_hold: u32,
+    pub seg_work: u32,
 }
 
 #[cfg(feature = "bench-stream")]
@@ -484,6 +488,8 @@ impl Window {
         late_site: 0,
         handle: 0,
         holds: [0; crate::sites::SITES],
+        seg_hold: 0,
+        seg_work: 0,
     };
 
     fn merge(&mut self, o: &Window) {
@@ -500,6 +506,8 @@ impl Window {
         for (a, b) in self.holds.iter_mut().zip(o.holds) {
             *a = (*a).max(b);
         }
+        self.seg_hold = self.seg_hold.max(o.seg_hold);
+        self.seg_work = self.seg_work.max(o.seg_work);
     }
 }
 
@@ -531,6 +539,7 @@ impl BoardHal {
             profile: Profile::new(),
             tick_expected: None,
             tick_late_max: 0,
+            tick_lost: 0,
             tick_late_site: 0,
             fast_end: 0,
             fast_cost: kiseki_fw_support::tick_guard::CostStats::new(),
@@ -559,6 +568,7 @@ impl BoardHal {
             holds: crate::sites::take_holds(),
             ..Window::default()
         };
+        (w.seg_hold, w.seg_work) = crate::sites::take_segment();
         for (o, c) in w.chores.iter_mut().zip(self.chore_cost.iter_mut()) {
             *o = c.take_max();
         }
@@ -684,7 +694,15 @@ impl BoardHal {
     /// (previous expected + one period). An entry earlier than expected
     /// rebases the expectation (the first ticks may themselves have been
     /// late), so the maximum is the worst delay seen against the best
-    /// phase. Wrapping arithmetic; the timers share the core clock.
+    /// phase. An entry a whole period or more late answers several
+    /// triggers at once (SysTick keeps one pending bit): the later ones
+    /// are counted as lost and the expectation moves past them, so the
+    /// next entries are measured against the trigger they answer (before,
+    /// the baseline never recovered and the maximum grew by a period per
+    /// lost tick: hardware 2026-11-29 showed 1.3 M device ticks). The
+    /// maximum is the longest single delay: from the oldest trigger
+    /// pending to the entry. Wrapping arithmetic; the timers share the
+    /// core clock.
     /// `site`: the thread-mode site marked at entry, kept with the maximum.
     pub fn note_tick_entry(&mut self, start: u32, period: u32, site: u8) {
         let expected = match self.tick_expected {
@@ -693,10 +711,19 @@ impl BoardHal {
         };
         // Signed distance of this entry from the expectation.
         let late = start.wrapping_sub(expected) as i32;
-        let base = if late < 0 { start } else { expected };
-        if late > 0 && late as u32 > self.tick_late_max {
-            self.tick_late_max = late as u32;
-            self.tick_late_site = site;
+        let mut base = if late < 0 { start } else { expected };
+        if late > 0 {
+            let l = late as u32;
+            if l > self.tick_late_max {
+                self.tick_late_max = l;
+                self.tick_late_site = site;
+            }
+            if l >= period && period > 0 {
+                // Rare (a lost tick): the 32-bit division is fine here.
+                let k = l / period;
+                self.tick_lost = self.tick_lost.wrapping_add(k);
+                base = base.wrapping_add(k.wrapping_mul(period));
+            }
         }
         self.tick_expected = Some(base.wrapping_add(period));
     }
@@ -864,6 +891,8 @@ impl Clock for BoardHal {
             chore_max: w.chores,
             chore_typical,
             late_max: w.late,
+            lost: self.tick_lost,
+            rx_dropped: crate::sites::RX_DROPPED.load(Ordering::Relaxed),
             late_site: w.late_site,
             holds: w.holds,
             overruns: self.overruns(),
@@ -873,6 +902,8 @@ impl Clock for BoardHal {
             plain_fast_max: split.plain_max,
             plain_fast_typical: split.plain_mean,
             start_ticks: split.start_ticks,
+            seg_hold: w.seg_hold,
+            seg_work: w.seg_work,
         };
         if reset {
             bench_windows(|b| {

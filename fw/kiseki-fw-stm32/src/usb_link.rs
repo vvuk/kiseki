@@ -170,6 +170,10 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                             }
                             Some(Err(e)) => {
                                 frame_errors = frame_errors.wrapping_add(1);
+                                // Thread mode is the only writer (no RMW on the M0+).
+                                let n = crate::sites::RX_DROPPED.load(Ordering::Relaxed);
+                                crate::sites::RX_DROPPED
+                                    .store(n.wrapping_add(1), Ordering::Relaxed);
                                 warn!("dropped frame: {} ({} so far)", &e, frame_errors);
                             }
                             None => {}

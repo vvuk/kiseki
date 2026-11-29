@@ -629,9 +629,16 @@ pub enum TimingPage {
     },
     /// Waits, overruns.
     Waits {
-        /// Largest lateness of a tick's entry versus its expected time
-        /// (not saturated: a dropped tick adds a whole period).
+        /// Longest single delay of a tick's entry versus the trigger it
+        /// answers (the oldest one pending when it ran; not saturated).
         late_max: u32,
+        /// Motion ticks lost since boot: triggers merged into a later
+        /// entry because the interrupt was held off a whole period or more
+        /// (wrapping).
+        lost: u32,
+        /// Received frames the link's framing dropped since boot
+        /// (wrapping; USB images).
+        rx_dropped: u32,
         /// Thread-mode site marked at that entry ([`TIMING_SITES`] order).
         late_site: u8,
         /// Longest device-lock hold per thread-mode site.
@@ -651,6 +658,9 @@ pub enum TimingPage {
         plain_fast: [u16; 2],
         /// Ticks in which a segment started, in the window.
         start_ticks: u32,
+        /// Segment requests handed over with their work done before the
+        /// lock: longest device-lock hold, longest work (outside the lock).
+        seg: [u16; 2],
     },
 }
 
@@ -674,8 +684,12 @@ pub struct TickTiming {
     pub chore_max: [u32; TIMING_CHORES],
     /// Per chore: typical.
     pub chore_typical: [u32; TIMING_CHORES],
-    /// Largest entry lateness.
+    /// Longest single entry delay.
     pub late_max: u32,
+    /// Motion ticks lost since boot.
+    pub lost: u32,
+    /// Received frames dropped since boot.
+    pub rx_dropped: u32,
     /// Site marked at that entry.
     pub late_site: u8,
     /// Longest lock hold per site.
@@ -694,6 +708,10 @@ pub struct TickTiming {
     pub plain_fast_typical: u32,
     /// Ticks in which a segment started.
     pub start_ticks: u32,
+    /// Segment requests: longest lock hold.
+    pub seg_hold: u32,
+    /// Segment requests: longest work before the lock.
+    pub seg_work: u32,
 }
 
 fn sat16(v: u32) -> u16 {
@@ -714,6 +732,8 @@ impl TickTiming {
             }),
             1 => Some(TimingPage::Waits {
                 late_max: self.late_max,
+                lost: self.lost,
+                rx_dropped: self.rx_dropped,
                 late_site: self.late_site,
                 holds: self.holds.map(sat16),
                 overruns: self.overruns,
@@ -723,6 +743,7 @@ impl TickTiming {
                 start_fast: [sat16(self.start_fast_max), sat16(self.start_fast_typical)],
                 plain_fast: [sat16(self.plain_fast_max), sat16(self.plain_fast_typical)],
                 start_ticks: self.start_ticks,
+                seg: [sat16(self.seg_hold), sat16(self.seg_work)],
             }),
             _ => None,
         }
@@ -750,12 +771,16 @@ impl TickTiming {
             }
             TimingPage::Waits {
                 late_max,
+                lost,
+                rx_dropped,
                 late_site,
                 holds,
                 overruns,
                 tripped,
             } => {
                 self.late_max = late_max;
+                self.lost = lost;
+                self.rx_dropped = rx_dropped;
                 self.late_site = late_site;
                 self.holds = holds.map(u32::from);
                 self.overruns = overruns;
@@ -765,7 +790,10 @@ impl TickTiming {
                 start_fast,
                 plain_fast,
                 start_ticks,
+                seg,
             } => {
+                self.seg_hold = u32::from(seg[0]);
+                self.seg_work = u32::from(seg[1]);
                 self.start_fast_max = u32::from(start_fast[0]);
                 self.start_fast_typical = u32::from(start_fast[1]);
                 self.plain_fast_max = u32::from(plain_fast[0]);
@@ -2337,6 +2365,8 @@ mod tests {
             chore_max: [u32::MAX; TIMING_CHORES],
             chore_typical: [u32::MAX; TIMING_CHORES],
             late_max: u32::MAX,
+            lost: u32::MAX,
+            rx_dropped: u32::MAX,
             late_site: u8::MAX,
             holds: [u32::MAX; TIMING_SITES],
             overruns: u32::MAX,
@@ -2346,6 +2376,8 @@ mod tests {
             plain_fast_max: u32::MAX,
             plain_fast_typical: u32::MAX,
             start_ticks: u32::MAX,
+            seg_hold: u32::MAX,
+            seg_work: u32::MAX,
         };
         for page in 0..TIMING_PAGES {
             let mut back = TickTiming::default();

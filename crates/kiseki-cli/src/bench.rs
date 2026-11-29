@@ -809,6 +809,17 @@ pub fn report(
         late.and_then(|t| SITES.get(usize::from(t.late_site)))
             .unwrap_or(&"-")
     );
+    let _ = writeln!(
+        s,
+        "  motion ticks lost (merged) since boot: {}; received frames dropped since boot: {}",
+        t1.lost, t1.rx_dropped
+    );
+    let _ = writeln!(
+        s,
+        "  segment requests: lock hold max {}, work before the lock max {}",
+        max(&|t| t.seg_hold),
+        max(&|t| t.seg_work)
+    );
     let holds: Vec<String> = SITES
         .iter()
         .enumerate()

@@ -24,7 +24,7 @@
 //! outside the marked ones, embassy internals.
 
 use core::cell::Cell;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 
@@ -83,6 +83,11 @@ pub const NAMES: [&str; SITES] = [
     "link-work",
     "other",
 ];
+
+/// Received frames dropped by the link's framing since boot (USB: COBS or
+/// CRC errors, a frame over the size limit), wrapping. A dropped segment
+/// request shows up at the device as the next one's `SequenceGap`.
+pub static RX_DROPPED: AtomicU32 = AtomicU32::new(0);
 
 /// The site thread mode is in now.
 pub static SITE: AtomicU8 = AtomicU8::new(0);

@@ -376,7 +376,10 @@ fn log_stats() {
         holds[9],
         crate::logger::dropped_total()
     );
+    // The bench image reads these through its windows (`hal::Window`).
+    #[cfg(not(feature = "bench-stream"))]
     let (seg_hold, seg_work) = crate::sites::take_segment();
+    #[cfg(not(feature = "bench-stream"))]
     defmt::info!(
         "segment requests: lock hold max {} device ticks, work before the lock max {}",
         seg_hold,
