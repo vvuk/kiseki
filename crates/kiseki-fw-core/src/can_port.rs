@@ -152,6 +152,9 @@ pub struct PortRx {
     pub filters_changed: bool,
     /// A frame to send is waiting ([`CanPort::next_frame`]).
     pub tx_ready: bool,
+    /// The reassembly dropped a partial message with this frame (a gap
+    /// in the frame sequence; also counted in the port's `rx_gaps`).
+    pub lost: bool,
 }
 
 /// Result of [`CanPort::queue_message`].
@@ -247,6 +250,7 @@ impl CanPort {
             forgotten: r.forgotten || reassigned,
             filters_changed: after != before,
             tx_ready: false,
+            lost: r.lost,
         };
         if out.filters_changed {
             // A new or dropped node id: nothing queued for the old one may

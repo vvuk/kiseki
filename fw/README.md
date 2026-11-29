@@ -749,12 +749,14 @@ long-branch thunks between flash and RAM. RAM: 12,520 bytes (SysTick
 with all its chores is 7.4 KiB of it). The size budget does not count the
 load image (its region is separate). Gain: pending hardware run.
 
-Cautions (review minor 5): the patterns match substrings of section
-names, so any function whose mangled name contains `segment_done`,
-`emit_pending` or `pulse_run_one` goes to SRAM, including one called
-before `main`'s copy (it would run uninitialised RAM; none is today:
-`flush_steps` matches nothing, it is inlined). Naming the symbols exactly
-and an `ASSERT` on the copied size are listed for after the hardware run.
+Each function is named by its v0-mangled path (`build.rs`
+`RAMTEXT_FUNCTIONS`: length-prefixed identifiers, wildcards only for crate
+disambiguators, generic arguments and the `.text.unlikely.` prefix of
+`#[cold]` functions), with an `ASSERT` per function that it matched (a
+rename or an inlined function fails the link) and one that the copied
+code fits its load region (review minor 5). `motion::step_out` (out of
+line since round 2, called per step) is in the list; `flush_steps` is
+not (inlined into SysTick).
 A `.bin` made from this ELF is padded up to the load image at
 0x08078000 (about 340 KiB of filler), so a Katapult flash of it is slow;
 flash the ELF with a probe, or accept the wait.

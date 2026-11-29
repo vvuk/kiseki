@@ -476,8 +476,10 @@ impl Queued {
 }
 
 /// A 32-bit check word of a raw position: the low word of the whole
-/// microsteps XOR the low word of the fraction (any change of the low 32
-/// whole bits or of the low 32 fraction bits changes it).
+/// microsteps XOR the low word of the fraction. A change confined to one
+/// of the two low words always changes it; changes to both can cancel
+/// (equal bit flips in both words), and the high bits are not covered. A
+/// defensive check, not a proof of equal positions.
 #[inline]
 pub(crate) fn pos_check(pos: kiseki_motion_eval::RawPosition) -> u32 {
     (pos as u32) ^ ((pos >> kiseki_motion_eval::FRAC_BITS) as u32)

@@ -349,6 +349,13 @@ pub async fn rx_loop(
             Some(r)
         });
         let Some(r) = r else { continue };
+        if r.lost {
+            // A partial message the reassembly dropped: counted with the
+            // framing drops (timing page `rx_dropped`). Thread mode is the
+            // only writer (no RMW on the M0+).
+            let n = crate::sites::RX_DROPPED.load(Ordering::Relaxed);
+            crate::sites::RX_DROPPED.store(n.wrapping_add(1), Ordering::Relaxed);
+        }
         if r.forgotten {
             info!("CAN node id dropped or replaced: host session ended");
             // Replies queued for the old session must not go out on a new

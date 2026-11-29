@@ -77,7 +77,10 @@ pub struct SegmentWork {
 }
 
 impl SegmentWork {
-    /// Compute the work for `seg` starting at `tail`.
+    /// Compute the work for `seg` starting at `tail`. Out of line: one
+    /// copy for the receiving task and the enqueue's inline fallback
+    /// (flash on the 128 KiB images).
+    #[inline(never)]
     pub fn compute(motor: u8, tail: i128, seg: Segment) -> Self {
         let prep = prepare(tail, &seg);
         let end = match &prep {
@@ -1391,18 +1394,19 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         // before the lock (`SegmentWork`, used only for exactly this
         // motor, tail and segment); inline otherwise. Same results either
         // way, checked at the same points.
-        let work = work.filter(|w| w.motor == r.motor && w.tail == m.tail_position && w.seg == seg);
-        let (prep, end) = match work {
+        let work = match work
+            .filter(|w| w.motor == r.motor && w.tail == m.tail_position && w.seg == seg)
+        {
             Some(w) => {
                 #[cfg(test)]
                 {
                     self.work_hits += 1;
                 }
-                (w.prep, Some(w.end))
+                w
             }
-            None => (prepare(m.tail_position, &seg), None),
+            None => SegmentWork::compute(r.motor, m.tail_position, seg),
         };
-        let prep = prep.map_err(|_| EnqueueError::BadSegment)?;
+        let prep = work.prep.map_err(|_| EnqueueError::BadSegment)?;
         match (idle, r.start) {
             (true, Some(t)) => {
                 if tick_diff(t, now) < 0 {
@@ -1412,11 +1416,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             (false, None) if !m.closed => {}
             _ => return Err(EnqueueError::BadStart),
         }
-        let end = match end {
-            Some(e) => e,
-            None => prepared_end_state(m.tail_position, &prep),
-        }
-        .map_err(|_| EnqueueError::BadSegment)?;
+        let end = work.end.map_err(|_| EnqueueError::BadSegment)?;
         if r.end && !ends_at_rest(&end) {
             return Err(EnqueueError::EndNotAtRest);
         }

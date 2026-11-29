@@ -1160,8 +1160,8 @@ fills depends on its bench feature (`fw/README.md`, "Bench variants";
   path (max, typical), per chore max and typical.
 - `Waits`: longest single entry delay and the thread-mode site marked at
   it; motion ticks lost (merged into a later entry); received frames the
-  link's framing dropped (USB COBS/CRC/size; CAN reassembly drops are not
-  counted yet); longest device-lock hold per site; overruns; guard
+  link's framing dropped (USB COBS/CRC/size; CAN: partial messages the
+  node reassembly dropped at a frame-sequence gap); longest device-lock hold per site; overruns; guard
   tripped.
 - `Motion`: fast path of ticks with a segment start vs other moving ticks
   (max, typical); ticks with a segment start; segment requests handed over

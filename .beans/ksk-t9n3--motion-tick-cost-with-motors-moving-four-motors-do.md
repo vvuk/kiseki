@@ -76,14 +76,14 @@ cycles) did not move. Table in #163.
 
 Open:
 - [x] Hardware run of #163's plan (2026-11-29, results in the coordinator's checkpoint; profile b failed on every image: fixed in round 4).
-- [ ] CAN reassembly drops into `RX_DROPPED` (review finding 3, firmware).
-- [ ] After the hardware run (firmware changes held back so the saved
-  ELFs match the source): `SegmentWork::compute` `#[inline(never)]` and
-  used by the inline fallback too (one copy; measured: EBB36 CAN + probe
-  text 109 668 -> 109 556, -112 B, flash 89.47 % -> 89.38 % of 120 KiB
-  against its 90 % exception; EBB36 CAN 98 304 -> 98 192; SKR 142 620 ->
-  139 716, -2 904 B); `tick-in-ram` exact symbol names instead of
-  substring patterns and an `ASSERT` on the copied size (minor 5).
+- [x] CAN reassembly drops into `RX_DROPPED` (review finding 3, firmware; round 4).
+- [x] After the hardware run: `SegmentWork::compute` `#[inline(never)]` and
+  used by the inline fallback (round 4; at the round-4 transmit fix: SKR
+  text 142 992 -> 139 784, -3 208 B; EBB36 CAN 99 400 -> 99 228, -172 B;
+  EBB36 CAN + probe 111 128 -> 110 956, -172 B); tick-in-ram functions by
+  exact v0 path, an ASSERT per function and one on the copied size (minor
+  5; `motion::step_out` added, `flush_steps` dropped: inlined); `pos_check`
+  comment corrected.
 - [ ] User decision: `tick-in-ram` for the normal build (OPEN in
   decisions.md).
 
