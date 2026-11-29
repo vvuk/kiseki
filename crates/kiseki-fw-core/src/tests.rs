@@ -272,6 +272,72 @@ fn pin_toggle_scheduled() {
     assert_eq!(d.hal().toggles, [(2, 150)]);
 }
 
+/// The pin gate (`pins_due`): every toggle fires on the first tick with
+/// `tick_diff(now, t) >= 0`, exactly as a scan of every slot on every tick
+/// would, across the u32 wrap of the tick counter, with slots armed for the
+/// current tick (due before the fast path reads the clock again), several
+/// slots in any order, re-arming after a fire and clears by halt.
+#[test]
+fn pin_gate_fires_on_the_scan_tick() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut rnd = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for round in 0..200u32 {
+        let mut d = dev();
+        let mut o = Out::default();
+        // Start just below the wrap in most rounds.
+        let base: Tick = if round % 4 == 0 {
+            1000
+        } else {
+            u32::MAX - (rnd() % 300) as u32
+        };
+        d.hal_mut().now = base;
+        let mut expect: Vec<(u8, Tick)> = Vec::new();
+        let mut armed: Vec<(u8, Tick)> = Vec::new();
+        for step in 0..600u32 {
+            let now = d.hal().now;
+            if rnd() % 5 == 0 && armed.len() < 4 {
+                // 0: due on this very tick (armed in the past by the time
+                // the fast path compares).
+                let t = now.wrapping_add((rnd() % 40) as u32);
+                let pin = (rnd() % 4) as u8;
+                req(
+                    &mut d,
+                    &mut o,
+                    ScheduleToggleEp::REQ_ID,
+                    &ScheduleToggle { pin, tick: t },
+                );
+                armed.push((pin, t));
+            }
+            if step % 97 == 96 && rnd() % 2 == 0 {
+                d.halt();
+                armed.clear();
+            }
+            let next = now.wrapping_add(1);
+            d.hal_mut().now = next;
+            d.tick(&mut o);
+            armed.retain(|&(pin, t)| {
+                if tick_diff(next, t) >= 0 {
+                    expect.push((pin, next));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        let r: Vec<ToggleResult> = o.take(ScheduleToggleEp::RESP_ID);
+        assert!(r.iter().all(Result::is_ok), "{r:?}");
+        let mut got = d.hal().toggles.clone();
+        got.sort();
+        expect.sort();
+        assert_eq!(got, expect, "round {round}");
+    }
+}
+
 #[test]
 fn pin_schedule_full() {
     let mut d = dev();

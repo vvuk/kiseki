@@ -561,7 +561,18 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             let mut hp = self.sh.house();
             self.h.absorb(&mut self.hal, &mut hp, out, usize::MAX);
         }
-        self.sh.mark_settled();
+        self.settled();
+    }
+
+    /// Clear `Shared::unsettled` unless M has news it has not taken in (H
+    /// can raise a stop while it takes in L's commands, after M's intake
+    /// above): the busy fast path skips M's intake on a settled device,
+    /// and the idle shortcut skips M altogether.
+    fn settled(&mut self) {
+        let (_, hw, lw) = self.sh.words();
+        if !self.m.news_unseen(hw, lw) {
+            self.sh.mark_settled();
+        }
     }
 
     /// Board code: from now on [`Device::tick`] and
@@ -804,8 +815,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Immediate halt: discard queues and scheduled toggles, disarm every
     /// stop group and trigger. A latched fault stays latched.
     pub fn halt(&mut self) {
+        let now = self.hal.now();
         let mut mp = self.sh.motion();
-        self.m.halt(&mut mp);
+        self.m.halt(&mut mp, now);
     }
 
     /// Clear the latched fault (re-arm), returning it.
@@ -933,13 +945,37 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// path stays a few instructions).
     #[inline(never)]
     fn fast_path_busy(&mut self, out: &mut impl Outbox, unsettled: bool) -> Tick {
-        let before = self.sh.words().0.news();
+        // M's news word, needed only when something was announced before
+        // this tick (otherwise any announcement now is M's own).
+        let before = if unsettled {
+            self.sh.words().0.news()
+        } else {
+            0
+        };
         let now = {
             let mut mp = self.sh.motion();
-            self.m.fast_path(&mut self.hal, &mut mp, out)
+            self.m.fast_path(&mut self.hal, &mut mp, out, unsettled)
         };
+        // Nothing announced before or during this tick: nothing to settle
+        // (one byte load).
+        if self.sh.unsettled() {
+            self.fast_path_settle(out, unsettled, before);
+        }
+        self.hal.mark(TickPhase::HouseIntake);
+        self.l.flush_faults(self.sh.topic_seq(), out);
+        self.hal.mark(TickPhase::Reports);
+        now
+    }
+
+    /// The rest of [`Device::fast_path_busy`] when something was announced
+    /// (out of line). Without `unsettled`, the flag was set by M during
+    /// this tick: only M's news word changes on M's path.
+    #[inline(never)]
+    fn fast_path_settle(&mut self, out: &mut impl Outbox, unsettled: bool, before: u32) {
         let (mw, _, lw) = self.sh.words();
-        if mw.news() != before {
+        // Without `unsettled` the flag was set by M during this tick, and
+        // M announces only on its own news word: `mw.news() != before`.
+        if !unsettled || mw.news() != before {
             // H disarms heaters after an M fault (same tick, as before).
             if self.h.has_news(mw, lw) {
                 let mut hp = self.sh.house();
@@ -956,11 +992,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         }
         // M took in everything (bounded backlog stays M's news), H and L
         // took in what M published this tick.
-        self.sh.mark_settled();
-        self.hal.mark(TickPhase::HouseIntake);
-        self.l.flush_faults(self.sh.topic_seq(), out);
-        self.hal.mark(TickPhase::Reports);
-        now
+        self.settled();
     }
 
     /// Run housekeeping item `c` for `now` ([`Chore::Board`]: nothing;

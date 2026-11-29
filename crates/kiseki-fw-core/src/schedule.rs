@@ -24,7 +24,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// out. Returns `now`.
     pub fn run_m(&mut self, out: &mut impl Outbox) -> Tick {
         let mut mp = self.sh.motion();
-        self.m.fast_path(&mut self.hal, &mut mp, out)
+        self.m.fast_path(&mut self.hal, &mut mp, out, true)
     }
 
     /// H alone: its intake (everything M and L published), then chore `c`

@@ -107,6 +107,14 @@ pub struct MotionCore<const M: usize, const Q: usize, const P: usize> {
     tick_rate_hz: u32,
     /// Fast-path hints: `false` only when M saw nothing of the kind.
     hint_pins: bool,
+    /// The pin slot due first (the largest `tick_diff(now, t)` when it was
+    /// computed), or the tick the slots were cleared: the fast path scans
+    /// the slots only once `tick_diff(now, pins_due) >= 0`. Every slot's
+    /// `tick_diff(now, t)` grows by the same amount as `now` advances, so
+    /// no slot is due before this one; a clear sets it to the clear's
+    /// tick, so the next scan (hint and `G_PINS` cleared) runs on the
+    /// same tick as it did without the gate.
+    pins_due: Tick,
     hint_motion: bool,
     hint_groups: bool,
     /// Any hint or `backlog` is set (one load for the idle check; kept in
@@ -139,7 +147,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             locked_out: false,
             motion_tick_ticks,
             tick_rate_hz,
-            hint_pins: true,
+            // No slot armed: nothing to scan (the hint is exact).
+            hint_pins: false,
+            pins_due: 0,
             hint_motion: true,
             hint_groups: true,
             busy: true,
@@ -331,6 +341,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         lw.news_m() != self.seen_news || self.backlog || !self.seen_h.same(hw.stop.load_relaxed())
     }
 
+    /// News for M not taken in yet (L's news word or H's stop word moved;
+    /// the backlog does not count).
+    #[inline(always)]
+    pub(crate) fn news_unseen(&self, hw: &HouseWords<M>, lw: &LinkWords<M>) -> bool {
+        lw.news_m() != self.seen_news || !self.seen_h.same(hw.stop.load_relaxed())
+    }
+
     #[inline(never)]
     fn absorb_news<H: MotionHal>(
         &mut self,
@@ -350,7 +367,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT) | (1 << STOP_RELEASE)) != 0 {
             if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT)) != 0 {
                 self.stop_all(p);
-                self.pins = [None; P];
+                self.clear_pins(hal.now());
             }
             if bits & (1 << STOP_HALT) != 0 {
                 self.groups = [None; MAX_GROUPS];
@@ -427,7 +444,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 self.reply(p, out, &hdr, Position::RESP_ID, &res);
             }
             MotionCmd::Halt(hdr) => {
-                self.halt(p);
+                self.halt(p, hal.now());
                 let ack = HaltAck { tick: hal.now() };
                 self.reply(p, out, &hdr, HaltEp::RESP_ID, &ack);
             }
@@ -518,6 +535,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             .find(|s| s.is_none())
             .ok_or(PinError::ScheduleFull)?;
         *slot = Some((r.pin, r.tick));
+        self.rearm_pins_due(hal.now());
         Ok(())
     }
 
@@ -618,6 +636,27 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         p.mw().set_status(p.tok(), i, m.status());
     }
 
+    /// Drop every scheduled toggle at `now` (see `pins_due`).
+    fn clear_pins(&mut self, now: Tick) {
+        self.pins = [None; P];
+        self.pins_due = now;
+    }
+
+    /// `pins_due` from the armed slots at `now`: the one with the largest
+    /// `tick_diff(now, t)` (unchanged with no slot armed).
+    fn rearm_pins_due(&mut self, now: Tick) {
+        let mut best: Option<(i32, Tick)> = None;
+        for &(_, t) in self.pins.iter().flatten() {
+            let d = tick_diff(now, t);
+            if best.is_none_or(|(b, _)| d > b) {
+                best = Some((d, t));
+            }
+        }
+        if let Some((_, t)) = best {
+            self.pins_due = t;
+        }
+    }
+
     fn stop_all(&mut self, p: &mut MotionPort<'_, M, Q>) {
         for i in 0..M {
             self.stop_motor(p, i);
@@ -626,9 +665,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
 
     /// Immediate halt: discard queues and scheduled toggles, and disarm
     /// every stop group and trigger. A latched fault stays latched.
-    pub(crate) fn halt(&mut self, p: &mut MotionPort<'_, M, Q>) {
+    pub(crate) fn halt(&mut self, p: &mut MotionPort<'_, M, Q>, now: Tick) {
         self.stop_all(p);
-        self.pins = [None; P];
+        self.clear_pins(now);
         self.groups = [None; MAX_GROUPS];
         self.refresh_hints();
         self.publish_summary(p);
@@ -644,7 +683,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     ) {
         if f.severity >= Severity::StopMotion {
             self.stop_all(p);
-            self.pins = [None; P];
+            self.clear_pins(hal.now());
             // Every heater off at once: announce first (H's write-then-
             // check sees it), then the pin writes; H disarms on its run.
             p.mw().stop_req(p.tok(), &[STOP_HEAT]);
@@ -951,13 +990,28 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
 
     /// The fast path: absorb (bounded), then pins, motion, triggers and
     /// the group reports. Returns `now`. Faults go to L's ring.
+    ///
+    /// `maybe_news`: something was announced since the last settle
+    /// (`Shared::unsettled`). Without it M's news words are unchanged
+    /// since M last took them in (every announcement sets the flag; a
+    /// settle clears it only with M's news taken in, `Device::settled`),
+    /// so only a command backlog can need the intake.
     pub(crate) fn fast_path<H: MotionHal>(
         &mut self,
         hal: &mut H,
         p: &mut MotionPort<'_, M, Q>,
         out: &mut impl Outbox,
+        maybe_news: bool,
     ) -> Tick {
-        self.absorb(hal, p, out, crate::motion::CMDS_PER_TICK);
+        if maybe_news || self.backlog {
+            self.absorb(hal, p, out, crate::motion::CMDS_PER_TICK);
+        } else {
+            #[cfg(test)]
+            assert!(
+                !self.has_news(p.hw(), p.lw()),
+                "intake skipped with news for M"
+            );
+        }
         hal.mark(TickPhase::MotionIntake);
         #[cfg(test)]
         {
@@ -970,7 +1024,17 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             );
         }
         let now = hal.now();
-        if self.hint_pins {
+        #[cfg(test)]
+        assert!(
+            (self.hint_pins && tick_diff(now, self.pins_due) >= 0)
+                || !self
+                    .pins
+                    .iter()
+                    .flatten()
+                    .any(|&(_, t)| tick_diff(now, t) >= 0),
+            "a due pin slot behind the gate"
+        );
+        if self.hint_pins && tick_diff(now, self.pins_due) >= 0 {
             self.run_pins(hal, p, now);
         }
         hal.mark(TickPhase::Pins);
@@ -988,12 +1052,19 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
 
     fn run_pins<H: MotionHal>(&mut self, hal: &mut H, p: &MotionPort<'_, M, Q>, now: Tick) {
         let mut left = false;
+        let mut best = i32::MIN;
+        let mut due = self.pins_due;
         for slot in &mut self.pins {
             if let Some((pin, t)) = *slot {
-                if tick_diff(now, t) >= 0 {
+                let d = tick_diff(now, t);
+                if d >= 0 {
                     hal.toggle(pin);
                     *slot = None;
                 } else {
+                    if !left || d > best {
+                        best = d;
+                        due = t;
+                    }
                     left = true;
                 }
             }
@@ -1001,6 +1072,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if !left {
             p.mw().set_pins(p.tok(), false);
         }
+        self.pins_due = due;
         self.hint_pins = left;
         self.sync_busy();
     }
