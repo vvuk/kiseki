@@ -250,7 +250,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     /// Forward a request to M; a full queue (never under the step-2
     /// lock) answers `FailedToSpawn`.
-    fn to_m(
+    fn forward_m(
         &mut self,
         p: &mut LinkPort<'_, M, Q>,
         out: &mut impl Outbox,
@@ -265,7 +265,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
     }
 
-    fn to_h(
+    fn forward_h(
         &mut self,
         p: &mut LinkPort<'_, M, Q>,
         out: &mut impl Outbox,
@@ -497,14 +497,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             let s = ClockSample { tick: now };
             self.reply(out, &hdr, GetClock::RESP_ID, &s);
         } else if key_matches(k, ScheduleToggleEp::REQ_ID) {
-            req!(ScheduleToggle, |r| self.to_m(
+            req!(ScheduleToggle, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Toggle(hdr, r)
             ));
         } else if key_matches(k, ConfigureSensor::REQ_ID) {
-            req!(SensorConfig, |r| self.to_h(
+            req!(SensorConfig, |r| self.forward_h(
                 p,
                 out,
                 Some(&hdr),
@@ -541,14 +541,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 self.reply(out, &hdr, resp, &res);
             });
         } else if key_matches(k, Position::REQ_ID) {
-            req!(GetPosition, |r| self.to_m(
+            req!(GetPosition, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Position(hdr, r.motor)
             ));
         } else if key_matches(k, HaltEp::REQ_ID) {
-            self.to_m(p, out, Some(&hdr), MotionCmd::Halt(hdr));
+            self.forward_m(p, out, Some(&hdr), MotionCmd::Halt(hdr));
         } else if key_matches(k, ClearFaultEp::REQ_ID) {
             let cleared = self.clear_fault(p);
             let ack = ClearFaultAck {
@@ -557,35 +557,35 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             };
             self.reply(out, &hdr, ClearFaultEp::RESP_ID, &ack);
         } else if key_matches(k, GroupStopTopic::TOPIC_ID) {
-            topic!(GroupRef, |r| self.to_m(
+            topic!(GroupRef, |r| self.forward_m(
                 p,
                 out,
                 None,
                 MotionCmd::GroupStop(r)
             ));
         } else if key_matches(k, GroupAliveTopic::TOPIC_ID) {
-            topic!(GroupRef, |r| self.to_m(
+            topic!(GroupRef, |r| self.forward_m(
                 p,
                 out,
                 None,
                 MotionCmd::GroupAlive(r)
             ));
         } else if key_matches(k, GroupJoinEp::REQ_ID) {
-            req!(GroupJoin, |r| self.to_m(
+            req!(GroupJoin, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Join(hdr, r)
             ));
         } else if key_matches(k, TriggerArmEp::REQ_ID) {
-            req!(TriggerArm, |r| self.to_m(
+            req!(TriggerArm, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Arm(hdr, r)
             ));
         } else if key_matches(k, GroupListEp::REQ_ID) {
-            self.to_m(p, out, Some(&hdr), MotionCmd::List(hdr));
+            self.forward_m(p, out, Some(&hdr), MotionCmd::List(hdr));
         } else if key_matches(k, InputReadEp::REQ_ID) {
             let count = hal.input_count();
             let configured = self.inputs_configured;
@@ -614,7 +614,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             req!(MotorEnable, |r| {
                 let gated = self.gated(hal, r.motor);
                 let writing = self.write_pending(r.motor);
-                self.to_m(
+                self.forward_m(
                     p,
                     out,
                     Some(&hdr),
@@ -649,46 +649,51 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 self.reply(out, &hdr, DriverConfiguredEp::RESP_ID, &res);
             });
         } else if key_matches(k, GroupDisarmEp::REQ_ID) {
-            req!(GroupRef, |r| self.to_m(
+            req!(GroupRef, |r| self.forward_m(
                 p,
                 out,
                 Some(&hdr),
                 MotionCmd::Disarm(hdr, r)
             ));
         } else if key_matches(k, ThermalInfoEp::REQ_ID) {
-            self.to_h(p, out, Some(&hdr), HouseCmd::Info(hdr));
+            self.forward_h(p, out, Some(&hdr), HouseCmd::Info(hdr));
         } else if key_matches(k, HeaterConfigEp::REQ_ID) {
-            req!(HeaterConfig, |r| self.to_h(
+            req!(HeaterConfig, |r| self.forward_h(
                 p,
                 out,
                 Some(&hdr),
                 HouseCmd::HeaterConfig(hdr, r)
             ));
         } else if key_matches(k, HeaterReleaseEp::REQ_ID) {
-            req!(u8, |h| self.to_h(
+            req!(u8, |h| self.forward_h(
                 p,
                 out,
                 Some(&hdr),
                 HouseCmd::HeaterRelease(hdr, h)
             ));
         } else if key_matches(k, FanConfigEp::REQ_ID) {
-            req!(FanConfig, |r| self.to_h(
+            req!(FanConfig, |r| self.forward_h(
                 p,
                 out,
                 Some(&hdr),
                 HouseCmd::FanConfig(hdr, r)
             ));
         } else if key_matches(k, HeaterSetTopic::TOPIC_ID) {
-            topic!(HeaterSet, |r| self.to_h(
+            topic!(HeaterSet, |r| self.forward_h(
                 p,
                 out,
                 None,
                 HouseCmd::HeaterSet(r)
             ));
         } else if key_matches(k, FanSetTopic::TOPIC_ID) {
-            topic!(FanSet, |r| self.to_h(p, out, None, HouseCmd::FanSet(r)));
+            topic!(FanSet, |r| self.forward_h(
+                p,
+                out,
+                None,
+                HouseCmd::FanSet(r)
+            ));
         } else if key_matches(k, HostTimeoutEp::REQ_ID) {
-            req!(HostTimeoutReq, |r| self.to_h(
+            req!(HostTimeoutReq, |r| self.forward_h(
                 p,
                 out,
                 Some(&hdr),
@@ -990,7 +995,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             m.wrote = false;
             if enabled {
                 // The driver is in an unknown state: M releases it.
-                self.to_m(p, out, None, MotionCmd::Release(r.motor));
+                self.forward_m(p, out, None, MotionCmd::Release(r.motor));
             }
         }
         Ok(())

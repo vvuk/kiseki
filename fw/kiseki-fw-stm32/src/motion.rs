@@ -4,7 +4,8 @@
 
 //! The motion interrupt and the shared device.
 //!
-//! The `kiseki_fw_core::Device` lives in [`DEVICE`], a critical-section mutex
+//! The `kiseki_fw_core::Device` (the step-2 wrapper around fw-core's motion,
+//! housekeeping and link cores) lives in [`DEVICE`], a critical-section mutex
 //! (Cortex-M0+ has no CAS atomics; `critical-section-single-core` masks
 //! interrupts). Two contexts use it:
 //!
@@ -26,9 +27,9 @@
 //! Outgoing datagrams from either context go into [`TX`], a
 //! critical-section channel the USB transmit task drains.
 //!
-//! SysTick (core clock / [`SYSTICK_RELOAD`]) is used because its interrupt is
-//! enabled through a safe API (the crate forbids `unsafe`; unmasking an NVIC
-//! line is `unsafe`). It is derived from the same SYSCLK as TIM2 (64 MHz on the G0, 400 MHz
+//! SysTick (core clock / [`SYSTICK_RELOAD`]) is the motion interrupt: a
+//! system exception on every Cortex-M, at the highest priority set at boot
+//! (`chip/`, ksk-dhie step 1). It is derived from the same SYSCLK as TIM2 (64 MHz on the G0, 400 MHz
 //! on the H723), so
 //! motion ticks and device ticks do not drift apart. fw-core decides what is
 //! due from TIM2 (`Device::tick` reads `now()`), so a late SysTick (the lock

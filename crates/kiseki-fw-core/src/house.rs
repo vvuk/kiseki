@@ -256,7 +256,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
         while n < max {
             let Some(c) = p.cmds.pop() else { break };
             self.apply(c, hal, p, out);
-            n += 1;
+            n = n.saturating_add(1);
         }
         p.hw.set_heaters_active(p.tok, self.thermal.any_active());
     }

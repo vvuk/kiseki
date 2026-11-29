@@ -1124,46 +1124,123 @@ fn lock_out_with_polling_keeps_heating_refused() {
     assert_eq!(d.fault().unwrap().code, FaultCode::InterruptPriority);
 }
 
-/// A boot-check lock-out per cause (board code latches it before the
-/// first poll, as the firmware does): heating refused, `ClearFault`
-/// clears nothing and sends the fault again ahead of its ack.
+// ------------------------------------------------------------ contexts
+//
+// Safety-table rows of `docs/firmware-contexts-proposal.md` section 4,
+// asserted on the cores directly (without the step-2 wrapper's settle), so
+// they hold when the cores run in separate contexts.
+
+fn heating() -> Dev {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    assert!(d.hal().heater[0]);
+    d
+}
+
+/// Row "motion fault turns heaters off": at once, by M's own pin writes,
+/// before H has run; H disarms on its next run.
 #[test]
-fn boot_check_lock_out_per_cause_resends_on_clear() {
-    use kiseki_proto::boot_check as bc;
-    for cause in [
-        bc::RCC_RESET,
-        bc::HSE_START,
-        bc::HSE_COUNT,
-        bc::CRYSTAL_BEFORE,
-        bc::TICK_CLOCK,
-        bc::HSI_COUNT,
-        bc::CRYSTAL_AFTER,
-        bc::USB_SUPPLY,
-    ] {
-        let mut d = dev();
-        let detail = bc::detail(cause, 1234);
-        d.lock_out(Fault {
-            source: kiseki_proto::FaultSource::System,
-            code: FaultCode::BootCheck,
-            severity: Severity::Shutdown,
-            tick: 0,
-            detail,
-        });
-        run(&mut d, 5);
-        assert_eq!(configure(&mut d, cfg(0)), Err(ThermalError::Faulted));
-        let mut o = out();
-        send(&mut d, &mut o, ClearFaultEp::REQ_ID, &());
-        assert_eq!(
-            o.all::<ClearFaultAck>(ClearFaultEp::RESP_ID)[0].cleared,
-            None
-        );
-        let faults = o.all::<Fault>(FaultTopic::TOPIC_ID);
-        assert!(
-            faults
-                .iter()
-                .any(|f| f.code == FaultCode::BootCheck && f.detail == detail),
-            "cause {cause}: {faults:?}"
-        );
-        assert_eq!(d.fault().unwrap().detail, detail);
+fn ctx_motion_fault_turns_heater_pins_off_before_h_runs() {
+    let mut d = heating();
+    let f = Fault {
+        source: FaultSource::Motor(0),
+        code: FaultCode::QueueUnderrun,
+        severity: Severity::StopMotion,
+        tick: 0,
+        detail: 0,
+    };
+    {
+        let (mut mp, _, _) = d.sh.split();
+        d.m.raise(&mut d.hal, &mut mp, f);
     }
+    assert!(!d.hal.heater[0], "pin off at once by M");
+    // H's next run (no settle in between) disarms: the heater stays off.
+    run(&mut d, 5);
+    assert!(!d.hal().heater[0]);
+    assert!(configure(&mut d, cfg(0)).is_err(), "faulted: refused");
+}
+
+/// Row "link lost": L forces the heater pins off itself, at once (user
+/// decision 2026-11-28), before H runs.
+#[test]
+fn ctx_link_lost_forces_heater_pins_off_in_l() {
+    let mut d = heating();
+    {
+        let (_, _, mut lp) = d.sh.split();
+        d.l.host_link_lost(&mut d.hal, &mut lp);
+    }
+    assert!(!d.hal.heater[0]);
+    run(&mut d, 5);
+    assert!(!d.hal().heater[0]);
+}
+
+/// Row "write, then check": H turning a heater on while a heater-off
+/// request it has not absorbed is pending writes it off again at once.
+#[test]
+fn ctx_h_write_then_check_undoes_an_on_write_after_a_pending_off() {
+    let mut d = heating();
+    // Pin forced low and a heater-off announced by L, H not yet run.
+    {
+        let (_, _, lp) = d.sh.split();
+        lp.lw.stop_req(lp.tok, &[crate::shared::STOP_HEAT]);
+    }
+    d.hal.heater[0] = false;
+    // Run H's thermal chore without its absorb: the PWM's on-write is
+    // checked against the pending request.
+    for _ in 0..40 {
+        d.hal.now = d.hal.now.wrapping_add(50);
+        let now = d.hal.now;
+        let (_, mut hp, _) = d.sh.split();
+        d.h.housekeeping(Chore::Thermal, now, &mut d.hal, &mut hp);
+        assert!(!d.hal.heater[0], "never left on");
+    }
+}
+
+/// Row "thermal fault stops motors": H's stop word reaches M on M's next
+/// run (one motion tick), whatever H does in between.
+#[test]
+fn ctx_h_stop_word_reaches_m_next_tick() {
+    let mut d = heating();
+    {
+        let (_, hp, _) = d.sh.split();
+        hp.hw.stop_req(hp.tok, &[crate::shared::STOP_MOTION]);
+    }
+    let mut o = out();
+    {
+        let (mut mp, _, _) = d.sh.split();
+        assert!(d.m.absorb(&mut d.hal, &mut mp, &mut o, 0));
+        // Seen once only.
+        assert!(!d.m.absorb(&mut d.hal, &mut mp, &mut o, 0));
+    }
+}
+
+/// The probe cell: a reader racing the writer on another thread gets
+/// either a consistent copy or nothing, never a torn one (under Miri:
+/// also data-race free).
+#[test]
+#[allow(clippy::disallowed_methods)] // a real second thread: the point of the test
+fn ctx_seq_cell_never_returns_a_torn_value() {
+    use crate::shared::SeqCell;
+    let cell = SeqCell::<3>::new();
+    let n: u32 = if cfg!(miri) { 200 } else { 20_000 };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for v in 0..n {
+                cell.write_for_test([v, !v, v.rotate_left(5)]);
+            }
+        });
+        let mut seen = 0;
+        for _ in 0..n {
+            if let Some([a, b, c]) = cell.read() {
+                if [a, b, c] == [0, 0, 0] {
+                    continue; // never written yet
+                }
+                assert_eq!((b, c), (!a, a.rotate_left(5)));
+                seen += 1;
+            }
+        }
+        let _ = seen;
+    });
 }

@@ -395,6 +395,7 @@ of out-of-line callees (no indirect calls in the handler).
 |---|---|---|---|
 | G0 SKR, before ksk-2v2n (ksk-2823) | 2 960 (5 registers + `add sp, -2940`) | `stop_group` (`raise` inlined) 2 680 + `memcpy8` 96 | 5 736 |
 | G0 SKR, ksk-2v2n | 432 (5 registers + `sub sp, #412`) | `flush_group_reports` 224 -> `ChannelOutbox::commit` 24 -> defmt 96 -> `memcpy` 80 | 856 (960 on the panic path, which halts) |
+| G0 SKR, ksk-dhie step 2 (core split) | 592 (5 registers + `sub sp, #572`) | not re-measured | about 1 020 (est.) |
 | H723, ksk-2v2n | 360 (9 registers + `sub sp, #324`) | `emit_pending` 416 | 776 |
 
 Why the frame went from 2 960 to 432 bytes: the old `Ring::clear` was

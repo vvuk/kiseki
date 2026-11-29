@@ -229,6 +229,7 @@ everything else builds on stable (user decision 2026-11-28):
 ```sh
 (cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri cargo +nightly miri test \
     -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu -- log_ring spsc)
+cargo +nightly miri test -p kiseki-fw-core ctx_seq   # fw-core's seqlock cell
 ```
 
 Web front end (`web/`, needs Node 22; only when `web/` or the telemetry

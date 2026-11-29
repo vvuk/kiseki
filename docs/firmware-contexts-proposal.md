@@ -1,8 +1,11 @@
-# Firmware execution contexts (proposal, not implemented)
+# Firmware execution contexts (design; steps 1 and 2 built)
 
 Status: ACCEPTED by the user 2026-11-28, including all six
 recommendations of section 11 (see `docs/decisions.md`); steps 1-3 go
-ahead, step 4 is decided after step 3's numbers. Nothing here is built yet. Every claim about hardware is marked **measured**
+ahead, step 4 is decided after step 3's numbers. Step 1 (interrupt
+priorities) and step 2 (the fw-core split, section 12) are built; section
+12 lists where the build deviates from the text above, which is kept as
+written. Every claim about hardware is marked **measured**
 (with the number and where), **source** (crate, version, file) or
 **assumed**. Device ticks are TIM2 ticks at 8 MHz (125 ns); one motion
 tick is 400 device ticks (50 us) at 20 kHz.
@@ -489,3 +492,40 @@ rate.
    moved as is) or all due chores per run at a lower rate. Recommendation:
    keep the rotation unchanged in step 4 (no timing changes in tests);
    revisit with measurements.
+
+## 12. As built: step 2 (ksk-dhie)
+
+Code: `crates/kiseki-fw-core/src/{motion,house,link,shared}.rs`, ring in
+`fw/kiseki-fw-support/src/spsc.rs`. `Device` keeps its public API and is
+the step-2 wrapper: each entry point runs its core, then `settle` lets M,
+then H absorb (commands, stop words, acknowledgements) and L collect the
+fault records and H's messages, so behaviour equals the single lock.
+Board code moving to separate contexts calls `MotionCore::fast_path`,
+`HouseCore::housekeeping`, `LinkCore::handle` with the ports from one
+`Shared::split` instead (step 3: needs `pub` entry points on the cores,
+today `pub(crate)` behind `Device`).
+
+Mechanisms as built (section 3 table, differences only):
+
+| item | as built |
+|---|---|
+| single-writer words | grouped by writer (`MotionWords`, `HouseWords`, `LinkWords`); every setter takes the writer's token (`MW`, `HW`, `LW`), carried only by that core's port |
+| stop requests | one `StopWord` per core: four byte counters (stop motion, halt, release, heaters off), stored whole by the owner; readers act on every byte that moved. Also used for "heater off" M -> H and L -> H (no `HouseCmd` for it, never full) |
+| stop epoch | `AtomicU32` per motor, +2 per stop, odd while M writes the stop position (4 words, an i128); L resets `expected_seq`, `closed` and `tail_position` from it on its next enqueue. Segments carry the epoch L saw; M drops older ones and continuations for an idle motor |
+| stream start | the start tick travels in the segment (`Queued::start`, the slot stays 48 B); M activates on a moved push counter |
+| motion commands | 16-slot ring; M answers forwarded requests itself (enable, position, halt, toggle, group join/arm/disarm/list); L passes its own facts (gated, write pending) in the command and publishes the rest (gate mask, socket job taken, inputs configured) |
+| housekeeping commands | 8-slot ring; H answers thermal, sensor and host-timeout requests |
+| H's messages | thermal reports, credits, sensor batches go to L as data (8-slot ring); L serialises (coordinator note 2026-11-28, 442-tick thermal slot). H's request replies are still serialised by H (to move in step 4) |
+| credits | M decides "a quarter came free" against H's published `reported_free` and kicks a per-motor counter; L acknowledges enqueues and sent Credits (same word), H merges them into `reported_free` |
+| faults | M and H push records into 4-slot rings, L publishes (one publisher, user decision); L latches the first `StopMotion`+ record, a lock-out record replaces it (M publishes a lock-out count before the record) |
+| probe cell | `SeqCell<6>` (configured, stale ticks, reading kind and value, tick, sample count), L -> M only; batches stay in L (`ProbeFlush` is L's) |
+| link lost | L forces every heater pin off directly (`heaters_safe`) and requests halt and heater disarm; wired now through the one HAL; step 3 needs heater pin writes in L's HAL |
+| H write-then-check | `Guarded` wraps H's HAL for the thermal run: an on-write is undone when an unabsorbed heater-off request or the lock-out is visible |
+| `GetClock` timestamp | read in `Device::handle` before decoding (first statement), passed into `LinkCore::handle` |
+| model checking | not `loom` (it needs `cfg(loom)` atomics swapped through the no_std crates); instead an exhaustive operation-sequence test against a model queue (capacities 1-3, every sequence of 9 operations) and two-thread tests, both under Miri (ring, seqlock cell) |
+
+Not done in step 2 (HANDOFF.md has the order): the simulator still calls
+the wrapper (it drives the three cores only through it); adversarial
+interleaving tests beyond the safety rows; the remaining safety-table
+rows as tests (H overrun, H dead, keepalive, guard); bounded command
+drain per tick is in place (4) but untested.

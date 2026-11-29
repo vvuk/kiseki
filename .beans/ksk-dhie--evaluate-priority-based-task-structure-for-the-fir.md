@@ -33,3 +33,12 @@ mismatch); scheme in `kiseki_fw_support::irq_prio`; `fw/README.md`
 Fix round: a failed check (boot, or the re-check 2 s after start) latches
 `InterruptPriority` through `Device::lock_out` with the link up instead of
 refusing; the older boot refusals are bean ksk-naox.
+
+## Step 2 progress (branch ctx2)
+
+- [x] SPSC ring in fw-support (Miri), shared words, stop words, seqlock cell
+- [x] MotionCore / HouseCore / LinkCore; Device as wrapper; all tests green
+- [x] H hands thermal reports, credits, sensor batches to L as data
+- [ ] Simulator drives the three cores directly, adversarial schedules
+- [ ] Remaining safety-table tests (see HANDOFF.md)
+- [ ] Review, delta review; hardware #155 (tick cost)

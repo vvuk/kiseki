@@ -159,6 +159,10 @@ impl<const N: usize> SeqCell<N> {
         }
         self.ver.store(v.wrapping_add(2), Ordering::Release);
     }
+    #[cfg(test)]
+    pub(crate) fn write_for_test(&self, w: [u32; N]) {
+        self.write(w);
+    }
     /// A consistent copy, or `None` if the writer was mid-way.
     pub(crate) fn read(&self) -> Option<[u32; N]> {
         let v1 = self.ver.load(Ordering::Acquire);
@@ -366,7 +370,7 @@ impl<const M: usize> MotionWords<M> {
         fence(Ordering::Release);
         let v = position as u128;
         for (k, a) in m.stop_pos.iter().enumerate() {
-            a.store((v >> (32 * k)) as u32, Ordering::Relaxed);
+            a.store((v >> (k.wrapping_mul(32) & 127)) as u32, Ordering::Relaxed);
         }
         m.epoch.store(e.wrapping_add(2) & !1, Ordering::Release);
     }

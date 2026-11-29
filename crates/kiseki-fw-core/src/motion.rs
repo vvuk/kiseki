@@ -294,7 +294,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         while n < max {
             let Some(c) = p.cmds.pop() else { break };
             self.apply(c, hal, p, out);
-            n += 1;
+            n = n.saturating_add(1);
             changed = true;
         }
         let pushes = p.lw.pushes();
