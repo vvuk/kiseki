@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: high
 created_at: 2026-11-29T03:04:52Z
-updated_at: 2026-11-29T04:52:22Z
+updated_at: 2026-11-29T05:17:43Z
 ---
 
 User requirement: USB must always come up so the board can be recovered (identify, fault report, kiseki/bootloader/enter). Three boot checks in fw/kiseki-fw-stm32/src/main.rs instead call refuse(), which blinks the LED forever with the link never up (and, with the IWDG, reset-loops):
@@ -27,3 +27,11 @@ five flashes. A locked-out device re-sends its fault ahead of the
 `ClearFault` ack; machine bring-up refuses it (`MachineError::LockedOut`);
 `kiseki-cli identify` names the cause. Fake-failure features
 `boot-{crystal,tick-clock,after,usb-supply}-test`; hardware test 156.
+
+
+
+## Hardware (2026-11-28, SKR Mini E3 V3.0)
+
+- Normal image: boots 'clock HSE -> 64 MHz', no fault, USB configured at 0.36 s, idle tick typical 62 / max 198, max entry lateness 44.
+- boot-crystal-test image: 'clock HSI -> 64 MHz', BootCheck latched (detail 0x04000000), USB configured at 0.38 s, identify answers, clock rate +1176 ppm (internal oscillator), 'driver setup 0' refused with Faulted.
+- Observed: 'kiseki-cli identify' on that image printed no fault line on its first run after the flash and reset (expected the cause to be shown): check.
