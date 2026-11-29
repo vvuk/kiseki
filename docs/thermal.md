@@ -34,7 +34,8 @@ same code):
   tick, the duty each heater applies, forced fans). Never temperatures.
 * **Outputs**: software time-proportioning at the resolution of the
   thermal slot of the tick rotation (every 4th motion tick, 200 µs at
-  20 kHz; was every tick, 50 µs, before ksk-2v2n, PROPOSED): heaters with
+  20 kHz; was every tick, 50 µs, before ksk-2v2n; accepted by the user
+  2026-11-28): heaters with
   the configured period (default 100 ms: 500 steps; fine for
   MOSFET-switched DC loads; for a zero-cross SSR on mains use 1000 ms so
   one period holds 100 half-waves at 50 Hz), fans at 100 Hz (50 steps,
