@@ -256,7 +256,7 @@ tick, 64 MHz Cortex-M0+):
 4 motors: the burst cost becomes `max(count)` slots instead of
 `sum(count)`, so the old worst-case budget now carries 3x the per-motor
 rate. fw-core hands each sample to `StepOutput::step`; the STM32 HAL
-buffers it and `flush_steps` (once per poll, after evaluation, before
+buffers it and `flush_steps` (once per tick, after evaluation, before
 stop groups read inputs) sets every changed DIR, waits one setup time,
 then runs slots: STEP of every motor with steps left goes active in one
 BSRR write per GPIO port (one on the SKR: all four STEP pins are on

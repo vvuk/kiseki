@@ -300,7 +300,8 @@ pub async fn rx_loop(
         let Some(f) = CanFrame::new(u32::from(sid.as_raw()), frame.data()) else {
             continue;
         };
-        let host_alive = motion::with_device(|d| d.host_active()).unwrap_or(false);
+        let host_alive = motion::with_device_at(crate::sites::Site::CanHandle, |d| d.host_active())
+            .unwrap_or(false);
         let r = port.lock(|p| {
             let Ok(mut p) = p.try_borrow_mut() else {
                 return None;
@@ -308,7 +309,7 @@ pub async fn rx_loop(
             let r = p.on_frame(&f, host_alive);
             if let Some(n) = r.message {
                 let msg = p.message().get(..n).unwrap_or(&[]);
-                motion::with_device(|d| {
+                motion::with_device_at(crate::sites::Site::CanHandle, |d| {
                     let t0 = crate::hal::TickTimer::now_raw();
                     d.handle(msg, &mut out);
                     let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
@@ -342,7 +343,7 @@ pub async fn rx_loop(
             // (after it): no motion tick can queue an old-session datagram
             // between the two (it would leave on the new node id). The
             // HostLost fault itself is dropped with them.
-            motion::with_device(|d| {
+            motion::with_device_at(crate::sites::Site::CanHandle, |d| {
                 d.cancel_driver_job();
                 d.cancel_probe_job();
                 d.host_link_lost();

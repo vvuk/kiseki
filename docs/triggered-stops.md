@@ -202,10 +202,14 @@ groups}`.
   cannot move.
 * **Inputs**: `Pins::input_count()` and `Pins::read_input(i)`, both with
   default implementations (no inputs), so existing HALs keep compiling.
-* **Trigger check**: `run_groups` runs in `poll` right after the motion
-  samples due at `now`. Per slot: one input read, a compare, the filter. No
-  allocation, constant work; in the STM32 firmware `poll` runs from the
-  motion-tick interrupt. A local trigger stops the member motors in that
+* **Trigger check**: `run_groups` runs in the fast path of `Device::tick`
+  (every motion tick) right after the motion samples due at `now`, and
+  the group reports (`Triggered`, `GroupStopped`, `TriggerAlive`) and
+  faults go out in the same fast path: trigger latency, keepalive expiry
+  and the Triggered report are unchanged by the housekeeping rotation
+  (ksk-2v2n). Per slot: one input read, a compare, the filter. No
+  allocation, constant work; in the STM32 firmware `Device::tick` runs
+  from the motion-tick interrupt. A local trigger stops the member motors in that
   same call, so they emit no sample after the trigger tick; all member
   motors stop in one loop, so on the same motion tick. A trigger and a
   keepalive expiry in the same tick: the trigger wins (no fault).

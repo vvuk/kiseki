@@ -123,7 +123,9 @@ async fn configure(bus: &mut Bus<'_>, c: &ProbeConfig) -> Result<ProbeChipId, Pr
 }
 
 fn push(reading: ProbeReading) {
-    motion::with_device(|d| d.probe_sample(PROBE, TickTimer::now_raw(), reading));
+    motion::with_device_at(crate::sites::Site::Probe, |d| {
+        d.probe_sample(PROBE, TickTimer::now_raw(), reading)
+    });
 }
 
 /// One poll: STATUS, and DATA on a new conversion.
@@ -149,7 +151,9 @@ async fn session(bus: &mut Bus<'_>, health: &mut ldc::BusHealth, mut restore: bo
     let mut next = Instant::now();
     let mut latch = StatusLatch::default();
     loop {
-        if let Some(job) = motion::with_device(|d| d.take_probe_job()).flatten() {
+        if let Some(job) =
+            motion::with_device_at(crate::sites::Site::Probe, |d| d.take_probe_job()).flatten()
+        {
             // The bus is fixed at build time: a config naming another bus is
             // refused with no bus traffic (and no recovery).
             if let Err(e) = ldc::check_bus(&board::PROBE_BUILT, job.cfg.bus) {
@@ -159,7 +163,7 @@ async fn session(bus: &mut Bus<'_>, health: &mut ldc::BusHealth, mut restore: bo
                     board::PROBE_BUILT.sda,
                     board::PROBE_BUILT.board_index
                 );
-                motion::with_device(|d| {
+                motion::with_device_at(crate::sites::Site::Probe, |d| {
                     let mut out = ChannelOutbox::new(&motion::TX);
                     d.finish_probe_job(Err(e), &mut out);
                 });
@@ -174,7 +178,7 @@ async fn session(bus: &mut Bus<'_>, health: &mut ldc::BusHealth, mut restore: bo
                 Err(e) => warn!("probe: configuration failed: {}", defmt::Debug2Format(e)),
             }
             let bus_failed = matches!(r, Err(ProbeError::Bus));
-            motion::with_device(|d| {
+            motion::with_device_at(crate::sites::Site::Probe, |d| {
                 let mut out = ChannelOutbox::new(&motion::TX);
                 d.finish_probe_job(r, &mut out);
             });
@@ -190,7 +194,10 @@ async fn session(bus: &mut Bus<'_>, health: &mut ldc::BusHealth, mut restore: bo
             // A new job (above) takes precedence; otherwise rewrite what
             // fw-core still holds.
             restore = false;
-            if let Some(c) = motion::with_device(|d| d.probe_config(PROBE)).flatten() {
+            if let Some(c) =
+                motion::with_device_at(crate::sites::Site::Probe, |d| d.probe_config(PROBE))
+                    .flatten()
+            {
                 if configure(bus, &c).await.is_err() {
                     push(ProbeReading::Bus);
                     return;
@@ -198,7 +205,9 @@ async fn session(bus: &mut Bus<'_>, health: &mut ldc::BusHealth, mut restore: bo
                 info!("probe: configuration restored after a bus recovery");
             }
         }
-        if let Some(c) = motion::with_device(|d| d.probe_config(PROBE)).flatten() {
+        if let Some(c) =
+            motion::with_device_at(crate::sites::Site::Probe, |d| d.probe_config(PROBE)).flatten()
+        {
             if poll(bus, &c, &mut latch).await.is_err() {
                 push(ProbeReading::Bus);
                 return;

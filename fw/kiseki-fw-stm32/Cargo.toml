@@ -46,7 +46,12 @@ embedded-io-async = "0.7.0"
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.5", features = ["set-vtor", "set-sp"] }
 defmt = "1.0.1"
-defmt-rtt = "1.0.0"
+# Never block on a full RTT buffer (ksk-2v2n): defmt-rtt holds a critical
+# section for a whole log line, and probe-rs switches the channel to
+# blocking mode, so a slow host reader would hold off the motion interrupt
+# for as long as the buffer stays full. Lines are dropped instead.
+# PROPOSED (docs/decisions.md).
+defmt-rtt = { version = "1.0.0", features = ["disable-blocking-mode"] }
 embassy-usb = { version = "0.6.0", default-features = false, features = ["defmt"] }
 embassy-sync = "0.8.0"
 embassy-futures = "0.1.2"

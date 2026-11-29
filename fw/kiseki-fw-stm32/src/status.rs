@@ -131,7 +131,7 @@ pub async fn run(watchdog: bool) -> ! {
             // Latch `MotionStalled` (disarms every heater, raised once): if
             // the tick resumes, nothing heats until the host clears and
             // re-arms; fw-core re-asserts every output level itself.
-            motion::with_device(|d| d.motion_stalled());
+            motion::with_device_at(crate::sites::Site::Supervisor, |d| d.motion_stalled());
         } else {
             forced = false;
         }
@@ -142,45 +142,20 @@ pub async fn run(watchdog: bool) -> ! {
         seen = now;
 
         let session = crate::link::session_open();
-        let state = motion::with_device(|d| {
+        let state = motion::with_device_at(crate::sites::Site::Supervisor, |d| {
             let reboot = d.bootloader_pending();
             let fault = d.fault().is_some();
             let host = session && d.host_active();
             let overrun = motion::TICK_TRIPPED.load(Ordering::Relaxed);
             let on = !reboot && pattern(step, overrun, fault, host);
             d.hal_mut().set_status(on);
-            let cost = if step == 0 {
-                Some((
-                    (d.hal_mut().take_tick_cost_max(), d.hal().tick_cost_mean()),
-                    d.hal_mut().take_tick_stats(),
-                ))
-            } else {
-                None
-            };
-            (reboot, cost)
+            (reboot, step == 0)
         });
-        if let Some((reboot, cost)) = state {
-            if let Some(((cost, mean), (late, hold))) = cost {
+        if let Some((reboot, second)) = state {
+            if second {
                 frames = frames.wrapping_add(1);
                 if frames.is_multiple_of(10) {
-                    let overruns = motion::with_device(|d| d.hal().overruns()).unwrap_or(0);
-                    if motion::TICK_TRIPPED.load(Ordering::Relaxed) {
-                        defmt::error!(
-                            "motion tick overrun guard tripped (TickOverrun): motion interrupt runs only the liveness counter until reset"
-                        );
-                    } else {
-                        defmt::info!(
-                            "motion tick cost max {} typical {} device ticks (period {}), max entry lateness {} device ticks, longest Device::handle {} device ticks, overrunning ticks while moving {}",
-                            cost,
-                            mean,
-                            motion::MOTION_TICK_TICKS,
-                            late,
-                            hold,
-                            overruns
-                        );
-                    }
-                    #[cfg(feature = "tick-profile")]
-                    log_profile();
+                    log_stats();
                 }
             }
             if reboot {
@@ -209,11 +184,82 @@ pub async fn run(watchdog: bool) -> ! {
     }
 }
 
+/// Every 10 s: the motion tick statistics (maximum since the last log and
+/// running mean, device ticks of 125 ns): whole body, fast path, each
+/// housekeeping item, entry lateness with the thread-mode site marked at
+/// the worst entry, the longest device-lock hold per site. Read under the
+/// lock, logged after it; every log line is marked as the `log` site (a
+/// defmt line is one critical section).
+fn log_stats() {
+    let Some(((cost, mean), (late, late_site, hold), split, overruns)) =
+        motion::with_device_at(crate::sites::Site::Supervisor, |d| {
+            let h = d.hal_mut();
+            (
+                (h.take_tick_cost_max(), h.tick_cost_mean()),
+                h.take_tick_stats(),
+                h.take_split_stats(),
+                h.overruns(),
+            )
+        })
+    else {
+        return;
+    };
+    let holds = crate::sites::take_holds();
+    let prev = crate::sites::enter(crate::sites::Site::Log);
+    if motion::TICK_TRIPPED.load(Ordering::Relaxed) {
+        defmt::error!(
+            "motion tick overrun guard tripped (TickOverrun): motion interrupt runs only the liveness counter until reset"
+        );
+    } else {
+        defmt::info!(
+            "motion tick cost max {} typical {} device ticks (period {}), overrunning ticks while moving {}",
+            cost,
+            mean,
+            motion::MOTION_TICK_TICKS,
+            overruns
+        );
+        let ((fmax, fmean), c) = split;
+        defmt::info!(
+            "tick split max/typical: fast {}/{}, thermal {}/{}, credits {}/{}, host-watch {}/{}, sensors {}/{}, probe-flush {}/{}, board {}/{}",
+            fmax,
+            fmean,
+            c[0].0,
+            c[0].1,
+            c[1].0,
+            c[1].1,
+            c[2].0,
+            c[2].1,
+            c[3].0,
+            c[3].1,
+            c[4].0,
+            c[4].1,
+            c[5].0,
+            c[5].1
+        );
+    }
+    defmt::info!(
+        "max entry lateness {} device ticks (site {}), longest Device::handle (CAN) {}; lock hold max: usb-handle {} can-handle {} driver-bus {} socket-bus {} probe {} supervisor {} other {}",
+        late,
+        crate::sites::name(late_site),
+        hold,
+        holds[1],
+        holds[2],
+        holds[3],
+        holds[4],
+        holds[5],
+        holds[6],
+        holds[8]
+    );
+    #[cfg(feature = "tick-profile")]
+    log_profile();
+    crate::sites::leave(prev, crate::sites::Site::Log, 0);
+}
+
 /// `tick-profile` feature: per-phase maximum (since the last log) and
 /// running mean of the motion tick, in device ticks (125 ns).
 #[cfg(feature = "tick-profile")]
 fn log_profile() {
-    let phases = motion::with_device(|d| {
+    let phases = motion::with_device_at(crate::sites::Site::Supervisor, |d| {
         let mut out = [(0u32, 0u32); crate::hal::PROFILE_PHASES];
         for (o, p) in out.iter_mut().zip(d.hal_mut().profile.phases.iter_mut()) {
             *o = (p.take_max(), p.mean());

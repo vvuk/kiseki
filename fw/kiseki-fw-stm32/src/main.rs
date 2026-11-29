@@ -35,6 +35,7 @@ mod outbox;
 mod panic;
 #[cfg(probe_bus)]
 mod probe;
+mod sites;
 #[cfg(socket_bus)]
 mod socket_bus;
 mod status;

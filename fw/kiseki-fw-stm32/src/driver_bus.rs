@@ -55,8 +55,10 @@ const POLL: Duration = Duration::from_micros(500);
 /// host sees an error instead of `Busy` forever.
 pub async fn run_failed() -> ! {
     loop {
-        if let Some(Some(_)) = motion::with_device(|d| d.take_driver_job()) {
-            motion::with_device(|d| {
+        if let Some(Some(_)) =
+            motion::with_device_at(crate::sites::Site::DriverBus, |d| d.take_driver_job())
+        {
+            motion::with_device_at(crate::sites::Site::DriverBus, |d| {
                 let mut out = ChannelOutbox::new(&motion::TX);
                 d.finish_driver_job(Err(DriverError::Bus), &mut out);
             });
@@ -69,7 +71,10 @@ pub async fn run_failed() -> ! {
 pub async fn run(mut uart: BufferedUart<'_>) -> ! {
     info!("driver bus {} at {} baud", crate::board::DRIVER_BUS, BAUD);
     loop {
-        let Some(job) = motion::with_device(|d| d.take_driver_job()).flatten() else {
+        let Some(job) =
+            motion::with_device_at(crate::sites::Site::DriverBus, |d| d.take_driver_job())
+                .flatten()
+        else {
             Timer::after(POLL).await;
             continue;
         };
@@ -82,7 +87,7 @@ pub async fn run(mut uart: BufferedUart<'_>) -> ! {
                 defmt::Debug2Format(&e)
             );
         }
-        motion::with_device(|d| {
+        motion::with_device_at(crate::sites::Site::DriverBus, |d| {
             let mut out = ChannelOutbox::new(&motion::TX);
             d.finish_driver_job(r, &mut out);
         });

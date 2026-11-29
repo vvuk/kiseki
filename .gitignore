@@ -7,3 +7,6 @@
 /printers/*.probe.kdl
 # Flashable firmware binaries (objcopy output, see fw/README.md):
 /fw/*.bin
+/fw/target-*/
+# Builder handoff notes stay local (AGENTS.md workflow).
+/HANDOFF.md

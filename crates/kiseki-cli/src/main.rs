@@ -146,7 +146,11 @@ where
             }
             // A fault raised while no host listened (for example a
             // `TickOverrun` trip) is sent with the next exchange: show it.
-            c.pump(Duration::from_millis(50))?;
+            // A link error here does not fail an identify that already
+            // printed.
+            if let Err(e) = c.pump(Duration::from_millis(50)) {
+                println!("fault check: {e}");
+            }
             for e in c.drain_events() {
                 if let kiseki_host::Event::Fault(f) = e {
                     println!("fault reported: {f:?}");

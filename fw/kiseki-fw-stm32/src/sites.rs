@@ -1,0 +1,115 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Lateness attribution for the motion interrupt (ksk-2v2n).
+//!
+//! SysTick enters late when thread mode masks interrupts (a critical
+//! section: the device lock, the TX channel, defmt's logger, embassy
+//! internals) or an interrupt of equal priority runs. Hardware measured an
+//! entry up to 2.3 ms late with the cause unknown. To find it on hardware:
+//!
+//! * thread-mode code marks the **site** it is in ([`enter`]/[`leave`],
+//!   used by `motion::with_device_at` and around the supervisor's log
+//!   lines) in [`SITE`] (plain load/store: thread mode is the only writer;
+//!   the M0+ has no atomic swap);
+//! * the motion interrupt reads [`current`] at entry and records the site
+//!   of its worst lateness (`BoardHal::note_tick_entry`): the site that
+//!   was marked while the interrupt was held off;
+//! * every `with_device_at` records its hold (TIM2 from before the lock to
+//!   after it) as that site's longest ([`take_holds`]).
+//!
+//! [`Site::Unmarked`] means no site was marked: the executor between
+//! tasks, an interrupt handler (USB, embassy's time driver), a log line
+//! outside the marked ones, embassy internals.
+
+use core::cell::Cell;
+use core::sync::atomic::{AtomicU8, Ordering};
+use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+/// Thread-mode sites (some exist only in builds with that task).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+#[allow(dead_code)]
+pub enum Site {
+    /// Nothing marked.
+    Unmarked = 0,
+    /// `Device::handle` from the USB receive task.
+    UsbHandle,
+    /// `Device::handle` and node traffic from the CAN receive task.
+    CanHandle,
+    /// Driver register jobs (driver bus task).
+    DriverBus,
+    /// Socket line jobs.
+    SocketBus,
+    /// Probe sampling and configuration task.
+    Probe,
+    /// Supervisor: LED, statistics.
+    Supervisor,
+    /// The supervisor's defmt log lines (defmt-rtt holds a critical
+    /// section for a whole line).
+    Log,
+    /// Any other `motion::with_device`.
+    Other,
+}
+
+/// Number of sites.
+pub const SITES: usize = 9;
+
+/// Names for the log, by `Site as usize`.
+pub const NAMES: [&str; SITES] = [
+    "unmarked",
+    "usb-handle",
+    "can-handle",
+    "driver-bus",
+    "socket-bus",
+    "probe",
+    "supervisor",
+    "log",
+    "other",
+];
+
+/// The site thread mode is in now.
+pub static SITE: AtomicU8 = AtomicU8::new(0);
+
+/// Longest device-lock hold per site since the last take (device ticks).
+static HOLDS: Mutex<CriticalSectionRawMutex, Cell<[u32; SITES]>> =
+    Mutex::new(Cell::new([0; SITES]));
+
+/// Mark `site`; returns the previous mark for [`leave`].
+pub fn enter(site: Site) -> u8 {
+    let prev = SITE.load(Ordering::Relaxed);
+    SITE.store(site as u8, Ordering::Relaxed);
+    prev
+}
+
+/// Restore the mark `prev` and record a lock hold of `held` device ticks
+/// for `site` (0: none).
+pub fn leave(prev: u8, site: Site, held: u32) {
+    if held > 0 {
+        HOLDS.lock(|h| {
+            let mut a = h.get();
+            if let Some(x) = a.get_mut(site as usize) {
+                *x = (*x).max(held);
+            }
+            h.set(a);
+        });
+    }
+    SITE.store(prev, Ordering::Relaxed);
+}
+
+/// The site marked now (motion interrupt, at entry).
+pub fn current() -> u8 {
+    SITE.load(Ordering::Relaxed)
+}
+
+/// Name of site number `s`.
+pub fn name(s: u8) -> &'static str {
+    NAMES.get(usize::from(s)).copied().unwrap_or("?")
+}
+
+/// Take (and reset) the longest hold per site.
+pub fn take_holds() -> [u32; SITES] {
+    HOLDS.lock(|h| h.replace([0; SITES]))
+}

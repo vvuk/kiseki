@@ -200,7 +200,9 @@ biased, only noisier).
   `Far`) and at most `stale_ticks` old; `AlreadyTriggered` if that sample is already past the
   threshold (nozzle already near the bed: the host lifts first);
   `BadParameter` for `count` 0 or > 16 or a threshold >= 2^28.
-* **Check** (every motion tick, in `poll` after the motion samples): a new
+* **Check** (every motion tick, in the fast path of `Device::tick` after
+  the motion samples; the batch flush to the host is housekeeping, every
+  8th tick, so a `ProbeBatch` leaves up to 400 us later than before): a new
   sample past the threshold extends the run (the trigger tick is the run's
   first sample tick), one not past resets it; `count` in a row fires
   exactly like a switch (local stop on the same poll, `Triggered`). A new

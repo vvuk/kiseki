@@ -196,27 +196,14 @@ pub const CHORE_ROTATION: [Chore; 8] = [
     Chore::Board,
 ];
 
-/// Most motion ticks between two runs of `c` in [`CHORE_ROTATION`].
+/// Most motion ticks between two runs of `c` in [`CHORE_ROTATION`]
+/// (checked against the rotation by the fw-core test
+/// `tick_runs_one_chore_per_call_at_the_documented_rates`).
 pub const fn chore_spacing(c: Chore) -> u32 {
-    let n = CHORE_ROTATION.len();
-    let mut worst = 0;
-    let mut i = 0;
-    while i < n {
-        if CHORE_ROTATION[i] as u8 == c as u8 {
-            let mut d = 1;
-            while d <= n {
-                if CHORE_ROTATION[(i + d) % n] as u8 == c as u8 {
-                    break;
-                }
-                d += 1;
-            }
-            if d > worst {
-                worst = d;
-            }
-        }
-        i += 1;
+    match c {
+        Chore::Thermal | Chore::Credits => 4,
+        Chore::HostWatch | Chore::Sensors | Chore::ProbeFlush | Chore::Board => 8,
     }
-    worst as u32
 }
 
 /// Digital output pins.
@@ -2524,9 +2511,14 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     /// The next item of [`CHORE_ROTATION`] (advances the rotation).
     pub fn next_chore(&mut self) -> Chore {
-        let slot = usize::from(self.rotation) % CHORE_ROTATION.len();
-        self.rotation = (slot as u8).wrapping_add(1) % CHORE_ROTATION.len() as u8;
-        CHORE_ROTATION.get(slot).copied().unwrap_or(Chore::Board)
+        // 8 slots: a mask, no divide.
+        const _: () = assert!(CHORE_ROTATION.len() == 8);
+        let slot = self.rotation & 7;
+        self.rotation = slot.wrapping_add(1) & 7;
+        CHORE_ROTATION
+            .get(usize::from(slot))
+            .copied()
+            .unwrap_or(Chore::Board)
     }
 
     /// The fast path of [`Device::tick`]: pins, motion, triggers, urgent

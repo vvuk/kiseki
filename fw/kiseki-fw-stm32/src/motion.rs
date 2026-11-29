@@ -8,12 +8,14 @@
 //! (Cortex-M0+ has no CAS atomics; `critical-section-single-core` masks
 //! interrupts). Two contexts use it:
 //!
-//! * the **SysTick exception** at [`MOTION_HZ`] runs `Device::poll`: pin
-//!   schedule, segment evaluation and step bursts, the host-loss watchdog
-//!   (so drivers are released even if the USB tasks are stuck), sensors,
-//!   Credit/Fault messages, then step-overrun faults and the tick-overrun
-//!   check (body longer than the period while moving: `Late` from
-//!   `System`, StopMotion) (driver enables follow
+//! * the **SysTick exception** at [`MOTION_HZ`] runs `Device::tick`: the
+//!   fast path every tick (pin schedule, segment evaluation and step
+//!   bursts, trigger and keepalive checks, Triggered/GroupStopped/fault
+//!   messages), then one housekeeping item of fw-core's rotation (thermal,
+//!   credits, host-loss watchdog, sensors, probe batches, or the board
+//!   chore: the supervisor-beat check here), then step-overrun faults and
+//!   the tick-overrun check (body longer than the period while moving:
+//!   `Late` from `System`, StopMotion) (driver enables follow
 //!   `kiseki/motor/enable` through `StepOutput::set_enabled`);
 //! * the **USB receive task** (thread mode) runs `Device::handle` for every
 //!   datagram, also under the lock;
@@ -29,8 +31,8 @@
 //! line is `unsafe`). It is derived from the same SYSCLK as TIM2 (64 MHz on the G0, 400 MHz
 //! on the H723), so
 //! motion ticks and device ticks do not drift apart. fw-core decides what is
-//! due from TIM2 (`Device::poll` reads `now()`), so a late SysTick (the lock
-//! held by `handle`) delays work but loses nothing: poll catches up.
+//! due from TIM2 (`Device::tick` reads `now()`), so a late SysTick (the lock
+//! held by `handle`) delays work but loses nothing: the next tick catches up.
 
 use crate::board;
 use crate::hal::{BoardHal, TICK_HZ};
@@ -79,8 +81,31 @@ pub static DEVICE: Mutex<CriticalSectionRawMutex, RefCell<Option<KisekiDevice>>>
 /// Outgoing datagrams from both contexts.
 pub static TX: TxChannel = TxChannel::new();
 
-/// Run `f` on the device with the lock held. `None` before [`install`].
+/// Run `f` on the device with the lock held (thread mode). `None` before
+/// [`install`]. The hold is measured and recorded under `Site::Other`;
+/// callers that can hold it long use [`with_device_at`].
 pub fn with_device<R>(f: impl FnOnce(&mut KisekiDevice) -> R) -> Option<R> {
+    with_device_at(crate::sites::Site::Other, f)
+}
+
+/// [`with_device`] from thread-mode site `site`: the site is marked for
+/// the motion interrupt's lateness attribution while the lock is wanted
+/// and held, and the hold (TIM2, lock entry to exit) is recorded as the
+/// site's longest (`sites.rs`).
+pub fn with_device_at<R>(
+    site: crate::sites::Site,
+    f: impl FnOnce(&mut KisekiDevice) -> R,
+) -> Option<R> {
+    let prev = crate::sites::enter(site);
+    let t0 = crate::hal::TickTimer::now_raw();
+    let r = lock_device(f);
+    let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
+    crate::sites::leave(prev, site, held);
+    r
+}
+
+/// The device lock itself, unmeasured (the motion interrupt).
+fn lock_device<R>(f: impl FnOnce(&mut KisekiDevice) -> R) -> Option<R> {
     DEVICE.lock(|cell| {
         // Cannot be borrowed already: the lock is a critical section and
         // nothing re-enters it. try_ keeps this panic-free regardless.
@@ -104,12 +129,14 @@ pub fn install(device: KisekiDevice, mut syst: SYST) {
 }
 
 /// Layer 2 of the heater safety, motion side: the supervisor's beat,
-/// checked every [`BEAT_CHECK_TICKS`] motion ticks (50 ms).
+/// checked every [`BEAT_CHECK_TICKS`] board chores (50 ms; the board chore
+/// runs every 8th motion tick, `kiseki_fw_core::CHORE_ROTATION`).
 static SUPERVISOR_WATCH: embassy_sync::blocking_mutex::Mutex<
     CriticalSectionRawMutex,
     RefCell<Option<(kiseki_fw_support::stall::StallWatch, u32)>>,
 > = embassy_sync::blocking_mutex::Mutex::new(RefCell::new(None));
-const BEAT_CHECK_TICKS: u32 = MOTION_HZ / 20;
+const BEAT_CHECK_TICKS: u32 =
+    MOTION_HZ / 20 / kiseki_fw_core::chore_spacing(kiseki_fw_core::Chore::Board);
 
 /// The supervisor task stalled (executor stuck): `true` once its beat has
 /// not advanced for `SUPERVISOR_STALL_MS`.
@@ -176,19 +203,24 @@ fn tick() {
         crate::hal::force_safe_levels();
         return;
     }
-    let stalled = supervisor_stalled();
-    with_device(|d| {
+    let site = crate::sites::current();
+    lock_device(|d| {
         #[cfg(feature = "tick-profile")]
         {
             let now = d.hal().clock.now();
             d.hal_mut().profile.begin(start, now);
         }
-        d.hal_mut().note_tick_entry(start, MOTION_TICK_TICKS);
-        if stalled {
+        d.hal_mut().note_tick_entry(start, MOTION_TICK_TICKS, site);
+        let mut out = ChannelOutbox::new(&TX);
+        // Fast path every tick, then one housekeeping item
+        // (`Device::tick`, ksk-2v2n). The board chore is ours: the
+        // supervisor-beat check.
+        let chore = d.tick(&mut out);
+        if chore == kiseki_fw_core::Chore::Board && supervisor_stalled() {
             d.supervisor_lost();
         }
-        let mut out = ChannelOutbox::new(&TX);
-        d.poll(&mut out);
+        let chore_end = d.hal().clock.now();
+        d.hal_mut().note_split(start, chore, chore_end);
         if let Some((motor, steps)) = d.hal_mut().take_overrun() {
             // All steps were emitted (position is right) but the tick ran
             // long: stop everything. `Late` = "a scheduled action was
@@ -208,7 +240,7 @@ fn tick() {
         slow_tick_test(d, start);
         let cost = d.hal().clock.now().wrapping_sub(start);
         d.hal_mut().note_tick_cost(cost);
-        let moving = (0..board::MOTOR_COUNT).any(|i| d.motor_busy(i as u8));
+        let moving = d.motion_hint();
         if d.hal_mut().note_overrun(cost, MOTION_TICK_TICKS, moving) {
             // The interrupt body took longer than its period for
             // `OVERRUN_FAULT_TICKS` ticks in a row while moving: stop
@@ -255,7 +287,7 @@ fn tick() {
 fn trip(cost: u32) {
     crate::hal::force_safe_levels();
     TICK_TRIPPED.store(true, Ordering::Relaxed);
-    with_device(|d| {
+    lock_device(|d| {
         d.tick_overrun(cost);
         d.hal_mut().all_off();
     });

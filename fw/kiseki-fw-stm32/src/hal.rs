@@ -338,6 +338,15 @@ pub struct BoardHal {
     /// Largest lateness of a motion tick's entry versus its expected time,
     /// in device ticks, since the last [`BoardHal::take_tick_stats`].
     tick_late_max: u32,
+    /// Thread-mode site (`sites.rs`) marked at that entry.
+    tick_late_site: u8,
+    /// TIM2 at the end of this tick's fast path (`TickPhase::Reports`).
+    fast_end: u32,
+    /// Fast-path cost (handler entry to the end of the urgent reports).
+    fast_cost: kiseki_fw_support::tick_guard::CostStats,
+    /// Housekeeping cost per `kiseki_fw_core::Chore` (end of the fast path
+    /// to the end of the chore, board chore included).
+    chore_cost: [kiseki_fw_support::tick_guard::CostStats; kiseki_fw_core::Chore::COUNT],
     /// Longest `Device::handle` (run in a critical section by the CAN
     /// receive task) in device ticks, since the last take.
     handle_hold_max: u32,
@@ -372,6 +381,11 @@ impl BoardHal {
             profile: Profile::new(),
             tick_expected: None,
             tick_late_max: 0,
+            tick_late_site: 0,
+            fast_end: 0,
+            fast_cost: kiseki_fw_support::tick_guard::CostStats::new(),
+            chore_cost: [kiseki_fw_support::tick_guard::CostStats::new();
+                kiseki_fw_core::Chore::COUNT],
             handle_hold_max: 0,
             overrun_mon: step::OverrunMonitor::new(),
             inputs,
@@ -463,7 +477,8 @@ impl BoardHal {
     /// rebases the expectation (the first ticks may themselves have been
     /// late), so the maximum is the worst delay seen against the best
     /// phase. Wrapping arithmetic; the timers share the core clock.
-    pub fn note_tick_entry(&mut self, start: u32, period: u32) {
+    /// `site`: the thread-mode site marked at entry, kept with the maximum.
+    pub fn note_tick_entry(&mut self, start: u32, period: u32, site: u8) {
         let expected = match self.tick_expected {
             Some(e) => e,
             None => start,
@@ -471,8 +486,9 @@ impl BoardHal {
         // Signed distance of this entry from the expectation.
         let late = start.wrapping_sub(expected) as i32;
         let base = if late < 0 { start } else { expected };
-        if late > 0 {
-            self.tick_late_max = self.tick_late_max.max(late as u32);
+        if late > 0 && late as u32 > self.tick_late_max {
+            self.tick_late_max = late as u32;
+            self.tick_late_site = site;
         }
         self.tick_expected = Some(base.wrapping_add(period));
     }
@@ -483,13 +499,35 @@ impl BoardHal {
         self.handle_hold_max = self.handle_hold_max.max(ticks);
     }
 
-    /// Take (and reset) the largest tick entry lateness and the longest
-    /// `Device::handle` hold since the last call.
-    pub fn take_tick_stats(&mut self) -> (u32, u32) {
+    /// Take (and reset) the largest tick entry lateness, the site marked
+    /// at that entry and the longest `Device::handle` hold since the last
+    /// call.
+    pub fn take_tick_stats(&mut self) -> (u32, u8, u32) {
         (
             core::mem::take(&mut self.tick_late_max),
+            core::mem::take(&mut self.tick_late_site),
             core::mem::take(&mut self.handle_hold_max),
         )
+    }
+
+    /// Record this tick's split: fast path from `start` to the fast-path
+    /// mark, chore `chore` from there to `chore_end`.
+    pub fn note_split(&mut self, start: u32, chore: kiseki_fw_core::Chore, chore_end: u32) {
+        self.fast_cost.note(self.fast_end.wrapping_sub(start));
+        if let Some(c) = self.chore_cost.get_mut(chore.index()) {
+            c.note(chore_end.wrapping_sub(self.fast_end));
+        }
+    }
+
+    /// Take the fast-path (max, typical) and each chore's (max, typical)
+    /// since the last call (maxima reset, means kept).
+    pub fn take_split_stats(&mut self) -> ((u32, u32), [(u32, u32); kiseki_fw_core::Chore::COUNT]) {
+        let fast = (self.fast_cost.take_max(), self.fast_cost.mean());
+        let mut chores = [(0, 0); kiseki_fw_core::Chore::COUNT];
+        for (o, c) in chores.iter_mut().zip(self.chore_cost.iter_mut()) {
+            *o = (c.take_max(), c.mean());
+        }
+        (fast, chores)
     }
 
     /// Record one tick's cost; true when the overrun fault must be raised
@@ -575,32 +613,32 @@ impl Clock for BoardHal {
         self.clock.now()
     }
 
-    #[cfg(feature = "tick-profile")]
+    /// Always: the end of the fast path for the split statistics;
+    /// `tick-profile`: every phase.
+    #[inline]
     fn mark(&mut self, phase: kiseki_fw_core::TickPhase) {
-        let now = self.clock.now();
-        self.profile.mark(1 + phase.index(), now);
+        #[cfg(feature = "tick-profile")]
+        {
+            let now = self.clock.now();
+            self.profile.mark(1 + phase.index(), now);
+        }
+        if phase == kiseki_fw_core::TickPhase::Reports {
+            self.fast_end = self.clock.now();
+        }
     }
 }
 
-/// `tick-profile` phases: entry (liveness note, guard and supervisor
-/// checks, lock entry), fw-core's [`kiseki_fw_core::TickPhase`]s, then the
-/// wrapper's statistics.
+/// `tick-profile` phases: entry (liveness note, tripped check, lock
+/// entry), fw-core's [`kiseki_fw_core::TickPhase`]s (the last is the
+/// chore of the tick; per-chore costs are in the always-on split
+/// statistics), then the wrapper's board chore and statistics.
 #[cfg(feature = "tick-profile")]
 pub const PROFILE_PHASES: usize = kiseki_fw_core::TickPhase::COUNT + 2;
 
 /// Names of the [`PROFILE_PHASES`], for the log.
 #[cfg(feature = "tick-profile")]
 pub const PROFILE_NAMES: [&str; PROFILE_PHASES] = [
-    "entry",
-    "pins",
-    "motion",
-    "groups",
-    "host-watch",
-    "thermal",
-    "sensors",
-    "probe-flush",
-    "reports",
-    "stats",
+    "entry", "pins", "motion", "groups", "reports", "chore", "stats",
 ];
 
 /// Per-phase cost of the motion tick (device ticks, 125 ns), from TIM2.

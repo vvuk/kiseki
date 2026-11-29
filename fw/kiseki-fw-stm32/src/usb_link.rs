@@ -122,7 +122,7 @@ fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
     // The host of the old session is gone: stop its motion now (drivers
     // stay enabled; fw-core's host-loss timer, run from the motion
     // interrupt, releases them if no host speaks within the timeout).
-    motion::with_device(|d| {
+    motion::with_device_at(crate::sites::Site::UsbHandle, |d| {
         d.cancel_driver_job();
         d.cancel_probe_job();
         d.host_link_lost();
@@ -150,7 +150,9 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                     for &b in pkt.get(..n).unwrap_or(&[]) {
                         match dec.push(b) {
                             Some(Ok(msg)) => {
-                                motion::with_device(|d| d.handle(msg, &mut out));
+                                motion::with_device_at(crate::sites::Site::UsbHandle, |d| {
+                                    d.handle(msg, &mut out)
+                                });
                             }
                             Some(Err(e)) => {
                                 frame_errors = frame_errors.wrapping_add(1);

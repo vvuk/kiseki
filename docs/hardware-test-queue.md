@@ -2701,8 +2701,9 @@ ksk-4jsr.
   by instruction count).
 - **Profile (optional):** `cargo build --release --features tick-profile`
   logs every 10 s each phase's max and typical cost (`tick-profile entry:`,
-  `pins`, `motion`, `groups`, `host-watch`, `thermal`, `sensors`,
-  `probe-flush`, `reports`, `stats`); record them in ksk-2823.
+  `pins`, `motion`, `groups`, `reports`, `chore`, `stats`; since ksk-2v2n,
+  the per-housekeeping-item costs are in the always-on `tick split` line,
+  #151); record them in ksk-2823.
 - **Stack (optional):** record the `SysTick` frame from the disassembly
   (`fw/README.md` "Stack"); once ksk-jtlj adds a high-water readout,
   record it here.
@@ -2760,3 +2761,47 @@ ksk-4jsr.
   record max, typical, max entry lateness, longest `Device::handle` and
   the per-phase profile in ksk-2823. If the guard trips here, the step
   limit or the tick rate must come down.
+
+## 151. Split tick: idle and per-item cost, entry lateness by site (ksk-2v2n)
+
+- [ ] **Closes:** ksk-2v2n (idle target, lateness cause).
+- **Equipment:** USB to the host; debug probe attached for the defmt log
+  (`probe-rs run`). **No printer config, motor power (VM) off**, nothing
+  configured.
+- **Build:** both, opt-level 2: the default image
+  (`cd fw && cargo build --release`) and the profile image
+  (`cd fw && CARGO_TARGET_DIR=target-profile cargo build --release --features tick-profile`,
+  ELF under `fw/target-profile/thumbv6m-none-eabi/release/`).
+- **Do:** (a) default image: boot, `$CLI --serial $DEV identify`, leave it
+  idle 60 s with the log attached; then 30 s with
+  `while :; do $CLI --serial $DEV identify; done` running. (b) the same
+  with the profile image.
+- **Expected:** every 10 s three lines. `motion tick cost max N typical T`:
+  idle T at most about 60 (15 % of 400; before ksk-2v2n 183) and N well
+  below 350. `tick split max/typical: fast F/f, thermal ..., credits ...,
+  host-watch ..., sensors ..., probe-flush ..., board ...`: record every
+  pair; the thermal max (a report tick) is the worst housekeeping item.
+  `max entry lateness L device ticks (site S), ...; lock hold max: ...`:
+  record L, S and every hold. With defmt-rtt no longer blocking
+  (`disable-blocking-mode`), L should stay below about 400 (50 us);
+  if it is still in the milliseconds, S names the thread-mode site that
+  was marked at that entry (`unmarked` = executor, an interrupt handler,
+  an unmarked log line or embassy internals) and the per-site holds show
+  whether the device lock was it. Record in ksk-2v2n. (b) the profile's
+  per-phase figures, fast path (`pins`..`reports`) under about 30.
+
+## 152. Split tick: four motors streaming, heater PWM edges (ksk-2v2n)
+
+- [ ] **Closes:** ksk-2v2n (cost under motion, PWM resolution).
+- **Equipment:** as #150 (VM on, four drivers configured) for (a); for
+  (b) a logic analyser on a fan output with **VM and the heater supply
+  off** (only the fan pin's logic level is observed, no load).
+- **Build:** the profile image of #151.
+- **Do:** (a) #150's stream at the step limit for 30 s with the host
+  polling. (b) after (a), VM off: `fan/set` duty 50 % on fan 0 (printer
+  config with that fan, `--sim` not used), capture 1 s.
+- **Expected:** (a) no `TickOverrun`; `motion tick cost max` at most
+  about 200 (50 % target; #150's limit 320) and the fast-path max from
+  the `tick split` line: record both in ksk-2v2n. (b) 100 Hz with every
+  edge on a 200 us grid (thermal slot every 4th motion tick; was 50 us),
+  duty 50 % within one grid step.

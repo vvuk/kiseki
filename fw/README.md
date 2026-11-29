@@ -116,8 +116,14 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
 * Motors: one per board `stepper`, in board order (SKR: 0 X, 1 Y, 2 Z, 3 E).
   Segment queue depth 32 per motor.
 * Motion tick: 20 kHz (`motion_tick_ticks` 400) from **SysTick**, whose
-  interrupt runs `Device::poll` (pin schedule, segment evaluation, step
-  bursts, Credit/Fault messages). The device sits in a critical-section
+  interrupt runs `Device::tick` (ksk-2v2n): every tick the **fast path**
+  (pin schedule, segment evaluation, step bursts, trigger and keepalive
+  checks, `Triggered`/`GroupStopped`/fault messages), then exactly one
+  **housekeeping** item of fw-core's `CHORE_ROTATION`: thermal (heater
+  deadlines, heater/fan PWM, ADC sampling, checks and report) and credits
+  every 4th tick (200 us), host-loss watch, sensors, probe batches and the
+  board chore (supervisor-beat check) every 8th (400 us). Idle scans are
+  skipped through hints set from the state after every `Device::handle`. The device sits in a critical-section
   mutex (`motion.rs`); the USB task runs `Device::handle` under the same
   lock. SysTick is used because enabling it is a safe API (the crate forbids
   `unsafe`, and unmasking an NVIC line is not safe); it runs from the same
@@ -125,7 +131,7 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   works from TIM2 time and catches up.
 * Step pulses (`kiseki-fw-support/src/step.rs`, design in
   `docs/motion.md` "Step output"): fw-core hands each motor's sample to the
-  HAL, which buffers it; once per poll every changed DIR is set (then
+  HAL, which buffers it; once per tick every changed DIR is set (then
   250 ns setup) and all motors pulse **in parallel** step slots: STEP of
   every motor with steps left goes active in one BSRR write per GPIO port,
   >= 250 ns, inactive, >= 250 ns (each wait timed on TIM2 from a read after
@@ -143,8 +149,9 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   lock is not counted). It trips (`kiseki_fw_support::tick_guard`), moving
   or not, on 8 ticks in a row costing >= 7/8 of the period (350 device
   ticks), or when 64 consecutive bodies cost >= 7/8 of the wall time they
-  span (alternating long and short ticks); thread mode keeps at least 1/8
-  of the core per 3.2 ms. On a trip: heater, fan, driver and STEP pins
+  span (alternating long and short ticks); thread mode keeps about 1/8
+  of the core per 3.2 ms (less the uncounted exception entry and exit,
+  1-1.5 % of the period: about 11 %). On a trip: heater, fan, driver and STEP pins
   forced safe by register writes, then `TickOverrun` (`System`,
   `Shutdown`, detail = cost) latched in fw-core for good (`ClearFault`
   clears nothing until reset: motion, enables, heating and configuration
@@ -223,8 +230,8 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   (SKR: 0 X-STOP PC0, 1 Y-STOP PC1, 2 Z-STOP PC2, 3 E0-STOP PC15,
   4 PWR-DET PC12, 5 SD-DET PC3), MCU pull off, read as the electrical level
   (the host's condition picks the active level). fw-core checks armed
-  triggers in `Device::poll` right after the motion samples, i.e. in the
-  SysTick interrupt every motion tick.
+  triggers in the fast path of `Device::tick` right after the motion
+  samples, i.e. in the SysTick interrupt every motion tick.
 * Panic: `src/panic.rs` (replaces panic-probe) masks interrupts, forces
   enables/STEP/heaters/fans inactive with direct GPIO writes, lights the
   status LED, logs the panic over defmt and executes `udf` (probe-rs
@@ -370,14 +377,17 @@ data) at ksk-2823:
 
 The EBB36 (128 KiB part) is the tight one: 15 % left at speed.
 
-**Stack.** Fat LTO at level 2 inlines all of `Device::poll` into the
+**Stack.** Fat LTO at level 2 inlines all of `Device::tick` into the
 `SysTick` handler, whose own frame then sits on the main stack on top of
 whatever thread mode holds (plus the 32-byte exception frame, 104 with
 FP state on the H7). Measured from the prologue at ksk-2823: G0
 `SysTick` frame 2 960 bytes at level 2 (`push` of 5 registers +
 `add sp, -2940`) against 392 at `"s"`; H723 2 864 bytes (9 registers +
 `subw sp, #2828`). Static RAM leaves about 114 KiB of stack on the G0B1
-and the H723 stack region far more, so this is not tight, but nothing
+(144 KiB RAM). The H723's single RAM region is smaller, 128 KiB of AXI
+SRAM at 0x2400_0000 (`kiseki-fw-support/src/chip.rs`), less about 27 KiB
+of statics (size table above): about 100 KiB of stack, so this is not
+tight either, but nothing
 guards an overflow (bean ksk-jtlj: stack paint or flip-link). Method:
 
 ```sh
@@ -393,6 +403,17 @@ the high-water mark once bean ksk-jtlj exists.
 **Debugging.** TIM2 is frozen in a debug halt, so halting or
 single-stepping inside SysTick adds no tick cost and cannot trip the
 overrun guard (pending SysTick is not a criterion).
+
+**Logging and the motion tick (ksk-2v2n).** defmt-rtt encodes every log
+line inside one critical section, which holds off SysTick. probe-rs
+switches the RTT channel to blocking mode, so with a slow reader a line
+could wait inside that critical section until the buffer drained. The
+image enables defmt-rtt's `disable-blocking-mode`: a line that does not
+fit is dropped instead (PROPOSED). The 10 s statistics are three lines:
+`motion tick cost`, `tick split` (fast path and each housekeeping item,
+max/typical), and `max entry lateness L (site S)` with the longest
+device-lock hold per thread-mode site (`src/sites.rs`): S is the site
+marked while SysTick was held off at its worst entry.
 
 Earlier figures (opt-level `"s"`): eddy probe driver (2026-11-27, `llvm-size`): SKR default (probe on I2C1)
 text 93032, data 12032, bss 17244 (was 81340 / 12032 / 16720 before the

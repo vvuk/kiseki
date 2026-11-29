@@ -21,7 +21,8 @@
 //!   the last body's end. This catches alternating long and short ticks
 //!   that the per-tick rule misses.
 //!
-//! Together they guarantee thread mode at least 1/8 of the core averaged
+//! Together they guarantee thread mode about 1/8 of the core (less the
+//! uncounted entry/exit, see below: about 11 %) averaged
 //! over every 64-tick window (3.2 ms at 20 kHz: 0.4 ms, 25 600 cycles on the
 //! G0, far more than a USB control transfer needs); the per-tick rule ends
 //! a steady overload after 0.4 ms. Both fractions are PROPOSED.
@@ -47,6 +48,30 @@
 //! **Why 8.** A single long tick is legitimate (an ADC sample with the
 //! thermal checks, a probe batch, a catch-up after the lock was held), and
 //! so are a few in a row; 8 in a row above 7/8 is not.
+//!
+//! **One long tick near the budget.** A single tick of length `L` in a
+//! window whose other 63 ticks cost `c` each trips the window when
+//! `L + 63c >= 7/8 (L + 63P)`, i.e. `L >= (55.125 P - 63 c) / 0.125`:
+//! at `c = 0.8 P` (four motors at the step limit) `L >= 38 P` (1.9 ms);
+//! at the idle maximum before the split (`0.64 P`) `L >= 118 P`. That is
+//! the rule working (thread mode did get less than 1/8 of that window),
+//! but it means no tick-side action may take more than about 1.5 ms while
+//! moving (the host-loss action is far below it since ksk-2v2n; test
+//! `one_long_tick_in_a_busy_window`).
+//!
+//! **Uneven ticks by design.** Since ksk-2v2n the tick is the fast path
+//! plus one housekeeping item of a fixed rotation, so cost varies from tick
+//! to tick (the thermal slot every 4th tick, a report every 16th sample).
+//! The per-tick rule needs 8 in a row: a rotation never makes 8 heavy
+//! ticks in a row unless the fast path itself is over budget, which is
+//! what the rule is for; the window averages the rotation out (test
+//! `rotation_pattern_near_the_budget`).
+//!
+//! **Thread mode's real share.** `start` is read after exception entry and
+//! `end` before the guard's own lock, verdict and exception return: about
+//! 30-50 cycles (4-6 device ticks, 1-1.5 % of the period on the G0) per
+//! tick are not counted. The floor thread mode keeps is therefore about
+//! 11 %, not 12.5 %.
 //!
 //! **What it cannot catch.** A single tick that never returns (a loop in
 //! fw-core): nothing runs the check, and no second interrupt watches the
@@ -287,6 +312,42 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn one_long_tick_in_a_busy_window() {
+        // Moving at the step limit (0.8 P) plus one host-loss-sized tick
+        // (5.3 P, the pre-ksk-2v2n figure) per window: no trip.
+        let cost = |i: u32| {
+            if i % 64 == 10 {
+                P * 53 / 10
+            } else {
+                P * 8 / 10
+            }
+        };
+        assert_eq!(run(100_000, cost, |_| 0), None);
+        // The documented bound: one tick of 38 P at 0.8 P trips a window.
+        let cost = |i: u32| if i == 10 { 38 * P } else { P * 8 / 10 };
+        assert!(run(1000, cost, |_| 0).is_some());
+        // 30 P does not.
+        let cost = |i: u32| if i % 64 == 10 { 30 * P } else { P * 8 / 10 };
+        assert_eq!(run(100_000, cost, |_| 0), None);
+    }
+
+    #[test]
+    fn rotation_pattern_near_the_budget() {
+        // Fast path 0.7 P every tick, the thermal slot (every 4th tick)
+        // 0.2 P more (over budget on that tick), a report every 64th: no
+        // trip (never 8 in a row; window about 76 %).
+        let cost = |i: u32| match i % 64 {
+            0 => P * 13 / 10,
+            n if n % 4 == 0 => P * 9 / 10,
+            _ => P * 7 / 10,
+        };
+        assert_eq!(run(100_000, cost, |_| 0), None);
+        // The same rotation over a fast path of 0.9 P trips.
+        let cost = |i: u32| if i % 4 == 0 { P * 11 / 10 } else { P * 9 / 10 };
+        assert!(run(1000, cost, |_| 0).is_some());
     }
 
     #[test]

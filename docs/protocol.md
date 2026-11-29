@@ -389,7 +389,7 @@ yet confirmed by the user).
   cannot hold motors energised forever. RAM only. Sizes (unit test
   `host_timeout_messages_are_small`): set 9 B, query 4 B, reply 9 B
   (`Millis`) or 5 B (`Off`).
-- **Wrap-safe timing**: `Device::poll` adds the ticks elapsed since its
+- **Wrap-safe timing**: the host watch (`Device::tick`'s host-watch slot) adds the ticks elapsed since its
   previous call to a 64-bit silence counter and compares it with the
   timeout in ticks, computed once when the timeout is set (no 64-bit
   multiply or divide in the 20 kHz interrupt), so any timeout up to 24 h works
@@ -1022,7 +1022,13 @@ also runs (one implementation). **Not run on hardware**
   completed since boot).
 - `kiseki/motion/credit` is only a wake-up, not per segment: sent when free
   slots grew by >= depth/4 (was depth/2; PROPOSED 2026-11-27) since the last ack/Credit, or when the motor stops
-  (end, halt, fault). A failed send is retried on the next poll.
+  (end, halt, fault). Credits are sent from the credits slot of the
+  device's housekeeping rotation, every 4th motion tick: at most 4 motion
+  ticks (200 us at 20 kHz) after the completion that made one due (was the
+  same tick; ksk-2v2n, fw-core test
+  `stream_end_credit_leaves_within_the_credits_spacing`). A failed send is
+  retried at the next credits slot, so a Credit is delayed by whole slots
+  while the outbox is full, never dropped.
 
 ## Streamer liveness (host)
 
