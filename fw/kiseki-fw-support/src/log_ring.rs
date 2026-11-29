@@ -69,10 +69,60 @@ pub fn free(size: usize, r: usize, w: usize) -> usize {
     }
 }
 
-/// Panic mode: wait steps for the host to make room before discarding
-/// unread frames (device: 1 ms each at 64 MHz, about 200 ms on the G0;
-/// the H723 at 400 MHz waits about 32 ms).
-pub const PANIC_WAIT_STEPS: u32 = 200;
+/// Panic mode: most wait steps per message. The device makes each step at
+/// most 1 ms even at 6 cycles per `asm::delay` pass (see the logger's
+/// `panic_wait`), so the whole wait is at most 100 ms, under the 500 ms
+/// watchdog on every chip.
+pub const PANIC_WAIT_STEPS: u32 = 100;
+
+/// Panic mode: consecutive steps with the host's read cursor unmoved after
+/// which the wait ends early (nobody is draining).
+pub const PANIC_STALL_STEPS: u32 = 3;
+
+/// Decision state of the panic wait: keep waiting only while the host's
+/// read cursor still moves, and never more than [`PANIC_WAIT_STEPS`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PanicWait {
+    left: u32,
+    idle: u32,
+    last_read: usize,
+}
+
+impl PanicWait {
+    /// A fresh budget; `read` is the read cursor now.
+    pub const fn new(read: usize) -> PanicWait {
+        PanicWait {
+            left: PANIC_WAIT_STEPS,
+            idle: 0,
+            last_read: read,
+        }
+    }
+
+    /// No budget (normal frames).
+    pub const fn none() -> PanicWait {
+        PanicWait {
+            left: 0,
+            idle: 0,
+            last_read: 0,
+        }
+    }
+
+    /// Whether to do another wait step.
+    pub const fn keep_waiting(&self) -> bool {
+        self.left > 0 && self.idle < PANIC_STALL_STEPS
+    }
+
+    /// Account one finished step; `read` is the read cursor after it.
+    pub fn stepped(&mut self, read: usize) {
+        self.left = self.left.saturating_sub(1);
+        if read == self.last_read {
+            self.idle = self.idle.saturating_add(1);
+        } else {
+            self.idle = 0;
+            self.last_read = read;
+        }
+    }
+}
 
 /// One frame being staged.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,7 +132,7 @@ pub struct Stager {
     overflow: bool,
     /// Panic frame: wait for room, then discard unread frames.
     panic: bool,
-    wait_left: u32,
+    wait: PanicWait,
 }
 
 impl Stager {
@@ -93,7 +143,7 @@ impl Stager {
             staged: 0,
             overflow: true,
             panic: false,
-            wait_left: 0,
+            wait: PanicWait::none(),
         }
     }
 
@@ -105,13 +155,18 @@ impl Stager {
             staged: 0,
             overflow: false,
             panic,
-            wait_left: if panic { PANIC_WAIT_STEPS } else { 0 },
+            wait: if panic {
+                PanicWait::new(ring.read())
+            } else {
+                PanicWait::none()
+            },
         }
     }
 
     /// Stage `bytes`; on no room the whole frame is marked dropped. A
     /// panic frame first waits (`wait`, at most [`PANIC_WAIT_STEPS`] calls
-    /// for the whole frame) for the host to read; if room still lacks, it
+    /// for the whole frame, and only while the host's read cursor keeps
+    /// moving: see [`PanicWait`]) for the host to read; if room still lacks, it
     /// discards the oldest unread frames (whole, up to a 0 delimiter), so
     /// the panic message is the newest thing in the ring for a probe that
     /// attaches later. Only a panic frame larger than the ring is dropped.
@@ -127,9 +182,9 @@ impl Stager {
         }
         let room = || free(size, ring.read(), ring.write());
         if self.panic {
-            while after > room() && self.wait_left > 0 {
+            while after > room() && self.wait.keep_waiting() {
                 wait();
-                self.wait_left = self.wait_left.saturating_sub(1);
+                self.wait.stepped(ring.read());
             }
             if after > room() {
                 self.discard_until(ring, after);
@@ -846,18 +901,46 @@ mod tests {
         sim.line(0, b"cc\0"); // 13 used, 2 free
         assert!(sim.gate.enter_panic());
         sim.line(0, b"PAN\0"); // needs 4: discard "aaaa"
-        assert_eq!(sim.waits, PANIC_WAIT_STEPS);
+        assert_eq!(sim.waits, PANIC_STALL_STEPS);
         assert_eq!(
             frames(&sim.ring.drain()),
             [b"bbbb".to_vec(), b"cc".to_vec(), b"PAN".to_vec()]
         );
-        // Larger than the ring: dropped after one bounded wait.
+        // Larger than the ring: dropped after a bounded wait.
         let mut sim = Sim::new(8);
         assert!(sim.gate.enter_panic());
         sim.line(0, b"0123456789\0");
         assert!(sim.waits <= PANIC_WAIT_STEPS);
         assert!(sim.ring.drain().is_empty());
         assert_eq!(sim.gate.total(), 1);
+    }
+
+    /// The wait continues while the read cursor moves, stops after
+    /// `PANIC_STALL_STEPS` unmoved steps, and never exceeds the budget.
+    #[test]
+    fn panic_wait_decision() {
+        let mut w = PanicWait::new(5);
+        assert!(w.keep_waiting());
+        for _ in 0..PANIC_STALL_STEPS - 1 {
+            w.stepped(5);
+            assert!(w.keep_waiting());
+        }
+        w.stepped(6); // movement resets the stall count
+        for _ in 0..PANIC_STALL_STEPS - 1 {
+            w.stepped(6);
+            assert!(w.keep_waiting());
+        }
+        w.stepped(6);
+        assert!(!w.keep_waiting());
+        // A reader that always moves still ends at the budget.
+        let mut w = PanicWait::new(0);
+        let mut n = 0;
+        while w.keep_waiting() {
+            n += 1;
+            w.stepped(n as usize);
+        }
+        assert_eq!(n, PANIC_WAIT_STEPS);
+        assert!(!PanicWait::none().keep_waiting());
     }
 
     #[test]

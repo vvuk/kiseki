@@ -31,17 +31,21 @@
 //!   disabled for good: they take the logger whatever its state, on a frame
 //!   state of their own, after the last published frame; a frame that was
 //!   mid-way is abandoned (never published) and its context never resumes.
-//!   Without room the panic frame waits up to about 200 ms (G0) for the
-//!   host, then discards the oldest unread frames whole, so a probe that
-//!   attaches later still finds the panic message.
+//!   Without room the panic frame waits for the host only while the host's
+//!   read cursor still moves (it gives up after 3 idle steps) and at most
+//!   100 ms in any case ([`panic_wait`]), then discards the oldest unread
+//!   frames whole, so a probe that attaches later still finds the panic
+//!   message (unless the watchdog resets the chip first: a reset clears
+//!   the ring).
 
+use crate::chip;
 use core::cell::{Cell, UnsafeCell};
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use cortex_m::peripheral::SCB;
 use cortex_m::peripheral::scb::VectActive;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use kiseki_fw_support::log_ring::{Acquire, Gate, Ring, Slot, Stager};
+use kiseki_fw_support::log_ring::{self, Acquire, Gate, Ring, Slot, Stager};
 
 /// RTT buffer size (defmt-rtt's default; probe-rs reads it from the block).
 const BUF_SIZE: usize = 1024;
@@ -116,8 +120,14 @@ impl Ring for Rtt {
         _SEGGER_RTT.up_channel.read.load(Ordering::Relaxed) as usize
     }
     fn set_read(&self, r: usize) {
-        // Panic mode only (nothing else runs; no host is reading, or the
-        // wait would have made room).
+        // Panic mode only (nothing else runs). The host owns this cursor:
+        // a host that is attached but stalled (it read nothing during the
+        // wait) may be mid-copy of the region discarded here and so see
+        // one old line partly overwritten, or store its stale cursor back
+        // over this one (the ring then looks fuller than it is; nothing
+        // writes after the panic frame). The panic frame itself starts
+        // after a delimiter at the old write cursor and is published with
+        // one store, so it arrives whole.
         _SEGGER_RTT
             .up_channel
             .read
@@ -208,10 +218,32 @@ fn owned_slot() -> Option<Slot> {
     GATE.lock(|g| g.get().owned(ctx))
 }
 
-/// Panic-mode wait step while the host has not made room: about 1 ms at
-/// 64 MHz (`log_ring::PANIC_WAIT_STEPS` of them at most per message).
+/// Loop passes of one panic-mode wait step. `cortex_m::asm::delay(n)` runs
+/// `n + 1` passes of `subs`/`bne` (cortex-m 0.7.10, `src/asm.rs`); it
+/// guarantees at least `n` cycles, not exactly `n`: a pass takes about 3
+/// cycles on most cores (1 on a Cortex-M7 that dual-issues it), more with
+/// flash wait states. Sized for [`PASS_CYCLES_WORST`] cycles per pass, so a
+/// step is at most 1 ms (about 0.5 ms at the nominal 3 cycles on the G0,
+/// about 0.17 ms on the H723 at 1 cycle per pass).
+const STEP_PASSES: u32 = chip::SYSCLK_HZ / (1000 * PASS_CYCLES_WORST);
+
+/// Assumed worst cycles per `delay` pass: 2 x the nominal 3 (safety factor
+/// 2 for wait states). A guess to be measured (hardware-test-queue).
+const PASS_CYCLES_WORST: u32 = 6;
+
+/// Worst-case total panic wait in ms (every step takes the worst-case
+/// cycles per pass, the host moving the cursor all the time).
+const PANIC_WAIT_WORST_MS: u32 =
+    log_ring::PANIC_WAIT_STEPS * (STEP_PASSES + 1) * PASS_CYCLES_WORST / (chip::SYSCLK_HZ / 1000);
+
+// At most 100 ms, and at most a fifth of the IWDG timeout (status.rs), on
+// every chip: the reset must not come during the wait.
+const _: () = assert!(PANIC_WAIT_WORST_MS <= 100);
+const _: () = assert!(PANIC_WAIT_WORST_MS * 5 <= crate::status::WATCHDOG_TIMEOUT_MS);
+
+/// One panic-mode wait step (see [`STEP_PASSES`]).
 fn panic_wait() {
-    cortex_m::asm::delay(64_000);
+    cortex_m::asm::delay(STEP_PASSES);
 }
 
 /// Normal lines never wait.

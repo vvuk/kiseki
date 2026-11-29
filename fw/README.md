@@ -448,11 +448,19 @@ before. Guarantees:
   logger whatever its state, on a frame state of their own: a line some
   context was writing is abandoned unpublished (counted) and the panic
   message is written after the last complete line. Without room it waits
-  up to 200 steps of 1 ms at 64 MHz (about 200 ms on the G0, 32 ms on the
-  H723) for the host to read; then it discards the oldest unread lines
+  for the host to read, in steps of at most 1 ms (`asm::delay` passes sized
+  for 6 cycles per pass; a pass is about 3 cycles, so a step is about
+  0.5 ms on the G0 at 64 MHz and about 0.17 to 0.5 ms on the H723 at
+  400 MHz), only while the host's read cursor still moves (it stops after
+  3 steps without movement, so with no host the wait is about 1.5 ms) and
+  at most 100 steps: 100 ms worst case on every chip (nominal 50 ms on the
+  G0, 17 to 50 ms on the H723), checked at compile time against the 500 ms
+  watchdog. Then it discards the oldest unread lines
   whole so the panic message is the newest in the ring for a probe that
-  attaches later (dropped only if larger than the ring). Pins are already
-  safe; with the IWDG on the reset comes about 0.5 s after the panic. A HardFault after a panic (its `udf`), or a fault
+  attaches later (dropped only if larger than the ring). Such a probe finds
+  the message only if the watchdog is off or has not fired yet: the reset
+  (about 0.5 s after the panic) clears the ring. Pins are already
+  safe. A HardFault after a panic (its `udf`), or a fault
   while the panic message is written, logs nothing more.
 
 No safety path depends on a log line (trips and faults reach the host over

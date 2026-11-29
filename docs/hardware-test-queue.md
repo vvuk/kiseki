@@ -416,6 +416,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   prints `independent_watchdog: true` plus the WARNING line. Record on the
   analyser what PB14 and the heater/fan pins do in the reset-to-init
   window (should match test 20).
+  A probe attached after the reset finds no panic message (the reset clears
+  the log ring); it is there afterwards only with the watchdog off.
 
 ## 23. Inputs are readable
 

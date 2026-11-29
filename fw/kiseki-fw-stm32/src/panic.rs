@@ -32,8 +32,9 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     crate::hal::force_status_led_on();
     // Take the logger whatever its state (logger.rs): a frame some context
     // was writing is abandoned unpublished; a nested panic logs nothing.
-    // Without room in the ring the message waits up to about 200 ms for
-    // the host (pins are already safe), then replaces the oldest lines.
+    // Without room in the ring the message waits for the host while it is
+    // draining (at most 100 ms, logger.rs; pins are already safe), then
+    // replaces the oldest lines. A watchdog reset clears the ring.
     if crate::logger::enter_panic() {
         defmt::error!("panic: {}", defmt::Display2Format(info));
     }
