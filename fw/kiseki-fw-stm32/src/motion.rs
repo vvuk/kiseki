@@ -140,10 +140,14 @@ static LINK_WORK: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
 pub async fn link_work() {
     loop {
         LINK_WORK.wait().await;
-        with_device_at(crate::sites::Site::LinkWork, |d| {
+        // One message per lock hold: the motion interrupt waits for at
+        // most one serialisation (hardware queue #156: the whole batch
+        // held the lock 306-353 device ticks).
+        while with_device_at(crate::sites::Site::LinkWork, |d| {
             let mut out = ChannelOutbox::new(&TX);
-            d.link_work(&mut out);
-        });
+            d.link_work_step(&mut out)
+        }) == Some(true)
+        {}
     }
 }
 

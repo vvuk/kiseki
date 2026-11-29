@@ -331,7 +331,7 @@ fn log_stats() {
         );
     }
     defmt::info!(
-        "max entry lateness {} device ticks (site {}), longest Device::handle (CAN) {}; lock hold max: usb-handle {} can-handle {} driver-bus {} socket-bus {} probe {} supervisor {} other {}; log lines dropped {}",
+        "max entry lateness {} device ticks (site {}), longest Device::handle (CAN) {}; lock hold max: usb-handle {} can-handle {} driver-bus {} socket-bus {} probe {} supervisor {} link-work {} other {}; log lines dropped {}",
         late,
         crate::sites::name(late_site),
         hold,
@@ -342,6 +342,7 @@ fn log_stats() {
         holds[5],
         holds[6],
         holds[8],
+        holds[9],
         crate::logger::dropped_total()
     );
     #[cfg(feature = "tick-profile")]

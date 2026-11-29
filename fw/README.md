@@ -180,8 +180,9 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   `tick_cost_max` of hardware test 17).
 * Housekeeping's messages (thermal reports, Credits, sensor batches) are
   serialised by the `link_work` thread-mode task (`motion.rs`, lock site
-  `link-work`), woken by the motion interrupt, not inside it
-  (`Device::set_link_deferred`, ksk-dhie step 2).
+  `link-work`, one message per lock hold), woken by the motion
+  interrupt, not inside it (`Device::set_link_deferred`, ksk-dhie step 2).
+  The status log's lock-hold line prints `link-work` and `other`.
 * `--features tick-profile`: per-phase max and typical cost of the tick
   (entry, m-intake, pins, motion, groups, h-intake, reports, chore,
   statistics; TIM2, 125 ns; per-chore costs are in the always-on split

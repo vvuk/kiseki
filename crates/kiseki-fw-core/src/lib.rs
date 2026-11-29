@@ -491,7 +491,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// then L takes the fault records and, with `send`, serialises what H
     /// handed over).
     fn settle(&mut self, out: &mut impl Outbox) {
-        self.settle_with(out, true);
+        self.settle_with(out, usize::MAX);
     }
 
     /// [`Device::settle`] for entry points without an outbox: L sends
@@ -500,12 +500,13 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Tests check that no core even asked for room.
     fn settle_quiet(&mut self) {
         let mut sink = NullOutbox::default();
-        self.settle_with(&mut sink, false);
+        self.settle_with(&mut sink, 0);
         #[cfg(test)]
         assert_eq!(sink.asked, 0, "a core wrote into a discarding outbox");
     }
 
-    fn settle_with(&mut self, out: &mut impl Outbox, send: bool) {
+    /// `send`: how many of H's messages L serialises (0: none).
+    fn settle_with(&mut self, out: &mut impl Outbox, send: usize) {
         let (_, hw, lw) = self.sh.words();
         if self.m.has_news(hw, lw) {
             let mut mp = self.sh.motion();
@@ -516,11 +517,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             let mut hp = self.sh.house();
             self.h.absorb(&mut self.hal, &mut hp, out, usize::MAX);
         }
-        if self.sh.faults_pending() || (send && self.sh.house_msgs_pending()) {
+        if self.sh.faults_pending() || (send > 0 && self.sh.house_msgs_pending()) {
             let mut lp = self.sh.link();
             self.l.collect_faults(&mut lp);
-            if send {
-                self.l.flush_house(&mut lp, out);
+            if send > 0 {
+                self.l.flush_house(&mut lp, out, send);
             }
         }
         // L's acknowledgements of what it sent (Credits) are H's news.
@@ -552,6 +553,16 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     pub fn link_work(&mut self, out: &mut impl Outbox) {
         self.settle(out);
         self.l.flush_faults(self.sh.topic_seq(), out);
+    }
+
+    /// [`Device::link_work`] bounded for a caller that holds a lock across
+    /// it: at most one of H's messages is serialised; returns whether more
+    /// are waiting (call again, after releasing the lock in between, so the
+    /// motion interrupt is held off for one message at a time).
+    pub fn link_work_step(&mut self, out: &mut impl Outbox) -> bool {
+        self.settle_with(out, 1);
+        self.l.flush_faults(self.sh.topic_seq(), out);
+        self.sh.house_msgs_pending()
     }
 
     /// `kiseki/bootloader/enter` was accepted: board code must reset into
@@ -886,7 +897,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 // Only H ran: the others have something new only if it
                 // published.
                 if self.sh.words().1.news() != before {
-                    let send = !self.defer_link;
+                    let send = if self.defer_link { 0 } else { usize::MAX };
                     self.settle_with(out, send);
                 }
             }

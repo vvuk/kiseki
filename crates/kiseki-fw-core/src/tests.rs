@@ -1016,7 +1016,10 @@ fn halt_then_restream_sees_no_stale_segments() {
 /// when a discarding entry point (`host_link_lost`) runs in between.
 #[test]
 fn deferred_link_sends_the_same_credits_once() {
-    let run = |deferred: bool| {
+    // mode 0: immediate; 1: link_work every 7th tick; 2: link_work_step
+    // (one message per call, as the firmware loops it) every 7th tick.
+    let run = |mode: u8| {
+        let deferred = mode > 0;
         let mut d = dev();
         d.set_link_deferred(deferred);
         let mut o = Out::default();
@@ -1054,7 +1057,15 @@ fn deferred_link_sends_the_same_credits_once() {
                     assert!(d.link_pending(), "kept for link_work");
                 }
                 if d.hal().now.is_multiple_of(7) && d.link_pending() {
-                    d.link_work(&mut o);
+                    if mode == 2 {
+                        let mut n = 0;
+                        while d.link_work_step(&mut o) {
+                            n += 1;
+                            assert!(n < 64, "link_work_step never drains");
+                        }
+                    } else {
+                        d.link_work(&mut o);
+                    }
                 }
             }
             credits.extend(tick_out.take::<Credit>(CreditTopic::TOPIC_ID));
@@ -1067,8 +1078,54 @@ fn deferred_link_sends_the_same_credits_once() {
         assert!(d.fault().is_none());
         credits
     };
-    let now = run(false);
-    let later = run(true);
+    let now = run(0);
+    let later = run(1);
     assert!(!now.is_empty());
     assert_eq!(now, later);
+    assert_eq!(now, run(2));
+}
+
+/// Thread mode starved: `link_work` does not run for the whole stream.
+/// Nothing is serialised in the tick, the stream still completes (the
+/// device does not depend on Credits leaving), the last Credit per motor
+/// reports the final free count once thread mode runs, and every Credit
+/// that could not be queued is counted (`tx_dropped`) or owed again.
+#[test]
+fn starved_link_work_loses_no_final_credit() {
+    let final_credits = |starve: bool| {
+        let mut d = dev();
+        d.set_link_deferred(starve);
+        let mut o = Out::default();
+        for s in 0..4u8 {
+            let mark = match s {
+                0 => StreamMark::Start(10),
+                3 => StreamMark::End,
+                _ => StreamMark::Mid,
+            };
+            enq(&mut d, &mut o, &seg(s, mark, 5, 0));
+        }
+        let _ = o.acks();
+        let mut tick_out = Out::default();
+        let mut credits = Vec::new();
+        while d.hal().now != 2000 {
+            d.hal_mut().now += 1;
+            d.tick(&mut tick_out);
+            credits.extend(tick_out.take::<Credit>(CreditTopic::TOPIC_ID));
+        }
+        if starve {
+            assert!(credits.is_empty(), "a Credit left without link_work");
+        }
+        d.link_work(&mut o);
+        credits.extend(o.take::<Credit>(CreditTopic::TOPIC_ID));
+        assert!(!d.link_pending());
+        assert!(d.fault().is_none());
+        let mut last = std::collections::BTreeMap::new();
+        for c in credits {
+            last.insert(c.motor, c.free);
+        }
+        last
+    };
+    let now = final_credits(false);
+    assert!(!now.is_empty());
+    assert_eq!(now, final_credits(true));
 }

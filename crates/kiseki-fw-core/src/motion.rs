@@ -304,7 +304,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     /// clock).
     #[inline(always)]
     pub(crate) fn quiet(&self, hw: &HouseWords<M>, lw: &LinkWords<M>) -> bool {
-        !self.busy && !self.has_news(hw, lw)
+        // `busy` includes `backlog`: the news check skips it.
+        !self.busy && lw.news_m() == self.seen_news && self.seen_h.same(hw.stop.load_relaxed())
     }
 
     /// Whether [`MotionCore::absorb`] has anything to take in (the same

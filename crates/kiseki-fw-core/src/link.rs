@@ -345,9 +345,15 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     }
 
     /// Serialise and send what H handed over (thermal reports, credits,
-    /// sensor batches), in H's order.
-    pub(crate) fn flush_house(&mut self, p: &mut LinkPort<'_, M, Q>, out: &mut impl Outbox) {
-        while let Some(m) = p.hmsg().pop() {
+    /// sensor batches), in H's order, at most `max` of them.
+    pub(crate) fn flush_house(
+        &mut self,
+        p: &mut LinkPort<'_, M, Q>,
+        out: &mut impl Outbox,
+        max: usize,
+    ) {
+        for _ in 0..max {
+            let Some(m) = p.hmsg().pop() else { break };
             match m {
                 HouseMsg::Thermal(r) => self.publish(p.topic(), out, ThermalTopic::TOPIC_ID, &r),
                 HouseMsg::Credit(c) => {

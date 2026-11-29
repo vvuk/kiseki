@@ -2948,11 +2948,25 @@ ksk-4jsr.
   credits 19/19, host-watch 16/16, sensors 6/5, probe-flush 15/14, board
   15/10). With host traffic the thermal slot is no larger than idle (the
   report is serialised by the `link-work` site in thread mode, not in the
-  tick); the `link-work` lock hold shows that cost instead. Profile image:
+  tick); the `link-work` lock hold (one message per hold) shows that
+  cost instead, at most one thermal report's serialisation. Profile image:
   `m-intake` and `h-intake` a few device ticks each. Record T, N, every
   split pair, the per-phase figures and the holds in ksk-dhie.
 - **Notes:** the first step-2 build (before the tick-cost rework) measured
   idle typical 253-267, fast path 126, every H slot about +145 (proposal
   section 12 "Tick cost rework"); the expected figures come from QEMU
   instruction traces, not cycles (QEMU does not model M0+ timing).
+- **Observed 2026-11-28 (branch head before the round-3 trims; SKR Mini
+  G0B1, device ticks, period 400; main in brackets):** idle tick typical
+  70-71 (62), max 226 (199); fast path 37/36 (35/33); thermal 175/21
+  (150/10) idle, max 231 with host traffic (442); tick max with host
+  traffic 283-384 (491); credits 18/18 (19/19); host-watch 26/26 (16/16),
+  333 at host loss (124); sensors 17/17 (6/5); probe-flush 19/19 (15/14);
+  board 20/16 (15/10). Lock holds under clock/identify traffic:
+  usb-handle 666-694 (590-620), the log's "other" 306-353, which was the
+  `link-work` site printed under the wrong label (fixed: the line now
+  prints `link-work` and `other` separately). Idle +14 %: gate not met.
+  Round 3 then: `link_work` serialises one message per lock hold
+  (`Device::link_work_step`), M's idle check one load fewer (QEMU: idle
+  fast path -7 instructions). Re-run (b) for the new figures.
 
