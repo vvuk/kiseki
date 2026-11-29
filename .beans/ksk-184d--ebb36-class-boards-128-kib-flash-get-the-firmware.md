@@ -1,11 +1,11 @@
 ---
 # ksk-184d
 title: 'EBB36-class boards (128 KiB flash): get the firmware image well under the limit and keep it there'
-status: todo
+status: in-progress
 type: task
 priority: high
 created_at: 2026-11-29T04:07:11Z
-updated_at: 2026-11-29T04:07:11Z
+updated_at: 2026-11-29T06:43:07Z
 ---
 
 User concern 2026-11-28: many toolhead boards use the STM32G0B1CB or similar 128 KiB parts and carry an extruder, thermistors, heater outputs, a probe and often an LDC1612 on I2C. With Katapult's 8 KiB the application has 120 KiB. At opt-level 2 the EBB36 CAN image was 104 KiB (15 % margin) before the contexts split; during the split one EBB36 image overflowed by 64 bytes before being trimmed. The eddy probe on the EBB36 is not in the image yet.
@@ -19,3 +19,20 @@ Options to evaluate, with measured sizes and tick cost for each:
 - [ ] Target: every 128 KiB image at or below about 75 % of its region with the eddy probe included.
 
 Do after ksk-dhie step 2 lands (code size is moving).
+
+## Notes (round 1, 2026-11-28)
+
+- Per-package opt-level under fat LTO, codegen-units 1: only non-generic
+  code keeps its crate's level (kiseki-motion-eval: `validate`/`end_state`
+  identical at every image level). fw-core is generic over the HAL and
+  embassy is generic or inlined, so their code is monomorphised in, and
+  optimised at the level of, the firmware crate: root 2 with everything
+  else at `s` saves 200 B. The image level is the root crate's level.
+- EBB36 CAN with the eddy probe (`KISEKI_PROBE=I2C.3,I2C.4`) overflows at
+  level 2 by 2716 B.
+- Largest items at level 2: the main task future (12.3 KiB), the CAN
+  link Join3 (10.8 KiB), the main Join (9.9 KiB), motion/house
+  `absorb_news`, SysTick (5.2 KiB), core::fmt (about 4.9 KiB, from
+  Display2Format(panic info) and Debug2Format in logs).
+- Candidate ELFs: fw/target-{O2,A,C,D,S,Z}/out/ (sizing script in the
+  builder's scratchpad).
