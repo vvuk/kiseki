@@ -89,6 +89,8 @@ async fn main(_spawner: Spawner) {
         "boot-crystal-test: crystal check before init faked as failed",
     )));
     let crystal = pre_init.is_ok();
+    #[cfg(link_can)]
+    can_link::FALLBACK_CLOCK.store(!crystal, core::sync::atomic::Ordering::Relaxed);
     let mut config = embassy_stm32::Config::default();
     config.rcc = if crystal {
         chip::rcc_config()

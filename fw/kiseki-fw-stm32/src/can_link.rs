@@ -176,6 +176,12 @@ pub fn session_open() -> bool {
     ASSIGNED.load(Ordering::Relaxed)
 }
 
+/// The FDCAN runs from the crystal-free fallback tree
+/// (`chip::fallback_rcc_config`, a failed crystal check): set once at
+/// boot before [`run`]; the prescaler is scaled to the fallback clock.
+pub static FALLBACK_CLOCK: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
 /// Configure and start the FDCAN, then run the link forever.
 pub async fn run(mut can: CanConfigurator<'static>, port: &Port) {
     can.set_config(config(can.config()));
@@ -213,6 +219,11 @@ pub async fn run(mut can: CanConfigurator<'static>, port: &Port) {
 /// reject everything not matched by a filter.
 pub fn config(base: FdCanConfig) -> FdCanConfig {
     let (prescaler, seg1, seg2, sjw) = board::CAN_TIMING;
+    let prescaler = if FALLBACK_CLOCK.load(core::sync::atomic::Ordering::Relaxed) {
+        prescaler.saturating_mul(crate::chip::CAN_FALLBACK_PRESCALER_MUL)
+    } else {
+        prescaler
+    };
     let nz16 = |v: u16| core::num::NonZeroU16::new(v).unwrap_or(core::num::NonZeroU16::MIN);
     let nz8 = |v: u16| {
         core::num::NonZeroU8::new(u8::try_from(v).unwrap_or(u8::MAX))

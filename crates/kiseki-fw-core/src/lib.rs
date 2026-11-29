@@ -2413,8 +2413,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         if self.locked_out {
             // `tick_overrun`/`lock_out`: latched until reset; sent again
             // so a host that missed it (boot-time lock-out) learns why.
-            if let Some(f) = self.fault {
-                let _ = self.pending_faults.push(f);
+            if let Some(f) = self.fault
+                && self.pending_faults.push(f).is_err()
+            {
+                self.counters.tx_dropped = self.counters.tx_dropped.saturating_add(1);
             }
             return None;
         }

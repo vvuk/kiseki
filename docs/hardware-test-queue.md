@@ -2943,9 +2943,12 @@ ksk-4jsr.
 - **Build:** one image per fake, each with the IWDG on, from `fw/`:
   `KISEKI_WATCHDOG=on cargo build --release --features boot-crystal-test`
   (a), `--features boot-tick-clock-test` (b), `--features
-  boot-after-test` (c), `--features boot-usb-supply-test` (d; H723:
+  boot-after-test` (c); on the H723 also `--features
+  boot-usb-supply-test` (d; H723 only: on the SKR it would never
+  enumerate and need a double-tap of reset to recover; H723 builds:
   `KISEKI_BOARD=btt-octopus-v1.1-h723 KISEKI_WATCHDOG=on cargo build-h7
-  --features ...`). Flash each through Katapult as usual.
+  --features ...`). Flash each through Katapult as usual. On the SKR
+  (a) is the G0 crystal-start fallback (64 MHz PLL from HSI16).
 - **Do:** per image: wait 10 s after power-up, then `$CLI --serial $DEV
   identify`, `$CLI --serial $DEV driver setup 0 --current 0.5`, then
   `$CLI --serial $DEV bootloader`; read the defmt log where a probe is
@@ -2957,7 +2960,10 @@ ksk-4jsr.
   (no reset loop: identify's `reset_cause` after the run shows no
   `independent_watchdog`); the status LED shows five 100 ms flashes then
   100 ms off; identify prints `fault reported: Fault { ... code:
-  BootCheck ... }` and `locked out until reset: <cause>`; driver setup is
+  BootCheck ... }` and `locked out until reset: <cause>` (only on the
+  first identify after power-up: the boot-time report is sent once, and
+  is re-sent only on a `ClearFault`, which machine bring-up sends;
+  a later identify shows no fault line); driver setup is
   refused (`Faulted`); `bootloader` reaches Katapult. (a) on the H723
   also logs clock `HSI -> 400 MHz` and timer clock 200000000 Hz (the
   crystal-free fallback tree). (d): never enumerates, LED five flashes
@@ -2965,3 +2971,27 @@ ksk-4jsr.
   restarts).
 - **Notes:** a real failure of the same check gives the same states with
   the real cause (test 108 for the crystal).
+
+## 157. EBB36: CAN on the crystal-free fallback clock (ksk-naox)
+
+- [ ] **Closes:** ksk-naox CAN fallback check (a G0 CAN board whose
+  crystal does not start still brings FDCAN up, locked out; and whether
+  1 Mbit/s holds at HSI16 accuracy, which is ASSUMED, not read).
+- **Equipment:** EBB36 CAN V1.2 on a USB-CAN adapter as `can0` at
+  1 Mbit/s (set up as in test 50), `candump can0` in a second terminal;
+  VM off, nothing configured.
+- **Build:** from `fw/`: `KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_WATCHDOG=on
+  cargo build --release --features boot-crystal-test`; flash through
+  Katapult over CAN as usual.
+- **Do:** wait 10 s, then `$CLI devices --can can0 --reset`, `$CLI --can
+  can0 --id <toolhead id> identify`, `$CLI --can can0 --id <toolhead id>
+  bootloader`; `ip -details -statistics link show can0` before and after.
+  Repeat the identify 20 times; if possible once with the board warmed
+  (heat gun on the MCU, about 60 C) and once cold.
+- **Expected:** the node is discovered and identifies with `fault
+  reported: ... BootCheck ...` (first identify) and `locked out until
+  reset: ...`; `bootloader` reaches Katapult; LED five flashes then off.
+  Record the error counters: none or a few error frames = HSI16 holds
+  1 Mbit/s on this board; no discovery = it does not (record the
+  temperature; bean for a slower fallback bit rate). Either way no reset
+  loop (the LED pattern never restarts).

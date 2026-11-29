@@ -12,7 +12,7 @@
 /// the crystal check (H7; value = the step, 0-based, in
 /// `kiseki_fw_support::rcc_reset::Step` order).
 pub const RCC_RESET: u8 = 1;
-/// The crystal did not start within 10 ms (H7; value 0).
+/// The crystal did not start within 10 ms (H7 and G0; value 0).
 pub const HSE_START: u8 = 2;
 /// The timer counting the crystal did not count (H7; value 0).
 pub const HSE_COUNT: u8 = 3;

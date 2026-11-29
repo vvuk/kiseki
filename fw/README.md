@@ -68,8 +68,8 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   V3.0). USB's 48 MHz comes from HSI48, trimmed by the CRS against the host's
   start-of-frame packets (the PLL cannot make 48 MHz alongside a 64 MHz
   SYSCLK from its 128 MHz VCO, and this works on crystal-less boards too).
-* Boot checks (TIM2 clock on every chip; H723: crystal before and after
-  init, VDD33USB) never stop the boot: a failure latches `BootCheck`
+* Boot checks (TIM2 clock on every chip; crystal start on the G0; H723:
+  crystal before and after init, VDD33USB) never stop the boot: a failure latches `BootCheck`
   (locked out until reset, like `InterruptPriority`) and the link still
   comes up, except without VDD33USB (no USB possible; see "Octopus V1.1
   H723"). Not run on hardware (test 156).
@@ -930,17 +930,39 @@ in the top byte, `kiseki_proto::boot_check`). Per check:
 
 | check | clocks afterwards | link |
 |---|---|---|
+| G0 crystal start (HSERDY within 10 ms, through the PAC before init: embassy's own wait has no bound) | fallback tree: the same 64 MHz PLL from HSI16 (/ 4), TIM2 64 MHz, USB from HSI48 + CRS; CAN: FDCAN from PLLQ 16 MHz with the build's prescaler doubled (same bit timing) | up; CAN at HSI16 accuracy (below) |
 | H723 crystal before the PLL (or the clock reset before it) | fallback tree: the same 400 MHz PLL1 from the HSI (M 16, N 200), TIM2 200 MHz, USB from HSI48 + CRS (needs no crystal) | up |
 | TIM2 clock not `TIM2_CLOCK_HZ` (any chip) | as configured (tick rate wrong, clock sync off) | up (USB on HSI48, CAN on the crystal: neither uses TIM2) |
 | H723 crystal re-check after init | as configured | up (USB on HSI48) |
 | H723 VDD33USB absent | as configured | **none possible**: the USB driver is not started (the transceiver has no supply); the board runs locked out, LED only |
 
-The supervisor keeps feeding the IWDG in every case (motion tick and
-executor run), so there is no reset loop. Recover with `kiseki-cli
-bootloader` (or by double-tapping reset when VDD33USB is absent). A clock
-reset step that never completes may still hang embassy's init (then the
-IWDG resets): that is a chip fault, not a configuration one. Build
-features `boot-crystal-test`, `boot-tick-clock-test`, `boot-after-test`
+In each of these cases the supervisor keeps feeding the IWDG (motion
+tick and executor run), so there is no reset loop. Recover with
+`kiseki-cli bootloader` (or by double-tapping reset when VDD33USB is
+absent).
+
+**CAN on the fallback clock (EBB36).** The bit rate is then as accurate
+as HSI16. The EBB36 timing at 1 Mbit/s (75 % sample point, SJW 2)
+tolerates 9803 ppm (about 1 %, `CAN_TOLERANCE_PPM` in the boot log; the
+CAN rule assumes both nodes off by that much, and the host adapter's
+clock is accurate). HSI16's accuracy is ASSUMED, not read: about 1 % near
+room temperature and more over the full temperature range (the G0B1
+datasheet is not in `~/proj/kiseki-docs`; VERIFY). So the link may or may
+not work at 1 Mbit/s (lower rates do not change the ratio); the board is
+locked out either way, and a USB-linked G0 is unaffected (HSI48 + CRS).
+Hardware test 157.
+
+**Cases that still keep the link down** (chip faults, not configuration;
+bean ksk-tx09): embassy's init waits without a bound for HSIRDY, PLLRDY
+and HSI48RDY (G0), and HSIRDY, the SYSCLK switch, PLLRDY (on and off,
+which an incomplete H723 clock reset leaves running) and the regulator's
+VOS ready (H723). If one never comes, the boot hangs there: with
+`KISEKI_WATCHDOG=on` the IWDG resets every 500 ms (a reset loop, outputs
+safe), without it a silent hang with the LED dark. Recover by
+double-tapping reset into Katapult. Likewise, if `cortex_m::Peripherals`
+were unavailable (only if something took them first; nothing does), the
+motion tick would not start and the supervisor would not feed the IWDG:
+a reset loop. Build features `boot-crystal-test`, `boot-tick-clock-test`, `boot-after-test`
 and `boot-usb-supply-test` fake one failed check each (hardware test
 156). Leave Katapult's "GPIO pins to set at startup" option empty for
 this board.

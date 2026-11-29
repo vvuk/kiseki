@@ -64,7 +64,7 @@ pub struct SimOptions {
     pub max_steps_per_tick: Option<u8>,
     /// Per device (missing entries: none): latched at boot as the firmware
     /// does for a failed boot check (`SimConfig::boot_lock_out`).
-    pub boot_lock_out: Vec<Option<kiseki_proto::Fault>>,
+    pub boot_lock_out: Vec<Vec<kiseki_proto::Fault>>,
     /// How each axis's endstop is wired (X, Y, Z); `None`: as the config
     /// expects ([`EndstopWiring::expected`]). Tests set a different wiring
     /// to check that pull or polarity mistakes show up.
@@ -438,7 +438,7 @@ impl SimPrinter {
                     .as_ref()
                     .filter(|p| p.device == i)
                     .map(|_| opts.probe_spec.unwrap_or_default()),
-                boot_lock_out: opts.boot_lock_out.get(i).copied().flatten(),
+                boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
                 ..SimConfig::default()
             };
             let cycle = |v: &[Duration]| {

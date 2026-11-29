@@ -44,13 +44,13 @@ fn locked_out_at_boot_identifies_reports_refuses_and_enters_bootloader() {
                 noise_codes: 1.0,
                 seed: 5,
             },
-            boot_lock_out: Some(Fault {
+            boot_lock_out: vec![Fault {
                 source: FaultSource::System,
                 code: FaultCode::BootCheck,
                 severity: Severity::Shutdown,
                 tick: 0,
                 detail: DETAIL,
-            }),
+            }],
             ..SimConfig::default()
         },
     );

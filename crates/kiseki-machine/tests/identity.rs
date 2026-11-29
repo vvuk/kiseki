@@ -144,7 +144,19 @@ fn device_locked_out_at_boot_is_refused_naming_the_cause() {
         detail: kiseki_proto::boot_check::detail(kiseki_proto::boot_check::TICK_CLOCK, 64_000),
     };
     let opts = SimOptions {
-        boot_lock_out: vec![None, Some(f)],
+        // Priorities wrong too, latched first (as at boot): the host names
+        // the one the device holds, BootCheck.
+        boot_lock_out: vec![
+            Vec::new(),
+            vec![
+                kiseki_proto::Fault {
+                    code: kiseki_proto::FaultCode::InterruptPriority,
+                    detail: 0,
+                    ..f
+                },
+                f,
+            ],
+        ],
         ..sim_opts([150.0, 150.0, 10.0])
     };
     let (sim, links) = SimPrinter::spawn(&cfg, &opts).unwrap();

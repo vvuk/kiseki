@@ -26,17 +26,77 @@ pub const SYSCLK_HZ: u32 = 64_000_000;
 /// TIM2's clock (APB timer clock = SYSCLK at these prescalers).
 pub const TIM2_CLOCK_HZ: u32 = 64_000_000;
 
-/// Nothing to check before init on the G0 (no crystal check: its PLL
-/// input range admits every crystal the board files declare).
+/// Before `embassy_stm32::init`: start the crystal through the PAC and
+/// wait for HSERDY with a bound, because embassy's own wait
+/// (`while !hserdy`) has none and a dead or missing crystal would hang the
+/// boot with the link down. The frequency is not measured (the G0's PLL
+/// input range admits every crystal the board files declare; a wrong
+/// `hse-hz` shows as a wrong tick rate against the host). `Err` = run
+/// from [`fallback_rcc_config`], locked out (`BootCheck`, `HSE_START`).
 pub fn before_init() -> Result<(), kiseki_fw_support::boot_check::Fail> {
-    Ok(())
+    if board::HSE_HZ.is_none() {
+        return Ok(());
+    }
+    let cr = pac::RCC.cr();
+    cr.modify(|w| {
+        w.set_hsebyp(false);
+        w.set_hseon(true);
+    });
+    // At least 10 ms at the reset clock (HSI16; each pass is several
+    // cycles, a volatile read included). The crystal starts in about 2 ms
+    // (typical, datasheet figure assumed).
+    let mut ready = false;
+    for _ in 0..160_000u32 {
+        if cr.read().hserdy() {
+            ready = true;
+            break;
+        }
+    }
+    if ready {
+        return Ok(());
+    }
+    // Off again unless it clocks the running tree (a bootloader's PLL).
+    if pac::RCC.cfgr().read().sws() == pac::rcc::vals::Sw::HSI {
+        cr.modify(|w| w.set_hseon(false));
+    }
+    Err(kiseki_fw_support::boot_check::Fail::new(
+        kiseki_proto::boot_check::HSE_START,
+        0,
+        "crystal check: the HSE did not start within 10 ms (no crystal?)",
+    ))
 }
 
-/// The clock tree after a failed [`before_init`] (only with the
-/// `boot-crystal-test` feature on the G0): the normal one.
+/// The clock tree after a failed [`before_init`]: the same 64 MHz tree
+/// with the PLL on HSI16 (/ 4 = 4 MHz, so SYSCLK, TIM2 and the tick are
+/// unchanged; USB from HSI48 + CRS as always). CAN: the FDCAN kernel clock
+/// from PLLQ = 128 / 8 = 16 MHz (no HSI16 choice in FDCANSEL), with the
+/// build's prescaler scaled to match ([`CAN_FALLBACK_PRESCALER_MUL`]):
+/// the bit rate is then only as accurate as HSI16 (`fw/README.md`).
 pub fn fallback_rcc_config() -> embassy_stm32::rcc::Config {
-    rcc_config()
+    let mut rcc = rcc_config();
+    rcc.hse = None;
+    if let Some(pll) = rcc.pll.as_mut() {
+        pll.source = PllSource::HSI;
+        pll.prediv = PllPreDiv::DIV4;
+        #[cfg(link_can)]
+        {
+            pll.divq = Some(embassy_stm32::rcc::PllQDiv::DIV8);
+        }
+    }
+    #[cfg(link_can)]
+    {
+        rcc.mux.fdcansel = mux::Fdcansel::PLL1_Q;
+    }
+    rcc
 }
+
+/// FDCAN kernel clock of [`fallback_rcc_config`] over the crystal's.
+#[cfg(link_can)]
+pub const CAN_FALLBACK_PRESCALER_MUL: u16 = {
+    const KERNEL: u32 = 16_000_000;
+    assert!(KERNEL % board::CAN_CLOCK_HZ == 0);
+    (KERNEL / board::CAN_CLOCK_HZ) as u16
+};
 
 /// Clock tree for the boot log.
 pub const CLOCK_DESC: &str = "64 MHz";

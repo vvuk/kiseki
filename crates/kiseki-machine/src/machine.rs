@@ -741,17 +741,24 @@ impl Machine {
                 device: d.name.clone(),
                 source: e,
             })?;
-            // A locked-out device answers `None` and sends its fault again.
-            for e in dev.client.drain_events() {
-                if let Event::Fault(f) = e
-                    && let Some(why) = lock_out_cause(&f)
-                {
-                    return Err(MachineError::LockedOut {
-                        device: d.name.clone(),
-                        fault: f,
-                        why,
-                    });
-                }
+            // A locked-out device answers `None` and sends the fault it
+            // holds again, last (after any raised earlier at boot): name
+            // that one, as the device does.
+            let held = dev
+                .client
+                .drain_events()
+                .into_iter()
+                .rev()
+                .find_map(|e| match e {
+                    Event::Fault(f) => lock_out_cause(&f).map(|why| (f, why)),
+                    _ => None,
+                });
+            if let Some((fault, why)) = held {
+                return Err(MachineError::LockedOut {
+                    device: d.name.clone(),
+                    fault,
+                    why,
+                });
             }
             if let Some(f) = cleared {
                 cleared_faults.push(ClearedFault {
