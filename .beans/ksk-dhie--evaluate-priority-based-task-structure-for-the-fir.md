@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-11-29T00:25:29Z
-updated_at: 2026-11-29T02:47:18Z
+updated_at: 2026-11-29T06:21:50Z
 ---
 
 User question 2026-11-28: should the firmware be built on a lightweight Rust RTOS instead of managing tasks by hand?
@@ -49,3 +49,13 @@ refusing; the older boot refusals are bean ksk-naox.
 - [ ] Coordinator re-measure of #158 on the fix-round commit before landing (gate: typical <= 71, fast path typical <= 36); hardware #159 (credits under traffic)
 
 Note: the "stale Credit snapshot overwrites a newer acknowledgement" bug fixed in round 4 was introduced by this branch's deferred link sending; `main` never had it (review 2026-11-28).
+
+
+
+## Step 2 landed (2026-11-28)
+
+Final hardware measurement (SKR Mini, idle): tick typical 53, max 203; fast path 24-25; tick max with host traffic 260-389 (main before: 62 / 199 / 33 / 491). Delta review: land, 2 minors and a note, carried to step 3:
+- a segment refused because a stop landed after its push sits in the ring until scan_starts pops it; a Credit meanwhile reports one free slot too few (step 3 only);
+- tick_link relies on 'only a chore hands the link anything' (house.rs hand call sites); add an assert or a doc rule on HouseCore::absorb;
+- keep the test-only asserts guarding the idle path ('!announced && !busy').
+Also for step 3: EnqueueError::Busy (host must retry; QueueFull is used meanwhile and the host does not retry it), ksk-gati, a two-thread test of LinkCore against MotionCore, L stamping topic sequence numbers, heater pin writes from L on link loss, lock holds under host traffic still usb-handle about 660 and link-work about 345 device ticks.
