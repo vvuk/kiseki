@@ -220,6 +220,17 @@ cargo build --release --target thumbv6m-none-eabi \
   && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
 
+Undefined-behaviour check with Miri, for the host-testable modules that
+contain or directly support `unsafe` code (currently the logger ring; add
+each new such module to the filter). Miri needs the nightly toolchain
+(`rustup +nightly component add miri`); only this line uses nightly,
+everything else builds on stable (user decision 2026-11-28):
+
+```sh
+(cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri cargo +nightly miri test \
+    -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu log_ring)
+```
+
 Web front end (`web/`, needs Node 22; only when `web/` or the telemetry
 format changed):
 
