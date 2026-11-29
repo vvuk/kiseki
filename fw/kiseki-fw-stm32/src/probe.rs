@@ -123,8 +123,11 @@ async fn configure(bus: &mut Bus<'_>, c: &ProbeConfig) -> Result<ProbeChipId, Pr
 }
 
 fn push(reading: ProbeReading) {
+    // The read tick is taken before the lock: waiting for it (a motion
+    // tick in progress) neither lengthens the hold nor skews the stamp.
+    let tick = TickTimer::now_raw();
     motion::with_device_at(crate::sites::Site::Probe, |d| {
-        d.probe_sample(PROBE, TickTimer::now_raw(), reading)
+        d.probe_sample(PROBE, tick, reading)
     });
 }
 

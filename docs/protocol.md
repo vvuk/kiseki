@@ -187,7 +187,7 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 | `kiseki/describe` (`0x15`) | `()` | `DeviceInfo { schema_hash, protocol_version, board_hash, link, caps }` |
 | `kiseki/clock` | `()` | `ClockSample { tick }` |
 | `kiseki/pin/toggle` | `ScheduleToggle { pin, tick }` | `Result<(), PinError>` |
-| `kiseki/sensor/cfg` | `SensorConfig { sensor, interval_ticks }` | `Result<(), SensorError>` |
+| `kiseki/sensor/cfg` | `SensorConfig { sensor, interval_ticks }` (0 = off; at least 8 motion ticks, else `IntervalTooShort { min_ticks }`) | `Result<(), SensorError>` |
 | `kiseki/motion/start` | `StreamStart { motor, seq, start, end, segment }` | `Result<EnqueueAck, EnqueueError>` |
 | `kiseki/motion/enq` | `EnqueueSegment { motor, seq, segment }` | same |
 | `kiseki/motion/end` | `EnqueueSegment` | same |

@@ -1759,6 +1759,13 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             .get_mut(usize::from(r.sensor))
             .filter(|_| usize::from(r.sensor) < n);
         let s = s.ok_or(SensorError::NoSuchSensor)?;
+        // One read per sensors slot (every `chore_spacing(Sensors)` motion
+        // ticks): a shorter interval would need several reads per slot,
+        // microseconds apart, labelled as evenly spaced samples. Refused.
+        let min_ticks = chore_spacing(Chore::Sensors).saturating_mul(self.cfg.motion_tick_ticks);
+        if r.interval_ticks != 0 && r.interval_ticks < min_ticks {
+            return Err(SensorError::IntervalTooShort { min_ticks });
+        }
         let now = self.hal.now();
         *s = SensorState {
             interval: r.interval_ticks,
@@ -2524,6 +2531,15 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// The fast path of [`Device::tick`]: pins, motion, triggers, urgent
     /// reports. Returns `now`, the tick the samples were taken at.
     pub fn fast_path(&mut self, out: &mut impl Outbox) -> Tick {
+        // Test builds: a cleared hint must mean the state is empty. A future
+        // public mutator that adds pins, streams or groups outside `handle`
+        // without refreshing the hints is caught here (review ksk-2v2n 8).
+        #[cfg(test)]
+        {
+            assert!(self.hint_pins || self.pins.iter().all(Option::is_none));
+            assert!(self.hint_motion || self.motors.iter().all(|m| !m.active));
+            assert!(self.hint_groups || self.groups.iter().all(Option::is_none));
+        }
         let now = self.hal.now();
         if self.hint_pins {
             self.run_pins(now);
@@ -2665,8 +2681,18 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn run_thermal(&mut self, now: Tick, out: &mut impl Outbox) {
+        // Every output off and no ADC sample due (the common case, and
+        // always with nothing configured): nothing to do. Deadlines only
+        // exist for a heater that drives, and level re-assertion happens at
+        // the samples, so this skips no safety work.
+        if self.thermal.idle(now) {
+            return;
+        }
+        let want_report = self.hal.adc_count() > 0 && self.host_active();
         let mut faults = [None; MAX_WIRE_HEATERS + 1];
-        let report = self.thermal.run(&mut self.hal, now, &mut faults);
+        let report = self
+            .thermal
+            .run(&mut self.hal, now, want_report, &mut faults);
         for (heater, code, detail) in faults.into_iter().flatten() {
             let severity = if code == FaultCode::HeaterDeadline {
                 Severity::Warning
@@ -2694,10 +2720,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         // for a device with ADC channels: no unsolicited traffic on a
         // shared bus (CAN discovery) before a session. The checks above
         // run regardless.
-        if let Some(r) = report
-            && self.hal.adc_count() > 0
-            && self.host_active()
-        {
+        if let Some(r) = report {
             let _ = self.publish(out, ThermalTopic::TOPIC_ID, &r);
         }
     }
@@ -2752,17 +2775,13 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// slots are taken together (the value read at the slot, the batch
     /// ticks nominal), so an interval below 8 motion ticks repeats
     /// readings but keeps the batch rate and its timestamps.
+    /// At most one read per sensor per slot (intervals shorter than the
+    /// slot spacing are refused by `configure_sensor`): a sample is never
+    /// repeated or invented. A sample is read at the first slot at or after
+    /// its nominal tick (up to one slot spacing late) and labelled with the
+    /// nominal tick. After a stall the schedule restarts from `now` rather
+    /// than catching up with back-to-back reads.
     fn run_sensors(&mut self, now: Tick, out: &mut impl Outbox) {
-        for _ in 0..SENSOR_BATCH_LEN {
-            if !self.run_sensors_once(now, out) {
-                break;
-            }
-        }
-    }
-
-    /// One due sample per sensor; `false` if none was due.
-    fn run_sensors_once(&mut self, now: Tick, out: &mut impl Outbox) -> bool {
-        let mut any = false;
         let n = usize::from(self.hal.sensor_count()).min(MAX_SENSORS);
         for i in 0..n {
             // Checked by reference: no copy of the batch buffer unless due.
@@ -2776,7 +2795,6 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             let Some(s) = self.sensors.get(i).copied() else {
                 continue;
             };
-            any = true;
             let v = self.hal.read(i as u8);
             let mut s = s;
             if s.fill == 0 {
@@ -2787,6 +2805,15 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             }
             s.fill = s.fill.saturating_add(1);
             s.next = s.next.wrapping_add(s.interval);
+            let behind = i32::try_from(s.interval).unwrap_or(i32::MAX);
+            if tick_diff(now, s.next) >= behind {
+                // Two intervals behind (a stall, not slot jitter): no burst
+                // of reads to catch up. The partial batch is dropped (its
+                // spacing would no longer hold) and sampling restarts at
+                // `now`.
+                s.next = now.wrapping_add(s.interval);
+                s.fill = 0;
+            }
             if s.fill >= SENSOR_BATCH_LEN {
                 let b = SensorBatch {
                     sensor: i as u8,
@@ -2801,7 +2828,6 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 *slot = s;
             }
         }
-        any
     }
 }
 

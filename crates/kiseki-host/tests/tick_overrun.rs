@@ -108,7 +108,11 @@ fn injected_overrun_latches_refuses_and_stays_reachable() {
         duty: u16::MAX,
     })
     .unwrap();
-    // Ignored: the fan pin stays off (several PWM periods later).
+    // The fan pin stays off (several PWM periods later). Like the firmware,
+    // the sim stops ticking a tripped device, so this end-to-end check
+    // cannot tell a refused command from an unticked one; the refusal
+    // itself is tested in fw-core
+    // (`tests_thermal::refused_requests_after_a_trip_have_no_effect`).
     clk.sleep(Duration::from_millis(50));
     let fan = sim.thermal().lock().unwrap().fan_on.clone();
     assert_eq!(fan, vec![false], "fan/set after the trip drove the fan");

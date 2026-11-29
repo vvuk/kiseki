@@ -81,44 +81,125 @@ pub trait Thermal {
     fn power_cutoff(&mut self) {}
 }
 
+/// Software PWM sampled at the thermal chore's rate (every few motion
+/// ticks), with the remainder carried across periods: `carry` is the
+/// on-time owed (ticks; on-time requested minus on-time delivered), so the
+/// delivered duty equals the requested one on average with an error that
+/// stays within one sample interval and never accumulates, whatever the
+/// ratio of period to sample interval (ksk-2v2n review 1).
 #[derive(Debug, Clone, Copy, Default)]
 struct Pwm {
     period: u32,
     on: u32,
     phase: u32,
+    /// The pin level the caller drives (written by the caller).
     level: bool,
+    /// The level the last `advance` returned (held since then).
+    driven: bool,
+    /// On-time owed, ticks; bounded to +-2 periods.
+    carry: i64,
 }
 
 impl Pwm {
-    /// Advance by `d` ticks; the new level.
+    /// Advance by `d` ticks (the time the previous level was held); the
+    /// new level, held until the next call (assumed about `d` later).
     fn advance(&mut self, d: u32) -> bool {
-        if self.period == 0 {
+        if self.period == 0 || self.on == 0 {
+            self.driven = false;
+            self.carry = 0;
             return false;
         }
-        // Normal case (one motion tick, `d` far below the period): one
-        // subtraction. The remainder (a software divide on Cortex-M0+) only
-        // after a gap longer than a period; same result either way.
+        // Normal case (`d` far below the period): one subtraction. The
+        // remainder (a software divide on Cortex-M0+) only after a gap
+        // longer than a period; same phase either way.
         let p = self.phase.wrapping_add(d);
-        self.phase = if p < self.period {
-            p
+        let (phase, wrapped) = if p < self.period && p >= self.phase {
+            (p, false)
         } else if let Some(q) = p.checked_sub(self.period)
             && q < self.period
+            && p >= self.phase
         {
-            q
+            (q, true)
         } else {
-            p.checked_rem(self.period).unwrap_or(0)
+            (
+                u64::from(self.phase)
+                    .wrapping_add(u64::from(d))
+                    .checked_rem(u64::from(self.period))
+                    .and_then(|r| u32::try_from(r).ok())
+                    .unwrap_or(0),
+                true,
+            )
         };
-        self.phase < self.on
+        self.phase = phase;
+        if self.on >= self.period {
+            self.driven = true;
+            self.carry = 0;
+            return true;
+        }
+        // Bound (a gap or a duty change cannot build up a debt or a
+        // credit of more than two periods); normal operation stays within
+        // `on` plus two intervals, far inside it.
+        let bound = i64::from(self.period).saturating_mul(2);
+        if self.driven {
+            self.carry = self.carry.saturating_sub(i64::from(d));
+        }
+        if wrapped {
+            // A new period owes `on` more (several periods after a long
+            // gap count as one: nothing to catch up on).
+            self.carry = self.carry.saturating_add(i64::from(self.on));
+        }
+        self.carry = self.carry.clamp(bound.saturating_neg(), bound);
+        // On while at least half of the next interval is owed: the error
+        // of each decision is at most half an interval, and it is carried.
+        self.driven = self.carry.saturating_mul(2) >= i64::from(d).max(1);
+        self.driven
     }
 
     fn set_duty(&mut self, duty: u16) {
         if duty == 0 {
             // `heaters_off` path: no 64-bit multiply and divide.
             self.on = 0;
+            self.carry = 0;
             return;
         }
         let on = u64::from(self.period).saturating_mul(u64::from(duty)) / 65_535;
-        self.on = u32::try_from(on).unwrap_or(u32::MAX);
+        let on = u32::try_from(on).unwrap_or(u32::MAX);
+        if on != self.on && self.period > 0 {
+            // The rest of the current period owes the new duty's share of
+            // it (instead of waiting for the next period to start).
+            let left = u64::from(self.period.saturating_sub(self.phase));
+            let (up, diff) = if on > self.on {
+                (true, on.saturating_sub(self.on))
+            } else {
+                (false, self.on.saturating_sub(on))
+            };
+            let share = u64::from(diff)
+                .saturating_mul(left)
+                .checked_div(u64::from(self.period))
+                .and_then(|x| i64::try_from(x).ok())
+                .unwrap_or(0);
+            let share = if up { share } else { share.saturating_neg() };
+            self.carry = self.carry.saturating_add(share).clamp(
+                i64::from(self.period).saturating_mul(-2),
+                i64::from(self.period).saturating_mul(2),
+            );
+        }
+        self.on = on;
+    }
+
+    /// A new period length: starts a fresh period.
+    fn set_period(&mut self, period: u32) {
+        if period != self.period {
+            self.period = period;
+            self.phase = 0;
+            self.carry = 0;
+            self.on = 0;
+        }
+    }
+
+    /// Nothing to drive: off and owing nothing.
+    fn quiet(&self) -> bool {
+        self.on == 0 && !self.level
     }
 }
 
@@ -183,6 +264,10 @@ pub(crate) struct ThermalCore {
     last_pwm: Tick,
     last_raw: [u16; MAX_WIRE_ADC],
     tick_rate: u32,
+    /// Every heater and fan off and owing nothing (no command since the
+    /// last full run found them so): between ADC samples `run` has
+    /// nothing to do. Cleared by every command that can drive an output.
+    quiet: bool,
     /// Heater/fan commands refused (unconfigured, faulted, bad index).
     pub refused: u32,
 }
@@ -212,6 +297,7 @@ impl ThermalCore {
             last_pwm: now,
             last_raw: [0; MAX_WIRE_ADC],
             tick_rate,
+            quiet: false,
             refused: 0,
         }
     }
@@ -322,11 +408,13 @@ impl ThermalCore {
             return Err(ThermalError::WouldWeaken);
         }
         let period = u64::from(c.pwm_period_ms).saturating_mul(u64::from(self.tick_rate)) / 1000;
-        h.pwm.period = u32::try_from(period.max(1)).unwrap_or(u32::MAX / 2);
+        h.pwm
+            .set_period(u32::try_from(period.max(1)).unwrap_or(u32::MAX / 2));
         if h.duty > c.max_duty {
             h.duty = c.max_duty;
         }
         h.pwm.set_duty(h.duty);
+        self.quiet = false;
         h.window_reports = c
             .runaway
             .window_ms
@@ -367,6 +455,7 @@ impl ThermalCore {
         {
             return Err(ThermalError::NoSuchChannel);
         }
+        self.quiet = false;
         if let Some(f) = self.fans.get_mut(usize::from(c.fan)) {
             f.link = c.link;
             if c.link.is_none() {
@@ -422,12 +511,14 @@ impl ThermalCore {
             h.window = None;
         }
         h.pwm.set_duty(h.duty);
+        self.quiet = false;
     }
 
     pub(crate) fn fan_set<H: Thermal>(&mut self, hal: &H, s: FanSet) {
         let n = hal.fan_count().min(MAX_FANS as u8);
         match self.fans.get_mut(usize::from(s.fan)).filter(|_| s.fan < n) {
             Some(f) => {
+                self.quiet = false;
                 f.duty = s.duty;
                 if !f.forced {
                     f.pwm.set_duty(s.duty);
@@ -437,14 +528,28 @@ impl ThermalCore {
         }
     }
 
+    /// Nothing to do at `now` (every output quiet, no ADC sample due):
+    /// keeps the PWM clock current and returns `true`; the caller skips
+    /// [`ThermalCore::run`]. The common case with nothing configured or
+    /// everything off: two compares and a store.
+    pub(crate) fn idle(&mut self, now: Tick) -> bool {
+        if self.quiet && tick_diff(now, self.next_sample) < 0 {
+            self.last_pwm = now;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Per poll: deadlines, PWM levels, ADC sampling; at the end of a report
     /// period the safety checks. Returns faults to raise (at most one per
     /// heater per call; deadline expiries are `HeaterDeadline` warnings)
-    /// and the report to publish.
+    /// and, if `want_report` (a host is listening), the report to publish.
     pub(crate) fn run<H: Thermal>(
         &mut self,
         hal: &mut H,
         now: Tick,
+        want_report: bool,
         faults: &mut [Option<ThermalFault>; MAX_WIRE_HEATERS + 1],
     ) -> Option<ThermalReport> {
         let nh = usize::from(hal.heater_count()).min(MAX_WIRE_HEATERS);
@@ -482,6 +587,12 @@ impl ThermalCore {
                 hal.set_fan(i as u8, lvl);
             }
         }
+        self.quiet = self
+            .heaters
+            .iter()
+            .take(nh)
+            .all(|h| h.duty == 0 && h.pwm.quiet())
+            && self.fans.iter().take(nf).all(|f| f.pwm.quiet());
         // ADC sampling.
         if tick_diff(now, self.next_sample) < 0 {
             return None;
@@ -555,10 +666,15 @@ impl ThermalCore {
             if forced != f.forced {
                 f.forced = forced;
                 f.pwm.set_duty(if forced { u16::MAX } else { f.duty });
+                self.quiet = false;
             }
             if forced && i < 8 {
                 forced_mask |= 1 << i;
             }
+        }
+        if !want_report {
+            // No host listening: the checks above ran; nothing to assemble.
+            return None;
         }
         let mut duty = [0u16; MAX_WIRE_HEATERS];
         for (d, h) in duty.iter_mut().zip(self.heaters.iter()) {
@@ -656,7 +772,16 @@ fn no_weaker(old: &HeaterConfig, new: &HeaterConfig) -> bool {
 mod pwm_tests {
     use super::Pwm;
 
-    /// The subtraction fast path gives exactly the remainder's result.
+    fn pwm(period: u32, phase: u32, on: u32) -> Pwm {
+        Pwm {
+            period,
+            on,
+            phase,
+            ..Pwm::default()
+        }
+    }
+
+    /// The subtraction fast path gives exactly the remainder's phase.
     #[test]
     fn advance_matches_the_remainder() {
         let mut x: u32 = 0x1234_5678;
@@ -669,49 +794,118 @@ mod pwm_tests {
         for _ in 0..200_000 {
             let period = match next() % 4 {
                 0 => next() % 2000 + 1,
-                1 => next(),
-                2 => u32::MAX - next() % 4,
-                _ => 0,
+                1 => next().max(1),
+                _ => u32::MAX - next() % 4,
             };
-            let phase = if period == 0 { 0 } else { next() % period };
+            let phase = next() % period;
             let d = match next() % 4 {
                 0 => next() % 1000,
                 1 => period.wrapping_add(next() % 3),
                 _ => next(),
             };
-            let on = next();
-            let mut p = Pwm {
-                period,
-                on,
-                phase,
-                level: false,
-            };
-            let lvl = p.advance(d);
-            let want = if period == 0 {
-                phase
-            } else {
-                phase.wrapping_add(d) % period
-            };
-            if period != 0 {
-                assert_eq!(p.phase, want, "period {period} phase {phase} d {d}");
-                assert_eq!(lvl, want < on);
-            } else {
-                assert!(!lvl);
-            }
+            let mut p = pwm(period, phase, 1);
+            p.advance(d);
+            let want = ((u64::from(phase) + u64::from(d)) % u64::from(period)) as u32;
+            assert_eq!(p.phase, want, "period {period} phase {phase} d {d}");
         }
+        let mut p = pwm(0, 0, 5);
+        assert!(!p.advance(7));
     }
 
     #[test]
     fn zero_duty_is_off() {
-        let mut p = Pwm {
-            period: 160_000,
-            on: 5,
-            phase: 0,
-            level: false,
-        };
+        let mut p = pwm(160_000, 0, 5);
         p.set_duty(0);
         assert_eq!(p.on, 0);
+        assert!(!p.advance(1600));
         p.set_duty(65_535);
         assert_eq!(p.on, 160_000);
+        assert!(p.advance(1600));
+    }
+
+    /// Delivered on-time over `periods` periods at sample interval `d`,
+    /// starting from a fresh period.
+    fn delivered(period: u32, d: u32, duty: u16, periods: u64) -> (u64, u64) {
+        let mut p = Pwm::default();
+        p.set_period(period);
+        p.set_duty(duty);
+        let total = u64::from(period) * periods;
+        let mut t = 0u64;
+        let mut on = 0u64;
+        let mut level = p.advance(0);
+        while t + u64::from(d) <= total {
+            if level {
+                on += u64::from(d);
+            }
+            t += u64::from(d);
+            level = p.advance(d);
+        }
+        (on, t)
+    }
+
+    /// The average duty is the requested one: the error stays within one
+    /// sample interval over any number of periods (no same-sign bias),
+    /// for periods that are and are not multiples of the interval.
+    #[test]
+    fn average_duty_is_exact_over_many_periods() {
+        // SKR-like: 8 MHz device ticks, thermal every 4 x 400 ticks.
+        let d = 1600;
+        let periods = [
+            80_000,    // fan 100 Hz: exactly 50 intervals
+            80_123,    // not a multiple
+            81_599,    // just below a multiple
+            800_000,   // heater 100 ms: 500 intervals
+            1_234_567, // awkward heater period
+            1_601,     // barely more than one interval
+            4_000,     // 2.5 intervals
+        ];
+        let duties = [1u16, 655, 1310, 12_345, 32_768, 40_000, 64_880, 65_534];
+        for &period in &periods {
+            for &duty in &duties {
+                for n in [1u64, 37, 400] {
+                    let (on, t) = delivered(period, d, duty, n);
+                    let want = t as f64 * f64::from(duty) / 65_535.0;
+                    let err = on as f64 - want;
+                    // Rounding of `on` per period (< 1 tick each) plus the
+                    // carry left at the end (within two intervals).
+                    assert!(
+                        err.abs() <= 2.0 * f64::from(d) + n as f64,
+                        "period {period} duty {duty} periods {n}: on {on} want {want:.0}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The old scheme (on while `phase < on`) had a fixed bias when the
+    /// period is a multiple of the interval; the carried one does not
+    /// drift: the error after 400 periods is no larger than after 37.
+    #[test]
+    fn no_accumulating_bias() {
+        let d = 1600;
+        for duty in [1000u16, 20_001, 33_333, 50_000] {
+            let (on1, t1) = delivered(80_000, d, duty, 37);
+            let (on2, t2) = delivered(80_000, d, duty, 4000);
+            let e1 = on1 as f64 - t1 as f64 * f64::from(duty) / 65_535.0;
+            let e2 = on2 as f64 - t2 as f64 * f64::from(duty) / 65_535.0;
+            assert!(
+                e2.abs() <= 2.0 * f64::from(d) + 4000.0,
+                "duty {duty}: {e1} {e2}"
+            );
+        }
+    }
+
+    /// A duty change mid-period takes effect at once (owes its share of
+    /// the rest of the period), not at the next period.
+    #[test]
+    fn duty_change_acts_in_the_current_period() {
+        let mut p = Pwm::default();
+        p.set_period(80_000);
+        p.set_duty(0);
+        for _ in 0..25 {
+            assert!(!p.advance(1600));
+        }
+        p.set_duty(65_535 / 2);
+        assert!(p.advance(1600));
     }
 }

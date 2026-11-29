@@ -202,7 +202,14 @@ biased, only noisier).
   `BadParameter` for `count` 0 or > 16 or a threshold >= 2^28.
 * **Check** (every motion tick, in the fast path of `Device::tick` after
   the motion samples; the batch flush to the host is housekeeping, every
-  8th tick, so a `ProbeBatch` leaves up to 400 us later than before): a new
+  8th tick, so a `ProbeBatch` leaves up to 400 us later than before; a
+  sample arriving while a full batch waits is dropped and counted in
+  `dropped`. This costs nothing at any stream rate the link bound allows:
+  at most one batch per `PROBE_BATCH_MIN_MS` = 15 ms, i.e. 4 samples per
+  15 ms, one per 3.75 ms or more, far longer than the 400 us wait. Only a
+  stream decimated to more than about 2.5 kHz (one sample per 400 us)
+  loses extra samples to the wait, and such a stream already loses most
+  of its samples to the 15 ms bound, as before the split): a new
   sample past the threshold extends the run (the trigger tick is the run's
   first sample tick), one not past resets it; `count` in a row fires
   exactly like a switch (local stop on the same poll, `Triggered`). A new

@@ -2789,6 +2789,26 @@ ksk-4jsr.
   an unmarked log line or embassy internals) and the per-site holds show
   whether the device lock was it. Record in ksk-2v2n. (b) the profile's
   per-phase figures, fast path (`pins`..`reports`) under about 30.
+- **Notes:** the image never blocks on RTT (`disable-blocking-mode`), so
+  under load a defmt line may be dropped; that is expected and no safety
+  path depends on a log line (trips and faults reach the host over the
+  protocol and the LED). L and the `log` site are meaningful only with the
+  probe attached (the blocking-mode cause is what is being tested). The
+  site is the one marked at SysTick entry, a hint and not proof of the
+  cause. Lock holds are measured inside the critical section since the
+  ksk-2v2n fix round; before it they included the motion tick that ran
+  as the lock was released.
+- **Observed** (2026-11-28, branch ticksplit before the fix round, SKR
+  Mini, G0B1, default image, nothing configured): tick typical 76, max
+  197 of 400; fast path typical 32; thermal slot typical 65, max 149;
+  credits 20; host-watch 15 (125 max once, at host loss); sensors 8;
+  probe-flush 16; board 13. Max entry lateness 1989 at site `log`. Lock
+  holds up to: usb-handle 211, driver-bus 217, probe 192, supervisor 167
+  (each the motion tick's own maximum plus the actual hold: measured
+  outside the critical section then). Fix round: the thermal slot idles
+  with every output off (expected about the board slot's 13 typical) and
+  holds are measured inside the lock; re-run (a) on the fix-round image
+  and record again. Still open: the `log` lateness (about 250 us).
 
 ## 152. Split tick: four motors streaming, heater PWM edges (ksk-2v2n)
 
@@ -2798,10 +2818,17 @@ ksk-4jsr.
   off** (only the fan pin's logic level is observed, no load).
 - **Build:** the profile image of #151.
 - **Do:** (a) #150's stream at the step limit for 30 s with the host
-  polling. (b) after (a), VM off: `fan/set` duty 50 % on fan 0 (printer
-  config with that fan, `--sim` not used), capture 1 s.
+  polling. (b) after (a), VM and the heater supply off, **no fan
+  connected** unless the fan rail is off too (as #149): start a 3 s
+  capture on FAN0 and run
+  `$CLI --config printers/ender3-skr-mini.kdl machine "fan part 0.5; sleep 2"`
+  (`part` = `main:FAN0`, fan 0; bring-up configures the heaters but
+  nothing heats them).
 - **Expected:** (a) no `TickOverrun`; `motion tick cost max` at most
   about 200 (50 % target; #150's limit 320) and the fast-path max from
   the `tick split` line: record both in ksk-2v2n. (b) 100 Hz with every
-  edge on a 200 us grid (thermal slot every 4th motion tick; was 50 us),
-  duty 50 % within one grid step.
+  edge on a 200 us grid (thermal slot every 4th motion tick; was 50 us);
+  single periods may differ by one 200 us step, but the mean duty over
+  the capture (100 periods) is 50 % within 0.1 % (the remainder is carried
+  across periods, `thermal::Pwm`; it holds by construction, the capture
+  checks the firmware does it).

@@ -20,3 +20,24 @@ From ksk-2823 / ksk-sta8. Measured on the SKR Mini (G0B1, 64 MHz, opt-level 2, p
 ## Progress (builder, bookmark ticksplit)
 
 Split, hints, O(1) ring clear (host-loss action), lazy outbox, defmt non-blocking, lateness sites and lock holds, guard docs/tests, minors done. Lateness cause: hypothesis (defmt-rtt blocking mode), instrumentation for #151. Hardware measurement (#151, #152) open.
+
+## Hardware measurement (2026-11-28, branch ticksplit before the fix round)
+
+SKR Mini E3 V3.0 (G0B1), default image, nothing configured, device ticks of 125 ns (period 400):
+tick typical 76, max 197; fast path typical 32; thermal slot typical 65, max 149; credits 20;
+host-watch 15 (125 max once, at host loss); sensors 8; probe-flush 16; board 13.
+Max entry lateness 1989 at site `log`. Lock holds up to: usb-handle 211, driver-bus 217,
+probe 192, supervisor 167. Idle typical 76 = 19 % (was 183 = 46 %); target 10-15 % not met
+because of the thermal slot.
+
+## Fix round (review-ticksplit.md)
+
+- Thermal slot: with nothing configured it still advanced every heater and fan PWM, zeroed and
+  scanned a 9-entry fault array and ran the full `run` every 200 us; now `ThermalCore::idle`
+  (every output off and owing nothing, no ADC sample due) returns after two compares and a
+  store; ADC samples, level re-assertion and checks unchanged; report assembled only with a host
+  listening. Expected idle thermal slot about the board slot (13); unmeasured.
+- Lock holds: all four were the motion tick (max 197) plus the actual hold, because the hold
+  was timed after the critical section ended and the pending SysTick ran first. Now timed
+  inside the lock. Probe sample tick read before locking.
+- Re-run #151 (a) on the fix-round image; the `log` lateness (about 250 us) is still open.

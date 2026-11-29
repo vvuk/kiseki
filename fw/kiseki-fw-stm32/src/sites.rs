@@ -35,17 +35,26 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 pub enum Site {
     /// Nothing marked.
     Unmarked = 0,
-    /// `Device::handle` from the USB receive task.
+    /// `Device::handle` from the USB receive task. Under the lock: header
+    /// split, body decode, the request's action, reply encode and queueing
+    /// (all fw-core state; decoding outside would need a fw-core API
+    /// change, bean ksk-dhie); session start: cancel jobs, host lost.
     UsbHandle,
     /// `Device::handle` and node traffic from the CAN receive task.
     CanHandle,
-    /// Driver register jobs (driver bus task).
+    /// Driver register jobs (driver bus task). Under the lock: take the job
+    /// (a copy) and finish it (reply encode); the UART transfer and its log
+    /// line are outside.
     DriverBus,
     /// Socket line jobs.
     SocketBus,
-    /// Probe sampling and configuration task.
+    /// Probe sampling and configuration task. Under the lock: store one
+    /// sample (`probe_sample`), take a job or copy the configuration,
+    /// finish a job; I2C transfers, the read tick and log lines are outside.
     Probe,
-    /// Supervisor: LED, statistics.
+    /// Supervisor: LED, statistics. Under the lock: read fault/host/reboot
+    /// state and set the LED pin; take the statistics (copies); the
+    /// motion-stall latch. Every log line is after the lock.
     Supervisor,
     /// The supervisor's defmt log lines (defmt-rtt holds a critical
     /// section for a whole line).

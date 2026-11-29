@@ -462,34 +462,44 @@ fn bad_segments_rejected() {
 fn sensor_batches() {
     let mut d = dev();
     let mut o = Out::default();
-    req(
-        &mut d,
-        &mut o,
-        ConfigureSensor::REQ_ID,
-        &SensorConfig {
-            sensor: 0,
-            interval_ticks: 10,
-        },
-    );
-    req(
-        &mut d,
-        &mut o,
-        ConfigureSensor::REQ_ID,
-        &SensorConfig {
-            sensor: 1,
-            interval_ticks: 10,
-        },
-    );
+    // One read per sensors slot (8 motion ticks of 10 device ticks): a
+    // shorter interval is refused, never served with invented samples.
+    for (sensor, interval_ticks) in [(0, 79), (0, 80), (1, 80)] {
+        req(
+            &mut d,
+            &mut o,
+            ConfigureSensor::REQ_ID,
+            &SensorConfig {
+                sensor,
+                interval_ticks,
+            },
+        );
+    }
     let r: Vec<SensorResult> = o.take(ConfigureSensor::RESP_ID);
-    assert_eq!(r, [Ok(()), Err(SensorError::NoSuchSensor)]);
-    advance(&mut d, &mut o, 200);
+    assert_eq!(
+        r,
+        [
+            Err(SensorError::IntervalTooShort { min_ticks: 80 }),
+            Ok(()),
+            Err(SensorError::NoSuchSensor)
+        ]
+    );
+    let n = SENSOR_BATCH_LEN as u32;
+    advance(&mut d, &mut o, 2 * n * 80 + 8);
     let b: Vec<SensorBatch> = o.take(SensorTopic::TOPIC_ID);
     assert_eq!(b.len(), 2);
     assert_eq!(b[0].first_tick, 0);
-    // The mock reads `now`: the sample due at 10 is read at the next
-    // sensors slot of the rotation (every 8 `tick`s, here 8 device ticks).
-    assert!((10..18).contains(&b[0].samples[1]), "{}", b[0].samples[1]);
-    assert_eq!(b[1].first_tick, 80);
+    assert_eq!(b[1].first_tick, n * 80);
+    // The mock reads `now`: every sample is a distinct read taken at the
+    // first sensors slot (every 8 `tick`s, here 8 device ticks) at or
+    // after its nominal tick.
+    for (k, v) in b.iter().flat_map(|b| b.samples).enumerate() {
+        let nominal = k as u32 * 80;
+        assert!(
+            (nominal..nominal + 8).contains(&u32::from(v)),
+            "sample {k}: {v}"
+        );
+    }
 }
 
 #[test]

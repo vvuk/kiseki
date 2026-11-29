@@ -209,6 +209,14 @@ pub enum SensorError {
     /// The device tripped its motion-interrupt overrun guard
     /// ([`FaultCode::TickOverrun`]): nothing is configured until reset.
     Faulted,
+    /// `interval_ticks` is shorter than the device's sensor sampling rate
+    /// (one read per sensors slot of the housekeeping rotation): the
+    /// device would have to invent samples. `min_ticks` is the shortest
+    /// accepted interval (0 = sampling off).
+    IntervalTooShort {
+        /// Shortest accepted interval, device ticks.
+        min_ticks: u32,
+    },
 }
 
 /// A batch of evenly spaced sensor samples (device -> host topic).

@@ -1043,3 +1043,57 @@ fn tick_overrun_locks_out_until_reset() {
     assert!(o.all::<BootloaderResult>(BootloaderEnterEp::RESP_ID)[0].is_ok());
     assert!(d.bootloader_pending());
 }
+
+/// After a `tick_overrun` trip the refused requests have no effect even if
+/// the device keeps being ticked (the firmware stops ticking it; this
+/// drives `tick`, the thermal chore and `poll` on purpose so the refusal
+/// itself is what is tested): a fan command does not start a fan, a heater
+/// command does not heat, and the configure requests answer `Faulted`.
+#[test]
+fn refused_requests_after_a_trip_have_no_effect() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    run(&mut d, 10);
+    assert!(!d.hal().fan[0] && !d.hal().fan[1]);
+    d.tick_overrun(1);
+    let mut o = out();
+    for fan in 0..2 {
+        send(
+            &mut d,
+            &mut o,
+            FanSetTopic::TOPIC_ID,
+            &FanSet {
+                fan,
+                duty: u16::MAX,
+            },
+        );
+    }
+    send(
+        &mut d,
+        &mut o,
+        FanConfigEp::REQ_ID,
+        &FanConfig { fan: 0, link: None },
+    );
+    assert_eq!(
+        o.all::<ThermalResult>(FanConfigEp::RESP_ID),
+        [Err(ThermalError::Faulted)]
+    );
+    set(&mut d, 0, u16::MAX, 2000);
+    assert_eq!(configure(&mut d, cfg(1)), Err(ThermalError::Faulted));
+    // Several fan periods (10 ms) and two reports, through every entry
+    // point that runs the thermal chore.
+    let mut o = out();
+    for i in 0..(600 * HZ / 1000 / 50) {
+        d.hal_mut().now = d.hal().now.wrapping_add(50);
+        let now = d.hal().now;
+        match i % 3 {
+            0 => {
+                d.tick(&mut o);
+            }
+            1 => d.housekeeping(Chore::Thermal, now, &mut o),
+            _ => d.poll(&mut o),
+        }
+        assert!(!d.hal().fan[0] && !d.hal().fan[1], "fan on at step {i}");
+        assert!(!d.hal().heater[0] && !d.hal().heater[1], "heater on at {i}");
+    }
+}

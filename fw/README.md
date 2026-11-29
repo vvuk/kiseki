@@ -377,28 +377,41 @@ data) at ksk-2823:
 
 The EBB36 (128 KiB part) is the tight one: 15 % left at speed.
 
-**Stack.** Fat LTO at level 2 inlines all of `Device::tick` into the
-`SysTick` handler, whose own frame then sits on the main stack on top of
-whatever thread mode holds (plus the 32-byte exception frame, 104 with
-FP state on the H7). Measured from the prologue at ksk-2823: G0
-`SysTick` frame 2 960 bytes at level 2 (`push` of 5 registers +
-`add sp, -2940`) against 392 at `"s"`; H723 2 864 bytes (9 registers +
-`subw sp, #2828`). Static RAM leaves about 114 KiB of stack on the G0B1
-(144 KiB RAM). The H723's single RAM region is smaller, 128 KiB of AXI
-SRAM at 0x2400_0000 (`kiseki-fw-support/src/chip.rs`), less about 27 KiB
-of statics (size table above): about 100 KiB of stack, so this is not
-tight either, but nothing
-guards an overflow (bean ksk-jtlj: stack paint or flip-link). Method:
+**Stack.** Fat LTO at level 2 inlines most of `Device::tick` into the
+`SysTick` handler, whose frame sits on the main stack on top of whatever
+thread mode holds (plus the 32-byte exception frame, 104 with FP state on
+the H7). The worst case is the handler's own frame plus its deepest chain
+of out-of-line callees (no indirect calls in the handler).
+
+| image | `SysTick` frame | deepest callee chain | worst case |
+|---|---|---|---|
+| G0 SKR, before ksk-2v2n (ksk-2823) | 2 960 (5 registers + `add sp, -2940`) | `stop_group` (`raise` inlined) 2 680 + `memcpy8` 96 | 5 736 |
+| G0 SKR, ksk-2v2n | 432 (5 registers + `sub sp, #412`) | `flush_group_reports` 224 -> `ChannelOutbox::commit` 24 -> defmt 96 -> `memcpy` 80 | 856 (960 on the panic path, which halts) |
+| H723, ksk-2v2n | 360 (9 registers + `sub sp, #324`) | `emit_pending` 416 | 776 |
+
+Why the frame went from 2 960 to 432 bytes: the old `Ring::clear` was
+`*self = Self::new()`, which builds a whole empty 64-slot segment queue
+(`0xa44` = 2 628 bytes) on the stack and `memcpy8`s it into place. Every
+path that stops a motor (`halt`, `raise`, `stop_group`, inlined into
+`SysTick` and into `raise`/`stop_group`) carried that temporary; the
+SysTick frame and the separate `raise`/`stop_group` frames (2 680 each)
+were the same 2.6 KB twice over, 5.7 KB in the worst chain. ksk-2v2n's
+O(1) `Ring::clear` (indices only) removed the temporary; the rest of the
+frame (about 330 bytes then, 412 now) is ordinary locals. Static RAM leaves about 114
+KiB of stack on the G0B1 (144 KiB RAM) and about 100 KiB on the H723
+(128 KiB AXI SRAM less about 27 KiB of statics), so neither was tight,
+but nothing guards an overflow (bean ksk-jtlj: stack paint or flip-link).
+Method (frames from the prologues, chains by following `bl` targets that
+are function symbols):
 
 ```sh
 arm-none-eabi-objdump -d --no-show-raw-insn target/thumbv6m-none-eabi/release/kiseki-fw-stm32 \
   | awk '/<SysTick>:/{f=1} f&&/^$/{exit} f' | head -8
-# frame = 4 x pushed registers + the `sub sp, #N` (G0: `ldr rX, =-N; add sp, rX`)
+# frame = 4 x pushed registers + the `sub sp, #N` (G0 with a large frame:
+# `ldr rX, =-N; add sp, rX`); then the same for every `bl <function>`
 ```
 
-Callees that are not inlined (`raise`, `flush_faults`, `emit_pending`,
-`thermal::check`, defmt) add their own frames; hardware test 148 records
-the high-water mark once bean ksk-jtlj exists.
+Hardware test 148 records the high-water mark once bean ksk-jtlj exists.
 
 **Debugging.** TIM2 is frozen in a debug halt, so halting or
 single-stepping inside SysTick adds no tick cost and cannot trip the

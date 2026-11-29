@@ -38,7 +38,24 @@ same code):
   the configured period (default 100 ms: 500 steps; fine for
   MOSFET-switched DC loads; for a zero-cross SSR on mains use 1000 ms so
   one period holds 100 half-waves at 50 Hz), fans at 100 Hz (50 steps,
-  was 200).
+  was 200). The remainder is carried across periods (`thermal::Pwm`): each
+  sample turns the output on while at least half the next interval of
+  on-time is still owed, so the delivered duty equals the requested one
+  on average, with an error bounded by about two sample intervals that
+  does not grow with time and has no fixed sign (only the rounding of the
+  per-period on-time down to a whole device tick remains, under 1 tick per
+  period). Without the carry, a period that is a whole number of sample
+  intervals (the fan: exactly 50) repeated the same rounding every period,
+  a bias of up to one step (2 %) of one sign. A duty change mid-period
+  owes its share of the rest of that period, so it acts at once. Fw-core
+  test `thermal::pwm_tests::average_duty_is_exact_over_many_periods`
+  (periods that are and are not multiples of the interval). Edges still
+  fall on the 200 µs grid.
+* **Idle cost**: with every heater and fan off and no command since
+  (always the case with nothing configured), a thermal slot between two
+  ADC samples does nothing but keep the PWM clock (`ThermalCore::idle`);
+  the ADC samples, the level re-assertion and the report checks run as
+  before, and the report is assembled only when a host is listening.
 * **When it runs**: fw-core's `Device::tick` runs the fast path every
   motion tick and one housekeeping item of `CHORE_ROTATION`; thermal is
   in slots 0 and 4 of 8. Every time bound below that depends on how often

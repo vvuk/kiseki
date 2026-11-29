@@ -90,16 +90,29 @@ pub fn with_device<R>(f: impl FnOnce(&mut KisekiDevice) -> R) -> Option<R> {
 
 /// [`with_device`] from thread-mode site `site`: the site is marked for
 /// the motion interrupt's lateness attribution while the lock is wanted
-/// and held, and the hold (TIM2, lock entry to exit) is recorded as the
-/// site's longest (`sites.rs`).
+/// and held, and the hold (TIM2, read inside the critical section at
+/// its start and end) is recorded as the site's longest (`sites.rs`).
+///
+/// Measured inside the lock: a motion tick that became pending during the
+/// hold runs the moment the critical section ends, so a timestamp taken
+/// after `lock_device` returned also counted that whole interrupt body.
+/// The first hardware run (2026-11-28, before this fix) logged holds of
+/// 167 to 217 device ticks at every site, the motion tick's own maximum
+/// (197) plus the actual hold.
 pub fn with_device_at<R>(
     site: crate::sites::Site,
     f: impl FnOnce(&mut KisekiDevice) -> R,
 ) -> Option<R> {
     let prev = crate::sites::enter(site);
-    let t0 = crate::hal::TickTimer::now_raw();
-    let r = lock_device(f);
-    let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
+    let r = lock_device(|d| {
+        let t0 = crate::hal::TickTimer::now_raw();
+        let r = f(d);
+        (r, crate::hal::TickTimer::now_raw().wrapping_sub(t0))
+    });
+    let (r, held) = match r {
+        Some((r, held)) => (Some(r), held),
+        None => (None, 0),
+    };
     crate::sites::leave(prev, site, held);
     r
 }
@@ -203,6 +216,9 @@ fn tick() {
         crate::hal::force_safe_levels();
         return;
     }
+    // The thread-mode site marked at entry: a hint, not proof of the
+    // cause (a site that released the lock during the interrupt's entry
+    // latency shows as the next site or `unmarked`).
     let site = crate::sites::current();
     lock_device(|d| {
         #[cfg(feature = "tick-profile")]
@@ -240,6 +256,12 @@ fn tick() {
         slow_tick_test(d, start);
         let cost = d.hal().clock.now().wrapping_sub(start);
         d.hal_mut().note_tick_cost(cost);
+        // `moving` = the fast-path motion hint (an active motor; ksk-2v2n).
+        // Before the split it was `motor_busy` (active or a non-empty
+        // queue): a queued stream that has not been made active does not
+        // count. Benign: such a motor becomes active only through a later
+        // `handle`, after which the hint is set. It can also stay `true`
+        // for one tick after the last stream ended.
         let moving = d.motion_hint();
         if d.hal_mut().note_overrun(cost, MOTION_TICK_TICKS, moving) {
             // The interrupt body took longer than its period for
