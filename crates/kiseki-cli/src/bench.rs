@@ -1007,6 +1007,12 @@ mod tests {
     use kiseki_sim::{SimConfig, SimHandle, SimThermalSpec, spawn_virtual};
 
     fn setup(bench: bool) -> (Client<CanLink<VirtualCan>>, SimHandle) {
+        let (l, sim) = setup_link(bench);
+        (Client::new(l), sim)
+    }
+
+    /// The host end of the simulated bench's link, unwrapped.
+    fn setup_link(bench: bool) -> (CanLink<VirtualCan>, SimHandle) {
         let clock = kiseki_time::World::new(3);
         let (h, d) = can_pair(&clock, 5);
         let sim = spawn_virtual(
@@ -1025,10 +1031,7 @@ mod tests {
                 ..SimConfig::default()
             },
         );
-        (
-            Client::new(CanLink::with_clock(h, 0x100, 0x101, clock)),
-            sim,
-        )
+        (CanLink::with_clock(h, 0x100, 0x101, clock), sim)
     }
 
     fn opts(p: &str) -> Opts {
@@ -1106,7 +1109,10 @@ mod tests {
     }
 
     /// Every motor stopped and disabled, as the device reports it.
-    fn assert_stopped(c: &mut Client<CanLink<VirtualCan>>, caps: &Capabilities) {
+    fn assert_stopped<L: BlockingLink>(c: &mut Client<L>, caps: &Capabilities)
+    where
+        L::Error: std::fmt::Debug,
+    {
         for m in usable(caps) {
             let p = c
                 .request::<Position>(&GetPosition { motor: m })
@@ -1165,6 +1171,100 @@ mod tests {
             "{r:?}"
         );
         leave_stopped(&mut c, &caps);
+        assert_stopped(&mut c, &caps);
+        drop(c);
+        sim.stop().unwrap();
+    }
+
+    /// Link wrapper: cuts the body of the `cut_at`-th Enqueue request to
+    /// one byte (the device answers `DeserFailed`) and counts the enqueues
+    /// sent for the cut one's motor once its error reply has come back.
+    struct Cutter<L> {
+        inner: L,
+        cut_at: usize,
+        n: usize,
+        cut: Option<u8>,
+        replied: bool,
+        after: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl<L: kiseki_link::Link> kiseki_link::Link for Cutter<L> {
+        type Error = L::Error;
+        fn mtu(&self) -> usize {
+            self.inner.mtu()
+        }
+        fn send(&mut self, msg: &[u8]) -> Result<(), Self::Error> {
+            if let Ok((h, body)) = split(msg)
+                && (key_matches(&h.key, Enqueue::REQ_ID) || key_matches(&h.key, EnqueueEnd::REQ_ID))
+                && let Ok(e) = decode::<EnqueueSegment>(body)
+            {
+                self.n += 1;
+                if self.n == self.cut_at {
+                    self.cut = Some(e.motor);
+                    return self.inner.send(&msg[..msg.len() - body.len() + 1]);
+                }
+                if self.replied && self.cut == Some(e.motor) {
+                    self.after.set(self.after.get() + 1);
+                }
+            }
+            self.inner.send(msg)
+        }
+        fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error> {
+            let r = self.inner.try_recv(buf)?;
+            self.note(buf, r);
+            Ok(r)
+        }
+    }
+
+    impl<L> Cutter<L> {
+        fn note(&mut self, buf: &[u8], r: Option<usize>) {
+            if let Some(n) = r
+                && self.cut.is_some()
+                && let Ok((h, _)) = split(&buf[..n])
+                && key_matches(&h.key, ERROR_KEY)
+            {
+                self.replied = true;
+            }
+        }
+    }
+
+    impl<L: BlockingLink> BlockingLink for Cutter<L> {
+        fn clock(&self) -> kiseki_time::Clock {
+            self.inner.clock()
+        }
+        fn recv_timeout(
+            &mut self,
+            buf: &mut [u8],
+            timeout: Duration,
+        ) -> Result<Option<usize>, Self::Error> {
+            let r = self.inner.recv_timeout(buf, timeout)?;
+            self.note(buf, r);
+            Ok(r)
+        }
+    }
+
+    #[test]
+    fn wire_error_reply_mid_stream_ends_the_bench_and_halts() {
+        let (l, sim) = setup_link(true);
+        let after = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut c = Client::new(Cutter {
+            inner: l,
+            cut_at: 2,
+            n: 0,
+            cut: None,
+            replied: false,
+            after: after.clone(),
+        });
+        let caps = c.identify().unwrap().caps;
+        let mut o = opts("a");
+        o.seconds = 3.0;
+        let e = main(&mut c, &caps, &o).unwrap_err().to_string();
+        // The device's error, for the motor, not a later SequenceGap.
+        assert!(e.contains("wire error") && e.contains("DeserFailed"), "{e}");
+        assert!(e.starts_with("motor 0"), "{e}");
+        assert_eq!(c.link().cut, Some(0));
+        // Nothing for that motor once the reply was in; device halted.
+        assert_eq!(after.get(), 0);
         assert_stopped(&mut c, &caps);
         drop(c);
         sim.stop().unwrap();
