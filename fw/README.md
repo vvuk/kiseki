@@ -25,7 +25,8 @@ fw/
     src/driver_bus.rs    TMC2209 UART (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the device lock
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
-    src/probe.rs         eddy probe (LDC1612) sampling task on async I2C (KISEKI_PROBE)
+    src/probe.rs         eddy probe (LDC1612) sampling task, a client of i2c_bus (KISEKI_PROBE)
+    src/i2c_bus.rs       the build's I2C bus: async driver, bounded 16-bit register access, bus clear
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
     src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
   kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule, CAN bit timing, nonce

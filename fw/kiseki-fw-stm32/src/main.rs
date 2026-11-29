@@ -31,6 +31,8 @@ mod driver_bus;
 #[cfg(link_can)]
 mod entropy;
 mod hal;
+#[cfg(probe_bus)]
+mod i2c_bus;
 mod logger;
 mod motion;
 mod outbox;

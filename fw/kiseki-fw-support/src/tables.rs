@@ -561,9 +561,9 @@ pub struct ProbeBus {
 
 impl ProbeBus {
     /// What the firmware compares the host's requested bus with.
-    pub fn built(&self) -> Option<crate::ldc1612::BuiltBus> {
+    pub fn built(&self) -> Option<crate::i2c::BuiltBus> {
         let code = |p: &str| port_pin(p).map(|(port, n)| (port << 4) | n);
-        Some(crate::ldc1612::BuiltBus {
+        Some(crate::i2c::BuiltBus {
             board_index: self.board_index,
             scl: code(&self.scl)?,
             sda: code(&self.sda)?,

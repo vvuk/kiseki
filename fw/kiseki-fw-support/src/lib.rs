@@ -28,8 +28,9 @@
 //! * [`entropy`] (no_std): the mixer for the CAN twin-check nonce.
 //! * [`log_ring`] (no_std): the defmt logger without the hardware:
 //!   frame-atomic RTT ring writes, the busy gate, drop accounting.
-//! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions,
-//!   I2C timing and timeouts, bus recovery (9 clocks + STOP).
+//! * [`i2c`] (no_std): generic I2C bus logic: timing and timeouts, built-bus
+//!   matching, bus health, bus recovery (9 clocks + STOP), register frames.
+//! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions.
 //! * [`spsc`] (no_std): single-producer single-consumer rings between
 //!   execution contexts (load/store atomics only, O(1) consumer discard);
 //!   the one `unsafe` module.
@@ -53,6 +54,7 @@ pub mod can_timing;
 pub mod chip;
 pub mod clock;
 pub mod entropy;
+pub mod i2c;
 pub mod irq_prio;
 pub mod ldc1612;
 pub mod log_ring;

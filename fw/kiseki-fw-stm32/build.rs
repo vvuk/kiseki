@@ -590,7 +590,7 @@ fn main() {
             let _ = writeln!(
                 rs,
                 "/// Probe I2C: peripheral, SCL, SDA ({src}).\npub const PROBE_BUS: (&str, &str, &str) = ({periph:?}, {scl:?}, {sda:?});\n\
-                 /// The bus this image was built for, checked against the host's request.\npub const PROBE_BUILT: kiseki_fw_support::ldc1612::BuiltBus = kiseki_fw_support::ldc1612::BuiltBus {{ board_index: {bi}, scl: {sc}, sda: {sd} }};\n\
+                 /// The bus this image was built for, checked against the host's request.\npub const PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: {bi}, scl: {sc}, sda: {sd} }};\n\
                  pub type ProbeI2c = embassy_stm32::peripherals::{periph};\n\
                  pub type ProbeScl = embassy_stm32::peripherals::{scl};\n\
                  pub type ProbeSda = embassy_stm32::peripherals::{sda};\n\

@@ -161,7 +161,7 @@ DATA bit 28 stays 0 with AH/AL_ERR2OUT off.
 0x18): the printer config's choice; the device refuses a bus its image
 cannot drive with `ProbeError::Bus` (added in the host round, PROPOSED).
 The STM32 image drives one bus, fixed at build time; it compares the
-requested bus with it (`ldc1612::check_bus`: board number, or both pin
+requested bus with it (`i2c::check_bus`: board number, or both pin
 codes) before any bus traffic, answers `Bus` on a mismatch (no bus
 recovery) and logs the pins it was built for. The reply carries no pins,
 so the host message says to rebuild with `KISEKI_PROBE=<the config's
@@ -221,9 +221,13 @@ biased, only noisier).
 
 ## Firmware (STM32, implemented, not run on hardware)
 
-`fw/kiseki-fw-stm32/src/probe.rs` (board code) and
+`fw/kiseki-fw-stm32/src/probe.rs` (the chip's board code: configure, poll),
+`fw/kiseki-fw-stm32/src/i2c_bus.rs` (the bus: hardware setup, bounded
+16-bit register read/write, GPIO bus clear),
 `fw/kiseki-fw-support/src/ldc1612.rs` (register logic, STATUS decisions,
-timing constants, bus recovery; host-tested). Async embassy-stm32 I2C
+poll period, reset delay) and `fw/kiseki-fw-support/src/i2c.rs` (generic
+bus logic: timing constants, bus matching, health, recovery, frames;
+host-tested). Async embassy-stm32 I2C
 (DMA1 CH1/CH2 + the I2C interrupt) at 400 kHz in a thread-mode task,
 never in the motion interrupt. `probe_count` is 1 when the build has a
 probe bus, 0 otherwise.
@@ -266,7 +270,7 @@ probe bus, 0 otherwise.
   delay it by that much (CPU budget, hardware test queue). A failed transfer
   pushes `Bus` (an armed trigger stops on it at the next motion tick),
   drops the driver, clears the bus with GPIO (up to 9 SCL clocks at
-  100 kHz until SDA is released, then a STOP: `ldc1612::recover`, at most
+  100 kHz until SDA is released, then a STOP: `i2c::recover`, at most
   ~110 µs of busy wait), waits 10 ms, rebuilds the driver and rewrites the
   configuration fw-core still holds (a chip that lost power is back in its
   reset state). A dead bus therefore costs about 1 ms of thread time per
