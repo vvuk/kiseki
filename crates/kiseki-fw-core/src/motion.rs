@@ -18,7 +18,8 @@ use crate::shared::{
     STOP_HEAT, STOP_MOTION, STOP_RELEASE, StopSeen,
 };
 use crate::{
-    Clock, MAX_GROUPS, MAX_PROBES, Outbox, Pins, Probes, StepOutput, Thermal, TickPhase, send_with,
+    Clock, MAX_GROUPS, MAX_PROBES, Outbox, Pins, Probes, StepOutput, Thermal, TickPhase,
+    send_topic_with, send_with,
 };
 use kiseki_motion_eval::Evaluator;
 use kiseki_proto::*;
@@ -231,7 +232,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             key,
             seq_no: VarSeq::Seq1(p.topic().take()),
         };
-        let ok = send_with(out, &hdr, body);
+        let ok = send_topic_with(out, &hdr, body);
         if !ok {
             p.mw().count_dropped(p.tok());
         }

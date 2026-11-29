@@ -558,7 +558,7 @@ struct RunDev {
     start_tick: u64,
     mt: f64,
     /// Outstanding fire-and-forget requests: (header seq, stream slot).
-    inflight: VecDeque<(u8, usize)>,
+    inflight: kiseki_host::inflight::InFlight<usize>,
     done: bool,
     /// Asynchronous clock sample in flight: (seq, sent at).
     sample: Option<(u8, Instant)>,
@@ -1332,7 +1332,7 @@ impl Inner {
                 streams,
                 start_tick,
                 mt,
-                inflight: VecDeque::new(),
+                inflight: kiseki_host::inflight::InFlight::new(),
                 done: false,
                 sample: None,
                 emitted_seen: vec![0; n_slots],
@@ -1696,7 +1696,7 @@ impl Inner {
                             device: Some(rd.dev),
                             reason: format!("device `{dn}`: {e}"),
                         })?;
-                        rd.inflight.push_back((seq, slot));
+                        rd.inflight.push(seq, slot);
                     }
                     st.log.push(&seg).map_err(|e| Lost {
                         device: Some(rd.dev),
@@ -1727,7 +1727,7 @@ impl Inner {
                         break; // its start's ack (with the count base) first
                     }
                     let outstanding = st.sent - st.completions.total;
-                    if outstanding >= st.depth || st.end_sent {
+                    if outstanding >= st.depth || st.end_sent || !rd.inflight.has_room() {
                         break;
                     }
                     let out = &mut rd.tg.motors[slot].1.out;
@@ -1749,7 +1749,7 @@ impl Inner {
                         device: Some(rd.dev),
                         reason: format!("device `{}`: {e}", self.cfg.devices[rd.dev].name),
                     })?;
-                    rd.inflight.push_back((seq, slot));
+                    rd.inflight.push(seq, slot);
                     st.log.push(&seg).map_err(|e| Lost {
                         device: Some(rd.dev),
                         reason: format!("mirror: {e}"),
@@ -1820,10 +1820,9 @@ impl Inner {
                             || key_matches(&key, EnqueueEnd::RESP_ID) =>
                     {
                         let VarSeq::Seq1(s) = seq else { continue };
-                        let Some(pos) = rd.inflight.iter().position(|x| x.0 == s) else {
-                            continue;
-                        };
-                        let Some((_, slot)) = rd.inflight.remove(pos) else {
+                        // In order: a lost reply never hands a later one to
+                        // the wrong stream (`kiseki_host::inflight`).
+                        let Some(slot) = rd.inflight.answer(s) else {
                             continue;
                         };
                         let r: EnqueueResult = decode(&body)

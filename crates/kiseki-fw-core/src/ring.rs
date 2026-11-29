@@ -55,6 +55,13 @@ impl<T: Copy, const N: usize> Ring<T, N> {
             None => Err(v),
         }
     }
+    /// The oldest item, not removed.
+    pub fn peek(&self) -> Option<&T> {
+        if self.len == 0 {
+            return None;
+        }
+        self.buf.get(self.head).and_then(Option::as_ref)
+    }
     /// Remove the oldest item.
     pub fn pop(&mut self) -> Option<T> {
         if self.len == 0 {

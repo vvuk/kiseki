@@ -7,10 +7,17 @@
 //! Credit/Fault messages into [`TxChannel`]; the link's transmit task
 //! drains it. If the link stops draining, the channel fills and the device
 //! counts dropped messages (`Counters::tx_dropped`) instead of blocking.
+//!
+//! Replies are never dropped (ksk-t9n3, hardware 2026-11-29): topics
+//! (`Outbox::grant_topic`: Credits, faults, reports) leave the last
+//! [`REPLY_RESERVE`] slots free, and every task that answers a request
+//! waits for a free slot first ([`wait_room`]); between that check and
+//! the reply nothing but the motion interrupt runs, and it sends topics
+//! only. Refused topics are retried (Credit, fault records) or periodic.
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use kiseki_fw_core::{Outbox, OutboxFull};
+use kiseki_fw_core::{Outbox, OutboxFull, REPLY_RESERVE};
 use kiseki_proto::MIN_LINK_MESSAGE;
 
 /// Largest datagram the device sends. Every device -> host message is
@@ -19,6 +26,20 @@ pub const TX_MESSAGE: usize = MIN_LINK_MESSAGE;
 
 /// Outgoing datagrams buffered while the link is busy.
 pub const TX_SLOTS: usize = 8;
+const _: () = assert!(TX_SLOTS > REPLY_RESERVE + 1);
+
+/// How often a task waiting for a free transmit slot looks again.
+const ROOM_POLL: embassy_time::Duration = embassy_time::Duration::from_micros(50);
+
+/// Wait until `ch` has a free slot (the link's transmit task drains it).
+/// A task calls this before it handles a request whose reply goes into
+/// `ch`, so the reply is never dropped; while it waits, the host's
+/// requests back up on the link (USB NAKs the OUT endpoint).
+pub async fn wait_room(ch: &TxChannel) {
+    while ch.is_full() {
+        embassy_time::Timer::after(ROOM_POLL).await;
+    }
+}
 
 /// One outgoing datagram.
 #[derive(Clone, Copy)]
@@ -63,6 +84,13 @@ impl Outbox for ChannelOutbox<'_> {
             buf: [0; TX_MESSAGE],
         });
         Ok(&mut d.buf)
+    }
+
+    fn grant_topic(&mut self) -> Result<&mut [u8], OutboxFull> {
+        if self.ch.free_capacity() <= REPLY_RESERVE {
+            return Err(OutboxFull);
+        }
+        self.grant()
     }
 
     fn commit(&mut self, len: usize) {

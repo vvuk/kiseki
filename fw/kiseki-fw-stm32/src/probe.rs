@@ -107,6 +107,7 @@ async fn session(bus: &mut Bus<'_>, health: &mut bus_logic::BusHealth, mut resto
                     board::PROBE_BUILT.sda,
                     board::PROBE_BUILT.board_index
                 );
+                crate::outbox::wait_room(&motion::TX).await;
                 motion::with_device_at(crate::sites::Site::Probe, |d| {
                     let mut out = ChannelOutbox::new(&motion::TX);
                     d.finish_probe_job(Err(e), &mut out);
@@ -122,6 +123,7 @@ async fn session(bus: &mut Bus<'_>, health: &mut bus_logic::BusHealth, mut resto
                 Err(e) => warn!("probe: configuration failed: {}", e),
             }
             let bus_failed = matches!(r, Err(ProbeError::Bus));
+            crate::outbox::wait_room(&motion::TX).await;
             motion::with_device_at(crate::sites::Site::Probe, |d| {
                 let mut out = ChannelOutbox::new(&motion::TX);
                 d.finish_probe_job(r, &mut out);

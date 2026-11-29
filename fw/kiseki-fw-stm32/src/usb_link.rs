@@ -7,11 +7,14 @@
 //!
 //! * [`rx_loop`]: USB packets -> frame decoder -> `Device::handle` on the
 //!   shared device (`motion::with_device`). Replies go into the outgoing
-//!   channel; `Device::poll` runs in the motion interrupt, not here.
+//!   channel; `Device::poll` runs in the motion interrupt, not here. A
+//!   request is handled only with a transmit slot free
+//!   (`outbox::wait_room`), so its reply is never dropped.
 //! * [`tx_loop`] encodes each datagram from the channel (replies and the
 //!   interrupt's Credit/Fault messages) as one frame and writes it in 64-byte
-//!   packets. If the host stops reading, the channel fills and the device
-//!   counts dropped messages (`Counters::tx_dropped`) instead of blocking.
+//!   packets. If the host stops reading, the channel fills: topics are
+//!   refused and counted (`Counters::tx_dropped`) and the receive loop
+//!   stops taking requests until a slot is free.
 
 use crate::outbox::{ChannelOutbox, TX_MESSAGE, TxChannel};
 use crate::{boot, motion};
@@ -156,6 +159,10 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                     for &b in pkt.get(..n).unwrap_or(&[]) {
                         match dec.push(b) {
                             Some(Ok(msg)) => {
+                                // Room for the reply first (`outbox`: replies
+                                // are never dropped). The frame stays in the
+                                // decoder meanwhile; no await below.
+                                crate::outbox::wait_room(ch).await;
                                 // Segment arithmetic before the lock (ksk-t9n3).
                                 let t0 = crate::hal::TickTimer::now_raw();
                                 let work = prep.work(msg);

@@ -311,6 +311,10 @@ pub async fn rx_loop(
         let Some(f) = CanFrame::new(u32::from(sid.as_raw()), frame.data()) else {
             continue;
         };
+        // Room for a reply before this frame can complete a request
+        // (`outbox`: replies are never dropped); later frames wait in the
+        // receive buffer meanwhile. No await from here to the handling.
+        crate::outbox::wait_room(ch).await;
         let host_alive = motion::with_device_at(crate::sites::Site::CanHandle, |d| d.host_active())
             .unwrap_or(false);
         let r = port.lock(|p| {

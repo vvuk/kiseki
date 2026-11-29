@@ -1,0 +1,137 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Requests sent without waiting (stream enqueues), matched with their
+//! replies.
+//!
+//! Request sequence numbers are one byte, so a reply names its request
+//! only among the last 256 sent. Two rules keep the match exact:
+//!
+//! * at most [`MAX_IN_FLIGHT`] tracked requests are outstanding (callers
+//!   check [`InFlight::has_room`] before sending), well below 256 with
+//!   untracked requests (clock samples, keepalives) interleaved;
+//! * a device answers requests in the order it received them, so a reply
+//!   answers the oldest tracked request with its seq, and every older one
+//!   lost its reply ([`InFlight::lost`]). Matching by seq alone, a stale
+//!   entry whose reply was lost would capture a later reply with the same
+//!   seq, 256 requests on, and credit the wrong stream (hardware bug,
+//!   2026-11-29: four motors over USB, ksk-t9n3).
+//!
+//! Devices do not drop replies (`docs/protocol.md` "Transmit queue");
+//! a lost reply is counted here, not relied on.
+
+use std::collections::VecDeque;
+
+/// Most tracked requests outstanding at once.
+pub const MAX_IN_FLIGHT: usize = 128;
+
+/// Outstanding tracked requests, oldest first, each with a tag (the
+/// stream it belongs to).
+#[derive(Debug, Clone)]
+pub struct InFlight<T> {
+    q: VecDeque<(u8, T)>,
+    lost: u64,
+}
+
+impl<T> Default for InFlight<T> {
+    fn default() -> Self {
+        Self {
+            q: VecDeque::new(),
+            lost: 0,
+        }
+    }
+}
+
+impl<T> InFlight<T> {
+    /// Nothing outstanding.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Another tracked request may be sent.
+    pub fn has_room(&self) -> bool {
+        self.q.len() < MAX_IN_FLIGHT
+    }
+
+    /// A request `seq` with `tag` was sent.
+    pub fn push(&mut self, seq: u8, tag: T) {
+        self.q.push_back((seq, tag));
+    }
+
+    /// The tag of the request a reply with `seq` answers: the oldest
+    /// outstanding one with that seq. Older ones are dropped and counted
+    /// as lost replies. `None` (nothing changed): no tracked request has
+    /// that seq.
+    pub fn answer(&mut self, seq: u8) -> Option<T> {
+        let pos = self.q.iter().position(|x| x.0 == seq)?;
+        self.lost += pos as u64;
+        self.q.drain(..pos);
+        self.q.pop_front().map(|x| x.1)
+    }
+
+    /// Replies that never came (requests passed over by a later reply).
+    pub fn lost(&self) -> u64 {
+        self.lost
+    }
+
+    /// Outstanding requests.
+    pub fn len(&self) -> usize {
+        self.q.len()
+    }
+
+    /// Nothing outstanding.
+    pub fn is_empty(&self) -> bool {
+        self.q.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_answers_the_oldest_request_with_its_seq() {
+        let mut f = InFlight::new();
+        // 300 requests: seqs wrap; requests 0..=4 lose their replies.
+        for n in 0..300u32 {
+            f.push(n as u8, n);
+            if f.len() > 200 {
+                break;
+            }
+        }
+        assert_eq!(f.answer(5), Some(5));
+        assert_eq!(f.lost(), 5);
+        assert_eq!(f.answer(6), Some(6));
+        // A seq nobody holds changes nothing.
+        let mut g: InFlight<u32> = InFlight::new();
+        g.push(1, 1);
+        assert_eq!(g.answer(2), None);
+        assert_eq!((g.len(), g.lost()), (1, 0));
+    }
+
+    #[test]
+    fn a_stale_entry_never_takes_a_later_reply_for_another_stream() {
+        // The 2026-11-29 failure: motor 1's request seq 7 lost its reply;
+        // 256 requests later motor 0's request reuses seq 7. Its reply
+        // must go to motor 0.
+        let mut f = InFlight::new();
+        f.push(7u8, 1u8);
+        for s in 8..=255u8 {
+            f.push(s, 2);
+        }
+        for s in 0..7u8 {
+            f.push(s, 2);
+        }
+        for s in 8..=255u8 {
+            assert_eq!(f.answer(s), Some(2));
+        }
+        for s in 0..7u8 {
+            assert_eq!(f.answer(s), Some(2));
+        }
+        f.push(7, 0);
+        // In order: the lost one went when seq 8's reply passed it.
+        assert_eq!(f.answer(7), Some(0));
+        assert_eq!(f.lost(), 1);
+    }
+}

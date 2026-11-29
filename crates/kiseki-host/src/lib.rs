@@ -24,6 +24,7 @@
 pub mod can_discovery;
 pub mod clock;
 pub mod dynamic;
+pub mod inflight;
 pub mod motion;
 pub mod relay;
 pub mod tmc2209;

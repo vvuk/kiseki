@@ -24,7 +24,8 @@ use crate::shared::{
 };
 use crate::{
     BOOTLOADER_REBOOT_DELAY_MS, Clock, Config, DeviceIdentity, DriverJob, MAX_GROUPS, MAX_PROBES,
-    MAX_SENSORS, Outbox, Pins, ProbeJob, Probes, Queued, Sensors, StepOutput, Thermal, send_with,
+    MAX_SENSORS, Outbox, Pins, ProbeJob, Probes, Queued, Sensors, StepOutput, Thermal,
+    send_topic_with, send_with,
 };
 use kiseki_motion_eval::{
     EvalError, Prepared, Segment, State, ends_at_rest, prepare, prepared_end_state,
@@ -387,7 +388,11 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             key,
             seq_no: VarSeq::Seq1(ts.take()),
         };
-        self.send(out, &hdr, body)
+        let ok = send_topic_with(out, &hdr, body);
+        if !ok {
+            self.tx_dropped = self.tx_dropped.saturating_add(1);
+        }
+        ok
     }
 
     fn count_bad(&mut self) {
@@ -486,10 +491,16 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
     }
 
+    /// A record the outbox refuses stays queued (oldest first) and goes
+    /// out on a later flush: a fault report is never lost to a full
+    /// transmit queue (only to a full `pending`, counted).
     #[inline(never)]
     fn flush_faults_slow(&mut self, ts: &TopicSeq, out: &mut impl Outbox) {
-        while let Some(f) = self.pending.pop() {
-            let _ = self.publish(ts, out, FaultTopic::TOPIC_ID, &f);
+        while let Some(f) = self.pending.peek().copied() {
+            if !self.publish(ts, out, FaultTopic::TOPIC_ID, &f) {
+                break;
+            }
+            let _ = self.pending.pop();
         }
     }
 

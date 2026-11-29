@@ -828,6 +828,64 @@ fn credit_retried_when_outbox_full() {
     assert!(o.take::<Credit>(CreditTopic::TOPIC_ID).is_empty());
 }
 
+/// A bounded outbox as the firmware's: `cap` datagrams, topics refused
+/// while no more than [`REPLY_RESERVE`] are free.
+struct Bounded(Out, usize);
+impl Outbox for Bounded {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        if self.0.0.len() >= self.1 {
+            return Err(OutboxFull);
+        }
+        self.0.grant()
+    }
+    fn grant_topic(&mut self) -> Result<&mut [u8], OutboxFull> {
+        if self.0.0.len() + REPLY_RESERVE >= self.1 {
+            return Err(OutboxFull);
+        }
+        self.0.grant()
+    }
+    fn commit(&mut self, len: usize) {
+        self.0.commit(len);
+    }
+}
+
+/// The transmit guarantee (ksk-t9n3, hardware 2026-11-29): topics never
+/// take the reply reserve, so a request handled with a free slot gets its
+/// reply; a Credit or fault record the outbox refuses is kept and sent
+/// later, once, in order.
+#[test]
+fn topics_leave_the_reply_reserve_and_are_kept_until_sent() {
+    let mut d = dev();
+    let mut o = Out::default();
+    // A stream without an end: it underruns (a fault) and stops (a Credit).
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, 0));
+    let _ = o.acks();
+    // Only the reserve is free: every topic is refused (and counted).
+    let mut b = Bounded(Out::default(), REPLY_RESERVE);
+    while d.hal().now != 100 {
+        d.hal_mut().now += 1;
+        d.poll(&mut b);
+    }
+    assert!(b.0.0.is_empty());
+    assert!(d.counters().tx_dropped > 0);
+    // A request still gets its reply from the reserve.
+    let mut buf = [0u8; BUF];
+    let n = encode(&mut buf, Position::REQ_ID, 1, &GetPosition { motor: 0 }).unwrap();
+    d.handle(&buf[..n], &mut b);
+    let p: Vec<PositionResult> = b.0.take(Position::RESP_ID);
+    assert_eq!(p.len(), 1);
+    // Room again: the fault and the Credit go out, once each.
+    d.poll(&mut o);
+    d.poll(&mut o);
+    let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].code, FaultCode::QueueUnderrun);
+    let c: Vec<Credit> = o.take(CreditTopic::TOPIC_ID);
+    assert_eq!(c.len(), 1);
+    d.poll(&mut o);
+    assert!(o.take::<Fault>(FaultTopic::TOPIC_ID).is_empty());
+}
+
 #[test]
 fn halt_on_idle_motors_sends_no_credit() {
     let mut d = dev();

@@ -213,6 +213,41 @@ pub struct SimConfig {
     pub bench: bool,
     /// Record every segment the device is sent ([`SimOutputs::segment_log`]).
     pub record_segments: bool,
+    /// The firmware's transmit path (a bounded queue drained at a limited
+    /// rate, as USB CDC-ACM's IN endpoint drains `TX_SLOTS`), or `None`
+    /// (default): everything a service produced is sent at once.
+    pub tx: Option<SimTx>,
+}
+
+/// A bounded device transmit queue, as the firmware's (`fw/kiseki-fw-stm32`
+/// `outbox.rs`: `TX_SLOTS` datagrams, topics refused while only the reply
+/// reserve is free, the receive loop waiting for room before it handles a
+/// request).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimTx {
+    /// Datagrams the queue holds.
+    pub slots: usize,
+    /// Datagrams sent per motion tick (the link's drain rate).
+    pub per_tick: usize,
+    /// Slots only replies may take (topics are refused, and counted, once
+    /// no more than this many are free).
+    pub reply_reserve: usize,
+    /// A request is handled only while a slot is free (the receive loop
+    /// waits, the host's writes back up); `false`: handled on arrival and
+    /// its reply dropped (counted) when the queue is full.
+    pub backpressure: bool,
+}
+
+impl SimTx {
+    /// The firmware's USB transmit path (`TX_SLOTS` 8, reserve
+    /// [`kiseki_fw_core::REPLY_RESERVE`], the receive loop waits for room),
+    /// draining one datagram per motion tick.
+    pub const FIRMWARE: SimTx = SimTx {
+        slots: 8,
+        per_tick: 1,
+        reply_reserve: kiseki_fw_core::REPLY_RESERVE,
+        backpressure: true,
+    };
 }
 
 /// How the simulated device runs its cores (motion M, housekeeping H,
@@ -265,6 +300,7 @@ impl Default for SimConfig {
             schedule: SimSchedule::Firmware,
             bench: false,
             record_segments: false,
+            tx: None,
         }
     }
 }
@@ -711,11 +747,18 @@ impl Sensors for SimHal {
 /// The simulated device type with `M` motors.
 pub type SimDevice<const M: usize> = Device<SimHal, M, SIM_QUEUE, SIM_PIN_SLOTS>;
 
-/// Outgoing messages plus one grant buffer sized to the link's MTU.
-struct VecOut(Vec<Vec<u8>>, Vec<u8>);
+/// Outgoing messages plus one grant buffer sized to the link's MTU, at
+/// most `cap` queued; topics leave the last `reserve` slots to replies.
+struct VecOut(Vec<Vec<u8>>, Vec<u8>, usize, usize);
 impl Outbox for VecOut {
     fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
-        if self.0.len() >= 64 {
+        if self.0.len() >= self.2 {
+            return Err(OutboxFull);
+        }
+        Ok(&mut self.1)
+    }
+    fn grant_topic(&mut self) -> Result<&mut [u8], OutboxFull> {
+        if self.0.len() + self.3 >= self.2 {
             return Err(OutboxFull);
         }
         Ok(&mut self.1)
@@ -998,6 +1041,10 @@ struct CoreN<const M: usize> {
     probe_secs: f64,
     /// [`SimSchedule::Interleaved`] state.
     inter: Option<Interleave>,
+    /// Requests waiting for a free transmit slot ([`SimTx::backpressure`]).
+    backlog: std::collections::VecDeque<Vec<u8>>,
+    /// Device tick up to which the transmit queue's drain is accounted.
+    tx_last: Tick,
 }
 
 /// State of an interleaved schedule.
@@ -1127,7 +1174,12 @@ impl<const M: usize> CoreN<M> {
         let probe_last = hooks.clock.now();
         Self {
             dev,
-            out: VecOut(Vec::new(), vec![0; mtu]),
+            out: match cfg.tx {
+                Some(t) => VecOut(Vec::new(), vec![0; mtu], t.slots, t.reply_reserve),
+                None => VecOut(Vec::new(), vec![0; mtu], 64, 0),
+            },
+            backlog: std::collections::VecDeque::new(),
+            tx_last: hooks.clock.now(),
             hooks,
             probe_last,
             probe_secs: 0.0,
@@ -1157,6 +1209,13 @@ impl<const M: usize> Core for CoreN<M> {
                 // L handles it during the next service, at a point the
                 // schedule picks.
                 i.inbox.push(msg.to_vec());
+                return;
+            }
+            if self.cfg.tx.is_some_and(|t| t.backpressure)
+                && (!self.backlog.is_empty() || self.out.0.len() >= self.out.2)
+            {
+                // The firmware's receive loop waits for a free slot.
+                self.backlog.push_back(msg.to_vec());
                 return;
             }
             self.dev.handle(msg, &mut self.out);
@@ -1243,9 +1302,33 @@ impl<const M: usize> Core for CoreN<M> {
         }
         if hooks.mute.load(Ordering::Relaxed) {
             out.0.clear();
+            self.backlog.clear();
         }
-        for m in out.0.drain(..) {
-            send(&m)?;
+        match self.cfg.tx {
+            None => {
+                for m in out.0.drain(..) {
+                    send(&m)?;
+                }
+            }
+            Some(t) => {
+                // `per_tick` datagrams per motion tick of device time
+                // (services also run on deliveries, between ticks).
+                let mt = self.cfg.motion_tick_ticks.max(1);
+                let ticks = dev.hal().clock.now().wrapping_sub(self.tx_last) / mt;
+                self.tx_last = self.tx_last.wrapping_add(ticks.wrapping_mul(mt));
+                let n = (ticks as usize).saturating_mul(t.per_tick).min(out.0.len());
+                for m in out.0.drain(..n) {
+                    send(&m)?;
+                }
+                // The receive loop resumes once a slot is free.
+                while out.0.len() < out.2 {
+                    let Some(m) = self.backlog.pop_front() else {
+                        break;
+                    };
+                    dev.handle(&m, out);
+                    hooks.host_alive.store(dev.host_active(), Ordering::Relaxed);
+                }
+            }
         }
         Ok(())
     }

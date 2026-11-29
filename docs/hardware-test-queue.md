@@ -3283,3 +3283,23 @@ typical about 97 -> 80 device ticks from flash (5 vs 2), lower again from
 SRAM (7); four motors from flash near or over the 400 period, SRAM may
 fit. Results: (pending hardware run).
 
+## 164. Four motors over USB: no reply lost, profile b runs (ksk-t9n3)
+
+- [ ] **Closes:** the transmit fix of ksk-t9n3 (`docs/protocol.md`
+  "Transmit queue and reply matching").
+- **Equipment:** SKR Mini E3 V3.0 (USB), the bench image of the fix
+  (same safety precondition as #163).
+- **Build / do:** the `bench-stream` ELF of the ksk-t9n3 handoff and the
+  `kiseki-cli` of the same commit:
+  ```sh
+  $CLI --serial $DEV bench stream --profile a --seconds 30
+  $CLI --serial $DEV bench stream --profile b --seconds 60
+  $CLI --serial $DEV bench stream --profile c --seconds 30
+  ```
+- **Expected:** every profile ends `fault: none; final positions
+  bit-exact`; `enqueue replies lost (host count): 0` in every report;
+  `tx dropped` may be nonzero (topics only: thermal reports refused
+  while the queue is near full) but profile b no longer fails. Before the
+  fix: b failed within seconds with motor 0 `SequenceGap` 77/78.
+  Results: (pending hardware run).
+

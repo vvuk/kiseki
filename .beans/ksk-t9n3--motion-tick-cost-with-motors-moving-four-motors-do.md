@@ -75,7 +75,7 @@ cycles) did not move. Table in #163.
   commit, profiles a, d, b, then c).
 
 Open:
-- [ ] Hardware run of #163's plan; record the tables here and in #163.
+- [x] Hardware run of #163's plan (2026-11-29, results in the coordinator's checkpoint; profile b failed on every image: fixed in round 4).
 - [ ] CAN reassembly drops into `RX_DROPPED` (review finding 3, firmware).
 - [ ] After the hardware run (firmware changes held back so the saved
   ELFs match the source): `SegmentWork::compute` `#[inline(never)]` and
@@ -86,3 +86,33 @@ Open:
   substring patterns and an `ASSERT` on the copied size (minor 5).
 - [ ] User decision: `tick-in-ram` for the normal build (OPEN in
   decisions.md).
+
+## Round 4: the four-motor stream failure (2026-11-29)
+
+Root cause (reproduced bit-for-bit on the simulator before the fix: motor
+0 `SequenceGap` detail 0x4D004E = expected 77, got 78, as on hardware):
+
+- Device: the 8-slot transmit channel drains at USB speed while the
+  receive loop answers requests at once, so most replies of the
+  stream-start burst (4 x 63 enqueues) were dropped (`tx_dropped`; 22 of
+  profile a's 31-request burst).
+- Host: the bench (and the print-time queue) matched enqueue replies by the
+  1-byte request seq alone. A stale entry whose reply was lost took a reply
+  256 requests later, crediting another motor's completion count to motor
+  0: the host overfilled its queue (`QueueFull` at 77, the gap at 78). One
+  motor never shows it (same counter).
+
+Fix: replies are never dropped (topics through `Outbox::grant_topic`, the
+last `REPLY_RESERVE` = 2 slots for replies, every answering firmware task
+waits for room first: `outbox::wait_room`); fault records refused by the
+outbox stay queued; host matches replies in order with at most 128
+outstanding (`kiseki_host::inflight`, used by the bench and the print-time
+queue). Simulator: `SimConfig::tx` / `SimTx` models the bounded, rate-
+limited transmit path. Tests: `profile_b_survives_lost_replies_on_the_old_transmit_path`,
+`profile_b_loses_no_reply_on_the_firmware_transmit_path`,
+`refused_segment_mid_stream_is_reported_and_nothing_more_is_sent`
+(finding 4), fw-core `topics_leave_the_reply_reserve_and_are_kept_until_sent`,
+kiseki-host inflight unit tests. Hardware: #164.
+
+- [ ] Hardware #164: profile b on the SKR with the round-4 bench image.
+

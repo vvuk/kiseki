@@ -377,9 +377,25 @@ pub trait Outbox {
     /// Borrow space for one datagram (at least [`MIN_LINK_MESSAGE`] bytes,
     /// which every fixed-size device message fits).
     fn grant(&mut self) -> Result<&mut [u8], OutboxFull>;
+    /// [`Outbox::grant`] for a topic message (Credit, Fault, reports):
+    /// a bounded transport refuses it while only its reply reserve
+    /// ([`REPLY_RESERVE`]) is free, so a request handled with a free slot
+    /// always has room for its reply. Every topic the device sends is
+    /// either retried (Credit, Fault, Triggered, GroupStopped, probe
+    /// batches) or periodic (thermal reports, sensor batches); a refusal is
+    /// counted in `tx_dropped`.
+    fn grant_topic(&mut self) -> Result<&mut [u8], OutboxFull> {
+        self.grant()
+    }
     /// Commit the first `len` bytes of the last grant as one datagram.
     fn commit(&mut self, len: usize);
 }
+
+/// Transmit slots a bounded outbox keeps for replies: topics are refused
+/// while no more than this many are free ([`Outbox::grant_topic`]). Board
+/// receive loops handle a request only while a slot is free, so its reply
+/// is never dropped.
+pub const REPLY_RESERVE: usize = 2;
 
 /// Static device configuration.
 #[derive(Debug, Clone, Copy)]
@@ -469,7 +485,21 @@ pub(crate) fn pos_check(pos: kiseki_motion_eval::RawPosition) -> u32 {
 
 /// Encode `body` under `hdr` into `out`; whether it was committed.
 pub(crate) fn send_with<T: Serialize>(out: &mut impl Outbox, hdr: &Header, body: &T) -> bool {
-    match out.grant() {
+    send_class(out, hdr, body, false)
+}
+
+/// [`send_with`] for a topic message ([`Outbox::grant_topic`]).
+pub(crate) fn send_topic_with<T: Serialize>(out: &mut impl Outbox, hdr: &Header, body: &T) -> bool {
+    send_class(out, hdr, body, true)
+}
+
+fn send_class<T: Serialize>(out: &mut impl Outbox, hdr: &Header, body: &T, topic: bool) -> bool {
+    let g = if topic {
+        out.grant_topic()
+    } else {
+        out.grant()
+    };
+    match g {
         Ok(buf) => match encode_with_header(buf, hdr, body) {
             Ok(n) => {
                 out.commit(n);
@@ -1101,6 +1131,9 @@ pub(crate) struct DynOutbox<'a>(pub(crate) &'a mut dyn Outbox);
 impl Outbox for DynOutbox<'_> {
     fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
         self.0.grant()
+    }
+    fn grant_topic(&mut self) -> Result<&mut [u8], OutboxFull> {
+        self.0.grant_topic()
     }
     fn commit(&mut self, len: usize) {
         self.0.commit(len);

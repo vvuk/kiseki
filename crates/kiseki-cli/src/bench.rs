@@ -50,11 +50,11 @@
 //! effort, so the device is left stopped.
 
 use kiseki_host::clock::ClockModel;
+use kiseki_host::inflight::InFlight;
 use kiseki_host::motion::{Mirror, decel_to_rest, segment_from_poly};
 use kiseki_host::{Client, Event};
 use kiseki_link::BlockingLink;
 use kiseki_proto::*;
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -408,6 +408,9 @@ pub struct HostView {
     pub credit_gap_ms: Vec<(u8, f64)>,
     /// A fault the device reported during the profile.
     pub fault: Option<Fault>,
+    /// Enqueue requests whose reply never came (passed over by a later
+    /// reply; [`InFlight::lost`]).
+    pub lost_replies: u64,
     /// Final positions matched the host mirror (bit-exact).
     pub exact: bool,
     /// `kiseki/system/timing` samples taken in the streaming window (each
@@ -500,7 +503,9 @@ where
     let period = Duration::from_secs_f64(((secs - 2.0 * margin) / 4.0).clamp(0.01, 1.0));
     let mut next_sample: Option<std::time::Instant> = None;
     let mut win_done = false;
-    let mut inflight: VecDeque<(u8, usize)> = VecDeque::new();
+    // Matched in order (`kiseki_host::inflight`): a reply lost on the way
+    // never hands a later reply to the wrong motor.
+    let mut inflight: InFlight<usize> = InFlight::new();
     let mut last_alive = clk.now();
     let mut view = HostView {
         sent: runs.len(),
@@ -515,7 +520,7 @@ where
     };
     loop {
         for (i, r) in runs.iter_mut().enumerate() {
-            while r.next < r.segs.len() && r.next - r.done < depth {
+            while r.next < r.segs.len() && r.next - r.done < depth && inflight.has_room() {
                 let body = EnqueueSegment {
                     motor: r.motor,
                     seq: r.next as u8,
@@ -526,7 +531,7 @@ where
                 } else {
                     c.send_request::<Enqueue>(&body)?
                 };
-                inflight.push_back((seq, i));
+                inflight.push(seq, i);
                 r.next += 1;
                 view.sent += 1;
             }
@@ -572,10 +577,7 @@ where
                         || key_matches(&key, EnqueueEnd::RESP_ID) =>
                 {
                     let VarSeq::Seq1(s) = seq else { continue };
-                    let Some(pos) = inflight.iter().position(|x| x.0 == s) else {
-                        continue;
-                    };
-                    let Some((_, i)) = inflight.remove(pos) else {
+                    let Some(i) = inflight.answer(s) else {
                         continue;
                     };
                     let res: EnqueueResult =
@@ -598,7 +600,7 @@ where
                 // as a SequenceGap. Stop (the caller halts the device).
                 Event::Response { key, seq, body, .. } if key_matches(&key, ERROR_KEY) => {
                     let VarSeq::Seq1(s) = seq else { continue };
-                    let Some(&(_, i)) = inflight.iter().find(|x| x.0 == s) else {
+                    let Some(i) = inflight.answer(s) else {
                         continue;
                     };
                     let e: Result<WireError, _> = decode(&body);
@@ -639,13 +641,22 @@ where
             break;
         }
     }
-    // Faults that arrived with the last replies.
+    // Faults and replies that arrived last.
     c.pump(Duration::from_millis(20))?;
     for ev in c.drain_events() {
-        if let Event::Fault(f) = ev {
-            view.fault = view.fault.or(Some(f));
+        match ev {
+            Event::Fault(f) => view.fault = view.fault.or(Some(f)),
+            Event::Response {
+                key,
+                seq: VarSeq::Seq1(s),
+                ..
+            } if key_matches(&key, Enqueue::RESP_ID) || key_matches(&key, EnqueueEnd::RESP_ID) => {
+                let _ = inflight.answer(s);
+            }
+            _ => {}
         }
     }
+    view.lost_replies = inflight.lost() + inflight.len() as u64;
     view.exact = view.fault.is_none();
     for r in &runs {
         let p = c
@@ -834,6 +845,7 @@ pub fn report(
         "  since boot: frames that failed to parse {}, partial frames lost on a session reset {}, replies and reports not queued (tx dropped) {}",
         t1.rx_bad, t1.rx_reset, t1.tx_dropped
     );
+    let _ = writeln!(s, "  enqueue replies lost (host count): {}", v.lost_replies);
     let _ = writeln!(
         s,
         "  segment requests: lock hold max {}, work before the lock max {}",
@@ -1033,6 +1045,37 @@ mod tests {
         );
         (CanLink::with_clock(h, 0x100, 0x101, clock), sim)
     }
+
+    /// A bench device on a datagram link (USB-like: large MTU) whose
+    /// transmit path is `tx` (the firmware's bounded queue, drained at one
+    /// datagram per motion tick).
+    fn setup_tx(tx: kiseki_sim::SimTx) -> (Client<kiseki_link::vlink::VirtualLink>, SimHandle) {
+        let clock = kiseki_time::World::new(7);
+        let (h, d) = kiseki_link::vlink::link_pair(&clock, 512, 11);
+        let sim = spawn_virtual(
+            d,
+            SimConfig {
+                bench: true,
+                tx: Some(tx),
+                resources: kiseki_sim::SimResources {
+                    motors: (0..4).map(|m| Some((0, m))).collect(),
+                    ..kiseki_sim::SimResources::default()
+                },
+                ..SimConfig::default()
+            },
+        );
+        (Client::new(h), sim)
+    }
+
+    /// The transmit path of the images measured on 2026-11-29: a request
+    /// handled on arrival, its reply dropped when the 8 slots are full,
+    /// topics and replies alike.
+    const OLD_TX: kiseki_sim::SimTx = kiseki_sim::SimTx {
+        slots: 8,
+        per_tick: 1,
+        reply_reserve: 0,
+        backpressure: false,
+    };
 
     fn opts(p: &str) -> Opts {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -1270,6 +1313,111 @@ mod tests {
         sim.stop().unwrap();
     }
 
+    /// Link wrapper: sends the `flip_at`-th Enqueue as an EnqueueEnd (a
+    /// stream end not at rest: the device refuses it, `EndNotAtRest`) and
+    /// counts Enqueue requests sent once a refusal (an `Err` enqueue
+    /// reply) has been received.
+    struct Refusals<L> {
+        inner: L,
+        flip_at: usize,
+        n: usize,
+        refused: bool,
+        after: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl<L: kiseki_link::Link> kiseki_link::Link for Refusals<L> {
+        type Error = L::Error;
+        fn mtu(&self) -> usize {
+            self.inner.mtu()
+        }
+        fn send(&mut self, msg: &[u8]) -> Result<(), Self::Error> {
+            if let Ok((h, body)) = split(msg)
+                && (key_matches(&h.key, Enqueue::REQ_ID) || key_matches(&h.key, EnqueueEnd::REQ_ID))
+            {
+                if self.refused {
+                    self.after.set(self.after.get() + 1);
+                }
+                self.n += 1;
+                if self.n == self.flip_at
+                    && let (VarSeq::Seq1(seq), Ok(e)) = (h.seq_no, decode::<EnqueueSegment>(body))
+                {
+                    let mut b = [0u8; 64];
+                    let k = encode(&mut b, EnqueueEnd::REQ_ID, seq, &e).unwrap();
+                    return self.inner.send(&b[..k]);
+                }
+            }
+            self.inner.send(msg)
+        }
+        fn try_recv(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error> {
+            let r = self.inner.try_recv(buf)?;
+            self.note(buf, r);
+            Ok(r)
+        }
+    }
+
+    impl<L> Refusals<L> {
+        fn note(&mut self, buf: &[u8], r: Option<usize>) {
+            if let Some(n) = r
+                && let Ok((h, body)) = split(&buf[..n])
+                && (key_matches(&h.key, Enqueue::RESP_ID)
+                    || key_matches(&h.key, EnqueueEnd::RESP_ID))
+                && let Ok(Err(_)) = decode::<EnqueueResult>(body)
+            {
+                self.refused = true;
+            }
+        }
+    }
+
+    impl<L: BlockingLink> BlockingLink for Refusals<L> {
+        fn clock(&self) -> kiseki_time::Clock {
+            self.inner.clock()
+        }
+        fn recv_timeout(
+            &mut self,
+            buf: &mut [u8],
+            timeout: Duration,
+        ) -> Result<Option<usize>, Self::Error> {
+            let r = self.inner.recv_timeout(buf, timeout)?;
+            self.note(buf, r);
+            Ok(r)
+        }
+    }
+
+    /// Review finding 4: a segment the device refuses mid-stream (beyond
+    /// the first queue fill, on the firmware's transmit path) is reported
+    /// with the device's error, and no enqueue is sent once the refusal
+    /// is in.
+    #[test]
+    fn refused_segment_mid_stream_is_reported_and_nothing_more_is_sent() {
+        let (c, sim) = setup_tx(kiseki_sim::SimTx::FIRMWARE);
+        let after = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut c = Client::new(Refusals {
+            inner: c.into_link(),
+            flip_at: 150,
+            n: 0,
+            refused: false,
+            after: after.clone(),
+        });
+        let caps = c.identify().unwrap().caps;
+        let v = f64::from(caps.max_steps_per_tick);
+        // 100-tick segments: the 150th enqueue is refused while the
+        // stream runs (well past the first queue fill).
+        let segs = constant(v * 0.25, 30_000, 100, false);
+        let p = Profile {
+            name: "refusal".into(),
+            motors: vec![(0, segs)],
+        };
+        let e = stream(&mut c, &caps, &p, &|| false)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("motor 0: segment refused: EndNotAtRest"), "{e}");
+        assert_eq!(after.get(), 0);
+        leave_stopped(&mut c, &caps);
+        assert_stopped(&mut c, &caps);
+        drop(c);
+        sim.stop().unwrap();
+    }
+
     #[test]
     fn statistics_are_sampled_inside_the_streaming_window() {
         let (mut c, sim) = setup(true);
@@ -1297,6 +1445,48 @@ mod tests {
         assert!(sim.outputs().steps.iter().any(|s| *s != 0));
         drop(c);
         sim.stop().unwrap();
+    }
+
+    /// Profile b over a simulated USB-like transmit path (`tx`), 10 s:
+    /// the report and the device's tx_dropped count since boot.
+    fn profile_b_over(tx: kiseki_sim::SimTx) -> (String, u32) {
+        let (mut c, sim) = setup_tx(tx);
+        let caps = c.identify().unwrap().caps;
+        let mut o = opts("b");
+        o.seconds = 10.0;
+        let r = main(&mut c, &caps, &o).unwrap();
+        let dropped = timing(&mut c, false).unwrap().tx_dropped;
+        assert_stopped(&mut c, &caps);
+        drop(c);
+        sim.stop().unwrap();
+        assert_eq!(r.len(), 1);
+        (r[0].clone(), dropped)
+    }
+
+    /// Hardware bug (2026-11-29, SKR over USB): profile b (four motors)
+    /// failed within seconds, motor 0 `SequenceGap` expected 77 got 78.
+    /// Cause: the device dropped enqueue replies (8 transmit slots, a
+    /// 250-request burst at the start) and the bench matched replies by
+    /// seq alone, so a stale entry took a reply 256 requests later and
+    /// credited another motor's completions: the host overfilled motor
+    /// 0's queue. Before the fix this test failed with exactly that fault
+    /// (detail 0x4D004E). On the old transmit path replies are still lost;
+    /// the host now matches them in order and the profile runs bit-exact.
+    #[test]
+    fn profile_b_survives_lost_replies_on_the_old_transmit_path() {
+        let (r, dropped) = profile_b_over(OLD_TX);
+        assert!(r.contains("fault: none; final positions bit-exact"), "{r}");
+        assert!(dropped > 0, "the old path drops: {dropped}");
+        assert!(!r.contains("enqueue replies lost (host count): 0\n"), "{r}");
+    }
+
+    /// The firmware's transmit path (reply reserve, the receive loop
+    /// waiting for room): no reply is lost.
+    #[test]
+    fn profile_b_loses_no_reply_on_the_firmware_transmit_path() {
+        let (r, _) = profile_b_over(kiseki_sim::SimTx::FIRMWARE);
+        assert!(r.contains("fault: none; final positions bit-exact"), "{r}");
+        assert!(r.contains("enqueue replies lost (host count): 0\n"), "{r}");
     }
 
     #[test]

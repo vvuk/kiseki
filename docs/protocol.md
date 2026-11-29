@@ -1087,6 +1087,46 @@ also runs (one implementation). **Not run on hardware**
   retried at the next credits slot, so a Credit is delayed by whole slots
   while the outbox is full, never dropped.
 
+## Transmit queue and reply matching (ksk-t9n3, 2026-11-29)
+
+Found on hardware: profile b of `bench stream` (four motors, SKR over
+USB) failed within seconds with motor 0 `SequenceGap` 77/78. The device's
+transmit channel holds 8 datagrams (`TX_SLOTS`) and USB drains it far
+slower than the receive loop handles requests, so most replies of the
+stream-start burst (4 x 63 enqueues) were dropped (`tx_dropped`, also
+22 in profile a's 31-request burst). The bench matched replies by the
+1-byte request seq alone: a stale entry whose reply was lost took a reply
+256 requests later and credited another motor's completion count, so the
+host overfilled motor 0's queue (`QueueFull` at 77, then the gap at 78).
+The print-time queue (`kiseki-machine`) matched the same way. Reproduced
+bit-for-bit in the simulator (`kiseki_sim::SimTx`, test
+`profile_b_survives_lost_replies_on_the_old_transmit_path`).
+
+Guarantees now:
+
+- **A reply is never dropped by the device.** Topics (Credit, Fault,
+  Triggered, GroupStopped, thermal reports, sensor and probe batches) are
+  granted through `Outbox::grant_topic`, which a bounded outbox refuses
+  while no more than `REPLY_RESERVE` (2) slots are free. Every firmware
+  task that answers a request (USB and CAN receive loops, driver bus,
+  socket lines, probe) waits for a free slot before it handles it
+  (`outbox::wait_room`); the host's further requests back up on the link
+  (USB NAKs; CAN frames wait in the receive buffer, counted if it
+  overflows). Enqueue errors are replies, so they are never lost either.
+- **No topic the protocol relies on is lost to a full queue.** A refused
+  Credit is owed again (next credits slot); a refused fault record stays
+  queued and goes out on a later flush, in order (fw-core test
+  `topics_leave_the_reply_reserve_and_are_kept_until_sent`); Triggered,
+  GroupStopped and probe batches are retried. Thermal reports and sensor
+  batches are periodic and may be dropped (counted in `tx_dropped`).
+  A fault record lost to its own 4-entry queue is counted; the fault
+  stays latched and is readable (`kiseki/fault`).
+- **The host matches replies in order** (`kiseki_host::inflight`): a
+  reply answers the oldest outstanding tracked request with its seq,
+  older ones are counted as lost; at most `MAX_IN_FLIGHT` (128) tracked
+  requests are outstanding, so the 1-byte seq never aliases. Used by the
+  print-time queue and `bench stream` (which reports lost replies).
+
 ## Streamer liveness (host)
 
 `motion::Streamer` (`run`, `timing`):
@@ -1127,9 +1167,10 @@ fills depends on its bench feature (`fw/README.md`, "Bench variants";
   (max, typical); ticks with a segment start; segment requests handed over
   with their work done before the lock (longest lock hold, longest work
   outside the lock); frames that passed the framing but did not parse
-  (fw-core's bad-message count; silent, no reply); replies and reports
-  not queued for sending, every core; partial frames discarded on a USB
-  session reset.
+  (fw-core's bad-message count; silent, no reply); messages not queued for
+  sending, every core (since the transmit fix only topics: see "Transmit
+  queue and reply matching"); partial frames discarded on a USB session
+  reset.
 
 Measured values: pending hardware run (`docs/hardware-test-queue.md`
 #163). Worst-case encodings are below the 64-byte reply limit (Waits
