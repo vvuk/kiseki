@@ -1,0 +1,489 @@
+# Firmware execution contexts (proposal, not implemented)
+
+Status: PROPOSAL for bean ksk-dhie, written 2026-11-28 for user review.
+Nothing here is built. Every claim about hardware is marked **measured**
+(with the number and where), **source** (crate, version, file) or
+**assumed**. Device ticks are TIM2 ticks at 8 MHz (125 ns); one motion
+tick is 400 device ticks (50 us) at 20 kHz.
+
+## 1. Problem and goals
+
+Today the firmware has two contexts: the Embassy thread-mode executor
+(USB or CAN link, supervisor, ADC, driver bus, probe) and the SysTick
+exception at 20 kHz. All device state is one `kiseki_fw_core::Device` in
+a critical-section mutex (`fw/kiseki-fw-stm32/src/motion.rs` `DEVICE`).
+SysTick runs `Device::tick` (fast path every tick, then one housekeeping
+chore of `CHORE_ROTATION`); thread mode runs `Device::handle` per datagram
+under the same lock. On the Cortex-M0+ the lock is `cpsid i`
+(cortex-m 0.7.10 `src/critical_section.rs`, `acquire` reads PRIMASK and
+disables interrupts), so every hold delays the motion tick by its full
+length.
+
+Measured on the SKR Mini E3 V3.0 (G0B1, 64 MHz, ksk-2v2n, statistics log):
+
+| item | device ticks | of the 400-tick period |
+|---|---|---|
+| idle tick, typical | 62 | 16 % |
+| fast path | 33 | 8 % |
+| thread-mode lock holds, typical sites | 4-14 | 1-4 % |
+| `usb-handle` lock hold, worst seen | 97 | 24 % |
+| worst SysTick entry lateness (attributed to `log`, blocking defmt-rtt) | ~18 400 (2.3 ms) | 46 periods |
+
+Problems this causes:
+
+* Motion step timing jitter equals the longest critical section anywhere
+  (ours, embassy-sync channels, embassy HAL state locks, defmt-rtt).
+* Housekeeping (thermal, credits, sensors, probe batches) runs inside the
+  motion interrupt, so its worst case adds to the motion tick's worst case,
+  and a slow chore can trip the motion overrun guard.
+* One lock means nothing can run on a second core: on a dual-core chip
+  (RP2040) the other core would only wait for the same lock.
+
+Goals:
+
+1. Motion (pins, segments, steps, triggers) owned by one context that
+   never waits for another context and never takes a lock shared with one.
+2. Housekeeping in its own preemptible context with declared budgets.
+3. One design that maps onto interrupt priorities on one core and onto two
+   cores on a dual-core chip, with fw-core unchanged between them.
+4. fw-core stays HAL-independent and runs, unchanged, on the simulator in
+   deterministic virtual time.
+5. No safety bound in `docs/thermal.md` or `docs/triggered-stops.md` gets
+   worse without a user decision (section 4 lists every change).
+
+Non-goals: a general RTOS; dynamic task creation; automatic scheduling
+("make it fit" is checked, not solved, see section 7); changing the wire
+protocol beyond what the split strictly needs (none is needed, see
+section 3); supporting the RP2040 in this work (section 9 is an outline);
+replacing defmt-rtt (ksk-z0tu does that).
+
+## 2. Contexts
+
+Three contexts. "Owns" means: the only context that writes that state.
+
+| context | name | runs | owns exclusively |
+|---|---|---|---|
+| M | motion | every motion tick, 20 kHz | per-motor evaluators and the consumer side of the segment queues; active/current/completed state; scheduled pin slots; stop-group runtime (armed triggers, keepalive deadlines, stopped state); STEP, DIR and driver-enable outputs; trigger input reads; the motion overrun guard; M's fault latch and M's outbox |
+| H | housekeeping | 5 kHz (every 4th motion tick) | `ThermalCore` (heater and fan PWM, deadlines, checks, reports); heater and fan outputs; sensor sampling and batches; probe batch flush; host-loss watch; credit reporting; supervisor-beat check; H's fault latch and H's outbox |
+| L | link and everything else | Embassy thread-mode executor | link I/O, request decode and routing, every reply for L-owned requests; configuration (`Config`, capabilities, identity, bootloader); stream bookkeeping (expected sequence, tail position, closed); group configuration mirror; driver and probe jobs and their buses; ADC conversions; I2C probe sampling; supervisor (LED, IWDG feed, log); L's fault latch; the merged transmit path |
+
+### Single-core chip (G0B1 M0+, H723 M7, F4 M4)
+
+ARMv6-M implements exactly two priority bits, four levels, and has no
+BASEPRI (architecture fact; RTIC and Embassy docs say the same; not
+re-checked in silicon). Assignment:
+
+| level | what |
+|---|---|
+| 0 (highest) | M: the motion tick interrupt |
+| 1 | H: a software-pended interrupt, pended by M every 4th tick |
+| 2 | every HAL interrupt: USB, FDCAN, embassy time driver (TIM3), UART, I2C, DMA |
+| thread | L: Embassy thread executor |
+| 3 | spare (a future async interrupt executor for L work that needs to preempt the thread executor) |
+
+Interrupt sources:
+
+* **M: keep SysTick.** It is a system exception whose priority is set
+  through `SCB::set_priority` (cortex-m 0.7.10 `src/peripheral/scb.rs`
+  line 1089, `unsafe`), it is derived from SYSCLK like TIM2, and it exists
+  on every Cortex-M. A general-purpose timer would allow phase alignment
+  with TIM2 compare events but adds a chip-specific timer per family for no
+  measured benefit. Revisit only if SysTick jitter is measured as a problem.
+* **H: an otherwise unused peripheral interrupt line, pended by software.**
+  `NVIC::pend` is safe (cortex-m 0.7.10 `src/peripheral/nvic.rs` line 204);
+  unmasking it (`NVIC::unmask`, line 124) and setting its priority (line
+  228) are `unsafe`. The line is chosen per chip in `src/chip/<family>.rs`
+  (G0B1 and H723 candidates: an unused EXTI or timer line; assumed free,
+  to be checked against the board's use).
+
+Today every HAL interrupt is at its reset priority 0, the same as SysTick
+(assumed from the NVIC reset value; embassy-stm32 0.6.0 sets no priority
+for USB, and `can_link.rs` sets FDCAN to P1 explicitly). Moving them to 2
+is part of step 2 of the migration.
+
+Residual jitter on one core: any critical section anywhere still masks M.
+After the split, no Kiseki code takes one that M needs, but embassy-stm32
+state locks (the FDCAN drain is a measured-by-reading example,
+`can_link.rs` comment), embassy-sync channels used by L, and defmt-rtt
+(until ksk-z0tu) still mask everything. On the M7 and M4 those could be
+moved to BASEPRI-based masking that leaves level 0 enabled, but
+`critical-section` implementations in use (cortex-m `critical-section-single-core`)
+use PRIMASK, so this is not automatic (source: cortex-m 0.7.10
+`src/critical_section.rs`).
+
+### Dual-core chip (RP2040, two M0+)
+
+| core | runs |
+|---|---|
+| core 1 | M only: its own timer interrupt (or a tight loop on a timer alarm) at level 0, nothing else enabled |
+| core 0 | H (pended interrupt, level 1), HAL interrupts (level 2), L (thread executor) |
+
+M on core 1 must take no `critical-section` at all: on the RP2040 the
+multicore implementation disables interrupts on the calling core and then
+spins on a hardware spinlock (critical-section 1.2.0 `README.md` lines 18
+and 43, naming `rp2040-hal`'s `critical-section-impl`), so one held on core
+0 would stall core 1. The same rule ("M takes no lock") already holds on
+one core for jitter reasons, so the design is identical; only the
+placement differs. H could also move to core 1 below M, but keeping H with
+L leaves core 1 with a single job and makes its timing analysable.
+
+## 3. State partition
+
+The table assigns every field of today's `Device` (`crates/kiseki-fw-core/src/lib.rs`
+line 520) and `Motor` (line 413) to an owner. "Mirror" means a read-only
+copy maintained from the owner's published values.
+
+| field(s) | owner | notes |
+|---|---|---|
+| `hal` | split | `MotionHal` (step, DIR, enable, toggle pins, inputs, `now`) to M; `HouseHal` (heaters, fans, `adc_read` from published values, `now`) to H; `LinkHal` (identity, driver info, probe config, unique id) to L |
+| `cfg` | L | immutable after `Device::new`; M and H get the copies they need at construction |
+| `motors[].eval, current_seq, current_end, active, next_sample, last_sample, stream_ticks, completed, last_completed_seq` | M | |
+| `motors[].queue` | shared ring | L produces, M consumes (SPSC, below) |
+| `motors[].closed, tail_position, expected_seq` | L | stream bookkeeping for `enqueue` validation |
+| `motors[].reported_free, credit_due` | H | computed from M's published `completed` and the ring indices |
+| `motors[].enabled, enabled_since` | M | L keeps a mirror for replies and the driver-job gate |
+| `motors[].configured, wrote, attached` | L | driver state |
+| `pins` | M | L counts outstanding toggles against M's published fired count |
+| `sensors` | H | |
+| `groups` | split | configuration and arm validation in L (mirror); runtime (trigger checks, keepalive, stopped, reports) in M |
+| `fault`, `pending_faults` | per context | each context has its own latch and its own outbound fault queue (below) |
+| `topic_seq` | per outbox | each outbox numbers its own messages (see "Outboxes") |
+| `counters.tx_dropped` | per context | summed by L when reported |
+| `counters.bad_messages` | L | |
+| `driver_job`, `probe_job` | L | |
+| `host` (`HostWatch`) | H | L publishes "host heard at tick" |
+| `bootloader_pending`, `host_seen`, `inputs_configured` | L | input configuration reaches M as a command |
+| `thermal` | H | |
+| `liveness_raised` | H (supervisor-lost) and L (motion-stalled) | each sets its own |
+| `probes[].cfg` | L | |
+| `probes[].latest, seq` | shared sample cell | L (probe task) writes, M reads (trigger), H reads (batches) |
+| `probes[].fill, buf, last_batch` | H | |
+| `probe_batch_min` | H | |
+| `locked_out` | M | the guard runs in M; published as an atomic flag |
+| `rotation` | H | the rotation becomes H's own (thermal, credits, host watch, sensors, probe flush, board), one chore per H run or all due ones (section 7) |
+| `hint_*` | M | set by M itself when it applies a command; no other writer |
+
+### Cross-context mechanisms
+
+Every mechanism has exactly one writer per memory word, so nothing needs
+compare-and-swap (section 5).
+
+| information | from -> to | mechanism | capacity | when full |
+|---|---|---|---|---|
+| segments | L -> M | per-motor SPSC ring of `Queued` stamped with the motor's stop epoch | Q = 64 per motor (today's depth, 48 B per slot) | cannot happen: L checks `free` before pushing and the host's credit window never exceeds Q; if it did, `QueueFull` reply as today |
+| motor stop epoch | M -> L | per-motor `AtomicU8`, M increments on every stop of that motor | - | - |
+| completions | M -> H, L | per-motor `AtomicU8` `completed` (wrapping) and the ring's consumer index | - | - |
+| motor status (active, enabled) | M -> L | per-motor `AtomicU8` bit word | - | - |
+| motion commands (enable, halt-motor, pin toggle, group arm/disarm/alive, input config, clear fault) | L -> M | one SPSC queue of a `MotionCmd` enum | 16 | L awaits room (backpressure on the link receive task); M drains up to 4 per tick (bounded work) |
+| pins fired | M -> L | `AtomicU16` count | - | L refuses a toggle when 8 are outstanding (`ToggleResult` as today) |
+| thermal, fan, sensor, probe-stream requests | L -> H | SPSC queue of `HouseCmd` (decoded request plus header) | 8 | L awaits room |
+| replies to H-owned requests | H -> L | H's outbox | see below | |
+| host heard | L -> H | `AtomicU32` tick of the last host message | - | - |
+| ADC values | L -> H | per-channel `AtomicU32` (12-bit value, 20-bit sequence) | 4 channels | the value is replaced; H's stale check sees the sequence not moving |
+| probe sample | L -> M, H | per-probe sequence-locked cell of `AtomicU32` words, read without retrying (below) | 1 latest | replaced |
+| stop requests | H -> M, L -> M | one `AtomicU32` per writer: action bits (StopMotion, Shutdown, Halt) + 8-bit generation | - | - |
+| motion fault | M -> H, L | M's latch word (`AtomicU32`: fault present, severity, generation) | - | - |
+| fault records for the host | each -> L | each context's outbox (faults are ordinary messages) | | dropped and counted, as today |
+| guard tripped | M -> all | `AtomicBool` (exists: `TICK_TRIPPED`) | - | - |
+| liveness | M -> L, H -> M, L -> H | per-context beat counters (`MOTION_TICKS` exists, `SUPERVISOR_BEAT` exists, new `HOUSE_BEATS`) | - | - |
+| statistics (cost, lateness, split, lock sites) | each -> L | owner-written atomics, read and reset-by-generation by the supervisor | - | - |
+| driver jobs | L only | unchanged; the enable gate reads M's status word | | |
+| clock | any | TIM2 read directly (read-only hardware counter) | | |
+
+Details that matter for correctness:
+
+* **Segment queue and stop.** A Kiseki SPSC ring (a variant of
+  `ring.rs`, in fw-support, question 2) instead of `heapless::spsc`, for one operation heapless does
+  not have: the consumer discarding everything in O(1) (`head = tail`),
+  which `Motor::stop` needs (ksk-2v2n measured the cost of an O(n) clear:
+  2117 device ticks). Race: L may push a segment just after M discarded.
+  Each entry carries the stop epoch L last observed; M increments the
+  epoch before discarding and drops any later-dequeued entry whose stamp
+  is older. L sees the new epoch on its next `enqueue`, resets
+  `expected_seq` and requires a start segment, as today after a stop.
+* **Credits.** H reads `completed` and the ring's free count and decides
+  `credit_due` itself; latency unchanged (credits slot every 4 ticks).
+* **Probe sample cell.** A sequence lock where the reader never spins: M
+  reads seq, the words, seq again; on a mismatch or odd seq it keeps its
+  last good copy and tries again next tick. Spinning would deadlock on one
+  core (M preempts the writer and the writer cannot finish). A collision
+  costs at most one tick of trigger latency and is counted.
+* **Heater off from M.** M must turn heaters off at once on a motion fault
+  (today `raise` calls `heaters_off` synchronously). M sets its latch,
+  then writes every heater pin inactive through `MotionHal::heaters_safe`
+  (register writes, the same as `force_safe_levels`). H writes heater pins
+  "write, then check": after every write that turns a heater on, H reads
+  M's latch and the trip flag and, if set, writes it off again. On one
+  core M cannot run between those two instructions without H seeing the
+  latch afterwards; on two cores the window is the few cycles between H's
+  write and its check (Release on M's latch store, Acquire on H's load).
+  H also disarms every heater when it next runs. Bound in section 4.
+* **Outboxes.** Each context gets its own SPSC queue of encoded datagrams
+  to the link transmit task: M 8 slots, H 8 slots, L the existing channel.
+  The transmit task drains M first (Triggered, GroupStopped, faults are
+  the most urgent), then H, then L. Full: the message is dropped and the
+  owner's `tx_dropped` counts it (today's behaviour). Because messages
+  from different contexts interleave, each outbox numbers its own topic
+  messages; the protocol's `topic_seq` is per topic, and each topic is
+  published by exactly one context after the split (Credit and
+  ThermalReport by H; Triggered, GroupStopped, TriggerAlive by M; Fault by
+  all three). Fault is the exception: OPEN question 3.
+* **Fault latch and clear.** Each context latches its own first fault.
+  "Faulted" (refusing enqueue, enable, heat) = any latch set; L computes it
+  from the three words. `ClearFault` is a command to M and H with a clear
+  generation; each clears its own latch on seeing it (unless M is
+  `locked_out`); L answers with the earliest-ticked of the cleared faults.
+  The reply waits for both acknowledgements (one tick for M, one H run).
+
+## 4. Safety argument
+
+"Today" is the ksk-2v2n code on `main`. P = 50 us (one motion tick).
+H runs every 4th tick; the H budget (section 7) keeps one H run below
+one P.
+
+| safety action | today | proposed | mechanism | change |
+|---|---|---|---|---|
+| thermal fault (H) stops motors | same tick: the chore runs inside SysTick after the fast path; no further sample is emitted | next M tick: H sets its stop word, M reads it first thing | stop word | none while an H run finishes within the tick it started; if H overruns its budget, +1 P (50 us). H also stops heaters itself, at once, as today |
+| motion fault (M) turns heaters off | at once (synchronous `heaters_off`) | at once by M's register writes; H disarms on its next run (<= 200 us + its run) | latch + `heaters_safe` + write-then-check | none for the output; disarm +<= 250 us (not a bound in thermal.md: commands are refused once the latch is visible, which is immediate) |
+| host loss (H watch) | +<= 400 us after the timeout | +<= 400 us + 1 P (H halts its outputs at once, M halts motors, pins and groups next tick) | stop word with Halt bit | **+50 us on motion halt**: thermal.md (heaters) unchanged; `host_loss.rs` upper bound +501 us still holds (450). Called out for the user (question 5) |
+| link lost event (`host_link_lost`) | at once, under the lock | L sends Halt via its stop word and a heaters-off command to H: motors next tick (+<= 50 us), heaters next H run (+<= 200 us) | stop word, `HouseCmd` | **heaters +<= 250 us** vs "at once" in thermal.md row 2. Called out (question 5); alternative: L also forces heater pins off directly, as M does |
+| trigger stops its motors (local) | within one motion tick (~50 us) | unchanged: groups and their motors are both in M | - | none |
+| probe trigger | sample stored under the lock, checked next tick | sample cell; on a write collision +1 P | sequence-locked cell | +<= 50 us only on a collision (rare, counted); otherwise none. eddy-probe.md latency budget gets a note |
+| keepalive expiry | per tick | per tick, in M | - | none |
+| guard trip (M overrun) | <= 8 ticks or one 64-tick window; `force_safe_levels` then `tick_overrun` | unchanged: the guard wraps M; L and H read `TICK_TRIPPED`, H stops its chores, L refuses everything that was refused | flag | none |
+| H overrun (new) | n/a (chores in SysTick, counted by M's guard) | H's own guard: same rule against H's budget; trip = Shutdown, safe levels | per-context guard | new protection |
+| H dead (stuck at level 1) with a heater on | n/a | M checks `HOUSE_BEATS` every 50 ms board slot; frozen for 20 ms: M forces heaters off, latches `SupervisorLost`-like fault | beat counter | new; <= 70 ms (assumed thresholds, to be decided) |
+| executor (L) stuck | <= 350 ms (motion interrupt sees supervisor beat frozen) | same check, run in H (the board chore); also backstopped by M through H's beat | beat counter | none |
+| M dead | supervisor sees `MOTION_TICKS` frozen: 100-150 ms | unchanged (supervisor in L) | | none |
+| panic in any context | panic handler forces safe levels at once | unchanged on one core. On two cores the handler also sets a `PANICKED` flag M checks every tick; GPIO output is shared, so the forcing core's writes already hold the pins (assumed for RP2040 SIO, unverified) | flag | none on one core |
+
+No bound in `docs/triggered-stops.md` gets worse. In `docs/thermal.md`
+the only change is "link lost: heaters at once" becoming "within 250 us"
+unless L forces the pins (recommended: L forces them, question 5).
+
+## 5. Atomics and soundness on the targets
+
+* **Cortex-M0+ (G0B1, RP2040): no compare-and-swap.** Rust's
+  `thumbv6m-none-eabi` has native 8/16/32-bit atomic load and store only.
+  Every mechanism in section 3 uses only `load` and `store` on words with
+  a single writer; a counter is "load, add, store" by its owner, which is
+  sound because nobody else stores it. No `fetch_add`, no `swap`, no CAS.
+* **heapless** 0.9.4 `src/spsc.rs` lines 1-5 and 204-356: the SPSC queue
+  needs only load and store, with Acquire/Release on the indices. It would
+  work natively on the M0+ without `portable-atomic`. We still write our
+  own ring for the O(1) consumer discard, with the same ordering pattern.
+* **portable-atomic** 1.15.0 (already a dependency for `static_cell`, with
+  `critical-section`): its `unsafe-assume-single-core` mode implements RMW
+  by masking PRIMASK and is **unsound on multicore** (`README.md` line 161;
+  `src/imp/interrupt/README.md` line 7). Its `critical-section` mode is
+  sound on the RP2040 but takes the spinlock. Rule: no RMW atomics in M or
+  in anything M reads; portable-atomic stays only where it is today
+  (L-side `static_cell`).
+* **critical-section** on one core = PRIMASK save, `cpsid i`, restore
+  (cortex-m 0.7.10 `src/critical_section.rs` line 10): a few cycles of
+  instructions, but the cost that matters is that it masks M for the whole
+  hold. On the RP2040 (critical-section 1.2.0 `README.md` line 18): mask
+  on this core plus a hardware spinlock, so a section on core 0 blocks any
+  section on core 1. M takes none.
+* **Ordering on two cores.** Release on the writer's publishing store,
+  Acquire on the reader's load; on ARMv6-M Rust emits `dmb` for these
+  (assumed from the Rust/LLVM lowering; to check in the disassembly at
+  step 3). On one core `compiler_fence` would suffice but the same code is
+  used.
+* **Sequence-locked cell in safe Rust.** The payload is stored as
+  `AtomicU32` words (a probe reading is 3 words), so a torn read is a
+  detected mismatch, never undefined behaviour. No `unsafe`.
+* **Where `unsafe` is necessary** (user decision 2026-11-28 allows it where
+  necessary): setting SysTick's and the H line's priority
+  (`SCB::set_priority`, `NVIC::set_priority`) and unmasking the H line
+  (`NVIC::unmask`), once at boot, in `src/chip/<family>.rs`; giving the
+  SPSC ring a `'static` split (`static mut` or `UnsafeCell` with a
+  `Sync` wrapper; alternatively a one-time split guarded by a boot-only
+  flag), confined to one module with a safety comment; on the RP2040,
+  starting core 1 (HAL-provided, assumed). fw-core itself stays without
+  `unsafe`: the ring's shared storage needs interior mutability, which in
+  safe Rust means per-slot atomics (too slow for 48-byte segments) or
+  `UnsafeCell`. Proposal: the ring lives in fw-support with one reviewed
+  `unsafe` block, covered by a loom test on the host; fw-core receives
+  `Producer`/`Consumer` handles and stays free of `unsafe` (question 2).
+* **Cortex-M7 (H723) and M4 (F4).** CAS exists (`ldrex/strex`), so RMW
+  atomics are available, but the design does not need them; BASEPRI
+  exists and would let L's critical sections leave M unmasked (section 2);
+  the M7's caches and write buffer make Release/Acquire mandatory (they
+  are used everywhere anyway).
+
+## 6. Framework choice
+
+| criterion | (a) Embassy + plain interrupt handlers for M and H (optionally an `InterruptExecutor` later) | (b) RTIC 2 | (c) hand-written fixed-priority structure without Embassy |
+|---|---|---|---|
+| fit with embassy-stm32 and async tasks | keeps everything that exists | RTIC 2 can run async tasks and use embassy HALs (assumed from its docs, not vendored, unverified), but `main`, task spawning and the time driver change | rewrite of the link, USB and driver tasks |
+| static checking of shared state | none from the framework; ownership is enforced by construction (each context gets its handle of each queue at boot, `Producer`/`Consumer` are not `Clone`) | strong: shared resources declared and checked at compile time (unverified) | none |
+| M0+ locking | M takes no locks, so the M0+ limitation does not matter | RTIC locks on ARMv6-M mask by NVIC source masking (assumed, unverified); M would still need lock-free queues to avoid any masking | same as (a) |
+| dual core | Embassy runs an executor per core (embassy-rp multicore, assumed, not vendored) | one app per core; cross-core sharing outside RTIC (assumed) | hand-written |
+| `unsafe` needed | priorities, unmask, ring split (section 5); `InterruptExecutor::on_interrupt` is `unsafe` (embassy-executor 0.10.0 `src/platform/cortex_m.rs` line 171) and `start` unmasks for you (line 199) | generated by the framework | same as (a) |
+| portability (F4, H7, RP2040, later RISC-V) | Embassy HALs exist for these (assumed) | RTIC supports Cortex-M and some RISC-V (assumed) | per chip |
+| fw-core HAL-independence and the simulator | fw-core untouched by the choice: it exposes `MotionCore::tick`, `HouseCore::run`, `LinkCore::handle` over queues | same | same |
+
+Recommendation: **(a)**, with M and H as plain interrupt handlers that call
+fw-core, not executors. M and H do no async work: they are bounded
+functions run on a schedule, and an executor adds wakers and a run queue
+to every entry. Embassy stays for L. An `InterruptExecutor` at level 3
+(or 1) is kept in reserve for async L work that must preempt the thread
+executor (for example, the probe's I2C reads), not needed for this bean.
+
+What would change it: RTIC becomes attractive if a measured bug class
+appears that compile-time resource checking would have caught (shared
+state touched from the wrong context), and if a spike shows embassy-stm32
+USB, CAN and the time driver running under RTIC 2 without changes; it
+still would not remove the need for lock-free queues into M.
+
+## 7. Declared budgets ("make it fit")
+
+No framework schedules work to fit automatically: fixed-priority
+preemption guarantees that higher levels run first, not that lower levels
+finish. What is possible is to declare, check and enforce.
+
+Task table, as data in fw-support (`budget.rs`), read by the build script,
+the boot check, the guards and the statistics log:
+
+| task | context | rate | budget (device ticks) | measured today (G0B1) |
+|---|---|---|---|---|
+| motion tick | M (level 0) | 20 kHz | 200 (50 %) idle and moving, 4 motors | fast path 33 typical; tick total 62 idle includes housekeeping |
+| housekeeping run | H (level 1) | 5 kHz | 600 per run (1.5 P), i.e. 37 % of H's 1600-tick period | chore costs from `take_split_stats` (logged, per chore) |
+| link handle (per datagram) | L | as received | 400 (no deadline; budget is for starvation analysis) | 97 worst (`usb-handle` hold) |
+| ADC, probe, driver bus, supervisor | L | 1 kHz / per probe rate / per job / 10 Hz | listed per task | partly logged (`sites.rs`) |
+
+Checks:
+
+* **Build time**: a `const` assertion that the sum of utilisations of M
+  and H (budget / period) stays below a ceiling (proposed 80 %), so L gets
+  at least 20 % of the core; rates divide the tick rate.
+* **Boot**: a short self-measurement (M and H bodies run against an empty
+  device for 64 ticks) logged and compared with the budgets; over budget
+  is a warning, not a refusal (assumed useful; question 4).
+* **Run time**: today's `TickGuard` wraps M (7/8 of P for 8 ticks, or a
+  64-tick window at 7/8); an identical guard wraps H against its budget.
+  Trip = Shutdown, safe levels, as today.
+* **Back to the host**: per-task mean and maximum cost and the worst
+  entry lateness, per context, in the existing 10 s log and as a new
+  read-only request `kiseki/system/timing` (wire addition, changes
+  `SCHEMA_HASH`; optional, question 4).
+
+## 8. Simulator and tests
+
+fw-core is reshaped into three cores joined by the queues of section 3:
+
+```text
+Device<H,M,Q,P> (constructor; owns the queue storage)
+  -> split() -> (MotionCore<MotionHal>, HouseCore<HouseHal>, LinkCore<LinkHal>)
+MotionCore::tick(&mut self, out: &mut impl Outbox) -> Tick
+HouseCore::run(&mut self, now: Tick, out: &mut impl Outbox)
+LinkCore::handle(&mut self, msg: &[u8], out: &mut impl Outbox)
+```
+
+`Device::poll`, `tick`, `handle` stay as thin wrappers that call the three
+in a fixed order, so every existing fw-core unit test keeps compiling and
+passing unchanged except where section 4 moves an effect by one tick.
+
+The simulator (`crates/kiseki-sim/src/lib.rs`, `CoreN::service`, line
+1021) runs the three cores as virtual-time events: M at every motion
+tick, H at every 4th after M, L on message arrival. That is exactly the
+firmware's order when nothing is late. Adversarial interleavings are
+tested deterministically by a schedule hook in virtual time: L's
+`handle` split at every command push (a test may run M or H between
+L's push to the segment ring and its push to the command queue), H
+delayed by up to its budget so M runs in between, and the probe cell
+written mid-read. A model-checking test of the ring and the cell with
+`loom` on the host (dev-dependency only) covers the two-core orderings.
+
+Must keep passing unchanged: `cargo test --workspace` (in particular the
+bit-exact mirror tests, `kiseki-host/tests/*`, the triggered-stop and
+thermal suites), with the expected timing changes listed in section 4
+only. Bit-exactness is untouched: the evaluator and the segment content
+do not change; only who holds the queue changes.
+
+## 9. Dual-core specifics for RP2040 (outline, unverified)
+
+Not a supported chip. What it would need, none of it checked against
+source (embassy-rp and rp2040-hal are not vendored here):
+
+* HAL: embassy-rp for USB, I2C, UART, ADC; a new `src/chip/rp2040.rs` and
+  probably a separate firmware crate, since `kiseki-fw-stm32` is
+  STM32-specific.
+* Clocks: 125 MHz system clock assumed; the device clock from the 1 MHz
+  microsecond timer is too coarse for 125 ns ticks, so a PWM slice or the
+  system tick counter would be needed (unverified).
+* Step output: SIO GPIO set/clear from core 1; PIO state machines could
+  generate step pulses without CPU time (a later option).
+* Flash and XIP: code runs from external QSPI flash through a cache; a
+  cache miss stalls the core for many cycles, and flash writes (none in
+  normal operation) stall both cores. M's code and data must run from
+  RAM (`#[link_section = ".data"]`-style placement for the M path and the
+  fw-core functions it calls), and the inlining fat LTO does makes the
+  placement a whole-call-tree question (bean ksk-4tqw already tracks the
+  static fast-path check).
+* Core 1 start, its stack and vector table, and the `critical-section`
+  implementation for multicore come from the HAL.
+* The board-file format needs an RP2040 variant (pins, no AF numbers).
+
+## 10. Migration plan
+
+Each step lands on `main` on its own, keeps all checks green and is
+measured on the SKR Mini before the next starts.
+
+| step | content | size | gate (hardware measurement) |
+|---|---|---|---|
+| 1 | Priorities: set every HAL interrupt to level 2 and SysTick to 0 explicitly (`unsafe` in `chip/`); no state change | S | worst SysTick lateness with defmt non-blocking: expect only lock holds and HAL critical sections to remain (#151 re-run) |
+| 2 | fw-core: split `Device` into `MotionCore`, `HouseCore`, `LinkCore` over the queues, all three still called from today's places under today's lock (wrappers); simulator drives the three cores; loom tests for the ring and cell | L | none (behaviour equal); host tests green; tick cost unchanged within 10 % (#148 re-run) |
+| 3 | Firmware: M in SysTick without the device lock (only its core and queues); L calls `LinkCore::handle` without masking M; H still called from SysTick | M | M lateness max < 5 us (40 ticks) under USB load; `usb-handle` no longer delays M |
+| 4 | H to its own pended interrupt at level 1 with its guard and the H-dead check in M | M | H cost and lateness per chore logged; thermal tests #51-#60 re-run on the bench |
+| 5 | Budget table, build-time and boot checks, `kiseki/system/timing` if agreed | S | numbers match the 10 s log |
+| 6 (later) | RP2040 port (section 9) | XL | separate bean |
+
+Parallel: step 1 and step 2 touch different crates and can run in
+parallel; steps 3 and 4 depend on 2. ksk-z0tu (logger) is independent and
+removes the largest measured lateness source on its own.
+
+Risks and containment:
+
+* A missed cross-context access compiles silently in a refactor: step 2
+  makes the cores separate types that cannot reach each other's state,
+  so the compiler enforces the partition inside fw-core.
+* Ring or cell ordering bugs: loom tests, plus the simulator's
+  adversarial schedules; one `unsafe` block under review.
+* A safety action losing its "at once": section 4 table becomes a test
+  list; each row gets a fw-core or sim test that asserts the bound.
+* Stack: three contexts nest (M on top of H on top of L); worst case =
+  sum of the three frames; the fw/README "Stack" method is re-run at
+  steps 3 and 4.
+
+Deliberately left out: BASEPRI masking on M4/M7, PIO step generation,
+moving probe I2C into an interrupt executor, changing the motion tick
+rate.
+
+## 11. Open questions for the user
+
+1. **Is the split worth it now?** Recommendation: yes for steps 1-3 (M
+   without the lock is the change that removes step jitter from every
+   other piece of code and is the precondition for two cores); step 4
+   after step 3's numbers, since with today's rotation housekeeping costs
+   are small (measured 62/400 idle).
+2. **One `unsafe` block in fw-core** for the SPSC ring's shared storage
+   (alternative: keep the ring in fw-support and pass handles into
+   fw-core). Recommendation: put the ring in fw-support (already holds
+   host-testable firmware pieces) so fw-core stays free of `unsafe`.
+3. **Fault topic sequence across contexts**: three publishers of the
+   Fault topic. Recommendation: route M's and H's fault records through L
+   (a small SPSC each), so Fault has one publisher and its sequence stays
+   gap-free; M's Triggered and GroupStopped stay on M's own outbox.
+4. **Timing on the wire** (`kiseki/system/timing`, schema change) and the
+   boot budget check as warning only. Recommendation: log first (step 5),
+   wire request when the monitor wants it.
+5. **The two changed bounds** (host-loss motion halt +50 us; link-lost
+   heaters +250 us unless L forces pins). Recommendation: accept the
+   +50 us; have L force heater pins off directly on link loss so that
+   bound stays "at once".
+6. **H rate and policy**: one chore per H run at 5 kHz (today's rotation
+   moved as is) or all due chores per run at a lower rate. Recommendation:
+   keep the rotation unchanged in step 4 (no timing changes in tests);
+   revisit with measurements.

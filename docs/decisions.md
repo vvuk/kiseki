@@ -382,6 +382,7 @@ discussion before the spike), no exact date.
 | SysTick still starts before the USB device is built | the USB device is built inside the link task after the executor runs; the guard bounds starvation in that window; delaying SysTick would trip the motion-stall check and the feed rule | impl | `fw/kiseki-fw-stm32/src/main.rs` |
 | A tick that never returns is not detected (no second interrupt); the IWDG (when on) is the backstop | honest limit of a single-interrupt design | impl | [thermal](thermal.md) |
 | TIM2 frozen in debug halt (both chips); G0 flash prefetch on; idle early-outs in fw-core (probe/group/sensor slots by reference, probe batch interval precomputed, PWM by subtraction, latched liveness fault adds no work); typical tick cost (running mean, weight 1/16) next to the max in the 10 s log; `tick-profile` feature through fw-core's `Clock::mark` no-op hook | the 420 087 254 `tick_cost_max` was a probe halt counted as cost; idle cost must leave thread mode time | impl | `fw/README.md` |
+| Firmware execution contexts (ksk-dhie): motion (top interrupt, no locks), housekeeping (pended interrupt below it), link (Embassy thread mode), joined by single-writer atomics and SPSC rings; Embassy kept, M and H as plain interrupt handlers; same shape for a second core | motion jitter today equals the longest critical section anywhere (usb-handle 97/400 ticks measured); precondition for dual-core chips | OPEN (proposal awaiting user review) | [firmware-contexts-proposal](firmware-contexts-proposal.md) |
 
 ## Protocol and links
 
