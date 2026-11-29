@@ -414,6 +414,25 @@ arm-none-eabi-objdump -d --no-show-raw-insn target/thumbv6m-none-eabi/release/ki
 
 Hardware test 148 records the high-water mark once bean ksk-jtlj exists.
 
+**Nesting since the priority scheme (ksk-dhie step 1).** SysTick now
+preempts the HAL interrupt handlers, so the worst case is thread mode,
+plus the deepest HAL handler and its exception frame, plus SysTick and
+its exception frame (before, SysTick and the HAL handlers were at the same
+level and never nested). Same method (`bl` chains, panic paths excluded
+because they halt; indirect calls are wakers, 8 bytes in embassy-executor
+0.10, and thread-mode task polls, followed from the executor's poll
+of the main future):
+
+| image | thread mode | deepest HAL handler | `SysTick` | worst case |
+|---|---|---|---|---|
+| G0 SKR (default) | 2 788 (`main` 8 + rt main 16 + `Executor::run` 16 + main-future poll chain 2 748, mostly `usb_link::run`/`rx_loop` locals) | 224 (`USART3_4_5_6_LPUART1` 32 -> a defmt line 192); USB 48, TIM3 64, DMA 200 | 848 | 2 788 + 32 + 224 + 32 + 848 = 3 924 |
+| H723 | not followed (same tasks; assume the G0's) | 216 (`OTG_HS`); TIM3 40 | 776 | about 2 800 + 104 + 216 + 104 + 776 = 4 000 (104-byte frames with FP state) |
+
+The nesting adds one HAL frame plus one exception frame (about 260 bytes
+on the G0) to the worst case; about 114 KiB of stack are free on the
+G0B1, so nothing is tight. Re-run at steps 3 and 4 of the proposal (H
+then nests between them).
+
 **Debugging.** TIM2 is frozen in a debug halt, so halting or
 single-stepping inside SysTick adds no tick cost and cannot trip the
 overrun guard (pending SysTick is not a criterion).
@@ -503,6 +522,77 @@ STM32G0B1RCT6 (256 KiB)**, build with `KISEKI_FLASH_KIB=256`, or change
 `--no-default-features --features stm32g0b1rc`; that combination is verified to
 build). The RE and RC differ only
 in flash size, so either build runs on either chip as long as the image fits.
+
+## Interrupt priorities
+
+The scheme of `docs/firmware-contexts-proposal.md` section 2, step 1
+(ksk-dhie): set explicitly at boot, the same logical levels on every chip
+(`kiseki_fw_support::irq_prio`, host-tested):
+
+| level | G0B1 (M0+, 2 bits) | H723 (M7, 4 bits: its top four of 16) | what |
+|---|---|---|---|
+| 0 | 0x00 | 0x00 | SysTick: the motion tick |
+| 1 | 0x40 | 0x10 | free: the future housekeeping interrupt (step 4) |
+| 2 | 0x80 | 0x20 | every NVIC line: USB (`USB_UCPD1_2` / `OTG_HS`), FDCAN IT0 and IT1 (EBB36), embassy's time driver (`TIM3_TIM4` / `TIM3`), the driver-bus USART, the probe I2C and its DMA channels, every other DMA line embassy unmasks in `init` |
+| 3 | 0xC0 | 0x30 | free (a future interrupt executor for link work) |
+| thread | | | Embassy thread executor (link, supervisor, ADC, buses, probe) |
+
+How (`src/chip/<family>.rs`, called from `main` straight after
+`embassy_stm32::init` and before SysTick starts):
+
+* `hal_interrupt_config`: embassy-stm32 0.6.0 sets the DMA lines' priority
+  itself in `init` from `Config` (`bdma_`/`dma_`/`mdma_interrupt_priority`,
+  default P0; `src/dma/dma_bdma.rs` lines 443-456); set to P2.
+* `set_interrupt_priorities`: every implemented NVIC line (G0B1 31 lines,
+  H723 163, both checked at compile time against stm32-metapac 21.0.0's
+  last `Interrupt` variant) to level 2 by direct IPR stores, then SysTick
+  to level 0 (`SCB::set_priority`). Nothing else in the firmware or
+  embassy sets a priority afterwards: embassy's `enable` only unmasks
+  (embassy-hal-internal 0.5.0 `src/interrupt.rs` line 151), and the CAN
+  link sets FDCAN IT0 to P2 again (`can_link::CAN_IRQ_PRIORITY`).
+  Before this, every line was at its reset value 0, equal to SysTick
+  (FDCAN IT0 was P1, IT1 0).
+* Boot log line `interrupt priorities read back (levels of N): SysTick 0,
+  NVIC lines 0..31 min 2 max 2 (0 not at 2; first None)` (H723: `0..163`),
+  read from the registers; any other result refuses to run (fast LED,
+  outputs safe, link never up).
+
+What changes: SysTick preempts a running HAL handler instead of waiting
+for it, so a handler's body no longer delays the motion tick; only
+critical sections still do (the device lock, the TX channel, embassy's
+internal state locks such as the whole FDCAN interrupt body, the software
+UART's byte timing). Checked for handlers that assumed they could not be
+preempted by SysTick:
+
+* Nothing SysTick touches is shared with a HAL handler without a
+  critical section: the device, the TX channel, the overrun guard and the
+  supervisor watch are critical-section mutexes; SysTick's other state is
+  single-writer atomics (`TICK_TRIPPED`, `MOTION_TICKS`) read elsewhere.
+  The HAL handlers (embassy USB, FDCAN, time driver, buffered USART, I2C,
+  DMA) touch only their own driver state and wakers, under embassy's own
+  critical sections, and SysTick calls none of those drivers (no
+  `embassy_time`, no USB or CAN access; it only queues into `TX`).
+* Triggered stops and Triggered/GroupStopped messages are produced inside
+  SysTick under the device lock into `TX`; the CAN and USB transmit tasks
+  drain `TX` in thread mode. No CAN stop broadcast exists in firmware yet
+  (`docs/triggered-stops.md`, design). Unchanged.
+* Logger: exceptions still nest strictly (a preempted handler resumes
+  only after the preempting one returns), now up to three deep (thread,
+  HAL handler, SysTick). The gate's owner is the context that started the
+  frame; any context that finds it owned by another drops its line and
+  counts it, whatever the depth. Unchanged rules; a HAL handler's line (at
+  `DEFMT_LOG=info` only embassy warnings and errors) can now be the one
+  SysTick finds busy.
+* Overrun guard: SysTick is the top level, so nothing but a fault
+  preempts its body; the cost it measures (TIM2 at entry to TIM2 at the
+  end) includes nothing new and excludes nothing new. A HAL handler
+  pending during the tick waits, as before (at equal priority SysTick won
+  on its lower exception number anyway).
+* Lateness attribution (`sites.rs`): the site is thread mode's mark. A
+  late entry now means a critical section somewhere; one taken inside a
+  HAL handler (for example the FDCAN drain) still shows the thread-mode
+  site that handler interrupted, or `unmarked`, as before. Lateness from a
+  HAL handler's body outside its critical sections is gone.
 
 ## Eddy probe (LDC1612 coil board)
 

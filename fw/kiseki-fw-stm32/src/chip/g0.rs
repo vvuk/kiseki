@@ -274,3 +274,72 @@ impl Thermistors {
         Some(kiseki_fw_support::clock::adc_to_12bit(v, 12))
     }
 }
+
+/// NVIC lines on the STM32G0B1: positions 0 to 30 (stm32-metapac 21.0.0
+/// `stm32g0b1re`/`rc`/`cb` `Interrupt`, last `CEC = 30`).
+pub const NVIC_LINES: u16 = 31;
+const _: () = assert!(embassy_stm32::interrupt::Interrupt::CEC as u16 + 1 == NVIC_LINES);
+
+/// Implemented priority bits (2 on the Cortex-M0+: four levels).
+pub const PRIO_BITS: u8 = embassy_stm32::NVIC_PRIO_BITS;
+const _: () = assert!(PRIO_BITS == 2);
+
+/// Priorities embassy-stm32 sets itself during `init` (embassy-stm32 0.6.0
+/// `src/lib.rs` `Config`, default `Priority::P0`; `src/dma/dma_bdma.rs`
+/// line 448 `set_priority_with_cs`): DMA1/DMA2 (a BDMA-type controller
+/// in embassy's terms), moved to the HAL level.
+pub fn hal_interrupt_config(config: &mut embassy_stm32::Config) {
+    config.bdma_interrupt_priority = embassy_stm32::interrupt::Priority::P2;
+}
+
+/// Every NVIC line to the HAL level, SysTick to the motion level
+/// (`kiseki_fw_support::irq_prio`). Before SysTick is started and before
+/// any driver other than embassy's time driver (TIM3, enabled in `init`
+/// at its reset priority 0) has unmasked a line; embassy's `enable`
+/// unmasks without touching the priority (embassy-hal-internal 0.5.0
+/// `src/interrupt.rs` line 151), so the levels set here hold for every
+/// driver created later.
+pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
+    use kiseki_fw_support::irq_prio::{HAL, MOTION, encode};
+    let hal = u32::from(encode(HAL, PRIO_BITS));
+    // ARMv6-M: IPR0..IPR7 are 32-bit words of four lines each, word
+    // access only (cortex-m 0.7.10 `src/peripheral/nvic.rs` line 75); the
+    // 8 words cover lines 0 to 31.
+    let word = hal * 0x0101_0101;
+    for ipr in cp.NVIC.ipr.iter() {
+        // SAFETY: a plain store to an NVIC priority register (always
+        // implemented on ARMv6-M); changing a priority cannot break memory
+        // safety. Every line gets the same level, so a line that is
+        // already enabled (the time driver's) only moves below SysTick,
+        // which is not running yet.
+        #[allow(unsafe_code)]
+        unsafe {
+            ipr.write(word)
+        };
+    }
+    // SAFETY: SHPR3's SysTick byte (cortex-m 0.7.10 `src/peripheral/scb.rs`
+    // line 1089); `unsafe` there because a priority change can break
+    // priority-based critical sections, and none are used (every lock in
+    // this firmware is a PRIMASK critical section).
+    #[allow(unsafe_code)]
+    unsafe {
+        cp.SCB.set_priority(
+            cortex_m::peripheral::scb::SystemHandler::SysTick,
+            encode(MOTION, PRIO_BITS),
+        )
+    };
+}
+
+/// The priorities as the registers hold them now.
+pub fn read_priorities(cp: &cortex_m::Peripherals) -> kiseki_fw_support::irq_prio::Readback {
+    let words: [u32; 8] = core::array::from_fn(|i| cp.NVIC.ipr.get(i).map_or(0, |r| r.read()));
+    let lines = (0..usize::from(NVIC_LINES)).map(|n| {
+        let w = words.get(n / 4).copied().unwrap_or(0);
+        (w >> ((n % 4) * 8)) as u8
+    });
+    kiseki_fw_support::irq_prio::Readback::from_raw(
+        cortex_m::peripheral::SCB::get_priority(cortex_m::peripheral::scb::SystemHandler::SysTick),
+        lines,
+        PRIO_BITS,
+    )
+}

@@ -88,9 +88,16 @@ async fn main(_spawner: Spawner) {
         config.rcc = chip::fallback_rcc_config();
         chip::FALLBACK_SYSCLK_HZ
     };
+    chip::hal_interrupt_config(&mut config);
     let p = embassy_stm32::init(config);
     // Nothing else takes the core peripherals.
     let mut cp = cortex_m::Peripherals::take();
+    // Interrupt priorities (`kiseki_fw_support::irq_prio`): SysTick at the
+    // top, every NVIC line below it. Before SysTick starts and before any
+    // driver but embassy's time driver has unmasked a line (chip module).
+    if let Some(cp) = cp.as_mut() {
+        chip::set_interrupt_priorities(cp);
+    }
     // Reset flags first (read and cleared; reported by kiseki/system/info).
     let reset_cause = status::take_reset_cause();
     if board::WATCHDOG {
@@ -141,6 +148,27 @@ async fn main(_spawner: Spawner) {
         && let Err(why) = chip::after_init(cp, &clock)
     {
         refuse(board::status_led!(p), why, core_hz);
+    }
+    if let Some(cp) = cp.as_ref() {
+        let r = chip::read_priorities(cp);
+        info!(
+            "interrupt priorities read back (levels of {}): SysTick {}, NVIC lines 0..{} min {} max {} ({} not at {}; first {})",
+            1u8 << chip::PRIO_BITS,
+            r.systick,
+            r.lines,
+            r.lines_min,
+            r.lines_max,
+            r.wrong,
+            kiseki_fw_support::irq_prio::HAL,
+            r.first_wrong
+        );
+        if !r.ok() {
+            refuse(
+                board::status_led!(p),
+                "interrupt priorities differ from the scheme (SysTick 0, every NVIC line 2)",
+                core_hz,
+            );
+        }
     }
     info!(
         "reset cause {}, watchdog {}",

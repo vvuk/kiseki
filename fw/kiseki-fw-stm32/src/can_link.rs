@@ -64,7 +64,7 @@
 //!   counted anywhere (the host retries). Hardware FIFO overruns are
 //!   counted exactly (`rx lost`).
 //! * Interrupt priority and the motion tick (HONEST LIMIT): the FDCAN
-//!   interrupt runs at [`CAN_IRQ_PRIORITY`] (P1, below SysTick P0), but
+//!   interrupt runs at [`CAN_IRQ_PRIORITY`] (level 2, below SysTick at 0), but
 //!   that does **not** keep it from delaying the motion tick. embassy-stm32
 //!   0.6.0 runs the whole FDCAN interrupt body (transmit hand-off, then the
 //!   drain of both receive FIFOs) inside its state lock, a critical
@@ -146,8 +146,11 @@ pub type Port = Mutex<NoopRawMutex, RefCell<CanPort>>;
 /// Receive buffer depth in frames (see the module docs for the sizing).
 pub const RX_BUF_FRAMES: usize = 64;
 
-/// The FDCAN interrupt's priority: below SysTick (P0).
-pub const CAN_IRQ_PRIORITY: Priority = Priority::P1;
+/// The FDCAN interrupt's priority: the HAL level (2, below SysTick at 0
+/// and the reserved housekeeping level 1; `kiseki_fw_support::irq_prio`).
+/// Boot already set every NVIC line to it (`chip::set_interrupt_priorities`);
+/// set again here so this link does not depend on that order.
+pub const CAN_IRQ_PRIORITY: Priority = Priority::P2;
 
 /// Frames drained from the hardware FIFOs by the FDCAN interrupt.
 static RX_BUF: static_cell::ConstStaticCell<RxBuf<RX_BUF_FRAMES>> =

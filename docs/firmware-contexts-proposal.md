@@ -97,10 +97,11 @@ Interrupt sources:
   (G0B1 and H723 candidates: an unused EXTI or timer line; assumed free,
   to be checked against the board's use).
 
-Today every HAL interrupt is at its reset priority 0, the same as SysTick
-(assumed from the NVIC reset value; embassy-stm32 0.6.0 sets no priority
-for USB, and `can_link.rs` sets FDCAN to P1 explicitly). Moving them to 2
-is part of step 2 of the migration.
+Before step 1 every HAL interrupt was at its reset priority 0, the same
+as SysTick (embassy-stm32 0.6.0 sets no priority for USB or the time
+driver, DMA at `Config`'s default P0, and `can_link.rs` set FDCAN IT0 to
+P1). Step 1 (done) sets every NVIC line to 2 and SysTick to 0 at boot and
+logs the read-back levels (`fw/README.md` "Interrupt priorities").
 
 Residual jitter on one core: any critical section anywhere still masks M.
 After the split, no Kiseki code takes one that M needs, but embassy-stm32
@@ -434,7 +435,7 @@ measured on the SKR Mini before the next starts.
 
 | step | content | size | gate (hardware measurement) |
 |---|---|---|---|
-| 1 | Priorities: set every HAL interrupt to level 2 and SysTick to 0 explicitly (`unsafe` in `chip/`); no state change | S | worst SysTick lateness with defmt non-blocking: expect only lock holds and HAL critical sections to remain (#151 re-run) |
+| 1 (done, impl; hardware #155 owed) | Priorities: set every HAL interrupt to level 2 and SysTick to 0 explicitly (`unsafe` in `chip/`); no state change | S | worst SysTick lateness with defmt non-blocking: expect only lock holds and HAL critical sections to remain (#151 re-run) |
 | 2 | fw-core: split `Device` into `MotionCore`, `HouseCore`, `LinkCore` over the queues, all three still called from today's places under today's lock (wrappers); simulator drives the three cores; loom tests for the ring and cell | L | none (behaviour equal); host tests green; tick cost unchanged within 10 % (#148 re-run) |
 | 3 | Firmware: M in SysTick without the device lock (only its core and queues); L calls `LinkCore::handle` without masking M; H still called from SysTick | M | M lateness max < 5 us (40 ticks) under USB load; `usb-handle` no longer delays M |
 | 4 | H to its own pended interrupt at level 1 with its guard and the H-dead check in M | M | H cost and lateness per chore logged; thermal tests #51-#60 re-run on the bench |

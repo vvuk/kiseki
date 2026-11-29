@@ -2890,3 +2890,29 @@ ksk-4jsr.
 - **Notes:** the interrupt lines that land while a thread line is mid-way
   are dropped by design, so their sequence has gaps during a burst.
 
+
+## 155. Interrupt priorities: read-back line, lateness idle and under USB traffic (ksk-dhie step 1)
+
+- [ ] **Closes:** ksk-dhie step 1 gate (`docs/firmware-contexts-proposal.md`
+  section 10).
+- **Equipment:** SKR Mini E3 V3.0, USB to the host; debug probe attached
+  for the defmt log. No printer config, VM off, nothing configured.
+- **Build:** the default image (`cd fw && cargo build --release`).
+- **Do:** (a) `cd fw && cargo run --release`; read the boot log. (b)
+  `$CLI --serial $DEV identify`, then idle 60 s with the log attached.
+  (c) 30 s with `while :; do $CLI --serial $DEV identify; done` running.
+- **Expected:** (a) one line `interrupt priorities read back (levels of 4):
+  SysTick 0, NVIC lines 0..31 min 2 max 2 (0 not at 2; first None)`, then
+  normal start (no `refusing to run`). (b) and (c): every 10 s line
+  `max entry lateness L device ticks (site S), ...; lock hold max: ...`
+  has L at most the longest critical section in that window: the largest
+  of the `lock hold max` figures (usb-handle dominates under (c)), plus a
+  few device ticks of entry latency; L is no longer above the holds
+  because of a HAL handler body (USB, TIM3). Under (c) L stays below 400
+  (one motion tick). Record L, S and the holds against #151/#153 in
+  ksk-dhie; L should not exceed the `usb-handle` hold by more than about
+  20 device ticks.
+- **Notes:** a mismatch line (anything not at 2, or SysTick not at 0)
+  means a register did not take the value and the board refuses to run
+  (fast LED); record the line. The H723 has the same line with `0..163`
+  and `levels of 16` (not on hand: run with the Octopus when it is).

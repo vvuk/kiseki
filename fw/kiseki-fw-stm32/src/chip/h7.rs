@@ -779,3 +779,69 @@ impl kiseki_fw_support::adc_seq::AdcRegs for Adc3Regs {
         TickTimer::now_raw()
     }
 }
+
+/// NVIC lines on the STM32H723: positions 0 to 162 (stm32-metapac 21.0.0
+/// `stm32h723ze` `Interrupt`, last `TIM24 = 162`).
+pub const NVIC_LINES: u16 = 163;
+const _: () = assert!(embassy_stm32::interrupt::Interrupt::TIM24 as u16 + 1 == NVIC_LINES);
+
+/// Implemented priority bits (4 on the H723: 16 levels; the scheme uses
+/// the top four, `kiseki_fw_support::irq_prio`).
+pub const PRIO_BITS: u8 = embassy_stm32::NVIC_PRIO_BITS;
+const _: () = assert!(PRIO_BITS == 4);
+
+/// Priorities embassy-stm32 sets itself during `init` (embassy-stm32 0.6.0
+/// `src/lib.rs` `Config`, default `Priority::P0`; `src/dma/dma_bdma.rs`
+/// lines 443-456 `set_priority_with_cs`): BDMA, DMA, MDMA, moved to the
+/// HAL level.
+pub fn hal_interrupt_config(config: &mut embassy_stm32::Config) {
+    use embassy_stm32::interrupt::Priority;
+    config.bdma_interrupt_priority = Priority::P2;
+    config.dma_interrupt_priority = Priority::P2;
+    config.mdma_interrupt_priority = Priority::P2;
+}
+
+/// Every NVIC line to the HAL level, SysTick to the motion level
+/// (`kiseki_fw_support::irq_prio`). Same order and reasons as the G0
+/// (`g0.rs`): after `init`, before SysTick and before any other driver
+/// unmasks a line.
+pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
+    use kiseki_fw_support::irq_prio::{HAL, MOTION, encode};
+    let hal = encode(HAL, PRIO_BITS);
+    // ARMv7-M: one byte per line, byte access allowed (cortex-m 0.7.10
+    // `src/peripheral/nvic.rs` line 61).
+    for ipr in cp.NVIC.ipr.iter().take(usize::from(NVIC_LINES)) {
+        // SAFETY: a plain store to an implemented NVIC priority byte (the
+        // first NVIC_LINES); changing a priority cannot break memory
+        // safety, and every line gets the same level below SysTick, which
+        // is not running yet.
+        #[allow(unsafe_code)]
+        unsafe {
+            ipr.write(hal)
+        };
+    }
+    // SAFETY: SHPR3's SysTick byte (cortex-m 0.7.10 `src/peripheral/scb.rs`
+    // line 1089); `unsafe` there because a priority change can break
+    // priority-based (BASEPRI) critical sections, and none are used
+    // (every lock in this firmware is a PRIMASK critical section).
+    #[allow(unsafe_code)]
+    unsafe {
+        cp.SCB.set_priority(
+            cortex_m::peripheral::scb::SystemHandler::SysTick,
+            encode(MOTION, PRIO_BITS),
+        )
+    };
+}
+
+/// The priorities as the registers hold them now.
+pub fn read_priorities(cp: &cortex_m::Peripherals) -> kiseki_fw_support::irq_prio::Readback {
+    kiseki_fw_support::irq_prio::Readback::from_raw(
+        cortex_m::peripheral::SCB::get_priority(cortex_m::peripheral::scb::SystemHandler::SysTick),
+        cp.NVIC
+            .ipr
+            .iter()
+            .take(usize::from(NVIC_LINES))
+            .map(|r| r.read()),
+        PRIO_BITS,
+    )
+}

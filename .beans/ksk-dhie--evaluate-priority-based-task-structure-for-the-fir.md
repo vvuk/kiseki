@@ -23,3 +23,10 @@ Do only if hardware numbers after ksk-2v2n show rotation is not enough or the lo
 
 
 Update 2026-11-28 (user): unsafe is allowed where necessary, so that constraint is gone. User also wants this to enable dual-core chips (RP2040: motion on one core, USB and housekeeping on the other). Design direction: motion state owned by the high-priority context alone; segments in and credits/events out through single-producer single-consumer queues and atomics; a stop flag read every tick for faults raised elsewhere. Same shape serves a lower-priority interrupt on one core and a second core. ksk-2v2n is asked to leave fast path and housekeeping as separate entry points and to list the shared fields.
+
+## Step 1 (priorities) done, 2026-11-28
+
+Every NVIC line at level 2, SysTick at 0, set in `chip::set_interrupt_priorities`
+right after `embassy_stm32::init`, read back and logged at boot (refuse on a
+mismatch); scheme in `kiseki_fw_support::irq_prio`; `fw/README.md`
+"Interrupt priorities"; hardware gate #155 owed.

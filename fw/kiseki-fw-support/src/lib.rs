@@ -23,6 +23,8 @@
 //!   dedicated line (masked byte timing, echo check, reply sampling).
 //! * [`tick_guard`] (no_std): the motion interrupt's overrun guard (trip
 //!   after consecutive over-budget ticks) and tick-cost statistics.
+//! * [`irq_prio`] (no_std): the interrupt priority scheme (logical levels
+//!   per context, register encoding per chip, the boot readback check).
 //! * [`entropy`] (no_std): the mixer for the CAN twin-check nonce.
 //! * [`log_ring`] (no_std): the defmt logger without the hardware:
 //!   frame-atomic RTT ring writes, the busy gate, drop accounting.
@@ -46,6 +48,7 @@ pub mod can_timing;
 pub mod chip;
 pub mod clock;
 pub mod entropy;
+pub mod irq_prio;
 pub mod ldc1612;
 pub mod log_ring;
 pub mod rcc_reset;
