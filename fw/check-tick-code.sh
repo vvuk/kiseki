@@ -26,7 +26,7 @@ ELF=${1:-target/thumbv6m-none-eabi/release/kiseki-fw-stm32}
 OBJDUMP=${OBJDUMP:-llvm-objdump}
 WIDE='__multi3|__aeabi_lmul|__muldi3|__aeabi_uldivmod|__aeabi_ldivmod|__udivti3|__divti3|__umodti3|__modti3|__udivmodti4|__ashlti3|__lshrti3|__ashrti3|__mulodi4|__muloti4'
 
-max instructions|max instructions|allowed wide calls (count per helper, "" for none).
+# name|max lines of code (instructions and literal-pool words)|allowed wide calls (count per helper, "" for none).
 # A name starting with "~" matches anywhere in the demangled symbol
 # (generic methods print as `<Type<..>>::name::<..>`).
 CHECKS='~>::fast_path_busy::<|1500|

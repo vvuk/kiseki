@@ -426,6 +426,40 @@ poll) first emits what is buffered, so samples keep their order.
 What would go further: (d) doubles any generator; (b) or (c) give even
 spacing and leave the CPU free; (e) shortens the clumps. Each is a bean.
 
+## Validation at enqueue (fw-core, implemented, impl)
+
+Code: `crates/kiseki-motion-eval/src/lib.rs` (`prepare`,
+`prepared_end_state`, `Evaluator::load_prepared`, `Evaluator::advance`),
+`crates/kiseki-fw-core/src/link.rs` (`SegmentWork`, `EnqueuePrep`,
+`LinkCore::enqueue`), `Device::handle_prepared`. Bean ksk-t9n3.
+
+* A segment is validated once, at enqueue, against the stream's tail
+  position (where it will start): `prepare` gives the internal Q.55 terms
+  (`Prepared`), `prepared_end_state` the closed-form end state (the next
+  tail; also the end-at-rest check). Both are the wide (i128) arithmetic.
+* The queue slot holds `Prepared` (three i64 terms and the duration: the
+  same 28 bytes as the wire terms), the sequence number, the end flag,
+  the start tick and the stop epoch. M's segment start copies the terms
+  into the evaluator (`load_prepared`); the interrupt does no validation
+  and no wide arithmetic (guarded by `fw/check-tick-code.sh`).
+* The receiving task computes the work before taking the device lock
+  (`EnqueuePrep::work`: decode, then `prepare` and `prepared_end_state`
+  at its copy of the motor's tail position, learnt from the previous
+  hand-over). Under the lock the enqueue runs every check in the same
+  order as before and, at the validation point, uses the work only if
+  motor, tail position and segment equal what it sees there; otherwise
+  (first segment of a motor, a stop moved the tail) it computes the same
+  inline. Replies, refusals and their order are identical either way
+  (`tests_prepared.rs`: randomized streams with halts, gaps and bad
+  segments, byte-identical output; mismatched work never used).
+* Left under the lock: header split and body decode, the checks against
+  published words, the comparison (an i128 and the segment), the ring
+  push, the epoch check and the credit bookkeeping, the reply encode.
+  Estimate (pending hardware run): a few hundred device ticks, against
+  855 / 3255 measured with validation inside. In the context split
+  (`docs/firmware-contexts-proposal.md` step 3) L owns the tail itself, so
+  the hand-over is the ring push and atomics and needs no lock.
+
 ## Bit-exactness requirement
 
 Host and device must produce identical positions for identical segments.

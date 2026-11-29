@@ -3194,3 +3194,44 @@ ksk-4jsr.
   and reset. The 10 s defmt log lines should agree with the tables (they
   read the same maxima in their own window).
 - **Record:** both builds' tables, in this entry.
+
+### 163, ksk-t9n3 (motion tick cost with motors moving)
+
+**Stop 1 measured** (2026-11-29, SKR Mini, level 2, ELF of `18f917c2`,
+device ticks, period 400):
+
+| profile | tick max | tick typical (min/med/max) | fast max | fast typical | segment-start ticks max / typical | other moving ticks max / typical | overruns | result |
+|---|---|---|---|---|---|---|---|---|
+| a (one motor, 31 segments) | 366 | 141/145/155 | 238 | 93/97/102 | 236 / 21-154-203 | 238 / 93-97-102 | 0 | ok, bit-exact |
+| d (extruder, 435 segments) | 474 | 139/141/149 | 425 | 91/94/99 | 240 / 117-122-141 | 425 / 91-94-99 | 3 | ok, bit-exact |
+| b (four motors) run 1 | - | - | - | - | - | - | - | device latched `Motor(2) SequenceGap` (expected 94, got 95) while queuing |
+| b run 2 (after clear) | - | - | - | - | - | - | 337 while moving | host timeout on `kiseki/system/timing`; no fault latched |
+
+Before stop 1: a: tick typical 138, fast 106, max 1557; d: 134 / 102 /
+1421; overruns 31 and 987. Lock holds max: usb-handle 855 (a), 3255 (d);
+link-work 356; supervisor 248. The entry lateness of that image
+(132,772 / 1,284,789 / 3,352,285) was cumulative (the baseline never
+recovered after a lost tick); fixed after stop 1 (below).
+
+**Next run (pending hardware run).** Four bench ELFs, each flashed in
+turn, the host `kiseki-cli` of this branch's tip for all but stop 1
+(stop 1's ELF needs the `kiseki-cli` of `18f917c2`: the timing pages
+changed):
+
+| ELF | build | isolates |
+|---|---|---|
+| `fw/target-bench/.../kiseki-fw-stm32` | stop 1 (`18f917c2`), saved | measured above |
+| `fw/target-bench2/.../kiseki-fw-stm32` | branch tip, `--features bench-stream` | enqueue work outside the lock; lateness/lost-tick fix; new counters |
+| `fw/target-bench-lean/.../kiseki-fw-stm32` | branch tip, `--features bench-lean` | the instrumentation's own cost (only the whole-tick cost is measured; other rows read 0) |
+| `fw/target-bench-ram/.../kiseki-fw-stm32` | branch tip, `--features tick-in-ram` | the tick code run from SRAM (no flash wait states) |
+
+For each: profiles a, b, d at level 2, then c. Record per profile: tick
+max/typical, fast path max/typical, segment-start ticks vs other moving
+ticks (max/typical, count), lock holds per site, `segment requests: lock
+hold max / work before the lock max` (expected (estimate, pending
+hardware run): hold a few hundred device ticks, was 855 / 3255; work
+1000-4000), `motion ticks lost`, `received frames dropped`, overruns,
+entry lateness (now the longest single delay), and for b whether the
+`SequenceGap` recurs (with `received frames dropped` and the device's
+`tx_dropped`). Results: (pending hardware run).
+

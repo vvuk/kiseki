@@ -691,6 +691,40 @@ driver module of another kind (an external driver with an inverted
 enable, a driver without ENN). The SKR Mini E3 V3.0 and the EBB36 have
 the drivers on board, each with its own EN pin.
 
+### Tick code guard and bench variants (ksk-t9n3)
+
+`./check-tick-code.sh` (in the check block, right after `cargo build
+--release`) disassembles the SKR image and fails if
+`Device::fast_path_busy`, `motion::start_segment`, `motion::segment_done`
+or `SysTick` call a wide-arithmetic helper (`__multi3`, `__aeabi_lmul`,
+`__aeabi_[u]ldivmod`, the 128-bit helpers) beyond the allowed ones
+(SysTick: one `__aeabi_uldivmod`, the thermal chore) or grow beyond their
+bounds (lines of code, literal words included). Symbols are matched
+demangled by path, so hashes do not matter. To change a bound: run it,
+read the counts, edit `CHECKS` in the script in the same change, with the
+reason in the commit message.
+
+Bench variants (each into its own target dir; see #163 for what each
+isolates):
+
+```sh
+CARGO_TARGET_DIR=target-bench2 cargo build --release --features bench-stream    # enqueue work outside the lock
+CARGO_TARGET_DIR=target-bench-lean cargo build --release --features bench-lean  # per-tick statistics compiled out except the whole-tick cost
+CARGO_TARGET_DIR=target-bench-ram cargo build --release --features tick-in-ram  # tick code from SRAM
+```
+
+`tick-in-ram`: `build.rs` adds to `memory.x` an output section
+`.kiseki_ramtext` (VMA at the start of RAM, load image in a 32 KiB flash
+region `RAMTEXT_LMA` carved from the end of the image region) that takes
+`SysTick`, `fast_path_busy`, `start_segment`, `segment_done`,
+`emit_pending`, `pulse_run_one` and `flush_steps` by section name
+(memory.x's SECTIONS come before link.x's `.text`, so its patterns win;
+no `#[link_section]`, fw-core untouched). `ramtext.rs` copies it as the
+first thing in `main` (the only `unsafe` added, bench only); lld adds
+long-branch thunks between flash and RAM. RAM: 12,520 bytes (SysTick
+with all its chores is 7.4 KiB of it). The size budget does not count the
+load image (its region is separate). Gain: (pending hardware run).
+
 ## Interrupt priorities
 
 The scheme of `docs/firmware-contexts-proposal.md` section 2, step 1
