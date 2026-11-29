@@ -15,3 +15,7 @@ them on intake while idle; test
 `stale_entry_pushed_across_a_stop_is_dropped_on_intake_while_idle`);
 this bean is the group-armed state L reads from M, which a GroupAlive
 topic changes only at M's intake. Still open for step 3.
+
+## Status 2026-11-29 (ksk-dhie step 3 round 1)
+
+Resolved in fw-core and the simulator by the split contexts' receive rule: L handles the next request only once M took in every forwarded command (`LinkCtx::ready`), so the alive is applied before the stream start is validated (test `tests_ctx::ctx_stream_start_right_after_the_first_alive_is_accepted`). Close when the firmware's receive loops use the rule (ksk-dhie next round).

@@ -59,3 +59,13 @@ Final hardware measurement (SKR Mini, idle): tick typical 53, max 203; fast path
 - tick_link relies on 'only a chore hands the link anything' (house.rs hand call sites); add an assert or a doc rule on HouseCore::absorb;
 - keep the test-only asserts guarding the idle path ('!announced && !busy').
 Also for step 3: EnqueueError::Busy (host must retry; QueueFull is used meanwhile and the host does not retry it), ksk-gati, a two-thread test of LinkCore against MotionCore, L stamping topic sequence numbers, heater pin writes from L on link loss, lock holds under host traffic still usb-handle about 660 and link-work about 345 device ticks.
+
+## Step 3 progress (branch ctx3, round 1, 2026-11-29)
+
+[x] Ports hold their ring ends (`Shared::split`), per-context announce flags
+[x] `ctx::MotionCtx` / `ctx::LinkCtx` (no lock; M/H send into an 8-datagram ring, L pumps and numbers topics: one TopicSeq writer)
+[x] Reply order + ksk-gati: next request only when `LinkCtx::ready()` (PROPOSED)
+[x] Busy re-scoped (not needed on one core; two cores later), lock-out from L forwarded (`MotionCmd::LockOut`), tripped guard runs `intake_only` (PROPOSED)
+[x] tests_ctx (incl. two-thread LinkCtx/MotionCtx stream, bit-exact vs Device); simulator runs the split contexts
+[ ] Firmware conversion (HAL split, SysTick-owned MotionCtx, LinkCtx in thread mode, statistics without stopping M, check-tick-code.sh re-pointed): see HANDOFF.md on the branch
+[ ] Hardware measurement of step 3

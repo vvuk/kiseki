@@ -1,0 +1,449 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The split contexts (`docs/firmware-contexts-proposal.md` step 3): the
+//! cores as they run on a chip, each in its own execution context, joined
+//! only by [`Shared`] split once ([`split`]).
+//!
+//! * [`MotionCtx`]: the motion interrupt. M every tick, then H's intake
+//!   and one housekeeping chore of [`CHORE_ROTATION`] (H still runs in the
+//!   motion interrupt in step 3; step 4 moves it to its own interrupt).
+//!   It owns M's and H's state outright and takes no lock: nothing a
+//!   lower-priority context does can hold it up. What it sends (M's and
+//!   H's replies and topics) goes into the transmit ring ([`TX_RING`])
+//!   through [`MotionCtx`]'s outbox, never into the board's transmit queue.
+//! * [`LinkCtx`]: thread mode. L's request handling, its jobs, and its
+//!   transmit path ([`LinkCtx::pump`]): the interrupt side's datagrams in
+//!   ring order (topics numbered here: L is the only writer of the topic
+//!   sequence), fault records, H's messages, L's own topics.
+//!
+//! Reply order: a request L forwards to M or H is answered by that core on
+//! its next run, through the ring. Board code handles the next request only
+//! once [`LinkCtx::ready`] holds (every forwarded command taken in, the ring
+//! pumped), so replies leave in request order (the host matches them in
+//! order, `docs/protocol.md`) and a stream start sent right after a
+//! `GroupAlive` sees the group armed (ksk-gati). The wait is at most one
+//! motion tick for M and one H slot for H.
+
+use crate::shared::{TX_RING, TxConsumer, TxMsg, TxProducer};
+use crate::*;
+
+/// Split `sh` once into the two contexts. The borrow lasts as long as the
+/// contexts: on a chip `sh` is a `'static` (split at boot, before the
+/// motion interrupt starts); the simulator leaks one per device.
+pub fn split<'a, H: Hal, const M: usize, const Q: usize, const P: usize>(
+    sh: &'a mut Shared<M, Q>,
+    hal: &H,
+    cfg: Config,
+) -> (MotionCtx<'a, M, Q, P>, LinkCtx<'a, M, Q, P>) {
+    const {
+        assert!(
+            Q <= MAX_QUEUE_DEPTH as usize,
+            "queue depth above MAX_QUEUE_DEPTH"
+        );
+        assert!(Q >= 2, "queue depth below 2 cannot stream");
+        assert!(M <= 255 && P <= 255, "motor/pin-slot counts must fit u8");
+    }
+    let boot = hal.now();
+    let ports = sh.split(false);
+    let l = LinkCore::new(cfg);
+    l.refresh_gates(hal, &ports.link);
+    (
+        MotionCtx {
+            m: MotionCore::new(cfg.motion_tick_ticks, cfg.tick_rate_hz),
+            h: HouseCore::new(boot, cfg.tick_rate_hz, cfg.motion_tick_ticks, cfg.watchdog),
+            mp: ports.motion,
+            hp: ports.house,
+            out: RingOutbox {
+                p: ports.tx,
+                stage: TxMsg::EMPTY,
+            },
+        },
+        LinkCtx {
+            l,
+            p: ports.link,
+            rx: ports.tx_rx,
+        },
+    )
+}
+
+/// The interrupt side's outbox: datagrams into the transmit ring. A topic
+/// is refused while no more than [`REPLY_RESERVE`] slots are free, so the
+/// one reply a forwarded request can owe always fits ([`LinkCtx::ready`]).
+pub(crate) struct RingOutbox<'a> {
+    p: TxProducer<'a>,
+    stage: TxMsg,
+}
+
+impl RingOutbox<'_> {
+    fn free(&self) -> usize {
+        TX_RING.saturating_sub(self.p.0.len())
+    }
+}
+
+impl Outbox for RingOutbox<'_> {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        if self.free() == 0 {
+            return Err(OutboxFull);
+        }
+        self.stage.topic = false;
+        Ok(&mut self.stage.buf)
+    }
+    fn grant_topic(&mut self) -> Result<&mut [u8], OutboxFull> {
+        if self.free() <= REPLY_RESERVE {
+            return Err(OutboxFull);
+        }
+        self.stage.topic = true;
+        Ok(&mut self.stage.buf)
+    }
+    fn commit(&mut self, len: usize) {
+        self.stage.len = len.min(self.stage.buf.len()) as u8;
+        // Cannot fail: grant checked for room and only this end pushes.
+        let _ = self.p.0.push(self.stage);
+    }
+}
+
+/// What one [`MotionCtx::tick`] did, for board code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickDone {
+    /// The chore of this tick ([`Chore::Board`]: board code runs its own;
+    /// [`Chore::ProbeFlush`]: L's, board code wakes L).
+    pub chore: Chore,
+    /// `now` of the fast path.
+    pub now: Tick,
+    /// L has something to send or take in (wake its transmit path).
+    pub link: bool,
+}
+
+/// The motion interrupt's context: M, and H (step 3: in the same
+/// interrupt, after M).
+pub struct MotionCtx<'a, const M: usize, const Q: usize, const P: usize> {
+    m: MotionCore<M, Q, P>,
+    h: HouseCore<M, Q>,
+    mp: MotionPort<'a, M, Q>,
+    hp: HousePort<'a, M, Q>,
+    out: RingOutbox<'a>,
+}
+
+impl<const M: usize, const Q: usize, const P: usize> MotionCtx<'_, M, Q, P> {
+    /// One motion tick: M (its intake, pins, motion, triggers, reports),
+    /// then H's intake and one chore of [`CHORE_ROTATION`].
+    pub fn tick<H: MotionHal + HouseHal>(&mut self, hal: &mut H) -> TickDone {
+        let now = self.fast_path(hal);
+        let chore = self.h.next_chore();
+        self.chore(hal, chore, now);
+        hal.mark(TickPhase::Chore);
+        TickDone {
+            chore,
+            now,
+            link: self.link_due(),
+        }
+    }
+
+    /// M alone (the fast path of [`MotionCtx::tick`]). Returns `now`.
+    pub fn fast_path<H: MotionHal>(&mut self, hal: &mut H) -> Tick {
+        let now = self.m.fast_path(hal, &mut self.mp, &mut self.out, true);
+        hal.mark(TickPhase::HouseIntake);
+        hal.mark(TickPhase::Reports);
+        now
+    }
+
+    /// The next chore of [`CHORE_ROTATION`] (advances the rotation; for
+    /// callers that run [`MotionCtx::fast_path`] and
+    /// [`MotionCtx::chore`] separately).
+    pub fn next_chore(&mut self) -> Chore {
+        self.h.next_chore()
+    }
+
+    /// H alone: its intake, then chore `c` (nothing for
+    /// [`Chore::ProbeFlush`], L's, and [`Chore::Board`]).
+    pub fn chore<H: HouseHal>(&mut self, hal: &mut H, c: Chore, now: Tick) {
+        self.h.absorb(hal, &mut self.hp, &mut self.out, usize::MAX);
+        self.h.housekeeping(c, now, hal, &mut self.hp);
+    }
+
+    /// The tripped motion interrupt (overrun guard, `tick_overrun`): no
+    /// fast path, no chore, only M's and H's intake, so the requests L
+    /// forwards are still answered (refused, or read). Bounded: at most
+    /// [`crate::motion::CMDS_PER_TICK`] commands for M.
+    pub fn intake_only<H: MotionHal + HouseHal>(&mut self, hal: &mut H) -> bool {
+        self.m.absorb(
+            hal,
+            &mut self.mp,
+            &mut self.out,
+            crate::motion::CMDS_PER_TICK,
+        );
+        self.h.absorb(hal, &mut self.hp, &mut self.out, usize::MAX);
+        self.link_due()
+    }
+
+    /// Something for L: datagrams in the ring, fault records or H's
+    /// messages (hint loads, no barrier).
+    pub fn link_due(&self) -> bool {
+        !self.out.p.0.is_empty() || self.mp.faults_queued() || self.hp.msgs_queued()
+    }
+
+    /// A fault detected by board code in the motion interrupt (M's
+    /// fault handling).
+    pub fn raise_fault<H: MotionHal>(&mut self, hal: &mut H, f: Fault) {
+        self.m.raise(hal, &mut self.mp, f);
+    }
+
+    /// The motion interrupt overran its budget (see
+    /// [`Device::tick_overrun`]).
+    pub fn tick_overrun<H: MotionHal>(&mut self, hal: &mut H, cost: u32) {
+        self.m.tick_overrun(hal, &mut self.mp, cost);
+    }
+
+    /// The thread-mode supervisor stalled (H's, see
+    /// [`Device::supervisor_lost`]).
+    pub fn supervisor_lost<H: HouseHal>(&mut self, hal: &mut H) {
+        self.h.supervisor_lost(hal, &mut self.hp);
+    }
+
+    /// Board code in the motion interrupt (or before it starts): latch
+    /// `f` with the tick-overrun lock-out (see [`Device::lock_out`]).
+    pub fn lock_out<H: MotionHal>(&mut self, hal: &mut H, f: Fault) {
+        self.m.lock_out(hal, &mut self.mp, f);
+    }
+
+    /// Immediate halt from the motion context (see [`Device::halt`]).
+    pub fn halt<H: MotionHal>(&mut self, hal: &H) {
+        let now = hal.now();
+        self.m.halt(&mut self.mp, now);
+    }
+
+    /// A motor may be streaming (fast-path hint).
+    pub fn motion_hint(&self) -> bool {
+        self.m.motion_hint()
+    }
+
+    /// Segments started since boot (wrapping).
+    pub fn segment_starts(&self) -> u32 {
+        self.m.segment_starts()
+    }
+
+    /// Whether `motor` has a stream running or queued.
+    pub fn motor_busy(&self, motor: u8) -> bool {
+        usize::from(motor) < M
+            && (self.m.motor_active(motor) || self.mp.seg_len(usize::from(motor)) != 0)
+    }
+
+    /// The tick-overrun lock-out is latched (until reset).
+    pub fn locked_out(&self) -> bool {
+        self.m.locked_out()
+    }
+}
+
+/// Thread mode's context: L.
+pub struct LinkCtx<'a, const M: usize, const Q: usize, const P: usize> {
+    l: LinkCore<M, Q, P>,
+    p: LinkPort<'a, M, Q>,
+    rx: TxConsumer<'a>,
+}
+
+impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
+    /// Handle one received datagram (`now`: read before decoding, the
+    /// clock request's timestamp). Replies to `out`; a request for M or H
+    /// is forwarded and answered by that core ([`LinkCtx::ready`]).
+    pub fn handle<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        msg: &[u8],
+        now: Tick,
+        out: &mut impl Outbox,
+    ) {
+        self.l.handle(msg, now, hal, &mut self.p, out);
+    }
+
+    /// [`LinkCtx::handle`] with the segment arithmetic done before
+    /// (`prep.work(msg)`, see [`Device::handle_prepared`]).
+    pub fn handle_prepared<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        msg: &[u8],
+        now: Tick,
+        work: Option<SegmentWork>,
+        prep: &mut EnqueuePrep<M>,
+        out: &mut impl Outbox,
+    ) {
+        self.l.begin_work(work);
+        self.l.handle(msg, now, hal, &mut self.p, out);
+        self.l.end_work(prep);
+    }
+
+    /// The next request may be handled: M and H took in every command L
+    /// forwarded and their datagrams were pumped (call [`LinkCtx::pump`]
+    /// while this is `false`). On one core a context that took a command
+    /// in has also answered it: it runs whole above thread mode.
+    pub fn ready(&self) -> bool {
+        !self.p.cmds_queued() && self.rx.0.is_empty()
+    }
+
+    /// Something to send or take in ([`LinkCtx::pump`] has work).
+    pub fn pending(&self) -> bool {
+        !self.rx.0.is_empty()
+            || self.p.inbound_pending()
+            || (self.l.faults_unsent() && self.l.host_seen())
+    }
+
+    /// L's transmit path: the interrupt side's datagrams in ring order
+    /// (topics numbered now), the fault records, H's messages, the faults.
+    /// Stops at the first datagram `out` refuses (kept for the next call).
+    /// Returns [`LinkCtx::pending`].
+    pub fn pump(&mut self, out: &mut impl Outbox) -> bool {
+        while let Some(d) = self.rx.0.peek() {
+            let g = if d.topic {
+                out.grant_topic()
+            } else {
+                out.grant()
+            };
+            let Ok(buf) = g else { break };
+            let n = usize::from(d.len);
+            let (Some(dst), Some(src)) = (buf.get_mut(..n), d.buf.get(..n)) else {
+                // Cannot happen (the outbox grants at least
+                // MIN_LINK_MESSAGE); dropped rather than looping.
+                let _ = self.rx.0.pop();
+                continue;
+            };
+            dst.copy_from_slice(src);
+            if d.topic
+                && let Some(s) = dst.get_mut(2)
+            {
+                // Seq1 header (M and H number nothing): key, then seq.
+                *s = self.p.topic().peek();
+            }
+            out.commit(n);
+            if d.topic {
+                self.p.topic().advance();
+            }
+            let _ = self.rx.0.pop();
+        }
+        self.l.collect_faults(&mut self.p);
+        // Faults before H's messages (as the fast path sent them before
+        // the chore's Credits): a host learns of the fault before the
+        // Credit of the stopped stream. They wait for the first host
+        // message: one raised at boot (a boot check's lock-out) reaches
+        // the host that connects, not the empty link before it. PROPOSED.
+        if self.l.host_seen() {
+            self.l.flush_faults(self.p.topic(), out);
+        }
+        self.l.flush_house(&mut self.p, out, usize::MAX);
+        self.pending()
+    }
+
+    /// L's probe batch flush ([`Chore::ProbeFlush`]).
+    pub fn flush_probe_batches(&mut self, now: Tick, out: &mut impl Outbox) {
+        self.l.flush_probe_batches(self.p.topic(), now, out);
+    }
+
+    /// See [`Device::bootloader_pending`].
+    pub fn bootloader_pending(&self) -> bool {
+        self.l.bootloader_pending()
+    }
+    /// See [`Device::host_active`].
+    pub fn host_active(&self) -> bool {
+        self.l.host_seen() && !self.p.hw().host_expired()
+    }
+    /// See [`Device::host_link_lost`] (heater pins forced off by L at once).
+    pub fn host_link_lost<H: LinkHal>(&mut self, hal: &mut H) {
+        self.l.host_link_lost(hal, &mut self.p);
+    }
+    /// See [`Device::identity`].
+    pub fn identity<H: LinkHal>(&self, hal: &H) -> kiseki_proto::Identity {
+        self.l.identity(hal)
+    }
+    /// See [`Device::capabilities`].
+    pub fn capabilities<H: LinkHal>(&self, hal: &H) -> Capabilities {
+        self.l.capabilities(hal)
+    }
+    /// Latched fault as L knows it (records collected by [`LinkCtx::pump`]).
+    pub fn fault(&self) -> Option<Fault> {
+        self.l.fault()
+    }
+    /// The tick-overrun lock-out is latched (M's word).
+    pub fn locked_out(&self) -> bool {
+        self.p.mw().locked_out()
+    }
+    /// Diagnostic counters (summed over the cores).
+    pub fn counters(&self) -> Counters {
+        Counters {
+            tx_dropped: self
+                .l
+                .tx_dropped()
+                .saturating_add(self.p.mw().tx_dropped())
+                .saturating_add(self.p.hw().tx_dropped()),
+            bad_messages: self.l.bad_messages(),
+        }
+    }
+    /// Whether `motor`'s driver is enabled (M's status word).
+    pub fn motor_enabled(&self, motor: u8) -> bool {
+        self.p.mw().status(usize::from(motor)) & shared::ENABLED != 0
+    }
+    /// See [`Device::motion_idle`].
+    pub fn motion_idle(&self) -> bool {
+        self.l.motion_idle(&self.p)
+    }
+    /// See [`Device::socket_quiet`].
+    pub fn socket_quiet(&self) -> bool {
+        self.l.socket_quiet(&self.p)
+    }
+    /// See [`Device::take_driver_job`].
+    pub fn take_driver_job(&mut self) -> Option<DriverJob> {
+        self.l.take_driver_job(&self.p)
+    }
+    /// See [`Device::take_socket_job`].
+    pub fn take_socket_job(&mut self, out: &mut impl Outbox) -> Option<DriverJob> {
+        self.l.take_socket_job(&self.p, out)
+    }
+    /// See [`Device::finish_driver_job`].
+    pub fn finish_driver_job<H: LinkHal>(
+        &mut self,
+        hal: &H,
+        result: Result<u32, DriverError>,
+        out: &mut impl Outbox,
+    ) {
+        self.l.finish_driver_job(&self.p, result, out);
+        self.l.refresh_gates(hal, &self.p);
+    }
+    /// See [`Device::cancel_driver_job`].
+    pub fn cancel_driver_job(&mut self) {
+        self.l.cancel_driver_job(&self.p);
+    }
+    /// See [`Device::take_probe_job`].
+    pub fn take_probe_job(&mut self) -> Option<ProbeJob> {
+        self.l.take_probe_job()
+    }
+    /// See [`Device::finish_probe_job`].
+    pub fn finish_probe_job(&mut self, result: ProbeConfigResult, out: &mut impl Outbox) {
+        self.l.finish_probe_job(&self.p, result, out);
+    }
+    /// See [`Device::cancel_probe_job`].
+    pub fn cancel_probe_job(&mut self) {
+        self.l.cancel_probe_job();
+    }
+    /// See [`Device::probe_config`].
+    pub fn probe_config(&self, probe: u8) -> Option<ProbeConfig> {
+        self.l.probe_config(probe)
+    }
+    /// See [`Device::probe_sample`].
+    pub fn probe_sample(&mut self, probe: u8, read_tick: Tick, reading: ProbeReading) {
+        self.l.probe_sample(&self.p, probe, read_tick, reading);
+    }
+    /// See [`Device::clear_fault`].
+    pub fn clear_fault(&mut self) -> Option<Fault> {
+        self.l.clear_fault(&mut self.p)
+    }
+    /// See [`Device::motion_stalled`].
+    pub fn motion_stalled<H: LinkHal>(&mut self, hal: &mut H) {
+        self.l.motion_stalled(hal, &mut self.p);
+    }
+    /// See [`Device::lock_out`], raised from thread mode.
+    ///
+    /// M owns the lock-out: it is forwarded ([`MotionCmd`]) and latched on
+    /// M's next tick. `false`: the command queue is full, call again.
+    pub fn lock_out(&mut self, f: Fault) -> bool {
+        self.p.send_m(crate::motion::MotionCmd::LockOut(f))
+    }
+}

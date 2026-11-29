@@ -459,7 +459,6 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
 
     // ------------------------------------------------------------ chores
 
-    #[cfg(any(test, feature = "schedule"))]
     /// Run housekeeping item `c` for `now` (absorbing first). `ProbeFlush`
     /// and `Board` are not H's (L and board code).
     pub(crate) fn housekeeping<H: HouseHal>(

@@ -1,0 +1,420 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The split contexts (`ctx`, step 3): M and H in one context, L in
+//! another, joined only by a `Shared` split once.
+
+extern crate std;
+use crate::ctx::{LinkCtx, MotionCtx};
+use crate::tests::{Mock, Out, StreamMark, dev, enq, seg};
+use crate::*;
+use kiseki_motion_eval::ONE;
+use std::boxed::Box;
+use std::vec::Vec;
+
+type MC<'a> = MotionCtx<'a, 2, 16, 4>;
+type LC<'a> = LinkCtx<'a, 2, 16, 4>;
+type Sh = Shared<2, 16>;
+
+fn cfg() -> Config {
+    Config {
+        board_hash: 0,
+        link: LinkKind::Virtual,
+        tick_rate_hz: 1_000_000,
+        motion_tick_ticks: 10,
+        max_segment_order: 3,
+        max_message: 255,
+        max_steps_per_tick: 8,
+        bootloader: BootloaderKind::Simulated,
+        reset_cause: ResetCause::default(),
+        watchdog: false,
+        bench: false,
+    }
+}
+
+fn contexts(sh: &mut Sh) -> (MC<'_>, LC<'_>) {
+    ctx::split(sh, &Mock::default(), cfg())
+}
+
+fn shared() -> Box<Sh> {
+    Box::new(Shared::new())
+}
+
+fn encode_req<T: serde::Serialize>(key: WireKey, seq: u8, body: &T) -> Vec<u8> {
+    let mut buf = [0u8; 255];
+    let n = encode(&mut buf, key, seq, body).unwrap();
+    buf[..n].to_vec()
+}
+
+/// One thread driving both contexts the way a single core does.
+struct Rig<'a> {
+    m: MC<'a>,
+    l: LC<'a>,
+    hm: Mock,
+    hl: Mock,
+    out: Out,
+    seq: u8,
+}
+
+impl<'a> Rig<'a> {
+    fn new(sh: &'a mut Sh) -> Self {
+        let (m, l) = contexts(sh);
+        Self {
+            m,
+            l,
+            hm: Mock::default(),
+            hl: Mock::default(),
+            out: Out::default(),
+            seq: 0,
+        }
+    }
+    fn tick(&mut self) {
+        self.hm.now = self.hm.now.wrapping_add(10);
+        self.m.tick(&mut self.hm);
+    }
+    /// Board code's receive loop: wait until ready, then handle.
+    fn send<T: serde::Serialize>(&mut self, key: WireKey, body: &T) {
+        self.settle();
+        self.seq = self.seq.wrapping_add(1);
+        let msg = encode_req(key, self.seq, body);
+        self.hl.now = self.hm.now;
+        let now = self.hl.now;
+        self.l.handle(&mut self.hl, &msg, now, &mut self.out);
+    }
+    fn settle(&mut self) {
+        self.l.pump(&mut self.out);
+        while !self.l.ready() {
+            self.tick();
+            self.l.pump(&mut self.out);
+        }
+    }
+}
+
+#[test]
+fn ctx_forwarded_request_is_answered_by_m_through_the_ring_in_order() {
+    let mut sh = shared();
+    let mut r = Rig::new(&mut sh);
+    r.send(
+        MotorEnableEp::REQ_ID,
+        &MotorEnable {
+            motor: 0,
+            enable: true,
+        },
+    );
+    // Forwarded: no reply yet, and the next request waits.
+    assert!(r.out.0.is_empty());
+    assert!(!r.l.ready());
+    r.tick();
+    // M answered into the ring; L has not sent it yet.
+    assert!(r.out.0.is_empty());
+    assert!(!r.l.ready() && r.l.pending());
+    r.l.pump(&mut r.out);
+    assert!(r.l.ready());
+    r.send(Identify::REQ_ID, &());
+    let keys: Vec<WireKey> = r.out.0.iter().map(|m| split(m).unwrap().0.key).collect();
+    assert_eq!(keys, [MotorEnableEp::RESP_ID, Identify::RESP_ID]);
+    assert!(r.l.motor_enabled(0));
+}
+
+#[test]
+fn ctx_topics_are_numbered_by_l_without_gaps() {
+    let mut sh = shared();
+    let mut r = Rig::new(&mut sh);
+    r.send(
+        MotorEnableEp::REQ_ID,
+        &MotorEnable {
+            motor: 0,
+            enable: true,
+        },
+    );
+    // A stream: Credits (H hands them, L sends them).
+    let start = r.hm.now + 100;
+    let p1 = ONE;
+    for (k, mark) in [StreamMark::Start(start), StreamMark::Mid, StreamMark::End]
+        .into_iter()
+        .enumerate()
+    {
+        let v = if matches!(mark, StreamMark::End) {
+            0
+        } else {
+            p1 / 50
+        };
+        let s = seg(k as u8, mark, 100, v);
+        let body = EnqueueSegment {
+            motor: 0,
+            seq: k as u8,
+            segment: s.segment,
+        };
+        match mark {
+            StreamMark::Start(t) => r.send(
+                StartStream::REQ_ID,
+                &StreamStart {
+                    motor: 0,
+                    seq: 0,
+                    start: t,
+                    end: false,
+                    segment: s.segment,
+                },
+            ),
+            StreamMark::End => r.send(EnqueueEnd::REQ_ID, &body),
+            _ => r.send(Enqueue::REQ_ID, &body),
+        }
+    }
+    for _ in 0..500 {
+        r.tick();
+        r.l.pump(&mut r.out);
+    }
+    // M raises a fault: its record goes out as a Fault topic through L.
+    let tick = r.hm.now;
+    r.m.raise_fault(
+        &mut r.hm,
+        Fault {
+            source: FaultSource::System,
+            code: FaultCode::Late,
+            severity: Severity::StopMotion,
+            tick,
+            detail: 0,
+        },
+    );
+    assert!(r.m.link_due());
+    r.l.pump(&mut r.out);
+    let acks = r.out.acks();
+    assert!(acks.iter().all(Result::is_ok), "{acks:?}");
+    let topics = [
+        CreditTopic::TOPIC_ID,
+        FaultTopic::TOPIC_ID,
+        ThermalTopic::TOPIC_ID,
+    ];
+    let seqs: Vec<u8> = r
+        .out
+        .0
+        .iter()
+        .filter_map(|m| {
+            let (h, _) = split(m).unwrap();
+            topics
+                .iter()
+                .any(|k| key_matches(&h.key, *k))
+                .then(|| match h.seq_no {
+                    VarSeq::Seq1(s) => s,
+                    _ => panic!("topic with a wide seq"),
+                })
+        })
+        .collect();
+    let keys: Vec<WireKey> = r.out.0.iter().map(|m| split(m).unwrap().0.key).collect();
+    assert!(seqs.len() >= 2, "{seqs:?} {keys:?} {:?}", r.l.motion_idle());
+    for (i, s) in seqs.iter().enumerate() {
+        assert_eq!(usize::from(*s), i, "topic numbers {seqs:?}");
+    }
+    let faults: Vec<Fault> = r.out.take(FaultTopic::TOPIC_ID);
+    assert_eq!(faults.len(), 1);
+}
+
+#[test]
+fn ctx_stream_start_right_after_the_first_alive_is_accepted() {
+    // ksk-gati: L waits for M to take the alive in before the next request.
+    let mut sh = shared();
+    let mut r = Rig::new(&mut sh);
+    r.send(
+        MotorEnableEp::REQ_ID,
+        &MotorEnable {
+            motor: 0,
+            enable: true,
+        },
+    );
+    r.send(
+        GroupJoinEp::REQ_ID,
+        &GroupJoin {
+            group: GroupRef { group: 1, seq: 7 },
+            motors: 1,
+            keepalive_ticks: 50_000,
+        },
+    );
+    r.send(GroupAliveTopic::TOPIC_ID, &GroupRef { group: 1, seq: 7 });
+    let start = r.hm.now + 100;
+    let s = seg(0, StreamMark::Start(start), 100, 0);
+    r.send(
+        StartStream::REQ_ID,
+        &StreamStart {
+            motor: 0,
+            seq: 0,
+            start,
+            end: true,
+            segment: s.segment,
+        },
+    );
+    r.settle();
+    let joins: Vec<JoinResult> = r.out.take(GroupJoinEp::RESP_ID);
+    assert_eq!(joins, [Ok(())]);
+    let acks = r.out.acks();
+    assert_eq!(acks.len(), 1);
+    assert!(acks[0].is_ok(), "{acks:?}");
+}
+
+/// L on one thread, M and H on another, a stream of segments under the
+/// credit scheme: never a refusal, no fault, and the steps equal the
+/// single-context device's (bit-exact).
+#[test]
+// Real threads on purpose (a device-side memory-ordering test, not host
+// code): virtual time cannot interleave inside an operation.
+#[allow(clippy::disallowed_methods)]
+fn ctx_two_threads_stream_without_refusal_bit_exactly() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    let n: u8 = if cfg!(miri) { 12 } else { 200 };
+    // Samples (motion ticks) per segment.
+    let dur = 40u32;
+    let p1 = ONE;
+    // The last segment ends at rest.
+    let d1 = |k: u8| {
+        if k + 1 == n {
+            0
+        } else {
+            p1 / 40 * (i64::from(k % 7) - 3)
+        }
+    };
+    let mut sh = shared();
+    let (mut m, mut l) = contexts(&mut sh);
+    let clock = AtomicU32::new(0);
+    let done = AtomicBool::new(false);
+    let steps = std::thread::scope(|s| {
+        let (clock, done) = (&clock, &done);
+        let mt = s.spawn(move || {
+            let mut hm = Mock::default();
+            while !done.load(Ordering::Acquire) {
+                hm.now = clock.load(Ordering::Relaxed).wrapping_add(10);
+                clock.store(hm.now, Ordering::Relaxed);
+                m.tick(&mut hm);
+                std::thread::yield_now();
+            }
+            (hm.steps, m.motor_busy(0))
+        });
+        let mut hl = Mock::default();
+        let mut out = Out::default();
+        let mut seq = 0u8;
+        let mut send = |l: &mut LC<'_>, out: &mut Out, key: WireKey, body: &dyn erased::Body| {
+            l.pump(out);
+            while !l.ready() {
+                std::thread::yield_now();
+                l.pump(out);
+            }
+            seq = seq.wrapping_add(1);
+            let msg = body.encode(key, seq);
+            hl.now = clock.load(Ordering::Relaxed);
+            let now = hl.now;
+            l.handle(&mut hl, &msg, now, out);
+        };
+        send(
+            &mut l,
+            &mut out,
+            MotorEnableEp::REQ_ID,
+            &MotorEnable {
+                motor: 0,
+                enable: true,
+            },
+        );
+        let mut free = 16u16;
+        let start = clock.load(Ordering::Relaxed).wrapping_add(2000);
+        for k in 0..n {
+            while free == 0 {
+                std::thread::yield_now();
+                l.pump(&mut out);
+                for c in out.take::<Credit>(CreditTopic::TOPIC_ID) {
+                    free = c.free;
+                }
+            }
+            let segment = seg(k, StreamMark::Mid, dur, d1(k)).segment;
+            let body = EnqueueSegment {
+                motor: 0,
+                seq: k,
+                segment,
+            };
+            if k == 0 {
+                let ss = StreamStart {
+                    motor: 0,
+                    seq: 0,
+                    start,
+                    end: false,
+                    segment,
+                };
+                send(&mut l, &mut out, StartStream::REQ_ID, &ss);
+            } else if k + 1 == n {
+                send(&mut l, &mut out, EnqueueEnd::REQ_ID, &body);
+            } else {
+                send(&mut l, &mut out, Enqueue::REQ_ID, &body);
+            }
+            let acks = out.acks();
+            assert_eq!(acks.len(), 1, "segment {k}");
+            match acks[0] {
+                Ok(a) => free = a.free,
+                Err(e) => panic!("segment {k} refused: {e:?}"),
+            }
+        }
+        // Wait for the stream to finish.
+        while !l.motion_idle() {
+            std::thread::yield_now();
+            l.pump(&mut out);
+        }
+        l.pump(&mut out);
+        assert_eq!(l.fault(), None);
+        done.store(true, Ordering::Release);
+        let (steps, busy) = mt.join().unwrap();
+        assert!(!busy);
+        steps
+    });
+    // The same stream through the single-context device.
+    let mut d = dev();
+    let mut o = Out::default();
+    let start = d.hal().now + 20;
+    for k in 0..n {
+        let mark = match k {
+            0 => StreamMark::Start(start),
+            k if k + 1 == n => StreamMark::End,
+            _ => StreamMark::Mid,
+        };
+        enq(&mut d, &mut o, &seg(k, mark, dur, d1(k)));
+        for _ in 0..dur {
+            d.hal_mut().now += 10;
+            d.tick(&mut o);
+        }
+    }
+    for _ in 0..1000 {
+        d.hal_mut().now += 10;
+        d.tick(&mut o);
+    }
+    let acks = o.acks();
+    assert!(acks.iter().all(Result::is_ok), "{acks:?}");
+    assert_eq!(steps[0], d.hal().steps[0]);
+    assert_ne!(steps[0], 0);
+}
+
+/// Object-safe request bodies for the two-thread test's sender.
+mod erased {
+    use super::*;
+    pub(super) trait Body {
+        fn encode(&self, key: WireKey, seq: u8) -> Vec<u8>;
+    }
+    impl<T: serde::Serialize> Body for T {
+        fn encode(&self, key: WireKey, seq: u8) -> Vec<u8> {
+            encode_req(key, seq, self)
+        }
+    }
+}
+
+#[test]
+fn ctx_lock_out_before_start_reaches_the_host_through_l() {
+    let mut sh = shared();
+    let mut r = Rig::new(&mut sh);
+    let f = Fault {
+        source: FaultSource::System,
+        code: FaultCode::BootCheck,
+        severity: Severity::Shutdown,
+        tick: 0,
+        detail: 7,
+    };
+    r.m.lock_out(&mut r.hm, f);
+    r.send(Identify::REQ_ID, &());
+    r.l.pump(&mut r.out);
+    let faults: Vec<Fault> = r.out.take(FaultTopic::TOPIC_ID);
+    assert_eq!(faults, [f]);
+    assert!(r.l.locked_out());
+}

@@ -950,7 +950,8 @@ fn size_report() {
     assert_eq!(sh16 - sh8, 8 * q);
     // Thermal state (4 heaters, 4 fans, 4 channels) added about 0.6 KiB.
     // The split added the command, fault and message rings (about 1.6 KiB).
-    assert!(dev < 5120, "Device grew past 5 KiB: {dev}");
+    // Step 3 added the interrupt side's transmit ring (9 x 66 B).
+    assert!(dev < 6144, "Device grew past 6 KiB: {dev}");
 }
 
 // ------------------------------------------------------------ bootloader / system info

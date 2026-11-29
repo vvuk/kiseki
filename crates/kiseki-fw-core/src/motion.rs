@@ -51,6 +51,8 @@ pub(crate) enum MotionCmd {
     List(Header),
     Disarm(Header, GroupRef),
     ClearFault,
+    /// [`Device::lock_out`] raised in another context.
+    LockOut(Fault),
 }
 
 /// Commands M applies per motion tick at most (bounded work); the step-2
@@ -228,13 +230,16 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         key: WireKey,
         body: &T,
     ) -> bool {
+        // Split contexts: a placeholder, L's transmit path numbers it.
         let hdr = Header {
             key,
-            seq_no: VarSeq::Seq1(p.topic().peek()),
+            seq_no: VarSeq::Seq1(p.topic().map_or(0, crate::shared::TopicSeq::peek)),
         };
         let ok = send_topic_with(out, &hdr, body);
         if ok {
-            p.topic().advance();
+            if let Some(t) = p.topic() {
+                t.advance();
+            }
         } else {
             p.mw().count_dropped(p.tok());
         }
@@ -509,6 +514,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                     p.mw().set_latched(p.tok(), false);
                 }
             }
+            MotionCmd::LockOut(f) => self.lock_out(hal, p, f),
         }
     }
 

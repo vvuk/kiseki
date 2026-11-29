@@ -490,6 +490,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     /// Publish every queued fault record. The nothing-queued check is
     /// inline (it runs every tick); the loop is out of line.
     #[inline(always)]
+    pub(crate) fn faults_unsent(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub(crate) fn flush_faults(&mut self, ts: &TopicSeq, out: &mut impl Outbox) {
         if !self.pending.is_empty() {
             self.flush_faults_slow(ts, out);

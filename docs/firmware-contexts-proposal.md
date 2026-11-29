@@ -1,4 +1,4 @@
-# Firmware execution contexts (design; steps 1 and 2 built, step 2 done)
+# Firmware execution contexts (design; steps 1 and 2 built, step 3 in progress)
 
 Status: ACCEPTED by the user 2026-11-28, including all six
 recommendations of section 11 (see `docs/decisions.md`); steps 1-3 go
@@ -599,3 +599,26 @@ Step 3 must do (besides moving M and H into their interrupts):
    threads; `tests_schedule` interleaves whole entry points).
 6. Board-side rows not in fw-core: H overrun guard, H dead and L stuck
    beats, panic rows; on hardware, `link_work` with TX full (#158, #159).
+
+## 13. Step 3 status (2026-11-29, branch `ctx3`)
+
+Built in fw-core and the simulator; the firmware still runs the step-2
+`Device` under its lock (next round, `HANDOFF.md` on the branch).
+
+| item | as built |
+|---|---|
+| ports | `Shared::split(numbered)` splits every ring once (`Ports`); ports hold their ends and `&` words. `Device` splits per entry (`numbered`: M numbers its own topics, one context at a time); the split contexts split once on a `'static` `Shared` |
+| contexts | `ctx::split` -> `MotionCtx` (motion interrupt: M's fast path, H's intake and one chore; `intake_only` for the tripped guard) and `LinkCtx` (thread mode: `handle`, jobs, `pump`). No lock between them; nothing M uses can be held by thread mode |
+| M's and H's output | an 8-datagram SPSC transmit ring (`shared::TX_RING`), topics refused while no more than `REPLY_RESERVE` slots are free; L's `pump` moves it to the link in order |
+| topic sequence | one writer: L stamps the 1-byte seq into each topic datagram as it leaves the ring (M's carry a placeholder); wire unchanged |
+| reply order | board code handles the next request only while `LinkCtx::ready()` (no forwarded command untaken, the ring empty); a forwarded request waits at most one motion tick (M) or H slot. Closes ksk-gati: the alive is taken in before the stream start is validated (test `ctx_stream_start_right_after_the_first_alive_is_accepted`) |
+| `EnqueueError::Busy` | not added (decisions.md): unreachable on one core in a healthy run; two cores need it |
+| faults | L publishes fault records after the first host message only, and before H's messages in each pump |
+| link loss | L forces heater pins off itself (`LinkCtx::host_link_lost`, unchanged from step 2; the firmware's link half of the HAL must provide the register writes) |
+| lock-out from thread mode | `LinkCtx::lock_out` forwards `MotionCmd::LockOut`; M latches it on its next tick |
+| tests | `tests_ctx.rs`: forwarded reply order, gap-free topic numbers across M and L, ksk-gati, boot lock-out, and a two-thread `LinkCtx`/`MotionCtx` stream (bit-exact against `Device`, under Miri with the `ctx_` filter); the simulator (`kiseki-sim`) runs the two contexts, so every host end-to-end test runs this path |
+
+Remaining for step 3: the firmware (HAL split, `MotionCtx` owned by
+SysTick, `LinkCtx` in thread mode without masking, statistics readable
+without stopping M, `check-tick-code.sh` re-pointed), then the hardware
+measurement.

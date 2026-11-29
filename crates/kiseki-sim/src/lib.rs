@@ -1032,8 +1032,16 @@ trait Core: Send {
     fn rebooting(&self) -> bool;
 }
 
+type SimM<const M: usize> = kiseki_fw_core::MotionCtx<'static, M, SIM_QUEUE, SIM_PIN_SLOTS>;
+type SimL<const M: usize> = kiseki_fw_core::LinkCtx<'static, M, SIM_QUEUE, SIM_PIN_SLOTS>;
+
+/// The simulated chip: the firmware's split contexts (`kiseki_fw_core::ctx`,
+/// step 3), M and H in the motion tick, L in "thread mode" after it, one
+/// board HAL for both (one thread).
 struct CoreN<const M: usize> {
-    dev: SimDevice<M>,
+    hal: SimHal,
+    m: SimM<M>,
+    l: SimL<M>,
     out: VecOut,
     hooks: Hooks,
     cfg: SimConfig,
@@ -1045,6 +1053,10 @@ struct CoreN<const M: usize> {
     backlog: std::collections::VecDeque<Vec<u8>>,
     /// Device tick up to which the transmit queue's drain is accounted.
     tx_last: Tick,
+    /// The overrun guard tripped (`tick_overrun`): as the firmware's
+    /// motion interrupt, M and H no longer run. A lock-out raised by board
+    /// code (`lock_out`) keeps them running.
+    tripped: bool,
 }
 
 /// State of an interleaved schedule.
@@ -1144,8 +1156,13 @@ impl<const M: usize> CoreN<M> {
             therm_secs: 0.0,
             tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
         };
-        let mut dev: SimDevice<M> = Device::new(
-            hal,
+        let mut hal = hal;
+        // One `Shared` per simulated device, split once as the firmware does
+        // at boot (leaked: a device lives for its thread).
+        let sh: &'static mut kiseki_fw_core::Shared<M, SIM_QUEUE> = Box::leak(Box::default());
+        let (mut m, l): (SimM<M>, SimL<M>) = kiseki_fw_core::ctx::split(
+            sh,
+            &hal,
             Config {
                 board_hash: cfg.resources.board_hash,
                 link: cfg.link,
@@ -1164,22 +1181,25 @@ impl<const M: usize> CoreN<M> {
             },
         );
         for f in &cfg.boot_lock_out {
-            dev.lock_out(*f);
+            m.lock_out(&mut hal, *f);
         }
         if let Ok(mut id) = hooks.identity.lock() {
             let mut b = [0u8; 64];
-            let n = kiseki_fw_core::can_node::identity_reply(&dev.identity(), &mut b);
+            let n = kiseki_fw_core::can_node::identity_reply(&l.identity(&hal), &mut b);
             *id = b[..n].to_vec();
         }
         let probe_last = hooks.clock.now();
         Self {
-            dev,
+            hal,
+            m,
+            l,
             out: match cfg.tx {
                 Some(t) => VecOut(Vec::new(), vec![0; mtu], t.slots, t.reply_reserve),
                 None => VecOut(Vec::new(), vec![0; mtu], 64, 0),
             },
             backlog: std::collections::VecDeque::new(),
             tx_last: hooks.clock.now(),
+            tripped: false,
             hooks,
             probe_last,
             probe_secs: 0.0,
@@ -1203,7 +1223,7 @@ impl<const M: usize> Core for CoreN<M> {
     fn handle(&mut self, msg: &[u8]) {
         if !self.hooks.mute.load(Ordering::Relaxed) {
             if self.cfg.record_segments {
-                record_segment(&self.dev.hal().outputs, msg);
+                record_segment(&self.hal.outputs, msg);
             }
             if let Some(i) = self.inter.as_mut() {
                 // L handles it during the next service, at a point the
@@ -1211,62 +1231,85 @@ impl<const M: usize> Core for CoreN<M> {
                 i.inbox.push(msg.to_vec());
                 return;
             }
-            if self.cfg.tx.is_some_and(|t| t.backpressure)
-                && (!self.backlog.is_empty() || self.out.0.len() >= self.out.2)
-            {
-                // The firmware's receive loop waits for a free slot.
+            // The firmware's receive loop handles a request once M and
+            // H took in what L forwarded (`LinkCtx::ready`) and, with
+            // backpressure, once a transmit slot is free.
+            if !self.l.ready() {
+                self.l.pump(&mut self.out);
+            }
+            if !self.backlog.is_empty() || !self.room() {
                 self.backlog.push_back(msg.to_vec());
                 return;
             }
-            self.dev.handle(msg, &mut self.out);
-            self.hooks
-                .host_alive
-                .store(self.dev.host_active(), Ordering::Relaxed);
+            self.handle_now(msg);
         }
     }
 
     fn service(&mut self, send: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
-        let (dev, out, hooks) = (&mut self.dev, &mut self.out, &self.hooks);
+        let (m, l, hal, out, hooks) = (
+            &mut self.m,
+            &mut self.l,
+            &mut self.hal,
+            &mut self.out,
+            &self.hooks,
+        );
         if hooks.halt.swap(false, Ordering::Relaxed) {
-            dev.halt();
+            m.halt(hal);
         }
         if hooks.disconnect.swap(false, Ordering::Relaxed) {
-            dev.host_link_lost();
+            l.host_link_lost(hal);
         }
         if hooks.overrun.swap(false, Ordering::Relaxed) {
             // Detail as the firmware's: the last tick's cost (here two
             // motion periods).
             let cost = self.cfg.motion_tick_ticks.saturating_mul(2);
-            dev.tick_overrun(cost);
+            m.tick_overrun(hal, cost);
+            self.tripped = true;
         }
         // Tripped: the firmware's motion interrupt no longer runs the
         // device (it only counts and re-forces the safe levels).
-        if !dev.locked_out() {
+        if !self.tripped {
             // One motion tick as the firmware's interrupt runs it: the fast
             // path and one housekeeping item of the rotation (ksk-2v2n).
             // `Chore::Board` has nothing to do here (no supervisor task).
             match self.inter.as_mut() {
                 None => {
-                    dev.tick(out);
+                    let done = m.tick(hal);
+                    if done.chore == kiseki_fw_core::Chore::ProbeFlush {
+                        l.flush_probe_batches(done.now, out);
+                    }
                 }
-                Some(i) => interleaved_tick(dev, out, i),
+                Some(i) => interleaved_tick(m, l, hal, out, i),
             }
+        } else {
+            // The tripped firmware's motion interrupt: intake only, so
+            // forwarded requests are still answered.
+            m.intake_only(hal);
         }
-        hooks.host_alive.store(dev.host_active(), Ordering::Relaxed);
-        if let Some((motor, steps)) = dev.hal_mut().overrun.take() {
+        if let Some((motor, steps)) = hal.overrun.take() {
             // As the firmware: all steps were emitted, then the fault.
-            let tick = dev.hal().clock.now();
-            dev.raise_fault(kiseki_proto::Fault {
-                source: kiseki_proto::FaultSource::Motor(motor),
-                code: kiseki_proto::FaultCode::Late,
-                severity: kiseki_proto::Severity::StopMotion,
-                tick,
-                detail: steps.unsigned_abs(),
-            });
+            let tick = hal.clock.now();
+            m.raise_fault(
+                hal,
+                kiseki_proto::Fault {
+                    source: kiseki_proto::FaultSource::Motor(motor),
+                    code: kiseki_proto::FaultCode::Late,
+                    severity: kiseki_proto::Severity::StopMotion,
+                    tick,
+                    detail: steps.unsigned_abs(),
+                },
+            );
         }
+        // Thread mode after the interrupt: L's transmit path (woken by the
+        // motion interrupt, which a locked-out device no longer runs: then
+        // L sends from its receive loop only, as before the split).
+        if self.inter.is_none() || self.tripped {
+            l.pump(out);
+        }
+        hooks.host_alive.store(l.host_active(), Ordering::Relaxed);
         // The driver bus runs outside `handle`, as on hardware; socket
         // jobs are taken as the firmware's socket task takes them.
-        if let Some(job) = dev.take_socket_job(out) {
+        if let Some(job) = l.take_socket_job(out) {
             let bus = if job.socket {
                 socket_bus(job.motor)
             } else {
@@ -1282,21 +1325,21 @@ impl<const M: usize> Core for CoreN<M> {
                 Ok(mut b) => b.transact_on(bus, job.driver.address, job.op()),
                 Err(_) => Err(kiseki_proto::DriverError::Bus),
             };
-            dev.finish_driver_job(r, out);
+            l.finish_driver_job(hal, r, out);
         }
         // The probe's sampling task, outside `handle` as on hardware.
         if self.cfg.probe.is_some() {
-            let now = dev.hal().clock.now();
+            let now = hal.clock.now();
             self.probe_secs += f64::from(now.wrapping_sub(self.probe_last))
                 / f64::from(self.cfg.tick_rate_hz.max(1));
             self.probe_last = now;
             if let Ok(mut p) = hooks.probe.lock() {
-                if let Some(job) = dev.take_probe_job() {
+                if let Some(job) = l.take_probe_job() {
                     let r = p.configure(job.cfg, self.probe_secs);
-                    dev.finish_probe_job(r, out);
+                    l.finish_probe_job(r, out);
                 }
                 for (_, reading) in p.advance(self.probe_secs) {
-                    dev.probe_sample(0, now, reading);
+                    l.probe_sample(0, now, reading);
                 }
             }
         }
@@ -1309,59 +1352,100 @@ impl<const M: usize> Core for CoreN<M> {
                 for m in out.0.drain(..) {
                     send(&m)?;
                 }
+                self.drain_backlog();
             }
             Some(t) => {
                 // `per_tick` datagrams per motion tick of device time
                 // (services also run on deliveries, between ticks).
                 let mt = self.cfg.motion_tick_ticks.max(1);
-                let ticks = dev.hal().clock.now().wrapping_sub(self.tx_last) / mt;
+                let ticks = self.hal.clock.now().wrapping_sub(self.tx_last) / mt;
                 self.tx_last = self.tx_last.wrapping_add(ticks.wrapping_mul(mt));
                 let n = (ticks as usize).saturating_mul(t.per_tick).min(out.0.len());
-                for m in out.0.drain(..n) {
+                for m in self.out.0.drain(..n) {
                     send(&m)?;
                 }
                 // The receive loop resumes once a slot is free.
-                while out.0.len() < out.2 {
-                    let Some(m) = self.backlog.pop_front() else {
-                        break;
-                    };
-                    dev.handle(&m, out);
-                    hooks.host_alive.store(dev.host_active(), Ordering::Relaxed);
-                }
+                self.drain_backlog();
             }
         }
         Ok(())
     }
 
     fn rebooting(&self) -> bool {
-        self.dev.bootloader_pending()
+        self.l.bootloader_pending()
+    }
+}
+
+impl<const M: usize> CoreN<M> {
+    /// The receive loop may take the next request: M and H took in what
+    /// L forwarded (`LinkCtx::ready`) and, with backpressure, a transmit
+    /// slot is free.
+    fn room(&self) -> bool {
+        self.l.ready()
+            && !(self.cfg.tx.is_some_and(|t| t.backpressure) && self.out.0.len() >= self.out.2)
+    }
+
+    fn handle_now(&mut self, msg: &[u8]) {
+        let now = self.hal.clock.now();
+        self.l.handle(&mut self.hal, msg, now, &mut self.out);
+        // Thread mode goes on to the transmit path (fault records, H's
+        // messages) after the request, as the firmware's link task does.
+        self.l.pump(&mut self.out);
+        self.hooks
+            .host_alive
+            .store(self.l.host_active(), Ordering::Relaxed);
+    }
+
+    /// Requests that waited, while the receive loop may take them.
+    fn drain_backlog(&mut self) {
+        while !self.backlog.is_empty() {
+            if !self.l.ready() {
+                self.l.pump(&mut self.out);
+            }
+            if !self.room() {
+                break;
+            }
+            let Some(m) = self.backlog.pop_front() else {
+                break;
+            };
+            self.handle_now(&m);
+        }
     }
 }
 
 /// One motion tick of [`SimSchedule::Interleaved`]: M runs on time; L's
-/// requests land before M, between M and H, or after H; H's chores and
-/// L's transmit work run late by up to `max_lag` ticks, in order.
-fn interleaved_tick<const M: usize>(dev: &mut SimDevice<M>, out: &mut VecOut, i: &mut Interleave) {
+/// requests land before M, between M and H, or after H (each once L is
+/// ready for it, as the firmware's receive loop); H's chores and L's
+/// transmit work run late by up to `max_lag` ticks, in order.
+fn interleaved_tick<const M: usize>(
+    m: &mut SimM<M>,
+    l: &mut SimL<M>,
+    hal: &mut SimHal,
+    out: &mut VecOut,
+    i: &mut Interleave,
+) {
     let at = i.next() % 3;
-    let handle = |dev: &mut SimDevice<M>, out: &mut VecOut, i: &mut Interleave| {
-        for m in i.inbox.drain(..) {
-            dev.run_l_handle(&m, out);
+    let handle = |l: &mut SimL<M>, hal: &mut SimHal, out: &mut VecOut, i: &mut Interleave| {
+        while !i.inbox.is_empty() && l.ready() {
+            let msg = i.inbox.remove(0);
+            let now = hal.clock.now();
+            l.handle(hal, &msg, now, out);
         }
     };
     if at == 0 {
-        handle(dev, out, i);
+        handle(l, hal, out, i);
     }
-    let now = dev.run_m(out);
+    let now = m.fast_path(hal);
     if at == 1 {
-        handle(dev, out, i);
+        handle(l, hal, out, i);
     }
-    let c = dev.next_chore();
+    let c = m.next_chore();
     i.chores.push((c, now));
     if i.h_late == 0 {
         for (c, t) in i.chores.drain(..) {
-            dev.run_h(c, t, out);
+            m.chore(hal, c, t);
             if c == kiseki_fw_core::Chore::ProbeFlush {
-                dev.run_l_probe(t, out);
+                l.flush_probe_batches(t, out);
             }
         }
         i.h_late = i.lag();
@@ -1369,10 +1453,10 @@ fn interleaved_tick<const M: usize>(dev: &mut SimDevice<M>, out: &mut VecOut, i:
         i.h_late -= 1;
     }
     if at == 2 {
-        handle(dev, out, i);
+        handle(l, hal, out, i);
     }
     if i.l_late == 0 {
-        while dev.run_l_work(out, 1) {}
+        l.pump(out);
         i.l_late = i.lag();
     } else {
         i.l_late -= 1;

@@ -78,6 +78,7 @@ use serde::Serialize;
 
 pub mod can_node;
 pub mod can_port;
+pub mod ctx;
 mod groups;
 mod house;
 mod link;
@@ -88,13 +89,14 @@ pub mod shared;
 pub mod thermal;
 pub use thermal::Thermal;
 pub mod tmc_uart;
+pub use ctx::{LinkCtx, MotionCtx, TickDone};
 pub use groups::MAX_GROUPS;
 pub use house::{HouseCore, HouseHal};
 pub use link::{EnqueuePrep, LinkCore, LinkHal, SegmentWork};
 pub use motion::{MotionCore, MotionHal};
 pub use probe::{MAX_PROBES, ProbeJob, Probes};
 pub use ring::Ring;
-pub use shared::{HousePort, LinkPort, MotionPort, Shared};
+pub use shared::{HousePort, LinkPort, MotionPort, Ports, Shared};
 
 #[cfg(any(test, feature = "schedule"))]
 mod schedule;
@@ -102,6 +104,8 @@ mod schedule;
 mod test_api;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ctx;
 #[cfg(test)]
 mod tests_driver;
 #[cfg(test)]
