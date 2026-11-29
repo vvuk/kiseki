@@ -612,6 +612,9 @@ impl Evaluator {
 }
 
 #[cfg(test)]
+mod reference;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
