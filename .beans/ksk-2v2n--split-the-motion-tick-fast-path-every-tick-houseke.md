@@ -1,11 +1,11 @@
 ---
 # ksk-2v2n
 title: 'Split the motion tick: fast path every tick, housekeeping in rotation; find the 2.3 ms SysTick blackout'
-status: todo
+status: in-progress
 type: task
 priority: high
 created_at: 2026-11-29T00:22:30Z
-updated_at: 2026-11-29T00:22:30Z
+updated_at: 2026-11-29T00:23:44Z
 ---
 
 From ksk-2823 / ksk-sta8. Measured on the SKR Mini (G0B1, 64 MHz, opt-level 2, prefetch on): idle tick typical 183, max 255 of 400 device ticks. Too much: target idle under 10-15 % and four motors moving under 50 %.

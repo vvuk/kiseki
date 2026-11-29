@@ -192,8 +192,9 @@ fn set(d: &mut Dev, heater: u8, duty: u16, hold_ms: u32) {
     );
 }
 
-/// Advance in 50-tick motion ticks for `ms`, keeping the host alive every
-/// 100 ms; returns faults and reports.
+/// Advance in 50-tick motion ticks for `ms` through [`Device::tick`] (the
+/// firmware's rotation: thermal every 4th tick), keeping the host alive
+/// every 100 ms; returns faults and reports.
 fn run(d: &mut Dev, ms: u32) -> (Vec<Fault>, Vec<ThermalReport>) {
     let mut o = out();
     let steps = ms * (HZ / 1000) / 50;
@@ -202,7 +203,7 @@ fn run(d: &mut Dev, ms: u32) -> (Vec<Fault>, Vec<ThermalReport>) {
         if i % 2000 == 0 {
             send(d, &mut o, GetClock::REQ_ID, &());
         }
-        d.poll(&mut o);
+        d.tick(&mut o);
     }
     let f = o.all::<Fault>(FaultTopic::TOPIC_ID);
     let r = o.all::<ThermalReport>(ThermalTopic::TOPIC_ID);
@@ -234,7 +235,9 @@ fn info_and_reports_raw_sums() {
     );
     assert_eq!(i.report_ticks, REPORT);
     assert_eq!(i.configured, 0);
-    let (_, r) = run(&mut d, 1000);
+    // 1001 ms: the thermal slot runs every 4th motion tick (200 us here),
+    // so the report due at 1000 ms comes up to 200 us later.
+    let (_, r) = run(&mut d, 1001);
     assert_eq!(r.len(), 4);
     assert_eq!(r[1].raw[0], 48_000);
     assert_eq!(r[1].raw[2], 0);
@@ -374,6 +377,9 @@ fn jumps_and_stuck_readings_fault() {
     let mut d = dev();
     configure(&mut d, cfg(0)).unwrap();
     hold(&mut d, 1000, 500);
+    // Past the report due at 500 ms (taken up to one thermal slot, 200 us,
+    // late), so the change falls on a report boundary.
+    run(&mut d, 1);
     d.hal_mut().adc[0] = Some(3000 - 300); // -4800 raw in one report
     let (f, _) = hold(&mut d, 1000, 500);
     assert_eq!(f[0].code, FaultCode::SensorJump, "{f:?}");
@@ -451,7 +457,7 @@ fn host_loss_and_disconnect_turn_heaters_off() {
     set(&mut d, 0, u16::MAX, 3000);
     for _ in 0..(1100 * 1000 / 50) {
         d.hal_mut().now = d.hal().now.wrapping_add(50);
-        d.poll(&mut o);
+        d.tick(&mut o);
     }
     assert!(!d.hal().heater[0]);
     let f = d.fault().unwrap();
@@ -660,11 +666,12 @@ fn linked_fan_is_forced_on_while_hot() {
         },
     );
     assert_eq!(o.all::<ThermalResult>(FanConfigEp::RESP_ID)[0], Ok(()));
-    let (_, r) = run(&mut d, 500);
+    // 501 ms: the second report is taken up to one thermal slot late.
+    let (_, r) = run(&mut d, 501);
     assert_eq!(r[1].fans_forced, 0);
     assert!(!d.hal().fan[1]);
     d.hal_mut().adc[0] = Some(2000); // 32 000 raw: hotter than 40 000
-    let (_, r) = run(&mut d, 500);
+    let (_, r) = run(&mut d, 501);
     assert_eq!(r[1].fans_forced, 2);
     assert!(d.hal().fan[1]);
     // A host command for half duty does not stop the forced fan.
@@ -868,7 +875,9 @@ fn dead_can_link_heater_deadline_and_host_loss_still_act() {
     // the device alive. Within the 1 s host-loss timeout (shorter than the
     // 2 s heater deadline) the heater is off.
     let off_at = dead_window(&mut d, &mut port, KEY, &mut o, 1100);
-    assert!(off_at <= 1_000_050, "off after {off_at} us");
+    // Host watch runs every 8th motion tick: up to 8 x 50 us after the
+    // timeout (was 50 us with the check in every tick).
+    assert!(off_at <= 1_000_450, "off after {off_at} us");
     assert!(!d.host_active());
     assert_eq!(d.fault().unwrap().code, FaultCode::HostLost);
 
@@ -973,7 +982,7 @@ fn dead_window(
             }
         }
         d.hal_mut().now = d.hal().now.wrapping_add(50);
-        d.poll(o);
+        d.tick(o);
         if off_at.is_none() && !d.hal().heater[0] {
             off_at = Some(i * 50);
         }

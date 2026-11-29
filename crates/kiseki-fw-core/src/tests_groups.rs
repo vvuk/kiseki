@@ -211,7 +211,7 @@ fn stream(d: &mut Dev, motor: u8, start: Tick) {
 fn advance(d: &mut Dev, out: &mut Out, to: Tick) {
     while d.hal().now != to {
         d.hal_mut().now = d.hal().now.wrapping_add(1);
-        d.poll(out);
+        d.tick(out);
     }
 }
 

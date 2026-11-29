@@ -196,7 +196,7 @@ fn enq(d: &mut Dev, out: &mut Out, s: &Seg) {
 fn advance(d: &mut Dev, out: &mut Out, to: Tick) {
     while d.hal().now != to {
         d.hal_mut().now = d.hal().now.wrapping_add(1);
-        d.poll(out);
+        d.tick(out);
     }
 }
 
@@ -486,7 +486,9 @@ fn sensor_batches() {
     let b: Vec<SensorBatch> = o.take(SensorTopic::TOPIC_ID);
     assert_eq!(b.len(), 2);
     assert_eq!(b[0].first_tick, 0);
-    assert_eq!(b[0].samples[1], 10);
+    // The mock reads `now`: the sample due at 10 is read at the next
+    // sensors slot of the rotation (every 8 `tick`s, here 8 device ticks).
+    assert!((10..18).contains(&b[0].samples[1]), "{}", b[0].samples[1]);
     assert_eq!(b[1].first_tick, 80);
 }
 
@@ -891,4 +893,105 @@ fn identity_defaults_derive_from_the_unique_id() {
         }
     }
     assert_eq!(O.device_id().as_str(), "toolhead");
+}
+
+/// The housekeeping budget (ksk-2v2n): over a long run with motion, every
+/// `tick` runs exactly one chore, each kind at its documented rate and
+/// never further apart than `chore_spacing`.
+#[test]
+fn tick_runs_one_chore_per_call_at_the_documented_rates() {
+    assert_eq!(chore_spacing(Chore::Thermal), 4);
+    assert_eq!(chore_spacing(Chore::Credits), 4);
+    for c in [
+        Chore::HostWatch,
+        Chore::Sensors,
+        Chore::ProbeFlush,
+        Chore::Board,
+    ] {
+        assert_eq!(chore_spacing(c), 8, "{c:?}");
+    }
+    let mut d = dev();
+    let mut o = Out::default();
+    let mut count = [0u32; Chore::COUNT];
+    let mut last = [None::<u32>; Chore::COUNT];
+    let mut gap = [0u32; Chore::COUNT];
+    let n = 80_000u32;
+    for i in 0..n {
+        if i % 1000 == 0 {
+            let at = d.hal().now + 20;
+            enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(at), 500, 0));
+        }
+        d.hal_mut().now += 10;
+        let c = d.tick(&mut o).index();
+        count[c] += 1;
+        if let Some(l) = last[c] {
+            gap[c] = gap[c].max(i - l);
+        }
+        last[c] = Some(i);
+        o.0.clear();
+    }
+    assert_eq!(count.iter().sum::<u32>(), n);
+    for c in [
+        Chore::Thermal,
+        Chore::Credits,
+        Chore::HostWatch,
+        Chore::Sensors,
+        Chore::ProbeFlush,
+        Chore::Board,
+    ] {
+        let s = chore_spacing(c);
+        assert_eq!(count[c.index()], n / s, "{c:?}");
+        assert_eq!(gap[c.index()], s, "{c:?}");
+    }
+}
+
+/// A Credit at the end of a stream leaves within one credits spacing (4
+/// ticks) of the tick that ended it.
+#[test]
+fn stream_end_credit_leaves_within_the_credits_spacing() {
+    for phase in 0..8u32 {
+        let mut d = dev();
+        let mut o = Out::default();
+        for _ in 0..phase {
+            d.hal_mut().now += 10;
+            d.tick(&mut o);
+        }
+        o.0.clear();
+        let t0 = d.hal().now + 20;
+        enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(t0), 50, 0));
+        o.acks();
+        let mut ended = None;
+        let mut credit = None;
+        for i in 0..100u32 {
+            d.hal_mut().now += 10;
+            d.tick(&mut o);
+            if ended.is_none() && !d.motor_busy(0) {
+                ended = Some(i);
+            }
+            if credit.is_none() && !o.take::<Credit>(CreditTopic::TOPIC_ID).is_empty() {
+                credit = Some(i);
+            }
+        }
+        let (e, c) = (ended.unwrap(), credit.unwrap());
+        assert!(
+            c >= e && c - e < chore_spacing(Chore::Credits),
+            "phase {phase}: {e} {c}"
+        );
+    }
+}
+
+/// `Ring::clear` is O(1) but leaves nothing reachable.
+#[test]
+fn halt_then_restream_sees_no_stale_segments() {
+    let mut d = dev();
+    let mut o = Out::default();
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(100), 50, 0));
+    enq(&mut d, &mut o, &seg(1, StreamMark::Mid, 50, 0));
+    req(&mut d, &mut o, HaltEp::REQ_ID, &Halt);
+    o.0.clear();
+    enq(&mut d, &mut o, &seg(0, StreamMark::StartEnd(200), 50, 0));
+    assert!(o.acks().iter().all(Result::is_ok));
+    advance(&mut d, &mut o, 1000);
+    assert!(!d.motor_busy(0));
+    assert!(d.fault().is_none(), "{:?}", d.fault());
 }

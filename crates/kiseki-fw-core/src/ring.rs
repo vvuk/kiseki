@@ -65,8 +65,13 @@ impl<T: Copy, const N: usize> Ring<T, N> {
         self.len = self.len.saturating_sub(1);
         v
     }
-    /// Remove everything.
+    /// Remove everything. O(1): only the indices are reset. The stale
+    /// slots are unreachable (`pop` reads only the `len` slots from `head`,
+    /// each written by `push` since), so they need no zeroing; zeroing a
+    /// 64-deep segment queue per motor made a halt cost thousands of
+    /// cycles inside the motion interrupt (host-loss action, ksk-2v2n).
     pub fn clear(&mut self) {
-        *self = Self::new();
+        self.head = 0;
+        self.len = 0;
     }
 }

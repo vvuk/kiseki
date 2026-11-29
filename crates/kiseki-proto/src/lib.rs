@@ -634,6 +634,9 @@ pub enum InputConfigError {
     Unavailable,
     /// The input is the trigger of an armed group; disarm first.
     Armed,
+    /// The device tripped its motion-interrupt overrun guard
+    /// ([`FaultCode::TickOverrun`]): no pin is reconfigured until reset.
+    Faulted,
 }
 
 /// Response of [`InputConfigEp`]: the setting now in force.

@@ -14,7 +14,7 @@ use kiseki_host::{Client, Event, HostError, World};
 use kiseki_link::canlink::CanLink;
 use kiseki_link::vlink::{VirtualCan, can_pair};
 use kiseki_proto::*;
-use kiseki_sim::{SimConfig, SimHandle, spawn_virtual};
+use kiseki_sim::{SimConfig, SimHandle, SimThermalSpec, spawn_virtual};
 use std::time::Duration;
 
 const HOST_TX: u32 = 0x100;
@@ -25,7 +25,15 @@ fn setup() -> (Client<CanLink<VirtualCan>>, SimHandle) {
     let (h, d) = can_pair(&clock, 5);
     let sim = spawn_virtual(
         CanLink::with_clock(d, DEV_TX, HOST_TX, clock.clone()),
-        SimConfig::default(),
+        SimConfig {
+            // One fan output (no plant): `fan/set` after the trip must
+            // leave it off.
+            thermal: SimThermalSpec {
+                fans: vec![vec![]],
+                ..SimThermalSpec::default()
+            },
+            ..SimConfig::default()
+        },
     );
     let mut c = Client::new(CanLink::with_clock(h, HOST_TX, DEV_TX, clock));
     let caps = c.identify().unwrap().caps;
@@ -100,6 +108,18 @@ fn injected_overrun_latches_refuses_and_stays_reachable() {
         duty: u16::MAX,
     })
     .unwrap();
+    // Ignored: the fan pin stays off (several PWM periods later).
+    clk.sleep(Duration::from_millis(50));
+    let fan = sim.thermal().lock().unwrap().fan_on.clone();
+    assert_eq!(fan, vec![false], "fan/set after the trip drove the fan");
+    assert_eq!(
+        c.request::<InputConfigEp>(&InputConfig {
+            input: 0,
+            pull: Some(InputPull::Up),
+        })
+        .unwrap(),
+        Err(InputConfigError::Faulted)
+    );
     assert_eq!(
         c.request::<DriverAttachEp>(&DriverAttach {
             motor: 0,

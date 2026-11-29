@@ -83,12 +83,14 @@ fn time_to_release(c: &Client<CanLink<VirtualCan>>, sim: &SimHandle, max: Durati
 
 /// `took` (from `from`) against a release `timeout` of device time after
 /// `from`: the device clock runs 75 ppm fast, so its timeout ends that much
-/// earlier in host time; the watch runs at motion ticks (50 us either way)
-/// and the test polls every 100 us.
+/// earlier in host time; the watch runs in the host-watch slot of the
+/// device's housekeeping rotation, every 8th motion tick (up to 400 us
+/// late; was every tick, 50 us, before ksk-2v2n), and the test polls every
+/// 100 us.
 fn assert_release_at(took: Duration, timeout: Duration) {
     let expect = timeout.mul_f64(1.0 - 75e-6);
     assert!(
-        took + Duration::from_micros(51) >= expect && took <= expect + Duration::from_micros(151),
+        took + Duration::from_micros(51) >= expect && took <= expect + Duration::from_micros(501),
         "released after {took:?}, expected {expect:?}"
     );
 }

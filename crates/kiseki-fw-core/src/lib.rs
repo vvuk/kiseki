@@ -120,35 +120,103 @@ pub trait Clock {
     fn mark(&mut self, _phase: TickPhase) {}
 }
 
-/// The phases of [`Device::poll`], in order, for [`Clock::mark`].
+/// The phases of [`Device::tick`] and [`Device::poll`], in order, for
+/// [`Clock::mark`]. The first four are the fast path (every motion tick);
+/// [`TickPhase::Chore`] ends the housekeeping item that followed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TickPhase {
     /// Pin schedule.
     Pins,
     /// Segment evaluation and step output.
     Motion,
-    /// Stop group triggers and keepalives.
+    /// Stop group triggers (digital and probe) and keepalives.
     Groups,
-    /// Host-loss watchdog.
-    HostWatch,
-    /// Heater and fan PWM, deadlines, ADC, thermal checks.
-    Thermal,
-    /// Sensor sampling.
-    Sensors,
-    /// Probe batches.
-    ProbeFlush,
-    /// Group reports, faults and credits.
+    /// Group reports (`Triggered`, `GroupStopped`, `TriggerAlive`) and
+    /// faults: the end of the fast path.
     Reports,
+    /// The housekeeping item ([`Chore`]) of this tick.
+    Chore,
 }
 
 impl TickPhase {
     /// Number of phases.
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 5;
 
-    /// Index `0..COUNT`, in poll order.
+    /// Index `0..COUNT`, in order.
     pub const fn index(self) -> usize {
         self as usize
     }
+}
+
+/// Housekeeping run by [`Device::tick`]: exactly one per motion tick, in
+/// the fixed [`CHORE_ROTATION`] (ksk-2v2n). Everything that is not needed
+/// for step timing, the pin schedule or the trigger latency is here; each
+/// item is time-based (it does what is due at `now`), so running it less
+/// often delays its work by at most one rotation slot spacing and loses
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chore {
+    /// Heater deadlines, heater and fan PWM, ADC sampling; on every 16th
+    /// sample the thermal checks and the `ThermalReport`.
+    Thermal,
+    /// `Credit` messages.
+    Credits,
+    /// Host-loss watchdog.
+    HostWatch,
+    /// Sensor sampling and batches.
+    Sensors,
+    /// Probe sample batches.
+    ProbeFlush,
+    /// Nothing in fw-core: board code's own housekeeping (the firmware's
+    /// supervisor-beat check).
+    Board,
+}
+
+impl Chore {
+    /// Number of kinds.
+    pub const COUNT: usize = 6;
+
+    /// Index `0..COUNT`.
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Rotation of [`Device::tick`]: slot `n % 8` at the `n`-th call. Thermal
+/// and credits every 4 ticks, the rest every 8 (at 20 kHz: 200 us and
+/// 400 us). PROPOSED (docs/decisions.md).
+pub const CHORE_ROTATION: [Chore; 8] = [
+    Chore::Thermal,
+    Chore::Credits,
+    Chore::HostWatch,
+    Chore::Sensors,
+    Chore::Thermal,
+    Chore::Credits,
+    Chore::ProbeFlush,
+    Chore::Board,
+];
+
+/// Most motion ticks between two runs of `c` in [`CHORE_ROTATION`].
+pub const fn chore_spacing(c: Chore) -> u32 {
+    let n = CHORE_ROTATION.len();
+    let mut worst = 0;
+    let mut i = 0;
+    while i < n {
+        if CHORE_ROTATION[i] as u8 == c as u8 {
+            let mut d = 1;
+            while d <= n {
+                if CHORE_ROTATION[(i + d) % n] as u8 == c as u8 {
+                    break;
+                }
+                d += 1;
+            }
+            if d > worst {
+                worst = d;
+            }
+        }
+        i += 1;
+    }
+    worst as u32
 }
 
 /// Digital output pins.
@@ -498,6 +566,16 @@ pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     /// [`Device::tick_overrun`] latched: the fault cannot be cleared until
     /// reset.
     locked_out: bool,
+    /// Next [`CHORE_ROTATION`] slot of [`Device::tick`].
+    rotation: u8,
+    /// Fast-path hints: `false` only when the fast path itself (or a
+    /// refresh) saw nothing of the kind, so that it skips the work. Every
+    /// [`Device::handle`] (the only way pins, streams and groups are added)
+    /// ends with [`Device::refresh_hints`], which sets each from the state.
+    /// A `true` hint is never wrong (it costs only the scan).
+    hint_pins: bool,
+    hint_motion: bool,
+    hint_groups: bool,
 }
 
 /// Host-loss watchdog state.
@@ -566,6 +644,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             probe_job: None,
             probe_batch_min: probe_batch_min(cfg.tick_rate_hz),
             locked_out: false,
+            rotation: 0,
+            hint_pins: true,
+            hint_motion: true,
+            hint_groups: true,
             host: HostWatch {
                 timeout: HostTimeout::Millis(HOST_TIMEOUT_DEFAULT_MS),
                 last: boot,
@@ -807,6 +889,25 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     /// Handle one received datagram, sending the response to `out`.
     pub fn handle(&mut self, msg: &[u8], out: &mut impl Outbox) {
+        self.handle_inner(msg, out);
+        self.refresh_hints();
+    }
+
+    /// Set the fast-path hints from the state (see `hint_pins`).
+    fn refresh_hints(&mut self) {
+        self.hint_pins = self.pins.iter().any(Option::is_some);
+        self.hint_motion = self.motors.iter().any(|m| m.active);
+        self.hint_groups = self.groups.iter().any(Option::is_some);
+    }
+
+    /// A motor may be streaming (cheap: the fast-path hint, `true` whenever
+    /// any motor is active; it can stay `true` for one tick after the last
+    /// stream ended).
+    pub fn motion_hint(&self) -> bool {
+        self.hint_motion
+    }
+
+    fn handle_inner(&mut self, msg: &[u8], out: &mut impl Outbox) {
         let Ok((hdr, body)) = split(msg) else {
             self.counters.bad_messages = self.counters.bad_messages.saturating_add(1);
             return;
@@ -1907,6 +2008,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     fn configure_input(&mut self, r: InputConfig) -> InputConfigResult {
+        if self.locked_out {
+            return Err(InputConfigError::Faulted);
+        }
         if r.input >= self.hal.input_count() || r.input >= 32 {
             return Err(InputConfigError::NoSuchInput);
         }
@@ -2133,6 +2237,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Constant work: one input read per armed trigger, no allocation. On a
     /// chip this belongs in the motion-tick interrupt.
     fn run_groups(&mut self, now: Tick) {
+        self.hint_groups = self.groups.iter().any(Option::is_some);
         for i in 0..MAX_GROUPS {
             // Empty slots cost no struct copy.
             if !matches!(self.groups.get(i), Some(Some(_))) {
@@ -2326,7 +2431,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// until reset, so motion, enables and heating stay refused, and so do
     /// fan configuration (`fan/set` is ignored), driver attach, register
     /// and configured requests, probe configuration and streams, and sensor
-    /// configuration (`Faulted`). Requests
+    /// configuration and input configuration (`Faulted`). Requests
     /// that only read (identify, describe, clock, position) and
     /// `kiseki/bootloader/enter` still work. Board code then stops calling
     /// [`Device::poll`].
@@ -2376,26 +2481,90 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     // ------------------------------------------------------------ poll
 
-    /// Run everything that is due at the current tick.
+    /// Run everything that is due at the current tick: the fast path and
+    /// every housekeeping item. For callers that poll rarely or irregularly
+    /// (unit tests); a board's motion interrupt calls [`Device::tick`].
     pub fn poll(&mut self, out: &mut impl Outbox) {
-        let now = self.hal.now();
-        self.run_pins(now);
-        self.hal.mark(TickPhase::Pins);
-        self.run_motion(now);
-        self.hal.mark(TickPhase::Motion);
-        self.run_groups(now);
-        self.hal.mark(TickPhase::Groups);
-        self.run_host_watch(now);
-        self.hal.mark(TickPhase::HostWatch);
-        self.run_thermal(now, out);
-        self.hal.mark(TickPhase::Thermal);
-        self.run_sensors(now, out);
-        self.hal.mark(TickPhase::Sensors);
-        self.flush_probe_batches(now, out);
-        self.hal.mark(TickPhase::ProbeFlush);
-        // Group reports first: a Triggered is the most urgent message.
-        self.flush_group_reports(out);
+        self.refresh_hints();
+        let now = self.fast_path(out);
+        for c in [
+            Chore::HostWatch,
+            Chore::Thermal,
+            Chore::Sensors,
+            Chore::ProbeFlush,
+            Chore::Credits,
+        ] {
+            self.housekeeping(c, now, out);
+        }
+        // A fault raised by a chore goes out in this call, as before.
         self.flush_faults(out);
+        self.hal.mark(TickPhase::Chore);
+    }
+
+    /// One motion tick (board code: once per motion interrupt). The fast
+    /// path every time: scheduled pins, motion samples and step output,
+    /// trigger and keepalive checks (the probe trigger included), then
+    /// the urgent reports (`Triggered`, `GroupStopped`, `TriggerAlive`,
+    /// faults). Then exactly one housekeeping item, the next of
+    /// [`CHORE_ROTATION`], which is returned ([`Chore::Board`]: board code
+    /// runs its own). A fault a chore raises goes out on the next tick's
+    /// fast path (one tick later).
+    ///
+    /// The two halves are separate entry points ([`Device::fast_path`],
+    /// [`Device::next_chore`] + [`Device::housekeeping`]) so that a board
+    /// can later run housekeeping in another context; today both run in
+    /// the motion interrupt, in this order.
+    pub fn tick(&mut self, out: &mut impl Outbox) -> Chore {
+        let now = self.fast_path(out);
+        let c = self.next_chore();
+        self.housekeeping(c, now, out);
+        self.hal.mark(TickPhase::Chore);
+        c
+    }
+
+    /// The next item of [`CHORE_ROTATION`] (advances the rotation).
+    pub fn next_chore(&mut self) -> Chore {
+        let slot = usize::from(self.rotation) % CHORE_ROTATION.len();
+        self.rotation = (slot as u8).wrapping_add(1) % CHORE_ROTATION.len() as u8;
+        CHORE_ROTATION.get(slot).copied().unwrap_or(Chore::Board)
+    }
+
+    /// The fast path of [`Device::tick`]: pins, motion, triggers, urgent
+    /// reports. Returns `now`, the tick the samples were taken at.
+    pub fn fast_path(&mut self, out: &mut impl Outbox) -> Tick {
+        let now = self.hal.now();
+        if self.hint_pins {
+            self.run_pins(now);
+        }
+        self.hal.mark(TickPhase::Pins);
+        if self.hint_motion {
+            self.run_motion(now);
+        }
+        self.hal.mark(TickPhase::Motion);
+        if self.hint_groups {
+            self.run_groups(now);
+            // Group reports first: a Triggered is the most urgent message.
+            self.flush_group_reports(out);
+        }
+        self.hal.mark(TickPhase::Groups);
+        self.flush_faults(out);
+        self.hal.mark(TickPhase::Reports);
+        now
+    }
+
+    /// Run housekeeping item `c` for `now` ([`Chore::Board`]: nothing).
+    pub fn housekeeping(&mut self, c: Chore, now: Tick, out: &mut impl Outbox) {
+        match c {
+            Chore::Thermal => self.run_thermal(now, out),
+            Chore::Credits => self.flush_credits(out),
+            Chore::HostWatch => self.run_host_watch(now),
+            Chore::Sensors => self.run_sensors(now, out),
+            Chore::ProbeFlush => self.flush_probe_batches(now, out),
+            Chore::Board => {}
+        }
+    }
+
+    fn flush_credits(&mut self, out: &mut impl Outbox) {
         for i in 0..M {
             let Some(m) = self.motors.get_mut(i) else {
                 continue;
@@ -2407,7 +2576,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     completed: m.completed,
                 };
                 // Only a Credit that went out counts as reported; otherwise
-                // it is retried on the next poll.
+                // it is retried at the next credits slot.
                 if self.publish(out, CreditTopic::TOPIC_ID, &c)
                     && let Some(m) = self.motors.get_mut(i)
                 {
@@ -2416,22 +2585,26 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 }
             }
         }
-        self.hal.mark(TickPhase::Reports);
     }
 
     fn run_pins(&mut self, now: Tick) {
+        let mut left = false;
         for slot in &mut self.pins {
-            if let Some((pin, t)) = *slot
-                && tick_diff(now, t) >= 0
-            {
-                self.hal.toggle(pin);
-                *slot = None;
+            if let Some((pin, t)) = *slot {
+                if tick_diff(now, t) >= 0 {
+                    self.hal.toggle(pin);
+                    *slot = None;
+                } else {
+                    left = true;
+                }
             }
         }
+        self.hint_pins = left;
     }
 
     fn run_motion(&mut self, now: Tick) {
         let mt = self.cfg.motion_tick_ticks.max(1);
+        let mut live = false;
         for i in 0..M {
             let mut fault = None;
             if let Some(m) = self.motors.get_mut(i) {
@@ -2486,11 +2659,17 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                     }
                 }
             }
+            if self.motors.get(i).is_some_and(|m| m.active) {
+                live = true;
+            }
             if let Some(f) = fault {
                 self.raise(f);
             }
         }
         self.hal.flush_steps();
+        // A fault raised above stops every motor: `live` may be stale
+        // `true` for one tick, never stale `false`.
+        self.hint_motion = live;
     }
 
     fn run_thermal(&mut self, now: Tick, out: &mut impl Outbox) {
@@ -2576,7 +2755,22 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.thermal.refused
     }
 
+    /// Every sample due at `now`, at most one batch per sensor per call:
+    /// with the sensors slot every 8 motion ticks, samples due between two
+    /// slots are taken together (the value read at the slot, the batch
+    /// ticks nominal), so an interval below 8 motion ticks repeats
+    /// readings but keeps the batch rate and its timestamps.
     fn run_sensors(&mut self, now: Tick, out: &mut impl Outbox) {
+        for _ in 0..SENSOR_BATCH_LEN {
+            if !self.run_sensors_once(now, out) {
+                break;
+            }
+        }
+    }
+
+    /// One due sample per sensor; `false` if none was due.
+    fn run_sensors_once(&mut self, now: Tick, out: &mut impl Outbox) -> bool {
+        let mut any = false;
         let n = usize::from(self.hal.sensor_count()).min(MAX_SENSORS);
         for i in 0..n {
             // Checked by reference: no copy of the batch buffer unless due.
@@ -2590,6 +2784,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             let Some(s) = self.sensors.get(i).copied() else {
                 continue;
             };
+            any = true;
             let v = self.hal.read(i as u8);
             let mut s = s;
             if s.fill == 0 {
@@ -2614,6 +2809,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
                 *slot = s;
             }
         }
+        any
     }
 }
 

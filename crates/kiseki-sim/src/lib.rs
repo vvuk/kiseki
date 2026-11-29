@@ -1039,7 +1039,10 @@ impl<const M: usize> Core for CoreN<M> {
         // Tripped: the firmware's motion interrupt no longer runs the
         // device (it only counts and re-forces the safe levels).
         if !dev.locked_out() {
-            dev.poll(out);
+            // One motion tick as the firmware's interrupt runs it: the fast
+            // path and one housekeeping item of the rotation (ksk-2v2n).
+            // `Chore::Board` has nothing to do here (no supervisor task).
+            dev.tick(out);
         }
         hooks.host_alive.store(dev.host_active(), Ordering::Relaxed);
         if let Some((motor, steps)) = dev.hal_mut().overrun.take() {

@@ -38,21 +38,18 @@ impl Datagram {
 pub type TxChannel = Channel<CriticalSectionRawMutex, Datagram, TX_SLOTS>;
 
 /// [`Outbox`] that encodes into a staging datagram and queues it on commit.
+/// The staging buffer is created (zeroed) on the first `grant` only: the
+/// motion interrupt builds one of these every tick and most ticks send
+/// nothing (ksk-ta0q: the 64-byte clear was paid every tick).
 pub struct ChannelOutbox<'a> {
     ch: &'a TxChannel,
-    staging: Datagram,
+    staging: Option<Datagram>,
 }
 
 impl<'a> ChannelOutbox<'a> {
     /// Outbox onto `ch`.
     pub fn new(ch: &'a TxChannel) -> Self {
-        Self {
-            ch,
-            staging: Datagram {
-                len: 0,
-                buf: [0; TX_MESSAGE],
-            },
-        }
+        Self { ch, staging: None }
     }
 }
 
@@ -61,13 +58,20 @@ impl Outbox for ChannelOutbox<'_> {
         if self.ch.is_full() {
             return Err(OutboxFull);
         }
-        Ok(&mut self.staging.buf)
+        let d = self.staging.get_or_insert(Datagram {
+            len: 0,
+            buf: [0; TX_MESSAGE],
+        });
+        Ok(&mut d.buf)
     }
 
     fn commit(&mut self, len: usize) {
-        self.staging.len = len.min(TX_MESSAGE) as u8;
-        // Cannot fail: grant checked for space, and both senders run with
-        // the device locked (a critical section), so nothing sends between.
-        let _ = self.ch.try_send(self.staging);
+        if let Some(d) = self.staging.as_mut() {
+            d.len = len.min(TX_MESSAGE) as u8;
+            // Cannot fail: grant checked for space, and both senders run
+            // with the device locked (a critical section), so nothing
+            // sends between.
+            let _ = self.ch.try_send(*d);
+        }
     }
 }
