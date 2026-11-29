@@ -101,13 +101,13 @@ pub async fn run(mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT]) -> ! {
         BAUD
     );
     loop {
-        // Take and quiet check under one device lock: no request handled
-        // in between (`Device::take_socket_job`).
+        // Take and quiet check under one link lock: no request handled
+        // in between (`LinkCtx::take_socket_job`).
         // A session end only ends the wait early (the queue is empty then).
         let _ = crate::outbox::wait_room(&motion::TX).await;
-        let job = motion::with_device_at(crate::sites::Site::SocketBus, |d| {
+        let job = motion::with_link_at(crate::sites::Site::SocketBus, |l| {
             let mut out = ChannelOutbox::new(&motion::TX);
-            d.take_socket_job(&mut out)
+            l.ctx.take_socket_job(&mut out)
         })
         .flatten();
         let Some(job) = job else {
@@ -131,9 +131,9 @@ pub async fn run(mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT]) -> ! {
         }
         // A session end cancelled the job: finishing it is then a no-op.
         let _ = crate::outbox::wait_room(&motion::TX).await;
-        motion::with_device_at(crate::sites::Site::SocketBus, |d| {
+        motion::with_link_at(crate::sites::Site::SocketBus, |l| {
             let mut out = ChannelOutbox::new(&motion::TX);
-            d.finish_driver_job(r, &mut out);
+            l.ctx.finish_driver_job(&l.hal, r, &mut out);
         });
     }
 }

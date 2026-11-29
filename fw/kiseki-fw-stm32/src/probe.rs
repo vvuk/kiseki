@@ -67,8 +67,8 @@ fn push(reading: ProbeReading) {
     // The read tick is taken before the lock: waiting for it (a motion
     // tick in progress) neither lengthens the hold nor skews the stamp.
     let tick = TickTimer::now_raw();
-    motion::with_device_at(crate::sites::Site::Probe, |d| {
-        d.probe_sample(PROBE, tick, reading)
+    motion::with_link_at(crate::sites::Site::Probe, |l| {
+        l.ctx.probe_sample(PROBE, tick, reading)
     });
 }
 
@@ -96,7 +96,7 @@ async fn session(bus: &mut Bus<'_>, health: &mut bus_logic::BusHealth, mut resto
     let mut latch = StatusLatch::default();
     loop {
         if let Some(job) =
-            motion::with_device_at(crate::sites::Site::Probe, |d| d.take_probe_job()).flatten()
+            motion::with_link_at(crate::sites::Site::Probe, |l| l.ctx.take_probe_job()).flatten()
         {
             // The bus is fixed at build time: a config naming another bus is
             // refused with no bus traffic (and no recovery).
@@ -109,9 +109,9 @@ async fn session(bus: &mut Bus<'_>, health: &mut bus_logic::BusHealth, mut resto
                 );
                 // A session end cancelled the job: finishing it is then a no-op.
                 let _ = crate::outbox::wait_room(&motion::TX).await;
-                motion::with_device_at(crate::sites::Site::Probe, |d| {
+                motion::with_link_at(crate::sites::Site::Probe, |l| {
                     let mut out = ChannelOutbox::new(&motion::TX);
-                    d.finish_probe_job(Err(e), &mut out);
+                    l.ctx.finish_probe_job(Err(e), &mut out);
                 });
                 continue;
             }
@@ -126,9 +126,9 @@ async fn session(bus: &mut Bus<'_>, health: &mut bus_logic::BusHealth, mut resto
             let bus_failed = matches!(r, Err(ProbeError::Bus));
             // A session end cancelled the job: finishing it is then a no-op.
             let _ = crate::outbox::wait_room(&motion::TX).await;
-            motion::with_device_at(crate::sites::Site::Probe, |d| {
+            motion::with_link_at(crate::sites::Site::Probe, |l| {
                 let mut out = ChannelOutbox::new(&motion::TX);
-                d.finish_probe_job(r, &mut out);
+                l.ctx.finish_probe_job(r, &mut out);
             });
             if bus_failed {
                 return;
@@ -143,7 +143,7 @@ async fn session(bus: &mut Bus<'_>, health: &mut bus_logic::BusHealth, mut resto
             // fw-core still holds.
             restore = false;
             if let Some(c) =
-                motion::with_device_at(crate::sites::Site::Probe, |d| d.probe_config(PROBE))
+                motion::with_link_at(crate::sites::Site::Probe, |l| l.ctx.probe_config(PROBE))
                     .flatten()
             {
                 if configure(bus, &c).await.is_err() {
@@ -154,7 +154,7 @@ async fn session(bus: &mut Bus<'_>, health: &mut bus_logic::BusHealth, mut resto
             }
         }
         if let Some(c) =
-            motion::with_device_at(crate::sites::Site::Probe, |d| d.probe_config(PROBE)).flatten()
+            motion::with_link_at(crate::sites::Site::Probe, |l| l.ctx.probe_config(PROBE)).flatten()
         {
             if poll(bus, &c, &mut latch).await.is_err() {
                 push(ProbeReading::Bus);

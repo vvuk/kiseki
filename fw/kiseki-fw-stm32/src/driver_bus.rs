@@ -56,13 +56,14 @@ const POLL: Duration = Duration::from_micros(500);
 pub async fn run_failed() -> ! {
     loop {
         if let Some(Some(_)) =
-            motion::with_device_at(crate::sites::Site::DriverBus, |d| d.take_driver_job())
+            motion::with_link_at(crate::sites::Site::DriverBus, |l| l.ctx.take_driver_job())
         {
             // A session end cancelled the job: finishing it is then a no-op.
             let _ = crate::outbox::wait_room(&motion::TX).await;
-            motion::with_device_at(crate::sites::Site::DriverBus, |d| {
+            motion::with_link_at(crate::sites::Site::DriverBus, |l| {
                 let mut out = ChannelOutbox::new(&motion::TX);
-                d.finish_driver_job(Err(DriverError::Bus), &mut out);
+                l.ctx
+                    .finish_driver_job(&l.hal, Err(DriverError::Bus), &mut out);
             });
         }
         Timer::after(POLL).await;
@@ -74,7 +75,7 @@ pub async fn run(mut uart: BufferedUart<'_>) -> ! {
     info!("driver bus {} at {} baud", crate::board::DRIVER_BUS, BAUD);
     loop {
         let Some(job) =
-            motion::with_device_at(crate::sites::Site::DriverBus, |d| d.take_driver_job())
+            motion::with_link_at(crate::sites::Site::DriverBus, |l| l.ctx.take_driver_job())
                 .flatten()
         else {
             Timer::after(POLL).await;
@@ -86,9 +87,9 @@ pub async fn run(mut uart: BufferedUart<'_>) -> ! {
         }
         // A session end cancelled the job: finishing it is then a no-op.
         let _ = crate::outbox::wait_room(&motion::TX).await;
-        motion::with_device_at(crate::sites::Site::DriverBus, |d| {
+        motion::with_link_at(crate::sites::Site::DriverBus, |l| {
             let mut out = ChannelOutbox::new(&motion::TX);
-            d.finish_driver_job(r, &mut out);
+            l.ctx.finish_driver_job(&l.hal, r, &mut out);
         });
     }
 }

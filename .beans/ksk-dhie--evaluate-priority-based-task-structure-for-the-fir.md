@@ -69,3 +69,18 @@ Also for step 3: EnqueueError::Busy (host must retry; QueueFull is used meanwhil
 [x] tests_ctx (incl. two-thread LinkCtx/MotionCtx stream, bit-exact vs Device); simulator runs the split contexts
 [ ] Firmware conversion (HAL split, SysTick-owned MotionCtx, LinkCtx in thread mode, statistics without stopping M, check-tick-code.sh re-pointed): see HANDOFF.md on the branch
 [ ] Hardware measurement of step 3
+
+## Step 3 progress (branch ctx3, round 2, 2026-11-29): firmware
+
+- [x] Miri line: `ctx_ tests_schedule` passes at this tip (28 passed, 1 ignored, about 3 min); the round-1 hangs did not reproduce, the two-thread test already runs `n = 12` under Miri; no change needed
+- [x] Firmware: `MotionCtx` owned by SysTick (`fw-support::irq_cell`, the one new `unsafe`, Miri-tested), `LinkCtx` under a `ThreadModeRawMutex` mutex; HAL split (`BoardHal` motion half, `BoardLink` link half); `Device` gone from every image
+- [x] Receive loops (USB, CAN) wait for `motion::link_ready`; session end drops the old session's answers (`motion::end_session`); motion interrupt not started: thread mode runs `intake_only`
+- [x] Statistics by snapshot (`fw-support::mailbox`); bench timing pages and the 10 s log unchanged in shape; site holds now link-lock holds
+- [x] `RAMTEXT_FUNCTIONS` (fast_path_busy dropped: inlined into SysTick), `check-tick-code.sh` re-pointed (`run_chore`, SysTick 3249/3550, segment_done bound 165 -> 175)
+- [x] ksk-gati closed
+- [ ] Hardware measurement (#167, coordinator)
+- [ ] EBB36 CAN + probe image over its 92 % budget: 115 688 of 122 880 B (2 639 B over; base was 907 over); not raised, for the user
+- [ ] Optional: bench-image measurement of the longest masked stretch (custom critical-section impl with TIM2 stamps); not done
+- [ ] Step 4 (H in its own interrupt) after #167
+
+Checks (round 2): `cargo test --workspace`, workspace clippy, fmt, thumbv6m fw-core build: green (host crates unchanged this round). fw: fmt, SKR, SKR+probe, EBB36 CAN, EBB36 USB, H723 builds, all three clippy profiles, fw-support tests (138): green; EBB36 CAN + probe fails its 92 % budget (above). Miri: fw-support `log_ring spsc irq_cell mailbox` 26 passed; fw-core `ctx_ tests_schedule` 28 passed, 1 ignored. `check-tick-code.sh`: pass (counts in HANDOFF.md).

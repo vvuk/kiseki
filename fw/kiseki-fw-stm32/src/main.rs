@@ -51,7 +51,7 @@ mod usb_link;
 use defmt::{error, info};
 use embassy_executor::Spawner;
 use embassy_futures::join::{join, join4};
-use kiseki_fw_core::{Config as CoreConfig, Device, DeviceIdentity};
+use kiseki_fw_core::{Config as CoreConfig, DeviceIdentity};
 use kiseki_fw_support::boot_check;
 
 mod board {
@@ -232,17 +232,20 @@ async fn main(_spawner: Spawner) {
         hal::TICK_HZ,
         clock.clock_hz()
     );
+    // The board in two halves (`hal.rs`): the motion interrupt's and
+    // thread mode's; the input slots are configured by the link half and
+    // read by the motion half.
+    let inputs = board::inputs!(p);
     let hal = hal::BoardHal::new(
         clock,
         board::motor_pins!(p),
         board::out_pins!(p),
-        board::status_led!(p),
-        board::inputs!(p),
+        &inputs,
         held,
-        hiz,
     );
+    let link_hal = hal::BoardLink::new(board::status_led!(p), inputs, hal.heater_pins(), hiz);
     // The device id: USB serial number and identify (see kiseki_proto::identity).
-    let device_id = hal.device_id();
+    let device_id = link_hal.device_id();
     info!(
         "device id {} ({})",
         device_id.as_str(),
@@ -281,62 +284,57 @@ async fn main(_spawner: Spawner) {
         info!("CAN nonce {=u32:08x} ({} LSI captures)", n, lsi);
         n
     };
-    let mut device: motion::KisekiDevice = Device::new(
-        hal,
-        CoreConfig {
-            board_hash: board::BOARD_HASH,
-            link: link::KIND,
-            tick_rate_hz: hal::TICK_HZ,
-            motion_tick_ticks: motion::MOTION_TICK_TICKS,
-            max_segment_order: 3,
-            max_message: link::MAX_MESSAGE as u16,
-            max_steps_per_tick: board::MAX_STEPS_PER_TICK as u8,
-            bootloader: board::BOOTLOADER_KIND,
-            reset_cause,
-            watchdog,
-            bench: cfg!(feature = "bench-stream"),
-        },
-    );
-    // Thermal reports, Credits and sensor batches are serialised by the
-    // link work task in thread mode, not inside the motion interrupt
-    // (ksk-dhie step 2).
-    device.set_link_deferred(true);
-    if !prio_ok {
-        device.lock_out(status::priority_fault(prio.as_ref()));
-    }
-    // A failed boot check is the root cause: latched last, so it is the
-    // fault the device holds.
-    if let Some(f) = boot.lock_out {
-        device.lock_out(status::boot_fault(&f));
-    }
-    // CAN: the port, with the state-free identity reply set before the
-    // device moves into the motion interrupt's lock.
-    #[cfg(link_can)]
-    let port = {
-        let key = kiseki_proto::identity::discovery_key(&embassy_stm32::uid::uid(), &device_id);
-        let mut port = kiseki_fw_core::can_port::CanPort::new(key, nonce);
-        let mut buf = [0u8; kiseki_fw_core::can_node::IDENTITY_MSG_MAX];
-        let n = kiseki_fw_core::can_node::identity_reply(&device.identity(), &mut buf);
-        port.set_identity(buf.get(..n).unwrap_or(&[]));
-        info!("CAN discovery key {=u64:012x}", key);
-        embassy_sync::blocking_mutex::Mutex::<embassy_sync::blocking_mutex::raw::NoopRawMutex, _>::new(
-            core::cell::RefCell::new(port),
-        )
+    let cfg = CoreConfig {
+        board_hash: board::BOARD_HASH,
+        link: link::KIND,
+        tick_rate_hz: hal::TICK_HZ,
+        motion_tick_ticks: motion::MOTION_TICK_TICKS,
+        max_segment_order: 3,
+        max_message: link::MAX_MESSAGE as u16,
+        max_steps_per_tick: board::MAX_STEPS_PER_TICK as u8,
+        bootloader: board::BOOTLOADER_KIND,
+        reset_cause,
+        watchdog,
+        bench: cfg!(feature = "bench-stream"),
     };
+    // Boot lock-outs, latched in order: a failed boot check is the root
+    // cause, latched last, so it is the fault the device holds.
+    let lock_outs = [
+        (!prio_ok).then(|| status::priority_fault(prio.as_ref())),
+        boot.lock_out.map(|f| status::boot_fault(&f)),
+    ];
     // The NVIC goes to the supervisor for the re-check after start.
     let mut nvic = None;
     match cp.take() {
         Some(cp) => {
-            // A tick whose code did not verify in RAM is never started
-            // (its vector points there): the device is stored, locked out,
-            // for the link, and nothing runs the motion interrupt.
-            motion::install(device, cp.SYST, ram_ok);
+            // fw-core's state split into the motion interrupt's context and
+            // thread mode's (`motion.rs`). A tick whose code did not verify
+            // in RAM is never started (its vector points there): the
+            // contexts are stored, locked out, for the link, and thread
+            // mode runs M's intake itself.
+            motion::install(hal, link_hal, cfg, &lock_outs, cp.SYST, ram_ok);
             nvic = Some(cp.NVIC);
         }
         // Nothing else takes the core peripherals; without SysTick there is
         // no motion tick, so do not install a device that cannot move.
         None => error!("core peripherals already taken: no motion interrupt"),
     }
+    // CAN: the port, with the state-free identity reply.
+    #[cfg(link_can)]
+    let port = {
+        let key = kiseki_proto::identity::discovery_key(&embassy_stm32::uid::uid(), &device_id);
+        let mut port = kiseki_fw_core::can_port::CanPort::new(key, nonce);
+        let mut buf = [0u8; kiseki_fw_core::can_node::IDENTITY_MSG_MAX];
+        let n = motion::with_link(|l| {
+            kiseki_fw_core::can_node::identity_reply(&l.ctx.identity(&l.hal), &mut buf)
+        })
+        .unwrap_or(0);
+        port.set_identity(buf.get(..n).unwrap_or(&[]));
+        info!("CAN discovery key {=u64:012x}", key);
+        embassy_sync::blocking_mutex::Mutex::<embassy_sync::blocking_mutex::raw::NoopRawMutex, _>::new(
+            core::cell::RefCell::new(port),
+        )
+    };
 
     // The link (only the chosen one is compiled in).
     // USB: not started without its supply (embassy's driver would wait

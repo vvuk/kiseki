@@ -25,6 +25,10 @@
 //!   after consecutive over-budget ticks) and tick-cost statistics.
 //! * [`irq_prio`] (no_std): the interrupt priority scheme (logical levels
 //!   per context, register encoding per chip, the boot readback check).
+//! * [`irq_cell`] (no_std): a value owned by one interrupt handler,
+//!   installed once (the motion interrupt's `MotionCtx`); single core.
+//! * [`mailbox`] (no_std): statistics from the motion interrupt to
+//!   thread mode by request and acknowledgement (no lock).
 //! * [`entropy`] (no_std): the mixer for the CAN twin-check nonce.
 //! * [`log_ring`] (no_std): the defmt logger without the hardware:
 //!   frame-atomic RTT ring writes, the busy gate, drop accounting.
@@ -33,7 +37,7 @@
 //! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions.
 //! * [`spsc`] (no_std): single-producer single-consumer rings between
 //!   execution contexts (load/store atomics only, O(1) consumer discard);
-//!   the one `unsafe` module.
+//!   one of the two `unsafe` modules (with [`irq_cell`]).
 //! * `tx_room` (feature `tx-room`, no_std): waiting for a free transmit
 //!   slot, ended by the host session's end (wakers, no polling).
 //! * [`tables`] (feature `build`, std): maps a resolved board file to the
@@ -44,7 +48,7 @@
 //! `cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu`
 //! (from `fw/`; the workspace default target is the MCU).
 #![cfg_attr(not(feature = "build"), no_std)]
-// `unsafe` only where allowed on the item (the SPSC ring's slots, `spsc`).
+// `unsafe` only where allowed on the item (the SPSC ring's slots, `spsc`; the interrupt-owned cell, `irq_cell`).
 #![deny(unsafe_code)]
 #![warn(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
@@ -57,9 +61,11 @@ pub mod chip;
 pub mod clock;
 pub mod entropy;
 pub mod i2c;
+pub mod irq_cell;
 pub mod irq_prio;
 pub mod ldc1612;
 pub mod log_ring;
+pub mod mailbox;
 pub mod rcc_reset;
 pub mod spsc;
 pub mod stall;

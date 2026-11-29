@@ -3361,3 +3361,42 @@ fit. Results: (pending hardware run).
   session stops motion within a tick of the session's end; no reply of
   the old session reaches the new one; CAN discovery and ASSIGN work
   while the queue is full. Results: (pending hardware run).
+
+## 167. Motion tick without the lock (ksk-dhie step 3, firmware round 2)
+
+- [ ] **Closes:** step 3 of `docs/firmware-contexts-proposal.md` on
+  hardware (section 13 "Firmware"): SysTick runs M and H with no lock
+  thread mode can hold; the receive rule (`LinkCtx::ready`) and the
+  statistics snapshot on the chip; feeds the step-4 decision (H in its
+  own interrupt).
+- **Safety precondition:** as #163 (bench image: enables held inactive,
+  heaters and fans never written). The normal image is for (4) only.
+- **Equipment:** SKR Mini E3 V3.0 (USB, debug probe for the log).
+- **Build** (branch `ctx3`):
+  ```sh
+  (cd fw && CARGO_TARGET_DIR=target-bench5 cargo build --release --features bench-stream)
+  (cd fw && cargo build --release)           # normal SKR image
+  cargo build --release -p kiseki-cli        # matching kiseki-cli
+  ```
+- **Do:** (1) bench image: `identify` (`-bench`), then `bench stream
+  --profile a|b|c|d` as in #163, and the 10 s log. (2) Compare with the
+  last #163 run (step 2, tick from SRAM): entry lateness max and its
+  site, lost ticks, overruns, tick/fast/chore max and typical, per-site
+  holds. (3) During (1), a `kiseki/system/timing` read every second
+  (the bench command does this): no lost tick from the read itself.
+  (4) Normal image: identify, a short stream (`machine` or `gcode` on a
+  config with the drivers unpowered or the motors free), close the port
+  mid-stream and reopen: no stale reply, motion stopped; `#166` (1)
+  repeated on this image.
+- **Expected (estimates, not evidence):** entry lateness max well below
+  the step-2 figures (no `usb-handle`/`link-work` lock holds in front of
+  SysTick any more; what remains are the short masked sections listed in
+  the proposal section 13, the TX copy about 10 device ticks, embassy's
+  time queue the longest by address range); lost ticks 0 in every
+  profile; overruns and guard as before or better (the tick no longer
+  pays for the lock or for TX serialisation, but now pays the ring push
+  and every-tick intake). Per-site "holds" now measure the link lock
+  (thread-mode work per site) and may be as large as before without
+  delaying the tick. A timing read waits up to four motion periods for
+  the snapshot. Faults: none; bit-exact final positions as before.
+- **Record:** the four profiles' tables and the log lines, in this entry.

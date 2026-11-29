@@ -65,7 +65,7 @@ uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
 | `crates/kiseki-proto` | no_std wire types = the schema; endpoints/topics, `SCHEMA_HASH`, codec; `kiseki-schema-dump` bin |
 | `crates/kiseki-motion-eval` | no_std canonical integer segment evaluator shared by host and device |
 | `crates/kiseki-link` | `Link` trait, CAN framing codec, stream framing codec (COBS + CRC, for USB CDC-ACM/UART), in-memory links (real time `mem`, virtual time `vlink`), SocketCAN I/O, serial/pty `SerialLink` |
-| `crates/kiseki-fw-core` | no_std, no alloc, HAL-independent device logic as three cores (`MotionCore`, `HouseCore`, `LinkCore`) joined by `shared` (single-writer atomics, stop words, seqlock cells, SPSC rings from `fw-support::spsc`); `Device` wraps them under one lock (step 2 of `docs/firmware-contexts-proposal.md`); feature `schedule`: the cores one at a time in any order (`Device::run_m`/`run_h`/`run_l_*`, adversarial tests in `tests_schedule.rs`); TMC UART datagram codec (`tmc_uart`) |
+| `crates/kiseki-fw-core` | no_std, no alloc, HAL-independent device logic as three cores (`MotionCore`, `HouseCore`, `LinkCore`) joined by `shared` (single-writer atomics, stop words, seqlock cells, SPSC rings from `fw-support::spsc`); `Device` wraps them under one lock (step 2 of `docs/firmware-contexts-proposal.md`; tests only); `ctx::split` gives `MotionCtx` (motion interrupt) and `LinkCtx` (thread mode), which the firmware and the simulator run (step 3); feature `schedule`: the cores one at a time in any order (`Device::run_m`/`run_h`/`run_l_*`, adversarial tests in `tests_schedule.rs`); TMC UART datagram codec (`tmc_uart`) |
 | `crates/kiseki-time` | `Clock` (real or virtual), `Monitor`, `Lock`, `World`: the deterministic virtual-time scheduler every host timer, sleep and wait goes through |
 | `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; `SimConfig::schedule`: the firmware's order (default) or `SimSchedule::Interleaved` (cores one at a time, seeded, H and L late); simulated TMC2209 register files (fault injection); `kiseki-sim` bin |
 | `crates/kiseki-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
@@ -103,7 +103,7 @@ uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/motion-shaping-proposal.md` | proposal (not implemented): where pressure advance and input shaping go, with offline numbers |
 | `docs/step-timing-proposal.md` | proposal (not implemented): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |
-| `docs/firmware-contexts-proposal.md` | proposal (not implemented, ksk-dhie): firmware split into motion, housekeeping and link contexts with lock-free queues, priorities, budgets, dual-core outline |
+| `docs/firmware-contexts-proposal.md` | firmware split into motion, housekeeping and link contexts with lock-free queues, priorities, budgets, dual-core outline (ksk-dhie: steps 1-3 built, step 3 not measured on hardware; step 4 and dual core proposal only) |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |
 | `docs/katapult-interface.md` | Katapult bootloader interface facts (entry request, app offset, USB ids, flashtool) and their sources |
@@ -231,13 +231,14 @@ cargo build --release --target thumbv6m-none-eabi \
 
 Undefined-behaviour check with Miri, for the host-testable modules that
 contain or directly support `unsafe` code (currently the logger ring, the
-SPSC rings and fw-core's users of them; add each new such module to the filter). Miri needs the nightly toolchain
+SPSC rings, the motion interrupt's `IrqCell` and statistics mailbox, and
+fw-core's users of them; add each new such module to the filter). Miri needs the nightly toolchain
 (`rustup +nightly component add miri`); only this line uses nightly,
 everything else builds on stable (user decision 2026-11-28):
 
 ```sh
 (cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri cargo +nightly miri test \
-    -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu -- log_ring spsc)
+    -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu -- log_ring spsc irq_cell mailbox)
 cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule   # seqlock cell, rings under interleaved cores
 ```
 

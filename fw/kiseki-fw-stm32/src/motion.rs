@@ -2,49 +2,49 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The motion interrupt and the shared device.
+//! The motion interrupt and the two execution contexts (ksk-dhie step 3,
+//! `docs/firmware-contexts-proposal.md`).
 //!
-//! The `kiseki_fw_core::Device` (the step-2 wrapper around fw-core's motion,
-//! housekeeping and link cores) lives in [`DEVICE`], a critical-section mutex
-//! (Cortex-M0+ has no CAS atomics; `critical-section-single-core` masks
-//! interrupts). Two contexts use it:
+//! fw-core's [`Shared`] state is split once at boot ([`install`]) into:
 //!
-//! * the **SysTick exception** at [`MOTION_HZ`] runs `Device::tick`: the
-//!   fast path every tick (pin schedule, segment evaluation and step
-//!   bursts, trigger and keepalive checks, Triggered/GroupStopped/fault
-//!   messages), then one housekeeping item of fw-core's rotation (thermal,
-//!   credits, host-loss watchdog, sensors, probe batches, or the board
-//!   chore: the supervisor-beat check here), then step-overrun faults and
-//!   the tick-overrun check (body longer than the period while moving:
-//!   `Late` from `System`, StopMotion) (driver enables follow
-//!   `kiseki/motor/enable` through `StepOutput::set_enabled`);
-//! * the **USB receive task** (thread mode) runs `Device::handle` for every
-//!   datagram, also under the lock;
-//! * the **driver bus task** (`driver_bus.rs`) takes and finishes driver
-//!   register jobs under the lock, and runs the UART I/O between those
-//!   two without it.
+//! * [`Motion`] (`MotionCtx`: M, then H's intake and one chore), owned by
+//!   the **SysTick exception** at [`MOTION_HZ`] alone ([`MOTION`], an
+//!   `IrqCell`: no lock, nothing thread mode does holds it off except an
+//!   interrupt-masked section): the fast path every tick (pin schedule,
+//!   segment evaluation and step bursts, trigger and keepalive checks),
+//!   then one housekeeping item of fw-core's rotation (thermal, credits,
+//!   host-loss watchdog, sensors, or the board chore: the supervisor-beat
+//!   check here), then step-overrun faults, the tick-overrun check and the
+//!   overrun guard. What M and H send goes into fw-core's transmit ring;
+//!   the board's motion half is [`BoardHal`];
+//! * [`Link`] (`LinkCtx`: L) in **thread mode**, in [`LINK`] behind a
+//!   thread-mode mutex that masks nothing: the USB/CAN receive task
+//!   (`handle` for every datagram, once [`link_ready`]), the driver and
+//!   socket bus tasks, the probe task, the supervisor and [`link_work`]
+//!   (L's transmit path: the ring, fault records, H's messages into
+//!   [`TX`]); the board's link half is [`BoardLink`].
 //!
-//! Outgoing datagrams from either context go into [`TX`], a
-//! critical-section channel the USB transmit task drains.
+//! [`TX`] is filled in thread mode only and drained by the link's transmit
+//! task.
 //!
 //! SysTick (core clock / [`SYSTICK_RELOAD`]) is the motion interrupt: a
 //! system exception on every Cortex-M, at the highest priority set at boot
-//! (`chip/`, ksk-dhie step 1). It is derived from the same SYSCLK as TIM2 (64 MHz on the G0, 400 MHz
-//! on the H723), so
-//! motion ticks and device ticks do not drift apart. fw-core decides what is
-//! due from TIM2 (`Device::tick` reads `now()`), so a late SysTick (the lock
-//! held by `handle`) delays work but loses nothing: the next tick catches up.
+//! (`chip/`, ksk-dhie step 1). It is derived from the same SYSCLK as TIM2
+//! (64 MHz on the G0, 400 MHz on the H723), so motion ticks and device
+//! ticks do not drift apart. fw-core decides what is due from TIM2, so a
+//! late SysTick delays work but loses nothing: the next tick catches up.
 
 use crate::board;
-use crate::hal::{BoardHal, TICK_HZ};
+use crate::hal::{BoardHal, BoardLink, TICK_HZ};
 use crate::outbox::{ChannelOutbox, TxChannel};
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 use cortex_m::peripheral::SYST;
 use cortex_m::peripheral::syst::SystClkSource;
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use kiseki_fw_core::Device;
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
+use kiseki_fw_core::{LinkCtx, MotionCtx, Shared};
+use kiseki_fw_support::irq_cell::IrqCell;
 use kiseki_fw_support::tick_guard::{TickGuard, Verdict};
 use kiseki_proto::{Fault, FaultCode, FaultSource, Severity};
 
@@ -73,63 +73,87 @@ pub const QUEUE_DEPTH: usize = 64;
 pub const PIN_SLOTS: usize = 8;
 
 /// The receiving task's tail copies for segment work done before the
-/// device lock (`Device::handle_prepared`, ksk-t9n3).
+/// link lock (`LinkCtx::handle_prepared`, ksk-t9n3).
 pub type Prep = kiseki_fw_core::EnqueuePrep<{ board::MOTOR_COUNT }>;
 
-/// The device of this build: the board's motors and pins.
-pub type KisekiDevice = Device<BoardHal, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>;
+/// fw-core's shared state of this build (split once at boot).
+pub type KisekiShared = Shared<{ board::MOTOR_COUNT }, QUEUE_DEPTH>;
+/// The motion interrupt's context (M, H).
+pub type Motion = MotionCtx<'static, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>;
+/// Thread mode's context (L).
+pub type Link = LinkCtx<'static, { board::MOTOR_COUNT }, QUEUE_DEPTH, PIN_SLOTS>;
 
-/// The device, shared between the motion interrupt and the USB task.
-///
-/// On 128 KiB boards (`small_flash`, build.rs) a reference to
-/// [`DEVICE_STORE`]: `None` is a null pointer, so the static is
-/// zero-initialised (.bss). The device is still built on the stack and
-/// moved in once at boot. `Option<KisekiDevice>` puts its whole initial
-/// image (6 KiB on the EBB36, 16 KiB on the SKR; all but the niche byte
-/// zero) into flash as .data. The other boards keep the value in place:
-/// the reference costs the motion tick a pointer load, and their tick
-/// code stays as it was (ksk-184d).
-#[cfg(small_flash)]
-pub static DEVICE: Mutex<CriticalSectionRawMutex, RefCell<Option<&'static mut KisekiDevice>>> =
-    Mutex::new(RefCell::new(None));
-#[cfg(not(small_flash))]
-pub static DEVICE: Mutex<CriticalSectionRawMutex, RefCell<Option<KisekiDevice>>> =
-    Mutex::new(RefCell::new(None));
+/// fw-core's shared state (.bss), split once by [`install`].
+static SHARED: static_cell::StaticCell<KisekiShared> = static_cell::StaticCell::new();
 
-/// Storage of the device (uninitialised until [`install`], .bss).
-#[cfg(small_flash)]
-static DEVICE_STORE: static_cell::StaticCell<KisekiDevice> = static_cell::StaticCell::new();
-
-/// Outgoing datagrams from both contexts.
-pub static TX: TxChannel = TxChannel::new();
-
-/// Run `f` on the device with the lock held (thread mode). `None` before
-/// [`install`]. The hold is measured and recorded under `Site::Other`;
-/// callers that can hold it long use [`with_device_at`].
-pub fn with_device<R>(f: impl FnOnce(&mut KisekiDevice) -> R) -> Option<R> {
-    with_device_at(crate::sites::Site::Other, f)
+/// What the motion interrupt owns: M and H, the board's motion half, the
+/// overrun guard and the supervisor-beat watch.
+pub struct MotionSide {
+    ctx: Motion,
+    hal: BoardHal,
+    /// Overrun guard (`kiseki_fw_support::tick_guard`).
+    guard: TickGuard,
+    /// Layer 2 of the heater safety, motion side: the supervisor's beat
+    /// and the board chores since its last check.
+    watch: Option<(kiseki_fw_support::stall::StallWatch, u32)>,
+    /// Last statistics request served (`hal::STATS`).
+    stats_seen: u32,
+    /// `bench-stream`: fast path of moving ticks by kind.
+    #[cfg(feature = "bench-stream")]
+    split: SplitStats,
 }
 
-/// [`with_device`] from thread-mode site `site`: the site is marked for
-/// the motion interrupt's lateness attribution while the lock is wanted
-/// and held, and the hold (TIM2, read inside the critical section at
-/// its start and end) is recorded as the site's longest (`sites.rs`).
-///
-/// Measured inside the lock: a motion tick that became pending during the
-/// hold runs the moment the critical section ends, so a timestamp taken
-/// after `lock_device` returned also counted that whole interrupt body.
-/// The first hardware run (2026-11-28, before this fix) logged holds of
-/// 167 to 217 device ticks at every site, the motion tick's own maximum
-/// (197) plus the actual hold.
-pub fn with_device_at<R>(
-    site: crate::sites::Site,
-    f: impl FnOnce(&mut KisekiDevice) -> R,
-) -> Option<R> {
+/// The motion interrupt's state, owned by it (`kiseki_fw_support::irq_cell`:
+/// installed once at boot before SysTick starts; thread mode touches it
+/// only with interrupts masked or while the interrupt was never started).
+static MOTION: IrqCell<MotionSide> = IrqCell::new();
+
+/// The motion interrupt was not started (boot check): thread mode runs
+/// M's and H's intake itself so forwarded requests are still answered.
+static MOTION_OFF: AtomicBool = AtomicBool::new(false);
+
+/// What thread mode owns: L and the board's link half.
+pub struct LinkSide {
+    /// fw-core's link context.
+    pub ctx: Link,
+    /// The board's link half.
+    pub hal: BoardLink,
+}
+
+/// Thread mode's lock on [`LinkSide`]: a thread-mode mutex, which masks
+/// nothing (the motion interrupt never takes it). Tasks are cooperative,
+/// so a closure without an await is never interleaved with another task.
+/// A reference into [`LINK_STORE`]: `None` is a null pointer, so the
+/// static is zero-initialised (.bss).
+static LINK: Mutex<ThreadModeRawMutex, RefCell<Option<&'static mut LinkSide>>> =
+    Mutex::new(RefCell::new(None));
+static LINK_STORE: static_cell::StaticCell<LinkSide> = static_cell::StaticCell::new();
+
+/// Outgoing datagrams (thread mode only: L's replies and its pump of the
+/// interrupt's transmit ring).
+pub static TX: TxChannel = TxChannel::new();
+
+/// Run `f` on the link side (thread mode). `None` before [`install`].
+#[cfg_attr(not(link_can), allow(dead_code))]
+pub fn with_link<R>(f: impl FnOnce(&mut LinkSide) -> R) -> Option<R> {
+    with_link_at(crate::sites::Site::Other, f)
+}
+
+/// [`with_link`] from thread-mode site `site`: the site is marked for the
+/// motion interrupt's lateness attribution while it runs, and the time
+/// inside (TIM2) is recorded as the site's longest (`sites.rs`). The lock
+/// no longer holds the motion interrupt off; the per-site maxima now say
+/// how long thread mode's link work takes per site.
+pub fn with_link_at<R>(site: crate::sites::Site, f: impl FnOnce(&mut LinkSide) -> R) -> Option<R> {
     let prev = crate::sites::enter(site);
-    let r = lock_device(|d| {
+    let r = LINK.lock(|cell| {
+        // Cannot be borrowed already: thread mode only, no await inside,
+        // and no caller nests it. try_ keeps this panic-free regardless.
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let l = guard.as_mut()?;
         let t0 = crate::hal::TickTimer::now_raw();
-        let r = f(d);
-        (r, crate::hal::TickTimer::now_raw().wrapping_sub(t0))
+        let r = f(l);
+        Some((r, crate::hal::TickTimer::now_raw().wrapping_sub(t0)))
     });
     let (r, held) = match r {
         Some((r, held)) => (Some(r), held),
@@ -139,59 +163,140 @@ pub fn with_device_at<R>(
     r
 }
 
-/// The device lock itself, unmeasured (the motion interrupt).
-fn lock_device<R>(f: impl FnOnce(&mut KisekiDevice) -> R) -> Option<R> {
-    DEVICE.lock(|cell| {
-        // Cannot be borrowed already: the lock is a critical section and
-        // nothing re-enters it. try_ keeps this panic-free regardless.
-        let mut guard = cell.try_borrow_mut().ok()?;
-        #[cfg(small_flash)]
-        let r = guard.as_mut().map(|d| f(d));
-        #[cfg(not(small_flash))]
-        let r = guard.as_mut().map(f);
-        r
-    })
-}
-
-/// Wakes [`link_work`]: housekeeping handed the link something to send.
-static LINK_WORK: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
-    embassy_sync::signal::Signal::new();
-
-/// Thread mode: serialise what housekeeping handed the link (thermal
-/// reports, Credits, sensor batches) into [`TX`], woken by the motion
-/// interrupt (`Device::set_link_deferred`). Keeps that serialisation out of
-/// the motion interrupt (it cost up to 442 device ticks there with a host
-/// connected, hardware queue #155).
-pub async fn link_work() {
-    loop {
-        LINK_WORK.wait().await;
-        // One message per lock hold: the motion interrupt waits for at
-        // most one serialisation (hardware queue #158: the whole batch
-        // held the lock 306-353 device ticks).
-        while with_device_at(crate::sites::Site::LinkWork, |d| {
-            let mut out = ChannelOutbox::new(&TX);
-            d.link_work_step(&mut out)
-        }) == Some(true)
-        {}
+/// The motion interrupt was not started: M's and H's intake from thread
+/// mode (bounded; answers what L forwarded).
+fn intake_if_off() {
+    if MOTION_OFF.load(Ordering::Relaxed) {
+        let _ = MOTION.with(|m| m.ctx.intake_only(&mut m.hal));
     }
 }
 
-/// Store the device and, when `start`, start the motion interrupt.
-pub fn install(device: KisekiDevice, mut syst: SYST, start: bool) {
-    // Called once at boot; a second call (none exists) keeps the first.
-    #[cfg(small_flash)]
-    let Some(device) = DEVICE_STORE.try_init(device) else {
-        // Unreachable (one call site); not silent if it ever happens, and
-        // the motion interrupt is not started a second time.
+/// Thread mode: pump the motion interrupt's datagrams into [`TX`]; `true`
+/// when the next request may be handled (`LinkCtx::ready`: every command
+/// L forwarded taken in and answered, the ring empty). A receive loop
+/// handles a request only after this (and a free [`TX`] slot); the wait
+/// is at most one motion tick while [`TX`] has room.
+pub fn link_ready(site: crate::sites::Site) -> bool {
+    intake_if_off();
+    with_link_at(site, |l| {
+        l.ctx.pump(&mut ChannelOutbox::new(&TX));
+        l.ctx.ready()
+    })
+    .unwrap_or(true)
+}
+
+/// The host session ended (`f`: cancel jobs, `host_link_lost`): run `f`,
+/// then let M and H take in what L forwarded and drop every datagram
+/// they answer with, until they ran twice more (the halt `f` requested
+/// raised its records), then clear [`TX`] and start a new session
+/// (`outbox::end_session`): nothing of the old session reaches the new
+/// one. A busy wait of two motion ticks (bounded at 2 ms by TIM2: the
+/// interrupt tripped or locked out still runs its intake).
+pub fn end_session(site: crate::sites::Site, f: impl FnOnce(&mut LinkSide)) {
+    let _ = with_link_at(site, f);
+    let t0 = crate::hal::TickTimer::now_raw();
+    let n0 = crate::status::MOTION_TICKS.load(Ordering::Relaxed);
+    loop {
+        intake_if_off();
+        // Pumped into TX and dropped there (one monomorphisation of the
+        // pump, flash): TX is cleared below anyway.
+        let ready = with_link_at(site, |l| {
+            TX.clear();
+            l.ctx.pump(&mut ChannelOutbox::new(&TX));
+            l.ctx.ready()
+        })
+        .unwrap_or(true);
+        let ran = crate::status::MOTION_TICKS
+            .load(Ordering::Relaxed)
+            .wrapping_sub(n0);
+        if (ready && (ran >= 2 || MOTION_OFF.load(Ordering::Relaxed)))
+            || crate::hal::TickTimer::now_raw().wrapping_sub(t0) > crate::hal::TICK_HZ / 500
+        {
+            break;
+        }
+    }
+    crate::outbox::end_session(&TX);
+}
+
+/// Wakes [`link_work`]: the motion interrupt handed L something (its
+/// transmit ring, fault records, H's messages, the probe flush slot).
+static LINK_WORK: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
+
+/// Thread mode: L's transmit path (`LinkCtx::pump`: the interrupt's
+/// datagrams in ring order, fault records, H's messages) into [`TX`], and
+/// L's probe batch flush, woken by the motion interrupt. One pump per
+/// lock hold; repeated while [`TX`] has room and something is pending.
+pub async fn link_work() {
+    loop {
+        LINK_WORK.wait().await;
+        loop {
+            let more = with_link_at(crate::sites::Site::LinkWork, |l| {
+                let mut out = ChannelOutbox::new(&TX);
+                #[cfg(probe_bus)]
+                l.ctx
+                    .flush_probe_batches(crate::hal::TickTimer::now_raw(), &mut out);
+                l.ctx.pump(&mut out)
+            }) == Some(true);
+            if !more {
+                break;
+            }
+            // Pending but TX full: wait for room (the transmit task
+            // drains it), then pump again.
+            if TX.is_full() && crate::outbox::wait_room(&TX).await.is_err() {
+                break;
+            }
+            embassy_futures::yield_now().await;
+        }
+    }
+}
+
+/// Split fw-core's state into the two contexts, store them, apply the
+/// boot lock-outs (`lock_outs`, in order: the last is the fault the
+/// device holds) and, when `start`, start the motion interrupt.
+pub fn install(
+    hal: BoardHal,
+    link_hal: BoardLink,
+    cfg: kiseki_fw_core::Config,
+    lock_outs: &[Option<Fault>],
+    mut syst: SYST,
+    start: bool,
+) {
+    // Called once at boot; a second call (none exists) changes nothing.
+    let Some(sh) = SHARED.try_init_with(Shared::new) else {
         defmt::error!("motion::install called twice: ignored");
         return;
     };
-    DEVICE.lock(|cell| {
+    let (mut m, l) = kiseki_fw_core::ctx::split(sh, &link_hal, cfg);
+    let mut hal = hal;
+    for f in lock_outs.iter().flatten() {
+        m.lock_out(&mut hal, *f);
+    }
+    let side = MotionSide {
+        ctx: m,
+        hal,
+        guard: TickGuard::new(),
+        watch: None,
+        stats_seen: 0,
+        #[cfg(feature = "bench-stream")]
+        split: SplitStats::new(),
+    };
+    if MOTION.install(side).is_err() {
+        return;
+    }
+    let Some(link) = LINK_STORE.try_init(LinkSide {
+        ctx: l,
+        hal: link_hal,
+    }) else {
+        return;
+    };
+    LINK.lock(|cell| {
         if let Ok(mut g) = cell.try_borrow_mut() {
-            *g = Some(device);
+            *g = Some(link);
         }
     });
     if !start {
+        MOTION_OFF.store(true, Ordering::Relaxed);
         defmt::error!("motion interrupt not started (boot check)");
         return;
     }
@@ -202,26 +307,68 @@ pub fn install(device: KisekiDevice, mut syst: SYST, start: bool) {
     syst.enable_counter();
 }
 
-/// Layer 2 of the heater safety, motion side: the supervisor's beat,
-/// checked every [`BEAT_CHECK_TICKS`] board chores (50 ms; the board chore
-/// runs every 8th motion tick, `kiseki_fw_core::CHORE_ROTATION`).
-static SUPERVISOR_WATCH: embassy_sync::blocking_mutex::Mutex<
-    CriticalSectionRawMutex,
-    RefCell<Option<(kiseki_fw_support::stall::StallWatch, u32)>>,
-> = embassy_sync::blocking_mutex::Mutex::new(RefCell::new(None));
+/// Thread mode with interrupts masked (bootloader entry): every output of
+/// the motion half off. Sound against the motion interrupt: it cannot run
+/// inside the critical section, so the cell is free.
+pub fn all_off_masked(_cs: &cortex_m::interrupt::CriticalSection) {
+    let _ = MOTION.with(|m| m.hal.all_off());
+}
+
+/// Supervisor checks every [`BEAT_CHECK_TICKS`] board chores (50 ms; the
+/// board chore runs every 8th motion tick, `kiseki_fw_core::CHORE_ROTATION`).
 const BEAT_CHECK_TICKS: u32 =
     MOTION_HZ / 20 / kiseki_fw_core::chore_spacing(kiseki_fw_core::Chore::Board);
 
-/// The supervisor task stalled (executor stuck): `true` once its beat has
-/// not advanced for `SUPERVISOR_STALL_MS`.
-fn supervisor_stalled() -> bool {
-    use core::sync::atomic::Ordering;
-    SUPERVISOR_WATCH.lock(|c| {
-        let Ok(mut g) = c.try_borrow_mut() else {
-            return false;
-        };
+/// `bench-stream`: the fast path of moving ticks by whether a segment
+/// started in the tick (served with the statistics).
+#[cfg(feature = "bench-stream")]
+#[derive(Clone, Copy)]
+struct SplitStats {
+    start: kiseki_fw_support::tick_guard::CostStats,
+    plain: kiseki_fw_support::tick_guard::CostStats,
+    start_ticks: u32,
+}
+
+#[cfg(feature = "bench-stream")]
+impl SplitStats {
+    const fn new() -> Self {
+        Self {
+            start: kiseki_fw_support::tick_guard::CostStats::new(),
+            plain: kiseki_fw_support::tick_guard::CostStats::new(),
+            start_ticks: 0,
+        }
+    }
+    #[cfg_attr(feature = "bench-lean", allow(dead_code))]
+    fn note(&mut self, fast: u32, start: bool) {
+        if start {
+            self.start.note(fast);
+            self.start_ticks = self.start_ticks.wrapping_add(1);
+        } else {
+            self.plain.note(fast);
+        }
+    }
+    fn fill(&mut self, w: &mut [u32; crate::hal::stat::WORDS]) {
+        let v = [
+            self.start.take_max(),
+            self.start.mean(),
+            self.plain.take_max(),
+            self.plain.mean(),
+            core::mem::take(&mut self.start_ticks),
+        ];
+        for (i, x) in v.into_iter().enumerate() {
+            if let Some(o) = w.get_mut(crate::hal::stat::SPLIT + i) {
+                *o = x;
+            }
+        }
+    }
+}
+
+impl MotionSide {
+    /// The supervisor task stalled (executor stuck): `true` once its beat
+    /// has not advanced for `SUPERVISOR_STALL_MS`.
+    fn supervisor_stalled(&mut self) -> bool {
         let beat = crate::status::SUPERVISOR_BEAT.load(Ordering::Relaxed);
-        let (w, n) = g.get_or_insert((
+        let (w, n) = self.watch.get_or_insert((
             kiseki_fw_support::stall::StallWatch::new(
                 beat,
                 kiseki_fw_support::stall::SUPERVISOR_STALL_MS,
@@ -234,17 +381,153 @@ fn supervisor_stalled() -> bool {
         }
         *n = 0;
         w.check(beat, 1000 / 20)
-    })
+    }
+
+    /// One motion tick's body after the entry note (see [`tick`]).
+    #[inline(always)]
+    fn run(&mut self, start: u32, site: u8) {
+        let (m, hal) = (&mut self.ctx, &mut self.hal);
+        #[cfg(feature = "tick-profile")]
+        {
+            let now = hal.clock.now();
+            hal.profile.begin(start, now);
+        }
+        #[cfg(not(feature = "bench-lean"))]
+        hal.note_tick_entry(start, MOTION_TICK_TICKS, site);
+        #[cfg(feature = "bench-lean")]
+        let _ = site;
+        // Fast path every tick, then one housekeeping item (ksk-2v2n).
+        // The board chore is ours: the supervisor-beat check. Everything
+        // M and H send goes into the transmit ring; L (thread mode) sends
+        // it on (`link_work`).
+        #[cfg(all(feature = "bench-stream", not(feature = "bench-lean")))]
+        let starts0 = m.segment_starts();
+        // `MotionCtx::tick` in two parts: the fast path inline (in SRAM
+        // with `tick-in-ram`), the chore out of line (flash).
+        let now = m.fast_path(hal);
+        let chore = m.next_chore();
+        run_chore(m, hal, chore, now);
+        if m.link_due() || (cfg!(probe_bus) && chore == kiseki_fw_core::Chore::ProbeFlush) {
+            LINK_WORK.signal(());
+        }
+        if chore == kiseki_fw_core::Chore::Board && self.supervisor_stalled() {
+            self.ctx.supervisor_lost(&mut self.hal);
+        }
+        let (m, hal) = (&mut self.ctx, &mut self.hal);
+        #[cfg(not(feature = "bench-lean"))]
+        let chore_end = hal.clock.now();
+        #[cfg(not(feature = "bench-lean"))]
+        let _fast = hal.note_split(start, chore, chore_end);
+        #[cfg(all(feature = "bench-stream", not(feature = "bench-lean")))]
+        if m.motion_hint() || m.segment_starts() != starts0 {
+            self.split.note(_fast, m.segment_starts() != starts0);
+        }
+        if let Some((motor, steps)) = hal.take_overrun() {
+            // All steps were emitted (position is right) but the tick ran
+            // long: stop everything. `Late` = "a scheduled action was
+            // executed late"; detail = the step count of that sample.
+            let tick = hal.clock.now();
+            m.raise_fault(
+                hal,
+                Fault {
+                    source: FaultSource::Motor(motor),
+                    code: FaultCode::Late,
+                    severity: Severity::StopMotion,
+                    tick,
+                    detail: kiseki_fw_support::step::overrun_detail(steps),
+                },
+            );
+        }
+        #[cfg(feature = "panic-test")]
+        panic_test(m);
+        #[cfg(feature = "slow-tick-test")]
+        slow_tick_test(hal, start);
+        let cost = hal.clock.now().wrapping_sub(start);
+        hal.note_tick_cost(cost);
+        // `moving` = the fast-path motion hint (an active motor; ksk-2v2n).
+        // A queued stream that has not been made active does not count;
+        // it can also stay `true` for one tick after the last stream ended.
+        let moving = m.motion_hint();
+        if hal.note_overrun(cost, MOTION_TICK_TICKS, moving) {
+            // The interrupt body took longer than its period for
+            // `OVERRUN_FAULT_TICKS` ticks in a row while moving: stop
+            // motion (`Late`, detail = cost in device ticks of the last
+            // one; latched once like every StopMotion fault). The guard
+            // below acts later and harder, moving or not.
+            let tick = hal.clock.now();
+            m.raise_fault(
+                hal,
+                Fault {
+                    source: FaultSource::System,
+                    code: FaultCode::Late,
+                    severity: Severity::StopMotion,
+                    tick,
+                    detail: cost,
+                },
+            );
+        }
+        #[cfg(feature = "tick-profile")]
+        {
+            let now = hal.clock.now();
+            hal.profile.mark(crate::hal::PROFILE_PHASES - 1, now);
+        }
+        // The end of the whole body for the guard.
+        let end = crate::hal::TickTimer::now_raw();
+        let cost = end.wrapping_sub(start);
+        if self.guard.tick(start, end, MOTION_TICK_TICKS) == Verdict::Trip {
+            self.trip(cost);
+            return;
+        }
+        // A statistics request from thread mode (rare; after the guard's
+        // end, so the copy is not in the statistics).
+        let (hal, seen) = (&mut self.hal, &mut self.stats_seen);
+        #[cfg(feature = "bench-stream")]
+        let split = &mut self.split;
+        crate::hal::STATS.serve(seen, |w| {
+            hal.fill_stats(w);
+            #[cfg(feature = "bench-stream")]
+            split.fill(w);
+        });
+    }
+
+    /// The guard tripped: everything safe first, by register writes that
+    /// need nothing from fw-core (heaters, fans, driver enables, STEP),
+    /// then through M (every exposed pin inactive, `TickOverrun` latched,
+    /// which stops motion, releases the drivers and disarms the heaters,
+    /// and refuses motion, enables and heating until reset), then the tick
+    /// body stops for good ([`TICK_TRIPPED`]).
+    fn trip(&mut self, cost: u32) {
+        crate::hal::force_safe_levels();
+        TICK_TRIPPED.store(true, Ordering::Relaxed);
+        self.ctx.tick_overrun(&mut self.hal, cost);
+        self.hal.all_off();
+        crate::hal::force_safe_levels();
+        LINK_WORK.signal(());
+        defmt::error!(
+            "motion tick over budget (8 in a row or the 64-tick window above 7/8; last {} device ticks, period {}): TickOverrun, every output safe, motion interrupt stopped until reset",
+            cost,
+            MOTION_TICK_TICKS
+        );
+    }
 }
 
-/// Overrun guard of the motion interrupt (`kiseki_fw_support::tick_guard`).
-/// Only [`tick`] touches it.
-static GUARD: Mutex<CriticalSectionRawMutex, Cell<TickGuard>> =
-    Mutex::new(Cell::new(TickGuard::new()));
+/// H's intake and chore `c` of this tick (`MotionCtx::chore`), out of line:
+/// the chores stay in flash while the fast path runs from SRAM
+/// (`tick-in-ram`), as `Device::fast_path_busy` did before step 3.
+#[inline(never)]
+fn run_chore(
+    m: &mut Motion,
+    hal: &mut BoardHal,
+    c: kiseki_fw_core::Chore,
+    now: kiseki_proto::Tick,
+) {
+    m.chore(hal, c, now);
+    kiseki_fw_core::Clock::mark(hal, kiseki_fw_core::TickPhase::Chore);
+}
 
-/// The guard tripped: the motion interrupt runs only the liveness counter
-/// and the safe levels. Written by [`tick`] only (plain store: no CAS on the
-/// M0+); read by the supervisor (LED, log).
+/// The guard tripped: the motion interrupt runs only the liveness counter,
+/// the safe levels and M's and H's intake. Written by [`tick`] only (plain
+/// store: no CAS on the M0+); read by the supervisor (LED, log).
 pub static TICK_TRIPPED: AtomicBool = AtomicBool::new(false);
 
 /// One motion tick.
@@ -254,18 +537,19 @@ pub static TICK_TRIPPED: AtomicBool = AtomicBool::new(false);
 /// (after the statistics), goes to a `TickGuard`. It trips after
 /// `TRIP_TICKS` ticks in a row costing at least 7/8 of the period, or when
 /// the bodies of a 64-tick window cost at least 7/8 of its wall time;
-/// moving or not. [`trip`] then makes everything safe and latches
-/// `TickOverrun`; from then on this body is only the liveness counter and
-/// the safe levels, so thread mode (USB, the supervisor) always gets the
-/// core. Late entry (thread mode held the lock) is not counted, and TIM2 is
-/// frozen in a debug halt. The guard does not depend on fw-core being cheap
-/// or correct: the cost is measured here, and the tripped path never
-/// enters fw-core. A single tick that never returns is not caught (no
-/// second interrupt watches this one): the IWDG, when enabled, resets.
+/// moving or not. `MotionSide::trip` then makes everything safe and
+/// latches `TickOverrun`; from then on this body is the liveness counter,
+/// the safe levels and M's and H's intake only (`MotionCtx::intake_only`,
+/// bounded: requests L forwards are still answered, PROPOSED), so thread
+/// mode (USB, the supervisor) always gets the core. Late entry is not
+/// counted, and TIM2 is frozen in a debug halt. A single tick that never
+/// returns is not caught (no second interrupt watches this one): the
+/// IWDG, when enabled, resets.
+///
+/// No lock (ksk-dhie step 3): the interrupt owns M and H ([`MOTION`]);
+/// nothing thread mode does can hold it off except a masked section.
 fn tick() {
-    // First statement: the start of the interrupt body for the cost, so
-    // everything below (liveness note, guard, supervisor check, lock
-    // entry) is counted.
+    // First statement: the start of the interrupt body for the cost.
     let start = crate::hal::TickTimer::now_raw();
     // Liveness of this interrupt for the watchdog feed and the
     // supervisor's motion-stall check (`status.rs`): keeps counting after
@@ -273,129 +557,17 @@ fn tick() {
     crate::status::note_motion_tick();
     if TICK_TRIPPED.load(Ordering::Relaxed) {
         // Tripped: the outputs are re-forced safe on every tick by
-        // register writes (whatever thread mode does), nothing else.
+        // register writes (whatever thread mode does), then the intake.
         crate::hal::force_safe_levels();
+        if MOTION.with(|m| m.ctx.intake_only(&mut m.hal)) == Some(true) {
+            LINK_WORK.signal(());
+        }
         return;
     }
     // The thread-mode site marked at entry: a hint, not proof of the
-    // cause (a site that released the lock during the interrupt's entry
-    // latency shows as the next site or `unmarked`).
+    // cause of a late entry.
     let site = crate::sites::current();
-    lock_device(|d| {
-        #[cfg(feature = "tick-profile")]
-        {
-            let now = d.hal().clock.now();
-            d.hal_mut().profile.begin(start, now);
-        }
-        #[cfg(not(feature = "bench-lean"))]
-        d.hal_mut().note_tick_entry(start, MOTION_TICK_TICKS, site);
-        #[cfg(feature = "bench-lean")]
-        let _ = site;
-        let mut out = ChannelOutbox::new(&TX);
-        // Fast path every tick, then one housekeeping item
-        // (`Device::tick`, ksk-2v2n). The board chore is ours: the
-        // supervisor-beat check.
-        // `link`: the chore handed the link something (no ring loads on
-        // a tick whose chore announced nothing).
-        #[cfg(all(feature = "bench-stream", not(feature = "bench-lean")))]
-        let starts0 = d.segment_starts();
-        let (chore, link) = d.tick_link(&mut out);
-        if link {
-            LINK_WORK.signal(());
-        }
-        if chore == kiseki_fw_core::Chore::Board && supervisor_stalled() {
-            d.supervisor_lost();
-        }
-        #[cfg(not(feature = "bench-lean"))]
-        let chore_end = d.hal().clock.now();
-        #[cfg(not(feature = "bench-lean"))]
-        let _fast = d.hal_mut().note_split(start, chore, chore_end);
-        #[cfg(all(feature = "bench-stream", not(feature = "bench-lean")))]
-        if d.motion_hint() || d.segment_starts() != starts0 {
-            crate::hal::note_moving_fast(_fast, d.segment_starts() != starts0);
-        }
-        if let Some((motor, steps)) = d.hal_mut().take_overrun() {
-            // All steps were emitted (position is right) but the tick ran
-            // long: stop everything. `Late` = "a scheduled action was
-            // executed late"; detail = the step count of that sample.
-            let tick = d.hal().clock.now();
-            d.raise_fault(Fault {
-                source: FaultSource::Motor(motor),
-                code: FaultCode::Late,
-                severity: Severity::StopMotion,
-                tick,
-                detail: kiseki_fw_support::step::overrun_detail(steps),
-            });
-        }
-        #[cfg(feature = "panic-test")]
-        panic_test(d);
-        #[cfg(feature = "slow-tick-test")]
-        slow_tick_test(d, start);
-        let cost = d.hal().clock.now().wrapping_sub(start);
-        d.hal_mut().note_tick_cost(cost);
-        // `moving` = the fast-path motion hint (an active motor; ksk-2v2n).
-        // Before the split it was `motor_busy` (active or a non-empty
-        // queue): a queued stream that has not been made active does not
-        // count. Benign: such a motor becomes active only through a later
-        // `handle`, after which the hint is set. It can also stay `true`
-        // for one tick after the last stream ended.
-        let moving = d.motion_hint();
-        if d.hal_mut().note_overrun(cost, MOTION_TICK_TICKS, moving) {
-            // The interrupt body took longer than its period for
-            // `OVERRUN_FAULT_TICKS` ticks in a row while moving: stop
-            // motion (`Late`, detail = cost in device ticks of the last
-            // one; latched once like every StopMotion fault). The guard
-            // below acts later and harder, moving or not.
-            let tick = d.hal().clock.now();
-            d.raise_fault(Fault {
-                source: FaultSource::System,
-                code: FaultCode::Late,
-                severity: Severity::StopMotion,
-                tick,
-                detail: cost,
-            });
-        }
-        #[cfg(feature = "tick-profile")]
-        {
-            let now = d.hal().clock.now();
-            d.hal_mut()
-                .profile
-                .mark(crate::hal::PROFILE_PHASES - 1, now);
-        }
-    });
-    // Outside the lock and fw-core: the end of the whole body.
-    let end = crate::hal::TickTimer::now_raw();
-    let cost = end.wrapping_sub(start);
-    let verdict = GUARD.lock(|g| {
-        let mut guard = g.get();
-        let v = guard.tick(start, end, MOTION_TICK_TICKS);
-        g.set(guard);
-        v
-    });
-    if verdict == Verdict::Trip {
-        trip(cost);
-    }
-}
-
-/// The guard tripped: everything safe first, by register writes that need
-/// nothing from fw-core (heaters, fans, driver enables, STEP), then through
-/// the device (every exposed pin and the LED inactive, `TickOverrun`
-/// latched, which stops motion, releases the drivers and disarms the
-/// heaters, and refuses motion, enables and heating until reset), then
-/// the tick body stops for good ([`TICK_TRIPPED`]).
-fn trip(cost: u32) {
-    crate::hal::force_safe_levels();
-    TICK_TRIPPED.store(true, Ordering::Relaxed);
-    lock_device(|d| {
-        d.tick_overrun(cost);
-        d.hal_mut().all_off();
-    });
-    crate::hal::force_safe_levels();
-    defmt::error!(
-        "motion tick over budget (8 in a row or the 64-tick window above 7/8; last {} device ticks, period {}): TickOverrun, every output safe, motion interrupt stopped until reset",
-        cost,
-        MOTION_TICK_TICKS
-    );
+    let _ = MOTION.with(|m| m.run(start, site));
 }
 
 #[cortex_m_rt::exception]
@@ -416,7 +588,7 @@ fn SysTick() {
 /// `panic-test` feature: panic 2000 motion ticks (0.1 s) after any motor
 /// became busy, so the panic hits with a driver enabled and STEP active.
 #[cfg(feature = "panic-test")]
-fn panic_test(d: &mut KisekiDevice) {
+fn panic_test(d: &Motion) {
     use core::sync::atomic::{AtomicU32, Ordering};
     static BUSY_TICKS: AtomicU32 = AtomicU32::new(0);
     let busy = (0..board::MOTOR_COUNT).any(|i| d.motor_busy(i as u8));
@@ -437,10 +609,10 @@ fn panic_test(d: &mut KisekiDevice) {
 /// would. The guard must trip within `TRIP_TICKS` ticks; USB stays up and
 /// the device answers identify and `kiseki/bootloader/enter`.
 #[cfg(feature = "slow-tick-test")]
-fn slow_tick_test(d: &mut KisekiDevice, start: u32) {
+fn slow_tick_test(hal: &BoardHal, start: u32) {
     let n = crate::status::MOTION_TICKS.load(Ordering::Relaxed);
     if n < 5 * MOTION_HZ {
         return;
     }
-    while d.hal().clock.now().wrapping_sub(start) < 2 * MOTION_TICK_TICKS {}
+    while hal.clock.now().wrapping_sub(start) < 2 * MOTION_TICK_TICKS {}
 }

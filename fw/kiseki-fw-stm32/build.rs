@@ -808,10 +808,6 @@ const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
 const RAMTEXT_FUNCTIONS: &[(&str, &str)] = &[
     ("SysTick", ".text.SysTick"),
     (
-        "Device::fast_path_busy",
-        ".text*._R*14kiseki_fw_core*6Device*14fast_path_busy*",
-    ),
-    (
         "motion::start_segment",
         ".text*._R*14kiseki_fw_core6motion13start_segment*",
     ),

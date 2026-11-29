@@ -25,8 +25,8 @@
 //!
 //! Timeout [`WATCHDOG_TIMEOUT_MS`] = 500 ms against a feed every
 //! [`PERIOD_MS`] = 50 ms. Nothing legitimate blocks the executor for long:
-//! critical sections (`motion::with_device`) last at most one motion tick
-//! or one `Device::handle` (tens of microseconds); the driver bus UART,
+//! link lock (`motion::with_link`, which no longer holds the motion tick
+//! off) is held for at most one `LinkCtx::handle` (tens of microseconds); the driver bus UART,
 //! USB enumeration and transfers are `await`s, not busy-waits. The reboot
 //! into Katapult resets right away (inside one critical section). 500 ms
 //! is short enough that a hang ends well before a heater could matter
@@ -218,7 +218,9 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
             // Latch `MotionStalled` (disarms every heater, raised once): if
             // the tick resumes, nothing heats until the host clears and
             // re-arms; fw-core re-asserts every output level itself.
-            motion::with_device_at(crate::sites::Site::Supervisor, |d| d.motion_stalled());
+            motion::with_link_at(crate::sites::Site::Supervisor, |l| {
+                l.ctx.motion_stalled(&mut l.hal)
+            });
         } else {
             forced = false;
         }
@@ -229,27 +231,34 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
         seen = now;
 
         let session = crate::link::session_open();
-        let state = motion::with_device_at(crate::sites::Site::Supervisor, |d| {
-            let reboot = d.bootloader_pending();
-            let fault = d.fault().is_some();
-            let host = session && d.host_active();
+        let state = motion::with_link_at(crate::sites::Site::Supervisor, |l| {
+            let reboot = l.ctx.bootloader_pending();
+            let fault = l.ctx.fault().is_some() || l.ctx.locked_out();
+            let host = session && l.ctx.host_active();
             let overrun = motion::TICK_TRIPPED.load(Ordering::Relaxed);
             let prio = PRIO_WRONG.load(Ordering::Relaxed);
             let boot = BOOT_CHECK.load(Ordering::Relaxed);
             let on = !reboot && pattern(step, overrun, boot, prio, fault, host);
-            d.hal_mut().set_status(on);
+            l.hal.set_status(on);
             (reboot, step == 0)
         });
         if let Some((reboot, second)) = state {
             if second {
                 frames = frames.wrapping_add(1);
-                if frames == PRIO_RECHECK_FRAMES
+                if frames >= PRIO_RECHECK_FRAMES
                     && let Some(n) = nvic.take()
                 {
                     let r = crate::chip::read_priorities(&n);
                     if !check_priorities("after start", Some(&r)) {
                         let f = priority_fault(Some(&r));
-                        motion::with_device_at(crate::sites::Site::Supervisor, |d| d.lock_out(f));
+                        // Forwarded to M (latched on its next tick); a
+                        // full command queue is retried next frame.
+                        if motion::with_link_at(crate::sites::Site::Supervisor, |l| {
+                            l.ctx.lock_out(f)
+                        }) == Some(false)
+                        {
+                            nvic = Some(n);
+                        }
                     }
                 }
                 if frames.is_multiple_of(10) {
@@ -290,40 +299,39 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
 /// (kept for the hardware check that a line no longer delays the motion
 /// interrupt: `logger.rs` masks interrupts only for a few instructions).
 fn log_stats() {
+    // A fresh snapshot of the motion interrupt's statistics (it serves it
+    // on its next tick, `hal::STATS`), the thread-mode maxima from the
+    // link side; logged after.
     #[cfg(not(feature = "bench-stream"))]
-    let Some(((cost, mean), (late, late_site, hold), split, overruns)) =
-        motion::with_device_at(crate::sites::Site::Supervisor, |d| {
-            let h = d.hal_mut();
-            (
-                (h.take_tick_cost_max(), h.tick_cost_mean()),
-                h.take_tick_stats(),
-                h.take_split_stats(),
-                h.overruns(),
-            )
-        })
-    else {
+    let Some((st, hold)) = motion::with_link_at(crate::sites::Site::Supervisor, |l| {
+        (crate::hal::take_stats(), l.hal.take_handle_hold())
+    }) else {
         return;
     };
     #[cfg(not(feature = "bench-stream"))]
     let holds = crate::sites::take_holds();
+    #[cfg(not(feature = "bench-stream"))]
+    let ((cost, mean), (late, late_site), split, overruns, _st) =
+        (st.tick, st.late, (st.fast, st.chores), st.overruns, st);
     // `bench-stream`: the log's own window (`hal::Window`);
     // `kiseki/system/timing` reads the same maxima through its own.
     #[cfg(feature = "bench-stream")]
-    let Some(((cost, mean), (late, late_site, hold), split, overruns, holds)) =
-        motion::with_device_at(crate::sites::Site::Supervisor, |d| {
-            let h = d.hal_mut();
-            let w = h.take_log_window();
-            let (tm, fm, cm) = h.typicals();
+    let Some((((cost, mean), (late, late_site, hold), split, overruns, holds), _st)) =
+        motion::with_link_at(crate::sites::Site::Supervisor, |l| {
+            let (w, st) = l.hal.take_log_window();
             let mut c = [(0, 0); kiseki_fw_core::Chore::COUNT];
-            for ((o, mx), mn) in c.iter_mut().zip(w.chores).zip(cm) {
-                *o = (mx, mn);
+            for ((o, mx), mn) in c.iter_mut().zip(w.chores).zip(st.chores) {
+                *o = (mx, mn.1);
             }
             (
-                (w.tick, tm),
-                (w.late, w.late_site, w.handle),
-                ((w.fast, fm), c),
-                h.overruns(),
-                w.holds,
+                (
+                    (w.tick, st.tick.1),
+                    (w.late, w.late_site, w.handle),
+                    ((w.fast, st.fast.1), c),
+                    st.overruns,
+                    w.holds,
+                ),
+                st,
             )
         })
     else {
@@ -362,7 +370,7 @@ fn log_stats() {
         );
     }
     defmt::info!(
-        "max entry lateness {} device ticks (site {}), longest Device::handle (CAN) {}; lock hold max: usb-handle {} can-handle {} driver-bus {} socket-bus {} probe {} supervisor {} link-work {} other {}; log lines dropped {}",
+        "max entry lateness {} device ticks (site {}), longest LinkCtx::handle (CAN) {}; link work max (no longer holds the motion tick): usb-handle {} can-handle {} driver-bus {} socket-bus {} probe {} supervisor {} link-work {} other {}; log lines dropped {}",
         late,
         crate::sites::name(late_site),
         hold,
@@ -381,12 +389,12 @@ fn log_stats() {
     let (seg_hold, seg_work) = crate::sites::take_segment();
     #[cfg(not(feature = "bench-stream"))]
     defmt::info!(
-        "segment requests: lock hold max {} device ticks, work before the lock max {}",
+        "segment requests: handle max {} device ticks, work before it max {}",
         seg_hold,
         seg_work
     );
     #[cfg(feature = "tick-profile")]
-    log_profile();
+    log_profile(&_st);
     #[cfg(feature = "log-flood-test")]
     for i in 0..200u32 {
         defmt::info!("log-flood-test: thread line {=u32} of a 200-line burst", i);
@@ -397,14 +405,8 @@ fn log_stats() {
 /// `tick-profile` feature: per-phase maximum (since the last log) and
 /// running mean of the motion tick, in device ticks (125 ns).
 #[cfg(feature = "tick-profile")]
-fn log_profile() {
-    let phases = motion::with_device_at(crate::sites::Site::Supervisor, |d| {
-        let mut out = [(0u32, 0u32); crate::hal::PROFILE_PHASES];
-        for (o, p) in out.iter_mut().zip(d.hal_mut().profile.phases.iter_mut()) {
-            *o = (p.take_max(), p.mean());
-        }
-        out
-    });
+fn log_profile(st: &crate::hal::Stats) {
+    let phases = Some(st.profile);
     if let Some(phases) = phases {
         for (name, (max, mean)) in crate::hal::PROFILE_NAMES.iter().zip(phases) {
             defmt::info!(

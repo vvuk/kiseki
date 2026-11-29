@@ -602,8 +602,9 @@ Step 3 must do (besides moving M and H into their interrupts):
 
 ## 13. Step 3 status (2026-11-29, branch `ctx3`)
 
-Built in fw-core and the simulator; the firmware still runs the step-2
-`Device` under its lock (next round, `HANDOFF.md` on the branch).
+Built in fw-core, the simulator and (round 2) the firmware: SysTick runs
+M and H without any lock thread mode can hold. Not yet measured on
+hardware (`docs/hardware-test-queue.md` #167).
 
 | item | as built |
 |---|---|
@@ -618,7 +619,30 @@ Built in fw-core and the simulator; the firmware still runs the step-2
 | lock-out from thread mode | `LinkCtx::lock_out` forwards `MotionCmd::LockOut`; M latches it on its next tick |
 | tests | `tests_ctx.rs`: forwarded reply order, gap-free topic numbers across M and L, ksk-gati, boot lock-out, and a two-thread `LinkCtx`/`MotionCtx` stream (bit-exact against `Device`, under Miri with the `ctx_` filter); the simulator (`kiseki-sim`) runs the two contexts, so every host end-to-end test runs this path |
 
-Remaining for step 3: the firmware (HAL split, `MotionCtx` owned by
-SysTick, `LinkCtx` in thread mode without masking, statistics readable
-without stopping M, `check-tick-code.sh` re-pointed), then the hardware
-measurement.
+### Firmware (round 2)
+
+| item | as built |
+|---|---|
+| ownership | `motion.rs`: `Shared` in a `StaticCell` (.bss), split once at boot; `MotionCtx` + the board's motion half + guard + supervisor watch in `MOTION`, an `IrqCell` (`fw-support::irq_cell`, the one new `unsafe`), used by SysTick alone (thread mode only with interrupts masked, at bootloader entry, or when the interrupt never started); `LinkCtx` + the link half in `LINK`, an embassy `ThreadModeRawMutex` mutex (masks nothing) |
+| HAL halves | `hal.rs`: `BoardHal` (motion: STEP/DIR/enable, toggled pins, input reads by IDR, heaters/fans, ADC, tick statistics) and `BoardLink` (identity, driver/socket line info, input configuration through the slots' `Flex`, status LED, heater pins forced off by BSRR on link loss or an L fault). Both implement every fw-core trait; the link half's motion-only methods do nothing. MODER/PUPDR are written only from thread mode, so input configuration never races the interrupt |
+| receive rule | USB and CAN receive loops handle a request only once `motion::link_ready` (pump the ring into TX, `LinkCtx::ready`) and a TX slot is free; a busy wait with `yield_now`, at most a motion tick while TX has room. Motion interrupt not started (boot check): thread mode runs `intake_only` itself |
+| session end | `motion::end_session`: cancel jobs and `host_link_lost`, then wait (busy, at most 2 ms) until M and H ran twice and took every forwarded command in, dropping what they answer, then clear TX: nothing of the old session reaches the new one |
+| transmit | `link_work` (woken by SysTick when the ring, fault records or H's messages have something, and on the probe flush slot) pumps into TX; TX is filled in thread mode only |
+| statistics | the tick's maxima and means stay plain values in `BoardHal`; thread mode asks for a snapshot (`hal::STATS`, `fw-support::mailbox`: request word thread mode's, acknowledgement and words the interrupt's) and waits at most four motion periods; the interrupt copies, resets its maxima and acknowledges after its guard check. `bench stream` pages and the 10 s log fold snapshots into their windows as before. Per-site "lock holds" now measure the thread-mode link lock, which no longer holds M off |
+| tick code | the fast path is inlined into `SysTick` (in SRAM with `tick-in-ram`); the chore is `motion::run_chore` (out of line, flash), replacing `Device::fast_path_busy` in `RAMTEXT_FUNCTIONS` and `check-tick-code.sh` |
+| `Device` | no longer in any firmware image; kept in fw-core as the step-2 reference (unit tests, the two-thread test's bit-exact comparison) |
+
+Thread-mode interrupt-masked sections left (SKR image, instructions
+from `cpsid` to the restoring `msr primask`/`cpsie` in address order, a
+rough bound, not a path count): the TX channel's `try_send` with its
+65-byte copy (`ChannelOutbox::commit`, 44), `outbox::end_session` (30-32),
+`poll_room` (21), `grant_topic` (5-7), the `LINK_WORK` signal wait and
+the executor's run queue (3-13), embassy's time queue insert
+(`_embassy_time_schedule_wake`, 217), defmt acquire/release (75/42),
+embassy USB driver state (20-58), `Flex` reconfiguration (17-30), boot
+only (init, `StaticCell`) and the bootloader-entry section before the
+reset. H723 with socket lines: the software UART masks one byte time per
+byte (`socket_bus.rs`, unchanged from before). 1 device tick = 8 CPU
+cycles on the G0, so the TX copy is about 10 device ticks; whether
+anything still delays SysTick by more than a few tens of device ticks is
+for the bench run to show (entry lateness, lost ticks).

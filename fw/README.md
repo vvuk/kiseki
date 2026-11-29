@@ -16,13 +16,13 @@ fw/
     build.rs             board file -> chip family, memory.x + board.rs (constants, pin tables)
     src/chip/            the chip boundary: mod.rs (what each family provides), g0.rs (STM32G0B1), h7.rs (STM32H723)
     src/main.rs          init order, pins, link choice, task wiring
-    src/motion.rs        shared Device (critical-section mutex), SysTick motion tick
+    src/motion.rs        execution contexts: MotionCtx owned by SysTick (no lock), LinkCtx in thread mode
     src/outbox.rs        outgoing datagram channel shared by every link
-    src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core Device (KISEKI_LINK=usb)
+    src/usb_link.rs      CDC-ACM + stream framing <-> kiseki-fw-core LinkCtx (KISEKI_LINK=usb)
     src/can_link.rs      FDCAN (classic) + CAN framing/discovery via kiseki-fw-core CanPort (KISEKI_LINK=can)
     src/entropy.rs       per-boot CAN twin-check nonce (ADC noise, LSI jitter)
-    src/hal.rs           fw-core traits: TIM2 clock, step/dir/enable, output pins, driver info
-    src/driver_bus.rs    TMC2209 UART (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the device lock
+    src/hal.rs           fw-core traits in two halves: BoardHal (motion interrupt), BoardLink (thread mode)
+    src/driver_bus.rs    TMC2209 UART (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the link lock
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
     src/probe.rs         eddy probe (LDC1612) sampling task, a client of i2c_bus (KISEKI_PROBE)
@@ -122,19 +122,19 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
 * Motors: one per board `stepper`, in board order (SKR: 0 X, 1 Y, 2 Z, 3 E).
   Segment queue depth 32 per motor.
 * Motion tick: 20 kHz (`motion_tick_ticks` 400) from **SysTick**, whose
-  interrupt runs `Device::tick` (ksk-2v2n): every tick the **fast path**
+  interrupt runs fw-core's `MotionCtx` (ksk-2v2n, ksk-dhie step 3): every tick the **fast path**
   (pin schedule, segment evaluation, step bursts, trigger and keepalive
   checks, `Triggered`/`GroupStopped`/fault messages), then exactly one
   **housekeeping** item of fw-core's `CHORE_ROTATION`: thermal (heater
   deadlines, heater/fan PWM, ADC sampling, checks and report) and credits
   every 4th tick (200 us), host-loss watch, sensors, probe batches and the
   board chore (supervisor-beat check) every 8th (400 us). Idle scans are
-  skipped through hints set from the state after every `Device::handle`. The device sits in a critical-section
-  mutex (`motion.rs`); the USB task runs `Device::handle` under the same
-  lock. SysTick is used because enabling it is a safe API (the crate forbids
-  `unsafe`, and unmasking an NVIC line is not safe); it runs from the same
-  64 MHz SYSCLK as TIM2. A tick delayed by the lock loses nothing: fw-core
-  works from TIM2 time and catches up.
+  skipped through hints. Since ksk-dhie step 3 SysTick owns `MotionCtx`
+  outright (`motion.rs` `MOTION`, an `IrqCell`) and takes no lock; thread
+  mode runs `LinkCtx` (requests, jobs, the transmit path) under a
+  thread-mode mutex that masks nothing (see "Execution contexts" below).
+  SysTick runs from the same SYSCLK as TIM2. A late tick loses nothing:
+  fw-core works from TIM2 time and catches up.
 * Step pulses (`kiseki-fw-support/src/step.rs`, design in
   `docs/motion.md` "Step output"): fw-core hands each motor's sample to the
   HAL, which buffers it; once per tick every changed DIR is set (then
@@ -179,11 +179,13 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   FLASH_ACR at boot. TIM2 is frozen while a debug probe halts the core
   (both chips), so a halt no longer shows as tick cost (the 420 087 254
   `tick_cost_max` of hardware test 17).
-* Housekeeping's messages (thermal reports, Credits, sensor batches) are
-  serialised by the `link_work` thread-mode task (`motion.rs`, lock site
-  `link-work`, one message per lock hold), woken by the motion
-  interrupt, not inside it (`Device::set_link_deferred`, ksk-dhie step 2).
-  The status log's lock-hold line prints `link-work` and `other`.
+* Everything M and H send (replies to forwarded requests, Triggered,
+  GroupStopped, faults, thermal reports, Credits, sensor batches) goes into
+  fw-core's transmit ring; the `link_work` thread-mode task (`motion.rs`,
+  site `link-work`), woken by the motion interrupt, pumps it into `TX`
+  (`LinkCtx::pump`, which numbers the topics), with fault records and H's
+  messages. The status log's per-site line now gives how long each
+  thread-mode site held the link lock (it no longer delays SysTick).
 * `--features bench-stream`: a **bench measurement image** (see "Bench
   image" below): driver enables never driven, no driver bus, no heaters
   or fans; streams run with real STEP/DIR writes so `kiseki-cli bench
@@ -697,8 +699,9 @@ the drivers on board, each with its own EN pin.
 
 `./check-tick-code.sh` (in the check block, right after `cargo build
 --release`) disassembles the SKR image and fails if
-`Device::fast_path_busy`, `motion::start_segment`, `motion::segment_done`,
-`SysTick`, `BoardHal::emit_pending` or `pulse_run_one` call a
+`motion::run_chore` (the chore of the tick, out of line; since ksk-dhie
+step 3 the fast path is inlined into `SysTick`), `motion::start_segment`,
+`motion::segment_done`, `SysTick`, `BoardHal::emit_pending` or `pulse_run_one` call a
 wide-arithmetic helper (`__multi3`, `__aeabi_lmul`,
 `__aeabi_[u]ldivmod`, the 32-bit `__aeabi_[u]idiv[mod]`, the 128-bit
 helpers; `bl` and `blx <symbol>`) beyond the allowed ones (SysTick: one
@@ -759,7 +762,8 @@ at 64 MHz).
   untouched), VMA at the start of RAM, load image in FLASH right after
   the vector table (`_stext` moved past it), so it is ordinary flash: the
   size budget counts it and a `.bin` has no padding. Contents
-  (`RAMTEXT_FUNCTIONS`): `SysTick`, `Device::fast_path_busy`,
+  (`RAMTEXT_FUNCTIONS`): `SysTick` (with the fast path inlined since
+  ksk-dhie step 3; `Device::fast_path_busy` before),
   `motion::start_segment`, `motion::segment_done`, `motion::step_out`,
   `BoardHal::emit_pending`, `step::pulse_run_one`, each named by its
   v0-mangled path (length-prefixed identifiers; wildcards only for crate
@@ -819,6 +823,44 @@ where a copy would go, so neither the gain nor the mechanism carries over
 from the G0, and nothing is measured. `tick-in-ram #true` fails the H723
 build. Recorded OPEN in `docs/decisions.md`.
 
+## Execution contexts (ksk-dhie step 3)
+
+`docs/firmware-contexts-proposal.md` section 13 has the design and the
+list of remaining interrupt-masked sections. In short:
+
+* `motion::install` splits fw-core's `Shared` (a `StaticCell`, .bss) once
+  into `MotionCtx` (stored with the motion half of the HAL in `MOTION`,
+  used by SysTick alone) and `LinkCtx` (with the link half in `LINK`, a
+  `ThreadModeRawMutex` mutex: masks nothing).
+* SysTick: liveness note, then (not tripped) `MotionCtx::fast_path`
+  inline, `motion::run_chore` out of line, step-overrun and tick-overrun
+  checks, the guard, then a pending statistics request
+  (`hal::STATS`). Tripped: safe levels and `MotionCtx::intake_only`
+  (answers forwarded requests), nothing else.
+* Thread mode: USB/CAN receive loops handle a request only once
+  `motion::link_ready` (the ring pumped, every forwarded command taken in)
+  and a TX slot is free; a host session end waits (at most 2 ms) for
+  the old session's answers and drops them before TX is cleared
+  (`motion::end_session`). Boot lock-outs are latched on `MotionCtx`
+  before SysTick starts; the after-start priority re-check forwards its
+  lock-out (`LinkCtx::lock_out`, latched by M on its next tick). If the
+  motion interrupt never started (boot check `RAM_CODE`), thread mode
+  runs `intake_only` itself.
+* Statistics: `kiseki/system/timing` (bench image) and the 10 s log ask
+  the interrupt for a snapshot and wait at most four motion periods; the
+  interrupt resets its own maxima when it serves one. The per-site
+  "holds" are now thread-mode link-lock holds (they no longer delay M).
+* Sizes (2026-11-29, `size`, text / data / bss, flash used = text + data;
+  tick from SRAM as by default): SKR 146 680 / 184 / 24 840
+  (146 864, 28.5 %; RAM code 9 316; .data 16 488 -> 184: the
+  `Option<Device>` static's initial image is gone), SKR bench image
+  152 200 / 184 / 25 472, EBB36 CAN 103 112 / 272 / 14 208 (103 384,
+  84.1 %, budget 85 %), EBB36 USB 101 160 / 184 / 13 096 (101 344,
+  82.5 %), **EBB36 CAN + probe 115 416 / 272 / 14 792 (115 688, 94.1 %):
+  over its 92 % budget by 2 639 bytes, does not link** (the step-3
+  round-1 base was 113 956, already over by 907; not raised, OPEN for the
+  user).
+
 ## Interrupt priorities
 
 The scheme of `docs/firmware-contexts-proposal.md` section 2, step 1
@@ -868,22 +910,24 @@ How (`src/chip/<family>.rs`, called from `main` straight after
 
 What changes: SysTick preempts a running HAL handler instead of waiting
 for it, so a handler's body no longer delays the motion tick; only
-critical sections still do (the device lock, the TX channel, embassy's
+critical sections still do (the TX channel, embassy's
 internal state locks such as the whole FDCAN interrupt body, the software
 UART's byte timing). Checked for handlers that assumed they could not be
 preempted by SysTick:
 
-* Nothing SysTick touches is shared with a HAL handler without a
-  critical section: the device, the TX channel, the overrun guard and the
-  supervisor watch are critical-section mutexes; SysTick's other state is
-  single-writer atomics (`TICK_TRIPPED`, `MOTION_TICKS`) read elsewhere.
+* Nothing SysTick touches is shared with a HAL handler: since ksk-dhie
+  step 3 SysTick owns `MotionCtx`, the motion half of the HAL, the overrun
+  guard and the supervisor watch (`MOTION`), and shares only fw-core's
+  single-writer words and rings with thread mode, plus single-writer
+  atomics (`TICK_TRIPPED`, `MOTION_TICKS`, the statistics mailbox) and the
+  `LINK_WORK` signal.
   The HAL handlers (embassy USB, FDCAN, time driver, buffered USART, I2C,
   DMA) touch only their own driver state and wakers, under embassy's own
   critical sections, and SysTick calls none of those drivers (no
   `embassy_time`, no USB or CAN access; it only queues into `TX`).
 * Triggered stops and Triggered/GroupStopped messages are produced inside
-  SysTick under the device lock into `TX`; the CAN and USB transmit tasks
-  drain `TX` in thread mode. No CAN stop broadcast exists in firmware yet
+  SysTick into fw-core's transmit ring; thread mode pumps them into `TX`
+  and the CAN and USB transmit tasks drain it. No CAN stop broadcast exists in firmware yet
   (`docs/triggered-stops.md`, design). Unchanged.
 * Logger: exceptions still nest strictly (a preempted handler resumes
   only after the preempting one returns), now up to three deep (thread,

@@ -10,10 +10,10 @@
 #    (`kiseki_fw_core::motion::start_segment`, `segment_done`, out of line)
 #    exist, call no wide-arithmetic helper and stay under an instruction
 #    bound;
-#  * the busy fast path (`Device::fast_path_busy`, out of line: the
-#    per-tick moving path with `Evaluator::advance` inlined) and the motion
-#    interrupt (`SysTick`: everything else of the tick, the chores) call no
-#    wide-arithmetic helper beyond the allowed ones and stay under a bound.
+#  * the motion interrupt (`SysTick`: the fast path with
+#    `Evaluator::advance` inlined, the statistics, the guard) and the chore
+#    of the tick (`motion::run_chore`, out of line) call no wide-arithmetic
+#    helper beyond the allowed ones and stay under a bound.
 #  * the per-tick callees that stay out of line (`BoardHal::emit_pending`,
 #    the step pulse `pulse_run_one`) likewise.
 # Symbols are matched demangled and by path (no hash), so rebuilds with new
@@ -39,15 +39,24 @@ WIDE='__aeabi_uidiv|__aeabi_uidivmod|__aeabi_idiv|__aeabi_idivmod|__multi3|__aea
 # name|max lines of code (instructions and literal-pool words)|allowed wide calls (count per helper, "" for none).
 # A name starting with "~" matches anywhere in the demangled symbol
 # (generic methods print as `<Type<..>>::name::<..>`).
-CHECKS='~>::fast_path_busy::<|1500|
+CHECKS='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
 kiseki_fw_core::motion::start_segment|160|
-kiseki_fw_core::motion::segment_done|165|
-SysTick|3550|__aeabi_uidiv=1 __aeabi_uldivmod=1
+kiseki_fw_core::motion::segment_done|175|
+SysTick|3550|__aeabi_uidiv=1
 <kiseki_fw_stm32::hal::BoardHal>::emit_pending|700|
 ~::pulse_run_one::<|70|'
-# SysTick's one __aeabi_uldivmod: the thermal chore (not motion). Its one
-# __aeabi_uidiv: the entry-lateness statistics (`note_tick_entry`, lost
-# ticks when an entry is a whole period late or more; rare).
+# Since ksk-dhie step 3 the fast path (formerly `Device::fast_path_busy`)
+# is inlined into SysTick (in SRAM with tick-in-ram) and the chore of the
+# tick is `motion::run_chore` (out of line, flash: H's intake and one
+# housekeeping item). SysTick's one __aeabi_uidiv: the entry-lateness
+# statistics (`note_tick_entry`, lost ticks when an entry is a whole period
+# late or more; rare). run_chore's helpers are H's chore arithmetic
+# (thermal, PWM, credits: one chore per tick, not the motion path); before
+# step 3 most of them sat in out-of-line callees this script did not scan
+# (only SysTick's one __aeabi_uldivmod was seen), so the counts are not a
+# regression in themselves; the chore cost is measured on hardware.
+# segment_done 165 -> 175 (step 3): the split ports reach the shared words
+# through their own references (`MotionPort`), five more instructions.
 
 NM=${NM:-llvm-nm}
 dis=$(mktemp)

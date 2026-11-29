@@ -25,7 +25,14 @@
 //!   heater is configured and commanded). `power_cutoff` does nothing yet
 //!   (no PS-ON / safety relay binding; bean).
 //!
-//! All of this is called with the device locked (see `motion.rs`).
+//! Two halves (ksk-dhie step 3, `motion.rs`): [`BoardHal`], the motion
+//! interrupt's (steps, DIR/enable, toggled pins, input reads, heaters and
+//! fans for H, the tick statistics), owned by the motion interrupt alone;
+//! and [`BoardLink`], thread mode's (identity, driver and input
+//! configuration, the status LED, heater pins forced off on link loss by
+//! BSRR writes, the statistics pages read from [`STATS`] without stopping
+//! the interrupt). Both implement fw-core's traits; the link half's
+//! motion-only methods do nothing (fw-core's link core never calls them).
 
 use crate::board;
 use embassy_stm32::Peri;
@@ -92,19 +99,67 @@ fn lvl(high: bool) -> Level {
     if high { Level::High } else { Level::Low }
 }
 
+/// A pin by port and number, driven or read by direct register access:
+/// one BSRR write (atomic, so the link half can force a heater pin off
+/// while the motion interrupt owns the pin's `Output`) or one IDR read.
+#[derive(Clone, Copy)]
+pub struct RawPin {
+    gpio: embassy_stm32::pac::gpio::Gpio,
+    n: u8,
+    active_low: bool,
+}
+
+impl RawPin {
+    fn of(pin: &Peri<'static, impl Pin>, active_low: bool) -> Option<Self> {
+        Some(Self {
+            gpio: crate::chip::gpio_block(pin.port())?,
+            n: pin.pin(),
+            active_low,
+        })
+    }
+
+    /// Drive the logical (active) state (one BSRR write).
+    pub fn set(&self, active: bool) {
+        let high = step::level(active, self.active_low);
+        let n = usize::from(self.n);
+        self.gpio.bsrr().write(|w| {
+            if high {
+                w.set_bs(n, true);
+            } else {
+                w.set_br(n, true);
+            }
+        });
+    }
+
+    /// Electrical level (one IDR read).
+    #[inline(always)]
+    pub fn is_high(&self) -> bool {
+        self.gpio.idr().read().idr(usize::from(self.n)) == embassy_stm32::pac::gpio::vals::Idr::HIGH
+    }
+}
+
 /// An output pin with its active level.
 pub struct OutPin {
     out: Output<'static>,
     active_low: bool,
+    raw: Option<RawPin>,
 }
 
 impl OutPin {
     /// Configure as push-pull output, inactive.
     pub fn new(pin: Peri<'static, impl Pin>, active_low: bool) -> Self {
+        let raw = RawPin::of(&pin, active_low);
         Self {
             out: Output::new(pin, lvl(step::level(false, active_low)), Speed::High),
             active_low,
+            raw,
         }
+    }
+
+    /// The pin for direct register writes (`None`: a port this chip
+    /// family does not map; none exists).
+    pub fn raw(&self) -> Option<RawPin> {
+        self.raw
     }
 
     /// Drive the logical (active) state.
@@ -140,22 +195,38 @@ impl InPin {
 /// at run time (`kiseki/input/cfg`). It boots released (input, MCU pull
 /// off). Reconfiguring rewrites the pin's PUPDR bits through Embassy's
 /// `Flex::set_as_input`; a read is one IDR read either way.
+///
+/// The slot (its `Flex`, the configuration) is the link half's; the
+/// motion interrupt reads the level through [`InputSlot::raw`] (IDR only).
+/// Configuration writes MODER and PUPDR read-modify-write from thread
+/// mode; no interrupt writes either register (the motion interrupt writes
+/// only BSRR and reads IDR), so the two never race.
 pub struct InputSlot {
     pin: Option<Flex<'static>>,
+    raw: Option<RawPin>,
 }
 
 impl InputSlot {
     /// A usable slot, released.
     pub fn new(pin: Peri<'static, impl Pin>) -> Self {
+        let raw = RawPin::of(&pin, false);
         let mut f = Flex::new(pin);
         f.set_as_input(Pull::None);
-        Self { pin: Some(f) }
+        Self { pin: Some(f), raw }
     }
 
     /// A slot whose pin this image uses otherwise (a spare output pin).
     #[allow(dead_code)] // generated only when a spare pin is a header pin
     pub fn unavailable() -> Self {
-        Self { pin: None }
+        Self {
+            pin: None,
+            raw: None,
+        }
+    }
+
+    /// The pin for the motion interrupt's reads (`None`: unavailable).
+    pub fn raw(&self) -> Option<RawPin> {
+        self.pin.as_ref().and(self.raw)
     }
 
     /// Apply `pull` (`None`: released, no pull). `false` if unavailable.
@@ -305,7 +376,8 @@ impl MotorPins {
     }
 }
 
-/// Everything fw-core needs from the board.
+/// The motion interrupt's half of the board (owned by it alone,
+/// `motion.rs`): everything M and H drive and the tick statistics.
 pub struct BoardHal {
     /// Device tick source.
     pub clock: TickTimer,
@@ -317,52 +389,147 @@ pub struct BoardHal {
     /// Steps handed by fw-core this poll and not yet emitted, per motor
     /// (sign = direction); emitted by `flush_steps`.
     pending: [i32; board::MOTOR_COUNT],
-    /// Status LED (firmware-owned, `status.rs`).
-    status: OutPin,
-    /// Input table (`Pins::read_input`, `Pins::configure_input`).
-    inputs: [InputSlot; board::INPUT_COUNT],
+    /// Input levels (`Pins::read_input`): IDR reads of the link half's
+    /// input slots.
+    inputs: [Option<RawPin>; board::INPUT_COUNT],
     /// Heaters and fans, held inactive; owned here so nothing else can
     /// claim them.
     held: [OutPin; board::HELD_NAMES.len()],
-    /// `output`s kept hi-Z.
-    _hiz: [InPin; board::HIZ_NAMES.len()],
     /// Motion tick (interrupt body) cost in device ticks: maximum since the
-    /// last [`BoardHal::take_tick_cost_max`] and running mean.
+    /// last snapshot and running mean.
     tick_cost: kiseki_fw_support::tick_guard::CostStats,
     /// `tick-profile`: per-phase costs of the tick.
     #[cfg(feature = "tick-profile")]
     pub profile: Profile,
     /// Expected device-tick time of the next motion tick entry (rebased to
     /// the earliest phase seen), `None` before the first tick.
+    #[cfg_attr(feature = "bench-lean", allow(dead_code))]
     tick_expected: Option<u32>,
     /// Largest lateness of a motion tick's entry versus its expected time,
-    /// in device ticks, since the last [`BoardHal::take_tick_stats`].
+    /// in device ticks, since the last snapshot.
     tick_late_max: u32,
     /// Motion ticks lost since boot (merged triggers, wrapping).
     tick_lost: u32,
     /// Thread-mode site (`sites.rs`) marked at that entry.
     tick_late_site: u8,
     /// TIM2 at the end of this tick's fast path (`TickPhase::Reports`).
+    #[cfg_attr(feature = "bench-lean", allow(dead_code))]
     fast_end: u32,
     /// Fast-path cost (handler entry to the end of the urgent reports).
     fast_cost: kiseki_fw_support::tick_guard::CostStats,
     /// Housekeeping cost per `kiseki_fw_core::Chore` (end of the fast path
     /// to the end of the chore, board chore included).
     chore_cost: [kiseki_fw_support::tick_guard::CostStats; kiseki_fw_core::Chore::COUNT],
-    /// Longest `Device::handle` (run in a critical section by the CAN
-    /// receive task) in device ticks, since the last take.
-    handle_hold_max: u32,
     /// Consecutive-overrun logic of the motion interrupt.
     overrun_mon: step::OverrunMonitor,
-    /// The MCU's 96-bit unique id.
-    uid: [u8; 12],
     /// Per ADC channel: sequence number of the last conversion taken.
     adc_seen: [u16; board::ADC_COUNT],
 }
 
-/// `bench-stream` statistics windows, outside [`BoardHal`] so the bench
-/// image's `BoardHal` layout (and with it the tick's code) is the normal
-/// image's. Touched only in thread mode under the device lock.
+/// The motion interrupt's statistics for thread mode ([`stat`] word
+/// layout): requested by the link half, served by the interrupt
+/// (`kiseki_fw_support::mailbox`), so reading them never stops it.
+pub static STATS: kiseki_fw_support::mailbox::Mailbox<{ stat::WORDS }> =
+    kiseki_fw_support::mailbox::Mailbox::new();
+
+/// Word layout of [`STATS`].
+pub mod stat {
+    /// Whole tick: maximum, running mean.
+    pub const TICK: usize = 0;
+    /// Fast path: maximum, running mean.
+    pub const FAST: usize = 2;
+    /// Per chore: maxima (`Chore::COUNT` words), then running means.
+    pub const CHORES: usize = 4;
+    /// Largest entry lateness, the site marked at it, ticks lost (since
+    /// boot), overrunning ticks while moving (since boot).
+    pub const LATE: usize = CHORES + 2 * kiseki_fw_core::Chore::COUNT;
+    /// Bench split (`motion.rs`): start max, start mean, plain max, plain
+    /// mean, segment-start ticks.
+    pub const SPLIT: usize = LATE + 4;
+    /// `tick-profile`: per phase maximum and mean.
+    pub const PROFILE: usize = SPLIT + 5;
+    #[cfg(feature = "tick-profile")]
+    const PROFILE_WORDS: usize = 2 * crate::hal::PROFILE_PHASES;
+    #[cfg(not(feature = "tick-profile"))]
+    const PROFILE_WORDS: usize = 0;
+    /// Words in all.
+    pub const WORDS: usize = PROFILE + PROFILE_WORDS;
+}
+
+/// A snapshot of the motion interrupt's statistics (device ticks).
+#[derive(Clone, Copy, Default)]
+pub struct Stats {
+    /// Whole tick (max since the previous snapshot, running mean).
+    pub tick: (u32, u32),
+    /// Fast path.
+    pub fast: (u32, u32),
+    /// Per chore.
+    pub chores: [(u32, u32); kiseki_fw_core::Chore::COUNT],
+    /// Largest entry lateness and the site marked at it.
+    pub late: (u32, u8),
+    /// Motion ticks lost since boot.
+    #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
+    pub lost: u32,
+    /// Overrunning ticks while moving since boot.
+    pub overruns: u32,
+    /// Bench split words (`stat::SPLIT`).
+    #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
+    pub split: [u32; 5],
+    /// `tick-profile` phases.
+    #[cfg(feature = "tick-profile")]
+    pub profile: [(u32, u32); PROFILE_PHASES],
+}
+
+impl Stats {
+    fn from_words(w: &[u32; stat::WORDS]) -> Self {
+        let g = |i: usize| w.get(i).copied().unwrap_or(0);
+        let mut chores = [(0, 0); kiseki_fw_core::Chore::COUNT];
+        for (i, c) in chores.iter_mut().enumerate() {
+            *c = (
+                g(stat::CHORES + i),
+                g(stat::CHORES + kiseki_fw_core::Chore::COUNT + i),
+            );
+        }
+        let mut split = [0; 5];
+        for (i, x) in split.iter_mut().enumerate() {
+            *x = g(stat::SPLIT + i);
+        }
+        #[cfg(feature = "tick-profile")]
+        let mut profile = [(0, 0); PROFILE_PHASES];
+        #[cfg(feature = "tick-profile")]
+        for (i, p) in profile.iter_mut().enumerate() {
+            *p = (g(stat::PROFILE + 2 * i), g(stat::PROFILE + 2 * i + 1));
+        }
+        Self {
+            tick: (g(stat::TICK), g(stat::TICK + 1)),
+            fast: (g(stat::FAST), g(stat::FAST + 1)),
+            chores,
+            late: (g(stat::LATE), g(stat::LATE + 1) as u8),
+            lost: g(stat::LATE + 2),
+            overruns: g(stat::LATE + 3),
+            split,
+            #[cfg(feature = "tick-profile")]
+            profile,
+        }
+    }
+}
+
+/// Thread mode: a fresh snapshot of the motion interrupt's statistics
+/// (its maxima restart with this one). Waits for the interrupt to serve
+/// the request, at most four motion periods (a busy wait in thread mode:
+/// nothing the interrupt needs is held); without an answer (the
+/// interrupt tripped, locked out before start, or not running) the last
+/// snapshot served is returned again.
+pub fn take_stats() -> Stats {
+    let g = STATS.request();
+    let t0 = TickTimer::now_raw();
+    while !STATS.answered(g)
+        && TickTimer::now_raw().wrapping_sub(t0) < 4 * crate::motion::MOTION_TICK_TICKS
+    {}
+    Stats::from_words(&STATS.read())
+}
+
+/// `bench-stream` statistics windows (the link half's).
 #[cfg(feature = "bench-stream")]
 #[derive(Clone, Copy, Default)]
 struct BenchWindows {
@@ -372,8 +539,7 @@ struct BenchWindows {
     host: Window,
     /// `status::MOTION_TICKS` when the host window started.
     host_ticks0: u32,
-    /// Host window: the fast path of moving ticks by kind, folded from
-    /// [`SPLIT`].
+    /// Host window: the fast path of moving ticks by kind.
     split: MotionSplit,
 }
 
@@ -389,81 +555,10 @@ struct MotionSplit {
     start_ticks: u32,
 }
 
-#[cfg(feature = "bench-stream")]
-impl MotionSplit {
-    const ZERO: MotionSplit = MotionSplit {
-        start_max: 0,
-        start_mean: 0,
-        plain_max: 0,
-        plain_mean: 0,
-        start_ticks: 0,
-    };
-}
-
-/// What the tick records for [`MotionSplit`] (take-and-reset maxima,
-/// running means), outside [`BoardHal`] like the windows.
-#[cfg(feature = "bench-stream")]
-#[derive(Clone, Copy)]
-struct SplitStats {
-    start: kiseki_fw_support::tick_guard::CostStats,
-    plain: kiseki_fw_support::tick_guard::CostStats,
-    start_ticks: u32,
-}
-
-#[cfg(feature = "bench-stream")]
-static SPLIT: embassy_sync::blocking_mutex::Mutex<
-    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
-    core::cell::Cell<SplitStats>,
-> = embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(SplitStats {
-    start: kiseki_fw_support::tick_guard::CostStats::new(),
-    plain: kiseki_fw_support::tick_guard::CostStats::new(),
-    start_ticks: 0,
-}));
-
-/// Bench image, from the motion tick (inside the device lock): one moving
-/// tick's fast-path cost, `start` when a segment started in it.
-#[cfg(feature = "bench-stream")]
-pub fn note_moving_fast(fast: u32, start: bool) {
-    SPLIT.lock(|c| {
-        let mut s = c.get();
-        if start {
-            s.start.note(fast);
-            s.start_ticks = s.start_ticks.wrapping_add(1);
-        } else {
-            s.plain.note(fast);
-        }
-        c.set(s);
-    });
-}
-
-#[cfg(feature = "bench-stream")]
-static BENCH_WINDOWS: embassy_sync::blocking_mutex::Mutex<
-    embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex,
-    core::cell::Cell<BenchWindows>,
-> = embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(BenchWindows {
-    log: Window::ZERO,
-    host: Window::ZERO,
-    host_ticks0: 0,
-    split: MotionSplit::ZERO,
-}));
-
-#[cfg(feature = "bench-stream")]
-fn bench_windows<R>(f: impl FnOnce(&mut BenchWindows) -> R) -> R {
-    // Already inside the device lock's critical section (nesting is
-    // free); the copy in and out is a few dozen words.
-    BENCH_WINDOWS.lock(|c| {
-        let mut w = c.get();
-        let r = f(&mut w);
-        c.set(w);
-        r
-    })
-}
-
 /// Maxima of one statistics window (device ticks). The tick keeps
-/// recording into its own take-and-reset maxima; [`BoardHal::fold`]
-/// moves them into both windows (thread mode, under the lock), so the
-/// 10 s log and the host's `kiseki/system/timing` each see every tick
-/// without the tick doing anything extra.
+/// recording into its own take-and-reset maxima; [`BoardLink::fold`]
+/// moves a snapshot of them into both windows, so the 10 s log and the
+/// host's `kiseki/system/timing` each see every tick.
 #[cfg(feature = "bench-stream")]
 #[derive(Clone, Copy, Default)]
 pub struct Window {
@@ -480,18 +575,6 @@ pub struct Window {
 
 #[cfg(feature = "bench-stream")]
 impl Window {
-    const ZERO: Window = Window {
-        tick: 0,
-        fast: 0,
-        chores: [0; kiseki_fw_core::Chore::COUNT],
-        late: 0,
-        late_site: 0,
-        handle: 0,
-        holds: [0; crate::sites::SITES],
-        seg_hold: 0,
-        seg_work: 0,
-    };
-
     fn merge(&mut self, o: &Window) {
         self.tick = self.tick.max(o.tick);
         self.fast = self.fast.max(o.fast);
@@ -517,15 +600,14 @@ const _: () = {
 };
 
 impl BoardHal {
-    /// Assemble from the generated pin tables.
+    /// Assemble from the generated pin tables (`inputs`: the link half's
+    /// slots, read here by IDR).
     pub fn new(
         clock: TickTimer,
         motors: [MotorPins; board::MOTOR_COUNT],
         pins: [OutPin; board::PIN_COUNT],
-        status: OutPin,
-        inputs: [InputSlot; board::INPUT_COUNT],
+        inputs: &[InputSlot; board::INPUT_COUNT],
         held: [OutPin; board::HELD_NAMES.len()],
-        hiz: [InPin; board::HIZ_NAMES.len()],
     ) -> Self {
         Self {
             clock,
@@ -533,7 +615,6 @@ impl BoardHal {
             pins,
             overrun: None,
             pending: [0; board::MOTOR_COUNT],
-            status,
             tick_cost: kiseki_fw_support::tick_guard::CostStats::new(),
             #[cfg(feature = "tick-profile")]
             profile: Profile::new(),
@@ -545,72 +626,47 @@ impl BoardHal {
             fast_cost: kiseki_fw_support::tick_guard::CostStats::new(),
             chore_cost: [kiseki_fw_support::tick_guard::CostStats::new();
                 kiseki_fw_core::Chore::COUNT],
-            handle_hold_max: 0,
             overrun_mon: step::OverrunMonitor::new(),
-            inputs,
+            inputs: inputs.each_ref().map(InputSlot::raw),
             held,
-            _hiz: hiz,
-            uid: embassy_stm32::uid::uid(),
             adc_seen: [0; board::ADC_COUNT],
         }
     }
 
-    /// Move the maxima recorded since the last fold into both windows.
-    #[cfg(feature = "bench-stream")]
-    fn fold(&mut self) {
-        let (late, late_site, handle) = self.take_tick_stats();
-        let mut w = Window {
-            tick: self.take_tick_cost_max(),
-            fast: self.fast_cost.take_max(),
-            late,
-            late_site,
-            handle,
-            holds: crate::sites::take_holds(),
-            ..Window::default()
+    /// The heater pins for the link half's forced-off writes.
+    pub fn heater_pins(&self) -> [Option<RawPin>; board::HEATER_COUNT] {
+        core::array::from_fn(|i| self.held.get(i).and_then(OutPin::raw))
+    }
+
+    /// Serve a snapshot request ([`STATS`]): the words of [`stat`] from
+    /// this half's statistics, maxima reset (means kept). Motion
+    /// interrupt only.
+    pub fn fill_stats(&mut self, w: &mut [u32; stat::WORDS]) {
+        let mut put = |i: usize, v: u32| {
+            if let Some(x) = w.get_mut(i) {
+                *x = v;
+            }
         };
-        (w.seg_hold, w.seg_work) = crate::sites::take_segment();
-        for (o, c) in w.chores.iter_mut().zip(self.chore_cost.iter_mut()) {
-            *o = c.take_max();
+        put(stat::TICK, self.tick_cost.take_max());
+        put(stat::TICK + 1, self.tick_cost.mean());
+        put(stat::FAST, self.fast_cost.take_max());
+        put(stat::FAST + 1, self.fast_cost.mean());
+        for (i, c) in self.chore_cost.iter_mut().enumerate() {
+            put(stat::CHORES + i, c.take_max());
+            put(stat::CHORES + kiseki_fw_core::Chore::COUNT + i, c.mean());
         }
-        let (start_max, plain_max, start_mean, plain_mean, start_ticks) = SPLIT.lock(|c| {
-            let mut s = c.get();
-            let r = (
-                s.start.take_max(),
-                s.plain.take_max(),
-                s.start.mean(),
-                s.plain.mean(),
-                core::mem::take(&mut s.start_ticks),
-            );
-            c.set(s);
-            r
-        });
-        bench_windows(|b| {
-            b.log.merge(&w);
-            b.host.merge(&w);
-            let t = &mut b.split;
-            t.start_max = t.start_max.max(start_max);
-            t.plain_max = t.plain_max.max(plain_max);
-            t.start_mean = start_mean;
-            t.plain_mean = plain_mean;
-            t.start_ticks = t.start_ticks.wrapping_add(start_ticks);
-        });
-    }
-
-    /// The 10 s log's window since its last take (and reset).
-    #[cfg(feature = "bench-stream")]
-    pub fn take_log_window(&mut self) -> Window {
-        self.fold();
-        bench_windows(|b| core::mem::take(&mut b.log))
-    }
-
-    /// Typical (running mean) costs: whole tick, fast path, per chore.
-    #[cfg(feature = "bench-stream")]
-    pub fn typicals(&self) -> (u32, u32, [u32; kiseki_fw_core::Chore::COUNT]) {
-        let mut c = [0; kiseki_fw_core::Chore::COUNT];
-        for (o, s) in c.iter_mut().zip(self.chore_cost.iter()) {
-            *o = s.mean();
+        put(stat::LATE, core::mem::take(&mut self.tick_late_max));
+        put(
+            stat::LATE + 1,
+            u32::from(core::mem::take(&mut self.tick_late_site)),
+        );
+        put(stat::LATE + 2, self.tick_lost);
+        put(stat::LATE + 3, self.overrun_mon.singles);
+        #[cfg(feature = "tick-profile")]
+        for (i, p) in self.profile.phases.iter_mut().enumerate() {
+            put(stat::PROFILE + 2 * i, p.take_max());
+            put(stat::PROFILE + 2 * i + 1, p.mean());
         }
-        (self.tick_cost.mean(), self.fast_cost.mean(), c)
     }
 
     /// Emit every buffered step (`kiseki_fw_support::step::emit`: DIR of
@@ -659,8 +715,8 @@ impl BoardHal {
     }
 
     /// Safe state before a reset: every driver released, STEP idle, every
-    /// exposed output pin and the status LED inactive, heaters and fans
-    /// inactive.
+    /// exposed output pin inactive, heaters and fans inactive (the status
+    /// LED is the link half's: [`force_status_led_off`]).
     pub fn all_off(&mut self) {
         for m in &mut self.motors {
             m.enable.set(false);
@@ -672,7 +728,6 @@ impl BoardHal {
         for p in &mut self.pins {
             p.set(false);
         }
-        self.status.set(false);
         for h in &mut self.held {
             h.set(false);
         }
@@ -681,12 +736,6 @@ impl BoardHal {
     /// Record one motion tick's cost.
     pub fn note_tick_cost(&mut self, ticks: u32) {
         self.tick_cost.note(ticks);
-    }
-
-    /// Running mean of the motion tick cost (device ticks).
-    #[cfg(not(feature = "bench-stream"))]
-    pub fn tick_cost_mean(&self) -> u32 {
-        self.tick_cost.mean()
     }
 
     /// Record a motion tick's entry time (`start`, the interrupt's first
@@ -704,6 +753,7 @@ impl BoardHal {
     /// pending to the entry. Wrapping arithmetic; the timers share the
     /// core clock.
     /// `site`: the thread-mode site marked at entry, kept with the maximum.
+    #[cfg_attr(feature = "bench-lean", allow(dead_code))]
     pub fn note_tick_entry(&mut self, start: u32, period: u32, site: u8) {
         let expected = match self.tick_expected {
             Some(e) => e,
@@ -728,26 +778,10 @@ impl BoardHal {
         self.tick_expected = Some(base.wrapping_add(period));
     }
 
-    /// Record how long `Device::handle` held the device lock.
-    #[cfg_attr(not(link_can), allow(dead_code))]
-    pub fn note_handle_hold(&mut self, ticks: u32) {
-        self.handle_hold_max = self.handle_hold_max.max(ticks);
-    }
-
-    /// Take (and reset) the largest tick entry lateness, the site marked
-    /// at that entry and the longest `Device::handle` hold since the last
-    /// call.
-    pub fn take_tick_stats(&mut self) -> (u32, u8, u32) {
-        (
-            core::mem::take(&mut self.tick_late_max),
-            core::mem::take(&mut self.tick_late_site),
-            core::mem::take(&mut self.handle_hold_max),
-        )
-    }
-
     /// Record this tick's split: fast path from `start` to the fast-path
     /// mark, chore `chore` from there to `chore_end`.
     /// Returns the fast-path cost.
+    #[cfg_attr(feature = "bench-lean", allow(dead_code))]
     pub fn note_split(&mut self, start: u32, chore: kiseki_fw_core::Chore, chore_end: u32) -> u32 {
         let fast = self.fast_end.wrapping_sub(start);
         self.fast_cost.note(fast);
@@ -757,42 +791,123 @@ impl BoardHal {
         fast
     }
 
-    /// Take the fast-path (max, typical) and each chore's (max, typical)
-    /// since the last call (maxima reset, means kept).
-    #[cfg(not(feature = "bench-stream"))]
-    pub fn take_split_stats(&mut self) -> ((u32, u32), [(u32, u32); kiseki_fw_core::Chore::COUNT]) {
-        let fast = (self.fast_cost.take_max(), self.fast_cost.mean());
-        let mut chores = [(0, 0); kiseki_fw_core::Chore::COUNT];
-        for (o, c) in chores.iter_mut().zip(self.chore_cost.iter_mut()) {
-            *o = (c.take_max(), c.mean());
-        }
-        (fast, chores)
-    }
-
     /// Record one tick's cost; true when the overrun fault must be raised
     /// (`step::OVERRUN_FAULT_TICKS` overruns in a row while moving).
     pub fn note_overrun(&mut self, cost: u32, period: u32, moving: bool) -> bool {
         self.overrun_mon.tick(cost, period, moving)
     }
 
-    /// Overrunning ticks seen while moving (saturating), for the log.
-    pub fn overruns(&self) -> u32 {
-        self.overrun_mon.singles
-    }
-
-    /// Take the largest tick cost since the last call.
-    pub fn take_tick_cost_max(&mut self) -> u32 {
-        self.tick_cost.take_max()
-    }
-
     /// Take the recorded step overrun, if any.
     pub fn take_overrun(&mut self) -> Option<(u8, i32)> {
         self.overrun.take()
+    }
+}
+
+/// Status LED off with a direct BSRR write (bootloader entry).
+pub fn force_status_led_off() {
+    let (port, n, high) = board::STATUS_LED_ON;
+    write_level(port, n, !high);
+}
+
+/// Thread mode's half of the board (`motion.rs`, under the link lock).
+pub struct BoardLink {
+    /// Status LED (firmware-owned, `status.rs`).
+    status: OutPin,
+    /// Input table (`Pins::configure_input`; the motion half reads the
+    /// same pins by IDR).
+    inputs: [InputSlot; board::INPUT_COUNT],
+    /// Heater pins, forced off here by BSRR writes (link loss, a fault
+    /// raised by L) while the motion half owns them.
+    heaters: [Option<RawPin>; board::HEATER_COUNT],
+    /// `output`s kept hi-Z.
+    _hiz: [InPin; board::HIZ_NAMES.len()],
+    /// The MCU's 96-bit unique id.
+    uid: [u8; 12],
+    /// Longest `LinkCtx::handle` of the CAN receive task (device ticks),
+    /// since the last take.
+    handle_hold_max: u32,
+    /// The last snapshot of the motion interrupt's statistics (means).
+    #[cfg(feature = "bench-stream")]
+    last: Stats,
+    #[cfg(feature = "bench-stream")]
+    windows: BenchWindows,
+}
+
+impl BoardLink {
+    /// Assemble (`heaters`: [`BoardHal::heater_pins`]).
+    pub fn new(
+        status: OutPin,
+        inputs: [InputSlot; board::INPUT_COUNT],
+        heaters: [Option<RawPin>; board::HEATER_COUNT],
+        hiz: [InPin; board::HIZ_NAMES.len()],
+    ) -> Self {
+        Self {
+            status,
+            inputs,
+            heaters,
+            _hiz: hiz,
+            uid: embassy_stm32::uid::uid(),
+            handle_hold_max: 0,
+            #[cfg(feature = "bench-stream")]
+            last: Stats::default(),
+            #[cfg(feature = "bench-stream")]
+            windows: BenchWindows::default(),
+        }
     }
 
     /// Drive the status LED (lit = `true`).
     pub fn set_status(&mut self, on: bool) {
         self.status.set(on);
+    }
+
+    /// Record how long `LinkCtx::handle` took (CAN receive task).
+    #[cfg_attr(not(link_can), allow(dead_code))]
+    pub fn note_handle_hold(&mut self, ticks: u32) {
+        self.handle_hold_max = self.handle_hold_max.max(ticks);
+    }
+
+    /// Take (and reset) the longest `LinkCtx::handle` (CAN).
+    pub fn take_handle_hold(&mut self) -> u32 {
+        core::mem::take(&mut self.handle_hold_max)
+    }
+
+    /// Move a fresh snapshot (and the thread-mode maxima) into both
+    /// windows.
+    #[cfg(feature = "bench-stream")]
+    fn fold(&mut self) {
+        let s = take_stats();
+        self.last = s;
+        let mut w = Window {
+            tick: s.tick.0,
+            fast: s.fast.0,
+            late: s.late.0,
+            late_site: s.late.1,
+            handle: self.take_handle_hold(),
+            holds: crate::sites::take_holds(),
+            ..Window::default()
+        };
+        (w.seg_hold, w.seg_work) = crate::sites::take_segment();
+        for (o, c) in w.chores.iter_mut().zip(s.chores) {
+            *o = c.0;
+        }
+        let b = &mut self.windows;
+        b.log.merge(&w);
+        b.host.merge(&w);
+        let t = &mut b.split;
+        let [start_max, start_mean, plain_max, plain_mean, start_ticks] = s.split;
+        t.start_max = t.start_max.max(start_max);
+        t.plain_max = t.plain_max.max(plain_max);
+        t.start_mean = start_mean;
+        t.plain_mean = plain_mean;
+        t.start_ticks = t.start_ticks.wrapping_add(start_ticks);
+    }
+
+    /// The 10 s log's window since its last take (and reset), with the
+    /// snapshot it ends with (means, counters).
+    #[cfg(feature = "bench-stream")]
+    pub fn take_log_window(&mut self) -> (Window, Stats) {
+        self.fold();
+        (core::mem::take(&mut self.windows.log), self.last)
     }
 }
 
@@ -868,59 +983,6 @@ impl Clock for BoardHal {
         #[cfg(feature = "bench-lean")]
         let _ = phase;
     }
-
-    /// `kiseki/system/timing`: the host window (request handling, under
-    /// the lock; nothing of it runs in the tick).
-    #[cfg(feature = "bench-stream")]
-    fn timing(&mut self, page: u8, reset: bool) -> Option<kiseki_proto::TickTiming> {
-        use core::sync::atomic::Ordering;
-        // Fold on the first page only (fw-core passes `reset` with the
-        // last page): every page then comes from one snapshot, and maxima
-        // recorded between the reads stay in the tick's own maxima for
-        // the next window instead of being cleared unseen.
-        if page == 0 {
-            self.fold();
-        }
-        let (w, ticks0, split) = bench_windows(|b| (b.host, b.host_ticks0, b.split));
-        let now = crate::status::MOTION_TICKS.load(Ordering::Relaxed);
-        let (tick_typical, fast_typical, chore_typical) = self.typicals();
-        let t = kiseki_proto::TickTiming {
-            period: crate::motion::MOTION_TICK_TICKS,
-            ticks: now.wrapping_sub(ticks0),
-            tick_max: w.tick,
-            tick_typical,
-            fast_max: w.fast,
-            fast_typical,
-            chore_max: w.chores,
-            chore_typical,
-            late_max: w.late,
-            lost: self.tick_lost,
-            rx_dropped: crate::sites::RX_DROPPED.load(Ordering::Relaxed),
-            late_site: w.late_site,
-            holds: w.holds,
-            overruns: self.overruns(),
-            tripped: crate::motion::TICK_TRIPPED.load(Ordering::Relaxed),
-            start_fast_max: split.start_max,
-            start_fast_typical: split.start_mean,
-            plain_fast_max: split.plain_max,
-            plain_fast_typical: split.plain_mean,
-            start_ticks: split.start_ticks,
-            seg_hold: w.seg_hold,
-            seg_work: w.seg_work,
-            // fw-core fills in the bad-message and transmit-drop counts.
-            rx_bad: 0,
-            tx_dropped: 0,
-            rx_reset: crate::sites::RX_RESET.load(Ordering::Relaxed),
-        };
-        if reset {
-            bench_windows(|b| {
-                b.host = Window::ZERO;
-                b.split = MotionSplit::ZERO;
-                b.host_ticks0 = now;
-            });
-        }
-        Some(t)
-    }
 }
 
 /// `tick-profile` phases: entry (liveness note, tripped check, lock
@@ -984,17 +1046,12 @@ impl Pins for BoardHal {
         board::INPUT_COUNT as u8
     }
 
-    /// Electrical level; the host's trigger condition holds the active level.
+    /// Electrical level (one IDR read); the host's trigger condition holds
+    /// the active level. Configuration is the link half's.
     fn read_input(&mut self, input: u8) -> bool {
         self.inputs
             .get(usize::from(input))
-            .is_some_and(InputSlot::is_high)
-    }
-
-    fn configure_input(&mut self, input: u8, pull: Option<InputPull>) -> bool {
-        self.inputs
-            .get_mut(usize::from(input))
-            .is_some_and(|s| s.configure(pull))
+            .is_some_and(|p| p.is_some_and(|p| p.is_high()))
     }
 }
 
@@ -1018,42 +1075,16 @@ impl StepOutput for BoardHal {
         }
     }
 
-    /// `false` for an unused motor (`board::MOTOR_AVAILABLE`).
     fn motor_available(&self, motor: u8) -> bool {
-        board::MOTOR_AVAILABLE
-            .get(usize::from(motor))
-            .copied()
-            .unwrap_or(false)
+        motor_available(motor)
     }
 
-    /// TMC2209 address from the board file (`driver "tmc2209" { uart-bus ... }`).
     fn driver(&self, motor: u8) -> Option<DriverInfo> {
-        // `bench-stream`: no driver bus (no UART traffic; the configured
-        // gate does not apply to a motor without one).
-        if cfg!(feature = "bench-stream") {
-            return None;
-        }
-        board::DRIVER_ADDRESS
-            .get(usize::from(motor))
-            .copied()
-            .flatten()
-            .map(|address| DriverInfo {
-                kind: DriverKind::Tmc2209,
-                address,
-                // Filled in by fw-core.
-                configured: false,
-            })
+        driver(motor)
     }
 
-    /// The socket's dedicated line (`board::SOCKET_LINE`, `socket_bus.rs`).
     fn comm_line(&self, motor: u8) -> bool {
-        if cfg!(feature = "bench-stream") {
-            return false;
-        }
-        board::SOCKET_LINE
-            .get(usize::from(motor))
-            .copied()
-            .unwrap_or(false)
+        comm_line(motor)
     }
 
     /// Buffer the sample's steps for `flush_steps`. A sample above the
@@ -1086,27 +1117,6 @@ impl StepOutput for BoardHal {
         if self.pending.iter().any(|p| *p != 0) {
             self.emit_pending();
         }
-    }
-}
-
-impl DeviceIdentity for BoardHal {
-    fn unique_id(&self) -> &[u8] {
-        &self.uid
-    }
-    fn device_id(&self) -> DeviceId {
-        // The build script validated the override.
-        match board::DEVICE_ID_OVERRIDE.and_then(DeviceId::new) {
-            Some(id) => id,
-            None => kiseki_proto::identity::derive_device_id(&self.uid),
-        }
-    }
-    fn firmware_version(&self) -> FirmwareVersion {
-        // A bench image says so in identify (`kiseki-cli identify`).
-        #[cfg(feature = "bench-stream")]
-        let v = concat!(env!("CARGO_PKG_VERSION"), "-bench");
-        #[cfg(not(feature = "bench-stream"))]
-        let v = env!("CARGO_PKG_VERSION");
-        FirmwareVersion::new(v).unwrap_or_default()
     }
 }
 
@@ -1188,5 +1198,214 @@ impl Thermal for BoardHal {
         {
             p.set(on);
         }
+    }
+}
+
+/// `false` for an unused motor (`board::MOTOR_AVAILABLE`).
+fn motor_available(motor: u8) -> bool {
+    board::MOTOR_AVAILABLE
+        .get(usize::from(motor))
+        .copied()
+        .unwrap_or(false)
+}
+
+/// TMC2209 address from the board file (`driver "tmc2209" { uart-bus ... }`).
+fn driver(motor: u8) -> Option<DriverInfo> {
+    // `bench-stream`: no driver bus (no UART traffic; the configured
+    // gate does not apply to a motor without one).
+    if cfg!(feature = "bench-stream") {
+        return None;
+    }
+    board::DRIVER_ADDRESS
+        .get(usize::from(motor))
+        .copied()
+        .flatten()
+        .map(|address| DriverInfo {
+            kind: DriverKind::Tmc2209,
+            address,
+            // Filled in by fw-core.
+            configured: false,
+        })
+}
+
+/// The socket's dedicated line (`board::SOCKET_LINE`, `socket_bus.rs`).
+fn comm_line(motor: u8) -> bool {
+    if cfg!(feature = "bench-stream") {
+        return false;
+    }
+    board::SOCKET_LINE
+        .get(usize::from(motor))
+        .copied()
+        .unwrap_or(false)
+}
+
+impl Clock for BoardLink {
+    fn now(&self) -> Tick {
+        TickTimer::now_raw()
+    }
+
+    /// `kiseki/system/timing`: the host window (request handling, thread
+    /// mode; the tick only serves the snapshot, `STATS`).
+    #[cfg(feature = "bench-stream")]
+    fn timing(&mut self, page: u8, reset: bool) -> Option<kiseki_proto::TickTiming> {
+        use core::sync::atomic::Ordering;
+        // Fold on the first page only (fw-core passes `reset` with the
+        // last page): every page then comes from one snapshot, and maxima
+        // recorded between the reads stay in the tick's own maxima for
+        // the next window instead of being cleared unseen.
+        if page == 0 {
+            self.fold();
+        }
+        let (w, ticks0, split) = (
+            self.windows.host,
+            self.windows.host_ticks0,
+            self.windows.split,
+        );
+        let now = crate::status::MOTION_TICKS.load(Ordering::Relaxed);
+        let s = self.last;
+        let mut chore_typical = [0; kiseki_fw_core::Chore::COUNT];
+        for (o, c) in chore_typical.iter_mut().zip(s.chores) {
+            *o = c.1;
+        }
+        let (tick_typical, fast_typical) = (s.tick.1, s.fast.1);
+        let t = kiseki_proto::TickTiming {
+            period: crate::motion::MOTION_TICK_TICKS,
+            ticks: now.wrapping_sub(ticks0),
+            tick_max: w.tick,
+            tick_typical,
+            fast_max: w.fast,
+            fast_typical,
+            chore_max: w.chores,
+            chore_typical,
+            late_max: w.late,
+            lost: s.lost,
+            rx_dropped: crate::sites::RX_DROPPED.load(Ordering::Relaxed),
+            late_site: w.late_site,
+            holds: w.holds,
+            overruns: s.overruns,
+            tripped: crate::motion::TICK_TRIPPED.load(Ordering::Relaxed),
+            start_fast_max: split.start_max,
+            start_fast_typical: split.start_mean,
+            plain_fast_max: split.plain_max,
+            plain_fast_typical: split.plain_mean,
+            start_ticks: split.start_ticks,
+            seg_hold: w.seg_hold,
+            seg_work: w.seg_work,
+            // fw-core fills in the bad-message and transmit-drop counts.
+            rx_bad: 0,
+            tx_dropped: 0,
+            rx_reset: crate::sites::RX_RESET.load(Ordering::Relaxed),
+        };
+        if reset {
+            let b = &mut self.windows;
+            b.host = Window::default();
+            b.split = MotionSplit::default();
+            b.host_ticks0 = now;
+        }
+        Some(t)
+    }
+}
+
+/// The link half: counts and configuration; the motion-only methods do
+/// nothing (fw-core's link core never calls them).
+impl Pins for BoardLink {
+    fn pin_count(&self) -> u8 {
+        board::PIN_COUNT as u8
+    }
+
+    fn toggle(&mut self, _pin: u8) {}
+
+    fn input_count(&self) -> u8 {
+        board::INPUT_COUNT as u8
+    }
+
+    /// Electrical level (`kiseki/input/read`).
+    fn read_input(&mut self, input: u8) -> bool {
+        self.inputs
+            .get(usize::from(input))
+            .is_some_and(InputSlot::is_high)
+    }
+
+    fn configure_input(&mut self, input: u8, pull: Option<InputPull>) -> bool {
+        self.inputs
+            .get_mut(usize::from(input))
+            .is_some_and(|s| s.configure(pull))
+    }
+}
+
+impl StepOutput for BoardLink {
+    /// Never called by the link core (M emits steps).
+    fn step(&mut self, _motor: u8, _steps: i32) {}
+
+    fn motor_available(&self, motor: u8) -> bool {
+        motor_available(motor)
+    }
+
+    fn driver(&self, motor: u8) -> Option<DriverInfo> {
+        driver(motor)
+    }
+
+    fn comm_line(&self, motor: u8) -> bool {
+        comm_line(motor)
+    }
+}
+
+impl DeviceIdentity for BoardLink {
+    fn unique_id(&self) -> &[u8] {
+        &self.uid
+    }
+    fn device_id(&self) -> DeviceId {
+        // The build script validated the override.
+        match board::DEVICE_ID_OVERRIDE.and_then(DeviceId::new) {
+            Some(id) => id,
+            None => kiseki_proto::identity::derive_device_id(&self.uid),
+        }
+    }
+    fn firmware_version(&self) -> FirmwareVersion {
+        // A bench image says so in identify (`kiseki-cli identify`).
+        #[cfg(feature = "bench-stream")]
+        let v = concat!(env!("CARGO_PKG_VERSION"), "-bench");
+        #[cfg(not(feature = "bench-stream"))]
+        let v = env!("CARGO_PKG_VERSION");
+        FirmwareVersion::new(v).unwrap_or_default()
+    }
+}
+
+impl kiseki_fw_core::Probes for BoardLink {
+    fn probe_count(&self) -> u8 {
+        u8::from(cfg!(probe_bus))
+    }
+}
+
+impl Sensors for BoardLink {
+    fn sensor_count(&self) -> u8 {
+        0
+    }
+    fn read(&mut self, _sensor: u8) -> u16 {
+        0
+    }
+}
+
+/// The link half drives heaters only off (fw-core's link core forces them
+/// off on link loss and on a fault it raises; H owns every other write).
+impl Thermal for BoardLink {
+    fn heat_without_watchdog(&self) -> bool {
+        board::HEAT_WITHOUT_WATCHDOG
+    }
+    fn adc_count(&self) -> u8 {
+        board::ADC_COUNT as u8
+    }
+    fn heater_count(&self) -> u8 {
+        board::HEATER_COUNT as u8
+    }
+    /// Off: one BSRR write (atomic against the motion half's writes of the
+    /// same pin); on: ignored (never asked by the link core).
+    fn set_heater(&mut self, heater: u8, on: bool) {
+        if !on && let Some(Some(p)) = self.heaters.get(usize::from(heater)) {
+            p.set(false);
+        }
+    }
+    fn fan_count(&self) -> u8 {
+        board::FAN_COUNT as u8
     }
 }

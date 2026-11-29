@@ -39,8 +39,10 @@ pub fn reboot_to_bootloader() {
     // driver between the safe state and the reset. The control request that
     // carried DTR has already been accepted by the time this task runs; the
     // host is closing the port and ignores the rest.
-    cortex_m::interrupt::free(|_| {
-        motion::with_device(|d| d.hal_mut().all_off());
+    cortex_m::interrupt::free(|cs| {
+        motion::all_off_masked(cs);
+        crate::hal::force_safe_levels();
+        crate::hal::force_status_led_off();
         let [lo, hi] = katapult_request_words();
         let [slot_lo, slot_hi] = &KATAPULT_REQUEST_SLOT;
         slot_lo.store(lo, Ordering::SeqCst);

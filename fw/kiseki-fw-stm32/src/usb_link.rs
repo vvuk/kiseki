@@ -6,7 +6,7 @@
 //! framing, feeding `kiseki_fw_core::Device`.
 //!
 //! * [`rx_loop`]: USB packets -> frame decoder -> `Device::handle` on the
-//!   shared device (`motion::with_device`). Replies go into the outgoing
+//!   link side (`motion::with_link`). Replies go into the outgoing
 //!   channel; `Device::poll` runs in the motion interrupt, not here. A
 //!   request is handled only with a transmit slot free
 //!   (`outbox::wait_room`), so its reply is never dropped.
@@ -125,17 +125,18 @@ fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
         crate::sites::RX_RESET.store(n.wrapping_add(1), Ordering::Relaxed);
     }
     dec.reset();
-    // Queued datagrams dropped, waiters woken, the transmit task drops the
-    // one it is writing (`outbox::end_session`).
-    crate::outbox::end_session(ch);
+    let _ = ch;
     // A driver transaction of the old session must not answer the new one.
     // The host of the old session is gone: stop its motion now (drivers
     // stay enabled; fw-core's host-loss timer, run from the motion
     // interrupt, releases them if no host speaks within the timeout).
-    motion::with_device_at(crate::sites::Site::UsbHandle, |d| {
-        d.cancel_driver_job();
-        d.cancel_probe_job();
-        d.host_link_lost();
+    // Then what M and H still answer for the old session is dropped,
+    // queued datagrams too, waiters woken, and the transmit task drops the
+    // one it is writing (`motion::end_session`, `outbox::end_session`).
+    motion::end_session(crate::sites::Site::UsbHandle, |l| {
+        l.ctx.cancel_driver_job();
+        l.ctx.cancel_probe_job();
+        l.ctx.host_link_lost(&mut l.hal);
     });
 }
 
@@ -209,7 +210,24 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                                 // races the session's end: a port close or
                                 // disconnect drops this request and the rest
                                 // of the packet and stops the old session.
-                                if !room_or_session_end(&rx, &ctl, ch, &mut touch).await {
+                                // And only once M and H answered what L
+                                // forwarded before (`LinkCtx::ready`:
+                                // replies in request order, ksk-gati): at
+                                // most a motion tick while TX has room.
+                                let mut ended = false;
+                                loop {
+                                    if !room_or_session_end(&rx, &ctl, ch, &mut touch).await {
+                                        ended = true;
+                                        break;
+                                    }
+                                    if motion::link_ready(crate::sites::Site::UsbHandle)
+                                        && !ch.is_full()
+                                    {
+                                        break;
+                                    }
+                                    embassy_futures::yield_now().await;
+                                }
+                                if ended {
                                     new_session(&mut dec, ch);
                                     break;
                                 }
@@ -218,9 +236,11 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                                 let work = prep.work(msg);
                                 let t1 = crate::hal::TickTimer::now_raw();
                                 let held =
-                                    motion::with_device_at(crate::sites::Site::UsbHandle, |d| {
+                                    motion::with_link_at(crate::sites::Site::UsbHandle, |l| {
                                         let h0 = crate::hal::TickTimer::now_raw();
-                                        d.handle_prepared(msg, work, &mut prep, &mut out);
+                                        l.ctx.handle_prepared(
+                                            &mut l.hal, msg, h0, work, &mut prep, &mut out,
+                                        );
                                         crate::hal::TickTimer::now_raw().wrapping_sub(h0)
                                     });
                                 if work.is_some() {

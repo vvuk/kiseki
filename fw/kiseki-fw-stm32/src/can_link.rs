@@ -282,11 +282,11 @@ fn handle_message(
         let t0 = crate::hal::TickTimer::now_raw();
         let work = prep.work(msg);
         let t1 = crate::hal::TickTimer::now_raw();
-        let held = motion::with_device_at(crate::sites::Site::CanHandle, |d| {
+        let held = motion::with_link_at(crate::sites::Site::CanHandle, |l| {
             let t0 = crate::hal::TickTimer::now_raw();
-            d.handle_prepared(msg, work, prep, out);
+            l.ctx.handle_prepared(&mut l.hal, msg, t0, work, prep, out);
             let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
-            d.hal_mut().note_handle_hold(held);
+            l.hal.note_handle_hold(held);
             held
         });
         if work.is_some() {
@@ -335,8 +335,9 @@ pub async fn rx_loop(
         let Some(f) = CanFrame::new(u32::from(sid.as_raw()), frame.data()) else {
             continue;
         };
-        let host_alive = motion::with_device_at(crate::sites::Site::CanHandle, |d| d.host_active())
-            .unwrap_or(false);
+        let host_alive =
+            motion::with_link_at(crate::sites::Site::CanHandle, |l| l.ctx.host_active())
+                .unwrap_or(false);
         let r = port.lock(|p| {
             let Ok(mut p) = p.try_borrow_mut() else {
                 return None;
@@ -359,7 +360,21 @@ pub async fn rx_loop(
             // once. The message stays in the port's reassembly buffer
             // (only this task feeds the port); later frames wait in the
             // receive buffer. No await from the wait to the handling.
-            if crate::outbox::wait_room(ch).await.is_ok() {
+            // And only once M and H answered what L forwarded before
+            // (`LinkCtx::ready`: replies in request order, ksk-gati): at
+            // most a motion tick while TX has room.
+            let mut ok = true;
+            loop {
+                if crate::outbox::wait_room(ch).await.is_err() {
+                    ok = false;
+                    break;
+                }
+                if motion::link_ready(crate::sites::Site::CanHandle) && !ch.is_full() {
+                    break;
+                }
+                embassy_futures::yield_now().await;
+            }
+            if ok {
                 handle_message(port, n, &mut prep, &mut out);
             }
         }
@@ -377,16 +392,16 @@ pub async fn rx_loop(
             // off (drivers stay enabled until the host-loss timer releases
             // them). The port already restarted the framing and dropped
             // its queued frames.
-            // Clearing inside the same critical section as `host_link_lost`
-            // (after it): no motion tick can queue an old-session datagram
-            // between the two (it would leave on the new node id). The
-            // HostLost fault itself is dropped with them.
-            motion::with_device_at(crate::sites::Site::CanHandle, |d| {
-                d.cancel_driver_job();
-                d.cancel_probe_job();
-                d.host_link_lost();
-                // New session number, queue cleared, waiters woken.
-                crate::outbox::end_session(ch);
+            // `motion::end_session`: after `host_link_lost`, what M and H
+            // still answer for the old session is dropped, then the queue
+            // is cleared (new session number, waiters woken), so no
+            // old-session datagram leaves on the new node id. The HostLost
+            // fault record itself is dropped with them.
+            let _ = ch;
+            motion::end_session(crate::sites::Site::CanHandle, |l| {
+                l.ctx.cancel_driver_job();
+                l.ctx.cancel_probe_job();
+                l.ctx.host_link_lost(&mut l.hal);
             });
         }
         if r.filters_changed {

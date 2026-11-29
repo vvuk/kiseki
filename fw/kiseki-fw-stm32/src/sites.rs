@@ -5,19 +5,22 @@
 //! Lateness attribution for the motion interrupt (ksk-2v2n).
 //!
 //! SysTick enters late when thread mode masks interrupts (a critical
-//! section: the device lock, the TX channel, embassy
-//! internals) or an interrupt of equal priority runs. Hardware measured an
+//! section: the TX channel, embassy internals, the logger's few
+//! instructions; since ksk-dhie step 3 no longer the device lock, which
+//! became the thread-mode link lock) or an interrupt of equal priority
+//! runs. Hardware measured an
 //! entry up to 2.3 ms late with the cause unknown. To find it on hardware:
 //!
 //! * thread-mode code marks the **site** it is in ([`enter`]/[`leave`],
-//!   used by `motion::with_device_at` and around the supervisor's log
+//!   used by `motion::with_link_at` and around the supervisor's log
 //!   lines) in [`SITE`] (plain load/store: thread mode is the only writer;
 //!   the M0+ has no atomic swap);
 //! * the motion interrupt reads [`current`] at entry and records the site
 //!   of its worst lateness (`BoardHal::note_tick_entry`): the site that
 //!   was marked while the interrupt was held off;
-//! * every `with_device_at` records its hold (TIM2 from before the lock to
-//!   after it) as that site's longest ([`take_holds`]).
+//! * every `with_link_at` records its hold of the link lock (TIM2 inside
+//!   it) as that site's longest ([`take_holds`]): how long thread mode's
+//!   work per site takes; it no longer holds the motion interrupt off.
 //!
 //! [`Site::Unmarked`] means no site was marked: the executor between
 //! tasks, an interrupt handler (USB, embassy's time driver), a log line
@@ -26,7 +29,7 @@
 use core::cell::Cell;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 
 /// Thread-mode sites (some exist only in builds with that task).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,12 +38,12 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 pub enum Site {
     /// Nothing marked.
     Unmarked = 0,
-    /// `Device::handle` from the USB receive task. Under the lock: header
+    /// `LinkCtx::handle` from the USB receive task. Under the link lock: header
     /// split, body decode, the request's action, reply encode and queueing
     /// (all fw-core state; decoding outside would need a fw-core API
     /// change, bean ksk-dhie); session start: cancel jobs, host lost.
     UsbHandle,
-    /// `Device::handle` and node traffic from the CAN receive task.
+    /// `LinkCtx::handle` and node traffic from the CAN receive task.
     CanHandle,
     /// Driver register jobs (driver bus task). Under the lock: take the job
     /// (a copy) and finish it (reply encode); the UART transfer and its log
@@ -63,7 +66,7 @@ pub enum Site {
     /// housekeeping handed the link (thermal reports, Credits, sensor
     /// batches) into the transmit channel.
     LinkWork,
-    /// Any other `motion::with_device`.
+    /// Any other `motion::with_link`.
     Other,
 }
 
@@ -99,8 +102,7 @@ pub static RX_RESET: AtomicU32 = AtomicU32::new(0);
 pub static SITE: AtomicU8 = AtomicU8::new(0);
 
 /// Longest device-lock hold per site since the last take (device ticks).
-static HOLDS: Mutex<CriticalSectionRawMutex, Cell<[u32; SITES]>> =
-    Mutex::new(Cell::new([0; SITES]));
+static HOLDS: Mutex<ThreadModeRawMutex, Cell<[u32; SITES]>> = Mutex::new(Cell::new([0; SITES]));
 
 /// Mark `site`; returns the previous mark for [`leave`].
 pub fn enter(site: Site) -> u8 {
@@ -142,12 +144,12 @@ pub fn take_holds() -> [u32; SITES] {
 }
 
 /// Segment requests handed over with their work done before the lock
-/// (`Device::handle_prepared`, ksk-t9n3): longest device-lock hold of such
+/// (`LinkCtx::handle_prepared`, ksk-t9n3): longest link-lock hold of such
 /// a request and longest computation of its work (outside the lock), in
 /// device ticks, since the last take. Logged with the statistics line
 /// (the wire's per-site holds are unchanged: during a bench stream nearly
 /// every `usb-handle`/`can-handle` hold is one of these).
-static SEGMENT: Mutex<CriticalSectionRawMutex, Cell<[u32; 2]>> = Mutex::new(Cell::new([0; 2]));
+static SEGMENT: Mutex<ThreadModeRawMutex, Cell<[u32; 2]>> = Mutex::new(Cell::new([0; 2]));
 
 /// Record one segment request: lock hold `held`, work outside `work`.
 #[inline(never)]
