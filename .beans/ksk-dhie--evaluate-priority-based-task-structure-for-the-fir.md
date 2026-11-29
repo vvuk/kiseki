@@ -5,7 +5,7 @@ status: draft
 type: task
 priority: normal
 created_at: 2026-11-29T00:25:29Z
-updated_at: 2026-11-29T00:25:29Z
+updated_at: 2026-11-29T00:28:05Z
 ---
 
 User question 2026-11-28: should the firmware be built on a lightweight Rust RTOS instead of managing tasks by hand?
@@ -19,3 +19,7 @@ Prerequisite either way: split the Device state so the motion part is not behind
 Constraints to check: no unsafe in device crates (both candidates need some at the interrupt boundary or generate it), Cortex-M0+ has four priority levels and no BASEPRI (locks mask interrupts), fw-core must stay HAL-independent and run identically on the simulator.
 
 Do only if hardware numbers after ksk-2v2n show rotation is not enough or the lock hold times are the limiting factor.
+
+
+
+Update 2026-11-28 (user): unsafe is allowed where necessary, so that constraint is gone. User also wants this to enable dual-core chips (RP2040: motion on one core, USB and housekeeping on the other). Design direction: motion state owned by the high-priority context alone; segments in and credits/events out through single-producer single-consumer queues and atomics; a stop flag read every tick for faults raised elsewhere. Same shape serves a lower-priority interrupt on one core and a second core. ksk-2v2n is asked to leave fast path and housekeeping as separate entry points and to list the shared fields.

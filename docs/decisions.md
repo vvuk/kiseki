@@ -222,6 +222,7 @@ discussion before the spike), no exact date.
 | A thermal fault turns every heater off AND stops motion (halt everything, like any fault); fans keep running | — | DECIDED (user), impl | [thermal](thermal.md) |
 | Hardware over-temperature protection: a thermal fuse or hardware cut-off is required for unattended printing (docs); software does not enforce it | software on the same chip cannot cover a shorted switch | DECIDED (user) | [thermal](thermal.md) |
 | Host runaway rules accepted as defaults, tunable per heater | — | DECIDED (user), impl | [config](config.md) |
+| `unsafe` in device crates is allowed where necessary, never as a convenience (replaces "forbidden except the fault handlers"): each use small, with a `SAFETY:` comment, allowed per item under `deny(unsafe_code)`, and listed here | needed for interrupt priorities, a second interrupt or core, RAM-placed code; a blanket ban forced workarounds (SysTick as the only tick source) | DECIDED 2026-11-28 (user) | `AGENTS.md` |
 | One narrowly scoped `unsafe` HardFault/default handler | — | DECIDED (user), impl | [thermal](thermal.md) |
 | No watchdog, no heating, with the build-time override (+ `heat-without-watchdog #true`) | — | DECIDED (user), impl | [thermal](thermal.md) |
 

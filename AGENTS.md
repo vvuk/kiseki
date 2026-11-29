@@ -134,9 +134,11 @@ uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
   Record new decisions in `docs/decisions.md` (plus the detailed doc); mark
   undecided items OPEN, unconfirmed behaviour a user would notice PROPOSED, and
   agent implementation details `impl` (see the header of `docs/decisions.md`).
-- Device crates are no_std, no alloc, no panics on any input; `unsafe` is forbidden.
-  Sole exception (user decision): the firmware's hard-fault and default
-  exception handlers, which only force pins to their safe levels and halt.
+- Device crates are no_std, no alloc, no panics on any input. `unsafe` is
+  allowed where it is necessary (user decision 2026-11-28), never as a
+  convenience: keep each use small, give it a `SAFETY:` comment saying why it
+  is needed and why it is sound, allow it on that item only (crates stay
+  `deny(unsafe_code)`), and record it in `docs/decisions.md`.
 - Wire or evaluator changes change `SCHEMA_HASH`; host and device evaluators
   must stay bit-exact. Do not bump `PROTOCOL_VERSION` until a test version is
   tagged (user decision); the schema hash guards mismatches meanwhile.
