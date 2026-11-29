@@ -3034,6 +3034,18 @@ ksk-4jsr.
   Round 3 then: `link_work` serialises one message per lock hold
   (`Device::link_work_step`), M's idle check one load fewer (QEMU: idle
   fast path -7 instructions). Re-run (b) for the new figures.
+- **Observed 2026-11-28 (branch tip `qqrvxwps`, tick-cost rework; SKR
+  Mini G0B1, idle, device ticks, period 400; main in brackets): GATE
+  PASSED.** Tick typical/max, host silent 52/204 (62/199); fast path
+  max/typical 26-27/24-25 (35/33); thermal 164/13-16 (150/10); credits
+  12/11 (19/19); host-watch 18/17, 346 at host loss (16/16, 124);
+  sensors 10/9 (6/5); probe-flush 14/14 (15/14); board 16/11 (15/10);
+  tick max with host traffic (clock, identify) 262-385 (491); lock holds
+  with traffic usb-handle 656-684 (590-620), link-work 343-346; max entry
+  lateness with traffic 1488-3033 (1544-4728). The review fix round
+  after it leaves the idle paths of M and of the H slots unchanged; the
+  coordinator re-measures before landing (gate: typical <= 71, fast path
+  typical <= 36).
 
 
 ## 159. Credits with deferred link work under host traffic (ksk-dhie step 2)
@@ -3053,6 +3065,11 @@ ksk-4jsr.
   `tx_dropped` in the log; under traffic the same.
 - **Notes:** in the simulator and fw-core tests a Credit is rebuilt from
   the ring fill when L sends it, and M decides "a Credit is due" against
-  the free slots L last reported (`tests_schedule`); before that, a
-  deferred Credit's stale snapshot could overwrite a newer enqueue
-  acknowledgement and delay the next Credit by half a queue.
+  the free slots L last reported (`tests_schedule`). An earlier build of
+  the branch sent H's stale snapshot, which could overwrite a newer
+  enqueue acknowledgement; that came from the branch's own deferred
+  sending and never existed on `main`. H also hands no second Credit
+  while one is unsent, so a lagging `link_work` sends no more Credits
+  than `main` (test `starved_link_work_sends_no_more_credits_than_firmware_order`);
+  under traffic the log's Credit count per stream should not exceed
+  `main`'s.

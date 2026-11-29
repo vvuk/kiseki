@@ -72,6 +72,15 @@ pub(crate) struct LW<'a>(&'a AtomicBool);
 /// the last value it acted on ([`StopSeen`]) and acts on every byte that
 /// moved. Never full: a request made twice before the reader looked is
 /// acted on once, which is all a stop needs.
+///
+/// Bound (review finding 5): exactly 256 bumps of one action between two
+/// reads alias to "no change". Each bump is one request a context handled
+/// (a fault, a halt, a shutdown, a host loss), and every reader takes the
+/// word in at least once per motion tick (M) or H slot (H): far fewer than
+/// 256 requests fit in that time, in step 2 (one context at a time) and in
+/// step 3 (L handles one message in tens of microseconds; a motion tick is
+/// at most a few hundred). Not widened: the readers' nothing-new check is
+/// one load of this word.
 pub(crate) struct StopWord(AtomicU32);
 
 /// Stop the motion of every motor and drop the pin schedule (a fault of
@@ -302,8 +311,10 @@ pub(crate) struct MotorWords {
     /// [`ACTIVE`] | [`ENABLED`].
     status: AtomicU8,
     /// Wrapping count of "a Credit is due" events (stop with something to
-    /// stop, stream end, a quarter of the queue freed).
-    credit_kick: AtomicU8,
+    /// stop, stream end, a quarter of the queue freed). 32 bits: H reads
+    /// it only when `kicks` moved, so the width costs the idle path
+    /// nothing and no realistic count of kicks between two reads aliases.
+    credit_kick: AtomicU32,
 }
 
 /// [`MotorWords`] status: a stream is running.
@@ -355,7 +366,7 @@ impl<const M: usize> MotionWords<M> {
                     stop_pos: [const { AtomicU32::new(0) }; 4],
                     completed: AtomicU8::new(0),
                     status: AtomicU8::new(0),
-                    credit_kick: AtomicU8::new(0),
+                    credit_kick: AtomicU32::new(0),
                 }
             }; M],
             groups: AtomicU32::new(0),
@@ -405,7 +416,7 @@ impl<const M: usize> MotionWords<M> {
     pub(crate) fn status(&self, i: usize) -> u8 {
         self.m(i).map_or(0, |m| m.status.load(Ordering::Acquire))
     }
-    pub(crate) fn credit_kick(&self, i: usize) -> u8 {
+    pub(crate) fn credit_kick(&self, i: usize) -> u32 {
         self.m(i)
             .map_or(0, |m| m.credit_kick.load(Ordering::Acquire))
     }
@@ -429,6 +440,14 @@ impl<const M: usize> MotionWords<M> {
     }
     // ---- setters (M only)
     /// A stop of motor `i` at `position`: odd epoch, position, even epoch.
+    /// Test only: leave motor `i` mid-stop (odd epoch) or end it, as M
+    /// preempted inside `publish_stop` would.
+    #[cfg(test)]
+    pub(crate) fn test_set_epoch(&self, i: usize, e: u32) {
+        if let Some(m) = self.m(i) {
+            m.epoch.store(e, Ordering::Release);
+        }
+    }
     pub(crate) fn publish_stop(&self, _: MW<'_>, i: usize, position: i128) {
         let Some(m) = self.m(i) else { return };
         let e = m.epoch.load(Ordering::Relaxed);
@@ -607,8 +626,16 @@ pub(crate) struct LinkWords<const M: usize> {
     ack_free: [AtomicU16; M],
     /// Per motor: wrapping count of Credits H handed over that L could
     /// not send (H owes the Credit again), and the total.
-    credit_lost: [AtomicU8; M],
+    credit_lost: [AtomicU32; M],
     lost: AtomicU32,
+    /// Per motor: wrapping count of handed Credits L is done with (sent
+    /// or lost). H hands no further Credit for a motor while one is in
+    /// flight (handed, not done), so a lagging L never sees two.
+    credit_done: [AtomicU32; M],
+    /// Per motor: M's `credit_kick` count L read before building the last
+    /// Credit it sent; that Credit covers every kick up to it, so H drops
+    /// a Credit owed only for those.
+    covered_kick: [AtomicU32; M],
     /// Segments pushed (wrapping): M scans for stream starts when it moves.
     pushes: AtomicU32,
     inputs_configured: AtomicU32,
@@ -634,8 +661,10 @@ impl<const M: usize> LinkWords<M> {
             heard_tick: AtomicU32::new(0),
             host_seen: AtomicBool::new(false),
             ack_free: core::array::from_fn(|_| AtomicU16::new(q)),
-            credit_lost: [const { AtomicU8::new(0) }; M],
+            credit_lost: [const { AtomicU32::new(0) }; M],
             lost: AtomicU32::new(0),
+            credit_done: [const { AtomicU32::new(0) }; M],
+            covered_kick: [const { AtomicU32::new(0) }; M],
             pushes: AtomicU32::new(0),
             inputs_configured: AtomicU32::new(0),
             socket_taken: AtomicBool::new(false),
@@ -666,7 +695,7 @@ impl<const M: usize> LinkWords<M> {
     pub(crate) fn lost(&self) -> u32 {
         self.lost.load(Ordering::Acquire)
     }
-    pub(crate) fn credit_lost(&self, i: usize) -> u8 {
+    pub(crate) fn credit_lost(&self, i: usize) -> u32 {
         self.credit_lost
             .get(i)
             .map_or(0, |a| a.load(Ordering::Acquire))
@@ -677,8 +706,37 @@ impl<const M: usize> LinkWords<M> {
             c.store(n.wrapping_add(1), Ordering::Release);
             let n = self.lost.load(Ordering::Relaxed);
             self.lost.store(n.wrapping_add(1), Ordering::Release);
+            self.credit_done_bump(i);
             bump_news(&self.news_h, t.0);
         }
+    }
+    fn credit_done_bump(&self, i: usize) {
+        if let Some(d) = self.credit_done.get(i) {
+            let n = d.load(Ordering::Relaxed);
+            d.store(n.wrapping_add(1), Ordering::Release);
+        }
+    }
+    /// L sent the Credit for motor `i` built after it read M's kick count
+    /// `kick`: reported free count, covered kicks, then done (Release).
+    /// No news bump: H reads these only while it owes a Credit.
+    pub(crate) fn credit_sent(&self, t: LW<'_>, i: usize, free: u16, kick: u32) {
+        self.publish_ack(t, i, free);
+        if let Some(c) = self.covered_kick.get(i) {
+            c.store(kick, Ordering::Relaxed);
+        }
+        self.credit_done_bump(i);
+    }
+    /// Handed Credits for motor `i` L is done with (Acquire: the covered
+    /// kick count read after it is at least as new).
+    pub(crate) fn credit_done(&self, i: usize) -> u32 {
+        self.credit_done
+            .get(i)
+            .map_or(0, |a| a.load(Ordering::Acquire))
+    }
+    pub(crate) fn covered_kick(&self, i: usize) -> u32 {
+        self.covered_kick
+            .get(i)
+            .map_or(0, |a| a.load(Ordering::Relaxed))
     }
     pub(crate) fn pushes(&self) -> u32 {
         self.pushes.load(Ordering::Acquire)
@@ -825,6 +883,39 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
         self.announced.store(false, Ordering::Relaxed);
     }
 
+    /// Test only: leave motor `i` mid-stop (odd epoch) or end it.
+    #[cfg(test)]
+    pub(crate) fn test_set_epoch(&self, i: usize, e: u32) {
+        self.mw.test_set_epoch(i, e);
+    }
+    /// Test only: motor `i`'s published epoch.
+    #[cfg(test)]
+    pub(crate) fn epoch_for_test(&self, i: usize) -> u32 {
+        self.mw.epoch(i)
+    }
+
+    /// The step-3 shape of obtaining ring ends (test only so far): one
+    /// `&mut` borrow splits the segment rings once into M's consumer
+    /// and L's producer, each with the words it reads, and the borrow
+    /// checker forbids a second split while they live. Step 3 does this
+    /// once at start-up on the `'static` `Shared` and moves each end into
+    /// its context (`docs/firmware-contexts-proposal.md` section 12).
+    #[cfg(test)]
+    pub(crate) fn split_ends(&mut self) -> (StopEnd<'_, M, Q>, PushEnd<'_, M, Q>) {
+        let (prod, cons) = self.segs.split();
+        (
+            StopEnd {
+                segs: cons,
+                mw: &self.mw,
+                announced: &self.announced,
+            },
+            PushEnd {
+                segs: prod,
+                mw: &self.mw,
+            },
+        )
+    }
+
     /// Tests: probe `p`'s cell.
     #[cfg(test)]
     pub(crate) fn probe_cell_for_test(&self, p: usize) -> &SeqCell<6> {
@@ -897,7 +988,12 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
 // ring ends and the published words, built on demand (a few address
 // computations, nothing on the nothing-new path). With one port alive at a
 // time, every ring has at most one producer and one consumer. Step 3 (true
-// concurrency) splits `Shared` once into ports that hold their ends.
+// concurrency) cannot keep this: two contexts cannot both hold
+// `&mut Shared`. It splits `Shared` once at start-up (on the `'static`
+// instance) into ports that hold their ring ends and `&` words, as
+// `Shared::split_ends` does for the segment rings (test
+// `ctx_two_threads_never_acknowledge_a_dropped_segment`), and moves each
+// port into its context.
 
 /// The motion core's port.
 pub struct MotionPort<'a, const M: usize, const Q: usize> {
@@ -1079,5 +1175,51 @@ impl<const M: usize, const Q: usize> LinkPort<'_, M, Q> {
     #[inline(always)]
     pub(crate) fn lw(&self) -> &LinkWords<M> {
         &self.sh.lw
+    }
+}
+
+/// M's end of the segment rings (test only: [`Shared::split_ends`]).
+#[cfg(test)]
+pub(crate) struct StopEnd<'a, const M: usize, const Q: usize> {
+    segs: Consumers<'a, Queued, Q, M>,
+    mw: &'a MotionWords<M>,
+    announced: &'a AtomicBool,
+}
+
+#[cfg(test)]
+impl<const M: usize, const Q: usize> StopEnd<'_, M, Q> {
+    /// `MotionCore::stop_motor`'s order: publish, fence, discard.
+    pub(crate) fn stop(&mut self, i: usize) -> u32 {
+        self.mw.publish_stop(MW(self.announced), i, 0);
+        let e = self.mw.epoch(i);
+        fence(Ordering::SeqCst);
+        self.segs.discard(i);
+        e
+    }
+    pub(crate) fn pop(&mut self, i: usize) -> Option<Queued> {
+        self.segs.pop(i)
+    }
+}
+
+/// L's end of the segment rings (test only: [`Shared::split_ends`]).
+#[cfg(test)]
+pub(crate) struct PushEnd<'a, const M: usize, const Q: usize> {
+    segs: spsc::Producers<'a, Queued, Q, M>,
+    mw: &'a MotionWords<M>,
+}
+
+#[cfg(test)]
+impl<const M: usize, const Q: usize> PushEnd<'_, M, Q> {
+    /// `LinkCore::enqueue`'s order: sync the epoch (`None`: mid-stop),
+    /// push, fence, recheck. `Some(true)`: acknowledged.
+    pub(crate) fn enqueue(&mut self, i: usize, mut q: Queued) -> Option<bool> {
+        let e = self.mw.epoch(i);
+        self.mw.stop_position(i, e)?;
+        q.epoch = e;
+        if self.segs.push(i, q).is_err() {
+            return Some(false);
+        }
+        fence(Ordering::SeqCst);
+        Some(self.mw.epoch(i) == e)
     }
 }

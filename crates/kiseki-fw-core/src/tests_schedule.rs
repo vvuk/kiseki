@@ -793,3 +793,225 @@ fn lock_out_record_is_found_among_queued_m_faults() {
     assert_eq!(clear_fault_wire(&mut tx.msgs, &last), [true, false]);
     assert_eq!(d.counters().tx_dropped, 0);
 }
+
+fn acks_of(tx: &mut Tx) -> Vec<EnqueueResult> {
+    let mut o = Out::default();
+    o.0 = core::mem::take(&mut tx.msgs);
+    o.acks()
+}
+
+/// Review finding 1: M mid-stop (odd epoch) for longer than L's sync
+/// tries. The enqueue is refused as retryable (`QueueFull`), nothing is
+/// pushed or acknowledged; once the stop settles the retry is accepted.
+#[test]
+fn sync_epoch_mid_stop_refuses_retryably_and_pushes_nothing() {
+    let mut d = dev();
+    let mut tx = Tx::default();
+    // A real stop first (M's epoch 2).
+    let mut b = [0u8; 32];
+    let n = encode(&mut b, HaltEp::REQ_ID, 9, &Halt).unwrap();
+    d.run_l_handle(&b[..n], &mut tx);
+    d.run_m(&mut tx);
+    let e = d.shared().epoch_for_test(0);
+    assert_eq!(e, 2);
+    // The next stop, not finished writing (L sees an odd epoch throughout).
+    d.shared().test_set_epoch(0, e + 1);
+    let _ = acks_of(&mut tx);
+    d.run_l_handle(&encode_seg_of(0, 2), &mut tx);
+    let a = acks_of(&mut tx);
+    assert!(matches!(a[..], [Err(EnqueueError::QueueFull)]), "{a:?}");
+    assert_eq!(d.shared().seg_len(0), 0, "a segment was pushed");
+    // The stop settles (here: back to M's epoch): the retry is accepted.
+    d.shared().test_set_epoch(0, e);
+    d.run_l_handle(&encode_seg_of(0, 2), &mut tx);
+    let a = acks_of(&mut tx);
+    assert!(matches!(a[..], [Ok(_)]), "{a:?}");
+    assert_eq!(d.shared().seg_len(0), 1);
+}
+
+/// Review finding 2: an entry L pushed across a stop (old epoch, after
+/// M's discard) while the motor is idle. M drops it on its next intake,
+/// so the ring length, the Credits and the next stream start are right.
+#[test]
+fn stale_entry_pushed_across_a_stop_is_dropped_on_intake_while_idle() {
+    let mut d = dev();
+    let mut tx = Tx::default();
+    let mut seen = Seen::default();
+    // Running stream, then a halt taken in by M.
+    for s in 0..3u8 {
+        d.run_l_handle(&encode_seg(s), &mut tx);
+    }
+    let step = |d: &mut Dev, tx: &mut Tx| {
+        d.hal_mut().now += 1;
+        let now = d.hal().now;
+        d.run_m(tx);
+        let c = d.next_chore();
+        d.run_h(c, now, tx);
+        while d.run_l_work(tx, 1) {}
+    };
+    while d.hal().now < START + 50 {
+        step(&mut d, &mut tx);
+    }
+    let mut b = [0u8; 32];
+    let n = encode(&mut b, HaltEp::REQ_ID, 9, &Halt).unwrap();
+    d.run_l_handle(&b[..n], &mut tx);
+    step(&mut d, &mut tx);
+    assert_eq!(d.shared().motor_status(0) & shared::ACTIVE, 0);
+    assert_eq!(d.shared().seg_len(0), 0);
+    // L's push that lost the race: stamped with the epoch before the stop.
+    let old = d.shared().epoch_for_test(0).wrapping_sub(2);
+    assert!(d.sh.link().push_seg(
+        0,
+        Queued {
+            epoch: old,
+            seq: 3,
+            ..Queued::default()
+        }
+    ));
+    assert_eq!(d.shared().seg_len(0), 1);
+    for _ in 0..20 {
+        step(&mut d, &mut tx);
+    }
+    seen.take(&mut tx.msgs);
+    assert_eq!(d.shared().seg_len(0), 0, "stale entry left in the ring");
+    let last = seen.credits.last().expect("the stop Credit");
+    assert_eq!(last.free, u16::from(Q));
+    // The next stream start is accepted and runs.
+    let mut o = Out::default();
+    let t = d.hal().now + 50;
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(t), 10, ONE));
+    enq(&mut d, &mut o, &seg(1, StreamMark::End, 10, 0));
+    let a = o.acks();
+    assert!(a.iter().all(Result::is_ok), "{a:?}");
+    let before = d.hal().steps[0];
+    for _ in 0..400 {
+        d.hal_mut().now += 1;
+        d.tick(&mut o);
+    }
+    assert_eq!(d.hal().steps[0] - before, 10);
+}
+
+/// Review finding 3: four segments queued up front, L's transmit work
+/// starved for the whole stream (every completion and Credit slot) while
+/// M and H run. H hands no second Credit while one is unsent and drops
+/// one owed only for kicks the sent Credit covered: no more Credits than
+/// in firmware order (L working every tick), none repeated.
+#[test]
+fn starved_link_work_sends_no_more_credits_than_firmware_order() {
+    let credits = |starved: bool| {
+        let mut d = dev();
+        let mut tx = Tx::default();
+        let mut seen = Seen::default();
+        for s in 0..4u8 {
+            d.run_l_handle(&encode_seg_of(s, 4), &mut tx);
+        }
+        tx.msgs.clear();
+        let end = START + 4 * SEG_TICKS + 100;
+        while d.hal().now < end {
+            d.hal_mut().now += 1;
+            let now = d.hal().now;
+            d.run_m(&mut tx);
+            let c = d.next_chore();
+            d.run_h(c, now, &mut tx);
+            if !starved {
+                while d.run_l_work(&mut tx, 1) {}
+            }
+        }
+        while d.run_l_work(&mut tx, 1) {}
+        // Quiet: H takes in what L did, hands what is still owed.
+        for _ in 0..64 {
+            d.hal_mut().now += 1;
+            let now = d.hal().now;
+            d.run_m(&mut tx);
+            let c = d.next_chore();
+            d.run_h(c, now, &mut tx);
+            while d.run_l_work(&mut tx, 1) {}
+        }
+        seen.take(&mut tx.msgs);
+        assert!(d.fault().is_none());
+        seen.credits
+    };
+    let base = credits(false);
+    let starved = credits(true);
+    assert!(!base.is_empty());
+    assert!(
+        starved.len() <= base.len(),
+        "starved {starved:?} vs firmware order {base:?}"
+    );
+    for c in starved.windows(2) {
+        assert_ne!((c[0].free, c[0].completed), (c[1].free, c[1].completed));
+    }
+    let last = starved.last().expect("the final Credit");
+    assert_eq!((last.free, last.completed), (u16::from(Q), 4));
+}
+
+/// The step-3 shape, two real threads (run under Miri): the segment
+/// rings split once (`Shared::split_ends`), L enqueues with epoch sync,
+/// push, fence, recheck; M stops (publish, fence, discard) and pops,
+/// dropping stale entries. No segment L acknowledged is ever dropped as
+/// stale; every entry is popped, discarded or stale exactly once.
+#[test]
+// Real threads on purpose (a device-side memory-ordering test, not host
+// code): virtual time cannot interleave inside an operation.
+#[allow(clippy::disallowed_methods)]
+fn ctx_two_threads_never_acknowledge_a_dropped_segment() {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    let mut sh: Shared<1, 4> = Shared::new();
+    let (mut m, mut l) = sh.split_ends();
+    let n: u32 = if cfg!(miri) { 200 } else { 20_000 };
+    let done = AtomicBool::new(false);
+    let acked_n = AtomicU32::new(0);
+    std::thread::scope(|s| {
+        let done = &done;
+        let acked_n = &acked_n;
+        let lt = s.spawn(move || {
+            let mut acked = Vec::new();
+            let mut id = 0u32;
+            while id < n {
+                let q = Queued {
+                    start: Some(id),
+                    ..Queued::default()
+                };
+                match l.enqueue(0, q) {
+                    Some(true) => {
+                        acked.push(id);
+                        id += 1;
+                    }
+                    // Refused (raced a stop) or full: a new id, retried.
+                    Some(false) => {
+                        id += 1;
+                        std::thread::yield_now();
+                    }
+                    None => std::thread::yield_now(),
+                }
+            }
+            acked_n.store(acked.len() as u32, Ordering::Relaxed);
+            done.store(true, Ordering::Release);
+            acked
+        });
+        let mut stale = Vec::new();
+        let mut epoch = 0u32;
+        let mut polls = 0u64;
+        loop {
+            let finished = done.load(Ordering::Acquire);
+            polls += 1;
+            if polls.is_multiple_of(13) {
+                epoch = m.stop(0);
+            }
+            match m.pop(0) {
+                Some(q) if q.epoch != epoch => stale.push(q.start.unwrap_or(0)),
+                Some(_) => {}
+                None if finished => break,
+                None => std::thread::yield_now(),
+            }
+        }
+        let acked = lt.join().unwrap();
+        for id in &stale {
+            assert!(
+                acked.binary_search(id).is_err(),
+                "acknowledged segment {id} dropped as stale"
+            );
+        }
+        assert!(acked_n.load(Ordering::Relaxed) > 0);
+    });
+}

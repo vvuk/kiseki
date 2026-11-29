@@ -30,6 +30,10 @@ use kiseki_motion_eval::{Segment, end_state, ends_at_rest, validate};
 use kiseki_proto::*;
 use serde::Serialize;
 
+/// Tries `sync_epoch` gives M to finish writing a stop position (a few
+/// stores) before the enqueue is refused as retryable.
+const SYNC_EPOCH_TRIES: usize = 64;
+
 /// What L needs of the board.
 pub trait LinkHal: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes {}
 impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes> LinkHal for T {}
@@ -372,6 +376,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     // told about before the next Credit (an underrun found
                     // by `tests_schedule`).
                     let i = usize::from(c.motor);
+                    // Every kick counted here happened before the reads
+                    // below: this Credit covers it (H drops a Credit owed
+                    // only for covered kicks).
+                    let kick = p.mw().credit_kick(i);
                     let c = Credit {
                         motor: c.motor,
                         free: Q.saturating_sub(p.seg_len(i)) as u16,
@@ -381,7 +389,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     // (an acknowledgement to H); otherwise H owes it again.
                     let ok = self.publish(p.topic(), out, CreditTopic::TOPIC_ID, &c);
                     if ok {
-                        p.lw().publish_ack(p.tok(), i, c.free);
+                        p.lw().credit_sent(p.tok(), i, c.free, kick);
                     } else {
                         p.lw().lose_credit(p.tok(), i);
                     }
@@ -1083,26 +1091,30 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     /// Stream bookkeeping of motor `i` after M stopped it: reset as the
     /// stop left it (no sequence expected, tail at the stop position).
-    fn sync_epoch(&mut self, p: &LinkPort<'_, M, Q>, i: usize) {
+    /// `false` when M was still writing the stop position after every
+    /// try: the caller must not push (the segment would carry the old
+    /// epoch, be acknowledged, and be dropped by M).
+    fn sync_epoch(&mut self, p: &LinkPort<'_, M, Q>, i: usize) -> bool {
         let Some(m) = self.motors.get_mut(i) else {
-            return;
+            return true;
         };
         // M writes the stop position between an odd and an even epoch;
         // L never preempts M, so on one core this loop runs once. On two
         // cores it waits out M's few stores.
-        for _ in 0..64 {
+        for _ in 0..SYNC_EPOCH_TRIES {
             let e = p.mw().epoch(i);
             if e == m.epoch {
-                return;
+                return true;
             }
             if let Some(pos) = p.mw().stop_position(i, e) {
                 m.epoch = e;
                 m.tail_position = pos;
                 m.expected_seq = None;
                 m.closed = false;
-                return;
+                return true;
             }
         }
+        false
     }
 
     fn enqueue<H: LinkHal>(
@@ -1112,7 +1124,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         r: SegReq,
     ) -> EnqueueResult {
         let i = usize::from(r.motor);
-        self.sync_epoch(p, i);
+        if !self.sync_epoch(p, i) {
+            // M is mid-stop. Retryable; the wire has no `Busy` yet (a
+            // schema change, step 3 adds it), so `QueueFull`: nothing was
+            // queued and a retry finds the stop settled.
+            return Err(EnqueueError::QueueFull);
+        }
         if self.faulted(p) {
             return Err(EnqueueError::Faulted);
         }
@@ -1204,6 +1221,17 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             epoch: m.epoch,
         };
         if !p.push_seg(i, q) {
+            return Err(EnqueueError::QueueFull);
+        }
+        // Pairs with the fence in `MotionCore::stop_motor` (store then
+        // load on both sides).
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        if p.mw().epoch(i) != m.epoch {
+            // A stop landed between the epoch sync and the push: the entry
+            // carries the old epoch and M drops it (on intake while the
+            // motor is idle, `MotionCore::scan_starts`). Never acknowledge
+            // a segment that will not run; L's bookkeeping is reset by the
+            // next sync. Under the step-2 lock this cannot happen.
             return Err(EnqueueError::QueueFull);
         }
         m.closed = r.end;

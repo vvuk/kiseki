@@ -520,7 +520,7 @@ Mechanisms as built (section 3 table, differences only):
 | motion commands | 16-slot ring; M answers forwarded requests itself (enable, position, halt, toggle, group join/arm/disarm/list); L passes its own facts (gated, write pending) in the command and publishes the rest (gate mask, socket job taken, inputs configured) |
 | housekeeping commands | 8-slot ring; H answers thermal, sensor and host-timeout requests |
 | H's messages | thermal reports, credits, sensor batches go to L as data (8-slot ring); L serialises (coordinator note 2026-11-28, 442-tick thermal slot). H's request replies are still serialised by H (to move in step 4) |
-| credits | M decides "a quarter came free" against the free slots L last reported (`LinkWords::reported_free`, written by L's enqueue acknowledgement and by every Credit L sends) and kicks a per-motor counter; H builds a Credit when kicked, L rebuilds it from the ring fill and completed count when it sends it (a deferred snapshot could otherwise overwrite a newer acknowledgement: found by `tests_schedule`, an underrun under interleaving) |
+| credits | M decides "a quarter came free" against the free slots L last reported (`LinkWords::reported_free`, written by L's enqueue acknowledgement and by every Credit L sends) and kicks a per-motor counter; H builds a Credit when kicked, L rebuilds it from the ring fill and completed count when it sends it. (A deferred snapshot overwrote a newer acknowledgement in an earlier build of this branch: an underrun under interleaving found by `tests_schedule`. The bug came from this branch's deferred sending; `main` builds and sends a Credit in one tick under the lock and never had it.) H hands no second Credit for a motor while one is unsent (`LinkWords::credit_done` against H's hand count), and drops a Credit owed only for kicks the sent one covered (L records the kick count it read before building it, `covered_kick`): deferred sending never sends more Credits than `main` (test `starved_link_work_sends_no_more_credits_than_firmware_order`). Kick and lost counters are 32 bits (read only when the total moved) |
 | topic sequence numbers | one device-wide counter (`shared::TopicSeq`) for every topic, whether M or L serialises it, as on `main` (the first build counted per core: duplicate numbers across topics on the wire). The one word with two writers; sound in step 2 (both inside the device lock). Step 3 (decided): L's merged transmit path stamps the 1-byte sequence into each topic datagram as it enters the link; M and H queue with a placeholder; one writer, wire unchanged (`docs/decisions.md`) |
 | faults | M and H push records into 4-slot rings, L publishes (one publisher, user decision); L latches the first `StopMotion`+ record, a lock-out record replaces it (M publishes a lock-out count before the record) |
 | probe cell | `SeqCell<6>` (configured, stale ticks, reading kind and value, tick, sample count), L -> M only; batches stay in L (`ProbeFlush` is L's) |
@@ -568,8 +568,34 @@ stop word and M's seen copy (no store, no barrier), then the clock, then
 L's pending-fault queue; a chore with nothing to do loads H's `news`
 before and after. Not measured on hardware (#158).
 
-Not done in step 2 (HANDOFF.md has the order): the simulator still calls
-the wrapper (it drives the three cores only through it); adversarial
-interleaving tests beyond the safety rows; the remaining safety-table
-rows as tests (H overrun, H dead, keepalive, guard); bounded command
-drain per tick is in place (4) but untested.
+### Step 2 status (2026-11-28)
+
+Done: the split, the adversarial schedules (simulator `Interleaved`,
+`tests_schedule`), the safety-table rows that live in fw-core, the
+tick-cost rework (hardware gate passed 2026-11-28 on the SKR Mini: idle
+typical 52 against 62 on `main`, fast path 24-25 against 33; queue #158),
+and the review's fixes:
+
+| finding | as built |
+|---|---|
+| `sync_epoch` gave up after 64 tries and enqueued with the old epoch (acked, then dropped) | it returns `false` and the enqueue is refused with `QueueFull` (retryable, nothing pushed). After the push L fences (SeqCst) and re-reads the epoch; if a stop landed in between, the enqueue is refused the same way. M fences between publishing the stop epoch and its discard, so either L sees the new epoch or the discard sees the push: an acknowledged segment is never dropped as stale. Deviation: the wire has no `Busy` error (adding one changes `SCHEMA_HASH`); step 3 adds `EnqueueError::Busy` and the host retries it (today the host treats `QueueFull` as an error, which cannot happen under the step-2 lock) |
+| old-epoch entries pushed after a stop while the motor is idle | M already drops them on intake (`MotionCore::scan_starts`, on the moved push counter). Remaining window in step 3: between L's push and M's next tick L counts the entry, so a stream start in that window gets `BadStart` (one motion tick). Test `stale_entry_pushed_across_a_stop_is_dropped_on_intake_while_idle` |
+| repeated Credits while L's send lags | see the credits row above |
+| ring ends split per access through `&mut Shared` | sound for step 2 only. Step 3 splits once at start-up on the `'static` `Shared` and moves each end into its context; `Shared::split_ends` (test only) is that shape for the segment rings, exercised by the two-thread test `ctx_two_threads_never_acknowledge_a_dropped_segment` under Miri |
+| 8-bit stop and kick counters alias after 256 bumps | kick and lost counters widened to 32 bits (read only after a total moved: no idle-path cost); the stop word keeps its four byte counters (its whole word is the readers' one-load nothing-new check) with the bound documented on `StopWord`: 256 requests between two reads cannot happen (readers take it in every motion tick or H slot) |
+
+Step 3 must do (besides moving M and H into their interrupts):
+
+1. Ports that hold their ring ends and `&` words, split once
+   (`Shared::split_ends` extended to every ring); `pub` core entry points.
+2. `EnqueueError::Busy` for an unsettled epoch and a push that raced a
+   stop (schema change), handled as retryable by the host.
+3. `TopicSeq` with one writer (decided: L's transmit path stamps it).
+4. Bean ksk-gati: a stream start right after the first `GroupAlive` is
+   refused until M took the alive in (L validates against M's published
+   group state).
+5. A two-thread test of `LinkCore` against `MotionCore` through their
+   ports (today only the shared-level enqueue/stop protocol runs on two
+   threads; `tests_schedule` interleaves whole entry points).
+6. Board-side rows not in fw-core: H overrun guard, H dead and L stuck
+   beats, panic rows; on hardware, `link_work` with TX full (#158, #159).

@@ -94,9 +94,12 @@ pub struct HouseCore<const M: usize, const Q: usize> {
     backlog: bool,
     seen_heard: u32,
     seen_kicks: u32,
-    seen_kick: [u8; M],
+    seen_kick: [u32; M],
     seen_lost: u32,
-    seen_lost_m: [u8; M],
+    seen_lost_m: [u32; M],
+    /// Per motor: Credits handed to L (wrapping); one is in flight while
+    /// this differs from L's `credit_done`.
+    handed: [u32; M],
 }
 
 impl<const M: usize, const Q: usize> HouseCore<M, Q> {
@@ -135,6 +138,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             seen_kick: [0; M],
             seen_lost: 0,
             seen_lost_m: [0; M],
+            handed: [0; M],
         }
     }
 
@@ -526,6 +530,22 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             if !self.credit_due.get(i).copied().unwrap_or(false) {
                 continue;
             }
+            let handed = self.handed.get(i).copied().unwrap_or(0);
+            if handed != p.lw().credit_done(i) {
+                // The last Credit is not sent yet (deferred link work):
+                // L rebuilds it from the state at send time, so a second
+                // one now would only repeat it. Still owed; decided once
+                // L is done with the first.
+                left = true;
+                continue;
+            }
+            if p.mw().credit_kick(i) == p.lw().covered_kick(i) {
+                // Owed only for kicks the Credit L sent already covered.
+                if let Some(d) = self.credit_due.get_mut(i) {
+                    *d = false;
+                }
+                continue;
+            }
             let c = Credit {
                 motor: i as u8,
                 free: Q.saturating_sub(p.segs().len(i)) as u16,
@@ -534,9 +554,10 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             // Reported once L sent it (an acknowledgement comes back);
             // L returns a Credit it could not send.
             if self.hand(p, HouseMsg::Credit(c))
-                && let Some(d) = self.credit_due.get_mut(i)
+                && let (Some(d), Some(h)) = (self.credit_due.get_mut(i), self.handed.get_mut(i))
             {
                 *d = false;
+                *h = h.wrapping_add(1);
             } else {
                 left = true;
             }

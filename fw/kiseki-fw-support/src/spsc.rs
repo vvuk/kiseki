@@ -23,6 +23,16 @@
 //!   and [`RingSet::split`] take `&mut self`, so the borrow checker
 //!   guarantees it; the handles are a single reference each. Any number of
 //!   [`Observer`]s may read the length.
+//! * Two ways to use that, both sound: split per access through an
+//!   exclusive borrow of the owner (fw-core step 2: one context holds the
+//!   whole shared state at a time and re-splits on demand), or split once
+//!   for the owner's whole lifetime and move each handle into its own
+//!   context (step 3: on a `'static` owner at start-up, the handles live
+//!   forever and no second split can be made). Two contexts can never
+//!   each re-split per access, since neither can hold `&mut` of the ring
+//!   while the other does. `two_threads_pass_values_in_order_with_discards`
+//!   and fw-core's `ctx_two_threads_never_acknowledge_a_dropped_segment`
+//!   (`Shared::split_ends`) exercise the split-once shape on two threads.
 //!
 //! The only `unsafe` code is the slot access in this module (`SAFETY`
 //! comments below); it is run under Miri (`AGENTS.md`).

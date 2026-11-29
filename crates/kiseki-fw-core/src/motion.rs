@@ -602,6 +602,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         m.active = false;
         p.mw().publish_stop(p.tok(), i, m.eval.position());
         m.epoch = p.mw().epoch(i);
+        // Store (epoch) then load (the ring's tail in `discard`), against
+        // L's store (push) then load (epoch recheck in `enqueue`): with
+        // both fences SeqCst, either L sees the new epoch and refuses, or
+        // this discard sees its push. An acknowledged segment is never
+        // dropped as stale. Stop path only (not the idle path).
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         p.segs().discard(i);
         p.mw().set_status(p.tok(), i, m.status());
     }
