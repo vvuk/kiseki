@@ -579,7 +579,11 @@ impl Evaluator {
         // frac < 2^55 and |d1| <= 2^62 within ranges: no i64 overflow.
         let t = self.frac.wrapping_add(self.d1);
         let carry = t >> FRAC_BITS;
-        self.whole = self.whole.wrapping_add(carry);
+        // Same value as an unconditional add; most samples carry nothing
+        // (no step), and then `whole` is neither loaded nor stored.
+        if carry != 0 {
+            self.whole = self.whole.wrapping_add(carry);
+        }
         self.frac = t & FRAC_MASK;
         self.d1 = self.d1.wrapping_add(self.d2);
         self.d2 = self.d2.wrapping_add(self.d3);

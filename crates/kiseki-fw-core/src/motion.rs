@@ -1084,49 +1084,81 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     /// of line; nothing here depends on the queue depth or reads a shared
     /// word unless a segment starts or ends.
     fn run_motion<H: MotionHal>(&mut self, hal: &mut H, p: &mut MotionPort<'_, M, Q>, now: Tick) {
-        let mt = self.motion_tick_ticks.max(1);
         let mut live = false;
         let mut stepped = false;
-        let mut starts = self.starts;
-        for i in 0..M {
-            let mut fault = None;
-            if let Some(m) = self.motors.get_mut(i)
-                && m.active
-            {
-                while tick_diff(now, m.next_sample) >= 0 {
-                    if m.eval.is_idle() {
-                        if !start_segment(m, p, i) {
-                            break;
-                        }
-                        starts = starts.wrapping_add(1);
-                    }
-                    let steps = m.eval.advance();
-                    if steps != 0 {
-                        hal.step(i as u8, steps);
-                        stepped = true;
-                    }
-                    m.last_sample = m.next_sample;
-                    m.next_sample = m.next_sample.wrapping_add(mt);
-                    m.stream_ticks = m.stream_ticks.wrapping_add(1);
-                    if m.eval.is_idle() {
-                        fault = segment_done::<M, Q>(m, p, i);
-                        if !m.active {
-                            break;
-                        }
-                    }
-                }
-                live |= m.active;
-            }
-            if let Some(f) = fault {
-                self.raise(hal, p, f);
-            }
+        let mut from = 0;
+        // One pass over the motors; a segment end with a fault leaves the
+        // pass, raises (which may stop every motor) and resumes with the
+        // next motor, the order of the per-motor loop with the raise
+        // inside it.
+        loop {
+            let fault = self.motion_pass(hal, p, now, from, &mut live, &mut stepped);
+            let Some((i, f)) = fault else { break };
+            self.raise(hal, p, f);
+            from = i.wrapping_add(1);
         }
         if stepped {
             hal.flush_steps();
         }
-        self.starts = starts;
-        self.hint_motion = live;
-        self.sync_busy();
+        if !live {
+            // Entered with the hint set: only a change needs the stores.
+            self.hint_motion = false;
+            self.sync_busy();
+        }
+    }
+
+    /// The motors from `from` on; returns at the first segment end with a
+    /// fault (its motor and the fault). Per moving motor: one load of
+    /// `active`, the due compare, the inline evaluator step and the stores
+    /// of the sample; the fields come from one base (the motor).
+    #[inline(always)]
+    fn motion_pass<H: MotionHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut MotionPort<'_, M, Q>,
+        now: Tick,
+        from: usize,
+        live: &mut bool,
+        stepped: &mut bool,
+    ) -> Option<(usize, Fault)> {
+        let mt = self.motion_tick_ticks.max(1);
+        let starts = &mut self.starts;
+        for i in from..M {
+            let Some(m) = self.motors.get_mut(i) else {
+                break;
+            };
+            if !m.active {
+                continue;
+            }
+            while tick_diff(now, m.next_sample) >= 0 {
+                if m.eval.is_idle() {
+                    if !start_segment(m, p, i) {
+                        break;
+                    }
+                    *starts = starts.wrapping_add(1);
+                }
+                let steps = m.eval.advance();
+                if steps != 0 {
+                    step_out(hal, i, steps);
+                    *stepped = true;
+                }
+                m.last_sample = m.next_sample;
+                m.next_sample = m.next_sample.wrapping_add(mt);
+                m.stream_ticks = m.stream_ticks.wrapping_add(1);
+                if m.eval.is_idle() {
+                    let fault = segment_done::<M, Q>(m, p, i);
+                    if let Some(f) = fault {
+                        *live |= m.active;
+                        return Some((i, f));
+                    }
+                    if !m.active {
+                        break;
+                    }
+                }
+            }
+            *live |= m.active;
+        }
+        None
     }
 
     fn run_groups<H: MotionHal>(&mut self, hal: &mut H, p: &mut MotionPort<'_, M, Q>, now: Tick) {
@@ -1346,6 +1378,13 @@ fn start_segment<const M: usize, const Q: usize>(
         p.mw().set_status(p.tok(), i, m.status());
     }
     loaded
+}
+
+/// The step hand-over, out of line: the board's per-motor buffer address
+/// is computed here, not at the head of every moving motor's sample.
+#[inline(never)]
+fn step_out<H: MotionHal>(hal: &mut H, i: usize, steps: i32) {
+    hal.step(i as u8, steps);
 }
 
 /// Segment end bookkeeping: completion count, a credit kick when a
