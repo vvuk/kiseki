@@ -527,6 +527,13 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
 - `FaultCode::SupervisorLost` / `MotionStalled` (`System`, `StopMotion`,
   raised once per latch): board code saw the executor / the motion tick
   stall (layer 2); heaters disarmed.
+- `FaultCode::InterruptPriority` (`System`, `Shutdown`, `detail` =
+  `0x8000_0000` if SysTick was not at its level, plus the first
+  peripheral line at the wrong level + 1 in the low 16 bits; `0xFFFF_FFFF`
+  if the check could not run; ksk-dhie): the firmware's interrupt
+  priority read-back (boot, and 2 s after start) failed. Same lock-out as
+  `TickOverrun` (`Device::lock_out`), but the device keeps polling and the
+  link stays up.
 - `FaultCode::TickOverrun` (`System`, `Shutdown`, `detail` = last tick
   cost in device ticks; ksk-2823): the firmware's motion-interrupt overrun
   guard tripped. Latched until reset (`ClearFault` answers `None`); it

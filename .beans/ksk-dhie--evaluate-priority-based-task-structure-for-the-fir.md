@@ -30,3 +30,6 @@ Every NVIC line at level 2, SysTick at 0, set in `chip::set_interrupt_priorities
 right after `embassy_stm32::init`, read back and logged at boot (refuse on a
 mismatch); scheme in `kiseki_fw_support::irq_prio`; `fw/README.md`
 "Interrupt priorities"; hardware gate #155 owed.
+Fix round: a failed check (boot, or the re-check 2 s after start) latches
+`InterruptPriority` through `Device::lock_out` with the link up instead of
+refusing; the older boot refusals are bean ksk-naox.

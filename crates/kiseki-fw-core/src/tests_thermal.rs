@@ -1097,3 +1097,29 @@ fn refused_requests_after_a_trip_have_no_effect() {
         assert!(!d.hal().heater[0] && !d.hal().heater[1], "heater on at {i}");
     }
 }
+
+#[test]
+fn lock_out_with_polling_keeps_heating_refused() {
+    let mut d = dev();
+    configure(&mut d, cfg(0)).unwrap();
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    assert!(d.hal().heater[0]);
+    d.lock_out(kiseki_proto::Fault {
+        source: kiseki_proto::FaultSource::System,
+        code: FaultCode::InterruptPriority,
+        severity: Severity::Shutdown,
+        tick: 0,
+        detail: 5,
+    });
+    assert!(!d.hal().heater[0]);
+    assert!(d.locked_out());
+    // Board code keeps polling (unlike a tick overrun): still refused.
+    run(&mut d, 10);
+    assert!(d.clear_fault().is_none());
+    assert_eq!(configure(&mut d, cfg(0)), Err(ThermalError::Faulted));
+    set(&mut d, 0, u16::MAX, 2000);
+    run(&mut d, 10);
+    assert!(!d.hal().heater[0]);
+    assert_eq!(d.fault().unwrap().code, FaultCode::InterruptPriority);
+}

@@ -1472,6 +1472,16 @@ pub enum FaultCode {
     /// `kiseki/bootloader/enter` still work. The device sends this fault
     /// with its next reply (nothing else runs to send it).
     TickOverrun,
+    /// The interrupt priorities read back from the registers differ from
+    /// the firmware's scheme (motion tick at the top, every peripheral
+    /// interrupt below it; checked at boot and once after the link is up):
+    /// `System`, `Shutdown`, `detail` = `0x8000_0000` if the motion tick
+    /// is not at its level, plus the number of the first peripheral line
+    /// at the wrong level + 1 in the low 16 bits (0: none). Latched like
+    /// [`FaultCode::TickOverrun`] (until reset; motion, enables, heating
+    /// and configuration refused), and the link stays up so the device
+    /// can be identified and sent to its bootloader.
+    InterruptPriority,
 }
 
 /// Fault severity, ordered from mildest.

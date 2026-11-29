@@ -95,6 +95,8 @@ async fn main(_spawner: Spawner) {
     // Interrupt priorities (`kiseki_fw_support::irq_prio`): SysTick at the
     // top, every NVIC line below it. Before SysTick starts and before any
     // driver but embassy's time driver has unmasked a line (chip module).
+    // A failed check (or no core peripherals to run it) does not stop the
+    // boot: the device is locked out below and the link still comes up.
     if let Some(cp) = cp.as_mut() {
         chip::set_interrupt_priorities(cp);
     }
@@ -149,27 +151,8 @@ async fn main(_spawner: Spawner) {
     {
         refuse(board::status_led!(p), why, core_hz);
     }
-    if let Some(cp) = cp.as_ref() {
-        let r = chip::read_priorities(cp);
-        info!(
-            "interrupt priorities read back (levels of {}): SysTick {}, NVIC lines 0..{} min {} max {} ({} not at {}; first {})",
-            1u8 << chip::PRIO_BITS,
-            r.systick,
-            r.lines,
-            r.lines_min,
-            r.lines_max,
-            r.wrong,
-            kiseki_fw_support::irq_prio::HAL,
-            r.first_wrong
-        );
-        if !r.ok() {
-            refuse(
-                board::status_led!(p),
-                "interrupt priorities differ from the scheme (SysTick 0, every NVIC line 2)",
-                core_hz,
-            );
-        }
-    }
+    let prio = cp.as_ref().map(|cp| chip::read_priorities(&cp.NVIC));
+    let prio_ok = status::check_priorities("boot", prio.as_ref());
     info!(
         "reset cause {}, watchdog {}",
         defmt::Debug2Format(&reset_cause),
@@ -233,7 +216,7 @@ async fn main(_spawner: Spawner) {
         info!("CAN nonce {=u32:08x} ({} LSI captures)", n, lsi);
         n
     };
-    let device: motion::KisekiDevice = Device::new(
+    let mut device: motion::KisekiDevice = Device::new(
         hal,
         CoreConfig {
             board_hash: board::BOARD_HASH,
@@ -248,6 +231,9 @@ async fn main(_spawner: Spawner) {
             watchdog: board::WATCHDOG,
         },
     );
+    if !prio_ok {
+        device.lock_out(status::priority_fault(prio.as_ref()));
+    }
     // CAN: the port, with the state-free identity reply set before the
     // device moves into the motion interrupt's lock.
     #[cfg(link_can)]
@@ -262,8 +248,13 @@ async fn main(_spawner: Spawner) {
             core::cell::RefCell::new(port),
         )
     };
+    // The NVIC goes to the supervisor for the re-check after start.
+    let mut nvic = None;
     match cp.take() {
-        Some(cp) => motion::install(device, cp.SYST),
+        Some(cp) => {
+            motion::install(device, cp.SYST);
+            nvic = Some(cp.NVIC);
+        }
         // Nothing else takes the core peripherals; without SysTick there is
         // no motion tick, so do not install a device that cannot move.
         None => error!("core peripherals already taken: no motion interrupt"),
@@ -287,7 +278,7 @@ async fn main(_spawner: Spawner) {
     if board::WATCHDOG {
         status::feed();
     }
-    let supervisor = status::run(board::WATCHDOG);
+    let supervisor = status::run(board::WATCHDOG, nvic);
 
     // Driver register bus (TMC2209 UART), when the board has one.
     #[cfg(driver_bus)]

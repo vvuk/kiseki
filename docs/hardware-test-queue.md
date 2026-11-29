@@ -2901,9 +2901,10 @@ ksk-4jsr.
 - **Do:** (a) `cd fw && cargo run --release`; read the boot log. (b)
   `$CLI --serial $DEV identify`, then idle 60 s with the log attached.
   (c) 30 s with `while :; do $CLI --serial $DEV identify; done` running.
-- **Expected:** (a) one line `interrupt priorities read back (levels of 4):
-  SysTick 0, NVIC lines 0..31 min 2 max 2 (0 not at 2; first None)`, then
-  normal start (no `refusing to run`). (b) and (c): every 10 s line
+- **Expected:** (a) two lines `interrupt priorities read back (boot,
+  levels of 4): SysTick 0, NVIC lines 0..31 min 2 max 2 (0 not at 2;
+  first None)` and, about 2 s later, the same with `after start`; no
+  `InterruptPriority` error, LED normal. (b) and (c): every 10 s line
   `max entry lateness L device ticks (site S), ...; lock hold max: ...`
   has L at most the longest critical section in that window: the largest
   of the `lock hold max` figures (usb-handle dominates under (c)), plus a
@@ -2912,7 +2913,19 @@ ksk-4jsr.
   (one motion tick). Record L, S and the holds against #151/#153 in
   ksk-dhie; L should not exceed the `usb-handle` hold by more than about
   20 device ticks.
-- **Notes:** a mismatch line (anything not at 2, or SysTick not at 0)
-  means a register did not take the value and the board refuses to run
-  (fast LED); record the line. The H723 has the same line with `0..163`
+- **Notes:** a mismatch (anything not at 2, or SysTick not at 0) latches
+  `InterruptPriority` with the link up (LED four flashes then off);
+  record the line and the fault's detail (`$CLI --serial $DEV identify`
+  shows it). The H723 has the same line with `0..163`
   and `levels of 16` (not on hand: run with the Octopus when it is).
+- **Observed** (2026-11-28, first ctx1 commit, before the fix round: boot
+  check only, refusal on a mismatch; SKR Mini, default image): boot log
+  `SysTick 0, NVIC lines 0..31 min 2 max 2 (0 not at 2)`; USB up after
+  0.56 s; idle max entry lateness 43-45 device ticks (unchanged from
+  #153), tick typical 62, max 199. Under host traffic (clock sync,
+  identify) max entry lateness 1544-4728 device ticks at site
+  `usb-handle`, with usb-handle lock holds of about 590-620, and a
+  thermal slot of 442 device ticks whenever a host is connected: both
+  pre-existing, not caused by this change, for steps 2-3 of the proposal.
+  Still owed: (a) on the fix-round image (the `after start` line) and an
+  L under (c) that matches the holds.

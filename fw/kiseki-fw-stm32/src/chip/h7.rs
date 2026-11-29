@@ -813,8 +813,12 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
     for ipr in cp.NVIC.ipr.iter().take(usize::from(NVIC_LINES)) {
         // SAFETY: a plain store to an implemented NVIC priority byte (the
         // first NVIC_LINES); changing a priority cannot break memory
-        // safety, and every line gets the same level below SysTick, which
-        // is not running yet.
+        // safety. Lines `init` already enabled (TIM3, the DMA lines) change
+        // priority while enabled, which the architecture permits for a
+        // line that is not active (architecture rule, section not re-checked
+        // in the ARMv7-M ARM); main runs in thread
+        // mode, so none is active. Every line gets the same level below
+        // SysTick, which is not running yet.
         #[allow(unsafe_code)]
         unsafe {
             ipr.write(hal)
@@ -834,11 +838,10 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
 }
 
 /// The priorities as the registers hold them now.
-pub fn read_priorities(cp: &cortex_m::Peripherals) -> kiseki_fw_support::irq_prio::Readback {
+pub fn read_priorities(nvic: &cortex_m::peripheral::NVIC) -> kiseki_fw_support::irq_prio::Readback {
     kiseki_fw_support::irq_prio::Readback::from_raw(
         cortex_m::peripheral::SCB::get_priority(cortex_m::peripheral::scb::SystemHandler::SysTick),
-        cp.NVIC
-            .ipr
+        nvic.ipr
             .iter()
             .take(usize::from(NVIC_LINES))
             .map(|r| r.read()),

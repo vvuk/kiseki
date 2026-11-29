@@ -309,8 +309,13 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
     for ipr in cp.NVIC.ipr.iter() {
         // SAFETY: a plain store to an NVIC priority register (always
         // implemented on ARMv6-M); changing a priority cannot break memory
-        // safety. Every line gets the same level, so a line that is
-        // already enabled (the time driver's) only moves below SysTick,
+        // safety. Lines `init` already enabled (the TIM3 time driver, the
+        // DMA lines) change priority while enabled, which the architecture
+        // permits for a line that is not active (architecture rule, section not
+        // re-checked in the ARMv6-M ARM: the new
+        // priority applies from the next arbitration); main runs in thread
+        // mode, so no line is active here, and a pending one is taken at
+        // its new level. Every line gets the same level below SysTick,
         // which is not running yet.
         #[allow(unsafe_code)]
         unsafe {
@@ -331,12 +336,9 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
 }
 
 /// The priorities as the registers hold them now.
-pub fn read_priorities(cp: &cortex_m::Peripherals) -> kiseki_fw_support::irq_prio::Readback {
-    let words: [u32; 8] = core::array::from_fn(|i| cp.NVIC.ipr.get(i).map_or(0, |r| r.read()));
-    let lines = (0..usize::from(NVIC_LINES)).map(|n| {
-        let w = words.get(n / 4).copied().unwrap_or(0);
-        (w >> ((n % 4) * 8)) as u8
-    });
+pub fn read_priorities(nvic: &cortex_m::peripheral::NVIC) -> kiseki_fw_support::irq_prio::Readback {
+    let words: [u32; 8] = core::array::from_fn(|i| nvic.ipr.get(i).map_or(0, |r| r.read()));
+    let lines = kiseki_fw_support::irq_prio::word_lines(&words, NVIC_LINES);
     kiseki_fw_support::irq_prio::Readback::from_raw(
         cortex_m::peripheral::SCB::get_priority(cortex_m::peripheral::scb::SystemHandler::SysTick),
         lines,

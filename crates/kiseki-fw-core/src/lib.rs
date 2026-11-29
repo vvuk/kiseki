@@ -2437,6 +2437,17 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             tick: self.hal.now(),
             detail: cost,
         };
+        self.lock_out(f);
+    }
+
+    /// Board code: latch `f` with the same lock-out as
+    /// [`Device::tick_overrun`] (raised at once, replaces any latched
+    /// fault, never cleared until reset, motion, enables, heating and
+    /// configuration refused; reads and `kiseki/bootloader/enter` still
+    /// work). Unlike a tick overrun, board code keeps calling
+    /// [`Device::poll`]. For faults found by board checks
+    /// ([`FaultCode::InterruptPriority`]).
+    pub fn lock_out(&mut self, f: Fault) {
         self.raise(f);
         self.fault = Some(f);
         self.locked_out = true;

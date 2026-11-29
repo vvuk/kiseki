@@ -552,10 +552,23 @@ How (`src/chip/<family>.rs`, called from `main` straight after
   link sets FDCAN IT0 to P2 again (`can_link::CAN_IRQ_PRIORITY`).
   Before this, every line was at its reset value 0, equal to SysTick
   (FDCAN IT0 was P1, IT1 0).
-* Boot log line `interrupt priorities read back (levels of N): SysTick 0,
+* Log line `interrupt priorities read back (boot, levels of N): SysTick 0,
   NVIC lines 0..31 min 2 max 2 (0 not at 2; first None)` (H723: `0..163`),
-  read from the registers; any other result refuses to run (fast LED,
-  outputs safe, link never up).
+  read from the registers, at boot and again 2 s after start (`after
+  start`: the link, buses and probe have created their drivers by then).
+  Any other result (or no core peripherals to run the check) latches
+  `InterruptPriority` (`System`, `Shutdown`, locked out until reset like
+  `TickOverrun`: motion, enables, heating and configuration refused) and
+  logs an error, but the board keeps running and the link comes up, so
+  identify, the fault report and `kiseki/bootloader/enter` work. The
+  status LED shows four 100 ms flashes then 300 ms off (PROPOSED). A wrong
+  priority is not a hazard by itself (pins are safe; it changes jitter).
+* **A dependency upgrade (embassy-stm32, embassy-hal-internal, cortex-m,
+  stm32-metapac) must re-verify** that nothing sets a priority after
+  `init` (the read of 0.6.0 / 0.5.0 / 0.7.10 / 21.0.0 above), that the
+  DMA `Config` fields still exist, and that `NVIC_LINES` still matches;
+  the after-start re-check catches a driver that changes one at creation,
+  not one that changes it later.
 
 What changes: SysTick preempts a running HAL handler instead of waiting
 for it, so a handler's body no longer delays the motion tick; only
@@ -1125,6 +1138,12 @@ cargo run -p kiseki-cli -- --serial /dev/pts/7 identify # in another terminal
   `USB configured` in the defmt log; if it never appears, USB enumeration
   failed (pins, 48 MHz clock: a panic "USB clock should be 48Mhz" means
   HSI48 is not selected).
+* **Board does not boot after using a debug probe** (LED dark, no USB):
+  a `probe-rs attach` killed by a signal leaves the DEMCR vector catch
+  armed (reads 0x401), and the next reset halts the core at the
+  bootloader's reset vector. Clear it with
+  `probe-rs write b32 0xE000EDFC 0` (with the probe attached), or power
+  cycle the board (DEMCR resets on power-on only).
 * **`dmesg` shows "device descriptor read error"**: USB clock or pins wrong,
   or a marginal cable/hub; try a direct port.
 * **LED does not slow-blink after an SD-card flash**: the image was linked

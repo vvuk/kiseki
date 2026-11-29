@@ -43,12 +43,15 @@
 //!   three 100 ms flashes then 500 ms off (wins over the others; PROPOSED);
 //! * fault latched: fast blink, 100 ms on / 100 ms off (wins over the
 //!   others but the guard);
+//! * interrupt priorities wrong (`InterruptPriority`, until reset): four
+//!   100 ms flashes then 300 ms off (wins over the others but the guard;
+//!   PROPOSED);
 //! * panic: steady on (panic handler), then the watchdog resets the chip;
 //! * hang: frozen in whatever state, then the watchdog resets the chip;
 //! * reboot into the bootloader: off.
 
 use crate::{boot, motion};
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use embassy_time::Timer;
 use kiseki_proto::ResetCause;
 
@@ -92,9 +95,11 @@ pub fn take_reset_cause() -> ResetCause {
 }
 
 /// LED state at step `n` (0..20) of a 1 s frame.
-fn pattern(n: u32, overrun: bool, fault: bool, host: bool) -> bool {
+fn pattern(n: u32, overrun: bool, prio: bool, fault: bool, host: bool) -> bool {
     if overrun {
         matches!(n, 0 | 1 | 4 | 5 | 8 | 9)
+    } else if prio {
+        matches!(n, 0 | 1 | 4 | 5 | 8 | 9 | 12 | 13)
     } else if fault {
         (n / 2).is_multiple_of(2)
     } else if host {
@@ -104,9 +109,65 @@ fn pattern(n: u32, overrun: bool, fault: bool, host: bool) -> bool {
     }
 }
 
+/// The interrupt priorities failed a check (or could not be checked):
+/// set once, never cleared; the device is locked out
+/// ([`priority_fault`]).
+pub static PRIO_WRONG: AtomicBool = AtomicBool::new(false);
+
+/// Log the priority read-back `r` (`None`: the core peripherals were not
+/// available, so neither the sweep nor the check ran) at check `when`;
+/// on a failure set [`PRIO_WRONG`]. True if the scheme holds.
+pub fn check_priorities(when: &str, r: Option<&kiseki_fw_support::irq_prio::Readback>) -> bool {
+    let Some(r) = r else {
+        defmt::error!(
+            "interrupt priorities ({}): not set or checked (no core peripherals): device locked out",
+            when
+        );
+        PRIO_WRONG.store(true, Ordering::Relaxed);
+        return false;
+    };
+    defmt::info!(
+        "interrupt priorities read back ({}, levels of {}): SysTick {}, NVIC lines 0..{} min {} max {} ({} not at {}; first {})",
+        when,
+        1u8 << crate::chip::PRIO_BITS,
+        r.systick,
+        r.lines,
+        r.lines_min,
+        r.lines_max,
+        r.wrong,
+        kiseki_fw_support::irq_prio::HAL,
+        r.first_wrong
+    );
+    if r.ok() {
+        return true;
+    }
+    defmt::error!(
+        "interrupt priorities ({}) differ from the scheme (SysTick 0, every NVIC line 2): InterruptPriority latched, motion, enables and heating refused until reset; link stays up",
+        when
+    );
+    PRIO_WRONG.store(true, Ordering::Relaxed);
+    false
+}
+
+/// The lock-out fault for a failed priority check.
+pub fn priority_fault(r: Option<&kiseki_fw_support::irq_prio::Readback>) -> kiseki_proto::Fault {
+    kiseki_proto::Fault {
+        source: kiseki_proto::FaultSource::System,
+        code: kiseki_proto::FaultCode::InterruptPriority,
+        severity: kiseki_proto::Severity::Shutdown,
+        tick: crate::hal::TickTimer::now_raw(),
+        detail: kiseki_fw_support::irq_prio::fault_detail(r),
+    }
+}
+
+/// Supervisor frames (1 s each) after start at which the priorities are
+/// checked again: by then the link, the buses and the probe have created
+/// their drivers (each does so on its task's first poll).
+const PRIO_RECHECK_FRAMES: u32 = 2;
+
 /// The supervisor task: never returns. `watchdog`: the IWDG was started
 /// ([`start_watchdog`]); feed it.
-pub async fn run(watchdog: bool) -> ! {
+pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -> ! {
     let mut seen = MOTION_TICKS.load(Ordering::Relaxed);
     // Layer 2: motion tick stalled (SysTick dead, fw-core wedged): the
     // heater PWM and every device check have stopped with the pins as they
@@ -147,13 +208,23 @@ pub async fn run(watchdog: bool) -> ! {
             let fault = d.fault().is_some();
             let host = session && d.host_active();
             let overrun = motion::TICK_TRIPPED.load(Ordering::Relaxed);
-            let on = !reboot && pattern(step, overrun, fault, host);
+            let prio = PRIO_WRONG.load(Ordering::Relaxed);
+            let on = !reboot && pattern(step, overrun, prio, fault, host);
             d.hal_mut().set_status(on);
             (reboot, step == 0)
         });
         if let Some((reboot, second)) = state {
             if second {
                 frames = frames.wrapping_add(1);
+                if frames == PRIO_RECHECK_FRAMES
+                    && let Some(n) = nvic.take()
+                {
+                    let r = crate::chip::read_priorities(&n);
+                    if !check_priorities("after start", Some(&r)) {
+                        let f = priority_fault(Some(&r));
+                        motion::with_device_at(crate::sites::Site::Supervisor, |d| d.lock_out(f));
+                    }
+                }
                 if frames.is_multiple_of(10) {
                     log_stats();
                 }

@@ -116,6 +116,30 @@ impl Readback {
     }
 }
 
+/// Priority byte of each of the first `lines` lines from ARMv6-M IPR
+/// words (four lines per 32-bit word, line `4k` in bits 7:0 of word `k`,
+/// little endian). Lines past the words read as 0.
+pub fn word_lines(words: &[u32], lines: u16) -> impl Iterator<Item = u8> + '_ {
+    (0..usize::from(lines)).map(move |n| {
+        let w = words.get(n / 4).copied().unwrap_or(0);
+        (w >> ((n % 4) << 3)) as u8
+    })
+}
+
+/// Fault `detail` for a failed check: `0x8000_0000` if SysTick is wrong,
+/// plus the first wrong line + 1 in the low 16 bits (0: none);
+/// `0xFFFF_FFFF` when the check could not run at all.
+pub fn fault_detail(r: Option<&Readback>) -> u32 {
+    match r {
+        None => u32::MAX,
+        Some(r) => {
+            let top = if r.systick == MOTION { 0 } else { 0x8000_0000 };
+            let line = r.first_wrong.map_or(0, |l| u32::from(l).saturating_add(1));
+            top | line
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +182,26 @@ mod tests {
         let late_systick = Readback::from_raw(0x80, [0x80u8; 31].into_iter(), 2);
         assert!(!late_systick.ok());
         assert!(!Readback::from_raw(0, core::iter::empty(), 2).ok());
+    }
+
+    #[test]
+    fn g0_words_split_into_lines() {
+        let mut it = word_lines(&[0x00_80_40_C0, 0x8080_8080], 6).map(|b| decode(b, 2));
+        let levels: [u8; 6] = core::array::from_fn(|_| it.next().unwrap_or(9));
+        assert_eq!(it.next(), None);
+        assert_eq!(levels, [3, 1, 2, 0, 2, 2]);
+        // Beyond the words: 0.
+        assert_eq!(word_lines(&[0x8080_8080], 5).last(), Some(0));
+    }
+
+    #[test]
+    fn detail_encoding() {
+        let ok = Readback::from_raw(0, [0x80u8; 31].into_iter(), 2);
+        assert_eq!(fault_detail(Some(&ok)), 0);
+        let mut raw = [0x80u8; 31];
+        raw[4] = 0;
+        let bad = Readback::from_raw(0x80, raw.into_iter(), 2);
+        assert_eq!(fault_detail(Some(&bad)), 0x8000_0005);
+        assert_eq!(fault_detail(None), u32::MAX);
     }
 }
