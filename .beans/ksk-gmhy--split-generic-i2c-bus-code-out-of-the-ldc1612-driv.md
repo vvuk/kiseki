@@ -1,11 +1,11 @@
 ---
 # ksk-gmhy
 title: Split generic I2C bus code out of the LDC1612 driver into a standalone i2c module
-status: in-progress
+status: completed
 type: task
 priority: high
 created_at: 2026-11-28T19:41:43Z
-updated_at: 2026-11-29T19:32:51Z
+updated_at: 2026-11-29T19:48:45Z
 ---
 
 User request 2026-11-28: ldc1612.rs carries generic I2C bus code; it should live in a standalone I2C module so the chip driver is only the chip. Affects code cleanliness; do before more I2C devices are added.
