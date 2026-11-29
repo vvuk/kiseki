@@ -501,9 +501,11 @@ the step-2 wrapper: each entry point runs its core, then `settle` lets M,
 then H absorb (commands, stop words, acknowledgements) and L collect the
 fault records and H's messages, so behaviour equals the single lock.
 Board code moving to separate contexts calls `MotionCore::fast_path`,
-`HouseCore::housekeeping`, `LinkCore::handle` with the ports from one
-`Shared::split` instead (step 3: needs `pub` entry points on the cores,
-today `pub(crate)` behind `Device`).
+`HouseCore::housekeeping`, `LinkCore::handle` with their ports instead
+(step 3: needs `pub` entry points on the cores, today `pub(crate)` behind
+`Device`, and ports that hold their ring ends, split once from a
+`'static` `Shared`; in step 2 a port holds the whole `Shared` exclusively
+and builds its ends on demand, `Shared::motion`/`house`/`link`).
 
 Mechanisms as built (section 3 table, differences only):
 
@@ -517,12 +519,48 @@ Mechanisms as built (section 3 table, differences only):
 | housekeeping commands | 8-slot ring; H answers thermal, sensor and host-timeout requests |
 | H's messages | thermal reports, credits, sensor batches go to L as data (8-slot ring); L serialises (coordinator note 2026-11-28, 442-tick thermal slot). H's request replies are still serialised by H (to move in step 4) |
 | credits | M decides "a quarter came free" against H's published `reported_free` and kicks a per-motor counter; L acknowledges enqueues and sent Credits (same word), H merges them into `reported_free` |
+| topic sequence numbers | one device-wide counter (`shared::TopicSeq`) for every topic, whether M or L serialises it, as on `main` (the first build counted per core: duplicate numbers across topics on the wire). The one word with two writers; sound in step 2 (both inside the device lock); step 3 must give it one writer before L leaves the lock (OPEN) |
 | faults | M and H push records into 4-slot rings, L publishes (one publisher, user decision); L latches the first `StopMotion`+ record, a lock-out record replaces it (M publishes a lock-out count before the record) |
 | probe cell | `SeqCell<6>` (configured, stale ticks, reading kind and value, tick, sample count), L -> M only; batches stay in L (`ProbeFlush` is L's) |
 | link lost | L forces every heater pin off directly (`heaters_safe`) and requests halt and heater disarm; wired now through the one HAL; step 3 needs heater pin writes in L's HAL |
 | H write-then-check | `Guarded` wraps H's HAL for the thermal run: an on-write is undone when an unabsorbed heater-off request or the lock-out is visible |
 | `GetClock` timestamp | read in `Device::handle` before decoding (first statement), passed into `LinkCore::handle` |
 | model checking | not `loom` (it needs `cfg(loom)` atomics swapped through the no_std crates); instead an exhaustive operation-sequence test against a model queue (capacities 1-3, every sequence of 9 operations) and two-thread tests, both under Miri (ring, seqlock cell) |
+
+### Tick cost rework (hardware gate failed on the first build)
+
+Measured on the SKR Mini (coordinator, 2026-11-28, interim image): idle
+tick typical 253-267 device ticks against 62 on `main`, fast path 126
+against 33, every housekeeping slot about +145. Cause (instruction traces
+of an idle `Device::tick` in QEMU, `mps2-an385`, thumbv6m code): not
+critical sections (every atomic is a native load or store), but the
+intake: `MotionCore::absorb` inlined its whole command handler into the
+fast path, whose loop preheader computed and spilled about 100 addresses
+on every call (120 instructions with nothing queued); `HouseCore::absorb`
+the same (about 100); ports with up to 10 references built and stored on
+every entry; and a full settle (M, H and L intake) after every chore.
+Changes:
+
+| item | as built |
+|---|---|
+| news words | each writer bumps one wrapping counter after every publication a reader's intake takes in: L `news_m` (stop requests, segment pushes, motion commands) and `news_h` (stop requests, host heard, acknowledgements, lost Credits, house commands); M `news` (stop requests, credit kicks, fault records); H `news` (stop requests, fault records, messages for L). Loaded `Relaxed`; a reader that sees a change issues `fence(Acquire)` before reading what it announces |
+| intake | inline nothing-new check, everything else out of line (`absorb_news`, `#[inline(never)]`). M: its `busy` byte (any hint or a command backlog), L's `news_m` and H's stop word against the seen values; idle: no port is built and M's fast path is skipped. H: L's `news_h` and M's `news` |
+| bounded drains | a drain that stops at its bound (`CMDS_PER_TICK`) sets `backlog`, so the next intake looks again although the news word did not move |
+| wrapper | the fast path lets H and L take in only when M's `news` moved during it; a chore is followed by a settle only when H's `news` moved; no H intake before a chore (every entry point settles before it returns: asserted in tests), settle re-runs H's intake after L acknowledged sent Credits |
+| ports | hold `&mut Shared` and a token; ring ends and words are built on demand by accessor methods |
+| Credits chore | `credit_any` skips the per-motor scan when nothing is due |
+| link work | `Device::set_link_deferred(true)` (firmware): H's messages (thermal reports, Credits, sensor batches) are not serialised in the motion interrupt; the interrupt signals the `motion::link_work` thread-mode task (`Site::LinkWork`), which calls `Device::link_work`. The thermal slot no longer depends on a host being connected (the report is built in H, serialised in thread mode). Tests and the simulator keep the immediate mode |
+| discarding entry points | `host_link_lost`, `raise_fault`, `clear_fault`, `tick_overrun`, `lock_out`, `supervisor_lost`, `motion_stalled` settle through `settle_quiet`: L sends nothing there (H's queued messages wait for the next entry with an outbox; fault records stay queued in L), and tests assert that no core asked the discarding outbox for room |
+| profile phases | `TickPhase::MotionIntake` (first) and `TickPhase::HouseIntake` (after groups) added; `tick-profile` names `m-intake`, `h-intake` |
+
+Instruction counts, idle `Device::tick` (nothing configured; QEMU trace,
+4 motors, mock HAL, bench outside the repo): main 107-151 per tick, the
+first build 505-1635, now 136-197; estimated cycles (Cortex-M0+ timings)
+mean 140 on main, 166 now including two more profile marks. The
+nothing-new fast path loads M's `busy`, L's `news_m`, M's seen value, H's
+stop word and M's seen copy (no store, no barrier), then the clock, then
+L's pending-fault queue; a chore with nothing to do loads H's `news`
+before and after. Not measured on hardware (#156).
 
 Not done in step 2 (HANDOFF.md has the order): the simulator still calls
 the wrapper (it drives the three cores only through it); adversarial

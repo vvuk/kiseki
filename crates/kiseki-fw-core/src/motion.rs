@@ -14,8 +14,8 @@
 
 use crate::groups::{Group, Trigger, Watch};
 use crate::shared::{
-    ACTIVE, ENABLED, G_IN_USE, G_PINS, MotionPort, ProbeSnap, STOP_HALT, STOP_HEAT, STOP_MOTION,
-    STOP_RELEASE, StopSeen,
+    ACTIVE, ENABLED, G_IN_USE, G_PINS, HouseWords, LinkWords, MotionPort, ProbeSnap, STOP_HALT,
+    STOP_HEAT, STOP_MOTION, STOP_RELEASE, StopSeen,
 };
 use crate::{
     Clock, MAX_GROUPS, MAX_PROBES, Outbox, Pins, Probes, StepOutput, Thermal, TickPhase, send_with,
@@ -104,12 +104,18 @@ pub struct MotionCore<const M: usize, const Q: usize, const P: usize> {
     locked_out: bool,
     motion_tick_ticks: u32,
     tick_rate_hz: u32,
-    topic_seq: u8,
     /// Fast-path hints: `false` only when M saw nothing of the kind.
     hint_pins: bool,
     hint_motion: bool,
     hint_groups: bool,
+    /// Any hint or `backlog` is set (one load for the idle check; kept in
+    /// step by `sync_busy` after every write of those).
+    busy: bool,
     seen_pushes: u32,
+    /// L's news word as last taken in, and commands still queued after a
+    /// bounded drain.
+    seen_news: u32,
+    backlog: bool,
     seen_h: StopSeen,
     seen_l: StopSeen,
     /// Last consistent copy of each probe cell.
@@ -130,11 +136,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             locked_out: false,
             motion_tick_ticks,
             tick_rate_hz,
-            topic_seq: 0,
             hint_pins: true,
             hint_motion: true,
             hint_groups: true,
+            busy: true,
             seen_pushes: 0,
+            seen_news: 0,
+            backlog: false,
             seen_h: StopSeen::default(),
             seen_l: StopSeen::default(),
             probes: [ProbeSnap::default(); MAX_PROBES],
@@ -159,11 +167,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     }
 
     fn faulted(&self, p: &MotionPort<'_, M, Q>) -> bool {
-        self.fault.is_some() || p.hw.latched() || p.lw.latched()
+        self.fault.is_some() || p.hw().latched() || p.lw().latched()
     }
 
     fn busy(&self, p: &MotionPort<'_, M, Q>, i: usize) -> bool {
-        self.motors.get(i).is_some_and(|m| m.active) || p.segs.len(i) != 0
+        self.motors.get(i).is_some_and(|m| m.active) || p.seg_len(i) != 0
     }
 
     fn unavailable<H: MotionHal>(hal: &H, motor: u8) -> bool {
@@ -191,7 +199,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             seq_no: req.seq_no,
         };
         if !send_with(out, &hdr, body) {
-            p.mw.count_dropped(p.tok);
+            p.mw().count_dropped(p.tok);
         }
     }
 
@@ -204,12 +212,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     ) -> bool {
         let hdr = Header {
             key,
-            seq_no: VarSeq::Seq1(self.topic_seq),
+            seq_no: VarSeq::Seq1(p.topic().take()),
         };
-        self.topic_seq = self.topic_seq.wrapping_add(1);
         let ok = send_with(out, &hdr, body);
         if !ok {
-            p.mw.count_dropped(p.tok);
+            p.mw().count_dropped(p.tok);
         }
         ok
     }
@@ -251,9 +258,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if self.pins.iter().any(Option::is_some) {
             w |= G_PINS;
         }
-        p.mw.set_groups(p.tok, w, inputs, probes);
+        p.mw().set_groups(p.tok, w, inputs, probes);
         for (i, m) in self.motors.iter().enumerate() {
-            p.mw.set_status(p.tok, i, m.status());
+            p.mw().set_status(p.tok, i, m.status());
         }
     }
 
@@ -261,6 +268,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         self.hint_pins = self.pins.iter().any(Option::is_some);
         self.hint_motion = self.motors.iter().any(|m| m.active);
         self.hint_groups = self.groups.iter().any(Option::is_some);
+        self.sync_busy();
+    }
+
+    #[inline(always)]
+    fn sync_busy(&mut self) {
+        self.busy = self.hint_pins || self.hint_motion || self.hint_groups || self.backlog;
     }
 
     // ------------------------------------------------------------ absorb
@@ -268,6 +281,10 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     /// Apply what H and L asked for: their stop words, up to `max`
     /// commands, and stream starts L pushed. Returns whether anything
     /// changed.
+    ///
+    /// Nothing-new path (inline): one load of L's news word, one of H's
+    /// stop word, no stores. Everything else is out of line.
+    #[inline(always)]
     pub(crate) fn absorb<H: MotionHal>(
         &mut self,
         hal: &mut H,
@@ -275,8 +292,44 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         out: &mut impl Outbox,
         max: usize,
     ) -> bool {
+        let news = p.lw().news_m();
+        if news == self.seen_news && !self.backlog && self.seen_h.same(p.hw().stop.load_relaxed()) {
+            return false;
+        }
+        self.absorb_news(hal, p, &mut crate::DynOutbox(out), max, news)
+    }
+
+    /// Nothing to do this tick: no pin toggle, stream or group, and nothing
+    /// new to take in ([`MotionCore::fast_path`] would only read the
+    /// clock).
+    #[inline(always)]
+    pub(crate) fn quiet(&self, hw: &HouseWords<M>, lw: &LinkWords<M>) -> bool {
+        !self.busy && !self.has_news(hw, lw)
+    }
+
+    /// Whether [`MotionCore::absorb`] has anything to take in (the same
+    /// two loads, without a port).
+    #[inline(always)]
+    pub(crate) fn has_news(&self, hw: &HouseWords<M>, lw: &LinkWords<M>) -> bool {
+        lw.news_m() != self.seen_news || self.backlog || !self.seen_h.same(hw.stop.load_relaxed())
+    }
+
+    #[inline(never)]
+    fn absorb_news<H: MotionHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut MotionPort<'_, M, Q>,
+        out: &mut crate::DynOutbox<'_>,
+        max: usize,
+        news: u32,
+    ) -> bool {
+        // Pairs with the Release bump of the news words read Relaxed.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        // Read before the sources below: anything L publishes after this
+        // load bumps the word again and is seen next time.
+        self.seen_news = news;
         let mut changed = false;
-        let bits = self.seen_h.take(p.hw.stop.load()) | self.seen_l.take(p.lw.stop.load());
+        let bits = self.seen_h.take(p.hw().stop.load()) | self.seen_l.take(p.lw().stop.load());
         if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT) | (1 << STOP_RELEASE)) != 0 {
             if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT)) != 0 {
                 self.stop_all(p);
@@ -292,12 +345,15 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         }
         let mut n = 0;
         while n < max {
-            let Some(c) = p.cmds.pop() else { break };
+            let Some(c) = p.cmds().pop() else { break };
             self.apply(c, hal, p, out);
             n = n.saturating_add(1);
             changed = true;
         }
-        let pushes = p.lw.pushes();
+        // Commands left over (bounded drain): look again next time.
+        self.backlog = !p.cmds().is_empty();
+        self.sync_busy();
+        let pushes = p.lw().pushes();
         if pushes != self.seen_pushes {
             self.seen_pushes = pushes;
             self.scan_starts(p);
@@ -321,9 +377,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             if m.active {
                 continue;
             }
-            while let Some(q) = p.segs.peek(i) {
+            while let Some(q) = p.segs().peek(i) {
                 if q.epoch != m.epoch || q.start.is_none() {
-                    let _ = p.segs.pop(i);
+                    let _ = p.segs().pop(i);
                     continue;
                 }
                 if let Some(t) = q.start {
@@ -414,7 +470,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             MotionCmd::ClearFault => {
                 if !self.locked_out {
                     self.fault = None;
-                    p.mw.set_latched(p.tok, false);
+                    p.mw().set_latched(p.tok, false);
                 }
             }
         }
@@ -431,7 +487,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if self.faulted(p) {
             return Err(PinError::Faulted);
         }
-        if p.lw.socket_taken() {
+        if p.lw().socket_taken() {
             return Err(PinError::SocketBusy);
         }
         if r.pin >= hal.pin_count() {
@@ -515,7 +571,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 m.enabled = false;
                 m.enabled_since = now;
                 hal.set_enabled(i as u8, false);
-                p.mw.set_status(p.tok, i, m.status());
+                p.mw().set_status(p.tok, i, m.status());
             }
         }
     }
@@ -530,14 +586,14 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             return;
         };
         if had {
-            p.mw.kick_credit(p.tok, i);
+            p.mw().kick_credit(p.tok, i);
         }
         m.eval.stop();
         m.active = false;
-        p.mw.publish_stop(p.tok, i, m.eval.position());
-        m.epoch = p.mw.epoch(i);
-        p.segs.discard(i);
-        p.mw.set_status(p.tok, i, m.status());
+        p.mw().publish_stop(p.tok, i, m.eval.position());
+        m.epoch = p.mw().epoch(i);
+        p.segs().discard(i);
+        p.mw().set_status(p.tok, i, m.status());
     }
 
     fn stop_all(&mut self, p: &mut MotionPort<'_, M, Q>) {
@@ -569,19 +625,20 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             self.pins = [None; P];
             // Every heater off at once: announce first (H's write-then-
             // check sees it), then the pin writes; H disarms on its run.
-            p.mw.stop_req(p.tok, &[STOP_HEAT]);
+            p.mw().stop_req(p.tok, &[STOP_HEAT]);
             heaters_safe(hal);
             if self.fault.is_none() {
                 self.fault = Some(f);
             }
-            p.mw.set_latched(p.tok, true);
+            p.mw().set_latched(p.tok, true);
         }
         if f.severity >= Severity::Shutdown {
             self.release_all(hal, p);
         }
-        if p.faults.push(f).is_err() {
-            p.mw.count_dropped(p.tok);
+        if p.faults().push(f).is_err() {
+            p.mw().count_dropped(p.tok);
         }
+        p.mw().fault_pushed(p.tok);
         self.publish_summary(p);
     }
 
@@ -615,8 +672,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         // Published before the record, so L, taking the record, knows it
         // is the lock-out fault (it replaces L's latched one).
         self.locked_out = true;
-        p.mw.set_locked_out(p.tok);
-        p.mw.set_lockout_seq(p.tok);
+        p.mw().set_locked_out(p.tok);
+        p.mw().set_lockout_seq(p.tok);
         self.raise(hal, p, f);
         self.fault = Some(f);
     }
@@ -654,7 +711,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if self.faulted(p) {
             return Err(GroupError::Faulted);
         }
-        if p.lw.socket_taken() {
+        if p.lw().socket_taken() {
             return Err(GroupError::SocketBusy);
         }
         let all: u8 = if M >= 8 {
@@ -683,7 +740,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if busy {
             return Err(GroupError::MotorBusy);
         }
-        if r.motors & p.lw.gated() != 0 {
+        if r.motors & p.lw().gated() != 0 {
             return Err(GroupError::NotConfigured);
         }
         let g = self.group_slot(r.group)?;
@@ -703,7 +760,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     fn probe_snap(&mut self, p: &MotionPort<'_, M, Q>, probe: u8) -> Option<ProbeSnap> {
         let i = usize::from(probe);
         let slot = self.probes.get_mut(i)?;
-        if let Some(s) = p.lw.probe(i) {
+        if let Some(s) = p.lw().probe(i) {
             *slot = s;
         }
         Some(*slot)
@@ -718,7 +775,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if self.faulted(p) {
             return Err(GroupError::Faulted);
         }
-        if p.lw.socket_taken() {
+        if p.lw().socket_taken() {
             return Err(GroupError::SocketBusy);
         }
         let min_alive = (self.tick_rate_hz / 1000).max(1);
@@ -735,7 +792,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 if input >= hal.input_count() {
                     return Err(GroupError::NoSuchInput);
                 }
-                if !(input < 32 && p.lw.inputs_configured() & (1u32 << input) != 0) {
+                if !(input < 32 && p.lw().inputs_configured() & (1u32 << input) != 0) {
                     return Err(GroupError::InputNotConfigured);
                 }
                 if min_ticks > MAX_PARAM_TICKS {
@@ -882,11 +939,16 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         out: &mut impl Outbox,
     ) -> Tick {
         self.absorb(hal, p, out, crate::motion::CMDS_PER_TICK);
+        hal.mark(TickPhase::MotionIntake);
         #[cfg(test)]
         {
             assert!(self.hint_pins || self.pins.iter().all(Option::is_none));
             assert!(self.hint_motion || self.motors.iter().all(|m| !m.active));
             assert!(self.hint_groups || self.groups.iter().all(Option::is_none));
+            assert_eq!(
+                self.busy,
+                self.hint_pins || self.hint_motion || self.hint_groups || self.backlog
+            );
         }
         let now = hal.now();
         if self.hint_pins {
@@ -918,9 +980,10 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             }
         }
         if !left {
-            p.mw.set_pins(p.tok, false);
+            p.mw().set_pins(p.tok, false);
         }
         self.hint_pins = left;
+        self.sync_busy();
     }
 
     fn run_motion<H: MotionHal>(&mut self, hal: &mut H, p: &mut MotionPort<'_, M, Q>, now: Tick) {
@@ -935,7 +998,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                         // Entries of an older epoch were pushed across a
                         // stop: dropped.
                         let q = loop {
-                            match p.segs.pop(i) {
+                            match p.segs().pop(i) {
                                 Some(q) if q.epoch != m.epoch => continue,
                                 q => break q,
                             }
@@ -944,13 +1007,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                             // Unreachable by construction (we stop or fault at
                             // segment end), kept as a defensive stop.
                             m.active = false;
-                            p.mw.set_status(p.tok, i, m.status());
+                            p.mw().set_status(p.tok, i, m.status());
                             break;
                         };
                         if m.eval.load(&q.seg).is_err() {
                             // Cannot happen: validated at enqueue from tail.
                             m.active = false;
-                            p.mw.set_status(p.tok, i, m.status());
+                            p.mw().set_status(p.tok, i, m.status());
                             break;
                         }
                         m.current_seq = q.seq;
@@ -966,13 +1029,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                     if s.segment_done {
                         m.completed = m.completed.wrapping_add(1);
                         m.last_completed_seq = Some(m.current_seq);
-                        p.mw.set_completed(p.tok, i, m.completed);
-                        let left = p.segs.len(i);
+                        p.mw().set_completed(p.tok, i, m.completed);
+                        let left = p.seg_len(i);
                         // A quarter of the queue came free since the last
                         // report: a Credit is due (H sends it).
                         let free = Q.saturating_sub(left) as u16;
-                        if free >= p.hw.reported_free(i).saturating_add(step) {
-                            p.mw.kick_credit(p.tok, i);
+                        if free >= p.hw().reported_free(i).saturating_add(step) {
+                            p.mw().kick_credit(p.tok, i);
                         }
                         if left == 0 {
                             if !m.current_end {
@@ -985,8 +1048,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                                 });
                             }
                             m.active = false;
-                            p.mw.kick_credit(p.tok, i);
-                            p.mw.set_status(p.tok, i, m.status());
+                            p.mw().kick_credit(p.tok, i);
+                            p.mw().set_status(p.tok, i, m.status());
                             m.eval.stop();
                             break;
                         }
@@ -1002,10 +1065,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         }
         hal.flush_steps();
         self.hint_motion = live;
+        self.sync_busy();
     }
 
     fn run_groups<H: MotionHal>(&mut self, hal: &mut H, p: &mut MotionPort<'_, M, Q>, now: Tick) {
         self.hint_groups = self.groups.iter().any(Option::is_some);
+        self.sync_busy();
         let mut changed = false;
         for i in 0..MAX_GROUPS {
             if !matches!(self.groups.get(i), Some(Some(_))) {
@@ -1049,7 +1114,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                                 let k = usize::from(*probe);
                                 match self.probes.get_mut(k) {
                                     Some(slot) => {
-                                        if let Some(s) = p.lw.probe(k) {
+                                        if let Some(s) = p.lw().probe(k) {
                                             *slot = s;
                                         }
                                         Some(*slot)

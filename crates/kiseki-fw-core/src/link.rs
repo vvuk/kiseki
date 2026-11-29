@@ -20,7 +20,7 @@ use crate::probe::{self, PendingProbe, ProbeState};
 use crate::ring::Ring;
 use crate::shared::{
     ACTIVE, ENABLED, G_IN_USE, G_PINS, HouseMsg, LinkPort, ProbeSnap, STOP_HALT, STOP_HEAT,
-    STOP_MOTION, STOP_RELEASE,
+    STOP_MOTION, STOP_RELEASE, TopicSeq,
 };
 use crate::{
     BOOTLOADER_REBOOT_DELAY_MS, Clock, Config, DeviceIdentity, DriverJob, MAX_GROUPS, MAX_PROBES,
@@ -92,7 +92,6 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     inputs_configured: u32,
     bad_messages: u32,
     tx_dropped: u32,
-    topic_seq: u8,
     /// The latched fault (L's own, or the first one M or H published);
     /// "faulted" is this or M's or H's latch word.
     latched: Option<Fault>,
@@ -125,7 +124,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             inputs_configured: 0,
             bad_messages: 0,
             tx_dropped: 0,
-            topic_seq: 0,
             latched: None,
             pending: Ring::new(),
             motion_stalled: false,
@@ -154,12 +152,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     }
 
     fn faulted(&self, p: &LinkPort<'_, M, Q>) -> bool {
-        self.latched.is_some() || p.mw.latched() || p.hw.latched()
+        self.latched.is_some() || p.mw().latched() || p.hw().latched()
     }
 
     /// Motor `i` runs a stream or has segments queued.
     fn busy(p: &LinkPort<'_, M, Q>, i: usize) -> bool {
-        p.mw.status(i) & ACTIVE != 0 || p.segs.len(i) != 0
+        p.mw().status(i) & ACTIVE != 0 || p.seg_len(i) != 0
     }
 
     pub(crate) fn motion_idle(&self, p: &LinkPort<'_, M, Q>) -> bool {
@@ -167,7 +165,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     }
 
     pub(crate) fn socket_quiet(&self, p: &LinkPort<'_, M, Q>) -> bool {
-        self.motion_idle(p) && p.mw.groups() & (G_IN_USE | G_PINS) == 0
+        self.motion_idle(p) && p.mw().groups() & (G_IN_USE | G_PINS) == 0
     }
 
     fn socket_job_taken(&self) -> bool {
@@ -235,12 +233,17 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         self.reply(out, req, ERROR_KEY, &e);
     }
 
-    fn publish<T: Serialize>(&mut self, out: &mut impl Outbox, key: WireKey, body: &T) -> bool {
+    fn publish<T: Serialize>(
+        &mut self,
+        ts: &TopicSeq,
+        out: &mut impl Outbox,
+        key: WireKey,
+        body: &T,
+    ) -> bool {
         let hdr = Header {
             key,
-            seq_no: VarSeq::Seq1(self.topic_seq),
+            seq_no: VarSeq::Seq1(ts.take()),
         };
-        self.topic_seq = self.topic_seq.wrapping_add(1);
         self.send(out, &hdr, body)
     }
 
@@ -257,7 +260,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         hdr: Option<&Header>,
         c: MotionCmd,
     ) {
-        if p.mcmd.push(c).is_err() {
+        if p.mcmd().push(c).is_ok() {
+            p.lw().notify_m(p.tok);
+        } else {
             match hdr {
                 Some(h) => self.wire_error(out, h, WireError::FailedToSpawn),
                 None => self.count_bad(),
@@ -272,7 +277,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         hdr: Option<&Header>,
         c: HouseCmd,
     ) {
-        if p.hcmd.push(c).is_err() {
+        if p.hcmd().push(c).is_ok() {
+            p.lw().notify_h(p.tok);
+        } else {
             match hdr {
                 Some(h) => self.wire_error(out, h, WireError::FailedToSpawn),
                 None => self.count_bad(),
@@ -285,15 +292,15 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     /// Latch and act on a fault raised by L.
     pub(crate) fn raise<H: LinkHal>(&mut self, hal: &mut H, p: &mut LinkPort<'_, M, Q>, f: Fault) {
         if f.severity >= Severity::StopMotion {
-            p.lw.stop_req(p.tok, &[STOP_MOTION, STOP_HEAT]);
+            p.lw().stop_req(p.tok, &[STOP_MOTION, STOP_HEAT]);
             heaters_safe(hal);
             if self.latched.is_none() {
                 self.latched = Some(f);
             }
-            p.lw.set_latched(p.tok, true);
+            p.lw().set_latched(p.tok, true);
         }
         if f.severity >= Severity::Shutdown {
-            p.lw.stop_req(p.tok, &[STOP_RELEASE]);
+            p.lw().stop_req(p.tok, &[STOP_RELEASE]);
         }
         if self.pending.push(f).is_err() {
             self.tx_dropped = self.tx_dropped.saturating_add(1);
@@ -305,24 +312,24 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     /// tick overrun replaces it (the root cause).
     pub(crate) fn collect_faults(&mut self, p: &mut LinkPort<'_, M, Q>) {
         loop {
-            let (f, from_m) = match p.mfault.pop() {
+            let (f, from_m) = match p.mfault().pop() {
                 Some(f) => (f, true),
-                None => match p.hfault.pop() {
+                None => match p.hfault().pop() {
                     Some(f) => (f, false),
                     None => break,
                 },
             };
             // The first M record after a lock-out was announced is the
             // lock-out fault (M publishes the count before pushing).
-            let lock = from_m && p.mw.lockout_seq() != self.seen_lockout;
+            let lock = from_m && p.mw().lockout_seq() != self.seen_lockout;
             if lock {
-                self.seen_lockout = p.mw.lockout_seq();
+                self.seen_lockout = p.mw().lockout_seq();
                 self.latched = Some(f);
             } else if f.severity >= Severity::StopMotion && self.latched.is_none() {
                 self.latched = Some(f);
             }
             if self.latched.is_some() {
-                p.lw.set_latched(p.tok, true);
+                p.lw().set_latched(p.tok, true);
             }
             if self.pending.push(f).is_err() {
                 self.tx_dropped = self.tx_dropped.saturating_add(1);
@@ -331,31 +338,31 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     }
 
     /// Publish every queued fault record.
-    pub(crate) fn flush_faults(&mut self, out: &mut impl Outbox) {
+    pub(crate) fn flush_faults(&mut self, ts: &TopicSeq, out: &mut impl Outbox) {
         while let Some(f) = self.pending.pop() {
-            let _ = self.publish(out, FaultTopic::TOPIC_ID, &f);
+            let _ = self.publish(ts, out, FaultTopic::TOPIC_ID, &f);
         }
     }
 
     /// Serialise and send what H handed over (thermal reports, credits,
     /// sensor batches), in H's order.
     pub(crate) fn flush_house(&mut self, p: &mut LinkPort<'_, M, Q>, out: &mut impl Outbox) {
-        while let Some(m) = p.hmsg.pop() {
+        while let Some(m) = p.hmsg().pop() {
             match m {
-                HouseMsg::Thermal(r) => self.publish(out, ThermalTopic::TOPIC_ID, &r),
+                HouseMsg::Thermal(r) => self.publish(p.topic(), out, ThermalTopic::TOPIC_ID, &r),
                 HouseMsg::Credit(c) => {
                     // Only a Credit that went out counts as reported
                     // (an acknowledgement to H); otherwise H owes it again.
-                    let ok = self.publish(out, CreditTopic::TOPIC_ID, &c);
+                    let ok = self.publish(p.topic(), out, CreditTopic::TOPIC_ID, &c);
                     let i = usize::from(c.motor);
                     if ok {
-                        p.lw.publish_ack(p.tok, i, c.free);
+                        p.lw().publish_ack(p.tok, i, c.free);
                     } else {
-                        p.lw.lose_credit(p.tok, i);
+                        p.lw().lose_credit(p.tok, i);
                     }
                     ok
                 }
-                HouseMsg::Sensor(b) => self.publish(out, SensorTopic::TOPIC_ID, &b),
+                HouseMsg::Sensor(b) => self.publish(p.topic(), out, SensorTopic::TOPIC_ID, &b),
             };
         }
     }
@@ -364,14 +371,16 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     /// (refused after a tick overrun).
     pub(crate) fn clear_fault(&mut self, p: &mut LinkPort<'_, M, Q>) -> Option<Fault> {
         self.collect_faults(p);
-        if p.mw.locked_out() {
+        if p.mw().locked_out() {
             return None;
         }
         self.motion_stalled = false;
-        p.lw.set_latched(p.tok, false);
+        p.lw().set_latched(p.tok, false);
         // Never full under the step-2 lock; without it L would retry.
-        let _ = p.mcmd.push(MotionCmd::ClearFault);
-        let _ = p.hcmd.push(HouseCmd::ClearFault);
+        let _ = p.mcmd().push(MotionCmd::ClearFault);
+        p.lw().notify_m(p.tok);
+        let _ = p.hcmd().push(HouseCmd::ClearFault);
+        p.lw().notify_h(p.tok);
         self.latched.take()
     }
 
@@ -400,9 +409,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     /// 2026-11-28) and H disarms them on its next run.
     pub(crate) fn host_link_lost<H: LinkHal>(&mut self, hal: &mut H, p: &mut LinkPort<'_, M, Q>) {
         let busy = (0..M).any(|i| Self::busy(p, i))
-            || p.mw.groups() & G_PINS != 0
-            || p.hw.heaters_active();
-        p.lw.stop_req(p.tok, &[STOP_HALT, STOP_HEAT]);
+            || p.mw().groups() & G_PINS != 0
+            || p.hw().heaters_active();
+        p.lw().stop_req(p.tok, &[STOP_HALT, STOP_HEAT]);
         heaters_safe(hal);
         if busy {
             let tick = hal.now();
@@ -444,8 +453,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 g |= 1 << i;
             }
         }
-        p.lw.set_gated(p.tok, g);
-        p.lw.set_socket_taken(p.tok, self.socket_job_taken());
+        p.lw().set_gated(p.tok, g);
+        p.lw().set_socket_taken(p.tok, self.socket_job_taken());
     }
 
     fn handle_inner<H: LinkHal>(
@@ -733,7 +742,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         if known {
             self.host_seen = true;
-            p.lw.heard_now(p.tok, hal.now());
+            p.lw().heard_now(p.tok, hal.now());
         }
     }
 
@@ -754,7 +763,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if (0..M).any(|i| Self::busy(p, i)) {
             return Err(BootloaderError::MotorsMoving);
         }
-        p.lw.stop_req(p.tok, &[STOP_HALT, STOP_RELEASE, STOP_HEAT]);
+        p.lw()
+            .stop_req(p.tok, &[STOP_HALT, STOP_RELEASE, STOP_HEAT]);
         heaters_safe(hal);
         self.bootloader_pending = true;
         Ok(BootloaderAck {
@@ -790,7 +800,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     fn motor_active(p: &LinkPort<'_, M, Q>, motor: u8) -> bool {
         let i = usize::from(motor);
-        i < M && (p.mw.status(i) & ENABLED != 0 || Self::busy(p, i))
+        i < M && (p.mw().status(i) & ENABLED != 0 || Self::busy(p, i))
     }
 
     fn driver_info<H: LinkHal>(&self, hal: &H, motor: u8) -> DriverInfoResult {
@@ -812,7 +822,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         p: &LinkPort<'_, M, Q>,
         r: DriverAttach,
     ) -> ConfiguredResult {
-        if p.mw.locked_out() {
+        if p.mw().locked_out() {
             return Err(DriverError::Faulted);
         }
         if Self::unavailable(hal, r.motor) {
@@ -865,7 +875,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         hdr: Header,
         r: DriverReg,
     ) -> Result<(), DriverError> {
-        if p.mw.locked_out() {
+        if p.mw().locked_out() {
             return Err(DriverError::Faulted);
         }
         let driver = self.driver_info(hal, r.motor)?;
@@ -906,7 +916,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         j.taken = true;
         let job = j.job;
-        p.lw.set_socket_taken(p.tok, self.socket_job_taken());
+        p.lw().set_socket_taken(p.tok, self.socket_job_taken());
         Some(job)
     }
 
@@ -938,7 +948,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             return;
         };
         self.driver_job = None;
-        p.lw.set_socket_taken(p.tok, false);
+        p.lw().set_socket_taken(p.tok, false);
         if result.is_ok()
             && j.job.write.is_some()
             && let Some(m) = self.motors.get_mut(usize::from(j.job.motor))
@@ -952,7 +962,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     pub(crate) fn cancel_driver_job(&mut self, p: &LinkPort<'_, M, Q>) {
         self.driver_job = None;
-        p.lw.set_socket_taken(p.tok, false);
+        p.lw().set_socket_taken(p.tok, false);
     }
 
     pub(crate) fn refresh_gates<H: LinkHal>(&self, hal: &H, p: &LinkPort<'_, M, Q>) {
@@ -966,14 +976,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         out: &mut impl Outbox,
         r: DriverConfigured,
     ) -> ConfiguredResult {
-        if p.mw.locked_out() {
+        if p.mw().locked_out() {
             return Err(DriverError::Faulted);
         }
         self.driver_info(hal, r.motor)?;
         let writing = self.write_pending(r.motor);
         let i = usize::from(r.motor);
         let busy = Self::busy(p, i);
-        let enabled = p.mw.status(i) & ENABLED != 0;
+        let enabled = p.mw().status(i) & ENABLED != 0;
         let m = self.motors.get_mut(i).ok_or(DriverError::NoSuchMotor)?;
         if busy {
             return Err(DriverError::MotorActive);
@@ -1009,13 +1019,13 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         p: &LinkPort<'_, M, Q>,
         r: InputConfig,
     ) -> InputConfigResult {
-        if p.mw.locked_out() {
+        if p.mw().locked_out() {
             return Err(InputConfigError::Faulted);
         }
         if r.input >= hal.input_count() || r.input >= 32 {
             return Err(InputConfigError::NoSuchInput);
         }
-        if p.mw.armed_inputs() & (1u32 << r.input) != 0 {
+        if p.mw().armed_inputs() & (1u32 << r.input) != 0 {
             return Err(InputConfigError::Armed);
         }
         if !hal.configure_input(r.input, r.pull) {
@@ -1026,7 +1036,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             Some(_) => self.inputs_configured |= bit,
             None => self.inputs_configured &= !bit,
         }
-        p.lw.set_inputs_configured(p.tok, self.inputs_configured);
+        p.lw().set_inputs_configured(p.tok, self.inputs_configured);
         Ok(r.pull)
     }
 
@@ -1042,11 +1052,11 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         // L never preempts M, so on one core this loop runs once. On two
         // cores it waits out M's few stores.
         for _ in 0..64 {
-            let e = p.mw.epoch(i);
+            let e = p.mw().epoch(i);
             if e == m.epoch {
                 return;
             }
-            if let Some(pos) = p.mw.stop_position(i, e) {
+            if let Some(pos) = p.mw().stop_position(i, e) {
                 m.epoch = e;
                 m.tail_position = pos;
                 m.expected_seq = None;
@@ -1074,7 +1084,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             return Err(EnqueueError::SocketBusy);
         }
         if r.motor < 8 {
-            let g = p.mw.groups();
+            let g = p.mw().groups();
             let bit = 1u32 << r.motor;
             if g & bit != 0 {
                 if g & (bit << 8) != 0 {
@@ -1091,8 +1101,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if i >= M {
             return Err(EnqueueError::NoSuchMotor);
         }
-        let status = p.mw.status(i);
-        let queued = p.segs.len(i);
+        let status = p.mw().status(i);
+        let queued = p.seg_len(i);
         let idle = status & ACTIVE == 0 && queued == 0;
         let m = self.motors.get_mut(i).ok_or(EnqueueError::NoSuchMotor)?;
         let restart = idle && r.start.is_some();
@@ -1154,18 +1164,18 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             start: if idle { r.start } else { None },
             epoch: m.epoch,
         };
-        if p.segs.push(i, q).is_err() {
+        if p.segs().push(i, q).is_err() {
             return Err(EnqueueError::QueueFull);
         }
-        p.lw.pushed(p.tok);
+        p.lw().pushed(p.tok);
         m.closed = r.end;
         m.tail_position = end.position;
         m.expected_seq = Some(r.seq.wrapping_add(1));
-        let free = Q.saturating_sub(p.segs.len(i)) as u16;
-        p.lw.publish_ack(p.tok, i, free);
+        let free = Q.saturating_sub(p.seg_len(i)) as u16;
+        p.lw().publish_ack(p.tok, i, free);
         Ok(EnqueueAck {
             free,
-            completed: p.mw.completed(i),
+            completed: p.mw().completed(i),
         })
     }
 
@@ -1182,7 +1192,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 latest: st.latest,
                 seq: st.seq,
             };
-            p.lw.set_probe(p.tok, i, &s);
+            p.lw().set_probe(p.tok, i, &s);
         }
     }
 
@@ -1193,14 +1203,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         hdr: Header,
         r: ProbeConfig,
     ) -> Result<(), ProbeError> {
-        if p.mw.locked_out() {
+        if p.mw().locked_out() {
             return Err(ProbeError::Faulted);
         }
         if r.probe >= Self::probe_count(hal) {
             return Err(ProbeError::NoSuchProbe);
         }
         probe::check(&r, (self.cfg.tick_rate_hz / 1000).max(1))?;
-        if r.probe < 8 && p.mw.armed_probes() & (1 << r.probe) != 0 {
+        if r.probe < 8 && p.mw().armed_probes() & (1 << r.probe) != 0 {
             return Err(ProbeError::Armed);
         }
         if self.probe_job.is_some() {
@@ -1287,7 +1297,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         p: &LinkPort<'_, M, Q>,
         r: ProbeStream,
     ) -> ProbeStreamResult {
-        if p.mw.locked_out() {
+        if p.mw().locked_out() {
             return Err(ProbeError::Faulted);
         }
         if r.probe >= Self::probe_count(hal) {
@@ -1306,7 +1316,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     /// Probe sample batches (the `ProbeFlush` chore; L's because L owns
     /// the samples and their batch).
-    pub(crate) fn flush_probe_batches(&mut self, now: Tick, out: &mut impl Outbox) {
+    pub(crate) fn flush_probe_batches(&mut self, ts: &TopicSeq, now: Tick, out: &mut impl Outbox) {
         let min = self.probe_batch_min;
         for i in 0..MAX_PROBES {
             if !self
@@ -1331,7 +1341,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 count: st.fill,
                 samples: st.buf,
             };
-            if self.publish(out, ProbeTopic::TOPIC_ID, &b)
+            if self.publish(ts, out, ProbeTopic::TOPIC_ID, &b)
                 && let Some(st) = self.probes.get_mut(i)
             {
                 st.fill = 0;

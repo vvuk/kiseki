@@ -1152,7 +1152,7 @@ fn ctx_motion_fault_turns_heater_pins_off_before_h_runs() {
         detail: 0,
     };
     {
-        let (mut mp, _, _) = d.sh.split();
+        let mut mp = d.sh.motion();
         d.m.raise(&mut d.hal, &mut mp, f);
     }
     assert!(!d.hal.heater[0], "pin off at once by M");
@@ -1168,7 +1168,7 @@ fn ctx_motion_fault_turns_heater_pins_off_before_h_runs() {
 fn ctx_link_lost_forces_heater_pins_off_in_l() {
     let mut d = heating();
     {
-        let (_, _, mut lp) = d.sh.split();
+        let mut lp = d.sh.link();
         d.l.host_link_lost(&mut d.hal, &mut lp);
     }
     assert!(!d.hal.heater[0]);
@@ -1183,8 +1183,8 @@ fn ctx_h_write_then_check_undoes_an_on_write_after_a_pending_off() {
     let mut d = heating();
     // Pin forced low and a heater-off announced by L, H not yet run.
     {
-        let (_, _, lp) = d.sh.split();
-        lp.lw.stop_req(lp.tok, &[crate::shared::STOP_HEAT]);
+        let lp = d.sh.link();
+        lp.lw().stop_req(lp.tok, &[crate::shared::STOP_HEAT]);
     }
     d.hal.heater[0] = false;
     // Run H's thermal chore without its absorb: the PWM's on-write is
@@ -1192,7 +1192,7 @@ fn ctx_h_write_then_check_undoes_an_on_write_after_a_pending_off() {
     for _ in 0..40 {
         d.hal.now = d.hal.now.wrapping_add(50);
         let now = d.hal.now;
-        let (_, mut hp, _) = d.sh.split();
+        let mut hp = d.sh.house();
         d.h.housekeeping(Chore::Thermal, now, &mut d.hal, &mut hp);
         assert!(!d.hal.heater[0], "never left on");
     }
@@ -1204,12 +1204,12 @@ fn ctx_h_write_then_check_undoes_an_on_write_after_a_pending_off() {
 fn ctx_h_stop_word_reaches_m_next_tick() {
     let mut d = heating();
     {
-        let (_, hp, _) = d.sh.split();
-        hp.hw.stop_req(hp.tok, &[crate::shared::STOP_MOTION]);
+        let hp = d.sh.house();
+        hp.hw().stop_req(hp.tok, &[crate::shared::STOP_MOTION]);
     }
     let mut o = out();
     {
-        let (mut mp, _, _) = d.sh.split();
+        let mut mp = d.sh.motion();
         assert!(d.m.absorb(&mut d.hal, &mut mp, &mut o, 0));
         // Seen once only.
         assert!(!d.m.absorb(&mut d.hal, &mut mp, &mut o, 0));

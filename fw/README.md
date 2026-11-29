@@ -178,9 +178,14 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   FLASH_ACR at boot. TIM2 is frozen while a debug probe halts the core
   (both chips), so a halt no longer shows as tick cost (the 420 087 254
   `tick_cost_max` of hardware test 17).
+* Housekeeping's messages (thermal reports, Credits, sensor batches) are
+  serialised by the `link_work` thread-mode task (`motion.rs`, lock site
+  `link-work`), woken by the motion interrupt, not inside it
+  (`Device::set_link_deferred`, ksk-dhie step 2).
 * `--features tick-profile`: per-phase max and typical cost of the tick
-  (entry, pins, motion, groups, host watch, thermal, sensors, probe flush,
-  reports, statistics; TIM2, 125 ns) in the log every 10 s, through
+  (entry, m-intake, pins, motion, groups, h-intake, reports, chore,
+  statistics; TIM2, 125 ns; per-chore costs are in the always-on split
+  line) in the log every 10 s, through
   fw-core's `Clock::mark` hook (a no-op otherwise).
 * Several STEP ports (`docs/motion.md`, "Several GPIO ports"): the slots
   write one BSRR per port that has a pulse; the build derives the step

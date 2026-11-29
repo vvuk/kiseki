@@ -638,7 +638,7 @@ pub const PROFILE_PHASES: usize = kiseki_fw_core::TickPhase::COUNT + 2;
 /// Names of the [`PROFILE_PHASES`], for the log.
 #[cfg(feature = "tick-profile")]
 pub const PROFILE_NAMES: [&str; PROFILE_PHASES] = [
-    "entry", "pins", "motion", "groups", "reports", "chore", "stats",
+    "entry", "m-intake", "pins", "motion", "groups", "h-intake", "reports", "chore", "stats",
 ];
 
 /// Per-phase cost of the motion tick (device ticks, 125 ns), from TIM2.

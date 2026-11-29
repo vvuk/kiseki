@@ -1008,3 +1008,67 @@ fn halt_then_restream_sees_no_stale_segments() {
     assert!(!d.motor_busy(0));
     assert!(d.fault().is_none(), "{:?}", d.fault());
 }
+
+/// Board mode `set_link_deferred`: the motion tick only queues what
+/// housekeeping hands the link; `link_work` (thread mode) sends it, and the
+/// Credit rules of `docs/protocol.md` "Credit" hold unchanged: the same
+/// Credits (free, completed) as the immediate mode, each exactly once, even
+/// when a discarding entry point (`host_link_lost`) runs in between.
+#[test]
+fn deferred_link_sends_the_same_credits_once() {
+    let run = |deferred: bool| {
+        let mut d = dev();
+        d.set_link_deferred(deferred);
+        let mut o = Out::default();
+        for s in 0..4u8 {
+            let mark = match s {
+                0 => StreamMark::Start(10),
+                3 => StreamMark::End,
+                _ => StreamMark::Mid,
+            };
+            enq(&mut d, &mut o, &seg(s, mark, 5, 0));
+        }
+        let _ = o.acks();
+        let mut tick_out = Out::default();
+        let mut credits = Vec::new();
+        let mut quiet_ran = !deferred;
+        while d.hal().now != 400 {
+            d.hal_mut().now += 1;
+            d.tick(&mut tick_out);
+            if deferred {
+                assert!(
+                    tick_out.take::<Credit>(CreditTopic::TOPIC_ID).is_empty(),
+                    "a Credit serialised inside the tick"
+                );
+                // Thread mode is slow: it runs every 7th tick only, and a
+                // discarding entry point runs while something is queued.
+                if !quiet_ran && d.link_pending() {
+                    quiet_ran = true;
+                    d.raise_fault(Fault {
+                        source: FaultSource::System,
+                        code: FaultCode::HeaterDeadline,
+                        severity: Severity::Warning,
+                        tick: 0,
+                        detail: 0,
+                    });
+                    assert!(d.link_pending(), "kept for link_work");
+                }
+                if d.hal().now.is_multiple_of(7) && d.link_pending() {
+                    d.link_work(&mut o);
+                }
+            }
+            credits.extend(tick_out.take::<Credit>(CreditTopic::TOPIC_ID));
+            credits.extend(o.take::<Credit>(CreditTopic::TOPIC_ID));
+        }
+        d.link_work(&mut o);
+        credits.extend(o.take::<Credit>(CreditTopic::TOPIC_ID));
+        assert!(!d.link_pending());
+        assert!(quiet_ran);
+        assert!(d.fault().is_none());
+        credits
+    };
+    let now = run(false);
+    let later = run(true);
+    assert!(!now.is_empty());
+    assert_eq!(now, later);
+}

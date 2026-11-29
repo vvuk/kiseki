@@ -83,6 +83,16 @@ pub(crate) const STOP_RELEASE: u32 = 2;
 /// Every heater off and disarmed.
 pub(crate) const STOP_HEAT: u32 = 3;
 
+/// Bump a wrapping "something new" counter (single writer). Readers load
+/// news words `Relaxed` (the nothing-new path has no barrier); a reader that
+/// sees a change issues `fence(Acquire)` before reading what it announces,
+/// which synchronises with this `Release` store.
+#[inline]
+fn bump_news(a: &AtomicU32) {
+    let v = a.load(Ordering::Relaxed);
+    a.store(v.wrapping_add(1), Ordering::Release);
+}
+
 impl StopWord {
     const fn new() -> Self {
         Self(AtomicU32::new(0))
@@ -99,6 +109,34 @@ impl StopWord {
     pub(crate) fn load(&self) -> u32 {
         self.0.load(Ordering::Acquire)
     }
+    /// For a nothing-new check only: a reader that sees a change fences
+    /// (`fence(Acquire)`) and loads again before acting.
+    #[inline]
+    pub(crate) fn load_relaxed(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// The topic sequence number: one device-wide counter for every topic
+/// message, whichever core serialises it (M: `Triggered`, `GroupStopped`,
+/// `TriggerAlive`; L: everything else), exactly as before the split.
+///
+/// The one word with two writers (M and L). Sound in step 2: both run
+/// inside the device lock, so a take (load, then store) is never
+/// interleaved with another. Step 3 (L outside the lock) must give it a
+/// single writer before L leaves the lock (proposal section 12, OPEN).
+pub(crate) struct TopicSeq(AtomicU8);
+
+impl TopicSeq {
+    const fn new() -> Self {
+        Self(AtomicU8::new(0))
+    }
+    /// The number for the next topic message (wrapping).
+    pub(crate) fn take(&self) -> u8 {
+        let v = self.0.load(Ordering::Relaxed);
+        self.0.store(v.wrapping_add(1), Ordering::Relaxed);
+        v
+    }
 }
 
 /// A reader's last seen value of one [`StopWord`].
@@ -106,6 +144,11 @@ impl StopWord {
 pub(crate) struct StopSeen(u32);
 
 impl StopSeen {
+    /// `w` is the value last seen (nothing requested since).
+    #[inline]
+    pub(crate) fn same(&self, w: u32) -> bool {
+        w == self.0
+    }
     /// The actions requested since the last call (bit `a` = action `a`),
     /// and remember `w` as seen.
     #[inline]
@@ -278,6 +321,10 @@ pub(crate) struct MotionWords<const M: usize> {
     lockout_seq: AtomicU32,
     /// Wrapping total of credit kicks (one load tells H nothing moved).
     kicks: AtomicU32,
+    /// Wrapping count bumped after every M publication H or L takes in
+    /// (stop requests, credit kicks, fault records): their nothing-new
+    /// check is one load of it.
+    news: AtomicU32,
     pub(crate) stop: StopWord,
     tx_dropped: AtomicU32,
 }
@@ -300,6 +347,7 @@ impl<const M: usize> MotionWords<M> {
             latched: AtomicBool::new(false),
             locked_out: AtomicBool::new(false),
             kicks: AtomicU32::new(0),
+            news: AtomicU32::new(0),
             lockout_seq: AtomicU32::new(0),
             stop: StopWord::new(),
             tx_dropped: AtomicU32::new(0),
@@ -392,7 +440,17 @@ impl<const M: usize> MotionWords<M> {
             m.credit_kick.store(k.wrapping_add(1), Ordering::Release);
             let t = self.kicks.load(Ordering::Relaxed);
             self.kicks.store(t.wrapping_add(1), Ordering::Release);
+            bump_news(&self.news);
         }
+    }
+    /// M's "anything new" word (see `news`).
+    #[inline]
+    pub(crate) fn news(&self) -> u32 {
+        self.news.load(Ordering::Relaxed)
+    }
+    /// M pushed a fault record (after the push).
+    pub(crate) fn fault_pushed(&self, _: MW) {
+        bump_news(&self.news);
     }
     pub(crate) fn set_groups(&self, _: MW, groups: u32, inputs: u32, probes: u8) {
         self.groups.store(groups, Ordering::Release);
@@ -423,6 +481,7 @@ impl<const M: usize> MotionWords<M> {
     }
     pub(crate) fn stop_req(&self, _: MW, actions: &[u32]) {
         self.stop.bump(actions);
+        bump_news(&self.news);
     }
     pub(crate) fn count_dropped(&self, _: MW) {
         let v = self.tx_dropped.load(Ordering::Relaxed);
@@ -441,6 +500,9 @@ pub(crate) struct HouseWords<const M: usize> {
     latched: AtomicBool,
     host_expired: AtomicBool,
     heaters_active: AtomicBool,
+    /// Wrapping count bumped after every H publication M or L takes in
+    /// (stop requests, fault records, messages for L).
+    news: AtomicU32,
     pub(crate) stop: StopWord,
     tx_dropped: AtomicU32,
 }
@@ -452,6 +514,7 @@ impl<const M: usize> HouseWords<M> {
             latched: AtomicBool::new(false),
             host_expired: AtomicBool::new(false),
             heaters_active: AtomicBool::new(false),
+            news: AtomicU32::new(0),
             stop: StopWord::new(),
             tx_dropped: AtomicU32::new(0),
         }
@@ -489,6 +552,16 @@ impl<const M: usize> HouseWords<M> {
     }
     pub(crate) fn stop_req(&self, _: HW, actions: &[u32]) {
         self.stop.bump(actions);
+        bump_news(&self.news);
+    }
+    /// H pushed a fault record or a message for L (after the push).
+    pub(crate) fn published(&self, _: HW) {
+        bump_news(&self.news);
+    }
+    /// H's "anything new" word (see `news`).
+    #[inline]
+    pub(crate) fn news(&self) -> u32 {
+        self.news.load(Ordering::Relaxed)
     }
     pub(crate) fn count_dropped(&self, _: HW) {
         let v = self.tx_dropped.load(Ordering::Relaxed);
@@ -526,6 +599,12 @@ pub(crate) struct LinkWords<const M: usize> {
     /// Per motor bit (< 8): a register bus and not configured.
     gated: AtomicU8,
     probes: [SeqCell<6>; MAX_PROBES],
+    /// Wrapping counts bumped after every L write M's (`news_m`: stop
+    /// requests, segment pushes, motion commands) and H's (`news_h`: stop
+    /// requests, host heard, acknowledgements, lost Credits, house
+    /// commands) intake reads: each core's nothing-new check is one load.
+    news_m: AtomicU32,
+    news_h: AtomicU32,
     pub(crate) stop: StopWord,
 }
 
@@ -546,6 +625,8 @@ impl<const M: usize> LinkWords<M> {
             socket_taken: AtomicBool::new(false),
             gated: AtomicU8::new(0),
             probes: [const { SeqCell::new() }; MAX_PROBES],
+            news_m: AtomicU32::new(0),
+            news_h: AtomicU32::new(0),
             stop: StopWord::new(),
         }
     }
@@ -588,6 +669,7 @@ impl<const M: usize> LinkWords<M> {
             c.store(n.wrapping_add(1), Ordering::Release);
             let t = self.lost.load(Ordering::Relaxed);
             self.lost.store(t.wrapping_add(1), Ordering::Release);
+            bump_news(&self.news_h);
         }
     }
     pub(crate) fn pushes(&self) -> u32 {
@@ -616,6 +698,7 @@ impl<const M: usize> LinkWords<M> {
         if !self.host_seen.load(Ordering::Relaxed) {
             self.host_seen.store(true, Ordering::Release);
         }
+        bump_news(&self.news_h);
     }
     pub(crate) fn publish_ack(&self, _: LW, i: usize, free: u16) {
         if let (Some(f), Some(c)) = (self.ack_free.get(i), self.ack_count.get(i)) {
@@ -624,11 +707,13 @@ impl<const M: usize> LinkWords<M> {
             c.store(n.wrapping_add(1), Ordering::Release);
             let t = self.acks.load(Ordering::Relaxed);
             self.acks.store(t.wrapping_add(1), Ordering::Release);
+            bump_news(&self.news_h);
         }
     }
     pub(crate) fn pushed(&self, _: LW) {
         let c = self.pushes.load(Ordering::Relaxed);
         self.pushes.store(c.wrapping_add(1), Ordering::Release);
+        bump_news(&self.news_m);
     }
     pub(crate) fn set_inputs_configured(&self, _: LW, v: u32) {
         self.inputs_configured.store(v, Ordering::Release);
@@ -646,6 +731,26 @@ impl<const M: usize> LinkWords<M> {
     }
     pub(crate) fn stop_req(&self, _: LW, actions: &[u32]) {
         self.stop.bump(actions);
+        bump_news(&self.news_m);
+        bump_news(&self.news_h);
+    }
+    /// L pushed a motion command (after the push).
+    pub(crate) fn notify_m(&self, _: LW) {
+        bump_news(&self.news_m);
+    }
+    /// L pushed a house command (after the push).
+    pub(crate) fn notify_h(&self, _: LW) {
+        bump_news(&self.news_h);
+    }
+    /// M's "anything new from L" word.
+    #[inline]
+    pub(crate) fn news_m(&self) -> u32 {
+        self.news_m.load(Ordering::Relaxed)
+    }
+    /// H's "anything new from L" word.
+    #[inline]
+    pub(crate) fn news_h(&self) -> u32 {
+        self.news_h.load(Ordering::Relaxed)
     }
 }
 
@@ -656,6 +761,7 @@ impl<const M: usize> LinkWords<M> {
 /// and splits it at every entry (the split is a few references).
 pub struct Shared<const M: usize, const Q: usize> {
     segs: RingSet<Queued, Q, M>,
+    topic: TopicSeq,
     mcmd: spsc::Ring<MotionCmd, MOTION_CMDS>,
     hcmd: spsc::Ring<HouseCmd, HOUSE_CMDS>,
     mfault: spsc::Ring<Fault, FAULT_RING>,
@@ -683,6 +789,7 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
     pub fn new() -> Self {
         Self {
             segs: RingSet::new(),
+            topic: TopicSeq::new(),
             mcmd: spsc::Ring::new(),
             hcmd: spsc::Ring::new(),
             mfault: spsc::Ring::new(),
@@ -711,90 +818,196 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
         (self.mw.tx_dropped(), self.hw.tx_dropped())
     }
 
-    /// The three contexts' ends. Only one set can exist at a time.
-    pub fn split(
-        &mut self,
-    ) -> (
-        MotionPort<'_, M, Q>,
-        HousePort<'_, M, Q>,
-        LinkPort<'_, M, Q>,
-    ) {
-        let (sp, sc, so) = self.segs.split_observed();
-        let (mcp, mcc) = self.mcmd.split();
-        let (hcp, hcc) = self.hcmd.split();
-        let (mfp, mfc) = self.mfault.split();
-        let (hfp, hfc) = self.hfault.split();
-        let (hmp, hmc) = self.hmsg.split();
-        let (mw, hw, lw) = (&self.mw, &self.hw, &self.lw);
-        (
-            MotionPort {
-                segs: sc,
-                cmds: mcc,
-                faults: mfp,
-                mw,
-                hw,
-                lw,
-                tok: MW(()),
-            },
-            HousePort {
-                segs: so,
-                cmds: hcc,
-                faults: hfp,
-                msgs: hmp,
-                mw,
-                hw,
-                lw,
-                tok: HW(()),
-            },
-            LinkPort {
-                segs: sp,
-                mcmd: mcp,
-                hcmd: hcp,
-                mfault: mfc,
-                hfault: hfc,
-                hmsg: hmc,
-                mw,
-                hw,
-                lw,
-                tok: LW(()),
-            },
-        )
+    /// M's port.
+    #[inline(always)]
+    pub fn motion(&mut self) -> MotionPort<'_, M, Q> {
+        MotionPort {
+            sh: self,
+            tok: MW(()),
+        }
+    }
+
+    /// H's port.
+    #[inline(always)]
+    pub fn house(&mut self) -> HousePort<'_, M, Q> {
+        HousePort {
+            sh: self,
+            tok: HW(()),
+        }
+    }
+
+    /// L's port.
+    #[inline(always)]
+    pub fn link(&mut self) -> LinkPort<'_, M, Q> {
+        LinkPort {
+            sh: self,
+            tok: LW(()),
+        }
+    }
+
+    /// The published words (reads only), for the cores' nothing-new
+    /// checks before a port is built.
+    #[inline(always)]
+    pub(crate) fn words(&self) -> (&MotionWords<M>, &HouseWords<M>, &LinkWords<M>) {
+        (&self.mw, &self.hw, &self.lw)
+    }
+
+    /// The topic sequence counter (M and L).
+    #[inline(always)]
+    pub(crate) fn topic_seq(&self) -> &TopicSeq {
+        &self.topic
+    }
+
+    /// M or H pushed a fault record L has not taken yet.
+    #[inline(always)]
+    pub(crate) fn faults_pending(&self) -> bool {
+        !self.mfault.is_empty() || !self.hfault.is_empty()
+    }
+
+    /// H handed L something it has not sent yet.
+    #[inline(always)]
+    pub(crate) fn house_msgs_pending(&self) -> bool {
+        !self.hmsg.is_empty()
     }
 }
 
-/// The motion core's ends.
+// A port is one context's view: it holds the whole `Shared` exclusively
+// (step 2: one context runs at a time) and hands out only that context's
+// ring ends and the published words, built on demand (a few address
+// computations, nothing on the nothing-new path). With one port alive at a
+// time, every ring has at most one producer and one consumer. Step 3 (true
+// concurrency) splits `Shared` once into ports that hold their ends.
+
+/// The motion core's port.
 pub struct MotionPort<'a, const M: usize, const Q: usize> {
-    pub(crate) segs: Consumers<'a, Queued, Q, M>,
-    pub(crate) cmds: spsc::Consumer<'a, MotionCmd, MOTION_CMDS>,
-    pub(crate) faults: spsc::Producer<'a, Fault, FAULT_RING>,
-    pub(crate) mw: &'a MotionWords<M>,
-    pub(crate) hw: &'a HouseWords<M>,
-    pub(crate) lw: &'a LinkWords<M>,
+    sh: &'a mut Shared<M, Q>,
     pub(crate) tok: MW,
 }
 
-/// The housekeeping core's ends.
+impl<const M: usize, const Q: usize> MotionPort<'_, M, Q> {
+    #[inline(always)]
+    pub(crate) fn segs(&mut self) -> Consumers<'_, Queued, Q, M> {
+        self.sh.segs.split().1
+    }
+    /// Segments in motor `i`'s ring (read-only).
+    #[inline(always)]
+    pub(crate) fn seg_len(&self, i: usize) -> usize {
+        self.sh.segs.len(i)
+    }
+    #[inline(always)]
+    pub(crate) fn cmds(&mut self) -> spsc::Consumer<'_, MotionCmd, MOTION_CMDS> {
+        self.sh.mcmd.split().1
+    }
+    #[inline(always)]
+    pub(crate) fn faults(&mut self) -> spsc::Producer<'_, Fault, FAULT_RING> {
+        self.sh.mfault.split().0
+    }
+    #[inline(always)]
+    pub(crate) fn mw(&self) -> &MotionWords<M> {
+        &self.sh.mw
+    }
+    #[inline(always)]
+    pub(crate) fn topic(&self) -> &TopicSeq {
+        &self.sh.topic
+    }
+    #[inline(always)]
+    pub(crate) fn hw(&self) -> &HouseWords<M> {
+        &self.sh.hw
+    }
+    #[inline(always)]
+    pub(crate) fn lw(&self) -> &LinkWords<M> {
+        &self.sh.lw
+    }
+}
+
+/// The housekeeping core's port.
 pub struct HousePort<'a, const M: usize, const Q: usize> {
-    pub(crate) segs: Observers<'a, Queued, Q, M>,
-    pub(crate) cmds: spsc::Consumer<'a, HouseCmd, HOUSE_CMDS>,
-    pub(crate) faults: spsc::Producer<'a, Fault, FAULT_RING>,
-    pub(crate) msgs: spsc::Producer<'a, HouseMsg, HOUSE_MSGS>,
-    pub(crate) mw: &'a MotionWords<M>,
-    pub(crate) hw: &'a HouseWords<M>,
-    pub(crate) lw: &'a LinkWords<M>,
+    sh: &'a mut Shared<M, Q>,
     pub(crate) tok: HW,
 }
 
-/// The link core's ends.
+impl<const M: usize, const Q: usize> HousePort<'_, M, Q> {
+    #[inline(always)]
+    pub(crate) fn segs(&self) -> Observers<'_, Queued, Q, M> {
+        self.sh.segs.observer()
+    }
+    #[inline(always)]
+    pub(crate) fn cmds(&mut self) -> spsc::Consumer<'_, HouseCmd, HOUSE_CMDS> {
+        self.sh.hcmd.split().1
+    }
+    #[inline(always)]
+    pub(crate) fn faults(&mut self) -> spsc::Producer<'_, Fault, FAULT_RING> {
+        self.sh.hfault.split().0
+    }
+    #[inline(always)]
+    pub(crate) fn msgs(&mut self) -> spsc::Producer<'_, HouseMsg, HOUSE_MSGS> {
+        self.sh.hmsg.split().0
+    }
+    #[inline(always)]
+    pub(crate) fn mw(&self) -> &MotionWords<M> {
+        &self.sh.mw
+    }
+
+    #[inline(always)]
+    pub(crate) fn hw(&self) -> &HouseWords<M> {
+        &self.sh.hw
+    }
+    #[inline(always)]
+    pub(crate) fn lw(&self) -> &LinkWords<M> {
+        &self.sh.lw
+    }
+}
+
+/// The link core's port.
 pub struct LinkPort<'a, const M: usize, const Q: usize> {
-    pub(crate) segs: Producers<'a, Queued, Q, M>,
-    pub(crate) mcmd: spsc::Producer<'a, MotionCmd, MOTION_CMDS>,
-    pub(crate) hcmd: spsc::Producer<'a, HouseCmd, HOUSE_CMDS>,
-    pub(crate) mfault: spsc::Consumer<'a, Fault, FAULT_RING>,
-    pub(crate) hfault: spsc::Consumer<'a, Fault, FAULT_RING>,
-    pub(crate) hmsg: spsc::Consumer<'a, HouseMsg, HOUSE_MSGS>,
-    pub(crate) mw: &'a MotionWords<M>,
-    pub(crate) hw: &'a HouseWords<M>,
-    pub(crate) lw: &'a LinkWords<M>,
+    sh: &'a mut Shared<M, Q>,
     pub(crate) tok: LW,
+}
+
+impl<const M: usize, const Q: usize> LinkPort<'_, M, Q> {
+    #[inline(always)]
+    pub(crate) fn segs(&mut self) -> Producers<'_, Queued, Q, M> {
+        self.sh.segs.split().0
+    }
+    /// Segments in motor `i`'s ring (read-only).
+    #[inline(always)]
+    pub(crate) fn seg_len(&self, i: usize) -> usize {
+        self.sh.segs.len(i)
+    }
+    #[inline(always)]
+    pub(crate) fn mcmd(&mut self) -> spsc::Producer<'_, MotionCmd, MOTION_CMDS> {
+        self.sh.mcmd.split().0
+    }
+    #[inline(always)]
+    pub(crate) fn hcmd(&mut self) -> spsc::Producer<'_, HouseCmd, HOUSE_CMDS> {
+        self.sh.hcmd.split().0
+    }
+    #[inline(always)]
+    pub(crate) fn mfault(&mut self) -> spsc::Consumer<'_, Fault, FAULT_RING> {
+        self.sh.mfault.split().1
+    }
+    #[inline(always)]
+    pub(crate) fn hfault(&mut self) -> spsc::Consumer<'_, Fault, FAULT_RING> {
+        self.sh.hfault.split().1
+    }
+    #[inline(always)]
+    pub(crate) fn hmsg(&mut self) -> spsc::Consumer<'_, HouseMsg, HOUSE_MSGS> {
+        self.sh.hmsg.split().1
+    }
+    #[inline(always)]
+    pub(crate) fn mw(&self) -> &MotionWords<M> {
+        &self.sh.mw
+    }
+    #[inline(always)]
+    pub(crate) fn topic(&self) -> &TopicSeq {
+        &self.sh.topic
+    }
+    #[inline(always)]
+    pub(crate) fn hw(&self) -> &HouseWords<M> {
+        &self.sh.hw
+    }
+    #[inline(always)]
+    pub(crate) fn lw(&self) -> &LinkWords<M> {
+        &self.sh.lw
+    }
 }

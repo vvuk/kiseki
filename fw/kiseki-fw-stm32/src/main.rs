@@ -270,6 +270,10 @@ async fn main(_spawner: Spawner) {
             watchdog: board::WATCHDOG,
         },
     );
+    // Thermal reports, Credits and sensor batches are serialised by the
+    // link work task in thread mode, not inside the motion interrupt
+    // (ksk-dhie step 2).
+    device.set_link_deferred(true);
     if !prio_ok {
         device.lock_out(status::priority_fault(prio.as_ref()));
     }
@@ -407,5 +411,9 @@ async fn main(_spawner: Spawner) {
     #[cfg(not(probe_bus))]
     let probe_task = async {};
 
-    join(join4(link_task, supervisor, bus, adc_task), probe_task).await;
+    join(
+        join4(link_task, supervisor, bus, adc_task),
+        join(probe_task, motion::link_work()),
+    )
+    .await;
 }

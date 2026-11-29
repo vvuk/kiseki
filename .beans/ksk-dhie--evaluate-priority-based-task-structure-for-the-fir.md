@@ -39,6 +39,8 @@ refusing; the older boot refusals are bean ksk-naox.
 - [x] SPSC ring in fw-support (Miri), shared words, stop words, seqlock cell
 - [x] MotionCore / HouseCore / LinkCore; Device as wrapper; all tests green
 - [x] H hands thermal reports, credits, sensor batches to L as data
+- [x] Tick-cost rework after the failed hardware gate (news words, out-of-line intake, link work in thread mode)
+- [x] Topic sequence numbers one device-wide counter again; discarding outboxes send nothing
 - [ ] Simulator drives the three cores directly, adversarial schedules
 - [ ] Remaining safety-table tests (see HANDOFF.md)
-- [ ] Review, delta review; hardware #155 (tick cost)
+- [ ] Review, delta review; hardware #156 (tick cost)

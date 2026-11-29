@@ -128,16 +128,22 @@ pub trait Clock {
 }
 
 /// The phases of [`Device::tick`] and [`Device::poll`], in order, for
-/// [`Clock::mark`]. The first four are the fast path (every motion tick);
+/// [`Clock::mark`]. The first six are the fast path (every motion tick);
 /// [`TickPhase::Chore`] ends the housekeeping item that followed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TickPhase {
+    /// M takes in what H and L published (stop words, commands, stream
+    /// starts); on the nothing-new path two loads and the idle check.
+    MotionIntake,
     /// Pin schedule.
     Pins,
     /// Segment evaluation and step output.
     Motion,
     /// Stop group triggers (digital and probe) and keepalives.
     Groups,
+    /// H and L take in what M published this tick (heater disarm after an
+    /// M fault, fault records); nothing when M published nothing.
+    HouseIntake,
     /// Group reports (`Triggered`, `GroupStopped`, `TriggerAlive`) and
     /// faults: the end of the fast path.
     Reports,
@@ -147,7 +153,7 @@ pub enum TickPhase {
 
 impl TickPhase {
     /// Number of phases.
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 7;
 
     /// Index `0..COUNT`, in order.
     pub const fn index(self) -> usize {
@@ -445,6 +451,8 @@ pub struct Counters {
 pub struct Device<H, const M: usize, const Q: usize, const P: usize> {
     hal: H,
     sh: Shared<M, Q>,
+    /// Board code sends H's messages from thread mode ([`Device::link_work`]).
+    defer_link: bool,
     m: MotionCore<M, Q, P>,
     h: HouseCore<M, Q>,
     l: LinkCore<M, Q, P>,
@@ -469,23 +477,81 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         let mut d = Self {
             hal,
             sh: Shared::new(),
+            defer_link: false,
             m: MotionCore::new(cfg.motion_tick_ticks, cfg.tick_rate_hz),
             h: HouseCore::new(boot, cfg.tick_rate_hz, cfg.motion_tick_ticks, cfg.watchdog),
             l: LinkCore::new(cfg),
         };
-        let (_, _, lp) = d.sh.split();
+        let lp = d.sh.link();
         d.l.refresh_gates(&d.hal, &lp);
         d
     }
 
     /// Every core absorbs what the others published (step-2 order: M, H,
-    /// then L takes the fault records).
+    /// then L takes the fault records and, with `send`, serialises what H
+    /// handed over).
     fn settle(&mut self, out: &mut impl Outbox) {
-        let (mut mp, mut hp, mut lp) = self.sh.split();
-        self.m.absorb(&mut self.hal, &mut mp, out, usize::MAX);
-        self.h.absorb(&mut self.hal, &mut hp, out, usize::MAX);
-        self.l.collect_faults(&mut lp);
-        self.l.flush_house(&mut lp, out);
+        self.settle_with(out, true);
+    }
+
+    /// [`Device::settle`] for entry points without an outbox: L sends
+    /// nothing (H's messages wait for the next entry that has one), and
+    /// nothing else may write: a reply or report due here would be lost.
+    /// Tests check that no core even asked for room.
+    fn settle_quiet(&mut self) {
+        let mut sink = NullOutbox::default();
+        self.settle_with(&mut sink, false);
+        #[cfg(test)]
+        assert_eq!(sink.asked, 0, "a core wrote into a discarding outbox");
+    }
+
+    fn settle_with(&mut self, out: &mut impl Outbox, send: bool) {
+        let (_, hw, lw) = self.sh.words();
+        if self.m.has_news(hw, lw) {
+            let mut mp = self.sh.motion();
+            self.m.absorb(&mut self.hal, &mut mp, out, usize::MAX);
+        }
+        let (mw, _, lw) = self.sh.words();
+        if self.h.has_news(mw, lw) {
+            let mut hp = self.sh.house();
+            self.h.absorb(&mut self.hal, &mut hp, out, usize::MAX);
+        }
+        if self.sh.faults_pending() || (send && self.sh.house_msgs_pending()) {
+            let mut lp = self.sh.link();
+            self.l.collect_faults(&mut lp);
+            if send {
+                self.l.flush_house(&mut lp, out);
+            }
+        }
+        // L's acknowledgements of what it sent (Credits) are H's news.
+        let (mw, _, lw) = self.sh.words();
+        if self.h.has_news(mw, lw) {
+            let mut hp = self.sh.house();
+            self.h.absorb(&mut self.hal, &mut hp, out, usize::MAX);
+        }
+    }
+
+    /// Board code: from now on [`Device::tick`] and
+    /// [`Device::housekeeping`] leave what housekeeping hands the link
+    /// (thermal reports, Credits, sensor batches) queued instead of
+    /// serialising it inside the motion interrupt; board code calls
+    /// [`Device::link_work`] from thread mode whenever
+    /// [`Device::link_pending`] holds (every other entry point with an
+    /// outbox sends them too). Off by default (tests, simulator).
+    pub fn set_link_deferred(&mut self, on: bool) {
+        self.defer_link = on;
+    }
+
+    /// Housekeeping handed the link something not sent yet.
+    pub fn link_pending(&self) -> bool {
+        self.sh.house_msgs_pending()
+    }
+
+    /// Thread mode: send what housekeeping handed the link (see
+    /// [`Device::set_link_deferred`]).
+    pub fn link_work(&mut self, out: &mut impl Outbox) {
+        self.settle(out);
+        self.l.flush_faults(self.sh.topic_seq(), out);
     }
 
     /// `kiseki/bootloader/enter` was accepted: board code must reset into
@@ -511,12 +577,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// stream, pin schedule or heater was running), forces every heater
     /// pin off at once, and leaves the drivers enabled until the timeout.
     pub fn host_link_lost(&mut self) {
-        let mut sink = NullOutbox;
         {
-            let (_, _, mut lp) = self.sh.split();
+            let mut lp = self.sh.link();
             self.l.host_link_lost(&mut self.hal, &mut lp);
         }
-        self.settle(&mut sink);
+        self.settle_quiet();
     }
 
     /// The stable identity (`kiseki/identify` reply body).
@@ -566,12 +631,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Raise a fault detected by board code (for example a step burst the
     /// board cannot emit in one motion tick): M's fault handling.
     pub fn raise_fault(&mut self, f: Fault) {
-        let mut sink = NullOutbox;
         {
-            let (mut mp, _, _) = self.sh.split();
+            let mut mp = self.sh.motion();
             self.m.raise(&mut self.hal, &mut mp, f);
         }
-        self.settle(&mut sink);
+        self.settle_quiet();
     }
 
     /// Capabilities advertised by this device.
@@ -586,12 +650,12 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         // The clock request's timestamp: first thing, before decoding.
         let now = self.hal.now();
         {
-            let (_, _, mut lp) = self.sh.split();
+            let mut lp = self.sh.link();
             self.l.handle(msg, now, &mut self.hal, &mut lp, out);
         }
         self.settle(out);
-        let (mp, _, _) = self.sh.split();
-        self.l.flush_faults(out);
+        self.l.flush_faults(self.sh.topic_seq(), out);
+        let mp = self.sh.motion();
         self.m.flush_group_reports(&mp, out);
     }
 
@@ -602,40 +666,40 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     /// No motor has a stream running or queued.
     pub fn motion_idle(&mut self) -> bool {
-        let (_, _, lp) = self.sh.split();
+        let lp = self.sh.link();
         self.l.motion_idle(&lp)
     }
 
     /// Nothing on this device is timed by the motion tick (see
     /// [`LinkCore`]): the precondition for a socket-line job.
     pub fn socket_quiet(&mut self) -> bool {
-        let (_, _, lp) = self.sh.split();
+        let lp = self.sh.link();
         self.l.socket_quiet(&lp)
     }
 
     /// Take the pending driver register job, if one is waiting.
     pub fn take_driver_job(&mut self) -> Option<DriverJob> {
-        let (_, _, lp) = self.sh.split();
+        let lp = self.sh.link();
         self.l.take_driver_job(&lp)
     }
 
     /// Take the pending driver job for a socket line (refused unless
     /// [`Device::socket_quiet`] holds now).
     pub fn take_socket_job(&mut self, out: &mut impl Outbox) -> Option<DriverJob> {
-        let (_, _, lp) = self.sh.split();
+        let lp = self.sh.link();
         self.l.take_socket_job(&lp, out)
     }
 
     /// Finish the taken driver job and send its reply.
     pub fn finish_driver_job(&mut self, result: Result<u32, DriverError>, out: &mut impl Outbox) {
-        let (_, _, lp) = self.sh.split();
+        let lp = self.sh.link();
         self.l.finish_driver_job(&lp, result, out);
         self.l.refresh_gates(&self.hal, &lp);
     }
 
     /// Drop the pending or running driver job without a reply.
     pub fn cancel_driver_job(&mut self) {
-        let (_, _, lp) = self.sh.split();
+        let lp = self.sh.link();
         self.l.cancel_driver_job(&lp);
     }
 
@@ -646,7 +710,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
     /// Finish the taken probe job and send the reply.
     pub fn finish_probe_job(&mut self, result: ProbeConfigResult, out: &mut impl Outbox) {
-        let (_, _, lp) = self.sh.split();
+        let lp = self.sh.link();
         self.l.finish_probe_job(&lp, result, out);
     }
 
@@ -663,24 +727,24 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// A new reading of probe `probe`, read at device tick `read_tick`
     /// (published to M through the probe cell).
     pub fn probe_sample(&mut self, probe: u8, read_tick: Tick, reading: ProbeReading) {
-        let (_, _, lp) = self.sh.split();
+        let lp = self.sh.link();
         self.l.probe_sample(&lp, probe, read_tick, reading);
     }
 
     /// Immediate halt: discard queues and scheduled toggles, disarm every
     /// stop group and trigger. A latched fault stays latched.
     pub fn halt(&mut self) {
-        let (mut mp, _, _) = self.sh.split();
+        let mut mp = self.sh.motion();
         self.m.halt(&mut mp);
     }
 
     /// Clear the latched fault (re-arm), returning it.
     pub fn clear_fault(&mut self) -> Option<Fault> {
         let f = {
-            let (_, _, mut lp) = self.sh.split();
+            let mut lp = self.sh.link();
             self.l.clear_fault(&mut lp)
         };
-        self.settle(&mut NullOutbox);
+        self.settle_quiet();
         f
     }
 
@@ -693,10 +757,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// and input configuration stay refused.
     pub fn tick_overrun(&mut self, cost: u32) {
         {
-            let (mut mp, _, _) = self.sh.split();
+            let mut mp = self.sh.motion();
             self.m.tick_overrun(&mut self.hal, &mut mp, cost);
         }
-        self.settle(&mut NullOutbox);
+        self.settle_quiet();
     }
 
     /// Board code: latch `f` with the same lock-out as
@@ -706,10 +770,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// [`Device::poll`].
     pub fn lock_out(&mut self, f: Fault) {
         {
-            let (mut mp, _, _) = self.sh.split();
+            let mut mp = self.sh.motion();
             self.m.lock_out(&mut self.hal, &mut mp, f);
         }
-        self.settle(&mut NullOutbox);
+        self.settle_quiet();
     }
 
     /// [`Device::tick_overrun`] latched (until reset).
@@ -732,7 +796,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         ] {
             self.housekeeping(c, now, out);
         }
-        self.l.flush_faults(out);
+        self.l.flush_faults(self.sh.topic_seq(), out);
         self.hal.mark(TickPhase::Chore);
     }
 
@@ -756,12 +820,39 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// The fast path of [`Device::tick`]: M (pins, motion, triggers, its
     /// reports), then L publishes the fault records. Returns `now`.
     pub fn fast_path(&mut self, out: &mut impl Outbox) -> Tick {
-        let (mut mp, mut hp, mut lp) = self.sh.split();
-        let now = self.m.fast_path(&mut self.hal, &mut mp, out);
-        // H disarms heaters after an M fault (same tick, as before).
-        self.h.absorb(&mut self.hal, &mut hp, out, 0);
-        self.l.collect_faults(&mut lp);
-        self.l.flush_faults(out);
+        let (mw, hw, lw) = self.sh.words();
+        if self.m.quiet(hw, lw) {
+            // Idle: what `MotionCore::fast_path` does with nothing to do,
+            // without building M's port. M published nothing, and every
+            // other entry point settles before it returns, so H and L have
+            // nothing new either.
+            self.hal.mark(TickPhase::MotionIntake);
+            let now = self.hal.now();
+            self.hal.mark(TickPhase::Pins);
+            self.hal.mark(TickPhase::Motion);
+            self.hal.mark(TickPhase::Groups);
+            self.hal.mark(TickPhase::HouseIntake);
+            self.l.flush_faults(self.sh.topic_seq(), out);
+            self.hal.mark(TickPhase::Reports);
+            return now;
+        }
+        let before = mw.news();
+        let now = {
+            let mut mp = self.sh.motion();
+            self.m.fast_path(&mut self.hal, &mut mp, out)
+        };
+        let (mw, _, lw) = self.sh.words();
+        if mw.news() != before {
+            // H disarms heaters after an M fault (same tick, as before).
+            if self.h.has_news(mw, lw) {
+                let mut hp = self.sh.house();
+                self.h.absorb(&mut self.hal, &mut hp, out, 0);
+            }
+            let mut lp = self.sh.link();
+            self.l.collect_faults(&mut lp);
+        }
+        self.hal.mark(TickPhase::HouseIntake);
+        self.l.flush_faults(self.sh.topic_seq(), out);
         self.hal.mark(TickPhase::Reports);
         now
     }
@@ -770,15 +861,34 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// [`Chore::ProbeFlush`] is L's).
     pub fn housekeeping(&mut self, c: Chore, now: Tick, out: &mut impl Outbox) {
         match c {
-            Chore::ProbeFlush => self.l.flush_probe_batches(now, out),
+            Chore::ProbeFlush => self.l.flush_probe_batches(self.sh.topic_seq(), now, out),
             Chore::Board => {}
             c => {
+                // Nothing new for H here: every entry point settles before
+                // it returns and the fast path lets H take in what M
+                // published, so H's intake is not repeated (step 3: H's
+                // own entry takes in first).
+                #[cfg(test)]
                 {
-                    let (_, mut hp, _) = self.sh.split();
-                    self.h.absorb(&mut self.hal, &mut hp, out, 0);
-                    self.h.housekeeping(c, now, &mut self.hal, &mut hp);
+                    let (mw, _, lw) = self.sh.words();
+                    assert!(
+                        !self.h.has_news(mw, lw),
+                        "H not settled before a chore: {:?}",
+                        self.h.news_dbg(mw, lw)
+                    );
                 }
-                self.settle(out);
+                let before = {
+                    let mut hp = self.sh.house();
+                    let before = hp.hw().news();
+                    self.h.housekeeping(c, now, &mut self.hal, &mut hp);
+                    before
+                };
+                // Only H ran: the others have something new only if it
+                // published.
+                if self.sh.words().1.news() != before {
+                    let send = !self.defer_link;
+                    self.settle_with(out, send);
+                }
             }
         }
     }
@@ -787,20 +897,20 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// and disarmed, `SupervisorLost` latched (once). H's.
     pub fn supervisor_lost(&mut self) {
         {
-            let (_, mut hp, _) = self.sh.split();
+            let mut hp = self.sh.house();
             self.h.supervisor_lost(&mut self.hal, &mut hp);
         }
-        self.settle(&mut NullOutbox);
+        self.settle_quiet();
     }
 
     /// Board code (supervisor task): the motion interrupt stalled. Every
     /// heater off and disarmed, `MotionStalled` latched (once). L's.
     pub fn motion_stalled(&mut self) {
         {
-            let (_, _, mut lp) = self.sh.split();
+            let mut lp = self.sh.link();
             self.l.motion_stalled(&mut self.hal, &mut lp);
         }
-        self.settle(&mut NullOutbox);
+        self.settle_quiet();
     }
 
     /// Thermal commands refused since boot.
@@ -811,10 +921,33 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
 
 /// An outbox that takes nothing (entry points without one; the cores only
 /// queue there, nothing is lost: replies need an outbox and none is due).
-struct NullOutbox;
+/// One concrete outbox type for the cores' out-of-line intake bodies
+/// (`absorb_news`): compiled once instead of once per board outbox type
+/// (flash on the 128 KiB G0 images). Not on the fast path.
+pub(crate) struct DynOutbox<'a>(pub(crate) &'a mut dyn Outbox);
+
+impl Outbox for DynOutbox<'_> {
+    fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        self.0.grant()
+    }
+    fn commit(&mut self, len: usize) {
+        self.0.commit(len);
+    }
+}
+
+#[derive(Default)]
+struct NullOutbox {
+    /// Grants asked for (tests: must stay 0).
+    #[cfg(test)]
+    asked: u32,
+}
 
 impl Outbox for NullOutbox {
     fn grant(&mut self) -> Result<&mut [u8], OutboxFull> {
+        #[cfg(test)]
+        {
+            self.asked += 1;
+        }
         Err(OutboxFull)
     }
     fn commit(&mut self, _len: usize) {}

@@ -96,8 +96,9 @@ impl<T: Copy, const N: usize> Ring<T, N> {
     }
 
     /// No values.
+    #[inline]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.head.load(Ordering::Acquire) == self.tail.load(Ordering::Acquire)
     }
 
     fn slot(&self, i: usize) -> &Slot<T> {

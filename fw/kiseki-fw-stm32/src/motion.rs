@@ -128,6 +128,25 @@ fn lock_device<R>(f: impl FnOnce(&mut KisekiDevice) -> R) -> Option<R> {
     })
 }
 
+/// Wakes [`link_work`]: housekeeping handed the link something to send.
+static LINK_WORK: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
+
+/// Thread mode: serialise what housekeeping handed the link (thermal
+/// reports, Credits, sensor batches) into [`TX`], woken by the motion
+/// interrupt (`Device::set_link_deferred`). Keeps that serialisation out of
+/// the motion interrupt (it cost up to 442 device ticks there with a host
+/// connected, hardware queue #155).
+pub async fn link_work() {
+    loop {
+        LINK_WORK.wait().await;
+        with_device_at(crate::sites::Site::LinkWork, |d| {
+            let mut out = ChannelOutbox::new(&TX);
+            d.link_work(&mut out);
+        });
+    }
+}
+
 /// Store the device and start the motion interrupt.
 pub fn install(device: KisekiDevice, mut syst: SYST) {
     DEVICE.lock(|cell| {
@@ -233,6 +252,9 @@ fn tick() {
         // (`Device::tick`, ksk-2v2n). The board chore is ours: the
         // supervisor-beat check.
         let chore = d.tick(&mut out);
+        if d.link_pending() {
+            LINK_WORK.signal(());
+        }
         if chore == kiseki_fw_core::Chore::Board && supervisor_stalled() {
             d.supervisor_lost();
         }

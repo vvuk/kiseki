@@ -773,3 +773,48 @@ fn inputs_must_be_configured_before_read_or_arm() {
         Err(InputConfigError::Armed)
     );
 }
+
+/// Topic sequence numbers stay one device-wide counter after the core
+/// split (as on `main`): M's topics (`Triggered`, `GroupStopped`,
+/// `TriggerAlive`) and L's (`Credit`, `Fault`, ...) interleave without
+/// duplicates or gaps.
+#[test]
+fn topic_sequence_is_one_counter_across_cores() {
+    let mut d = dev();
+    let mut o = Out::default();
+    join(&mut d, G, 0b011, 0).unwrap();
+    arm(&mut d, G, 0, 0, 50).unwrap();
+    for m in 0..3 {
+        stream(&mut d, m, 1000);
+    }
+    advance(&mut d, &mut o, 1234);
+    d.hal_mut().inputs[0] = true;
+    advance(&mut d, &mut o, 2600);
+    let m_keys = [
+        TriggeredTopic::TOPIC_ID,
+        GroupStoppedTopic::TOPIC_ID,
+        TriggerAliveTopic::TOPIC_ID,
+    ];
+    let l_keys = [CreditTopic::TOPIC_ID, FaultTopic::TOPIC_ID];
+    let (mut seqs, mut from_m, mut from_l) = (Vec::new(), 0, 0);
+    for m in &o.0 {
+        let (h, _) = split(m).unwrap();
+        let is_m = m_keys.iter().any(|k| key_matches(&h.key, *k));
+        let is_l = l_keys.iter().any(|k| key_matches(&h.key, *k));
+        if is_m || is_l {
+            from_m += usize::from(is_m);
+            from_l += usize::from(is_l);
+            let VarSeq::Seq1(n) = h.seq_no else {
+                panic!("topic with a long sequence number");
+            };
+            seqs.push(n);
+        }
+    }
+    assert!(
+        from_m >= 2 && from_l >= 1,
+        "both cores published: {from_m} {from_l}"
+    );
+    for w in seqs.windows(2) {
+        assert_eq!(w[1], w[0].wrapping_add(1), "sequence {seqs:?}");
+    }
+}

@@ -59,12 +59,16 @@ pub enum Site {
     /// The supervisor's defmt log lines (with defmt-rtt a whole line was one
     /// critical section; `logger.rs` masks only a few instructions).
     Log,
+    /// The link work task (`motion::link_work`): serialising what
+    /// housekeeping handed the link (thermal reports, Credits, sensor
+    /// batches) into the transmit channel.
+    LinkWork,
     /// Any other `motion::with_device`.
     Other,
 }
 
 /// Number of sites.
-pub const SITES: usize = 9;
+pub const SITES: usize = 10;
 
 /// Names for the log, by `Site as usize`.
 pub const NAMES: [&str; SITES] = [
@@ -76,6 +80,7 @@ pub const NAMES: [&str; SITES] = [
     "probe",
     "supervisor",
     "log",
+    "link-work",
     "other",
 ];
 

@@ -2932,14 +2932,27 @@ ksk-4jsr.
 
 ## 156. Tick cost after the core split (ksk-dhie step 2)
 
-- [ ] **Closes:** ksk-dhie step 2 gate (tick cost unchanged within 10 %).
-- **Equipment, build, do:** exactly as #151 (default and `tick-profile`
-  images of the step-2 commit, idle 60 s, then the identify loop).
-- **Expected:** idle typical T within 10 % of the #151 figure on the
-  same board (62 before the split; the split adds an absorb step to M's
-  fast path and to each housekeeping item, a handful of atomic loads each,
-  so about +4 to +8 device ticks typical is expected), fast path within a
-  few ticks of 33, max well below 350. The thermal report tick no longer
-  serialises the report inside SysTick only when L runs outside it (step
-  3); in step 2 the serialisation still happens in the same SysTick call,
-  so the thermal max is about unchanged. Record T, N and every split pair.
+- [ ] **Closes:** ksk-dhie step 2 gate (tick cost within 10 % of `main`).
+- **Equipment:** as #151 (SKR Mini E3 V3.0, USB, debug probe for the
+  defmt log, no printer config, VM off, nothing configured).
+- **Build:** the step-2 commit, both images as #151: `cd fw && cargo
+  build --release` and `cd fw && CARGO_TARGET_DIR=target-profile cargo
+  build --release --features tick-profile`.
+- **Do:** as #151 (a) and (b): boot, `$CLI --serial $DEV identify`, idle
+  60 s with the log attached, then 30 s with
+  `while :; do $CLI --serial $DEV identify; done` running; the same with
+  the profile image.
+- **Expected:** idle `motion tick cost ... typical T` at most 68 (main:
+  62), fast path `f` at most 36 (main: 33), `max` well below 350; every
+  housekeeping slot within a few device ticks of main's (thermal 150/10,
+  credits 19/19, host-watch 16/16, sensors 6/5, probe-flush 15/14, board
+  15/10). With host traffic the thermal slot is no larger than idle (the
+  report is serialised by the `link-work` site in thread mode, not in the
+  tick); the `link-work` lock hold shows that cost instead. Profile image:
+  `m-intake` and `h-intake` a few device ticks each. Record T, N, every
+  split pair, the per-phase figures and the holds in ksk-dhie.
+- **Notes:** the first step-2 build (before the tick-cost rework) measured
+  idle typical 253-267, fast path 126, every H slot about +145 (proposal
+  section 12 "Tick cost rework"); the expected figures come from QEMU
+  instruction traces, not cycles (QEMU does not model M0+ timing).
+
