@@ -821,11 +821,22 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// code runs its own). A fault a chore raises goes out on the next
     /// tick's fast path.
     pub fn tick(&mut self, out: &mut impl Outbox) -> Chore {
+        self.tick_link(out).0
+    }
+
+    /// [`Device::tick`], and whether the chore left the link something to
+    /// send ([`Device::set_link_deferred`]: board code then runs
+    /// [`Device::link_work`] in thread mode). Only a chore hands the link
+    /// anything, and every handover announces news, so a chore that
+    /// announced nothing answers `false` without looking at the ring.
+    pub fn tick_link(&mut self, out: &mut impl Outbox) -> (Chore, bool) {
         let now = self.fast_path(out);
         let c = self.next_chore();
-        self.housekeeping(c, now, out);
+        // The fast path just left everything settled (both of its
+        // branches), so the chore needs no intake first.
+        let announced = self.chore(c, now, out);
         self.hal.mark(TickPhase::Chore);
-        c
+        (c, announced && self.sh.house_msgs_pending())
     }
 
     /// The next item of [`CHORE_ROTATION`] (advances the rotation).
@@ -836,13 +847,21 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// The fast path of [`Device::tick`]: M (pins, motion, triggers, its
     /// reports), then L publishes the fault records. Returns `now`.
     pub fn fast_path(&mut self, out: &mut impl Outbox) -> Tick {
-        let (mw, hw, lw) = self.sh.words();
         let unsettled = self.sh.unsettled();
-        if !unsettled && self.m.quiet(hw, lw) {
+        if !unsettled && self.m.idle() {
             // Idle: what `MotionCore::fast_path` does with nothing to do,
-            // without building M's port. M published nothing, and no port
-            // was built since the last settle (`Shared::unsettled`), so H
-            // and L have nothing new either.
+            // without building M's port. Two byte loads: nothing was
+            // announced since the last settle (`Shared::unsettled`: every
+            // news bump sets it, every settle took everything in), so M,
+            // H and L have nothing new, and M has no pin, stream, group or
+            // command backlog.
+            #[cfg(test)]
+            {
+                let (_, hw, lw) = self.sh.words();
+                assert!(self.m.quiet(hw, lw), "idle shortcut with news for M");
+                let (mw, _, lw) = self.sh.words();
+                assert!(!self.h.has_news(mw, lw), "idle shortcut with news for H");
+            }
             self.hal.mark(TickPhase::MotionIntake);
             let now = self.hal.now();
             self.hal.mark(TickPhase::Pins);
@@ -853,7 +872,14 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             self.hal.mark(TickPhase::Reports);
             return now;
         }
-        let before = mw.news();
+        self.fast_path_busy(out, unsettled)
+    }
+
+    /// [`Device::fast_path`] with something to do (out of line: the idle
+    /// path stays a few instructions).
+    #[inline(never)]
+    fn fast_path_busy(&mut self, out: &mut impl Outbox, unsettled: bool) -> Tick {
+        let before = self.sh.words().0.news();
         let now = {
             let mut mp = self.sh.motion();
             self.m.fast_path(&mut self.hal, &mut mp, out)
@@ -869,7 +895,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             self.l.collect_faults(&mut lp);
         }
         if unsettled {
-            // An entry point that does not settle itself published
+            // Another entry point announced news without settling it
             // (`halt`, the job calls): take it in now.
             let send = if self.defer_link { 0 } else { usize::MAX };
             self.settle_with(out, send);
@@ -884,43 +910,51 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     /// Run housekeeping item `c` for `now` ([`Chore::Board`]: nothing;
-    /// [`Chore::ProbeFlush`] is L's).
+    /// [`Chore::ProbeFlush`] is L's). Takes in whatever was announced
+    /// since the last settle first.
     pub fn housekeeping(&mut self, c: Chore, now: Tick, out: &mut impl Outbox) {
-        match c {
-            Chore::ProbeFlush => self.l.flush_probe_batches(self.sh.topic_seq(), now, out),
-            Chore::Board => {}
-            c => {
-                // Nothing new for H here unless a port was built since the
-                // last settle (one byte load): the fast path lets H take in
-                // what M published (step 3: H's own entry takes in first).
-                if self.sh.unsettled() {
-                    let send = if self.defer_link { 0 } else { usize::MAX };
-                    self.settle_with(out, send);
-                }
-                #[cfg(test)]
-                {
-                    let (mw, _, lw) = self.sh.words();
-                    assert!(
-                        !self.h.has_news(mw, lw),
-                        "H not settled before a chore: {:?}",
-                        self.h.news_dbg(mw, lw)
-                    );
-                }
-                let before = {
-                    let mut hp = self.sh.house();
-                    let before = hp.hw().news();
-                    self.h.housekeeping(c, now, &mut self.hal, &mut hp);
-                    before
-                };
-                // Only H ran: the others have something new only if it
-                // published.
-                if self.sh.words().1.news() != before {
-                    let send = if self.defer_link { 0 } else { usize::MAX };
-                    self.settle_with(out, send);
-                }
-                self.sh.mark_settled();
-            }
+        if self.sh.unsettled() {
+            let send = if self.defer_link { 0 } else { usize::MAX };
+            self.settle_with(out, send);
         }
+        self.chore(c, now, out);
+    }
+
+    /// One chore, everything settled before (one dispatch; an idle H chore
+    /// costs what it did before the split plus one byte load).
+    /// Returns whether H announced something (and it was settled).
+    #[inline(always)]
+    fn chore(&mut self, c: Chore, now: Tick, out: &mut impl Outbox) -> bool {
+        #[cfg(test)]
+        {
+            let (mw, _, lw) = self.sh.words();
+            assert!(
+                !self.h.has_news(mw, lw),
+                "H not settled before a chore: {:?}",
+                self.h.news_dbg(mw, lw)
+            );
+        }
+        match c {
+            Chore::ProbeFlush => {
+                self.l.flush_probe_batches(self.sh.topic_seq(), now, out);
+                return false;
+            }
+            Chore::Board => return false,
+            Chore::Thermal => self.h.run_thermal(&mut self.hal, &mut self.sh.house(), now),
+            Chore::Credits => self.h.flush_credits(&mut self.sh.house()),
+            Chore::HostWatch => self
+                .h
+                .run_host_watch(&mut self.hal, &mut self.sh.house(), now),
+            Chore::Sensors => self.h.run_sensors(&mut self.hal, &mut self.sh.house(), now),
+        }
+        // Only H ran: the others have something new only if it announced
+        // something.
+        if self.sh.unsettled() {
+            let send = if self.defer_link { 0 } else { usize::MAX };
+            self.settle_with(out, send);
+            return true;
+        }
+        false
     }
 
     /// Board code: the thread-mode supervisor stalled. Every heater off

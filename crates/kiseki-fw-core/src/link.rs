@@ -290,15 +290,15 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     /// Latch and act on a fault raised by L.
     pub(crate) fn raise<H: LinkHal>(&mut self, hal: &mut H, p: &mut LinkPort<'_, M, Q>, f: Fault) {
         if f.severity >= Severity::StopMotion {
-            p.lw().stop_req(p.tok, &[STOP_MOTION, STOP_HEAT]);
+            p.lw().stop_req(p.tok(), &[STOP_MOTION, STOP_HEAT]);
             heaters_safe(hal);
             if self.latched.is_none() {
                 self.latched = Some(f);
             }
-            p.lw().set_latched(p.tok, true);
+            p.lw().set_latched(p.tok(), true);
         }
         if f.severity >= Severity::Shutdown {
-            p.lw().stop_req(p.tok, &[STOP_RELEASE]);
+            p.lw().stop_req(p.tok(), &[STOP_RELEASE]);
         }
         if self.pending.push(f).is_err() {
             self.tx_dropped = self.tx_dropped.saturating_add(1);
@@ -328,7 +328,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 self.latched = Some(f);
             }
             if self.latched.is_some() {
-                p.lw().set_latched(p.tok, true);
+                p.lw().set_latched(p.tok(), true);
             }
             if self.pending.push(f).is_err() {
                 self.tx_dropped = self.tx_dropped.saturating_add(1);
@@ -336,8 +336,17 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
     }
 
-    /// Publish every queued fault record.
+    /// Publish every queued fault record. The nothing-queued check is
+    /// inline (it runs every tick); the loop is out of line.
+    #[inline(always)]
     pub(crate) fn flush_faults(&mut self, ts: &TopicSeq, out: &mut impl Outbox) {
+        if !self.pending.is_empty() {
+            self.flush_faults_slow(ts, out);
+        }
+    }
+
+    #[inline(never)]
+    fn flush_faults_slow(&mut self, ts: &TopicSeq, out: &mut impl Outbox) {
         while let Some(f) = self.pending.pop() {
             let _ = self.publish(ts, out, FaultTopic::TOPIC_ID, &f);
         }
@@ -372,9 +381,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     // (an acknowledgement to H); otherwise H owes it again.
                     let ok = self.publish(p.topic(), out, CreditTopic::TOPIC_ID, &c);
                     if ok {
-                        p.lw().publish_ack(p.tok, i, c.free);
+                        p.lw().publish_ack(p.tok(), i, c.free);
                     } else {
-                        p.lw().lose_credit(p.tok, i);
+                        p.lw().lose_credit(p.tok(), i);
                     }
                     ok
                 }
@@ -401,7 +410,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             return None;
         }
         self.motion_stalled = false;
-        p.lw().set_latched(p.tok, false);
+        p.lw().set_latched(p.tok(), false);
         // Never full under the step-2 lock; without it L would retry.
         let _ = p.send_m(MotionCmd::ClearFault);
         let _ = p.send_h(HouseCmd::ClearFault);
@@ -435,7 +444,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         let busy = (0..M).any(|i| Self::busy(p, i))
             || p.mw().groups() & G_PINS != 0
             || p.hw().heaters_active();
-        p.lw().stop_req(p.tok, &[STOP_HALT, STOP_HEAT]);
+        p.lw().stop_req(p.tok(), &[STOP_HALT, STOP_HEAT]);
         heaters_safe(hal);
         if busy {
             let tick = hal.now();
@@ -477,8 +486,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 g |= 1 << i;
             }
         }
-        p.lw().set_gated(p.tok, g);
-        p.lw().set_socket_taken(p.tok, self.socket_job_taken());
+        p.lw().set_gated(p.tok(), g);
+        p.lw().set_socket_taken(p.tok(), self.socket_job_taken());
     }
 
     fn handle_inner<H: LinkHal>(
@@ -771,7 +780,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         if known {
             self.host_seen = true;
-            p.lw().heard_now(p.tok, hal.now());
+            p.lw().heard_now(p.tok(), hal.now());
         }
     }
 
@@ -793,7 +802,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             return Err(BootloaderError::MotorsMoving);
         }
         p.lw()
-            .stop_req(p.tok, &[STOP_HALT, STOP_RELEASE, STOP_HEAT]);
+            .stop_req(p.tok(), &[STOP_HALT, STOP_RELEASE, STOP_HEAT]);
         heaters_safe(hal);
         self.bootloader_pending = true;
         Ok(BootloaderAck {
@@ -945,7 +954,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         }
         j.taken = true;
         let job = j.job;
-        p.lw().set_socket_taken(p.tok, self.socket_job_taken());
+        p.lw().set_socket_taken(p.tok(), self.socket_job_taken());
         Some(job)
     }
 
@@ -977,7 +986,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             return;
         };
         self.driver_job = None;
-        p.lw().set_socket_taken(p.tok, false);
+        p.lw().set_socket_taken(p.tok(), false);
         if result.is_ok()
             && j.job.write.is_some()
             && let Some(m) = self.motors.get_mut(usize::from(j.job.motor))
@@ -991,7 +1000,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
 
     pub(crate) fn cancel_driver_job(&mut self, p: &LinkPort<'_, M, Q>) {
         self.driver_job = None;
-        p.lw().set_socket_taken(p.tok, false);
+        p.lw().set_socket_taken(p.tok(), false);
     }
 
     pub(crate) fn refresh_gates<H: LinkHal>(&self, hal: &H, p: &LinkPort<'_, M, Q>) {
@@ -1065,7 +1074,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             Some(_) => self.inputs_configured |= bit,
             None => self.inputs_configured &= !bit,
         }
-        p.lw().set_inputs_configured(p.tok, self.inputs_configured);
+        p.lw()
+            .set_inputs_configured(p.tok(), self.inputs_configured);
         Ok(r.pull)
     }
 
@@ -1200,7 +1210,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         m.tail_position = end.position;
         m.expected_seq = Some(r.seq.wrapping_add(1));
         let free = Q.saturating_sub(p.seg_len(i)) as u16;
-        p.lw().publish_ack(p.tok, i, free);
+        p.lw().publish_ack(p.tok(), i, free);
         Ok(EnqueueAck {
             free,
             completed: p.mw().completed(i),
@@ -1220,7 +1230,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 latest: st.latest,
                 seq: st.seq,
             };
-            p.lw().set_probe(p.tok, i, &s);
+            p.lw().set_probe(p.tok(), i, &s);
         }
     }
 

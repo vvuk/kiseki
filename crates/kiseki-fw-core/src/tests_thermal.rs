@@ -1184,7 +1184,7 @@ fn ctx_h_write_then_check_undoes_an_on_write_after_a_pending_off() {
     // Pin forced low and a heater-off announced by L, H not yet run.
     {
         let lp = d.sh.link();
-        lp.lw().stop_req(lp.tok, &[crate::shared::STOP_HEAT]);
+        lp.lw().stop_req(lp.tok(), &[crate::shared::STOP_HEAT]);
     }
     d.hal.heater[0] = false;
     // Run H's thermal chore without its absorb: the PWM's on-write is
@@ -1205,7 +1205,7 @@ fn ctx_h_stop_word_reaches_m_next_tick() {
     let mut d = heating();
     {
         let hp = d.sh.house();
-        hp.hw().stop_req(hp.tok, &[crate::shared::STOP_MOTION]);
+        hp.hw().stop_req(hp.tok(), &[crate::shared::STOP_MOTION]);
     }
     let mut o = out();
     {

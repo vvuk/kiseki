@@ -255,8 +255,10 @@ fn tick() {
         // Fast path every tick, then one housekeeping item
         // (`Device::tick`, ksk-2v2n). The board chore is ours: the
         // supervisor-beat check.
-        let chore = d.tick(&mut out);
-        if d.link_pending() {
+        // `link`: the chore handed the link something (no ring loads on
+        // a tick whose chore announced nothing).
+        let (chore, link) = d.tick_link(&mut out);
+        if link {
             LINK_WORK.signal(());
         }
         if chore == kiseki_fw_core::Chore::Board && supervisor_stalled() {

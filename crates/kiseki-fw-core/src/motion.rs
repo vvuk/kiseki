@@ -200,7 +200,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             seq_no: req.seq_no,
         };
         if !send_with(out, &hdr, body) {
-            p.mw().count_dropped(p.tok);
+            p.mw().count_dropped(p.tok());
         }
     }
 
@@ -217,7 +217,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         };
         let ok = send_with(out, &hdr, body);
         if !ok {
-            p.mw().count_dropped(p.tok);
+            p.mw().count_dropped(p.tok());
         }
         ok
     }
@@ -259,9 +259,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if self.pins.iter().any(Option::is_some) {
             w |= G_PINS;
         }
-        p.mw().set_groups(p.tok, w, inputs, probes);
+        p.mw().set_groups(p.tok(), w, inputs, probes);
         for (i, m) in self.motors.iter().enumerate() {
-            p.mw().set_status(p.tok, i, m.status());
+            p.mw().set_status(p.tok(), i, m.status());
         }
     }
 
@@ -300,6 +300,15 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         self.absorb_news(hal, p, &mut crate::DynOutbox(out), max, news)
     }
 
+    /// No pin toggle, stream, group or command backlog (one byte load).
+    /// With nothing announced since the last settle (`Shared::unsettled`)
+    /// this is [`MotionCore::quiet`].
+    #[inline(always)]
+    pub(crate) fn idle(&self) -> bool {
+        !self.busy
+    }
+
+    #[cfg(test)]
     /// Nothing to do this tick: no pin toggle, stream or group, and nothing
     /// new to take in ([`MotionCore::fast_path`] would only read the
     /// clock).
@@ -471,7 +480,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             MotionCmd::ClearFault => {
                 if !self.locked_out {
                     self.fault = None;
-                    p.mw().set_latched(p.tok, false);
+                    p.mw().set_latched(p.tok(), false);
                 }
             }
         }
@@ -572,7 +581,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 m.enabled = false;
                 m.enabled_since = now;
                 hal.set_enabled(i as u8, false);
-                p.mw().set_status(p.tok, i, m.status());
+                p.mw().set_status(p.tok(), i, m.status());
             }
         }
     }
@@ -587,14 +596,14 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             return;
         };
         if had {
-            p.mw().kick_credit(p.tok, i);
+            p.mw().kick_credit(p.tok(), i);
         }
         m.eval.stop();
         m.active = false;
-        p.mw().publish_stop(p.tok, i, m.eval.position());
+        p.mw().publish_stop(p.tok(), i, m.eval.position());
         m.epoch = p.mw().epoch(i);
         p.segs().discard(i);
-        p.mw().set_status(p.tok, i, m.status());
+        p.mw().set_status(p.tok(), i, m.status());
     }
 
     fn stop_all(&mut self, p: &mut MotionPort<'_, M, Q>) {
@@ -626,12 +635,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             self.pins = [None; P];
             // Every heater off at once: announce first (H's write-then-
             // check sees it), then the pin writes; H disarms on its run.
-            p.mw().stop_req(p.tok, &[STOP_HEAT]);
+            p.mw().stop_req(p.tok(), &[STOP_HEAT]);
             heaters_safe(hal);
             if self.fault.is_none() {
                 self.fault = Some(f);
             }
-            p.mw().set_latched(p.tok, true);
+            p.mw().set_latched(p.tok(), true);
         }
         if f.severity >= Severity::Shutdown {
             self.release_all(hal, p);
@@ -670,8 +679,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         // Published before the record, so L, taking the record, knows it
         // is the lock-out fault (it replaces L's latched one).
         self.locked_out = true;
-        p.mw().set_locked_out(p.tok);
-        p.mw().mark_next_lockout(p.tok);
+        p.mw().set_locked_out(p.tok());
+        p.mw().mark_next_lockout(p.tok());
         self.raise(hal, p, f);
         self.fault = Some(f);
     }
@@ -978,7 +987,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             }
         }
         if !left {
-            p.mw().set_pins(p.tok, false);
+            p.mw().set_pins(p.tok(), false);
         }
         self.hint_pins = left;
         self.sync_busy();
@@ -1005,13 +1014,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                             // Unreachable by construction (we stop or fault at
                             // segment end), kept as a defensive stop.
                             m.active = false;
-                            p.mw().set_status(p.tok, i, m.status());
+                            p.mw().set_status(p.tok(), i, m.status());
                             break;
                         };
                         if m.eval.load(&q.seg).is_err() {
                             // Cannot happen: validated at enqueue from tail.
                             m.active = false;
-                            p.mw().set_status(p.tok, i, m.status());
+                            p.mw().set_status(p.tok(), i, m.status());
                             break;
                         }
                         m.current_seq = q.seq;
@@ -1027,13 +1036,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                     if s.segment_done {
                         m.completed = m.completed.wrapping_add(1);
                         m.last_completed_seq = Some(m.current_seq);
-                        p.mw().set_completed(p.tok, i, m.completed);
+                        p.mw().set_completed(p.tok(), i, m.completed);
                         let left = p.seg_len(i);
                         // A quarter of the queue came free since the last
                         // report: a Credit is due (H sends it).
                         let free = Q.saturating_sub(left) as u16;
                         if free >= p.lw().reported_free(i).saturating_add(step) {
-                            p.mw().kick_credit(p.tok, i);
+                            p.mw().kick_credit(p.tok(), i);
                         }
                         if left == 0 {
                             if !m.current_end {
@@ -1046,8 +1055,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                                 });
                             }
                             m.active = false;
-                            p.mw().kick_credit(p.tok, i);
-                            p.mw().set_status(p.tok, i, m.status());
+                            p.mw().kick_credit(p.tok(), i);
+                            p.mw().set_status(p.tok(), i, m.status());
                             m.eval.stop();
                             break;
                         }

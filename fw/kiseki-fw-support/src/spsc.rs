@@ -101,6 +101,14 @@ impl<T: Copy, const N: usize> Ring<T, N> {
         self.head.load(Ordering::Acquire) == self.tail.load(Ordering::Acquire)
     }
 
+    /// [`Ring::is_empty`] as a hint, without ordering (no barrier: on
+    /// ARMv6-M an `Acquire` load is a load and a `dmb`). Only for deciding
+    /// whether to look: the values are read by a pop, which acquires.
+    #[inline]
+    pub fn is_empty_hint(&self) -> bool {
+        self.head.load(Ordering::Relaxed) == self.tail.load(Ordering::Relaxed)
+    }
+
     fn slot(&self, i: usize) -> &Slot<T> {
         self.slots.get(i).unwrap_or(&self.spare)
     }
