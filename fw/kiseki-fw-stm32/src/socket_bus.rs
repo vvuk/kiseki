@@ -103,7 +103,8 @@ pub async fn run(mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT]) -> ! {
     loop {
         // Take and quiet check under one device lock: no request handled
         // in between (`Device::take_socket_job`).
-        crate::outbox::wait_room(&motion::TX).await;
+        // A session end only ends the wait early (the queue is empty then).
+        let _ = crate::outbox::wait_room(&motion::TX).await;
         let job = motion::with_device_at(crate::sites::Site::SocketBus, |d| {
             let mut out = ChannelOutbox::new(&motion::TX);
             d.take_socket_job(&mut out)
@@ -128,7 +129,8 @@ pub async fn run(mut lines: [Option<Flex<'static>>; board::MOTOR_COUNT]) -> ! {
                 job.motor, job.reg, &e
             );
         }
-        crate::outbox::wait_room(&motion::TX).await;
+        // A session end cancelled the job: finishing it is then a no-op.
+        let _ = crate::outbox::wait_room(&motion::TX).await;
         motion::with_device_at(crate::sites::Site::SocketBus, |d| {
             let mut out = ChannelOutbox::new(&motion::TX);
             d.finish_driver_job(r, &mut out);

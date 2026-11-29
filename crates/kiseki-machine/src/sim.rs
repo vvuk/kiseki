@@ -106,6 +106,9 @@ pub struct SimOptions {
     /// Switch-probe trigger noise (Z endstop): uniform ±
     /// this, mm, drawn again for every approach (default 0).
     pub probe_noise: f64,
+    /// Every device's transmit path (`kiseki_sim::SimTx`, e.g.
+    /// `SimTx::FIRMWARE`); `None`: unbounded (the default).
+    pub tx: Option<kiseki_sim::SimTx>,
 }
 
 /// A non-planar simulated bed surface: the gap it adds at X/Y (mm, + =
@@ -255,6 +258,7 @@ impl Default for SimOptions {
             bed_tilt: [0.0; 3],
             bed_surface: BedSurface::default(),
             probe_noise: 0.0,
+            tx: None,
             boot_lock_out: Vec::new(),
         }
     }
@@ -444,6 +448,7 @@ impl SimPrinter {
                     .filter(|p| p.device == i)
                     .map(|_| opts.probe_spec.unwrap_or_default()),
                 boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
+                tx: opts.tx,
                 ..SimConfig::default()
             };
             let cycle = |v: &[Duration]| {

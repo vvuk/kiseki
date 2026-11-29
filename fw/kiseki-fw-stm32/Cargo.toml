@@ -90,7 +90,7 @@ portable-atomic = { version = "1.15.0", features = ["critical-section"] }
 kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false, features = ["defmt"] }
 kiseki-link = { path = "../../crates/kiseki-link", default-features = false, features = ["defmt"] }
-kiseki-fw-support = { path = "../kiseki-fw-support", features = ["defmt"] }
+kiseki-fw-support = { path = "../kiseki-fw-support", features = ["defmt", "tx-room"] }
 
 [build-dependencies]
 kiseki-board = { path = "../../crates/kiseki-board" }

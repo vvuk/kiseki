@@ -14,6 +14,9 @@
 //! waits for a free slot first ([`wait_room`]); between that check and
 //! the reply nothing but the motion interrupt runs, and it sends topics
 //! only. Refused topics are retried (Credit, fault records) or periodic.
+//! The wait ends early when the host session ends ([`end_session`]): the
+//! queue is cleared and the old session's requests are dropped, so a new
+//! session never receives an old reply (review round 4, major 1).
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
@@ -28,17 +31,74 @@ pub const TX_MESSAGE: usize = MIN_LINK_MESSAGE;
 pub const TX_SLOTS: usize = 8;
 const _: () = assert!(TX_SLOTS > REPLY_RESERVE + 1);
 
-/// How often a task waiting for a free transmit slot looks again.
-const ROOM_POLL: embassy_time::Duration = embassy_time::Duration::from_micros(50);
+/// Tasks that may wait for room at once: USB or CAN receive loop, USB
+/// transmit loop (session end), driver bus, socket lines, probe. More only
+/// cost a wake-all.
+const WAITERS: usize = 6;
 
-/// Wait until `ch` has a free slot (the link's transmit task drains it).
-/// A task calls this before it handles a request whose reply goes into
-/// `ch`, so the reply is never dropped; while it waits, the host's
-/// requests back up on the link (USB NAKs the OUT endpoint).
-pub async fn wait_room(ch: &TxChannel) {
-    while ch.is_full() {
-        embassy_time::Timer::after(ROOM_POLL).await;
+/// Session number and waiters of [`crate::motion::TX`], the one transmit
+/// channel (every link and task shares it).
+static ROOM: kiseki_fw_support::tx_room::TxRoom<CriticalSectionRawMutex, WAITERS> =
+    kiseki_fw_support::tx_room::TxRoom::new();
+
+pub use kiseki_fw_support::tx_room::SessionEnded;
+
+/// The current host session number (bumped by [`end_session`]).
+pub fn session() -> u32 {
+    ROOM.session()
+}
+
+/// The host session ended (USB port closed, disconnect, bus reset; CAN node
+/// id forgotten): drop every queued datagram, start a new session number
+/// and wake every task waiting for room (their waits end with
+/// [`SessionEnded`]). Nested critical sections are fine, so this may run
+/// inside the device lock.
+pub fn end_session(ch: &TxChannel) {
+    ROOM.end_session(|| ch.clear());
+}
+
+/// Take the next datagram (the link's transmit task); wakes the waiters.
+pub async fn receive(ch: &TxChannel) -> Datagram {
+    let d = ch.receive().await;
+    ROOM.room_freed();
+    d
+}
+
+/// Take a datagram if one is queued (the link's transmit task).
+#[cfg(link_can)]
+pub fn try_receive(ch: &TxChannel) -> Option<Datagram> {
+    let d = ch.try_receive().ok();
+    if d.is_some() {
+        ROOM.room_freed();
     }
+    d
+}
+
+#[inline(never)]
+fn poll_room(
+    ch: &TxChannel,
+    start: u32,
+    cx: &mut core::task::Context<'_>,
+) -> core::task::Poll<Result<(), SessionEnded>> {
+    ROOM.poll_room(start, || ch.is_full(), cx)
+}
+
+/// Wait until `ch` has a free slot (woken by the transmit task, no
+/// polling timer). A task calls this before it handles a request whose
+/// reply goes into `ch`, so the reply is never dropped; while it waits,
+/// the host's requests back up on the link (USB NAKs the OUT endpoint).
+/// Ends with [`SessionEnded`] if the host session ends meanwhile: the
+/// request belongs to the old session and is dropped.
+pub async fn wait_room(ch: &TxChannel) -> Result<(), SessionEnded> {
+    let start = session();
+    core::future::poll_fn(|cx| poll_room(ch, start, cx)).await
+}
+
+/// Ready once the session is no longer `start` (the transmit task drops a
+/// datagram it took for an ended session, also mid-write).
+#[cfg(link_usb)]
+pub async fn session_ended(start: u32) {
+    core::future::poll_fn(|cx| ROOM.poll_session_ended(start, cx)).await
 }
 
 /// One outgoing datagram.

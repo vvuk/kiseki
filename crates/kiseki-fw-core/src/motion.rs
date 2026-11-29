@@ -230,10 +230,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     ) -> bool {
         let hdr = Header {
             key,
-            seq_no: VarSeq::Seq1(p.topic().take()),
+            seq_no: VarSeq::Seq1(p.topic().peek()),
         };
         let ok = send_topic_with(out, &hdr, body);
-        if !ok {
+        if ok {
+            p.topic().advance();
+        } else {
             p.mw().count_dropped(p.tok());
         }
         ok

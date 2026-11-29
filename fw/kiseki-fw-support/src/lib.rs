@@ -34,6 +34,8 @@
 //! * [`spsc`] (no_std): single-producer single-consumer rings between
 //!   execution contexts (load/store atomics only, O(1) consumer discard);
 //!   the one `unsafe` module.
+//! * `tx_room` (feature `tx-room`, no_std): waiting for a free transmit
+//!   slot, ended by the host session's end (wakers, no polling).
 //! * [`tables`] (feature `build`, std): maps a resolved board file to the
 //!   firmware's resource tables (motors, exposed output pins) and renders them
 //!   as Rust source for `build.rs`.
@@ -64,6 +66,8 @@ pub mod stall;
 pub mod step;
 pub mod sw_uart;
 pub mod tick_guard;
+#[cfg(any(feature = "tx-room", test))]
+pub mod tx_room;
 
 #[cfg(feature = "build")]
 pub mod tables;

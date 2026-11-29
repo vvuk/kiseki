@@ -17,3 +17,7 @@ Ideas measured or estimated in ksk-184d:
 - [ ] postcard (de)serialisation inlined per message type (varint, flavors: about 8 KiB in all).
 
 Update 2026-11-29 (ksk-t9n3 round 4): 111 932 bytes (91.1 %) after the transmit fix and the tick from SRAM; the exception was raised to 92 % (PROPOSED).
+
+2026-11-29 (ksk-t9n3 review round 4): 112 848 bytes (91.8 %) after the
+session-bounded transmit wait (+916 B); exception stays 92 %, 245 bytes
+left.

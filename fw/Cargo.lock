@@ -825,6 +825,7 @@ name = "kiseki-fw-support"
 version = "0.1.0"
 dependencies = [
  "defmt 1.2.0",
+ "embassy-sync",
  "kiseki-board",
  "kiseki-fw-core",
  "kiseki-proto",

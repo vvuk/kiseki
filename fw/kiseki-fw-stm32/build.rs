@@ -792,7 +792,9 @@ const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
     // EBB36 with the eddy probe: 107 628 of 122 880 bytes (87.6 %,
     // 2026-11-28); 111 932 (91.1 %) on 2026-11-29 with the transmit fix
     // (+1.5 KiB) and the tick from SRAM (+0.8 KiB: long-branch thunks and
-    // the copy), raised 90 -> 92 (PROPOSED); bean ksk-01vg removes it.
+    // the copy), raised 90 -> 92 (PROPOSED); 112 848 (91.8 %) after the
+    // session-bounded transmit wait (+0.9 KiB, review round 4): 92 kept,
+    // 245 bytes left; bean ksk-01vg removes it.
     ("btt-ebb36-v1.2", true, 92),
 ];
 

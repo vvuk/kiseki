@@ -431,8 +431,8 @@ FLASH region (text + rodata + the `.data` load image; an `ASSERT` in the
 generated `size_budget.x`, `build.rs` `SIZE_BUDGET_PCT`). Listed
 exceptions (`SIZE_BUDGET_EXCEPTIONS`, each with a bean that removes it):
 EBB36 with the eddy probe at 92 % (raised from 90 % on 2026-11-29,
-PROPOSED: 111 932 bytes, 91.1 %, after the transmit fix and the tick
-from SRAM; bean ksk-01vg).
+PROPOSED: 112 848 bytes, 91.8 %, after the transmit fix, the tick
+from SRAM and the session-bounded wait; bean ksk-01vg).
 `KISEKI_SIZE_BUDGET_PCT=<1..100>` overrides the budget for an experiment.
 
 Sizes 2026-11-28 (ksk-184d; `arm-none-eabi-size`, bytes; flash used =
@@ -782,27 +782,36 @@ at 64 MHz).
   objdump's labels) and counts a call through a long-branch thunk as a
   call to its target; counts are the same from flash and from SRAM.
 
-Sizes 2026-11-29 (`llvm-size`, bytes; text includes the load image;
+Sizes 2026-11-29, after the review-round-4 fixes (`llvm-size`, bytes;
+text includes the load image;
 flash used = text + data; RAM used = RAM code + data + bss, the rest of
 the 144 KiB is the stack):
 
 | image | tick | text / data / bss | RAM code | flash used (of the app region) | RAM used / left |
 |---|---|---|---|---|---|
-| SKR (release) | flash | 139 824 / 16 488 / 22 240 | 0 | 156 312 (30.3 %) | 38 728 / 108 720 |
-| SKR (release) | SRAM | 140 612 / 16 488 / 22 240 | 12 924 | 157 100 (30.4 %) | 51 652 / 95 796 |
-| SKR + probe (`KISEKI_PROBE=EXP1.4,EXP1.5`) | flash | 139 840 / 16 488 / 22 240 | 0 | 156 328 (30.3 %) | 38 728 / 108 720 |
-| SKR + probe | SRAM | 140 604 / 16 488 / 22 240 | 12 924 | 157 092 (30.4 %) | 51 652 / 95 796 |
-| EBB36 CAN (`build-small`) | flash | 99 228 / 272 / 19 008 | 0 | 99 500 (81.0 %) | 19 280 / 128 168 |
-| EBB36 CAN | SRAM | 99 880 / 272 / 19 008 | 8 408 | 100 152 (81.5 %) | 27 688 / 119 760 |
-| EBB36 USB | flash | 97 160 / 184 / 17 880 | 0 | 97 344 (79.2 %) | 18 064 / 129 384 |
-| EBB36 USB | SRAM | 97 732 / 184 / 17 880 | 8 428 | 97 916 (79.7 %) | 26 492 / 120 956 |
-| EBB36 CAN + probe | flash | 110 900 / 272 / 19 592 | 0 | 111 172 (90.5 %) | 19 864 / 127 584 |
-| EBB36 CAN + probe | SRAM | 111 660 / 272 / 19 592 | 8 232 | 111 932 (91.1 %) | 28 096 / 119 352 |
+| SKR (release) | flash | 141 512 / 16 488 / 22 336 | 0 | 158 000 (30.6 %) | 38 824 / 108 624 |
+| SKR (release) | SRAM | 142 296 / 16 488 / 22 336 | 12 924 | 158 784 (30.8 %) | 51 748 / 95 700 |
+| SKR + probe (`KISEKI_PROBE=EXP1.4,EXP1.5`) | flash | 141 536 / 16 488 / 22 336 | 0 | 158 024 (30.6 %) | 38 824 / 108 624 |
+| SKR + probe | SRAM | 142 304 / 16 488 / 22 336 | 12 924 | 158 792 (30.8 %) | 51 748 / 95 700 |
+| EBB36 CAN (`build-small`) | flash | 100 324 / 272 / 19 080 | 0 | 100 596 (81.9 %) | 19 352 / 128 096 |
+| EBB36 CAN | SRAM | 100 980 / 272 / 19 080 | 8 408 | 101 252 (82.4 %) | 27 760 / 119 688 |
+| EBB36 USB | flash | 98 284 / 184 / 17 968 | 0 | 98 468 (80.1 %) | 18 152 / 129 296 |
+| EBB36 USB | SRAM | 98 856 / 184 / 17 968 | 8 428 | 99 040 (80.6 %) | 26 580 / 120 868 |
+| EBB36 CAN + probe | flash | 111 944 / 272 / 19 664 | 0 | 112 216 (91.3 %) | 19 936 / 127 512 |
+| EBB36 CAN + probe | SRAM | 112 576 / 272 / 19 664 | 8 232 | 112 848 (91.8 %) | 28 168 / 119 280 |
 
 Flash delta of SRAM execution: +0.6 to +0.8 KiB (thunks, the copy and
 check); RAM: +8.2 KiB (EBB36, size profile) to +12.6 KiB (SKR). RAM
 left assumes the whole 144 KiB minus the Katapult slot (8 B) for the
-stack; nothing else bounds it.
+stack; nothing else bounds it. The session-bounded, waker-driven wait
+for a transmit slot (review round 4, `kiseki_fw_support::tx_room`)
+replaced the 50 us polling wait and gave no flash back: against
+`e52ca555` (tick from SRAM) it costs SKR +1 684 B, EBB36 CAN +1 100 B,
+EBB36 USB +1 116 B, EBB36 CAN + probe +916 B (waker registry and
+session end about 0.6 KiB, the select against the line state and the
+USB write abort, the CAN split of reassembly and handling); bss +72 to
++96 B. RAM code columns are those of `e52ca555` (the tick code did not
+change: `check-tick-code.sh` counts the same fast path).
 
 **H723: off, OPEN.** Not implemented: the M7 runs flash code through the
 ART/cache and has ITCM (zero-wait-state instruction RAM at 0x0000_0000)

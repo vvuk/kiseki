@@ -133,3 +133,52 @@ kiseki-host inflight unit tests. Hardware: #164.
 - [ ] Hardware #165: normal SKR image with the tick from SRAM, and the
   `boot-ramtext-test` lock-out.
 
+
+## Hardware 2026-11-29 on e52ca555 (recorded in #164, #165)
+
+Profiles a, b, d done; b (four motors) 60 s bit-exact, 0 replies lost,
+from SRAM and from flash (numbers in #164). Normal SKR image from SRAM
+enumerates and answers identify (#165, rest still owed). Profile c
+fails at once on both images with `System/Late` (detail 4 236 / 6 172).
+
+## Profile c diagnosis (bounded, from code; no hardware)
+
+Not a bench start-margin issue: the bench starts every stream 300 ms
+ahead with synchronous StartStream requests, and a start in the past is
+refused at StartStream (a reply), not raised as a fault. `System/Late`
+comes from only one place, the motion interrupt's overrun monitor
+(`motion.rs` `note_overrun`: body cost over the 400-tick period for
+`OVERRUN_FAULT_TICKS` ticks in a row while moving; detail = cost of the
+last one). So it is **tick cost**. Profile c drives four motors at 25
+steps/tick: the parallel slot loop costs 25 slots x ~73 cycles (~228
+device ticks, counted, not measured) on top of the four-motor evaluation
+(typical 176, max 730 in profile b). The sum is at or above the period
+on every tick, so the monitor trips on the first run of consecutive
+ticks. The reported 4 236 / 6 172 (530 / 770 us, 10-15 periods) is more
+than this static model explains; the next step is a `tick-profile`
+bench image on profile c (phases per tick) to see where a single tick
+spends that. Not optimised here (task brief); the step limit 25 stands
+or falls with hardware test #73 (`step.rs` `MAX_STEPS_PER_TICK`).
+
+## Round 4 review fix round (major 1, minors 2-8)
+
+- Major 1: `kiseki_fw_support::tx_room` (session number + waker
+  registry; host tests `host_leaves_while_device_waits_for_room`,
+  `new_session_receives_nothing_from_the_old_one`,
+  `room_freed_wakes_waiter_and_room_is_granted`). USB: the receive loop
+  races the wait against the line state; the transmit loop aborts a
+  write when the session ends and ends the session itself on a write
+  error (disconnect, bus reset); every session end clears the queue.
+  CAN: only a completed node message waits (after reassembly);
+  `end_session` replaces the link's own session counter.
+- Minor 2: one out-of-line `poll_room`, woken by the transmit task (no
+  50 us timer). Flash not given back: +0.9..1.7 KiB (fw/README).
+- Minor 3: `TopicSeq::peek`/`advance`: refused topics take no number
+  (fw-core test extended).
+- Minor 5: the print-time queue ends the run on a lost reply with the
+  cause; `SimOptions::tx`; test `kiseki-machine/tests/tx_backpressure.rs`.
+- Minor 6: `InFlight::push` drops an entry whose seq is reused (and all
+  older) as lost; unit test.
+- Minor 8: EBB36 + probe 91.8 % after minor 2: 92 % kept PROPOSED.
+- Minor 4: bean ksk-ppyp. Minor 7: assumption in protocol.md, #166.
+- [ ] Hardware #166: session end and back-pressure on USB and CAN.

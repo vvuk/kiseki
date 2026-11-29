@@ -389,10 +389,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     ) -> bool {
         let hdr = Header {
             key,
-            seq_no: VarSeq::Seq1(ts.take()),
+            seq_no: VarSeq::Seq1(ts.peek()),
         };
         let ok = send_topic_with(out, &hdr, body);
-        if !ok {
+        if ok {
+            ts.advance();
+        } else {
             self.tx_dropped = self.tx_dropped.saturating_add(1);
         }
         ok

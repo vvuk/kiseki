@@ -860,6 +860,14 @@ fn topics_leave_the_reply_reserve_and_are_kept_until_sent() {
     // A stream without an end: it underruns (a fault) and stops (a Credit).
     enq(&mut d, &mut o, &seg(0, StreamMark::Start(10), 5, 0));
     let _ = o.acks();
+    let topic_seq = |m: &Vec<u8>| match split(m).unwrap().0.seq_no {
+        VarSeq::Seq1(s) => s,
+        other => panic!("topic seq {other:?}"),
+    };
+    // The topic number before the refusals.
+    d.poll(&mut o);
+    let before = o.0.iter().next_back().map(topic_seq);
+    o.0.clear();
     // Only the reserve is free: every topic is refused (and counted).
     let mut b = Bounded(Out::default(), REPLY_RESERVE);
     while d.hal().now != 100 {
@@ -877,6 +885,14 @@ fn topics_leave_the_reply_reserve_and_are_kept_until_sent() {
     // Room again: the fault and the Credit go out, once each.
     d.poll(&mut o);
     d.poll(&mut o);
+    // Refused attempts took no topic number (minor 3): the topics sent
+    // now are numbered on from the last one before, without a gap.
+    let seqs: Vec<u8> = o.0.iter().map(topic_seq).collect();
+    assert!(seqs.len() >= 2, "{seqs:?}");
+    let first = before.map_or(0, |s| s.wrapping_add(1));
+    for (i, s) in seqs.iter().enumerate() {
+        assert_eq!(*s, first.wrapping_add(i as u8), "{seqs:?}");
+    }
     let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].code, FaultCode::QueueUnderrun);

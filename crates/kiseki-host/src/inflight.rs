@@ -55,7 +55,16 @@ impl<T> InFlight<T> {
     }
 
     /// A request `seq` with `tag` was sent.
+    ///
+    /// An outstanding entry with the same seq is at least 256 requests old
+    /// (untracked ones count too): its reply was lost, and it would take
+    /// the new request's reply. It and everything older are dropped and
+    /// counted as lost (review round 4, minor 6).
     pub fn push(&mut self, seq: u8, tag: T) {
+        if let Some(pos) = self.q.iter().position(|x| x.0 == seq) {
+            self.lost += pos as u64 + 1;
+            self.q.drain(..=pos);
+        }
         self.q.push_back((seq, tag));
     }
 
@@ -108,6 +117,19 @@ mod tests {
         g.push(1, 1);
         assert_eq!(g.answer(2), None);
         assert_eq!((g.len(), g.lost()), (1, 0));
+    }
+
+    /// A lost reply, then 256 or more untracked requests (clock samples,
+    /// keepalives), then a tracked request with the same seq: the new
+    /// reply goes to the new request, the old entry counts as lost.
+    #[test]
+    fn a_lost_reply_past_untracked_traffic_does_not_alias() {
+        let mut f = InFlight::new();
+        f.push(7u8, 1u8); // its reply is lost
+        // 256 untracked requests: nothing pushed; seqs wrap to 7 again.
+        f.push(7, 0);
+        assert_eq!((f.len(), f.lost()), (1, 1));
+        assert_eq!(f.answer(7), Some(0));
     }
 
     #[test]

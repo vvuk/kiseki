@@ -1124,8 +1124,43 @@ Guarantees now:
 - **The host matches replies in order** (`kiseki_host::inflight`): a
   reply answers the oldest outstanding tracked request with its seq,
   older ones are counted as lost; at most `MAX_IN_FLIGHT` (128) tracked
-  requests are outstanding, so the 1-byte seq never aliases. Used by the
-  print-time queue and `bench stream` (which reports lost replies).
+  requests are outstanding, so the 1-byte seq never aliases. A new
+  request whose seq an outstanding entry still holds (a lost reply, then
+  256 or more requests, untracked ones included) drops that entry and
+  every older one as lost. Used by the print-time queue (a lost reply
+  ends the run with `device ... dropped N stream request replies
+  (firmware bug ...)`, kiseki-machine test `tx_backpressure`) and
+  `bench stream` (which reports lost replies).
+- **The wait for room ends with the session** (review round 4,
+  `kiseki_fw_support::tx_room`). The wait is woken by the transmit task
+  (no polling timer) and races the host session's end: on USB a DTR edge
+  seen by the receive loop while it waits, or a disconnect or bus reset
+  the transmit task sees (its write fails); on CAN the node id dropped
+  or replaced. The session's end clears the queue, drops the request
+  waiting for room and the datagram the transmit task is writing (also a
+  USB write the closed port never reads), and stops the old session's
+  motion at once, as before the wait existed. A new session therefore
+  never receives an old reply. On CAN only a frame that completes a node
+  message waits; discovery, ASSIGN and forget frames are handled at
+  once. Residual: one USB IN packet already in the controller's buffer
+  when the port closes can still reach the next session (the host's
+  framing drops a partial frame; unchanged from before the wait).
+- **Topic sequence numbers count sent topics only.** A refused attempt
+  does not take a number, so a gap in the topic seq means a topic was
+  really dropped.
+- **What may starve under a request flood** (bean ksk-ppyp, OPEN): with
+  replies filling the slots topics are refused from, periodic thermal
+  reports and sensor batches can be dropped for long stretches (counted
+  in `tx_dropped`). The host keeps the last reading it has; it does not
+  fault on a missing report (thermal safety is the device's, see
+  `docs/thermal.md`). Credits and faults are retried, so stream progress
+  and stops are unaffected.
+- **Assumption: the simulator's drain rate.** `SimTx::FIRMWARE` drains
+  one datagram per motion tick. This is a model of the USB CDC-ACM IN
+  path, not a measurement; the hardware run reproduced the failure it
+  predicted (profile b), and the fix held there (hardware-test-queue
+  #164). No CAN drain model exists (CAN drains slower); the CAN
+  back-pressure path is hardware-test-queue #166.
 
 ## Streamer liveness (host)
 

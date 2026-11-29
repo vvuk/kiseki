@@ -163,11 +163,6 @@ static TX_BUF: static_cell::ConstStaticCell<TxBuf<1>> =
 /// The node holds a node id (for the status LED).
 static ASSIGNED: AtomicBool = AtomicBool::new(false);
 
-/// Host session generation: bumped when the node id is dropped or
-/// replaced, so a datagram the transmit task took from the channel for the
-/// old session is never sent on a new node id.
-static SESSION: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
 /// New transmit work (a reply, a node message): wakes the transmit task.
 static KICK: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
@@ -271,6 +266,35 @@ fn cancel_pending() {
     board::CAN_REGS.txbcr().write(|w| w.0 = 0b111);
 }
 
+/// Hand the node message the port just completed (`n` bytes) to the device.
+fn handle_message(
+    port: &Port,
+    n: usize,
+    prep: &mut motion::Prep,
+    out: &mut crate::outbox::ChannelOutbox<'_>,
+) {
+    port.lock(|p| {
+        let Ok(p) = p.try_borrow() else {
+            return;
+        };
+        let msg = p.message().get(..n).unwrap_or(&[]);
+        // Segment arithmetic before the device lock (ksk-t9n3).
+        let t0 = crate::hal::TickTimer::now_raw();
+        let work = prep.work(msg);
+        let t1 = crate::hal::TickTimer::now_raw();
+        let held = motion::with_device_at(crate::sites::Site::CanHandle, |d| {
+            let t0 = crate::hal::TickTimer::now_raw();
+            d.handle_prepared(msg, work, prep, out);
+            let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
+            d.hal_mut().note_handle_hold(held);
+            held
+        });
+        if work.is_some() {
+            crate::sites::note_segment(held.unwrap_or(0), t1.wrapping_sub(t0));
+        }
+    });
+}
+
 /// Receive loop: frames -> port -> device.
 pub async fn rx_loop(
     rx: BufferedCanReceiver,
@@ -311,10 +335,6 @@ pub async fn rx_loop(
         let Some(f) = CanFrame::new(u32::from(sid.as_raw()), frame.data()) else {
             continue;
         };
-        // Room for a reply before this frame can complete a request
-        // (`outbox`: replies are never dropped); later frames wait in the
-        // receive buffer meanwhile. No await from here to the handling.
-        crate::outbox::wait_room(ch).await;
         let host_alive = motion::with_device_at(crate::sites::Site::CanHandle, |d| d.host_active())
             .unwrap_or(false);
         let r = port.lock(|p| {
@@ -322,23 +342,6 @@ pub async fn rx_loop(
                 return None;
             };
             let r = p.on_frame(&f, host_alive);
-            if let Some(n) = r.message {
-                let msg = p.message().get(..n).unwrap_or(&[]);
-                // Segment arithmetic before the device lock (ksk-t9n3).
-                let t0 = crate::hal::TickTimer::now_raw();
-                let work = prep.work(msg);
-                let t1 = crate::hal::TickTimer::now_raw();
-                let held = motion::with_device_at(crate::sites::Site::CanHandle, |d| {
-                    let t0 = crate::hal::TickTimer::now_raw();
-                    d.handle_prepared(msg, work, &mut prep, &mut out);
-                    let held = crate::hal::TickTimer::now_raw().wrapping_sub(t0);
-                    d.hal_mut().note_handle_hold(held);
-                    held
-                });
-                if work.is_some() {
-                    crate::sites::note_segment(held.unwrap_or(0), t1.wrapping_sub(t0));
-                }
-            }
             if r.filters_changed {
                 set_filters(props, &p);
                 ASSIGNED.store(p.node().node().is_some(), Ordering::Relaxed);
@@ -349,6 +352,17 @@ pub async fn rx_loop(
             Some(r)
         });
         let Some(r) = r else { continue };
+        if let Some(n) = r.message {
+            // A completed node message: room for its reply first (`outbox`:
+            // replies are never dropped). Only here: discovery, ASSIGN and
+            // forget frames never wait, so a session end is handled at
+            // once. The message stays in the port's reassembly buffer
+            // (only this task feeds the port); later frames wait in the
+            // receive buffer. No await from the wait to the handling.
+            if crate::outbox::wait_room(ch).await.is_ok() {
+                handle_message(port, n, &mut prep, &mut out);
+            }
+        }
         if r.lost {
             // A partial message the reassembly dropped: counted with the
             // framing drops (timing page `rx_dropped`). Thread mode is the
@@ -363,12 +377,6 @@ pub async fn rx_loop(
             // off (drivers stay enabled until the host-loss timer releases
             // them). The port already restarted the framing and dropped
             // its queued frames.
-            // Single-core, one writer (this task): load + store, no CAS
-            // (the M0+ has none).
-            SESSION.store(
-                SESSION.load(Ordering::Relaxed).wrapping_add(1),
-                Ordering::Relaxed,
-            );
             // Clearing inside the same critical section as `host_link_lost`
             // (after it): no motion tick can queue an old-session datagram
             // between the two (it would leave on the new node id). The
@@ -377,7 +385,8 @@ pub async fn rx_loop(
                 d.cancel_driver_job();
                 d.cancel_probe_job();
                 d.host_link_lost();
-                ch.clear();
+                // New session number, queue cleared, waiters woken.
+                crate::outbox::end_session(ch);
             });
         }
         if r.filters_changed {
@@ -485,14 +494,14 @@ pub async fn tx_loop(mut tx: BufferedCanSender, port: &Port, ch: &TxChannel) -> 
     let mut held: Option<(Datagram, u32)> = None;
     loop {
         if held.is_none() {
-            held = ch
-                .try_receive()
-                .ok()
-                .map(|d| (d, SESSION.load(Ordering::Relaxed)));
+            // The session number (`outbox::session`, bumped when the node
+            // id is dropped or replaced) goes with the datagram, so one
+            // taken for the old session is never sent on a new node id.
+            held = crate::outbox::try_receive(ch).map(|d| (d, crate::outbox::session()));
         }
         if held
             .as_ref()
-            .is_some_and(|(_, s)| *s != SESSION.load(Ordering::Relaxed))
+            .is_some_and(|(_, s)| *s != crate::outbox::session())
         {
             // Taken for a session that has ended: drop it.
             held = None;
@@ -510,8 +519,8 @@ pub async fn tx_loop(mut tx: BufferedCanSender, port: &Port, ch: &TxChannel) -> 
         let next = port.lock(|p| p.try_borrow_mut().ok().and_then(|mut p| p.next_frame()));
         let Some(f) = next else {
             if held.is_none() {
-                match select(ch.receive(), KICK.wait()).await {
-                    Either::First(d) => held = Some((d, SESSION.load(Ordering::Relaxed))),
+                match select(crate::outbox::receive(ch), KICK.wait()).await {
+                    Either::First(d) => held = Some((d, crate::outbox::session())),
                     Either::Second(()) => {}
                 }
             } else {

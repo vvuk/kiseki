@@ -12,12 +12,16 @@ license.workspace = true
 defmt = ["dep:defmt"]
 # std + kiseki-board: resource mapping and code generation for build.rs.
 build = ["dep:kiseki-board"]
+# Waiting for a transmit slot bounded by the host session (`tx_room`).
+tx-room = ["dep:embassy-sync"]
 
 [dependencies]
 defmt = { version = "1.0.1", optional = true }
+embassy-sync = { version = "0.8.0", optional = true }
 kiseki-board = { path = "../../crates/kiseki-board", optional = true }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
 
 [dev-dependencies]
+embassy-sync = "0.8.0"
 # Datagram codec for the software UART tests (host only).
 kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }

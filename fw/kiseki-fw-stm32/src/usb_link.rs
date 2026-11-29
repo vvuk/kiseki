@@ -125,7 +125,9 @@ fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
         crate::sites::RX_RESET.store(n.wrapping_add(1), Ordering::Relaxed);
     }
     dec.reset();
-    ch.clear();
+    // Queued datagrams dropped, waiters woken, the transmit task drops the
+    // one it is writing (`outbox::end_session`).
+    crate::outbox::end_session(ch);
     // A driver transaction of the old session must not answer the new one.
     // The host of the old session is gone: stop its motion now (drivers
     // stay enabled; fw-core's host-loss timer, run from the motion
@@ -135,6 +137,48 @@ fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
         d.cancel_probe_job();
         d.host_link_lost();
     });
+}
+
+/// DTR/RTS or the line coding changed: the LED's session flag, the
+/// bootloader touch; true if the host session changed (DTR edge).
+fn line_changed<'d, D: Driver<'d>>(
+    rx: &Receiver<'d, D>,
+    ctl: &ControlChanged<'d>,
+    touch: &mut TouchDetector,
+) -> bool {
+    let dtr = ctl.dtr();
+    SESSION.store(dtr, Ordering::Relaxed);
+    let ev = on_line_state(rx.line_coding(), dtr, ctl.rts(), touch);
+    if ev.bootloader_request {
+        boot::reboot_to_bootloader();
+    }
+    ev.session_changed
+}
+
+/// Wait for a free transmit slot, watching the line state meanwhile.
+/// False if the session ended first: a DTR edge (port closed or reopened)
+/// seen here, or a disconnect or bus reset the transmit task saw
+/// (`outbox::end_session` from [`tx_loop`]). The caller then runs
+/// [`new_session`] at once (old motion stopped, queue cleared).
+async fn room_or_session_end<'d, D: Driver<'d>>(
+    rx: &Receiver<'d, D>,
+    ctl: &ControlChanged<'d>,
+    ch: &TxChannel,
+    touch: &mut TouchDetector,
+) -> bool {
+    if !ch.is_full() {
+        return true;
+    }
+    loop {
+        match select(crate::outbox::wait_room(ch), ctl.control_changed()).await {
+            Either::First(r) => return r.is_ok(),
+            Either::Second(()) => {
+                if line_changed(rx, ctl, touch) {
+                    return false;
+                }
+            }
+        }
+    }
 }
 
 /// Receive loop: feeds the shared device.
@@ -161,8 +205,14 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                             Some(Ok(msg)) => {
                                 // Room for the reply first (`outbox`: replies
                                 // are never dropped). The frame stays in the
-                                // decoder meanwhile; no await below.
-                                crate::outbox::wait_room(ch).await;
+                                // decoder meanwhile; no await below. The wait
+                                // races the session's end: a port close or
+                                // disconnect drops this request and the rest
+                                // of the packet and stops the old session.
+                                if !room_or_session_end(&rx, &ctl, ch, &mut touch).await {
+                                    new_session(&mut dec, ch);
+                                    break;
+                                }
                                 // Segment arithmetic before the lock (ksk-t9n3).
                                 let t0 = crate::hal::TickTimer::now_raw();
                                 let work = prep.work(msg);
@@ -200,14 +250,8 @@ pub async fn rx_loop<'d, D: Driver<'d>>(
                     break;
                 }
                 Either::Second(()) => {
-                    let dtr = ctl.dtr();
-                    SESSION.store(dtr, Ordering::Relaxed);
-                    let ev = on_line_state(rx.line_coding(), dtr, ctl.rts(), &mut touch);
-                    if ev.session_changed {
+                    if line_changed(&rx, &ctl, &mut touch) {
                         new_session(&mut dec, ch);
-                    }
-                    if ev.bootloader_request {
-                        boot::reboot_to_bootloader();
                     }
                 }
             }
@@ -221,16 +265,30 @@ pub async fn tx_loop<'d, D: Driver<'d>>(mut tx: Sender<'d, D>, ch: &TxChannel) -
     loop {
         tx.wait_connection().await;
         loop {
-            let d = ch.receive().await;
+            let d = crate::outbox::receive(ch).await;
+            // No await since the receive: the datagram belongs to this session.
+            let session = crate::outbox::session();
             let msg = d.bytes();
             let Ok(n) = cobs::encode(msg, &mut frame) else {
                 continue;
             };
-            if write_frame(&mut tx, frame.get(..n).unwrap_or(&[]))
-                .await
-                .is_err()
+            // A host that closed the port without unplugging stops reading
+            // (the IN endpoint NAKs): the write would finish only in the
+            // next session. Its end drops the datagram mid-write instead.
+            match select(
+                write_frame(&mut tx, frame.get(..n).unwrap_or(&[])),
+                crate::outbox::session_ended(session),
+            )
+            .await
             {
-                break;
+                Either::First(Ok(())) | Either::Second(()) => {}
+                Either::First(Err(_)) => {
+                    // Disconnect or bus reset: the session is over. Drop
+                    // what is queued for it and end a receive loop's wait
+                    // for room (it then stops the old session's motion).
+                    crate::outbox::end_session(ch);
+                    break;
+                }
             }
         }
     }

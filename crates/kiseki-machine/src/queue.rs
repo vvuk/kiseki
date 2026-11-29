@@ -1696,6 +1696,8 @@ impl Inner {
                             device: Some(rd.dev),
                             reason: format!("device `{dn}`: {e}"),
                         })?;
+                        // Not gated by `has_room`: one start per stream
+                        // slot, far below `MAX_IN_FLIGHT`.
                         rd.inflight.push(seq, slot);
                     }
                     st.log.push(&seg).map_err(|e| Lost {
@@ -1852,6 +1854,16 @@ impl Inner {
                     }
                     _ => {}
                 }
+            }
+            // Devices never drop replies (`docs/protocol.md` "Transmit
+            // queue"): a lost one (a StartStream ack would otherwise stall
+            // its stream silently until the progress timeout) is a
+            // firmware bug, reported as the cause.
+            if rd.inflight.lost() > 0 {
+                return Err(lost(format!(
+                    "device `{name}` dropped {} stream request replies (firmware bug: replies are never dropped)",
+                    rd.inflight.lost()
+                )));
             }
             // Probe streams blocked on credit whose next report is overdue.
             let grid = {

@@ -58,7 +58,8 @@ pub async fn run_failed() -> ! {
         if let Some(Some(_)) =
             motion::with_device_at(crate::sites::Site::DriverBus, |d| d.take_driver_job())
         {
-            crate::outbox::wait_room(&motion::TX).await;
+            // A session end cancelled the job: finishing it is then a no-op.
+            let _ = crate::outbox::wait_room(&motion::TX).await;
             motion::with_device_at(crate::sites::Site::DriverBus, |d| {
                 let mut out = ChannelOutbox::new(&motion::TX);
                 d.finish_driver_job(Err(DriverError::Bus), &mut out);
@@ -83,7 +84,8 @@ pub async fn run(mut uart: BufferedUart<'_>) -> ! {
         if let Err(e) = r {
             debug!("driver bus: motor {} reg {:#x}: {}", job.motor, job.reg, &e);
         }
-        crate::outbox::wait_room(&motion::TX).await;
+        // A session end cancelled the job: finishing it is then a no-op.
+        let _ = crate::outbox::wait_room(&motion::TX).await;
         motion::with_device_at(crate::sites::Site::DriverBus, |d| {
             let mut out = ChannelOutbox::new(&motion::TX);
             d.finish_driver_job(r, &mut out);

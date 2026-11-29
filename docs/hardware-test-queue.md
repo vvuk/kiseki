@@ -3301,7 +3301,19 @@ fit. Results: (pending hardware run).
   `tx dropped` may be nonzero (topics only: thermal reports refused
   while the queue is near full) but profile b no longer fails. Before the
   fix: b failed within seconds with motor 0 `SequenceGap` 77/78.
-  Results: (pending hardware run).
+  Results 2026-11-29 on `e52ca555` (raw logs kept outside the repo):
+  a, b and d done. Profile b (four motors) runs 60 s bit-exact with 0
+  replies lost, from SRAM (tick typical 176, max 730 device ticks; 1 338
+  overrunning ticks of 1.17 M) and from flash (typical 214, max 868;
+  3 463 overruns); one motor 99 (SRAM) vs 123 (flash). Worst entry
+  lateness about 1 550 at the USB handle site (lock hold max about
+  1 600; work before the lock max 7 225-8 321): contexts step 3's job
+  (ksk-dhie), not this fix. **Profile c fails** at once on both images
+  with `System/Late` (detail 4 236 SRAM / 6 172 flash, zero samples):
+  the overrun monitor (cost over the period for several ticks in a row
+  while moving), not a late start (diagnosis in bean ksk-t9n3: tick
+  cost at 4 motors x 25 steps). Still owed: c, and a re-run of b on the
+  fix round's image (session-bounded wait; minor fixes).
 
 
 ## 165. Normal image with the tick from SRAM (tick-in-ram default, ksk-t9n3)
@@ -3324,4 +3336,28 @@ fit. Results: (pending hardware run).
   image`, `BootCheck` latched with detail cause 9, the board enumerates
   on USB and answers identify, LED shows the boot-check pattern, the
   motion interrupt never starts (no motion; `MotionStalled` may follow),
-  the board does not reset by itself. Results: (pending hardware run).
+  the board does not reset by itself. Results 2026-11-29 on `e52ca555`:
+  the normal SKR image (tick from SRAM) flashed, enumerates on USB,
+  `identify` answers. Not yet: the boot log line, the `machine` session,
+  the `boot-ramtext-test` image.
+
+
+## 166. Transmit back-pressure and session end on hardware (ksk-t9n3 review round 4)
+
+- [ ] **Closes:** the session-bounded wait for a transmit slot
+  (`docs/protocol.md` "Transmit queue and reply matching") and the
+  simulator's drain-rate assumption (`SimTx::FIRMWARE`, one datagram per
+  motion tick, a model, not a measurement).
+- **Equipment:** SKR Mini E3 V3.0 (USB, debug probe for the log); EBB36
+  V1.2 over CAN (no CAN drain model exists).
+- **Do:** (1) USB: start `bench stream --profile b`, then close the port
+  without reading (kill the cli with SIGKILL while it streams) and
+  reopen: `identify` answers with no stale reply, the log shows the new
+  session at once and motion stopped (not after the host-loss timeout).
+  Unplug mid-stream: same. (2) CAN: a four-motor stream on the EBB36 at
+  its queue depth; `tx dropped` and replies lost in the report; then a
+  host restart (node id forgotten and reassigned) mid-stream.
+- **Expected:** no reply lost on either link; a closed or unplugged USB
+  session stops motion within a tick of the session's end; no reply of
+  the old session reaches the new one; CAN discovery and ASSIGN work
+  while the queue is full. Results: (pending hardware run).

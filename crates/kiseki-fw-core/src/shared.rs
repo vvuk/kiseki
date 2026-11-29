@@ -145,11 +145,17 @@ impl TopicSeq {
     const fn new() -> Self {
         Self(AtomicU8::new(0))
     }
-    /// The number for the next topic message (wrapping).
-    pub(crate) fn take(&self) -> u8 {
+    /// The number the next topic message gets.
+    pub(crate) fn peek(&self) -> u8 {
+        self.0.load(Ordering::Relaxed)
+    }
+    /// The message numbered [`Self::peek`] was queued: the next number
+    /// (wrapping). A refused attempt does not advance, so the host sees
+    /// a gap only for a topic that was really dropped (review round 4,
+    /// minor 3).
+    pub(crate) fn advance(&self) {
         let v = self.0.load(Ordering::Relaxed);
         self.0.store(v.wrapping_add(1), Ordering::Relaxed);
-        v
     }
 }
 
