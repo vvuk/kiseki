@@ -317,9 +317,9 @@ pub(crate) fn led(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<Raw
                 Some(v) => l.default = v,
                 None => ok = false,
             },
-            "max-power" => match ranged(ctx, c, 0.0, 1.0) {
-                Some(v) if v > 0.0 => l.max_power = v,
-                _ => ok = false,
+            "max-power" => match max_power(ctx, c) {
+                Some(v) => l.max_power = v,
+                None => ok = false,
             },
             _ => {
                 unknown_child(ctx, "led", c, LED_CHILDREN);
@@ -444,6 +444,28 @@ pub(crate) struct RawSensor {
     max_temp: f64,
     origin: Origin,
 }
+
+/// A `max-power` child: above 0 up to 1. 0 is an error, not a silent
+/// "disabled" (a typo must not remove the node); remove the node to
+/// disable it. PROPOSED.
+fn max_power(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<f64> {
+    let v = ranged(ctx, c, 0.0, 1.0)?;
+    if v <= 0.0 {
+        ctx.err(
+            c.span().offset(),
+            "`max-power` 0 would keep the output off for good; use a value above 0 (remove the node to disable it)"
+                .to_string(),
+        );
+        return None;
+    }
+    Some(v)
+}
+
+/// Switched (fan) outputs the wire can address per device, as
+/// `kiseki_fw_core::thermal::MAX_FANS`: a board's further `fan` outputs
+/// cannot be used. Checked at load so it is a config error, not a
+/// connect-time one.
+pub const MAX_FAN_OUTPUTS: u8 = 4;
 
 fn ranged(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Option<f64> {
     let v = child_f64(ctx, c)?;
@@ -659,9 +681,9 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
                 h.max_target = ranged(ctx, c, 0.0, 500.0);
                 ok &= h.max_target.is_some();
             }
-            "max-power" => match ranged(ctx, c, 0.0, 1.0) {
-                Some(v) if v > 0.0 => h.max_power = v,
-                _ => ok = false,
+            "max-power" => match max_power(ctx, c) {
+                Some(v) => h.max_power = v,
+                None => ok = false,
             },
             "pwm-period-ms" => match ranged(ctx, c, 10.0, 10_000.0) {
                 Some(v) => h.pwm_period_ms = v.round() as u16,
@@ -756,9 +778,9 @@ pub(crate) fn fan(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<Raw
             continue;
         }
         match c.name().value() {
-            "max-power" => match ranged(ctx, c, 0.0, 1.0) {
-                Some(v) if v > 0.0 => f.max_power = v,
-                _ => ok = false,
+            "max-power" => match max_power(ctx, c) {
+                Some(v) => f.max_power = v,
+                None => ok = false,
             },
             "heater" => {
                 shape(ctx, c, 1, &[], false);
@@ -1501,9 +1523,37 @@ fn lookup(
         );
         return None;
     }
+    let index = board.thermal_index(&res.name)?;
+    if ty == "fan" && index >= MAX_FAN_OUTPUTS {
+        let usable: Vec<&str> = board
+            .resources
+            .iter()
+            .filter(|x| {
+                x.kind.node_type() == "fan"
+                    && board
+                        .thermal_index(&x.name)
+                        .is_some_and(|i| i < MAX_FAN_OUTPUTS)
+            })
+            .map(|x| x.name.as_str())
+            .collect();
+        e.at(
+            &r.origin,
+            format!(
+                "`{}:{}` is switched output {index}; the protocol addresses {MAX_FAN_OUTPUTS} per device (0..{})",
+                r.device,
+                r.resource,
+                MAX_FAN_OUTPUTS - 1
+            ),
+            Some(format!(
+                "fans and LEDs share these outputs: {} (more outputs: bean ksk-jf0j)",
+                usable.join(", ")
+            )),
+        );
+        return None;
+    }
     Some(ThermalRef {
         device: di,
-        index: board.thermal_index(&res.name)?,
+        index,
         name: res.name.clone(),
     })
 }

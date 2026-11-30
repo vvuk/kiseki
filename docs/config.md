@@ -692,12 +692,23 @@ at `target`, stopping again below `min-temp - hysteresis` (default 2,
 `max-temp` (above `target`; a machine fault at or above it for 1 s;
 default: none, it never stops the machine). Refused: `min-temp` not below
 `target`, `min-duty` above `max-duty`, a band reaching outside the
-sensor's `min-temp..max-temp`, an unknown sensor name.
+sensor's `min-temp..max-temp`, an unknown sensor name. With `max-duty` or
+the fan's `max-power` below 1 the device's full-speed backstop at
+`target + 5 °C` is not armed (it ignores both caps and has no
+hysteresis); the caps are hard. A sensor on another device than the fan
+gets 2 s for its device's first report, and a reading not refreshed for 1
+s counts as no reading. `max-temp`'s 1 s counts time with readings, at
+most 0.5 s per reading.
 An `led` (PROPOSED; [thermal.md](thermal.md) "LEDs") is a single-colour
 LED or strip on a board `fan` output of its own (the board's `led`
 resources are the firmware's status LEDs and are refused): `default`
 (0..1, default 0) is the brightness set when the host connects,
 `max-power` (default 1) the duty at brightness 1. Set with `SET_LED`.
+`max-power 0` is refused on `led`, `fan` and `heater` alike (PROPOSED; it
+used to drop the node without a message): remove the node to disable it.
+A `fan` or `led` on a board output with index 4 or above (the Octopus's
+FAN4 and FAN5) is refused at load: the protocol addresses four switched
+outputs per device (bean ksk-jf0j).
 The runaway numbers are checked at load against the device's own caps
 (kiseki-proto `MAX_RUNAWAY_WINDOW_MS`, `MAX_STUCK_REPORTS`,
 `MAX_JUMP_DIVISOR`: `jump` converted at the steepest point of the curve

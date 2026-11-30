@@ -14,3 +14,7 @@ Voron-style controller fans run while any stepper driver is enabled (plus a dela
 ## Summary of Changes
 
 Host-side rule, no wire or firmware change. Config `fan { with-motors { steppers; duty; idle-duty; off-delay } }` (kiseki-config/src/thermal.rs: MotorFan, validation: stepper names, one rule per fan). Machine: Thermal::motor_on per stepper, set by enable / release_all / faulted release / recover; the fan loop of Thermal::process applies duty, off-delay (device time) and idle duty per thermal report; shutdown and drop send the idle duty after the release. Bound fans refuse set_fan/M106 and are skipped by M106 P<n>. Tests crates/kiseki-machine/tests/periph.rs. Docs: thermal.md "Bound fans", config.md, user guide, decisions "Printer peripherals", hardware test #179. Trident example uses it on FAN2 (exhaust is now M106 P1). Device-side enforcement not built (host-loss timeout bounds it).
+
+## Periph review fix round (2026-11-30)
+
+Motor fan: tracks the driver state (seeded from the device at connect, fail-safe on, cleared only by confirmed releases); off-delay restart, recover, faulted-release tests; fans resent every 5 s. See docs/thermal.md and the PROPOSED rows in docs/decisions.md.

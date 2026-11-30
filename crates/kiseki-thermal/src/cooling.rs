@@ -40,6 +40,13 @@ pub struct CoolingParams {
 /// (one noisy report must not stop a print).
 pub const MAX_TEMP_HOLD_S: f64 = 1.0;
 
+/// The hold counter advances by at most this per reading, whatever the time
+/// since the previous one: a gap in the reports (a host stall, a link
+/// hiccup) is not time spent above the limit, so the first hot reading
+/// after a gap cannot trip the alarm at once. At the 4 Hz thermal report
+/// rate it is two report periods.
+pub const MAX_TEMP_HOLD_STEP_S: f64 = 0.5;
+
 /// What [`CoolingFan::update`] decided.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoolingOutput {
@@ -89,17 +96,18 @@ impl CoolingFan {
     pub fn update(&mut self, dt: f64, temp: Option<f64>) -> CoolingOutput {
         let p = self.p;
         let Some(temp) = temp.filter(|t| t.is_finite()) else {
-            // No reading: the safe duty, and no kick or alarm state kept.
+            // No reading: the safe duty, and no kick state kept. The hold
+            // counter neither advances nor resets: an intermittent sensor
+            // that reads hot between drop-outs still reaches the alarm.
             self.running = p.fault_duty > 0.0;
             self.kick_left = 0.0;
-            self.over_for = 0.0;
             return CoolingOutput {
                 duty: p.fault_duty,
                 over_max: false,
             };
         };
         match p.max_temp {
-            Some(m) if temp >= m => self.over_for += dt.max(0.0),
+            Some(m) if temp >= m => self.over_for += dt.clamp(0.0, MAX_TEMP_HOLD_STEP_S),
             _ => self.over_for = 0.0,
         }
         let over_max = p.max_temp.is_some() && self.over_for >= MAX_TEMP_HOLD_S;
@@ -137,6 +145,37 @@ mod tests {
             fault_duty: 1.0,
             max_temp: None,
         }
+    }
+
+    #[test]
+    fn max_temp_hold_counts_time_with_readings_and_ignores_gaps() {
+        let mut p = params();
+        p.max_temp = Some(60.0);
+        let mut f = CoolingFan::new(p);
+        // A long gap before the first hot reading is one step, not 10 s.
+        assert!(!f.update(10.0, Some(65.0)).over_max);
+        assert!(!f.update(0.25, Some(65.0)).over_max);
+        // 0.5 + 0.25 + 0.25: the hold (1 s) is reached on the third.
+        assert!(f.update(0.25, Some(65.0)).over_max);
+        // A reading below the limit resets it.
+        let mut f = CoolingFan::new(p);
+        f.update(0.5, Some(65.0));
+        f.update(0.25, Some(59.0));
+        assert!(!f.update(0.5, Some(65.0)).over_max);
+    }
+
+    #[test]
+    fn max_temp_hold_survives_missing_readings() {
+        let mut p = params();
+        p.max_temp = Some(60.0);
+        let mut f = CoolingFan::new(p);
+        f.update(0.5, Some(65.0));
+        f.update(0.25, None);
+        f.update(0.25, None);
+        assert!(
+            f.update(0.5, Some(65.0)).over_max,
+            "hot, gap, hot: 1 s of hot readings"
+        );
     }
 
     #[test]

@@ -29,7 +29,7 @@
 //! | `M109 S<°C>` / `M109 R<°C>` | set and wait: `S` waits only when heating, `R` heating or cooling | `set_temperature`, `wait_temperature` |
 //! | `M140 S<°C>` / `M190 S|R<°C>` | bed, as M104 / M109 | same |
 //! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
-//! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th fan without a heater link, default the fan named `part` | `set_fan` |
+//! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th manual fan (not heater-linked, not bound by `with-motors` or `cool`), default the fan named `part` | `set_fan` |
 //! | `SET_LED [LED=<name>] BRIGHTNESS=<0..1>` | brightness of an `led` of the config (0 off, 1 on; `LED` may be left out with one led); queued state | `queue_led` |
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
 //! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh | `bed_mesh_calibrate` |
@@ -1167,7 +1167,7 @@ impl Interpreter {
                 };
                 let name = name.ok_or_else(|| {
                     MachineError::Refused(format!(
-                        "no such fan (fans without a heater link: {})",
+                        "no such fan (manual fans, neither heater-linked nor bound by `with-motors` or `cool`: {})",
                         free.join(", ")
                     ))
                 })?;

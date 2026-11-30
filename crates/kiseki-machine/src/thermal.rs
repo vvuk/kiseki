@@ -112,6 +112,9 @@ pub(crate) struct SensorRt {
     divider: Divider,
     pub temp: Option<f64>,
     pub fault: Option<String>,
+    /// Device tick of the last report that carried this sensor (any
+    /// reading, valid or not): `None` until the first.
+    pub reported: Option<Tick>,
 }
 
 /// Where a `cool` fan's reading comes from.
@@ -125,7 +128,29 @@ enum CoolSource {
 /// duty, whatever the host says or whether it is there at all, while the
 /// sensor reads at least this far above the target, °C (only when the
 /// sensor is on the fan's device). PROPOSED.
+///
+/// Armed only when the host's own law can reach full duty (`max-duty` and
+/// `max-power` both 1): the backstop has no hysteresis and ignores both
+/// caps, so with a cap below full it would override the cap and hunt
+/// around the threshold. A capped fan has no device backstop (the cap is
+/// the user's explicit request); see docs/thermal.md. PROPOSED.
 pub const COOL_BACKSTOP_ABOVE_TARGET_C: f64 = 5.0;
+
+/// A `cool` fan waits this long (device time of the fan's reports) for the
+/// first report of its sensor's device before it treats the sensor as
+/// failed (fault duty and a warning). PROPOSED.
+pub const COOL_START_WAIT_S: f64 = 2.0;
+
+/// A source reading that no new report of the sensor's device has refreshed
+/// for this long (device time of the fan's reports) counts as no reading:
+/// a silent sensor device must not leave a fan on the last value. PROPOSED.
+pub const COOL_STALE_S: f64 = 1.0;
+
+/// A fan's duty is sent again this often (device time), whatever was
+/// sent before: `FanSet` has no acknowledgement or read-back, so a lost
+/// message or a device that lost its state is repaired within this time.
+/// PROPOSED.
+pub const FAN_REFRESH_S: f64 = 5.0;
 
 impl HeaterRt {
     /// Duty the device applies now, 0..1 (telemetry).
@@ -219,6 +244,14 @@ pub(crate) struct FanRt {
     cool: Option<(kiseki_thermal::cooling::CoolingFan, CoolSource)>,
     /// `cool`: the fan runs at its fault duty for want of a reading.
     cool_fault: bool,
+    /// `cool`: device time spent waiting for the source's first report.
+    cool_wait: f64,
+    /// `cool`: the source's report tick last seen, and device time since
+    /// it changed.
+    cool_seen: Option<Tick>,
+    cool_age: f64,
+    /// Device time until the duty is sent again regardless.
+    refresh_left: f64,
 }
 
 /// Thermal side of the machine.
@@ -418,6 +451,7 @@ impl Thermal {
                 divider: t.divider(info.adc_bits, info.oversample),
                 temp: None,
                 fault: None,
+                reported: None,
             });
         }
         let mut fans = Vec::new();
@@ -470,7 +504,9 @@ impl Thermal {
                         (h.cfg.sensor.device, h.cfg.sensor.index, &h.divider)
                     }
                 };
-                (sd == dev).then(|| FanLink {
+                // Only when the host's own law can reach full duty (see
+                // `COOL_BACKSTOP_ABOVE_TARGET_C`).
+                (sd == dev && c.p.max_duty * f.max_power >= 1.0).then(|| FanLink {
                     channel,
                     rising: divider.rising(),
                     raw_on: divider
@@ -507,6 +543,10 @@ impl Thermal {
                 last_tick: None,
                 cool,
                 cool_fault: false,
+                cool_wait: 0.0,
+                cool_seen: None,
+                cool_age: 0.0,
+                refresh_left: FAN_REFRESH_S,
             });
         }
         // LEDs: plain fan outputs without a link, at their default
@@ -733,6 +773,7 @@ impl Thermal {
                     }
                     t.temp = if fault.is_some() { None } else { temp };
                     t.fault = fault;
+                    t.reported = Some(r.tick);
                 }
                 // Fans: device-forced state and host-side links.
                 for f in self.fans.iter_mut() {
@@ -775,13 +816,43 @@ impl Thermal {
                         // sensor's reading; no reading: the fault duty and
                         // a warning. Never an alarm for a temperature that
                         // does not fall; only the configured `max-temp`.
-                        let temp = match *src {
-                            CoolSource::Sensor(i) => self.sensors.get(i).and_then(|t| t.temp),
-                            CoolSource::Heater(i) => self.heaters.get(i).and_then(|h| h.temp),
+                        let (temp, tick) = match *src {
+                            CoolSource::Sensor(i) => self
+                                .sensors
+                                .get(i)
+                                .map_or((None, None), |t| (t.temp, t.reported)),
+                            CoolSource::Heater(i) => self
+                                .heaters
+                                .get(i)
+                                .map_or((None, None), |h| (h.temp, h.last_tick)),
                         };
-                        let out = law.update(if dt > 0.0 { dt } else { 0.25 }, temp);
+                        let step = if dt > 0.0 { dt } else { 0.25 };
+                        // A reading is as old as the time since the
+                        // source's device last reported.
+                        if tick != f.cool_seen {
+                            f.cool_seen = tick;
+                            f.cool_age = 0.0;
+                        } else {
+                            f.cool_age += step;
+                        }
+                        let starting = tick.is_none() && f.cool_wait < COOL_START_WAIT_S;
+                        if tick.is_none() {
+                            f.cool_wait += step;
+                        }
+                        let temp = temp.filter(|_| f.cool_age <= COOL_STALE_S);
+                        let out = if starting {
+                            // The source's device has not reported yet (a
+                            // sensor on another device): not started, not
+                            // failed. No duty, no warning.
+                            kiseki_thermal::cooling::CoolingOutput {
+                                duty: 0.0,
+                                over_max: false,
+                            }
+                        } else {
+                            law.update(step, temp)
+                        };
                         f.duty = out.duty;
-                        if temp.is_none() != f.cool_fault {
+                        if !starting && temp.is_none() != f.cool_fault {
                             f.cool_fault = temp.is_none();
                             let w = if f.cool_fault {
                                 format!(
@@ -811,9 +882,19 @@ impl Thermal {
                     } else {
                         f.duty * f.cfg.max_power
                     });
+                    f.refresh_left -= dt;
+                    if f.refresh_left <= 0.0 {
+                        f.sent = None;
+                    }
                     if f.sent != Some(want) {
-                        let _ = d.client.set_fan(f.cfg.output.index, want);
-                        f.sent = Some(want);
+                        // Marked sent only when the send went out; a
+                        // failed one is repeated at the next report.
+                        if d.client.set_fan(f.cfg.output.index, want).is_ok() {
+                            f.sent = Some(want);
+                            f.refresh_left = FAN_REFRESH_S;
+                        } else {
+                            f.refresh_left = 0.0;
+                        }
                     }
                 }
             }

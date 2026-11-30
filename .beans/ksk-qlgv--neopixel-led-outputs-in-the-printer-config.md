@@ -16,3 +16,7 @@ parent: ksk-ppoi
 Config `led "<name>" output="<dev>:<board fan>" { default; max-power }` (kiseki-config LedConfig), machine Thermal::leds / Machine::set_led, queue_led, leds(); G-code `SET_LED [LED=] BRIGHTNESS=`; CLI `led <name> <0..1>`. Reuses the fan outputs (software or hardware PWM), no wire or firmware change. Tests crates/kiseki-gcode/tests/periph.rs. Docs thermal.md "LEDs", config.md, user guide, decisions, hardware test #181. Follow-up ksk-jf0j (plain outputs, more than four outputs).
 
 Remaining: neopixel (WS2812/SK6812): wire, device driver (timer or SPI + DMA), board pin function, config node, G-code, simulator chain. NOT STARTED; see the handoff note of the periph branch.
+
+## Periph review fix round (2026-11-30)
+
+Part 1 fix round: max-power 0 and outputs beyond four are config errors, queued SET_LED ordering and max-power tested. See docs/thermal.md and the PROPOSED rows in docs/decisions.md.

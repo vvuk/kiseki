@@ -3964,8 +3964,12 @@ fan "controller" output="main:FAN2" { with-motors { off-delay 10; } }
   active).
 - [ ] `disable`: the fan stays on for 10 s (+0.25 s), then stops.
 - [ ] `enable`, then kill the host process (SIGKILL): the drivers release
-  after the host-loss timeout (5 s); the fan stays on (stated behaviour:
-  last duty kept). Reset the board: fan off.
+  after the host-loss timeout (default 5 s); the fan stays on (stated
+  behaviour: last duty kept). Reset the board: fan off.
+- [ ] `enable`, SIGKILL the host and start `machine` again within the
+  host-loss timeout (set `host-loss-timeout 30` for this step): the fan is
+  on from the connect (the drivers still hold), not switched off; once
+  bring-up has released the drivers it runs `off-delay` more and stops.
 - [ ] `enable`, `home`, a few jogs: the fan stays on throughout; `fan
   controller 0.5` is refused ("set by its `with-motors` rule").
 
@@ -3990,6 +3994,15 @@ output.
   backstop). Kill the host process while above 50 °C: the fan stays at
   full; let the thermistor cool below 50 °C: the fan returns to the last
   duty the host sent (stated behaviour).
+- [ ] With `max-duty 0.5` and a smaller `target` (e.g. 40, `min-temp` 30)
+  and heat the thermistor past `target + 5`: the fan stays at 50 % (no
+  `forced`, no hunting between 50 % and 100 %), the cap is honoured and
+  the temperature simply rises; kill the host: the fan keeps 50 % (no
+  device backstop for a capped fan, bean ksk-8e93).
+- [ ] With the sensor on another board than the fan (Trident: `cool
+  "hotend"` on a main-board fan): at start no warning and no burst at full
+  speed within the first 2 s; unplug the toolhead board's CAN: within
+  about 1.5 s the fan runs at full with a warning.
 - [ ] Let it cool: the fan stays at 30 % down to 33 °C, then stops, and
   does not restart until 35 °C.
 - [ ] Unplug the thermistor: within 0.5 s the fan runs at full and a
@@ -4016,5 +4029,10 @@ led "case" output="main:FAN2" { default 0.25; }
   in the board file.
 - [ ] `led case 1`, `led case 0`, G-code `SET_LED BRIGHTNESS=0.5`: the
   output follows (100 %, off, 50 %).
-- [ ] With the LED on: a machine fault (e.g. `halt`), then kill the host:
-  the LED stays on in both; reset the board: off.
+- [ ] With the LED on: raise a machine fault (unplug the hotend
+  thermistor of a configured, powered heater, or press Ctrl-C during a
+  `move` which halts and keeps the drivers), then kill the host: the LED
+  stays on in both; `led case 0` after the thermistor fault still works
+  while the host is alive; reset the board: off.
+- [ ] A config with `led` on `main:FAN4` (Octopus) or `max-power 0` is
+  refused by `kiseki-cli --config ... config` with a message.

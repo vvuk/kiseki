@@ -261,8 +261,11 @@ fan "hotend-fan" output="main:FAN1" {
   settings are optional (`steppers "x" "y"` limits it to some steppers;
   default every stepper). It runs whenever the motors hold, also outside a
   print, keeps running for `off-delay` seconds after they are released,
-  and cannot be set with M106. If the host program dies the fan keeps its
-  last state. Simulator only so far.
+  and cannot be set with M106. It follows the drivers themselves: if the
+  host program is restarted while the drivers still hold, the fan is on
+  from the start. If the host program dies the fan keeps its last state
+  (the device releases the drivers after `host-loss-timeout`, 5 s unless
+  you set another). Simulator only so far.
 * A `temperature-sensor "bay" sensor="main:T2" { sensor-type "ntc-100k-3950" }`
   reads a thermistor input that has no heater (chamber, electronics bay).
   It is shown, and a fan can be told to keep it cool:
@@ -270,7 +273,11 @@ fan "hotend-fan" output="main:FAN1" {
   min-duty 0.3; } }` is off below 35 °C, runs at 30 % at 35 °C and
   reaches 100 % at 45 °C. If the fan cannot hold the target the
   temperature simply stays higher: that never stops a print. A failed
-  sensor gives a warning and the fan at full speed. Only if you add
+  sensor gives a warning and the fan at full speed (a sensor on another
+  board gets 2 s to report first, and a reading that stops updating for 1 s
+  counts as failed). `max-duty` is a hard cap: with it below 1 the board
+  does not force the fan to full speed when the host is gone, and the
+  temperature may settle above the target. Only if you add
   `max-temp` to the `cool` block does a reading above it stop the
   machine. Such a fan cannot be set with M106. Simulator only so far; the
   chip's own temperature sensor cannot be used yet.
@@ -280,6 +287,10 @@ fan "hotend-fan" output="main:FAN1" {
   with `SET_LED BRIGHTNESS=1` (0 to 1; add `LED=case` when there are
   several). It keeps its state through faults and when the host exits.
   The board's own status LED belongs to the firmware and cannot be used.
+  `max-power 0` (here and on `fan` and `heater`) is an error, not a way to
+  disable the node: remove the node. A board supplies four switched
+  outputs per device; fans and LEDs on a fifth or sixth (the Octopus's
+  FAN4 and FAN5) are refused when the config loads.
   Addressable (neopixel) LEDs are not supported yet. Simulator only so far.
 * The G-code layer finds the tool heater as the one named `hotend` and the
   bed as the one named `bed`; the part fan is the fan named `part`.

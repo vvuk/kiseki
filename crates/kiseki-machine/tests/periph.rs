@@ -111,6 +111,160 @@ fn motor_fan_runs_while_faulted_and_idles_at_shutdown() {
     assert!(!fan_pin(&sim));
 }
 
+/// The fan follows what the drivers are, not what this session did: drivers
+/// the device already holds energised when the host (re)connects keep the
+/// fan on (regression: a restarted host used to switch the fan off under
+/// energised drivers), and a configure that releases them lets it run down.
+#[test]
+fn motor_fan_follows_drivers_energised_before_the_session() {
+    let cfg = config(
+        "motor-fan-restart",
+        "\nfan \"bay\" output=\"main:FAN2\" { with-motors { off-delay 5; } }\n",
+    );
+    let (m, sim) = up(&cfg);
+    let clk = m.clock().clone();
+    clk.sleep(Duration::from_secs(1));
+    assert!(!fan_pin(&sim));
+    // What a host that restarted inside the device's host-loss timeout
+    // finds: drivers energised that this session did not enable.
+    m.with_devices(|devs, _| {
+        for s in &cfg.steppers {
+            devs[s.motor.device]
+                .client
+                .enable_motor(s.motor.index, true)
+                .unwrap();
+        }
+    });
+    m.resync_motor_state();
+    clk.sleep(Duration::from_secs(10));
+    assert!(sim.device(0).outputs().enabled.iter().any(|e| *e));
+    assert_eq!(fan(&m, "bay"), 1.0, "past off-delay, drivers still on");
+    assert!(fan_pin(&sim));
+    // Configure releases them (every stepper, with or without a driver
+    // node) and the fan runs down after off-delay.
+    m.configure().unwrap();
+    assert!(!sim.device(0).outputs().enabled.iter().any(|e| *e));
+    clk.sleep(Duration::from_secs(3));
+    assert!(fan_pin(&sim), "inside off-delay");
+    clk.sleep(Duration::from_secs(4));
+    assert!(!fan_pin(&sim));
+    m.shutdown().unwrap();
+}
+
+/// A motor whose state cannot be read counts as energised: the fan runs
+/// (fail safe) until a confirmed release.
+#[test]
+fn motor_fan_runs_when_the_driver_state_is_unknown() {
+    let cfg = config(
+        "motor-fan-unknown",
+        "\nfan \"bay\" output=\"main:FAN2\" { with-motors { off-delay 1; } }\n",
+    );
+    let (m, sim) = up(&cfg);
+    let clk = m.clock().clone();
+    clk.sleep(Duration::from_secs(1));
+    assert!(!fan_pin(&sim));
+    sim.device(0).mute(true);
+    m.resync_motor_state();
+    sim.device(0).mute(false);
+    clk.sleep(Duration::from_secs(5));
+    assert!(fan_pin(&sim), "unknown state: fan on");
+    // A confirmed release ends it.
+    m.enable().unwrap();
+    m.disable().unwrap();
+    clk.sleep(Duration::from_secs(3));
+    assert!(!fan_pin(&sim));
+    m.shutdown().unwrap();
+}
+
+/// Re-enabling inside the off-delay restarts it; after a halt and recover
+/// the fan matches the drivers; a faulted release then off-delay stops it.
+#[test]
+fn motor_fan_off_delay_restart_recover_and_faulted_release() {
+    let cfg = config(
+        "motor-fan-paths",
+        "\nfan \"bay\" output=\"main:FAN2\" { with-motors { off-delay 5; } }\nmachine {\n    faulted-release-timeout 5\n}\n",
+    );
+    let (m, sim) = up(&cfg);
+    let clk = m.clock().clone();
+    let drivers = |sim: &SimPrinter| sim.device(0).outputs().enabled.iter().any(|e| *e);
+    clk.sleep(Duration::from_secs(1));
+    // The pin is on when enable() returns (the settle wait runs reports).
+    m.enable().unwrap();
+    assert!(fan_pin(&sim));
+    // Off-delay restarts at the last disable.
+    m.disable().unwrap();
+    clk.sleep(Duration::from_secs(3));
+    m.enable().unwrap();
+    m.disable().unwrap();
+    clk.sleep(Duration::from_secs(4));
+    assert!(fan_pin(&sim), "4 s after the second disable: inside 5 s");
+    clk.sleep(Duration::from_millis(1600));
+    assert!(!fan_pin(&sim), "5.6 s after the second disable");
+    // Halt and recover: the fan matches the drivers.
+    m.enable().unwrap();
+    clk.sleep(Duration::from_millis(600));
+    m.halt("test");
+    clk.sleep(Duration::from_secs(1));
+    assert!(
+        drivers(&sim) && fan_pin(&sim),
+        "faulted: drivers hold, fan on"
+    );
+    m.recover().unwrap();
+    clk.sleep(Duration::from_secs(2));
+    assert_eq!(drivers(&sim), fan_pin(&sim));
+    // Fault again: the faulted release (5 s) releases the drivers, the
+    // fan stops off-delay (5 s) after the confirmation.
+    m.halt("test");
+    clk.sleep(Duration::from_secs(4));
+    assert!(drivers(&sim) && fan_pin(&sim));
+    clk.sleep(Duration::from_secs(3));
+    assert!(!drivers(&sim), "released");
+    assert!(fan_pin(&sim), "inside off-delay after the release");
+    clk.sleep(Duration::from_secs(6));
+    assert!(!fan_pin(&sim), "off-delay over");
+    m.shutdown().unwrap();
+}
+
+/// A fan's duty is sent again every few seconds: a device that lost it
+/// (the topic has no acknowledgement) is repaired without a state change.
+#[test]
+fn fan_duty_is_refreshed() {
+    let cfg = config(
+        "fan-refresh",
+        "\nfan \"bay\" output=\"main:FAN2\" { with-motors { off-delay 600; } }\n",
+    );
+    let (m, sim) = up(&cfg);
+    let clk = m.clock().clone();
+    m.enable().unwrap();
+    clk.sleep(Duration::from_secs(1));
+    assert!(fan_pin(&sim));
+    // Behind the host's back the device is told the fan is off.
+    m.with_devices(|devs, _| devs[0].client.set_fan(FAN2 as u8, 0).unwrap());
+    clk.sleep(Duration::from_millis(500));
+    assert!(!fan_pin(&sim), "the test did switch it off");
+    clk.sleep(Duration::from_secs(6));
+    assert!(fan_pin(&sim), "refreshed within FAN_REFRESH_S");
+    m.shutdown().unwrap();
+}
+
+#[test]
+fn calibration_refuses_a_bound_fan() {
+    let cfg = config(
+        "calib-bound",
+        "\nfan \"bay\" output=\"main:FAN2\" { with-motors }\n",
+    );
+    let (m, _sim) = up(&cfg);
+    let e = m
+        .calibrate_heater("hotend", 60.0, Some("bay"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("`with-motors`") && e.contains("manual fan"),
+        "{e}"
+    );
+    m.shutdown().unwrap();
+}
+
 #[test]
 fn motor_fan_config_errors() {
     let load = |extra: &str| {
@@ -140,6 +294,67 @@ fn motor_fan_config_errors() {
     assert!(e.contains("cannot both set one fan"), "{e}");
     let e = load("\nfan \"bay\" output=\"main:FAN2\" { with-motors { duty 2; } }\n").unwrap_err();
     assert!(e.contains("outside 0..=1"), "{e}");
+}
+
+/// `max-power 0` is an error on a fan, a heater and an LED alike (it used
+/// to drop the node silently); a switched output beyond the wire's four is
+/// a config error naming the usable ones.
+#[test]
+fn zero_max_power_and_too_many_outputs_are_config_errors() {
+    let load = |tag: &str, from: &str, to: &str| {
+        let text =
+            std::fs::read_to_string(root().join("printers/trident-octopus-ebb36.kdl")).unwrap();
+        assert!(text.contains(from), "{from}");
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("periph-zero-power");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{tag}.kdl"));
+        std::fs::write(&p, text.replace(from, to)).unwrap();
+        PrinterConfig::load(
+            &p,
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| format!("{e:?}"))
+    };
+    for (tag, from, to) in [
+        (
+            "fan",
+            "fan \"exhaust\" output=\"main:FAN3\"",
+            "fan \"exhaust\" output=\"main:FAN3\" { max-power 0; }",
+        ),
+        (
+            "led",
+            "led \"case\" output=\"main:FAN0\" {",
+            "led \"case\" output=\"main:FAN0\" {\n    max-power 0",
+        ),
+        (
+            "heater",
+            "heater \"hotend\" output=\"tool:HE0\" sensor=\"tool:TH0\" {",
+            "heater \"hotend\" output=\"tool:HE0\" sensor=\"tool:TH0\" {\n    max-power 0",
+        ),
+    ] {
+        let e = load(tag, from, to).unwrap_err();
+        assert!(
+            e.contains("`max-power` 0") && e.contains("remove the node"),
+            "{tag}: {e}"
+        );
+    }
+    let e = load(
+        "fan4",
+        "led \"case\" output=\"main:FAN0\"",
+        "led \"case\" output=\"main:FAN4\"",
+    )
+    .unwrap_err();
+    assert!(e.contains("switched output 4") && e.contains("FAN0"), "{e}");
+    let e = load(
+        "fan5",
+        "fan \"exhaust\" output=\"main:FAN3\"",
+        "fan \"exhaust\" output=\"main:FAN5\"",
+    )
+    .unwrap_err();
+    assert!(e.contains("switched output 5"), "{e}");
 }
 
 // ------------------------------------------------- temperature-controlled
@@ -396,4 +611,68 @@ fn cooling_fan_and_sensor_config_errors() {
     assert!(e.contains("TB") || e.contains("PF3"), "{e}");
     // A heater's own sensor can be the one kept cool.
     load("cool \"bay\"", "cool \"bed\"").unwrap();
+}
+
+/// A fan capped below full duty gets no device backstop (the backstop has
+/// no hysteresis and ignores the cap): the host's cap holds, the reading
+/// settles where the capped fan balances, and nothing hunts.
+#[test]
+fn cooling_fan_with_a_duty_cap_does_not_hunt() {
+    let (m, sim) = trident("cool-cap", |t| {
+        t.replace(
+            "        target 45\n",
+            "        target 33\n        max-duty 0.5\n",
+        )
+        .replace("        min-temp 35\n", "        min-temp 28\n")
+    });
+    let clk = m.clock().clone();
+    heat_bay(&sim, 1.0);
+    clk.sleep(Duration::from_secs(120));
+    let (mut toggles, mut was, mut hi) = (0, false, f64::MIN);
+    for _ in 0..240 {
+        clk.sleep(Duration::from_millis(250));
+        let f = m.fans().into_iter().find(|f| f.name == "bay-fan").unwrap();
+        toggles += usize::from(f.forced != was);
+        was = f.forced;
+        assert_eq!(f.duty, 0.5, "the cap holds");
+        hi = hi.max(sensor(&m, "bay").temp.unwrap());
+    }
+    assert_eq!(toggles, 0, "no device backstop to fight the cap");
+    assert!(!was);
+    // More than the capped fan can remove: the reading rises past the
+    // old threshold (target + 5 = 38) instead of hunting around it.
+    assert!(hi > 38.0, "{hi}");
+    assert!(!matches!(m.state(), State::Faulted(_)));
+    m.shutdown().unwrap();
+}
+
+/// A `cool` fan whose sensor is on another device waits for that device's
+/// first report: no warning, no burst at full speed at start. A sensor
+/// device that goes silent is a failed sensor (fault duty, a warning).
+#[test]
+fn cooling_fan_with_a_sensor_on_another_device() {
+    let (m, sim) = trident("cool-cross", |t| {
+        t.replace("cool \"bay\"", "cool \"hotend\"")
+    });
+    let clk = m.clock().clone();
+    let mut seen_on = false;
+    for _ in 0..300 {
+        clk.sleep(Duration::from_millis(10));
+        seen_on |= sim.device(0).thermal().lock().unwrap().fan_on[BAY_FAN];
+    }
+    assert!(!seen_on, "no full-speed burst at start");
+    assert!(m.take_thermal_warnings().is_empty());
+    assert_eq!(fan(&m, "bay-fan"), 0.0);
+    // The tool device goes silent: its reading is no longer current.
+    sim.device(1).mute(true);
+    clk.sleep(Duration::from_secs(3));
+    let w = m.take_thermal_warnings();
+    assert!(
+        w.iter()
+            .any(|w| w.contains("fan `bay-fan`") && w.contains("fault duty")),
+        "{w:?}"
+    );
+    assert_eq!(fan(&m, "bay-fan"), 1.0);
+    sim.device(1).mute(false);
+    m.shutdown().ok();
 }

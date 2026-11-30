@@ -423,32 +423,58 @@ fan "controller" output="main:FAN2" {
 ```
 
 * **Where**: host side (`kiseki-machine/src/thermal.rs`, the fan loop of
-  `Thermal::process`). The host is the only place that enables and
-  releases drivers, and a fan has no deadline on the device, so the rule
-  needs no device support and no wire change. The machine records per
-  stepper whether it enabled the driver and has not released it since
-  (`Thermal::motor_on`: set by `enable`, cleared by `disable`, the
-  faulted release's confirmations and `recover`'s position read-back);
-  the fan is evaluated at every thermal report of its device (250 ms), so
+  `Thermal::process`). The host enables and releases drivers in normal
+  operation (the device also releases them on host loss, a `Shutdown`
+  severity fault and bootloader entry), and a fan has no deadline on the
+  device, so the rule needs no device support and no wire change. The
+  machine tracks per stepper whether **the driver is energised**
+  (`Thermal::motor_on`), not whether this session enabled it:
+  * seeded at connect from what each device reports (`GetPosition.enabled`),
+    so a host that restarts inside the device's host-loss timeout and
+    finds the drivers still holding starts the fan on (it used to switch
+    a running fan off under energised drivers, review finding 1); a motor
+    whose state cannot be read counts as energised (fail safe: fan on);
+  * set before an `enable` request is sent (a request whose reply is lost
+    may still have energised the driver) and cleared only by a confirmed
+    release: `disable`, the shutdown/drop release, the faulted release's
+    confirmations, `configure`'s release (and its read of an already
+    released motor; every stepper, with or without a `driver` node) and
+    `recover`'s position read-back (which also sets it where the device
+    holds the drivers).
+  The fan is evaluated at every thermal report of its device (250 ms), so
   it starts within one report of the enable. It follows the drivers, not
-  prints: homing, jogging and holding count.
-* **Machine fault**: a fault keeps the drivers enabled (so Z holds) and
-  the fan therefore keeps running; it stops `off-delay` after the faulted
-  release (default 10 min) has released them, or after `recover` +
-  `disable`.
+  prints: homing, jogging and holding count. Its duty is sent again every
+  `FAN_REFRESH_S` (5 s) and after a failed send (every fan: `FanSet`
+  has no acknowledgement, so a lost message or a device that lost its fan
+  state is repaired within 5 s; a failed send is repeated at the next
+  report).
+* **Machine fault**: a host-raised fault keeps the drivers enabled (so Z
+  holds) and the fan therefore keeps running; it stops `off-delay` after
+  the faulted release (default 10 min) has released them and the release
+  is confirmed, or after `recover` + `disable`. Where the device itself
+  released the drivers (`Shutdown`-severity faults) or the link is lost,
+  the fan still runs on until a release is confirmed (never, for a lost
+  link or `faulted-release-timeout "off"`): harmless, it cools nothing
+  that is on.
 * **Shutdown / drop of the machine**: the motors are released and the fan
   is sent its idle duty at once (no off-delay: nobody would end it). If a
   release failed, that fan is left running.
 * **Host loss** (process killed, link dead): the fan keeps its last duty
   for good; fans have no host-loss rule (as every fan). The device
-  releases the drivers at its host-loss timeout (5 s), so a fan left
-  running cools drivers that are off: harmless. A fan that was idle stays
+  releases the drivers at its host-loss timeout (`host-loss-timeout`,
+  default 5 s, up to 24 h), so a fan left running cools drivers that are
+  off: harmless; the fan is never off while the drivers are on, for any
+  timeout. A fan that was idle stays
   idle while nothing is enabled. Device resets start with the fan off.
 * **Device-side enforcement** (the fan on whenever the device itself has
   a driver enabled, e.g. a host that enabled the motors and then died
-  within the 5 s): not built; the host-loss timeout bounds that case.
+  within the host-loss timeout): not built. A dead host leaves the fan in
+  its last state, which is on if it had enabled the drivers; a restarted
+  host seeds the state from the device (above).
 * Tests: `kiseki-machine/tests/periph.rs` (follows enable outside a
-  print, off-delay, Faulted, shutdown, config errors). Not run on
+  print, off-delay and its restart on re-enable, Faulted, faulted release
+  then off, recover, drivers energised before the session, unknown driver
+  state, refresh, shutdown, config errors). Not run on
   hardware (`docs/hardware-test-queue.md` #179).
 
 ### Temperature sensors without a heater (`temperature-sensor`)
@@ -518,10 +544,23 @@ fan "bay-fan" output="main:FAN1" {
   heater's sensor: no conversion) → the fan runs at `fault-duty` (default
   full) with a warning; back to the law when the reading returns. Not a
   machine fault and not a print abort (PROPOSED; an option to fault is
-  parked in ksk-mhwq).
+  parked in ksk-mhwq). Two timing rules for a sensor on **another device**
+  than the fan (PROPOSED): the fan waits up to `COOL_START_WAIT_S` (2 s)
+  for the first report of the sensor's device before it counts the
+  sensor as failed (no warning and no burst at full speed at start; a
+  device that never reports then does count as failed); and a reading
+  that no new report has refreshed for `COOL_STALE_S` (1 s) counts as no
+  reading (a silent sensor device, e.g. a lost link, must not leave the
+  fan computing on the last value).
 * **`max-temp`** (optional, default none): the one explicit protection. A
   reading at or above it for 1 s (`MAX_TEMP_HOLD_S`, four reports, so one
-  noisy report cannot stop a print) raises a thermal alarm: machine fault,
+  noisy report cannot stop a print; the hold counts time **with
+  readings**: each reading adds at most `MAX_TEMP_HOLD_STEP_S` (0.5 s),
+  so a gap in the reports does not count as time above the limit and the
+  first hot reading after a gap cannot trip it; a reading below the limit
+  resets it; a missing reading neither advances nor resets it, so an
+  intermittent sensor that reads hot between drop-outs still reaches it)
+  raises a thermal alarm: machine fault,
   heaters off, motion halted, as for any thermal alarm; the fan keeps
   running at full. Default off because a warm electronics bay is not a
   hazard the firmware can remove by stopping (the drivers go on holding),
@@ -529,15 +568,25 @@ fan "bay-fan" output="main:FAN1" {
   (PROPOSED). It must lie above `target` and inside the sensor's range.
 * **Where and host loss**: the law runs on the host at every thermal
   report (250 ms). The device gets a **backstop** when it reads the
-  sensor itself (sensor and fan on one device): the existing `FanLink`
-  with its threshold at `target + 5 °C`
+  sensor itself (sensor and fan on one device) **and the host's own law
+  can reach full duty** (`max-duty` 1 and `max-power` 1): the existing
+  `FanLink` with its threshold at `target + 5 °C`
   (`COOL_BACKSTOP_ABOVE_TARGET_C`), so the device forces the fan to full
-  duty (`max-duty` and `max-power` do not apply to it) while the reading is
-  that hot, whatever the host does and with the host gone; it is shown as
-  `forced`. Below that, with the host gone, the fan keeps its last duty
+  duty while the reading is that hot, whatever the host does and with the
+  host gone; it is shown as `forced`. The device link has no hysteresis
+  and by design ignores `max-duty` and `max-power`, so for a **capped
+  fan it is not armed**: armed, it overrode the cap and hunted (a
+  60 s run with `max-duty 0.5` toggled the fan 29 times between 50 % and
+  full around `target + 5 °C`, review finding 4). A capped fan keeps the
+  user's cap: the reading may settle above the target, and with the host
+  gone the fan keeps its last duty. A proper fix needs a hysteresis in
+  the device's fan link (fw-core, wire): bean ksk-8e93. `max-duty` is
+  therefore a hard cap for the host law and, when it is below 1, for the
+  whole fan. Below that, with the host gone, the fan keeps its last duty
   (fans have no host-loss rule); the device releases the drivers and
   turns the heaters off at host loss, so the heat sources stop. Sensor
-  and fan on different devices: no backstop (last duty only). An open
+  and fan on different devices, or a capped fan: no backstop (last duty
+  only). An open
   NTC reads cold, so the backstop does not cover a failed sensor with
   the host gone.
 * **Machine fault**: fans keep being controlled while Faulted (the fan
@@ -575,7 +624,12 @@ led "case" output="main:FAN0" {
   own `led` resources (`STATUS`) are the firmware's status LEDs and stay
   with the firmware (refused with that message). A plain GPIO `output`
   or a heater output as an LED, and more than four switched outputs per
-  device (`MAX_FANS`), are not built (bean ksk-jf0j).
+  device (`MAX_FANS`), are not built (bean ksk-jf0j); a fan or LED on a
+  board output with index 4 or above (the Octopus's FAN4, FAN5) is a
+  config error at load that lists the usable ones
+  (`kiseki_config::thermal::MAX_FAN_OUTPUTS`). `max-power 0` is a config
+  error on an `led`, a `fan` and a `heater` alike (it used to drop the
+  node silently); remove the node to disable it. PROPOSED.
 * **Machine**: `Machine::set_led(name, 0..1)` (every state but Shutdown,
   Faulted included: a light is no hazard and is wanted when looking at a
   faulted printer), `queue_led` (at print time, like a fan), `leds()`.

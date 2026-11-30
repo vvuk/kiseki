@@ -235,9 +235,15 @@ fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
 /// The segment stream of [`print`] on the Ender example without shaping,
 /// as the simulated device receives it: (requests, digest). Recorded on
 /// `main` at 52047a78, the code before input shaping and pressure advance
-/// existed, with this file's `print` and [`stream_digest`] (the helpers
-/// use nothing that the branch added).
-const UNSHAPED_STREAM: (usize, u64) = (422, 0x5212_eb76_b7e9_57b5);
+/// existed (422, 0x5212_eb76_b7e9_57b5), with this file's `print` and
+/// [`stream_digest`] (the helpers use nothing that the branch added).
+/// Re-recorded on the `periph` branch (fix round): the stream depends on
+/// the host's request timing in virtual time, and that branch adds host
+/// traffic that has nothing to do with shaping (one position read per
+/// motor at connect to seed the motor fans, a fan duty resent every 5 s);
+/// the print is the same moves, only the segment boundaries moved with the
+/// clock (every motor still ends exactly on target: `check_all`).
+const UNSHAPED_STREAM: (usize, u64) = (430, 0x9448_7071_7c08_5752);
 
 /// With shaping off the planner's pieces go to the segment generators
 /// untouched: the device receives, bit for bit, the stream that the code

@@ -1005,6 +1005,9 @@ impl Machine {
                 probe,
             },
         ));
+        // A driver may already be energised (a host restart inside the
+        // device's host-loss timeout): the motor fans follow the device.
+        lock(&inner).seed_motor_state();
         let e_jump = lock(&inner).advance_junction();
         queue.lock().e_jump = e_jump;
         let stop = Arc::new(AtomicBool::new(false));
@@ -1084,7 +1087,6 @@ impl Machine {
         }
         let cfg = g.cfg.clone();
         for s in &cfg.steppers {
-            let Some(d) = &s.driver else { continue };
             // The service thread is locked out meanwhile: keep every
             // device's host-loss timer fed between driver setups.
             if let Err(l) = g.service(&[]) {
@@ -1107,6 +1109,13 @@ impl Machine {
                         source: e,
                     })?;
             }
+            // Read as released, or released and confirmed: the motor fan
+            // may run down. (A state that could not be read stays as it was.)
+            if p.is_ok() {
+                g.thermal.set_motor(&s.name, false);
+            }
+            let Some(d) = &s.driver else { continue };
+            let c = &mut g.devs[s.motor.device].client;
             let si = cfg
                 .steppers
                 .iter()
@@ -1152,6 +1161,11 @@ impl Machine {
                 .ok()
                 .and_then(Result::ok)
                 .is_some_and(|p| p.enabled);
+            // Fan first: a request whose reply is lost may still have
+            // energised the driver, so the fan errs on the on side until
+            // a confirmed release.
+            let name = g.motors[i].stepper.clone();
+            g.thermal.set_motor(&name, true);
             if let Err(e) = g.devs[d].client.enable_motor(m, true) {
                 // Refused part way: release what was enabled, stay put.
                 let _ = g.release_all();
@@ -1160,8 +1174,6 @@ impl Machine {
                     source: e,
                 });
             }
-            let name = g.motors[i].stepper.clone();
-            g.thermal.set_motor(&name, true);
             changed |= !was;
             if was {
                 // Enabled before this call (a host restart with the motors
@@ -2212,6 +2224,15 @@ impl Machine {
     /// (empty when none was requested).
     pub fn rt_status(&self) -> kiseki_host::relay::RtStatus {
         lock(&self.inner).hub.rt_status()
+    }
+
+    /// TEST AND DIAGNOSTIC HOOK: re-read which drivers the devices report
+    /// energised and bring the motor fans' view in line (done once at
+    /// connect; a test that enables drivers behind the machine's back, as
+    /// a host restart would find them, calls it to model that).
+    #[doc(hidden)]
+    pub fn resync_motor_state(&self) {
+        lock(&self.inner).seed_motor_state();
     }
 
     /// TEST AND DIAGNOSTIC HOOK, not part of the machine API: run `f` with
@@ -3297,6 +3318,17 @@ impl Inner {
         first.map_or(Ok(()), Err)
     }
 
+    /// Set the host's per-stepper "driver energised" state (what motor
+    /// fans follow) from what the devices report. A motor whose state
+    /// cannot be read counts as energised: the fan errs on the on side.
+    pub(crate) fn seed_motor_state(&mut self) {
+        for i in 0..self.motors.len() {
+            let on = self.read_position(i).map_or(true, |p| p.enabled);
+            let name = self.motors[i].stepper.clone();
+            self.thermal.set_motor(&name, on);
+        }
+    }
+
     pub(crate) fn read_position(&mut self, i: usize) -> Result<PositionReport, Lost> {
         let (d, m) = (self.motors[i].device, self.motors[i].index);
         let dn = self.dname(d);
@@ -4320,6 +4352,19 @@ impl Machine {
                 && !g.thermal.fans.iter().any(|x| x.cfg.name == f)
             {
                 return Err(MachineError::Refused(format!("no fan `{f}`")));
+            }
+            if let Some(f) = fan
+                && let Some(by) = g
+                    .thermal
+                    .fans
+                    .iter()
+                    .find(|x| x.cfg.name == f)
+                    .and_then(|x| x.cfg.bound())
+            {
+                // Its rule would overwrite the calibration's duty.
+                return Err(MachineError::Refused(format!(
+                    "fan `{f}` is set by its {by} rule; calibrate with a manual fan"
+                )));
             }
             g.thermal.set_target(i, 0.0)?;
             i
