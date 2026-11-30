@@ -689,21 +689,23 @@ fn credit_is_not_per_segment() {
     let acks: Vec<EnqueueResult> = o.acks();
     assert_eq!(acks[3].unwrap().free, 0);
     advance(&mut d, &mut o, 10 + 5 * 10 - 1); // first segment done
-    assert!(o.take::<Credit>(CreditTopic::TOPIC_ID).is_empty());
-    advance(&mut d, &mut o, 10 + 2 * 5 * 10 - 1); // second done: 2 free
+    // The first segment was staged out of the ring before the start and
+    // the second while the first ran (`MMotor::staged`): two ring slots
+    // free, the credit counts the ring alone (review C, minor 7).
     let c: Vec<Credit> = o.take(CreditTopic::TOPIC_ID);
     assert_eq!(c.len(), 1);
-    // Plus the third segment, staged out of the ring ahead of its start
-    // (`MMotor::staged`): its slot is free too.
-    assert_eq!((c[0].free, c[0].completed), (3, 2));
+    assert_eq!((c[0].free, c[0].completed), (2, 1));
+    advance(&mut d, &mut o, 10 + 2 * 5 * 10 - 1); // second done: 3 free
+    assert!(o.take::<Credit>(CreditTopic::TOPIC_ID).is_empty());
     enq(&mut d, &mut o, &seg(4, StreamMark::End, 5, 0));
     advance(&mut d, &mut o, 10 + 5 * 5 * 10);
     let c: Vec<Credit> = o.take(CreditTopic::TOPIC_ID);
-    // Since the last report (free 3, the ack then free 2 again): the
-    // quarter-queue wake-up is not reached before the stream end, which
-    // reports once.
-    assert_eq!(c.len(), 1, "{c:?}");
-    assert_eq!((c[0].free, c[0].completed), (4, 5));
+    // Since the last report (free 2, the ack then free 2 again): the
+    // quarter-queue wake-up (ring alone: two more slots free after the
+    // fourth segment), then the stream end.
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert_eq!((c[0].free, c[0].completed), (4, 4));
+    assert_eq!((c[1].free, c[1].completed), (4, 5));
     assert!(d.fault().is_none());
 }
 
@@ -1466,8 +1468,9 @@ fn four_motors_switch_segments_in_the_same_tick() {
     assert!(acks.iter().all(Result::is_ok), "{acks:?}");
     assert!(d.fault().is_none(), "{:?}", d.fault());
     assert_eq!(d.segment_starts(), 4 * u32::from(total));
-    // Only the four stream starts popped in their own tick.
-    assert_eq!(d.segment_start_pops(), 4);
+    // No segment start popped the ring in its own tick: the four stream
+    // starts were staged in the ticks before (review C, major 3).
+    assert_eq!(d.segment_start_pops(), 0);
     for motor in 0..4usize {
         let v = 0.5 + motor as f64 / 8.0;
         let want = (v * 20.0 * f64::from(total - 1)).floor() as i64;

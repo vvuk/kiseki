@@ -3589,3 +3589,26 @@ fit. Results: (pending hardware run).
     images; the timed image's handler entries no longer bunch with the
     marker.
 
+
+## 172. Timed step output, review C round: one entry per step, path-independent step time (ksk-3kkc)
+
+Images in `fw/target/steptime-b/` (commands in the bean's round-C summary):
+`skr-bench-timed.elf` (full statistics), `skr-bench-timed-lean.elf`
+(busy/entries/steps only: the true handler cost),
+`skr-bench-timed-mirror.elf`, `skr-bench-burst-mirror.elf`, `skr-normal.elf`.
+
+1. Lean image, profile a (one motor, 1000 steps/s) and the four-motor print
+   mix: `handler entries` equal to `steps` (one per step, was 2); busy per
+   step (expected 70-90 device ticks); set `G0_COST.entry` from it.
+2. Full image, same profiles: step lateness histogram. Expected nearly all
+   steps <= 0.25 us; a tail up to the longest PRIMASK section. If steps
+   sit at a fixed lateness above 0.25 us, raise `PlayTiming::lead` /
+   `lead_kick` by that much.
+3. Mirror image on the analyser, profile a: STEP intervals within +-125-250
+   ns of 1000 us except where a critical section delayed an entry (the
+   +-4.5 us cluster of round C gone).
+4. Profile c (four motors starting and reversing together at the limit):
+   completes without `Late`; the overrun monitor now judges the tick's own
+   cost (wall less TIM2 busy).
+5. Profile b on burst and timed: same steps in the same time (bench
+   recording at the device's tick rate is still OPEN, see the handoff).

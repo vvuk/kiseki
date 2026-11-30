@@ -39,9 +39,11 @@ WIDE='__aeabi_uidiv|__aeabi_uidivmod|__aeabi_idiv|__aeabi_idivmod|__multi3|__aea
 # name|max lines of code (instructions and literal-pool words)|allowed wide calls (count per helper, "" for none).
 # A name starting with "~" matches anywhere in the demangled symbol
 # (generic methods print as `<Type<..>>::name::<..>`).
+# segment_done 176 (2026-11-30, review C: the ring length read once for the
+# credit kick and the stream end).
 CHECKS='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
 kiseki_fw_core::motion::start_segment|200|
-kiseki_fw_core::motion::segment_done|175|
+kiseki_fw_core::motion::segment_done|180|
 SysTick|3550|__aeabi_uidiv=1
 <kiseki_fw_stm32::hal::BoardHal>::emit_pending|700|
 ~::pulse_run_one::<|70|'
@@ -53,18 +55,26 @@ SysTick|3550|__aeabi_uidiv=1
 # `step_interval::Player::service` inlined (bench image: with the
 # statistics); step_timed_out is the hand-over with `Filler::push` inlined
 # (one entry per motor sample, no per-step work); recip_change the
-# reciprocal on a speed change (its one division: the reseed). Bounds
-# cover the bench image (2026-11-29: TIM2 1 246, step_timed_out 345 with
-# the bench fill timing, recip_change 166; normal image TIM2 984, step_timed_out 327).
+# reciprocal on a speed change (division-free since review C: a table
+# seed, two Newton steps, an exact ceiling). Round C (one entry per step):
+# TIM2 is the run loop with the single-motor fast path (event_one,
+# event_many, start, refill out of line, listed too). Bounds cover the
+# bench image (2026-11-30: TIM2 204, step_timed_out 388 with the arm owed
+# for idle motors and the bench fill timing, event_one 211, event_many
+# 232, start 116, refill 154, recip_change 263 with the seed inlined).
 # Run it on a
 # timed image too: `sh check-tick-code.sh <timed ELF>`.
 CHECKS_TIMED='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
 kiseki_fw_core::motion::start_segment|200|
-kiseki_fw_core::motion::segment_done|175|
+kiseki_fw_core::motion::segment_done|180|
 SysTick|4100|__aeabi_uidiv=1
-TIM2|1400|
-~::step_timed_out::<|380|
-kiseki_fw_support::step_interval::recip_change|190|__aeabi_uidiv=1'
+TIM2|260|
+~::step_timed_out::<|420|
+~::event_one::<|260|
+~::event_many::<|420|
+~step_interval::Player<4>>::start|150|
+~::refill::<|200|
+kiseki_fw_support::step_interval::recip_change|300|'
 # Since ksk-dhie step 3 the fast path (formerly `Device::fast_path_busy`)
 # is inlined into SysTick (in SRAM with tick-in-ram) and the chore of the
 # tick is `motion::run_chore` (out of line, flash: H's intake and one

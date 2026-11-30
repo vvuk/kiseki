@@ -73,7 +73,7 @@ fn nominal(e: &Entry, at: u32) -> Vec<f64> {
 #[test]
 fn crossing_convention_matches_the_evaluator_floor() {
     let mut s = 7u64;
-    let mut f: Filler<1> = Filler::new(T).unwrap();
+    let mut f: Filler<1> = Filler::new(T, TIMING).unwrap();
     let mut worst = 0f64;
     for case in 0..20_000 {
         // Terms on the Q.24 grid (low 31 bits zero): exact in the chord.
@@ -124,7 +124,7 @@ fn crossing_convention_matches_the_evaluator_floor() {
 /// the window.
 #[test]
 fn integer_start_convention() {
-    let mut f: Filler<1> = Filler::new(T).unwrap();
+    let mut f: Filler<1> = Filler::new(T, TIMING).unwrap();
     let e = f
         .entry(
             0,
@@ -308,7 +308,7 @@ impl<const M: usize> Run<M> {
             evals: [const { Evaluator::new(0) }; M],
             segs,
             next: [t0; M],
-            filler: Filler::new(T).unwrap(),
+            filler: Filler::new(T, TIMING).unwrap(),
             q: leak(Queues::new()),
             player: Player::new(b, TIMING),
             shared: leak(SharedPlayStats::new()),
@@ -358,21 +358,22 @@ impl<const M: usize> Run<M> {
                 self.next[i] = self.next[i].wrapping_add(T);
             }
         }
-        pend |= self.filler.tick_end(self.q);
+        let arm = self.filler.tick_end(self.q);
         let stalled = self.stall.contains(&self.tick);
         self.tick += 1;
         if !stalled {
-            // Events during the fill (the handler preempts it), then the
-            // pend at the fill's end.
+            // Events during the fill (the handler preempts it).
             self.play_until(now.wrapping_add(50));
             self.io.set(now.wrapping_add(50));
         }
-        if pend {
-            self.io.pended = true;
-            if !stalled {
-                self.play_until(now.wrapping_add(50));
+        // The arm owed, with the handler held off (it cannot run inside).
+        if let Some(a) = arm {
+            self.q.arm_idle(&mut self.io, a);
+            if self.io.pended {
+                self.pends += 1;
             }
         }
+        let _ = pend;
     }
 
     fn play_until(&mut self, horizon: u32) {
@@ -380,7 +381,6 @@ impl<const M: usize> Run<M> {
             let stalled = self.stall.contains(&self.tick.wrapping_sub(1)) && self.tick > 0;
             let at = if self.io.pended && !stalled {
                 self.io.pended = false;
-                self.pends += 1;
                 self.io.t.get()
             } else if let Some(a) = self.io.armed {
                 let a = a.wrapping_add(self.lag);
@@ -394,7 +394,7 @@ impl<const M: usize> Run<M> {
             self.io.set(at);
             self.io.armed = None;
             self.player
-                .service::<true, M, VIo>(self.q, &mut self.io, self.shared);
+                .service::<STATS_FULL, M, VIo>(self.q, &mut self.io, self.shared);
         }
     }
 
@@ -627,18 +627,20 @@ fn one_motor_constant_speed_intervals() {
     }
 }
 
-/// A handler late by 0, 1, 10 and 100 us after each armed instant: every
-/// step still emitted once in order; lateness beyond the window counts
-/// late, never loses.
+/// A handler late by 0, 1 and 10 us after every armed instant: every step
+/// still emitted once in order; lateness counts late, never loses. (A
+/// handler 100 us late on *every* entry cannot keep up with four motors at
+/// four steps per tick at all: four writes per entry; that is not a
+/// critical section but a broken core, see the held-off test below.)
 #[test]
 fn late_handler_never_loses_steps() {
     let l = f64::from(g0_timed(4).steps_per_tick.max(4));
-    for lag in [0u32, 8, 80, 800] {
+    for lag in [0u32, 8, 80] {
         let mut r: Run<4> = Run::new(0, segs(11 + u64::from(lag), 2000, l, 0.03));
         r.lag = lag;
         r.run(0, 2200, 200, 5);
         check(&r);
-        if lag >= 800 {
+        if lag >= 80 {
             assert!(r.player.stats.late_steps > 0);
         }
     }
@@ -696,33 +698,202 @@ fn full_queue_holds_and_merges_without_loss() {
     assert!(r.player.stats.late_steps > 0);
 }
 
-/// A reversal while an entry is held: truly unrecoverable (the count
-/// would be wrong): counted lost, which the board latches.
+/// Held entries: one slot per direction run (a reversal behind a held
+/// run takes the second); only a third run while both are held (the
+/// handler held off across two reversals) cannot be queued: counted lost,
+/// which the board latches.
 #[test]
-fn reversal_behind_a_full_queue_is_lost() {
+fn two_held_runs_then_a_third_is_lost() {
     let q: &Queues<1> = leak(Queues::new());
-    let mut f: Filler<1> = Filler::new(T).unwrap();
-    let c = Chord {
+    let mut f: Filler<1> = Filler::new(T, TIMING).unwrap();
+    let fwd = Chord {
         frac: 0,
         d1: ONE as i32,
     };
+    let rev = Chord {
+        frac: 0,
+        d1: -(ONE as i32),
+    };
     for k in 0..QUEUE as u32 {
-        f.push(q, 0, 1, c, k * T);
+        f.push(q, 0, 1, fwd, k * T);
     }
-    f.push(q, 0, 1, c, 9 * T);
-    f.push(q, 0, 2, c, 10 * T);
+    f.push(q, 0, 1, fwd, 9 * T);
+    f.push(q, 0, 2, fwd, 10 * T);
     assert_eq!((f.stats.held, f.stats.merged, f.stats.lost), (1, 1, 0));
-    f.push(
-        q,
-        0,
-        -1,
-        Chord {
-            frac: 0,
-            d1: -(ONE as i32),
-        },
-        11 * T,
-    );
+    f.push(q, 0, -1, rev, 11 * T);
+    f.push(q, 0, -2, rev, 12 * T);
+    assert_eq!((f.stats.held, f.stats.merged, f.stats.lost), (2, 2, 0));
+    f.push(q, 0, 1, fwd, 13 * T);
     assert_eq!(f.stats.lost, 1);
+}
+
+/// Major 4: a legal stream reversing while the handler is held off for
+/// about 300 us (three motion ticks, a long critical section) with the
+/// queue full: the reversal takes the second held slot, nothing is lost,
+/// every step comes out afterwards.
+#[test]
+fn handler_held_off_across_a_reversal_loses_nothing() {
+    let q = |x: f64| (x * Q55 as f64) as i64;
+    let mut held = 0;
+    for stall_at in [95u32, 98, 100, 101, 103] {
+        let mut r: Run<2> = Run::new(
+            0,
+            [
+                std::vec![
+                    Prepared {
+                        d1: q(1.0),
+                        d2: 0,
+                        d3: 0,
+                        duration: 100,
+                    },
+                    Prepared {
+                        d1: q(-1.0),
+                        d2: 0,
+                        d3: 0,
+                        duration: 100,
+                    },
+                ],
+                std::vec![Prepared {
+                    d1: q(0.5),
+                    d2: 0,
+                    d3: 0,
+                    duration: 200,
+                }],
+            ],
+        );
+        r.stall = stall_at..stall_at + 3;
+        r.run(0, 260, 0, 1);
+        let c = check(&r);
+        assert_eq!(c.steps, 300, "stall at {stall_at}");
+        assert_eq!(r.filler.stats.lost, 0, "stall at {stall_at}");
+        held += r.filler.stats.held;
+    }
+    assert!(held > 0, "the queue never filled");
+}
+
+/// Step time is path independent: one motor at constant speed, sparse
+/// (one step per entry, each armed by the filler for an idle motor) and
+/// dense (several steps per entry, armed by the handler, some reached
+/// inside a run), with the handler entered 0 to 4 device ticks after its
+/// compare (within the lead): every step is written at its planned
+/// device tick (the virtual counter: exactly; the fraction of a tick
+/// aside), and there is exactly one handler entry per step event.
+#[test]
+fn steps_written_at_their_time_on_every_path() {
+    let q = |x: f64| (x * Q55 as f64) as i64;
+    for (speed, lag) in [
+        (0.1, 0u32),
+        (0.1, 4),
+        (0.37, 2),
+        (3.3, 0),
+        (3.3, 4),
+        (-2.6, 3),
+    ] {
+        // At rest first: a backward step from an integer position is at
+        // the window start, which must not be the harness's first tick.
+        let rest = Prepared {
+            d1: 0,
+            d2: 0,
+            d3: 0,
+            duration: 5,
+        };
+        let mut r: Run<1> = Run::new(
+            0,
+            [std::vec![
+                rest,
+                Prepared {
+                    d1: q(speed),
+                    d2: 0,
+                    d3: 0,
+                    duration: 2000,
+                }
+            ]],
+        );
+        r.lag = lag;
+        r.run(0, 2100, 0, 1);
+        let c = check(&r);
+        assert!(c.worst_late <= 1.0, "{speed} {lag}: {c:?}");
+        assert!(c.worst_early < 1.0, "{speed} {lag}: {c:?}");
+        let st = r.player.stats;
+        assert_eq!(st.late_hist[0], c.steps, "{speed} {lag}: {st:?}");
+        // One entry per step event: sparse, each step its own entry; dense,
+        // steps 2 us apart or closer share a run.
+        assert!(st.entries <= c.steps + 2, "{speed} {lag}: {st:?}");
+        if speed < 1.0 {
+            assert!(st.entries >= c.steps, "{speed} {lag}: {st:?}");
+        }
+    }
+}
+
+/// The arming interleavings between the filler (push, then the arm at
+/// the tick's end with the handler held off) and the handler.
+#[test]
+fn arming_interleavings() {
+    // First crossing half a motion tick into the window.
+    let c = Chord {
+        frac: 3 << 22,
+        d1: ONE as i32 / 2,
+    };
+    let lk = TIMING.lead_kick;
+    let ds = TIMING.dir_setup;
+    // (a) Idle motor: the arm is the first step less the leads (DIR first).
+    let mut r: Run<2> = Run::new(0, [Vec::new(), Vec::new()]);
+    assert!(r.filler.push(r.q, 0, 1, c, 2 * T));
+    let a = r.filler.tick_end(r.q).unwrap();
+    assert_eq!(a.motors, 1);
+    let first = 2 * T + T / 2;
+    assert!(a.at.abs_diff(first - lk - ds - TIMING.group) <= 1, "{a:?}");
+    r.q.arm_idle(&mut r.io, a);
+    assert_eq!(r.io.armed, Some(a.at));
+    assert_eq!(r.q.armed(), Some(a.at));
+    // (b) The same motor, still idle, queued again next tick with a later
+    // first step: the earlier instant stays armed.
+    assert!(r.filler.push(r.q, 0, 1, c, 3 * T));
+    let b = r.filler.tick_end(r.q).unwrap();
+    r.q.arm_idle(&mut r.io, b);
+    assert_eq!(r.io.armed, Some(a.at));
+    // The handler at that instant takes both entries in order, writes DIR,
+    // steps at the planned time, then arms the next.
+    r.io.set(a.at);
+    r.io.armed = None;
+    r.player
+        .service::<STATS_FULL, 2, VIo>(r.q, &mut r.io, r.shared);
+    assert_eq!(r.io.dirs.len(), 1);
+    assert_eq!(r.io.steps.first().map(|x| x.0), Some(first));
+    let next = r.q.armed().unwrap();
+    assert_eq!(r.io.armed, Some(next));
+    assert_eq!(next, 3 * T + T / 2 - TIMING.lead);
+    // (c) A second motor queued while idle with an earlier step than the
+    // handler's armed instant: the arm moves earlier; that entry plays it
+    // and re-arms for motor 0.
+    assert!(r.filler.push(r.q, 1, 1, c, 3 * T - T / 2 - 40));
+    let d = r.filler.tick_end(r.q).unwrap();
+    assert_eq!(d.motors, 2);
+    r.q.arm_idle(&mut r.io, d);
+    assert_eq!(r.io.armed, Some(d.at));
+    r.io.set(d.at);
+    r.io.armed = None;
+    r.player
+        .service::<STATS_FULL, 2, VIo>(r.q, &mut r.io, r.shared);
+    assert_eq!(r.io.armed, Some(next));
+    // (d) A run between the push and the arm took the entry (the kick
+    // from the push): the arm finds the motor busy and leaves the
+    // handler's instant alone.
+    assert!(r.filler.push(r.q, 1, 1, c, 4 * T));
+    r.io.set(r.io.t.get() + 10);
+    r.player
+        .service::<STATS_FULL, 2, VIo>(r.q, &mut r.io, r.shared);
+    let h = r.io.armed;
+    let e = r.filler.tick_end(r.q).unwrap();
+    r.q.arm_idle(&mut r.io, e);
+    assert_eq!(r.io.armed, h);
+    // (e) An arm for an instant already past pends the interrupt.
+    let mut r: Run<1> = Run::new(0, [Vec::new()]);
+    assert!(r.filler.push(r.q, 0, 1, c, 0));
+    let a = r.filler.tick_end(r.q).unwrap();
+    r.io.set(5 * T);
+    r.q.arm_idle(&mut r.io, a);
+    assert!(r.io.pended);
 }
 
 /// The arming race: a push for an idle motor reports it (the board
@@ -737,7 +908,8 @@ fn push_reports_an_idle_handler() {
     assert!(r.filler.push(r.q, 0, 3, c, 2 * T));
     // The handler takes it: motor 0 busy, motor 1 idle.
     r.io.set(10);
-    r.player.service::<true, 2, VIo>(r.q, &mut r.io, r.shared);
+    r.player
+        .service::<STATS_FULL, 2, VIo>(r.q, &mut r.io, r.shared);
     assert_eq!(r.q.idle(), 0b10);
     assert!(!r.filler.push(r.q, 0, 3, c, 3 * T));
     assert!(r.filler.push(r.q, 1, 3, c, 3 * T));
@@ -783,4 +955,11 @@ fn limits_from_the_cost_model() {
         assert!(l.admits(l.steps_per_tick as i32) && !l.admits(-(l.steps_per_tick as i32) - 1));
     }
     assert!(TIMING.valid());
+}
+
+#[test]
+fn division_free_seed_is_the_exact_ceiling() {
+    for md in (1u32 << 15)..(1 << 16) {
+        assert_eq!(super::seed(md), u32::MAX / md + 1, "md {md}");
+    }
 }

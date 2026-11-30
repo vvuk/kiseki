@@ -60,17 +60,38 @@
 //! queued step is emitted exactly once; a step after its window end is
 //! counted late ([`PlayStats::late_steps`]), never lost.
 //!
-//! **Arming race.** The filler and the handler share only the queues and
-//! the idle word. The handler runs at a higher priority than the motion
-//! tick (G0: TIM2 level 0, SysTick level 1), so each handler run is atomic
-//! as seen from the filler. The filler pushes the entry (the tail index
-//! store publishes it), then reads the idle word; the handler, in one run,
-//! takes entries of idle motors and stores the idle word last. If the run
-//! came before the push, the motor's idle bit is set when the filler reads
-//! it and the filler pends the interrupt ([`Filler::push`] returns `true`;
-//! the board pends once per tick); if after, the run saw the entry. No
-//! masking is needed. An entry for a busy motor needs nothing: it is taken
-//! when the motor's current entry ends, which is armed already.
+//! **Step time.** The handler arms the compare [`PlayTiming::lead`]
+//! before an action ([`PlayTiming::lead_kick`] when the filler arms it for
+//! an idle motor) and, by whatever path it reaches the action (a compare
+//! entry, the next event inside the same run), spins to the action's
+//! exact device tick and then writes the pin: every step is written at
+//! its time plus the same few cycles, unless the entry itself comes later
+//! than the lead (a PRIMASK section in thread mode). The leads are
+//! calibration constants (the bench's step-lateness histogram).
+//!
+//! **Arming** (one handler entry per step event). The filler and the
+//! handler share the queues, the idle word, the kick word and the armed
+//! instant. The handler runs at a higher priority than the motion tick
+//! (G0: TIM2 level 0, SysTick level 1), so each handler run is atomic as
+//! seen from the filler; it stores the idle word and the armed instant at
+//! the end of every run. The filler pushes the entry (the tail index
+//! store publishes it), then reads the idle word:
+//!
+//! * motor busy: the handler takes the entry when the motor's current
+//!   one ends (that end is armed already). A run between the push and the
+//!   read can only have made it busier or idle-after-taking; either way
+//!   the entry is taken or seen below.
+//! * motor idle: the filler bumps the kick word (the next run takes
+//!   idle motors' entries) and owes an [`Arm`] at `first - lead_kick` (less
+//!   the DIR setup on a reversal). At the end of the tick
+//!   ([`Filler::tick_end`]) the board calls [`Queues::arm_idle`] with the
+//!   handler held off (G0: a PRIMASK section of about 20 instructions):
+//!   if none of those motors is idle any more a run took them and armed
+//!   for them; else the compare is written when nothing earlier is armed,
+//!   and an instant already past pends the interrupt. A run between the
+//!   push and the arm that took the entry (an earlier kick) leaves at
+//!   most one early, empty entry; none can be lost, because the handler's
+//!   own next instant is in its state and every entry re-arms it.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -244,7 +265,7 @@ impl Recip {
         // md >= 2^15: ceil(2^32 / md) is at most 2^17. Rounded up, so a
         // crossing exactly on an integer speed's grid is not placed
         // early.
-        self.r = (u32::MAX.checked_div(md).unwrap_or(0)).wrapping_add(1);
+        self.r = seed(md);
         RecipKind::Reseed
     }
 
@@ -277,6 +298,59 @@ impl Recip {
         let sh = self.e.wrapping_sub(1).min(31);
         (q.wrapping_add(127) >> 7).wrapping_add((1u32 << sh).wrapping_sub(1)) >> sh
     }
+}
+
+/// Seeds of the reseed: `2^32 / m` at the middle of each of 64 bins of
+/// the mantissa `2^15 <= md < 2^16` (bin `(md >> 9) - 64`): relative error
+/// at most 2^-7.
+#[allow(clippy::indexing_slicing)]
+const SEEDS: [u32; 64] = {
+    let mut t = [0u32; 64];
+    let mut k = 0;
+    while k < 64 {
+        let mid = ((k as u64 + 64) << 9) + 256;
+        t[k] = ((1u64 << 32) / mid) as u32;
+        k += 1;
+    }
+    t
+};
+
+/// `ceil(2^32 / md)` for a mantissa `2^15 <= md < 2^16` without a
+/// division (the M0+ has none; `__aeabi_uidiv` costs a few hundred
+/// cycles): a table seed, two Newton steps (2^-7 -> 2^-14 -> rounding),
+/// then the exact ceiling by stepping the residual (at most a few units;
+/// bounded, a division only if that ever fails). The result is the same
+/// as `u32::MAX / md + 1`.
+#[inline(always)]
+fn seed(md: u32) -> u32 {
+    let k = ((md >> 9) as usize).wrapping_sub(64) & 63;
+    let mut r = SEEDS.get(k).copied().unwrap_or(1 << 16);
+    for _ in 0..2 {
+        // r md - 2^32 (wraps to the signed residual, |err| < 2^26).
+        let err = md.wrapping_mul(r) as i32;
+        let c = (r as i32).wrapping_mul(err >> 13) >> 19;
+        r = (r as i32).wrapping_sub(c) as u32;
+    }
+    let mut err = md.wrapping_mul(r) as i32;
+    let m = md as i32;
+    for _ in 0..8 {
+        if err < 0 {
+            r = r.wrapping_add(1);
+            err = err.wrapping_add(m);
+        } else if err >= m {
+            r = r.wrapping_sub(1);
+            err = err.wrapping_sub(m);
+        } else {
+            return r;
+        }
+    }
+    seed_div(md)
+}
+
+#[cold]
+#[inline(never)]
+fn seed_div(md: u32) -> u32 {
+    (u32::MAX.checked_div(md).unwrap_or(0)).wrapping_add(1)
 }
 
 /// The slow path's first crossing (Q.16 fraction of the tick): one 64/32
@@ -338,6 +412,11 @@ pub struct Queues<const M: usize> {
     /// pends the interrupt): the handler looks into idle motors' queues
     /// only when this changed, so a compare entry costs no queue reads.
     kick: AtomicU32,
+    /// The compare instant last armed (handler, or [`Queues::arm_idle`]),
+    /// valid while `armed_on` is 1. Each is written only by a context the
+    /// other cannot interrupt meanwhile (module doc "Arming").
+    armed_at: AtomicU32,
+    armed_on: AtomicU32,
 }
 
 impl<const M: usize> Default for Queues<M> {
@@ -356,6 +435,8 @@ impl<const M: usize> Queues<M> {
             tail: [const { AtomicU32::new(0) }; M],
             idle: AtomicU32::new(all_bits(M)),
             kick: AtomicU32::new(0),
+            armed_at: AtomicU32::new(0),
+            armed_on: AtomicU32::new(0),
         }
     }
 
@@ -378,6 +459,39 @@ impl<const M: usize> Queues<M> {
     #[inline(always)]
     pub fn idle(&self) -> u32 {
         self.idle.load(Ordering::Relaxed)
+    }
+
+    /// The compare instant armed, if any (handler or filler).
+    pub fn armed(&self) -> Option<u32> {
+        (self.armed_on.load(Ordering::Relaxed) != 0).then(|| self.armed_at.load(Ordering::Relaxed))
+    }
+
+    /// The filler's [`Arm`] ([`Filler::tick_end`]): program the compare
+    /// for `a.at` unless one of the handler's is armed no later, or none of
+    /// `a.motors` is idle any more (a run took them and armed for them).
+    /// A few loads, one compare and the compare write.
+    ///
+    /// **The handler must not run during this call** (G0: inside a
+    /// PRIMASK critical section, about 20 instructions; the handler only
+    /// ever runs to completion, so outside the call each side sees the
+    /// other's words as of a whole run or a whole call). An instant
+    /// already past pends the interrupt.
+    #[inline(always)]
+    pub fn arm_idle<IO: StepIo>(&self, io: &mut IO, a: Arm) {
+        if self.idle() & a.motors == 0 {
+            return;
+        }
+        if self.armed_on.load(Ordering::Relaxed) != 0
+            && (a.at.wrapping_sub(self.armed_at.load(Ordering::Relaxed)) as i32) >= 0
+        {
+            return;
+        }
+        io.arm(a.at);
+        self.armed_at.store(a.at, Ordering::Relaxed);
+        self.armed_on.store(1, Ordering::Relaxed);
+        if (a.at.wrapping_sub(io.now()) as i32) <= 0 {
+            io.pend();
+        }
     }
 
     /// Producer: queue `e` for motor `i`; `false` when full (nothing
@@ -453,9 +567,12 @@ struct Track {
     /// Q.16 device ticks per step at `d`.
     interval: u32,
     slow: bool,
-    /// An entry held back because the queue was full (pushed first next
-    /// time; later entries of the same direction merge into it).
-    held: Option<Entry>,
+    /// Direction of the last entry handed on (queued or held; 0: none).
+    dir: i8,
+    /// Entries held back because the queue was full, in queue order:
+    /// at most two direction runs (pushed first next time; a later entry
+    /// of the last run's direction merges into it).
+    held: [Option<Entry>; 2],
 }
 
 /// The filler's statistics (device-local; counters wrap).
@@ -473,12 +590,25 @@ pub struct FillStats {
     /// Entries merged into a held one (same direction; count exact, the
     /// merged steps come later, as a burst at the least period).
     pub merged: u32,
-    /// Steps that could not be queued (a full queue holding an entry of the
-    /// other direction): the count would be wrong, the board latches
-    /// `InternalError` ([`crate::step_interval`] callers).
+    /// Steps that could not be queued (a full queue with both held slots
+    /// taken and a third direction run, i.e. the handler held off for
+    /// about two direction reversals): the count would be wrong, the board
+    /// latches `InternalError` ([`crate::step_interval`] callers).
     pub lost: u32,
     /// Most entries queued per motor (high-water, after a push).
     pub queue_max: [u8; MAX_MOTORS],
+}
+
+/// The compare instant the filler owes the handler for motors it queued
+/// for while they were idle ([`Filler::tick_end`], then
+/// [`Queues::arm_idle`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arm {
+    /// Compare instant (device tick): the earliest such entry's first
+    /// action less [`PlayTiming::lead_kick`].
+    pub at: u32,
+    /// The motors concerned (bit per motor).
+    pub motors: u32,
 }
 
 /// The motion tick's side: one [`Entry`] per motor sample with steps.
@@ -486,28 +616,40 @@ pub struct FillStats {
 pub struct Filler<const M: usize> {
     /// Device ticks per motion tick.
     t: u32,
+    /// [`PlayTiming::lead_kick`], [`PlayTiming::dir_setup`] and
+    /// [`PlayTiming::group`].
+    lead: u32,
+    dir_setup: u32,
+    group: u32,
     tracks: [Track; M],
     held_any: bool,
+    arm: Option<Arm>,
     /// Statistics.
     pub stats: FillStats,
 }
 
 impl<const M: usize> Filler<M> {
-    /// For a motion tick of `t` device ticks (`1..=2^14`; `None` outside).
-    pub const fn new(t: u32) -> Option<Self> {
+    /// For a motion tick of `t` device ticks (`1..=2^14`; `None` outside)
+    /// and the handler's timing (the compare lead of an idle motor).
+    pub const fn new(t: u32, timing: PlayTiming) -> Option<Self> {
         if t == 0 || t > 1 << 14 || M > MAX_MOTORS {
             return None;
         }
         Some(Self {
             t,
+            lead: timing.lead_kick,
+            dir_setup: timing.dir_setup,
+            group: timing.group,
             tracks: [Track {
                 recip: Recip { r: 0, e: 0 },
                 d: 0,
                 interval: u32::MAX,
                 slow: true,
-                held: None,
+                dir: 0,
+                held: [None, None],
             }; M],
             held_any: false,
+            arm: None,
             stats: FillStats {
                 entries: 0,
                 steps: 0,
@@ -551,8 +693,8 @@ impl<const M: usize> Filler<M> {
 
     /// Queue one sample's steps (`steps` non-zero, sign = direction, at
     /// most `i16::MAX`). Returns `true` when the handler had motor `motor`
-    /// idle: the caller pends the event interrupt (once per tick is
-    /// enough; module doc "Arming race"). O(1): no per-step work.
+    /// idle: [`Filler::tick_end`] then owes an [`Arm`] (module doc
+    /// "Arming"). O(1): no per-step work.
     #[inline(always)]
     pub fn push<const QM: usize>(
         &mut self,
@@ -573,7 +715,16 @@ impl<const M: usize> Filler<M> {
         self.stats.steps = self.stats.steps.wrapping_add(steps.unsigned_abs());
         if !self.held_any && q.push(motor, &e) {
             self.note_len(q, motor);
-            return kick_if_idle(q, motor);
+            let dir: i8 = if e.steps > 0 { 1 } else { -1 };
+            let rev = match self.tracks.get_mut(motor) {
+                Some(tr) => {
+                    let r = tr.dir != dir;
+                    tr.dir = dir;
+                    r
+                }
+                None => true,
+            };
+            return self.kick_if_idle(q, motor, e.first, rev);
         }
         self.queue_slow(q, motor, e, steps.unsigned_abs())
     }
@@ -588,6 +739,42 @@ impl<const M: usize> Filler<M> {
         }
     }
 
+    /// After a push for `motor` (entry's first step at `first`, `rev`: a
+    /// DIR write comes first): if the handler has the motor idle, bump the
+    /// kick word and owe an [`Arm`]; `true` then.
+    #[inline(always)]
+    fn kick_if_idle<const QM: usize>(
+        &mut self,
+        q: &Queues<QM>,
+        motor: usize,
+        first: u32,
+        rev: bool,
+    ) -> bool {
+        if q.idle() & (1 << motor) == 0 {
+            return false;
+        }
+        q.bump_kick();
+        let mut at = first.wrapping_sub(self.lead);
+        if rev {
+            at = at.wrapping_sub(self.dir_setup).wrapping_sub(self.group);
+        }
+        self.arm = Some(match self.arm {
+            Some(a) => Arm {
+                at: if (at.wrapping_sub(a.at) as i32) < 0 {
+                    at
+                } else {
+                    a.at
+                },
+                motors: a.motors | 1 << motor,
+            },
+            None => Arm {
+                at,
+                motors: 1 << motor,
+            },
+        });
+        true
+    }
+
     /// A full queue or a held entry (rare: the handler far behind).
     #[cold]
     #[inline(never)]
@@ -599,68 +786,94 @@ impl<const M: usize> Filler<M> {
         n: u32,
     ) -> bool {
         let pend = self.flush_held(q);
+        let dir: i8 = if e.steps > 0 { 1 } else { -1 };
         let Some(tr) = self.tracks.get_mut(motor) else {
             return pend;
         };
-        match tr.held {
-            None => {
-                if q.push(motor, &e) {
-                    self.note_len(q, motor);
-                    return kick_if_idle(q, motor) || pend;
-                }
-                tr.held = Some(e);
+        let rev = tr.dir != dir;
+        if tr.held[0].is_none() && q.push(motor, &e) {
+            tr.dir = dir;
+            self.note_len(q, motor);
+            return self.kick_if_idle(q, motor, e.first, rev) || pend;
+        }
+        let same = |h: &Option<Entry>| h.is_some_and(|h| (h.steps > 0) == (e.steps > 0));
+        match &mut tr.held {
+            [slot @ None, _] => {
+                *slot = Some(e);
+                tr.dir = dir;
                 self.held_any = true;
                 self.stats.held = self.stats.held.wrapping_add(1);
             }
-            Some(h) if (h.steps > 0) == (e.steps > 0) => {
-                let sum = i32::from(h.steps).wrapping_add(i32::from(e.steps));
-                if sum.unsigned_abs() <= i16::MAX as u32 {
-                    // The handler is far behind: the merged steps come
-                    // as a burst at the least period (interval 0).
-                    tr.held = Some(Entry {
-                        steps: sum as i16,
-                        interval: 0,
-                        end: e.end,
-                        ..h
-                    });
-                    self.stats.merged = self.stats.merged.wrapping_add(1);
-                } else {
-                    self.stats.lost = self.stats.lost.wrapping_add(n);
+            // Merge into the last held run when it has this direction.
+            [slot @ Some(_), None] | [Some(_), slot @ Some(_)] if same(slot) => {
+                if let Some(h) = *slot {
+                    let sum = i32::from(h.steps).wrapping_add(i32::from(e.steps));
+                    if sum.unsigned_abs() <= i16::MAX as u32 {
+                        // The handler is far behind: the merged steps
+                        // come as a burst at the least period (interval
+                        // 0).
+                        *slot = Some(Entry {
+                            steps: sum as i16,
+                            interval: 0,
+                            end: e.end,
+                            ..h
+                        });
+                        self.stats.merged = self.stats.merged.wrapping_add(1);
+                    } else {
+                        self.stats.lost = self.stats.lost.wrapping_add(n);
+                    }
                 }
             }
-            Some(_) => self.stats.lost = self.stats.lost.wrapping_add(n),
+            // A reversal behind one held run: its own slot.
+            [Some(_), slot @ None] => {
+                *slot = Some(e);
+                tr.dir = dir;
+                self.stats.held = self.stats.held.wrapping_add(1);
+            }
+            [Some(_), Some(_)] => self.stats.lost = self.stats.lost.wrapping_add(n),
         }
         pend
     }
 
     /// Push held entries where their queue has room again (every tick:
     /// [`Filler::tick_end`]); `true` when the handler had such a motor
-    /// idle.
+    /// idle (an [`Arm`] owed; DIR assumed, so the compare comes early
+    /// enough either way).
     fn flush_held<const QM: usize>(&mut self, q: &Queues<QM>) -> bool {
         let mut pend = false;
         let mut any = false;
-        for (i, tr) in self.tracks.iter_mut().enumerate() {
-            if let Some(h) = tr.held {
-                if q.push(i, &h) {
-                    tr.held = None;
-                    pend |= kick_if_idle(q, i);
-                } else {
+        for i in 0..M {
+            let Some(tr) = self.tracks.get_mut(i) else {
+                break;
+            };
+            let mut pushed = None;
+            while let Some(h) = tr.held[0] {
+                if !q.push(i, &h) {
                     any = true;
+                    break;
                 }
+                tr.held = [tr.held[1], None];
+                if pushed.is_none() {
+                    pushed = Some(h.first);
+                }
+            }
+            if let Some(first) = pushed {
+                pend |= self.kick_if_idle(q, i, first, true);
             }
         }
         self.held_any = any;
         pend
     }
 
-    /// End of a motion tick: held entries go out as soon as there is room.
-    /// `true`: pend the handler.
+    /// End of a motion tick: held entries go out as soon as there is
+    /// room; the compare owed for motors queued while idle, if any (the
+    /// caller hands it to [`Queues::arm_idle`] with the handler held off).
     #[inline(always)]
-    pub fn tick_end<const QM: usize>(&mut self, q: &Queues<QM>) -> bool {
+    pub fn tick_end<const QM: usize>(&mut self, q: &Queues<QM>) -> Option<Arm> {
         if self.held_any {
-            return self.flush_held(q);
+            self.flush_held(q);
         }
-        false
+        self.arm.take()
     }
 
     /// Lock-out: forget held entries (the handler's side is dropped with
@@ -668,24 +881,19 @@ impl<const M: usize> Filler<M> {
     pub fn clear(&mut self) -> u32 {
         let mut n = 0u32;
         for tr in &mut self.tracks {
-            if let Some(h) = tr.held.take() {
-                n = n.wrapping_add(u32::from(h.steps.unsigned_abs()));
+            for h in &mut tr.held {
+                if let Some(h) = h.take() {
+                    n = n.wrapping_add(u32::from(h.steps.unsigned_abs()));
+                }
             }
+            // The pins' direction is unknown to the filler after a drop:
+            // the next entry arms with the DIR setup.
+            tr.dir = 0;
         }
         self.held_any = false;
+        self.arm = None;
         n
     }
-}
-
-/// After a push for `motor`: if the handler has it idle, bump the kick
-/// word; `true`: pend the interrupt (module doc "Arming race").
-#[inline(always)]
-fn kick_if_idle<const QM: usize>(q: &Queues<QM>, motor: usize) -> bool {
-    if q.idle() & (1 << motor) != 0 {
-        q.bump_kick();
-        return true;
-    }
-    false
 }
 
 /// The reciprocal and the interval for a new `|d1|` (the common cruise
@@ -758,8 +966,19 @@ pub struct PlayTiming {
     /// Least time between two steps of one motor (also the graceful burst
     /// above the precise rate).
     pub min_period: u32,
-    /// A due time at most this far away is waited for in the handler
-    /// (spin) instead of armed: below the cost of an exit and re-entry.
+    /// The handler arms the compare this long before the action it is
+    /// for, and spins to the action's exact device tick before the write:
+    /// it covers the exception entry and the code before the spin, so a
+    /// step reached by a compare entry and one reached inside a run are
+    /// written at the same offset from their time (calibration constant).
+    pub lead: u32,
+    /// The same for a compare armed by the filler for an idle motor
+    /// ([`Queues::arm_idle`]): the entry first takes the motor's queue
+    /// entry, so it needs more.
+    pub lead_kick: u32,
+    /// The next action at most this far away is waited for in the same
+    /// run (spin) instead of armed: an exit and re-entry cost about as
+    /// much. At least `lead`.
     pub near: u32,
     /// Motors due within this of the earliest one share its write (they
     /// step at most this early; every spacing and DIR clamp adds it, so
@@ -771,16 +990,18 @@ pub struct PlayTiming {
     /// Least device ticks from a capped return to the next entry.
     pub resume: u32,
     /// Device ticks of each entry the handler cannot time itself
-    /// (exception entry and exit, prologue): added to [`PlayStats::busy`].
+    /// (exception entry and exit, prologue, the last store): added to
+    /// [`PlayStats::busy`].
     pub overhead: u32,
-    /// Device ticks per microsecond (the lateness histogram).
+    /// Device ticks per microsecond.
     pub ticks_per_us: u32,
 }
 
 impl PlayTiming {
     /// The G0 at an 8 MHz device tick: high and low as `step::emit` (3
     /// ticks, at least 250 ns), DIR setup and hold 1 us, least period 2 us,
-    /// spin below 2 us, group 0.5 us, runs of 4 writes, resume after 3 us.
+    /// compare lead 1 us (2 us for an idle motor), spin below 2 us,
+    /// group 0.5 us, runs of 4 writes, resume after 3 us.
     pub const fn for_tick(tick_hz: u32) -> Self {
         let t = crate::step::StepTiming::for_tick(tick_hz);
         let us = tick_hz / 1_000_000;
@@ -791,70 +1012,86 @@ impl PlayTiming {
             dir_setup: us,
             dir_hold: us,
             min_period: us.saturating_mul(2),
+            lead: us,
+            lead_kick: us.saturating_mul(2),
             near: us.saturating_mul(2),
             group: us / 2,
             max_pulses: 4,
             resume: us.saturating_mul(3),
-            // About 30 + 20 cycles at 8 per tick.
-            overhead: 6,
+            // Exception entry and exit (15 + 13 cycles on the M0+) plus
+            // the pushes and pops: about 5 ticks at 8 cycles per tick.
+            overhead: 5,
             ticks_per_us: us,
         }
     }
 
     /// The rules hold together: pulses fit the least period, the resume
-    /// gap is above the spin threshold.
+    /// gap is above the spin threshold, the leads are ordered.
     pub const fn valid(&self) -> bool {
         self.high >= 1
             && self.low >= 1
             && self.min_period >= self.high.saturating_add(self.low)
             && self.resume > self.near
+            && self.near >= self.lead
+            && self.lead_kick >= self.lead
             && self.max_pulses >= 1
             && self.group < self.min_period
     }
 }
 
-/// Upper edges of the entry-lateness histogram bins in microseconds; the
-/// last bin is everything above the last edge.
-pub const LATE_EDGES_US: [u32; 5] = [1, 2, 4, 8, 16];
+/// Upper edges of the step-lateness histogram bins in nanoseconds (pin
+/// write minus the step's own planned time); the last bin is everything
+/// above the last edge. A step written early (a shared write within
+/// [`PlayTiming::group`]) counts in the first bin.
+pub const LATE_EDGES_NS: [u32; 6] = [250, 500, 1_000, 2_000, 4_000, 8_000];
 /// Bins of the lateness histogram.
-pub const LATE_BINS: usize = LATE_EDGES_US.len() + 1;
+pub const LATE_BINS: usize = LATE_EDGES_NS.len() + 1;
+/// Steps in bins from this one on count as late ([`PlayStats::late_steps`]:
+/// more than 1 us after their planned time).
+pub const LATE_FROM_BIN: usize = 3;
+
+/// Statistics levels of [`Player::service`]: the busy total only (every
+/// build: the overrun accounting needs it).
+pub const STATS_BUSY: u8 = 0;
+/// Busy, entries and steps (the bench's lean variant: the true cost).
+pub const STATS_LEAN: u8 = 1;
+/// Everything in [`PlayStats`] (the bench).
+pub const STATS_FULL: u8 = 2;
 
 /// The handler's statistics (counters since boot, wrapping; maxima since
-/// the last reset request).
+/// the last reset request). Which ones are kept depends on the level
+/// ([`STATS_BUSY`], [`STATS_LEAN`], [`STATS_FULL`]); the others stay 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlayStats {
-    /// Handler entries (runs).
+    /// Handler entries (runs). Lean.
     pub entries: u32,
     /// STEP set writes (coincident steps of several motors are one).
     pub pulses: u32,
-    /// Motor steps emitted.
+    /// Motor steps emitted. Lean.
     pub steps: u32,
-    /// Steps emitted after their sample's window end plus the least period
-    /// and the group window (late, not lost).
+    /// Steps written more than 1 us after their planned time
+    /// ([`LATE_FROM_BIN`]; late, not lost).
     pub late_steps: u32,
     /// DIR writes.
     pub dirs: u32,
     /// Runs that returned at the write cap ([`PlayTiming::max_pulses`]).
     pub capped: u32,
     /// Device ticks spent in the handler: each run's own time (entry to
-    /// the last statistic) plus [`PlayTiming::overhead`]; the same run time
-    /// [`PlayStats::run_max`] is the maximum of, so `busy <= entries *
-    /// (run_max + overhead)` over a window.
+    /// the statistics stored, the busy store excepted) plus
+    /// [`PlayTiming::overhead`]. Every level.
     pub busy: u32,
-    /// Longest run (device ticks).
+    /// Longest run (device ticks; published with the next run).
     pub run_max: u32,
-    /// Largest compare-entry lateness (counter at entry minus the armed
-    /// instant; device ticks).
+    /// Largest step lateness (pin write minus planned time, device ticks).
     pub late_max: u32,
-    /// Compare entries by lateness ([`LATE_EDGES_US`]).
+    /// Steps by lateness ([`LATE_EDGES_NS`]).
     pub late_hist: [u32; LATE_BINS],
     /// Steps dropped by [`Player::drop_all`] (lock-outs).
     pub dropped: u32,
 }
 
-/// [`PlayStats`] for other contexts: written (plain stores, all words in
-/// one publish at the end of a run) by the handler only, read anywhere;
-/// the maxima restart when a reader asks.
+/// [`PlayStats`] for other contexts: written (plain stores) by the
+/// handler only, read anywhere; the maxima restart when a reader asks.
 #[derive(Debug, Default)]
 pub struct SharedPlayStats {
     words: [AtomicU32; SHARED_WORDS],
@@ -862,6 +1099,8 @@ pub struct SharedPlayStats {
 }
 
 const SHARED_WORDS: usize = 11 + LATE_BINS;
+const W_ENTRIES: usize = 0;
+const W_STEPS: usize = 2;
 const BUSY: usize = 6;
 const HIST0: usize = 11;
 
@@ -890,9 +1129,9 @@ impl SharedPlayStats {
             *h = g(HIST0.wrapping_add(i));
         }
         PlayStats {
-            entries: g(0),
+            entries: g(W_ENTRIES),
             pulses: g(1),
-            steps: g(2),
+            steps: g(W_STEPS),
             late_steps: g(3),
             dirs: g(4),
             capped: g(5),
@@ -904,13 +1143,14 @@ impl SharedPlayStats {
         }
     }
 
-    /// A consistent snapshot: the entry count is read before and after;
-    /// re-read (at most four times) when a run published in between.
+    /// A consistent snapshot: the busy total (stored last in every run)
+    /// is read before and after; re-read (at most four times) when a run
+    /// published in between.
     pub fn read(&self) -> PlayStats {
         let mut s = self.snapshot();
         for _ in 0..4 {
             let s2 = self.snapshot();
-            if s2.entries == s.entries {
+            if s2.busy == s.busy {
                 break;
             }
             s = s2;
@@ -945,12 +1185,14 @@ impl SharedPlayStats {
     }
 
     #[inline(always)]
-    fn store_busy(&self, v: u32) {
-        if let Some(w) = self.words.get(BUSY) {
+    fn store(&self, i: usize, v: u32) {
+        if let Some(w) = self.words.get(i) {
             w.store(v, Ordering::Relaxed);
         }
     }
 
+    /// Everything but the busy total (stored last by the caller).
+    #[inline(never)]
     fn publish(&self, s: &PlayStats) {
         let v = [
             s.entries,
@@ -965,8 +1207,15 @@ impl SharedPlayStats {
             s.dropped,
             0,
         ];
-        for (w, x) in self.words.iter().zip(v.iter().chain(s.late_hist.iter())) {
-            w.store(*x, Ordering::Relaxed);
+        for (i, (w, x)) in self
+            .words
+            .iter()
+            .zip(v.iter().chain(s.late_hist.iter()))
+            .enumerate()
+        {
+            if i != BUSY {
+                w.store(*x, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -974,48 +1223,72 @@ impl SharedPlayStats {
 /// What the handler left behind when it returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The compare is armed.
+    /// The compare is armed (or the interrupt pended) for this instant.
     Armed(u32),
-    /// No motor has anything to play: nothing armed (the filler pends the
-    /// interrupt when it queues for an idle motor).
+    /// No motor has anything to play: nothing armed (the filler arms the
+    /// compare when it queues for an idle motor).
     Idle,
 }
 
+const MM: usize = MAX_MOTORS;
+const IM: usize = MM - 1;
+const _: () = assert!(MM.is_power_of_two());
+/// [`Mot::flags`]: `last` is valid.
+const F_LAST: u8 = 1;
+/// [`Mot::flags`]: the next action is the DIR write.
+const F_DIR: u8 = 2;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Mot {
-    /// Nominal time of the next step (integer and Q.16 fraction).
+    /// Device tick of the next action (a step, or the DIR write with
+    /// `F_DIR`): the spacing and DIR clamps applied.
+    due: u32,
+    /// Planned time of the next step (integer and Q.16 fraction).
     step_at: u32,
     frac: u32,
     interval: u32,
     /// Steps left in the current entry.
     left: u32,
-    end: u32,
     /// Counter at this motor's last STEP set write.
     last: u32,
-    has_last: bool,
+    flags: u8,
     /// DIR level on the pin: 0 unknown (first entry writes it), 1, -1.
     dir: i8,
     want: i8,
-    dir_pending: bool,
+    /// To 32 bytes: the index is a shift.
+    _pad: [u8; 5],
 }
 
+const MOT0: Mot = Mot {
+    due: 0,
+    step_at: 0,
+    frac: 0,
+    interval: 0,
+    left: 0,
+    last: 0,
+    flags: 0,
+    dir: 0,
+    want: 0,
+    _pad: [0; 5],
+};
+
 /// The event interrupt's state (owned by it).
+///
+/// Per-motor arrays have [`MAX_MOTORS`] (a power of two) slots indexed
+/// with `i & (MAX_MOTORS - 1)`, so the hot path has no bounds checks; only
+/// the first `M` are used.
 #[derive(Clone, Copy, Debug)]
 pub struct Player<const M: usize> {
-    /// Per motor: the next action (a step, or the DIR write while
-    /// `dir_pending`); its own array, the scan reads only this.
-    due: [u32; M],
-    m: [Mot; M],
-    bits: [MotorBits; M],
+    m: [Mot; MM],
+    bits: [MotorBits; MM],
     /// Bit `i`: motor `i` has an action scheduled.
     active: u32,
     t: PlayTiming,
-    armed: Option<u32>,
     last_low: u32,
     kick_seen: u32,
     reset_seen: u32,
-    late_edges: [u32; LATE_EDGES_US.len()],
-    /// Statistics (kept when `service` runs with `STATS`; `busy` always).
+    late_edges: [u32; LATE_EDGES_NS.len()],
+    /// Statistics (the level's fields, [`Player::service`]).
     pub stats: PlayStats,
 }
 
@@ -1023,33 +1296,30 @@ impl<const M: usize> Player<M> {
     /// Every motor idle, DIR unknown.
     pub const fn new(bits: [MotorBits; M], t: PlayTiming) -> Self {
         const { assert!(M <= MAX_MOTORS) };
-        let mut late_edges = [0u32; LATE_EDGES_US.len()];
+        let mut late_edges = [0u32; LATE_EDGES_NS.len()];
+        let mut b = [MotorBits {
+            step: 0,
+            dir_port: 0,
+            dir_fwd: 0,
+            dir_rev: 0,
+        }; MM];
         let mut i = 0;
+        #[allow(clippy::indexing_slicing)]
         while i < late_edges.len() {
-            #[allow(clippy::indexing_slicing)]
-            {
-                late_edges[i] = LATE_EDGES_US[i].saturating_mul(t.ticks_per_us);
-            }
+            late_edges[i] = LATE_EDGES_NS[i].saturating_mul(t.ticks_per_us) / 1000;
+            i = i.wrapping_add(1);
+        }
+        let mut i = 0;
+        #[allow(clippy::indexing_slicing)]
+        while i < M {
+            b[i] = bits[i];
             i = i.wrapping_add(1);
         }
         Self {
-            due: [0; M],
-            m: [Mot {
-                step_at: 0,
-                frac: 0,
-                interval: 0,
-                left: 0,
-                end: 0,
-                last: 0,
-                has_last: false,
-                dir: 0,
-                want: 0,
-                dir_pending: false,
-            }; M],
-            bits,
+            m: [MOT0; MM],
+            bits: b,
             active: 0,
             t,
-            armed: None,
             last_low: 0,
             kick_seen: 0,
             reset_seen: 0,
@@ -1077,12 +1347,7 @@ impl<const M: usize> Player<M> {
 
     /// Steps not yet emitted that the handler holds (taken entries).
     pub fn holding(&self) -> u32 {
-        self.m.iter().fold(0, |a, m| a.wrapping_add(m.left))
-    }
-
-    /// The instant armed, if any.
-    pub const fn armed(&self) -> Option<u32> {
-        self.armed
+        self.m.iter().take(M).fold(0, |a, m| a.wrapping_add(m.left))
     }
 
     /// Lock-out (the caller has the interrupt masked; it runs no further
@@ -1091,231 +1356,301 @@ impl<const M: usize> Player<M> {
     /// Returns the steps dropped.
     pub fn drop_all<const QM: usize>(&mut self, q: &Queues<QM>) -> u32 {
         let mut n = 0u32;
-        for (i, m) in self.m.iter_mut().enumerate() {
+        for (i, m) in self.m.iter_mut().enumerate().take(M) {
             n = n.wrapping_add(m.left);
             m.left = 0;
-            m.dir_pending = false;
+            m.flags &= !F_DIR;
             while let Some(e) = q.pop(i) {
                 n = n.wrapping_add(u32::from(e.steps.unsigned_abs()));
             }
         }
         self.active = 0;
-        self.armed = None;
         q.set_idle(all_bits(M));
+        q.armed_on.store(0, Ordering::Relaxed);
         self.stats.dropped = self.stats.dropped.wrapping_add(n);
         n
     }
 
     /// The handler body: play what is due, return with the compare armed
-    /// for the earliest motor or idle. `STATS`: keep and publish
-    /// [`Player::stats`]; without it only the busy time is published (the
-    /// motion tick's overrun guard takes the preemptions out of its cost).
+    /// for the earliest motor or idle. `S`: the statistics level
+    /// ([`STATS_BUSY`], [`STATS_LEAN`], [`STATS_FULL`]); the busy total is
+    /// kept at every level (the motion tick's overrun accounting takes the
+    /// preemptions out of its cost) and stored last.
     #[inline(always)]
-    pub fn service<const STATS: bool, const QM: usize, IO: StepIo>(
+    pub fn service<const S: u8, const QM: usize, IO: StepIo>(
         &mut self,
         q: &Queues<QM>,
         io: &mut IO,
         shared: &SharedPlayStats,
     ) -> Outcome {
         let entry = io.now();
-        if STATS {
-            let req = shared.reset_req.load(Ordering::Relaxed);
-            if req != self.reset_seen {
-                self.reset_seen = req;
-                self.stats.run_max = 0;
-                self.stats.late_max = 0;
+        let kick = q.kick.load(Ordering::Acquire);
+        if kick != self.kick_seen {
+            self.kick_seen = kick;
+            self.refill::<S, QM>(q);
+        }
+        let out = self.run::<S, QM, IO>(q, io);
+        q.set_idle(all_bits(M) & !self.active);
+        match out {
+            Outcome::Armed(at) => {
+                q.armed_at.store(at, Ordering::Relaxed);
+                q.armed_on.store(1, Ordering::Relaxed);
             }
-            if let Some(a) = self.armed {
-                let late = entry.wrapping_sub(a);
-                // A pend (or a spurious entry) before the instant: not a
-                // compare entry.
-                if (late as i32) >= 0 {
-                    self.note_late(late);
-                }
+            Outcome::Idle => q.armed_on.store(0, Ordering::Relaxed),
+        }
+        if S >= STATS_LEAN {
+            self.stats.entries = self.stats.entries.wrapping_add(1);
+            if S >= STATS_FULL {
+                self.publish_full(shared);
+            } else {
+                shared.store(W_ENTRIES, self.stats.entries);
+                shared.store(W_STEPS, self.stats.steps);
             }
         }
-        self.armed = None;
-        let out = self.run::<STATS, QM, IO>(q, io);
         // One measurement for the busy total and the maximum.
         let run = io.now().wrapping_sub(entry);
         self.stats.busy = self
             .stats
             .busy
             .wrapping_add(run.wrapping_add(self.t.overhead));
-        if STATS {
-            self.stats.entries = self.stats.entries.wrapping_add(1);
-            if run > self.stats.run_max {
-                self.stats.run_max = run;
-            }
-            shared.publish(&self.stats);
-        } else {
-            shared.store_busy(self.stats.busy);
+        if S >= STATS_FULL && run > self.stats.run_max {
+            self.stats.run_max = run;
         }
+        shared.store(BUSY, self.stats.busy);
         out
     }
 
-    /// One run: refill idle motors (after a kick), then events until the
-    /// next one is not near, at most [`PlayTiming::max_pulses`] writes.
-    /// One pass over the motors per event: it collects the motors due
-    /// (within `group`: DIR writes at once, STEP bits into one word) and
-    /// the earliest of the others; the pulsed motors' next due times are
-    /// folded in after the pulse.
+    #[inline(never)]
+    fn publish_full(&mut self, shared: &SharedPlayStats) {
+        let req = shared.reset_req.load(Ordering::Relaxed);
+        if req != self.reset_seen {
+            self.reset_seen = req;
+            self.stats.run_max = 0;
+            self.stats.late_max = 0;
+        }
+        shared.publish(&self.stats);
+    }
+
+    /// One run: events until the next one is not near, at most
+    /// [`PlayTiming::max_pulses`] writes. Per event one pass finds the
+    /// earliest action; when it is near, a second pass collects the
+    /// motors due within `group` of it, the handler spins to its exact
+    /// device tick, writes DIR (its own action) or raises the STEP bits in
+    /// one write, advances the pulsed motors during the high time and
+    /// lowers them.
     #[inline(always)]
-    fn run<const STATS: bool, const QM: usize, IO: StepIo>(
+    // Indices are `i & (MAX_MOTORS - 1)` into `[_; MAX_MOTORS]`: in bounds.
+    #[allow(clippy::indexing_slicing)]
+    fn run<const S: u8, const QM: usize, IO: StepIo>(
         &mut self,
         q: &Queues<QM>,
         io: &mut IO,
     ) -> Outcome {
-        let all = all_bits(M);
-        let kick = q.kick.load(Ordering::Acquire);
-        if kick != self.kick_seen {
-            self.kick_seen = kick;
-            self.refill::<STATS, QM>(q);
-        }
-        let group = self.t.group as i32;
         let mut pulses = 0u32;
-        let out = loop {
-            if self.active == 0 {
+        loop {
+            let a = self.active;
+            if a == 0 {
                 io.disarm();
-                break Outcome::Idle;
+                return Outcome::Idle;
             }
             let now = io.now();
-            // The scan: one load, subtract and compare per active motor.
-            let mut next = i32::MAX;
-            let mut hit = 0u32;
-            let mut a = self.active;
-            let mut i = 0usize;
-            while a != 0 {
-                if a & 1 != 0 {
-                    let d = self
-                        .due
-                        .get(i)
-                        .map_or(i32::MAX, |x| x.wrapping_sub(now) as i32);
-                    if d > group {
-                        next = next.min(d);
-                    } else {
-                        hit |= 1 << i;
-                    }
-                }
-                a >>= 1;
-                i = i.wrapping_add(1);
-            }
-            let mut set = 0u32;
-            let mut pulsed = 0u32;
-            let mut h = hit;
-            let mut i = 0usize;
-            while h != 0 {
-                if h & 1 != 0
-                    && let (Some(m), Some(b)) = (self.m.get_mut(i), self.bits.get(i))
-                {
-                    if m.dir_pending {
-                        // DIR: its hold after the last edge is in `due`.
-                        io.dir_word(
-                            usize::from(b.dir_port),
-                            if m.want > 0 { b.dir_fwd } else { b.dir_rev },
-                        );
-                        let w = io.now();
-                        m.dir = m.want;
-                        m.dir_pending = false;
-                        let mut due = later(
-                            m.step_at,
-                            w.wrapping_add(self.t.dir_setup).wrapping_add(self.t.group),
-                        );
-                        if m.has_last {
-                            due = later(
-                                due,
-                                m.last
-                                    .wrapping_add(self.t.min_period)
-                                    .wrapping_add(self.t.group),
-                            );
-                        }
-                        if let Some(x) = self.due.get_mut(i) {
-                            *x = due;
-                        }
-                        next = next.min(due.wrapping_sub(now) as i32);
-                        if STATS {
-                            self.stats.dirs = self.stats.dirs.wrapping_add(1);
-                        }
-                    } else {
-                        set |= b.step;
-                        pulsed |= 1 << i;
-                    }
-                }
-                h >>= 1;
-                i = i.wrapping_add(1);
-            }
-            if set != 0 {
-                // Low time since the last falling edge (an unsigned age: a
-                // falling edge 2^31 ticks or more ago is old, not ahead),
-                // then the pulse.
-                if io.now().wrapping_sub(self.last_low) < self.t.low {
-                    io.wait_until(self.last_low.wrapping_add(self.t.low));
-                }
-                io.step_word(set);
-                let s = io.now();
-                io.wait_until(s.wrapping_add(self.t.high));
-                io.step_word(set.rotate_left(16));
-                self.last_low = io.now();
-                pulses = pulses.wrapping_add(1);
-                if STATS {
-                    self.stats.pulses = self.stats.pulses.wrapping_add(1);
-                }
-                let mut i = 0usize;
-                while pulsed != 0 {
-                    if pulsed & 1 != 0 {
-                        self.advance::<STATS, QM>(q, i, s);
-                        if self.active & (1 << i) != 0
-                            && let Some(d) = self.due.get(i)
-                        {
-                            next = next.min(d.wrapping_sub(now) as i32);
-                        }
-                    }
-                    pulsed >>= 1;
-                    i = i.wrapping_add(1);
-                }
-                if self.active == 0 {
-                    io.disarm();
-                    break Outcome::Idle;
-                }
-            }
-            let at = now.wrapping_add(next as u32);
-            if (at.wrapping_sub(io.now()) as i32) > self.t.near as i32 {
+            // One motor active (the common sparse case): no scan.
+            let one = a & a.wrapping_sub(1) == 0;
+            let i = low_bit(a);
+            let best = if one {
+                self.m[i & IM].due.wrapping_sub(now) as i32
+            } else {
+                self.earliest(a, now)
+            };
+            let due = now.wrapping_add(best as u32);
+            if best > self.t.near as i32 {
+                let at = due.wrapping_sub(self.t.lead);
                 io.arm(at);
                 // Still ahead after the write: the match will come.
                 if (at.wrapping_sub(io.now()) as i32) > 0 {
-                    self.armed = Some(at);
-                    break Outcome::Armed(at);
+                    return Outcome::Armed(at);
                 }
                 io.disarm();
             }
             if pulses >= self.t.max_pulses {
-                if STATS {
-                    self.stats.capped = self.stats.capped.wrapping_add(1);
-                }
-                break self.yield_at(io, at);
+                return self.yield_at::<S, IO>(io, due);
             }
-            io.wait_until(at);
-        };
-        q.set_idle(all & !self.active);
-        out
-    }
-
-    /// Take entries for motors without an action.
-    #[inline(always)]
-    fn refill<const STATS: bool, const QM: usize>(&mut self, q: &Queues<QM>) {
-        for i in 0..M {
-            if self.active & (1 << i) == 0
-                && let Some(e) = q.pop(i)
-            {
-                self.start::<STATS>(i, e);
+            pulses = pulses.wrapping_add(1);
+            if one {
+                self.event_one::<S, QM, IO>(q, io, i, due);
+            } else {
+                self.event_many::<S, QM, IO>(q, io, a, now, best);
             }
         }
     }
 
-    /// Return with the next entry armed `resume` from now (or at `at`
-    /// when later): the cap of one run.
+    /// The action of the one active motor `i`, due at `due` (out of line:
+    /// the run loop keeps few registers live).
+    // Indices are `i & (MAX_MOTORS - 1)` into `[_; MAX_MOTORS]`: in bounds.
+    #[allow(clippy::indexing_slicing)]
+    #[inline(never)]
+    fn event_one<const S: u8, const QM: usize, IO: StepIo>(
+        &mut self,
+        q: &Queues<QM>,
+        io: &mut IO,
+        i: usize,
+        due: u32,
+    ) {
+        self.spin_to(io, due);
+        if self.m[i & IM].flags & F_DIR != 0 {
+            self.dir_actions::<S, IO>(io, 1 << i);
+            return;
+        }
+        let set = self.bits[i & IM].step;
+        io.step_word(set);
+        let s = io.now();
+        self.advance::<S, QM>(q, i, s);
+        self.pulse_end::<S, IO>(io, s, set);
+    }
+
+    /// The action of several active motors `a`, the earliest `best` after
+    /// `now`: every motor due within `group` of it shares it.
+    #[inline(never)]
+    fn event_many<const S: u8, const QM: usize, IO: StepIo>(
+        &mut self,
+        q: &Queues<QM>,
+        io: &mut IO,
+        a: u32,
+        now: u32,
+        best: i32,
+    ) {
+        let (set, pulsed, dirs) = self.collect(a, now, best.wrapping_add(self.t.group as i32));
+        self.spin_to(io, now.wrapping_add(best as u32));
+        if dirs != 0 {
+            self.dir_actions::<S, IO>(io, dirs);
+        }
+        if set == 0 {
+            return;
+        }
+        io.step_word(set);
+        let s = io.now();
+        for i in 0..M {
+            if pulsed & (1 << i) != 0 {
+                self.advance::<S, QM>(q, i, s);
+            }
+        }
+        self.pulse_end::<S, IO>(io, s, set);
+    }
+
+    /// Low time since the last falling edge (an unsigned age: a falling
+    /// edge 2^31 ticks or more ago is old, not ahead), then the action's
+    /// own device tick.
     #[inline(always)]
-    fn yield_at<IO: StepIo>(&mut self, io: &mut IO, due: u32) -> Outcome {
+    fn spin_to<IO: StepIo>(&self, io: &mut IO, due: u32) {
+        if io.now().wrapping_sub(self.last_low) < self.t.low {
+            io.wait_until(self.last_low.wrapping_add(self.t.low));
+        }
+        io.wait_until(due);
+    }
+
+    /// The pulsed motors have advanced (during the high time): the rest of
+    /// the high time, the falling edge.
+    #[inline(always)]
+    fn pulse_end<const S: u8, IO: StepIo>(&mut self, io: &mut IO, s: u32, set: u32) {
+        if S >= STATS_FULL {
+            self.stats.pulses = self.stats.pulses.wrapping_add(1);
+        }
+        io.wait_until(s.wrapping_add(self.t.high));
+        io.step_word(set.rotate_left(16));
+        self.last_low = io.now();
+    }
+
+    /// The earliest action of the motors in `a`, relative to `now`.
+    // Indices are `i & (MAX_MOTORS - 1)` into `[_; MAX_MOTORS]`: in bounds.
+    #[allow(clippy::indexing_slicing)]
+    #[inline(always)]
+    fn earliest(&self, a: u32, now: u32) -> i32 {
+        let mut best = i32::MAX;
+        for i in 0..M {
+            if a & (1 << i) != 0 {
+                let d = self.m[i & IM].due.wrapping_sub(now) as i32;
+                if d < best {
+                    best = d;
+                }
+            }
+        }
+        best
+    }
+
+    /// The motors in `a` due at most `lim` after `now`: (STEP word,
+    /// motors to pulse, motors whose DIR write is due).
+    // Indices are `i & (MAX_MOTORS - 1)` into `[_; MAX_MOTORS]`: in bounds.
+    #[allow(clippy::indexing_slicing)]
+    #[inline(never)]
+    fn collect(&self, a: u32, now: u32, lim: i32) -> (u32, u32, u32) {
+        let (mut set, mut pulsed, mut dirs) = (0u32, 0u32, 0u32);
+        for i in 0..M {
+            if a & (1 << i) != 0 {
+                let m = &self.m[i & IM];
+                if (m.due.wrapping_sub(now) as i32) <= lim {
+                    if m.flags & F_DIR != 0 {
+                        dirs |= 1 << i;
+                    } else {
+                        set |= self.bits[i & IM].step;
+                        pulsed |= 1 << i;
+                    }
+                }
+            }
+        }
+        (set, pulsed, dirs)
+    }
+
+    /// DIR writes of the motors in `dirs` (their own action: the hold
+    /// after the last edge is in `due`); the first step after it waits
+    /// for the setup.
+    #[inline(never)]
+    // Indices are `i & (MAX_MOTORS - 1)` into `[_; MAX_MOTORS]`: in bounds.
+    #[allow(clippy::indexing_slicing)]
+    fn dir_actions<const S: u8, IO: StepIo>(&mut self, io: &mut IO, dirs: u32) {
+        let t = self.t;
+        for i in 0..M {
+            if dirs & (1 << i) == 0 {
+                continue;
+            }
+            let b = self.bits[i & IM];
+            let m = &mut self.m[i & IM];
+            io.dir_word(
+                usize::from(b.dir_port),
+                if m.want > 0 { b.dir_fwd } else { b.dir_rev },
+            );
+            let w = io.now();
+            m.dir = m.want;
+            m.flags &= !F_DIR;
+            let mut due = later(m.step_at, w.wrapping_add(t.dir_setup).wrapping_add(t.group));
+            if m.flags & F_LAST != 0 {
+                due = later(due, m.last.wrapping_add(t.min_period).wrapping_add(t.group));
+            }
+            m.due = due;
+            if S >= STATS_FULL {
+                self.stats.dirs = self.stats.dirs.wrapping_add(1);
+            }
+        }
+    }
+
+    /// Take entries for motors without an action (after a kick).
+    #[inline(never)]
+    fn refill<const S: u8, const QM: usize>(&mut self, q: &Queues<QM>) {
+        for i in 0..M {
+            if self.active & (1 << i) == 0
+                && let Some(e) = q.pop(i)
+            {
+                self.start(i, e);
+            }
+        }
+    }
+
+    /// Return with the next entry armed `resume` from now (or at `due`
+    /// when later): the cap of one run.
+    #[inline(never)]
+    fn yield_at<const S: u8, IO: StepIo>(&mut self, io: &mut IO, due: u32) -> Outcome {
+        if S >= STATS_FULL {
+            self.stats.capped = self.stats.capped.wrapping_add(1);
+        }
         let mut at = io.now().wrapping_add(self.t.resume);
         if (due.wrapping_sub(at) as i32) > 0 {
             at = due;
@@ -1324,26 +1659,27 @@ impl<const M: usize> Player<M> {
         if (at.wrapping_sub(io.now()) as i32) <= 0 {
             io.pend();
         }
-        self.armed = Some(at);
         Outcome::Armed(at)
     }
 
     /// Motor `i` stepped at `s`: the next step of its entry, or its next
     /// entry, or idle.
     #[inline(always)]
-    fn advance<const STATS: bool, const QM: usize>(&mut self, q: &Queues<QM>, i: usize, s: u32) {
-        let Some(m) = self.m.get_mut(i) else {
-            return;
-        };
-        m.last = s;
-        m.has_last = true;
-        m.left = m.left.wrapping_sub(1);
-        if STATS {
-            self.stats.steps = self.stats.steps.wrapping_add(1);
-            if (s.wrapping_sub(m.end) as i32) > 0 {
-                self.stats.late_steps = self.stats.late_steps.wrapping_add(1);
-            }
+    // Indices are `i & (MAX_MOTORS - 1)` into `[_; MAX_MOTORS]`: in bounds.
+    #[allow(clippy::indexing_slicing)]
+    fn advance<const S: u8, const QM: usize>(&mut self, q: &Queues<QM>, i: usize, s: u32) {
+        let t = &self.t;
+        let m = &mut self.m[i & IM];
+        if S >= STATS_FULL {
+            let late = s.wrapping_sub(m.step_at) as i32;
+            note_late(&mut self.stats, &self.late_edges, late);
         }
+        if S >= STATS_LEAN {
+            self.stats.steps = self.stats.steps.wrapping_add(1);
+        }
+        m.last = s;
+        m.flags |= F_LAST;
+        m.left = m.left.wrapping_sub(1);
         if m.left != 0 {
             let f = m.frac.wrapping_add(m.interval & 0xFFFF);
             m.step_at = m
@@ -1351,35 +1687,29 @@ impl<const M: usize> Player<M> {
                 .wrapping_add(m.interval >> 16)
                 .wrapping_add(f >> 16);
             m.frac = f & 0xFFFF;
-            let due = later(
+            m.due = later(
                 m.step_at,
-                s.wrapping_add(self.t.min_period).wrapping_add(self.t.group),
+                s.wrapping_add(t.min_period).wrapping_add(t.group),
             );
-            if let Some(x) = self.due.get_mut(i) {
-                *x = due;
-            }
             return;
         }
         match q.pop(i) {
-            Some(e) => self.start::<STATS>(i, e),
+            Some(e) => self.start(i, e),
             None => self.active &= !(1 << i),
         }
     }
 
     /// Motor `i` begins entry `e`.
-    #[inline(always)]
-    fn start<const STATS: bool>(&mut self, i: usize, e: Entry) {
+    #[inline(never)]
+    // Indices are `i & (MAX_MOTORS - 1)` into `[_; MAX_MOTORS]`: in bounds.
+    #[allow(clippy::indexing_slicing)]
+    fn start(&mut self, i: usize, e: Entry) {
         let t = self.t;
-        let Some(m) = self.m.get_mut(i) else {
-            return;
-        };
+        let m = &mut self.m[i & IM];
         let dir: i8 = if e.steps > 0 { 1 } else { -1 };
         m.step_at = e.first;
         m.frac = u32::from(e.frac);
         m.interval = e.interval;
-        // Late: past the window by more than the spacing rules alone can
-        // push a step (the least period plus the group window).
-        m.end = e.end.wrapping_add(t.min_period).wrapping_add(t.group);
         m.left = u32::from(e.steps.unsigned_abs());
         if m.left == 0 {
             return;
@@ -1388,44 +1718,71 @@ impl<const M: usize> Player<M> {
         // is recent (within 2^30 ticks, 134 s at 8 MHz, of the entry's
         // first step, either side: a late entry starts before it): a stale
         // time would compare as ahead after the counter wrapped.
-        if m.has_last && (e.first.wrapping_sub(m.last) as i32).unsigned_abs() >= 1 << 30 {
-            m.has_last = false;
+        if m.flags & F_LAST != 0 && (e.first.wrapping_sub(m.last) as i32).unsigned_abs() >= 1 << 30
+        {
+            m.flags &= !F_LAST;
         }
+        let has_last = m.flags & F_LAST != 0;
         let mut due;
         if dir != m.dir {
             // DIR its own action: setup before the first step, hold after
             // the last one.
             m.want = dir;
-            m.dir_pending = true;
-            due = e.first.wrapping_sub(t.dir_setup);
-            if m.has_last {
+            m.flags |= F_DIR;
+            // Less the group window: the step after it waits for `w +
+            // setup + group` (`dir_actions`), so on time.
+            due = e.first.wrapping_sub(t.dir_setup).wrapping_sub(t.group);
+            if has_last {
                 due = later(due, m.last.wrapping_add(t.dir_hold).wrapping_add(t.group));
             }
         } else {
             due = e.first;
-            if m.has_last {
+            if has_last {
                 due = later(due, m.last.wrapping_add(t.min_period).wrapping_add(t.group));
             }
         }
-        if let Some(x) = self.due.get_mut(i) {
-            *x = due;
-        }
+        m.due = due;
         self.active |= 1 << i;
     }
+}
 
-    fn note_late(&mut self, late: u32) {
-        self.stats.late_max = self.stats.late_max.max(late);
-        let mut bin = LATE_EDGES_US.len();
-        for (i, e) in self.late_edges.iter().enumerate() {
-            if late <= *e {
-                bin = i;
-                break;
-            }
-        }
-        if let Some(h) = self.stats.late_hist.get_mut(bin) {
-            *h = h.wrapping_add(1);
+/// One step's lateness `late` (device ticks, negative: early) into the
+/// histogram, the maximum and the late count (bench).
+#[inline(never)]
+fn note_late(s: &mut PlayStats, edges: &[u32; LATE_EDGES_NS.len()], late: i32) {
+    let l = if late < 0 { 0 } else { late as u32 };
+    s.late_max = s.late_max.max(l);
+    let mut bin = edges.len();
+    for (i, e) in edges.iter().enumerate() {
+        if l <= *e {
+            bin = i;
+            break;
         }
     }
+    if bin >= LATE_FROM_BIN {
+        s.late_steps = s.late_steps.wrapping_add(1);
+    }
+    if let Some(h) = s.late_hist.get_mut(bin) {
+        *h = h.wrapping_add(1);
+    }
+}
+
+/// Index of the lowest set bit of `a` (`a != 0`, below 2^8): three
+/// compares (the M0+ has no CLZ).
+#[inline(always)]
+const fn low_bit(a: u32) -> usize {
+    let a = a & a.wrapping_neg();
+    let mut i = 0usize;
+    if a & 0xF0 != 0 {
+        i |= 4;
+    }
+    if a & 0xCC != 0 {
+        i |= 2;
+    }
+    if a & 0xAA != 0 {
+        i |= 1;
+    }
+    i
 }
 
 /// The later of two device ticks (wrapping, within 2^31 of each other).
@@ -1542,20 +1899,34 @@ impl Limits {
     }
 }
 
-/// The G0B1's costs at 64 MHz, 8 cycles per device tick, ESTIMATED
-/// (PROPOSED until hardware test #169 measures them) from QEMU instruction
-/// counts of `fw/step-time-bench` (ksk-3kkc, interval mechanism) at 1.5
-/// cycles per instruction (code and data in SRAM) plus about 30 cycles of
-/// exception entry and exit: one step event with four motors active 327
-/// instructions (65 device ticks; one motor alone 285, 57); each further
-/// motor stepping in the same write about 94 (18); the fill of one sample
-/// about 160 at a kept reciprocal, 280 after a Newton step (30 and 52:
-/// 40 taken for a print's mix); `other`: the four-motor print mix's whole
-/// tick (typical 290) minus its placement (median 104), as measured on
-/// hardware in round B.
+/// The G0B1's costs at 64 MHz, 8 cycles per device tick: **data**, the one
+/// block to update from a hardware run (the compile-time asserts in
+/// `step_events.rs` and the board build recompute the advertised
+/// `max_steps_per_tick` from it). PROPOSED, ESTIMATED until hardware test
+/// #171 measures the handler of this round (`skr-bench-timed-lean`: busy /
+/// steps).
+///
+/// * `entry`, per step event of one motor, exception entry and exit
+///   included: the old handler measured about 120 per step (two entries
+///   per step, #171 round C); this one takes one entry per step and
+///   counts, on `fw/step-time-bench` (QEMU, Cortex-M0+ cycle weights, no
+///   wait states), 491 cycles for a step whose entry ends and the next is
+///   taken (the path at one step per tick or more), 662 inside an entry,
+///   676 for an idle motor's first step; plus 30 for the exception and
+///   about 15 for the TIM2 counter reads on the APB: 67 to 90 device
+///   ticks. 70 is taken for the path at the limit (one step per sample).
+/// * `pulse`: each further motor in the same write, about 50.
+/// * `fill`: the median fill of one motor's sample measured in #171
+///   round C (48 per tick for one motor including the call; 40 per motor
+///   for the print mix's kept reciprocals; a reseed is now division-free).
+/// * `other`: the four-motor print mix's whole tick (typical 290) minus
+///   its placement (median 104), round B.
+///
+/// With 120 (the old handler) four motors would not fit one step per tick
+/// at all (4 x 120 = 480 > the share of 400).
 pub const G0_COST: IntervalCost = IntervalCost {
-    entry: 65,
-    pulse: 18,
+    entry: 70,
+    pulse: 50,
     fill: 40,
     other: 190,
 };

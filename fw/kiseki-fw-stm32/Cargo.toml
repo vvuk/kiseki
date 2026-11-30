@@ -69,6 +69,11 @@ tick-profile = []
 # typical with `bench-stream`'s measures the instrumentation itself. The
 # missing statistics read 0.
 bench-lean = ["bench-stream"]
+# Timed step output bench variant (ksk-3kkc): `bench-stream` whose step
+# event handler keeps only the busy, entry and step counters (the true
+# cost of the handler; `KISEKI_STEP_OUTPUT=timed`). Without it the bench
+# handler keeps every statistic (lateness histogram, DIR writes, caps).
+bench-timed-lean = ["bench-stream"]
 # Test only: fake a failed verification of the motion tick's code copied
 # to SRAM (`tick-in-ram` builds): the device must come up on its link
 # locked out (BootCheck RAM_CODE) with no motion tick.

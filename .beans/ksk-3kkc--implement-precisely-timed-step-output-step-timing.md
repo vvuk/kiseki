@@ -88,3 +88,19 @@ handler; old code, bench and tests removed.
 - [ ] optimisation: the handler runs ~300 instructions per event (Rust
   codegen, spills); a hand-shaped hot loop (target ~120) would raise the
   four-motor limit from 1 to about 3 steps/tick (bean ksk-3380)
+
+## Review C fix round (2026-11-30)
+
+- [x] one handler entry per step event: the fill arms CCR1 for idle motors (`Queues::arm_idle`, PRIMASK section ~20 instructions); host test `arming_interleavings`
+- [x] step time path-independent: arm `lead` before, spin to the exact tick, then write; host test `steps_written_at_their_time_on_every_path`
+- [x] step lateness statistic per step against its planned time (7 bins, max, late > 1 us); levels busy / lean (`bench-timed-lean`) / full
+- [x] no `IrqCell` in TIM2 (`UnsafeCell` static, SAFETY); single-motor fast path; cold paths out of line; hot functions in RAM
+- [x] overrun monitor on the tick's own cost (wall less TIM2 busy), PROPOSED
+- [x] stream start: first segment staged before the start (0 start pops); division-free reseed
+- [x] major 4: two held slots per motor; host test held off 300 us across a reversal
+- [x] `G0_COST` from measurement/estimate (entry 70): SKR 1 step/tick, one motor 5
+- [x] minor 7 (credit kick on ring length), minor 8 (catch-up cap counted; fault OPEN)
+- [ ] handler cost target <= 200 cycles/step not met (QEMU: 491-676 cycles + ~45): hand-shaped hot path (ksk-3380)
+- [ ] 64-tick stream-start trace (`--trace`) not built
+- [ ] bench profile b recorded at the device's tick rate (half speed on 10 kHz) not done
+- [ ] hardware #172

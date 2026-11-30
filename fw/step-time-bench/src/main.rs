@@ -6,8 +6,9 @@
 //! (`kiseki_fw_support::step_interval`) on QEMU's Cortex-M0 model
 //! (`run.sh`). Each scenario sets the state up, then runs one measured
 //! piece between `mark_start(id)` and `mark_end()`; the script counts the
-//! instructions executed between the two. Not cycles: no wait states, no
-//! bus timing, no exception entry and exit (see `docs/motion.md`).
+//! instructions executed between the two and estimates Cortex-M0+ cycles
+//! from them (see `run.sh`). No exception entry and exit, no peripheral
+//! wait states (see `docs/motion.md`).
 #![no_std]
 #![no_main]
 
@@ -62,8 +63,8 @@ pub extern "C" fn all_done() -> ! {
     }
 }
 
-/// A counter that advances one tick per read and a port sink (one
-/// context: plain load and store), as the firmware's `Io` costs.
+/// A counter that advances one tick per read and a port sink, through
+/// volatile words as the firmware's `Io` (CNT, CCR1, SR, BSRR).
 struct BenchIo {
     cnt: core::cell::Cell<u32>,
     armed: u32,
@@ -85,6 +86,7 @@ impl StepIo for BenchIo {
     #[inline(always)]
     fn arm(&mut self, at: u32) {
         self.armed = black_box(at);
+        self.port = black_box(0);
     }
     #[inline(always)]
     fn disarm(&mut self) {
@@ -117,17 +119,22 @@ fn bits() -> [MotorBits; N] {
     })
 }
 
-fn chord(d: f32) -> Chord {
+fn chord(d: f32, frac: u32) -> Chord {
     Chord {
-        frac: 0x0040_0000,
+        frac,
         d1: (d * 16_777_216.0) as i32,
     }
 }
 
-/// The handler, as the firmware's normal image (no statistics but busy).
+/// The handler at each statistics level, as the firmware's images.
 #[inline(never)]
-fn service(p: &mut Player<N>, q: &Queues<N>, io: &mut BenchIo, sh: &SharedPlayStats) -> Outcome {
-    p.service::<false, N, BenchIo>(q, io, sh)
+fn service<const S: u8>(
+    p: &mut Player<N>,
+    q: &Queues<N>,
+    io: &mut BenchIo,
+    sh: &SharedPlayStats,
+) -> Outcome {
+    p.service::<S, N, BenchIo>(q, io, sh)
 }
 
 /// The fill of one sample, as `step_timed_out` with `Filler::push`.
@@ -136,96 +143,144 @@ fn push(f: &mut Filler<N>, q: &Queues<N>, m: usize, steps: i32, c: Chord, at: u3
     f.push(q, m, steps, c, at)
 }
 
+/// The tick's end with the arm owed (`TimedOut::tick_end`).
+#[inline(never)]
+fn tick_end(f: &mut Filler<N>, q: &Queues<N>, io: &mut BenchIo) {
+    if let Some(a) = f.tick_end(q) {
+        q.arm_idle(io, a);
+    }
+}
+
+struct Rig {
+    q: Queues<N>,
+    f: Filler<N>,
+    p: Player<N>,
+    sh: SharedPlayStats,
+    io: BenchIo,
+}
+
+fn rig() -> Rig {
+    Rig {
+        q: Queues::new(),
+        f: Filler::new(T, TIMING).unwrap_or_else(|| all_done()),
+        p: Player::new(bits(), TIMING),
+        sh: SharedPlayStats::new(),
+        io: BenchIo {
+            cnt: core::cell::Cell::new(0),
+            armed: 0,
+            port: 0,
+        },
+    }
+}
+
+impl Rig {
+    /// Enter the handler at its armed instant (`lag` ticks late).
+    fn enter<const S: u8>(&mut self, lag: u32) -> Outcome {
+        self.io.cnt.set(self.io.armed.wrapping_add(lag));
+        service::<S>(&mut self.p, &self.q, &mut self.io, &self.sh)
+    }
+    fn measured<const S: u8>(&mut self, id: u32) {
+        self.io.cnt.set(self.io.armed.wrapping_add(2));
+        mark_start(id);
+        black_box(service::<S>(
+            &mut self.p,
+            black_box(&self.q),
+            &mut self.io,
+            &self.sh,
+        ));
+        mark_end();
+    }
+    /// Push `steps` for `motors` motors at window `k`, then the tick end.
+    fn fill(&mut self, motors: usize, steps: i32, d: f32, phase: u32, k: u32) {
+        for m in 0..motors {
+            let c = chord(d, 0x0040_0000u32.wrapping_add((m as u32).wrapping_mul(phase)));
+            push(&mut self.f, &self.q, m, steps, c, k * T);
+        }
+        tick_end(&mut self.f, &self.q, &mut self.io);
+    }
+}
+
 /// Fill: `motors` motors with `steps` steps each, one tick, after warm-up
 /// ticks at the same speed (`dd`: the speed changes by that each tick).
 fn run_fill(id: u32, motors: usize, steps: i32, d: f32, dd: f32) {
-    let q: Queues<N> = Queues::new();
-    let mut f: Filler<N> = Filler::new(T).unwrap_or_else(|| all_done());
-    let mut p = Player::new(bits(), TIMING);
-    let sh = SharedPlayStats::new();
-    let mut io = BenchIo {
-        cnt: core::cell::Cell::new(0),
-        armed: 0,
-        port: 0,
-    };
+    let mut r = rig();
     let mut at = 2 * T;
     for k in 0..3 {
         for m in 0..motors {
-            push(&mut f, &q, m, steps, chord(d + dd * k as f32), at);
+            push(&mut r.f, &r.q, m, steps, chord(d + dd * k as f32, 0x40_0000), at);
         }
-        // Drain so the queues never fill.
-        let _ = p.drop_all(&q);
+        let _ = r.p.drop_all(&r.q);
         at += T;
     }
-    let c = black_box(chord(d + dd * 3.0));
+    let c = black_box(chord(d + dd * 3.0, 0x40_0000));
     mark_start(id);
     for m in 0..motors {
-        black_box(push(&mut f, black_box(&q), m, steps, c, at));
+        black_box(push(&mut r.f, black_box(&r.q), m, steps, c, at));
     }
     mark_end();
-    black_box(service(&mut p, &q, &mut io, &sh));
+    mark_start(id + 1);
+    tick_end(&mut r.f, black_box(&r.q), &mut r.io);
+    mark_end();
 }
 
-/// Handler scenarios on `motors` active motors with `steps` per entry.
-fn run_handler(id: u32, motors: usize, steps: i32, d: f32, phase: u32) {
-    let q: Queues<N> = Queues::new();
-    let mut f: Filler<N> = Filler::new(T).unwrap_or_else(|| all_done());
-    let mut p = Player::new(bits(), TIMING);
-    let sh = SharedPlayStats::new();
-    let mut io = BenchIo {
-        cnt: core::cell::Cell::new(0),
-        armed: 0,
-        port: 0,
-    };
-    for m in 0..motors {
-        let c = Chord {
-            frac: (m as u32).wrapping_mul(phase),
-            ..chord(d)
-        };
-        push(&mut f, &q, m, steps, c, 2 * T);
-        push(&mut f, &q, m, steps, c, 3 * T);
-        push(&mut f, &q, m, steps, c, 4 * T);
+/// Handler scenarios at statistics level `S` (ids from `base`).
+fn run_handler<const S: u8>(base: u32) {
+    // 1: one motor, sparse (one step per entry, 0.1 step per tick): the
+    // entry armed by the fill for the idle motor takes the queue entry
+    // (kick) and steps.
+    let mut r = rig();
+    r.fill(1, 1, 0.1, 0, 2);
+    r.enter::<S>(0); // DIR (first entry: direction unknown)
+    r.enter::<S>(0); // the step; idle
+    r.fill(1, 1, 0.1, 0, 12);
+    r.measured::<S>(base + 1);
+    // 2: one motor, an isolated step inside an entry (3 steps per tick).
+    let mut r = rig();
+    r.fill(1, 3, 2.9, 0, 2);
+    r.fill(1, 3, 2.9, 0, 3);
+    r.enter::<S>(0); // DIR
+    r.enter::<S>(0); // step 1
+    r.measured::<S>(base + 2); // step 2: same entry
+    // 3: the entry's last step, the next entry taken from the queue.
+    r.measured::<S>(base + 3);
+    // 4: a DIR write (reversal): its own entry.
+    let mut r = rig();
+    r.fill(1, 1, 0.9, 0, 2);
+    r.enter::<S>(0);
+    r.enter::<S>(0);
+    r.fill(1, -1, -0.9, 0, 3);
+    r.measured::<S>(base + 4);
+    // 5: two motors in phase: one write for both.
+    let mut r = rig();
+    r.fill(2, 3, 2.9, 0, 2);
+    r.fill(2, 3, 2.9, 0, 3);
+    r.enter::<S>(0);
+    r.enter::<S>(0);
+    r.measured::<S>(base + 5);
+    // 6: four motors in phase.
+    let mut r = rig();
+    r.fill(4, 3, 2.9, 0, 2);
+    r.fill(4, 3, 2.9, 0, 3);
+    r.enter::<S>(0);
+    r.enter::<S>(0);
+    r.measured::<S>(base + 6);
+    // 7: four motors out of phase: one step, next armed.
+    let mut r = rig();
+    r.fill(4, 3, 2.9, 0x0030_0000, 2);
+    r.fill(4, 3, 2.9, 0x0030_0000, 3);
+    for _ in 0..6 {
+        r.enter::<S>(0);
     }
-    // The pend run: takes the first entries, arms the earliest (DIR
-    // first: every motor's direction is unknown).
-    io.cnt.set(100);
-    mark_start(id);
-    black_box(service(&mut p, black_box(&q), &mut io, &sh));
-    mark_end();
-    // Play the DIR writes and the first step of every motor.
-    for _ in 0..8 {
-        io.cnt.set(io.armed);
-        black_box(service(&mut p, &q, &mut io, &sh));
-        if p.active() != 0 && (io.armed.wrapping_sub(2 * T + 2 * T / 3) as i32) >= 0 {
-            break;
-        }
-    }
-    io.cnt.set(io.armed);
-    // One compare entry at a step's instant: the pulse(s), the advance,
-    // the next instant armed.
-    mark_start(id + 1);
-    black_box(service(&mut p, black_box(&q), &mut io, &sh));
-    mark_end();
-    // Late by a whole tick: the entry plays what is due back to back up
-    // to its cap.
-    let a = io.armed;
-    io.cnt.set(a.wrapping_add(T));
-    mark_start(id + 2);
-    black_box(service(&mut p, black_box(&q), &mut io, &sh));
-    mark_end();
+    r.measured::<S>(base + 7);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn reset() -> ! {
-    // Fill.
     run_fill(1, 1, 1, 0.5, 0.0);
-    run_fill(2, 1, 3, 2.7, 0.0);
-    run_fill(3, 1, 3, 2.7, 0.002);
-    run_fill(4, 1, 3, 2.7, 0.2);
+    run_fill(3, 1, 3, 2.7, 0.2);
     run_fill(5, 4, 3, 2.7, 0.002);
-    // Handler: one motor, 4 motors out of phase, 4 motors in phase.
-    run_handler(10, 1, 3, 3.0, 0);
-    run_handler(20, 4, 3, 3.0, 0x0033_0000);
-    run_handler(30, 4, 3, 3.0, 0);
+    run_handler::<STATS_BUSY>(10);
+    run_handler::<STATS_LEAN>(20);
+    run_handler::<STATS_FULL>(30);
     all_done()
 }

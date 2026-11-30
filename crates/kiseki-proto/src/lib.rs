@@ -593,9 +593,10 @@ pub const TIMING_SITES: usize = 10;
 /// applies after the last.
 pub const TIMING_PAGES: u8 = 5;
 
-/// Bins of the step event lateness histogram ([`TimingPage::StepEvents`]):
-/// entries at most 1, 2, 4, 8, 16 us late, and later.
-pub const STEP_LATE_BINS: usize = 6;
+/// Bins of the step lateness histogram ([`TimingPage::StepEvents`]): steps
+/// whose pin write came at most 0.25, 0.5, 1, 2, 4, 8 us after their own
+/// planned time, and later.
+pub const STEP_LATE_BINS: usize = 7;
 
 /// Request of [`TimingEp`].
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
@@ -694,8 +695,6 @@ pub enum TimingPage {
         timed: bool,
         /// Event interrupt entries.
         entries: u32,
-        /// STEP set writes (coincident steps of several motors are one).
-        pulses: u32,
         /// Motor steps emitted.
         steps: u32,
         /// Device ticks spent in the event interrupt (each run's own time
@@ -703,18 +702,18 @@ pub enum TimingPage {
         busy: u32,
         /// Longest event interrupt run, entry to return (device ticks).
         run_max: u16,
-        /// Largest entry lateness of a compare interrupt (counter at
-        /// entry minus the armed instant; device ticks).
+        /// Largest step lateness (pin write minus the step's planned
+        /// time; device ticks).
         late_max: u16,
-        /// Compare entries by lateness ([`STEP_LATE_BINS`]).
+        /// Steps by lateness ([`STEP_LATE_BINS`]).
         late_hist: [u32; STEP_LATE_BINS],
     },
     /// Timed step output: the fill (motion interrupt) and the rest of the
     /// handler's counters in the window.
     StepFill {
-        /// Steps emitted after their sample's window (plus the least step
-        /// period): late, never lost.
-        late_steps: u32,
+        /// STEP set writes (coincident steps of several motors are one;
+        /// here for room: page 3 is full).
+        pulses: u32,
         /// DIR writes (reversals and first entries).
         dirs: u32,
         /// Handler runs that returned at their write cap.
@@ -869,7 +868,6 @@ impl TickTiming {
             3 => Some(TimingPage::StepEvents {
                 timed: self.timed,
                 entries: self.step_entries,
-                pulses: self.step_pulses,
                 steps: self.step_steps,
                 busy: self.step_busy,
                 run_max: sat16(self.step_run_max),
@@ -877,7 +875,7 @@ impl TickTiming {
                 late_hist: self.step_late_hist,
             }),
             4 => Some(TimingPage::StepFill {
-                late_steps: self.step_late_steps,
+                pulses: self.step_pulses,
                 dirs: self.step_dirs,
                 capped: self.step_capped,
                 held: self.step_held,
@@ -955,7 +953,6 @@ impl TickTiming {
             TimingPage::StepEvents {
                 timed,
                 entries,
-                pulses,
                 steps,
                 busy,
                 run_max,
@@ -964,7 +961,12 @@ impl TickTiming {
             } => {
                 self.timed = timed;
                 self.step_entries = entries;
-                self.step_pulses = pulses;
+                // Late: more than 1 us after the planned time (bins from
+                // the fourth on).
+                self.step_late_steps = late_hist
+                    .iter()
+                    .skip(3)
+                    .fold(0u32, |a, x| a.wrapping_add(*x));
                 self.step_steps = steps;
                 self.step_busy = busy;
                 self.step_run_max = u32::from(run_max);
@@ -972,7 +974,7 @@ impl TickTiming {
                 self.step_late_hist = late_hist;
             }
             TimingPage::StepFill {
-                late_steps,
+                pulses,
                 dirs,
                 capped,
                 held,
@@ -982,7 +984,7 @@ impl TickTiming {
                 fill_ticks,
                 queue_max,
             } => {
-                self.step_late_steps = late_steps;
+                self.step_pulses = pulses;
                 self.step_dirs = dirs;
                 self.step_capped = capped;
                 self.step_held = held;
@@ -2731,7 +2733,6 @@ mod tests {
             TimingPage::StepEvents {
                 timed: true,
                 entries: u32::MAX,
-                pulses: u32::MAX,
                 steps: u32::MAX,
                 busy: u32::MAX,
                 run_max: u16::MAX,
@@ -2739,7 +2740,7 @@ mod tests {
                 late_hist: [u32::MAX; STEP_LATE_BINS],
             },
             TimingPage::StepFill {
-                late_steps: u32::MAX,
+                pulses: u32::MAX,
                 dirs: u32::MAX,
                 capped: u32::MAX,
                 held: u32::MAX,

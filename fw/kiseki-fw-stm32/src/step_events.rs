@@ -18,14 +18,18 @@
 //! is within 2 us). TIM2 is the device clock itself (32-bit, 8 MHz, `hal.rs`
 //! `TickTimer`), so step times are device ticks.
 //!
-//! What it touches: its own state ([`PLAYER`], an `IrqCell` nothing else
-//! takes while it can run), the queues' consumer side and idle word,
-//! TIM2's CNT, CCR1 and SR, the BSRR of the STEP port and the DIR ports,
-//! and [`PLAY_STATS`] (plain stores). Never a lock, never a log.
+//! What it touches: its own state ([`PLAYER`], owned by it: no lock and no
+//! claim word on the hot path), the queues' consumer side, idle word and
+//! armed instant, TIM2's CNT, CCR1 and SR, the BSRR of the STEP port and
+//! the DIR ports, and [`PLAY_STATS`] (plain stores). Never a lock, never a
+//! log.
 //!
-//! Arming: the fill pends TIM2 when it queued for a motor the handler has
-//! idle (`step_interval` "Arming race": TIM2 outranks SysTick, so each
-//! handler run is atomic as the fill sees it; no masking).
+//! Arming (`step_interval` "Arming"): one handler entry per step event.
+//! When the fill queued for a motor the handler has idle, the motion tick
+//! arms CCR1 itself at the tick's end ([`TimedOut::tick_end`]:
+//! `Queues::arm_idle` inside a PRIMASK section of about 20 instructions,
+//! so no handler run can interleave with it), instead of pending an entry
+//! that would only take the queue entry.
 //!
 //! What masks it: PRIMASK critical sections (every lock in the firmware;
 //! the M0+ has no BASEPRI), and [`stop`] for good: the overrun guard's
@@ -44,10 +48,9 @@
 use crate::board;
 use embassy_stm32::interrupt;
 use embassy_stm32::pac;
-use kiseki_fw_support::irq_cell::IrqCell;
 use kiseki_fw_support::step_interval::{
     Chord, FillStats, Filler, LEAD_TICKS, Limits, MotorBits, PlayTiming, Player, Queues,
-    SharedPlayStats, StepIo,
+    STATS_BUSY, STATS_FULL, STATS_LEAN, SharedPlayStats, StepIo,
 };
 
 const M: usize = board::MOTOR_COUNT;
@@ -91,8 +94,46 @@ const _: () = {
 /// here).
 pub static QUEUES: Queues<M> = Queues::new();
 
-/// The event interrupt's state (installed by [`start`]).
-static PLAYER: IrqCell<Player<M>> = IrqCell::new();
+/// The event interrupt's state, owned by it.
+static PLAYER: Owned = Owned(core::cell::UnsafeCell::new(Player::new(BITS, TIMING)));
+
+/// [`PLAYER`]'s cell: no claim word, no `dmb` on the hot path (an
+/// `IrqCell` costs both per entry).
+struct Owned(core::cell::UnsafeCell<Player<M>>);
+
+// SAFETY: needed because a `static` must be `Sync` and the handler's state
+// must be mutable without a lock on the hot path. Sound because the chip
+// has one core and exactly two places form a `&mut` to the value
+// ([`player`]'s callers): the TIM2 handler (the highest priority, level 0:
+// nothing that touches the value can preempt it, and it never re-enters)
+// and [`discard`], which does so only inside `cortex_m::interrupt::free`
+// (PRIMASK set: TIM2 cannot run until the reference is gone). So the two
+// references never coexist.
+#[allow(unsafe_code)]
+unsafe impl Sync for Owned {}
+
+/// The handler's state.
+///
+/// # Safety
+/// Only from the TIM2 handler, or with interrupts masked for as long as
+/// the reference lives (see [`Owned`]).
+#[allow(unsafe_code)]
+#[inline(always)]
+unsafe fn player() -> &'static mut Player<M> {
+    // SAFETY: the caller is TIM2 or holds PRIMASK (contract above), so
+    // this is the only live reference.
+    unsafe { &mut *PLAYER.0.get() }
+}
+
+/// The handler's statistics level: everything in the bench, the three
+/// cost counters in the lean timed bench, the busy total otherwise.
+const STATS: u8 = if cfg!(feature = "bench-timed-lean") {
+    STATS_LEAN
+} else if cfg!(feature = "bench-stream") {
+    STATS_FULL
+} else {
+    STATS_BUSY
+};
 
 /// The handler's statistics.
 pub static PLAY_STATS: SharedPlayStats = SharedPlayStats::new();
@@ -162,16 +203,27 @@ impl StepIo for Io {
 /// TIM2 (capture/compare 1 only): the step event interrupt.
 #[interrupt]
 fn TIM2() {
-    // Never refused: nothing else takes the cell while this interrupt can
-    // run (`discard` takes it inside a critical section). Refused anyway:
-    // the flag is cleared so the line does not storm.
-    let r = PLAYER.with(|p| {
-        p.service::<{ cfg!(feature = "bench-stream") }, M, Io>(&QUEUES, &mut Io, &PLAY_STATS)
-    });
-    if r.is_none() {
-        Io.disarm();
-    }
+    // SAFETY: this is the TIM2 handler ([`player`]'s contract).
+    #[allow(unsafe_code)]
+    let p = unsafe { player() };
+    p.service::<STATS, M, Io>(&QUEUES, &mut Io, &PLAY_STATS);
 }
+
+/// Every motor's BSRR words.
+const BITS: [MotorBits; M] = {
+    let mut b = [MotorBits {
+        step: 0,
+        dir_port: 0,
+        dir_fwd: 0,
+        dir_rev: 0,
+    }; M];
+    let mut i = 0;
+    while i < M {
+        b[i] = bits(i);
+        i += 1;
+    }
+    b
+};
 
 /// Motor `i`'s BSRR words from the board tables (and the bench mirror
 /// bit, set and reset in the same write as STEP).
@@ -196,23 +248,20 @@ const fn bits(i: usize) -> MotorBits {
     }
 }
 
-/// Boot, before the motion interrupt starts: install the handler's state,
-/// enable the CC1 interrupt in TIM2 and unmask the line (its priority was
-/// set with the others, `chip::set_interrupt_priorities`). Nothing is
-/// armed: every motor is idle until the first fill pends the line.
+/// Boot, before the motion interrupt starts: enable the CC1 interrupt in
+/// TIM2 and unmask the line (its priority was set with the others,
+/// `chip::set_interrupt_priorities`; the handler's state is a `const`
+/// initialiser). Nothing is armed: every motor is idle until the first
+/// fill arms the compare.
 pub fn start() {
-    let b: [MotorBits; M] = core::array::from_fn(bits);
-    if !PLAYER.install_with(|| Player::new(b, TIMING)) {
-        return;
-    }
     pac::TIM2.dier().modify(|w| w.set_ccie(0, true));
     // SAFETY: unmasking an NVIC line is `unsafe` in cortex-m 0.7.10
     // (`src/peripheral/nvic.rs`) because it can break a critical section
     // that relies on the line being masked; none does here: every lock is
     // a PRIMASK critical section, which masks this line too. The handler
-    // owns its state alone (`IrqCell`), shares the queues with the motion
-    // interrupt only through the `step_interval` atomics (one writer per
-    // word) and writes only TIM2's CCR1/SR and the STEP/DIR BSRRs.
+    // owns its state ([`PLAYER`]), shares the queues with the motion
+    // interrupt only through the `step_interval` atomics and writes only
+    // TIM2's CCR1/SR and the STEP/DIR BSRRs.
     #[allow(unsafe_code)]
     unsafe {
         cortex_m::peripheral::NVIC::unmask(interrupt::TIM2)
@@ -224,7 +273,10 @@ pub fn start() {
 /// entries and the queues, then the filler's held ones via `clear`).
 pub fn discard(clear: impl FnOnce() -> u32) -> u32 {
     cortex_m::interrupt::free(|_| {
-        let a = PLAYER.with(|p| p.drop_all(&QUEUES)).unwrap_or(0);
+        // SAFETY: interrupts are masked for the reference's whole life
+        // ([`player`]'s contract).
+        #[allow(unsafe_code)]
+        let a = unsafe { player() }.drop_all(&QUEUES);
         Io.disarm();
         a.wrapping_add(clear())
     })
@@ -244,11 +296,9 @@ pub fn stop() {
 pub const LEAD: u32 = LEAD_TICKS * crate::motion::MOTION_TICK_TICKS;
 
 /// The motion interrupt's side of the timed output (owned by `BoardHal`):
-/// the filler, the pend owed this tick, the lost-step latch, the bench's
-/// fill cost.
+/// the filler, the lost-step latch, the bench's fill cost.
 pub struct TimedOut {
     filler: Option<Filler<M>>,
-    pend: bool,
     /// `FillStats::lost` already reported as a fault.
     lost_seen: u32,
     #[cfg(feature = "bench-stream")]
@@ -259,8 +309,7 @@ impl TimedOut {
     /// Nothing queued.
     pub fn new() -> Self {
         Self {
-            filler: Filler::new(crate::motion::MOTION_TICK_TICKS),
-            pend: false,
+            filler: Filler::new(crate::motion::MOTION_TICK_TICKS, TIMING),
             lost_seen: 0,
             #[cfg(feature = "bench-stream")]
             cost: FillCost::new(),
@@ -274,7 +323,7 @@ impl TimedOut {
         let (t0, b0) = bench_pair();
         let (f, d) = eval.chord_before_last();
         if let Some(fl) = self.filler.as_mut() {
-            self.pend |= fl.push(
+            let _ = fl.push(
                 &QUEUES,
                 usize::from(motor),
                 steps,
@@ -291,15 +340,15 @@ impl TimedOut {
         }
     }
 
-    /// Every tick, after the fast path: held entries out, the pend owed
-    /// (once per tick). `Some(lost)`: steps newly lost (the caller latches
-    /// `InternalError`).
+    /// Every tick, after the fast path: held entries out, the compare owed
+    /// for motors queued while idle (armed here, the handler held off for
+    /// the few instructions). `Some(lost)`: steps newly lost (the caller
+    /// latches `InternalError`).
     #[inline(always)]
     pub fn tick_end(&mut self) -> Option<u32> {
         let f = self.filler.as_mut()?;
-        let pend = core::mem::take(&mut self.pend) | f.tick_end(&QUEUES);
-        if pend {
-            cortex_m::peripheral::NVIC::pend(interrupt::TIM2);
+        if let Some(a) = f.tick_end(&QUEUES) {
+            cortex_m::interrupt::free(|_| QUEUES.arm_idle(&mut Io, a));
         }
         #[cfg(feature = "bench-stream")]
         self.cost.end_tick();
@@ -315,7 +364,6 @@ impl TimedOut {
     /// Lock-out or `Shutdown` fault: drop every step not yet on the pins
     /// (interrupts masked meanwhile, [`discard`]).
     pub fn discard(&mut self) {
-        self.pend = false;
         let f = &mut self.filler;
         let _ = discard(|| f.as_mut().map_or(0, Filler::clear));
     }

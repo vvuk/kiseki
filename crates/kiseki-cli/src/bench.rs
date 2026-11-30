@@ -902,7 +902,7 @@ pub fn report(
         );
         let _ = writeln!(
             s,
-            "  event entry lateness max {} ({:.1} us); entries <=1 / <=2 / <=4 / <=8 / <=16 / >16 us: {}; steps late (past their window) {}",
+            "  step lateness (pin write minus planned time) max {} ({:.2} us); steps <=0.25 / <=0.5 / <=1 / <=2 / <=4 / <=8 / >8 us: {}; late (>1 us) {}",
             lm,
             us(lm),
             hist.iter()

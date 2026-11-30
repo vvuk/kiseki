@@ -931,6 +931,26 @@ const RAMTEXT_TIMED: &[(&str, &str)] = &[
         ".text*._R*14kiseki_fw_core6motion14step_timed_out*",
     ),
     (
+        "step_interval::Player::event_one",
+        ".text*._R*17kiseki_fw_support13step_interval*6Player*9event_one*",
+    ),
+    (
+        "step_interval::Player::event_many",
+        ".text*._R*17kiseki_fw_support13step_interval*6Player*10event_many*",
+    ),
+    (
+        "step_interval::Player::collect",
+        ".text*._R*17kiseki_fw_support13step_interval*6Player*7collect*",
+    ),
+    (
+        "step_interval::Player::start",
+        ".text*._R*17kiseki_fw_support13step_interval*6Player*5start*",
+    ),
+    (
+        "step_interval::Player::refill",
+        ".text*._R*17kiseki_fw_support13step_interval*6Player*6refill*",
+    ),
+    (
         "step_interval::recip_change",
         ".text*._R*17kiseki_fw_support13step_interval12recip_change*",
     ),

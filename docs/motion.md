@@ -474,20 +474,33 @@ entries one to two periods before their first step, so a motion tick up
 to one period late still queues in time; steady state holds the playing
 entry plus up to two queued. A full queue (handler stalled ~2 ticks
 more) holds one entry back and merges later same-direction entries into
-it (count exact, merged steps as a burst at the least period); a full
-queue holding the opposite direction is unrecoverable: the steps count as
-lost and the board latches `InternalError` (`INTERNAL_STEPS_LOST`).
+it (count exact, merged steps as a burst at the least period); a reversal
+behind it takes a second held slot (review C); only a third direction
+run while both are held is unrecoverable: the steps count as lost and
+the board latches `InternalError` (`INTERNAL_STEPS_LOST`).
 
-**Arming.** The fill pends TIM2 when it queued for a motor the handler
-has idle (idle word written last in each run; a kick word tells the
-handler to look into idle queues). TIM2 outranks SysTick, so a handler
-run is atomic as the fill sees it: no masking (module doc "Arming race").
+**Arming** (review C: one handler entry per step event). For a motor the
+handler has idle the fill bumps the kick word and, at the tick's end,
+arms CCR1 itself (`Queues::arm_idle` inside a PRIMASK section of about 20
+instructions) at the entry's first action less `lead_kick` (2 us); the
+handler arms `lead` (1 us) before its own next action. Either way it then
+spins to the action's exact device tick before the BSRR write, so every
+step is written at its planned time plus a constant few cycles, unless a
+critical section delays the entry beyond the lead (module doc "Step time"
+and "Arming"). QEMU cycle-weighted counts (`fw/step-time-bench`, round C,
+normal image): an idle motor's step 676 cycles, a step ending its entry
+with the next taken 491, a step inside an entry 662, a DIR write 997, two
+motors in one write 1113, four 1575 (plus about 30 for exception entry
+and exit and about 15 for the counter reads): about 70-90 device ticks
+per step, not yet the 25 targeted (the Rust code spills; a hand-shaped
+hot path is open, ksk-3380).
 
 **Limit.** `step_interval::g0_timed(motors)`: worst case every step is its
 own entry; `motors * L * entry <= share` (1/2 of the tick) and `other +
 motors * fill + motors * L * entry <= budget` (7/8), `L * 2 us <= T`.
-`G0_COST` (PROPOSED, QEMU counts of `fw/step-time-bench` at 1.5 cycles
-per instruction plus exception entry and exit): entry 65 device ticks
+`G0_COST` (round C, PROPOSED, the one block to update from hardware):
+entry 70 device ticks per step event, fill 40, other 190: SKR 1 step/tick,
+one motor 5. (Round B values, superseded:) entry 65 device ticks
 (327 instructions with four motors active; 285 for one), 18 per further
 motor in the same write, fill 40 per sample (160 instructions at a kept
 reciprocal, 280 after a Newton step), other 190 (hardware, round B). SKR

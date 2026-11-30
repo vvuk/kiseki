@@ -146,6 +146,8 @@ pub struct MotionCore<const M: usize, const Q: usize, const P: usize> {
     /// boundary tick (stream starts, and a segment queued too late to be
     /// staged).
     start_pops: u32,
+    /// Motor ticks that hit the catch-up cap ([`CATCH_UP`]) still behind.
+    catch_up_capped: u32,
     /// Next motor [`MotionCore::stage_one`] looks at.
     stage_rr: u8,
 }
@@ -178,6 +180,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             probes: [ProbeSnap::default(); MAX_PROBES],
             starts: 0,
             start_pops: 0,
+            catch_up_capped: 0,
             stage_rr: 0,
         }
     }
@@ -195,6 +198,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     }
     pub(crate) fn segment_starts(&self) -> u32 {
         self.starts
+    }
+    /// Motor ticks that hit the catch-up cap still behind (counted; a
+    /// fault for a lag past the lead is OPEN).
+    #[allow(dead_code)]
+    pub(crate) fn catch_up_capped(&self) -> u32 {
+        self.catch_up_capped
     }
     /// Segment starts that popped the ring in their own tick.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1179,7 +1188,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             let Some(m) = self.motors.get_mut(i) else {
                 continue;
             };
-            if !m.active || m.staged.is_some() || m.eval.is_idle() {
+            // A stream not yet started (evaluator idle, first sample
+            // ahead) is staged too (ksk-3kkc review C, major 3): its first
+            // segment is popped in a tick before the start, one motor per
+            // tick, so motors starting together pop nothing in their start
+            // tick.
+            if !m.active || m.staged.is_some() || (m.eval.is_idle() && m.stream_ticks != 0) {
                 continue;
             }
             let q = loop {
@@ -1262,6 +1276,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                         break;
                     }
                 }
+            }
+            // Still behind after the cap: counted, never a silent drift
+            // (review C, minor 8; whether a lag past the lead should stop
+            // motion is OPEN, `docs/decisions.md`).
+            if m.active && n >= CATCH_UP && tick_diff(due, m.next_sample) >= 0 {
+                self.catch_up_capped = self.catch_up_capped.wrapping_add(1);
             }
             *live |= m.active;
         }
@@ -1577,11 +1597,14 @@ fn segment_done<const M: usize, const Q: usize>(
     m.completed = m.completed.wrapping_add(1);
     m.last_completed_seq = Some(m.current_seq);
     p.mw().set_completed(p.tok(), i, m.completed);
-    // The staged next segment is still queued for this count.
-    let left = p.seg_len(i).wrapping_add(usize::from(m.staged.is_some()));
+    // The staged next segment is still to run (the stream has not ended),
+    // but its ring slot is free: the credit counts the ring alone, the
+    // same definition as the reported free count.
+    let ring = p.seg_len(i);
+    let left = ring.wrapping_add(usize::from(m.staged.is_some()));
     // A quarter of the queue came free since the last report: a Credit
     // is due (H sends it).
-    let free = Q.saturating_sub(left) as u16;
+    let free = Q.saturating_sub(ring) as u16;
     if free >= p.lw().reported_free(i).saturating_add(step) {
         p.mw().kick_credit(p.tok(), i);
     }

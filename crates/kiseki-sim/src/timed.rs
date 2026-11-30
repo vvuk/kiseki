@@ -20,7 +20,7 @@
 
 use kiseki_fw_support::step_interval::{
     Chord, FillStats, Filler, LEAD_TICKS, MotorBits, Outcome, PlayStats, PlayTiming, Player,
-    Queues, SharedPlayStats, StepIo,
+    Queues, STATS_FULL, SharedPlayStats, StepIo,
 };
 use kiseki_proto::Tick;
 use std::cell::Cell;
@@ -134,10 +134,11 @@ impl TimedSim {
     /// `None` when the motion tick does not fit the filler.
     pub(crate) fn new(spec: SimTimedSpec, motion_tick_ticks: u32, now: Tick) -> Option<Self> {
         let b: [MotorBits; MOTORS] = core::array::from_fn(bits);
+        let timing = PlayTiming::for_tick(8_000_000);
         Some(Self {
-            filler: Filler::new(motion_tick_ticks)?,
+            filler: Filler::new(motion_tick_ticks, timing)?,
             q: Box::default(),
-            player: Player::new(b, PlayTiming::for_tick(8_000_000)),
+            player: Player::new(b, timing),
             shared: SharedPlayStats::new(),
             io: SimIo {
                 t: Cell::new(now),
@@ -160,22 +161,21 @@ impl TimedSim {
         eval: &kiseki_motion_eval::Evaluator,
     ) {
         let (f, d) = eval.chord_before_last();
-        if self.filler.push(
+        let _ = self.filler.push(
             &*self.q,
             usize::from(motor),
             steps,
             Chord::from_q55(f, d),
             at,
-        ) {
-            self.io.pended = true;
-        }
+        );
     }
 
     /// The motion tick's end (fw-core's flush and the board's tick hook):
-    /// held entries out, the pend owed.
+    /// held entries out, the compare owed for motors queued while idle
+    /// (the handler does not run inside, as with PRIMASK on the device).
     pub(crate) fn fill(&mut self, _now: Tick) {
-        if self.filler.tick_end(&*self.q) {
-            self.io.pended = true;
+        if let Some(a) = self.filler.tick_end(&*self.q) {
+            self.q.arm_idle(&mut self.io, a);
         }
     }
 
@@ -209,7 +209,7 @@ impl TimedSim {
             self.io.armed = None;
             if self
                 .player
-                .service::<true, MOTORS, SimIo>(&self.q, &mut self.io, &self.shared)
+                .service::<STATS_FULL, MOTORS, SimIo>(&self.q, &mut self.io, &self.shared)
                 == Outcome::Idle
             {
                 self.io.armed = None;

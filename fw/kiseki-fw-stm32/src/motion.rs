@@ -497,42 +497,16 @@ impl MotionSide {
         panic_test(m);
         #[cfg(feature = "slow-tick-test")]
         slow_tick_test(hal, start);
-        let cost = hal.clock.now().wrapping_sub(start);
-        hal.note_tick_cost(cost);
-        // `moving` = the fast-path motion hint (an active motor; ksk-2v2n).
-        // A queued stream that has not been made active does not count;
-        // it can also stay `true` for one tick after the last stream ended.
-        let moving = m.motion_hint();
-        if hal.note_overrun(cost, MOTION_TICK_TICKS, moving) {
-            // The interrupt body took longer than its period for
-            // `OVERRUN_FAULT_TICKS` ticks in a row while moving: stop
-            // motion (`Late`, detail = cost in device ticks of the last
-            // one; latched once like every StopMotion fault). The guard
-            // below acts later and harder, moving or not.
-            let tick = hal.clock.now();
-            m.raise_fault(
-                hal,
-                Fault {
-                    source: FaultSource::System,
-                    code: FaultCode::Late,
-                    severity: Severity::StopMotion,
-                    tick,
-                    detail: cost,
-                },
-            );
-        }
-        #[cfg(feature = "tick-profile")]
-        {
-            let now = hal.clock.now();
-            hal.profile.mark(crate::hal::PROFILE_PHASES - 1, now);
-        }
-        // The end of the whole body for the guard.
-        // Timed step output: the per-tick rule judges this body's own work
-        // (the event interrupt's share is bounded by construction,
-        // `step_interval::g0_timed`); the window rule the wall time (PROPOSED).
-        // The end and the busy total are read as a pair, so a handler run
-        // after the end is not taken out of this body (a run between the
-        // start and `busy0` stays in it: conservative).
+        // The end of the whole body, for the overrun monitor and the guard
+        // alike. Timed step output: the end and the event interrupt's busy
+        // total are read as a pair, so a handler run after the end is not
+        // taken out of this body (a run between the start and `busy0`
+        // stays in it: conservative). Both judge the same quantity, the
+        // tick's own work (wall time less the handler's preemptions; the
+        // handler's share is bounded by construction,
+        // `step_interval::g0_timed`, which models the same split); wall
+        // time still counts in the guard's 64-tick window rule (the core
+        // as a whole keeps a margin). PROPOSED.
         #[cfg(step_timed)]
         let (end, busy1) = crate::step_events::PLAY_STATS.busy_at(crate::hal::TickTimer::now_raw);
         #[cfg(step_timed)]
@@ -542,6 +516,35 @@ impl MotionSide {
         #[cfg(not(step_timed))]
         let preempted = 0;
         let cost = end.wrapping_sub(start);
+        hal.note_tick_cost(cost);
+        let own = cost.saturating_sub(preempted);
+        // `moving` = the fast-path motion hint (an active motor; ksk-2v2n).
+        // A queued stream that has not been made active does not count;
+        // it can also stay `true` for one tick after the last stream ended.
+        let moving = m.motion_hint();
+        if hal.note_overrun(own, MOTION_TICK_TICKS, moving) {
+            // The tick's own work took longer than its period for
+            // `OVERRUN_FAULT_TICKS` ticks in a row while moving: stop
+            // motion (`Late`, detail = the own cost in device ticks of the
+            // last one; latched once like every StopMotion fault). The
+            // guard below acts later and harder, moving or not.
+            let tick = hal.clock.now();
+            m.raise_fault(
+                hal,
+                Fault {
+                    source: FaultSource::System,
+                    code: FaultCode::Late,
+                    severity: Severity::StopMotion,
+                    tick,
+                    detail: own,
+                },
+            );
+        }
+        #[cfg(feature = "tick-profile")]
+        {
+            let now = hal.clock.now();
+            hal.profile.mark(crate::hal::PROFILE_PHASES - 1, now);
+        }
         if self
             .guard
             .tick_split(start, end, preempted, MOTION_TICK_TICKS)
