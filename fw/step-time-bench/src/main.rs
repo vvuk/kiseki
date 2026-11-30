@@ -28,6 +28,10 @@ pub struct Vectors {
     reset: extern "C" fn() -> !,
 }
 
+// SAFETY: (bench only, never shipped; repo rule for every `unsafe`)
+// `link_section` puts the table where `link.x` expects QEMU's reset
+// vectors; `no_mangle` keeps the symbol for the linker script. No symbol
+// of the same name exists in this image (no runtime crate).
 #[unsafe(link_section = ".vectors")]
 #[unsafe(no_mangle)]
 pub static VECTORS: Vectors = Vectors {
@@ -35,6 +39,9 @@ pub static VECTORS: Vectors = Vectors {
     reset,
 };
 
+// SAFETY (this and the other `no_mangle` functions below): plain marker
+// functions with C names that `run.sh` finds with `llvm-nm`; nothing else
+// in the image defines these names.
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub extern "C" fn mark_start(id: u32) {
@@ -130,10 +137,7 @@ fn run(sc: Scen, table: &Tab) {
             jobs[n] = Job {
                 motor: m as u8,
                 steps: sc.steps,
-                chord: Chord {
-                    frac: frac[m],
-                    d1,
-                },
+                chord: Chord { frac: frac[m], d1 },
                 at: now + 2 * T + 97 * m as u32 + 13,
             };
             frac[m] = (frac[m].wrapping_add(d1 as u32)) & 0x00FF_FFFF;
@@ -190,6 +194,91 @@ fn run_player(id: u32, motors: usize, steps: i32, table: &Tab) {
     black_box(&f);
 }
 
+/// A counter that advances one tick per read and a port sink, for
+/// `step_play::Events::service` (one context: plain load and store).
+struct BenchIo {
+    cnt: core::cell::Cell<u32>,
+    armed: u32,
+    port: u32,
+}
+impl kiseki_fw_support::step_play::EventIo for BenchIo {
+    #[inline(always)]
+    fn now(&self) -> u32 {
+        let v = self.cnt.get();
+        self.cnt.set(v.wrapping_add(1));
+        v
+    }
+    #[inline(always)]
+    fn arm(&mut self, at: u32) {
+        self.armed = at;
+    }
+    #[inline(always)]
+    fn disarm(&mut self) {
+        self.port = black_box(0);
+    }
+    #[inline(always)]
+    fn step_word(&mut self, w: u32) {
+        self.port = black_box(w);
+    }
+    #[inline(always)]
+    fn dir_word(&mut self, _p: usize, w: u32) {
+        self.port = black_box(w);
+    }
+}
+
+/// The event handler body (`step_play::Events::service`, without the
+/// bench statistics, as the firmware's normal image): one motor's frame
+/// of `steps` evenly spread steps. Measured: (a) `id`: one entry at an
+/// event's instant that plays it and arms the next (the steady state);
+/// (b) `id + 1`: one entry after the frame's end, playing every
+/// remaining event back to back and ending the frame.
+#[inline(never)]
+fn run_handler(id: u32, steps: i32, table: &Tab) {
+    use kiseki_fw_support::step_play::{Events, PlayTiming, SharedPlayStats};
+    let grid = Grid {
+        budget: u16::MAX,
+        ..Grid::G0_10KHZ
+    };
+    let Some(mut f) = Filler::<MOTORS>::new(grid, bits(), 0) else {
+        return;
+    };
+    let shared = SharedPlayStats::new();
+    let mut ev = Events::new(grid.slot_ticks, T, PlayTiming::for_tick(8_000_000));
+    let jobs = [Job {
+        motor: 0,
+        steps,
+        chord: Chord {
+            frac: 0,
+            d1: (steps << 24) + 7,
+        },
+        at: 2 * T,
+    }];
+    f.fill(table, &jobs, 0);
+    f.seal(table, 4 * T, 0);
+    let mut io = BenchIo {
+        cnt: core::cell::Cell::new(T + T / 2),
+        armed: 0,
+        port: 0,
+    };
+    // Frames 0 and 1 are empty: play them, arm frame 2's start; then
+    // frame 2's start (its first event armed).
+    let _ = ev.service::<false, 8, 100, 32, 2, _>(table, &mut io, &shared);
+    io.cnt.set(io.armed);
+    let _ = ev.service::<false, 8, 100, 32, 2, _>(table, &mut io, &shared);
+    io.cnt.set(io.armed);
+    mark_start(id);
+    let _ = black_box(ev.service::<false, 8, 100, 32, 2, _>(table, &mut io, &shared));
+    mark_end();
+    // The rest of the frame, late (after the frame's end).
+    io.cnt.set(3 * T + 1);
+    mark_start(id + 1);
+    let _ = black_box(ev.service::<false, 8, 100, 32, 2, _>(table, &mut io, &shared));
+    mark_end();
+    black_box(io.port);
+    black_box(&f);
+}
+
+// SAFETY: the reset handler named by `VECTORS`; see `mark_start`.
 #[unsafe(no_mangle)]
 pub extern "C" fn reset() -> ! {
     let s = |id, motors, steps| Scen {
@@ -228,6 +317,10 @@ pub extern "C" fn reset() -> ! {
     for (id, motors, steps) in [(20, 1, 1), (21, 4, 4)] {
         let table = Tab::new();
         run_player(id, motors, steps, black_box(&table));
+    }
+    for (id, steps) in [(30, 4), (32, 17)] {
+        let table = Tab::new();
+        run_handler(id, steps, black_box(&table));
     }
     all_done()
 }

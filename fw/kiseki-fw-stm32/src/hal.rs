@@ -254,6 +254,10 @@ impl InputSlot {
 /// happened inside it). Writes only the output data; every listed pin is
 /// already a push-pull output by the time anything can panic after init.
 pub fn force_safe_levels() {
+    // Timed step output: no step event after this (until reset), before
+    // any pin is forced (an event would raise STEP again).
+    #[cfg(step_timed)]
+    crate::step_events::stop();
     for &(port, n, high) in board::SAFE_LEVELS.iter() {
         write_level(port, n, high);
     }
@@ -299,6 +303,62 @@ pub fn safe_outputs_early() {
             gpio.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
         }
     }
+}
+
+/// Bench analyser pins (`KISEKI_STEP_MIRROR`): drive the marker and the
+/// STEP mirrors low as push-pull outputs at the STEP pins' speed (register writes;
+/// build.rs checked that nothing else uses them).
+#[cfg(step_mirror)]
+fn mirror_init() {
+    use embassy_stm32::pac::gpio::vals::{Moder, Ospeedr};
+    let (mp, mn) = board::MIRROR_MARKER;
+    let step_port = board::STEP_PORTS.first().copied().unwrap_or(0);
+    let pins =
+        core::iter::once((mp, mn)).chain(board::MIRROR_PAIRS.iter().map(|p| (step_port, p.1)));
+    for (port, n) in pins {
+        write_level(port, n, false);
+        if let Some(g) = crate::chip::gpio_block(port) {
+            let n = usize::from(n);
+            g.ospeedr()
+                .modify(|w| w.set_ospeedr(n, Ospeedr::HIGH_SPEED));
+            g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+        }
+    }
+}
+
+/// Bench analyser: toggle the marker pin (one owner: the step event
+/// interrupt with timed output, the motion tick with burst output).
+#[cfg(step_mirror)]
+#[inline(always)]
+pub fn mirror_marker_toggle() {
+    let (port, n) = board::MIRROR_MARKER;
+    if let Some(g) = crate::chip::gpio_block(port) {
+        let high = g.odr().read().odr(usize::from(n)) == embassy_stm32::pac::gpio::vals::Odr::HIGH;
+        let bit = 1u32 << n;
+        g.bsrr()
+            .write_value(embassy_stm32::pac::gpio::regs::Bsrr(if high {
+                bit << 16
+            } else {
+                bit
+            }));
+    }
+}
+
+/// Bench analyser, burst output: the STEP mirror bits of a STEP-port word
+/// (each mirror follows its STEP pin's level in the same write).
+#[cfg(all(step_mirror, not(step_timed)))]
+#[inline(always)]
+fn mirror_word(w: u32) -> u32 {
+    let mut out = w;
+    for &(sp, mp) in board::MIRROR_PAIRS.iter() {
+        if w & (1 << sp) != 0 {
+            out |= 1 << mp;
+        }
+        if w & (1 << (u32::from(sp) + 16)) != 0 {
+            out |= 1 << (u32::from(mp) + 16);
+        }
+    }
+    out
 }
 
 /// STEP, DIR and ENABLE of one stepper port, or an unused motor's inert
@@ -435,6 +495,9 @@ pub struct BoardHal {
     overrun_mon: step::OverrunMonitor,
     /// Per ADC channel: sequence number of the last conversion taken.
     adc_seen: [u16; board::ADC_COUNT],
+    /// Timed step output: the filler side (`step_events.rs`).
+    #[cfg(step_timed)]
+    timed: crate::step_events::TimedOut,
 }
 
 /// The motion interrupt's statistics for thread mode ([`stat`] word
@@ -460,8 +523,16 @@ pub mod stat {
     /// `bench-stream`: largest entry lateness from the tick's own overrun
     /// (the previous body still running), see `BoardHal::note_tick_entry`.
     pub const LATE_OWN: usize = SPLIT + 5;
+    /// `bench-stream` with timed step output: the filler's merged,
+    /// clamped, seal waits, lost (since boot), then the placement cost
+    /// since the last snapshot: minimum, median, maximum, ticks.
+    pub const STEPS: usize = LATE_OWN + 1;
+    #[cfg(all(step_timed, feature = "bench-stream"))]
+    pub const STEP_WORDS: usize = 8;
+    #[cfg(not(all(step_timed, feature = "bench-stream")))]
+    pub const STEP_WORDS: usize = 0;
     /// `tick-profile`: per phase maximum and mean.
-    pub const PROFILE: usize = LATE_OWN + 1;
+    pub const PROFILE: usize = STEPS + STEP_WORDS;
     #[cfg(feature = "tick-profile")]
     const PROFILE_WORDS: usize = 2 * crate::hal::PROFILE_PHASES;
     #[cfg(not(feature = "tick-profile"))]
@@ -499,6 +570,9 @@ pub struct Stats {
     /// Bench split words (`stat::SPLIT`).
     #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
     pub split: [u32; 5],
+    /// Timed step output words (`stat::STEPS`).
+    #[cfg_attr(not(all(step_timed, feature = "bench-stream")), allow(dead_code))]
+    pub steps: [u32; stat::STEP_WORDS],
     /// `tick-profile` phases.
     #[cfg(feature = "tick-profile")]
     pub profile: [(u32, u32); PROFILE_PHASES],
@@ -518,6 +592,10 @@ impl Stats {
         for (i, x) in split.iter_mut().enumerate() {
             *x = g(stat::SPLIT + i);
         }
+        let mut steps = [0; stat::STEP_WORDS];
+        for (i, x) in steps.iter_mut().enumerate() {
+            *x = g(stat::STEPS + i);
+        }
         #[cfg(feature = "tick-profile")]
         let mut profile = [(0, 0); PROFILE_PHASES];
         #[cfg(feature = "tick-profile")]
@@ -534,6 +612,7 @@ impl Stats {
             overruns: g(stat::LATE + 3),
             stale: false,
             split,
+            steps,
             #[cfg(feature = "tick-profile")]
             profile,
         }
@@ -569,6 +648,20 @@ struct BenchWindows {
     host_ticks0: u32,
     /// Host window: the fast path of moving ticks by kind.
     split: MotionSplit,
+    /// Timed step output: the host window's step statistics.
+    #[cfg(step_timed)]
+    steps: StepWindow,
+}
+
+/// Timed step output, host window: the counters at its start (the
+/// handler's and the filler's run since boot), the placement cost merged
+/// over the snapshots inside it (minimum, last median, maximum, ticks).
+#[cfg(all(step_timed, feature = "bench-stream"))]
+#[derive(Clone, Copy, Default)]
+struct StepWindow {
+    play0: kiseki_fw_support::step_play::PlayStats,
+    fill0: [u32; 4],
+    cost: [u32; 4],
 }
 
 /// Fast path of moving ticks, split by whether a segment started in the
@@ -640,6 +733,8 @@ impl BoardHal {
         inputs: &[InputSlot; board::INPUT_COUNT],
         held: [OutPin; board::HELD_NAMES.len()],
     ) -> Self {
+        #[cfg(step_mirror)]
+        mirror_init();
         Self {
             clock,
             motors,
@@ -665,7 +760,24 @@ impl BoardHal {
             inputs: inputs.each_ref().map(InputSlot::raw),
             held,
             adc_seen: [0; board::ADC_COUNT],
+            #[cfg(step_timed)]
+            timed: crate::step_events::TimedOut::new(TickTimer::now_raw()),
         }
+    }
+
+    /// Timed step output: start the frames over at device tick `start`
+    /// (boot, right before the motion interrupt starts).
+    #[cfg(step_timed)]
+    pub fn timed_restart(&mut self, start: u32) {
+        self.timed = crate::step_events::TimedOut::new(start);
+    }
+
+    /// Timed step output, every motion tick after the fast path: seal
+    /// (`TimedOut::seal`); `Some(lost)` when steps were lost.
+    #[cfg(step_timed)]
+    #[inline(always)]
+    pub fn seal_steps(&mut self, now: u32) -> Option<u32> {
+        self.timed.seal(now)
     }
 
     /// The heater pins for the link half's forced-off writes.
@@ -699,6 +811,18 @@ impl BoardHal {
         put(stat::LATE + 3, self.overrun_mon.singles);
         #[cfg(feature = "bench-stream")]
         put(stat::LATE_OWN, core::mem::take(&mut self.tick_late_own));
+        #[cfg(all(step_timed, feature = "bench-stream"))]
+        {
+            let f = self.timed.stats();
+            let c = self.timed.take_cost();
+            for (i, v) in [f.merged, f.clamped, f.seal_waits, f.lost]
+                .into_iter()
+                .chain(c)
+                .enumerate()
+            {
+                put(stat::STEPS + i, v);
+            }
+        }
         #[cfg(feature = "tick-profile")]
         for (i, p) in self.profile.phases.iter_mut().enumerate() {
             put(stat::PROFILE + 2 * i, p.take_max());
@@ -755,6 +879,8 @@ impl BoardHal {
     /// exposed output pin inactive, heaters and fans inactive (the status
     /// LED is the link half's: [`force_status_led_off`]).
     pub fn all_off(&mut self) {
+        #[cfg(step_timed)]
+        crate::step_events::stop();
         for m in &mut self.motors {
             m.enable.set(false);
             m.enabled = false;
@@ -961,6 +1087,17 @@ impl BoardLink {
         let b = &mut self.windows;
         b.log.merge(&w);
         b.host.merge(&w);
+        #[cfg(step_timed)]
+        {
+            let w = &mut b.steps.cost;
+            let [mn, med, mx, n] = [s.steps[4], s.steps[5], s.steps[6], s.steps[7]];
+            if n > 0 {
+                w[0] = if w[3] == 0 { mn } else { w[0].min(mn) };
+                w[1] = med;
+                w[2] = w[2].max(mx);
+                w[3] = w[3].wrapping_add(n);
+            }
+        }
         let t = &mut b.split;
         let [start_max, start_mean, plain_max, plain_mean, start_ticks] = s.split;
         t.start_max = t.start_max.max(start_max);
@@ -1009,6 +1146,8 @@ impl StepIo for Io<'_> {
     fn write_port(&mut self, index: usize, word: u32) {
         // The const table, not `self.ports`: a constant index is a
         // constant address.
+        #[cfg(all(step_mirror, not(step_timed)))]
+        let word = if index == 0 { mirror_word(word) } else { word };
         if let Some(g) = STEP_GPIO.get(index) {
             g.bsrr()
                 .write_value(embassy_stm32::pac::gpio::regs::Bsrr(word));
@@ -1180,11 +1319,55 @@ impl StepOutput for BoardHal {
         }
     }
 
+    #[cfg(not(step_timed))]
     fn flush_steps(&mut self) {
         // Nothing buffered (every idle tick): no table copies, no `emit`.
         if self.pending.iter().any(|p| *p != 0) {
             self.emit_pending();
         }
+    }
+
+    /// Timed step output: fw-core evaluates every sample two motion ticks
+    /// ahead (`step_events::LEAD`).
+    #[cfg(step_timed)]
+    #[inline(always)]
+    fn step_lead(&self) -> u32 {
+        crate::step_events::LEAD
+    }
+
+    /// Timed step output: hold the sample for this tick's fill. A sample
+    /// above the limit is still placed in full and recorded as an overrun
+    /// (as the burst output).
+    #[cfg(step_timed)]
+    #[inline(always)]
+    fn step_timed(
+        &mut self,
+        motor: u8,
+        steps: i32,
+        at: Tick,
+        eval: &kiseki_motion_eval::Evaluator,
+    ) {
+        if steps == 0 || !motor_available(motor) {
+            return;
+        }
+        if steps.unsigned_abs() > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
+            self.overrun = Some((motor, steps));
+        }
+        self.timed.push(motor, steps, at, eval);
+    }
+
+    /// Timed step output: place this tick's samples into the frames.
+    #[cfg(step_timed)]
+    #[inline(always)]
+    fn flush_steps(&mut self) {
+        self.timed.fill();
+    }
+
+    /// Timed step output: lock-out or `Shutdown` fault: every step not yet
+    /// on the pins is dropped.
+    #[cfg(step_timed)]
+    fn discard_steps(&mut self) {
+        self.timed.discard();
     }
 }
 
@@ -1365,12 +1548,54 @@ impl Clock for BoardLink {
             rx_bad: 0,
             tx_dropped: 0,
             rx_reset: crate::sites::RX_RESET.load(Ordering::Relaxed),
+            ..Default::default()
+        };
+        #[cfg(step_timed)]
+        let t = {
+            let mut t = t;
+            let p = crate::step_events::PLAY_STATS.snapshot();
+            let w = &self.windows.steps;
+            let (p0, f0) = (w.play0, w.fill0);
+            t.timed = true;
+            t.step_events = p.events.wrapping_sub(p0.events);
+            t.step_frames = p.frames.wrapping_sub(p0.frames);
+            t.step_frame_max = p.frame_events_max;
+            t.step_late_max = p.late_max;
+            for ((o, a), b) in t
+                .step_late_hist
+                .iter_mut()
+                .zip(p.late_hist)
+                .zip(p0.late_hist)
+            {
+                *o = a.wrapping_sub(b);
+            }
+            t.step_run_max = p.run_max;
+            t.step_late_frames = p.late_frames.wrapping_sub(p0.late_frames);
+            t.step_waits = p.waits.wrapping_sub(p0.waits);
+            let f = [s.steps[0], s.steps[1], s.steps[2], s.steps[3]];
+            t.step_merged = f[0].wrapping_sub(f0[0]);
+            t.step_clamped = f[1].wrapping_sub(f0[1]);
+            t.step_seal_waits = f[2].wrapping_sub(f0[2]);
+            t.step_lost = f[3].wrapping_sub(f0[3]);
+            let c = w.cost;
+            t.step_fill = [c[0], c[1], c[2]];
+            t.step_fill_ticks = c[3];
+            t
         };
         if reset {
             let b = &mut self.windows;
             b.host = Window::default();
             b.split = MotionSplit::default();
             b.host_ticks0 = now;
+            #[cfg(step_timed)]
+            {
+                b.steps = StepWindow {
+                    play0: crate::step_events::PLAY_STATS.snapshot(),
+                    fill0: [s.steps[0], s.steps[1], s.steps[2], s.steps[3]],
+                    cost: [0; 4],
+                };
+                crate::step_events::PLAY_STATS.request_reset();
+            }
         }
         Some(t)
     }

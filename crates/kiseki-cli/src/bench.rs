@@ -867,6 +867,58 @@ pub fn report(
         .map(|(n, h)| format!("{n} {h}"))
         .collect();
     let _ = writeln!(s, "  lock holds max: {}", holds.join(", "));
+    if sm.iter().any(|t| t.timed) {
+        let sum = |f: &dyn Fn(&TickTiming) -> u32| sm.iter().map(|t| u64::from(f(t))).sum::<u64>();
+        let mut hist = [0u64; STEP_LATE_BINS];
+        for t in sm {
+            for (h, x) in hist.iter_mut().zip(t.step_late_hist) {
+                *h += u64::from(x);
+            }
+        }
+        let lm = max(&|t| t.step_late_max);
+        let rm = max(&|t| t.step_run_max);
+        let _ = writeln!(
+            s,
+            "  timed steps: {} events in {} frames, events per frame max {}; handler run max {} ({:.1} us)",
+            sum(&|t| t.step_events),
+            sum(&|t| t.step_frames),
+            max(&|t| t.step_frame_max),
+            rm,
+            us(rm)
+        );
+        let _ = writeln!(
+            s,
+            "  event entry lateness max {} ({:.1} us); entries <=1 / <=2 / <=4 / <=8 / <=16 / >16 us: {}",
+            lm,
+            us(lm),
+            hist.iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        );
+        let _ = writeln!(
+            s,
+            "  frames late (a frame or more) {}, not sealed in time {}; merged {}, clamped {}, seal waits {}, steps lost {}",
+            sum(&|t| t.step_late_frames),
+            sum(&|t| t.step_waits),
+            sum(&|t| t.step_merged),
+            sum(&|t| t.step_clamped),
+            sum(&|t| t.step_seal_waits),
+            sum(&|t| t.step_lost)
+        );
+        let with: Vec<&TickTiming> = sm.iter().filter(|t| t.step_fill_ticks > 0).collect();
+        let fmin = with.iter().map(|t| t.step_fill[0]).min().unwrap_or(0);
+        let fmax = with.iter().map(|t| t.step_fill[2]).max().unwrap_or(0);
+        let (_, fmed, _) = spread(with.iter().map(|t| t.step_fill[1]).collect());
+        let _ = writeln!(
+            s,
+            "  placement (fill + seal, ticks with steps, event interrupt excluded): min {fmin} / median {fmed} / max {fmax} ({:.1} / {:.1} / {:.1} us) over {} ticks",
+            us(fmin),
+            us(fmed),
+            us(fmax),
+            sum(&|t| t.step_fill_ticks)
+        );
+    }
     let _ = writeln!(
         s,
         "  overrunning ticks while moving (whole profile): {} (since boot {}), guard tripped: {}{}",

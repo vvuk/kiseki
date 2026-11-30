@@ -25,7 +25,11 @@ the Octopus V1.1 H723: USB, clock sync, thermal, inputs, 8 socket motors
 with STEP on 4 GPIO ports (multi-port step slots, estimated 16 steps/tick),
 TMC2209 socket modules configured over each socket's own line by a software
 UART (`kiseki/driver/attach`, gated; tested on the simulator and host only);
-`fw/README.md`), not yet run on hardware. CAN firmware for
+`fw/README.md`), not yet run on hardware. Precisely timed steps
+(`docs/step-timing-proposal.md`): placement and simulator done; on the
+G0 behind `KISEKI_STEP_OUTPUT=timed` (TIM2 compare event interrupt, 10
+kHz tick, analyser mirror pins for bench images) builds, not run on
+hardware (#169); burst output stays the default. CAN firmware for
 the EBB36 CAN V1.2 toolhead (FDCAN in classic mode, discovery, node
 traffic; `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and
@@ -84,7 +88,7 @@ firmware still emits per-tick bursts.
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
 | `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`), typed telemetry model checked against the Rust types; later the control and config front ends; `web/README.md` |
-| `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces; `fw/README.md` |
+| `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family; `src/step_events.rs`: the G0's timed step output); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces (`step_time`, `step_play`: timed placement and event playback); `fw/README.md` |
 | `boards/` | board definition files `<id>.board.kdl` |
 | `docs/` | agent-facing source of truth for design and decisions |
 | `.beans/` | work tracking (beans); completed beans carry change summaries |
@@ -222,7 +226,9 @@ cargo build --release --target thumbv6m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core
 # every firmware image (each link fails above its flash size budget,
 # fw/README.md "Size"; check-tick-code.sh: no wide arithmetic in the
-# SKR motion tick, fw/README.md "Tick code guard"), one clippy per chip family and profile, fw fmt,
+# SKR motion tick, fw/README.md "Tick code guard"; again on the timed
+# image: the step event interrupt), one clippy per chip family and profile
+# (and the timed option), fw fmt,
 # fw-support tests:
 (cd fw && cargo fmt --check && cargo build --release && ./check-tick-code.sh \
   && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release \
@@ -230,6 +236,9 @@ cargo build --release --target thumbv6m-none-eabi \
   && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
   && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_PROBE=I2C.3,I2C.4 cargo build-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
+  && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
+  && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
+  && KISEKI_STEP_OUTPUT=timed cargo build --release && ./check-tick-code.sh \
   && cargo clippy --release \
   && KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \

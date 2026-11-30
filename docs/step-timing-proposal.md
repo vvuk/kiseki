@@ -34,9 +34,16 @@ cached increments, a clamp-free fast path and a seal-time regrid for the
 budget: typical tick (3 motors x 2 steps) 2 763 -> 1 230 instructions,
 per motor about 600 -> 250, per step 75 -> 40, over budget (4 x 10) 24 900
 -> 6 200 (`docs/motion.md`; still above this text's estimate, ksk-3380).
-Remaining:
-round B (G0 event interrupt behind a build option, priorities, bench
-profiles, analyser pins), C (driven-motor comparison, timed default, 10
+**Round B built (2026-11-29, not run on hardware, #169):** the G0's TIM2
+compare interrupt behind `KISEKI_STEP_OUTPUT=timed` (10 kHz tick,
+priorities 0 events / 1 SysTick / 2 the rest, handler and placement in
+SRAM, `fw/README.md` "Timed step output"), the handler's logic host-tested
+in `fw-support::step_play`, bench statistics (`kiseki/system/timing`
+pages 3-4) and analyser mirror pins (`KISEKI_STEP_MIRROR`). Changes
+against section 3(a): the handler also holds a 3-tick low time before
+the next write; `force_safe_levels` stops the event interrupt for good
+(also after a motion stall). Remaining:
+C (driven-motor comparison, timed default, 10
 kHz), D (H723 DMA playback with the dead-man gate, EBB36). Nothing runs
 on hardware yet. Measurements made after this was written (2026-11-29,
 SKR, tick in SRAM, contexts step 3) change some inputs: four motors

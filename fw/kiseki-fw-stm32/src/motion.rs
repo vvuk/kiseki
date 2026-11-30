@@ -52,9 +52,17 @@ use kiseki_proto::{Fault, FaultCode, FaultSource, Severity};
 pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 
 /// Motion tick rate: one evaluator sample per motor per tick. PROVISIONAL.
+/// Timed step output (`KISEKI_STEP_OUTPUT=timed`): 10 kHz (user decision
+/// for the G0, 2026-11-29, `docs/step-timing-proposal.md` section 4); the
+/// housekeeping rotation's rates halve with it.
+#[cfg(not(step_timed))]
 pub const MOTION_HZ: u32 = 20_000;
+/// Motion tick rate (timed step output: 10 kHz).
+#[cfg(step_timed)]
+pub const MOTION_HZ: u32 = 10_000;
 
-/// Device ticks per motion tick, reported as `motion_tick_ticks` (400).
+/// Device ticks per motion tick, reported as `motion_tick_ticks` (400;
+/// timed step output 800).
 pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
 
 /// SysTick reload for [`MOTION_HZ`] (period = reload + 1 core cycles).
@@ -317,6 +325,15 @@ pub fn install(
         defmt::error!("motion interrupt not started (boot check)");
         return;
     }
+    // Timed step output: frame 0 starts one motion tick from now; the
+    // step event interrupt starts (waiting for its first frame) before
+    // the motion interrupt that fills it.
+    #[cfg(step_timed)]
+    {
+        let t0 = crate::hal::TickTimer::now_raw().wrapping_add(MOTION_TICK_TICKS);
+        let _ = MOTION.with(|m| m.hal.timed_restart(t0));
+        crate::step_events::start();
+    }
     syst.set_clock_source(SystClkSource::Core);
     syst.set_reload(SYSTICK_RELOAD);
     syst.clear_current();
@@ -414,6 +431,10 @@ impl MotionSide {
     /// One motion tick's body after the entry note (see [`tick`]).
     #[inline(always)]
     fn run(&mut self, start: u32, site: u8) {
+        // Bench analyser, burst output: the marker toggles every tick
+        // (timed output: every frame, in the step event interrupt).
+        #[cfg(all(step_mirror, not(step_timed)))]
+        crate::hal::mirror_marker_toggle();
         let (m, hal) = (&mut self.ctx, &mut self.hal);
         #[cfg(feature = "tick-profile")]
         {
@@ -433,6 +454,12 @@ impl MotionSide {
         // `MotionCtx::tick` in two parts: the fast path inline (in SRAM
         // with `tick-in-ram`), the chore out of line (flash).
         let now = m.fast_path(hal);
+        // Timed step output: seal every tick (also without steps) with the
+        // `now` the fast path evaluated against; lost steps latch.
+        #[cfg(step_timed)]
+        if let Some(lost) = hal.seal_steps(now) {
+            steps_lost(m, hal, lost);
+        }
         let chore = m.next_chore();
         run_chore(m, hal, chore, now);
         if m.link_due() || (cfg!(probe_bus) && chore == kiseki_fw_core::Chore::ProbeFlush) {
@@ -529,6 +556,8 @@ impl MotionSide {
     /// and refuses motion, enables and heating until reset), then the tick
     /// body stops for good ([`TICK_HOLD`]).
     fn trip(&mut self, cost: u32) {
+        // (Timed step output: `force_safe_levels` stops the step event
+        // interrupt first.)
         crate::hal::force_safe_levels();
         TICK_HOLD.trip();
         self.ctx.tick_overrun(&mut self.hal, cost);
@@ -541,6 +570,32 @@ impl MotionSide {
             MOTION_TICK_TICKS
         );
     }
+}
+
+/// Timed step output: the filler could not place `lost` steps (a full
+/// burst tail or ring): the count is wrong, so `InternalError`
+/// (`INTERNAL_STEPS_LOST`, low 16 bits the count) is latched like a boot
+/// lock-out, which also discards what is pending.
+#[cfg(step_timed)]
+#[cold]
+#[inline(never)]
+fn steps_lost(m: &mut Motion, hal: &mut BoardHal, lost: u32) {
+    let tick = kiseki_fw_core::Clock::now(hal);
+    m.lock_out(
+        hal,
+        Fault {
+            source: FaultSource::System,
+            code: FaultCode::InternalError,
+            severity: Severity::Shutdown,
+            tick,
+            detail: kiseki_proto::INTERNAL_STEPS_LOST | lost.min(0xFFFF),
+        },
+    );
+    LINK_WORK.signal(());
+    defmt::error!(
+        "timed step output lost {} steps: InternalError latched, motion refused until reset",
+        lost
+    );
 }
 
 /// H's intake and chore `c` of this tick (`MotionCtx::chore`), out of line:

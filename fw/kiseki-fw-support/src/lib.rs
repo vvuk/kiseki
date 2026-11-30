@@ -10,6 +10,8 @@
 //! * [`step_time`] (no_std): precisely timed steps: chord placement inside
 //!   the tick, the incremental reciprocal, the event frames and their
 //!   player (merging, budget, DIR clamps, late fill).
+//! * [`step_play`] (no_std): the timed output's event interrupt without
+//!   the hardware (arm, spin, pulse and DIR rules, late frames, statistics).
 //! * [`boot`] (no_std): reboot-to-bootloader rules: the 1200-baud touch
 //!   detector and the Katapult request value and RAM slot.
 //! * [`stall`] (no_std): liveness cross-checks between the motion
@@ -73,6 +75,7 @@ pub mod rcc_reset;
 pub mod spsc;
 pub mod stall;
 pub mod step;
+pub mod step_play;
 pub mod step_time;
 pub mod sw_uart;
 pub mod tick_guard;

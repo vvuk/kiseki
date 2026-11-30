@@ -212,8 +212,38 @@ fn main() {
     if ram_tick {
         println!("cargo::rustc-cfg=tick_in_ram");
     }
+    // Step output (bean ksk-3kkc, docs/step-timing-proposal.md): `burst`
+    // (default: every sample's steps as one burst in the motion tick) or
+    // `timed` (G0 only: steps placed inside the tick, played by the TIM2
+    // compare interrupt; motion tick 10 kHz). The H723's timed output is
+    // DMA playback (round D), not built yet.
+    println!("cargo:rerun-if-env-changed=KISEKI_STEP_OUTPUT");
+    let timed = match env("KISEKI_STEP_OUTPUT").as_deref() {
+        None | Some("burst") => false,
+        Some("timed") => true,
+        Some(v) => fail(format!(
+            "KISEKI_STEP_OUTPUT={v}: expected `burst` or `timed`"
+        )),
+    };
+    if timed && !matches!(family, Family::G0) {
+        fail(format!(
+            "board {}: KISEKI_STEP_OUTPUT=timed is built for the STM32G0 only ({} family: DMA \
+             playback, bean ksk-3kkc round D); build without it",
+            board.id,
+            family.name()
+        ));
+    }
+    println!("cargo::rustc-check-cfg=cfg(step_timed)");
+    if timed {
+        println!("cargo::rustc-cfg=step_timed");
+        if !ram_tick {
+            println!(
+                "cargo::warning=KISEKI_STEP_OUTPUT=timed without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)"
+            );
+        }
+    }
     let ramtext_sections = if ram_tick {
-        ramtext_sections()
+        ramtext_sections(timed)
     } else {
         String::new()
     };
@@ -647,6 +677,34 @@ fn main() {
             );
         }
     }
+    // Bench analyser pins (KISEKI_STEP_MIRROR, bench images only; marks
+    // their input slots unavailable, so before render).
+    println!("cargo:rerun-if-env-changed=KISEKI_STEP_MIRROR");
+    println!("cargo::rustc-check-cfg=cfg(step_mirror)");
+    if let Some(spec) = env("KISEKI_STEP_MIRROR") {
+        if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
+            fail("KISEKI_STEP_MIRROR is for bench images only (--features bench-stream)");
+        }
+        let mut taken = vec![led_pin.clone()];
+        if let Some(pb) = &probe {
+            taken.extend([pb.scl.clone(), pb.sda.clone()]);
+        }
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        let m = kiseki_fw_support::tables::step_mirror(&device, &mut res, &spec, &taken)
+            .unwrap_or_else(|e| {
+                fail(format!(
+                    "KISEKI_STEP_MIRROR={spec}: board {}: {e}",
+                    board.id
+                ))
+            });
+        rs.push_str(&m);
+        println!("cargo::rustc-cfg=step_mirror");
+    }
+    if timed {
+        let t = kiseki_fw_support::tables::timed_bits(&res)
+            .unwrap_or_else(|e| fail(format!("KISEKI_STEP_OUTPUT=timed: board {}: {e}", board.id)));
+        rs.push_str(&t);
+    }
     rs.push_str(&kiseki_fw_support::tables::render(&res));
     rs.push_str(
         &kiseki_fw_support::chip::adc_parts(family, &res.adc)
@@ -818,6 +876,11 @@ const RAMTEXT_FUNCTIONS: &[(&str, &str)] = &[
         "motion::segment_done",
         ".text*._R*14kiseki_fw_core6motion12segment_done*",
     ),
+];
+
+/// `tick-in-ram`, burst step output only (the default): the burst's
+/// out-of-line step path.
+const RAMTEXT_BURST: &[(&str, &str)] = &[
     (
         "motion::step_out",
         ".text*._R*14kiseki_fw_core6motion8step_out*",
@@ -832,14 +895,40 @@ const RAMTEXT_FUNCTIONS: &[(&str, &str)] = &[
     ),
 ];
 
+/// `tick-in-ram` with `KISEKI_STEP_OUTPUT=timed`: the step event
+/// interrupt (TIM2, everything it calls inlined into it) and the
+/// filler's out-of-line functions the motion tick calls every tick.
+const RAMTEXT_TIMED: &[(&str, &str)] = &[
+    ("TIM2", ".text.TIM2"),
+    (
+        "motion::step_timed_out",
+        ".text*._R*14kiseki_fw_core6motion14step_timed_out*",
+    ),
+    (
+        "step_time::Filler::fill",
+        ".text*._R*17kiseki_fw_support9step_time*6Filler*4fill*",
+    ),
+    (
+        "step_time::place",
+        ".text*._R*17kiseki_fw_support9step_time5place*",
+    ),
+    (
+        "step_time::place_fast",
+        ".text*._R*17kiseki_fw_support9step_time10place_fast*",
+    ),
+];
+
 /// The `.kiseki_ramtext` output section: [`RAMTEXT_FUNCTIONS`] in order,
 /// each between two symbols an ASSERT checks; VMA at the start of RAM,
 /// load image in FLASH between the vector table and `.text` (counted by
 /// the size budget like all other flash).
-fn ramtext_sections() -> String {
+fn ramtext_sections(timed: bool) -> String {
     let mut body = String::new();
     let mut checks = String::new();
-    for (i, (name, pat)) in RAMTEXT_FUNCTIONS.iter().enumerate() {
+    let list = RAMTEXT_FUNCTIONS
+        .iter()
+        .chain(if timed { RAMTEXT_TIMED } else { RAMTEXT_BURST });
+    for (i, (name, pat)) in list.enumerate() {
         let _ = write!(
             body,
             "    __ramtext_{i} = .;\n    *({pat})\n    __ramtext_{i}_end = .;\n"

@@ -153,22 +153,23 @@ pub fn check_priorities(when: &str, r: Option<&kiseki_fw_support::irq_prio::Read
         return false;
     };
     defmt::info!(
-        "interrupt priorities read back ({}, levels of {}): SysTick {}, NVIC lines 0..{} min {} max {} ({} not at {}; first {})",
+        "interrupt priorities read back ({}, levels of {}): SysTick {} (want {}), NVIC lines 0..{} min {} max {} ({} not at their level, step events line {}; first {})",
         when,
         1u8 << crate::chip::PRIO_BITS,
         r.systick,
+        r.scheme.systick,
         r.lines,
         r.lines_min,
         r.lines_max,
         r.wrong,
-        kiseki_fw_support::irq_prio::HAL,
+        r.scheme.event_line.map(|l| l.0),
         r.first_wrong
     );
     if r.ok() {
         return true;
     }
     defmt::error!(
-        "interrupt priorities ({}) differ from the scheme (SysTick 0, every NVIC line 2): InterruptPriority latched, motion, enables and heating refused until reset; link stays up",
+        "interrupt priorities ({}) differ from the scheme (burst: SysTick 0, every NVIC line 2; timed step output: TIM2 0, SysTick 1, the rest 2): InterruptPriority latched, motion, enables and heating refused until reset; link stays up",
         when
     );
     PRIO_WRONG.store(true, Ordering::Relaxed);

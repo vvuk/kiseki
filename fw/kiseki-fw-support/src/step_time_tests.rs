@@ -16,6 +16,15 @@ extern crate std;
 use kiseki_motion_eval::{Evaluator, FRAC_BITS, ONE as Q55, Prepared, State};
 use std::vec::Vec;
 
+std::thread_local! {
+    static FORCE_SLOW: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// `place` takes the general path only (the fast-path equivalence test).
+pub(super) fn force_slow() -> bool {
+    FORCE_SLOW.with(core::cell::Cell::get)
+}
+
 fn rng(s: &mut u64) -> u64 {
     *s ^= *s << 13;
     *s ^= *s >> 7;
@@ -1066,4 +1075,44 @@ fn player_waits_for_a_late_frame() {
     }
     assert_eq!(slots, [33, 66, 99]);
     assert!(fs.dir[0] & bits(0).dir_fwd != 0);
+}
+
+/// The clamp-free fast path of `place` gives exactly the general path's
+/// output on the inputs it takes (review of round A): the same runs
+/// (constant direction and reversing, all lags) with the fast path on
+/// and forced off play every step at the same slot of the same frame.
+#[test]
+fn fast_path_equals_the_general_path() {
+    let grid = Grid {
+        budget: u16::MAX,
+        ..Grid::G0_10KHZ
+    };
+    let mut fast_taken = 0u32;
+    for (seed, lag) in (1..=6u64).flat_map(|s| LAGS.map(|l| (s, l))) {
+        let played = |slow: bool| {
+            FORCE_SLOW.with(|f| f.set(slow));
+            let mut s = seed * 104_729;
+            let t0 = (rng(&mut s) as u32) | 1;
+            let t = grid.motion_ticks();
+            let segs = (0..4)
+                .map(|_| trajectory(&mut s, 20.0, 0.032, 1.6e-4, 800, seed % 2 == 0))
+                .collect();
+            let st = starts::<4>(&mut s, t0, t);
+            let mut run = Run::<4>::new(grid, t0, st, segs).lagged(lag);
+            run.run(t0, 900, t / 2, seed);
+            FORCE_SLOW.with(|f| f.set(false));
+            let p: Vec<Vec<(u32, u16, i8)>> = run
+                .motors
+                .iter()
+                .map(|m| m.played.iter().map(|x| (x.tick, x.slot, x.dir)).collect())
+                .collect();
+            (p, run.filler.stats)
+        };
+        let (a, sa) = played(false);
+        let (b, sb) = played(true);
+        assert_eq!(a, b, "seed {seed} lag {lag:?}");
+        assert_eq!((sa.steps, sa.tail, sa.lost), (sb.steps, sb.tail, sb.lost));
+        fast_taken = fast_taken.wrapping_add(sa.steps);
+    }
+    assert!(fast_taken > 10_000);
 }

@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: high
 created_at: 2026-11-30T02:41:04Z
-updated_at: 2026-11-30T03:18:16Z
+updated_at: 2026-11-30T04:46:50Z
 ---
 
 Implements docs/step-timing-proposal.md (accepted with all section 8 recommendations; G0 tick 10 kHz). Migration plan section 7. Rounds: (A) steps 2+3: fw-support placement (chord, reciprocal), per-tick event table, merging and budget, DIR clamps, late fill, host property tests; fw-core evaluates one tick ahead, StepOutput carries fraction and d1, simulator records sub-tick step times, e2e checks. (B) step 4: G0 TIM2-compare event interrupt behind a build option, priorities 0 events / 1 M / 2 H+HAL, bench profiles, mirror STEP bits on EXP1 header pins (PB5/PB8/PB9) for the logic analyser. (C) driven motors comparison, timed output default, 10 kHz. (D) H723 DMA playback with dead-man, EBB36. Related: ksk-afus (step-limit profile fails; the event budget replaces the 25 steps/tick limit), ksk-dhie.
@@ -33,4 +33,6 @@ Implements docs/step-timing-proposal.md (accepted with all section 8 recommendat
 - [x] Stops DECIDED (user, 2026-11-29): play out on ordinary stops, drop on lock-outs/Shutdown/hard fault
 - [x] Cost round (ksk-3380 progress)
 - [ ] Recorded minors left: relocated late steps do not update the track (next frame's first step may be 1 slot after a relocated one); tail rounds may run into the next frame; regrid uses each motor's latest window phase (a stream restarted mid-frame may let a merged step cross its old window); derivation of the empirical error bound (+5 %, S 2^-12) in docs
-- [ ] Round B: G0 TIM2-compare event interrupt (HANDOFF.md)
+- [x] Round B build (2026-11-29, branch steptimeb): event interrupt (fw-support step_play + step_events.rs), 10 kHz, priorities with boot check, SRAM, bench statistics pages 3-4, mirror pins, round A minors (tail assert, fast/general equivalence test, bench SAFETY, comments)
+- [ ] Round B measurement on hardware (#169), then the review
+- [ ] Open from round B: EBB36 timed image above its 85 % flash budget (decisions.md OPEN); the tick's own cost includes the step events that preempt it (guard margin at high event rates, measure); after a motion stall that clears, timed steps stay off until reset (PROPOSED)

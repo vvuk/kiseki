@@ -591,13 +591,18 @@ pub const TIMING_SITES: usize = 10;
 
 /// Pages of [`TimingEp`] ([`TimingPage`] variants, in order); the reset
 /// applies after the last.
-pub const TIMING_PAGES: u8 = 3;
+pub const TIMING_PAGES: u8 = 5;
+
+/// Bins of the step event lateness histogram ([`TimingPage::StepEvents`]):
+/// entries at most 1, 2, 4, 8, 16 us late, and later.
+pub const STEP_LATE_BINS: usize = 6;
 
 /// Request of [`TimingEp`].
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimingReq {
     /// Which part of the statistics: 0 = [`TimingPage::Costs`], 1 =
-    /// [`TimingPage::Waits`], 2 = [`TimingPage::Motion`] (each fits
+    /// [`TimingPage::Waits`], 2 = [`TimingPage::Motion`], 3 =
+    /// [`TimingPage::StepEvents`], 4 = [`TimingPage::StepFill`] (each fits
     /// [`MIN_LINK_MESSAGE`]).
     pub page: u8,
     /// Start a new measurement window after this reply (maxima to 0,
@@ -679,6 +684,47 @@ pub enum TimingPage {
         /// session (USB line-state change), since boot (wrapping).
         rx_reset: u32,
     },
+    /// Timed step output (`KISEKI_STEP_OUTPUT=timed`): the step event
+    /// interrupt in the window (all zero and `timed` false otherwise).
+    StepEvents {
+        /// The image has timed step output.
+        timed: bool,
+        /// Step events played (one set write each; coincident steps of
+        /// several motors are one event).
+        events: u32,
+        /// Output frames (motion ticks) played.
+        frames: u32,
+        /// Most events in one frame.
+        frame_max: u16,
+        /// Largest entry lateness of a compare interrupt (counter at
+        /// entry minus the armed instant; device ticks).
+        late_max: u16,
+        /// Compare entries by lateness ([`STEP_LATE_BINS`]).
+        late_hist: [u32; STEP_LATE_BINS],
+        /// Longest event interrupt run, entry to return (device ticks).
+        run_max: u16,
+    },
+    /// Timed step output: the placement (motion interrupt) in the window.
+    StepFill {
+        /// Frames begun a whole frame or more after their start.
+        late_frames: u32,
+        /// Frames not sealed when the player reached them.
+        waits: u32,
+        /// Frames regridded to stay within the event budget.
+        merged: u32,
+        /// Samples whose window the free ring frames cut (a late player).
+        clamped: u32,
+        /// Seals deferred because the player still held the ring slot.
+        seal_waits: u32,
+        /// Steps that could not be placed (latches `InternalError`).
+        lost: u32,
+        /// Placement cost per tick with steps (fill and seal, event
+        /// interrupt time taken out): minimum, median, maximum (device
+        /// ticks; the median to 1 us).
+        fill: [u16; 3],
+        /// Ticks in that statistic.
+        fill_ticks: u32,
+    },
 }
 
 /// The whole statistics as board code measures them (not on the wire:
@@ -739,6 +785,36 @@ pub struct TickTiming {
     pub tx_dropped: u32,
     /// Partial frames lost on a session reset since boot.
     pub rx_reset: u32,
+    /// Timed step output: see [`TimingPage::StepEvents`].
+    pub timed: bool,
+    /// Step events played.
+    pub step_events: u32,
+    /// Output frames played.
+    pub step_frames: u32,
+    /// Most events in one frame.
+    pub step_frame_max: u32,
+    /// Largest event-interrupt entry lateness.
+    pub step_late_max: u32,
+    /// Entries by lateness.
+    pub step_late_hist: [u32; STEP_LATE_BINS],
+    /// Longest event interrupt run.
+    pub step_run_max: u32,
+    /// Frames begun a frame or more late.
+    pub step_late_frames: u32,
+    /// Frames not sealed in time.
+    pub step_waits: u32,
+    /// Frames merged for the budget.
+    pub step_merged: u32,
+    /// Samples clamped by a late player.
+    pub step_clamped: u32,
+    /// Seals deferred.
+    pub step_seal_waits: u32,
+    /// Steps lost.
+    pub step_lost: u32,
+    /// Placement cost: minimum, median, maximum.
+    pub step_fill: [u32; 3],
+    /// Ticks in the placement cost.
+    pub step_fill_ticks: u32,
 }
 
 fn sat16(v: u32) -> u16 {
@@ -776,6 +852,25 @@ impl TickTiming {
                 rx_bad: self.rx_bad,
                 tx_dropped: self.tx_dropped,
                 rx_reset: self.rx_reset,
+            }),
+            3 => Some(TimingPage::StepEvents {
+                timed: self.timed,
+                events: self.step_events,
+                frames: self.step_frames,
+                frame_max: sat16(self.step_frame_max),
+                late_max: sat16(self.step_late_max),
+                late_hist: self.step_late_hist,
+                run_max: sat16(self.step_run_max),
+            }),
+            4 => Some(TimingPage::StepFill {
+                late_frames: self.step_late_frames,
+                waits: self.step_waits,
+                merged: self.step_merged,
+                clamped: self.step_clamped,
+                seal_waits: self.step_seal_waits,
+                lost: self.step_lost,
+                fill: self.step_fill.map(sat16),
+                fill_ticks: self.step_fill_ticks,
             }),
             _ => None,
         }
@@ -841,6 +936,42 @@ impl TickTiming {
                 self.plain_fast_max = u32::from(plain_fast[0]);
                 self.plain_fast_typical = u32::from(plain_fast[1]);
                 self.start_ticks = start_ticks;
+            }
+            TimingPage::StepEvents {
+                timed,
+                events,
+                frames,
+                frame_max,
+                late_max,
+                late_hist,
+                run_max,
+            } => {
+                self.timed = timed;
+                self.step_events = events;
+                self.step_frames = frames;
+                self.step_frame_max = u32::from(frame_max);
+                self.step_late_max = u32::from(late_max);
+                self.step_late_hist = late_hist;
+                self.step_run_max = u32::from(run_max);
+            }
+            TimingPage::StepFill {
+                late_frames,
+                waits,
+                merged,
+                clamped,
+                seal_waits,
+                lost,
+                fill,
+                fill_ticks,
+            } => {
+                self.step_late_frames = late_frames;
+                self.step_waits = waits;
+                self.step_merged = merged;
+                self.step_clamped = clamped;
+                self.step_seal_waits = seal_waits;
+                self.step_lost = lost;
+                self.step_fill = fill.map(u32::from);
+                self.step_fill_ticks = fill_ticks;
             }
         }
     }
@@ -2451,6 +2582,21 @@ mod tests {
             rx_bad: u32::MAX,
             tx_dropped: u32::MAX,
             rx_reset: u32::MAX,
+            timed: true,
+            step_events: u32::MAX,
+            step_frames: u32::MAX,
+            step_frame_max: u32::MAX,
+            step_late_max: u32::MAX,
+            step_late_hist: [u32::MAX; STEP_LATE_BINS],
+            step_run_max: u32::MAX,
+            step_late_frames: u32::MAX,
+            step_waits: u32::MAX,
+            step_merged: u32::MAX,
+            step_clamped: u32::MAX,
+            step_seal_waits: u32::MAX,
+            step_lost: u32::MAX,
+            step_fill: [u32::MAX; 3],
+            step_fill_ticks: u32::MAX,
         };
         for page in 0..TIMING_PAGES {
             let mut back = TickTiming::default();
@@ -2560,6 +2706,25 @@ mod tests {
                 rx_bad: u32::MAX,
                 tx_dropped: u32::MAX,
                 rx_reset: u32::MAX,
+            },
+            TimingPage::StepEvents {
+                timed: true,
+                events: u32::MAX,
+                frames: u32::MAX,
+                frame_max: u16::MAX,
+                late_max: u16::MAX,
+                late_hist: [u32::MAX; STEP_LATE_BINS],
+                run_max: u16::MAX,
+            },
+            TimingPage::StepFill {
+                late_frames: u32::MAX,
+                waits: u32::MAX,
+                merged: u32::MAX,
+                clamped: u32::MAX,
+                seal_waits: u32::MAX,
+                lost: u32::MAX,
+                fill: [u16::MAX; 3],
+                fill_ticks: u32::MAX,
             },
         ];
         for p in pages {

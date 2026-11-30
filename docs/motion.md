@@ -426,15 +426,18 @@ poll) first emits what is buffered, so samples keep their order.
 What would go further: (d) doubles any generator; (b) or (c) give even
 spacing and leave the CPU free; (e) shortens the clumps. Each is a bean.
 
-## Timed step placement (round A: placement, simulator; not on hardware)
+## Timed step placement (round A: placement, simulator; round B: G0 event interrupt behind a build option; not on hardware)
 
 Design: `docs/step-timing-proposal.md` (accepted 2026-11-29). Code:
 `fw/kiseki-fw-support/src/step_time.rs` (placement, reciprocal, event
 frames, player; host-tested), fw-core's `StepOutput::step_lead` /
 `step_timed` / `discard_steps`, `crates/kiseki-sim/src/timed.rs` (the
-simulator's timed back end). The firmware images still use the burst
-output above: no image calls the new code (round B adds the G0 event
-interrupt behind a build option).
+simulator's timed back end), `fw/kiseki-fw-support/src/step_play.rs`
+(the event interrupt's body, host-tested against a simulated counter) and
+`fw/kiseki-fw-stm32/src/step_events.rs` (round B: the G0's TIM2 compare
+interrupt and the filler side, built only with `KISEKI_STEP_OUTPUT=timed`,
+`fw/README.md` "Timed step output"). The default images still use the
+burst output above.
 
 **What stays bit-exact.** The evaluator, every sample and its step
 count, every position reported to the host, the mirror, the periodic
@@ -483,7 +486,18 @@ motor's first new step is in the first frame after its last old step, at
 slot 1 or later; the player also holds every event of a frame at least
 one slot after its actual DIR write (`Event::due`), so DIR setup holds
 when the event interrupt runs late. Spacing `>= gap` holds on the precise
-path only; late relocation and tail rounds are one slot apart.
+path only; late relocation and tail rounds are one slot apart, and so can
+steps of one motor be after a budget merge (a step moved to a cell's last
+slot next to that motor's unmoved step in the next cell's first slot: 1 us
+on the G0 grid, inside the driver's minimum).
+
+**Tail size.** A frame overlaps at most two sample windows of one motor
+and a late fill can send a whole window to the burst tail, so a healthy
+stream never needs more than `2 x max_steps_per_tick` tail rounds; the
+firmware checks `2 x MAX_STEPS_PER_TICK <= T` at compile time
+(`step_events.rs`: T = 64, limit 25). A build with a higher per-tick limit
+(up to `D1_LIMIT` = 127) needs a longer tail, or a late or reversing
+window would latch `InternalError` on a legal stream.
 
 **Ring.** Eight frames (`R = 8`): on time the fill writes frames
 `playing+1 .. playing+3`; up to four frames of player lag leave windows
@@ -531,6 +545,16 @@ event + `end` 185, + 16 events 363. The typical tick is about 19 % of the
 over-budget path stay above the round's targets, bound by register
 pressure on the M0+'s eight low registers (spills in every loop) and by
 the regrid's per-event cost (bean ksk-3380).
+
+**Event interrupt (round B, instructions under QEMU as above, the
+normal image's body without statistics).** One entry at an event's
+instant that plays it (set word, the 3-tick high time polled on the
+counter, reset word) and arms the next: 127-135 instructions; a late
+entry playing 16 events back to back and ending the frame 1 520 (about 85
+per event, most of it the polled high and low times). In the firmware
+add the exception entry and exit (about 16 cycles each, ARM's figure for
+the Cortex-M0+) and the TIM2/GPIO accesses; the handler runs from SRAM
+(`tick-in-ram`). Measured cycles: hardware test #169.
 
 ## Validation at enqueue (fw-core, implemented, impl)
 

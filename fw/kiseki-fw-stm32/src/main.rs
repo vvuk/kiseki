@@ -45,6 +45,8 @@ mod sites;
 #[cfg(socket_bus)]
 mod socket_bus;
 mod status;
+#[cfg(step_timed)]
+mod step_events;
 #[cfg(link_usb)]
 mod usb_link;
 

@@ -974,6 +974,152 @@ pub fn render(r: &Resources) -> String {
     s
 }
 
+/// Timed step output (`KISEKI_STEP_OUTPUT=timed`): the board's DIR ports
+/// (A = 0, ascending) and per motor (STEP set word on the one STEP port,
+/// DIR port index into that list, DIR word forward, DIR word backward),
+/// all BSRR words; an unused motor is all zero. Rendered as
+/// `board::DIR_PORTS` and `board::TIMED_BITS`. `Err` when the STEP pins
+/// are not all on one port (the G0 player writes one STEP port).
+pub fn timed_bits(r: &Resources) -> Result<String, String> {
+    let ports = step_ports(r);
+    if ports.len() > 1 {
+        return Err(format!(
+            "timed step output writes one STEP port; STEP pins are on {} ports",
+            ports.len()
+        ));
+    }
+    let mut dir_ports: Vec<u8> = r
+        .motors
+        .iter()
+        .filter(|m| !m.unused)
+        .filter_map(|m| port_pin(&m.dir.pin).map(|(p, _)| p))
+        .collect();
+    dir_ports.sort_unstable();
+    dir_ports.dedup();
+    let mut rows = Vec::new();
+    for m in &r.motors {
+        if m.unused {
+            rows.push("(0, 0, 0, 0)".to_string());
+            continue;
+        }
+        let (Some((_, sp)), Some((dp, dn))) = (port_pin(&m.step.pin), port_pin(&m.dir.pin)) else {
+            return Err(format!("stepper {}: STEP or DIR is not a GPIO pin", m.name));
+        };
+        let step: u32 = if m.step.active_low {
+            1 << (u32::from(sp) + 16)
+        } else {
+            1 << sp
+        };
+        let hi = 1u32 << dn;
+        let lo = 1u32 << (u32::from(dn) + 16);
+        // Forward is the DIR pin's inactive-low reading: high unless the
+        // board marks DIR active low (`OutPin::set(forward)`).
+        let (fwd, rev) = if m.dir.active_low { (lo, hi) } else { (hi, lo) };
+        let di = dir_ports.iter().position(|p| *p == dp).unwrap_or(0);
+        rows.push(format!("({step:#010x}, {di}, {fwd:#010x}, {rev:#010x})"));
+    }
+    Ok(format!(
+        "/// Timed step output: GPIO ports carrying a DIR pin (A = 0).\npub const DIR_PORTS: [u8; {}] = {:?};\n\
+         /// Timed step output per motor: (STEP set word, DIR port index, DIR word forward, DIR word backward); unused motor: 0.\n\
+         pub const TIMED_BITS: [(u32, u8, u32, u32); {}] = [{}];\n",
+        dir_ports.len(),
+        dir_ports,
+        rows.len(),
+        rows.join(", ")
+    ))
+}
+
+/// The bench's analyser mirror pins (`KISEKI_STEP_MIRROR=<marker>,<motor
+/// 0>,<motor 1>,...`, MCU pin names): the first toggles at each output
+/// frame (timed) or motion tick (burst), each further one copies that
+/// motor's STEP level in the same BSRR write, so it must be on the
+/// motor's STEP port. Every pin must be free: not used on-board, not a
+/// resource of this build, not in `taken` (status LED, probe bus), listed
+/// once; an input slot on one becomes unavailable (index kept). Rendered as `board::MIRROR_MARKER` (port, pin) and
+/// `board::MIRROR_BITS` (per motor: the mirror's pin number + 1 on the
+/// STEP port, 0 none).
+pub fn step_mirror(
+    device: &kiseki_board::Device<'_>,
+    r: &mut Resources,
+    spec: &str,
+    taken: &[&str],
+) -> Result<String, String> {
+    let names: Vec<&str> = spec
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if names.len() < 2 {
+        return Err("expected <marker>,<motor 0 mirror>[,<motor 1 mirror>...]".into());
+    }
+    let mirrors = names.len().saturating_sub(1);
+    if mirrors > r.motors.len() {
+        return Err(format!(
+            "{mirrors} motor mirrors for {} motors",
+            r.motors.len()
+        ));
+    }
+    let mut used: Vec<String> = Vec::new();
+    for m in &r.motors {
+        used.extend([m.step.pin.clone(), m.dir.pin.clone(), m.enable.pin.clone()]);
+        used.extend(m.comm_pin.clone());
+    }
+    for p in r.pins.iter().chain(&r.held).chain(&r.hiz) {
+        used.push(p.sig.pin.clone());
+    }
+    used.extend(r.adc.iter().map(|a| a.1.clone()));
+    used.extend(taken.iter().map(|t| (*t).to_string()));
+    let mut seen: Vec<&str> = Vec::new();
+    let mut pp = Vec::new();
+    for n in &names {
+        let pin = Pin::parse(n).ok_or_else(|| format!("`{n}` is not an MCU pin"))?;
+        if device.reserved_pins.contains(&pin) || used.iter().any(|u| u == pin.as_str()) {
+            return Err(format!("`{n}` is used by the board or this build"));
+        }
+        if seen.contains(n) {
+            return Err(format!("`{n}` listed twice"));
+        }
+        seen.push(n);
+        pp.push(port_pin(pin.as_str()).ok_or_else(|| format!("`{n}` is not a GPIO pin"))?);
+    }
+    for i in r.inputs.iter_mut() {
+        if names.contains(&i.pin.as_str()) {
+            i.available = false;
+        }
+    }
+    let mut bits = vec![0u8; r.motors.len()];
+    let mut pairs = Vec::new();
+    for (mi, ((m, (port, n)), name)) in r
+        .motors
+        .iter()
+        .zip(pp.iter().skip(1))
+        .zip(names.iter().skip(1))
+        .enumerate()
+    {
+        let (sp, spin) = port_pin(&m.step.pin).ok_or("STEP not a GPIO pin")?;
+        if m.unused || sp != *port {
+            return Err(format!(
+                "mirror `{name}` of motor {mi} ({}): must be on that motor's STEP port ({}), motor in use",
+                m.name, m.step.pin
+            ));
+        }
+        if let Some(b) = bits.get_mut(mi) {
+            *b = n.saturating_add(1);
+        }
+        pairs.push(format!("({spin}, {n})"));
+    }
+    let (mp, mn) = pp.first().copied().ok_or("no marker pin")?;
+    Ok(format!(
+        "/// Bench analyser marker pin (port, pin): toggled per output frame (timed) or motion tick (burst).\npub const MIRROR_MARKER: (u8, u8) = ({mp}, {mn});\n\
+         /// Bench analyser STEP mirror per motor: pin number + 1 on the motor's STEP port (0: none; timed output).\n#[allow(dead_code)]\npub const MIRROR_BITS: [u8; {}] = {:?};\n\
+         /// Bench analyser STEP mirrors as (STEP pin, mirror pin) on the STEP port.\npub const MIRROR_PAIRS: [(u8, u8); {}] = [{}];\n",
+        bits.len(),
+        bits,
+        pairs.len(),
+        pairs.join(", ")
+    ))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -1365,5 +1511,39 @@ mod tests {
         assert!(probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r).is_err());
         assert_eq!(stm32g0_i2c("PB3", "PB4"), Some("I2C2"));
         assert_eq!(stm32g0_i2c_irq("I2C3"), Some("I2C2_3"));
+    }
+
+    #[test]
+    fn timed_bits_and_mirror_on_the_skr() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let t = timed_bits(&r).unwrap();
+        // DIR on PB (12, 2, 4) and PC (5); STEP all on PB.
+        assert!(t.contains("pub const DIR_PORTS: [u8; 2] = [1, 2];"), "{t}");
+        // X: STEP PB13, DIR PB12 (port index 0).
+        assert!(t.contains("(0x00002000, 0, 0x00001000, 0x10000000)"), "{t}");
+        // Z: DIR PC5 (port index 1).
+        assert!(t.contains("(0x00000001, 1, 0x00000020, 0x00200000)"), "{t}");
+        let m = step_mirror(&d, &mut r, "PB5,PB8,PB9", &[]).unwrap();
+        assert!(m.contains("MIRROR_MARKER: (u8, u8) = (1, 5);"), "{m}");
+        assert!(m.contains("MIRROR_BITS: [u8; 4] = [9, 10, 0, 0];"), "{m}");
+        assert!(
+            m.contains("MIRROR_PAIRS: [(u8, u8); 2] = [(13, 8), (10, 9)];"),
+            "{m}"
+        );
+        // Their input slots (EXP1 header pins) are no longer available.
+        assert!(
+            r.inputs
+                .iter()
+                .filter(|i| ["PB5", "PB8", "PB9"].contains(&i.pin.as_str()))
+                .all(|i| !i.available)
+        );
+        // On another port than the STEP pin, a STEP pin, twice, too few.
+        assert!(step_mirror(&d, &mut r, "PB5,PA1", &[]).is_err());
+        assert!(step_mirror(&d, &mut r, "PB5,PB13", &[]).is_err());
+        assert!(step_mirror(&d, &mut r, "PB5,PB8,PB8", &[]).is_err());
+        assert!(step_mirror(&d, &mut r, "PB5", &[]).is_err());
+        assert!(step_mirror(&d, &mut r, "PB5,PB8", &["PB8"]).is_err());
     }
 }

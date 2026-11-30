@@ -352,21 +352,36 @@ pub fn hal_interrupt_config(config: &mut embassy_stm32::Config) {
     config.bdma_interrupt_priority = embassy_stm32::interrupt::Priority::P2;
 }
 
-/// Every NVIC line to the HAL level, SysTick to the motion level
-/// (`kiseki_fw_support::irq_prio`). Before SysTick is started and before
+/// The priority scheme of this build (`kiseki_fw_support::irq_prio`):
+/// burst step output SysTick 0, every line 2; timed step output TIM2 (the
+/// step event interrupt, NVIC position 15, RM0444 Rev 6 table 61, p. 313)
+/// 0, SysTick 1, every other line 2.
+#[cfg(not(step_timed))]
+pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
+    kiseki_fw_support::irq_prio::Scheme::BURST;
+/// See the burst build's.
+#[cfg(step_timed)]
+pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
+    kiseki_fw_support::irq_prio::Scheme::timed(embassy_stm32::interrupt::Interrupt::TIM2 as u16);
+
+/// Every NVIC line to its level, SysTick to the motion level
+/// ([`PRIO_SCHEME`], `kiseki_fw_support::irq_prio`). Before SysTick is started and before
 /// any driver other than embassy's time driver (TIM3, enabled in `init`
 /// at its reset priority 0) has unmasked a line; embassy's `enable`
 /// unmasks without touching the priority (embassy-hal-internal 0.5.0
 /// `src/interrupt.rs` line 151), so the levels set here hold for every
 /// driver created later.
 pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
-    use kiseki_fw_support::irq_prio::{HAL, MOTION, encode};
-    let hal = u32::from(encode(HAL, PRIO_BITS));
+    use kiseki_fw_support::irq_prio::encode;
     // ARMv6-M: IPR0..IPR7 are 32-bit words of four lines each, word
     // access only (cortex-m 0.7.10 `src/peripheral/nvic.rs` line 75); the
-    // 8 words cover lines 0 to 31.
-    let word = hal * 0x0101_0101;
-    for ipr in cp.NVIC.ipr.iter() {
+    // 8 words cover lines 0 to 31, line 4k + b in byte b of word k.
+    for (k, ipr) in cp.NVIC.ipr.iter().enumerate() {
+        let mut word = 0u32;
+        for b in 0..4u32 {
+            let line = (k as u32 * 4 + b) as u16;
+            word |= u32::from(encode(PRIO_SCHEME.line_level(line), PRIO_BITS)) << (8 * b);
+        }
         // SAFETY: a plain store to an NVIC priority register (always
         // implemented on ARMv6-M); changing a priority cannot break memory
         // safety. Lines `init` already enabled (the TIM3 time driver, the
@@ -375,8 +390,9 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
         // re-checked in the ARMv6-M ARM: the new
         // priority applies from the next arbitration); main runs in thread
         // mode, so no line is active here, and a pending one is taken at
-        // its new level. Every line gets the same level below SysTick,
-        // which is not running yet.
+        // its new level. Every line gets the HAL level below SysTick
+        // (which is not running yet), except, with timed step output,
+        // TIM2 above it (not unmasked yet: `step_events::start`).
         #[allow(unsafe_code)]
         unsafe {
             ipr.write(word)
@@ -390,7 +406,7 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
     unsafe {
         cp.SCB.set_priority(
             cortex_m::peripheral::scb::SystemHandler::SysTick,
-            encode(MOTION, PRIO_BITS),
+            encode(PRIO_SCHEME.systick, PRIO_BITS),
         )
     };
 }
@@ -399,9 +415,10 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
 pub fn read_priorities(nvic: &cortex_m::peripheral::NVIC) -> kiseki_fw_support::irq_prio::Readback {
     let words: [u32; 8] = core::array::from_fn(|i| nvic.ipr.get(i).map_or(0, |r| r.read()));
     let lines = kiseki_fw_support::irq_prio::word_lines(&words, NVIC_LINES);
-    kiseki_fw_support::irq_prio::Readback::from_raw(
+    kiseki_fw_support::irq_prio::Readback::from_raw_for(
         cortex_m::peripheral::SCB::get_priority(cortex_m::peripheral::scb::SystemHandler::SysTick),
         lines,
         PRIO_BITS,
+        PRIO_SCHEME,
     )
 }

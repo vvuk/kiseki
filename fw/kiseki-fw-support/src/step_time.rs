@@ -837,7 +837,7 @@ impl<const M: usize> Filler<M> {
     ) -> i32 {
         // Frames from the base the ring may hold: R minus the frames the
         // player has not finished yet (the playing one and sealed ones).
-        // 0: the ring is full (the player is R - 1 or more frames late);
+        // 0: the ring is full (the playing frame and R - 1 sealed ones);
         // nothing may be written, the fill refuses and latches.
         let playing = table.playing.load(Ordering::Acquire);
         let behind = self.base.wrapping_sub(playing) as i32;
@@ -961,7 +961,10 @@ impl<const M: usize> Filler<M> {
         }
         // Window starts of every motor, as a slot of this frame.
         // (A motor whose last sample is more than a few frames away has no
-        // step here: no phase.)
+        // step here: no phase.) Correct because frames are tick-aligned
+        // and a moving motor samples every tick, so its phase is the same
+        // in every frame; a motor that skipped samples has a stale (or no)
+        // phase, which only weakens the merge, never a count.
         let mut phase = [u32::MAX; MAX_MOTORS];
         let si = s as i32;
         for (p, t) in phase.iter_mut().zip(self.tracks.iter()) {
@@ -1214,7 +1217,16 @@ fn place<const R: usize, const S: usize, const T: usize, const DP: usize>(
     // are all no-ops: the output is the same, without them per step.
     // `inc < 2^24` (or one step) keeps `(n - 1) inc` in 32 bits.
     let inc = t.inc;
-    if t.dir == new_dir && off >= c.earliest_q16 && inc >= c.gap_q16 && (n == 1 || inc < 1 << 24) {
+    #[cfg(test)]
+    let fast_ok = !tests::force_slow();
+    #[cfg(not(test))]
+    let fast_ok = true;
+    if fast_ok
+        && t.dir == new_dir
+        && off >= c.earliest_q16
+        && inc >= c.gap_q16
+        && (n == 1 || inc < 1 << 24)
+    {
         let last = pos1.wrapping_add(n.wrapping_sub(1).wrapping_mul(inc));
         // off >= earliest >= 0: unsigned positions below 2^31.
         let p1 = (off as u32).wrapping_add(pos1);

@@ -14,6 +14,19 @@
 //! | 2 | [`HAL`]: every NVIC line (USB, FDCAN, embassy's time driver, UART, I2C, DMA, ...) |
 //! | 3 | [`SPARE`]: reserved (a future interrupt executor for link work) |
 //!
+//!
+//! **Timed step output** (`KISEKI_STEP_OUTPUT=timed`, G0 only; bean
+//! ksk-3kkc, `docs/step-timing-proposal.md` section 3(a), user decision
+//! 2026-11-29): the step event interrupt (TIM2 compare) takes level 0
+//! and the motion tick moves to level 1 ([`Scheme::timed`]):
+//!
+//! | level | what (timed) |
+//! |---|---|
+//! | 0 | [`STEP_EVENTS`]: the step event interrupt (TIM2 compare, one NVIC line) |
+//! | 1 | [`MOTION_TIMED`]: the motion tick (SysTick) |
+//! | 2 | [`HAL`]: every other NVIC line (and the future housekeeping interrupt) |
+//! | 3 | [`SPARE`] |
+//!
 //! A chip with `prio_bits` implemented priority bits stores level `n` as
 //! `n << (8 - prio_bits)` (the NVIC and SCB use the top bits of each
 //! byte): the G0B1 (Cortex-M0+, 2 bits) as 0x00/0x40/0x80/0xC0, the H723
@@ -29,6 +42,48 @@ pub const HOUSEKEEPING: u8 = 1;
 pub const HAL: u8 = 2;
 /// Reserved below the HAL interrupts (not used yet).
 pub const SPARE: u8 = 3;
+
+/// Timed step output: the step event interrupt.
+pub const STEP_EVENTS: u8 = 0;
+/// Timed step output: the motion tick, below the step events.
+pub const MOTION_TIMED: u8 = 1;
+
+/// The levels a build expects: SysTick's, and the one NVIC line above
+/// [`HAL`] (the step event interrupt) if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scheme {
+    /// SysTick's level.
+    pub systick: u8,
+    /// (line, level) of the step event interrupt.
+    pub event_line: Option<(u16, u8)>,
+}
+
+impl Scheme {
+    /// Burst step output (the default build): SysTick at [`MOTION`],
+    /// every NVIC line at [`HAL`].
+    pub const BURST: Scheme = Scheme {
+        systick: MOTION,
+        event_line: None,
+    };
+
+    /// Timed step output with its event interrupt on NVIC line `line`:
+    /// that line at [`STEP_EVENTS`], SysTick at [`MOTION_TIMED`], every
+    /// other line at [`HAL`].
+    pub const fn timed(line: u16) -> Scheme {
+        Scheme {
+            systick: MOTION_TIMED,
+            event_line: Some((line, STEP_EVENTS)),
+        }
+    }
+
+    /// The level line `n` must have.
+    pub const fn line_level(&self, n: u16) -> u8 {
+        match self.event_line {
+            Some((l, lv)) if l == n => lv,
+            _ => HAL,
+        }
+    }
+}
 
 /// Register value of logical `level` on a chip with `prio_bits`
 /// implemented bits (2..=8). Levels beyond the chip's range saturate at
@@ -74,16 +129,28 @@ pub struct Readback {
     pub lines_max: u8,
     /// Lines checked.
     pub lines: u16,
-    /// Lines not at [`HAL`].
+    /// Lines not at their level ([`Scheme::line_level`]).
     pub wrong: u16,
     /// The first such line.
     pub first_wrong: Option<u16>,
+    /// The scheme checked against.
+    pub scheme: Scheme,
 }
 
 impl Readback {
     /// Summarise raw register values: SysTick's and one per NVIC line
-    /// (line 0 first).
+    /// (line 0 first), against [`Scheme::BURST`].
     pub fn from_raw(systick_raw: u8, lines_raw: impl Iterator<Item = u8>, prio_bits: u8) -> Self {
+        Self::from_raw_for(systick_raw, lines_raw, prio_bits, Scheme::BURST)
+    }
+
+    /// [`Readback::from_raw`] against `scheme`.
+    pub fn from_raw_for(
+        systick_raw: u8,
+        lines_raw: impl Iterator<Item = u8>,
+        prio_bits: u8,
+        scheme: Scheme,
+    ) -> Self {
         let mut r = Self {
             systick: decode(systick_raw, prio_bits),
             lines_min: u8::MAX,
@@ -91,12 +158,13 @@ impl Readback {
             lines: 0,
             wrong: 0,
             first_wrong: None,
+            scheme,
         };
         for raw in lines_raw {
             let l = decode(raw, prio_bits);
             r.lines_min = r.lines_min.min(l);
             r.lines_max = r.lines_max.max(l);
-            if l != HAL {
+            if l != scheme.line_level(r.lines) {
                 r.wrong = r.wrong.saturating_add(1);
                 if r.first_wrong.is_none() {
                     r.first_wrong = Some(r.lines);
@@ -110,9 +178,10 @@ impl Readback {
         r
     }
 
-    /// The scheme holds: SysTick at [`MOTION`], every line at [`HAL`].
+    /// The scheme holds: SysTick at its level, every line at its level
+    /// (burst: SysTick at [`MOTION`], every line at [`HAL`]).
     pub fn ok(&self) -> bool {
-        self.systick == MOTION && self.lines > 0 && self.wrong == 0
+        self.systick == self.scheme.systick && self.lines > 0 && self.wrong == 0
     }
 }
 
@@ -133,7 +202,11 @@ pub fn fault_detail(r: Option<&Readback>) -> u32 {
     match r {
         None => u32::MAX,
         Some(r) => {
-            let top = if r.systick == MOTION { 0 } else { 0x8000_0000 };
+            let top = if r.systick == r.scheme.systick {
+                0
+            } else {
+                0x8000_0000
+            };
             let line = r.first_wrong.map_or(0, |l| u32::from(l).saturating_add(1));
             top | line
         }
@@ -192,6 +265,29 @@ mod tests {
         assert_eq!(levels, [3, 1, 2, 0, 2, 2]);
         // Beyond the words: 0.
         assert_eq!(word_lines(&[0x8080_8080], 5).last(), Some(0));
+    }
+
+    #[test]
+    fn timed_scheme() {
+        const { assert!(STEP_EVENTS < MOTION_TIMED && MOTION_TIMED < HAL) };
+        let sch = Scheme::timed(15);
+        let mut raw = [0x80u8; 31];
+        raw[15] = encode(STEP_EVENTS, 2);
+        let good = Readback::from_raw_for(encode(MOTION_TIMED, 2), raw.into_iter(), 2, sch);
+        assert!(good.ok(), "{good:?}");
+        assert_eq!((good.lines_min, good.lines_max), (0, 2));
+        // The burst check of the same registers fails (line 15, SysTick).
+        let burst = Readback::from_raw(encode(MOTION_TIMED, 2), raw.into_iter(), 2);
+        assert!(!burst.ok());
+        assert_eq!(fault_detail(Some(&burst)), 0x8000_0010);
+        // Line 15 left at HAL, or SysTick at 0: refused.
+        let mut low = raw;
+        low[15] = 0x80;
+        let r = Readback::from_raw_for(encode(MOTION_TIMED, 2), low.into_iter(), 2, sch);
+        assert_eq!((r.ok(), r.first_wrong), (false, Some(15)));
+        let r = Readback::from_raw_for(0, raw.into_iter(), 2, sch);
+        assert!(!r.ok());
+        assert_eq!(fault_detail(Some(&r)), 0x8000_0000);
     }
 
     #[test]

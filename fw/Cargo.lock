@@ -815,6 +815,7 @@ dependencies = [
  "kiseki-fw-core",
  "kiseki-fw-support",
  "kiseki-link",
+ "kiseki-motion-eval",
  "kiseki-proto",
  "portable-atomic",
  "static_cell",
