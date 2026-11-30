@@ -1,0 +1,300 @@
+# 4. Talking to a device
+
+> **Hardware status:** every command on this page was run against the
+> simulator while writing it, and the output shown is from those runs. On a
+> real board, `identify`, `clock` and `bench stream` have run on the SKR Mini
+> E3 V3.0 over USB. `driver`, `motor`, `stream`, `move`, `home` and
+> `sync-toggle` have **not** run on hardware.
+
+`kiseki-cli` talks to one device at a time with the commands on this page.
+Driving a whole printer from a config is on
+[Running a print on the simulator](06-running-a-print.md).
+
+## Choosing the device
+
+| option | talks to |
+|---|---|
+| none | a simulated device started inside the CLI's own process; it lives for that one command |
+| `--serial PATH` | a USB serial device (`/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`), or the pty of a `kiseki-sim --pty` |
+| `--can IFNAME [--id DEVICE-ID]` | a device on a CAN interface (needs the CLI built with `--features socketcan`); the bus is brought up as a host does, with discovery |
+| `--sim-bench` | a simulated bench device, for `bench stream` only |
+
+A simulated device that keeps its state between commands, as a real board
+does:
+
+```sh
+cargo build -p kiseki-sim --features serial
+target/debug/kiseki-sim --pty          # prints the pty path, for example /dev/pts/17
+kiseki-cli --serial /dev/pts/17 identify
+```
+
+## Finding devices
+
+```sh
+kiseki-cli devices                     # Kiseki USB devices by id
+kiseki-cli devices --can can0          # passive scan of a CAN bus (changes nothing)
+kiseki-cli devices --sim-bus 2         # the same scan on a simulated bus with 2 devices
+```
+
+```text
+simulated CAN bus (passive scan, 86 ms bus time): 2 device(s)
+  key 9b497f938e84  node  -  id sim-2  build hash 0000000000000000  firmware 0.1.0  compatible
+  key d93d615feb9f  node  0  id sim-1  build hash 0000000000000000  firmware 0.1.0  compatible
+```
+
+The `id` is what goes into a printer config's `link ... id="..."`.
+
+## identify
+
+```sh
+kiseki-cli identify
+```
+
+```text
+id sim  build hash 0000000000000000  firmware 0.1.0  compatible
+DeviceInfo {
+    schema_hash: 5595032824587931831,
+    protocol_version: 12,
+    board_hash: 0,
+    link: Virtual,
+    caps: Capabilities {
+        tick_rate_hz: 10000000,
+        motion_tick_ticks: 500,
+        max_segment_order: 3,
+        motors: 3,
+        queue_depth: 64,
+        pins: 4,
+        pin_schedule_depth: 8,
+        sensors: 1,
+        inputs: 2,
+        groups: 2,
+        max_message: 255,
+        max_steps_per_tick: 25,
+        unavailable_motors: 0,
+    },
+}
+schema hash 4da58cb5d036d0b7, board hash 0000000000000000, link Virtual, max message 255 (client uses 255)
+SystemInfo {
+    bootloader: Simulated,
+    reset_cause: ResetCause { power: false, pin: false, software: false, independent_watchdog: false, ... },
+    watchdog: true,
+    bench: false,
+}
+```
+
+How to read it:
+
+| field | meaning |
+|---|---|
+| first line | device id, device build hash, firmware version, and whether the firmware's protocol matches this host tool. `compatible` is what you want |
+| `schema_hash`, `protocol_version` | must equal the host's, or `identify` fails with a message to reflash |
+| `board_hash` | the device build hash: identifies the board file and link the image was built from. Compare with `kiseki-cli board check <file>` |
+| `tick_rate_hz`, `motion_tick_ticks` | device tick rate and the motion tick in device ticks. A real STM32 board reports 8 000 000 and 400 (20 kHz) |
+| `motors`, `queue_depth` | motor channels and segment queue slots per motor |
+| `pins` | host-controllable toggle pins; 0 on a default firmware image |
+| `inputs`, `groups` | trigger inputs and stop-group slots |
+| `max_message` | largest message the device accepts on this link: 512 on USB, 255 on CAN |
+| `max_steps_per_tick` | the step-rate limit per motor per motion tick |
+| `bootloader` | the bootloader the image was built for; decides whether `bootloader` works |
+| `reset_cause` | why the chip last reset. After a watchdog reset a `WARNING` line follows |
+| `watchdog` | whether the image runs the hardware watchdog. `false` on default (Katapult) images: such a device refuses to heat |
+| `bench` | `true` on a bench image |
+
+If the device holds a fault, `identify` ends with it:
+
+```text
+fault reported: Fault { source: System, code: TickOverrun, ... }
+locked out until reset: ...
+```
+
+## clock
+
+```sh
+kiseki-cli clock
+```
+
+```text
+rate 10000699.5 Hz (+69.95 ppm), max residual 391 ticks
+```
+
+Fifty clock exchanges and a fit. The rate should be within about 100 ppm of
+nominal on a crystal board, and the residual a few hundred device ticks or
+less (8 ticks are 1 us on the STM32 boards).
+
+## Faults and stopping
+
+```sh
+kiseki-cli halt             # stop all motion, discard queues; a latched fault stays
+kiseki-cli clear-fault      # clear the latched fault and re-arm
+```
+
+```text
+HaltAck { tick: 3221429128 }
+no fault was latched
+```
+
+`clear-fault` does nothing for a lock-out (`TickOverrun`, `BootCheck`,
+`InterruptPriority`, `InternalError`): only a reset ends those.
+
+## Host-loss timeout
+
+```sh
+kiseki-cli host-timeout             # query
+kiseki-cli host-timeout 30          # seconds, 1 to 86400
+kiseki-cli host-timeout off         # never release (use with care)
+```
+
+```text
+host-loss timeout: 5 s (motion stops and every driver is released after that long without a host message)
+```
+
+The setting is in RAM only; a device reset restores 5 s. Because the CLI
+exits after each command, a motor enabled with `motor enable` is released
+about 5 s later unless the next command arrives in time.
+
+## Drivers and motors
+
+A motor with a TMC2209 refuses to be enabled or to move until its driver has
+been configured since the device started. On real hardware this needs the
+motor supply on.
+
+```sh
+kiseki-cli --serial $DEV driver info 0
+kiseki-cli --serial $DEV driver setup 0 --current 0.6
+kiseki-cli --serial $DEV driver status 0
+kiseki-cli --serial $DEV motor enable 0
+kiseki-cli --serial $DEV motor disable 0
+```
+
+```text
+motor 0: Tmc2209 at address 0
+motor 0: run 0.581 A, hold 0.275 A rms (sense 0.11 ohm), 16 microsteps (interpolated), StealthChop; GCONF 0x000001c0 CHOPCONF 0x14030045 IHOLD_IRUN 0x00081208; IFCNT 6; was reset true
+```
+
+`driver setup` options: `--current A` (RMS, required), `--hold F` (hold
+current as a fraction of run), `--microsteps N`, `--spreadcycle`,
+`--no-interpolate`, and `--sense-ohm R` or `--board FILE` for the sense
+resistor (default: the SKR Mini E3 V3.0 board file). `driver read <motor>
+<reg>` and `driver write <motor> <reg> <value>` access single registers.
+`driver attach <motor> [address]` declares a TMC2209 module in a socket that
+has its own line (Octopus).
+
+Without the configuration the device answers:
+
+```text
+error: motor 0: driver not configured since the device started; run `kiseki-cli driver setup 0 --current <A>` first
+```
+
+## Streaming a test move
+
+```sh
+kiseki-cli --serial $DEV stream                 # a demo move on motor 0
+kiseki-cli --serial $DEV move 0 3200 1          # motor 0, 3200 microsteps in 1 s
+```
+
+```text
+streamed 201 segments, 9 checks, final position 135107988821114880000 (bit-exact)
+motor 0: moved 3200.107 microsteps in 1 s (peak 0.2133 usteps/tick), final position 6950.107 (bit-exact)
+```
+
+Both enable the motor first. `bit-exact` means the position the device
+reported equals the host's own computation exactly. These need a device that
+keeps its state after `driver setup`, so on the simulator use `kiseki-sim
+--pty`; with the in-process simulator each command starts a fresh,
+unconfigured device and `stream` is refused.
+
+**On real hardware these commands move a motor.** They have not been run on
+hardware.
+
+## Calling an endpoint by name
+
+```sh
+cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # once: writes schema-out/
+kiseki-cli call kiseki/clock
+kiseki-cli call kiseki/motion/pos '{"motor":0}'
+```
+
+```text
+{"tick":3221459327}
+{"Ok":{"enabled":false,"last_completed_seq":null,"motor":0,"moving":false,"position":0,"stream_ticks":0,"tick":3221462107}}
+```
+
+`call` needs the schema file that matches the device's schema hash, which
+`kiseki-schema-dump` writes for the tree it is built from.
+
+## bench stream
+
+`bench stream` measures the device's motion tick while motors stream. It is
+refused unless the device is a **bench image** (firmware feature
+`bench-stream`), in which the driver enables are held off so nothing can
+move.
+
+```sh
+kiseki-cli --serial $DEV bench stream --profile a --seconds 30     # a real bench image
+kiseki-cli --sim-bench bench stream --profile a --seconds 2        # the simulated one
+```
+
+| profile | what streams |
+|---|---|
+| `a` | one motor at a constant 1000 steps/s |
+| `b` | every motor of the config's first device, replaying the segments a real print produces (`--config`, `--gcode`; defaults `printers/ender3-skr-mini.kdl` and `printers/test-print.gcode`) |
+| `c` | up to four motors at the step-rate limit, reversing every 20 ms |
+| `d` | one motor replaying the extruder's segments of the same print |
+
+The report, from the simulated device (where every cost reads 0, because
+nothing is measured there):
+
+```text
+profile a: motor 0, constant 1000 steps/s
+  streaming window: 4 samples, 0 motion ticks; 3 segments sent; device ticks (us), period 500 (50.0 us)
+                                    max   typical (running mean) min / median / max
+  tick (whole body)           0 (  0.0)   0 / 0 / 0 (0.0 / 0.0 / 0.0)
+  fast path                   0 (  0.0)   0 / 0 / 0 (0.0 / 0.0 / 0.0)
+    segment-start ticks       0 (  0.0)   0 / 0 / 0 (0.0 / 0.0 / 0.0)
+    other moving ticks        0 (  0.0)   0 / 0 / 0 (0.0 / 0.0 / 0.0)
+  chore thermal               0 (  0.0)   0 / 0 / 0 (0.0 / 0.0 / 0.0)
+  ...
+  entry lateness max 0 (0.0 us) after the previous tick body ended, site unmarked
+  motion ticks lost (merged) since boot: 0; received frames dropped since boot: 0
+  enqueue replies lost (host count): 0
+  overrunning ticks while moving (whole profile): 0 (since boot 0), guard tripped: false
+  queue low-water (host count): m0 all queued before the start
+  fault: none; final positions bit-exact
+```
+
+How to read a report from a real board:
+
+| line | meaning | what to look for |
+|---|---|---|
+| `period` | the motion tick in device ticks (400 on STM32 boards) | every cost is compared with it |
+| `tick (whole body)` | cost of the whole interrupt body: maximum, and the typical value as min / median / max over the samples | the maximum should stay well below the period; at or above 7/8 of it repeatedly, the overrun guard trips |
+| `fast path` | the part that runs every tick: evaluation and step output | grows with the number of moving motors and the step rate |
+| `segment-start ticks` / `other moving ticks` | the fast path split by whether a segment started in that tick | |
+| `chore ...` | each housekeeping item's cost | thermal is the largest |
+| `entry lateness` | how late the interrupt was entered, and which thread-mode code was running | a masked section somewhere in thread mode |
+| `motion ticks lost (merged)` | ticks that were so late they merged into the next | 0 is healthy |
+| `enqueue replies lost` | replies the host never received | must be 0 |
+| `overrunning ticks while moving` | ticks whose body exceeded the period | a few are counted; three in a row raise `Late` |
+| `guard tripped` | whether the overrun guard latched `TickOverrun` | must be `false` |
+| `queue low-water` | the least the host saw queued on the device | |
+| `fault` and `final positions` | any fault, and the bit-exact position check | `none`, `bit-exact` |
+
+Known result on the SKR Mini E3 V3.0: profiles `a`, `b` and `d` run
+bit-exact; profile `c` fails at once with `System/Late`, because four motors
+at 25 steps per tick cost more than the tick period.
+
+## Reboot into the bootloader
+
+```sh
+kiseki-cli --serial $DEV bootloader      # not run while writing this
+```
+
+See [Flashing](03-flashing.md).
+
+## Two-device commands
+
+`home-sim [ms-delay]` runs a triggered stop on two simulated devices (motors
+on one, endstop on the other, the stop relayed by the host) and prints the
+`TriggeredReport`. `home ...` and `sync-toggle ...` do the equivalent on two
+real devices; they have not been run on hardware. Their options are in the
+usage text at the top of `crates/kiseki-cli/src/main.rs`.

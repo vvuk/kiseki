@@ -1,0 +1,238 @@
+# 3. Flashing
+
+> **Hardware status:** flashing touches hardware, so **no command on this
+> page was run while writing it**; their form comes from `fw/README.md` and
+> the code. What the project has recorded as done on a real board: an SKR
+> Mini E3 V3.0 was flashed through Katapult with its flashtool, a debug
+> probe was attached to read its log, and the image booted, enumerated on
+> USB and answered `identify`. Everything about the EBB36 and the Octopus H723, Katapult over
+> CAN, and the reboot-into-Katapult request is **untested on hardware**.
+
+There are two ways to put Kiseki on a board: a debug probe, or the Katapult
+bootloader. Every board file assumes Katapult is installed, so every default
+image is linked to start after it.
+
+References: [`fw/README.md`](../../fw/README.md) (flashing sections per
+board), [`docs/katapult-interface.md`](../katapult-interface.md) (the
+Katapult facts Kiseki relies on, with their sources).
+
+## Where the application lives
+
+| board | flash start of the application | Katapult's size |
+|---|---|---|
+| SKR Mini E3 V3.0, EBB36 (STM32G0B1) | `0x0800_2000` | 8 KiB |
+| Octopus V1.1 H723 | `0x0802_0000` | 128 KiB |
+
+Build Katapult with the same application offset. If your bootloader differs,
+build Kiseki with `KISEKI_BOOTLOADER=<kind>@<offset>`, or `none` for an image
+at `0x0800_0000`.
+
+A Katapult build of Kiseki reserves the last 8 bytes of RAM. To enter the
+bootloader on request, the firmware writes Katapult's request word there and
+resets; Katapult finds it and stays in the bootloader.
+
+## With a debug probe (probe-rs)
+
+Wire the probe to the board's SWD header (SWDIO PA13, SWCLK PA14, GND, and
+reset if available) and power the board.
+
+```sh
+cd fw
+cargo run --release
+# the same as:
+probe-rs run --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32
+```
+
+This writes only from the application's start address up, so the bootloader
+stays in place. It then streams the firmware's log. To attach to firmware
+that is already running, without flashing:
+
+```sh
+probe-rs attach --chip STM32G0B1RE target/thumbv6m-none-eabi/release/kiseki-fw-stm32
+```
+
+| board | chip name for probe-rs | run alias |
+|---|---|---|
+| SKR Mini E3 V3.0 | `STM32G0B1RE` | `cargo run --release` |
+| EBB36 | `STM32G0B1CBTx` | `cargo run-small` |
+| Octopus V1.1 H723 | `STM32H723ZETx` | `cargo run-h7` |
+
+**Boards whose status LED is on a debug pin.** On the EBB36 and the Octopus
+H723 the LED is on PA13, which is SWDIO. Once the firmware runs, the probe
+cannot attach. Build with `KISEKI_STATUS_PIN=<a free pin>` to keep the debug
+port, or flash under reset:
+
+```sh
+probe-rs download --chip STM32G0B1CBTx --connect-under-reset \
+    target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32
+```
+
+## With Katapult over USB
+
+Prerequisites, once per board and your own job: Katapult built for the chip
+with USB and the application offset above, installed on the board; and
+Katapult's `scripts/flashtool.py` from your Katapult checkout, written below
+as `flashtool.py`.
+
+```sh
+cd fw
+cargo build --release
+arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki.bin
+```
+
+**The board is in Katapult** (first install, or after the steps below). It
+appears as a serial device with USB id `1d50:6177`:
+
+```sh
+ls /dev/serial/by-id/                  # usb-katapult_<chip>_<serial>-if00
+python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki.bin
+```
+
+**The board is running Kiseki.** Ask it to reboot into Katapult, then flash:
+
+```sh
+DEV=$(ls /dev/serial/by-id/usb-Kiseki_Kiseki_device_*-if00)
+kiseki-cli --serial "$DEV" bootloader
+# device accepted: resetting into Katapult in 100 ms; it leaves the link now
+sleep 2
+python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki.bin
+```
+
+`bootloader` is refused while a motor stream is running or queued (`halt`
+first), and on an image whose bootloader cannot be entered by software.
+
+**Other ways into Katapult:**
+
+* **Double reset.** If Katapult was built with that option, pressing the
+  reset button twice within about half a second keeps it in the bootloader.
+  This works whatever state the application is in, and is the recovery path
+  when the application does not come up.
+* **The 1200-baud touch.** Closing the serial port while it is set to 1200
+  baud makes a Katapult build of Kiseki reboot into the bootloader:
+  `stty -F "$DEV" 1200`. The host tools never use 1200 baud themselves.
+* **An empty application area.** A board with no valid application stays in
+  Katapult by itself.
+
+Katapult's flashtool reboots a board into Katapult on its own only when it
+recognises the board as running the firmware it was written for; it does not
+recognise Kiseki, which is why Kiseki has its own request.
+
+## With Katapult over CAN (EBB36)
+
+Prerequisites: Katapult built for the STM32G0B1 with CAN on PB0/PB1, the
+8 KiB offset and **the same bit rate as Kiseki** (1 Mbit/s by default;
+Katapult does not detect the rate), installed once through the ROM
+bootloader below.
+
+```sh
+cd fw
+KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small
+arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32 kiseki-ebb36.bin
+cd ..
+kiseki-cli --can can0 --id <device id> bootloader    # Kiseki running: reboot into Katapult
+python3 flashtool.py -i can0 -q                        # lists the node waiting in Katapult
+python3 flashtool.py -i can0 -u <UUID> -f fw/kiseki-ebb36.bin
+```
+
+Katapult speaks its own CAN protocol and addresses nodes by its own UUID,
+not by the Kiseki device id. Query with only one node waiting.
+
+Bring the CAN interface up first; the settings must match the firmware:
+
+```sh
+sudo ip link set can0 type can bitrate 1000000 sample-point 0.75
+sudo ip link set can0 txqueuelen 128
+sudo ip link set up can0
+```
+
+## First install and recovery: the ROM bootloader
+
+Every STM32 has a bootloader in ROM that speaks USB DFU. It is how Katapult
+gets onto a board the first time, and the fallback when everything else
+fails. Hold the board's BOOT button (or fit its BOOT0 jumper) while powering
+up or resetting; it enumerates as `0483:df11`.
+
+```sh
+dfu-util -l
+dfu-util -d 0483:df11 -a 0 -s 0x08000000:leave -D katapult.bin
+```
+
+Writing at `0x0800_0000` replaces whatever bootloader was there. To put
+Kiseki itself there, without any bootloader, build it with
+`KISEKI_BOOTLOADER=none`.
+
+## What a healthy boot looks like
+
+**USB.** The board enumerates as a CDC-ACM serial device:
+
+| property | value |
+|---|---|
+| USB id | `1209:0001` (a test id, for private use only) |
+| manufacturer, product | `Kiseki`, `Kiseki device` |
+| serial number | the device id: 12 characters derived from the chip's unique id, or `KISEKI_DEVICE_ID` |
+| device node | `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<device id>-if00` |
+
+```sh
+ls /dev/serial/by-id/
+lsusb | grep 1209:0001
+kiseki-cli devices              # lists Kiseki USB devices by id
+```
+
+**Status LED.** Firmware-owned; patterns repeat every second:
+
+| pattern | meaning |
+|---|---|
+| slow blink: 500 ms on, 500 ms off | running, no host |
+| heartbeat: two short flashes, then off | a host is connected and has spoken recently |
+| one long flash, one short flash | bench image, host connected |
+| fast blink: 100 ms on, 100 ms off | a fault is latched; `kiseki-cli clear-fault` clears it |
+| three short flashes | **the overrun guard tripped** (`TickOverrun`): the motion interrupt took too long. Locked out until reset |
+| four short flashes | **interrupt priorities wrong** (`InterruptPriority`). Locked out until reset |
+| five short flashes | **a boot check failed** (`BootCheck`: crystal, timer clock, USB supply, RAM code). Locked out until reset |
+| steady on | panic; the watchdog, if on, resets about half a second later |
+| frozen, on or off | hang |
+| off | rebooting into the bootloader |
+
+In the three locked-out states the board refuses motion, enables, heating
+and configuration until it is reset, but the link stays up: `identify`
+works, the fault is reported, and `kiseki-cli bootloader` still returns it
+to Katapult.
+
+**Log, with a probe attached.** The first lines look like this (serial and
+times differ):
+
+```text
+kiseki-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE, opt-level 2), board hash ..., UID ...
+app at 0x08002000 (bootloader katapult), link usb, clock HSE -> 64 MHz, status LED PD8
+tick-in-ram: ... bytes of tick code run from SRAM
+reset cause ..., watchdog off (KISEKI_WATCHDOG=off)
+device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)
+```
+
+Then `kiseki-cli --serial "$DEV" identify` should answer
+([Talking to a device](04-talking-to-a-device.md)).
+
+## Troubleshooting
+
+| symptom | cause and remedy |
+|---|---|
+| the board looks dead after a debug-probe session: LED dark, no USB | a probe session that was killed left the core's *vector catch* armed (the debug register DEMCR), so the next reset halts the core at the reset vector. Clear it with the probe attached, `probe-rs write b32 0xE000EDFC 0`, or power-cycle the board (the register resets only on power-on) |
+| `schema hash mismatch` or `protocol version mismatch` from the host | the host tool and the firmware were built from different source trees. Rebuild both from the same tree and reflash |
+| board hash mismatch at bring-up | the firmware was built from a different board file, or for a different link, than the printer config names. Rebuild from that board file and reflash |
+| LED shows three, four or five flashes | a lock-out, see the table above. `identify` prints the fault and its cause. Reset the board; if it returns, the cause is real (for three flashes, the firmware is too slow on this board: report it) |
+| LED fast blink | a latched fault. `kiseki-cli identify` shows it; `kiseki-cli clear-fault` clears it |
+| no `/dev/ttyACM*`, nothing in the kernel log | a charge-only cable, or the firmware is not running: check the bootloader offset the image was built for |
+| "device descriptor read error" in the kernel log | USB clock or pins wrong, or a marginal cable or hub |
+| the LED never blinks after flashing | the image was linked for another offset, or the chip has a different flash size than the board file says |
+| `Permission denied` on the serial device | add yourself to the `dialout` group (`uucp` on some distributions) and log in again |
+| timeouts right after plugging in | ModemManager probes new serial devices for a few seconds. Wait, or stop it |
+| `kiseki-cli clock` reports a rate far from 8 MHz | the timer clock is wrong; the boot log line `device tick ... (timer clock ... Hz)` shows what it runs from |
+| the BOOT button is ignored on an EBB36 | on the STM32G0 the BOOT0 pin counts only when an option bit allows it; check the option bytes with the vendor's programmer |
+| Katapult cannot flash after a Kiseki image with `KISEKI_WATCHDOG=on` | the running watchdog may reset Katapult. Power-cycle, enter Katapult before Kiseki starts (button or double reset), flash an image with the watchdog off |
+
+## Not yet
+
+* No tool wraps these steps; flashing is manual.
+* Kiseki cannot enter the ROM bootloader from the application.
+* Flashing from an SD card works only with the vendor's SD-card bootloader
+  (`KISEKI_BOOTLOADER=sd-card@0x2000`), which Katapult replaces.

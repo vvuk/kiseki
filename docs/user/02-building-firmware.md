@@ -1,0 +1,182 @@
+# 2. Building firmware
+
+> **Hardware status:** every build command on this page was run while writing
+> it and produces an image. Of those images only the SKR Mini E3 V3.0 ones
+> (default and bench) have ever run on a board. The EBB36 and Octopus H723
+> images have never run.
+
+The firmware is one crate, `fw/kiseki-fw-stm32`, built for one board at a
+time. The board comes from a board file in `boards/`; options come from
+environment variables. All commands run from `fw/`, which is its own Cargo
+workspace.
+
+Full reference: [`fw/README.md`](../../fw/README.md).
+
+## One command per board
+
+| board | chip | command | image |
+|---|---|---|---|
+| BTT SKR Mini E3 V3.0 (USB) | STM32G0B1RE | `cargo build --release` | `target/thumbv6m-none-eabi/release/kiseki-fw-stm32` |
+| BTT EBB36 CAN V1.2 (CAN) | STM32G0B1CB | `KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small` | `target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32` |
+| BTT EBB36 CAN V1.2 (USB-C, for bench bring-up) | STM32G0B1CB | `KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small` | same path as above |
+| BTT Octopus V1.1 with the H723 | STM32H723ZE | `KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7` | `target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` |
+
+```sh
+cd fw
+cargo build --release
+```
+
+The result is an ELF file. A debug probe flashes the ELF directly; Katapult
+needs a raw binary:
+
+```sh
+arm-none-eabi-objcopy -O binary target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki.bin
+```
+
+`fw/*.bin` and `fw/target-*/` are ignored by version control. Two variants of
+one board overwrite each other in `target/`; give one of them its own
+directory with `CARGO_TARGET_DIR=target-<name>`.
+
+**Wrong command for a board.** The build checks the target, the chip feature
+and the optimisation profile against the board file and stops with the
+command to use:
+
+```text
+error: board btt-ebb36-v1.2: optimisation level 2 built, s expected (128 KiB flash).
+Build it from fw/ with: KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small (H723: cargo build-h7)
+```
+
+The Octopus V1.1 board files for F407, F429 and F446 chips cannot be built:
+the firmware has no STM32F4 support yet.
+
+## Sizes
+
+Built from `main` while writing this page (flash used = text + data from
+`arm-none-eabi-size`):
+
+| image | flash used | application region |
+|---|---|---|
+| SKR Mini E3 V3.0 | 147 096 B | 504 KiB |
+| EBB36, CAN | 102 988 B | 120 KiB |
+| EBB36, USB | 101 232 B | 120 KiB |
+| EBB36, CAN, with the eddy probe | 115 360 B | 120 KiB |
+| Octopus V1.1 H723 | 136 572 B | 384 KiB |
+
+The link fails when an image exceeds 85 % of its application region, so that
+growth is noticed. The EBB36 image with the probe is the one listed
+exception.
+
+## Build options
+
+Environment variables read by the build script. Unset means the default.
+
+### Board and device instance
+
+| variable | values | default | meaning |
+|---|---|---|---|
+| `KISEKI_BOARD` | a board id (`btt-ebb36-v1.2`) or a path to a board file, relative to the repository root | `boards/btt-skr-mini-e3-v3.0.board.kdl` | which board to build for |
+| `KISEKI_LINK` | `usb`, `can` | the board file's first `link` | the one link compiled into the image |
+| `KISEKI_BOOTLOADER` | `none`, or `<kind>@<offset>`: `katapult@0x2000`, `sd-card@0x2000` | the board file's (Katapult on every board) | where the application starts, and whether the image can reboot into the bootloader on request (only `katapult` can) |
+| `KISEKI_FLASH_KIB` | a number | the board file's | total flash, for a part with a different size |
+| `KISEKI_DEVICE_ID` | 1 to 20 characters of `a-z 0-9 -` | derived from the chip's unique id (12 characters) | the device id: the USB serial number and what a printer config names |
+| `KISEKI_CAN_BITRATE` | 10000 to 1000000 | `1000000` | CAN bit rate. Must be exactly reachable from the board's crystal, and must match the host interface and the printer config |
+
+### Pins
+
+| variable | values | default | meaning |
+|---|---|---|---|
+| `KISEKI_STATUS_PIN` | a free pin, for example `PB9` | the board's first `led` | status LED pin. Useful where the board's LED shares a debug pin (EBB36, Octopus: PA13 is SWDIO) |
+| `KISEKI_SPARE_PINS` | comma-separated header pins, `IO.1,EXP1.3` | none | header pins exposed to the host as toggle pins 0, 1, ... A default image exposes none |
+| `KISEKI_UNUSED_MOTORS` | comma-separated stepper names, `MOTOR7` | none | steppers kept as inert slots: indices unchanged, driver held disabled, requests refused. On the Octopus, `MOTOR7` uses a debug pin for DIR |
+| `KISEKI_PROBE` | unset; `off`; a board `i2c-bus` name; or `<scl>,<sda>` as header pins (`EXP1.4,EXP1.5`) or MCU pins (`@PB8,@PB9`) | the board's first `i2c-bus`, or no probe if it has none | the I2C bus for the eddy probe. The printer config must name the same bus |
+
+### Safety and timing
+
+| variable | values | default | meaning |
+|---|---|---|---|
+| `KISEKI_WATCHDOG` | `on`, `off` | `on`, but `off` when the bootloader is `katapult` | the independent hardware watchdog. Off with Katapult until it is verified that resetting into Katapult stops it |
+| `KISEKI_HEAT_WITHOUT_WATCHDOG` | `1`, `0` | `0` | let an image without a watchdog heat. The printer config must also say `heat-without-watchdog #true`. The build prints a warning. See [Safety and limits](08-safety-and-limits.md) |
+| `KISEKI_TICK_IN_RAM` | `on`, `off` | the board file's `tick-in-ram`, else on for STM32G0 and off for the H723 | run the motion tick's code from RAM. `on` for the H723 fails the build |
+
+### Experiments
+
+| variable | values | meaning |
+|---|---|---|
+| `KISEKI_OPT_LEVEL` | `2`, `s`, `z` | the optimisation level the build should expect, for an experiment; set the Cargo profile's level to match |
+| `KISEKI_SIZE_BUDGET_PCT` | 1 to 100 | override the 85 % size budget |
+
+Because every default image is a Katapult build without a watchdog, the
+build prints this warning each time; it is expected:
+
+```text
+warning: katapult build without the IWDG (default until hardware test #45 passes): hangs are not reset. KISEKI_WATCHDOG=on opts in.
+```
+
+## Size profile
+
+Boards with 128 KiB of flash or less (the EBB36) must be built with
+`cargo build-small`, which optimises for size. Larger boards use
+`cargo build --release`, which optimises for speed. The motion evaluator is
+compiled for speed in both.
+
+## Cargo features
+
+Exactly one chip feature is active. The build commands above select it; the
+others exist for exact-part builds.
+
+| feature | for |
+|---|---|
+| `stm32g0b1re` (default) | every STM32G0B1 package (they are one die) |
+| `stm32g0b1rc`, `stm32g0b1cb` | exact-part builds of the 256 KiB and 128 KiB packages, with `--no-default-features` |
+| `stm32h723ze` | selected by `cargo build-h7` |
+
+Measurement images:
+
+| feature | what it builds |
+|---|---|
+| `bench-stream` | the **bench image**: driver enables are never driven active, there is no driver bus traffic, heater and fan pins are never written. Streams run with real STEP and DIR writes so the motion tick can be measured with nothing able to move. Reports firmware version `0.1.0-bench` |
+| `bench-lean` | the bench image with per-tick statistics compiled out except the whole-tick cost |
+| `tick-profile` | logs the cost of each phase of the motion tick every 10 s |
+
+```sh
+CARGO_TARGET_DIR=target-bench cargo build --release --features bench-stream
+```
+
+Hardware-test images that inject one failure each, for checking a safety
+path on a real board: `panic-test`, `watchdog-test`, `slow-tick-test`,
+`refused-tick-test`, `boot-crystal-test`, `boot-tick-clock-test`,
+`boot-after-test`, `boot-usb-supply-test`, `boot-ramtext-test`,
+`log-flood-test`. Do not use them for anything else.
+
+## Examples
+
+```sh
+cd fw
+KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release                    # SKR with the eddy probe on EXP1
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36 with the probe on its I2C header
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STATUS_PIN=PB9 cargo build-small # EBB36 keeping SWD usable
+KISEKI_BOOTLOADER=sd-card@0x2000 cargo build --release              # SKR with the vendor's SD-card bootloader
+KISEKI_SPARE_PINS=IO.1 KISEKI_WATCHDOG=on cargo build --release     # one host toggle pin, watchdog on
+```
+
+## Checking a board file
+
+From the repository root:
+
+```sh
+kiseki-cli board check boards/btt-skr-mini-e3-v3.0.board.kdl
+```
+
+It prints the board's resources and two hashes: the board file's own hash and,
+per link, the *device build hash* that a firmware image built for that link
+reports. A printer config is accepted against a device only when that hash
+matches, so a changed board file means rebuilding and reflashing.
+
+```text
+btt-skr-mini-e3-v3.0: BigTreeTech SKR Mini E3 V3.0 (BigTreeTech 3.0)
+  hash      2ae4bbb6a61d56e8
+  mcu       STM32G0B1RE, 512 KiB flash, app at +0x2000, HSE 8000000 Hz
+  links     usb, tft-uart (default usb)
+  ...
+  link usb: device build hash b969263cc63160f6, inputs 23: 0:X-STOP ext-up, ...
+```

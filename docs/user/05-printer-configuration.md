@@ -1,0 +1,317 @@
+# 5. Printer configuration
+
+> **Hardware status:** loading and checking configs, and running the example
+> printers, was done on the simulator while writing this page. No printer
+> config has been used to bring up a real machine.
+
+A printer is described by one KDL file. It names the devices, says which
+board each one is, and describes steppers, axes, heaters and the rest in
+terms of the names printed on those boards.
+
+Full reference: [`docs/config.md`](../config.md) (every node, default and
+rule). Board files: [`docs/board-definition.md`](../board-definition.md).
+
+## Checking a config
+
+```sh
+kiseki-cli --config printers/ender3-skr-mini.kdl config
+```
+
+This loads the file, validates it against the board files and prints what it
+understood. Nothing is connected. From the example:
+
+```text
+printer printers/ender3-skr-mini.kdl: Cartesian kinematics, max velocity 200 mm/s, max accel 2000 mm/s^2
+  machine: release drivers after 600 s Faulted, real-time relay priority requested
+  device main: board btt-skr-mini-e3-v3.0 (hash 2ae4bbb6a61d56e8), link usb (USB device `replace-with-your-id`), host-loss timeout 5 s
+  stepper x (x): main:X (motor 0), 80.000 usteps/mm, TMC2209 0.58 A
+  stepper z (z): main:Z (motor 2), 400.000 usteps/mm, inverted, TMC2209 0.58 A
+  stepper extruder (e): main:E (motor 3), 93.023 usteps/mm, TMC2209 0.58 A
+  axis X: 0..235 mm, max 200 mm/s, 2000 mm/s^2, endstop main:X-STOP (input 0) trigger high pull none (board default), homes Min at 0 (50 mm/s then 5 mm/s, retract 5 mm)
+  axis Z: homes against probe eddy
+  heater hotend: main:HE0 (heater 1), sensor main:TH0 (ADC 0) ntc-100k-3950 on 4700 Ω pull-up, 0..275 °C, bang-bang ±2 °C, 0.41 °C/code at max-temp
+  fan hotend-fan: main:FAN1 (fan 1), on with heater hotend above 50 °C
+```
+
+Board files are looked for next to the config file and in `boards/`; add
+directories with `--boards DIR`.
+
+## The examples
+
+| file | machine |
+|---|---|
+| `printers/ender3-skr-mini.kdl` | cartesian bed-slinger, one SKR Mini E3 V3.0 on USB, Z homed with an eddy probe |
+| `printers/corexy-4z-ebb36.kdl` | CoreXY with four Z motors on a simulator-only mainboard, extruder and Z probe on an EBB36 toolhead on CAN |
+| `printers/trident-octopus-ebb36.kdl` | Voron Trident style: Octopus V1.1 H723 on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN, sensorless X and Y |
+
+Each carries comments marking every value that must be verified on the real
+machine before first use.
+
+## A worked example
+
+The following is `printers/ender3-skr-mini.kdl`, shortened. Units are mm,
+mm/s, mm/s² and amperes unless a name says otherwise.
+
+### Format and devices
+
+```kdl
+format-version 1
+
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="replace-with-your-id"
+    jumper "X-DIAG" off
+    jumper "Y-DIAG" off
+    jumper "Z-DIAG" off
+}
+```
+
+`device` gives a device a name of your choice (`main`) and its board (the
+file `boards/btt-skr-mini-e3-v3.0.board.kdl`). Everything else refers to
+board resources as `main:<name>`.
+
+`link` says how to reach it:
+
+| form | meaning |
+|---|---|
+| `link "usb" id="<device id>"` | USB, found by the device id (`kiseki-cli devices` lists it) |
+| `link "usb" path="/dev/serial/by-id/..."` | a serial port by path |
+| `link "can" interface="can0" id="<device id>"` | CAN, found by discovery |
+| `link "usb" sim=#true` | a simulated device (needs `--sim`) |
+
+`jumper` states the position of a jumper the board file declares, where it
+matters. Here the endstop inputs share pins with the drivers' stall outputs
+through jumpers that must be removed for mechanical switches.
+
+Optional device settings: `host-loss-timeout` (seconds, or `"off"`; default
+5), `heat-without-watchdog #true`, `merge-tolerance`, and overrides of the
+board file's `bootloader` and `flash-kib`.
+
+### Kinematics and steppers
+
+```kdl
+kinematics "cartesian" {
+    max-velocity 200
+    max-accel 2000
+    x "x"
+    y "y"
+    z "z"
+    e "extruder"
+}
+
+stepper "x" motor="main:X" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.58
+    max-current 0.8
+    invert-direction #false
+}
+```
+
+Stepper names are free. `kinematics` maps **roles** to steppers: cartesian
+has `x`, `y`, `z`; CoreXY has `a`, `b`, `z`; `e` is the extruder. A role can
+take several steppers (`z "z-left" "z-right"`). Every stepper must be mapped
+exactly once.
+
+`rotation-distance` is millimetres of travel per motor rotation.
+`run-current` is the RMS current for a TMC2209 and is required for one;
+`max-current` is the motor's rating and bounds it. On a board with driver
+sockets the stepper also says which module is fitted: `driver "tmc2209"
+sense-ohm=0.11`.
+
+For CoreXY the sign convention is `a = x + y`, `b = x - y` in belt travel.
+
+### The extruder
+
+```kdl
+extruder {
+    max-velocity 50
+    max-accel 3000
+    max-extrude-only-velocity 40
+    instantaneous-velocity 1
+    filament-diameter 1.75
+    nozzle-diameter 0.4
+}
+```
+
+Limits for filament motion. A real machine refuses to extrude while the
+hotend is below `min-extrude-temp` (170 °C by default);
+`allow-cold-extrusion #true` turns that off and is meant for an unloaded
+extruder.
+
+### Axes, endstops and homing
+
+```kdl
+axis "x" {
+    position-min 0
+    position-max 235
+    endstop "main:X-STOP" trigger="high"
+    homing {
+        direction "min"
+        speed 50
+        second-speed 5
+        retract 5
+    }
+}
+```
+
+Endstops belong to the axis, not to a motor. Three kinds:
+
+| form | homes against |
+|---|---|
+| `endstop "main:X-STOP" trigger="high" [pull="up"]` | a switch or probe on any free input pin the board breaks out (a board `input`, a header pin such as `main:EXP1.8`, or a raw pin `main:@PC14`) |
+| `endstop stall="x" threshold=80` | sensorless: the named stepper's TMC2209 stall output |
+| `endstop probe="eddy"` | the eddy probe |
+
+`trigger` is the electrical level that means "triggered". **Check it before
+the first homing** with the `endstops` command
+([Running a print](06-running-a-print.md)): a wrong polarity makes homing
+refuse, or drive the axis into its far end.
+
+`homing` gives the direction, the fast speed, the slow second approach, the
+retract distance, and for Z an `xy-position` to home at.
+`second-approach #false` uses a single approach.
+
+### Probe, heaters, fans
+
+```kdl
+probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {
+    chip "ldc1612" address=0x2a channel=0
+    reference-clock "external" hz=12_000_000
+    drive-current 15
+    sample-rate 250
+    offset x=0 y=0
+    home-trigger-height 2
+    calibrate { height 5; step 0.1; speed 2; max-descent 20; }
+}
+
+heater "hotend" output="main:HE0" sensor="main:TH0" {
+    sensor-type "ntc-100k-3950"
+    max-temp 275
+    max-target 260
+    min-extrude-temp 170
+    control "bang-bang" { hysteresis 2; }
+}
+fan "part" output="main:FAN0"
+fan "hotend-fan" output="main:FAN1" {
+    heater "hotend"
+    on-above 50
+}
+```
+
+* The probe's I2C pins must be the ones the firmware was built for
+  (`KISEKI_PROBE`, [Building firmware](02-building-firmware.md)); the device
+  refuses another bus.
+* `max-temp` is the hard limit at which the *device* shuts the heater down.
+  `max-target` is the highest target the host accepts and must be strictly
+  below it.
+* `sensor-type` is a built-in part name, or `"beta"`, `"steinhart-hart"` or
+  `"points"` with parameters. A beta-only model is only accurate near its
+  reference temperatures; the loader warns about it.
+* `control` is `"bang-bang"` or `"model"`. The model controller needs
+  parameters from a calibration run.
+* A fan with a `heater` link runs whenever that heater is above `on-above`.
+  The device enforces this on its own, whatever the host does.
+* The G-code layer finds the tool heater as the one named `hotend` and the
+  bed as the one named `bed`; the part fan is the fan named `part`.
+
+### Z tilt, probing and bed mesh
+
+```kdl
+probing {
+    speed 100
+    lift 2.5
+    samples 2
+    sample-tolerance 0.01
+}
+bed-mesh {
+    min 20 20
+    max 215 215
+    count 5 5
+    max-range 1
+    fade-start 1
+    fade-end 10
+}
+```
+
+`probing` holds what every probing procedure shares. `bed-mesh` defines the
+grid and the fade. `z-tilt` (see `printers/trident-octopus-ebb36.kdl`) lists
+each Z motor's pivot position and the probe points.
+
+## Layering
+
+A config may start with `include "common.kdl"` lines and then `remove` or
+replace nodes the includes defined, so a machine variant can be a small file
+on top of a shared one. Details: `docs/config.md`.
+
+## Validation errors
+
+The loader is strict: unknown nodes and properties are errors, so typos are
+caught. Every message carries file, line and column, and where it can, a
+suggestion. Examples produced by breaking the example file:
+
+```text
+bad.kdl:43:5: error: unknown node `rotation-distanc` in `stepper`
+  help: did you mean `rotation-distance`? `stepper` children are: rotation-distance, full-steps-per-rotation, ...
+
+bad.kdl:49:13: error: board `btt-skr-mini-e3-v3.0` has no stepper `YY`
+  help: did you mean `Y`? steppers on this board: X, Y, Z, E
+
+bad.kdl:37:7: error: kinematics role `y`: no stepper named `yy`
+  help: did you mean `y`? steppers: x, y, z, extruder
+
+bad.kdl:88:13: error: endstop `main:HE0`: `HE0` is a heater, not an input
+  help: usable inputs on board `btt-skr-mini-e3-v3.0`: X-STOP, Y-STOP, Z-STOP, ...
+
+bad.kdl:195:1: error: heater `hotend`: max-target 290 must be strictly below max-temp 275
+  help: max-temp is the hard limit where the device shuts down; try `max-target 265`
+
+bad.kdl:20:15: error: board `btt-skr-mini-e3-v3` not found (looked for btt-skr-mini-e3-v3.board.kdl in ...)
+  help: did you mean `btt-skr-mini-e3-v3.0`? pass the boards directory with `--boards DIR`
+```
+
+Warnings do not stop the load. The example prints one:
+
+```text
+printers/ender3-skr-mini.kdl:195:1: warning: heater `hotend`: a beta-only sensor model is exact only near its reference temperatures; expect several °C error at 275 °C
+  help: prefer a datasheet table type or `sensor-type "points"` with three measured points
+```
+
+Some things can only be checked against the device, at bring-up: the device
+id, the device build hash (the firmware was built from this board file for
+this link), that every motor and input the config uses exists, and that each
+driver answers.
+
+## Board files in brief
+
+A board file, `boards/<id>.board.kdl`, describes one board once, for
+everyone: the MCU, flash size and bootloader, the links, each stepper's
+pins and driver, heaters, fans, thermistors with their pull-up values,
+inputs with their pull resistors, headers and jumpers. The board id is the
+file name.
+
+```kdl
+stepper "X" connector="XM" {
+    step "PB13"; dir "PB12"; enable "PB14" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC" address=0
+        sense-ohm 0.11
+        diag "PC0" jumper="X-DIAG"
+    }
+}
+heater "HE0" pin="PC8" connector="E0" active-low=#false
+thermistor "TH0" pin="PA0" pullup-ohm=4700
+```
+
+The same file is used by the firmware build and by the host. `kiseki-cli
+board check <file>` validates one and prints its resources and hashes. A
+board file can be derived from another with `based-on`, which is how a
+board mod or a variant with a different chip is described.
+
+Board files in the repository: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`,
+`btt-octopus-v1.1` with its `-h723`, `-f407`, `-f429` and `-f446` variants
+(the F4 variants have no firmware support yet).
+
+## Not yet
+
+Config overlays written by the host, conditionals, macros, and configuring
+through an API are design only (`docs/config.md`).

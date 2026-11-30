@@ -114,6 +114,9 @@ firmware still emits per-tick bursts.
 | `docs/monitor.md` | telemetry tap and `kiseki-monitor`: stream format with every field and unit, cost and non-blocking guarantees, how to run, the web UI panels, what is not covered |
 | `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |
 | `fw/README.md` | building and flashing firmware |
+| `docs/dev/README.md` | developer guide to the internals, 12 chapters with diagrams: overview, repo map, protocol, motion, firmware architecture, step output and drivers, thermal, triggered stops, host, simulator and tests, build system, where things stand |
+| `docs/user/README.md` | user guide, 8 pages: getting started, building firmware (every option), flashing and troubleshooting, `kiseki-cli` against a device, printer config, running a print on the simulator, supported G-code, safety and limits; each page states its hardware status |
+| `docs/tools/README.md` | static HTML site of the Markdown guides: `docs/build-html.sh` writes `docs/_site/` (Node 22; offline once built) |
 
 ## Working rules
 
