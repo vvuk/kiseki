@@ -128,3 +128,7 @@ required-features = ["sim"]
 [[test]]
 name = "mesh"
 required-features = ["sim"]
+
+[[test]]
+name = "shaping"
+required-features = ["sim"]

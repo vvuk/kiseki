@@ -136,11 +136,11 @@ impl MotorMap {
 
 /// `a0 + a1 (k - k0) + a2 (k - k0)²`, µsteps.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Quad {
-    k0: u64,
-    a0: f64,
-    a1: f64,
-    a2: f64,
+pub(crate) struct Quad {
+    pub(crate) k0: u64,
+    pub(crate) a0: f64,
+    pub(crate) a1: f64,
+    pub(crate) a2: f64,
 }
 
 impl Quad {
@@ -300,9 +300,22 @@ impl MotorGen {
     /// Add the samples `ka..kb` of piece `p` (`ka` must follow the samples
     /// given so far).
     pub fn add(&mut self, p: &Piece, grid: &SampleGrid, ka: u64, kb: u64) -> Result<(), GenError> {
+        let map = self.map;
+        self.add_with(ka, kb, |k| piece_quad(&map, p, grid, k))
+    }
+
+    /// Add the samples `ka..kb` of an ideal trajectory that is one
+    /// quadratic over them: `quad(k)` is that quadratic referenced at
+    /// sample `k` (the shaped trajectory's pieces, `crate::shaping`).
+    pub(crate) fn add_with(
+        &mut self,
+        ka: u64,
+        kb: u64,
+        quad: impl Fn(u64) -> Quad,
+    ) -> Result<(), GenError> {
         let mut k = ka;
         while k < kb {
-            let q = piece_quad(&self.map, p, grid, k);
+            let q = quad(k);
             if let Some(o) = &mut self.open {
                 let room = u64::from(self.max_chunk).saturating_sub(o.n);
                 let take = (kb - k).min(room);

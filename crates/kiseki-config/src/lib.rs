@@ -134,6 +134,8 @@ pub(crate) struct RawExtruder {
     pub max_only_velocity: Option<f64>,
     pub max_only_accel: Option<f64>,
     pub e_jump: Option<f64>,
+    pub pressure_advance: Option<f64>,
+    pub pressure_advance_smooth_time: Option<f64>,
     pub filament_diameter: Option<f64>,
     pub nozzle_diameter: Option<f64>,
     pub max_cross_section: Option<f64>,
@@ -186,6 +188,8 @@ pub(crate) struct RawAxis {
     pub homing: Option<RawHoming>,
     /// `probe-offset x= y=` (Z).
     pub probe_offset: Option<(f64, f64, Origin)>,
+    /// `input-shaper "<type>" frequency= damping=` (X, Y).
+    pub input_shaper: Option<(ShaperConfig, Origin)>,
     pub origin: Origin,
 }
 
@@ -652,6 +656,115 @@ pub struct AxisConfig {
     /// the nozzle (probe minus nozzle), mm (`probe-offset x= y=`). Probing
     /// at a point puts the nozzle at the point minus this.
     pub probe_offset: Option<(f64, f64)>,
+    /// Input shaper of this axis (`input-shaper "<type>" frequency=
+    /// damping=`; X and Y only). `None`: unshaped.
+    pub input_shaper: Option<ShaperConfig>,
+}
+
+/// Input shaper type (`docs/host-architecture.md`, "Input shaping and
+/// pressure advance").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShaperKind {
+    /// Zero vibration: two impulses half a damped period apart.
+    Zv,
+    /// Modified zero vibration: three impulses 3/8 of a damped period
+    /// apart.
+    Mzv,
+    /// Zero vibration and derivative: three impulses half a damped period
+    /// apart.
+    Zvd,
+}
+
+impl ShaperKind {
+    /// Every kind with its config / G-code name.
+    pub const ALL: [(ShaperKind, &'static str); 3] = [
+        (ShaperKind::Zv, "zv"),
+        (ShaperKind::Mzv, "mzv"),
+        (ShaperKind::Zvd, "zvd"),
+    ];
+
+    /// The config / G-code name.
+    pub fn name(self) -> &'static str {
+        match self {
+            ShaperKind::Zv => "zv",
+            ShaperKind::Mzv => "mzv",
+            ShaperKind::Zvd => "zvd",
+        }
+    }
+
+    /// From its name (case-insensitive).
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(_, n)| n.eq_ignore_ascii_case(s))
+            .map(|(k, _)| *k)
+    }
+}
+
+/// Lowest shaper frequency, Hz (PROPOSED; bounds the shaper's length to
+/// 0.2 s).
+pub const SHAPER_FREQUENCY_MIN: f64 = 5.0;
+/// Highest shaper frequency, Hz (PROPOSED).
+pub const SHAPER_FREQUENCY_MAX: f64 = 500.0;
+/// Largest shaper damping ratio (PROPOSED).
+pub const SHAPER_DAMPING_MAX: f64 = 0.5;
+/// Default shaper damping ratio (PROPOSED).
+pub const SHAPER_DAMPING_DEFAULT: f64 = 0.1;
+/// Largest pressure advance, s (PROPOSED).
+pub const PRESSURE_ADVANCE_MAX: f64 = 2.0;
+/// Shortest pressure advance smoothing window, s (PROPOSED).
+pub const PRESSURE_ADVANCE_SMOOTH_MIN: f64 = 0.005;
+/// Longest pressure advance smoothing window, s (PROPOSED).
+pub const PRESSURE_ADVANCE_SMOOTH_MAX: f64 = 0.2;
+/// Default pressure advance smoothing window, s (PROPOSED).
+pub const PRESSURE_ADVANCE_SMOOTH_DEFAULT: f64 = 0.04;
+
+/// One axis' input shaper.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShaperConfig {
+    /// Type.
+    pub kind: ShaperKind,
+    /// The resonance it cancels, Hz
+    /// ([`SHAPER_FREQUENCY_MIN`]..=[`SHAPER_FREQUENCY_MAX`]).
+    pub frequency: f64,
+    /// Damping ratio of that resonance (0..=[`SHAPER_DAMPING_MAX`],
+    /// default [`SHAPER_DAMPING_DEFAULT`]).
+    pub damping: f64,
+}
+
+impl ShaperConfig {
+    /// Range check shared by the config loader and the run-time setter.
+    pub fn check(&self) -> Result<(), String> {
+        if !(SHAPER_FREQUENCY_MIN..=SHAPER_FREQUENCY_MAX).contains(&self.frequency) {
+            return Err(format!(
+                "input shaper frequency {} Hz is outside {SHAPER_FREQUENCY_MIN}..={SHAPER_FREQUENCY_MAX}",
+                self.frequency
+            ));
+        }
+        if !(0.0..=SHAPER_DAMPING_MAX).contains(&self.damping) {
+            return Err(format!(
+                "input shaper damping {} is outside 0..={SHAPER_DAMPING_MAX}",
+                self.damping
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Range check of pressure advance settings (config loader and run-time
+/// setter): `advance` s, `smooth` s.
+pub fn check_pressure_advance(advance: f64, smooth: f64) -> Result<(), String> {
+    if !(0.0..=PRESSURE_ADVANCE_MAX).contains(&advance) {
+        return Err(format!(
+            "pressure advance {advance} s is outside 0..={PRESSURE_ADVANCE_MAX}"
+        ));
+    }
+    if !(PRESSURE_ADVANCE_SMOOTH_MIN..=PRESSURE_ADVANCE_SMOOTH_MAX).contains(&smooth) {
+        return Err(format!(
+            "pressure advance smooth time {smooth} s is outside {PRESSURE_ADVANCE_SMOOTH_MIN}..={PRESSURE_ADVANCE_SMOOTH_MAX}"
+        ));
+    }
+    Ok(())
 }
 
 /// Kinematics and toolhead limits.
@@ -694,6 +807,13 @@ pub struct ExtruderConfig {
     /// Largest instantaneous change of filament speed at a junction, mm/s
     /// (default 1).
     pub e_jump: f64,
+    /// Pressure advance, s: mm of filament the extruder runs ahead per
+    /// mm/s of filament speed (`pressure-advance`, default 0 = off).
+    pub pressure_advance: f64,
+    /// Window over which the advance is smoothed, s
+    /// (`pressure-advance-smooth-time`, default
+    /// [`PRESSURE_ADVANCE_SMOOTH_DEFAULT`]).
+    pub pressure_advance_smooth_time: f64,
     /// Filament diameter, mm (default 1.75).
     pub filament_diameter: f64,
     /// Nozzle diameter, mm (default 0.4).
@@ -2083,6 +2203,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             stall,
             probe: a.probe.as_ref().map(|p| p.0.clone()),
             probe_offset: a.probe_offset.as_ref().map(|p| (p.0, p.1)),
+            input_shaper: a.input_shaper.as_ref().map(|p| p.0),
             // Probe homing: one approach, the probe's reading sets Z.
             homing: homing.map(|mut h| {
                 if a.probe.is_some() {
@@ -2091,6 +2212,15 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 h
             }),
         });
+        if let Some((_, oo)) = &a.input_shaper
+            && ax == Axis::Z
+        {
+            e.at(
+                oo,
+                "axis Z: `input-shaper` is only for X and Y".to_string(),
+                None,
+            );
+        }
         if let Some((.., oo)) = &a.probe_offset {
             if ax != Axis::Z {
                 e.at(oo, format!("axis {ax}: `probe-offset` is only for Z"), None);
@@ -2345,6 +2475,10 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             max_only_velocity: x.max_only_velocity.unwrap_or(max_velocity),
             max_only_accel: x.max_only_accel.unwrap_or(max_accel),
             e_jump: x.e_jump.unwrap_or(1.0),
+            pressure_advance: x.pressure_advance.unwrap_or(0.0),
+            pressure_advance_smooth_time: x
+                .pressure_advance_smooth_time
+                .unwrap_or(PRESSURE_ADVANCE_SMOOTH_DEFAULT),
             filament_diameter: x.filament_diameter.unwrap_or(1.75),
             nozzle_diameter: nozzle,
             max_cross_section: x.max_cross_section.unwrap_or(4.0 * nozzle * nozzle),

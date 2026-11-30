@@ -550,6 +550,9 @@ pub(crate) struct Inner {
     /// of `link_limit`); cleared by homing. Not cleared when a run ends at
     /// rest: the next move then gets the floor at most once too often.
     pub last_dir: Option<[f64; 4]>,
+    /// Input shaping and pressure advance in force (config, then the
+    /// run-time setters; changed only with the queue idle).
+    pub shaping: crate::shaping::Shaping,
     /// Periodic host tasks (`Machine::add_periodic`).
     pub periodic: Vec<crate::queue::Periodic>,
     /// Cold-extrusion guard override (`None`: thermal, see `may_extrude`).
@@ -945,6 +948,10 @@ impl Machine {
         let cfg = Arc::new(cfg);
         let clock = hub.clock();
         let queue: Queue = Arc::new(Monitor::new(&clock, QueueState::new()));
+        queue.lock().e_jump_scale = 1.0
+            / crate::shaping::Shaping::from_config(&cfg)
+                .advance_gain()
+                .max(1.0);
         let health = Arc::new(crate::health::Health::new(&clock));
         // Watched from now on: a service thread that fails to start
         // leaves the heaters unpowered (fail-safe).
@@ -994,6 +1001,7 @@ impl Machine {
                 periodic: Vec::new(),
                 seg_density: vec![crate::queue::model::DENSITY_PRIOR; n_motors],
                 last_dir: None,
+                shaping: crate::shaping::Shaping::from_config(&cfg),
                 // Simulators without the extruder's heater allow; with
                 // one the thermal guard applies as on hardware.
                 guard: (simulated && cfg.extruder.as_ref().is_some_and(|x| x.heater.is_none()))
@@ -1602,6 +1610,79 @@ impl Machine {
         }
     }
 
+    /// The input shaping and pressure advance settings in force.
+    pub fn shaping(&self) -> crate::Shaping {
+        lock(&self.inner).shaping
+    }
+
+    /// Set (or with `None` remove) the input shaper of axis X or Y. Waits
+    /// for queued motion to end first (the toolhead comes to rest): a
+    /// shaper never changes inside a run.
+    pub fn set_input_shaper(
+        &self,
+        axis: Axis,
+        shaper: Option<kiseki_config::ShaperConfig>,
+    ) -> Result<(), MachineError> {
+        if axis == Axis::Z {
+            return Err(MachineError::Refused(
+                "input shaping is for the X and Y axes".into(),
+            ));
+        }
+        if let Some(s) = &shaper {
+            s.check().map_err(MachineError::Refused)?;
+        }
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        if g.engine.active() {
+            return Err(MachineError::Refused(
+                "input shaper not changed: motion was queued meanwhile".into(),
+            ));
+        }
+        match axis {
+            Axis::X => g.shaping.x = shaper,
+            _ => g.shaping.y = shaper,
+        }
+        Ok(())
+    }
+
+    /// Set pressure advance (`advance` s, 0 turns it off) and/or its
+    /// smoothing window (`smooth_time` s); `None` keeps a value. Waits for
+    /// queued motion to end first (the toolhead comes to rest): the advance
+    /// never changes inside a run.
+    pub fn set_pressure_advance(
+        &self,
+        advance: Option<f64>,
+        smooth_time: Option<f64>,
+    ) -> Result<(), MachineError> {
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        if g.cfg.extruder.is_none() {
+            return Err(MachineError::Refused(
+                "pressure advance needs an `extruder` in the printer config".into(),
+            ));
+        }
+        if g.engine.active() {
+            return Err(MachineError::Refused(
+                "pressure advance not changed: motion was queued meanwhile".into(),
+            ));
+        }
+        let k = advance.unwrap_or(g.shaping.advance);
+        let w = smooth_time.unwrap_or(g.shaping.smooth_time);
+        kiseki_config::check_pressure_advance(k, w).map_err(MachineError::Refused)?;
+        g.shaping.advance = k;
+        g.shaping.smooth_time = w;
+        self.queue.lock().e_jump_scale = 1.0 / g.shaping.advance_gain().max(1.0);
+        Ok(())
+    }
+
+    /// TEST HOOK (`QueueOptions::capture`): the segments sent in runs
+    /// since the last call, as (machine motor index, segment), in order
+    /// per motor.
+    #[doc(hidden)]
+    pub fn take_captured_segments(&self) -> Vec<(usize, kiseki_proto::WireSegment)> {
+        std::mem::take(&mut lock(&self.inner).engine.captured)
+    }
+
     /// Queue health now (motion queued ahead, per-device buffered time).
     pub fn queue_health(&self) -> crate::QueueHealth {
         let g = lock(&self.inner);
@@ -1681,6 +1762,10 @@ impl Machine {
                 }
                 let it = item.take()?;
                 if let Item::Move(mut m) = it {
+                    let mut cornering = cornering;
+                    if s.e_jump_scale != 1.0 {
+                        cornering.e_jump *= s.e_jump_scale;
+                    }
                     m.v_junction = crate::queue::junction_for(s.last.as_ref(), &m, &cornering);
                     s.last = Some(m);
                     s.tail = Some(m.end);
@@ -2417,9 +2502,44 @@ impl Inner {
             if share > 1e-12 {
                 let d = &self.devs[self.motors[i].device];
                 let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
-                // 0.5 % below the cap: wire rounding and the clock-rate estimate.
-                v = v.min(0.995 * step_cap(d.info.caps.max_steps_per_tick) * f / share);
+                // 0.5 % below the cap: wire rounding and the clock-rate
+                // estimate. A motor that mixes X and Y under different
+                // shapers (CoreXY) sums the two axes at slightly different
+                // times around a corner: 5 % (PROPOSED; not a proven bound,
+                // the segment generator still refuses anything above the cap).
+                let margin =
+                    if self.shaping.x != self.shaping.y && map.c[0] != 0.0 && map.c[1] != 0.0 {
+                        0.95
+                    } else {
+                        0.995
+                    };
+                v = v.min(margin * step_cap(d.info.caps.max_steps_per_tick) * f / share);
             }
+        }
+        if let Some(x) = x
+            && !only
+            && de > 0.0
+            && self.shaping.advancing()
+        {
+            // Pressure advance (`crate::shaping`): the extruder runs
+            // `r v + K r a` at the end of an acceleration and changes its
+            // speed by up to `r a (1 + 2 K/w)` per second. The move is
+            // slowed so both stay within the extruder's limits; the advance
+            // itself is never clipped.
+            let r = u[3];
+            let (k, g) = (self.shaping.advance, self.shaping.advance_gain());
+            let mut e_lim = x.max_velocity;
+            for i in 0..self.motors.len() {
+                let c3 = self.motor_map(i).c[3].abs();
+                if c3 > 1e-12 {
+                    let d = &self.devs[self.motors[i].device];
+                    let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
+                    e_lim = e_lim.min(0.9 * step_cap(d.info.caps.max_steps_per_tick) * f / c3);
+                }
+            }
+            a = a.min(x.max_accel / (r * (1.0 + 2.0 * g)));
+            a = a.min(e_lim / (2.0 * k * r));
+            v = v.min((e_lim - k * r * a) / r);
         }
         v = v.min(self.link_limit(&m, v));
         if !(v.is_finite() && v > 0.0 && a.is_finite() && a > 0.0) {

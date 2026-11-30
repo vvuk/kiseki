@@ -31,6 +31,8 @@ pub mod probe;
 pub mod thermal;
 pub use thermal::{FanStatus, HeaterStatus, HoldStats};
 mod queue;
+pub mod shaping;
+pub use shaping::Shaping;
 #[cfg(feature = "sim")]
 pub mod sim;
 mod stall;

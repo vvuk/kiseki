@@ -83,10 +83,10 @@ const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, micr
      invert-direction, run-current, hold-fraction, max-current, driver-mode, interpolate, max-accel, driver";
 const KIN_CHILDREN: &str = "max-velocity, max-accel, square-corner-velocity, and the roles (cartesian: x, y, z; corexy: a, b, z; both: e for the extruder)";
 const EXTRUDER_CHILDREN: &str = "max-velocity, max-accel, max-extrude-only-velocity, \
-     max-extrude-only-accel, instantaneous-velocity, filament-diameter, nozzle-diameter, \
+     max-extrude-only-accel, instantaneous-velocity, pressure-advance, \
+     pressure-advance-smooth-time, filament-diameter, nozzle-diameter, \
      max-extrude-cross-section, allow-cold-extrusion, heater, min-extrude-temp";
-const AXIS_CHILDREN: &str =
-    "position-min, position-max, max-velocity, max-accel, endstop, homing, probe-offset";
+const AXIS_CHILDREN: &str = "position-min, position-max, max-velocity, max-accel, endstop, homing, probe-offset, input-shaper";
 const HOMING_CHILDREN: &str =
     "direction, position, speed, second-speed, second-approach, retract, accel, xy-position";
 
@@ -915,6 +915,44 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
     ok.then_some(k)
 }
 
+/// `input-shaper "<type>" frequency=<Hz> [damping=<ratio>]` in an axis.
+fn input_shaper(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<(crate::ShaperConfig, Origin)> {
+    shape(ctx, c, 1, &["frequency", "damping"], false);
+    let off = c.span().offset();
+    let name = str_arg(ctx, c, 0, "the shaper type (zv, mzv, zvd)")?;
+    let Some(kind) = crate::ShaperKind::from_name(&name) else {
+        ctx.err_help(
+            off,
+            format!("unknown input shaper type `{name}`"),
+            Some("types are: zv, mzv, zvd"),
+        );
+        return None;
+    };
+    let Some(f) = prop(c, "frequency") else {
+        ctx.err_help(
+            off,
+            "`input-shaper` needs `frequency=<Hz>`",
+            Some("the resonance to cancel, e.g. `input-shaper \"mzv\" frequency=40`"),
+        );
+        return None;
+    };
+    let frequency = v_finite(ctx, f)?;
+    let damping = match prop(c, "damping") {
+        Some(e) => v_finite(ctx, e)?,
+        None => crate::SHAPER_DAMPING_DEFAULT,
+    };
+    let s = crate::ShaperConfig {
+        kind,
+        frequency,
+        damping,
+    };
+    if let Err(m) = s.check() {
+        ctx.err(off, m);
+        return None;
+    }
+    Some((s, ctx.origin(off)))
+}
+
 fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
     let mut x = RawExtruder::default();
     let mut seen = Vec::new();
@@ -967,6 +1005,24 @@ fn extruder(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawExtruder> {
                 }
                 None => ok = false,
             },
+            "pressure-advance" | "pressure-advance-smooth-time" => match number(ctx, c) {
+                Some(v) => {
+                    let r = if n == "pressure-advance" {
+                        crate::check_pressure_advance(v, crate::PRESSURE_ADVANCE_SMOOTH_DEFAULT)
+                    } else {
+                        crate::check_pressure_advance(0.0, v)
+                    };
+                    match r {
+                        Ok(()) if n == "pressure-advance" => x.pressure_advance = Some(v),
+                        Ok(()) => x.pressure_advance_smooth_time = Some(v),
+                        Err(m) => {
+                            ctx.err(c.span().offset(), m);
+                            ok = false;
+                        }
+                    }
+                }
+                None => ok = false,
+            },
             "max-velocity"
             | "max-accel"
             | "max-extrude-only-velocity"
@@ -1009,6 +1065,7 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
         stall: None,
         homing: None,
         probe_offset: None,
+        input_shaper: None,
         origin: ctx.origin(node.span().offset()),
     };
     let mut seen = Vec::new();
@@ -1094,6 +1151,10 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
                     }
                     _ => ok = false,
                 }
+            }
+            "input-shaper" => {
+                a.input_shaper = input_shaper(ctx, c);
+                ok &= a.input_shaper.is_some();
             }
             _ => {
                 unknown_child(ctx, "axis", c, AXIS_CHILDREN);

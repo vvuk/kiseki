@@ -280,6 +280,10 @@ pub struct QueueOptions {
     pub link_fraction: f64,
     /// Stop at every junction (milestone-1 behaviour; reference plans).
     pub stop_at_corners: bool,
+    /// TEST HOOK: keep every segment sent in runs (machine motor index,
+    /// segment) for `Machine::take_captured_segments`.
+    #[doc(hidden)]
+    pub capture: bool,
     /// TEST HOOK: once per machine, this long after a run's start the
     /// motion thread stalls (sleeps holding the machine lock) for the
     /// second duration: a host too slow to feed the devices.
@@ -300,6 +304,7 @@ impl Default for QueueOptions {
             link_fraction: 0.6,
             min_queue_time: Duration::from_millis(100),
             stop_at_corners: false,
+            capture: false,
             test_stall: None,
         }
     }
@@ -399,6 +404,10 @@ pub(crate) struct QueueState {
     /// A stop requested by the command thread ([`crate::Machine::stop_motion`]):
     /// handled by the motion thread like a cold-extrusion stop.
     pub stop_req: Option<String>,
+    /// Factor on the extruder's junction speed step (`e_jump`): 1, or
+    /// `1 / max(1, K/w)` with pressure advance, which multiplies a step of
+    /// the filament speed by `K/w` (`crate::shaping`).
+    pub e_jump_scale: f64,
 }
 
 impl QueueState {
@@ -425,6 +434,7 @@ impl QueueState {
             fault: None,
             stopped: None,
             stop_req: None,
+            e_jump_scale: 1.0,
         }
     }
 }
@@ -582,6 +592,21 @@ struct Run {
     started: bool,
     actions: Vec<(f64, Duration, PrintAction)>,
     end_check_since: Option<Instant>,
+    /// Input shaping / pressure advance in force for this run (`None`:
+    /// off, the pieces go to the generators untouched).
+    shape: Option<crate::shaping::Stage>,
+}
+
+impl Run {
+    /// Print time at which the devices reach the end of the committed
+    /// motion: with shaping they run the common delay behind the plan
+    /// (the final stop's tail is already in `committed_end`).
+    fn action_time(&self) -> f64 {
+        match &self.shape {
+            Some(s) if !self.finished_planning => self.committed_end + s.taps().delay,
+            _ => self.committed_end,
+        }
+    }
 }
 
 /// Motion-thread state (inside the machine lock).
@@ -605,6 +630,8 @@ pub(crate) struct Engine {
     /// A requested stop under way (full message), reported after commit.
     req_stop: Option<String>,
     pub stats: MotionStats,
+    /// `QueueOptions::capture`: every segment sent, in order per motor.
+    pub captured: Vec<(usize, WireSegment)>,
     /// Per device: the queued-time guarantee miss was already reported.
     warned: Vec<bool>,
 }
@@ -1036,7 +1063,7 @@ impl Inner {
                         if let Some(w) = eng.window.back_mut() {
                             w.after.push((lead, f));
                         } else if let Some(r) = &mut eng.run {
-                            r.actions.push((r.committed_end, lead, f));
+                            r.actions.push((r.action_time(), lead, f));
                         } else {
                             drop(s);
                             self.fire(f, now, &mut eng.stats)?;
@@ -1353,6 +1380,7 @@ impl Inner {
             started: false,
             actions: Vec::new(),
             end_check_since: None,
+            shape: crate::shaping::Stage::new(&self.shaping),
         });
         Ok(())
     }
@@ -1550,7 +1578,46 @@ impl Inner {
         let epoch = run.epoch;
         let end_pose = w.spec.end;
         let n = pieces.len();
-        for rd in run.devs.iter_mut() {
+        if let Some(stage) = &mut run.shape {
+            // The transform stage: the shaped trajectory up to the end of
+            // this move (it needs committed motion only); the final stop
+            // adds the tail in which the last impulses come to rest.
+            stage.push_move(&w.spec, &pieces);
+            let span = stage.taps().span;
+            let to = if last {
+                stage.end() + span
+            } else {
+                stage.end()
+            };
+            for rd in run.devs.iter_mut() {
+                let targets: Option<Vec<RawPosition>> = last.then(|| {
+                    rd.tg
+                        .motors
+                        .iter()
+                        .map(|(_, m)| m.map.target(end_pose))
+                        .collect()
+                });
+                let grid = {
+                    let c = &self.devs[rd.dev].clock;
+                    let k_ref = rd.tg.next_k;
+                    let tick = rd.start_tick as f64 + (k_ref as f64 - 1.0) * rd.mt;
+                    SampleGrid {
+                        t_ref: pt(epoch, c.instant_at(tick)),
+                        k_ref,
+                        period: rd.mt / c.rate.max(1.0),
+                    }
+                };
+                crate::shaping::emit(stage, &mut rd.tg, &grid, to, targets.as_deref()).map_err(
+                    |e| Lost {
+                        device: Some(rd.dev),
+                        reason: format!("segment generation: {}", e.0),
+                    },
+                )?;
+            }
+            stage.trim(stage.end() - span - 0.05);
+        }
+        let shaped = run.shape.is_some();
+        for rd in run.devs.iter_mut().filter(|_| !shaped) {
             let targets: Option<Vec<RawPosition>> = last.then(|| {
                 rd.tg
                     .motors
@@ -1624,11 +1691,15 @@ impl Inner {
         run.committed_end = t0 + tr.duration();
         run.committed_exit = sp.exit;
         run.last_spec = Some(w.spec);
+        let at = run.action_time();
         for (lead, f) in w.after {
-            run.actions.push((run.committed_end, lead, f));
+            run.actions.push((at, lead, f));
         }
         if last {
             run.finished_planning = true;
+            if let Some(s) = &run.shape {
+                run.committed_end += s.taps().span;
+            }
         }
         Ok(())
     }
@@ -1704,6 +1775,9 @@ impl Inner {
                         device: Some(rd.dev),
                         reason: format!("mirror: {e}"),
                     })?;
+                    if self.opts.queue.capture {
+                        eng.captured.push((st.motor, seg));
+                    }
                     st.sent = 1;
                     st.end_sent = end;
                     let n = start_len(&body);
@@ -1756,6 +1830,9 @@ impl Inner {
                         device: Some(rd.dev),
                         reason: format!("mirror: {e}"),
                     })?;
+                    if self.opts.queue.capture {
+                        eng.captured.push((st.motor, seg));
+                    }
                     st.sent += 1;
                     st.end_sent = end;
                     let n = enq_len(&body);
