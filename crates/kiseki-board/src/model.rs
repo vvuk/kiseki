@@ -385,6 +385,30 @@ pub struct PowerOutput {
     pub connector: Option<String>,
     /// Active low.
     pub active_low: bool,
+    /// Hardware PWM (`pwm="TIMx_CHy"`, fans only); `None`: software PWM.
+    /// Left out of the hash input when absent, so boards without it keep
+    /// their hash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pwm: Option<HwPwm>,
+}
+
+/// A fan's hardware PWM channel (`pwm="TIM15_CH2" pwm-hz=100`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct HwPwm {
+    /// Timer number (`TIM15` -> 15).
+    pub timer: u8,
+    /// Channel 1..=4.
+    pub channel: u8,
+    /// PWM frequency in Hz (`pwm-hz=`, default [`HwPwm::DEFAULT_HZ`]).
+    pub hz: u32,
+}
+
+impl HwPwm {
+    /// Default `pwm-hz`: the software fan PWM's 100 Hz, so moving a fan to
+    /// a timer changes its resolution, not its frequency.
+    pub const DEFAULT_HZ: u32 = 100;
+    /// Accepted `pwm-hz` range.
+    pub const HZ_RANGE: core::ops::RangeInclusive<u32> = 10..=50_000;
 }
 
 /// `thermistor`.

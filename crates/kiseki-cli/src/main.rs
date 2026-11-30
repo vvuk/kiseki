@@ -44,6 +44,12 @@
 //!                            the motor must be released) (sense resistor from the board file's
 //!                            stepper in motor order, default the SKR Mini E3 V3.0)
 //!   halt                     stop all motion (a latched fault stays latched)
+//!   fan <index> <duty> [--hold SECS]
+//!                            set device fan <index> (board `fan` order) to a
+//!                            duty: 0..1, `N%` or `A/B` (e.g. 1/255); raw, no
+//!                            printer config; keeps the session open SECS
+//!                            seconds (default 0) before exiting. Touches no
+//!                            heater and no motor
 //!   clear-fault              clear the latched fault and re-arm the device
 //!   bench stream [--profile a|b|c|d|all] [--seconds N] [--config FILE]
 //!         [--gcode FILE] [--motor M]
@@ -314,6 +320,31 @@ where
             bench::main(c, &caps, &o)?;
         }
         Some("halt") => println!("{:?}", c.halt()?),
+        Some("fan") => {
+            let usage = "fan <index> <duty: 0..1 | N% | A/B> [--hold SECS]";
+            let fan: u8 = arg(cmd, 1, usage)?;
+            let duty = parse_fan_duty(cmd.get(2).ok_or(usage)?).ok_or(usage)?;
+            let hold: f64 = match cmd.get(3).map(String::as_str) {
+                None => 0.0,
+                Some("--hold") => arg(cmd, 4, usage)?,
+                Some(_) => return Err(usage.into()),
+            };
+            let t = c.thermal_info()?;
+            if fan >= t.fans {
+                return Err(format!("the device has {} fans", t.fans).into());
+            }
+            c.set_fan(fan, duty)?;
+            // A topic is fire and forget: one round trip makes sure it
+            // arrived before the session ends.
+            c.thermal_info()?;
+            println!(
+                "fan {fan}: duty {duty}/65535 ({:.3} %)",
+                f64::from(duty) * 100.0 / 65_535.0
+            );
+            if hold > 0.0 {
+                c.clock().sleep(Duration::from_secs_f64(hold));
+            }
+        }
         Some("clear-fault") => match c.clear_fault()? {
             Some(f) => println!("cleared {f:?}"),
             None => println!("no fault was latched"),
@@ -329,6 +360,25 @@ where
         Some(other) => return Err(format!("unknown command {other}").into()),
     }
     Ok(())
+}
+
+/// A fan duty on the wire's scale from `0..1`, `N%` or `A/B` (rounded to
+/// the nearest of 0..=65 535); `None` if malformed or outside 0..=1.
+fn parse_fan_duty(s: &str) -> Option<u16> {
+    let f = if let Some(p) = s.strip_suffix('%') {
+        p.trim().parse::<f64>().ok()? / 100.0
+    } else if let Some((a, b)) = s.split_once('/') {
+        let b: f64 = b.trim().parse().ok()?;
+        if b == 0.0 {
+            return None;
+        }
+        a.trim().parse::<f64>().ok()? / b
+    } else {
+        s.trim().parse().ok()?
+    };
+    (0.0..=1.0)
+        .contains(&f)
+        .then(|| (f * 65_535.0).round() as u16)
 }
 
 fn arg<T: std::str::FromStr>(cmd: &[String], i: usize, usage: &str) -> Result<T, String> {
@@ -1229,5 +1279,25 @@ fn real_main() -> Res {
         }
         #[cfg(not(feature = "socketcan"))]
         Some(_) => Err("--can needs the socketcan feature".into()),
+    }
+}
+
+#[cfg(test)]
+mod fan_duty_tests {
+    use super::parse_fan_duty;
+
+    #[test]
+    fn forms() {
+        assert_eq!(parse_fan_duty("0"), Some(0));
+        assert_eq!(parse_fan_duty("1"), Some(65_535));
+        assert_eq!(parse_fan_duty("100%"), Some(65_535));
+        assert_eq!(parse_fan_duty("1/255"), Some(257));
+        assert_eq!(parse_fan_duty("10%"), Some(6_554));
+        assert_eq!(parse_fan_duty("0.5"), Some(32_768));
+        assert_eq!(parse_fan_duty("99%"), Some(64_880));
+        assert_eq!(parse_fan_duty("1.5"), None);
+        assert_eq!(parse_fan_duty("1/0"), None);
+        assert_eq!(parse_fan_duty("-1%"), None);
+        assert_eq!(parse_fan_duty("x"), None);
     }
 }

@@ -973,16 +973,18 @@ fn socket_comm_pin_rules() {
 /// purpose: the EBB36's TMC UART pin PA15 is now named as the USART2 RX pin
 /// it is (`rx=`, was `tx=`; no EBB36 image existed yet). Bumped on purpose
 /// again (2026-11-27, user decision "every board has Katapult"): SKR,
-/// EBB36 and the Octopus variants declare `bootloader "katapult"`.
+/// EBB36 and the Octopus variants declare `bootloader "katapult"`. Bumped
+/// on purpose (2026-11-30, ksk-l3nj, user decision "hardware PWM for
+/// fans"): the SKR's FAN2 and the H723's FAN0..FAN3 declare `pwm=`.
 #[test]
 fn existing_board_hashes_are_pinned() {
     for (id, hash) in [
-        ("btt-skr-mini-e3-v3.0", 0x2ae4_bbb6_a61d_56e8_u64),
+        ("btt-skr-mini-e3-v3.0", 0xe713_08be_99b1_bcb2_u64),
         ("btt-ebb36-v1.2", 0xed3d_0767_9b3e_ab98),
         ("btt-octopus-v1.1-f446", 0x0d18_1526_522b_98d0),
         ("btt-octopus-v1.1-f407", 0x173d_ecd5_22ef_8410),
         ("btt-octopus-v1.1-f429", 0xd9f1_ef3c_4052_9abd),
-        ("btt-octopus-v1.1-h723", 0xebe1_1126_4443_f325),
+        ("btt-octopus-v1.1-h723", 0x45d7_ccd9_e082_e036),
     ] {
         let b = Board::load(boards_dir().join(format!("{id}.board.kdl"))).unwrap();
         assert_eq!(b.hash(), hash, "{id}: {:#018x}", b.hash());
@@ -1005,4 +1007,144 @@ fn tick_in_ram_is_a_build_option_outside_the_hash() {
     }
     let bad = MINI.replace("flash-kib 512", "flash-kib 512\n    tick-in-ram 1");
     assert!(load_text(&bad).is_err());
+}
+
+#[test]
+fn fan_hardware_pwm() {
+    // PC6 has TIM3_CH1 (AF1) and TIM2_CH3 (AF2) on the G0B1.
+    let ok = MINI.replace(
+        "fan \"FAN0\" pin=\"PC6\" active-low=#false",
+        "fan \"FAN0\" pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\" pwm-hz=25000",
+    );
+    let b = load_text(&ok).unwrap();
+    let pwm = b
+        .resources
+        .iter()
+        .find_map(|r| match &r.kind {
+            ResourceKind::Fan(f) => f.pwm.clone(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!((pwm.timer, pwm.channel, pwm.hz), (3, 1, 25000));
+    // The hash changes with the fact, and a board without `pwm=` keeps
+    // its hash (the field is left out of the hash input).
+    assert_ne!(b.hash(), load_text(MINI).unwrap().hash());
+    let default_hz = MINI.replace(
+        "pin=\"PC6\" active-low=#false",
+        "pin=\"PC6\" active-low=#false pwm=\"TIM2_CH3\"",
+    );
+    let b = load_text(&default_hz).unwrap();
+    assert!(b.resources.iter().any(|r| matches!(&r.kind,
+        ResourceKind::Fan(f) if f.pwm == Some(HwPwm { timer: 2, channel: 3, hz: HwPwm::DEFAULT_HZ }))));
+    // A channel the pin does not have.
+    assert!(has(
+        &errors(&MINI.replace(
+            "pin=\"PC6\" active-low=#false",
+            "pin=\"PC6\" active-low=#false pwm=\"TIM15_CH2\""
+        )),
+        "pin PC6 has no TIM15_CH2; its timer channels: TIM3_CH1, TIM2_CH3"
+    ));
+    // A pin not in the table.
+    assert!(has(
+        &errors(&MINI.replace(
+            "fan \"FAN0\" pin=\"PC6\" active-low=#false",
+            "fan \"FAN0\" pin=\"PC1\" active-low=#false pwm=\"TIM1_CH1\""
+        )),
+        "pin PC1 has no timer channel in the STM32G0B1RE table"
+    ));
+    // Syntax, range, heaters, pwm-hz alone.
+    assert!(has(
+        &errors(&MINI.replace(
+            "pin=\"PC6\" active-low=#false",
+            "pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1N\""
+        )),
+        "is not a timer channel"
+    ));
+    assert!(has(
+        &errors(&MINI.replace(
+            "pin=\"PC6\" active-low=#false",
+            "pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\" pwm-hz=5"
+        )),
+        "`pwm-hz=5` is outside 10..=50000"
+    ));
+    assert!(has(
+        &errors(&MINI.replace(
+            "connector=\"E0\" active-low=#false",
+            "connector=\"E0\" active-low=#false pwm=\"TIM3_CH3\""
+        )),
+        "`heater` takes no `pwm=`"
+    ));
+    assert!(has(
+        &errors(&MINI.replace(
+            "pin=\"PC6\" active-low=#false",
+            "pin=\"PC6\" active-low=#false pwm-hz=1000"
+        )),
+        "`pwm-hz=` without `pwm=`"
+    ));
+}
+
+#[test]
+fn fan_hardware_pwm_conflicts() {
+    // PC7 has TIM3_CH2; PC6 TIM3_CH1: one timer, two channels.
+    let two = |a: &str, b: &str| {
+        MINI.replace(
+            "fan \"FAN0\" pin=\"PC6\" active-low=#false",
+            &format!(
+                "fan \"FAN0\" pin=\"PC6\" active-low=#false {a}\nfan \"FAN1\" pin=\"PC7\" active-low=#false {b}"
+            ),
+        )
+    };
+    load_text(&two("pwm=\"TIM3_CH1\"", "pwm=\"TIM3_CH2\"")).unwrap();
+    assert!(has(
+        &errors(&two(
+            "pwm=\"TIM3_CH1\" pwm-hz=100",
+            "pwm=\"TIM3_CH2\" pwm-hz=200"
+        )),
+        "one frequency per timer"
+    ));
+    // Same channel twice (PC6 TIM2_CH3 and PC6 again would be a pin
+    // conflict; use the table entry of another pin on the same channel
+    // by declaring the duplicate on a second fan node).
+    let dup = MINI.replace(
+        "fan \"FAN0\" pin=\"PC6\" active-low=#false",
+        "fan \"FAN0\" pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\"\nfan \"FAN1\" pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\"",
+    );
+    assert!(has(
+        &errors(&dup),
+        "TIM3_CH1 is already the PWM output of fan `FAN0`"
+    ));
+    // A chip without a table.
+    let f4 = MINI.replace("STM32G0B1RE", "STM32F446ZE").replace(
+        "pin=\"PC6\" active-low=#false",
+        "pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\"",
+    );
+    assert!(has(
+        &errors(&f4),
+        "no timer-channel table for chip STM32F446ZE"
+    ));
+}
+
+#[test]
+fn timer_tables() {
+    use crate::timers::*;
+    assert_eq!(parse_channel("TIM15_CH2"), Some((15, 2)));
+    assert_eq!(parse_channel("TIM1_CH1N"), None);
+    assert_eq!(parse_channel("TIM15_CH5"), None);
+    assert_eq!(parse_channel("tim3_ch1"), None);
+    assert_eq!(resolve("STM32G0B1RC", "PB15", 15, 2), Ok(5));
+    assert_eq!(resolve("STM32G0B1RC", "PB9", 17, 1), Ok(2));
+    assert_eq!(resolve("STM32G0B1RC", "PB8", 4, 3), Ok(9));
+    assert_eq!(resolve("STM32H723ZE", "PE5", 15, 1), Ok(4));
+    assert_eq!(resolve("STM32H723ZE", "PD14", 4, 3), Ok(2));
+    assert_eq!(resolve("STM32H723ZE", "PA8", 1, 1), Ok(1));
+    // Every listed entry is a unique (pin, timer, channel).
+    for chip in ["STM32G0B1RC", "STM32H723ZE"] {
+        let (t, _) = table(chip).unwrap();
+        for (i, (p, list)) in t.iter().enumerate() {
+            assert!(t.iter().skip(i + 1).all(|(q, _)| q != p), "{p} twice");
+            for c in *list {
+                assert!((1..=4).contains(&c.channel) && c.af <= 15, "{p}");
+            }
+        }
+    }
 }

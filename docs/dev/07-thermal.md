@@ -41,6 +41,9 @@ sequenceDiagram
 * The device applies the duty by software time-proportioning (heaters with a
   configurable period, 100 ms by default; fans at 100 Hz, `FAN_PWM_HZ`) and
   sets the output to 0 when the deadline passes without a fresh command.
+  A fan whose board-file entry names a timer channel (`pwm="TIM15_CH2"`)
+  is instead driven by that timer's hardware PWM (see "Hardware fan PWM"
+  below); heaters are always software.
 
 Thermal control runs in every machine state, including during homing and
 long moves: reports are kept in their own queue in the host `Client`
@@ -139,6 +142,31 @@ So **a default firmware image today cannot heat.** Two switches must both be
 set to override: the build variable `KISEKI_HEAT_WITHOUT_WATCHDOG=1` and
 `heat-without-watchdog #true` on the device in the printer config. The
 simulator reports a watchdog, so simulated printers heat.
+
+## Hardware fan PWM
+
+Where a fan pin is on a timer channel the firmware can use, the board file
+says so (`fan "FAN2" pin="PB15" active-low=#false pwm="TIM15_CH2"`, optional
+`pwm-hz=`, default 100). `kiseki-board` checks the channel against its chip
+table (`src/timers.rs`, from the datasheet); the firmware build
+(`kiseki_fw_support::tables::fan_pwm`) refuses timers the firmware uses
+itself and generates the set-up, the compare store and the safe-state writes
+into `board.rs`.
+
+```text
+host FanSet duty ──> fw-core ThermalCore::run (thermal chore)
+                        │ software fan: Pwm::advance -> set_fan(on/off) per sample
+                        └ hardware fan: set_fan_duty(duty) on change + every ADC sample
+                                         │
+                       BoardHal: compare = duty x period / 65 535 -> TIMx.CCRy (preloaded)
+force_safe_levels / all_off ──> fan_pwm_safe(): CCR 0 + update event (inactive at once)
+```
+
+The host sees no difference: same wire, duty scale and reports; a
+heater-linked fan is forced to full the same way; faults, host loss and
+session end leave fans alone on both paths. A timer keeps running through a
+hang (a fan keeps its duty); a reset stops it. Board pins and the
+measurement plan: `docs/thermal.md` "Fan PWM", hardware test #174.
 
 ## Bench images
 

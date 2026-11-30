@@ -148,9 +148,13 @@ stepper "E" connector="EM" {
 heater "HB" pin="PC9" active-low=#false connector="HB"      // net BED-PWM, Q3 WSK220N04
 heater "HE0" pin="PC8" active-low=#false connector="E0"     // net HE0_PWM, Q1 WSF3085. Silkscreen "E0".
 
+// Hardware PWM (`pwm=`, docs/board-definition.md): FAN2's PB15 has TIM15_CH2 (AF5,
+// DS13560 Rev 6 Table 15 p. 59), a timer the firmware leaves free. FAN0 (PC6) and FAN1
+// (PC7) have only TIM3_CH1/CH2 and TIM2_CH3/CH4 (Table 17 p. 60): TIM2 is the device
+// tick and TIM3 Embassy's time driver, so they stay on software PWM.
 fan "FAN0" pin="PC6" active-low=#false                      // net FAN0_PWM, Q4
 fan "FAN1" pin="PC7" active-low=#false                      // net FAN_PWM, Q2
-fan "FAN2" pin="PB15" active-low=#false                     // net FAN1_PWM, via U7, Q5
+fan "FAN2" pin="PB15" active-low=#false pwm="TIM15_CH2"     // net FAN1_PWM, via U7, Q5
 
 // ---------------------------------------------------------------- Analog inputs
 

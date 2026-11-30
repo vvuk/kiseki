@@ -238,12 +238,21 @@ async fn main(_spawner: Spawner) {
     // thread mode's; the input slots are configured by the link half and
     // read by the motion half.
     let inputs = board::inputs!(p);
+    // Hardware-PWM fans (`board::FAN_PWM`): timers set up at 0 % before
+    // the pins move to them; a bench-stream image has none.
+    let fan_period = board::fan_pwm_init!(p);
+    info!(
+        "fan PWM per fan (timer, channel, AF, Hz; None: software, 100 Hz on the thermal chore) {=[?]}, counts per period {=[?]}",
+        board::FAN_PWM,
+        fan_period
+    );
     let hal = hal::BoardHal::new(
         clock,
         board::motor_pins!(p),
         board::out_pins!(p),
         &inputs,
         held,
+        fan_period,
     );
     let link_hal = hal::BoardLink::new(board::status_led!(p), inputs, hal.heater_pins(), hiz);
     // The device id: USB serial number and identify (see kiseki_proto::identity).

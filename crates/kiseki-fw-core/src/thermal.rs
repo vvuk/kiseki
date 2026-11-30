@@ -68,8 +68,18 @@ pub trait Thermal {
     fn fan_count(&self) -> u8 {
         0
     }
-    /// Drive fan `fan` on or off.
+    /// Drive fan `fan` on or off (software PWM).
     fn set_fan(&mut self, _fan: u8, _on: bool) {}
+    /// Fan `fan` is driven by a hardware timer's PWM output: fw-core hands
+    /// it the duty ([`Thermal::set_fan_duty`]) instead of switching it by
+    /// software PWM. Must not change while the device runs. Default: no.
+    fn fan_hw(&self, _fan: u8) -> bool {
+        false
+    }
+    /// Hardware-PWM fan `fan`: apply `duty` (0..=65 535, the wire's scale;
+    /// 0 = inactive level, 65 535 = always active). Called on every change
+    /// and re-asserted at every ADC sample, like the software levels.
+    fn set_fan_duty(&mut self, _fan: u8, _duty: u16) {}
     /// The image was built to heat without a hardware watchdog
     /// (`KISEKI_HEAT_WITHOUT_WATCHDOG`, a user override; default `false`).
     fn heat_without_watchdog(&self) -> bool {
@@ -235,6 +245,15 @@ struct FanState {
     link: Option<FanLink>,
     forced: bool,
     pwm: Pwm,
+    /// Hardware PWM: the duty last handed to `set_fan_duty`.
+    hw_out: u16,
+}
+
+impl FanState {
+    /// The duty the fan should run at (forced on by its link: full).
+    fn effective(&self) -> u16 {
+        if self.forced { u16::MAX } else { self.duty }
+    }
 }
 
 /// `a` is at or hot-ward of `b`.
@@ -580,19 +599,31 @@ impl ThermalCore {
                 hal.set_heater(i as u8, lvl);
             }
         }
+        let mut fans_quiet = true;
         for (i, f) in self.fans.iter_mut().enumerate().take(nf) {
+            if hal.fan_hw(i as u8) {
+                // Hardware PWM: the timer keeps the duty; only a change
+                // (and the periodic re-assertion) is written.
+                let duty = f.effective();
+                if duty != f.hw_out || reassert {
+                    f.hw_out = duty;
+                    hal.set_fan_duty(i as u8, duty);
+                }
+                continue;
+            }
             let lvl = f.pwm.advance(d);
             if lvl != f.pwm.level || reassert {
                 f.pwm.level = lvl;
                 hal.set_fan(i as u8, lvl);
             }
+            fans_quiet &= f.pwm.quiet();
         }
-        self.quiet = self
-            .heaters
-            .iter()
-            .take(nh)
-            .all(|h| h.duty == 0 && h.pwm.quiet())
-            && self.fans.iter().take(nf).all(|f| f.pwm.quiet());
+        self.quiet = fans_quiet
+            && self
+                .heaters
+                .iter()
+                .take(nh)
+                .all(|h| h.duty == 0 && h.pwm.quiet());
         // ADC sampling.
         if tick_diff(now, self.next_sample) < 0 {
             return None;

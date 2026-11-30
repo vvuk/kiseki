@@ -71,6 +71,7 @@ pub mod irq_prio;
 pub mod ldc1612;
 pub mod log_ring;
 pub mod mailbox;
+pub mod pwm;
 pub mod rcc_reset;
 pub mod spsc;
 pub mod stall;

@@ -3712,3 +3712,53 @@ ran on the handshape branch 3c0428e9):**
   compare-to-spin latency plus margin; the full image's lateness histogram
   was not read for this), the masked-section measurement and bounding,
   driven-motor tests, `skr-normal.elf` unchanged check, the EBB36 and H723.
+
+## 174. Hardware fan PWM: frequency, duty, changes, forced-safe level (ksk-l3nj)
+
+Equipment: SKR Mini E3 V3.0 on USB, logic analyser on EXP1 PB9 (D1) and
+PB8 (D0) (and GND), no fan, heater or motor switched. Images in
+`fw/target/hwpwm/` (build commands in `fw/README.md` "Bench test fans"):
+`skr-testfans-100hz.elf` (`KISEKI_TEST_FANS=PB9:TIM17_CH1,PB8`: fan 0 =
+PB9 on TIM17_CH1 at 100 Hz, fan 1 = PB8 on software PWM),
+`skr-testfans-25khz.elf` (`...PB9:TIM17_CH1:25000,PB8`),
+`skr-testfans-tim4.elf` (`PB9:TIM4_CH4,PB8:TIM4_CH3`, both hardware on the
+general-purpose TIM4), `skr-testfans-slowtick.elf` (100 Hz image plus
+`--features slow-tick-test`), and the normal `skr.elf` (FAN2 PB15 on
+TIM15_CH2: boot log only, its output is not probed). The board's own fans
+(PC6, PC7, PB15) stay held inactive in every test-fan image. Expected
+values: `docs/thermal.md` "Fan PWM".
+
+- [ ] Boot log (RTT) of each image: `fan PWM per fan` line (`[Some((17, 1,
+  2, 100)), None]`, counts `[64000, 0]`; 25 kHz: `2560`), `fan PWM on
+  TIM17: 100000 mHz from a 64000000 Hz timer clock (prescaler 9, 64000
+  counts per period)`. Normal `skr.elf`: `[None, None, Some((15, 2, 5,
+  100))]`.
+- [ ] Before any command: PB9 and PB8 low (inactive), no glitch at boot
+  (capture from reset).
+- [ ] `CLI=target/release/kiseki-cli; DEV=/dev/ttyACM0`; for each duty D
+  in `0 1/255 10% 50% 99% 100%`: `$CLI --serial $DEV fan 0 D` and
+  `$CLI --serial $DEV fan 1 D`; measure on PB9 (hardware) and PB8
+  (software): frequency (expected 100.000 Hz hardware; software 100 Hz
+  with edges on the 200 us thermal grid), high time per period (hardware
+  expected 0, 39.2 us, 1.000 ms, 5.000 ms, 9.900 ms, constant high; 1/255
+  is 251 of 64 000 counts), and the spread over 100 periods (hardware:
+  none beyond the analyser's sample; software: 200 us steps, exact on
+  average).
+- [ ] 25 kHz image: frequency 25.000 kHz, the same duties (1/255 -> 10
+  counts, 0.39 us).
+- [ ] Glitch-free change: with the analyser running, `fan 0 10%` then
+  `fan 0 90%` then `fan 0 10%` repeatedly; every period is either the old
+  or the new duty (no runt or double pulse at the change).
+- [ ] Session end: `fan 0 50%` and `fan 1 50%`, let the CLI exit; both
+  keep running (unchanged behaviour: session end and host loss turn
+  heaters off, not fans). After the host-loss timeout (if set): still
+  running.
+- [ ] Forced safe after a fault: `skr-testfans-slowtick.elf`; within 5 s
+  of boot `$CLI --serial $DEV fan 0 50%; $CLI --serial $DEV fan 1 50%`,
+  then at 5 s the overrun guard trips (`TickOverrun`): PB9 and PB8 go low
+  within a few ms and stay low (hardware: compare 0 and update event from
+  `force_safe_levels`, re-forced every tick).
+- [ ] Bootloader entry (Katapult installed): `fan 0 50%`, then
+  `$CLI --serial $DEV bootloader`: PB9 low before the reset (then the pin
+  is in its reset state under Katapult).
+- [ ] TIM4 image: the same duty table on both pins (both hardware).

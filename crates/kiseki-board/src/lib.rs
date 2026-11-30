@@ -33,6 +33,7 @@ pub mod device;
 mod inputs;
 pub mod model;
 mod parse;
+pub mod timers;
 
 pub use device::{Device, DeviceChoices, parse_jumper_setting};
 pub use inputs::{InputSlot, MAX_INPUTS};
@@ -599,6 +600,44 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
                     ),
                     None,
                 );
+            }
+        }
+    }
+
+    // Hardware fan PWM: the channel exists on the pin (chip table), one
+    // fan per channel, one frequency per timer.
+    let mut chans: HashMap<(u8, u8), &str> = HashMap::new();
+    let mut freqs: HashMap<u8, (u32, &str)> = HashMap::new();
+    for r in &b.resources {
+        if let ResourceKind::Fan(f) = &r.kind
+            && let Some(p) = &f.pwm
+        {
+            if let Err(e) = timers::resolve(&b.mcu.chip, f.pin.as_str(), p.timer, p.channel) {
+                err(o("fan", &r.name), format!("fan `{}`: {e}", r.name), None);
+            }
+            if let Some(prev) = chans.insert((p.timer, p.channel), &r.name) {
+                err(
+                    o("fan", &r.name),
+                    format!(
+                        "fan `{}`: TIM{}_CH{} is already the PWM output of fan `{prev}`",
+                        r.name, p.timer, p.channel
+                    ),
+                    None,
+                );
+            }
+            match freqs.get(&p.timer) {
+                Some((hz, prev)) if *hz != p.hz => err(
+                    o("fan", &r.name),
+                    format!(
+                        "fan `{}`: `pwm-hz={}` on TIM{}, which fan `{prev}` runs at {hz} Hz (one frequency per timer)",
+                        r.name, p.hz, p.timer
+                    ),
+                    None,
+                ),
+                Some(_) => {}
+                None => {
+                    freqs.insert(p.timer, (p.hz, &r.name));
+                }
             }
         }
     }

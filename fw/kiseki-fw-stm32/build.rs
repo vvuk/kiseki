@@ -723,6 +723,43 @@ fn main() {
         rs.push_str(&m);
         println!("cargo::rustc-cfg=step_mirror");
     }
+    // Bench test fans (KISEKI_TEST_FANS, docs/hardware-test-queue.md):
+    // free pins become this build's fans, the board's fans stay held off.
+    println!("cargo:rerun-if-env-changed=KISEKI_TEST_FANS");
+    if let Some(spec) = env("KISEKI_TEST_FANS") {
+        if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some() {
+            fail(
+                "KISEKI_TEST_FANS: a bench-stream image drops every fan command; build without --features bench-stream",
+            );
+        }
+        let mut taken = vec![led_pin.clone()];
+        if let Some(pb) = &probe {
+            taken.extend([pb.scl.clone(), pb.sda.clone()]);
+        }
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        kiseki_fw_support::tables::test_fans(&device, &mut res, &spec, &taken)
+            .unwrap_or_else(|e| fail(format!("KISEKI_TEST_FANS={spec}: board {}: {e}", board.id)));
+        println!(
+            "cargo::warning=TEST FAN IMAGE (KISEKI_TEST_FANS={spec}): the board's fans are held off; fan indices are the test pins"
+        );
+    }
+    // Fan PWM: hardware where the board file names a timer channel, unless
+    // KISEKI_FAN_PWM=software; never in a bench-stream image (no fan pin
+    // is written there).
+    println!("cargo:rerun-if-env-changed=KISEKI_FAN_PWM");
+    let fan_sw = match env("KISEKI_FAN_PWM").as_deref() {
+        None | Some("board") => std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some(),
+        Some("software") => true,
+        Some(v) => fail(format!(
+            "KISEKI_FAN_PWM={v}: expected `board` or `software`"
+        )),
+    };
+    for w in kiseki_fw_support::tables::fan_pwm(&mut res, family.reserved_timers(), fan_sw)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
+    {
+        println!("cargo::warning=board {}: {w}", board.id);
+    }
+    rs.push_str(&kiseki_fw_support::tables::fan_pwm_render(&res));
     if timed {
         let t = kiseki_fw_support::tables::timed_bits(&res)
             .unwrap_or_else(|e| fail(format!("KISEKI_STEP_OUTPUT=timed: board {}: {e}", board.id)));

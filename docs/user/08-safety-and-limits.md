@@ -78,7 +78,8 @@ holding. Stops are immediate, without deceleration.
 | the temperature reading stops updating | `SensorStale`, `SensorStuck`: all heaters off | no |
 | any latched fault, including a motion fault | every heater off and **disarmed** until the host configures it again | no |
 | hotend warm, host gone | a fan linked to the hotend is forced on by the device while the hotend reads warm | no (test 60) |
-| firmware panic or processor fault | handlers force heater, fan, enable and STEP pins inactive | no (test 22) |
+| firmware panic or processor fault | handlers force heater, fan, enable and STEP pins inactive; a fan on a hardware PWM timer has its timer output set inactive in the same step | no (tests 22, 174) |
+| the firmware hangs | a fan on a hardware PWM timer keeps running at its last duty (the timer runs on its own) until a reset; a heater never runs on a timer | no (test 174) |
 | the motion interrupt dies | the supervisor forces the outputs safe after 100 ms | no |
 | the supervisor hangs | the motion interrupt turns heaters off after 300 ms | no |
 | extrusion with a cold hotend | a real machine refuses to extrude below `min-extrude-temp` | no |

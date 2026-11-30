@@ -717,12 +717,76 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
     })
 }
 
+/// `pwm="TIMx_CHy"` and `pwm-hz=` of a `fan` (a heater with either is
+/// an error: heaters stay on software PWM, user decision 2026-11-30).
+fn hw_pwm(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<Option<HwPwm>> {
+    let spec = opt_str(ctx, node, "pwm")?;
+    let hz_e = prop(node, "pwm-hz");
+    if ty != "fan" {
+        if spec.is_some() || hz_e.is_some() {
+            ctx.err_help(
+                node.span().offset(),
+                format!("`{ty}` takes no `pwm=` or `pwm-hz=`"),
+                Some("hardware PWM is for fans only; heaters stay on the device's software PWM (its safety argument relies on it)"),
+            );
+            return None;
+        }
+        return Some(None);
+    }
+    let Some(spec) = spec else {
+        if hz_e.is_some() {
+            ctx.err_help(
+                node.span().offset(),
+                "`pwm-hz=` without `pwm=`".to_string(),
+                Some("the software fan PWM runs at a fixed 100 Hz; `pwm-hz=` sets the timer frequency of a hardware PWM fan"),
+            );
+            return None;
+        }
+        return Some(None);
+    };
+    let Some((timer, channel)) = crate::timers::parse_channel(&spec) else {
+        ctx.err_help(
+            node.span().offset(),
+            format!("`pwm=\"{spec}\"` is not a timer channel"),
+            Some("write the datasheet's alternate-function name, e.g. `pwm=\"TIM15_CH2\"` (no complementary `CHyN` outputs)"),
+        );
+        return None;
+    };
+    let hz = match hz_e {
+        None => HwPwm::DEFAULT_HZ,
+        Some(e) => {
+            let v = v_pos_u32(ctx, e)?;
+            if !HwPwm::HZ_RANGE.contains(&v) {
+                ctx.err_help(
+                    e.span().offset(),
+                    format!(
+                        "`pwm-hz={v}` is outside {}..={}",
+                        HwPwm::HZ_RANGE.start(),
+                        HwPwm::HZ_RANGE.end()
+                    ),
+                    None::<String>,
+                );
+                return None;
+            }
+            v
+        }
+    };
+    Some(Some(HwPwm { timer, channel, hz }))
+}
+
 fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind> {
     Some(match ty {
         "stepper" => ResourceKind::Stepper(stepper(ctx, node)?),
         "heater" | "fan" => {
-            shape(ctx, node, 1, &["pin", "connector", "active-low"], false);
+            shape(
+                ctx,
+                node,
+                1,
+                &["pin", "connector", "active-low", "pwm", "pwm-hz"],
+                false,
+            );
             let pin = req_pin(ctx, node, "pin");
+            let pwm = hw_pwm(ctx, node, ty);
             let connector = opt_str(ctx, node, "connector");
             // Required: a wrong default would make "inactive" ON on a board
             // with inverted heater/fan outputs.
@@ -741,6 +805,7 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
                 pin: pin?,
                 connector: connector?,
                 active_low: al?,
+                pwm: pwm?,
             };
             if ty == "heater" {
                 ResourceKind::Heater(p)

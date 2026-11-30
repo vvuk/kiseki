@@ -213,6 +213,15 @@ fan "hotend-fan" output="main:FAN1" {
   The device enforces this on its own, whatever the host does.
 * The G-code layer finds the tool heater as the one named `hotend` and the
   bed as the one named `bed`; the part fan is the fan named `part`.
+* How a fan output is switched is the board's and the firmware's business,
+  not the printer config's: a fan output whose board file names a timer
+  channel runs on hardware PWM (fine duty steps; frequency from the board
+  file's `pwm-hz`, default 100 Hz), every other on the device's software
+  PWM (100 Hz, 50 duty steps, 12.5 in a timed-step image). Today: SKR Mini
+  E3 V3.0 FAN2 hardware, FAN0 and FAN1 software; EBB36 both fans software;
+  Octopus H723 FAN0 to FAN3 hardware. To put the part fan on a hardware
+  channel, wire it to such an output. Not yet verified on hardware
+  (test 174). Heaters are always software PWM.
 
 ### Z tilt, probing and bed mesh
 

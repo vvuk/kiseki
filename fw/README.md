@@ -618,6 +618,61 @@ STM32G0B1RCT6 (256 KiB)**, build with `KISEKI_FLASH_KIB=256`, or change
 build). The RE and RC differ only
 in flash size, so either build runs on either chip as long as the image fits.
 
+## Fan PWM: hardware timer or software (ksk-l3nj)
+
+A board `fan` with `pwm="TIMx_CHy"` (board file; `docs/board-definition.md`)
+is driven by that timer's PWM output; every other fan stays on fw-core's
+software PWM (100 Hz, edges on the thermal chore's grid). Heaters are always
+software. Design, safety paths and the per-board pin table: `docs/thermal.md`
+"Fan PWM: hardware timer or software".
+
+* Build options: `KISEKI_FAN_PWM=board` (default) or `software` (every fan
+  on software PWM). A `bench-stream` image never sets a timer up (no fan pin
+  is written there). The build fails with a message naming the fan when the
+  board file asks for a timer this firmware uses (TIM2 device tick, TIM3
+  Embassy's time driver, G0: TIM16 CAN nonce entropy), one it cannot drive
+  (only 16-bit TIM1, TIM3, TIM4, TIM8, TIM15, TIM16, TIM17), a channel the
+  timer lacks, a channel twice or one timer at two frequencies.
+* Generated in `board.rs` (`kiseki_fw_support::tables::fan_pwm_render`):
+  `FAN_PWM`, `fan_pwm_init!` (each timer via `hal::fan_pwm_timer!`: clock
+  on, PSC/ARR from `kiseki_fw_support::pwm::Timing`, PWM mode 1 with compare
+  preload at compare 0, polarity from `active-low=`, update event, MOE where
+  the timer has one, counter on, then the pin moves from its inactive GPIO
+  output to the timer's alternate function), `fan_pwm_write` (one CCR store
+  from the motion interrupt's thermal chore, divide-free compare) and
+  `fan_pwm_safe` (compare 0 and an update event; called by
+  `force_safe_levels` and `BoardHal::all_off`, so every forced-safe path
+  covers it). The boot log prints each fan's timer, frequency and counts.
+* Frequency range and resolution: `pwm-hz` 10..=50 000 (default 100). G0
+  (64 MHz timer clock): 100 Hz = divider 10, 64 000 counts per period;
+  25 kHz = 2 560; 50 kHz = 1 280. 0 % and 100 % are exact (compare 0;
+  compare = period, above ARR).
+* Not run on hardware: `docs/hardware-test-queue.md` "Hardware fan PWM".
+
+### Bench test fans (`KISEKI_TEST_FANS`)
+
+For measuring without switching a real fan output:
+`KISEKI_TEST_FANS=<pin>[:TIMx_CHy[:hz]],...` (one to four, free MCU pins)
+makes those pins this image's fans 0, 1, ... (active high; hardware PWM on
+the named channel, software PWM without one) and keeps the board's own fans
+held inactive and unswitchable. Not with `bench-stream` (it drops fan
+commands). On the SKR's EXP1 (DS13560 Rev 6 Tables 15/16, p. 58-59): PB9 has
+TIM17_CH1 (AF2) and TIM4_CH4 (AF9); PB8 has TIM16_CH1 (reserved: CAN nonce
+entropy) and TIM4_CH3 (AF9); PB5 only TIM3_CH2 (Embassy's time driver). So:
+
+```sh
+# hardware PWM on PB9 (TIM17_CH1, 100 Hz) as fan 0, software PWM on PB8 as fan 1
+KISEKI_TEST_FANS=PB9:TIM17_CH1,PB8 cargo build --release
+# the same at 25 kHz
+KISEKI_TEST_FANS=PB9:TIM17_CH1:25000,PB8 cargo build --release
+# a general-purpose timer instead (TIM4_CH4 on PB9, TIM4_CH3 on PB8, one frequency)
+KISEKI_TEST_FANS=PB9:TIM4_CH4,PB8:TIM4_CH3 cargo build --release
+```
+
+Set a duty from the host without any printer config (no heater, no motor):
+`kiseki-cli --serial /dev/ttyACM0 fan <index> <duty> [--hold SECS]`, duty as
+`0..1`, `N%` or `A/B` (`1/255`).
+
 ## Bench image (`bench-stream`)
 
 A build for measuring the motion tick on the bench with motors

@@ -722,6 +722,12 @@ impl<H: Thermal, const M: usize, const Q: usize> Thermal for Guarded<'_, '_, H, 
     fn set_fan(&mut self, fan: u8, on: bool) {
         self.hal.set_fan(fan, on);
     }
+    fn fan_hw(&self, fan: u8) -> bool {
+        self.hal.fan_hw(fan)
+    }
+    fn set_fan_duty(&mut self, fan: u8, duty: u16) {
+        self.hal.set_fan_duty(fan, duty);
+    }
     fn heat_without_watchdog(&self) -> bool {
         self.hal.heat_without_watchdog()
     }

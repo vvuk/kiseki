@@ -38,6 +38,25 @@ impl Family {
         }
     }
 
+    /// Timers this firmware uses itself, so no fan may take them for
+    /// hardware PWM: (timer number, what uses it).
+    pub fn reserved_timers(self) -> &'static [(u8, &'static str)] {
+        match self {
+            Family::G0 => &[
+                (2, "device tick and step timer"),
+                (3, "Embassy time driver (`time-driver-tim3`)"),
+                (
+                    16,
+                    "CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+                ),
+            ],
+            Family::H7 => &[
+                (2, "device tick and step timer"),
+                (3, "Embassy time driver (`time-driver-tim3`)"),
+            ],
+        }
+    }
+
     /// `cfg(chip_family = "...")` value and source file name.
     pub fn name(self) -> &'static str {
         match self {

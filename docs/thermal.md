@@ -67,7 +67,9 @@ same code):
   hundreds of ms or more, so none is affected; `docs/motion.md` "Timed step output"); the tables keep
   their numbers, which are hundreds of milliseconds or more. A fault a
   housekeeping item raises turns the heaters off in that tick and is
-  reported on the next one. Hardware-timer PWM for fans is bean ksk-l3nj.
+  reported on the next one.
+* **Hardware fan PWM** (ksk-l3nj; user decision 2026-11-30): see "Fan
+  PWM: hardware timer or software" below.
 * **Safety** in raw units (below).
 
 **Host**: sensor models turn raw sums into °C and back; the machine
@@ -132,6 +134,7 @@ plant).
 | boot | heater and fan pins inactive from the first instructions; never on before a configured, armed, commanded heater; `active-low=` is required on every board `heater`/`fan` (no silent default polarity) | firmware + board loader | – |
 | weakening limits (host bug) | while a heater is configured, a new configuration may not loosen any limit (`WouldWeaken`), whatever the duty; loosening needs `kiseki/heater/release`, accepted only while the heater is off, which unconfigures and disarms it; device caps: runaway window ≤ 120 s, stuck rule on, jump ≤ ¼ of full scale, command hold ≤ 3 s, ADC ≤ 12 bit | device | – |
 | hotend heat creep | heater-linked fan forced on by the device while the sensor is above `on-above` (also the host rule) | device + host | per report |
+| hardware-PWM fan in any of the forced-safe rows above (panic, HardFault, stall layer 2, tick overrun, bootloader entry, reset) | the same `force_safe_levels` / `all_off` call also sets every hardware-PWM fan's compare to 0 and issues an update event: the timer output is inactive at once (the pin follows the timer, so the BSRR write alone would not reach it); after a reset the timer is reset with the chip and the pin is a GPIO output again (`safe_outputs_early`) | firmware | at once |
 
 **Not covered** (stated, with beans):
 
@@ -280,6 +283,99 @@ device-only 30 s, ~306 °C.)
 the machine faults (halts every device). Printing without heat is
 pointless and extruding cold grinds filament, so motion stopping on a
 heater fault is the machine's policy, not a device necessity (PROPOSED).
+
+## Fan PWM: hardware timer or software
+
+User decisions (2026-11-30): a fan whose pin is on a usable timer channel
+is driven by that timer's PWM output instead of software PWM; software PWM
+stays for pins without one and as an explicit choice; heaters stay on
+software PWM (their resolution does not matter, and the safety argument
+relies on the re-asserted software path). Motivation: software PWM edges
+fall on the thermal chore's grid, 200 µs in a burst image (a 100 Hz fan
+gets 50 duty steps) and 800 µs in a 5 kHz timed G0 image (12.5 steps).
+
+* **Board file** (`docs/board-definition.md`): `fan "FAN2" pin="PB15"
+  active-low=#false pwm="TIM15_CH2" pwm-hz=100`. The board loader checks
+  the channel against a per-chip table transcribed from the datasheet
+  (`crates/kiseki-board/src/timers.rs`; DS13560 Rev 6 Tables 13-17 for the
+  G0B1, DS13313 Rev 5 Table 8 for the H723), one fan per channel, one
+  frequency per timer. The firmware build (`kiseki_fw_support::tables::
+  fan_pwm`) refuses a timer it uses itself (TIM2 device tick on both
+  families, TIM3 Embassy's time driver on both, TIM16 the G0's CAN nonce
+  entropy), a timer it cannot drive (32-bit, basic or other timers: only
+  16-bit TIM1, TIM3, TIM4, TIM8, TIM15, TIM16, TIM17 channels, never the
+  complementary `CHyN` outputs) and a channel the timer lacks.
+  `KISEKI_FAN_PWM=software` builds every fan on software PWM.
+* **Pins per board**:
+
+  | board | fan | pin | PWM |
+  |---|---|---|---|
+  | SKR Mini E3 V3.0 | FAN0 | PC6 | software (TIM3_CH1/TIM2_CH3 only: both used) |
+  | | FAN1 | PC7 | software (TIM3_CH2/TIM2_CH4 only: both used) |
+  | | FAN2 | PB15 | TIM15_CH2, AF5 |
+  | EBB36 V1.2 | FAN1 | PA0 | software (TIM2_CH1 only) |
+  | | FAN2 | PA1 | software (TIM2_CH2; TIM15_CH1N is complementary) |
+  | Octopus V1.1 H723 | FAN0 | PA8 | TIM1_CH1, AF1 |
+  | | FAN1 | PE5 | TIM15_CH1, AF4 |
+  | | FAN2 | PD12 | TIM4_CH1, AF2 |
+  | | FAN3 | PD13 | TIM4_CH2, AF2 |
+  | | FAN4, FAN5 | PD14, PD15 | software, beyond the wire's four fans (never switched; TIM4_CH3/CH4 exist) |
+
+  Freeing TIM3 on the G0 (Embassy's time driver to another timer) would
+  give the SKR's FAN0/FAN1 hardware PWM: bean ksk-8syf; complementary
+  outputs (the EBB36's PA1 TIM15_CH1N): bean ksk-5h5x.
+* **Frequency and resolution**: `pwm-hz`, 10 to 50 000 Hz, default 100 Hz
+  (the software path's frequency, so moving a fan to a timer changes its
+  resolution only; PROPOSED). `kiseki_fw_support::pwm::Timing` takes the
+  smallest prescaler that fits the period in 65 535 counts: on the G0
+  (64 MHz timer clock) 100 Hz is divider 10 (PSC 9), 64 000 counts (duty steps
+  of 0.0016 %); 25 kHz is 2 560 counts; 50 kHz 1 280. The timer clock is
+  read from Embassy at start-up (H723: its APB timer clock); a frequency
+  that leaves fewer than 256 counts falls back to software PWM with an
+  error in the log.
+* **Duty**: the wire's fan duty (0..=65 535) unchanged; compare =
+  duty x period / 65 535 rounded (divide-free, `pwm::compare`, exact for
+  every duty: test); 0 -> compare 0 (never active), 65 535 -> compare =
+  period (above ARR: always active), so 0 % and 100 % are exact. PWM mode
+  1, compare preload on: a new duty takes effect at the next period start,
+  so a change never cuts or doubles a pulse. Polarity from `active-low=`
+  (CCxP). The heater link (forced full) works as for software fans.
+* **fw-core**: `Thermal::fan_hw(fan)` says the HAL drives the fan by a
+  timer; `ThermalCore::run` then hands it the effective duty through
+  `Thermal::set_fan_duty` on every change and re-asserts it at every ADC
+  sample (15.6 ms), exactly where a software fan's level is re-asserted.
+  A hardware fan never keeps the thermal chore busy (it is quiet once its
+  duty is written). Same wire, same duty scale, same reports, same link
+  behaviour; no kick or minimum duty exists on the device (host rules
+  apply as before). Tests `hardware_pwm_fan_gets_the_duty_not_levels`,
+  `hardware_pwm_fan_link_and_host_loss_as_software`.
+* **Safety paths**: every path that forces outputs safe goes through
+  `hal::force_safe_levels` or `BoardHal::all_off`, and both now call
+  `board::fan_pwm_safe()` (compare 0 on every hardware-PWM channel, then
+  an update event: inactive at once; register writes only, any context;
+  before init the timer clock is off and the writes are ignored, the pin
+  then still being a GPIO output): panic and HardFault handlers, the
+  supervisor's stall layer 2 (repeated every period while stalled), the
+  tick-overrun guard (repeated every tick after the trip), the lock-outs,
+  bootloader entry (`all_off_masked` then `force_safe_levels`, then the
+  reset). Boot: the pin is driven inactive as a GPIO output first
+  (`safe_outputs_early`, `hold_power_outputs!`), the timer is started at
+  compare 0, and only then the pin moves to the timer, so it never
+  glitches active. A fan forced off by stall layer 2 comes back with the
+  next re-assertion if the tick resumes, as a software fan does.
+  Unchanged on both paths: faults, host loss and session end turn heaters
+  off, not fans (a heat-sink fan keeps cooling; tested for the hardware
+  path).
+* **Hang and watchdog**: a timer keeps running on its own. If the chip
+  hangs with the motion interrupt dead and no IWDG (the Katapult default
+  image), a hardware-PWM fan keeps its last duty; a software fan stays at
+  whatever level the pin had. For a fan that is acceptable (it is not a
+  heater; a running fan is the safe side for a hotend). With the IWDG, a
+  reset stops the timer (peripheral reset) and the pin is hi-Z until the
+  first instructions drive it inactive, as for every output.
+* **Bench**: `KISEKI_TEST_FANS` replaces the board's fans by free pins for
+  measurement (`fw/README.md`, `docs/hardware-test-queue.md`); `kiseki-cli
+  fan <index> <duty>` sets one raw. Nothing here has run on hardware.
 
 ## Sensor models
 

@@ -88,6 +88,8 @@ Environment variables read by the build script. Unset means the default.
 | `KISEKI_STATUS_PIN` | a free pin, for example `PB9` | the board's first `led` | status LED pin. Useful where the board's LED shares a debug pin (EBB36, Octopus: PA13 is SWDIO) |
 | `KISEKI_SPARE_PINS` | comma-separated header pins, `IO.1,EXP1.3` | none | header pins exposed to the host as toggle pins 0, 1, ... A default image exposes none |
 | `KISEKI_UNUSED_MOTORS` | comma-separated stepper names, `MOTOR7` | none | steppers kept as inert slots: indices unchanged, driver held disabled, requests refused. On the Octopus, `MOTOR7` uses a debug pin for DIR |
+| `KISEKI_FAN_PWM` | `board`, `software` | `board` | `board`: a fan whose board-file entry names a timer channel (`pwm="TIM15_CH2"`) runs on that timer's hardware PWM (fine duty steps, frequency `pwm-hz`, default 100 Hz); every other fan on the device's software PWM (100 Hz, 50 duty steps; 12.5 in a timed-step image). `software`: every fan on software PWM. Heaters are always software. Which fans have a timer: [Printer configuration](05-printer-configuration.md) "Probe, heaters, fans" |
+| `KISEKI_TEST_FANS` | `<pin>[:TIMx_CHy[:hz]],...`, e.g. `PB9:TIM17_CH1,PB8` | none | bench measurement only: the listed free pins become the image's fans 0, 1, ...; the board's real fan outputs stay off. Set a duty with `kiseki-cli --serial DEV fan <index> <duty>` |
 | `KISEKI_PROBE` | unset; `off`; a board `i2c-bus` name; or `<scl>,<sda>` as header pins (`EXP1.4,EXP1.5`) or MCU pins (`@PB8,@PB9`) | the board's first `i2c-bus`, or no probe if it has none | the I2C bus for the eddy probe. The printer config must name the same bus |
 
 ### Safety and timing
