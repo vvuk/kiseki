@@ -1,7 +1,7 @@
 ---
 # ksk-7chf
 title: 'Daemon slice 1: smallest kiseki-daemon on the simulator (state, console G-code, start/pause/cancel a print, estop) with CLI and web clients'
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-30T21:04:30Z
@@ -13,15 +13,46 @@ docs/daemon-proposal.md, section 9 slice 1 (sections 1-4 and 8 for the design). 
 
 Two branches:
 
-- [ ] Branch A (shared foundation, first): move HTTP upgrade and static files from crates/kiseki-monitor/src/web.rs into a new crate kiseki-httpd, no behaviour change
-- [ ] kiseki-api: request/response/notification/error types, hello, method classes (queued, immediate, read), fixture test
-- [ ] kiseki-daemon core on kiseki-time: session, command queue (FIFO, bound 64), intake thread (immediate commands, reads), publisher (state document, events, console, job topics), DaemonHandle
-- [ ] Link source: simulator (SimPrinter::spawn) and real (open_links_with); slice 1 is verified on the simulator only
-- [ ] Methods: state.get, subscribe/unsubscribe, gcode.run, machine.home/enable/disable/recover, files.list, job.start/pause/resume/cancel, estop
-- [ ] Server: Unix socket (JSON lines, mode 0600) and WebSocket /api/ws on loopback with the Origin check; bounded outbound queues that never block the core
-- [ ] Telemetry tap started as kiseki-cli print does; tap survives a session change (kiseki-machine/src/telemetry.rs)
-- [ ] Check whether Monitor::notify_all from a non-participant is sound in a virtual world (the design polls every 10 ms and does not need it)
-- [ ] kiseki-cli --daemon [SOCK] status|gcode|print|pause|resume|cancel|estop
-- [ ] web: #/control route (state, console, start/pause/cancel, stop), types.ts checked against the kiseki-api fixture
-- [ ] Virtual-time tests through DaemonHandle (scenarios in section 8); one real-time socket smoke test
-- [ ] Docs: host-architecture.md, monitor.md, web/README.md, user guide page, AGENTS.md status and repo map; decisions rows to impl
+- [x] Branch A (shared foundation, first): move HTTP upgrade and static files from crates/kiseki-monitor/src/web.rs into a new crate kiseki-httpd, no behaviour change
+- [x] kiseki-api: request/response/notification/error types, hello, method classes (queued, immediate, read), fixture test
+- [x] kiseki-daemon core on kiseki-time: session, command queue (FIFO, bound 64), intake thread (immediate commands, reads), publisher (state document, events, console, job topics), DaemonHandle
+- [x] Link source: simulator (SimPrinter::spawn) and real (open_links_with); slice 1 is verified on the simulator only
+- [x] Methods: state.get, subscribe/unsubscribe, gcode.run, machine.home/enable/disable/recover, files.list, job.start/pause/resume/cancel, estop
+- [x] Server: Unix socket (JSON lines, mode 0600) and WebSocket /api/ws on loopback with the Origin check; bounded outbound queues that never block the core
+- [x] Telemetry tap started as kiseki-cli print does; tap survives a session change (kiseki-machine/src/telemetry.rs)
+- [x] Check whether Monitor::notify_all from a non-participant is sound in a virtual world (the design polls every 10 ms and does not need it)
+- [x] kiseki-cli --daemon [SOCK] status|gcode|print|pause|resume|cancel|estop
+- [x] web: #/control route (state, console, start/pause/cancel, stop), types.ts checked against the kiseki-api fixture
+- [x] Virtual-time tests through DaemonHandle (scenarios in section 8); one real-time socket smoke test
+- [x] Docs: host-architecture.md, monitor.md, web/README.md, user guide page, AGENTS.md status and repo map; decisions rows to impl
+
+## Summary of Changes
+
+Built on branch `daemon1` (2026-11-30), simulator only; the user confirmed
+the eight decisions of proposal section 10 as recommended the same day.
+What is built and where it differs from the proposal: docs/daemon-proposal.md
+section 12; decisions: "Host daemon" in docs/decisions.md.
+
+- `kiseki-httpd` (own commit): request head, replies, static files and the
+  WebSocket upgrade moved out of kiseki-monitor, monitor unchanged.
+- `kiseki-api`: envelope, 14 methods with their class, results, closed
+  error codes, topics, typed state document with the reserved `ext` map,
+  `API_VERSION` 0; fixture written for the web types.
+- `kiseki-daemon`: core (command, intake, publisher threads on
+  kiseki-time; `DaemonHandle`, `LocalClient`), server (Unix socket JSON
+  lines mode 0600, WebSocket `/api/ws` with the Origin check, static
+  files, bounded outbound queues), flat G-code directory, binary
+  (`--sim` required, paced 1x by default).
+- `kiseki-cli --daemon [SOCK] status|gcode|home|enable|disable|recover|files|print|pause|resume|cancel|estop`.
+- web: `#/control` (state, console, job, events, emergency stop), API
+  types checked against the fixture, client and view tests.
+- Tests: 15 virtual-time scenarios, 3 real-socket tests, the outside-wake
+  check; estop path measured on the simulator (0.4 ms virtual), nothing
+  claimed for hardware.
+
+Not built here (differences listed in section 12): the real link source
+and everything of slice 2 (ksk-dbvq), including `machine.abort`,
+`queue.clear`, `log.get`, bring-up retry, the tap across sessions and the
+CLI signal rule; the monitor address setting for the web app (slice 4,
+ksk-htax). The link-source item above is done for the simulator only.
+Follow-up: ksk-t6c7 (kiseki-time: notify from outside a virtual world).
