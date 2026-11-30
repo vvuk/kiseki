@@ -1,11 +1,11 @@
 ---
 # ksk-898b
 title: Add the independent watchdog to the STM32 firmware
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T07:13:33Z
-updated_at: 2026-11-27T08:06:40Z
+updated_at: 2026-11-30T21:01:11Z
 ---
 
 User decision 2026-11-26: keep the panic handler and add the hardware watchdog (IWDG), fed from the motion tick / main loop, so hangs and hard faults reset the chip and pins return to the safe boot state. First check how Katapult and the SD-card bootloader behave with a running IWDG (it cannot be stopped once started; the earlier agent feared it breaks flashing) and handle that (e.g. Katapult feeds it, or reboot-to-bootloader path resets before starting it). Queue a hardware test.
@@ -27,3 +27,9 @@ User decision 2026-11-26: keep the panic handler and add the hardware watchdog (
 - [x] IWDG started before embassy init (register writes), fed after init
 - [x] #45 rewritten (probe on hand, failure signature, recovery: power cycle + button/double-reset window, SWD last)
 - [x] Boot-loop guard recorded as a low-priority bean
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+IWDG built (500 ms, fed from the supervisor only while the motion interrupt advances, KISEKI_WATCHDOG, default off for katapult builds), reset cause reported, watchdog-test feature, Katapult behaviour recorded. Hardware checks owed: #44 (induced hang), #45 (Katapult flashing with IWDG), #22 (panic -> reset); H723 variant #110.

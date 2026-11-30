@@ -1,11 +1,11 @@
 ---
 # ksk-2v2n
 title: 'Split the motion tick: fast path every tick, housekeeping in rotation; find the 2.3 ms SysTick blackout'
-status: in-progress
+status: completed
 type: task
 priority: high
 created_at: 2026-11-29T00:22:30Z
-updated_at: 2026-11-29T01:17:37Z
+updated_at: 2026-11-30T21:01:11Z
 ---
 
 From ksk-2823 / ksk-sta8. Measured on the SKR Mini (G0B1, 64 MHz, opt-level 2, prefetch on): idle tick typical 183, max 255 of 400 device ticks. Too much: target idle under 10-15 % and four motors moving under 50 %.
@@ -47,3 +47,9 @@ because of the thermal slot.
 ## Hardware measurement after the fix round (2026-11-28, SKR Mini, default image, idle, nothing configured)
 
 Tick typical 62, max 199 of 400 device ticks; fast path 33; thermal typical 10, max 150; credits 19; host-watch 15; sensors 5; probe-flush 14; board 10. Lock holds 4-14 ticks (usb-handle 97 once). Max entry lateness 2897 device ticks at site log (see follow-up bean). USB configured 0.35 s after reset. Delta review: land. Not yet measured: heaters configured, motors moving, guard trip (tests 148-152).
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+Tick split, hints, O(1) ring clear, lazy outbox, non-blocking defmt, guard docs and tests, and review minors are built. Hardware before/after measurement is queued as #151 (idle and per-item cost, lateness by site) and #152 (four motors, heater PWM edges); first results are recorded above and in the queue. Later tick work continues in ksk-dhie and ksk-3kkc.

@@ -1,11 +1,11 @@
 ---
 # blt-s6xx
 title: Firmware crate scaffold that builds and boots
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-26T07:26:06Z
+updated_at: 2026-11-30T21:01:11Z
 parent: blt-ekw6
 blocked_by:
     - blt-6k02
@@ -35,3 +35,9 @@ New fw/ crate for the board on Embassy: memory layout, clocks, panic/defmt over 
 - Remaining: flash and boot on the board with a probe (user).
 
 - [ ] hardware check: see docs/hardware-test-queue.md #1, #2
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+Firmware crate scaffold builds and has booted on the SKR Mini E3 V3.0 (see AGENTS.md status). Remaining formal checks: #1 and #2 in docs/hardware-test-queue.md.

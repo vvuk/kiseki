@@ -1,11 +1,11 @@
 ---
 # blt-pqc3
 title: Idle release policy for enabled motors
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T00:13:08Z
-updated_at: 2026-11-27T03:36:46Z
+updated_at: 2026-11-30T21:01:11Z
 parent: blt-ekw6
 ---
 
@@ -65,3 +65,9 @@ Implementation notes (proposed, not yet confirmed): the device detects host loss
 - kiseki-machine: bring-up sets and verifies it per device; a service pass between driver setups. Test `tests/host_loss.rs` (idle, dwell, long homing with an uninvolved device, 1 s timeout).
 - kiseki-cli: `host-timeout [off|<seconds>]`; `motor enable` prints when the device will release.
 - Follow-up: per-motor hold, blt-vpu7.
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+Idle/host-loss release policy is built and tested in the simulator; the behaviour is recorded DECIDED in docs/decisions.md (2026-11-27). Hardware checks owed: #40 (host killed), #41 (USB unplugged mid-move), #42 (setting off / values). The numeric details (5 s default, 1 s minimum, 24 h maximum, 250 ms alive interval) stay as listed in decisions.md for the user to adjust.

@@ -1,11 +1,11 @@
 ---
 # blt-c2gb
 title: SplitLink for serial and CAN links
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T19:17:10Z
-updated_at: 2026-11-27T01:52:34Z
+updated_at: 2026-11-30T21:01:11Z
 ---
 
 relay::Hub needs kiseki_link::SplitLink (separate send/receive halves). Only MemLink implements it. Implement for SerialLink (serialport try_clone) and CanLink (SocketCAN socket clone or a shared framer) so the relayed stop path works on real links.
@@ -49,3 +49,9 @@ Requirement from review (2026-11-26): the hub writes stops to targets one after 
 - Dead reader/writer thread or poisoned lock marks the link failed (Hub::link_failed); client sends/receives error.
 - blt-neuy corrected (test assumption, not code); follow-ups blt-tb27, blt-nf8k.
 - Checks: workspace tests 2x 231/0; triggered.rs 15/0 idle, 15/0 load; triggered_links.rs 15/0 idle, 15/0 load.
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+SplitLink for serial and CAN, per-link priority writers, relay tests over ptys are built (see summary above). Hardware checks owed: #32 (relayed stop latency on real links), #33 (sensor unplugged). The opt-in vcan variants of tests/triggered_links.rs still need a vcan interface (docs/development.md); not tracked by a hardware-queue number.

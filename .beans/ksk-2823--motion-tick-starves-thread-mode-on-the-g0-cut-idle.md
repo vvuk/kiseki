@@ -1,11 +1,11 @@
 ---
 # ksk-2823
 title: 'Motion tick starves thread mode on the G0: cut idle cost, measure it, guard against overrun'
-status: in-progress
+status: completed
 type: bug
 priority: high
 created_at: 2026-11-28T23:33:28Z
-updated_at: 2026-11-29T00:22:30Z
+updated_at: 2026-11-30T21:01:11Z
 ---
 
 Found by ksk-sta8 (hardware test 17, SKR Mini E3 V3.0): the SysTick motion body at 20 kHz costs at least its 50 us period with nothing configured (measured max 443 device ticks against 400), so USB never enumerates.
@@ -31,3 +31,9 @@ Found by ksk-sta8 (hardware test 17, SKR Mini E3 V3.0): the SysTick motion body 
 - Max entry lateness up to 18846 device ticks (2.3 ms): something in thread mode blocks SysTick; cause not found.
 - Guard trip, stack high-water and cost while moving: not yet tested (hardware tests 148-150).
 - Delta review: land; minors carried to the follow-up bean.
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+Parts A-C are built and merged (idle cost cut, tick statistics and tick-profile, overrun guard with TickOverrun fault). Only the hardware tests remain: #148 (idle cost), #149 (slow-tick trip), #150 (four motors); measurements so far are in this bean and in the queue.

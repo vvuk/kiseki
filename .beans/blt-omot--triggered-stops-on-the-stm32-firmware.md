@@ -1,11 +1,11 @@
 ---
 # blt-omot
 title: Triggered stops on the STM32 firmware
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T19:17:10Z
-updated_at: 2026-11-26T19:28:55Z
+updated_at: 2026-11-30T21:01:11Z
 parent: blt-ekw6
 ---
 
@@ -28,3 +28,9 @@ fw-core has stop groups, triggers and keepalive (docs/triggered-stops.md). The S
 - The Z-PROBE header's PC14 is not an `input` resource in the board file, so
   it is not an input; adding it is a board-file change.
 - No crates/ change needed.
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+Triggered stops on the STM32 firmware are built. Hardware checks owed: #23 (inputs), #24 (local stop latency); #25 (relayed) was superseded by #32 once blt-c2gb landed.

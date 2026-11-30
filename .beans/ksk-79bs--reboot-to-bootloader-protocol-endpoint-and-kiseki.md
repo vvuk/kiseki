@@ -1,11 +1,11 @@
 ---
 # ksk-79bs
 title: Reboot-to-bootloader protocol endpoint and kiseki-cli command
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-27T07:13:33Z
-updated_at: 2026-11-27T08:06:40Z
+updated_at: 2026-11-30T21:01:11Z
 ---
 
 User decision 2026-11-26: the 1200-baud-close trigger is accepted; also build the protocol endpoint now (safe state, then Katapult request + reset; refused/ignored for non-Katapult bootloader kinds as with the 1200-baud path) and a kiseki-cli command, so flashing does not depend on stty. Part of blt-0fv4; the magic CAN frame remains for the CAN firmware work.
@@ -22,3 +22,9 @@ User decision 2026-11-26: the 1200-baud-close trigger is accepted; also build th
 
 
 - [x] Request carries BOOTLOADER_MAGIC (BadMagic otherwise; tested)
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+Endpoints kiseki/bootloader/enter and kiseki/system/info, firmware reset path, simulator behaviour, kiseki-cli bootloader and fw/README flashing are built and tested on the host. Hardware check owed: #46 (and #88 over CAN).

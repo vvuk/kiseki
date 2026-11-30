@@ -1,11 +1,11 @@
 ---
 # blt-7gto
 title: TMC2209 UART configuration (clean-room)
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T19:09:17Z
-updated_at: 2026-11-27T01:15:05Z
+updated_at: 2026-11-30T21:01:11Z
 parent: blt-ekw6
 ---
 
@@ -51,3 +51,9 @@ only); writes and the flag are refused on enabled or moving motors. Host
 marks configured; `check_status` unconfigures on GSTAT.reset. Firmware:
 bounded RX flush, `Bus` replies if the UART fails, job cancelled on USB
 session change. Hardware check also #35 (bus under motion load).
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+TMC2209 UART configuration is built (fw driver bus, host kiseki-host tmc2209, simulator register files, docs/tmc2209.md). Hardware checks owed: #27, #28, #29, #30.

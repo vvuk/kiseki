@@ -1,11 +1,11 @@
 ---
 # blt-p0ew
 title: Motor enable as a protocol concept
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T19:09:17Z
-updated_at: 2026-11-27T00:12:55Z
+updated_at: 2026-11-30T21:01:11Z
 parent: blt-ekw6
 ---
 
@@ -41,3 +41,9 @@ docs/hardware-test-queue.md #20, #26.
 - Idle release policy: OPEN, separate bean.
 
 Hardware check: see docs/hardware-test-queue.md #20, #26, #31.
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+Motor enable as a protocol concept is built (protocol, fw-core, firmware, simulator, host). Hardware checks owed: #20, #26, #31.

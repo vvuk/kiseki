@@ -1,11 +1,11 @@
 ---
 # blt-dram
 title: Motion tick in a timer interrupt
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-26T19:03:48Z
+updated_at: 2026-11-30T21:01:11Z
 parent: blt-ekw6
 blocked_by:
     - blt-s6xx
@@ -40,3 +40,9 @@ Device::poll currently runs an unbounded catch-up loop, left on purpose for the 
   add up to 51 ticks per motor at the 8-step limit (26 us for four motors).
   The firmware logs the measured max every 10 s.
 - Size: text 53036, data 6024, bss 10100.
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+Motion tick runs from SysTick at 20 kHz with bounded step bursts. The open item 'split poll so the ISR path has no catch-up loop' was done later by the core split (MotionCore/HouseCore/LinkCore, MotionCtx owned by the SysTick interrupt; ksk-dhie steps 2-3, ksk-2v2n). Hardware checks owed: #10, #13, #14 (tick cost since measured: #148-#152, #158, #167).

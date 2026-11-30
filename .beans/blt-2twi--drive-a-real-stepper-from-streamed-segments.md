@@ -1,11 +1,11 @@
 ---
 # blt-2twi
 title: Drive a real stepper from streamed segments
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-26T19:03:48Z
+updated_at: 2026-11-30T21:01:11Z
 parent: blt-ekw6
 blocked_by:
     - blt-8ygf
@@ -45,3 +45,9 @@ Fixed-rate forward-differencing step generator on the board's stepper drivers (T
   `count.min(256)` clamp: unreachable only by the evaluator's D1_LIMIT
   contract, which the firmware cannot check locally.
 - [ ] hardware check: see docs/hardware-test-queue.md #20, #21, #22
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+Streaming to the firmware, motor enable, and the pin/step output are built. Driver configuration moved to blt-7gto (built). Hardware checks owed: #13 (step timing on the analyser), #15 (a motor moves), #20-#22 (gates, PS-ON, panic).

@@ -3314,6 +3314,15 @@ fit. Results: (pending hardware run).
   while moving), not a late start (diagnosis in bean ksk-t9n3: tick
   cost at 4 motors x 25 steps). Still owed: c, and a re-run of b on the
   fix round's image (session-bounded wait; minor fixes).
+  Profile c on the burst build (ksk-afus, diagnosis 2026-11-30): rerun
+  `bench stream --profile c` on the burst bench image together with a
+  tick-profile run; expected `System/Late` again, because 4 motors x 25
+  steps/tick is over the tick budget on the G0 (slot loop about 29 us of
+  50 us plus evaluation; profile b alone already peaks at 730 of 400
+  ticks), which is the #73 pass criterion failing, not a host or profile
+  fault. The bench profile and host stream start are exercised bit-exact
+  at 25 steps/tick on the simulator. Decision owed (user-visible): lower
+  the burst `MAX_STEPS_PER_TICK` of the SKR until #73 passes.
 
 
 ## 165. Normal image with the tick from SRAM (tick-in-ram default, ksk-t9n3)

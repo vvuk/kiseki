@@ -1,11 +1,11 @@
 ---
 # ksk-dhie
 title: Evaluate priority-based task structure for the firmware (RTIC or Embassy interrupt executors)
-status: in-progress
+status: todo
 type: task
 priority: normal
 created_at: 2026-11-29T00:25:29Z
-updated_at: 2026-11-29T06:21:50Z
+updated_at: 2026-11-30T21:01:11Z
 ---
 
 User question 2026-11-28: should the firmware be built on a lightweight Rust RTOS instead of managing tasks by hand?
@@ -98,3 +98,9 @@ Checks (round 2): `cargo test --workspace`, workspace clippy, fmt, thumbv6m fw-c
 - [ ] EBB36+probe 1 511 B over budget (user: raise the exception to 94 % PROPOSED, or deeper fw-core size work)
 
 Overruns (#167 profile b, 647 of 1.18 M ticks, four motors): the fast path alone reaches 461 (> 400 period) in plain moving ticks (segment-start ticks max 437), typical 138; the chore adds up to 239 (thermal) / 171 (credits). So an overrun is a long fast path (likely ticks emitting step bursts on all four motors: `step::emit` busy-waits setup/pulse times per slot) plus a chore, or the fast path alone. Options: (1) skip/defer the chore when the fast path ran past a threshold (chores tolerate a tick's delay; cheap); (2) take the step pulse waits out of the tick (timer/DMA-driven pulses, `docs/step-timing-proposal.md`). Confirm which ticks with a `tick-profile` bench build first.
+
+
+
+## Status note (stale-beans audit 2026-11-30)
+
+Steps 1-3 are built (interrupt priorities, MotionCore/HouseCore/LinkCore split, MotionCtx owned by SysTick and LinkCtx in thread mode; hardware gates #155, #158, #159, #167 owed, #158 first gate passed). Not being worked on now. Remains: step 4 (housekeeping in its own interrupt, only after #167), the EBB36 CAN+probe image still over its flash budget (user decision: raise the exception to 94 percent, or deeper size work), the optional masked-stretch instrument, and the hardware re-run of #167.

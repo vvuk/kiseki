@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: high
 created_at: 2026-11-29T21:51:48Z
-updated_at: 2026-11-29T21:51:48Z
+updated_at: 2026-11-30T21:02:06Z
 ---
 
 Hardware 2026-11-29 (SKR, bench images at e52ca555, RAM and flash): profile c ends immediately with System/Late, detail 4236 / 6172 device ticks (10-15 periods), zero samples. Builder diagnosis: tick cost at the step limit at or above the 400-tick period, but the reported cost is more than the cost model explains. Next: tick-profile bench run on profile c; decide whether the advertised 25 steps/tick limit holds on the G0 at 20 kHz. Related: step-timing proposal (ksk-anuh).
@@ -37,3 +37,9 @@ tick. Tests: `four_motors_switch_segments_in_the_same_tick` (only the
 four stream starts pop in their own tick), `late_tick_catch_up_is_bounded`.
 
 - [ ] hardware #171: profile c completes on both outputs
+
+
+
+## Diagnosis, burst build (stale-beans audit 2026-11-30)
+
+Profile c is not a bench-profile or host stream-start bug: `profile_c` takes the device's advertised `max_steps_per_tick` and the existing simulator test `profiles_a_and_c_stream_on_the_simulated_bench` streams it bit-exact at 25 steps/tick; start margins and StartInPast are covered above. On the burst build the cause is the advertised limit itself: `kiseki_fw_support::step::MAX_STEPS_PER_TICK = 25` is a PROPOSED estimate (slot loop about 29 us of the 50 us tick, not measured) that was always gated on hardware test #73 (worst tick at 4 motors x 25 steps <= 40 us, else lower the limit). The measured costs (#164: profile b alone typical 176, max 730 of 400 device ticks) show four motors at 25 steps/tick cannot fit, so the overrun monitor latches System/Late within three ticks of the start. The timed build already lowered its limit from the cost model (ksk-3kkc). No device-side change made: lowering the burst limit for the SKR is user-visible (max step rate 500 k to something lower) and is left as a decision. Hardware rerun noted under #164 in docs/hardware-test-queue.md.

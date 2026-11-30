@@ -1,11 +1,11 @@
 ---
 # blt-afx2
 title: USB link and Identify from the real board
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T02:39:01Z
-updated_at: 2026-11-26T07:58:54Z
+updated_at: 2026-11-30T21:01:11Z
 parent: blt-ekw6
 blocked_by:
     - blt-s6xx
@@ -28,3 +28,9 @@ Implement the Link trait over USB (reliable ordered datagrams; decide CDC-ACM wi
 - fw/README.md: flash, find device, identify/clock/call, expected output, troubleshooting.
 
 - [ ] hardware check: see docs/hardware-test-queue.md #3, #4, #5, #6, #9
+
+
+
+## Summary of Changes (stale-beans audit 2026-11-30)
+
+USB CDC-ACM link and Identify are built and have run on the real board (AGENTS.md status). Remaining formal checks: #3, #4, #5, #6, #9 in docs/hardware-test-queue.md.
