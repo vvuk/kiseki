@@ -311,7 +311,7 @@ fn timed_steps_with_a_late_player() {
     assert_eq!((st.clamped, st.lost, st.seal_waits), (0, 0, 0), "{st:?}");
 }
 
-/// A halt mid-move on the timed back end (PROPOSED stop semantics): the
+/// A halt mid-move on the timed back end (stop semantics DECIDED 2026-11-29): the
 /// steps already placed play out (none dropped), so the pins end where
 /// the device reports the motors, with an on-time player.
 #[test]

@@ -572,3 +572,14 @@ sensor signal to a mainboard input so the stop is local.
    speed? The measured stop latency on real hardware will inform this.
 2. Keepalive interval and timeout: PROPOSED 10 ms / 50 ms (see "As
    implemented"); to be confirmed with hardware measurements.
+
+## Timed step output (ksk-3kkc, simulator only)
+
+With timed steps (`docs/motion.md` "Timed step placement") a triggered
+stop lets the frames already placed play out (DECIDED 2026-11-29, as every
+ordinary stop): the motor travels up to two motion ticks past the trigger
+sample compared with the burst output (about 10 um at 50 mm/s homing at
+10 kHz). The reported position stays the pins' position. Benign: the
+simulator homes X/Y one microstep apart from a burst run; the host's
+trigger-position convention is still the burst staircase (a correction
+needs the output's lead as a capability, a wire change, round B or later).

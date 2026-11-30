@@ -453,28 +453,58 @@ as soon as the chord drops below `w - (i - 1)`: `u_i = (i - 1 + f) /
 Slot `floor(u * S)`, i.e. a step is placed up to one slot early, never
 late (except where a clamp below moves it).
 
-**Arithmetic.** Fraction and `d1` in Q.24 (32 bits); the reciprocal
-`2^48 / d1` in Q.24 ticks per step, kept while the residual is below
-2^-16, one Newton step below 2^-6 (then at most 2^-12), a division
-otherwise; below `d1 = 2^-8` steps per tick (fewer than 39 steps/s at
-10 kHz) one division per step (at most one step per sample). Per step
-one add; the 64-bit products are four 16-bit multiplies (no helper).
+**Arithmetic (32-bit, round A fixes).** Fraction and `d1` in Q.24.
+The reciprocal is 32-bit: `d1 = md 2^e` with a rounded 16-bit mantissa
+and `r ~ 2^32 / md` (17 bits), kept while `|r md - 2^32|` is below 2^-16,
+one Newton step below 2^-6, a 32-bit division otherwise (rounded up, so an
+exact slot edge stays on its slot); a small change across an octave only
+shifts `r`. Increment `inc = S r 2^(8-e)` (Q.16 slots per step) and the
+first crossing `(x1 r) S / 2^(16+e)` take one or two 32-bit multiplies, no
+64-bit arithmetic; both are recomputed only when `|d1|` changes (never at
+constant speed). Relative error at most about 2^-15 (0.003 slot at the
+window end); a crossing within `S 2^-14` of a slot edge may floor to the
+neighbouring slot (placement change against round A, within the bound).
+Below `d1 = 2^-8` steps per tick one division per sample.
+
+**Fast path.** Same direction, not late, `inc >= gap` slots and the first
+step at least `gap` after the motor's last one, the last inside the window
+and the ring: then every clamp is a no-op and each step is one add, one OR
+(plus bitmap bit and event count for a new event). Output identical to the
+general path. Tracks keep absolute slot numbers, so sealing a frame touches
+no track.
 
 **Clamps.** Two slots between steps of one motor (`Grid::gap`, also across
-tick boundaries); more steps than fit at that spacing pack one slot
+tick boundaries) on the precise path; more steps than fit pack one slot
 apart (coarse path); more than the window holds go to the frame's burst
-tail (counted; above the step limit only). DIR changes at a frame start:
-a reversing motor's first new step is in the first frame after its last
-old step, at slot 1 or later (setup 1 slot; hold: the last old step's
-edge is at least one slot before the boundary). Because sample windows
-are not aligned with frames, a reversal can delay that first step by up
-to one tick (at near-zero speed). Budget (G0: 30 events per frame): above
-it the fill merges on a coarser grid aligned to frame starts (never
-earlier than the ideal slot), at most two counting passes, else the
-burst; best effort when motors' stream phases differ (a step never leaves
-its window to merge). Late fill: no step is placed before `now` + 1 slot;
-a frame sealed after it began has its past steps moved to the first
-future slots (count exact, counted).
+tail, after the rounds it already holds (one motor never twice in a
+round); a full tail counts the step as lost and latches `InternalError`
+(`INTERNAL_STEPS_LOST`). DIR changes at a frame start: a reversing
+motor's first new step is in the first frame after its last old step, at
+slot 1 or later; the player also holds every event of a frame at least
+one slot after its actual DIR write (`Event::due`), so DIR setup holds
+when the event interrupt runs late. Spacing `>= gap` holds on the precise
+path only; late relocation and tail rounds are one slot apart.
+
+**Ring.** Eight frames (`R = 8`): on time the fill writes frames
+`playing+1 .. playing+3`; up to four frames of player lag leave windows
+uncut. A lag that cuts a window is counted (`Stats::clamped`, counts
+exact); a seal into a ring slot the player still owns waits
+(`seal_waits`); a full ring refuses the fill and latches (`lost`).
+`clear` (lock-outs only) empties every frame but leaves sealed ones
+sealed (the player passes through them) and forgets each motor's DIR.
+
+**Budget.** Applied at seal (the frame is final then): a frame over the
+event budget is regridded in place onto `2^L`-slot cells (each step moved
+to its cell's last slot, so never earlier; never where its motor already
+has a step; never across the motor's window start or the frame end),
+once more one level coarser if still over. Count exact; best effort.
+Late fill: no step is placed before `now` + 1 slot; a frame sealed after
+it began has its past steps moved to the first future slots (count exact,
+counted).
+
+**Stops (DECIDED 2026-11-29).** Ordinary halt, host stop, session end,
+`StopMotion` faults and triggered stops let placed steps play out (at most
+3 ticks); only lock-outs and `Shutdown` faults drop them.
 
 **Measured (host property tests, 470 000 steps, four motors, the
 proposal's aggressive acceleration and jerk, 10 kHz G0 grid):** every
@@ -489,13 +519,18 @@ End to end (`crates/kiseki-gcode/tests/timed.rs`, Ender 3 example at
 burst output.
 
 **Cost on the Cortex-M0+** (instructions executed, thumbv6m release
-build of the fill under QEMU's Cortex-M0 model, not cycles, not measured
-on hardware): a fill with one motor and one step about 1 140, each further
-motor about 620, each further step about 70 (the proposal assumed about
-30 and 15..20 cycles); a fill over the budget (four motors x 10 steps)
-about 24 000 (two counting passes). Player, static size of the release
-code: `begin` 45, `next` 111 (the path per event is shorter), `end` 28.
-Lowering these is bean ksk-3380.
+build under QEMU's Cortex-M0 model, `fw/step-time-bench/run.sh`; not
+cycles, not on hardware). Fill + seal per motion tick, round A -> after
+the round A fixes: no motor steps 254 -> 111; one motor one step 1 340 ->
+445; each further motor about 600 -> 248; each further step about 75 ->
+about 40 (35 in the multi-step loop); typical (3 motors x 2 steps) 2 763
+-> 1 230 (accelerating 2 865 -> 1 557); over the budget 4 x 10 steps
+24 931 -> 6 189, 4 x 30 steps 60 586 -> 13 934. Player: `begin` + one
+event + `end` 185, + 16 events 363. The typical tick is about 19 % of the
+10 kHz budget counted as instructions (more in cycles); per motor and the
+over-budget path stay above the round's targets, bound by register
+pressure on the M0+'s eight low registers (spills in every loop) and by
+the regrid's per-event cost (bean ksk-3380).
 
 ## Validation at enqueue (fw-core, implemented, impl)
 

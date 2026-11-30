@@ -18,7 +18,23 @@ without knowing the next tick, but a reversal can then delay its first
 step by up to one tick; the measured fill cost is several times the
 estimate (ksk-3380); with timed steps the host's trigger-position
 convention (the burst staircase) is no longer the physical position, so
-the claimed homing improvement needs a host change (section 5). Remaining:
+the claimed homing improvement needs a host change (section 5). **Round A
+fixes (2026-11-29, after review):** a player lagging 0-2 frames (unit
+tests, simulator `player_lag`) exposed four count/direction bugs, now
+fixed: `clear` keeps sealed frames sealed (the player passes through) and
+forgets DIR; tail rounds follow the frame's existing ones and a full tail
+latches `InternalError`; the ring is eight frames (four were enough only
+with an on-time player) with `clamped`/`seal_waits` statistics and
+refuse-and-latch when full; the player holds DIR setup when late. Stops
+(DECIDED by the user, 2026-11-29): ordinary halt, host stop, session end
+and triggered stops let placed frames play out (at most 3 ticks, 300 us);
+steps are dropped only on lock-outs (overrun guard, internal error),
+`Shutdown` faults and hard faults. Cost cut with a 32-bit reciprocal,
+cached increments, a clamp-free fast path and a seal-time regrid for the
+budget: typical tick (3 motors x 2 steps) 2 763 -> 1 230 instructions,
+per motor about 600 -> 250, per step 75 -> 40, over budget (4 x 10) 24 900
+-> 6 200 (`docs/motion.md`; still above this text's estimate, ksk-3380).
+Remaining:
 round B (G0 event interrupt behind a build option, priorities, bench
 profiles, analyser pins), C (driven-motor comparison, timed default, 10
 kHz), D (H723 DMA playback with the dead-man gate, EBB36). Nothing runs

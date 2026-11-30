@@ -116,16 +116,19 @@ pub const fn wide_mul(a: u32, b: u32) -> u64 {
         .wrapping_add(hh << 32)
 }
 
-/// Below this `|d1|` (Q.24, 2^-8 step per tick) the reciprocal does not
-/// fit 32 bits: slow path (one division per step, at most one step per
-/// sample).
+/// Below this `|d1|` (Q.24, 2^-8 step per tick) the slow path: one
+/// division per sample (at most one step per sample there).
 pub const SLOW_D1: u32 = 1 << 16;
-const RECIP_ONE: u64 = 1 << 48;
-/// Residual (of 2^48) below which the reciprocal is kept: 2^-16.
-const KEEP: u64 = 1 << 32;
+/// Largest reciprocal kept (2^17 is `2^32 / 2^15`; the margin lets an
+/// octave shift or a Newton step overshoot): every product below stays in
+/// 32 bits.
+const R_MAX: u32 = (1 << 17) + (1 << 12);
+/// Residual (of 2^32, the reciprocal's one: `r md` wraps to the signed
+/// residual) below which the reciprocal is kept: 2^-16.
+const KEEP: u32 = 1 << 16;
 /// Residual below which one Newton step is enough: 2^-6 (after it the
 /// relative error is at most 2^-12 plus rounding).
-const NEWTON: u64 = 1 << 42;
+const NEWTON: u32 = 1 << 26;
 
 /// How [`Recip::update`] obtained the reciprocal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,48 +143,119 @@ pub enum RecipKind {
     Slow,
 }
 
-/// `2^48 / d`: the reciprocal of a Q.24 increment in Q.24 motion ticks
-/// per step, maintained across samples.
+/// The reciprocal of a Q.24 increment `d`, in 32 bits: `d` is normalised
+/// to a 16-bit mantissa `md = round(d >> e)` (`2^15 <= md < 2^16`, so
+/// `1 <= e <= 15` above [`SLOW_D1`]) and `r ~ 2^32 / md` (`2^16 < r <=
+/// 2^17`), maintained across samples: kept while `|r md - 2^32|` (the
+/// product wraps to the signed residual) is below 2^-16, one Newton step
+/// below 2^-6, a 32-bit division otherwise. A small change across an
+/// octave of `d` only shifts `r`. Every product is a single 32-bit
+/// multiply on the Cortex-M0+ (no 64-bit arithmetic); relative error at
+/// most 2^-16 (mantissa) plus 2^-16 (kept) or 2^-12 (after a Newton
+/// step).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Recip {
-    inv: u32,
+    r: u32,
+    e: u32,
 }
 
 impl Recip {
     /// The reciprocal for `d` (Q.24, magnitude), updated from the last
-    /// one. `None` on the slow path.
+    /// one.
     #[inline]
-    pub fn update(&mut self, d: u32) -> (Option<u32>, RecipKind) {
+    pub fn update(&mut self, d: u32) -> RecipKind {
         if d <= SLOW_D1 {
-            return (None, RecipKind::Slow);
+            return RecipKind::Slow;
         }
-        let r = wide_mul(d, self.inv);
-        let (e, neg) = if r >= RECIP_ONE {
-            (r.wrapping_sub(RECIP_ONE), false)
-        } else {
-            (RECIP_ONE.wrapping_sub(r), true)
-        };
-        if e <= KEEP {
-            return (Some(self.inv), RecipKind::Kept);
+        // d > 2^16: e >= 1. Binary search for the bit length (no CLZ).
+        let mut e = 0u32;
+        let mut y = d >> 16;
+        if y >= 1 << 8 {
+            e = 8;
+            y >>= 8;
         }
-        if e <= NEWTON {
-            // inv' = inv - inv * e / 2^48, e < 2^42: (e >> 16) < 2^26.
-            let c = (wide_mul((e >> 16) as u32, self.inv) >> 32) as u32;
-            self.inv = if neg {
-                self.inv.saturating_add(c)
+        if y >= 1 << 4 {
+            e |= 4;
+            y >>= 4;
+        }
+        if y >= 1 << 2 {
+            e = e.wrapping_add(2);
+            y >>= 2;
+        }
+        if y >= 1 << 1 {
+            e = e.wrapping_add(1);
+            y >>= 1;
+        }
+        e = e.wrapping_add(y);
+        // Rounded, saturated below 2^16.
+        let md = (d.wrapping_add(1 << e.wrapping_sub(1)) >> e).min(0xFFFF);
+        if e != self.e {
+            // A small change across an octave: the mantissa halved or
+            // doubled, so r doubles or halves (a large change reseeds).
+            if self.r != 0 && e == self.e.wrapping_add(1) {
+                self.r <<= 1;
+            } else if self.r != 0 && e.wrapping_add(1) == self.e {
+                self.r >>= 1;
             } else {
-                self.inv.saturating_sub(c)
-            };
-            return (Some(self.inv), RecipKind::Newton);
+                self.r = 0;
+            }
+            self.e = e;
         }
-        // d > 2^16: the quotient is below 2^32.
-        self.inv = RECIP_ONE.checked_div(u64::from(d)).unwrap_or(0) as u32;
-        (Some(self.inv), RecipKind::Reseed)
+        // r md ~ 2^32. First without wrapping, at quarter precision ((md /
+        // 4) r < 2^32 for r <= R_MAX): within 2^-4 of 2^30, the wrapped
+        // full product is then the exact signed residual (a stale r twice
+        // too large would wrap to a small residual: excluded here).
+        if self.r != 0 && self.r <= R_MAX {
+            let coarse = (md >> 2).wrapping_mul(self.r).wrapping_sub(1 << 30) as i32;
+            if coarse.unsigned_abs() < 1 << 26 {
+                let err = md.wrapping_mul(self.r) as i32;
+                let mag = err.unsigned_abs();
+                if mag <= KEEP {
+                    return RecipKind::Kept;
+                }
+                if mag <= NEWTON {
+                    // r' = r - r err / 2^32: r <= R_MAX, |err >> 13| <= 2^13.
+                    let c = (self.r as i32).wrapping_mul(err >> 13) >> 19;
+                    self.r = ((self.r as i32).wrapping_sub(c) as u32).min(R_MAX);
+                    return RecipKind::Newton;
+                }
+            }
+        }
+        // md >= 2^15: ceil(2^32 / md) is at most 2^17. Rounded up, so a
+        // crossing on an exact slot edge (integer speeds) is not placed a
+        // slot early.
+        self.r = (u32::MAX.checked_div(md).unwrap_or(0)).wrapping_add(1);
+        RecipKind::Reseed
     }
 
-    /// The current value (0 before the first update).
-    pub const fn value(&self) -> u32 {
-        self.inv
+    /// Q.16 slots per step on a grid of `s` slots per tick: `s 2^40 / d =
+    /// s r 2^(8 - e)` (below 2^32 for `s <= 128`).
+    #[inline(always)]
+    pub fn inc(&self, s: u32) -> u32 {
+        let v = s.wrapping_mul(self.r);
+        if self.e <= 8 {
+            v << 8u32.wrapping_sub(self.e)
+        } else {
+            v >> self.e.wrapping_sub(8).min(31)
+        }
+    }
+
+    /// The first crossing, Q.16 slots from the window start, for a distance
+    /// `x1 <= 2^24` (Q.24 steps) to it: `x1 s 2^16 / d = (x1 r) s / 2^(16 +
+    /// e)`, with `x1 r` from two 32-bit multiplies (split at bit 10) and
+    /// the low 7 bits of it dropped before the multiply by `s` (error
+    /// below 2^-9 slot).
+    #[inline(always)]
+    pub fn first(&self, x1: u32, s: u32) -> u32 {
+        let hi = (x1 >> 10).wrapping_mul(self.r);
+        let lo = (x1 & 1023).wrapping_mul(self.r);
+        // q = x1 r / 2^10 (< 2^32), (q >> 7) s < 2^32 for s <= 128; each
+        // truncation rounded up (with the reciprocal's rounding: an exact
+        // slot edge stays on its slot).
+        let q = hi.wrapping_add(lo.wrapping_add(1023) >> 10);
+        let sh = self.e.wrapping_sub(1).min(31);
+        ((q.wrapping_add(127) >> 7).wrapping_mul(s)).wrapping_add((1u32 << sh).wrapping_sub(1))
+            >> sh
     }
 }
 
@@ -235,24 +309,17 @@ pub fn crossings(
     let f = chord.frac & (ONE - 1);
     // Distance to the first crossing, Q.24 steps (<= 2^24).
     let x1 = if steps >= 0 { ONE.wrapping_sub(f) } else { f };
-    let (inv, kind) = if n == 0 {
-        (None, RecipKind::Kept)
+    let kind = if n == 0 {
+        RecipKind::Kept
     } else {
         recip.update(d)
     };
-    let u1 = match inv {
-        Some(inv) => (wide_mul(x1, inv) >> CHORD_BITS).min(u64::from(ONE)) as u32,
-        None if d == 0 => ONE,
-        None => (u64::from(x1) << CHORD_BITS)
-            .checked_div(u64::from(d))
-            .unwrap_or(0)
-            .min(u64::from(ONE)) as u32,
-    };
-    // u1 <= 2^24, s <= 255: the product fits 32 bits.
-    let pos = u1.wrapping_mul(s) >> (CHORD_BITS - SLOT_BITS);
-    let inc = match inv {
-        Some(inv) if inv < ONE => inv.wrapping_mul(s) >> (CHORD_BITS - SLOT_BITS),
-        _ => u32::MAX,
+    // As the filler: the increment and the first crossing from the
+    // reciprocal, or one division on the slow path.
+    let (pos, inc) = if kind == RecipKind::Slow || n == 0 {
+        (first_q16(x1, d, s), u32::MAX)
+    } else {
+        (recip.first(x1, s), recip.inc(s))
     };
     (
         Crossings {
@@ -315,14 +382,19 @@ impl Grid {
 
 /// One output frame (one motion tick) of the event table. Written by the
 /// filler while unsealed, read and cleared by the player once `ready`.
+/// Small fields first (`repr(C)`): short load offsets on the Cortex-M0+.
+#[repr(C)]
 pub struct Frame<const S: usize, const T: usize, const DP: usize> {
-    set: [AtomicU32; S],
+    /// Occupied slots (kept by the filler as it creates events; reset by
+    /// the player's `end`): the seal-time budget check, no popcount.
+    events: AtomicU32,
     map: [AtomicU32; MAP_WORDS],
-    dir: [AtomicU32; DP],
-    tail: [AtomicU32; T],
     tail_len: AtomicU32,
     start: AtomicU32,
     ready: AtomicU32,
+    dir: [AtomicU32; DP],
+    set: [AtomicU32; S],
+    tail: [AtomicU32; T],
 }
 
 impl<const S: usize, const T: usize, const DP: usize> Frame<S, T, DP> {
@@ -333,6 +405,7 @@ impl<const S: usize, const T: usize, const DP: usize> Frame<S, T, DP> {
             dir: [const { AtomicU32::new(0) }; DP],
             tail: [const { AtomicU32::new(0) }; T],
             tail_len: AtomicU32::new(0),
+            events: AtomicU32::new(0),
             start: AtomicU32::new(0),
             ready: AtomicU32::new(0),
         }
@@ -359,43 +432,79 @@ impl<const S: usize, const T: usize, const DP: usize> Frame<S, T, DP> {
             t.store(0, Ordering::Relaxed);
         }
         self.tail_len.store(0, Ordering::Relaxed);
+        self.events.store(0, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
     fn occupied(&self, slot: usize) -> bool {
         self.word(slot) != 0
     }
 
-    /// OR `mask` (non-zero) into `slot`; returns whether a new event was
-    /// created. A slot is occupied exactly when its word is non-zero.
+    /// OR `mask` (non-zero) into `slot`. A slot is occupied exactly when
+    /// its word is non-zero; a new event sets its bitmap bit and counts.
     #[inline(always)]
-    fn put(&self, slot: usize, mask: u32) -> bool {
+    fn put(&self, slot: usize, mask: u32) {
         let Some(x) = self.set.get(slot) else {
-            return false;
+            return;
         };
         let old = x.load(Ordering::Relaxed);
         x.store(old | mask, Ordering::Relaxed);
-        if old != 0 {
-            return false;
+        if old == 0 {
+            self.mark(slot);
         }
+    }
+
+    /// Set `slot`'s bitmap bit and count the event.
+    #[inline(always)]
+    fn mark(&self, slot: usize) {
         if let Some(m) = self.map.get(slot >> 5) {
             let v = m.load(Ordering::Relaxed);
             m.store(v | (1 << (slot & 31)), Ordering::Relaxed);
         }
-        true
+        let e = self.events.load(Ordering::Relaxed);
+        self.events.store(e.wrapping_add(1), Ordering::Relaxed);
+    }
+
+    /// Clear `slot`'s bitmap bit and uncount the event (its word is 0).
+    #[inline(always)]
+    fn unmark(&self, slot: usize) {
+        if let Some(m) = self.map.get(slot >> 5) {
+            let v = m.load(Ordering::Relaxed);
+            m.store(v & !(1 << (slot & 31)), Ordering::Relaxed);
+        }
+        let e = self.events.load(Ordering::Relaxed);
+        self.events.store(e.saturating_sub(1), Ordering::Relaxed);
+    }
+
+    /// Remove `bits` from `slot` (the late-fill move); an
+    /// emptied slot leaves the bitmap and the count.
+    fn take(&self, slot: usize, bits: u32) {
+        let Some(x) = self.set.get(slot) else {
+            return;
+        };
+        let w = x.load(Ordering::Relaxed);
+        let left = w & !bits;
+        x.store(left, Ordering::Relaxed);
+        if w != 0 && left == 0 {
+            if let Some(m) = self.map.get(slot >> 5) {
+                let v = m.load(Ordering::Relaxed);
+                m.store(v & !(1 << (slot & 31)), Ordering::Relaxed);
+            }
+            let e = self.events.load(Ordering::Relaxed);
+            self.events.store(e.saturating_sub(1), Ordering::Relaxed);
+        }
     }
 
     fn word(&self, slot: usize) -> u32 {
         self.set.get(slot).map_or(0, |x| x.load(Ordering::Relaxed))
     }
 
-    /// Put `mask` into the first tail round at or after the frame's
-    /// rounds where none of its bits is set yet (a motor's steps never
-    /// share a round). `false`: the tail is full (the step is lost; the
-    /// caller counts it, which latches a fault).
+    /// Put `mask` into the first tail round that has none of its bits yet
+    /// (tails of different motors share rounds, one motor's never do).
+    /// `false`: the tail is full (the step is lost; the caller counts it,
+    /// which latches a fault).
     fn push_tail(&self, mask: u32) -> bool {
         let n = self.tail_len.load(Ordering::Relaxed) as usize;
-        // The first round without one of these bits: tails of different
-        // motors share rounds, one motor's never do.
         for (r, x) in self.tail.iter().enumerate() {
             let w = x.load(Ordering::Relaxed);
             if w & mask == 0 {
@@ -411,8 +520,7 @@ impl<const S: usize, const T: usize, const DP: usize> Frame<S, T, DP> {
     }
 
     /// Events (occupied slots) in this frame: the bitmap's population
-    /// count (software: the M0+ has no POPCNT; computed only for the
-    /// budget check, not per step).
+    /// count (software: the M0+ has no POPCNT; diagnostics and tests).
     pub fn events(&self) -> u32 {
         self.map.iter().fold(0u32, |a, m| {
             let mut v = m.load(Ordering::Relaxed);
@@ -438,8 +546,9 @@ pub fn lowest_bit_index(x: u32) -> u32 {
     TABLE.get(i).copied().map_or(0, u32::from)
 }
 
-/// The event table: a ring of `R` frames (`R` a power of two), `S` slot
-/// words each, a burst tail of `T` rounds, `DP` DIR ports.
+/// The event table: a ring of `R` frames (`R` a power of two, at most
+/// eight; the firmware uses eight), `S` slot words each, a burst tail of
+/// `T` rounds, `DP` DIR ports.
 pub struct Table<const R: usize, const S: usize, const T: usize, const DP: usize> {
     frames: [Frame<S, T, DP>; R],
     /// Absolute number of the frame the player is in (or waits for).
@@ -458,7 +567,7 @@ impl<const R: usize, const S: usize, const T: usize, const DP: usize> Table<R, S
     /// Empty table (const: a `static`).
     pub const fn new() -> Self {
         const {
-            assert!(R.is_power_of_two() && R <= 8 && S <= MAX_SLOTS);
+            assert!(R.is_power_of_two() && R >= 4 && R <= 8 && S <= MAX_SLOTS);
         }
         Self {
             frames: [const { Frame::new() }; R],
@@ -466,8 +575,9 @@ impl<const R: usize, const S: usize, const T: usize, const DP: usize> Table<R, S
         }
     }
 
+    #[inline(always)]
     fn frame(&self, abs: u32) -> Option<&Frame<S, T, DP>> {
-        // R is a power of two (checked by the filler).
+        // R is a power of two (checked in `new`).
         self.frames.get((abs as usize) & R.wrapping_sub(1))
     }
 
@@ -519,9 +629,10 @@ pub struct Job {
 pub struct Stats {
     /// Steps placed.
     pub steps: u32,
-    /// Reciprocal kept / Newton / reseeded / slow path (per motor sample).
+    /// Reciprocal kept / Newton / reseeded / slow path (per motor sample;
+    /// a sample at the previous sample's increment counts as kept).
     pub recip: [u32; 4],
-    /// Fills that needed a coarser grid to stay within the budget.
+    /// Frames regridded at their seal to stay within the event budget.
     pub merged: u32,
     /// Motor samples that took the coarse path (no room at `gap`).
     pub coarse: u32,
@@ -546,11 +657,23 @@ pub struct Stats {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Track {
-    /// Slot of the last placed step, relative to the base frame.
-    last: i32,
-    /// Direction of the last step: 0 none yet, 1 forward, -1 backward.
+    /// Absolute slot number (frame x S + slot, wrapping) of the last
+    /// placed step, when `placed`. Absolute, so sealing a frame touches no
+    /// track.
+    last: u32,
+    placed: bool,
+    /// Direction of the last step: 0 none yet (or forgotten by a clear:
+    /// the next step writes DIR), 1 forward, -1 backward.
     dir: i8,
     recip: Recip,
+    /// `|d1|` the reciprocal and `inc` belong to (0: none yet).
+    d: u32,
+    /// Q.16 slots per step at `d` (`u32::MAX`: the slow path, at most one
+    /// step per sample).
+    inc: u32,
+    /// Device tick of this motor's last sample (its window phase, for the
+    /// seal-time regrid).
+    at: u32,
 }
 
 const NEVER: i32 = i32::MIN / 4;
@@ -558,66 +681,15 @@ const NEVER: i32 = i32::MIN / 4;
 impl Track {
     const fn new() -> Self {
         Self {
-            last: NEVER,
+            last: 0,
+            placed: false,
             dir: 0,
-            recip: Recip { inv: 0 },
+            recip: Recip { r: 0, e: 0 },
+            d: 0,
+            inc: u32::MAX,
+            at: 0,
         }
     }
-}
-
-/// Where a step goes: frame offset from the base and slot, or the tail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
-    Slot(i32),
-    Tail(i32, u32),
-}
-
-const fn levels_of(slots: u16) -> u32 {
-    let mut g = 1u32;
-    let mut n = 0u32;
-    while g < slots as u32 {
-        g <<= 1;
-        n = n.wrapping_add(1);
-    }
-    n.wrapping_add(1)
-}
-
-/// The common-case placement of one sample (see `place_job`): per step
-/// the crossing add, a max with the spacing, a min with the room left,
-/// the frame boundary test, the word OR (and the bitmap bit for a new
-/// event). Returns the last slot. Out of line so its few values stay in
-/// registers.
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-fn fast_fill<const R: usize, const S: usize, const T: usize, const DP: usize>(
-    table: &Table<R, S, T, DP>,
-    cross: Crossings,
-    off: i32,
-    mut prev: i32,
-    mut cap: i32,
-    gap: i32,
-    s: i32,
-    base: u32,
-    mask: u32,
-) -> i32 {
-    let mut fend = s;
-    let mut f = base;
-    let mut frame = table.frame(f);
-    for p in cross {
-        let ideal = off.wrapping_add(p as i32) >> SLOT_BITS;
-        let k = ideal.max(prev.wrapping_add(gap)).min(cap);
-        cap = cap.wrapping_add(gap);
-        while k >= fend {
-            fend = fend.wrapping_add(s);
-            f = f.wrapping_add(1);
-            frame = table.frame(f);
-        }
-        if let Some(fr) = frame {
-            fr.put(k.wrapping_sub(fend).wrapping_add(s) as usize, mask);
-        }
-        prev = k;
-    }
-    prev
 }
 
 /// `k` (a slot index from the base, `0 <= k < R * S`) as frame offset and
@@ -634,6 +706,60 @@ fn split(k: i32, s: i32) -> (u32, i32) {
     (f, r)
 }
 
+/// `tick` as Q.16 slots from `base_tick`: one shift on a power-of-two
+/// slot length (the firmware's), a division otherwise (host, simulator).
+/// Clamped to +-2^30 Q.16 (far outside any ring), so the shift stays in
+/// range.
+#[inline(always)]
+fn q16_of(tick: u32, base_tick: u32, shift: Option<u32>, slot_ticks: u32) -> i32 {
+    let dt = tick.wrapping_sub(base_tick) as i32;
+    match shift {
+        Some(sh) => {
+            let lim = (1i32 << 30) >> sh;
+            dt.clamp(lim.wrapping_neg(), lim) << sh
+        }
+        None => q16_div(dt, slot_ticks),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn q16_div(dt: i32, slot_ticks: u32) -> i32 {
+    (i64::from(dt) << SLOT_BITS)
+        .checked_div(i64::from(slot_ticks))
+        .unwrap_or(0)
+        .clamp(i64::from(-(1i32 << 30)), i64::from(1i32 << 30)) as i32
+}
+
+impl Fill {
+    #[inline(always)]
+    fn q16(&self, tick: u32) -> i32 {
+        q16_of(tick, self.base_tick, self.q16_shift, self.slot_ticks)
+    }
+}
+
+/// The per-fill constants of the placement (computed once per fill).
+#[derive(Clone, Copy)]
+struct Fill {
+    s: i32,
+    gap: i32,
+    /// `gap` in Q.16 slots.
+    gap_q16: u32,
+    /// `S << 16`: a window's end from its start.
+    s_q16: u32,
+    /// `earliest` in Q.16.
+    earliest_q16: i32,
+    base_tick: u32,
+    q16_shift: Option<u32>,
+    slot_ticks: u32,
+    /// No step before this slot (relative to the base): now + 1 slot.
+    earliest: i32,
+    /// Last slot the ring's free frames hold (relative to the base).
+    limit: i32,
+    base: u32,
+    base_slot: u32,
+}
+
 /// The motion context's side of the timed output for `M` motors.
 pub struct Filler<const M: usize> {
     grid: Grid,
@@ -641,10 +767,15 @@ pub struct Filler<const M: usize> {
     tracks: [Track; M],
     /// Absolute number of the base frame (the oldest unsealed).
     base: u32,
-    /// Coarser merge levels ([`Filler::levels`]), from the grid.
-    levels: u32,
+    /// Absolute slot number of the base frame's slot 0 (`base x S`,
+    /// wrapping).
+    base_slot: u32,
     /// Device tick at which the base frame starts.
     base_tick: u32,
+    /// `16 - log2(slot_ticks)` when the slot length is a power of two of
+    /// at most 2^16 ticks (a shift converts ticks to Q.16 slots), else
+    /// `None` (a division: host and simulator grids only).
+    q16_shift: Option<u32>,
     /// Statistics.
     pub stats: Stats,
 }
@@ -657,13 +788,17 @@ impl<const M: usize> Filler<M> {
         if !grid.valid() || M > MAX_MOTORS {
             return None;
         }
+        let st = grid.slot_ticks;
+        let q16_shift = (st.is_power_of_two() && st.trailing_zeros() <= SLOT_BITS)
+            .then(|| SLOT_BITS.wrapping_sub(st.trailing_zeros()));
         Some(Self {
             grid,
             bits,
             tracks: [const { Track::new() }; M],
             base: 0,
+            base_slot: 0,
             base_tick: start,
-            levels: levels_of(grid.slots),
+            q16_shift,
             stats: Stats::default(),
         })
     }
@@ -689,25 +824,11 @@ impl<const M: usize> Filler<M> {
     }
 
     /// `tick` as Q.16 slots from the base frame's start (signed: before
-    /// it is negative).
+    /// it is negative). Ticks are clamped to +-2^18 slot lengths... in
+    /// practice a few frames: one shift on the firmware's grid.
+    #[inline(always)]
     pub fn slot_q16(&self, tick: u32) -> i32 {
-        let dt = tick.wrapping_sub(self.base_tick) as i32;
-        let st = self.grid.slot_ticks.max(1);
-        if st.is_power_of_two() {
-            // A shift (the firmware's 8-tick slot): no division.
-            let sh = st.trailing_zeros();
-            let v = if sh <= SLOT_BITS {
-                i64::from(dt) << SLOT_BITS.wrapping_sub(sh)
-            } else {
-                i64::from(dt) >> sh.wrapping_sub(SLOT_BITS)
-            };
-            v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-        } else {
-            (i64::from(dt) << SLOT_BITS)
-                .checked_div(i64::from(st))
-                .unwrap_or(0)
-                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
-        }
+        q16_of(tick, self.base_tick, self.q16_shift, self.grid.slot_ticks)
     }
 
     fn frames_ahead<const R: usize, const S: usize, const T: usize, const DP: usize>(
@@ -726,397 +847,64 @@ impl<const M: usize> Filler<M> {
     /// Place every sample of one motion tick (`jobs`, in evaluation order).
     /// `now`: the device tick at the fill (steps are never placed before
     /// it plus one slot: the late-fill rule). Every step of every job is
-    /// placed (count exact); see [`Stats`] for what had to give.
+    /// placed (count exact) or counted as lost ([`Filler::fault`]); see
+    /// [`Stats`] for what had to give. The event budget is applied when a
+    /// frame is sealed ([`Filler::seal`]).
     pub fn fill<const R: usize, const S: usize, const T: usize, const DP: usize>(
         &mut self,
         table: &Table<R, S, T, DP>,
         jobs: &[Job],
         now: u32,
     ) {
-        let s = i32::from(self.grid.slots);
-        let earliest = (self.slot_q16(now) >> SLOT_BITS).saturating_add(1).max(0);
-        // At most 8 frames of at most 128 slots.
-        let ahead = self.frames_ahead(table);
-        let limit = ahead.wrapping_mul(s).wrapping_sub(1);
-        // Budget: a cheap bound first (existing events plus every step);
-        // only when it fails, count exactly per level.
-        let budget = u32::from(self.grid.budget);
-        let total: u32 = jobs
-            .iter()
-            .fold(0u32, |a, j| a.saturating_add(j.steps.unsigned_abs()));
-        if total == 0 {
+        if jobs.is_empty() {
             return;
         }
+        let s = i32::from(self.grid.slots);
+        let ahead = self.frames_ahead(table);
         if ahead == 0 {
             // The player holds every frame: writing would alias one it has
             // not played. Refuse; the count is wrong now, so latch.
+            let total = jobs
+                .iter()
+                .fold(0u32, |a, j| a.saturating_add(j.steps.unsigned_abs()));
             self.stats.lost = self.stats.lost.saturating_add(total);
             return;
         }
-        let mut level = 0u32;
-        if budget != u32::from(u16::MAX)
-            && total > budget.saturating_sub(self.worst_events(table, jobs))
-        {
-            // At most two counting passes: as placed, then the grid whose
-            // cells per frame are at most half the budget; else the burst.
-            if !self.fits(table, jobs, earliest, limit, 0) {
-                let mut g = 1u32;
-                let mut l = 0u32;
-                let want = (2 * u32::from(self.grid.slots)).div_ceil(budget.max(1));
-                while g < want && l < self.levels() {
-                    g <<= 1;
-                    l = l.wrapping_add(1);
-                }
-                level = if l < self.levels() && self.fits(table, jobs, earliest, limit, l) {
-                    l
-                } else {
-                    self.levels()
-                };
-                self.stats.merged = self.stats.merged.wrapping_add(1);
-            }
-        }
-        let mut tracks = self.tracks;
-        let mut stats = self.stats;
-        let mut lost = 0u32;
+        let earliest = (self.slot_q16(now) >> SLOT_BITS).saturating_add(1).max(0);
+        let c = Fill {
+            s,
+            gap: i32::from(self.grid.gap),
+            gap_q16: u32::from(self.grid.gap) << SLOT_BITS,
+            s_q16: (s as u32) << SLOT_BITS,
+            earliest_q16: earliest << SLOT_BITS,
+            base_tick: self.base_tick,
+            q16_shift: self.q16_shift,
+            slot_ticks: self.grid.slot_ticks,
+            earliest,
+            // At most 8 frames of at most 128 slots.
+            limit: ahead.wrapping_mul(s).wrapping_sub(1),
+            base: self.base,
+            base_slot: self.base_slot,
+        };
         for j in jobs {
-            self.place_job(
-                Some(table),
-                &mut tracks,
-                &mut stats,
-                j,
-                earliest,
-                limit,
-                level,
-                |f, p, mask| {
-                    let Some(frame) = table.frame(f) else { return };
-                    match p {
-                        Place::Slot(k) => {
-                            frame.put(k as usize, mask);
-                        }
-                        Place::Tail(..) => {
-                            if !frame.push_tail(mask) {
-                                lost = lost.wrapping_add(1);
-                            }
-                        }
-                    }
-                },
-                |f, port, word| {
-                    if let Some(d) = table.frame(f).and_then(|fr| fr.dir.get(usize::from(port))) {
-                        let v = d.load(Ordering::Relaxed);
-                        d.store(v | word, Ordering::Relaxed);
-                    }
-                },
-            );
-        }
-        self.tracks = tracks;
-        self.stats = stats;
-        self.stats.lost = self.stats.lost.wrapping_add(lost);
-    }
-
-    /// Most events in a frame the fill may still write (popcount; only
-    /// when a budget applies and the fill has steps).
-    fn worst_events<const R: usize, const S: usize, const T: usize, const DP: usize>(
-        &self,
-        table: &Table<R, S, T, DP>,
-        jobs: &[Job],
-    ) -> u32 {
-        // Only the frames the jobs' windows touch (two, typically).
-        let s = i32::from(self.grid.slots);
-        let (mut lo, mut hi) = (i32::MAX, 0i32);
-        for j in jobs {
-            let w = (self.slot_q16(j.at) >> SLOT_BITS).max(0);
-            lo = lo.min(w);
-            hi = hi.max(w.wrapping_add(s));
-        }
-        let (a, _) = split(lo.min(hi), s);
-        let (b, _) = split(hi, s);
-        let n = (self.frames_ahead(table) as u32).min(b.wrapping_add(1));
-        let mut worst = 0;
-        let mut k = a;
-        while k < n {
-            if let Some(f) = table.frame(self.base.wrapping_add(k)) {
-                worst = worst.max(f.events());
+            if j.steps == 0 {
+                continue;
             }
-            k = k.wrapping_add(1);
-        }
-        worst
-    }
-
-    /// Number of coarser levels: 2, 4, .. slots up to the whole tick, then
-    /// the burst (one slot apart).
-    fn levels(&self) -> u32 {
-        self.levels
-    }
-
-    /// Whether placing `jobs` at `level` keeps every frame within budget.
-    fn fits<const R: usize, const S: usize, const T: usize, const DP: usize>(
-        &self,
-        table: &Table<R, S, T, DP>,
-        jobs: &[Job],
-        earliest: i32,
-        limit: i32,
-        level: u32,
-    ) -> bool {
-        let mut tracks = self.tracks;
-        let mut stats = self.stats;
-        // New occupancy per frame offset (up to R frames).
-        let mut scratch = [[0u32; MAP_WORDS]; 8];
-        let mut new = [0u32; 8];
-        let base = self.base;
-        for j in jobs {
-            self.place_job(
-                None::<&Table<R, S, T, DP>>,
-                &mut tracks,
-                &mut stats,
-                j,
-                earliest,
-                limit,
-                level,
-                |f, p, _| {
-                    let Place::Slot(k) = p else { return };
-                    let off = f.wrapping_sub(base) as usize;
-                    let (Some(sc), Some(nw)) = (scratch.get_mut(off), new.get_mut(off)) else {
-                        return;
-                    };
-                    let k = k as usize;
-                    let occupied = table.frame(f).is_some_and(|fr| fr.occupied(k));
-                    if let Some(w) = sc.get_mut(k / 32)
-                        && *w & (1 << (k % 32)) == 0
-                        && !occupied
-                    {
-                        *w |= 1 << (k % 32);
-                        *nw = nw.wrapping_add(1);
-                    }
-                },
-                |_, _, _| {},
-            );
-        }
-        let budget = u32::from(self.grid.budget);
-        new.iter().enumerate().all(|(off, n)| {
-            let have = table
-                .frame(base.wrapping_add(off as u32))
-                .map_or(0, Frame::events);
-            *n == 0 || have.saturating_add(*n) <= budget
-        })
-    }
-
-    /// Place one job's steps; `put(frame, place, mask)` and
-    /// `dir(frame, port, word)` receive the result.
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    fn place_job<
-        const R: usize,
-        const S: usize,
-        const T: usize,
-        const DP: usize,
-        P: FnMut(u32, Place, u32),
-        D: FnMut(u32, u8, u32),
-    >(
-        &self,
-        table: Option<&Table<R, S, T, DP>>,
-        tracks: &mut [Track; M],
-        stats: &mut Stats,
-        j: &Job,
-        earliest: i32,
-        limit: i32,
-        level: u32,
-        mut put: P,
-        mut dir: D,
-    ) {
-        let n = j.steps.unsigned_abs();
-        let (Some(t), Some(b)) = (
-            tracks.get_mut(usize::from(j.motor)),
-            self.bits.get(usize::from(j.motor)),
-        ) else {
-            return;
-        };
-        if n == 0 {
-            return;
-        }
-        let s = i32::from(self.grid.slots);
-        let gap = i32::from(self.grid.gap);
-        let off = self.slot_q16(j.at);
-        let (cross, kind) = crossings(j.chord, j.steps, self.grid.slots, &mut t.recip);
-        if let Some(c) = stats.recip.get_mut(kind as usize) {
-            *c = c.wrapping_add(1);
-        }
-        stats.steps = stats.steps.wrapping_add(n);
-        // Window in slots relative to the base: [lo, hi].
-        let w_lo = off >> SLOT_BITS;
-        let w_hi = (off.saturating_add(s << SLOT_BITS).saturating_sub(1)) >> SLOT_BITS;
-        let mut lo = w_lo.max(t.last.saturating_add(gap)).max(earliest);
-        if w_lo < earliest {
-            stats.late_fills = stats.late_fills.wrapping_add(1);
-        }
-        let fwd = j.steps > 0;
-        let new_dir: i8 = if fwd { 1 } else { -1 };
-        let reversing = t.dir != new_dir;
-        if reversing {
-            // DIR changes at the frame boundary after the last old step
-            // (DIR hold: that step's edge is at least one slot earlier),
-            // and the first new step is at least one slot after the
-            // boundary (DIR setup).
-            if t.last != NEVER {
-                let next_frame = t.last.div_euclid(s).saturating_add(1).saturating_mul(s);
-                lo = lo.max(next_frame.saturating_add(1));
-            }
-        }
-        // The window's last slot, or further when the clamps pushed `lo`
-        // past it (a reversal waits for the next frame boundary): room for
-        // every step at `gap` after `lo`.
-        let hi = if lo > w_hi {
-            lo.saturating_add(n.saturating_sub(1) as i32)
-        } else {
-            w_hi
-        };
-        if hi > limit {
-            // A lagging player left too few frames: the window is cut
-            // (counts stay exact; placement is compressed).
-            stats.clamped = stats.clamped.wrapping_add(1);
-        }
-        let mut hi = hi.min(limit);
-        let room = hi.saturating_sub(lo).saturating_add(1).max(0) as u32;
-        // Precise at `gap`, else packed one slot apart, else a tail.
-        // n <= 128 and gap <= S / 4: no overflow.
-        let need_gap = n.saturating_sub(1).wrapping_mul(gap as u32).wrapping_add(1);
-        let (step_gap, fits) = if need_gap <= room && level < self.levels() {
-            (gap, n)
-        } else if n <= room {
-            stats.coarse = stats.coarse.wrapping_add(1);
-            (1, n)
-        } else {
-            stats.coarse = stats.coarse.wrapping_add(1);
-            (1, room)
-        };
-        let burst = level >= self.levels();
-        // Coarser cells are aligned to frame starts, so motors and earlier
-        // fills merge into the same slots.
-        let cell_mask = if level == 0 {
-            !0i32
-        } else {
-            !((1i32 << level.min(30)).wrapping_sub(1))
-        };
-        if level == 0
-            && step_gap == gap
-            && fits == n
-            && !reversing
-            && w_lo >= earliest
-            && let Some(table) = table
-        {
-            // The common case (no merging, no clamp beyond spacing, no
-            // reversal, not late), out of line with few live values.
-            let cap = hi.wrapping_sub((n.wrapping_sub(1) as i32).wrapping_mul(gap));
-            t.last = fast_fill(
-                table,
-                cross,
-                off,
-                lo.wrapping_sub(gap),
-                cap,
-                gap,
-                s,
-                self.base,
-                b.step,
-            );
-            t.dir = new_dir;
-            return;
-        }
-        let mut prev = NEVER;
-        let mut i = 0u32;
-        let mut first_frame = None;
-        // Per step: an add (the crossing), compares, the frame tracked by
-        // subtraction (no division), the word OR. Every value here is a
-        // slot index below R * S or a Q.16 position below 2^24: wrapping
-        // arithmetic cannot wrap.
-        let mut cap = hi.wrapping_sub((fits.wrapping_sub(1) as i32).wrapping_mul(step_gap));
-        let mut f = 0u32;
-        let mut fstart = 0i32;
-        for p in cross {
-            if i >= fits {
-                break;
-            }
-            let ideal = off.wrapping_add(p as i32) >> SLOT_BITS;
-            let mut k = if burst {
-                prev.wrapping_add(1).max(lo)
-            } else {
-                ideal.max(prev.wrapping_add(step_gap)).max(lo)
+            let mi = usize::from(j.motor);
+            let (Some(t), Some(b)) = (self.tracks.get_mut(mi), self.bits.get(mi)) else {
+                continue;
             };
-            k = k.max(0);
-            while k >= fstart.wrapping_add(s) {
-                fstart = fstart.wrapping_add(s);
-                f = f.wrapping_add(1);
-            }
-            if level > 0 && !burst {
-                // Up to the next point of the coarser grid (aligned to
-                // the frame start): never earlier than the ideal slot.
-                let r = k.wrapping_sub(fstart);
-                let up = r.wrapping_add(!cell_mask) & cell_mask;
-                k = fstart.wrapping_add(up.min(s));
-            }
-            k = k.min(cap);
-            cap = cap.wrapping_add(step_gap);
-            if i == 0 && reversing && k == fstart {
-                // DIR setup: never in a frame's first slot.
-                k = k.wrapping_add(1);
-                let rest = (fits.wrapping_sub(1) as i32).wrapping_mul(step_gap);
-                hi = hi.max(k.wrapping_add(rest)).min(limit);
-                cap = hi.wrapping_sub(rest).wrapping_add(step_gap);
-            }
-            while k >= fstart.wrapping_add(s) {
-                fstart = fstart.wrapping_add(s);
-                f = f.wrapping_add(1);
-            }
-            while k < fstart && f > 0 {
-                fstart = fstart.wrapping_sub(s);
-                f = f.wrapping_sub(1);
-            }
-            if k <= prev || k > limit {
-                // The clamps left no slot for this step (the DIR-setup
-                // shift in a window filled to the last slot, a cut
-                // window): it and the rest go to the tail, never onto
-                // this motor's previous slot.
-                break;
-            }
-            if k > ideal && ideal < earliest {
-                stats.late_steps = stats.late_steps.wrapping_add(1);
-            }
-            let fr = self.base.wrapping_add(f);
-            if first_frame.is_none() {
-                first_frame = Some(fr);
-            }
-            put(fr, Place::Slot(k.wrapping_sub(fstart)), b.step);
-            prev = k;
-            i = i.wrapping_add(1);
+            place(table, &c, &mut self.stats, t, b, j);
         }
-        // Whatever did not fit: burst tail of the last frame used.
-        let tail = n.saturating_sub(i);
-        if tail > 0 {
-            stats.tail = stats.tail.wrapping_add(tail);
-            let k = if prev == NEVER { hi } else { prev };
-            let fr = self.base.wrapping_add(split(k, s).0);
-            if first_frame.is_none() {
-                first_frame = Some(fr);
-            }
-            // After the rounds this frame's tail already holds (an earlier
-            // job of this fill, a catch-up sample, an earlier fill): a
-            // round per step, never ORed onto one of this motor's.
-            for _ in 0..tail {
-                put(fr, Place::Tail(0, 0), b.step);
-            }
-            prev = prev.max(k);
-        }
-        if reversing && let Some(fr) = first_frame {
-            dir(fr, b.dir_port, if fwd { b.dir_fwd } else { b.dir_rev });
-        }
-        t.dir = new_dir;
-        t.last = prev;
     }
 
     /// Seal every frame that ends at or before `horizon` (device tick: no
     /// sample still to be evaluated can reach it; the motion context
     /// passes now + [`LEAD_TICKS`] motion ticks). A frame that already
     /// began (`now` past its start) first has its past steps moved to the
-    /// first free future slots (late-fill rule; count exact). Returns the
-    /// number of frames sealed.
+    /// first free future slots (late-fill rule; count exact); a frame over
+    /// the event budget is regridded in place ([`Stats::merged`]). Returns
+    /// the number of frames sealed.
     pub fn seal<const R: usize, const S: usize, const T: usize, const DP: usize>(
         &mut self,
         table: &Table<R, S, T, DP>,
@@ -1138,36 +926,122 @@ impl<const M: usize> Filler<M> {
             }
             let into = now.wrapping_sub(self.base_tick) as i32;
             if into >= 0 {
-                let cur = (into as u32)
-                    .checked_div(self.grid.slot_ticks)
-                    .unwrap_or(0)
-                    .saturating_add(1);
-                self.relocate_late(f, cur as usize);
+                self.relocate_late(f, into as u32);
+            }
+            if f.events.load(Ordering::Relaxed) > u32::from(self.grid.budget) {
+                self.regrid(f);
             }
             f.start.store(self.base_tick, Ordering::Relaxed);
             f.ready.store(1, Ordering::Release);
             self.base = self.base.wrapping_add(1);
+            self.base_slot = self.base_slot.wrapping_add(u32::from(self.grid.slots));
             self.base_tick = self.base_tick.wrapping_add(mt);
-            let s = i32::from(self.grid.slots);
-            for t in &mut self.tracks {
-                if t.last != NEVER {
-                    t.last = t.last.saturating_sub(s).max(NEVER);
-                }
-            }
             n = n.wrapping_add(1);
         }
         n
     }
 
-    /// Move the steps in slots before `cur` to the first slots at or after
-    /// it where that motor has no step (one slot apart), the rest to the
-    /// tail.
+    /// Budget: move the frame's steps onto a grid of `2^L`-slot cells (each
+    /// step to its cell's last slot, so never earlier), the smallest `L`
+    /// whose cell count is within the budget, then once more one level
+    /// coarser if conflicts left it over. Count exact: a bit moves only
+    /// where its motor has no step yet. It never crosses the motor's window
+    /// start (the phase of its last sample: that motor's bits stay put in
+    /// the cell holding it) or the frame end. One pass over the occupied
+    /// slots per level, lowest first (a moved bit lands on a cell's last
+    /// slot, which stays). Cold: rare.
+    #[cold]
+    #[inline(never)]
+    fn regrid<const S: usize, const T: usize, const DP: usize>(&mut self, f: &Frame<S, T, DP>) {
+        let s = u32::from(self.grid.slots);
+        let budget = u32::from(self.grid.budget).max(1);
+        let mut level = 1u32;
+        while s.div_ceil(1 << level) > budget && level < 7 {
+            level = level.wrapping_add(1);
+        }
+        // Window starts of every motor, as a slot of this frame.
+        // (A motor whose last sample is more than a few frames away has no
+        // step here: no phase.)
+        let mut phase = [u32::MAX; MAX_MOTORS];
+        let si = s as i32;
+        for (p, t) in phase.iter_mut().zip(self.tracks.iter()) {
+            let mut d = self.slot_q16(t.at) >> SLOT_BITS;
+            if d.unsigned_abs() > (8 * MAX_SLOTS) as u32 {
+                continue;
+            }
+            while d < 0 {
+                d = d.wrapping_add(si);
+            }
+            while d >= si {
+                d = d.wrapping_sub(si);
+            }
+            *p = d as u32;
+        }
+        self.stats.merged = self.stats.merged.wrapping_add(1);
+        for _ in 0..2 {
+            // Motors whose window starts in a cell keep their bits there.
+            let mut block = [0u32; MAX_SLOTS / 2];
+            for (p, b) in phase.iter().zip(self.bits.iter()) {
+                if let Some(x) = block.get_mut((*p >> level) as usize) {
+                    *x |= b.step;
+                }
+            }
+            let cell = 1u32 << level;
+            for (w, m) in f.map.iter().enumerate() {
+                let mut bits = m.load(Ordering::Relaxed);
+                while bits != 0 {
+                    let k = (w as u32)
+                        .wrapping_mul(32)
+                        .wrapping_add(lowest_bit_index(bits));
+                    bits &= bits.wrapping_sub(1);
+                    let to = (k | cell.wrapping_sub(1)).min(s.wrapping_sub(1));
+                    if to == k {
+                        continue;
+                    }
+                    let blk = block.get((k >> level) as usize).copied().unwrap_or(0);
+                    let (Some(xk), Some(xt)) = (f.set.get(k as usize), f.set.get(to as usize))
+                    else {
+                        continue;
+                    };
+                    let wk = xk.load(Ordering::Relaxed);
+                    let wt = xt.load(Ordering::Relaxed);
+                    let mv = wk & !wt & !blk;
+                    if mv == 0 {
+                        continue;
+                    }
+                    xk.store(wk & !mv, Ordering::Relaxed);
+                    xt.store(wt | mv, Ordering::Relaxed);
+                    if wk & !mv == 0 {
+                        f.unmark(k as usize);
+                    }
+                    if wt == 0 {
+                        f.mark(to as usize);
+                    }
+                }
+            }
+            if f.events.load(Ordering::Relaxed) <= budget || level >= 7 {
+                break;
+            }
+            level = level.wrapping_add(1);
+        }
+    }
+
+    /// Move the steps in slots before the current one (`into` device ticks
+    /// after the frame start) to the first slots after it where that motor
+    /// has no step (one slot apart), the rest to the tail. Cold: the
+    /// motion context ran late.
+    #[cold]
+    #[inline(never)]
     fn relocate_late<const S: usize, const T: usize, const DP: usize>(
         &mut self,
         f: &Frame<S, T, DP>,
-        cur: usize,
+        into: u32,
     ) {
         let s = usize::from(self.grid.slots);
+        let cur = into
+            .checked_div(self.grid.slot_ticks)
+            .unwrap_or(0)
+            .saturating_add(1) as usize;
         let cur = cur.min(s);
         let mut carry = [0u32; MAX_MOTORS];
         let mut any = false;
@@ -1182,13 +1056,7 @@ impl<const M: usize> Filler<M> {
                     any = true;
                 }
             }
-            if let Some(x) = f.set.get(k) {
-                x.store(0, Ordering::Relaxed);
-            }
-            if let Some(m) = f.map.get(k / 32) {
-                let v = m.load(Ordering::Relaxed);
-                m.store(v & !(1 << (k % 32)), Ordering::Relaxed);
-            }
+            f.take(k, w);
         }
         if !any {
             return;
@@ -1253,12 +1121,315 @@ impl<const M: usize> Filler<M> {
             f.clear();
         }
         for t in &mut self.tracks {
-            t.last = NEVER;
+            t.placed = false;
             t.dir = 0;
         }
         self.stats.discarded = self.stats.discarded.wrapping_add(gone);
         gone
     }
+}
+
+/// The slow path's first crossing (Q.16 slots from the window start):
+/// one 64/32 division, below [`SLOW_D1`] (at most one step per sample).
+#[cold]
+#[inline(never)]
+fn first_q16(x1: u32, d: u32, s: u32) -> u32 {
+    let u1 = if d == 0 {
+        ONE
+    } else {
+        (u64::from(x1) << CHORD_BITS)
+            .checked_div(u64::from(d))
+            .unwrap_or(0)
+            .min(u64::from(ONE)) as u32
+    };
+    // u1 <= 2^24, s <= 255: the product fits 32 bits.
+    u1.wrapping_mul(s) >> (CHORD_BITS - SLOT_BITS)
+}
+
+/// The reciprocal and the per-step increment for a new `|d1|` (the
+/// common cruise case, the same `|d1|` as the last sample, skips this).
+#[inline(never)]
+fn recip_change(t: &mut Track, stats: &mut Stats, d: u32, s: u32) {
+    let kind = t.recip.update(d);
+    t.d = d;
+    t.inc = if kind == RecipKind::Slow {
+        u32::MAX
+    } else {
+        t.recip.inc(s)
+    };
+    if let Some(x) = stats.recip.get_mut(kind as usize) {
+        *x = x.wrapping_add(1);
+    }
+}
+
+/// Place one job's steps (count exact): the common case here (same
+/// direction, not late, steps naturally at least `gap` apart, room), every
+/// other case in [`place_slow`]. Out of line: one call per motor sample
+/// with its few values in registers.
+#[inline(never)]
+fn place<const R: usize, const S: usize, const T: usize, const DP: usize>(
+    table: &Table<R, S, T, DP>,
+    c: &Fill,
+    stats: &mut Stats,
+    t: &mut Track,
+    b: &MotorBits,
+    j: &Job,
+) {
+    let n = j.steps.unsigned_abs();
+    let su = c.s as u32;
+    stats.steps = stats.steps.wrapping_add(n);
+    t.at = j.at;
+    // The reciprocal and the increment change only with `d`: at constant
+    // speed (d2 = 0 exactly) nothing is recomputed.
+    let d = j.chord.d1.unsigned_abs();
+    if d == t.d {
+        if let Some(x) = stats.recip.first_mut() {
+            *x = x.wrapping_add(1);
+        }
+    } else {
+        recip_change(t, stats, d, su);
+    }
+    let f = j.chord.frac & (ONE - 1);
+    let x1 = if j.steps >= 0 { ONE.wrapping_sub(f) } else { f };
+    let pos1 = if d > SLOW_D1 {
+        t.recip.first(x1, su)
+    } else {
+        first_q16(x1, d, su)
+    };
+    let off = c.q16(j.at);
+    let new_dir: i8 = if j.steps > 0 { 1 } else { -1 };
+    // Last placed step relative to the base; one long ago (or a wrapped
+    // number) is "never".
+    let prev = if t.placed {
+        let r = t.last.wrapping_sub(c.base_slot) as i32;
+        if r < c.s.wrapping_mul(-2) { NEVER } else { r }
+    } else {
+        NEVER
+    };
+    // The common case: same direction, not late, steps naturally at least
+    // `gap` apart (inc >= gap slots: below S / gap steps per tick), the
+    // first one at least `gap` after the last placed step and the last one
+    // inside the window (`pos1 + (n - 1) inc` below S slots) and the ring.
+    // Then the clamps of `place_slow` (spacing max, room min, window end)
+    // are all no-ops: the output is the same, without them per step.
+    // `inc < 2^24` (or one step) keeps `(n - 1) inc` in 32 bits.
+    let inc = t.inc;
+    if t.dir == new_dir && off >= c.earliest_q16 && inc >= c.gap_q16 && (n == 1 || inc < 1 << 24) {
+        let last = pos1.wrapping_add(n.wrapping_sub(1).wrapping_mul(inc));
+        // off >= earliest >= 0: unsigned positions below 2^31.
+        let p1 = (off as u32).wrapping_add(pos1);
+        let pn = (off as u32).wrapping_add(last);
+        let kn = (pn >> SLOT_BITS) as i32;
+        if last < c.s_q16 && (p1 >> SLOT_BITS) as i32 >= prev.wrapping_add(c.gap) && kn <= c.limit {
+            if n == 1 {
+                // One step (most samples at printing speeds): its frame by
+                // at most a few compares.
+                let mut k = kn as u32;
+                let mut fr = c.base;
+                while k >= su {
+                    k = k.wrapping_sub(su);
+                    fr = fr.wrapping_add(1);
+                }
+                if let Some(frame) = table.frame(fr) {
+                    frame.put(k as usize, b.step);
+                }
+            } else {
+                place_fast(table, c, p1, inc, pn, b.step);
+            }
+            t.last = c.base_slot.wrapping_add(kn as u32);
+            t.placed = true;
+            return;
+        }
+    }
+    place_slow(table, c, stats, t, b, j, off, pos1, prev, new_dir);
+}
+
+/// The common case of several steps (see [`place`]): per step the word
+/// OR (and the bitmap bit and count for a new event), the end test, the
+/// crossing add. `p`: the first crossing, `pend` the last, Q.16 slots from
+/// the base; positions are kept relative to the current frame (one
+/// subtraction per frame boundary).
+#[inline(never)]
+fn place_fast<const R: usize, const S: usize, const T: usize, const DP: usize>(
+    table: &Table<R, S, T, DP>,
+    c: &Fill,
+    mut p: u32,
+    inc: u32,
+    mut pend: u32,
+    mask: u32,
+) {
+    let s_q16 = c.s_q16;
+    let mut f = c.base;
+    // At most R frames (positions are below `limit`).
+    for _ in 0..R {
+        let Some(fr) = table.frame(f) else { return };
+        while p < s_q16 {
+            fr.put((p >> SLOT_BITS) as usize, mask);
+            if p >= pend {
+                return;
+            }
+            p = p.wrapping_add(inc);
+        }
+        p = p.wrapping_sub(s_q16);
+        pend = pend.wrapping_sub(s_q16);
+        f = f.wrapping_add(1);
+    }
+}
+
+/// Every other case of [`place`]: a reversal (DIR at the next frame start,
+/// the first new step at slot 1 or later), a late window (nothing before
+/// `earliest`), too little room at `gap` (coarse: one slot apart), a
+/// window cut by the ring, the burst tail. Out of line.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn place_slow<const R: usize, const S: usize, const T: usize, const DP: usize>(
+    table: &Table<R, S, T, DP>,
+    c: &Fill,
+    stats: &mut Stats,
+    t: &mut Track,
+    b: &MotorBits,
+    j: &Job,
+    off: i32,
+    pos1: u32,
+    prev0: i32,
+    new_dir: i8,
+) {
+    let n = j.steps.unsigned_abs();
+    let s = c.s;
+    let gap = c.gap;
+    let w_lo = off >> SLOT_BITS;
+    let w_hi = off.saturating_add((s << SLOT_BITS).saturating_sub(1)) >> SLOT_BITS;
+    let mut lo = w_lo.max(prev0.saturating_add(gap)).max(c.earliest);
+    if w_lo < c.earliest {
+        stats.late_fills = stats.late_fills.wrapping_add(1);
+    }
+    let reversing = t.dir != new_dir;
+    if reversing && prev0 != NEVER {
+        // DIR changes at the frame boundary after the last old step
+        // (DIR hold: that step's edge is at least one slot earlier), and
+        // the first new step is at least one slot after the boundary (DIR
+        // setup).
+        let (fo, _) = split(prev0, s);
+        let next_frame = (fo as i32).saturating_add(1).saturating_mul(s);
+        lo = lo.max(next_frame.saturating_add(1));
+    }
+    // The window's last slot, or further when the clamps pushed `lo` past
+    // it (a reversal waits for the next frame boundary): room for every
+    // step after `lo`.
+    let hi = if lo > w_hi {
+        lo.saturating_add(n.saturating_sub(1) as i32)
+    } else {
+        w_hi
+    };
+    if hi > c.limit {
+        // A lagging player left too few frames: the window is cut (counts
+        // stay exact; placement is compressed).
+        stats.clamped = stats.clamped.wrapping_add(1);
+    }
+    let mut hi = hi.min(c.limit);
+    let room = hi.saturating_sub(lo).saturating_add(1).max(0) as u32;
+    // Precise at `gap`, else packed one slot apart, else a tail.
+    let need_gap = n.saturating_sub(1).wrapping_mul(gap as u32).wrapping_add(1);
+    let (step_gap, fits) = if need_gap <= room {
+        (gap, n)
+    } else if n <= room {
+        stats.coarse = stats.coarse.wrapping_add(1);
+        (1, n)
+    } else {
+        stats.coarse = stats.coarse.wrapping_add(1);
+        (1, room)
+    };
+    let mut prev = NEVER;
+    let mut i = 0u32;
+    let mut first_frame = None;
+    let mut cap = hi.wrapping_sub((fits.wrapping_sub(1) as i32).wrapping_mul(step_gap));
+    let mut f = 0u32;
+    let mut fstart = 0i32;
+    let mut pos = pos1;
+    let su = s as u32;
+    let end = su << SLOT_BITS;
+    while i < fits {
+        let p = pos.min(end);
+        pos = pos.saturating_add(t.inc);
+        let ideal = off.wrapping_add(p as i32) >> SLOT_BITS;
+        let mut k = ideal.max(prev.wrapping_add(step_gap)).max(lo).max(0);
+        while k >= fstart.wrapping_add(s) {
+            fstart = fstart.wrapping_add(s);
+            f = f.wrapping_add(1);
+        }
+        k = k.min(cap);
+        cap = cap.wrapping_add(step_gap);
+        if i == 0 && reversing && k == fstart {
+            // DIR setup: never in a frame's first slot.
+            k = k.wrapping_add(1);
+            let rest = (fits.wrapping_sub(1) as i32).wrapping_mul(step_gap);
+            hi = hi.max(k.wrapping_add(rest)).min(c.limit);
+            cap = hi.wrapping_sub(rest).wrapping_add(step_gap);
+        }
+        while k >= fstart.wrapping_add(s) {
+            fstart = fstart.wrapping_add(s);
+            f = f.wrapping_add(1);
+        }
+        while k < fstart && f > 0 {
+            fstart = fstart.wrapping_sub(s);
+            f = f.wrapping_sub(1);
+        }
+        if k <= prev || k > c.limit {
+            // The clamps left no slot for this step (the DIR-setup shift in
+            // a window filled to the last slot, a cut window): it and the
+            // rest go to the tail, never onto this motor's previous slot.
+            break;
+        }
+        if k > ideal && ideal < c.earliest {
+            stats.late_steps = stats.late_steps.wrapping_add(1);
+        }
+        let fr = c.base.wrapping_add(f);
+        if first_frame.is_none() {
+            first_frame = Some(fr);
+        }
+        if let Some(frame) = table.frame(fr) {
+            frame.put(k.wrapping_sub(fstart) as usize, b.step);
+        }
+        prev = k;
+        i = i.wrapping_add(1);
+    }
+    // Whatever did not fit: burst tail of the last frame used, after the
+    // rounds it already holds.
+    let tail = n.saturating_sub(i);
+    if tail > 0 {
+        let k = if prev == NEVER { hi } else { prev };
+        let fr = c.base.wrapping_add(split(k, s).0);
+        if first_frame.is_none() {
+            first_frame = Some(fr);
+        }
+        if let Some(frame) = table.frame(fr) {
+            for _ in 0..tail {
+                if frame.push_tail(b.step) {
+                    stats.tail = stats.tail.wrapping_add(1);
+                } else {
+                    stats.lost = stats.lost.wrapping_add(1);
+                }
+            }
+        }
+        prev = prev.max(k);
+    }
+    if reversing
+        && let Some(fr) = first_frame
+        && let Some(d) = table
+            .frame(fr)
+            .and_then(|x| x.dir.get(usize::from(b.dir_port)))
+    {
+        {
+            let v = d.load(Ordering::Relaxed);
+            d.store(
+                v | if new_dir > 0 { b.dir_fwd } else { b.dir_rev },
+                Ordering::Relaxed,
+            );
+        }
+    }
+    t.dir = new_dir;
+    t.last = c.base_slot.wrapping_add(prev as u32);
+    t.placed = true;
 }
 
 /// What the player found at a frame start.
@@ -1437,6 +1608,7 @@ impl Player {
     ) {
         if let Some(f) = table.frame(self.frame) {
             f.tail_len.store(0, Ordering::Relaxed);
+            f.events.store(0, Ordering::Relaxed);
             f.ready.store(0, Ordering::Release);
         }
         self.frame = self.frame.wrapping_add(1);

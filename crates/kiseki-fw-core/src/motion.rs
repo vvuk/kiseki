@@ -1462,13 +1462,14 @@ fn step_out<H: MotionHal>(hal: &mut H, i: usize, steps: i32) {
 
 /// Timed step output (a non-zero [`crate::StepOutput::step_lead`]) on an
 /// ordinary stop: a halt, a host-requested stop (`STOP_MOTION`,
-/// `STOP_HALT`), the host going away, a `StopMotion` fault. PROPOSED
-/// (`docs/decisions.md`, pending the user): `false`, the steps already
+/// `STOP_HALT`), the host going away, a `StopMotion` fault. DECIDED
+/// (user, 2026-11-29; `docs/decisions.md`): `false`, the steps already
 /// placed play out (at most three motion ticks, 300 us at 10 kHz) so the
-/// reported position never leads the motor; `true` drops them at once
-/// ([`crate::StepOutput::discard_steps`]) and the position may lead the
-/// motor by up to three ticks of travel. Lock-outs and `Shutdown` faults
-/// drop either way. The burst output has nothing pending: no effect.
+/// reported position never leads the motor. Steps are dropped
+/// ([`crate::StepOutput::discard_steps`]) only where the firmware no
+/// longer trusts itself: lock-outs (overrun guard, internal error) and
+/// `Shutdown` faults; a hard fault forces the pins in board code. The
+/// burst output has nothing pending: no effect.
 pub(crate) const ORDINARY_STOP_DROPS_STEPS: bool = false;
 
 /// The timed hand-over (a timed back end only), out of line as

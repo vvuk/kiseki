@@ -25,3 +25,12 @@ Implements docs/step-timing-proposal.md (accepted with all section 8 recommendat
 - Fill cost is several times the estimate (about 620 instructions per motor, 70 per step under QEMU): ksk-3380.
 - Section 5's "homing improves without host changes": the host computes the trigger-instant position with the burst staircase convention; timed steps follow the ideal trajectory, so the host needs the output's lead to benefit (a capability, wire change).
 - Budget merging cannot coincide steps of motors whose stream phases differ without moving steps out of their windows: best effort there.
+
+## Round A fixes (2026-11-29)
+
+- [x] Lagging-player harness (unit tests across lags 0-2; simulator `SimTimedSpec::player_lag`, e2e `timed_steps_with_a_late_player`); majors 1-4 shown failing under lag, then fixed (clear keeps sealed frames, DIR forgotten on clear, tail rounds per motor + lost-step fault `INTERNAL_STEPS_LOST`, ring of 8 + clamped/seal_waits + refuse-and-latch)
+- [x] Minors: DIR setup held by the player (`Event::due`); coarse-path DIR-shift collision (a step merged onto its own slot) fixed; reversal `div_euclid` gone
+- [x] Stops DECIDED (user, 2026-11-29): play out on ordinary stops, drop on lock-outs/Shutdown/hard fault
+- [x] Cost round (ksk-3380 progress)
+- [ ] Recorded minors left: relocated late steps do not update the track (next frame's first step may be 1 slot after a relocated one); tail rounds may run into the next frame; regrid uses each motor's latest window phase (a stream restarted mid-frame may let a merged step cross its old window); derivation of the empirical error bound (+5 %, S 2^-12) in docs
+- [ ] Round B: G0 TIM2-compare event interrupt (HANDOFF.md)

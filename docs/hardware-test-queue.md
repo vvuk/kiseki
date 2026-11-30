@@ -3462,8 +3462,11 @@ fit. Results: (pending hardware run).
 
 - [ ] **Closes:** the round-A cost estimates of `docs/motion.md` "Timed
   step placement" (instruction counts from QEMU's Cortex-M0 model, not
-  cycles): fill about 620 instructions per moving motor and 70 per step,
-  player `next` per event; and the placement on real pins.
+  cycles; after the round A fixes, `fw/step-time-bench/run.sh`): fill +
+  seal about 250 instructions per moving motor and 40 per step, typical
+  tick 1 230, over budget 6 200 (4 x 10 steps), player `begin` + event +
+  `end` 185; and the placement on real pins, including an event interrupt
+  held late (DIR setup kept, frames play out after a halt).
 - **Equipment:** SKR Mini E3 V3.0 over USB, logic analyser on the EXP1
   mirror pins (PB5/PB8/PB9, round B). **Motor power (VM) off.**
 - **Build:** the round-B timed image (`KISEKI_STEP_OUTPUT=timed`), bench

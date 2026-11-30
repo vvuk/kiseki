@@ -105,12 +105,14 @@ fn crossing_convention_matches_the_evaluator_floor() {
             assert!((0.0..=1.0 + 1e-12).contains(&u), "u {u} outside the tick");
             let want = ((u * f64::from(slots)).floor() as u32).min(u32::from(slots));
             let got = p >> SLOT_BITS;
-            // Q.24 reciprocal and Q.16 accumulation: at most one slot,
-            // and only where u * S is within 2^-10 of a slot edge.
+            // 32-bit reciprocal (relative 2^-15 at worst) and Q.16
+            // accumulation: at most one slot, and only where u * S is
+            // within S 2^-14 (0.006 slot) of a slot edge.
             if got != want {
                 let edge = (u * f64::from(slots)).fract();
+                let tol = f64::from(slots) * 2f64.powi(-14);
                 assert!(
-                    got.abs_diff(want) == 1 && (edge < 1e-3 || edge > 1.0 - 1e-3),
+                    got.abs_diff(want) == 1 && (edge < tol || edge > 1.0 - tol),
                     "case {case} step {i}: slot {got} want {want} (u {u})"
                 );
             }
@@ -149,15 +151,18 @@ fn integer_start_convention() {
     assert_eq!(c.next().map(|p| p >> 16), Some(100));
 }
 
-/// The reciprocal along accelerating trajectories: kept, Newton or
-/// reseeded, it is never off by more than 2^-12 relative, so the last
-/// step's slot is never off by more than one slot (in fact < 0.03).
+/// The 32-bit reciprocal along accelerating trajectories: kept, Newton or
+/// reseeded, its increment (Q.16 slots per step) and first crossing are
+/// never off by more than 2^-12 relative (plus the mantissa's 2^-15 and a
+/// Q.16 unit), so the last step's slot is never off by more than a few
+/// hundredths of a slot.
 #[test]
 fn reciprocal_accuracy_and_kinds() {
     let mut s = 99u64;
     let mut kinds = [0u32; 4];
     let mut worst_rel = 0f64;
     let mut worst_slot = 0f64;
+    let slots = 100u32;
     for _ in 0..200 {
         let mut r = Recip::default();
         let mut d = (rng(&mut s) % (100 << 24)) as f64 + 65537.0;
@@ -165,22 +170,24 @@ fn reciprocal_accuracy_and_kinds() {
         for _ in 0..500 {
             d = (d + acc).clamp(65537.0, 127.0 * 16_777_216.0);
             let di = d as u32;
-            let (inv, k) = r.update(di);
+            let k = r.update(di);
             kinds[k as usize] += 1;
-            let inv = inv.unwrap();
-            let exact = 2f64.powi(48) / f64::from(di);
-            let rel = (f64::from(inv) - exact).abs() / exact;
+            let exact = f64::from(slots) * 2f64.powi(40) / f64::from(di);
+            let rel = (f64::from(r.inc(slots)) - exact).abs() / exact;
             worst_rel = worst_rel.max(rel);
+            // First crossing at x1 = 2^24 (one whole step): u ~ 1 / d.
+            let x1 = 1u32 << 24;
+            let fe = f64::from(x1) * exact / 2f64.powi(24);
+            if fe < f64::from(slots) * 65536.0 {
+                let err = (f64::from(r.first(x1, slots)) - fe).abs() / 65536.0;
+                worst_slot = worst_slot.max(err);
+            }
             // Last step of a full tick: u ~ 1, error in slots ~ S * rel.
-            let n = (f64::from(di) / 16_777_216.0).floor().max(1.0);
-            // (x1 <= d: the sample's last crossing is at u <= 1.)
-            let u = (n * exact / 16_777_216.0).min(1.0);
-            let slot_err = (f64::from(inv) - exact) / exact * u * 100.0;
-            worst_slot = worst_slot.max(slot_err.abs());
+            worst_slot = worst_slot.max(rel * f64::from(slots));
         }
     }
     assert!(
-        worst_rel <= 2f64.powi(-12) + 2f64.powi(-16),
+        worst_rel <= 2f64.powi(-12) + 2f64.powi(-15),
         "rel {worst_rel}"
     );
     assert!(worst_slot < 0.05, "slot {worst_slot}");
@@ -188,12 +195,15 @@ fn reciprocal_accuracy_and_kinds() {
     assert!(kinds[RecipKind::Newton as usize] > 0);
     assert!(kinds[RecipKind::Reseed as usize] >= 200);
     let mut r = Recip::default();
-    assert_eq!(r.update(SLOW_D1).1, RecipKind::Slow);
-    // A large jump reseeds; a constant d keeps.
-    assert_eq!(r.update(10 << 24).1, RecipKind::Reseed);
-    assert_eq!(r.update(10 << 24).1, RecipKind::Kept);
-    assert_eq!(r.update(15 << 24).1, RecipKind::Reseed);
-    assert_eq!(r.update((15 << 24) + (15 << 18)).1, RecipKind::Newton);
+    assert_eq!(r.update(SLOW_D1), RecipKind::Slow);
+    // A large jump reseeds; a constant d keeps; an octave keeps.
+    assert_eq!(r.update(10 << 24), RecipKind::Reseed);
+    assert_eq!(r.update(10 << 24), RecipKind::Kept);
+    assert_eq!(r.update(15 << 24), RecipKind::Reseed);
+    assert_eq!(r.update((15 << 24) + (15 << 17)), RecipKind::Newton);
+    // A small change across an octave shifts r: no division.
+    assert_eq!(r.update((1 << 28) - (1 << 14)), RecipKind::Reseed);
+    assert_ne!(r.update((1 << 28) + (1 << 14)), RecipKind::Reseed);
 }
 
 // ------------------------------------------------------------ harness

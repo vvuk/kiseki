@@ -305,7 +305,7 @@ pub trait StepOutput {
     /// exact) and plays them later; [`StepOutput::flush_steps`] follows as
     /// for `step`. A triggered stop, a disarm and every ordinary stop
     /// (halt, host stop, session end, a `StopMotion` fault) let everything
-    /// already handed over play (no call; PROPOSED, see
+    /// already handed over play (no call; DECIDED, see
     /// `docs/decisions.md`). Default: `step`.
     #[inline(always)]
     fn step_timed(
