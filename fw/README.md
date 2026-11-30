@@ -1023,7 +1023,7 @@ What changes in a timed image:
   us, credit kicks 800 us, minimum sensor interval 1.6 ms; proposal
   section 4). `MAX_STEPS_PER_TICK` =
   `kiseki_fw_support::step_interval::g0_timed(available motors)`
-  (PROPOSED, `G0_COST` entry 70 MEASURED on the SKR, #173): SKR 2 (10 000
+  (DECIDED 2026-11-30, `G0_COST` entry 70 MEASURED on the SKR, #173): SKR 2 (10 000
   steps/s per motor, four motors), EBB36 11 (55 000 steps/s). A compile-time assert
   keeps the modelled tick at the limit (handler preemptions included)
   within the overrun guard's window budget (`tick_guard::budget`). Above it the per-sample check raises
