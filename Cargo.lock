@@ -620,6 +620,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiseki-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kiseki-board"
 version = "0.1.0"
 dependencies = [
@@ -636,8 +644,10 @@ name = "kiseki-cli"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
+ "kiseki-api",
  "kiseki-board",
  "kiseki-config",
+ "kiseki-daemon",
  "kiseki-gcode",
  "kiseki-host",
  "kiseki-link",
@@ -645,6 +655,7 @@ dependencies = [
  "kiseki-proto",
  "kiseki-sim",
  "kiseki-time",
+ "serde",
  "serde_json",
 ]
 
@@ -656,6 +667,22 @@ dependencies = [
  "kiseki-kdl",
  "kiseki-proto",
  "kiseki-thermal",
+]
+
+[[package]]
+name = "kiseki-daemon"
+version = "0.1.0"
+dependencies = [
+ "ctrlc",
+ "kiseki-api",
+ "kiseki-config",
+ "kiseki-gcode",
+ "kiseki-httpd",
+ "kiseki-machine",
+ "kiseki-sim",
+ "kiseki-time",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,15 @@
+[package]
+name = "kiseki-api"
+description = "Wire types of the Kiseki daemon API: JSON envelope, methods, results, errors, topics, the state document. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -96,6 +96,8 @@
 //! kiseki-cli --config FILE [--sim [--pty] [--sim-start X,Y,Z]] [--force-can-reset] machine [CMD; CMD; ...]
 //! kiseki-cli --config FILE [--sim [--pty]] gcode FILE|-
 //! kiseki-cli --config FILE [--sim] print FILE            print job: progress, p/r/c keys, Ctrl-C cancels
+//! kiseki-cli --daemon [SOCK] status|gcode|home|enable|disable|recover|files|print|pause|resume|cancel|estop
+//!                                                        client of a running kiseki-daemon (`daemon_cmd`)
 //! ```
 //! `--can IFNAME [--id ID]` brings the bus up as a host does (guard, reset
 //! node ids, discovery; `--force-can-reset` overrides the guard) and talks
@@ -115,6 +117,7 @@
 
 mod bench;
 mod can_open;
+mod daemon_cmd;
 mod devices_cmd;
 mod machine_cmd;
 
@@ -1182,6 +1185,14 @@ fn main() -> std::process::ExitCode {
 
 fn real_main() -> Res {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--daemon") {
+        // A client of a running kiseki-daemon (no device is opened here).
+        let code = daemon_cmd::main(&args, &mut std::io::stdout())?;
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--config") {
         return machine_cmd::main(&args);
     }

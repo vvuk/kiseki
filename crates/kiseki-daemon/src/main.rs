@@ -1,0 +1,323 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `kiseki-daemon`: the host daemon (`docs/daemon-proposal.md`), slice 1:
+//! a simulated printer only.
+//!
+//! ```text
+//! kiseki-daemon --config FILE --sim [--boards DIR]... [--seed N]
+//!               [--pace N | --realtime]
+//!               [--socket PATH] [--listen ADDR:PORT | --no-listen]
+//!               [--allow-origin ORIGIN]... [--static DIR] [--data DIR]
+//!               [--telemetry[=PATH|ADDR:PORT]]
+//! ```
+//!
+//! * `--sim`: required (real devices are slice 2). The printer runs in
+//!   virtual time held to real time (`--pace N`: N times real time,
+//!   default 1), or on the real clock with `--realtime`.
+//! * `--socket PATH`: the Unix socket (default
+//!   `$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600).
+//! * `--listen ADDR:PORT`: the WebSocket (`/api/ws`) and the web app
+//!   (default `127.0.0.1:8780`). An address that is not loopback is
+//!   reachable from the network and has no authentication.
+//! * `--allow-origin ORIGIN`: a further origin a browser page may connect
+//!   from (the Vite dev server: `http://localhost:5173`).
+//! * `--data DIR`: the data directory (default
+//!   `$XDG_DATA_HOME/kiseki/<printer>/`); G-code files are in `DIR/gcode/`.
+//! * `--telemetry`: the telemetry tap, as `kiseki-cli print --telemetry`.
+//!
+//! SIGINT or SIGTERM: a running job is cancelled, the simulated machine is
+//! shut down and the socket removed; a second signal exits at once.
+
+use kiseki_config::{LoadOptions, PrinterConfig};
+use kiseki_daemon::server::{self, ServerOptions};
+use kiseki_daemon::{Daemon, DaemonOptions};
+use kiseki_machine::sim::SimOptions;
+use kiseki_machine::telemetry::{Listen, Tap, TapOptions};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// Simulated link delay and jitter (as `kiseki-cli --sim`: USB-like).
+const SIM_LINK_DELAY: Duration = Duration::from_micros(100);
+const SIM_LINK_JITTER: Duration = Duration::from_micros(50);
+
+struct Opts {
+    config: PathBuf,
+    boards: Vec<PathBuf>,
+    sim: bool,
+    seed: u64,
+    pace: f64,
+    realtime: bool,
+    socket: PathBuf,
+    listen: Option<String>,
+    allow_origins: Vec<String>,
+    static_dir: Option<PathBuf>,
+    data: Option<PathBuf>,
+    telemetry: Option<Listen>,
+}
+
+const USAGE: &str = "usage: kiseki-daemon --config FILE --sim [--boards DIR]... [--seed N] \
+[--pace N | --realtime] [--socket PATH] [--listen ADDR:PORT | --no-listen] \
+[--allow-origin ORIGIN]... [--static DIR] [--data DIR] [--telemetry[=PATH|ADDR:PORT]]";
+
+fn parse(args: &[String]) -> Result<Opts, String> {
+    let mut o = Opts {
+        config: PathBuf::new(),
+        boards: Vec::new(),
+        sim: false,
+        seed: 1,
+        pace: 1.0,
+        realtime: false,
+        socket: kiseki_api::default_socket(),
+        listen: Some(kiseki_api::DEFAULT_ADDR.into()),
+        allow_origins: Vec::new(),
+        static_dir: None,
+        data: None,
+        telemetry: None,
+    };
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match a.as_str() {
+            "--config" => o.config = val("--config")?.into(),
+            "--boards" => o.boards.push(val("--boards")?.into()),
+            "--sim" => o.sim = true,
+            "--realtime" => o.realtime = true,
+            "--seed" => {
+                o.seed = val("--seed")?
+                    .parse()
+                    .map_err(|_| "--seed: an unsigned integer")?;
+            }
+            "--pace" => {
+                o.pace = val("--pace")?
+                    .parse()
+                    .ok()
+                    .filter(|v: &f64| v.is_finite() && *v > 0.0)
+                    .ok_or("--pace: a positive number (1 = real time)")?;
+            }
+            "--socket" => o.socket = val("--socket")?.into(),
+            "--listen" => o.listen = Some(val("--listen")?),
+            "--no-listen" => o.listen = None,
+            "--allow-origin" => o.allow_origins.push(val("--allow-origin")?),
+            "--static" => o.static_dir = Some(val("--static")?.into()),
+            "--data" => o.data = Some(val("--data")?.into()),
+            "--telemetry" => o.telemetry = Some(Listen::default_unix()),
+            "-h" | "--help" => return Err(USAGE.into()),
+            a => match a.strip_prefix("--telemetry=") {
+                Some(v) => o.telemetry = Some(Listen::parse(v)),
+                None => return Err(format!("unknown argument `{a}`\n{USAGE}")),
+            },
+        }
+    }
+    if o.config.as_os_str().is_empty() {
+        return Err(format!("--config FILE is required\n{USAGE}"));
+    }
+    if !o.sim {
+        return Err(
+            "this daemon drives a simulated printer only (real devices: slice 2 of docs/daemon-proposal.md); run with --sim".into(),
+        );
+    }
+    Ok(o)
+}
+
+/// `$XDG_DATA_HOME/kiseki/<printer>` (else `~/.local/share/...`, else the
+/// temporary directory).
+fn default_data(printer: &str) -> PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|d| !d.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/share"))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("kiseki").join(printer)
+}
+
+fn run(o: Opts) -> Result<(), String> {
+    let printer = o
+        .config
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("printer")
+        .to_string();
+    let mut boards = o.boards.clone();
+    if boards.is_empty() {
+        // As kiseki-cli: `boards/` in the working directory.
+        boards.push("boards".into());
+    }
+    // A config that does not load leaves the daemon up in `config-error`
+    // with the diagnostics in the state.
+    let config = PrinterConfig::load(&o.config, &LoadOptions { board_dirs: boards })
+        .map(|mut cfg| {
+            // The simulator's probe is not the machine's: its calibration
+            // comes from the simulator's model, and a calibration run
+            // here never writes the real machine's file.
+            if let Some(p) = cfg.probe.as_mut() {
+                let name = p
+                    .calibration_file
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("printer.probe.kdl")
+                    .to_string();
+                p.calibration_file = std::env::temp_dir().join(format!("kiseki-sim-{name}"));
+            }
+            kiseki_machine::sim::with_model_calibration(cfg)
+        })
+        .map_err(|e| {
+            eprintln!("config: {e}");
+            e.to_string().lines().map(String::from).collect::<Vec<_>>()
+        });
+    if let Ok(c) = &config {
+        for w in &c.warnings {
+            eprintln!("{}", w.to_string().replace(": error: ", ": warning: "));
+        }
+    }
+    let data = o.data.clone().unwrap_or_else(|| default_data(&printer));
+    let gcode_dir = data.join("gcode");
+    std::fs::create_dir_all(&gcode_dir).map_err(|e| format!("{}: {e}", gcode_dir.display()))?;
+
+    // The creator of a virtual world is one of its participants: this
+    // thread, which from here on waits only through the clock.
+    let clock = if o.realtime {
+        kiseki_time::Clock::real()
+    } else {
+        kiseki_time::World::new(o.seed)
+    };
+    let virtual_time = clock.is_virtual();
+    let so = SimOptions {
+        clock: virtual_time.then(|| clock.clone()),
+        seed: o.seed,
+        can_bus: true,
+        delay: if virtual_time {
+            vec![SIM_LINK_DELAY]
+        } else {
+            Vec::new()
+        },
+        jitter: if virtual_time {
+            vec![SIM_LINK_JITTER]
+        } else {
+            Vec::new()
+        },
+        ..SimOptions::default()
+    };
+    let (source, _sim) = kiseki_daemon::sim_source(so);
+    // Bound before bring-up: a taken address fails before anything runs.
+    let telemetry = match &o.telemetry {
+        Some(l) => {
+            if l.is_exposed() {
+                eprintln!(
+                    "warning: telemetry on {l} is reachable from the network and has no authentication"
+                );
+            }
+            let b = Tap::bind(TapOptions {
+                listen: vec![l.clone()],
+                source: format!("kiseki-daemon {}", env!("CARGO_PKG_VERSION")),
+                interval: kiseki_machine::telemetry::INTERVAL,
+            })
+            .map_err(|e| format!("--telemetry {l}: {e}"))?;
+            eprintln!("telemetry: listening on {l}");
+            Some(b)
+        }
+        None => None,
+    };
+    let mut dopts = DaemonOptions::new(printer.clone(), config, source, gcode_dir.clone());
+    dopts.config_file = o.config.display().to_string();
+    dopts.telemetry = telemetry;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        ctrlc::set_handler(move || {
+            if stop.swap(true, Ordering::SeqCst) {
+                // The second signal: at once (the socket is removed by the
+                // next start, which replaces a stale one).
+                std::process::exit(130);
+            }
+            eprintln!("\nsignal: shutting down (again to exit at once)");
+        })
+        .map_err(|e| e.to_string())?;
+    }
+
+    let pace_stop = Arc::new(AtomicBool::new(false));
+    let pacer = if virtual_time {
+        eprintln!("sim: virtual time, paced at {}x real time", o.pace);
+        clock
+            .pace(o.pace, Duration::from_millis(10), pace_stop.clone())
+            .transpose()
+            .map_err(|e| e.to_string())?
+    } else {
+        eprintln!("sim: real time");
+        None
+    };
+    let daemon = Daemon::spawn(&clock, dopts).map_err(|e| e.to_string())?;
+    let static_dir = o
+        .static_dir
+        .clone()
+        .or_else(kiseki_httpd::default_static_dir);
+    let srv = server::start(
+        &daemon.handle(),
+        ServerOptions {
+            unix: Some(o.socket.clone()),
+            tcp: o.listen.clone(),
+            allow_origins: o.allow_origins.clone(),
+            static_dir: static_dir.clone(),
+        },
+    )
+    .map_err(|e| format!("listen: {e}"));
+    let srv = match srv {
+        Ok(s) => s,
+        Err(e) => {
+            daemon.shutdown();
+            return Err(e);
+        }
+    };
+    eprintln!(
+        "printer `{printer}`; G-code files in {}",
+        gcode_dir.display()
+    );
+    eprintln!("api: unix socket {} (mode 0600)", o.socket.display());
+    if let Some(a) = srv.tcp_addr() {
+        if server::is_exposed(&a) {
+            eprintln!(
+                "warning: the API on {a} is reachable from the network and has no authentication"
+            );
+        }
+        match &static_dir {
+            Some(d) => eprintln!(
+                "api: ws://{a}/api/ws; web app http://{a}/#/control (files from {})",
+                d.display()
+            ),
+            None => eprintln!("api: ws://{a}/api/ws; web app not built (web/README.md)"),
+        }
+    }
+    while !stop.load(Ordering::SeqCst) {
+        clock.sleep(Duration::from_millis(100));
+    }
+    daemon.shutdown();
+    drop(srv);
+    pace_stop.store(true, Ordering::SeqCst);
+    if let Some(p) = pacer {
+        let _ = p.join();
+    }
+    Ok(())
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match parse(&args).and_then(run) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("kiseki-daemon: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}

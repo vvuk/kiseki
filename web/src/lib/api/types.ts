@@ -1,0 +1,219 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Typed model of the daemon API (docs/daemon-proposal.md, section 4).
+// Mirrors crates/kiseki-api/src/lib.rs; schema-check.ts makes the type
+// checker compare it with fixture.json, which a Rust test writes from the
+// Rust types. `null` stands for a Rust `None`.
+
+/** The API version this page understands (`kiseki_api::API_VERSION`). */
+export const API_VERSION = 0;
+/** The WebSocket's path on the daemon's port (`kiseki_api::WS_PATH`). */
+export const WS_PATH = '/api/ws';
+
+type N = number | null;
+type S = string | null;
+
+export type Summary =
+  | 'config-error'
+  | 'no-device'
+  | 'connecting'
+  | 'idle'
+  | 'printing'
+  | 'paused'
+  | 'faulted'
+  | 'shutdown';
+export type ErrorCode =
+  | 'bad-request'
+  | 'unknown-method'
+  | 'state'
+  | 'refused'
+  | 'fault'
+  | 'busy'
+  | 'cancelled'
+  | 'not-found'
+  | 'io';
+export type Topic = 'state' | 'event' | 'console' | 'job';
+export type Session = 'none' | 'connecting' | 'up' | 'closing';
+export type Level = 'info' | 'warn' | 'error';
+
+export interface Hello {
+  type: 'hello';
+  api: number;
+  daemon: string;
+  printer: string;
+  instance: string;
+  methods: string[];
+}
+
+export interface ApiError {
+  code: ErrorCode;
+  message: string;
+  summary: Summary | null;
+}
+
+export interface Response {
+  id: N;
+  result?: unknown;
+  error?: ApiError;
+}
+
+export interface ConfigState {
+  ok: boolean;
+  file: string;
+  errors: string[];
+}
+
+export interface DeviceState {
+  name: string;
+  board: string;
+  link_failed: S;
+}
+
+export interface MachineState {
+  /** connected, configured (motors released), ready, faulted, shutdown */
+  state: string;
+  reason: S;
+  homed: boolean[];
+  position: N[];
+  release_in_s: N;
+  fault_released: boolean;
+  devices: DeviceState[];
+}
+
+export interface HeaterState {
+  name: string;
+  temp: N;
+  target: number;
+  duty: number;
+}
+
+export interface FanState {
+  name: string;
+  duty: number;
+}
+
+export interface JobStatus {
+  name: string;
+  /** idle, running, pausing, paused, cancelling, done, cancelled, failed */
+  state: string;
+  reason: S;
+  line: number;
+  read_line: number;
+  total_lines: N;
+  bytes: number;
+  total_bytes: N;
+  layer: N;
+  progress: N;
+  z_mm: N;
+  elapsed_s: number;
+  paused_s: number;
+  remaining_s: N;
+  waiting: S;
+}
+
+export interface JobReport {
+  status: JobStatus;
+  output: string[];
+}
+
+export interface QueueState {
+  running: S;
+  pending: number;
+}
+
+export interface StateDoc {
+  summary: Summary;
+  t_s: number;
+  config: ConfigState;
+  session: Session;
+  last_error: S;
+  machine: MachineState | null;
+  heaters: HeaterState[];
+  fans: FanState[];
+  job: JobStatus | null;
+  last_job: JobReport | null;
+  queue: QueueState;
+  /** Reserved for extension-published state, keyed by extension name. */
+  ext: { [name: string]: unknown };
+}
+
+export interface Event {
+  seq: number;
+  t_s: number;
+  level: Level;
+  message: string;
+}
+
+export interface ConsoleEntry {
+  seq: number;
+  t_s: number;
+  client: number;
+  line: string;
+  output: string[];
+  error: ApiError | null;
+}
+
+export type Notification =
+  | { topic: 'state'; data: StateDoc }
+  | { topic: 'event'; data: Event }
+  | { topic: 'console'; data: ConsoleEntry }
+  | { topic: 'job'; data: JobStatus };
+
+export type ServerMessage = Hello | Response | Notification;
+
+/** An object without fields (`{}` on the wire). */
+export type Empty = Record<never, never>;
+
+// Results.
+export type Ack = Empty;
+export interface EstopResult {
+  halted: boolean;
+  pending: boolean;
+}
+export interface TopicsResult {
+  topics: Topic[];
+}
+export interface OutputResult {
+  output: string[];
+  machine: string;
+}
+export interface FileInfo {
+  name: string;
+  size: number;
+}
+export interface FilesResult {
+  dir: string;
+  files: FileInfo[];
+}
+export interface JobStartResult {
+  file: string;
+  total_bytes: N;
+  total_lines: N;
+}
+
+/** Every method: its parameters and its result. */
+export interface Methods {
+  'state.get': { params: Empty; result: StateDoc };
+  subscribe: { params: { topics: Topic[] }; result: TopicsResult };
+  unsubscribe: { params: { topics: Topic[] }; result: TopicsResult };
+  'files.list': { params: Empty; result: FilesResult };
+  'gcode.run': { params: { line: string }; result: OutputResult };
+  'machine.home': { params: { axes: string[] }; result: OutputResult };
+  'machine.enable': { params: Empty; result: OutputResult };
+  'machine.disable': { params: Empty; result: OutputResult };
+  'machine.recover': { params: Empty; result: OutputResult };
+  'job.start': { params: { file: string }; result: JobStartResult };
+  'job.pause': { params: Empty; result: Ack };
+  'job.resume': { params: Empty; result: Ack };
+  'job.cancel': { params: Empty; result: Ack };
+  estop: { params: Empty; result: EstopResult };
+}
+export type Method = keyof Methods;
+
+export interface Request<M extends Method = Method> {
+  id: number;
+  method: M;
+  params: Methods[M]['params'];
+}

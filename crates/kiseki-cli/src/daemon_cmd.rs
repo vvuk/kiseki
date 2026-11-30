@@ -1,0 +1,451 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `kiseki-cli --daemon [SOCK] COMMAND`: a client of a running
+//! `kiseki-daemon` over its Unix socket (`docs/daemon-proposal.md`,
+//! section 4; one JSON message per line, types in `kiseki-api`).
+//!
+//! ```text
+//! kiseki-cli --daemon [SOCK] status            state summary, machine, heaters, job
+//! kiseki-cli --daemon [SOCK] gcode LINE...     one console line (answered when its motion ended)
+//! kiseki-cli --daemon [SOCK] home [x] [y] [z]  home (all axes without arguments)
+//! kiseki-cli --daemon [SOCK] enable | disable | recover
+//! kiseki-cli --daemon [SOCK] files             the daemon's G-code directory
+//! kiseki-cli --daemon [SOCK] print FILE [--no-wait]
+//!                                              start a job from that directory and follow it
+//! kiseki-cli --daemon [SOCK] pause | resume | cancel
+//! kiseki-cli --daemon [SOCK] estop             emergency stop (never waits for the queue)
+//! ```
+//!
+//! `SOCK` defaults to `$XDG_RUNTIME_DIR/kiseki.sock`. `print` follows the
+//! job to its end (exit code 0 done, 1 failed, 2 cancelled, as
+//! `--config ... print`); interrupting the client leaves the job running.
+
+use kiseki_api::{
+    ApiError, Call, EstopResult, FilesResult, GcodeRunParams, HomeParams, JobStartParams,
+    JobStartResult, JobStatus, Notification, OutputResult, ServerMessage, StateDoc, Topic,
+    TopicsParams,
+};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+
+type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const COMMANDS: [&str; 12] = [
+    "status", "gcode", "home", "enable", "disable", "recover", "files", "print", "pause", "resume",
+    "cancel", "estop",
+];
+
+const USAGE: &str = "usage: kiseki-cli --daemon [SOCK] status | gcode LINE... | home [x] [y] [z] | \
+enable | disable | recover | files | print FILE [--no-wait] | pause | resume | cancel | estop";
+
+/// A connection to the daemon.
+pub struct Conn {
+    r: BufReader<UnixStream>,
+    w: UnixStream,
+    next: u64,
+    /// The hello.
+    pub hello: kiseki_api::Hello,
+}
+
+impl Conn {
+    /// Connect and read the hello.
+    pub fn open(path: &Path) -> Res<Conn> {
+        let s = UnixStream::connect(path).map_err(|e| {
+            format!(
+                "{}: {e} (is kiseki-daemon running? its socket: --socket PATH)",
+                path.display()
+            )
+        })?;
+        let mut c = Conn {
+            w: s.try_clone()?,
+            r: BufReader::new(s),
+            next: 1,
+            hello: kiseki_api::Hello {
+                kind: String::new(),
+                api: 0,
+                daemon: String::new(),
+                printer: String::new(),
+                instance: String::new(),
+                methods: Vec::new(),
+            },
+        };
+        match c.read()? {
+            ServerMessage::Hello(h) => c.hello = h,
+            other => return Err(format!("expected a hello, got {}", other.to_line()).into()),
+        }
+        if c.hello.api != kiseki_api::API_VERSION {
+            return Err(format!(
+                "the daemon speaks API version {}, this client {}",
+                c.hello.api,
+                kiseki_api::API_VERSION
+            )
+            .into());
+        }
+        Ok(c)
+    }
+
+    /// The next message.
+    pub fn read(&mut self) -> Res<ServerMessage> {
+        let mut l = String::new();
+        if self.r.read_line(&mut l)? == 0 {
+            return Err("the daemon closed the connection".into());
+        }
+        Ok(serde_json::from_str(&l).map_err(|e| format!("bad message from the daemon: {e}"))?)
+    }
+
+    /// Send a request and wait for its answer; notifications that arrive
+    /// meanwhile go to `on_note`.
+    pub fn call<T: serde::de::DeserializeOwned>(
+        &mut self,
+        call: &Call,
+        mut on_note: impl FnMut(Notification),
+    ) -> Res<T> {
+        let id = self.next;
+        self.next += 1;
+        let mut line = serde_json::to_string(&call.request(id))?;
+        line.push('\n');
+        self.w.write_all(line.as_bytes())?;
+        loop {
+            match self.read()? {
+                ServerMessage::Response(r) if r.id == Some(id) => {
+                    let v = r.into_result().map_err(api_error)?;
+                    return Ok(serde_json::from_value(v)?);
+                }
+                ServerMessage::Notification(n) => on_note(n),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn api_error(e: ApiError) -> Box<dyn std::error::Error> {
+    e.to_string().into()
+}
+
+/// `--daemon [SOCK] COMMAND...` from the full argument list; the job's
+/// exit code for `print`, else 0.
+pub fn main(args: &[String], out: &mut dyn Write) -> Res<i32> {
+    let i = args
+        .iter()
+        .position(|a| a == "--daemon")
+        .ok_or("--daemon")?;
+    let mut rest: Vec<&str> = args[..i]
+        .iter()
+        .chain(&args[i + 1..])
+        .map(String::as_str)
+        .collect();
+    // The socket is optional: the word after --daemon is one unless it is
+    // a command.
+    let sock = match args.get(i + 1) {
+        Some(a) if !COMMANDS.contains(&a.as_str()) => {
+            rest.remove(i);
+            PathBuf::from(a)
+        }
+        _ => kiseki_api::default_socket(),
+    };
+    let (cmd, rest) = rest.split_first().ok_or(USAGE)?;
+    let mut c = Conn::open(&sock)?;
+    let ignore = |_: Notification| {};
+    let output = |out: &mut dyn Write, o: OutputResult| -> Res {
+        for l in &o.output {
+            writeln!(out, "{l}")?;
+        }
+        writeln!(out, "machine {}", o.machine)?;
+        Ok(())
+    };
+    match *cmd {
+        "status" => {
+            let d: StateDoc = c.call(&Call::StateGet, ignore)?;
+            write!(out, "{}", status_text(&c.hello.printer, &d))?;
+        }
+        "gcode" => {
+            if rest.is_empty() {
+                return Err("gcode LINE".into());
+            }
+            let line = rest.join(" ");
+            let o = c.call(&Call::GcodeRun(GcodeRunParams { line }), ignore)?;
+            output(out, o)?;
+        }
+        "home" => {
+            let axes = rest.iter().map(|a| a.to_lowercase()).collect();
+            let o = c.call(&Call::MachineHome(HomeParams { axes }), ignore)?;
+            output(out, o)?;
+        }
+        "enable" => output(out, c.call(&Call::MachineEnable, ignore)?)?,
+        "disable" => output(out, c.call(&Call::MachineDisable, ignore)?)?,
+        "recover" => output(out, c.call(&Call::MachineRecover, ignore)?)?,
+        "files" => {
+            let f: FilesResult = c.call(&Call::FilesList, ignore)?;
+            writeln!(out, "{}", f.dir)?;
+            for x in &f.files {
+                writeln!(out, "  {:>10}  {}", x.size, x.name)?;
+            }
+        }
+        "print" => {
+            let wait = !rest.contains(&"--no-wait");
+            let file = rest
+                .iter()
+                .find(|a| !a.starts_with("--"))
+                .ok_or("print FILE (a name in the daemon's G-code directory: `files`)")?;
+            return print(&mut c, file, wait, out);
+        }
+        "pause" | "resume" | "cancel" => {
+            let call = match *cmd {
+                "pause" => Call::JobPause,
+                "resume" => Call::JobResume,
+                _ => Call::JobCancel,
+            };
+            let _: kiseki_api::Ack = c.call(&call, ignore)?;
+            writeln!(out, "{cmd} requested")?;
+        }
+        "estop" => {
+            let r: EstopResult = c.call(&Call::Estop, ignore)?;
+            writeln!(
+                out,
+                "{}",
+                match (r.halted, r.pending) {
+                    (true, _) =>
+                        "halted: heaters off, every device halted, motors kept enabled; `recover` when the cause is fixed",
+                    (false, true) =>
+                        "bring-up is running: the machine is halted as soon as it exists",
+                    (false, false) => "nothing to halt (no machine, or already faulted)",
+                }
+            )?;
+        }
+        other => return Err(format!("unknown command `{other}`\n{USAGE}").into()),
+    }
+    Ok(0)
+}
+
+/// One line per job status.
+pub fn job_line(j: &JobStatus) -> String {
+    let pct = j
+        .progress
+        .map_or("?".to_string(), |p| format!("{:.1}", p * 100.0));
+    let mut s = format!(
+        "{} {}: {pct} %, line {} of {}",
+        j.name,
+        j.state,
+        j.line,
+        j.total_lines.map_or("?".into(), |t| t.to_string()),
+    );
+    if let Some(l) = j.layer {
+        s.push_str(&format!(", layer {l}"));
+    }
+    s.push_str(&format!(", {:.0} s elapsed", j.elapsed_s));
+    if let Some(r) = j.remaining_s {
+        s.push_str(&format!(", about {r:.0} s left"));
+    }
+    if let Some(w) = &j.waiting {
+        s.push_str(&format!(", waiting for {w}"));
+    }
+    if let Some(r) = &j.reason {
+        s.push_str(&format!(" ({r})"));
+    }
+    s
+}
+
+fn is_final(state: &str) -> bool {
+    matches!(state, "done" | "cancelled" | "failed")
+}
+
+fn print(c: &mut Conn, file: &str, wait: bool, out: &mut dyn Write) -> Res<i32> {
+    // Subscribed first, so that no status of a short job is missed.
+    let mut seen: Vec<JobStatus> = Vec::new();
+    if wait {
+        let _: kiseki_api::TopicsResult = c.call(
+            &Call::Subscribe(TopicsParams {
+                topics: vec![Topic::Job],
+            }),
+            |_| {},
+        )?;
+    }
+    let s: JobStartResult = c.call(&Call::JobStart(JobStartParams { file: file.into() }), |n| {
+        if let Notification::Job(j) = n {
+            seen.push(j);
+        }
+    })?;
+    writeln!(
+        out,
+        "job {} started ({} lines)",
+        s.file,
+        s.total_lines.map_or("?".into(), |t| t.to_string())
+    )?;
+    if !wait {
+        return Ok(0);
+    }
+    let (mut last_state, mut last_at) = (String::new(), f64::MIN);
+    let mut pending = seen.into_iter();
+    loop {
+        let j = match pending.next() {
+            Some(j) => j,
+            None => match c.read()? {
+                ServerMessage::Notification(Notification::Job(j)) => j,
+                _ => continue,
+            },
+        };
+        if j.state != last_state || j.elapsed_s >= last_at + 10.0 {
+            last_state = j.state.clone();
+            last_at = j.elapsed_s;
+            writeln!(out, "{}", job_line(&j))?;
+        }
+        if is_final(&j.state) {
+            return Ok(match j.state.as_str() {
+                "done" => 0,
+                "cancelled" => 2,
+                _ => 1,
+            });
+        }
+    }
+}
+
+/// The `status` text.
+pub fn status_text(printer: &str, d: &StateDoc) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    let _ = writeln!(s, "printer {printer}: {}", d.summary);
+    if !d.config.ok {
+        for e in &d.config.errors {
+            let _ = writeln!(s, "  config: {e}");
+        }
+    }
+    if let Some(e) = &d.last_error {
+        let _ = writeln!(s, "  last error: {e}");
+    }
+    if let Some(m) = &d.machine {
+        let _ = write!(s, "machine {}", m.state);
+        if let Some(r) = &m.reason {
+            let _ = write!(s, " ({r})");
+        }
+        if let Some(t) = m.release_in_s {
+            let _ = write!(s, "; motors released in {t:.0} s");
+        }
+        let _ = writeln!(s);
+        let axis = |i: usize| match m.position[i] {
+            Some(v) => format!("{v:.3}"),
+            None => "not homed".into(),
+        };
+        let _ = writeln!(s, "position X {} Y {} Z {}", axis(0), axis(1), axis(2));
+    }
+    for h in &d.heaters {
+        let t = h.temp.map_or("?".into(), |t| format!("{t:.1}"));
+        let _ = writeln!(s, "heater {}: {t} / {:.0} °C", h.name, h.target);
+    }
+    for f in &d.fans {
+        let _ = writeln!(s, "fan {}: {:.0} %", f.name, f.duty * 100.0);
+    }
+    if let Some(j) = &d.job {
+        let _ = writeln!(s, "job {}", job_line(j));
+    }
+    if let Some(j) = &d.last_job {
+        let _ = writeln!(s, "last job {}", job_line(&j.status));
+    }
+    if d.queue.running.is_some() || d.queue.pending > 0 {
+        let _ = writeln!(
+            s,
+            "queue: running {}, {} waiting",
+            d.queue.running.as_deref().unwrap_or("nothing"),
+            d.queue.pending
+        );
+    }
+    s
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use kiseki_daemon::server::{self, ServerOptions};
+    use kiseki_daemon::{Daemon, DaemonOptions};
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Against a daemon whose config did not load (the API is up, there
+    /// is no machine): the client connects, prints the state and reports
+    /// refusals as errors.
+    #[test]
+    fn client_talks_to_a_daemon() {
+        let (source, _) = kiseki_daemon::sim_source(kiseki_machine::sim::SimOptions::default());
+        let daemon = Daemon::spawn(
+            &kiseki_time::Clock::real(),
+            DaemonOptions::new(
+                "broken",
+                Err(vec!["broken.kdl:1:1: error: example".into()]),
+                source,
+                std::env::temp_dir().join("kiseki-cli-test-no-such-dir"),
+            ),
+        )
+        .unwrap();
+        let path =
+            std::env::temp_dir().join(format!("kiseki-cli-test-{}.sock", std::process::id()));
+        let srv = server::start(
+            &daemon.handle(),
+            ServerOptions {
+                unix: Some(path.clone()),
+                ..ServerOptions::default()
+            },
+        )
+        .unwrap();
+        let sock = path.to_str().unwrap();
+        let run = |a: &[&str]| {
+            let mut out = Vec::new();
+            let r = main(&args(a), &mut out).map_err(|e| e.to_string());
+            (r, String::from_utf8(out).unwrap())
+        };
+        let (r, out) = run(&["--daemon", sock, "status"]);
+        assert_eq!(r, Ok(0));
+        assert!(out.starts_with("printer broken: config-error\n"), "{out}");
+        assert!(
+            out.contains("config: broken.kdl:1:1: error: example"),
+            "{out}"
+        );
+        let (r, out) = run(&["--daemon", sock, "files"]);
+        assert_eq!(r, Ok(0), "{out}");
+        let (r, _) = run(&["--daemon", sock, "gcode", "G28", "X"]);
+        assert_eq!(r.unwrap_err(), "state: gcode.run: not while config-error");
+        let (r, _) = run(&["--daemon", sock, "print", "a.gcode"]);
+        assert!(r.unwrap_err().starts_with("state: job.start"));
+        let (r, _) = run(&["--daemon", sock, "pause"]);
+        assert!(r.unwrap_err().starts_with("state: job.pause: no job"));
+        let (r, out) = run(&["--daemon", sock, "estop"]);
+        assert_eq!(r, Ok(0));
+        assert!(out.starts_with("nothing to halt"), "{out}");
+        let (r, _) = run(&["--daemon", sock, "dance"]);
+        assert!(r.unwrap_err().starts_with("unknown command `dance`"));
+        drop(srv);
+        let (r, _) = run(&["--daemon", sock, "status"]);
+        assert!(r.unwrap_err().contains("is kiseki-daemon running?"));
+        daemon.shutdown();
+    }
+
+    #[test]
+    fn job_lines() {
+        let j = JobStatus {
+            name: "a.gcode".into(),
+            state: "running".into(),
+            reason: None,
+            line: 10,
+            read_line: 20,
+            total_lines: Some(100),
+            bytes: 1,
+            total_bytes: Some(10),
+            layer: Some(2),
+            progress: Some(0.1),
+            z_mm: Some(0.4),
+            elapsed_s: 30.0,
+            paused_s: 0.0,
+            remaining_s: Some(270.0),
+            waiting: Some("hotend".into()),
+        };
+        assert_eq!(
+            job_line(&j),
+            "a.gcode running: 10.0 %, line 10 of 100, layer 2, 30 s elapsed, about 270 s left, waiting for hotend"
+        );
+        assert!(is_final("failed") && !is_final("paused"));
+    }
+}

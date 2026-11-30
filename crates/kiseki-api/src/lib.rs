@@ -1,0 +1,861 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `kiseki-api`: the wire types of the daemon API (`docs/daemon-proposal.md`,
+//! section 4), the single source of its schema. No I/O.
+//!
+//! One JSON message per line (Unix socket) or per text frame (WebSocket):
+//!
+//! ```text
+//! server, on connect:  {"type":"hello","api":0,"daemon":"0.1.0","printer":"trident","instance":"...","methods":[...]}
+//! request:             {"id":7,"method":"gcode.run","params":{"line":"G28 X"}}
+//! response:            {"id":7,"result":{"output":["..."]}}
+//!                      {"id":7,"error":{"code":"state","message":"printing","summary":"printing"}}
+//! notification:        {"topic":"state","data":{...}}        (no id; only to subscribers)
+//! ```
+//!
+//! * A request is parsed in two steps ([`RawRequest`], then
+//!   [`Call::parse`]) so that a message that is not JSON, a method this
+//!   daemon does not know and parameters of the wrong shape get their own
+//!   error codes ([`ErrorCode::BadRequest`], [`ErrorCode::UnknownMethod`]).
+//!   `params` may be absent for a method without parameters; unknown
+//!   fields are ignored.
+//! * [`API_VERSION`] stays 0 (no compatibility promise) until a test
+//!   version is tagged.
+//! * The TypeScript model (`web/src/lib/api/types.ts`) is checked against
+//!   `web/src/lib/api/fixture.json`, which `tests/fixture.rs` writes from
+//!   these types.
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// The API version in the [`Hello`]. 0: no compatibility promise.
+pub const API_VERSION: u32 = 0;
+
+/// Default TCP address of the WebSocket (and the web app's files).
+pub const DEFAULT_ADDR: &str = "127.0.0.1:8780";
+/// Path of the WebSocket on the TCP port.
+pub const WS_PATH: &str = "/api/ws";
+
+/// The default Unix socket: `$XDG_RUNTIME_DIR/kiseki.sock`, else the
+/// temporary directory.
+pub fn default_socket() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+        .join("kiseki.sock")
+}
+
+/// How a method is served (`docs/daemon-proposal.md`, section 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Class {
+    /// One FIFO for all clients, served by the command thread; answered
+    /// when it has finished or was refused.
+    Queued,
+    /// Acts now, never waits for the queue.
+    Immediate,
+    /// Answered from the published state.
+    Read,
+}
+
+/// The closed set of error codes; clients branch on these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ErrorCode {
+    /// Not JSON, not a request, or parameters of the wrong shape.
+    BadRequest,
+    /// A method this daemon does not have.
+    UnknownMethod,
+    /// Not allowed in the daemon's current state; nothing was sent to a
+    /// device.
+    State,
+    /// The machine refused (a `MachineError` refusal, a G-code error):
+    /// nothing was sent.
+    Refused,
+    /// The machine faulted during the command.
+    Fault,
+    /// The command queue is full.
+    Busy,
+    /// Dropped before it started.
+    Cancelled,
+    /// No such file.
+    NotFound,
+    /// Reading a file failed.
+    Io,
+}
+
+/// The client-facing summary of the daemon state (section 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Summary {
+    /// The config does not load; the API is up, nothing else.
+    ConfigError,
+    /// Config ok, no session.
+    NoDevice,
+    /// Bring-up running.
+    Connecting,
+    /// Session up, no job.
+    Idle,
+    /// A job is running, pausing or cancelling.
+    Printing,
+    /// A job is paused.
+    Paused,
+    /// The machine is faulted.
+    Faulted,
+    /// The daemon is exiting or the machine was shut down.
+    Shutdown,
+}
+
+impl std::fmt::Display for Summary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ConfigError => "config-error",
+            Self::NoDevice => "no-device",
+            Self::Connecting => "connecting",
+            Self::Idle => "idle",
+            Self::Printing => "printing",
+            Self::Paused => "paused",
+            Self::Faulted => "faulted",
+            Self::Shutdown => "shutdown",
+        })
+    }
+}
+
+/// An error answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApiError {
+    /// What kind.
+    pub code: ErrorCode,
+    /// For people.
+    pub message: String,
+    /// The daemon's summary when the error was made (always set for
+    /// [`ErrorCode::State`]).
+    #[serde(default)]
+    pub summary: Option<Summary>,
+}
+
+impl ApiError {
+    /// An error without a summary.
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            summary: None,
+        }
+    }
+
+    /// A [`ErrorCode::State`] refusal.
+    pub fn state(summary: Summary, message: impl Into<String>) -> Self {
+        Self {
+            code: ErrorCode::State,
+            message: message.into(),
+            summary: Some(summary),
+        }
+    }
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let code = serde_json::to_value(self.code)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+        write!(f, "{code}: {}", self.message)
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+/// A topic a client subscribes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Topic {
+    /// The whole [`StateDoc`]: at most 4 per second, and at once on a
+    /// summary or job state change. Sent once on subscribing.
+    State,
+    /// [`Event`]s; the kept ones (500 at most) are replayed on subscribing.
+    Event,
+    /// [`ConsoleEntry`]: every `gcode.run` line from any client with its
+    /// output.
+    Console,
+    /// [`JobStatus`] at the job's status interval while a job exists.
+    Job,
+}
+
+/// Every topic.
+pub const TOPICS: [Topic; 4] = [Topic::State, Topic::Event, Topic::Console, Topic::Job];
+
+/// `subscribe` / `unsubscribe` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TopicsParams {
+    /// The topics.
+    pub topics: Vec<Topic>,
+}
+
+/// `gcode.run` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GcodeRunParams {
+    /// One G-code line.
+    pub line: String,
+}
+
+/// `machine.home` parameters.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HomeParams {
+    /// Axes `x`, `y`, `z`; empty or absent: all.
+    #[serde(default)]
+    pub axes: Vec<String>,
+}
+
+/// `job.start` parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobStartParams {
+    /// A file name in the daemon's G-code directory (one path component).
+    pub file: String,
+}
+
+/// A request's method with its parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Call {
+    /// `state.get` -> [`StateDoc`].
+    StateGet,
+    /// `subscribe` -> [`TopicsResult`].
+    Subscribe(TopicsParams),
+    /// `unsubscribe` -> [`TopicsResult`].
+    Unsubscribe(TopicsParams),
+    /// `files.list` -> [`FilesResult`].
+    FilesList,
+    /// `gcode.run` -> [`OutputResult`]: one console line, answered when
+    /// its motion has finished.
+    GcodeRun(GcodeRunParams),
+    /// `machine.home` -> [`OutputResult`].
+    MachineHome(HomeParams),
+    /// `machine.enable` -> [`OutputResult`].
+    MachineEnable,
+    /// `machine.disable` -> [`OutputResult`].
+    MachineDisable,
+    /// `machine.recover` -> [`OutputResult`].
+    MachineRecover,
+    /// `job.start` -> [`JobStartResult`], answered when the job has
+    /// started; its progress is in the state and on the `job` topic.
+    JobStart(JobStartParams),
+    /// `job.pause` -> [`Ack`].
+    JobPause,
+    /// `job.resume` -> [`Ack`].
+    JobResume,
+    /// `job.cancel` -> [`Ack`].
+    JobCancel,
+    /// `estop` -> [`EstopResult`].
+    Estop,
+}
+
+/// Every method of this API version with its class (the `hello` lists the
+/// names).
+pub const METHODS: [(&str, Class); 14] = [
+    ("state.get", Class::Read),
+    ("subscribe", Class::Read),
+    ("unsubscribe", Class::Read),
+    ("files.list", Class::Read),
+    ("gcode.run", Class::Queued),
+    ("machine.home", Class::Queued),
+    ("machine.enable", Class::Queued),
+    ("machine.disable", Class::Queued),
+    ("machine.recover", Class::Queued),
+    ("job.start", Class::Queued),
+    ("job.pause", Class::Immediate),
+    ("job.resume", Class::Immediate),
+    ("job.cancel", Class::Immediate),
+    ("estop", Class::Immediate),
+];
+
+impl Call {
+    /// The method name.
+    pub fn method(&self) -> &'static str {
+        match self {
+            Self::StateGet => "state.get",
+            Self::Subscribe(_) => "subscribe",
+            Self::Unsubscribe(_) => "unsubscribe",
+            Self::FilesList => "files.list",
+            Self::GcodeRun(_) => "gcode.run",
+            Self::MachineHome(_) => "machine.home",
+            Self::MachineEnable => "machine.enable",
+            Self::MachineDisable => "machine.disable",
+            Self::MachineRecover => "machine.recover",
+            Self::JobStart(_) => "job.start",
+            Self::JobPause => "job.pause",
+            Self::JobResume => "job.resume",
+            Self::JobCancel => "job.cancel",
+            Self::Estop => "estop",
+        }
+    }
+
+    /// The method's class.
+    pub fn class(&self) -> Class {
+        let m = self.method();
+        METHODS
+            .iter()
+            .find(|(n, _)| *n == m)
+            .map_or(Class::Read, |(_, c)| *c)
+    }
+
+    /// The parameters as JSON (`{}` for a method without any).
+    pub fn params(&self) -> Value {
+        let v = match self {
+            Self::Subscribe(p) | Self::Unsubscribe(p) => serde_json::to_value(p),
+            Self::GcodeRun(p) => serde_json::to_value(p),
+            Self::MachineHome(p) => serde_json::to_value(p),
+            Self::JobStart(p) => serde_json::to_value(p),
+            _ => Ok(Value::Object(serde_json::Map::new())),
+        };
+        v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
+    }
+
+    /// From a method name and its parameters (`None` or `null`: none).
+    pub fn parse(method: &str, params: Option<Value>) -> Result<Self, ApiError> {
+        fn p<T: serde::de::DeserializeOwned>(
+            method: &str,
+            v: Option<Value>,
+        ) -> Result<T, ApiError> {
+            let v = match v {
+                None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+                Some(v) => v,
+            };
+            serde_json::from_value(v)
+                .map_err(|e| ApiError::new(ErrorCode::BadRequest, format!("{method}: params: {e}")))
+        }
+        Ok(match method {
+            "state.get" => Self::StateGet,
+            "subscribe" => Self::Subscribe(p(method, params)?),
+            "unsubscribe" => Self::Unsubscribe(p(method, params)?),
+            "files.list" => Self::FilesList,
+            "gcode.run" => Self::GcodeRun(p(method, params)?),
+            "machine.home" => Self::MachineHome(p(method, params)?),
+            "machine.enable" => Self::MachineEnable,
+            "machine.disable" => Self::MachineDisable,
+            "machine.recover" => Self::MachineRecover,
+            "job.start" => Self::JobStart(p(method, params)?),
+            "job.pause" => Self::JobPause,
+            "job.resume" => Self::JobResume,
+            "job.cancel" => Self::JobCancel,
+            "estop" => Self::Estop,
+            other => {
+                return Err(ApiError::new(
+                    ErrorCode::UnknownMethod,
+                    format!("unknown method `{other}`"),
+                ));
+            }
+        })
+    }
+
+    /// The request message with `id`.
+    pub fn request(&self, id: u64) -> Request {
+        Request {
+            id,
+            method: self.method().into(),
+            params: self.params(),
+        }
+    }
+}
+
+/// A request as it goes on the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    /// Chosen by the client; the response carries it.
+    pub id: u64,
+    /// `namespace.verb`.
+    pub method: String,
+    /// The method's parameters.
+    pub params: Value,
+}
+
+/// A request as received, before its method is looked up.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RawRequest {
+    /// The id (required).
+    pub id: u64,
+    /// The method (required).
+    pub method: String,
+    /// The parameters.
+    #[serde(default)]
+    pub params: Option<Value>,
+}
+
+/// Parse one received message into an id and a call. The error carries the
+/// id when the message had a usable one (so the answer can be matched).
+pub fn parse_request(text: &str) -> Result<(u64, Call), (Option<u64>, ApiError)> {
+    let v: Value = serde_json::from_str(text).map_err(|e| {
+        (
+            None,
+            ApiError::new(ErrorCode::BadRequest, format!("not JSON: {e}")),
+        )
+    })?;
+    let id = v.get("id").and_then(Value::as_u64);
+    let raw: RawRequest = serde_json::from_value(v).map_err(|e| {
+        (
+            id,
+            ApiError::new(
+                ErrorCode::BadRequest,
+                format!("not a request (`id`: unsigned integer, `method`: string): {e}"),
+            ),
+        )
+    })?;
+    let call = Call::parse(&raw.method, raw.params).map_err(|e| (Some(raw.id), e))?;
+    Ok((raw.id, call))
+}
+
+/// The first message on every connection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hello {
+    /// Always `hello`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// [`API_VERSION`].
+    pub api: u32,
+    /// The daemon's version.
+    pub daemon: String,
+    /// The printer's name (the config file's stem).
+    pub printer: String,
+    /// Random per daemon start: a new value means the daemon restarted.
+    pub instance: String,
+    /// The methods this daemon has.
+    pub methods: Vec<String>,
+}
+
+/// The answer to a request: `result` or `error`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Response {
+    /// The request's id; `null` when the request had none that could be
+    /// read.
+    pub id: Option<u64>,
+    /// The method's result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    /// Why not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ApiError>,
+}
+
+impl Response {
+    /// As a `Result`.
+    pub fn into_result(self) -> Result<Value, ApiError> {
+        match (self.result, self.error) {
+            (_, Some(e)) => Err(e),
+            (Some(v), None) => Ok(v),
+            (None, None) => Ok(Value::Null),
+        }
+    }
+}
+
+/// A topic's message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "topic", content = "data", rename_all = "kebab-case")]
+pub enum Notification {
+    /// The state document.
+    State(Box<StateDoc>),
+    /// An event.
+    Event(Event),
+    /// A console line and its output.
+    Console(ConsoleEntry),
+    /// Job progress.
+    Job(JobStatus),
+}
+
+impl Notification {
+    /// Its topic.
+    pub fn topic(&self) -> Topic {
+        match self {
+            Self::State(_) => Topic::State,
+            Self::Event(_) => Topic::Event,
+            Self::Console(_) => Topic::Console,
+            Self::Job(_) => Topic::Job,
+        }
+    }
+}
+
+/// Anything the daemon sends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+// Short-lived, one at a time: not worth boxing the common variants.
+#[allow(clippy::large_enum_variant)]
+pub enum ServerMessage {
+    /// On connect.
+    Hello(Hello),
+    /// To subscribers.
+    Notification(Notification),
+    /// The answer to a request.
+    Response(Response),
+}
+
+impl ServerMessage {
+    /// One line of JSON (no newline).
+    pub fn to_line(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".into())
+    }
+}
+
+/// Result of a method that only acknowledges (`job.pause`, `job.resume`,
+/// `job.cancel`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ack {}
+
+/// Result of `estop`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EstopResult {
+    /// The machine was halted now (false: there is no machine, it is
+    /// already faulted or shut down, or see `pending`).
+    pub halted: bool,
+    /// Bring-up is running: the machine is halted as soon as it exists.
+    pub pending: bool,
+}
+
+/// Result of `subscribe` / `unsubscribe`: the client's topics afterwards.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TopicsResult {
+    /// Subscribed topics.
+    pub topics: Vec<Topic>,
+}
+
+/// Result of `gcode.run` and `machine.*`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputResult {
+    /// Output lines (M114, M105, reports, notes).
+    pub output: Vec<String>,
+    /// The machine state afterwards, as text.
+    pub machine: String,
+}
+
+/// A file in the G-code directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileInfo {
+    /// Name (one path component).
+    pub name: String,
+    /// Size, bytes.
+    pub size: u64,
+}
+
+/// Result of `files.list`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilesResult {
+    /// The directory listed.
+    pub dir: String,
+    /// Its G-code files, by name.
+    pub files: Vec<FileInfo>,
+}
+
+/// Result of `job.start`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobStartResult {
+    /// The file.
+    pub file: String,
+    /// Its size, bytes.
+    pub total_bytes: Option<u64>,
+    /// Its lines.
+    pub total_lines: Option<u64>,
+}
+
+/// The session part of the daemon state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Session {
+    /// No machine.
+    None,
+    /// Bring-up running.
+    Connecting,
+    /// A machine exists.
+    Up,
+    /// The machine is being shut down.
+    Closing,
+}
+
+/// The config part of the state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigState {
+    /// The config loaded.
+    pub ok: bool,
+    /// The config file.
+    pub file: String,
+    /// Diagnostics when it did not load, warnings when it did.
+    pub errors: Vec<String>,
+}
+
+/// A device of the machine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceState {
+    /// Name.
+    pub name: String,
+    /// Board id.
+    pub board: String,
+    /// Link failure, if any.
+    pub link_failed: Option<String>,
+}
+
+/// The machine (`kiseki_machine::Status`), present while a session is up.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineState {
+    /// `connected`, `configured` (motors released), `ready` (motors
+    /// enabled), `faulted`, `shutdown`.
+    pub state: String,
+    /// The fault reason while `faulted`.
+    pub reason: Option<String>,
+    /// Homed axes (X, Y, Z).
+    pub homed: [bool; 3],
+    /// Toolhead position, mm; `null` for an axis that is not homed.
+    pub position: [Option<f64>; 3],
+    /// Faulted: seconds until every driver is released; `null` when not
+    /// pending.
+    pub release_in_s: Option<f64>,
+    /// Faulted and every reachable device released its drivers.
+    pub fault_released: bool,
+    /// Devices.
+    pub devices: Vec<DeviceState>,
+}
+
+/// A heater.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeaterState {
+    /// Name.
+    pub name: String,
+    /// Temperature, °C (`null`: no reading yet).
+    pub temp: Option<f64>,
+    /// Target, °C (0: off).
+    pub target: f64,
+    /// Output duty, 0..1.
+    pub duty: f64,
+}
+
+/// A fan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FanState {
+    /// Name.
+    pub name: String,
+    /// Duty, 0..1.
+    pub duty: f64,
+}
+
+/// Job progress (`kiseki_gcode::job::JobStatus`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobStatus {
+    /// File name.
+    pub name: String,
+    /// `idle`, `running`, `pausing`, `paused`, `cancelling`, `done`,
+    /// `cancelled`, `failed`.
+    pub state: String,
+    /// Why, when `failed`.
+    pub reason: Option<String>,
+    /// Lines executed (print time reached them).
+    pub line: u64,
+    /// Lines read (handed to the machine; ahead of `line`).
+    pub read_line: u64,
+    /// Lines in the file.
+    pub total_lines: Option<u64>,
+    /// Bytes executed.
+    pub bytes: u64,
+    /// Bytes in the file.
+    pub total_bytes: Option<u64>,
+    /// Layer being printed.
+    pub layer: Option<u32>,
+    /// Executed fraction, 0..1.
+    pub progress: Option<f64>,
+    /// Z of the current layer, mm.
+    pub z_mm: Option<f64>,
+    /// Time since the start, s.
+    pub elapsed_s: f64,
+    /// Of which paused, s.
+    pub paused_s: f64,
+    /// Estimate of the time left, s.
+    pub remaining_s: Option<f64>,
+    /// The heater a wait (M109/M190) is waiting for.
+    pub waiting: Option<String>,
+}
+
+/// What a finished job left (`last_job`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobReport {
+    /// Final status (`done`, `cancelled` or `failed`).
+    pub status: JobStatus,
+    /// Its last output lines (200 at most).
+    pub output: Vec<String>,
+}
+
+/// The command queue.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueState {
+    /// The method being executed.
+    pub running: Option<String>,
+    /// Commands waiting behind it.
+    pub pending: u32,
+}
+
+/// The state document (topic `state`, `state.get`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateDoc {
+    /// What most front ends need.
+    pub summary: Summary,
+    /// Seconds on the daemon's clock since it started.
+    pub t_s: f64,
+    /// The config.
+    pub config: ConfigState,
+    /// The session.
+    pub session: Session,
+    /// Why there is no session, or the last bring-up error.
+    pub last_error: Option<String>,
+    /// The machine while a session is up.
+    pub machine: Option<MachineState>,
+    /// Heaters.
+    pub heaters: Vec<HeaterState>,
+    /// Fans.
+    pub fans: Vec<FanState>,
+    /// The running job.
+    pub job: Option<JobStatus>,
+    /// The last finished job, until the next start.
+    pub last_job: Option<JobReport>,
+    /// The command queue.
+    pub queue: QueueState,
+    /// Reserved for extension-published state, keyed by extension name.
+    pub ext: BTreeMap<String, Value>,
+}
+
+/// Event severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Level {
+    /// A state change.
+    Info,
+    /// Something to look at.
+    Warn,
+    /// A fault or a failed job.
+    Error,
+}
+
+/// One entry of the event log (topic `event`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// Counts up from 1 per daemon start.
+    pub seq: u64,
+    /// Seconds on the daemon's clock.
+    pub t_s: f64,
+    /// Severity.
+    pub level: Level,
+    /// The text.
+    pub message: String,
+}
+
+/// One console line with its outcome (topic `console`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConsoleEntry {
+    /// Counts up from 1 per daemon start.
+    pub seq: u64,
+    /// Seconds on the daemon's clock when it finished.
+    pub t_s: f64,
+    /// The connection that sent it (a number per connection).
+    pub client: u64,
+    /// The line.
+    pub line: String,
+    /// Its output.
+    pub output: Vec<String>,
+    /// Why it failed, if it did.
+    pub error: Option<ApiError>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_parse_with_typed_errors() {
+        let (id, c) =
+            parse_request(r#"{"id":7,"method":"gcode.run","params":{"line":"G28 X"}}"#).unwrap();
+        assert_eq!((id, c.method(), c.class()), (7, "gcode.run", Class::Queued));
+        // No params, null params, unknown fields.
+        for t in [
+            r#"{"id":1,"method":"state.get"}"#,
+            r#"{"id":1,"method":"state.get","params":null}"#,
+            r#"{"id":1,"method":"state.get","params":{"x":1},"extra":true}"#,
+        ] {
+            assert_eq!(parse_request(t).unwrap().1, Call::StateGet, "{t}");
+        }
+        assert_eq!(
+            parse_request(r#"{"id":1,"method":"machine.home"}"#)
+                .unwrap()
+                .1,
+            Call::MachineHome(HomeParams::default())
+        );
+        let e = parse_request("{nope").unwrap_err();
+        assert_eq!((e.0, e.1.code), (None, ErrorCode::BadRequest));
+        let e = parse_request(r#"{"id":3,"method":"warp.drive"}"#).unwrap_err();
+        assert_eq!((e.0, e.1.code), (Some(3), ErrorCode::UnknownMethod));
+        let e = parse_request(r#"{"id":4,"method":"gcode.run","params":{"line":5}}"#).unwrap_err();
+        assert_eq!((e.0, e.1.code), (Some(4), ErrorCode::BadRequest));
+        let e = parse_request(r#"{"id":5}"#).unwrap_err();
+        assert_eq!((e.0, e.1.code), (Some(5), ErrorCode::BadRequest));
+        let e = parse_request(r#"{"method":"estop"}"#).unwrap_err();
+        assert_eq!((e.0, e.1.code), (None, ErrorCode::BadRequest));
+        let e = parse_request("[1,2]").unwrap_err();
+        assert_eq!(e.1.code, ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn every_method_is_listed_once_and_round_trips() {
+        let calls = [
+            Call::StateGet,
+            Call::Subscribe(TopicsParams {
+                topics: TOPICS.to_vec(),
+            }),
+            Call::Unsubscribe(TopicsParams {
+                topics: vec![Topic::Job],
+            }),
+            Call::FilesList,
+            Call::GcodeRun(GcodeRunParams {
+                line: "M114".into(),
+            }),
+            Call::MachineHome(HomeParams {
+                axes: vec!["x".into()],
+            }),
+            Call::MachineEnable,
+            Call::MachineDisable,
+            Call::MachineRecover,
+            Call::JobStart(JobStartParams {
+                file: "a.gcode".into(),
+            }),
+            Call::JobPause,
+            Call::JobResume,
+            Call::JobCancel,
+            Call::Estop,
+        ];
+        assert_eq!(calls.len(), METHODS.len());
+        for (c, (name, class)) in calls.iter().zip(METHODS) {
+            assert_eq!((c.method(), c.class()), (name, class));
+            let line = serde_json::to_string(&c.request(9)).unwrap();
+            assert_eq!(parse_request(&line).unwrap(), (9, c.clone()), "{line}");
+        }
+    }
+
+    #[test]
+    fn server_messages_round_trip() {
+        let r = ServerMessage::Response(Response {
+            id: Some(7),
+            result: None,
+            error: Some(ApiError::state(Summary::Printing, "printing")),
+        });
+        let line = r.to_line();
+        assert_eq!(
+            line,
+            r#"{"id":7,"error":{"code":"state","message":"printing","summary":"printing"}}"#
+        );
+        assert_eq!(serde_json::from_str::<ServerMessage>(&line).unwrap(), r);
+        let n = ServerMessage::Notification(Notification::Event(Event {
+            seq: 1,
+            t_s: 0.5,
+            level: Level::Warn,
+            message: "x".into(),
+        }));
+        let line = n.to_line();
+        assert!(line.starts_with(r#"{"topic":"event","data":{"#), "{line}");
+        assert_eq!(serde_json::from_str::<ServerMessage>(&line).unwrap(), n);
+    }
+}

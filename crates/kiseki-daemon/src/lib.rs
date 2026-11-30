@@ -1,0 +1,64 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `kiseki-daemon`: one long-running process per printer that owns the
+//! machine, accepts commands from several clients at once, runs one print
+//! job at a time and publishes state (`docs/daemon-proposal.md`).
+//!
+//! Slice 1: the simulator only. Two layers:
+//!
+//! * [`core`]: [`Daemon`], [`DaemonHandle`]; command, intake and
+//!   publisher threads on a `kiseki_time::Clock`. Tests and in-process
+//!   users drive it through [`LocalClient`] without a socket.
+//! * [`server`]: the Unix socket and the loopback WebSocket in real time.
+//!   Its threads never take part in a virtual world and never touch the
+//!   machine: they hand requests to [`DaemonHandle::submit_text`] and
+//!   write what their [`Sink`] collected.
+//!
+//! The wire types are `kiseki-api`'s.
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+mod convert;
+pub mod core;
+pub mod files;
+pub mod server;
+
+pub use crate::core::{
+    ClientId, Daemon, DaemonHandle, DaemonOptions, LinkSource, Links, LocalClient, Sink,
+};
+
+use kiseki_machine::sim::{SimOptions, SimPrinter};
+use std::sync::{Arc, Mutex};
+
+/// The simulated printer of a [`sim_source`], while its session is up
+/// (tests inject faults through it).
+pub type SimSlot = Arc<Mutex<Option<SimPrinter>>>;
+
+/// A link source that spawns a simulated printer for the config
+/// (`opts.clock` is the clock the daemon is spawned on) and stops it when
+/// the session closes.
+pub fn sim_source(opts: SimOptions) -> (LinkSource, SimSlot) {
+    let slot = SimSlot::default();
+    let s = slot.clone();
+    let source: LinkSource = Box::new(move |cfg| {
+        let (sim, links) = SimPrinter::spawn(cfg, &opts)?;
+        let notes = sim.notes().to_vec();
+        if let Ok(mut g) = s.lock() {
+            *g = Some(sim);
+        }
+        let s = s.clone();
+        Ok(Links {
+            links,
+            notes,
+            on_close: Some(Box::new(move || {
+                let sim = s.lock().ok().and_then(|mut g| g.take());
+                if let Some(sim) = sim {
+                    sim.stop();
+                }
+            })),
+        })
+    });
+    (source, slot)
+}

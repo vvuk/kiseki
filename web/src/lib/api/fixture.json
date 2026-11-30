@@ -1,0 +1,439 @@
+{
+  "hello": {
+    "api": 0,
+    "daemon": "0.1.0",
+    "instance": "5f1c0a9e3b7d2468",
+    "methods": [
+      "state.get",
+      "subscribe",
+      "unsubscribe",
+      "files.list",
+      "gcode.run",
+      "machine.home",
+      "machine.enable",
+      "machine.disable",
+      "machine.recover",
+      "job.start",
+      "job.pause",
+      "job.resume",
+      "job.cancel",
+      "estop"
+    ],
+    "printer": "trident",
+    "type": "hello"
+  },
+  "notifications": {
+    "console": {
+      "data": {
+        "client": 2,
+        "error": {
+          "code": "state",
+          "message": "printing",
+          "summary": "printing"
+        },
+        "line": "M114",
+        "output": [
+          "X:1.000 Y:2.000 Z:3.000 E:0.000"
+        ],
+        "seq": 4,
+        "t_s": 13.5
+      },
+      "topic": "console"
+    },
+    "event": {
+      "data": {
+        "level": "error",
+        "message": "machine faulted: emergency stop (api)",
+        "seq": 3,
+        "t_s": 12.5
+      },
+      "topic": "event"
+    },
+    "job": {
+      "data": {
+        "bytes": 4096,
+        "elapsed_s": 30.5,
+        "layer": 2,
+        "line": 120,
+        "name": "benchy.gcode",
+        "paused_s": 1.5,
+        "progress": 0.1,
+        "read_line": 150,
+        "reason": "line 12: cold extrusion",
+        "remaining_s": 270.5,
+        "state": "failed",
+        "total_bytes": 300000,
+        "total_lines": 9000,
+        "waiting": "hotend",
+        "z_mm": 0.4
+      },
+      "topic": "job"
+    },
+    "state": {
+      "data": {
+        "config": {
+          "errors": [
+            "printers/trident.kdl:3:1: warning: example"
+          ],
+          "file": "printers/trident.kdl",
+          "ok": true
+        },
+        "ext": {},
+        "fans": [
+          {
+            "duty": 0.5,
+            "name": "part"
+          }
+        ],
+        "heaters": [
+          {
+            "duty": 0.5,
+            "name": "hotend",
+            "target": 205.5,
+            "temp": 204.5
+          }
+        ],
+        "job": {
+          "bytes": 4096,
+          "elapsed_s": 30.5,
+          "layer": 2,
+          "line": 120,
+          "name": "benchy.gcode",
+          "paused_s": 1.5,
+          "progress": 0.1,
+          "read_line": 150,
+          "reason": "line 12: cold extrusion",
+          "remaining_s": 270.5,
+          "state": "failed",
+          "total_bytes": 300000,
+          "total_lines": 9000,
+          "waiting": "hotend",
+          "z_mm": 0.4
+        },
+        "last_error": "device `main` does not answer",
+        "last_job": {
+          "output": [
+            "X:1.000 Y:2.000"
+          ],
+          "status": {
+            "bytes": 4096,
+            "elapsed_s": 30.5,
+            "layer": 2,
+            "line": 120,
+            "name": "benchy.gcode",
+            "paused_s": 1.5,
+            "progress": 0.1,
+            "read_line": 150,
+            "reason": "line 12: cold extrusion",
+            "remaining_s": 270.5,
+            "state": "failed",
+            "total_bytes": 300000,
+            "total_lines": 9000,
+            "waiting": "hotend",
+            "z_mm": 0.4
+          }
+        },
+        "machine": {
+          "devices": [
+            {
+              "board": "btt-skr-mini-e3-v3",
+              "link_failed": "link lost",
+              "name": "main"
+            }
+          ],
+          "fault_released": false,
+          "homed": [
+            true,
+            true,
+            false
+          ],
+          "position": [
+            10.5,
+            20.5,
+            0.5
+          ],
+          "reason": "emergency stop (api)",
+          "release_in_s": 590.5,
+          "state": "faulted"
+        },
+        "queue": {
+          "pending": 1,
+          "running": "job.start"
+        },
+        "session": "up",
+        "summary": "printing",
+        "t_s": 12.5
+      },
+      "topic": "state"
+    }
+  },
+  "requests": {
+    "estop": {
+      "id": 14,
+      "method": "estop",
+      "params": {}
+    },
+    "files.list": {
+      "id": 4,
+      "method": "files.list",
+      "params": {}
+    },
+    "gcode.run": {
+      "id": 5,
+      "method": "gcode.run",
+      "params": {
+        "line": "G28 X"
+      }
+    },
+    "job.cancel": {
+      "id": 13,
+      "method": "job.cancel",
+      "params": {}
+    },
+    "job.pause": {
+      "id": 11,
+      "method": "job.pause",
+      "params": {}
+    },
+    "job.resume": {
+      "id": 12,
+      "method": "job.resume",
+      "params": {}
+    },
+    "job.start": {
+      "id": 10,
+      "method": "job.start",
+      "params": {
+        "file": "benchy.gcode"
+      }
+    },
+    "machine.disable": {
+      "id": 8,
+      "method": "machine.disable",
+      "params": {}
+    },
+    "machine.enable": {
+      "id": 7,
+      "method": "machine.enable",
+      "params": {}
+    },
+    "machine.home": {
+      "id": 6,
+      "method": "machine.home",
+      "params": {
+        "axes": [
+          "x",
+          "y"
+        ]
+      }
+    },
+    "machine.recover": {
+      "id": 9,
+      "method": "machine.recover",
+      "params": {}
+    },
+    "state.get": {
+      "id": 1,
+      "method": "state.get",
+      "params": {}
+    },
+    "subscribe": {
+      "id": 2,
+      "method": "subscribe",
+      "params": {
+        "topics": [
+          "state",
+          "event",
+          "console",
+          "job"
+        ]
+      }
+    },
+    "unsubscribe": {
+      "id": 3,
+      "method": "unsubscribe",
+      "params": {
+        "topics": [
+          "job"
+        ]
+      }
+    }
+  },
+  "response": {
+    "error": {
+      "code": "state",
+      "message": "printing",
+      "summary": "printing"
+    },
+    "id": 7,
+    "result": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    }
+  },
+  "results": {
+    "estop": {
+      "halted": true,
+      "pending": false
+    },
+    "files.list": {
+      "dir": "/var/lib/kiseki/trident/gcode",
+      "files": [
+        {
+          "name": "benchy.gcode",
+          "size": 300000
+        }
+      ]
+    },
+    "gcode.run": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
+    "job.cancel": {},
+    "job.pause": {},
+    "job.resume": {},
+    "job.start": {
+      "file": "benchy.gcode",
+      "total_bytes": 300000,
+      "total_lines": 9000
+    },
+    "machine.disable": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
+    "machine.enable": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
+    "machine.home": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
+    "machine.recover": {
+      "machine": "ready (motors enabled)",
+      "output": [
+        "X:1.000 Y:2.000 Z:3.000 E:0.000"
+      ]
+    },
+    "state.get": {
+      "config": {
+        "errors": [
+          "printers/trident.kdl:3:1: warning: example"
+        ],
+        "file": "printers/trident.kdl",
+        "ok": true
+      },
+      "ext": {},
+      "fans": [
+        {
+          "duty": 0.5,
+          "name": "part"
+        }
+      ],
+      "heaters": [
+        {
+          "duty": 0.5,
+          "name": "hotend",
+          "target": 205.5,
+          "temp": 204.5
+        }
+      ],
+      "job": {
+        "bytes": 4096,
+        "elapsed_s": 30.5,
+        "layer": 2,
+        "line": 120,
+        "name": "benchy.gcode",
+        "paused_s": 1.5,
+        "progress": 0.1,
+        "read_line": 150,
+        "reason": "line 12: cold extrusion",
+        "remaining_s": 270.5,
+        "state": "failed",
+        "total_bytes": 300000,
+        "total_lines": 9000,
+        "waiting": "hotend",
+        "z_mm": 0.4
+      },
+      "last_error": "device `main` does not answer",
+      "last_job": {
+        "output": [
+          "X:1.000 Y:2.000"
+        ],
+        "status": {
+          "bytes": 4096,
+          "elapsed_s": 30.5,
+          "layer": 2,
+          "line": 120,
+          "name": "benchy.gcode",
+          "paused_s": 1.5,
+          "progress": 0.1,
+          "read_line": 150,
+          "reason": "line 12: cold extrusion",
+          "remaining_s": 270.5,
+          "state": "failed",
+          "total_bytes": 300000,
+          "total_lines": 9000,
+          "waiting": "hotend",
+          "z_mm": 0.4
+        }
+      },
+      "machine": {
+        "devices": [
+          {
+            "board": "btt-skr-mini-e3-v3",
+            "link_failed": "link lost",
+            "name": "main"
+          }
+        ],
+        "fault_released": false,
+        "homed": [
+          true,
+          true,
+          false
+        ],
+        "position": [
+          10.5,
+          20.5,
+          0.5
+        ],
+        "reason": "emergency stop (api)",
+        "release_in_s": 590.5,
+        "state": "faulted"
+      },
+      "queue": {
+        "pending": 1,
+        "running": "job.start"
+      },
+      "session": "up",
+      "summary": "printing",
+      "t_s": 12.5
+    },
+    "subscribe": {
+      "topics": [
+        "state",
+        "event",
+        "console",
+        "job"
+      ]
+    },
+    "unsubscribe": {
+      "topics": [
+        "state",
+        "event",
+        "console",
+        "job"
+      ]
+    }
+  }
+}

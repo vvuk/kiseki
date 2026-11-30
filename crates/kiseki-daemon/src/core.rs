@@ -1,0 +1,1425 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The daemon core: session, command queue, intake, publisher
+//! (`docs/daemon-proposal.md`, sections 1 to 3). Everything here takes
+//! time and blocks only through `kiseki_time`.
+//!
+//! Threads (spawned through the clock):
+//!
+//! * **command** (participant): brings the session up, then executes the
+//!   queued commands one at a time; every blocking machine call happens
+//!   here and nowhere else. A print job occupies it until the job's final
+//!   state.
+//! * **intake** (participant, wakes with a deadline of [`INTAKE_POLL`]):
+//!   takes requests out of the inbox; answers reads from the published
+//!   state; runs immediate commands (`estop`, job pause/resume/cancel);
+//!   puts queued commands on the command queue.
+//! * **publisher** (daemon participant): every [`STATE_INTERVAL`] and on a
+//!   kick, one short look at the machine; builds the state document,
+//!   derives events, hands both to the subscribers.
+//!
+//! Clients are [`Sink`]s: whatever a core thread hands them must never
+//! block (the server's are bounded queues, [`LocalClient`] is a monitor).
+
+use crate::convert;
+use crate::files;
+use kiseki_api::{
+    Ack, ApiError, Call, Class, ConfigState, ConsoleEntry, ErrorCode, EstopResult, Event,
+    FilesResult, Hello, JobReport, JobStartResult, Level, METHODS, Notification, OutputResult,
+    QueueState, Response, ServerMessage, Session, StateDoc, Summary, Topic, TopicsResult,
+};
+use kiseki_config::PrinterConfig;
+use kiseki_gcode::job::{Job, JobHandle, JobOptions, JobState};
+use kiseki_gcode::{Command, GcodeError, Interpreter, UnknownPolicy};
+use kiseki_machine::telemetry::{BoundTap, Tap};
+use kiseki_machine::{Machine, MachineError, MachineLink, MachineOptions, State};
+use kiseki_time::{Clock, Joiner, Lock, Monitor};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// How often the intake looks at the inbox when nothing wakes it (a
+/// thread outside a virtual world does not: see [`DaemonHandle::submit`]).
+pub const INTAKE_POLL: Duration = Duration::from_millis(10);
+/// Longest interval between two looks at the machine, and the shortest
+/// between two `state` notifications that are not a summary or job state
+/// change.
+pub const STATE_INTERVAL: Duration = Duration::from_millis(250);
+/// Commands that may wait in the queue; one more is refused `busy`.
+pub const QUEUE_BOUND: usize = 64;
+/// Events kept (and replayed to a new `event` subscriber).
+pub const EVENT_LOG: usize = 500;
+/// Output lines of a finished job kept in `last_job`.
+pub const JOB_OUTPUT_KEPT: usize = 200;
+/// The reason of an API emergency stop (the machine's fault reason).
+pub const ESTOP_REASON: &str = "emergency stop (api)";
+
+/// Lock, recovering the data of a poisoned lock.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The device links of a session, from a [`LinkSource`].
+pub struct Links {
+    /// One per device of the config, in its order.
+    pub links: Vec<MachineLink>,
+    /// Notes for the event log.
+    pub notes: Vec<String>,
+    /// Runs after the session's machine is gone (a simulator stops here).
+    pub on_close: Option<Box<dyn FnOnce() + Send>>,
+}
+
+/// Opens the device links for a bring-up: a simulated printer
+/// ([`crate::sim_source`]); real devices come with slice 2.
+pub type LinkSource = Box<dyn FnMut(&PrinterConfig) -> Result<Links, String> + Send>;
+
+/// What a daemon is started with.
+pub struct DaemonOptions {
+    /// The printer's name (the config file's stem).
+    pub printer: String,
+    /// The config file, for the state document.
+    pub config_file: String,
+    /// The loaded config, or the diagnostics when it did not load (the
+    /// daemon then stays in `config-error`).
+    pub config: Result<PrinterConfig, Vec<String>>,
+    /// Where the links come from.
+    pub source: LinkSource,
+    /// The G-code directory.
+    pub gcode_dir: PathBuf,
+    /// Machine options.
+    pub machine: MachineOptions,
+    /// Unknown-command policy of the console and of jobs.
+    pub unknown: UnknownPolicy,
+    /// A bound telemetry tap, started on the session's machine.
+    pub telemetry: Option<BoundTap>,
+    /// Job status interval (the `job` topic's rate).
+    pub job_status_interval: Duration,
+}
+
+impl DaemonOptions {
+    /// Options with the defaults for everything but the config and the
+    /// link source.
+    pub fn new(
+        printer: impl Into<String>,
+        config: Result<PrinterConfig, Vec<String>>,
+        source: LinkSource,
+        gcode_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            printer: printer.into(),
+            config_file: String::new(),
+            config,
+            source,
+            gcode_dir: gcode_dir.into(),
+            machine: MachineOptions::default(),
+            unknown: UnknownPolicy::Harmless,
+            telemetry: None,
+            job_status_interval: Duration::from_millis(250),
+        }
+    }
+}
+
+/// A connection, as the core numbers them (from 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ClientId(pub u64);
+
+/// Where a client's messages go. Called from core threads: must not block
+/// (and must not block on the clock at all).
+pub trait Sink: Send + Sync {
+    /// Take one message.
+    fn send(&self, m: &Arc<ServerMessage>);
+}
+
+struct ClientEntry {
+    sink: Arc<dyn Sink>,
+    topics: BTreeSet<Topic>,
+}
+
+enum Incoming {
+    Text(ClientId, String),
+    Call(ClientId, u64, Call),
+}
+
+struct Queued {
+    client: ClientId,
+    id: u64,
+    call: Call,
+}
+
+#[derive(Default)]
+struct CmdQueue {
+    items: VecDeque<Queued>,
+    running: Option<&'static str>,
+    stop: bool,
+}
+
+#[derive(Default)]
+struct Inbox {
+    items: VecDeque<Incoming>,
+    stop: bool,
+}
+
+#[derive(Default)]
+struct PubSignal {
+    kick: bool,
+    stop: bool,
+}
+
+/// What the intake and the publisher may look at without the command
+/// thread.
+struct Live {
+    session: Session,
+    machine: Option<Arc<Machine>>,
+    job: Option<JobHandle>,
+    /// A `job.start` is queued or opening its file: nothing else queues.
+    starting: bool,
+    last_job: Option<JobReport>,
+    last_error: Option<String>,
+    /// `estop` arrived during bring-up: halt as soon as the machine exists.
+    estop_pending: bool,
+}
+
+struct Published {
+    doc: Arc<StateDoc>,
+    /// The document last sent on the `state` topic, and when.
+    sent: Option<(Arc<StateDoc>, Instant)>,
+    events: VecDeque<Event>,
+    event_seq: u64,
+    console_seq: u64,
+}
+
+struct Shared {
+    clock: Clock,
+    t0: Instant,
+    hello: Hello,
+    config: ConfigState,
+    config_ok: bool,
+    gcode_dir: PathBuf,
+    unknown: UnknownPolicy,
+    job_status_interval: Duration,
+    inbox: Monitor<Inbox>,
+    queue: Monitor<CmdQueue>,
+    pubsig: Monitor<PubSignal>,
+    live: Mutex<Live>,
+    published: Mutex<Published>,
+    clients: Mutex<BTreeMap<ClientId, ClientEntry>>,
+    next_client: AtomicU64,
+    /// Serialises building and storing the state document (held across
+    /// the look at the machine, hence a clock lock).
+    build: Lock<()>,
+    stopping: AtomicBool,
+}
+
+impl Shared {
+    fn t_s(&self) -> f64 {
+        self.clock.elapsed(self.t0).as_secs_f64()
+    }
+
+    fn sink(&self, c: ClientId) -> Option<Arc<dyn Sink>> {
+        lock(&self.clients).get(&c).map(|e| e.sink.clone())
+    }
+
+    fn respond(&self, c: ClientId, id: Option<u64>, r: Result<Value, ApiError>) {
+        let Some(sink) = self.sink(c) else {
+            // The client left; its answer has nowhere to go.
+            return;
+        };
+        let (result, error) = match r {
+            Ok(v) => (Some(v), None),
+            Err(e) => (None, Some(e)),
+        };
+        sink.send(&Arc::new(ServerMessage::Response(Response {
+            id,
+            result,
+            error,
+        })));
+    }
+
+    fn respond_ok<T: serde::Serialize>(&self, c: ClientId, id: u64, v: &T) {
+        self.respond(c, Some(id), to_value(v));
+    }
+
+    fn notify(&self, n: Notification) {
+        let topic = n.topic();
+        let sinks: Vec<Arc<dyn Sink>> = lock(&self.clients)
+            .values()
+            .filter(|e| e.topics.contains(&topic))
+            .map(|e| e.sink.clone())
+            .collect();
+        if sinks.is_empty() {
+            return;
+        }
+        let m = Arc::new(ServerMessage::Notification(n));
+        for s in sinks {
+            s.send(&m);
+        }
+    }
+
+    fn event(&self, level: Level, message: impl Into<String>) {
+        let ev = {
+            let mut p = lock(&self.published);
+            p.event_seq += 1;
+            let ev = Event {
+                seq: p.event_seq,
+                t_s: self.t_s(),
+                level,
+                message: message.into(),
+            };
+            p.events.push_back(ev.clone());
+            while p.events.len() > EVENT_LOG {
+                p.events.pop_front();
+            }
+            ev
+        };
+        self.notify(Notification::Event(ev));
+    }
+
+    fn kick(&self) {
+        self.pubsig.lock().kick = true;
+        self.pubsig.notify_all();
+    }
+
+    fn machine(&self) -> Option<Arc<Machine>> {
+        lock(&self.live).machine.clone()
+    }
+
+    fn doc(&self) -> Arc<StateDoc> {
+        lock(&self.published).doc.clone()
+    }
+
+    /// The summary without a look at the machine (no machine lock): the
+    /// session and the job as they are now, faulted and shut down as last
+    /// published.
+    fn quick_summary(&self) -> Summary {
+        if !self.config_ok {
+            return Summary::ConfigError;
+        }
+        let published = self.doc().summary;
+        let l = lock(&self.live);
+        match l.session {
+            Session::None => Summary::NoDevice,
+            Session::Connecting => Summary::Connecting,
+            Session::Closing => Summary::Shutdown,
+            Session::Up => match l.job.as_ref().map(|j| j.status().state) {
+                Some(JobState::Paused) => Summary::Paused,
+                Some(_) => Summary::Printing,
+                None if l.starting => Summary::Printing,
+                None if matches!(published, Summary::Faulted | Summary::Shutdown) => published,
+                None => Summary::Idle,
+            },
+        }
+    }
+
+    /// One look at the machine: the state document.
+    fn build_doc(&self) -> StateDoc {
+        let (session, machine, job, last_job, last_error) = {
+            let l = lock(&self.live);
+            (
+                l.session,
+                l.machine.clone(),
+                l.job.as_ref().map(JobHandle::status),
+                l.last_job.clone(),
+                l.last_error.clone(),
+            )
+        };
+        let status = machine.as_ref().map(|m| (m.status(), m.fans()));
+        let queue = {
+            let q = self.queue.lock();
+            QueueState {
+                running: q.running.map(String::from),
+                pending: q.items.len() as u32,
+            }
+        };
+        let job = job.as_ref().map(convert::job_status);
+        let summary = if !self.config_ok {
+            Summary::ConfigError
+        } else {
+            match (session, &status) {
+                (Session::None, _) => Summary::NoDevice,
+                (Session::Connecting, _) => Summary::Connecting,
+                (Session::Closing, _) => Summary::Shutdown,
+                (Session::Up, Some((s, _))) => match (&s.state, &job) {
+                    (State::Faulted(_), _) => Summary::Faulted,
+                    (State::Shutdown, _) => Summary::Shutdown,
+                    (_, Some(j)) if j.state == "paused" => Summary::Paused,
+                    (_, Some(_)) => Summary::Printing,
+                    _ => Summary::Idle,
+                },
+                (Session::Up, None) => Summary::NoDevice,
+            }
+        };
+        let (machine, heaters, fans) = match &status {
+            Some((s, f)) => (
+                Some(convert::machine_state(s)),
+                s.heaters.iter().map(convert::heater).collect(),
+                f.iter().map(convert::fan).collect(),
+            ),
+            None => (None, Vec::new(), Vec::new()),
+        };
+        StateDoc {
+            summary,
+            t_s: self.t_s(),
+            config: self.config.clone(),
+            session,
+            last_error,
+            machine,
+            heaters,
+            fans,
+            job,
+            last_job,
+            queue,
+            ext: BTreeMap::new(),
+        }
+    }
+
+    /// Build the state document, store it, derive events from what
+    /// changed and send it to the `state` subscribers (at once on a
+    /// summary or job state change, else at most every
+    /// [`STATE_INTERVAL`]). May wait for the machine lock: never called
+    /// with a `std` lock held.
+    fn refresh(&self) -> Arc<StateDoc> {
+        let _g = self.build.lock();
+        let doc = Arc::new(self.build_doc());
+        let (prev, send) = {
+            let mut p = lock(&self.published);
+            let prev = std::mem::replace(&mut p.doc, doc.clone());
+            let now = self.clock.now();
+            let send = match &p.sent {
+                None => true,
+                Some((s, at)) => {
+                    let job_state = |d: &StateDoc| d.job.as_ref().map(|j| j.state.clone());
+                    s.summary != doc.summary
+                        || job_state(s) != job_state(&doc)
+                        || (now.saturating_duration_since(*at) >= STATE_INTERVAL
+                            && !same_but_time(s, &doc))
+                }
+            };
+            if send {
+                p.sent = Some((doc.clone(), now));
+            }
+            (prev, send)
+        };
+        let fault = |d: &StateDoc| {
+            d.machine
+                .as_ref()
+                .filter(|m| m.state == "faulted")
+                .map(|m| m.reason.clone().unwrap_or_default())
+        };
+        if let (None, Some(r)) = (fault(&prev), fault(&doc)) {
+            self.event(Level::Error, format!("machine faulted: {r}"));
+        }
+        if prev.summary != doc.summary {
+            self.event(
+                Level::Info,
+                format!("state: {} -> {}", prev.summary, doc.summary),
+            );
+        }
+        if send {
+            self.notify(Notification::State(Box::new((*doc).clone())));
+        }
+        doc
+    }
+}
+
+fn same_but_time(a: &StateDoc, b: &StateDoc) -> bool {
+    let strip = |d: &StateDoc| StateDoc {
+        t_s: 0.0,
+        ..d.clone()
+    };
+    strip(a) == strip(b)
+}
+
+fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, ApiError> {
+    serde_json::to_value(v).map_err(|e| ApiError::new(ErrorCode::Io, format!("encode: {e}")))
+}
+
+/// A running daemon. [`Daemon::shutdown`] ends it.
+pub struct Daemon {
+    shared: Arc<Shared>,
+    command: Option<Joiner<()>>,
+    intake: Option<Joiner<()>>,
+    publisher: Option<Joiner<()>>,
+}
+
+impl std::fmt::Debug for Daemon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Daemon")
+            .field("printer", &self.shared.hello.printer)
+            .finish()
+    }
+}
+
+impl Daemon {
+    /// Start the core's threads on `clock` (the link source's clock: in a
+    /// virtual world the caller is one of its participants). Returns at
+    /// once; bring-up runs on the command thread (`summary` goes
+    /// `connecting`, then `idle`, `no-device` or `config-error`).
+    pub fn spawn(clock: &Clock, opts: DaemonOptions) -> std::io::Result<Daemon> {
+        let DaemonOptions {
+            printer,
+            config_file,
+            config,
+            source,
+            gcode_dir,
+            machine,
+            unknown,
+            telemetry,
+            job_status_interval,
+        } = opts;
+        let (cfg, config) = match config {
+            Ok(c) => {
+                let errors = c
+                    .warnings
+                    .iter()
+                    .map(|w| w.to_string().replace(": error: ", ": warning: "))
+                    .collect();
+                (
+                    Some(c),
+                    ConfigState {
+                        ok: true,
+                        file: config_file,
+                        errors,
+                    },
+                )
+            }
+            Err(errors) => (
+                None,
+                ConfigState {
+                    ok: false,
+                    file: config_file,
+                    errors,
+                },
+            ),
+        };
+        let config_ok = cfg.is_some();
+        let first = StateDoc {
+            summary: if config_ok {
+                Summary::Connecting
+            } else {
+                Summary::ConfigError
+            },
+            t_s: 0.0,
+            config: config.clone(),
+            session: if config_ok {
+                Session::Connecting
+            } else {
+                Session::None
+            },
+            last_error: None,
+            machine: None,
+            heaters: Vec::new(),
+            fans: Vec::new(),
+            job: None,
+            last_job: None,
+            queue: QueueState {
+                running: None,
+                pending: 0,
+            },
+            ext: BTreeMap::new(),
+        };
+        let shared = Arc::new(Shared {
+            clock: clock.clone(),
+            t0: clock.now(),
+            hello: Hello {
+                kind: "hello".into(),
+                api: kiseki_api::API_VERSION,
+                daemon: env!("CARGO_PKG_VERSION").into(),
+                printer,
+                instance: format!("{:016x}", clock.random_u64()),
+                methods: METHODS.iter().map(|(n, _)| (*n).to_string()).collect(),
+            },
+            config,
+            config_ok,
+            gcode_dir,
+            unknown,
+            job_status_interval,
+            inbox: Monitor::new(clock, Inbox::default()),
+            queue: Monitor::new(clock, CmdQueue::default()),
+            pubsig: Monitor::new(clock, PubSignal::default()),
+            live: Mutex::new(Live {
+                session: first.session,
+                machine: None,
+                job: None,
+                starting: false,
+                last_job: None,
+                last_error: None,
+                estop_pending: false,
+            }),
+            published: Mutex::new(Published {
+                doc: Arc::new(first),
+                sent: None,
+                events: VecDeque::new(),
+                event_seq: 0,
+                console_seq: 0,
+            }),
+            clients: Mutex::new(BTreeMap::new()),
+            next_client: AtomicU64::new(1),
+            build: Lock::new(clock, ()),
+            stopping: AtomicBool::new(false),
+        });
+        let command = {
+            let s = shared.clone();
+            clock.spawn("daemon-command", move || {
+                CommandThread {
+                    s,
+                    it: Interpreter::default(),
+                    tap: None,
+                    on_close: None,
+                }
+                .run(cfg, source, machine, telemetry);
+            })?
+        };
+        let intake = {
+            let s = shared.clone();
+            clock.spawn("daemon-intake", move || intake_loop(&s))?
+        };
+        let publisher = {
+            let s = shared.clone();
+            clock.spawn_daemon("daemon-publisher", move || publisher_loop(&s))?
+        };
+        Ok(Daemon {
+            shared,
+            command: Some(command),
+            intake: Some(intake),
+            publisher: Some(publisher),
+        })
+    }
+
+    /// The entry for clients.
+    pub fn handle(&self) -> DaemonHandle {
+        DaemonHandle {
+            shared: self.shared.clone(),
+        }
+    }
+
+    /// End the daemon: a running job is cancelled (motion stopped cleanly,
+    /// heaters off), a running console command is aborted, the machine is
+    /// shut down (`Machine::shutdown`: every device halted, motors
+    /// released) and the link source closed. Blocks on the clock.
+    pub fn shutdown(mut self) {
+        let s = &self.shared;
+        s.stopping.store(true, Ordering::SeqCst);
+        let (job, machine) = {
+            let l = lock(&s.live);
+            (l.job.clone(), l.machine.clone())
+        };
+        match (job, machine) {
+            (Some(j), _) => j.cancel(),
+            (None, Some(m)) if s.queue.lock().running.is_some() => m.abort(),
+            _ => {}
+        }
+        s.inbox.lock().stop = true;
+        s.inbox.notify_all();
+        s.pubsig.lock().stop = true;
+        s.pubsig.notify_all();
+        s.queue.lock().stop = true;
+        s.queue.notify_all();
+        // The command thread drops the machine last: the others first.
+        for j in [
+            self.intake.take(),
+            self.publisher.take(),
+            self.command.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let _ = j.join();
+        }
+    }
+}
+
+/// The entry every client uses: the server's connections, in-process
+/// users and tests ([`DaemonHandle::client`]). Cheap to clone.
+#[derive(Clone)]
+pub struct DaemonHandle {
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for DaemonHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonHandle").finish()
+    }
+}
+
+impl DaemonHandle {
+    /// The daemon's clock.
+    pub fn clock(&self) -> &Clock {
+        &self.shared.clock
+    }
+
+    /// Register a connection; the hello goes to `sink` at once. Any thread.
+    pub fn connect(&self, sink: Arc<dyn Sink>) -> ClientId {
+        let s = &self.shared;
+        let id = ClientId(s.next_client.fetch_add(1, Ordering::SeqCst));
+        sink.send(&Arc::new(ServerMessage::Hello(s.hello.clone())));
+        lock(&s.clients).insert(
+            id,
+            ClientEntry {
+                sink,
+                topics: BTreeSet::new(),
+            },
+        );
+        id
+    }
+
+    /// Forget a connection (its subscriptions end; answers to requests it
+    /// still has in the daemon are dropped, the commands themselves run).
+    /// Any thread.
+    pub fn disconnect(&self, c: ClientId) {
+        lock(&self.shared.clients).remove(&c);
+    }
+
+    /// Hand one received message (a line, a text frame) to the intake.
+    /// Any thread; never blocks.
+    pub fn submit_text(&self, c: ClientId, text: String) {
+        self.push(Incoming::Text(c, text));
+    }
+
+    /// Hand a typed request to the intake. Any thread; never blocks.
+    pub fn submit(&self, c: ClientId, id: u64, call: Call) {
+        self.push(Incoming::Call(c, id, call));
+    }
+
+    fn push(&self, i: Incoming) {
+        let s = &self.shared;
+        s.inbox.lock().items.push_back(i);
+        // A thread outside a virtual world (a server connection) does not
+        // wake a participant: the wake-up would land at whatever virtual
+        // instant the world happens to be at. The intake's poll picks the
+        // request up within INTAKE_POLL instead. On a real clock, and from
+        // a participant, the intake wakes at once.
+        if s.clock.can_block() {
+            s.inbox.notify_all();
+        }
+    }
+
+    /// Connected clients.
+    pub fn clients(&self) -> usize {
+        lock(&self.shared.clients).len()
+    }
+
+    /// An in-process client (tests, later extensions). Its blocking calls
+    /// need a thread that may block on the daemon's clock.
+    pub fn client(&self) -> LocalClient {
+        let q = Arc::new(LocalQueue(Monitor::new(
+            &self.shared.clock,
+            LocalInbox::default(),
+        )));
+        let id = self.connect(q.clone());
+        LocalClient {
+            handle: self.clone(),
+            id,
+            q,
+            next: AtomicU64::new(1),
+        }
+    }
+}
+
+#[derive(Default)]
+struct LocalInbox {
+    hello: Option<Hello>,
+    responses: Vec<Response>,
+    notes: VecDeque<Notification>,
+}
+
+struct LocalQueue(Monitor<LocalInbox>);
+
+impl Sink for LocalQueue {
+    fn send(&self, m: &Arc<ServerMessage>) {
+        {
+            let mut g = self.0.lock();
+            match &**m {
+                ServerMessage::Hello(h) => g.hello = Some(h.clone()),
+                ServerMessage::Response(r) => g.responses.push(r.clone()),
+                ServerMessage::Notification(n) => g.notes.push_back(n.clone()),
+            }
+        }
+        self.0.notify_all();
+    }
+}
+
+/// A client inside the daemon's process: the same requests and messages
+/// as a connection, without a socket.
+pub struct LocalClient {
+    handle: DaemonHandle,
+    id: ClientId,
+    q: Arc<LocalQueue>,
+    next: AtomicU64,
+}
+
+impl std::fmt::Debug for LocalClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LocalClient({})", self.id.0)
+    }
+}
+
+impl LocalClient {
+    /// Its connection number.
+    pub fn id(&self) -> ClientId {
+        self.id
+    }
+
+    /// The hello it got.
+    pub fn hello(&self) -> Option<Hello> {
+        self.q.0.lock().hello.clone()
+    }
+
+    /// Send a request without waiting; returns its id.
+    pub fn send(&self, call: Call) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        self.handle.submit(self.id, id, call);
+        id
+    }
+
+    /// Send raw text, as a connection would.
+    pub fn send_text(&self, text: &str) {
+        self.handle.submit_text(self.id, text.to_string());
+    }
+
+    /// Wait for the response with `id` (`None`: any, e.g. the answer to a
+    /// message without a readable id).
+    pub fn wait(&self, id: Option<u64>, timeout: Duration) -> Option<Response> {
+        self.q.0.wait_timeout(timeout, |g| {
+            let i = g
+                .responses
+                .iter()
+                .position(|r| id.is_none() || r.id == id)?;
+            Some(g.responses.remove(i))
+        })
+    }
+
+    /// Whether the response with `id` has arrived (it stays queued).
+    pub fn answered(&self, id: u64) -> bool {
+        self.q.0.lock().responses.iter().any(|r| r.id == Some(id))
+    }
+
+    /// Send a request and wait for its answer (up to `timeout`).
+    pub fn call_within(&self, call: Call, timeout: Duration) -> Result<Value, ApiError> {
+        let method = call.method();
+        let id = self.send(call);
+        match self.wait(Some(id), timeout) {
+            Some(r) => r.into_result(),
+            None => Err(ApiError::new(
+                ErrorCode::Io,
+                format!("{method}: no answer within {timeout:?}"),
+            )),
+        }
+    }
+
+    /// [`LocalClient::call_within`] an hour.
+    pub fn call(&self, call: Call) -> Result<Value, ApiError> {
+        self.call_within(call, Duration::from_secs(3600))
+    }
+
+    /// `state.get`.
+    pub fn state(&self) -> Result<StateDoc, ApiError> {
+        let v = self.call(Call::StateGet)?;
+        serde_json::from_value(v).map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))
+    }
+
+    /// Poll `state.get` every 20 ms until `pred` holds; `None` on timeout.
+    pub fn wait_state(
+        &self,
+        timeout: Duration,
+        mut pred: impl FnMut(&StateDoc) -> bool,
+    ) -> Option<StateDoc> {
+        let clock = self.handle.clock();
+        let end = clock.now() + timeout;
+        loop {
+            let d = self.state().ok()?;
+            if pred(&d) {
+                return Some(d);
+            }
+            if clock.now() >= end {
+                return None;
+            }
+            clock.sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Wait for the next notification.
+    pub fn next_notification(&self, timeout: Duration) -> Option<Notification> {
+        self.q.0.wait_timeout(timeout, |g| g.notes.pop_front())
+    }
+
+    /// Every notification received and not yet taken.
+    pub fn take_notifications(&self) -> Vec<Notification> {
+        self.q.0.lock().notes.drain(..).collect()
+    }
+}
+
+impl Drop for LocalClient {
+    fn drop(&mut self) {
+        self.handle.disconnect(self.id);
+    }
+}
+
+fn publisher_loop(s: &Shared) {
+    loop {
+        let stop = s.pubsig.wait_timeout(STATE_INTERVAL, |p| {
+            (p.stop || p.kick).then(|| {
+                p.kick = false;
+                p.stop
+            })
+        });
+        if stop == Some(true) {
+            return;
+        }
+        s.refresh();
+    }
+}
+
+fn intake_loop(s: &Arc<Shared>) {
+    loop {
+        let batch = s.inbox.wait_timeout(INTAKE_POLL, |i| {
+            (i.stop || !i.items.is_empty()).then(|| (i.stop, std::mem::take(&mut i.items)))
+        });
+        let Some((stop, batch)) = batch else {
+            continue;
+        };
+        if stop {
+            return;
+        }
+        for inc in batch {
+            match inc {
+                Incoming::Text(c, text) => match kiseki_api::parse_request(&text) {
+                    Ok((id, call)) => intake(s, c, id, call),
+                    Err((id, e)) => s.respond(c, id, Err(e)),
+                },
+                Incoming::Call(c, id, call) => intake(s, c, id, call),
+            }
+        }
+    }
+}
+
+/// One request on the intake thread: reads and immediate commands are
+/// answered here; queued ones are refused or put on the queue.
+fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
+    match call {
+        Call::StateGet => s.respond_ok(c, id, &*s.doc()),
+        Call::Subscribe(p) => {
+            let (topics, new) = {
+                let mut cl = lock(&s.clients);
+                let Some(e) = cl.get_mut(&c) else { return };
+                let new: Vec<Topic> = p
+                    .topics
+                    .iter()
+                    .copied()
+                    .filter(|t| e.topics.insert(*t))
+                    .collect();
+                (e.topics.iter().copied().collect::<Vec<_>>(), new)
+            };
+            s.respond_ok(c, id, &TopicsResult { topics });
+            // What a new subscriber starts from.
+            let Some(sink) = s.sink(c) else { return };
+            let send = |n| sink.send(&Arc::new(ServerMessage::Notification(n)));
+            for t in new {
+                match t {
+                    Topic::State => send(Notification::State(Box::new((*s.doc()).clone()))),
+                    Topic::Event => {
+                        let evs: Vec<Event> = lock(&s.published).events.iter().cloned().collect();
+                        evs.into_iter().for_each(|e| send(Notification::Event(e)));
+                    }
+                    Topic::Job => {
+                        let j = lock(&s.live).job.as_ref().map(JobHandle::status);
+                        if let Some(j) = j {
+                            send(Notification::Job(convert::job_status(&j)));
+                        }
+                    }
+                    Topic::Console => {}
+                }
+            }
+        }
+        Call::Unsubscribe(p) => {
+            let topics = {
+                let mut cl = lock(&s.clients);
+                let Some(e) = cl.get_mut(&c) else { return };
+                for t in &p.topics {
+                    e.topics.remove(t);
+                }
+                e.topics.iter().copied().collect::<Vec<_>>()
+            };
+            s.respond_ok(c, id, &TopicsResult { topics });
+        }
+        Call::FilesList => {
+            let r = files::list(&s.gcode_dir)
+                .map_err(|e| {
+                    ApiError::new(ErrorCode::Io, format!("{}: {e}", s.gcode_dir.display()))
+                })
+                .and_then(|files| {
+                    to_value(&FilesResult {
+                        dir: s.gcode_dir.display().to_string(),
+                        files,
+                    })
+                });
+            s.respond(c, Some(id), r);
+        }
+        Call::JobPause | Call::JobResume | Call::JobCancel => {
+            let job = lock(&s.live).job.clone();
+            let state = job.as_ref().map(|j| j.status().state);
+            let ok = match (&call, &state) {
+                (Call::JobPause, Some(JobState::Running)) => true,
+                (Call::JobResume, Some(JobState::Paused | JobState::Pausing)) => true,
+                (Call::JobCancel, Some(st)) => !st.is_final(),
+                _ => false,
+            };
+            match (ok, job) {
+                (true, Some(j)) => {
+                    match call {
+                        Call::JobPause => j.pause(),
+                        Call::JobResume => j.resume(),
+                        _ => j.cancel(),
+                    }
+                    s.respond_ok(c, id, &Ack {});
+                }
+                _ => {
+                    let what = state.map_or("no job".to_string(), |st| format!("the job is {st}"));
+                    s.respond(
+                        c,
+                        Some(id),
+                        Err(ApiError::state(
+                            s.quick_summary(),
+                            format!("{}: {what}", call.method()),
+                        )),
+                    );
+                }
+            }
+        }
+        Call::Estop => {
+            let (session, machine) = {
+                let mut l = lock(&s.live);
+                if l.session == Session::Connecting {
+                    l.estop_pending = true;
+                }
+                (l.session, l.machine.clone())
+            };
+            let r = match (session, machine) {
+                (Session::Up, Some(m))
+                    if !matches!(s.doc().summary, Summary::Faulted | Summary::Shutdown) =>
+                {
+                    s.event(
+                        Level::Warn,
+                        format!("emergency stop requested by client {}", c.0),
+                    );
+                    // Abort flag, heaters off, halt to every device,
+                    // Faulted; motors stay enabled (the signal rule).
+                    m.halt(ESTOP_REASON);
+                    EstopResult {
+                        halted: true,
+                        pending: false,
+                    }
+                }
+                (Session::Connecting, _) => {
+                    s.event(
+                        Level::Warn,
+                        format!(
+                            "emergency stop requested by client {} during bring-up: halting once the machine exists",
+                            c.0
+                        ),
+                    );
+                    EstopResult {
+                        halted: false,
+                        pending: true,
+                    }
+                }
+                _ => EstopResult {
+                    halted: false,
+                    pending: false,
+                },
+            };
+            if r.halted {
+                // The answer follows the published state.
+                s.refresh();
+            }
+            s.respond_ok(c, id, &r);
+        }
+        call => {
+            debug_assert_eq!(call.class(), Class::Queued);
+            let summary = s.quick_summary();
+            // Faulted passes: `machine.recover` is allowed there, the rest
+            // is refused by the command thread, which looks at the machine.
+            if !matches!(summary, Summary::Idle | Summary::Faulted) {
+                let e = ApiError::state(summary, format!("{}: not while {summary}", call.method()));
+                return s.respond(c, Some(id), Err(e));
+            }
+            let full = {
+                let mut q = s.queue.lock();
+                if q.items.len() >= QUEUE_BOUND {
+                    true
+                } else {
+                    if matches!(call, Call::JobStart(_)) {
+                        // From here on nothing else queues (decision 7).
+                        lock(&s.live).starting = true;
+                    }
+                    q.items.push_back(Queued {
+                        client: c,
+                        id,
+                        call,
+                    });
+                    false
+                }
+            };
+            if full {
+                let e = ApiError::new(
+                    ErrorCode::Busy,
+                    format!("the command queue is full ({QUEUE_BOUND})"),
+                );
+                return s.respond(c, Some(id), Err(e));
+            }
+            s.queue.notify_all();
+        }
+    }
+}
+
+struct CommandThread {
+    s: Arc<Shared>,
+    /// The console's interpreter (modal state shared by every client).
+    it: Interpreter,
+    tap: Option<Tap>,
+    on_close: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl CommandThread {
+    fn run(
+        mut self,
+        cfg: Option<PrinterConfig>,
+        mut source: LinkSource,
+        mopts: MachineOptions,
+        telemetry: Option<BoundTap>,
+    ) {
+        self.it.unknown = self.s.unknown.clone();
+        if let Some(cfg) = cfg {
+            self.bring_up(cfg, &mut source, mopts, telemetry);
+        }
+        self.s.refresh();
+        loop {
+            let next = self.s.queue.wait_until(None, |q| {
+                if q.stop {
+                    return Some(None);
+                }
+                let c = q.items.pop_front()?;
+                q.running = Some(c.call.method());
+                Some(Some(c))
+            });
+            let Some(Some(cmd)) = next else { break };
+            self.execute(cmd);
+            self.s.queue.lock().running = None;
+            self.s.kick();
+        }
+        self.close();
+    }
+
+    fn bring_up(
+        &mut self,
+        cfg: PrinterConfig,
+        source: &mut LinkSource,
+        mopts: MachineOptions,
+        telemetry: Option<BoundTap>,
+    ) {
+        let s = self.s.clone();
+        let fail = |e: String| {
+            {
+                let mut l = lock(&s.live);
+                l.session = Session::None;
+                l.last_error = Some(e.clone());
+            }
+            s.event(Level::Error, format!("bring-up failed: {e}"));
+        };
+        let links = match source(&cfg) {
+            Ok(l) => l,
+            Err(e) => return fail(e),
+        };
+        self.on_close = links.on_close;
+        for n in &links.notes {
+            s.event(Level::Info, n.clone());
+        }
+        let m = match Machine::start(cfg, links.links, mopts) {
+            Ok(m) => Arc::new(m),
+            Err(e) => {
+                if let Some(f) = self.on_close.take() {
+                    f();
+                }
+                return fail(e.to_string());
+            }
+        };
+        for f in m.cleared_faults() {
+            s.event(Level::Warn, f.to_string());
+        }
+        for w in m.warnings().iter().chain(&m.thermal_notices()) {
+            s.event(Level::Warn, w.clone());
+        }
+        if let Some(b) = telemetry {
+            match b.start(&m) {
+                Ok(t) => self.tap = Some(t),
+                Err(e) => s.event(Level::Warn, format!("telemetry tap not started: {e}")),
+            }
+        }
+        let estop = {
+            let mut l = lock(&s.live);
+            l.machine = Some(m.clone());
+            l.session = Session::Up;
+            std::mem::take(&mut l.estop_pending)
+        };
+        if estop {
+            m.halt(ESTOP_REASON);
+        }
+        s.event(Level::Info, format!("machine {}", m.state()));
+    }
+
+    fn close(&mut self) {
+        let s = &self.s;
+        let m = {
+            let mut l = lock(&s.live);
+            l.job = None;
+            if l.session == Session::Up {
+                l.session = Session::Closing;
+            }
+            l.machine.take()
+        };
+        // Queued and never started.
+        let left: Vec<Queued> = s.queue.lock().items.drain(..).collect();
+        for q in left {
+            let e = ApiError::new(ErrorCode::Cancelled, "the daemon is shutting down");
+            s.respond(q.client, Some(q.id), Err(e));
+        }
+        if let Some(t) = self.tap.take() {
+            t.stop();
+        }
+        if let Some(m) = m {
+            if m.state() != State::Shutdown {
+                let _ = m.shutdown();
+            }
+            drop(m);
+        }
+        if let Some(f) = self.on_close.take() {
+            f();
+        }
+        lock(&s.live).session = Session::None;
+    }
+
+    fn execute(&mut self, cmd: Queued) {
+        let s = self.s.clone();
+        let Queued { client, id, call } = cmd;
+        let method = call.method();
+        let Some(m) = s.machine() else {
+            self.clear_starting(&call);
+            let e = ApiError::state(s.quick_summary(), format!("{method}: no machine"));
+            return s.respond(client, Some(id), Err(e));
+        };
+        // The precise state check, with a look at the machine.
+        let refused = match (m.state(), &call) {
+            (State::Shutdown, _) => Some(Summary::Shutdown),
+            (State::Faulted(_), c) if !matches!(c, Call::MachineRecover) => Some(Summary::Faulted),
+            _ => None,
+        };
+        if let Some(summary) = refused {
+            self.clear_starting(&call);
+            let e = ApiError::state(summary, format!("{method}: not while {summary}"));
+            return s.respond(client, Some(id), Err(e));
+        }
+        s.kick();
+        match call {
+            Call::GcodeRun(p) => {
+                let r = self.console_line(&m, &p.line);
+                let (output, error) = match &r {
+                    Ok(o) => (o.output.clone(), None),
+                    Err(e) => (Vec::new(), Some(e.clone())),
+                };
+                let entry = {
+                    let mut pb = lock(&s.published);
+                    pb.console_seq += 1;
+                    ConsoleEntry {
+                        seq: pb.console_seq,
+                        t_s: s.t_s(),
+                        client: client.0,
+                        line: p.line,
+                        output,
+                        error,
+                    }
+                };
+                s.refresh();
+                s.notify(Notification::Console(entry));
+                s.respond(client, Some(id), r.and_then(|o| to_value(&o)));
+            }
+            Call::MachineHome(p) => {
+                let axes: Result<Vec<_>, _> = p
+                    .axes
+                    .iter()
+                    .map(|a| {
+                        kiseki_config::Axis::parse(a).ok_or_else(|| {
+                            ApiError::new(
+                                ErrorCode::BadRequest,
+                                format!("machine.home: unknown axis `{a}` (x, y, z)"),
+                            )
+                        })
+                    })
+                    .collect();
+                let r = axes.and_then(|axes| self.typed(&m, Command::Home(axes)));
+                s.refresh();
+                s.respond(client, Some(id), r);
+            }
+            Call::MachineEnable | Call::MachineDisable | Call::MachineRecover => {
+                let c = match call {
+                    Call::MachineEnable => Command::Enable,
+                    Call::MachineDisable => Command::Disable,
+                    _ => Command::Recover,
+                };
+                let r = self.typed(&m, c);
+                s.refresh();
+                s.respond(client, Some(id), r);
+            }
+            Call::JobStart(p) => self.job(&m, client, id, &p.file),
+            // Reads and immediate commands never reach the queue.
+            _ => s.respond(
+                client,
+                Some(id),
+                Err(ApiError::new(
+                    ErrorCode::BadRequest,
+                    format!("{method} is not a queued method"),
+                )),
+            ),
+        }
+    }
+
+    fn clear_starting(&self, call: &Call) {
+        if matches!(call, Call::JobStart(_)) {
+            lock(&self.s.live).starting = false;
+        }
+    }
+
+    /// One console line: executed, then its motion runs to its end.
+    fn console_line(&mut self, m: &Machine, line: &str) -> Result<OutputResult, ApiError> {
+        let out = self
+            .it
+            .run_line(m, line, 1)
+            .map_err(|e| gcode_error(m, &e))?;
+        m.wait_idle().map_err(|e| machine_error(m, &e))?;
+        Ok(OutputResult {
+            output: out.into_iter().collect(),
+            machine: m.state().to_string(),
+        })
+    }
+
+    /// A typed machine call: the same path as its G-code.
+    fn typed(&mut self, m: &Machine, c: Command) -> Result<Value, ApiError> {
+        let out = self.it.execute(m, c).map_err(|e| machine_error(m, &e))?;
+        to_value(&OutputResult {
+            output: out.into_iter().collect(),
+            machine: m.state().to_string(),
+        })
+    }
+
+    /// `job.start`: answered when the job has started; occupies this
+    /// thread until the job's final state.
+    fn job(&mut self, m: &Arc<Machine>, client: ClientId, id: u64, file: &str) {
+        let s = self.s.clone();
+        let open = || -> Result<Job, ApiError> {
+            let path = files::resolve(&s.gcode_dir, file)?;
+            // As the CLI's print: enable if the motors are released.
+            if m.state() == State::Configured {
+                m.enable().map_err(|e| machine_error(m, &e))?;
+            }
+            if m.state() != State::Ready {
+                return Err(ApiError::new(
+                    ErrorCode::Refused,
+                    format!("job.start: the machine is {}", m.state()),
+                ));
+            }
+            Job::open(
+                &path,
+                JobOptions {
+                    unknown: s.unknown.clone(),
+                    status_interval: s.job_status_interval,
+                },
+            )
+            .map_err(|e| ApiError::new(ErrorCode::Io, format!("{file}: {e}")))
+        };
+        let job = match open() {
+            Ok(j) => j,
+            Err(e) => {
+                lock(&s.live).starting = false;
+                s.refresh();
+                return s.respond(client, Some(id), Err(e));
+            }
+        };
+        let h = job.handle();
+        let first = h.status();
+        {
+            let mut l = lock(&s.live);
+            l.job = Some(h.clone());
+            l.starting = false;
+            l.last_job = None;
+        }
+        if let Some(t) = &self.tap {
+            let h = h.clone();
+            t.set_job(Some(Box::new(move || {
+                Some(convert::job_telemetry(&h.status()))
+            })));
+        }
+        s.event(Level::Info, format!("job {file}: started"));
+        s.respond_ok(
+            client,
+            id,
+            &JobStartResult {
+                file: file.to_string(),
+                total_bytes: first.total_bytes,
+                total_lines: first.total_lines.map(|n| n as u64),
+            },
+        );
+        let mut last = JobState::Idle;
+        let report = job.run(m, |st| {
+            if st.state != last {
+                if last != JobState::Idle || st.state != JobState::Running {
+                    let level = match st.state {
+                        JobState::Failed(_) => Level::Error,
+                        _ => Level::Info,
+                    };
+                    s.event(level, format!("job {file}: {}", st.state));
+                }
+                last = st.state.clone();
+                // The state document follows at once.
+                s.kick();
+            }
+            s.notify(Notification::Job(convert::job_status(st)));
+        });
+        if let Some(t) = &self.tap {
+            t.set_job(None);
+        }
+        let from = report.output.len().saturating_sub(JOB_OUTPUT_KEPT);
+        {
+            let mut l = lock(&s.live);
+            l.job = None;
+            l.last_job = Some(JobReport {
+                status: convert::job_status(&report.status),
+                output: report.output[from..].to_vec(),
+            });
+        }
+        // The console goes on from where the job left the modal state.
+        self.it = report.interpreter;
+        s.refresh();
+    }
+}
+
+/// A machine error as an API error: `fault` when the machine is faulted
+/// afterwards, else `refused`.
+fn machine_error(m: &Machine, e: &MachineError) -> ApiError {
+    let code = if matches!(m.state(), State::Faulted(_)) {
+        ErrorCode::Fault
+    } else {
+        ErrorCode::Refused
+    };
+    ApiError::new(code, e.to_string())
+}
+
+fn gcode_error(m: &Machine, e: &GcodeError) -> ApiError {
+    match e {
+        GcodeError::Machine { source, .. } => machine_error(m, source),
+        GcodeError::Parse { msg, .. } => ApiError::new(ErrorCode::Refused, msg.clone()),
+        GcodeError::Io(e) => ApiError::new(ErrorCode::Io, e.to_string()),
+    }
+}

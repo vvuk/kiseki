@@ -8,6 +8,10 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 // `npm run dev` proxies the monitor's endpoints to a running
 // `kiseki-monitor --web` (KISEKI_MONITOR overrides the address).
 const monitor = process.env.KISEKI_MONITOR ?? 'http://127.0.0.1:8765';
+// The control page's API is proxied to a running `kiseki-daemon`
+// (KISEKI_DAEMON overrides the address). The daemon checks the Origin of
+// the WebSocket: start it with `--allow-origin http://localhost:5173`.
+const daemon = process.env.KISEKI_DAEMON ?? 'http://127.0.0.1:8780';
 
 export default defineConfig({
   plugins: [svelte()],
@@ -16,6 +20,7 @@ export default defineConfig({
     proxy: {
       '/ws': { target: monitor.replace(/^http/, 'ws'), ws: true },
       '/history': monitor,
+      '/api/ws': { target: daemon.replace(/^http/, 'ws'), ws: true },
     },
   },
   build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 400 },

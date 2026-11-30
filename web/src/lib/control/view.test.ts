@@ -1,0 +1,118 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import { describe, expect, it } from 'vitest';
+import fixture from '../api/fixture.json';
+import { ApiClient, type SocketLike } from '../api/client';
+import { ControlView } from './view.svelte';
+
+class FakeSocket implements SocketLike {
+  onopen: (() => void) | null = null;
+  onmessage: ((m: { data: unknown }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  sent: { id: number; method: string; params: unknown }[] = [];
+  send(data: string): void {
+    this.sent.push(JSON.parse(data));
+  }
+  close(): void {
+    this.onclose?.();
+  }
+  push(v: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(v) });
+  }
+  /** The request of `method` sent last. */
+  last(method: string) {
+    return this.sent.filter((r) => r.method === method).at(-1)!;
+  }
+}
+
+function rig() {
+  const s = new FakeSocket();
+  const view = new ControlView((h) => new ApiClient(h, 'ws://test/api/ws', () => s));
+  view.start();
+  s.onopen?.();
+  s.push(fixture.hello);
+  return { view, s };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe('control view', () => {
+  it('subscribes, loads the files and follows the state', async () => {
+    const { view, s } = rig();
+    expect(view.link).toBe('open');
+    expect(view.hello?.printer).toBe('trident');
+    expect(view.problem).toBeNull();
+    expect(s.last('subscribe').params).toEqual({ topics: ['state', 'event', 'console'] });
+    s.push({ id: s.last('files.list').id, result: fixture.results['files.list'] });
+    await tick();
+    expect(view.files.map((f) => f.name)).toEqual(['benchy.gcode']);
+    expect(view.state).toBeNull();
+    s.push(fixture.notifications.state);
+    expect(view.state?.summary).toBe('printing');
+    expect(view.state?.machine?.position).toEqual([10.5, 20.5, 0.5]);
+    // The event log is replayed on every connection: no duplicates.
+    s.push(fixture.notifications.event);
+    s.push(fixture.notifications.event);
+    expect(view.events.map((e) => e.seq)).toEqual([3]);
+    view.stop();
+  });
+
+  it('shows one console for every client', async () => {
+    const { view, s } = rig();
+    const entry = (seq: number, line: string, error: unknown = null) => ({
+      topic: 'console',
+      data: { seq, t_s: seq, client: 9, line, output: ['ok'], error },
+    });
+    // Another client's line.
+    s.push(entry(1, 'G28'));
+    // This page's line: its outcome arrives on the topic.
+    const sent = view.send(' M114 ');
+    expect(s.last('gcode.run').params).toEqual({ line: 'M114' });
+    s.push(entry(2, 'M114'));
+    s.push({ id: s.last('gcode.run').id, result: fixture.results['gcode.run'] });
+    await sent;
+    // A line the machine refused ran: it is on the topic, shown once.
+    const refused = view.send('G1 X9999');
+    s.push(entry(3, 'G1 X9999', { code: 'refused', message: 'outside the travel', summary: null }));
+    s.push({ id: s.last('gcode.run').id, error: { code: 'refused', message: 'outside the travel', summary: null } });
+    await refused;
+    // A line refused before it ran (a job is printing) is shown locally.
+    const early = view.send('G28');
+    s.push({ id: s.last('gcode.run').id, error: { code: 'state', message: 'not while printing', summary: 'printing' } });
+    await early;
+    expect(view.console.map((r) => [r.line, r.mine, r.error])).toEqual([
+      ['G28', false, null],
+      ['M114', true, null],
+      ['G1 X9999', true, 'refused: outside the travel'],
+      ['G28', true, 'state: not while printing'],
+    ]);
+    // An empty line sends nothing.
+    const n = s.sent.length;
+    await view.send('   ');
+    expect(s.sent.length).toBe(n);
+    // A restarted daemon (new instance) has a new console.
+    s.push({ ...fixture.hello, instance: 'another' });
+    expect(view.console).toEqual([]);
+    view.stop();
+  });
+
+  it('reports a refused button and a newer API', async () => {
+    const { view, s } = rig();
+    const r = view.run('job.start', { file: 'benchy.gcode' });
+    expect(view.isBusy('job.start')).toBe(true);
+    s.push({ id: s.last('job.start').id, error: { code: 'not-found', message: 'no file', summary: null } });
+    expect(await r).toBeNull();
+    expect(view.isBusy('job.start')).toBe(false);
+    expect(view.failure).toBe('job.start: not-found: no file');
+    const ok = view.run('estop', {});
+    s.push({ id: s.last('estop').id, result: fixture.results.estop });
+    expect(await ok).toEqual({ halted: true, pending: false });
+    expect(view.failure).toBeNull();
+    s.push({ ...fixture.hello, api: 5 });
+    expect(view.problem).toMatch(/version 5/);
+    view.stop();
+  });
+});

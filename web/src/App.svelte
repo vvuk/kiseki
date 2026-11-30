@@ -93,5 +93,13 @@
     main {
       padding: var(--s3);
     }
+    /* Two sections and the theme button on a phone. */
+    .bar {
+      gap: var(--s2);
+      padding: 0 var(--s3);
+    }
+    ul a {
+      padding: var(--s1) var(--s2);
+    }
   }
 </style>

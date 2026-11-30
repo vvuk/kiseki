@@ -1,0 +1,480 @@
+<!--
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+
+<script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
+  import Panel from '../lib/monitor/Panel.svelte';
+  import { clock, dash, fmt, pct } from '../lib/monitor/format';
+  import { ControlView } from '../lib/control/view.svelte';
+  import type { Summary } from '../lib/api/types';
+
+  const view = new ControlView();
+  onMount(() => view.start());
+  onDestroy(() => view.stop());
+
+  const d = $derived(view.state);
+  const summary = $derived<Summary | null>(d?.summary ?? null);
+  const open = $derived(view.link === 'open' && !view.problem);
+  const idle = $derived(open && summary === 'idle');
+  const job = $derived(d?.job ?? null);
+  const tone = $derived(
+    summary === null
+      ? 'muted'
+      : summary === 'faulted' || summary === 'config-error'
+        ? 'fault'
+        : summary === 'idle' || summary === 'printing'
+          ? 'ok'
+          : 'warn',
+  );
+  const conn = $derived(
+    view.link === 'open'
+      ? { label: 'connected', tone: 'ok' }
+      : view.link === 'connecting'
+        ? { label: 'connecting', tone: 'muted' }
+        : { label: `daemon away (attempt ${view.attempt})`, tone: 'warn' },
+  );
+  const events = $derived(view.events.slice(-100).reverse());
+  const axes = ['X', 'Y', 'Z'];
+
+  let line = $state('');
+  let file = $state('');
+  let log = $state<HTMLOListElement | null>(null);
+  $effect(() => {
+    if (!file && view.files.length) file = view.files[0].name;
+  });
+  $effect(() => {
+    void view.console.length;
+    if (log) log.scrollTop = log.scrollHeight;
+  });
+
+  function submit(e: SubmitEvent) {
+    e.preventDefault();
+    const text = line;
+    line = '';
+    void view.send(text);
+  }
+</script>
+
+<div class="status">
+  <div class="who">
+    <h1>{view.hello?.printer ?? 'Kiseki'}</h1>
+    <span class="chip {tone}" title="The daemon's state">{summary ?? 'no state yet'}</span>
+    {#if d?.machine}<span class="chip">{d.machine.state}</span>{/if}
+    <span class="chip {conn.tone}">{conn.label}</span>
+  </div>
+  <button class="stop" disabled={view.link !== 'open'} onclick={() => view.run('estop', {})} title="Heaters off, every device halted; the motors stay enabled">
+    Emergency stop
+  </button>
+</div>
+
+{#if view.problem}
+  <p class="banner" role="alert">{view.problem}</p>
+{:else if view.link === 'reconnecting'}
+  <p class="banner warn" role="status">
+    The daemon does not answer at this address. This page talks to <code>kiseki-daemon</code> on the port that served it; the monitor page is served by
+    <code>kiseki-monitor --web</code>.
+  </p>
+{/if}
+{#if summary === 'faulted'}
+  <p class="banner" role="alert">
+    Faulted: {d?.machine?.reason ?? 'no reason given'}. Heaters are off and every device is halted.
+    {#if d?.machine?.release_in_s != null}The motors are released in {clock(d.machine.release_in_s)}.{/if}
+    {#if d?.machine?.fault_released}The motors are released.{/if}
+    Nothing recovers by itself: fix the cause, then Recover.
+  </p>
+{/if}
+{#if d && !d.config.ok}
+  <div class="banner" role="alert">
+    The config does not load ({d.config.file}):
+    <ul>{#each d.config.errors as e, i (i)}<li>{e}</li>{/each}</ul>
+  </div>
+{/if}
+{#if d?.last_error}<p class="banner warn" role="status">{d.last_error}</p>{/if}
+{#if view.failure}<p class="banner warn" role="status">{view.failure}</p>{/if}
+
+<div class="grid">
+  <Panel title="Machine" span={5}>
+    {#snippet aside()}
+      {#if d?.queue.running}<span>running {d.queue.running}{d.queue.pending ? `, ${d.queue.pending} waiting` : ''}</span>{/if}
+    {/snippet}
+    {#if d?.machine}
+      <dl class="pos">
+        {#each axes as a, i (a)}
+          <div>
+            <dt>{a}</dt>
+            <dd class="num">{d.machine.position[i] == null ? 'not homed' : fmt(d.machine.position[i], 2, 'mm')}</dd>
+          </div>
+        {/each}
+      </dl>
+      <table>
+        <thead><tr><th>Heater</th><th class="num">Now</th><th class="num">Target</th><th class="num">Power</th></tr></thead>
+        <tbody>
+          {#each d.heaters as h (h.name)}
+            <tr>
+              <td>{h.name}</td>
+              <td class="num">{fmt(h.temp, 1, '°C')}</td>
+              <td class="num">{h.target > 0 ? fmt(h.target, 0, '°C') : 'off'}</td>
+              <td class="num">{pct(h.duty)}</td>
+            </tr>
+          {/each}
+          {#each d.fans as f (f.name)}
+            <tr><td>fan {f.name}</td><td class="num">{pct(f.duty)}</td><td></td><td></td></tr>
+          {/each}
+        </tbody>
+      </table>
+    {:else}
+      <p class="empty">{summary === 'connecting' ? 'Bring-up is running.' : 'No machine.'}</p>
+    {/if}
+    <div class="row">
+      <button disabled={!idle || view.isBusy('machine.enable')} onclick={() => view.run('machine.enable', {})}>Enable motors</button>
+      <button disabled={!idle || view.isBusy('machine.home')} onclick={() => view.run('machine.home', { axes: [] })}>Home</button>
+      <button disabled={!idle || view.isBusy('machine.disable')} onclick={() => view.run('machine.disable', {})}>Release motors</button>
+      <button class:primary={summary === 'faulted'} disabled={!open || (summary !== 'faulted' && summary !== 'idle') || view.isBusy('machine.recover')} onclick={() => view.run('machine.recover', {})}>Recover</button>
+    </div>
+  </Panel>
+
+  <Panel title="Job" span={7}>
+    {#snippet aside()}{#if view.filesDir}<span title="Copy G-code files here">{view.filesDir}</span>{/if}{/snippet}
+    {#if job}
+      <p class="jobline"><b>{job.name}</b> <span class="chip">{job.state}</span>{#if job.waiting} waiting for {job.waiting}{/if}</p>
+      <progress max="1" value={job.progress ?? 0} aria-label="Job progress"></progress>
+      <p class="num stats">
+        <span>{pct(job.progress, 1)}</span>
+        <span>line {job.line} of {job.total_lines ?? dash}</span>
+        <span>layer {job.layer ?? dash}</span>
+        <span>elapsed {clock(job.elapsed_s)}</span>
+        <span>left {clock(job.remaining_s)}</span>
+      </p>
+    {:else}
+      <div class="row">
+        <label class="grow">
+          <span class="sr-only">G-code file</span>
+          <select bind:value={file} disabled={!view.files.length}>
+            {#each view.files as f (f.name)}<option value={f.name}>{f.name} ({(f.size / 1024).toFixed(0)} KiB)</option>{/each}
+            {#if !view.files.length}<option value="">no G-code files</option>{/if}
+          </select>
+        </label>
+        <button onclick={() => view.loadFiles()} disabled={!open}>Refresh</button>
+        <button class="primary" disabled={!idle || !file || view.isBusy('job.start')} onclick={() => view.run('job.start', { file })}>Start</button>
+      </div>
+      {#if d?.last_job}
+        {@const l = d.last_job.status}
+        <p class="jobline">
+          Last: <b>{l.name}</b> <span class="chip" class:fault={l.state === 'failed'} class:warn={l.state === 'cancelled'}>{l.state}</span>
+          <span class="num">line {l.line} of {l.total_lines ?? dash}, {clock(l.elapsed_s)}</span>
+        </p>
+        {#if l.reason}<p class="reason">{l.reason}</p>{/if}
+      {/if}
+    {/if}
+    <div class="row">
+      <button disabled={!open || job?.state !== 'running'} onclick={() => view.run('job.pause', {})}>Pause</button>
+      <button disabled={!open || (job?.state !== 'paused' && job?.state !== 'pausing')} onclick={() => view.run('job.resume', {})}>Resume</button>
+      <button disabled={!open || !job} onclick={() => view.run('job.cancel', {})}>Cancel</button>
+    </div>
+  </Panel>
+
+  <Panel title="Console" span={7}>
+    {#snippet aside()}<span>one console for every client; refused while a job runs</span>{/snippet}
+    <ol class="console" bind:this={log} aria-live="polite">
+      {#each view.console as r (r.key)}
+        <li class:other={!r.mine}>
+          <span class="t num">{r.t_s == null ? dash : clock(r.t_s)}</span>
+          <span class="body">
+            <code class="in">{r.line}</code>
+            {#each r.output as o, i (i)}<code class="out">{o}</code>{/each}
+            {#if r.error}<code class="err">{r.error}</code>{/if}
+          </span>
+        </li>
+      {:else}
+        <li class="empty">Nothing sent yet. M17 enables the motors, G28 homes, M114 reports the position.</li>
+      {/each}
+    </ol>
+    <form class="row" onsubmit={submit}>
+      <label class="grow">
+        <span class="sr-only">G-code line</span>
+        <input bind:value={line} placeholder="G-code line" autocomplete="off" spellcheck="false" disabled={!open} />
+      </label>
+      <button class="primary" type="submit" disabled={!open || !line.trim()}>Send</button>
+    </form>
+  </Panel>
+
+  <Panel title="Events" span={5}>
+    {#snippet aside()}<span>{events.length}</span>{/snippet}
+    {#if events.length}
+      <ol class="events">
+        {#each events as e (e.seq)}
+          <li class={e.level}>
+            <span class="t num">{clock(e.t_s)}</span>
+            <span class="lvl">{e.level}</span>
+            <span class="msg">{e.message}</span>
+          </li>
+        {/each}
+      </ol>
+    {:else}
+      <p class="empty">No events yet: state changes, job changes, warnings and faults appear here.</p>
+    {/if}
+  </Panel>
+</div>
+
+<style>
+  .status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s3) var(--s4);
+    flex-wrap: wrap;
+    margin-bottom: var(--s4);
+  }
+  .who {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s2) var(--s3);
+  }
+  h1 {
+    margin: 0;
+    font-size: var(--f-xl);
+    font-weight: 650;
+    overflow-wrap: anywhere;
+  }
+  .chip {
+    font-size: var(--f-sm);
+    padding: 2px var(--s2);
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  .chip.ok {
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  }
+  .chip.warn {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
+  }
+  .chip.fault {
+    color: var(--fault);
+    border-color: color-mix(in srgb, var(--fault) 50%, var(--border));
+  }
+  .banner {
+    padding: var(--s3) var(--s4);
+    border-radius: var(--r);
+    margin: 0 0 var(--s4);
+    border: 1px solid var(--fault);
+    color: var(--fault);
+    background: color-mix(in srgb, var(--fault) 10%, var(--surface));
+    overflow-wrap: anywhere;
+  }
+  .banner.warn {
+    border-color: var(--warn);
+    color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  }
+  .banner ul {
+    margin: var(--s2) 0 0;
+    padding-left: var(--s5);
+    font-family: var(--mono);
+    font-size: var(--f-sm);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: var(--s4);
+    align-items: start;
+  }
+  button,
+  select,
+  input {
+    font: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px var(--s3);
+    min-height: 34px;
+  }
+  button {
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) {
+    background: var(--surface-2);
+  }
+  button:disabled {
+    color: var(--text-3);
+    cursor: not-allowed;
+  }
+  button.primary:not(:disabled) {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .stop {
+    background: var(--fault);
+    border-color: var(--fault);
+    color: #fff;
+    font-weight: 650;
+    padding: var(--s2) var(--s5);
+    min-height: 44px;
+  }
+  .stop:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--fault) 85%, #000);
+  }
+  .stop:disabled {
+    background: var(--surface-2);
+    border-color: var(--border);
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+    align-items: center;
+  }
+  .grow {
+    flex: 1 1 200px;
+    min-width: 0;
+    display: flex;
+  }
+  .grow > :not(.sr-only) {
+    width: 100%;
+  }
+  input {
+    font-family: var(--mono);
+  }
+  .pos {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--s2);
+    margin: 0;
+  }
+  .pos div {
+    background: var(--surface-2);
+    border-radius: 6px;
+    padding: var(--s2) var(--s3);
+  }
+  dt {
+    font-size: var(--f-sm);
+    color: var(--text-2);
+  }
+  dd {
+    margin: 0;
+    font-size: var(--f-lg);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--f-md);
+  }
+  th {
+    text-align: left;
+    font-weight: 500;
+    font-size: var(--f-sm);
+    color: var(--text-2);
+  }
+  th,
+  td {
+    padding: var(--s1) var(--s2) var(--s1) 0;
+    border-bottom: 1px solid var(--grid);
+  }
+  th.num,
+  td.num {
+    text-align: right;
+  }
+  progress {
+    width: 100%;
+    height: 10px;
+    accent-color: var(--accent);
+  }
+  .jobline,
+  .stats,
+  .reason,
+  .empty {
+    margin: 0;
+  }
+  .stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s1) var(--s4);
+    color: var(--text-2);
+    font-size: var(--f-sm);
+  }
+  .reason {
+    color: var(--fault);
+    font-size: var(--f-sm);
+    overflow-wrap: anywhere;
+  }
+  .empty {
+    color: var(--text-3);
+    font-size: var(--f-sm);
+  }
+  .console,
+  .events {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    font-size: var(--f-sm);
+  }
+  .console {
+    height: 260px;
+    background: var(--surface-2);
+    border-radius: 6px;
+    padding: var(--s2);
+  }
+  .events {
+    max-height: 320px;
+  }
+  .console li,
+  .events li {
+    display: flex;
+    gap: var(--s3);
+    padding: 2px 0;
+  }
+  .t {
+    color: var(--text-3);
+    flex: none;
+    min-width: 4ch;
+    text-align: right;
+  }
+  .body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  code {
+    font-family: var(--mono);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .in {
+    color: var(--text);
+  }
+  .other .in {
+    color: var(--text-2);
+  }
+  .out {
+    color: var(--text-2);
+  }
+  .err {
+    color: var(--fault);
+  }
+  .lvl {
+    flex: none;
+    min-width: 5ch;
+    color: var(--text-2);
+  }
+  .events .warn .lvl {
+    color: var(--warn);
+  }
+  .events .error .lvl,
+  .events .error .msg {
+    color: var(--fault);
+  }
+  .msg {
+    overflow-wrap: anywhere;
+  }
+</style>

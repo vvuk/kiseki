@@ -3,14 +3,19 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import type { Component } from 'svelte';
+import Control from './routes/Control.svelte';
 import Monitor from './routes/Monitor.svelte';
 
-/** The app's sections. The control and configuration front ends are added
- *  here as further entries. */
+/** The app's sections. The monitor talks to `kiseki-monitor --web`, the
+ *  control page to `kiseki-daemon` (each on the port that served the
+ *  page); the configuration front end is added here as a further entry. */
 export interface Route {
   path: string;
   label: string;
   component: Component;
 }
 
-export const routes: Route[] = [{ path: '/monitor', label: 'Monitor', component: Monitor }];
+export const routes: Route[] = [
+  { path: '/monitor', label: 'Monitor', component: Monitor },
+  { path: '/control', label: 'Control', component: Control },
+];

@@ -22,7 +22,12 @@ kiseki-sim.workspace = true
 kiseki-proto = { workspace = true, features = ["std"] }
 kiseki-link = { workspace = true, features = ["std", "serial"] }
 serde_json.workspace = true
+serde = { workspace = true, features = ["std"] }
+kiseki-api.workspace = true
 ctrlc = { version = "3.4", features = ["termination"] }
+
+[dev-dependencies]
+kiseki-daemon.workspace = true
 
 [[bin]]
 name = "kiseki-cli"
