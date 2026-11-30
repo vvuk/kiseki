@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-11-28T07:00:51Z
-updated_at: 2026-11-30T22:26:05Z
+updated_at: 2026-11-30T23:28:43Z
 parent: ksk-ppoi
 ---
 
@@ -20,3 +20,5 @@ Remaining: neopixel (WS2812/SK6812): wire, device driver (timer or SPI + DMA), b
 ## Periph review fix round (2026-11-30)
 
 Part 1 fix round: max-power 0 and outputs beyond four are config errors, queued SET_LED ordering and max-power tested. See docs/thermal.md and the PROPOSED rows in docs/decisions.md.
+
+## Neopixel build started 2026-11-30 (workspace neopixel)

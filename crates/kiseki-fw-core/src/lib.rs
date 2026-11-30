@@ -81,6 +81,7 @@ pub mod can_port;
 pub mod ctx;
 mod groups;
 mod house;
+pub mod led;
 mod link;
 mod motion;
 pub mod probe;
@@ -92,6 +93,7 @@ pub mod tmc_uart;
 pub use ctx::{LinkCtx, MotionCtx, TickDone};
 pub use groups::MAX_GROUPS;
 pub use house::{HouseCore, HouseHal};
+pub use led::{Leds, MAX_LED_BYTES, MAX_LED_CHAINS};
 pub use link::{EnqueuePrep, LinkCore, LinkHal, SegmentWork};
 pub use motion::{MotionCore, MotionHal};
 pub use probe::{MAX_PROBES, ProbeJob, Probes};
@@ -115,6 +117,8 @@ mod tests_driver;
 mod tests_groups;
 #[cfg(test)]
 mod tests_host;
+#[cfg(test)]
+mod tests_led;
 #[cfg(test)]
 mod tests_prepared;
 #[cfg(test)]
@@ -414,8 +418,11 @@ pub trait DeviceIdentity {
 }
 
 /// Everything a board provides.
-pub trait Hal: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes {}
-impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes> Hal for T {}
+pub trait Hal:
+    Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes + Leds
+{
+}
+impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes + Leds> Hal for T {}
 
 /// Outgoing message sink full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1001,6 +1008,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             self.housekeeping(c, now, out);
         }
         self.l.flush_faults(self.sh.topic_seq(), out);
+        let _ = self.l.led_poll(&mut self.hal, now);
         self.hal.mark(TickPhase::Chore);
     }
 

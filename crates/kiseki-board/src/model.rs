@@ -259,6 +259,12 @@ pub enum ResourceKind {
     Neopixel {
         /// Data pin.
         pin: Pin,
+        /// The timer output that produces the waveform
+        /// (`timer="TIM1_CH1"`); without one the firmware does not drive
+        /// the pin. Absent, it is not serialized: boards without it keep
+        /// their hash.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timer: Option<LedTimer>,
     },
     /// `eeprom`.
     Eeprom(Device),
@@ -299,7 +305,7 @@ impl ResourceKind {
             ResourceKind::Thermistor(t) => Some(&t.pin),
             ResourceKind::Input(i) => Some(&i.pin),
             ResourceKind::Output(o) | ResourceKind::Led(o) => Some(&o.pin),
-            ResourceKind::Neopixel { pin } => Some(pin),
+            ResourceKind::Neopixel { pin, .. } => Some(pin),
             _ => None,
         }
     }
@@ -390,6 +396,17 @@ pub struct PowerOutput {
     /// their hash.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pwm: Option<HwPwm>,
+}
+
+/// The timer output of a `neopixel` data line (`timer="TIM1_CH2N"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct LedTimer {
+    /// Timer number (`TIM1` -> 1).
+    pub timer: u8,
+    /// Channel 1..=4.
+    pub channel: u8,
+    /// The complementary output (`CHyN`).
+    pub n: bool,
 }
 
 /// A fan's hardware PWM channel (`pwm="TIM15_CH2" pwm-hz=100`).

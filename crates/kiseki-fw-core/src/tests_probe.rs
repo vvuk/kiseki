@@ -41,6 +41,7 @@ impl Probes for Mock {
     }
 }
 impl Thermal for Mock {}
+impl crate::Leds for Mock {}
 impl Sensors for Mock {
     fn sensor_count(&self) -> u8 {
         0

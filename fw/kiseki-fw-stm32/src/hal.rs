@@ -280,6 +280,13 @@ pub fn force_safe_levels() {
 pub fn force_safe_terminal() {
     force_safe_levels();
     board::fan_pwm_park();
+    // The LED data line: no further compare write, then the pin back to
+    // its GPIO output, whose data the safe levels just wrote low. A frame
+    // on the wire is cut short (the LEDs keep what they had latched, the
+    // first ones may take the new colours).
+    #[cfg(neopixel)]
+    crate::neopixel::stop();
+    board::neopixel_park();
 }
 
 /// Set up one timer for hardware fan PWM (`board::fan_pwm_init!`, init,
@@ -1204,6 +1211,10 @@ pub struct BoardLink {
     /// Longest `LinkCtx::handle` of the CAN receive task (device ticks),
     /// since the last take.
     handle_hold_max: u32,
+    /// The addressable LED chain's driver (`neopixel.rs`); `None`: the
+    /// timer clock cannot make the waveform.
+    #[cfg(neopixel)]
+    leds: Option<crate::neopixel::Chain>,
     /// The last snapshot of the motion interrupt's statistics (means).
     #[cfg(feature = "bench-stream")]
     last: Stats,
@@ -1226,11 +1237,19 @@ impl BoardLink {
             _hiz: hiz,
             uid: embassy_stm32::uid::uid(),
             handle_hold_max: 0,
+            #[cfg(neopixel)]
+            leds: None,
             #[cfg(feature = "bench-stream")]
             last: Stats::default(),
             #[cfg(feature = "bench-stream")]
             windows: BenchWindows::default(),
         }
+    }
+
+    /// Install the LED chain's driver (`board::neopixel_init!`).
+    #[cfg(neopixel)]
+    pub fn set_leds(&mut self, chain: Option<crate::neopixel::Chain>) {
+        self.leds = chain;
     }
 
     /// Drive the status LED (lit = `true`).
@@ -1557,6 +1576,9 @@ impl StepOutput for BoardHal {
 
 /// One LDC1612 probe when the build has a probe bus (`KISEKI_PROBE`,
 /// `probe.rs`); none otherwise (every probe request is `NoSuchProbe`).
+/// The motion half has no part in the LED chain.
+impl kiseki_fw_core::Leds for BoardHal {}
+
 impl kiseki_fw_core::Probes for BoardHal {
     fn probe_count(&self) -> u8 {
         u8::from(cfg!(probe_bus))
@@ -1870,6 +1892,32 @@ impl DeviceIdentity for BoardLink {
         FirmwareVersion::new(v).unwrap_or_default()
     }
 }
+
+/// The addressable LED chain is thread mode's (`neopixel.rs`).
+#[cfg(neopixel)]
+impl kiseki_fw_core::Leds for BoardLink {
+    const LEDS: bool = true;
+    fn led_chains(&self) -> u8 {
+        u8::from(self.leds.is_some())
+    }
+    fn led_busy(&self) -> bool {
+        self.leds.as_ref().is_some_and(crate::neopixel::Chain::busy)
+    }
+    fn led_send(&mut self, frame: &[u8]) {
+        if let Some(c) = self.leds.as_mut() {
+            c.send(frame);
+        }
+    }
+    fn led_gap_ticks(&self) -> u32 {
+        // Rounded up, plus one tick for the last bit's own period.
+        (TICK_HZ / 1_000_000)
+            .saturating_mul(kiseki_fw_support::neopixel::RESET_GAP_US)
+            .saturating_add(TICK_HZ / 500_000)
+    }
+}
+/// No chain in this image: fw-core's LED requests are compiled out.
+#[cfg(not(neopixel))]
+impl kiseki_fw_core::Leds for BoardLink {}
 
 impl kiseki_fw_core::Probes for BoardLink {
     fn probe_count(&self) -> u8 {

@@ -64,6 +64,7 @@ impl StepOutput for Mock {
 }
 impl DeviceIdentity for Mock {}
 impl crate::Probes for Mock {}
+impl crate::Leds for Mock {}
 impl Thermal for Mock {}
 impl Sensors for Mock {
     fn sensor_count(&self) -> u8 {
@@ -93,6 +94,7 @@ impl StepOutput for Plain {
 }
 impl DeviceIdentity for Plain {}
 impl crate::Probes for Plain {}
+impl crate::Leds for Plain {}
 impl Thermal for Plain {}
 impl Sensors for Plain {
     fn sensor_count(&self) -> u8 {

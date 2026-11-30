@@ -35,6 +35,8 @@ mod hal;
 mod i2c_bus;
 mod logger;
 mod motion;
+#[cfg(neopixel)]
+mod neopixel;
 mod outbox;
 mod panic;
 #[cfg(probe_bus)]
@@ -263,7 +265,18 @@ async fn main(_spawner: Spawner) {
         held,
         fan_period,
     );
-    let link_hal = hal::BoardLink::new(board::status_led!(p), inputs, hal.heater_pins(), hiz);
+    #[cfg_attr(not(neopixel), allow(unused_mut))]
+    let mut link_hal = hal::BoardLink::new(board::status_led!(p), inputs, hal.heater_pins(), hiz);
+    // Addressable LED chain (`board::NEOPIXEL`): the timer runs with the
+    // line low before the pin moves to it.
+    #[cfg(neopixel)]
+    {
+        link_hal.set_leds(board::neopixel_init!(p));
+        info!(
+            "neopixel (timer, channel, complementary, pin, AF) {}",
+            board::NEOPIXEL
+        );
+    }
     // The device id: USB serial number and identify (see kiseki_proto::identity).
     let device_id = link_hal.device_id();
     info!(
@@ -463,9 +476,16 @@ async fn main(_spawner: Spawner) {
     #[cfg(not(probe_bus))]
     let probe_task = async {};
 
+    // Addressable LED chain: frame sequencing (neopixel.rs), with the
+    // link work when the image has a chain.
+    #[cfg(neopixel)]
+    let link_work = join(motion::link_work(), neopixel::run());
+    #[cfg(not(neopixel))]
+    let link_work = motion::link_work();
+
     join(
         join4(link_task, supervisor, bus, adc_task),
-        join(probe_task, motion::link_work()),
+        join(probe_task, link_work),
     )
     .await;
 }

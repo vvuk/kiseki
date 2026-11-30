@@ -976,11 +976,14 @@ fn socket_comm_pin_rules() {
 /// EBB36 and the Octopus variants declare `bootloader "katapult"`. Bumped
 /// on purpose (2026-11-30, ksk-l3nj, user decision "hardware PWM for
 /// fans"): the SKR's FAN2 and the H723's FAN0..FAN3 declare `pwm=`. Bumped again (2026-11-30, ksk-8syf): the SKR's FAN0 and FAN1 declare `pwm=` (TIM3).
+/// Bumped on purpose (2026-11-30, ksk-qlgv, user request "neopixel"): the
+/// SKR's and the EBB36's `neopixel` declare `timer=`; the Octopus variants
+/// (no `timer=`) keep theirs.
 #[test]
 fn existing_board_hashes_are_pinned() {
     for (id, hash) in [
-        ("btt-skr-mini-e3-v3.0", 0xdc1a_219f_46ce_251d_u64),
-        ("btt-ebb36-v1.2", 0xed3d_0767_9b3e_ab98),
+        ("btt-skr-mini-e3-v3.0", 0xc06a_631a_540f_36f6_u64),
+        ("btt-ebb36-v1.2", 0x6c01_8711_cd9e_d19b),
         ("btt-octopus-v1.1-f446", 0x0d18_1526_522b_98d0),
         ("btt-octopus-v1.1-f407", 0x173d_ecd5_22ef_8410),
         ("btt-octopus-v1.1-f429", 0xd9f1_ef3c_4052_9abd),
@@ -1137,6 +1140,24 @@ fn timer_tables() {
     assert_eq!(resolve("STM32H723ZE", "PE5", 15, 1), Ok(4));
     assert_eq!(resolve("STM32H723ZE", "PD14", 4, 3), Ok(2));
     assert_eq!(resolve("STM32H723ZE", "PA8", 1, 1), Ok(1));
+    // Neopixel data lines: complementary outputs are named with `N`;
+    // a fan never gets one.
+    assert_eq!(parse_output("TIM1_CH1"), Some((1, 1, false)));
+    assert_eq!(parse_output("TIM1_CH2N"), Some((1, 2, true)));
+    assert_eq!(parse_output("TIM1_CH2NN"), None);
+    assert_eq!(parse_output("PA8"), None);
+    assert_eq!(resolve_output("STM32G0B1RE", "PA8", 1, 1, false), Ok(2));
+    assert_eq!(resolve_output("STM32G0B1CB", "PD3", 1, 2, true), Ok(2));
+    assert_eq!(resolve_output("STM32G0B1RE", "PB9", 17, 1, false), Ok(2));
+    let e = resolve_output("STM32G0B1CB", "PD3", 1, 2, false).unwrap_err();
+    assert!(
+        e.contains("has no TIM1_CH2; its timer channels: TIM1_CH2N"),
+        "{e}"
+    );
+    let e = resolve("STM32G0B1CB", "PD3", 1, 2).unwrap_err();
+    assert!(e.contains("has no timer channel"), "{e}");
+    let e = resolve_output("STM32F446ZE", "PB0", 1, 2, true).unwrap_err();
+    assert!(e.contains("no timer-channel table"), "{e}");
     // Every listed entry is a unique (pin, timer, channel).
     for chip in ["STM32G0B1RC", "STM32H723ZE"] {
         let (t, _) = table(chip).unwrap();
@@ -1147,4 +1168,55 @@ fn timer_tables() {
             }
         }
     }
+}
+
+#[test]
+fn neopixel_timer_function() {
+    use crate::model::{LedTimer, ResourceKind};
+    let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    let ebb = Board::load(boards_dir().join("btt-ebb36-v1.2.board.kdl")).unwrap();
+    let timer = |b: &Board, n: &str| match &b.resource(n).unwrap().kind {
+        ResourceKind::Neopixel { timer, .. } => *timer,
+        _ => panic!(),
+    };
+    assert_eq!(
+        timer(&skr, "Neopixel1"),
+        Some(LedTimer {
+            timer: 1,
+            channel: 1,
+            n: false
+        })
+    );
+    assert_eq!(
+        timer(&ebb, "RGB"),
+        Some(LedTimer {
+            timer: 1,
+            channel: 2,
+            n: true
+        })
+    );
+    // Errors: not a timer output; an output the pin does not have.
+    let e = load_text(&format!(
+        "{MINI}\nneopixel \"RGB\" pin=\"PA8\" timer=\"PWM1\"\n"
+    ))
+    .unwrap_err();
+    assert!(format!("{e:?}").contains("is not a timer output"), "{e:?}");
+    let e = load_text(&format!(
+        "{MINI}\nneopixel \"RGB\" pin=\"PA8\" timer=\"TIM3_CH1\"\n"
+    ))
+    .unwrap_err();
+    assert!(
+        format!("{e:?}").contains("pin PA8 has no TIM3_CH1; its timer channels: TIM1_CH1"),
+        "{e:?}"
+    );
+    // The timer function is a fact: it enters the hash.
+    let a = load_text(&format!("{MINI}\nneopixel \"RGB\" pin=\"PA8\"\n"))
+        .unwrap()
+        .hash();
+    let b = load_text(&format!(
+        "{MINI}\nneopixel \"RGB\" pin=\"PA8\" timer=\"TIM1_CH1\"\n"
+    ))
+    .unwrap()
+    .hash();
+    assert_ne!(a, b);
 }

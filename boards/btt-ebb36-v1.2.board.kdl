@@ -102,7 +102,7 @@ header "I2C" {
     pin 4 "PB4" label="SDA"
 }
 
-neopixel "RGB" pin="PD3"    // SN74LVC1G17 buffer to 5V [SCH]
+neopixel "RGB" pin="PD3" timer="TIM1_CH2N"    // SN74LVC1G17 buffer to 5V [SCH]
 
 // The status LED (LED2) sits on SWDIO (PA13): debugging and the LED are mutually exclusive.
 led "STATUS" pin="PA13"

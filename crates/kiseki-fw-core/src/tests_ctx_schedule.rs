@@ -105,6 +105,7 @@ impl Sensors for Board {
 }
 impl DeviceIdentity for Board {}
 impl crate::Probes for Board {}
+impl crate::Leds for Board {}
 impl Thermal for Board {
     fn adc_count(&self) -> u8 {
         1

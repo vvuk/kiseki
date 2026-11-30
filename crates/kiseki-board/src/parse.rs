@@ -880,9 +880,24 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
             }
         }
         "neopixel" => {
-            shape(ctx, node, 1, &["pin"], false);
+            shape(ctx, node, 1, &["pin", "timer"], false);
+            let timer = match opt_str(ctx, node, "timer")? {
+                None => None,
+                Some(spec) => match crate::timers::parse_output(&spec) {
+                    Some((timer, channel, n)) => Some(crate::model::LedTimer { timer, channel, n }),
+                    None => {
+                        ctx.err_help(
+                            node.span().offset(),
+                            format!("`timer=\"{spec}\"` is not a timer output"),
+                            Some("write the datasheet's alternate-function name of the pin, e.g. `timer=\"TIM1_CH1\"` or `timer=\"TIM1_CH2N\"`"),
+                        );
+                        return None;
+                    }
+                },
+            };
             ResourceKind::Neopixel {
                 pin: req_pin(ctx, node, "pin")?,
+                timer,
             }
         }
         "eeprom" | "sd-card" | "accelerometer" | "rtd" => {

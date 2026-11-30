@@ -141,6 +141,10 @@ pub struct Resources {
     /// Per fan (same order): hardware PWM channel, `None` for software
     /// PWM (the board file's `pwm=`; [`fan_pwm`] checks it for this build).
     pub fan_pwm: Vec<Option<FanPwm>>,
+    /// Addressable LED data lines with a timer function (board
+    /// `neopixel ... timer=`, in order; [`neopixel`] checks them for this
+    /// build and keeps the one it drives).
+    pub neopixels: Vec<Neopixel>,
     /// ADC channels (board `thermistor`s in order): (name, pin).
     pub adc: Vec<(String, String)>,
     /// `output`s: left hi-Z (input, no pull), never driven.
@@ -163,6 +167,24 @@ pub struct FanPwm {
     pub af: u8,
     /// PWM frequency, Hz.
     pub hz: u32,
+}
+
+/// An addressable LED data line: the pin and the timer output that
+/// produces the waveform (alternate function from `kiseki_board::timers`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Neopixel {
+    /// Resource name.
+    pub name: String,
+    /// The pin.
+    pub pin: String,
+    /// Timer number.
+    pub timer: u8,
+    /// Channel 1..=4.
+    pub channel: u8,
+    /// The complementary output (`CHyN`).
+    pub n: bool,
+    /// GPIO alternate function number.
+    pub af: u8,
 }
 
 /// One digital input slot.
@@ -207,6 +229,14 @@ pub fn safe_levels(r: &Resources) -> Vec<(u8, u8, bool)> {
     for h in &r.held {
         add(&h.sig);
     }
+    // The LED data line rests low (a GPIO output under the timer's
+    // alternate function; `neopixel_park` returns the pin to it).
+    for n in &r.neopixels {
+        add(&Sig {
+            pin: n.pin.clone(),
+            active_low: false,
+        });
+    }
     v
 }
 
@@ -247,6 +277,7 @@ pub fn resources(
     let mut heaters = Vec::new();
     let mut fans = Vec::new();
     let mut fan_pwm = Vec::new();
+    let mut neopixels = Vec::new();
     let mut adc = Vec::new();
     let mut hiz = Vec::new();
     let mut inputs = Vec::new();
@@ -325,6 +356,24 @@ pub fn resources(
                     fan_pwm.push(pwm);
                 }
             }
+            ResourceKind::Neopixel {
+                pin,
+                timer: Some(t),
+            } => neopixels.push(Neopixel {
+                name: r.name.clone(),
+                pin: pin.as_str().to_string(),
+                timer: t.timer,
+                channel: t.channel,
+                n: t.n,
+                af: kiseki_board::timers::resolve_output(
+                    &board.mcu.chip,
+                    pin.as_str(),
+                    t.timer,
+                    t.channel,
+                    t.n,
+                )
+                .map_err(|e| format!("neopixel `{}`: {e}", r.name))?,
+            }),
             ResourceKind::Thermistor(t) => adc.push((r.name.clone(), t.pin.as_str().to_string())),
             ResourceKind::Output(o) => hiz.push(OutPin {
                 name: r.name.clone(),
@@ -397,6 +446,7 @@ pub fn resources(
         heaters: n_heaters,
         parked: 0,
         fan_pwm,
+        neopixels,
         adc,
         hiz,
         inputs,
@@ -544,6 +594,7 @@ fn used_pins(r: &Resources, taken: &[&str]) -> Vec<String> {
         used.push(p.sig.pin.clone());
     }
     used.extend(r.adc.iter().map(|a| a.1.clone()));
+    used.extend(r.neopixels.iter().map(|n| n.pin.clone()));
     // The shared driver bus (TMC UART), whether or not the board file
     // reserves its pins.
     if let Some(b) = &r.driver_bus {
@@ -797,6 +848,226 @@ pub fn fan_pwm_safe() {{ {safe}}}
          /// Every hardware-PWM fan pin back to a plain GPIO output (its output data already holds the inactive level): terminal paths only (panic, HardFault, bootloader entry), so the level no longer depends on the timer's configuration.
          #[inline(always)]
 pub fn fan_pwm_park() {{ {park}}}"
+    );
+    s
+}
+
+/// DMAMUX request input of `TIMn_UP` on the STM32G0B1 (RM0444 Rev 6,
+/// Table 55 "DMAMUX: assignment of multiplexer inputs to resources",
+/// p. 298), for the timers the LED driver supports.
+pub fn stm32g0_tim_up_request(timer: u8) -> Option<u8> {
+    match timer {
+        1 => Some(25),
+        16 => Some(46),
+        17 => Some(49),
+        _ => None,
+    }
+}
+
+/// Check the addressable LED data lines for this firmware and keep the
+/// one it drives (the first of `r.neopixels`; the others only rest low). `g0`: the
+/// chip family has the driver (STM32G0: timer update event to DMA);
+/// `off` (`KISEKI_NEOPIXEL=off`) drops them. Returns warnings. Errors: a
+/// timer in `reserved`, a timer the driver cannot use (it needs TIM1,
+/// TIM16 or TIM17: a main-output-enable timer with an update DMA
+/// request), a channel the timer does not have, a timer a hardware-PWM
+/// fan runs on (the LED waveform needs the whole timer: its period is
+/// one bit).
+pub fn neopixel(
+    r: &mut Resources,
+    reserved: &[(u8, &str)],
+    g0: bool,
+    off: bool,
+) -> Result<Vec<String>, String> {
+    let mut warn = Vec::new();
+    if off {
+        r.neopixels.clear();
+        return Ok(warn);
+    }
+    if !g0 {
+        if let Some(n) = r.neopixels.first() {
+            warn.push(format!(
+                "neopixel `{}`: addressable LEDs are not built for this chip family yet (the pin stays low)",
+                n.name
+            ));
+        }
+        // The pins still rest low (safe levels) but nothing drives them.
+        return Ok(warn);
+    }
+    for extra in r.neopixels.iter().skip(1) {
+        warn.push(format!(
+            "neopixel `{}`: this firmware drives one chain per device (`{}`); the pin stays low",
+            extra.name,
+            r.neopixels.first().map_or("", |n| n.name.as_str())
+        ));
+    }
+    let Some(n) = r.neopixels.first() else {
+        return Ok(warn);
+    };
+    let out = kiseki_board::timers::TimerChannel {
+        timer: n.timer,
+        channel: n.channel,
+        af: n.af,
+        n: n.n,
+    }
+    .name();
+    if let Some((_, what)) = reserved.iter().find(|(t, _)| *t == n.timer) {
+        return Err(format!(
+            "neopixel `{}`: {out}: TIM{} is this firmware's {what}; choose another timer output of the pin, or build without the chain (KISEKI_NEOPIXEL=off)",
+            n.name, n.timer
+        ));
+    }
+    let chans = match (TimerKind::of(n.timer), stm32g0_tim_up_request(n.timer)) {
+        (Some((TimerKind::Advanced | TimerKind::Compact, c)), Some(_)) => c,
+        _ => {
+            return Err(format!(
+                "neopixel `{}`: {out}: the LED driver needs TIM1, TIM16 or TIM17 (main output enable, update DMA request); build without the chain with KISEKI_NEOPIXEL=off",
+                n.name
+            ));
+        }
+    };
+    if n.channel == 0 || n.channel > chans {
+        return Err(format!(
+            "neopixel `{}`: TIM{} has no channel {}",
+            n.name, n.timer, n.channel
+        ));
+    }
+    let fan_names: Vec<String> = fans(r).iter().map(|p| p.name.clone()).collect();
+    if let Some((i, _)) = r
+        .fan_pwm
+        .iter()
+        .enumerate()
+        .find(|(_, p)| p.is_some_and(|p| p.timer == n.timer))
+    {
+        return Err(format!(
+            "neopixel `{}`: {out}: TIM{} is the hardware PWM timer of fan `{}` (the LED waveform needs the whole timer); build that fan on software PWM (KISEKI_FAN_PWM=software) or without the chain (KISEKI_NEOPIXEL=off)",
+            n.name,
+            n.timer,
+            fan_names.get(i).map_or("?", String::as_str)
+        ));
+    }
+    Ok(warn)
+}
+
+/// A test chain for the bench (`KISEKI_TEST_NEOPIXEL=<pin>:TIMx_CHy[N]`):
+/// the LED data line of this build is the named free pin (not used
+/// on-board or by this build, not in `taken`) instead of the board's
+/// `neopixel`, whose pin then only rests low. The pin's input slot becomes
+/// unavailable.
+pub fn test_neopixel(
+    device: &kiseki_board::Device<'_>,
+    r: &mut Resources,
+    spec: &str,
+    taken: &[&str],
+) -> Result<(), String> {
+    let (name, out) = spec
+        .trim()
+        .split_once(':')
+        .ok_or("expected `<pin>:TIMx_CHy` (e.g. `PB9:TIM17_CH1`)")?;
+    let pin = Pin::parse(name).ok_or_else(|| format!("`{name}` is not an MCU pin"))?;
+    let used = used_pins(r, taken);
+    if device.reserved_pins.contains(&pin) || used.iter().any(|u| u == pin.as_str()) {
+        return Err(format!("`{name}` is used by the board or this build"));
+    }
+    let (timer, channel, n) = kiseki_board::timers::parse_output(out)
+        .ok_or_else(|| format!("`{out}` is not a timer output (`TIMx_CHy` or `TIMx_CHyN`)"))?;
+    let af = kiseki_board::timers::resolve_output(
+        &device.board.mcu.chip,
+        pin.as_str(),
+        timer,
+        channel,
+        n,
+    )?;
+    for i in r.inputs.iter_mut() {
+        if i.pin == pin.as_str() {
+            i.available = false;
+        }
+    }
+    // First: the chain this build drives; the board's own pins follow
+    // and stay low.
+    r.neopixels.insert(
+        0,
+        Neopixel {
+            name: format!("TEST-{}", pin.as_str()),
+            pin: pin.as_str().to_string(),
+            timer,
+            channel,
+            n,
+            af,
+        },
+    );
+    Ok(())
+}
+
+/// The device build hash of a test-chain image: `base` mixed with the
+/// `KISEKI_TEST_NEOPIXEL` spec (FNV-1a 64), as [`test_fans_hash`]: a host
+/// never takes it for the board's normal image.
+pub fn test_neopixel_hash(base: u64, spec: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in base
+        .to_be_bytes()
+        .iter()
+        .chain(b"kiseki-test-neopixel\n")
+        .chain(spec.trim().as_bytes())
+    {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// `board.rs` code for the addressable LED chain (after [`neopixel`]):
+/// `NEOPIXEL` (timer, channel, complementary, pin, AF, or `None`),
+/// `neopixel_init!` (sets the timer up with the line low and moves the
+/// pin to it; the bit timing, `None` without a chain or when the timer
+/// clock cannot make the waveform) and `neopixel_park` (the pin back to
+/// a GPIO output, whose data is low: terminal paths). `driven` is false
+/// on a chip family without the driver.
+pub fn neopixel_render(r: &Resources, driven: bool) -> String {
+    let mut s = String::new();
+    let chain = r.neopixels.first().filter(|_| driven);
+    let row = chain.map_or("None".to_string(), |n| {
+        format!(
+            "Some(({}, {}, {}, {:?}, {}))",
+            n.timer, n.channel, n.n, n.pin, n.af
+        )
+    });
+    let _ = writeln!(
+        s,
+        "/// The addressable LED data line: (timer, channel 1..=4, complementary output, pin, alternate function), `None`: no chain.
+         #[allow(dead_code)]
+pub const NEOPIXEL: Option<(u8, u8, bool, &str, u8)> = {row};"
+    );
+    let (mut init, mut park) = ("None".to_string(), String::new());
+    if let Some(n) = chain
+        && let (Some((port, pin)), Some(req), Some((kind, _))) = (
+            port_pin(&n.pin),
+            stm32g0_tim_up_request(n.timer),
+            TimerKind::of(n.timer),
+        )
+    {
+        let ocm = match kind {
+            TimerKind::Compact => "OcmLimited",
+            _ => "OcmGp",
+        };
+        let t = n.timer;
+        let c = n.channel.saturating_sub(1);
+        init = format!(
+            "crate::neopixel::timer_init!({t}, embassy_stm32::pac::TIM{t}, $p.TIM{t}, embassy_stm32::pac::timer::vals::{ocm}::PWM_MODE1, {c}, {}, {port}, {pin}, {}, {req}, $p.DMA1_CH3)",
+            n.n, n.af
+        );
+        park = format!("crate::hal::pin_to_output({port}, {pin}); ");
+    }
+    let _ = writeln!(
+        s,
+        "/// Sets the LED timer up (line low) and moves the pin to it; the driver, `None` without a chain or a usable timer clock.
+         #[allow(unused_macros)]
+macro_rules! neopixel_init {{ ($p:ident) => {{{{ {init} }}}}; }}
+#[allow(unused_imports)]
+pub(crate) use neopixel_init;
+         /// The LED data pin back to a plain GPIO output (its output data is low): terminal paths only (panic, HardFault, bootloader entry).
+         #[inline(always)]
+pub fn neopixel_park() {{ {park}}}"
     );
     s
 }
@@ -1825,6 +2096,175 @@ mod tests {
         let e = run(vec![p(3, 1, 100), p(3, 2, 200), None]).unwrap_err();
         assert!(e.contains("one frequency per timer"), "{e}");
         run(vec![p(3, 1, 100), p(3, 2, 100), p(15, 2, 25_000)]).unwrap();
+    }
+
+    #[test]
+    fn neopixel_per_board() {
+        // SKR: PA8 TIM1_CH1 AF2; update request 25.
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        fan_pwm(&mut r, G0_RESERVED, false).unwrap();
+        assert_eq!(
+            neopixel(&mut r, G0_RESERVED, true, false).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            r.neopixels,
+            [Neopixel {
+                name: "Neopixel1".into(),
+                pin: "PA8".into(),
+                timer: 1,
+                channel: 1,
+                n: false,
+                af: 2
+            }]
+        );
+        // The line rests low from boot.
+        assert!(safe_levels(&r).contains(&(0, 8, false)));
+        let s = neopixel_render(&r, true);
+        assert!(
+            s.contains(
+                "NEOPIXEL: Option<(u8, u8, bool, &str, u8)> = Some((1, 1, false, \"PA8\", 2));"
+            ),
+            "{s}"
+        );
+        assert!(s.contains("crate::neopixel::timer_init!(1, embassy_stm32::pac::TIM1, $p.TIM1, embassy_stm32::pac::timer::vals::OcmGp::PWM_MODE1, 0, false, 0, 8, 2, 25, $p.DMA1_CH3)"), "{s}");
+        assert!(
+            s.contains("pub fn neopixel_park() { crate::hal::pin_to_output(0, 8); }"),
+            "{s}"
+        );
+        // EBB36: PD3 TIM1_CH2N AF2 (complementary output).
+        let b = ebb36();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        neopixel(&mut r, G0_RESERVED, true, false).unwrap();
+        let s = neopixel_render(&r, true);
+        assert!(
+            s.contains("PWM_MODE1, 1, true, 3, 3, 2, 25, $p.DMA1_CH3)"),
+            "{s}"
+        );
+        // KISEKI_NEOPIXEL=off: nothing, the pin is not touched.
+        let mut off = resources(&d, &[], None).unwrap();
+        neopixel(&mut off, G0_RESERVED, true, true).unwrap();
+        assert!(off.neopixels.is_empty());
+        let s = neopixel_render(&off, true);
+        assert!(
+            s.contains("= None;")
+                && s.contains("{{ None }}")
+                && s.contains("pub fn neopixel_park() { }"),
+            "{s}"
+        );
+        // The Octopus names no timer function: no chain.
+        let b = octopus_h723();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let r = resources(&d, &[], None).unwrap();
+        assert!(r.neopixels.is_empty());
+        // A family without the driver: a warning, nothing rendered.
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        let w = neopixel(&mut r, G0_RESERVED, false, false).unwrap();
+        assert!(w[0].contains("not built for this chip family"), "{w:?}");
+        assert!(neopixel_render(&r, false).contains("= None;"));
+    }
+
+    #[test]
+    fn neopixel_refuses_reserved_shared_and_unsupported_timers() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let fresh = || resources(&d, &[], None).unwrap();
+        let with = |timer: u8, channel: u8, n: bool| {
+            let mut r = fresh();
+            fan_pwm(&mut r, G0_RESERVED, false).unwrap();
+            r.neopixels = vec![Neopixel {
+                name: "N".into(),
+                pin: "PB9".into(),
+                timer,
+                channel,
+                n,
+                af: 2,
+            }];
+            neopixel(&mut r, G0_RESERVED, true, false)
+        };
+        assert!(with(17, 1, false).unwrap().is_empty());
+        let e = with(16, 1, false).unwrap_err();
+        assert!(e.contains("TIM16 is this firmware's entropy"), "{e}");
+        let e = with(4, 4, false).unwrap_err();
+        assert!(e.contains("TIM4 is this firmware's time driver"), "{e}");
+        // TIM3 runs FAN0/FAN1; TIM15 runs FAN2.
+        let e = with(3, 2, false).unwrap_err();
+        assert!(e.contains("needs TIM1, TIM16 or TIM17"), "{e}");
+        let e = with(15, 1, false).unwrap_err();
+        assert!(e.contains("needs TIM1, TIM16 or TIM17"), "{e}");
+        let e = with(17, 2, false).unwrap_err();
+        assert!(e.contains("TIM17 has no channel 2"), "{e}");
+        // A fan on the LED timer.
+        let mut r = fresh();
+        r.fan_pwm[0] = Some(FanPwm {
+            timer: 1,
+            channel: 2,
+            af: 2,
+            hz: 100,
+        });
+        let e = neopixel(&mut r, G0_RESERVED, true, false).unwrap_err();
+        assert!(
+            e.contains("TIM1 is the hardware PWM timer of fan `FAN0`"),
+            "{e}"
+        );
+        // Requests: RM0444 Table 55.
+        assert_eq!(stm32g0_tim_up_request(1), Some(25));
+        assert_eq!(stm32g0_tim_up_request(17), Some(49));
+        assert_eq!(stm32g0_tim_up_request(3), None);
+    }
+
+    #[test]
+    fn test_neopixel_takes_a_free_pin_and_changes_the_hash() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let fresh = || resources(&d, &[], None).unwrap();
+        let mut r = fresh();
+        test_neopixel(&d, &mut r, "PB9:TIM17_CH1", &[]).unwrap();
+        let w = neopixel(&mut r, G0_RESERVED, true, false).unwrap();
+        // The test pin is the chain; the board's own pin only rests low.
+        assert_eq!(r.neopixels[0].pin, "PB9");
+        assert!(w[0].contains("`Neopixel1`"), "{w:?}");
+        let s = neopixel_render(&r, true);
+        assert!(s.contains("crate::neopixel::timer_init!(17, embassy_stm32::pac::TIM17, $p.TIM17, embassy_stm32::pac::timer::vals::OcmLimited::PWM_MODE1, 0, false, 1, 9, 2, 49, $p.DMA1_CH3)"), "{s}");
+        assert!(
+            safe_levels(&r).contains(&(1, 9, false)) && safe_levels(&r).contains(&(0, 8, false))
+        );
+        assert!(
+            r.inputs
+                .iter()
+                .filter(|i| i.pin == "PB9")
+                .all(|i| !i.available)
+        );
+        // Errors.
+        for (spec, want) in [
+            ("PB9", "expected `<pin>:TIMx_CHy`"),
+            ("PC6:TIM3_CH1", "is used by the board"),
+            ("PA8:TIM1_CH1", "is used by the board"),
+            ("PB9:TIM3_CH1", "has no TIM3_CH1"),
+            ("PB9:PWM", "is not a timer output"),
+            ("XX:TIM17_CH1", "is not an MCU pin"),
+        ] {
+            let e = test_neopixel(&d, &mut fresh(), spec, &[]).unwrap_err();
+            assert!(e.contains(want), "{spec}: {e}");
+        }
+        let e = test_neopixel(&d, &mut fresh(), "PB9:TIM17_CH1", &["PB9"]).unwrap_err();
+        assert!(e.contains("is used by the board"), "{e}");
+        // A test fan on the pin first: refused.
+        let mut r = fresh();
+        test_fans(&d, &mut r, "PB9:TIM17_CH1", &[]).unwrap();
+        assert!(test_neopixel(&d, &mut r, "PB9:TIM17_CH1", &[]).is_err());
+        // Hash.
+        let base = 0x1234_5678_9abc_def0;
+        let a = test_neopixel_hash(base, "PB9:TIM17_CH1");
+        assert_ne!(a, base);
+        assert_ne!(a, test_neopixel_hash(base, "PB8:TIM17_CH1"));
+        assert_ne!(a, test_fans_hash(base, "PB9:TIM17_CH1"));
+        assert_eq!(a, test_neopixel_hash(base, " PB9:TIM17_CH1 "));
     }
 
     #[test]

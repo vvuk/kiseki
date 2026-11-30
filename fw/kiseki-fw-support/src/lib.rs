@@ -40,6 +40,8 @@
 //! * [`i2c`] (no_std): generic I2C bus logic: timing and timeouts, built-bus
 //!   matching, bus health, bus recovery (9 clocks + STOP), register frames.
 //! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions.
+//! * [`neopixel`] (no_std): addressable LED (WS2812B/SK6812) bit timing
+//!   for a timer clock, the compare-word encoder, a datasheet-window decoder.
 //! * [`spsc`] (no_std): single-producer single-consumer rings between
 //!   execution contexts (load/store atomics only, O(1) consumer discard);
 //!   one of the two `unsafe` modules (with [`irq_cell`]).
@@ -71,6 +73,7 @@ pub mod irq_prio;
 pub mod ldc1612;
 pub mod log_ring;
 pub mod mailbox;
+pub mod neopixel;
 pub mod pwm;
 pub mod rcc_reset;
 pub mod spsc;

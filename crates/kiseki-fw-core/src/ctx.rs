@@ -386,6 +386,13 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         self.l.flush_probe_batches(self.p.topic(), now, out);
     }
 
+    /// Advance the addressable LED chain ([`crate::led`]): thread mode
+    /// calls this after a frame was latched and then until it returns
+    /// `false` (frame sent and the reset gap over, nothing waiting).
+    pub fn led_poll<H: LinkHal>(&mut self, hal: &mut H, now: Tick) -> bool {
+        self.l.led_poll(hal, now)
+    }
+
     /// See [`Device::bootloader_pending`].
     pub fn bootloader_pending(&self) -> bool {
         self.l.bootloader_pending()

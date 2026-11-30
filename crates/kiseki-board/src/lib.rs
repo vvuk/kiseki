@@ -604,6 +604,23 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
         }
     }
 
+    // Addressable LED data lines: the timer output exists on the pin.
+    for r in &b.resources {
+        if let ResourceKind::Neopixel {
+            pin,
+            timer: Some(t),
+        } = &r.kind
+            && let Err(e) =
+                timers::resolve_output(&b.mcu.chip, pin.as_str(), t.timer, t.channel, t.n)
+        {
+            err(
+                o("neopixel", &r.name),
+                format!("neopixel `{}`: {e}", r.name),
+                None,
+            );
+        }
+    }
+
     // Hardware fan PWM: the channel exists on the pin (chip table), one
     // fan per channel, one frequency per timer.
     let mut chans: HashMap<(u8, u8), &str> = HashMap::new();

@@ -769,6 +769,42 @@ where
         self.send_topic::<FanSetTopic>(&FanSet { fan, duty })
     }
 
+    /// The device's addressable LED chains. A device whose image was
+    /// built without the LED code answers "unknown key"
+    /// ([`HostError`]'s wire error).
+    pub fn led_info(&mut self) -> Result<LedInfo, HostError> {
+        self.request::<LedInfoEp>(&())
+    }
+
+    /// One LED write (fire and forget; refusals are counted in
+    /// [`LedInfo::refused`]).
+    pub fn led_write(&mut self, w: &LedWrite) -> Result<(), HostError> {
+        self.send_topic::<LedWriteTopic>(w)
+    }
+
+    /// Send `frame` (colour bytes in wire order) to `chain` in chunks of
+    /// [`LED_CHUNK_BYTES`] and latch it with the last one: the chain
+    /// changes in one step. An empty frame sends nothing.
+    pub fn led_frame(&mut self, chain: u8, frame: &[u8]) -> Result<(), HostError> {
+        let total = u16::try_from(frame.len()).unwrap_or(u16::MAX);
+        let chunks = frame.chunks(LED_CHUNK_BYTES);
+        let last = chunks.len().saturating_sub(1);
+        for (i, c) in chunks.enumerate() {
+            let mut data = [0u8; LED_CHUNK_BYTES];
+            if let Some(d) = data.get_mut(..c.len()) {
+                d.copy_from_slice(c);
+            }
+            self.led_write(&LedWrite {
+                chain,
+                offset: u16::try_from(i.saturating_mul(LED_CHUNK_BYTES)).unwrap_or(u16::MAX),
+                len: c.len() as u8,
+                data,
+                show: (i == last).then_some(total),
+            })?;
+        }
+        Ok(())
+    }
+
     /// Levels of every digital input now (protocol 10). Unconfigured
     /// inputs read 0; `configured` says which are configured.
     pub fn read_inputs(&mut self) -> Result<InputLevels, HostError> {

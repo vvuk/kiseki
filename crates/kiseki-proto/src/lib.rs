@@ -1810,6 +1810,54 @@ pub struct FanConfig {
     pub link: Option<FanLink>,
 }
 
+// ------------------------------------------------- addressable LEDs
+
+/// Colour bytes carried by one [`LedWrite`].
+pub const LED_CHUNK_BYTES: usize = 32;
+
+/// Reply to [`LedInfoEp`]: the device's addressable LED chains
+/// (WS2812/SK6812 type, board `neopixel` with a timer function).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedInfo {
+    /// Chains this image drives (0: none; requests are refused).
+    pub chains: u8,
+    /// Longest frame per chain in bytes (3 per RGB LED, 4 per RGBW LED):
+    /// the device's frame buffer, a build-time size.
+    pub max_bytes: u16,
+    /// Frames latched since boot ([`LedWrite::show`]), wrapping.
+    pub frames: u16,
+    /// [`LedWrite`]s refused since boot (no such chain, out of range),
+    /// wrapping.
+    pub refused: u16,
+}
+
+/// Write colour bytes into a chain's staging buffer and optionally latch
+/// a frame (host -> device topic [`LedWriteTopic`], no reply; a refused
+/// write is counted in [`LedInfo::refused`]).
+///
+/// The bytes are in the order the LEDs take them on their data line (the
+/// host applies colour order and brightness): `data[..len]` goes to
+/// staging bytes `offset..offset + len`. With `show = Some(n)` the first
+/// `n` staging bytes are then latched as one frame and clocked out to the
+/// chain; a frame latched while another is on the wire replaces any frame
+/// still waiting (latest wins) and never changes the one being sent. The
+/// staging buffer keeps its content, so a later update may send only the
+/// bytes that changed. A write that is out of range changes nothing and
+/// latches nothing.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedWrite {
+    /// Chain index.
+    pub chain: u8,
+    /// First staging byte written.
+    pub offset: u16,
+    /// Bytes of `data` used (0..=[`LED_CHUNK_BYTES`]).
+    pub len: u8,
+    /// Colour bytes.
+    pub data: [u8; LED_CHUNK_BYTES],
+    /// Latch the first `n` staging bytes as a frame (1..=`max_bytes`).
+    pub show: Option<u16>,
+}
+
 /// Thermal report (device -> host topic [`ThermalTopic`]), every
 /// `ThermalInfo::report_ticks`: raw readings, never temperatures.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
@@ -2166,6 +2214,8 @@ kiseki_endpoints! {
     // Eddy-current probe (0x30..).
     0x30 ProbeConfigEp: ProbeConfig => ProbeConfigResult, "kiseki/probe/cfg";
     0x31 ProbeStreamEp: ProbeStream => ProbeStreamResult, "kiseki/probe/stream";
+    // Addressable LEDs (0x38..).
+    0x38 LedInfoEp: () => LedInfo, "kiseki/led/info";
 }
 
 kiseki_topics! {
@@ -2186,6 +2236,7 @@ kiseki_topics! {
     0x61 GroupAliveTopic: GroupRef, "kiseki/group/alive";
     0x68 HeaterSetTopic: HeaterSet, "kiseki/heater/set";
     0x69 FanSetTopic: FanSet, "kiseki/fan/set";
+    0x6c LedWriteTopic: LedWrite, "kiseki/led/write";
 }
 
 /// Key of the error reply (unknown key, undecodable request); body
@@ -2419,7 +2470,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 32);
+        assert_eq!(ENDPOINTS.len(), 33);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),
@@ -2964,6 +3015,29 @@ mod tests {
             }),
         };
         assert_eq!(encode(&mut buf, FanConfigEp::REQ_ID, 0, &fc).unwrap(), 10);
+    }
+
+    #[test]
+    fn led_messages_are_small() {
+        let mut buf = [0u8; MIN_LINK_MESSAGE];
+        let w = LedWrite {
+            chain: 255,
+            offset: u16::MAX,
+            len: 255,
+            data: [255; LED_CHUNK_BYTES],
+            show: Some(u16::MAX),
+        };
+        assert_eq!(
+            encode(&mut buf, LedWriteTopic::TOPIC_ID, 0, &w).unwrap(),
+            44
+        );
+        let i = LedInfo {
+            chains: 255,
+            max_bytes: u16::MAX,
+            frames: u16::MAX,
+            refused: u16::MAX,
+        };
+        assert_eq!(encode(&mut buf, LedInfoEp::RESP_ID, 0, &i).unwrap(), 13);
     }
 
     #[test]

@@ -197,7 +197,7 @@ led "STATUS" pin="PD8"
 
 // Neopixel1: PA8 through a 74LVC1G125 buffer (U10) powered from 5V, so the data line
 // is shifted to 5V. Header power "PWR" comes from 5V or VIN, chosen by jumper "Neo-PWR1" [SCH].
-neopixel "Neopixel1" pin="PA8"
+neopixel "Neopixel1" pin="PA8" timer="TIM1_CH1"
 
 // ---------------------------------------------------------------- On-board devices
 

@@ -14,6 +14,7 @@
 //! Nothing L does for a request needs M to be held off: decode, checks
 //! against published words, serialisation and clock reads are L's.
 
+use crate::Leds;
 use crate::house::HouseCmd;
 use crate::motion::{MotionCmd, heaters_safe};
 use crate::probe::{self, PendingProbe, ProbeState};
@@ -38,8 +39,14 @@ use serde::Serialize;
 const SYNC_EPOCH_TRIES: usize = 64;
 
 /// What L needs of the board.
-pub trait LinkHal: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes {}
-impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes> LinkHal for T {}
+pub trait LinkHal:
+    Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes + Leds
+{
+}
+impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes + Leds> LinkHal
+    for T
+{
+}
 
 #[derive(Debug, Clone, Copy)]
 struct PendingDriver {
@@ -201,6 +208,10 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     probes: [ProbeState; MAX_PROBES],
     probe_job: Option<PendingProbe>,
     probe_batch_min: u32,
+    /// The addressable LED chain's buffers and transmit state; created
+    /// by the first LED request (an image without the LED code never
+    /// initialises it).
+    leds: Option<crate::led::LedCore>,
     bootloader_pending: bool,
     host_seen: bool,
     inputs_configured: u32,
@@ -244,6 +255,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             probes: [const { ProbeState::new() }; MAX_PROBES],
             probe_job: None,
             probe_batch_min: probe_batch_min(cfg.tick_rate_hz),
+            leds: None,
             bootloader_pending: false,
             host_seen: false,
             inputs_configured: 0,
@@ -260,6 +272,16 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             #[cfg(test)]
             work_hits: 0,
         }
+    }
+
+    /// Advance the LED chain's transmit state ([`crate::led`]); `true`
+    /// while a frame is on the wire, in its reset gap or waiting.
+    pub(crate) fn led_poll<H: LinkHal>(&mut self, hal: &mut H, now: Tick) -> bool {
+        H::LEDS && self.leds.as_mut().is_some_and(|l| l.poll(hal, now))
+    }
+
+    fn led_core(&mut self) -> &mut crate::led::LedCore {
+        self.leds.get_or_insert_with(crate::led::LedCore::new)
     }
 
     /// Hand over `work` for the next request; afterwards
@@ -953,6 +975,17 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             req!(ProbeStream, |r| {
                 let res = self.probe_stream(hal, p, r);
                 self.reply(out, &hdr, ProbeStreamEp::RESP_ID, &res);
+            });
+        } else if H::LEDS && key_matches(k, LedInfoEp::REQ_ID) {
+            let info = self.led_core().info(hal);
+            self.reply(out, &hdr, LedInfoEp::RESP_ID, &info);
+        } else if H::LEDS && key_matches(k, LedWriteTopic::TOPIC_ID) {
+            // Not safety-gated: LEDs work in every state (faulted, bench).
+            topic!(LedWrite, |r| {
+                let l = self.led_core();
+                if l.write(hal, &r) {
+                    l.poll(hal, now);
+                }
             });
         } else if key_matches(k, SystemInfoEp::REQ_ID) {
             let info = SystemInfo {

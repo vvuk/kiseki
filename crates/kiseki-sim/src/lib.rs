@@ -220,6 +220,10 @@ pub struct SimConfig {
     /// evaluates every sample two motion ticks ahead of its instant;
     /// positions and counts are unchanged.
     pub step_output: SimStepOutput,
+    /// An addressable LED chain (WS2812/SK6812 type) on the board's
+    /// neopixel pin ([`SimOutputs::leds`]); `false`: none, the device is
+    /// inert and reports no chain.
+    pub neopixel: bool,
     /// The firmware's transmit path (a bounded queue drained at a limited
     /// rate, as USB CDC-ACM's IN endpoint drains `TX_SLOTS`), or `None`
     /// (default): everything a service produced is sent at once.
@@ -309,6 +313,7 @@ impl Default for SimConfig {
             record_segments: false,
             tx: None,
             step_output: SimStepOutput::Burst,
+            neopixel: false,
         }
     }
 }
@@ -374,9 +379,27 @@ impl Clock for SimClock {
     }
 }
 
+/// The simulated addressable LED chain: what LEDs on the data line would
+/// take from the waveform the firmware's encoder produces for the G0B1's
+/// timer clock (`kiseki_fw_support::neopixel`), read back against the
+/// WS2812B and the SK6812 datasheet windows.
+#[derive(Debug, Default, Clone)]
+pub struct SimLeds {
+    /// The bytes the chain shows (the last complete frame), in wire order.
+    pub shown: Vec<u8>,
+    /// Every frame clocked out: (start tick, end tick, bytes).
+    pub frames: Vec<(Tick, Tick, Vec<u8>)>,
+    /// Waveforms an LED would not read (a bit outside a datasheet window,
+    /// the two parts reading different bytes), and frames started while
+    /// another was on the wire or before the reset time (80 µs) after it.
+    pub errors: u32,
+}
+
 /// Observable simulated outputs.
 #[derive(Debug, Default, Clone)]
 pub struct SimOutputs {
+    /// The simulated addressable LED chain ([`SimConfig::neopixel`]).
+    pub leds: SimLeds,
     /// Net microsteps emitted per motor.
     pub steps: Vec<i64>,
     /// Pin toggles: (pin, tick).
@@ -410,6 +433,7 @@ impl SimOutputs {
     /// Outputs of a device with `motors` motors.
     pub fn new(motors: usize) -> Self {
         Self {
+            leds: SimLeds::default(),
             steps: vec![0; motors],
             toggles: Vec::new(),
             enabled: vec![false; motors],
@@ -535,6 +559,12 @@ pub struct SimHal {
     timed: Option<Box<timed::TimedSim>>,
     /// The timed output's lost-steps fault was latched.
     timed_latched: bool,
+    /// A neopixel chain exists.
+    neopixel: bool,
+    /// The frame on the wire: (end tick, bytes).
+    led_wire: Option<(Tick, Vec<u8>)>,
+    /// End of the last frame.
+    led_last_end: Option<Tick>,
 }
 
 impl SimHal {
@@ -620,6 +650,97 @@ impl Thermal for SimHal {
         if let Some(mut t) = self.thermal_now() {
             t.power_cut = true;
             t.cutoffs += 1;
+        }
+    }
+}
+
+/// Timer clock the simulated chain's waveform is built for (the G0B1's
+/// TIM1/TIM17 clock).
+const SIM_LED_TIMER_HZ: u32 = 64_000_000;
+
+impl SimHal {
+    fn us_to_ticks(&self, us: f64) -> Tick {
+        (us * self.tick_rate / 1e6).ceil() as Tick
+    }
+}
+
+impl kiseki_fw_core::Leds for SimHal {
+    const LEDS: bool = true;
+    fn led_chains(&self) -> u8 {
+        u8::from(self.neopixel)
+    }
+    fn led_busy(&self) -> bool {
+        let now = self.clock.now();
+        self.led_wire
+            .as_ref()
+            .is_some_and(|(end, _)| (now.wrapping_sub(*end) as i32) < 0)
+    }
+    fn led_send(&mut self, frame: &[u8]) {
+        use kiseki_fw_support::neopixel as np;
+        let now = self.clock.now();
+        let mut errors = 0;
+        // A frame started on a busy line, or before the LEDs latched the
+        // last one (the longest datasheet reset time).
+        let reset = self.us_to_ticks(f64::from(np::SK6812.reset) / 1000.0);
+        if self.led_busy()
+            || self
+                .led_last_end
+                .is_some_and(|e| (now.wrapping_sub(e.wrapping_add(reset)) as i32) < 0)
+        {
+            errors += 1;
+        }
+        // The firmware's path: colour bytes to compare words; then what
+        // each part reads from them.
+        match np::Timing::for_clock(SIM_LED_TIMER_HZ) {
+            Some(t) => {
+                let mut wave = vec![0u8; np::words(frame.len())];
+                let n = np::encode(frame, &t, &mut wave);
+                let wave = wave.get(..n).unwrap_or(&[]);
+                let mut read = [vec![0u8; frame.len()], vec![0u8; frame.len()]];
+                let mut lens = [0usize; 2];
+                for ((w, out), len) in np::PARTS.iter().zip(&mut read).zip(&mut lens) {
+                    match np::decode(wave, &t, w, out) {
+                        Ok(k) => *len = k,
+                        Err(_) => errors += 1,
+                    }
+                }
+                let [a, b] = read;
+                if a != b || lens[0] != lens[1] {
+                    errors += 1;
+                }
+                let mut bytes = a;
+                bytes.truncate(lens[0]);
+                let end =
+                    now.wrapping_add(self.us_to_ticks(t.frame_ns(frame.len()) as f64 / 1000.0));
+                self.led_wire = Some((end, bytes.clone()));
+                self.led_last_end = Some(end);
+                if let Ok(mut o) = self.outputs.lock() {
+                    o.leds.frames.push((now, end, bytes));
+                    o.leds.errors += errors;
+                }
+            }
+            None => {
+                if let Ok(mut o) = self.outputs.lock() {
+                    o.leds.errors += 1;
+                }
+            }
+        }
+    }
+    fn led_gap_ticks(&self) -> u32 {
+        self.us_to_ticks(f64::from(kiseki_fw_support::neopixel::RESET_GAP_US))
+    }
+}
+
+impl SimHal {
+    /// The frame on the wire ended: the chain shows it.
+    fn led_service(&mut self) {
+        use kiseki_fw_core::Leds;
+        if self.led_wire.is_some()
+            && !self.led_busy()
+            && let Some((_, bytes)) = self.led_wire.take()
+            && let Ok(mut o) = self.outputs.lock()
+        {
+            o.leds.shown = bytes;
         }
     }
 }
@@ -1259,6 +1380,9 @@ impl<const M: usize> CoreN<M> {
             therm_secs: 0.0,
             tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
             timed_latched: false,
+            neopixel: cfg.neopixel,
+            led_wire: None,
+            led_last_end: None,
             timed: match cfg.step_output {
                 SimStepOutput::Burst => None,
                 SimStepOutput::Timed(spec) => {
@@ -1438,6 +1562,12 @@ impl<const M: usize> Core for CoreN<M> {
         // L sends from its receive loop only, as before the split).
         if self.inter.is_none() || self.tripped {
             l.pump(out);
+        }
+        // The firmware's LED task (thread mode): the chain's transmit state.
+        if hal.neopixel {
+            hal.led_service();
+            let now = hal.clock.now();
+            l.led_poll(hal, now);
         }
         hooks.host_alive.store(l.host_active(), Ordering::Relaxed);
         // The driver bus runs outside `handle`, as on hardware; socket

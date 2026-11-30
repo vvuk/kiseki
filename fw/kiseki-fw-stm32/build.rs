@@ -376,10 +376,15 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Device build hash (board hash + chosen link name, + `KISEKI_TEST_FANS` in a test-fan image), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
-        env("KISEKI_TEST_FANS").map_or(device.build_hash(), |spec| {
-            kiseki_fw_support::tables::test_fans_hash(device.build_hash(), &spec)
-        })
+        "/// Device build hash (board hash + chosen link name, + `KISEKI_TEST_FANS` in a test-fan image, + `KISEKI_TEST_NEOPIXEL` in a test-chain image), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        {
+            let h = env("KISEKI_TEST_FANS").map_or(device.build_hash(), |spec| {
+                kiseki_fw_support::tables::test_fans_hash(device.build_hash(), &spec)
+            });
+            env("KISEKI_TEST_NEOPIXEL").map_or(h, |spec| {
+                kiseki_fw_support::tables::test_neopixel_hash(h, &spec)
+            })
+        }
     );
     let _ = writeln!(
         rs,
@@ -745,6 +750,28 @@ fn main() {
             "cargo::warning=TEST FAN IMAGE (KISEKI_TEST_FANS={spec}): the board's fans are held off; fan indices are the test pins"
         );
     }
+    // Bench test chain (KISEKI_TEST_NEOPIXEL, docs/hardware-test-queue.md):
+    // a free pin carries the LED data line instead of the board's
+    // `neopixel` pin. After the test fans, so their pins count as used.
+    println!("cargo:rerun-if-env-changed=KISEKI_TEST_NEOPIXEL");
+    if let Some(spec) = env("KISEKI_TEST_NEOPIXEL") {
+        let mut taken = vec![led_pin.clone()];
+        if let Some(pb) = &probe {
+            taken.extend([pb.scl.clone(), pb.sda.clone()]);
+        }
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        kiseki_fw_support::tables::test_neopixel(&device, &mut res, &spec, &taken).unwrap_or_else(
+            |e| {
+                fail(format!(
+                    "KISEKI_TEST_NEOPIXEL={spec}: board {}: {e}",
+                    board.id
+                ))
+            },
+        );
+        println!(
+            "cargo::warning=TEST CHAIN IMAGE (KISEKI_TEST_NEOPIXEL={spec}): the LED data line is the test pin, not the board's neopixel pin"
+        );
+    }
     // Boot-stage marker (KISEKI_BOOT_MARKER, bench/test images only):
     // after the test fans, so their pins count as used.
     println!("cargo:rerun-if-env-changed=KISEKI_BOOT_MARKER");
@@ -785,6 +812,33 @@ fn main() {
         println!("cargo::warning=board {}: {w}", board.id);
     }
     rs.push_str(&kiseki_fw_support::tables::fan_pwm_render(&res));
+    // Addressable LEDs: the board's `neopixel ... timer=` (or the test
+    // chain), unless KISEKI_NEOPIXEL=off. After the fans: a fan's PWM
+    // timer cannot also make the LED waveform.
+    println!("cargo:rerun-if-env-changed=KISEKI_NEOPIXEL");
+    println!("cargo::rustc-check-cfg=cfg(neopixel)");
+    // Default: on, except on a board of 128 KiB flash or less (the EBB36
+    // image has no room for it inside the size budget, fw/README.md).
+    let neo_off = match env("KISEKI_NEOPIXEL").as_deref() {
+        None => mcu.flash_kib <= 128 && env("KISEKI_TEST_NEOPIXEL").is_none(),
+        Some("board") => false,
+        Some("off") => true,
+        Some(v) => fail(format!("KISEKI_NEOPIXEL={v}: expected `board` or `off`")),
+    };
+    if neo_off && env("KISEKI_TEST_NEOPIXEL").is_some() {
+        fail("KISEKI_TEST_NEOPIXEL with KISEKI_NEOPIXEL=off: the test chain would not be built");
+    }
+    let neo_g0 = matches!(family, kiseki_fw_support::chip::Family::G0);
+    for w in
+        kiseki_fw_support::tables::neopixel(&mut res, family.reserved_timers(), neo_g0, neo_off)
+            .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
+    {
+        println!("cargo::warning=board {}: {w}", board.id);
+    }
+    if neo_g0 && !res.neopixels.is_empty() {
+        println!("cargo::rustc-cfg=neopixel");
+    }
+    rs.push_str(&kiseki_fw_support::tables::neopixel_render(&res, neo_g0));
     if timed {
         let t = kiseki_fw_support::tables::timed_bits(&res)
             .unwrap_or_else(|e| fail(format!("KISEKI_STEP_OUTPUT=timed: board {}: {e}", board.id)));
