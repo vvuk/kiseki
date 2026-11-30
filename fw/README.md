@@ -985,7 +985,10 @@ What changes in a timed image:
   reported as `motion_tick_ticks` = 800. The housekeeping rotation keeps
   its eight slots, so every chore runs half as often (PWM edges 400 us,
   credit kicks 400 us, minimum sensor interval 800 us; proposal section 4).
-  `MAX_STEPS_PER_TICK` stays 25 (250 000 steps/s per motor at 10 kHz).
+  `MAX_STEPS_PER_TICK` is what the step event interrupt can carry within
+  3/8 of the core (`kiseki_fw_support::step_play::G0_TIMED`, from its
+  estimated cost; PROPOSED): 4 (40 000 steps/s per motor, any motor
+  count). Above it the per-sample check raises `Late` StopMotion.
 * **fw-core evaluates two ticks ahead** (`StepOutput::step_lead` = 1 600
   device ticks) and hands each sample to `step_timed`; `BoardHal` (motion
   interrupt) places every tick's samples into the event frames
@@ -999,18 +1002,23 @@ What changes in a timed image:
   of the set word (every STEP bit of the event, one port), poll TIM2 until
   3 ticks (>= 250 ns, the `emit_pending` rule) have passed since a read
   after the store, the reset word; at least 3 ticks low before the next
-  write (pulse or DIR). At a frame start the frame's DIR words go to their
-  ports (DIR setup: every event of the frame at least one slot, 1 us,
-  after the DIR write), the frame marker toggles (bench mirror), then the
-  events in slot order, the burst tail back to back, and the next frame's
-  start is armed (or, not sealed yet, the handler waits and the motion
-  interrupt pends it after its next seal). Late by one or more frames, it
-  plays the frames in order back to back (never skipping or replaying a
-  bit) until no sealed frame is left. QEMU instruction counts: 127-135
-  per event entry in the steady state; about 85 per event back to back
-  (`fw/step-time-bench`). The handler and the tick's placement functions
-  (`step_timed_out`, `Filler::fill`, `place`, `place_fast`) run from SRAM
-  with `tick-in-ram` (`build.rs` `RAMTEXT_TIMED`, linker ASSERTs).
+  write (pulse or DIR). As soon as a frame is done the next sealed one is
+  begun: its DIR words go to their ports (DIR setup: every event of the
+  frame at least one slot, 1 us, after the DIR write) and its first event
+  is armed directly; an idle sealed frame is passed without an entry; not
+  sealed yet, the handler waits and the motion interrupt pends it when it
+  seals a frame with work or idle frames fill half the ring. Then the
+  events in slot order and the burst tail (never before the frame start).
+  One run plays at most 2 pulses and begins one frame, then re-arms 3 us
+  later (bounded run; late frames are caught up in such runs, never
+  skipping or replaying a bit). Every run adds its time to
+  `PLAY_STATS.busy`; the overrun guard's per-tick rule subtracts it from
+  SysTick's cost. QEMU instruction counts: about 150 per event entry in
+  the steady state (`fw/step-time-bench`). The handler and the tick's
+  placement functions (`step_timed_out`, `Filler::fill`, `place`,
+  `place_fast`, `budget_tail`) run from SRAM with `tick-in-ram` (`build.rs`
+  `RAMTEXT_TIMED`, linker ASSERTs). Analyser builds (`KISEKI_STEP_MIRROR`)
+  begin every frame at its start so the marker shows the frame grid.
 * **Priorities** (M0+): 0 TIM2 (step events), 1 SysTick (motion tick), 2
   every other NVIC line; checked at boot and after start against
   `irq_prio::Scheme::timed` (lock-out `InterruptPriority` otherwise).
@@ -1035,8 +1043,10 @@ and 4, printed by `kiseki-cli bench stream` as `timed steps:` lines):
 events and frames played, most events per frame, event entry lateness
 (TIM2 CNT at entry minus the armed CCR1: interrupt entry latency plus
 whatever held it off) as a maximum and a histogram (<= 1, 2, 4, 8, 16,
-> 16 us), the longest handler run, frames begun a frame or more late,
-frames not sealed in time, merged (budget) frames, clamped samples, seal
+> 16 us), the longest handler run and what it did (pulses, frames begun,
+idle frames passed, DIR words, capped / late / waiting), frames begun a
+frame or more late, frames begun after their start, steps the event
+budget sent to the tail, clamped samples, seal
 waits, lost steps, and the placement cost per tick with steps (fill +
 seal, the handler's preemptions subtracted): minimum, median (1 us
 bins), maximum. The tick's own costs (`tick`, `fast path`) include the

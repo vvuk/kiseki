@@ -50,10 +50,11 @@ use kiseki_fw_support::step_time::{Chord, Filler, Grid, Job, LEAD_TICKS, MotorBi
 pub const RING: usize = 8;
 /// Slots per frame (100 x 1 us at 10 kHz).
 pub const SLOTS: usize = 100;
-/// Burst-tail rounds per frame. A frame overlaps at most two sample
-/// windows of one motor, and a late fill can send a whole window to the
-/// tail, so a healthy stream never needs more than `2 x
-/// MAX_STEPS_PER_TICK` rounds (checked below).
+/// Burst-tail rounds per frame. The event budget sends a motor's steps
+/// past it to the tail: at most `L + 2` per frame at a smooth speed and
+/// `2L + 2` in a transient (a reversal at speed, a late fill), `L` the
+/// advertised steps per tick (checked below; spare rounds for a stream
+/// above the limit that the per-sample check stops).
 pub const TAIL: usize = 64;
 /// DIR ports of the board.
 pub const DIR_PORTS: usize = board::DIR_PORTS.len();
@@ -63,13 +64,29 @@ pub const GRID: Grid = Grid::G0_10KHZ;
 /// The event table this build plays.
 pub type StepTable = Table<RING, SLOTS, TAIL, DIR_PORTS>;
 
+/// What this build carries (`step_play::G0_TIMED`: event budget, tail
+/// rounds and the advertised steps per tick from the handler's cost).
+pub const LIMITS: kiseki_fw_support::step_play::TimedLimits =
+    kiseki_fw_support::step_play::G0_TIMED;
+
 const _: () = {
     assert!(GRID.slots as usize == SLOTS);
     assert!(GRID.motion_ticks() == crate::motion::MOTION_TICK_TICKS);
+    assert!(LIMITS.share == crate::motion::MOTION_TICK_TICKS / 8 * 3);
+    // The capability is the derived limit, the fill's budget is the one
+    // the derivation assumed, and the handler's runs are its chunks.
+    assert!(board::MAX_STEPS_PER_TICK == LIMITS.steps_per_tick);
+    assert!(GRID.budget as u32 == LIMITS.events);
+    assert!(TIMING.max_pulses == LIMITS.chunk);
+    assert!(LIMITS.frame_cost <= LIMITS.share);
+    // The tail holds a transient frame of one motor (2L + 2); the bound
+    // holds for any motor count (the tail's rounds are shared), the
+    // filler for at most `step_time::MAX_MOTORS`.
     assert!(
-        2 * board::MAX_STEPS_PER_TICK as usize <= TAIL,
-        "burst tail shorter than two windows of steps: a legal late stream could lose steps"
+        2 * LIMITS.steps_per_tick as usize + 2 <= TAIL,
+        "burst tail shorter than a transient frame at the limit: a legal stream could lose steps"
     );
+    assert!(board::MOTOR_COUNT <= kiseki_fw_support::step_time::MAX_MOTORS);
     assert!(board::STEP_PORTS.len() == 1);
 };
 
@@ -131,6 +148,10 @@ impl EventIo for Io {
             .write_value(pac::timer::regs::SrGp16(SR_BITS & !CC1IF));
     }
     #[inline(always)]
+    fn pend(&mut self) {
+        cortex_m::peripheral::NVIC::pend(interrupt::TIM2);
+    }
+    #[inline(always)]
     fn step_word(&mut self, w: u32) {
         STEP_GPIO.bsrr().write_value(pac::gpio::regs::Bsrr(w));
     }
@@ -145,6 +166,10 @@ impl EventIo for Io {
     fn frame_marker(&mut self) {
         crate::hal::mirror_marker_toggle();
     }
+    /// Analyser builds: the marker shows the frame grid (every frame begun
+    /// at its start, one entry per frame).
+    #[cfg(step_mirror)]
+    const MARKS_FRAMES: bool = true;
 }
 
 /// TIM2 (capture/compare 1 only): the step event interrupt.
@@ -168,8 +193,8 @@ fn TIM2() {
 /// Boot, before the motion interrupt starts: install the handler's state,
 /// enable the CC1 interrupt in TIM2 and unmask the line (its priority was
 /// set with the others, `chip::set_interrupt_priorities`), then pend it
-/// once: frame 0 is not sealed yet, so it waits for the first seal's
-/// kick ([`kick_if_waiting`]).
+/// once: frame 0 is not sealed yet, so it waits for the first kick
+/// ([`kick_if_needed`]).
 pub fn start() {
     if !EVENTS.install_with(|| Events::new(GRID.slot_ticks, GRID.motion_ticks(), TIMING)) {
         return;
@@ -189,14 +214,15 @@ pub fn start() {
     cortex_m::peripheral::NVIC::pend(interrupt::TIM2);
 }
 
-/// The motion interrupt sealed a frame: pend the handler if it waits for
-/// one (it armed nothing).
+/// The motion interrupt sealed frames: pend the handler if it waits (it
+/// armed nothing) and a sealed frame has something to play, or idle
+/// frames fill half the ring (`step_play::kick_needed`).
 #[inline(always)]
-pub fn kick_if_waiting() {
-    if PLAY_STATS
+fn kick_if_needed(sealed: kiseki_fw_support::step_time::Sealed, backlog: u32) {
+    let waiting = PLAY_STATS
         .waiting
-        .load(core::sync::atomic::Ordering::Relaxed)
-    {
+        .load(core::sync::atomic::Ordering::Relaxed);
+    if kiseki_fw_support::step_play::kick_needed(waiting, sealed, backlog, RING) {
         cortex_m::peripheral::NVIC::pend(interrupt::TIM2);
     }
 }
@@ -339,8 +365,9 @@ impl TimedOut {
         let f = self.filler.as_mut()?;
         #[cfg(feature = "bench-stream")]
         let (t0, b0) = (crate::hal::TickTimer::now_raw(), PLAY_STATS.busy());
-        if f.seal(&TABLE, now.wrapping_add(LEAD), now) > 0 {
-            kick_if_waiting();
+        let sealed = f.seal(&TABLE, now.wrapping_add(LEAD), now);
+        if sealed.frames > 0 {
+            kick_if_needed(sealed, f.backlog(&TABLE));
         }
         #[cfg(feature = "bench-stream")]
         {

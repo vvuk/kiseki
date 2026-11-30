@@ -596,9 +596,23 @@ fn main() {
             mcu.chip
         ))
     };
+    // Timed step output: what the step event interrupt can carry within
+    // its share of the core (kiseki_fw_support::step_play::G0_TIMED; the
+    // tail shares rounds between motors, so the same for any motor count).
+    let (max_steps, why) = if timed {
+        (
+            kiseki_fw_support::step_play::G0_TIMED.steps_per_tick,
+            "timed step output: kiseki_fw_support::step_play::G0_TIMED",
+        )
+    } else {
+        (
+            max_steps,
+            "chip and STEP port count; kiseki_fw_support::step::max_steps_per_tick",
+        )
+    };
     let _ = writeln!(
         rs,
-        "/// Most whole steps per motor per motion tick of this build (chip and STEP port count; kiseki_fw_support::step::max_steps_per_tick).\npub const MAX_STEPS_PER_TICK: u32 = {max_steps};"
+        "/// Most whole steps per motor per motion tick of this build ({why}).\npub const MAX_STEPS_PER_TICK: u32 = {max_steps};"
     );
     // More heaters, fans or thermistors than the wire carries (4 each):
     // the extra ones are held inactive and can never be switched.
@@ -915,6 +929,10 @@ const RAMTEXT_TIMED: &[(&str, &str)] = &[
     (
         "step_time::place_fast",
         ".text*._R*17kiseki_fw_support9step_time10place_fast*",
+    ),
+    (
+        "step_time::budget_tail",
+        ".text*._R*17kiseki_fw_support9step_time11budget_tail*",
     ),
 ];
 

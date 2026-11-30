@@ -27,15 +27,15 @@
 //!   window start (one multiply per motor per sample, one add per step).
 //! * [`Grid`]: slots per motion tick (S), slot length, event budget, the
 //!   spacing of one motor's steps; data, not constants (G0 at 10 kHz:
-//!   S = 100 x 1 us, budget 30; the H723 playback: S = 50 x 1 us).
+//!   S = 100 x 1 us, a budget from the event interrupt's cost; the H723 playback: S = 50 x 1 us).
 //! * [`Table`] / [`Frame`]: the G0 event scheme's per-tick event frames
 //!   (set word per slot, occupancy bitmap, DIR words per port, a burst
 //!   tail, a `ready` flag), a ring of `R` frames shared by the filler
 //!   (motion context) and the [`Player`] (the event interrupt, round B).
 //! * [`Filler`]: the motion context's side: places every sample of a
-//!   motion tick into the frames (merging, budget with coarser grids,
-//!   spacing and DIR clamps, the late-fill rule), seals frames, clears
-//!   them on halt.
+//!   motion tick into the frames (merging, the event budget: steps past
+//!   it go to the frame's burst tail, spacing and DIR clamps, the
+//!   late-fill rule), seals frames, clears them on halt.
 //! * [`Player`]: the event interrupt's side, written as plain functions
 //!   the handler calls (find next set bit without CLZ/CTZ, take a word,
 //!   finish a frame).
@@ -339,8 +339,12 @@ pub struct Grid {
     pub slots: u16,
     /// Device ticks per slot (S x this = the motion tick).
     pub slot_ticks: u32,
-    /// Most step events per frame before the fill merges on a coarser
-    /// grid (`u16::MAX`: no budget).
+    /// Most step events (occupied slots) per frame: a step that would open
+    /// a new event in a full frame goes to that frame's burst tail instead
+    /// (rounds shared by every motor, played back to back after the slot
+    /// events), so a frame never costs the player more than `budget` events
+    /// plus its tail (`u16::MAX`: no budget). Applied as the steps are
+    /// placed, O(1) per step.
     pub budget: u16,
     /// Least slots between two steps of one motor on the precise path
     /// (the coarse path packs them one slot apart).
@@ -348,12 +352,13 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// G0B1 at 10 kHz: 100 slots of 1 us (8 device ticks), about 30 events
-    /// per tick (proposal section 8 answer 4), two-slot spacing.
+    /// G0B1 at 10 kHz: 100 slots of 1 us (8 device ticks), the event
+    /// budget the event interrupt's cost allows
+    /// ([`crate::step_play::G0_TIMED`]), two-slot spacing.
     pub const G0_10KHZ: Grid = Grid {
         slots: 100,
         slot_ticks: 8,
-        budget: 30,
+        budget: crate::step_play::G0_TIMED.events as u16,
         gap: 2,
     };
     /// H723 playback at 20 kHz: 50 slots of 1 us (not built yet; the
@@ -440,18 +445,32 @@ impl<const S: usize, const T: usize, const DP: usize> Frame<S, T, DP> {
         self.word(slot) != 0
     }
 
-    /// OR `mask` (non-zero) into `slot`. A slot is occupied exactly when
-    /// its word is non-zero; a new event sets its bitmap bit and counts.
+    /// OR `mask` (non-zero, a motor without a step in `slot`) into `slot`
+    /// unless that would make a new event in a frame that already holds
+    /// `cap`: `false` then (nothing written; the caller sends the step to
+    /// the tail). A slot is occupied exactly when its word is non-zero; a
+    /// new event sets its bitmap bit and counts.
     #[inline(always)]
-    fn put(&self, slot: usize, mask: u32) {
+    fn put(&self, slot: usize, mask: u32, cap: u32) -> bool {
         let Some(x) = self.set.get(slot) else {
-            return;
+            return true;
         };
         let old = x.load(Ordering::Relaxed);
-        x.store(old | mask, Ordering::Relaxed);
         if old == 0 {
+            if self.events.load(Ordering::Relaxed) >= cap {
+                return false;
+            }
             self.mark(slot);
         }
+        x.store(old | mask, Ordering::Relaxed);
+        true
+    }
+
+    /// Nothing to play: no event, no tail round, no DIR word.
+    fn idle(&self) -> bool {
+        self.events.load(Ordering::Relaxed) == 0
+            && self.tail_len.load(Ordering::Relaxed) == 0
+            && self.dir.iter().all(|d| d.load(Ordering::Relaxed) == 0)
     }
 
     /// Set `slot`'s bitmap bit and count the event.
@@ -463,17 +482,6 @@ impl<const S: usize, const T: usize, const DP: usize> Frame<S, T, DP> {
         }
         let e = self.events.load(Ordering::Relaxed);
         self.events.store(e.wrapping_add(1), Ordering::Relaxed);
-    }
-
-    /// Clear `slot`'s bitmap bit and uncount the event (its word is 0).
-    #[inline(always)]
-    fn unmark(&self, slot: usize) {
-        if let Some(m) = self.map.get(slot >> 5) {
-            let v = m.load(Ordering::Relaxed);
-            m.store(v & !(1 << (slot & 31)), Ordering::Relaxed);
-        }
-        let e = self.events.load(Ordering::Relaxed);
-        self.events.store(e.saturating_sub(1), Ordering::Relaxed);
     }
 
     /// Remove `bits` from `slot` (the late-fill move); an
@@ -504,8 +512,15 @@ impl<const S: usize, const T: usize, const DP: usize> Frame<S, T, DP> {
     /// `false`: the tail is full (the step is lost; the caller counts it,
     /// which latches a fault).
     fn push_tail(&self, mask: u32) -> bool {
+        self.push_tail_from(mask, 0).is_some()
+    }
+
+    /// [`Frame::push_tail`] searching from round `from` (a hint: every
+    /// earlier round already holds `mask`, or the hint is stale and only
+    /// wastes rounds); the round used.
+    fn push_tail_from(&self, mask: u32, from: usize) -> Option<usize> {
         let n = self.tail_len.load(Ordering::Relaxed) as usize;
-        for (r, x) in self.tail.iter().enumerate() {
+        for (r, x) in self.tail.iter().enumerate().skip(from) {
             let w = x.load(Ordering::Relaxed);
             if w & mask == 0 {
                 x.store(w | mask, Ordering::Relaxed);
@@ -513,10 +528,10 @@ impl<const S: usize, const T: usize, const DP: usize> Frame<S, T, DP> {
                     self.tail_len
                         .store(r.wrapping_add(1) as u32, Ordering::Relaxed);
                 }
-                return true;
+                return Some(r);
             }
         }
-        false
+        None
     }
 
     /// Events (occupied slots) in this frame: the bitmap's population
@@ -584,11 +599,18 @@ impl<const R: usize, const S: usize, const T: usize, const DP: usize> Table<R, S
     /// Start tick of frame `abs` if it is sealed (not yet played): lets a
     /// handler (or a simulated player) look before [`Player::begin`].
     pub fn sealed_start(&self, abs: u32) -> Option<u32> {
+        self.sealed(abs).map(|(s, _)| s)
+    }
+
+    /// Start tick of frame `abs` and whether it has nothing to play (no
+    /// event, tail round or DIR word), if it is sealed.
+    #[inline(always)]
+    pub fn sealed(&self, abs: u32) -> Option<(u32, bool)> {
         let f = self.frame(abs)?;
         if f.ready.load(Ordering::Acquire) == 0 {
             return None;
         }
-        Some(f.start.load(Ordering::Relaxed))
+        Some((f.start.load(Ordering::Relaxed), f.idle()))
     }
 
     /// The frame with absolute number `abs` (diagnostics and tests).
@@ -632,7 +654,8 @@ pub struct Stats {
     /// Reciprocal kept / Newton / reseeded / slow path (per motor sample;
     /// a sample at the previous sample's increment counts as kept).
     pub recip: [u32; 4],
-    /// Frames regridded at their seal to stay within the event budget.
+    /// Steps the event budget ([`Grid::budget`]) sent to a frame's burst
+    /// tail (the frame already held `budget` events).
     pub merged: u32,
     /// Motor samples that took the coarse path (no room at `gap`).
     pub coarse: u32,
@@ -671,9 +694,11 @@ struct Track {
     /// Q.16 slots per step at `d` (`u32::MAX`: the slow path, at most one
     /// step per sample).
     inc: u32,
-    /// Device tick of this motor's last sample (its window phase, for the
-    /// seal-time regrid).
-    at: u32,
+    /// Frame (absolute) of this motor's last tail step and the round
+    /// after it: the next tail step of this motor in that frame searches
+    /// from there (O(1) per step; a stale hint only wastes rounds).
+    tail_frame: u32,
+    tail_next: u8,
 }
 
 const NEVER: i32 = i32::MIN / 4;
@@ -687,7 +712,8 @@ impl Track {
             recip: Recip { r: 0, e: 0 },
             d: 0,
             inc: u32::MAX,
-            at: 0,
+            tail_frame: 0,
+            tail_next: 0,
         }
     }
 }
@@ -758,6 +784,8 @@ struct Fill {
     limit: i32,
     base: u32,
     base_slot: u32,
+    /// [`Grid::budget`].
+    cap: u32,
 }
 
 /// The motion context's side of the timed output for `M` motors.
@@ -885,6 +913,7 @@ impl<const M: usize> Filler<M> {
             limit: ahead.wrapping_mul(s).wrapping_sub(1),
             base: self.base,
             base_slot: self.base_slot,
+            cap: u32::from(self.grid.budget),
         };
         for j in jobs {
             if j.steps == 0 {
@@ -902,17 +931,19 @@ impl<const M: usize> Filler<M> {
     /// sample still to be evaluated can reach it; the motion context
     /// passes now + [`LEAD_TICKS`] motion ticks). A frame that already
     /// began (`now` past its start) first has its past steps moved to the
-    /// first free future slots (late-fill rule; count exact); a frame over
-    /// the event budget is regridded in place ([`Stats::merged`]). Returns
-    /// the number of frames sealed.
+    /// first free future slots (late-fill rule; count exact). The event
+    /// budget needs nothing here: [`Filler::fill`] applied it.
     pub fn seal<const R: usize, const S: usize, const T: usize, const DP: usize>(
         &mut self,
         table: &Table<R, S, T, DP>,
         horizon: u32,
         now: u32,
-    ) -> u32 {
+    ) -> Sealed {
         let mt = self.grid.motion_ticks();
-        let mut n = 0u32;
+        let mut out = Sealed {
+            frames: 0,
+            work: false,
+        };
         while (horizon.wrapping_sub(self.base_tick.wrapping_add(mt)) as i32) >= 0 {
             let Some(f) = table.frame(self.base) else {
                 break;
@@ -928,105 +959,26 @@ impl<const M: usize> Filler<M> {
             if into >= 0 {
                 self.relocate_late(f, into as u32);
             }
-            if f.events.load(Ordering::Relaxed) > u32::from(self.grid.budget) {
-                self.regrid(f);
-            }
+            out.work |= !f.idle();
             f.start.store(self.base_tick, Ordering::Relaxed);
             f.ready.store(1, Ordering::Release);
             self.base = self.base.wrapping_add(1);
             self.base_slot = self.base_slot.wrapping_add(u32::from(self.grid.slots));
             self.base_tick = self.base_tick.wrapping_add(mt);
-            n = n.wrapping_add(1);
+            out.frames = out.frames.wrapping_add(1);
         }
-        n
+        out
     }
 
-    /// Budget: move the frame's steps onto a grid of `2^L`-slot cells (each
-    /// step to its cell's last slot, so never earlier), the smallest `L`
-    /// whose cell count is within the budget, then once more one level
-    /// coarser if conflicts left it over. Count exact: a bit moves only
-    /// where its motor has no step yet. It never crosses the motor's window
-    /// start (the phase of its last sample: that motor's bits stay put in
-    /// the cell holding it) or the frame end. One pass over the occupied
-    /// slots per level, lowest first (a moved bit lands on a cell's last
-    /// slot, which stays). Cold: rare.
-    #[cold]
-    #[inline(never)]
-    fn regrid<const S: usize, const T: usize, const DP: usize>(&mut self, f: &Frame<S, T, DP>) {
-        let s = u32::from(self.grid.slots);
-        let budget = u32::from(self.grid.budget).max(1);
-        let mut level = 1u32;
-        while s.div_ceil(1 << level) > budget && level < 7 {
-            level = level.wrapping_add(1);
-        }
-        // Window starts of every motor, as a slot of this frame.
-        // (A motor whose last sample is more than a few frames away has no
-        // step here: no phase.) Correct because frames are tick-aligned
-        // and a moving motor samples every tick, so its phase is the same
-        // in every frame; a motor that skipped samples has a stale (or no)
-        // phase, which only weakens the merge, never a count.
-        let mut phase = [u32::MAX; MAX_MOTORS];
-        let si = s as i32;
-        for (p, t) in phase.iter_mut().zip(self.tracks.iter()) {
-            let mut d = self.slot_q16(t.at) >> SLOT_BITS;
-            if d.unsigned_abs() > (8 * MAX_SLOTS) as u32 {
-                continue;
-            }
-            while d < 0 {
-                d = d.wrapping_add(si);
-            }
-            while d >= si {
-                d = d.wrapping_sub(si);
-            }
-            *p = d as u32;
-        }
-        self.stats.merged = self.stats.merged.wrapping_add(1);
-        for _ in 0..2 {
-            // Motors whose window starts in a cell keep their bits there.
-            let mut block = [0u32; MAX_SLOTS / 2];
-            for (p, b) in phase.iter().zip(self.bits.iter()) {
-                if let Some(x) = block.get_mut((*p >> level) as usize) {
-                    *x |= b.step;
-                }
-            }
-            let cell = 1u32 << level;
-            for (w, m) in f.map.iter().enumerate() {
-                let mut bits = m.load(Ordering::Relaxed);
-                while bits != 0 {
-                    let k = (w as u32)
-                        .wrapping_mul(32)
-                        .wrapping_add(lowest_bit_index(bits));
-                    bits &= bits.wrapping_sub(1);
-                    let to = (k | cell.wrapping_sub(1)).min(s.wrapping_sub(1));
-                    if to == k {
-                        continue;
-                    }
-                    let blk = block.get((k >> level) as usize).copied().unwrap_or(0);
-                    let (Some(xk), Some(xt)) = (f.set.get(k as usize), f.set.get(to as usize))
-                    else {
-                        continue;
-                    };
-                    let wk = xk.load(Ordering::Relaxed);
-                    let wt = xt.load(Ordering::Relaxed);
-                    let mv = wk & !wt & !blk;
-                    if mv == 0 {
-                        continue;
-                    }
-                    xk.store(wk & !mv, Ordering::Relaxed);
-                    xt.store(wt | mv, Ordering::Relaxed);
-                    if wk & !mv == 0 {
-                        f.unmark(k as usize);
-                    }
-                    if wt == 0 {
-                        f.mark(to as usize);
-                    }
-                }
-            }
-            if f.events.load(Ordering::Relaxed) <= budget || level >= 7 {
-                break;
-            }
-            level = level.wrapping_add(1);
-        }
+    /// Sealed frames the player has not finished (the playing one
+    /// included): how far it is behind the filler.
+    pub fn backlog<const R: usize, const S: usize, const T: usize, const DP: usize>(
+        &self,
+        table: &Table<R, S, T, DP>,
+    ) -> u32 {
+        self.base
+            .wrapping_sub(table.playing.load(Ordering::Relaxed))
+            .min(R as u32)
     }
 
     /// Move the steps in slots before the current one (`into` device ticks
@@ -1075,8 +1027,15 @@ impl<const M: usize> Filler<M> {
                     self.stats.late_steps = self.stats.late_steps.wrapping_add(1);
                 }
             }
-            if add != 0 {
-                f.put(k, add);
+            if add != 0 && !f.put(k, add, u32::from(self.grid.budget)) {
+                // The frame holds its budget of events: these go to the
+                // tail below.
+                for (c, b) in carry.iter_mut().zip(self.bits.iter()) {
+                    if add & b.step != 0 {
+                        *c = c.wrapping_add(1);
+                        self.stats.late_steps = self.stats.late_steps.wrapping_sub(1);
+                    }
+                }
             }
         }
         for (c, b) in carry.iter_mut().zip(self.bits.iter()) {
@@ -1125,11 +1084,22 @@ impl<const M: usize> Filler<M> {
         }
         for t in &mut self.tracks {
             t.placed = false;
+            t.tail_next = 0;
             t.dir = 0;
         }
         self.stats.discarded = self.stats.discarded.wrapping_add(gone);
         gone
     }
+}
+
+/// What [`Filler::seal`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sealed {
+    /// Frames sealed.
+    pub frames: u32,
+    /// One of them has something to play (an event, a tail round or a DIR
+    /// word): a waiting player needs a kick.
+    pub work: bool,
 }
 
 /// The slow path's first crossing (Q.16 slots from the window start):
@@ -1181,7 +1151,6 @@ fn place<const R: usize, const S: usize, const T: usize, const DP: usize>(
     let n = j.steps.unsigned_abs();
     let su = c.s as u32;
     stats.steps = stats.steps.wrapping_add(n);
-    t.at = j.at;
     // The reciprocal and the increment change only with `d`: at constant
     // speed (d2 = 0 exactly) nothing is recomputed.
     let d = j.chord.d1.unsigned_abs();
@@ -1243,10 +1212,10 @@ fn place<const R: usize, const S: usize, const T: usize, const DP: usize>(
                     fr = fr.wrapping_add(1);
                 }
                 if let Some(frame) = table.frame(fr) {
-                    frame.put(k as usize, b.step);
+                    put_or_tail(frame, fr, k as usize, b.step, c.cap, t, stats);
                 }
             } else {
-                place_fast(table, c, p1, inc, pn, b.step);
+                place_fast(table, c, p1, inc, pn, b.step, t, stats);
             }
             t.last = c.base_slot.wrapping_add(kn as u32);
             t.placed = true;
@@ -1261,6 +1230,7 @@ fn place<const R: usize, const S: usize, const T: usize, const DP: usize>(
 /// crossing add. `p`: the first crossing, `pend` the last, Q.16 slots from
 /// the base; positions are kept relative to the current frame (one
 /// subtraction per frame boundary).
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn place_fast<const R: usize, const S: usize, const T: usize, const DP: usize>(
     table: &Table<R, S, T, DP>,
@@ -1269,6 +1239,8 @@ fn place_fast<const R: usize, const S: usize, const T: usize, const DP: usize>(
     inc: u32,
     mut pend: u32,
     mask: u32,
+    t: &mut Track,
+    stats: &mut Stats,
 ) {
     let s_q16 = c.s_q16;
     let mut f = c.base;
@@ -1276,7 +1248,7 @@ fn place_fast<const R: usize, const S: usize, const T: usize, const DP: usize>(
     for _ in 0..R {
         let Some(fr) = table.frame(f) else { return };
         while p < s_q16 {
-            fr.put((p >> SLOT_BITS) as usize, mask);
+            put_or_tail(fr, f, (p >> SLOT_BITS) as usize, mask, c.cap, t, stats);
             if p >= pend {
                 return;
             }
@@ -1285,6 +1257,50 @@ fn place_fast<const R: usize, const S: usize, const T: usize, const DP: usize>(
         p = p.wrapping_sub(s_q16);
         pend = pend.wrapping_sub(s_q16);
         f = f.wrapping_add(1);
+    }
+}
+
+/// One step of a motor into `slot` of frame `fr` (absolute), or into that
+/// frame's tail when the frame holds its budget of events.
+#[inline(always)]
+fn put_or_tail<const S: usize, const T: usize, const DP: usize>(
+    frame: &Frame<S, T, DP>,
+    fr: u32,
+    slot: usize,
+    mask: u32,
+    cap: u32,
+    t: &mut Track,
+    stats: &mut Stats,
+) {
+    if !frame.put(slot, mask, cap) {
+        budget_tail(frame, fr, mask, t, stats);
+    }
+}
+
+/// The event budget is spent: the step goes to the frame's tail (searching
+/// from this motor's last tail round in the frame), or is lost when the
+/// tail is full.
+#[inline(never)]
+fn budget_tail<const S: usize, const T: usize, const DP: usize>(
+    frame: &Frame<S, T, DP>,
+    fr: u32,
+    mask: u32,
+    t: &mut Track,
+    stats: &mut Stats,
+) {
+    let from = if t.tail_frame == fr {
+        usize::from(t.tail_next)
+    } else {
+        0
+    };
+    match frame.push_tail_from(mask, from) {
+        Some(r) => {
+            t.tail_frame = fr;
+            t.tail_next = r.wrapping_add(1).min(255) as u8;
+            stats.merged = stats.merged.wrapping_add(1);
+            stats.tail = stats.tail.wrapping_add(1);
+        }
+        None => stats.lost = stats.lost.wrapping_add(1),
     }
 }
 
@@ -1400,7 +1416,15 @@ fn place_slow<const R: usize, const S: usize, const T: usize, const DP: usize>(
             first_frame = Some(fr);
         }
         if let Some(frame) = table.frame(fr) {
-            frame.put(k.wrapping_sub(fstart) as usize, b.step);
+            put_or_tail(
+                frame,
+                fr,
+                k.wrapping_sub(fstart) as usize,
+                b.step,
+                c.cap,
+                t,
+                stats,
+            );
         }
         prev = k;
         i = i.wrapping_add(1);
@@ -1509,6 +1533,22 @@ impl Player {
     /// Absolute number of the current frame.
     pub const fn frame(&self) -> u32 {
         self.frame
+    }
+
+    /// Start tick of the frame begun last.
+    pub const fn start(&self) -> u32 {
+        self.start
+    }
+
+    /// The started frame still has tail rounds to play.
+    #[inline(always)]
+    pub fn tail_left<const R: usize, const S: usize, const T: usize, const DP: usize>(
+        &self,
+        table: &Table<R, S, T, DP>,
+    ) -> bool {
+        table
+            .frame(self.frame)
+            .is_some_and(|f| u32::from(self.tail) < f.tail_len.load(Ordering::Relaxed))
     }
 
     /// Start the current frame: `None` while it is not sealed (the caller

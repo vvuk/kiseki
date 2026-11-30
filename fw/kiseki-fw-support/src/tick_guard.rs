@@ -132,12 +132,23 @@ impl TickGuard {
     /// at its end (device ticks, wrapping), `period` = device ticks per
     /// motion tick. Moving or not makes no difference.
     pub fn tick(&mut self, start: u32, end: u32, period: u32) -> Verdict {
+        self.tick_split(start, end, 0, period)
+    }
+
+    /// [`TickGuard::tick`] for a body that a higher-priority interrupt
+    /// preempted for `preempted` device ticks (the timed step output's
+    /// event interrupt, its own share bounded by construction): the
+    /// per-tick rule judges the body's own work (`end - start -
+    /// preempted`), the window rule the wall time as before (thread mode's
+    /// share: the looser bound, averaged). PROPOSED.
+    pub fn tick_split(&mut self, start: u32, end: u32, preempted: u32, period: u32) -> Verdict {
         if self.tripped {
             return Verdict::Tripped;
         }
         let cost = end.wrapping_sub(start);
+        let own = cost.saturating_sub(preempted);
         let mut trip = false;
-        if cost >= budget(period) {
+        if own >= budget(period) {
             self.run = self.run.saturating_add(1);
             trip |= self.run >= TRIP_TICKS;
         } else {
@@ -393,5 +404,32 @@ mod tests {
         }
         assert_eq!(s.take_max(), u32::MAX);
         assert!(s.mean() > 0);
+    }
+
+    #[test]
+    fn preemption_is_taken_out_of_the_per_tick_rule_only() {
+        // Each body 700 of 800 wall, 300 of it the event interrupt: own
+        // 400, no per-tick trip.
+        let mut g = TickGuard::new();
+        let mut t = 0u32;
+        for _ in 0..TRIP_TICKS as u32 * 2 {
+            assert_eq!(g.tick_split(t, t + 600, 300, 800), Verdict::Ok);
+            t += 800;
+        }
+        // The same own work without the preemption taken out trips.
+        let mut g = TickGuard::new();
+        let mut v = Verdict::Ok;
+        for i in 0..TRIP_TICKS as u32 {
+            v = g.tick_split(i * 800, i * 800 + 700, 0, 800);
+        }
+        assert_eq!(v, Verdict::Trip);
+        // The window still judges wall time: 64 bodies of 750 wall (own
+        // 300) trip it.
+        let mut g = TickGuard::new();
+        let mut v = Verdict::Ok;
+        for i in 0..WINDOW_TICKS as u32 {
+            v = g.tick_split(i * 800, i * 800 + 750, 450, 800);
+        }
+        assert_eq!(v, Verdict::Trip);
     }
 }

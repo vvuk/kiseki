@@ -703,14 +703,20 @@ pub enum TimingPage {
         late_hist: [u32; STEP_LATE_BINS],
         /// Longest event interrupt run, entry to return (device ticks).
         run_max: u16,
+        /// What the longest run did: pulses (bits 0-7), frames begun (8-12),
+        /// idle frames passed (13-17), DIR words (18-22), flags capped
+        /// (29), late by a frame or more (30), left waiting (31)
+        /// (`kiseki_fw_support::step_play::RunPath`).
+        run_path: u32,
     },
     /// Timed step output: the placement (motion interrupt) in the window.
     StepFill {
         /// Frames begun a whole frame or more after their start.
         late_frames: u32,
-        /// Frames not sealed when the player reached them.
+        /// Frames begun after their start (not sealed in time, or the
+        /// event interrupt held off; frames are normally begun early).
         waits: u32,
-        /// Frames regridded to stay within the event budget.
+        /// Steps the event budget sent to a frame's burst tail.
         merged: u32,
         /// Samples whose window the free ring frames cut (a late player).
         clamped: u32,
@@ -799,9 +805,12 @@ pub struct TickTiming {
     pub step_late_hist: [u32; STEP_LATE_BINS],
     /// Longest event interrupt run.
     pub step_run_max: u32,
+    /// What the longest run did (packed, see [`TimingPage::StepEvents`]).
+    pub step_run_path: u32,
     /// Frames begun a frame or more late.
     pub step_late_frames: u32,
-    /// Frames not sealed in time.
+    /// Frames begun after their start (not sealed in time, or the event
+    /// interrupt held off).
     pub step_waits: u32,
     /// Frames merged for the budget.
     pub step_merged: u32,
@@ -861,6 +870,7 @@ impl TickTiming {
                 late_max: sat16(self.step_late_max),
                 late_hist: self.step_late_hist,
                 run_max: sat16(self.step_run_max),
+                run_path: self.step_run_path,
             }),
             4 => Some(TimingPage::StepFill {
                 late_frames: self.step_late_frames,
@@ -945,6 +955,7 @@ impl TickTiming {
                 late_max,
                 late_hist,
                 run_max,
+                run_path,
             } => {
                 self.timed = timed;
                 self.step_events = events;
@@ -953,6 +964,7 @@ impl TickTiming {
                 self.step_late_max = u32::from(late_max);
                 self.step_late_hist = late_hist;
                 self.step_run_max = u32::from(run_max);
+                self.step_run_path = run_path;
             }
             TimingPage::StepFill {
                 late_frames,
@@ -2589,6 +2601,7 @@ mod tests {
             step_late_max: u32::MAX,
             step_late_hist: [u32::MAX; STEP_LATE_BINS],
             step_run_max: u32::MAX,
+            step_run_path: u32::MAX,
             step_late_frames: u32::MAX,
             step_waits: u32::MAX,
             step_merged: u32::MAX,
@@ -2715,6 +2728,7 @@ mod tests {
                 late_max: u16::MAX,
                 late_hist: [u32::MAX; STEP_LATE_BINS],
                 run_max: u16::MAX,
+                run_path: u32::MAX,
             },
             TimingPage::StepFill {
                 late_frames: u32::MAX,

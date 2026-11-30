@@ -34,5 +34,26 @@ Implements docs/step-timing-proposal.md (accepted with all section 8 recommendat
 - [x] Cost round (ksk-3380 progress)
 - [ ] Recorded minors left: relocated late steps do not update the track (next frame's first step may be 1 slot after a relocated one); tail rounds may run into the next frame; regrid uses each motor's latest window phase (a stream restarted mid-frame may let a merged step cross its old window); derivation of the empirical error bound (+5 %, S 2^-12) in docs
 - [x] Round B build (2026-11-29, branch steptimeb): event interrupt (fw-support step_play + step_events.rs), 10 kHz, priorities with boot check, SRAM, bench statistics pages 3-4, mirror pins, round A minors (tail assert, fast/general equivalence test, bench SAFETY, comments)
-- [ ] Round B measurement on hardware (#169), then the review
-- [ ] Open from round B: EBB36 timed image above its 85 % flash budget (decisions.md OPEN); the tick's own cost includes the step events that preempt it (guard margin at high event rates, measure); after a motion stall that clears, timed steps stay off until reset (PROPOSED)
+- [x] Round B measurement on hardware (#169, coordinator, on da52bf9e) and review (findings 1-4 major)
+- [ ] Open from round B: EBB36 timed image above its 85 % flash budget (decisions.md OPEN); after a motion stall that clears, timed steps stay off until reset (PROPOSED)
+- [x] Fix round B (2026-11-29): advertised limit derived from the handler's cost (`step_play::G0_TIMED`: 4 steps/tick = 40 k steps/s per motor, PROPOSED), event budget applied at the fill with overflow to the shared tail (regrid gone), early frame begin, idle frames without entries, kick only for work or half-ring backlog, per-run cap 2 pulses + 3 us resume, run-path statistics (wire `run_path`), busy in every build + guard per-tick rule on SysTick's own work (PROPOSED), host tests (limit with 4/6 motors and lags 0-2, above-limit, idle, entries, cap); hardware #170
+- [ ] Fix round B leftovers: placement cost (item 5: one motor-sample about 330 QEMU instructions, place 224 of them; not reduced this round beyond removing the kick entry per tick), measure `G0_COST` on hardware and re-derive the limit (#170)
+
+## Thread-mode critical sections in a timed build (fix round B, item 6; estimates from code, not measured)
+
+TIM2 is level 0, so only PRIMASK holds it off. Sections that can exceed about 1 us (64 cycles):
+
+| section | where | estimated length | ours? | recommendation |
+|---|---|---|---|---|
+| TX channel send / receive (`outbox::TxChannel`, `Channel<CriticalSectionRawMutex, Datagram, 8>`) | every reply, report, pump | the 65-byte `Datagram` copied inside the lock (in and out, through `Option`): about 100-200 cycles, 1.5-3 us | yes | shrink the copy: queue indices into a static slot array (copy outside the lock), or a single-producer ring without a critical section (thread mode is the only writer and reader) |
+| embassy-time queue (alarm scheduling, timer-queue scan on `Timer::after`/`with_timeout`) | every timed await | proportional to queued timers; a few us with several tasks | no | measure (#170 lateness bins); if it dominates, fewer concurrent timers or a queue with O(1) insert |
+| embassy-stm32 USB driver (endpoint state under `critical_section`) and the USB interrupt itself (level 2, preempted by TIM2: no hold-off) | USB transfers | short register sequences, likely < 1 us; the 11.5 us stretch measured before is unattributed | no | attribute with the sites mechanism (`sites.rs`) extended to PRIMASK-held time |
+| embassy-sync `Signal::signal` (`LINK_WORK`, waker wake inside the lock) | every tick that has link work | tens of cycles | no | none needed |
+| defmt logger (`logger.rs` GATE) | each log line | a few instructions per access (the line itself is encoded outside) | yes | none needed |
+| `step_events::discard` (full PRIMASK while the table is cleared) | lock-outs only | up to about 8 frames x 100 slots: tens of us | yes | rare (lock-outs); acceptable |
+
+Recommendation for the user: shorten ours (the TX channel copy) next; measure the embassy time queue and USB before considering the "mask every line but TIM2" scheme (not built, as instructed).
+
+## Flash (fix round B, item 7)
+
+EBB36 CAN (no probe), `cargo build-small`: burst 103 080 bytes, timed 109 912 bytes (budget 104 448: **timed over by 5 464 bytes**; was 109 660 before this round). The +6 832 bytes: `place_slow` 1 368, TIM2 1 224, `place` 616, `relocate_late` 584, `motion::install` +416, `MotionCore::raise` +480, `recip_change` 372, SysTick +364, `Filler::fill` 344, `step_timed_out` 260, `steps_lost` 212, `place_fast` 192, `budget_tail` 188, `Player::begin` 120, `__divmoddi4` 108 + `q16_div` 66 (host-grid division, dead on the firmware's power-of-two grid), rest small. Cheap give-backs (the divider, about 200 bytes) do not reach the budget; the regrid's removal gave back what this round added. Not done: the budget was not raised.

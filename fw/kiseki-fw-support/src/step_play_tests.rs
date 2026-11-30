@@ -66,6 +66,9 @@ impl EventIo for Io {
     fn disarm(&mut self) {
         self.armed = None;
     }
+    fn pend(&mut self) {
+        self.armed = Some(self.t.get());
+    }
     fn step_word(&mut self, w: u32) {
         let t = self.now();
         self.log.push((t, W::Step(w)));
@@ -89,6 +92,9 @@ struct Sim {
     want: [i64; M],
     /// (scheduled window start, motor, sign) per sample, for the checks.
     t0: u32,
+    kicks: u32,
+    /// Most pulses (set writes) in one handler run.
+    run_pulses_max: u32,
 }
 
 impl Sim {
@@ -111,6 +117,8 @@ impl Sim {
             shared: SharedPlayStats::new(),
             want: [0; M],
             t0,
+            kicks: 0,
+            run_pulses_max: 0,
         };
         // The board pends the handler once when it starts it: frame 0 is
         // not sealed yet, so it waits for the first seal's kick.
@@ -126,9 +134,11 @@ impl Sim {
             self.io.t.set(at);
         }
         self.io.armed = None;
+        let e0 = self.ev.stats.events;
         let _ = self
             .ev
             .service::<true, R, S, T, 1, Io>(self.table, &mut self.io, &self.shared);
+        self.run_pulses_max = self.run_pulses_max.max(self.ev.stats.events - e0);
     }
 
     /// Run motion ticks `k0..k1` with `steps(k, m)` per sample; the
@@ -171,7 +181,10 @@ impl Sim {
             }
             self.filler.fill(self.table, &jobs, tick);
             let sealed = self.filler.seal(self.table, tick.wrapping_add(lead), tick);
-            if sealed > 0 && self.shared.waiting.load(Ordering::Relaxed) && !blocked(tick) {
+            let backlog = self.filler.backlog(self.table);
+            let waiting = self.shared.waiting.load(Ordering::Relaxed);
+            if kick_needed(waiting, sealed, backlog, R) && !blocked(tick) {
+                self.kicks += 1;
                 // The kick.
                 let t = self.io.t.get();
                 self.irq(t);
@@ -287,14 +300,17 @@ fn on_time_plays_every_step_in_its_slot() {
     let p = s.check_counts();
     assert!(!p.is_empty());
     let st = s.ev.stats;
-    // Each frame start marked; entries 2 ticks late are in the first bin.
-    assert_eq!(st.frames, s.io.markers);
+    // Each begun frame marked (idle ones are passed unmarked); entries 2
+    // ticks late are in the first bin.
+    assert!(s.io.markers <= st.frames && s.io.markers > 0);
     assert_eq!(st.late_frames, 0);
     assert_eq!(st.late_hist[1..], [0; LATE_BINS - 1]);
     assert!(st.late_hist[0] > 0);
     assert!(st.late_max <= 2 + 1);
-    // Only the wait for frame 0 at start.
-    assert_eq!(s.ev.player().waits, 1);
+    // No frame begun after its start but frame 0 (the filler starts it
+    // at the first tick itself): each was sealed (and kicked) in time.
+    assert!(st.waits <= 1, "{}", st.waits);
+    assert!(s.run_pulses_max <= TIMING.max_pulses);
     // Pulses spread inside the frames, not bursts: no two set writes of
     // one motor closer than the spacing of two slots minus the handler.
     for m in 0..M {
@@ -310,9 +326,16 @@ fn on_time_plays_every_step_in_its_slot() {
 
 #[test]
 fn held_off_entries_are_counted_and_still_play() {
-    for d in [0u32, 7, 12, 20, 40, 100, 300] {
+    // (Up to 12.5 us on every entry; the measured longest thread-mode
+    // critical section is about 12 us, and it is not on every entry. A
+    // hold-off far above that on every entry starves the capped runs: the
+    // ring fills and the fill latches the lost-step fault.)
+    for d in [0u32, 7, 12, 20, 40, 100] {
         let mut s = Sim::new(5_000, 1);
-        s.run(0, 60, profile, move |_| d, |_| false);
+        // Every entry held off by `d`: at the largest delays the runs of
+        // `max_pulses` fall behind during the move and catch up after it.
+        s.run(0, 120, profile, move |_| d, |_| false);
+        assert_eq!(s.filler.stats.lost, 0, "delay {d}");
         s.check_counts();
         let st = s.ev.stats;
         let bin = LATE_EDGES_US
@@ -390,4 +413,105 @@ fn drop_pending_then_clear_drops_and_resumes() {
             .all(|x| !matches!(x.1, W::Step(w) if w & 0xFFFF != 0))
     );
     assert_eq!(s.ev.stats.dropped, had);
+}
+
+/// Idle frames cost no entries of their own: the kick comes when half the
+/// ring is idle and sealed, and one run passes them all.
+#[test]
+fn idle_frames_need_no_entries() {
+    let mut s = Sim::new(500, 1);
+    s.run(0, 400, |_, _| 0, |_| 1, |_| false);
+    let st = s.ev.stats;
+    assert!(st.frames >= 390, "{}", st.frames);
+    // One entry per R / 2 frames (plus the boot entry).
+    assert!(st.runs <= 400 / (R as u32 / 2) + 2, "{} entries", st.runs);
+    assert_eq!(st.events, 0);
+}
+
+/// Entries follow events, not frames: a sparse stream (one step every
+/// few frames) costs at most an entry per event plus one kick per frame
+/// with work; the "begun after its start" count stays at the boot frame.
+#[test]
+fn entries_follow_events_not_frames() {
+    let mut s = Sim::new(700, 1);
+    let sparse =
+        |k: u32, m: usize| i32::from(m == 0 && (2..300).contains(&k) && k.is_multiple_of(5));
+    s.run(0, 320, sparse, |_| 1, |_| false);
+    s.check_counts();
+    let st = s.ev.stats;
+    assert_eq!(st.events, 59);
+    assert!(
+        st.runs <= 2 * st.events + 320 / (R as u32 / 2) + 2,
+        "{} entries for {} events",
+        st.runs,
+        st.events
+    );
+    assert!(st.waits <= 1);
+}
+
+/// The per-run cap: a dense stream played on time and after the handler
+/// was held off for two frames: no run plays more than `max_pulses`
+/// pulses, the rest follow in later runs, counts exact.
+#[test]
+fn runs_are_capped_and_catch_up() {
+    let dense = |k: u32, m: usize| {
+        if (2..60).contains(&k) {
+            [4, -3, 2][m]
+        } else {
+            0
+        }
+    };
+    for frames in [0u32, 2] {
+        let mut s = Sim::new(11, 1);
+        let t0 = 11 + 20 * FRAME;
+        let t1 = t0 + frames * FRAME;
+        s.run(
+            0,
+            90,
+            dense,
+            |_| 1,
+            move |t| (t.wrapping_sub(t0) as i32) >= 0 && (t1.wrapping_sub(t) as i32) > 0,
+        );
+        s.check_counts();
+        assert!(
+            s.run_pulses_max <= TIMING.max_pulses,
+            "{}",
+            s.run_pulses_max
+        );
+        let path = RunPath::unpack(s.ev.stats.run_path);
+        assert!(
+            u32::from(path.pulses) <= TIMING.max_pulses && path.begun <= 1,
+            "{path:?}"
+        );
+        assert_eq!(s.filler.stats.lost, 0);
+        assert!(s.filler.stats.merged > 0, "budget never reached");
+    }
+}
+
+/// The limit derivation and the cost bound it promises.
+#[test]
+fn g0_limits_follow_from_the_cost_model() {
+    let l = G0_TIMED;
+    assert_eq!(l.share, 300);
+    assert!(l.frame_cost <= l.share);
+    assert_eq!(l.events, u32::from(Grid::G0_10KHZ.budget));
+    assert_eq!(l.steps_per_tick, l.rounds - 2);
+    assert_eq!(TIMING.max_pulses, l.chunk);
+    const { assert!(TIMING.resume > TIMING.near) };
+    // At 10 kHz.
+    assert_eq!(l.steps_per_s(10_000), l.steps_per_tick * 10_000);
+    std::println!(
+        "G0 timed: {l:?}, {} steps/s per motor",
+        l.steps_per_s(10_000)
+    );
+    let w = RunPath {
+        pulses: 2,
+        begun: 1,
+        skipped: 4,
+        dirs: 2,
+        capped: true,
+        late: false,
+        waiting: true,
+    };
+    assert_eq!(RunPath::unpack(w.pack()), w);
 }

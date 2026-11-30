@@ -486,18 +486,15 @@ motor's first new step is in the first frame after its last old step, at
 slot 1 or later; the player also holds every event of a frame at least
 one slot after its actual DIR write (`Event::due`), so DIR setup holds
 when the event interrupt runs late. Spacing `>= gap` holds on the precise
-path only; late relocation and tail rounds are one slot apart, and so can
-steps of one motor be after a budget merge (a step moved to a cell's last
-slot next to that motor's unmoved step in the next cell's first slot: 1 us
-on the G0 grid, inside the driver's minimum).
+path only; late relocation and tail rounds are one slot apart (tail
+rounds: back to back at the pulse rules, 6 device ticks per pulse).
 
-**Tail size.** A frame overlaps at most two sample windows of one motor
-and a late fill can send a whole window to the burst tail, so a healthy
-stream never needs more than `2 x max_steps_per_tick` tail rounds; the
-firmware checks `2 x MAX_STEPS_PER_TICK <= T` at compile time
-(`step_events.rs`: T = 64, limit 25). A build with a higher per-tick limit
-(up to `D1_LIMIT` = 127) needs a longer tail, or a late or reversing
-window would latch `InternalError` on a legal stream.
+**Tail size.** A frame overlaps two sample windows of one motor: at a
+smooth speed at most `L + 2` of its steps fall into one frame, in a
+transient (a reversal at speed, a late fill sending a window to the tail)
+up to `2L + 2`; the event budget can send all of them to the tail. The
+firmware checks `2L + 2 <= T` at compile time (`step_events.rs`: T = 64,
+`L` = `MAX_STEPS_PER_TICK`).
 
 **Ring.** Eight frames (`R = 8`): on time the fill writes frames
 `playing+1 .. playing+3`; up to four frames of player lag leave windows
@@ -507,11 +504,28 @@ exact); a seal into a ring slot the player still owns waits
 `clear` (lock-outs only) empties every frame but leaves sealed ones
 sealed (the player passes through them) and forgets each motor's DIR.
 
-**Budget.** Applied at seal (the frame is final then): a frame over the
-event budget is regridded in place onto `2^L`-slot cells (each step moved
-to its cell's last slot, so never earlier; never where its motor already
-has a step; never across the motor's window start or the frame end),
-once more one level coarser if still over. Count exact; best effort.
+**Budget (fix round B).** Applied as steps are placed, O(1) per step: a
+step that would open a new event in a frame already holding
+`Grid::budget` events goes to that frame's burst tail (rounds shared by
+every motor; a per-motor round hint keeps it O(1)). The tail plays back
+to back after the slot events, never before the frame start: timing
+degrades toward a burst as the rate rises, counts stay exact, and a frame
+costs the event interrupt at most `budget` events plus as many tail rounds
+as its busiest motor has steps there, whatever the motor count.
+
+**Advertised limit (timed G0, PROPOSED).** `step_play::TimedLimits::derive`
+turns the event interrupt's cost (`G0_COST`, estimated: 36 device ticks per
+entry with one pulse, 24 per further pulse in the same run; QEMU
+instruction counts x 2 cycles per instruction for SRAM code on the M0+,
+plus the pulse widths and the exception entry and exit) and its share of
+the frame (3/8 of 800 ticks = 300) into the event budget (3), the tail
+rounds within the share (6, in runs of 2) and `max_steps_per_tick` = 6 - 2
+= **4, i.e. 40 000 steps/s per motor, for one motor as for four**. A
+stream within it never loses a step (host test
+`limit_stream_keeps_budget_cost_and_counts`: 4 and 6 motors, reversals at
+speed, player lags 0-2); one above it gets the per-sample `Late`
+StopMotion. The estimate is pessimistic on purpose; hardware #169 measures
+the cost and the limit is re-derived from it.
 Late fill: no step is placed before `now` + 1 slot; a frame sealed after
 it began has its past steps moved to the first future slots (count exact,
 counted).

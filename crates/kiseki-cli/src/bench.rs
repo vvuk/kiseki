@@ -877,14 +877,34 @@ pub fn report(
         }
         let lm = max(&|t| t.step_late_max);
         let rm = max(&|t| t.step_run_max);
+        // The longest run's path (`step_play::RunPath`, packed).
+        let p = sm
+            .iter()
+            .max_by_key(|t| t.step_run_max)
+            .map_or(0, |t| t.step_run_path);
         let _ = writeln!(
             s,
-            "  timed steps: {} events in {} frames, events per frame max {}; handler run max {} ({:.1} us)",
+            "  timed steps: {} events in {} frames, events per frame max {}; handler run max {} ({:.1} us: {} pulses, {} frames begun, {} idle passed, {} DIR{}{}{})",
             sum(&|t| t.step_events),
             sum(&|t| t.step_frames),
             max(&|t| t.step_frame_max),
             rm,
-            us(rm)
+            us(rm),
+            p & 0xFF,
+            (p >> 8) & 31,
+            (p >> 13) & 31,
+            (p >> 18) & 31,
+            if p & (1 << 29) != 0 { ", capped" } else { "" },
+            if p & (1 << 30) != 0 {
+                ", late catch-up"
+            } else {
+                ""
+            },
+            if p & (1 << 31) != 0 {
+                ", left waiting"
+            } else {
+                ""
+            },
         );
         let _ = writeln!(
             s,
@@ -898,7 +918,7 @@ pub fn report(
         );
         let _ = writeln!(
             s,
-            "  frames late (a frame or more) {}, not sealed in time {}; merged {}, clamped {}, seal waits {}, steps lost {}",
+            "  frames late (a frame or more) {}, begun after their start {}; steps to the tail (budget) {}, clamped {}, seal waits {}, steps lost {}",
             sum(&|t| t.step_late_frames),
             sum(&|t| t.step_waits),
             sum(&|t| t.step_merged),

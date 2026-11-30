@@ -217,6 +217,10 @@ impl kiseki_fw_support::step_play::EventIo for BenchIo {
         self.port = black_box(0);
     }
     #[inline(always)]
+    fn pend(&mut self) {
+        self.armed = self.cnt.get();
+    }
+    #[inline(always)]
     fn step_word(&mut self, w: u32) {
         self.port = black_box(w);
     }

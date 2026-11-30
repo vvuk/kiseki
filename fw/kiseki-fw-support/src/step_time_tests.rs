@@ -728,63 +728,127 @@ fn placement_on_the_h7_grid() {
     }
 }
 
-/// Budget: many motors stepping fast in one tick; the fill merges on
-/// coarser grids, events per frame stay within the budget whenever the
-/// burst could, counts stay exact.
+/// The advertised limit of a timed G0 build (`step_play::G0_TIMED`):
+/// four and six motors at up to `L` steps per tick, reversing at speed,
+/// under every player lag: counts exact, nothing lost or clamped, every
+/// frame within the event budget, its tail within `2L + 2` rounds, and the
+/// event interrupt's worst-case cost per frame (`G0_COST`) over its share
+/// never piles up to more than one frame of debt (the ring's spare frames
+/// absorb a transient: a reversal or a late fill).
 #[test]
-fn budget_merges_and_keeps_counts() {
-    let grid = Grid {
-        budget: 30,
-        ..Grid::G0_10KHZ
-    };
-    for lag in LAGS {
-        let mut s = 31337;
+fn limit_stream_keeps_budget_cost_and_counts() {
+    use crate::step_play::{G0_COST, G0_TIMED};
+    let lim = G0_TIMED;
+    let grid = Grid::G0_10KHZ;
+    assert_eq!(u32::from(grid.budget), lim.events);
+    let l = f64::from(lim.steps_per_tick);
+    let run_cost = G0_COST.entry + (lim.chunk - 1) * G0_COST.pulse;
+    let mut over = 0u32;
+    let mut frames = 0u32;
+    let mut debt_max = 0u32;
+    let mut merged = 0u32;
+    for (motors, lag) in [4usize, 6].into_iter().flat_map(|m| LAGS.map(|l| (m, l))) {
+        let mut s = 31337 + motors as u64;
         let t0 = 0x8000_0000;
         let t = grid.motion_ticks();
-        // Misaligned stream phases: merging is best effort (a step never
-        // leaves its window to merge), counts exact.
-        let segs = (0..6)
-            .map(|_| trajectory(&mut s, 25.0, 0.3, 0.0, 800, false))
+        // `vmax` just below L: the evaluator's whole-step count per sample
+        // is at most L (checked below).
+        let segs: Vec<Vec<Prepared>> = (0..motors)
+            .map(|_| trajectory(&mut s, l - 0.01, 0.5, 0.0, 800, true))
             .collect();
-        let st = starts::<6>(&mut s, t0, t);
-        let mut run = Run::<6>::new(grid, t0, st, segs).lagged(lag);
-        run.run(t0, 900, 0, 2);
-        let _ = check(&run, false, true);
-        assert!(run.filler.stats.merged > 0, "{:?}", run.filler.stats);
-        // One move: every motor's stream starts at the same tick (as the
-        // host starts a move's motors), so coarse cells coincide.
-        let segs = (0..6)
-            .map(|_| trajectory(&mut s, 25.0, 0.3, 0.0, 800, false))
-            .collect();
-        let st = [t0 + 3 * t + 123; 6];
-        let mut run = Run::<6>::new(grid, t0, st, segs).lagged(lag);
-        // Record events per frame while playing.
-        let mut over_budget = 0;
-        for j in 0..900 + R as u32 + 6 {
-            let now = t0 + j * t;
-            run.tick(now);
-            // Events of the frames about to be played.
-            let mut k = run.player.frame();
-            while let Some(f) = run.table.frame_at(k) {
-                if f.ready.load(Ordering::Acquire) == 0 {
-                    break;
+        let st: Vec<u32> = (0..motors).map(|i| t0 + 3 * t + 37 * i as u32).collect();
+        macro_rules! go {
+            ($m:literal) => {{
+                let mut run =
+                    Run::<$m>::new(grid, t0, st.clone().try_into().unwrap(), segs.clone())
+                        .lagged(lag);
+                let mut debt = 0u32;
+                for j in 0..900 + R as u32 + 6 {
+                    let now = t0 + j * t;
+                    run.tick(now);
+                    // The frame sealed this tick (one per tick here).
+                    let f = run
+                        .table
+                        .frame_at(run.filler.base().wrapping_sub(1))
+                        .unwrap();
+                    let ev = f.events();
+                    let tail = f.tail_len.load(Ordering::Relaxed);
+                    assert!(ev <= lim.events, "{ev} events");
+                    assert!(tail <= 2 * lim.steps_per_tick + 2, "{tail} tail rounds");
+                    let cost = ev * G0_COST.entry + tail.div_ceil(lim.chunk) * run_cost;
+                    debt = (debt + cost).saturating_sub(lim.share);
+                    debt_max = debt_max.max(debt);
+                    over += u32::from(cost > lim.share);
+                    frames += 1;
+                    run.play(now);
                 }
-                if f.events() > 30 {
-                    over_budget += 1;
+                for m in &run.motors {
+                    assert!(
+                        m.ideal.iter().all(|i| i.n <= lim.steps_per_tick),
+                        "sample above the limit"
+                    );
                 }
-                k += 1;
-                if k == run.filler.base() {
-                    break;
-                }
-            }
-            run.play(now);
+                let _ = check(&run, false, false);
+                let fs = run.filler.stats;
+                assert_eq!(
+                    (fs.lost, fs.clamped),
+                    (0, 0),
+                    "{motors} motors, lag {lag:?}: {fs:?}"
+                );
+                assert!(!run.filler.fault());
+                merged += fs.merged;
+            }};
         }
-        let _ = check(&run, false, true);
-        assert!(run.filler.stats.merged > 0, "{:?}", run.filler.stats);
-        // Six motors at up to 25 steps per tick: the burst (max n events) fits
-        // 30, so merging always reaches the budget. (Frames are counted once
-        // per tick while they wait: a lagging player sees them more often.)
-        assert_eq!(over_budget, 0, "lag {lag:?} {:?}", run.filler.stats);
+        if motors == 4 {
+            go!(4);
+        } else {
+            go!(6);
+        }
+    }
+    std::println!(
+        "limit {} steps/tick: {frames} frames, {over} over the share, debt max {debt_max} ticks, {merged} steps to the tail",
+        lim.steps_per_tick
+    );
+    assert!(merged > 0, "the budget was never reached");
+    assert!(debt_max <= 800, "debt {debt_max}");
+}
+
+/// One step past the limit is refused by the per-sample check (the board
+/// raises the normal `Late` StopMotion fault), and placing it anyway
+/// loses nothing (the stop plays out what is queued).
+#[test]
+fn above_the_limit_is_refused_and_still_exact() {
+    use crate::step_play::G0_TIMED;
+    let lim = G0_TIMED;
+    assert!(lim.admits(lim.steps_per_tick as i32) && lim.admits(-(lim.steps_per_tick as i32)));
+    assert!(!lim.admits(lim.steps_per_tick as i32 + 1));
+    assert!(!lim.admits(-(lim.steps_per_tick as i32) - 1));
+    let grid = Grid::G0_10KHZ;
+    for lag in LAGS {
+        let mut s = 99;
+        let t0 = 1234;
+        let t = grid.motion_ticks();
+        let segs = (0..4)
+            .map(|_| {
+                trajectory(
+                    &mut s,
+                    2.0 * f64::from(lim.steps_per_tick),
+                    1.0,
+                    0.0,
+                    60,
+                    true,
+                )
+            })
+            .collect();
+        let mut run = Run::<4>::new(grid, t0, [t0 + 3 * t; 4], segs).lagged(lag);
+        run.run(t0, 70, 0, 5);
+        let _ = check(&run, false, false);
+        assert!(
+            run.motors
+                .iter()
+                .any(|m| m.ideal.iter().any(|i| !lim.admits(i.n as i32)))
+        );
+        assert_eq!(run.filler.stats.lost, 0, "lag {lag:?}");
     }
 }
 

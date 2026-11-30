@@ -330,6 +330,16 @@ with the next event time.
   instead of starving the core, and `max_steps_per_tick` keeps today's
   meaning (the count a tick can carry, emitted as fast pulses in the worst
   case).
+  *As built (fix round B, 2026-11-29; PROPOSED):* the cap is applied at
+  the fill and the overflow goes to the frame's burst tail (shared rounds),
+  which guarantees the bound; the handler plays at most 2 pulses per entry
+  and then re-arms 3 us later (a bounded run; a pend would tail-chain
+  before SysTick). With the estimated entry cost (about 4.5 us, SRAM code
+  at 2 cycles per instruction) the event interrupt's 3/8 share of a frame
+  holds 3 slot events plus 6 tail rounds, so a timed G0 build advertises
+  4 steps per tick (40 k steps/s per motor, any motor count), not the
+  burst's 25 (`step_play::G0_TIMED`; `docs/motion.md` "Timed step
+  placement"). Measured costs on hardware re-derive it.
 * **Steps of one motor in one event slot.** At most one step per motor per
   slot event; a motor that needs more steps than free slots in a tick (only
   above S/2 steps per tick) takes the coarse path for that tick.

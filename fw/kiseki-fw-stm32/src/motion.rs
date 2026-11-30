@@ -435,6 +435,10 @@ impl MotionSide {
         // (timed output: every frame, in the step event interrupt).
         #[cfg(all(step_mirror, not(step_timed)))]
         crate::hal::mirror_marker_toggle();
+        // Timed step output: the event interrupt's busy time at the start
+        // (the guard takes its preemptions out of this body's cost).
+        #[cfg(step_timed)]
+        let busy0 = crate::step_events::PLAY_STATS.busy();
         let (m, hal) = (&mut self.ctx, &mut self.hal);
         #[cfg(feature = "tick-profile")]
         {
@@ -529,7 +533,18 @@ impl MotionSide {
         // The end of the whole body for the guard.
         let end = crate::hal::TickTimer::now_raw();
         let cost = end.wrapping_sub(start);
-        if self.guard.tick(start, end, MOTION_TICK_TICKS) == Verdict::Trip {
+        // Timed step output: the per-tick rule judges this body's own work
+        // (the event interrupt's share is bounded by construction,
+        // `step_play::G0_TIMED`); the window rule the wall time (PROPOSED).
+        #[cfg(step_timed)]
+        let preempted = crate::step_events::PLAY_STATS.busy().wrapping_sub(busy0);
+        #[cfg(not(step_timed))]
+        let preempted = 0;
+        if self
+            .guard
+            .tick_split(start, end, preempted, MOTION_TICK_TICKS)
+            == Verdict::Trip
+        {
             self.trip(cost);
             return;
         }
