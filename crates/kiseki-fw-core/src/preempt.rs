@@ -28,6 +28,9 @@ pub(crate) enum Point {
     PumpCommit,
     /// L's pump advanced the topic number (before the ring's head goes).
     PumpAdvance,
+    /// L's enqueue between the two loads of its idle decision (the ring
+    /// length, then the motor's status word).
+    IdleCheck,
     /// M applied a command and published its words, before the pop.
     MPop,
     /// H applied a command and published its words, before the pop.

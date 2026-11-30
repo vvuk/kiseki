@@ -119,20 +119,53 @@ handler; old code, bench and tests removed.
 - [ ] driven motors burst vs timed; timed default switch
 - [ ] EBB36 (flash budget), H723 DMA playback
 
-## STOP: possible real race found by Miri (landing round, 2026-11-30) -- blocks landing
+## BadStart race found by Miri (landing round, 2026-11-30) -- fixed
 
-`cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule` fails
-`ctx_two_threads_stream_without_refusal_bit_exactly` under
-`-Zmiri-seed=2` (seeds 1 and 3 pass): `segment 1 refused: BadStart,
-latched fault None` (the plain Enqueue right after StartStream). Native
-runs pass, also with a 5 ms sleep in L before segment 1. Suspect:
-`LinkCore::enqueue` (link.rs ~1359) decides `idle = status & ACTIVE == 0
-&& seg_len == 0` from two separate loads; if M activates the stream,
-publishes ACTIVE and `stage_one` pops the start segment between them, L
-sees the old status and the new (empty) ring, so `idle` is true and a
-plain Enqueue is `BadStart`. Staging (this branch) pops the first segment
-ticks before the start, which opens this window; on hardware the motion
-interrupt can preempt L between the two loads. Not fixed (brief: stop and
-report). Candidate fix for the coordinator: read the ring length first and
-publish ACTIVE (release) before the pop, or have L count `staged` through a
-published word; then a Miri seed sweep and an adversarial `schedule` test.
+Miri (`-Zmiri-seed=2`, two threads) refused segment 1, a plain Enqueue
+right after StartStream, with `BadStart` and no fault latched.
+
+- [x] cause confirmed deterministically, without Miri: new preemption
+  point `IdleCheck` between the two loads of L's idle decision in
+  `LinkCore::enqueue`; test
+  `ctx_sched_enqueue_idle_check_preempted_by_the_stream_start` (forced
+  preemption of 1-4 motion ticks there, start 1 or 3 ticks out) failed
+  before the fix: `[Ok, Err(BadStart), Err(SequenceGap {1, 2})]`.
+  Interleaving: L pushes the start segment; L's Enqueue of segment 1
+  loads the status (not ACTIVE: M has not taken the start in); the
+  motion interrupt (or the other core) runs one tick: intake
+  `scan_starts` sets active and publishes ACTIVE, then the start segment
+  is popped (`stage_one` ahead of the start, or `start_segment` at the
+  start tick); L loads the ring length: 0. Old status + empty ring =
+  idle, so a plain Enqueue is `BadStart`.
+- [x] `main` is affected (same code: status then `seg_len`, link.rs
+  1359-1361): M pops the first segment in `start_segment` at the start
+  tick, so the same window exists when the intake and the start tick
+  fall into one preemption (a start within one tick of the push, or L
+  held off across several ticks). Narrower than on this branch, where
+  staging pops ahead of the start. The fix below applies to `main` as
+  is and lands with this branch.
+- [x] fix: L loads the ring length first (acquire), then the status.
+  M publishes ACTIVE (release, intake `publish_summary`) before any pop
+  of that stream's start segment (release store of the ring head), so
+  an empty ring caused by that pop makes ACTIVE visible to the second
+  load; an empty ring with nothing pushed is truly idle; ACTIVE cleared
+  since is a stream that really ended. The acquire keeps the load order
+  on two cores; on one core an interrupt between the loads is the same
+  case. Same fix in `LinkCore::busy` (used by `motion_idle`,
+  `socket_quiet` for socket UART jobs, `host_link_lost`, bootloader
+  entry's `MotorsMoving`, `driver_configured`, `motor_active`), which
+  had the same two-load order and could read a starting motor as idle.
+  Decision row (impl) in `docs/decisions.md`.
+- [x] other places where L combines words of M/H, argued safe:
+  Credit (`credit_kick` then `seg_len` then `completed`: the kick read
+  first is covered; free from an earlier or equal ring state is a lower
+  bound, completed only informational); enqueue ack (free then
+  completed, same); `sync_epoch` (epoch then stop position tagged with
+  that epoch, retried on mismatch; existing); post-push epoch recheck
+  (SeqCst fences paired with `stop_motor`; existing); `ready()`
+  (command ring then reply counter; M/H publish and answer before the
+  pop; existing); `faulted` (sticky latches, each alone suffices);
+  enqueue group checks (one word); MotionCtx `motor_busy` (M's own
+  field, not a shared load).
+- [x] Miri seed sweep (bounded repeat, justified: chasing this specific
+  race), the fw-core line with `MIRIFLAGS=-Zmiri-seed=N`, each run alone under `timeout 600`: seeds 1-8 all pass (34 passed, 1 ignored each), 186-190 s wall each. Seed 2 failed before the fix.

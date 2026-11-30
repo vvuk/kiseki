@@ -302,9 +302,13 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         self.latched.is_some() || p.mw().latched() || p.hw().latched()
     }
 
-    /// Motor `i` runs a stream or has segments queued.
+    /// Motor `i` runs a stream or has segments queued. The ring first,
+    /// then the status: the order `enqueue`'s idle decision argues
+    /// (ksk-3kkc). The other way round, M taking a stream start in and
+    /// popping its start segment between the two loads read as idle.
     fn busy(p: &LinkPort<'_, M, Q>, i: usize) -> bool {
-        p.mw().status(i) & ACTIVE != 0 || p.seg_len(i) != 0
+        let queued = p.seg_len(i);
+        queued != 0 || p.mw().status(i) & ACTIVE != 0
     }
 
     pub(crate) fn motion_idle(&self, p: &LinkPort<'_, M, Q>) -> bool {
@@ -1360,8 +1364,23 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if i >= M {
             return Err(EnqueueError::NoSuchMotor);
         }
-        let status = p.mw().status(i);
+        // Idle (this Enqueue may start a stream) only if no stream is in
+        // progress, decided from two words M writes: the ring length,
+        // then the status. Order matters (ksk-3kkc, Miri seed 2): M
+        // publishes ACTIVE (release, `publish_summary` in its intake)
+        // before it pops the start segment (release store of the ring's
+        // head, staged ahead or at the start tick). Loaded the other way
+        // round, an interrupt between the loads (or the other core)
+        // could take the stream in and pop its start segment: an old
+        // status and an empty ring, a plain Enqueue refused `BadStart`.
+        // Ring first (acquire): an empty ring with the start segment
+        // popped makes the ACTIVE written before that pop visible to the
+        // status load; empty because nothing was pushed is truly idle;
+        // ACTIVE cleared since is a stream that really ended. Load-load
+        // order is kept by the acquire, so this holds on two cores too.
         let queued = p.seg_len(i);
+        crate::preempt::point(crate::preempt::Point::IdleCheck);
+        let status = p.mw().status(i);
         let idle = status & ACTIVE == 0 && queued == 0;
         let m = self.motors.get_mut(i).ok_or(EnqueueError::NoSuchMotor)?;
         let restart = idle && r.start.is_some();

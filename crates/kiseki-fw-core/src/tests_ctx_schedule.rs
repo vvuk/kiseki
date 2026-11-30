@@ -281,9 +281,31 @@ struct Sched {
     /// Run at the next preemption (then cleared): a fault "in the middle
     /// of" L's operation.
     inject: Option<Op>,
+    /// Run these at the next preemption point `p` (then cleared), with
+    /// or without `pct`: a preemption forced at one exact point.
+    forced: Option<(Point, Vec<Op>)>,
 }
 
 fn preempt_l(chan: &Chan, sched: &RefCell<Sched>, p: Point) {
+    let forced = {
+        let mut s = sched.borrow_mut();
+        match s.forced.take() {
+            Some((at, ops)) if at == p => {
+                s.hits.insert(p);
+                Some(ops)
+            }
+            f => {
+                s.forced = f;
+                None
+            }
+        }
+    };
+    if let Some(ops) = forced {
+        for op in ops {
+            chan.run(op);
+        }
+        return;
+    }
     let ops = {
         let mut s = sched.borrow_mut();
         let pct = s.pct;
@@ -549,6 +571,7 @@ fn with_ctx<R>(seed: u64, pct: u64, body: impl FnOnce(&mut Host<'_>) -> R) -> R 
             pct,
             hits: BTreeSet::new(),
             inject: None,
+            forced: None,
         }));
         let hook = {
             let (c, sc) = (chan.clone(), sched.clone());
@@ -874,6 +897,47 @@ fn ctx_sched_session_end_mid_operation() {
 }
 
 const G: GroupRef = GroupRef { group: 1, seq: 7 };
+
+/// The interrupt preempts L's enqueue of segment 1 between the two loads
+/// of its idle decision, right after the stream start was pushed: M takes
+/// the start in (motor active, published) and pops the start segment
+/// (staged ahead, or at the start tick) before L reads the second word.
+/// From both loads together L must still see a stream in progress, never
+/// an idle motor (which refused this plain Enqueue as `BadStart`: Miri,
+/// seed 2, two threads; ksk-3kkc).
+#[test]
+fn ctx_sched_enqueue_idle_check_preempted_by_the_stream_start() {
+    // Start in the next tick (popped at the start tick) or three ticks
+    // out (popped ahead by the staging); one to four ticks in the window.
+    for (lead, ticks) in [1u32, 3]
+        .into_iter()
+        .flat_map(|l| (1..=4u32).map(move |t| (l, t)))
+    {
+        with_ctx(1, 0, |h| {
+            h.enable(0);
+            h.settle();
+            let start = h.now() + lead * PERIOD;
+            h.segment(0, 0, 3, 50, start);
+            h.sched.borrow_mut().forced =
+                Some((Point::IdleCheck, std::vec![Op::Tick; ticks as usize]));
+            h.segment(0, 1, 3, 50, start);
+            assert!(
+                h.sched.borrow().hits.contains(&Point::IdleCheck),
+                "not preempted"
+            );
+            h.segment(0, 2, 3, 50, start);
+            h.settle();
+            assert!(
+                h.seen.acks.iter().all(Result::is_ok),
+                "lead {lead}, ticks {ticks}: {:?}",
+                h.seen.acks
+            );
+            h.drain();
+            h.assert_replies_in_order();
+            assert!(h.seen.faults.is_empty(), "{:?}", h.seen.faults);
+        });
+    }
+}
 
 /// ksk-gati under preemption: a stream start sent right after the first
 /// `GroupAlive` sees the group armed.

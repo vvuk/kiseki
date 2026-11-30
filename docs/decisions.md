@@ -55,6 +55,7 @@ discussion before the spike), no exact date.
 | Halt only stops; separate clear-fault re-arms (2026-11-25) | halt cannot mask a fault | impl | [protocol](protocol.md) |
 | No per-segment Credit message; Credit topic is a wake-up (2026-11-25) | ack already carries credit; bandwidth | impl | [protocol](protocol.md) |
 | Start on idle motor resets seq; start on busy motor = plain `BadStart` (2026-11-25) | restart after halt; no spurious faults | impl | [protocol](protocol.md) |
+| L decides "motor idle/busy" from the ring length first, then M's status word; M publishes ACTIVE before it pops a stream's start segment (2026-11-30) | the other load order let M take a start in and pop its segment between the loads: a plain Enqueue refused `BadStart` (Miri seed 2, ksk-3kkc); holds under preemption and on two cores | impl | [firmware-contexts-proposal](firmware-contexts-proposal.md) |
 | Streamer probes position when a report is overdue; derived stall timeout (2026-11-25) | lost Credit costs one probe, not an underrun | impl | [protocol](protocol.md) |
 | Halts through host; optional idempotent CAN halt broadcast (group + seq) as accelerator (2026-11-25) | speed without a second authority | host relay impl; CAN broadcast design (blt-q5qq) | [triggered-stops](triggered-stops.md) |
 | Detailed fault behaviour | — | OPEN beyond the machine's simplest policy below | [host-architecture](host-architecture.md) |
