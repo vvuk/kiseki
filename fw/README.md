@@ -432,7 +432,8 @@ load; their tick code is unchanged).
 FLASH region (text + rodata + the `.data` load image; an `ASSERT` in the
 generated `size_budget.x`, `build.rs` `SIZE_BUDGET_PCT`). Listed
 exceptions (`SIZE_BUDGET_EXCEPTIONS`, each with a bean that removes it):
-EBB36 with the eddy probe at 92 % (raised from 90 % on 2026-11-29,
+EBB36 with the eddy probe: budget off since 2026-11-29 (114 560 bytes, 93.2 %,
+after contexts step 3; user decision: sort its size out later, bean ksk-01vg). Before that 92 % (raised from 90 % on 2026-11-29,
 PROPOSED: 112 848 bytes, 91.8 %, after the transmit fix, the tick
 from SRAM and the session-bounded wait; bean ksk-01vg).
 `KISEKI_SIZE_BUDGET_PCT=<1..100>` overrides the budget for an experiment.

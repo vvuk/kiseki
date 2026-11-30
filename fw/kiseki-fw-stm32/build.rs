@@ -794,8 +794,11 @@ const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
     // (+1.5 KiB) and the tick from SRAM (+0.8 KiB: long-branch thunks and
     // the copy), raised 90 -> 92 (PROPOSED); 112 848 (91.8 %) after the
     // session-bounded transmit wait (+0.9 KiB, review round 4): 92 kept,
-    // 245 bytes left; bean ksk-01vg removes it.
-    ("btt-ebb36-v1.2", true, 92),
+    // 245 bytes left. 114 560 (93.2 %) with contexts step 3: budget
+    // switched off for this image (100 = only the FLASH region limits
+    // it; user decision 2026-11-29: leave its size alone for now, even to
+    // the point of not fitting; sorted out later, bean ksk-01vg).
+    ("btt-ebb36-v1.2", true, 100),
 ];
 
 /// `tick-in-ram`: the functions run from SRAM, as (name for the link
