@@ -1,0 +1,179 @@
+# 2. Repository map
+
+The repository holds two Cargo workspaces, the board and printer data files,
+a web front end, the documentation and the work tracker. This chapter says
+what each part is, how the crates depend on each other, and where to start
+reading for each area.
+
+## Top level
+
+| path | what |
+|---|---|
+| `crates/` | the root Cargo workspace: every host crate and the device crates that also build for the host |
+| `fw/` | a **separate** Cargo workspace for device firmware (its own `Cargo.toml`, `Cargo.lock`, `target/` and `.cargo/config.toml`); `cargo test --workspace` at the root does not touch it |
+| `boards/` | board definition files, `<id>.board.kdl` |
+| `printers/` | example printer configs, simulator-only boards (`printers/boards/`), test G-code |
+| `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot); today the live monitor page |
+| `docs/` | design documents and decisions; `docs/dev/` and `docs/user/` are these guides |
+| `.beans/` | the work tracker (one Markdown file per work item); completed beans carry change summaries |
+| `clippy.toml` | the lint that forbids host code from using the OS clock, sleeps and blocking primitives directly |
+| `AGENTS.md` | working rules, repo map and docs index for the agents that write the code |
+
+## Crates and their dependencies
+
+The crates fall into three groups: **device crates** (`no_std`, no
+allocation, also compiled into firmware), **host crates**, and the
+**simulator**, which joins the two by running the device logic on a PC.
+
+Device side and what both sides share:
+
+```mermaid
+flowchart BT
+    proto["kiseki-proto<br/>wire types, codec"]:::wire
+    eval["kiseki-motion-eval<br/>integer evaluator"]:::wire
+    link["kiseki-link<br/>Link trait, framing"]:::wire
+    sup["kiseki-fw-support<br/>rings, step, guards"]:::device
+    core["kiseki-fw-core<br/>M, H, L cores"]:::device
+    stm["kiseki-fw-stm32<br/>firmware image"]:::device
+    sim["kiseki-sim<br/>simulated device"]:::host
+    core --> proto
+    core --> eval
+    core --> link
+    core --> sup
+    stm --> core
+    stm --> sup
+    sim --> core
+    sim --> sup
+```
+
+Host side:
+
+```mermaid
+flowchart BT
+    host["kiseki-host<br/>client, clock, relay"]:::host
+    kdl["kiseki-kdl"]:::host
+    board["kiseki-board"]:::host
+    config["kiseki-config"]:::host
+    thermal["kiseki-thermal"]:::host
+    machine["kiseki-machine"]:::host
+    gcode["kiseki-gcode"]:::host
+    cli["kiseki-cli"]:::host
+    tele["kiseki-telemetry"]:::host
+    mon["kiseki-monitor"]:::host
+    board --> kdl
+    config --> kdl
+    config --> board
+    config --> thermal
+    machine --> host
+    machine --> config
+    machine --> thermal
+    machine --> tele
+    gcode --> machine
+    cli --> gcode
+    cli --> machine
+    mon --> tele
+```
+
+Not drawn, to keep the pictures readable: `kiseki-host` uses `kiseki-proto`,
+`kiseki-motion-eval`, `kiseki-link` and `kiseki-time`; every host crate that
+waits or sleeps uses `kiseki-time`; `kiseki-machine` and `kiseki-cli` use
+`kiseki-sim` (the machine only behind its `sim` feature); the firmware's
+`build.rs` uses `kiseki-board` through `kiseki-fw-support`'s `build` feature.
+`kiseki-monitor` depends on `kiseki-telemetry` only: it is a separate tool
+that reads a stream and shares no code with the host.
+
+### Device crates
+
+| crate | contents | start reading at |
+|---|---|---|
+| [`kiseki-proto`](../../crates/kiseki-proto/src/lib.rs) | the wire types, which are the schema; the endpoint and topic tables (`ENDPOINTS`, `TOPICS_OUT`, `TOPICS_IN`); `SCHEMA_HASH`; `Header`, `encode`, `decode`; the stable identify in `identity.rs`; the `kiseki-schema-dump` binary | the `kiseki_endpoints!` table near the end of `lib.rs` |
+| [`kiseki-motion-eval`](../../crates/kiseki-motion-eval/src/lib.rs) | the one definition of how a segment becomes motor position: `Segment`, `validate`, `prepare`, `Evaluator` | the module documentation at the top of `lib.rs` |
+| [`kiseki-link`](../../crates/kiseki-link/src/lib.rs) | the `Link` trait; stream framing (`cobs.rs`); CAN framing (`can.rs`) and discovery (`can_discovery.rs`); host-side links: in-memory (`mem.rs`), virtual-time (`vlink.rs`), serial (`serial.rs`), SocketCAN | `lib.rs` for the traits, then `cobs.rs` |
+| [`kiseki-fw-core`](../../crates/kiseki-fw-core/src/lib.rs) | all device logic that does not touch hardware, as three cores (`motion.rs`, `house.rs`, `link.rs`) joined by `shared.rs`; `ctx.rs` runs them as the firmware does; `Device` in `lib.rs` runs them under one lock for the simulator and tests | the module documentation of `lib.rs`, then `ctx.rs` |
+| [`kiseki-fw-support`](../../fw/kiseki-fw-support/src/lib.rs) | host-testable firmware pieces: SPSC rings (`spsc.rs`), the interrupt-owned cell (`irq_cell.rs`), step pulse generation (`step.rs`), the overrun guard (`tick_guard.rs`), the logger's ring rules (`log_ring.rs`), CAN bit timing, boot checks, the LDC1612 register model, the board-to-resource tables used by `build.rs` (`tables.rs`) | `step.rs` and `spsc.rs` |
+
+`kiseki-fw-support` lives under `fw/` but is also a path dependency of
+`kiseki-fw-core` and `kiseki-sim`, so the root workspace compiles it too.
+
+### Firmware workspace (`fw/`)
+
+| path | contents |
+|---|---|
+| [`fw/kiseki-fw-stm32`](../../fw/kiseki-fw-stm32/src/main.rs) | the one firmware crate for every STM32 family (Embassy HAL). Boards differ only in data generated from the board file by `build.rs`; chip families differ in `src/chip/<family>.rs` (G0B1 in `g0.rs`, H723 in `h7.rs`) |
+| `fw/kiseki-fw-support` | see above |
+| `fw/step-time-bench` | a standalone Cortex-M0+ benchmark of the timed step placement code, part of the in-progress step-timing work (chapter 6) |
+| `fw/check-tick-code.sh` | disassembles the SKR image and fails when the motion tick's code calls wide-arithmetic helpers or outgrows its bounds (chapter 10) |
+| [`fw/README.md`](../../fw/README.md) | the firmware reference: every build option, flashing, behaviour notes |
+
+The firmware source files, one line each, are listed in chapter 5.
+
+### Host crates
+
+| crate | contents | start reading at |
+|---|---|---|
+| [`kiseki-time`](../../crates/kiseki-time/src/lib.rs) | `Clock` (real or virtual), `Monitor`, `Lock`, `World`: every host timer, sleep and blocking wait goes through it | the module documentation |
+| [`kiseki-host`](../../crates/kiseki-host/src/lib.rs) | `Client` (requests, events), `clock.rs` (`ClockModel`), `motion.rs` (`Mirror`, `Streamer`), `relay.rs` (`Hub`: reader and writer threads per link, stop relay), `trigger.rs` (triggered moves), `tmc2209.rs` (driver configuration), `can_discovery.rs`, `inflight.rs` (reply matching), `dynamic.rs` (calls by name from a schema file) | `lib.rs` `Client`, then `clock.rs` |
+| [`kiseki-kdl`](../../crates/kiseki-kdl/src/lib.rs) | strict KDL parsing shared by both file formats: diagnostics with locations, did-you-mean, include/replace/remove layering | `lib.rs` |
+| [`kiseki-board`](../../crates/kiseki-board/src/lib.rs) | loads and validates board files; `Board::hash()` and the per-link `Device::build_hash()`; the device-instance view used by host and firmware build | `model.rs` |
+| [`kiseki-config`](../../crates/kiseki-config/src/lib.rs) | loads a printer config and validates it against the board files; typed result `PrinterConfig` | `lib.rs`, then `parse.rs` |
+| [`kiseki-thermal`](../../crates/kiseki-thermal/src/lib.rs) | pure thermal maths: sensor curves, controllers, model fit, runaway monitor, simulated plant | `sensor.rs`, `control.rs` |
+| [`kiseki-machine`](../../crates/kiseki-machine/src/machine.rs) | the machine layer: bring-up, state machine, faults, kinematics, the print-time queue (`queue.rs`), lookahead, segment generation (`trajectory.rs`), homing, probe, Z tilt, bed mesh, thermal control, the telemetry tap | `machine.rs` `State` and `Machine`, then `queue.rs` |
+| [`kiseki-gcode`](../../crates/kiseki-gcode/src/lib.rs) | G-code parsing and modal state (`Interpreter`), the print job runner (`job.rs`) | the table at the top of `lib.rs` |
+| [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | the debug tool: single-device commands in `main.rs`, whole-printer commands in `machine_cmd.rs`, `bench.rs`, `devices_cmd.rs` | the usage text at the top of `main.rs` and `machine_cmd.rs` |
+| [`kiseki-telemetry`](../../crates/kiseki-telemetry/src/lib.rs) | the record types of the telemetry tap (newline-delimited JSON) | `lib.rs` |
+| [`kiseki-monitor`](../../crates/kiseki-monitor/src/main.rs) | the separate live-statistics tool: terminal UI, record and replay, WebSocket feed and static files for the web UI | `main.rs` |
+
+### Simulator
+
+[`kiseki-sim`](../../crates/kiseki-sim/src/lib.rs) wraps `kiseki-fw-core`'s
+`Device` with a simulated, deliberately drifting clock, simulated TMC2209
+register files (`tmc.rs`), a simulated LDC1612 (`probe.rs`), a thermal plant
+(`thermal.rs`) and a model of the firmware's transmit queue (`SimTx`). It runs
+on a thread in real time or as events of a virtual-time `World`. The
+`kiseki-sim` binary serves one simulated device on a pty or a SocketCAN
+interface. `kiseki_machine::sim` (feature `sim`) builds a whole simulated
+printer from a printer config. Chapter 10 has the details.
+
+## Data files
+
+| path | format | read by |
+|---|---|---|
+| `boards/*.board.kdl` | board definition ([`docs/board-definition.md`](../board-definition.md)) | `kiseki-board`; through it the firmware `build.rs` and `kiseki-config` |
+| `printers/*.kdl` | printer config, format 1 ([`docs/config.md`](../config.md)) | `kiseki-config` |
+| `printers/boards/` | a simulator-only mainboard used by `printers/corexy-4z-ebb36.kdl` | `kiseki-config` (boards search path) |
+| `printers/*.gcode` | test programs; `test-print.gcode` is generated by `cargo run -p kiseki-gcode --example gen_test_print` | `kiseki-cli`, tests |
+| `schema-out/` (ignored) | schema files written by `kiseki-schema-dump`, used by `kiseki-cli call` | `kiseki_host::load_schema` |
+
+A board file's id is its file stem. The firmware is built from one board file
+for one of its links and reports a *device build hash* (the board file's hash
+combined with the link name) at identify; the host computes the same hash
+from the board file and link the printer config names and refuses a mismatch.
+
+## Documents
+
+`docs/decisions.md` is the index of every key decision with its reason and
+status (DECIDED, PROPOSED, OPEN, `impl`). The subject documents
+(`protocol.md`, `motion.md`, `thermal.md`, ...) hold the detail and are
+linked from the chapters of this guide. `docs/hardware-test-queue.md` is the
+ordered list of every hardware test still owed; chapter 12 summarises it.
+
+## Work tracking
+
+Work items are *beans*: Markdown files in `.beans/` managed by the `beans`
+CLI (`beans list`, `beans show <id>`). Ids look like `ksk-2823` or
+`blt-omot` (`blt` is the project's earlier prefix). A completed bean ends
+with a "Summary of Changes" section, which is the record of why code looks as
+it does. Documents and code comments cite beans by id.
+
+## Where to start for a given question
+
+| question | start at |
+|---|---|
+| what does message X carry? | `crates/kiseki-proto/src/lib.rs`, the type and its doc comment |
+| what does the device do with request X? | `crates/kiseki-fw-core/src/link.rs` (routing), then `motion.rs` or `house.rs` |
+| why did the device fault? | `FaultCode` in `kiseki-proto`, then the raising site in fw-core |
+| how is a move planned? | `crates/kiseki-machine/src/queue.rs`, `lookahead.rs`, `trajectory.rs` |
+| what does the firmware do at boot? | `fw/kiseki-fw-stm32/src/main.rs` `main` |
+| what does one motion tick do? | `fw/kiseki-fw-stm32/src/motion.rs` `MotionSide::run`, then `kiseki_fw_core::MotionCtx` |
+| what does a board build option do? | `fw/kiseki-fw-stm32/build.rs`, `fw/README.md` |
+| what does a config node mean? | `docs/config.md`, `crates/kiseki-config/src/parse.rs` |

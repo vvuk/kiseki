@@ -1,0 +1,291 @@
+# 9. Host
+
+The host side is a set of library crates with one front end today, the debug
+tool `kiseki-cli`. There is no daemon, no API server and no extension
+mechanism yet; those are design only
+([`docs/extensions-and-api.md`](../extensions-and-api.md)). The libraries are
+shaped so that a daemon would call the same `Machine` methods the CLI and the
+G-code layer call now.
+
+Reference: [`docs/host-architecture.md`](../host-architecture.md).
+
+## Layers
+
+```mermaid
+flowchart TB
+    CLI["kiseki-cli<br/>front end"]:::host
+    GC["kiseki-gcode<br/>Interpreter, Job"]:::host
+    MA["kiseki-machine<br/>Machine"]:::host
+    HO["kiseki-host<br/>Client, Hub, ClockModel"]:::host
+    LK["kiseki-link<br/>serial, CAN, in-memory"]:::wire
+    CF["kiseki-config<br/>PrinterConfig"]:::host
+    BD["kiseki-board<br/>Board"]:::host
+    CLI --> GC --> MA --> HO --> LK
+    CLI --> MA
+    CF --> MA
+    BD --> CF
+```
+
+| layer | responsibility | does not know about |
+|---|---|---|
+| `kiseki-link` | carrying datagrams over one transport | messages |
+| `kiseki-host` | one device: requests and replies, events, its clock model, streaming, the mirror; the relay hub across devices; driver configuration | printers, axes, G-code |
+| `kiseki-board`, `kiseki-config` | files in, typed and validated configuration out; no device I/O | devices at run time |
+| `kiseki-machine` | the printer: bring-up, state, faults, kinematics, planning, homing, thermal control | G-code syntax |
+| `kiseki-gcode` | G-code words and modal state; print jobs | anything below `Machine` |
+| `kiseki-cli` | argument parsing, printing, signals | |
+
+Every G-code command maps to one or a few `Machine` calls, so G-code is one
+front end of the core API and not a special path.
+
+## Configuration
+
+A printer config (KDL, `kiseki-config`) names devices, each with a board file
+and a link, and describes steppers, kinematics, axes with endstops and
+homing, the extruder, heaters, fans, the probe, Z tilt and bed mesh. Resources
+are named as `device:resource` (`main:X-STOP`, `tool:Probe.1`); the loader
+resolves each against the board file and reports errors with file, line,
+column and a did-you-mean suggestion (`kiseki-kdl`).
+
+A board file (`kiseki-board`) describes one board: MCU, flash, bootloader,
+links, steppers and their drivers, heaters, fans, thermistors, inputs,
+headers and jumpers. It is used twice: by the firmware build, which generates
+the pin tables from it, and by the host, which resolves config names against
+it. A hash ties the two together: the device reports the *device build hash*
+it was built with (`kiseki_board::Device::build_hash`: the board file's hash
+plus the chosen link's name) and the host refuses a mismatch.
+
+Formats: [`docs/config.md`](../config.md),
+[`docs/board-definition.md`](../board-definition.md). The user guide has a
+worked example.
+
+## The machine state machine
+
+Code: [`crates/kiseki-machine/src/machine.rs`](../../crates/kiseki-machine/src/machine.rs)
+`State`, `Machine`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Disconnected
+    Disconnected --> Connected: connect
+    Connected --> Configured: configure
+    Configured --> Ready: enable
+    Ready --> Configured: disable
+    Ready --> Faulted: any fault
+    Configured --> Faulted: any fault
+    Connected --> Faulted: any fault
+    Faulted --> Connected: recover
+    Faulted --> Configured: recover
+    Faulted --> Ready: recover
+    Ready --> Shutdown: shutdown
+    Faulted --> Shutdown: shutdown
+    Shutdown --> [*]
+```
+
+| transition | what happens |
+|---|---|
+| open links (`open_links`) | serial ports opened by path or by USB device id; on each CAN interface the discovery procedure assigns node ids and matches the configured device ids |
+| `connect` | every link goes behind one relay hub; identify and describe; checks against the config: device id, **device build hash**, link kind, every used motor and input exists, queue depth, each stepper's driver; clocks synchronised |
+| `configure` | any motor left enabled by an earlier session is released; every TMC2209 is configured and verified from the config, then marked configured on its device |
+| `enable` | every configured motor energised; wait for the settle time |
+| `disable` | all released; homing is lost, because released motors can be moved by hand |
+| any fault | halt every reachable device, heaters to 0, homing lost, state `Faulted(reason)`. Drivers keep their enable state |
+| `recover` | clear every device's fault, re-read every motor's position, and return to `Ready` (motors still enabled), `Configured` (released) or `Connected` (a driver lost its configuration); homing stays lost |
+| `shutdown` | halt and release everything; final (`Shutdown` can be entered from any state) |
+
+Input pulls, heaters, fans and the probe are also configured on the devices
+during bring-up. Moves and homing need `Ready`. A move refuses unhomed axes and targets
+outside the axis limits.
+
+**Refused versus faulted.** Anything that can be decided before the first
+segment is sent is a *refusal* (`MachineError::Refused`, `OutOfLimits`,
+`NotHomed`, ...): nothing was sent and state is unchanged. Anything that goes
+wrong after that is a *fault*: a device fault event, a failed link, a device
+that stops answering, a position that does not match the mirror. The policy
+is the simplest safe one: halt everything.
+
+While `Faulted`, a timer releases the drivers after
+`faulted-release-timeout` (10 minutes by default), so a machine left faulted
+does not hold current forever.
+
+## The print-time queue
+
+Code: [`crates/kiseki-machine/src/queue.rs`](../../crates/kiseki-machine/src/queue.rs).
+
+Two threads split the work at the planner.
+
+```mermaid
+flowchart LR
+    subgraph CT["Command thread"]
+        Q1["queue_move, queue_dwell,<br/>queue_action"]:::host
+    end
+    subgraph MT["Motion thread"]
+        P["pending<br/>up to 64 items"]:::host --> W["window: lookahead<br/>up to 1024 moves, 2 s"]:::host
+        W --> C["commit moves starting<br/>within 250 ms"]:::host
+        C --> S["segments, sent<br/>under credit"]:::host
+    end
+    Q1 --> P
+    S --> D["device queues"]:::device
+```
+
+* The **command thread** reads G-code and calls `queue_move`, `queue_dwell`
+  and `queue_action`. Those return at once unless too much is pending (64
+  items or 250 ms of motion, `PENDING_AHEAD`).
+* The **motion thread** keeps a **window** of moves (at most 1024 moves or
+  2 s of planned motion, `MAX_PLANNED_AHEAD`) that it re-plans as moves
+  arrive. A move is **committed**, meaning its segments are generated and
+  queued for sending, once it starts less than the **horizon** (250 ms) ahead
+  of print time. Later moves stay re-plannable.
+* A **run** is one stream per motor on every device, from rest to rest,
+  started at one host instant with a lead of 100 ms or more. Motors that do
+  not move get hold segments so every device stays in step.
+
+**The no-underrun invariant.** The window always ends at rest, and appending
+moves only raises speed limits, so every committed prefix leads to rest. A
+healthy host therefore only has to keep each device queue fed. If input
+pauses, the queued path runs out at rest and the streams end cleanly; the
+next move starts a new run.
+
+**Queue-time guarantee.** The margin that matters is how much motion each
+device still holds. The planner merges segments, emits them ahead of time,
+and where a device's queue could not hold 100 ms of motion
+(`QueueOptions::min_queue_time`) at the current segment density it lowers the
+path speed. `MotionStats` records the least queued motion per device; the CLI
+prints it after a run.
+
+**Flush points.** `wait_idle` (G-code `M400`), `home`, `move_to` and
+`disable` wait for the queue to run out first.
+
+**Print-time actions.** `queue_action(lead, f)` runs a closure on the motion
+thread at the print time of its place in the queue. Heater and fan commands
+in G-code (`M104`, `M140`, `M106`, `M107`) use it, so they take effect at
+their point in the print and not when the line was read.
+
+**Stops.** A fault drops everything queued. A requested stop
+(`Machine::stop_motion`, used by job cancel) is not a fault: the window is
+cut to the shortest stop along the path and the machine stays `Ready` and
+homed.
+
+**Cold extrusion.** A real machine refuses to extrude unless the tool heater
+is above its minimum extrusion temperature (`ExtrusionGuard`); simulated
+printers allow it.
+
+## The clock model
+
+Code: [`crates/kiseki-host/src/clock.rs`](../../crates/kiseki-host/src/clock.rs)
+`ClockModel`, `TickExtender`.
+
+Each `kiseki/clock` exchange gives a send time, the device's tick and a
+receive time. The midpoint is taken as the host time of the reading.
+`ClockModel` fits `tick = offset + rate * t` by least squares over the
+lower-latency half of the last 64 samples. `uncertainty(at)` bounds the
+error at a given instant; it grows with distance from the sampled interval,
+which is why triggered moves take extra samples afterwards. It does not
+cover a constant asymmetry between a link's two directions.
+
+Device ticks are 32 bits on the wire and wrap (every 537 s at 8 MHz);
+`TickExtender` widens them to 64 bits. The machine samples every device's
+clock in the background (`Machine` service loop) and the queue takes its
+samples asynchronously so a slow link never delays feeding another device.
+
+## Print jobs
+
+Code: [`crates/kiseki-gcode/src/job.rs`](../../crates/kiseki-gcode/src/job.rs)
+`Job`, `JobHandle`, `JobState`, `JobStatus`.
+
+A job is a loop over the `Interpreter` with a state machine around it.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> Running
+    Running --> Pausing: pause
+    Pausing --> Paused: motion at rest
+    Pausing --> Running: resume
+    Paused --> Running: resume
+    Running --> Cancelling: cancel
+    Pausing --> Cancelling: cancel
+    Paused --> Cancelling: cancel
+    Cancelling --> Cancelled
+    Running --> Done: end of file
+    Running --> Failed: error or fault
+```
+
+`JobHandle` only sets flags and never blocks, so a keyboard thread or a
+signal handler can use it. The runner looks at the flags between lines.
+
+* **Pause** stops reading lines; queued motion runs to its end at rest;
+  heaters keep their targets. There is no park move or retract.
+* **Cancel** stops motion along the path (`stop_motion`), turns heaters and
+  free fans off, leaves the machine `Ready` and homed.
+* **Progress** distinguishes what has been *read* from what has *executed*:
+  markers queued as print-time actions report execution.
+
+## Telemetry and the monitor
+
+Code: [`crates/kiseki-machine/src/telemetry.rs`](../../crates/kiseki-machine/src/telemetry.rs)
+(the tap), [`crates/kiseki-telemetry`](../../crates/kiseki-telemetry/src/lib.rs)
+(record types), [`crates/kiseki-monitor`](../../crates/kiseki-monitor/src/main.rs).
+
+The **tap** is a sampler thread inside the host that writes newline-delimited
+JSON to a local socket: a `hello` record, then a `snap` 20 times a second and
+derived `event`s. Without `--telemetry` nothing is constructed, and with no
+client connected nothing is sampled. It is a diagnostic stream, not the
+host's public API.
+
+`kiseki-monitor` is a separate program that reads the stream. It shares only
+the record types with the host. It has a terminal UI, can record and replay
+streams, and serves a WebSocket feed plus the built `web/` front end.
+
+Reference: [`docs/monitor.md`](../monitor.md).
+
+## Virtual time
+
+Code: [`crates/kiseki-time/src/lib.rs`](../../crates/kiseki-time/src/lib.rs).
+
+Host code never calls the OS clock, never sleeps and never blocks on a
+standard-library primitive directly. Every timestamp, sleep, timeout and
+blocking wait goes through a `kiseki_time::Clock`, which is either **real**
+or a handle to a virtual **`World`**.
+
+A `World` is a deterministic discrete-event scheduler. Host threads remain
+OS threads but hold a run token: only one runs at a time, and it gives the
+token up only when it blocks through the clock. Simulated devices and link
+deliveries are scheduled callbacks. When every thread is blocked, virtual
+time jumps to the next event.
+
+Why this exists:
+
+* **Determinism.** The same inputs give the same interleaving and the same
+  timestamps on every run, whatever the OS scheduler does. End-to-end tests
+  with several devices, drifting clocks and link jitter are repeatable to the
+  bit.
+* **Exact bounds.** A test can assert a latency bound derived from the
+  injected delays, with no margin for scheduling noise.
+* **Speed.** A simulated print runs tens to hundreds of times faster than
+  real time.
+
+The rule is enforced by `clippy.toml` (`disallowed-methods`: `Instant::now`,
+`thread::sleep`, `thread::spawn`, condition-variable waits, channel receives
+and more), which is part of `cargo clippy --workspace --all-targets`. Code
+that is real-time by nature (real transports, `kiseki-time` itself) opts out
+explicitly.
+
+A virtual world fails fast instead of hanging: a deadlock, a panicking
+callback or a thread holding the run token across a real sleep each panic
+every participant with a message naming the threads involved.
+
+**Limitation.** In virtual time the host is infinitely fast. "The host was
+too slow to feed a stream" cannot happen in a virtual test. Only the few
+real-time tests cover it (chapter 10; bean ksk-7q0o).
+
+## Invariants
+
+| invariant | why |
+|---|---|
+| the firmware's device build hash equals the one computed from the board file and link the config names | pin and input numbering on both sides come from that file and link |
+| a move is refused before anything is sent, or the machine faults | no half-sent motion in an unknown state |
+| the planned window always ends at rest | no underrun from missing input |
+| host code takes time only from `kiseki-time` | determinism of every simulated test |
+| the machine's shared state is locked with `kiseki_time::Lock`, never a std mutex held across a wait | a blocked std mutex would stall a virtual world |
+| any machine fault sends duty 0 to every heater first | heaters must not outlive a faulted machine |
