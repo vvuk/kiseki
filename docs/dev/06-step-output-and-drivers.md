@@ -91,7 +91,11 @@ with four motors at the limit simultaneously on that chip today.
 > [`docs/step-timing-proposal.md`](../step-timing-proposal.md); the mechanism
 > has changed since that document was written and is not described here.
 
-What `main` already contains from that work: the hooks in fw-core's
+Since 2026-11-29 the G0 firmware has an experimental timed build
+(`KISEKI_STEP_OUTPUT=timed`: per-motor step intervals played by the TIM2
+compare interrupt, motion tick 5 kHz since 2026-11-30, handler
+hand-shaped for the Cortex-M0+); see `docs/motion.md` "Timed step
+output" and `fw/README.md`. Earlier pieces: the hooks in fw-core's
 `StepOutput` trait (`step_lead`, `step_timed`, `discard_steps`), a placement
 library in `fw/kiseki-fw-support/src/step_time.rs`, a simulator back end
 (`crates/kiseki-sim/src/timed.rs`) and a benchmark crate

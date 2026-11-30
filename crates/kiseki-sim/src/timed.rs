@@ -34,8 +34,13 @@ pub struct SimTimedSpec {
 }
 
 impl SimTimedSpec {
-    /// As the G0 firmware at 10 kHz, the handler on time.
+    /// As the G0 firmware, the handler on time.
     pub const G0: SimTimedSpec = SimTimedSpec { handler_late: None };
+    /// The G0 timed firmware's motion tick on the simulator's 10 MHz
+    /// clock: 5 kHz (the firmware's 1600 device ticks at 8 MHz; user
+    /// decision 2026-11-30). A simulated printer with timed steps reports
+    /// it unless told otherwise (`kiseki_machine::sim::SimOptions`).
+    pub const G0_MOTION_TICK_TICKS: u32 = 2000;
 }
 
 /// How a simulated device emits steps.

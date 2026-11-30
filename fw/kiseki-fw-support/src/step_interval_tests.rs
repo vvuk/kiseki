@@ -529,7 +529,7 @@ fn check<const M: usize>(r: &Run<M>) -> Check {
     assert_eq!(r.player.holding(), 0);
     // Busy and the maximum from one measurement.
     assert!(
-        u64::from(st.busy) <= u64::from(st.entries) * u64::from(st.run_max + TIMING.overhead),
+        u64::from(st.busy) <= u64::from(st.entries) * u64::from(st.run_max),
         "busy {} entries {} run max {}",
         st.busy,
         st.entries,

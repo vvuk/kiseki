@@ -63,50 +63,73 @@ pub extern "C" fn all_done() -> ! {
     }
 }
 
-/// A counter that advances one tick per read and a port sink, through
-/// volatile words as the firmware's `Io` (CNT, CCR1, SR, BSRR).
-struct BenchIo {
-    cnt: core::cell::Cell<u32>,
-    armed: u32,
-    port: u32,
+/// A counter that advances one tick per read and a port sink: volatile
+/// words at fixed addresses (the bottom of RAM, far below the stack), as
+/// the firmware's `Io` (TIM2 CNT, CCR1, SR, the BSRRs: one load or store
+/// each at a constant address, no state in the handler's frame).
+const CNT: *mut u32 = 0x2000_0000 as *mut u32;
+const ARMED: *mut u32 = 0x2000_0004 as *mut u32;
+const PORT: *mut u32 = 0x2000_0008 as *mut u32;
+
+// SAFETY (bench only, never shipped; the repo rule for every `unsafe`):
+// single-threaded bench without interrupts; the three words are RAM that
+// nothing else uses (the stack starts 16 KiB above them), touched only
+// through these volatile accesses.
+#[inline(always)]
+fn rd(p: *const u32) -> u32 {
+    unsafe { core::ptr::read_volatile(p) }
+}
+#[inline(always)]
+fn wr(p: *mut u32, v: u32) {
+    unsafe { core::ptr::write_volatile(p, v) }
+}
+
+struct BenchIo;
+impl BenchIo {
+    fn cnt_set(&self, v: u32) {
+        wr(CNT, v);
+    }
+    fn armed(&self) -> u32 {
+        rd(ARMED)
+    }
 }
 impl StepIo for BenchIo {
     #[inline(always)]
     fn now(&self) -> u32 {
-        let v = self.cnt.get();
-        self.cnt.set(v.wrapping_add(1));
+        let v = rd(CNT);
+        wr(CNT, v.wrapping_add(1));
         v
     }
     #[inline(always)]
     fn wait_until(&mut self, at: u32) {
-        if (at.wrapping_sub(self.cnt.get()) as i32) > 0 {
-            self.cnt.set(at);
+        if (at.wrapping_sub(rd(CNT)) as i32) > 0 {
+            wr(CNT, at);
         }
     }
     #[inline(always)]
     fn arm(&mut self, at: u32) {
-        self.armed = black_box(at);
-        self.port = black_box(0);
+        wr(ARMED, at);
+        wr(PORT, 0);
     }
     #[inline(always)]
     fn disarm(&mut self) {
-        self.port = black_box(0);
+        wr(PORT, 0);
     }
     #[inline(always)]
     fn pend(&mut self) {
-        self.armed = self.cnt.get();
+        wr(ARMED, rd(CNT));
     }
     #[inline(always)]
     fn step_word(&mut self, w: u32) {
-        self.port = black_box(w);
+        wr(PORT, w);
     }
     #[inline(always)]
     fn dir_word(&mut self, _p: usize, w: u32) {
-        self.port = black_box(w);
+        wr(PORT, w);
     }
 }
 
-const T: u32 = 800;
+const T: u32 = kiseki_fw_support::step_interval::G0_TIMED_PERIOD;
 const N: usize = 4;
 const TIMING: PlayTiming = PlayTiming::for_tick(8_000_000);
 
@@ -165,10 +188,10 @@ fn rig() -> Rig {
         f: Filler::new(T, TIMING).unwrap_or_else(|| all_done()),
         p: Player::new(bits(), TIMING),
         sh: SharedPlayStats::new(),
-        io: BenchIo {
-            cnt: core::cell::Cell::new(0),
-            armed: 0,
-            port: 0,
+        io: {
+            wr(CNT, 0);
+            wr(ARMED, 0);
+            BenchIo
         },
     }
 }
@@ -176,11 +199,11 @@ fn rig() -> Rig {
 impl Rig {
     /// Enter the handler at its armed instant (`lag` ticks late).
     fn enter<const S: u8>(&mut self, lag: u32) -> Outcome {
-        self.io.cnt.set(self.io.armed.wrapping_add(lag));
+        self.io.cnt_set(self.io.armed().wrapping_add(lag));
         service::<S>(&mut self.p, &self.q, &mut self.io, &self.sh)
     }
     fn measured<const S: u8>(&mut self, id: u32) {
-        self.io.cnt.set(self.io.armed.wrapping_add(2));
+        self.io.cnt_set(self.io.armed().wrapping_add(2));
         mark_start(id);
         black_box(service::<S>(
             &mut self.p,
@@ -193,7 +216,10 @@ impl Rig {
     /// Push `steps` for `motors` motors at window `k`, then the tick end.
     fn fill(&mut self, motors: usize, steps: i32, d: f32, phase: u32, k: u32) {
         for m in 0..motors {
-            let c = chord(d, 0x0040_0000u32.wrapping_add((m as u32).wrapping_mul(phase)));
+            let c = chord(
+                d,
+                0x0040_0000u32.wrapping_add((m as u32).wrapping_mul(phase)),
+            );
             push(&mut self.f, &self.q, m, steps, c, k * T);
         }
         tick_end(&mut self.f, &self.q, &mut self.io);
@@ -207,7 +233,14 @@ fn run_fill(id: u32, motors: usize, steps: i32, d: f32, dd: f32) {
     let mut at = 2 * T;
     for k in 0..3 {
         for m in 0..motors {
-            push(&mut r.f, &r.q, m, steps, chord(d + dd * k as f32, 0x40_0000), at);
+            push(
+                &mut r.f,
+                &r.q,
+                m,
+                steps,
+                chord(d + dd * k as f32, 0x40_0000),
+                at,
+            );
         }
         let _ = r.p.drop_all(&r.q);
         at += T;
@@ -238,8 +271,7 @@ fn run_handler<const S: u8>(base: u32) {
     let mut r = rig();
     r.fill(1, 3, 2.9, 0, 2);
     r.fill(1, 3, 2.9, 0, 3);
-    r.enter::<S>(0); // DIR
-    r.enter::<S>(0); // step 1
+    r.enter::<S>(0); // DIR and step 1 (within `near` of it)
     r.measured::<S>(base + 2); // step 2: same entry
     // 3: the entry's last step, the next entry taken from the queue.
     r.measured::<S>(base + 3);

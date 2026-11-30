@@ -3636,3 +3636,34 @@ Images in `fw/target/steptime-b/` (commands in the bean's round-C summary):
   measured one is not. Not a hazard (tripping is the safe direction).
 - [ ] 2, 5 and the catch-up counter (timing page 2 `catch_up`, `kiseki-cli
   bench stream`): not yet run. Expected `catch_up` 0 on every profile.
+
+## 173. Timed step output at 5 kHz with the hand-shaped handler (ksk-3380, ksk-3kkc)
+
+Equipment: SKR Mini E3 V3.0 on USB, logic analyser on EXP1 (pins 4, 5,
+10, GND), no driven motors. Images in `fw/target/handshape/` (build
+commands in `docs/motion.md` / `fw/README.md`; the handoff lists them).
+Baseline: #172 and the coordinator's 2026-11-30 table at 10 kHz (lean:
+a 79.0/step, c 49.0/step, tick median 657, TickOverrun on c).
+
+- [ ] `skr-bench-timed-lean.elf`, `kiseki-cli --serial DEV bench stream
+  --profile all`: `motion_tick_ticks` 1600; handler busy per step on
+  profile a (expected about 45-50 device ticks, was 79; `G0_COST.entry`
+  is estimated at 50: update it from this), per entry on c; tick median
+  and the overrun count on c at the new limit (4 steps/tick, 20 000
+  steps/s per motor): no TickOverrun; fill median per tick; profile b now
+  replays the print at the recorded speed (recording at the device's tick
+  rate).
+- [ ] `skr-bench-timed.elf` (full statistics): the lateness histogram. The
+  late-step statistics now run after the falling edge (before: between
+  the set write and the reset, which widened the pulse and is what the
+  full image's 3.1 us pulse was); expected: most steps within 1-2 us; if
+  they are still late by a fixed amount, the 1 us `lead` is shorter than
+  the path from the compare to the spin (about 14 device ticks estimated
+  for the shaped handler, about 25 before): calibrate `PlayTiming::lead`.
+- [ ] `skr-bench-timed-lean-mirror.elf` (lean statistics, mirrors
+  PB5/PB8/PB9) on the analyser: STEP pulse width (expected 0.4-2.5 us:
+  the motor's advance, and on an entry's last step the next entry's take,
+  run during the high time) and interval uniformity on profile a (1000
+  us apart, jitter only from interrupt-masked sections). Compare with
+  `skr-bench-timed-mirror.elf` (full statistics): same pulse width now.
+- [ ] `skr-normal.elf` (burst): unchanged, 20 kHz.

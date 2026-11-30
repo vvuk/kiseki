@@ -139,7 +139,7 @@ These are gaps in the design as built, not missing tests.
 
 | limit | value |
 |---|---|
-| motion tick | 20 kHz |
+| motion tick | 20 kHz (5 kHz in an experimental STM32G0 build with timed steps, `KISEKI_STEP_OUTPUT=timed`) |
 | step rate per motor | 500 000 steps/s on STM32G0 boards, 320 000 on the Octopus H723: estimates, and not reachable with four motors at once on the G0 |
 | segment queue per motor | 64 |
 | stop groups per device | 2 |

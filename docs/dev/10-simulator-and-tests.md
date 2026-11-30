@@ -51,7 +51,7 @@ HAL traits:
 | transmit queue | the firmware's bounded queue and its drain rate (`SimTx`) | `lib.rs` |
 | CAN port | discovery and node id handling as CAN firmware does it | `can.rs` |
 
-Defaults: 10 MHz device tick, 500 ticks per motion tick (20 kHz), 3 motors,
+Defaults: 10 MHz device tick, 500 ticks per motion tick (20 kHz; 2000 = 5 kHz, the G0 timed firmware's rate, when the simulated printer uses timed steps), 3 motors,
 queue depth 64. `SimResources::from_board` takes motors, inputs and the board
 hash from a board file instead, which is how a simulated printer matches its
 config.

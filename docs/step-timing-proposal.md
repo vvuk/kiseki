@@ -21,6 +21,17 @@ step output", `docs/decisions.md` rows "Timed step output mechanism" and
 after. The rest of this document is the proposal as accepted; where it
 speaks of slots, frames and the event table, read the interval mechanism.
 
+**Tick rate and handler (user decision 2026-11-30, after the SKR
+measurements of #172):** the G0 timed motion tick is **5 kHz** (1600
+device ticks), replacing the 10 kHz of section 4 and section 8 answer 3
+(chord error at the aggressive case 0.016 step, 1.0 us at 100 mm/s, the
+5 kHz row of the table in section 2; housekeeping at a quarter of the
+burst build's rates: PWM edges 800 us, minimum sensor interval 1.6 ms);
+and the event handler's hot path is hand-shaped (target about 200
+cycles per step; reached about 385 on the QEMU bench, from 636; ksk-3380,
+`docs/motion.md` "Handler cost"). Both built, not yet measured on
+hardware (`docs/hardware-test-queue.md` #173).
+
 Status (history): ACCEPTED by the user on 2026-11-29 with every recommendation of
 section 8 (answers there); implementation in bean ksk-3kkc. **Round A done
 (2026-11-29, migration steps 2 and 3, host and simulator only):** the

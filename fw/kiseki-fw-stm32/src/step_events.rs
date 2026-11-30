@@ -88,6 +88,8 @@ const _: () = {
         LIMITS.tick_cost <= kiseki_fw_support::tick_guard::budget(crate::motion::MOTION_TICK_TICKS)
     );
     assert!(LIMITS.budget <= crate::motion::MOTION_TICK_TICKS);
+    // The limits are derived for the motion tick this build runs.
+    assert!(crate::motion::MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_TIMED_PERIOD);
     assert!(TIMING.valid());
     // The graceful burst (least period) is above the limit.
     assert!(LIMITS.steps_per_tick * TIMING.min_period <= crate::motion::MOTION_TICK_TICKS);

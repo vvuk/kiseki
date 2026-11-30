@@ -89,7 +89,7 @@ How to read it:
 | first line | device id, device build hash, firmware version, and whether the firmware's protocol matches this host tool. `compatible` is what you want |
 | `schema_hash`, `protocol_version` | must equal the host's, or `identify` fails with a message to reflash |
 | `board_hash` | the device build hash: identifies the board file and link the image was built from. Compare with `kiseki-cli board check <file>` |
-| `tick_rate_hz`, `motion_tick_ticks` | device tick rate and the motion tick in device ticks. A real STM32 board reports 8 000 000 and 400 (20 kHz) |
+| `tick_rate_hz`, `motion_tick_ticks` | device tick rate and the motion tick in device ticks. A real STM32 board reports 8 000 000 and 400 (20 kHz); an experimental timed-step G0 image 1600 (5 kHz) |
 | `motors`, `queue_depth` | motor channels and segment queue slots per motor |
 | `pins` | host-controllable toggle pins; 0 on a default firmware image |
 | `inputs`, `groups` | trigger inputs and stop-group slots |

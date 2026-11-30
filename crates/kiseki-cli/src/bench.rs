@@ -21,7 +21,9 @@
 //!   segments the print-time queue sends for `--gcode` (default
 //!   `printers/test-print.gcode`) with `--config` (default
 //!   `printers/ender3-skr-mini.kdl`), recorded on a simulated printer in
-//!   virtual time with this device's step limit;
+//!   virtual time with this device's step limit and motion tick rate (so
+//!   the replay is the recorded motion in steps per second on any tick
+//!   rate);
 //! * `c`: up to four motors at the step-rate limit (the device's
 //!   `max_steps_per_tick` every tick), direction reversed every 20 ms;
 //! * `d`: one motor (`--motor`, default the config's extruder index if
@@ -208,6 +210,21 @@ pub fn profile_c(caps: &Capabilities, seconds: f64) -> Profile {
     }
 }
 
+/// The simulator's clock (`kiseki_sim::SimConfig::tick_rate_hz`).
+const SIM_TICK_HZ: f64 = 10_000_000.0;
+
+/// Device ticks per motion tick on the simulator's clock for the
+/// device's motion tick rate: the recording runs at the rate it is
+/// replayed at, so a segment of `n` motion ticks is the same motion (in
+/// steps per second) on the bench device as in the recording, whatever
+/// its rate (20 kHz burst, 5 kHz G0 timed; before this, the recording
+/// always ran at 20 kHz and a slower device replayed it slower).
+fn sim_motion_tick_ticks(caps: &Capabilities) -> u32 {
+    (SIM_TICK_HZ / hz(caps))
+        .round()
+        .clamp(1.0, f64::from(u32::MAX)) as u32
+}
+
 /// Segments a simulated printer's devices were sent while running a
 /// print: per motor of device 0, every stream's segments in order.
 #[derive(Debug, Clone, Default)]
@@ -246,6 +263,7 @@ pub fn record(o: &Opts, caps: &Capabilities) -> Res<Recording> {
             clock: Some(kiseki_time::World::new(1)),
             record_segments: true,
             max_steps_per_tick: Some(caps.max_steps_per_tick),
+            motion_tick_ticks: Some(sim_motion_tick_ticks(caps)),
             ..SimOptions::default()
         };
         let (sim, links) = SimPrinter::spawn(&cfg, &so)?;
@@ -1571,6 +1589,44 @@ mod tests {
         let (r, _) = profile_b_over(kiseki_sim::SimTx::FIRMWARE);
         assert!(r.contains("fault: none; final positions bit-exact"), "{r}");
         assert!(r.contains("enqueue replies lost (host count): 0\n"), "{r}");
+    }
+
+    /// The print-mix recording runs at the device's motion tick rate: the
+    /// same G-code recorded for a 20 kHz and a 5 kHz device (the G0 timed
+    /// firmware) is the same motion in steps per second. Before the fix
+    /// the recording always ran at 20 kHz, so a 5 kHz device replayed it
+    /// at a quarter of the speed (a 10 kHz one at half).
+    #[test]
+    fn recording_runs_at_the_device_tick_rate() {
+        let (mut c, sim) = setup(true);
+        let fast = c.identify().unwrap().caps;
+        drop(c);
+        sim.stop().unwrap();
+        let mut slow = fast;
+        slow.motion_tick_ticks = fast.motion_tick_ticks * (hz(&fast) / 5000.0).round() as u32;
+        assert_eq!(hz(&slow), 5000.0);
+        let o = opts("b");
+        let (a, b) = (record(&o, &fast).unwrap(), record(&o, &slow).unwrap());
+        let at = |segs: &[WireSegment], ticks: u64| {
+            let mut m = Mirror::new(0);
+            for s in segs {
+                m.push(s).unwrap();
+            }
+            m.position_at(ticks.min(m.total_ticks())).unwrap() as f64 / ONE
+        };
+        let mut moved = 0.0;
+        for ((ma, sa), (mb, sb)) in a.motors.iter().zip(&b.motors) {
+            assert_eq!(ma, mb);
+            let secs = 0.4;
+            let pa = at(sa, (secs * hz(&fast)) as u64);
+            let pb = at(sb, (secs * hz(&slow)) as u64);
+            assert!(
+                (pa - pb).abs() <= 2.0 + 0.02 * pa.abs(),
+                "motor {ma}: {pa} steps at 20 kHz, {pb} at 5 kHz"
+            );
+            moved += pa.abs();
+        }
+        assert!(moved > 100.0, "{moved}");
     }
 
     #[test]

@@ -4,7 +4,8 @@
 
 //! Precisely timed step output end to end (`docs/step-timing-proposal.md`,
 //! interval mechanism, user decision 2026-11-29): the Ender 3 example on a
-//! simulated device at 10 kHz with the G0 timed back end (per-motor
+//! simulated device at 5 kHz (the G0 timed firmware's rate) with the G0
+//! timed back end (per-motor
 //! entries, the firmware's event handler on a simulated counter), homing,
 //! a constant speed move and a real print fragment, in virtual time.
 //! Checked: every position the host sees is bit-exact (motors = host
@@ -23,8 +24,8 @@ use kiseki_motion_eval::{FRAC_BITS, ONE};
 use kiseki_sim::{SimOutputs, SimStepOutput, SimTimedSpec};
 use std::path::{Path, PathBuf};
 
-/// 10 kHz on the simulator's 10 MHz clock.
-const MT: u32 = 1000;
+/// 5 kHz on the simulator's 10 MHz clock (the G0 timed firmware's rate).
+const MT: u32 = SimTimedSpec::G0_MOTION_TICK_TICKS;
 /// The tolerance unit: 1 us (the handler's group window and the counter's
 /// resolution are below it).
 const SLOT: u32 = 10;
@@ -215,9 +216,13 @@ fn check_timed(t: &Outcome, late: u32) -> f64 {
         for (p, &(at, dir, st, i, rev)) in pins.iter().zip(&ideal) {
             assert_eq!(p.2, dir, "motor {motor}: direction");
             let rel = p.0.wrapping_sub(at) as i32;
+            // The window's end is included: a crossing at u = 1 (the chord
+            // reaches the integer exactly at the sample's end, or the
+            // rounded-up first crossing is clamped there, `Recip::first`)
+            // is played at the end instant (seen at 5 kHz).
             let window = (if rev { 2 * MT } else { MT } + late) as i32;
             assert!(
-                rel >= -(SLOT as i32) && rel < window,
+                rel >= -(SLOT as i32) && rel <= window,
                 "motor {motor}: step at {} outside its window at {at}",
                 p.0
             );
@@ -245,7 +250,9 @@ fn check_timed(t: &Outcome, late: u32) -> f64 {
             // In 1 us units: the chord bound, one unit (the group window,
             // the counter, the least-period clamp at sample boundaries)
             // and the reciprocal tolerance (2^-12 of the tick).
-            let bound = 1.05 * pos / vmin * 100.0 + 2.0 + 100.0 * 2f64.powi(-12);
+            // (Slots per motion tick: `MT / SLOT`.)
+            let per = f64::from(MT / SLOT);
+            let bound = 1.05 * pos / vmin * per + 2.0 + per * 2f64.powi(-12);
             assert!(
                 err.abs() <= bound,
                 "motor {motor}: error {err} slots above {bound}"
@@ -275,7 +282,7 @@ fn check_timed(t: &Outcome, late: u32) -> f64 {
 }
 
 #[test]
-fn timed_steps_end_to_end_at_10_khz() {
+fn timed_steps_end_to_end_at_5_khz() {
     let t = scenario(TIMED);
     let ideal = check_timed(&t, 0);
 

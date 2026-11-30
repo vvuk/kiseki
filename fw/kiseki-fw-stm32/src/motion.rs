@@ -52,17 +52,18 @@ use kiseki_proto::{Fault, FaultCode, FaultSource, Severity};
 pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 
 /// Motion tick rate: one evaluator sample per motor per tick. PROVISIONAL.
-/// Timed step output (`KISEKI_STEP_OUTPUT=timed`): 10 kHz (user decision
-/// for the G0, 2026-11-29, `docs/step-timing-proposal.md` section 4); the
-/// housekeeping rotation's rates halve with it.
+/// Timed step output (`KISEKI_STEP_OUTPUT=timed`): 5 kHz (user decision
+/// for the G0, 2026-11-30, replacing the 10 kHz of 2026-11-29;
+/// `docs/step-timing-proposal.md` section 4); the housekeeping rotation's
+/// rates fall with it (a quarter of the burst build's).
 #[cfg(not(step_timed))]
 pub const MOTION_HZ: u32 = 20_000;
-/// Motion tick rate (timed step output: 10 kHz).
+/// Motion tick rate (timed step output: 5 kHz).
 #[cfg(step_timed)]
-pub const MOTION_HZ: u32 = 10_000;
+pub const MOTION_HZ: u32 = 5_000;
 
 /// Device ticks per motion tick, reported as `motion_tick_ticks` (400;
-/// timed step output 800).
+/// timed step output 1600).
 pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
 
 /// SysTick reload for [`MOTION_HZ`] (period = reload + 1 core cycles).

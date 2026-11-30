@@ -102,7 +102,7 @@ handler; old code, bench and tests removed.
 - [x] minor 7 (credit kick on ring length), minor 8 (catch-up cap counted; fault OPEN)
 - [ ] handler cost target <= 200 cycles/step not met (QEMU: 491-676 cycles + ~45): hand-shaped hot path (ksk-3380)
 - [ ] 64-tick stream-start trace (`--trace`) not built
-- [ ] bench profile b recorded at the device's tick rate (half speed on 10 kHz) not done
+- [x] bench profile b recorded at the device's tick rate (done 2026-11-30, branch handshape)
 - [x] hardware #172 (2026-11-30: lean, print mix, limit profile, analyser; results in the queue)
 
 ## Landing fix round (2026-11-30, review D findings 1-3 + experimental marking)
@@ -169,3 +169,13 @@ right after StartStream, with `BadStart` and no fault latched.
   field, not a shared load).
 - [x] Miri seed sweep (bounded repeat, justified: chasing this specific
   race), the fw-core line with `MIRIFLAGS=-Zmiri-seed=N`, each run alone under `timeout 600`: seeds 1-8 all pass (34 passed, 1 ignored each), 186-190 s wall each. Seed 2 failed before the fix.
+
+## 5 kHz tick and hand-shaped handler (branch handshape, 2026-11-30)
+
+- [x] G0 timed motion tick 5 kHz (1600 device ticks, `G0_TIMED_PERIOD`, assert ties it to MOTION_TICK_TICKS); step lead 3200
+- [x] limits recomputed (PROPOSED): SKR 4 steps/tick = 20 000 steps/s, one motor 16
+- [x] simulator defaults to 2000 ticks/motion tick for timed printers; e2e test at 5 kHz (window end inclusive, chord bound per slots/tick)
+- [x] bench stream: recording at the device's tick rate (print-mix half-speed bug fixed, test)
+- [x] check-tick-code: allowed wide calls are maxima; timed function list updated
+- [x] docs: motion.md, fw/README, proposal status, decisions rows, hardware queue #173, dev/user pages
+- [ ] hardware #173

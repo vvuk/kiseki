@@ -714,7 +714,9 @@ step 3 the fast path is inlined into `SysTick`), `motion::start_segment`,
 `motion::segment_done`, `SysTick`, `BoardHal::emit_pending` or `pulse_run_one` call a
 wide-arithmetic helper (`__multi3`, `__aeabi_lmul`,
 `__aeabi_[u]ldivmod`, the 32-bit `__aeabi_[u]idiv[mod]`, the 128-bit
-helpers; `bl` and `blx <symbol>`) beyond the allowed ones (SysTick: one
+helpers; `bl` and `blx <symbol>`) beyond the allowed ones (the allowed
+counts are maxima since 2026-11-30, so an image with less
+instrumentation, such as the `bench-lean` timed image, passes; SysTick: one
 `__aeabi_uldivmod`, the thermal chore, and one `__aeabi_uidiv`, the
 entry-lateness statistics) or grow beyond their bounds (lines of code,
 literal words included). Symbols are matched demangled by path, so
@@ -977,12 +979,16 @@ preempted by SysTick:
 only, with no motor driven (`docs/hardware-test-queue.md` #172,
 2026-11-30). Known limits:
 
-* the handler costs about 630 cycles (79 device ticks) per step, so the
-  advertised limit is low: SKR 1 step per tick per motor (10 000 steps/s,
-  four motors), one motor 5;
-* at that limit the tick runs close to the overrun guard's 7/8 window
-  (typical 677 of 800 measured): the bench image with analyser mirrors
-  tripped the guard on the limit profile;
+* measured (#172, at the then 10 kHz tick) the handler cost about 630
+  cycles (79 device ticks) per step and the limit was SKR 1 step per tick
+  per motor (10 000 steps/s, four motors), one motor 5; at that limit the
+  tick ran close to the overrun guard's 7/8 window (typical 677 of 800)
+  and the bench image with analyser mirrors tripped the guard;
+* since 2026-11-30 (ksk-3380) the handler is hand-shaped (about 385
+  cycles per step on the QEMU bench, was 636; target 200 not met) and the
+  motion tick is 5 kHz; the advertised limit is recomputed from an
+  estimate (SKR 4 steps per tick = 20 000 steps/s per motor, one motor
+  16), not yet measured (`docs/hardware-test-queue.md` #173);
 * the step lead (1 us) is shorter than Embassy's interrupt-masked
   sections, so about 5 % of steps come out late by fixed amounts (about
   2.7 to 4.3 us);
@@ -1007,18 +1013,21 @@ STEP pins are on more than one port.
 
 What changes in a timed image:
 
-* **Motion tick 10 kHz** (800 device ticks; user decision for the G0),
-  reported as `motion_tick_ticks` = 800. The housekeeping rotation keeps
-  its eight slots, so every chore runs half as often (PWM edges 400 us,
-  credit kicks 400 us, minimum sensor interval 800 us; proposal section 4).
-  `MAX_STEPS_PER_TICK` = `kiseki_fw_support::step_interval::g0_timed(available
-  motors)` (PROPOSED, `G0_COST` entry 79 measured on #172): SKR 1
-  (10 000 steps/s per motor, four motors), EBB36 5. A compile-time assert
+* **Motion tick 5 kHz** (1600 device ticks; user decision for the G0,
+  2026-11-30, replacing 10 kHz), reported as `motion_tick_ticks` = 1600.
+  The housekeeping rotation keeps its eight slots, so every chore runs at
+  a quarter of the burst build's rate (PROPOSED: PWM edge resolution 800
+  us, credit kicks 800 us, minimum sensor interval 1.6 ms; proposal
+  section 4). `MAX_STEPS_PER_TICK` =
+  `kiseki_fw_support::step_interval::g0_timed(available motors)`
+  (PROPOSED, `G0_COST` entry 50 ESTIMATED from the bench count of the
+  hand-shaped handler; #173 measures it): SKR 4 (20 000 steps/s per motor,
+  four motors), EBB36 16 (80 000 steps/s). A compile-time assert
   keeps the modelled tick at the limit (handler preemptions included)
   within the overrun guard's window budget (`tick_guard::budget`). Above it the per-sample check raises
   `Late` StopMotion.
-* **fw-core evaluates two ticks ahead** (`StepOutput::step_lead` = 1 600
-  device ticks) and hands each sample to `step_timed`; `BoardHal` turns it
+* **fw-core evaluates two ticks ahead** (`StepOutput::step_lead` = 3 200
+  device ticks, 400 us) and hands each sample to `step_timed`; `BoardHal` turns it
   into one entry of that motor's queue (`step_events::TimedOut::push`,
   `Filler::push`: first step time, interval, count; O(1)); after the fast
   path, every tick, held entries go out and TIM2 is pended once when an
@@ -1026,7 +1035,10 @@ What changes in a timed image:
   lost step latches `InternalError` (`INTERNAL_STEPS_LOST`).
 * **The step event interrupt** (`src/step_events.rs`, TIM2 capture/compare
   1, the device clock itself): `kiseki_fw_support::step_interval::Player::
-  service` per entry. Per event: the motors due within 0.5 us (DIR writes
+  service` per entry, hand-shaped for the M0+ (ksk-3380: the single-motor
+  run straight-line in TIM2; the next entry read from the queue straight
+  into the motor's state by `take`; several motors and a continuing run
+  out of line). Per event: the motors due within 0.5 us (DIR writes
   for a reversal first, at least 1 us after that motor's last STEP edge
   and 1 us before its next), one BSRR set write, poll TIM2 until 3 ticks
   (>= 250 ns) have passed since a read after the store, the reset word;
@@ -1036,8 +1048,11 @@ What changes in a timed image:
   2 us). One run makes at most 4 STEP writes, then re-arms 3 us later.
   Every run adds its time to `PLAY_STATS.busy`; the overrun guard's
   per-tick rule subtracts it from SysTick's cost. QEMU instruction counts
-  (`fw/step-time-bench/run.sh`): about 285-330 per step event, 160-280 per
-  sample's fill. The handler, the hand-over with the fill
+  (`fw/step-time-bench/run.sh`, cycle-weighted): 295 cycles for a step
+  inside an entry, 385 for a step ending its entry with the next taken
+  (636 before the shaping), 205-330 instructions per sample's fill. The
+  handler with its out-of-line parts (`take`, `run_one_more`,
+  `run_many`, `event_many`, `refill`), the hand-over with the fill
   (`step_timed_out`) and `recip_change` run from SRAM with `tick-in-ram`
   (`build.rs` `RAMTEXT_TIMED`, linker ASSERTs).
 * **Priorities** (M0+): 0 TIM2 (step events), 1 SysTick (motion tick), 2
@@ -1065,7 +1080,7 @@ and 4, printed by `kiseki-cli bench stream` as `timed steps:`, `event
 interrupt cost:`, `event entry lateness`, `queues:` and `fill` lines):
 handler entries, STEP writes, steps, busy time and the mean per entry,
 per write and per step (one consistent snapshot: the mean per entry can
-never exceed the run maximum plus the 6-tick entry estimate), the longest
+never exceed the run maximum: both include the 5-tick entry estimate), the longest
 run, DIR writes, capped runs, entry lateness (TIM2 CNT at entry minus the
 armed CCR1) as a maximum and a histogram (<= 1, 2, 4, 8, 16, > 16 us),
 steps emitted past their window, queue high-water per motor, entries held

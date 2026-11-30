@@ -581,7 +581,7 @@ With timed steps (`docs/motion.md` "Timed step output") a triggered
 stop lets the frames already placed play out (DECIDED 2026-11-29, as every
 ordinary stop): the motor travels up to two motion ticks past the trigger
 sample compared with the burst output (about 10 um at 50 mm/s homing at
-10 kHz). The reported position stays the pins' position. Benign: the
+10 kHz; about 20 um at the G0 timed build's 5 kHz). The reported position stays the pins' position. Benign: the
 simulator homes X/Y one microstep apart from a burst run; the host's
 trigger-position convention is still the burst staircase (a correction
 needs the output's lead as a capability, a wire change, round B or later).

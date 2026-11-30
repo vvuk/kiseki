@@ -27,3 +27,13 @@ no Option/bounds paths, one pass), target ~120 instructions per event.
 
 ## User decision 2026-11-30
 Hand-shape the TIM2 handler hot path (target about 200 CPU cycles per step; measured about 630 on the lean bench image: 78.7 device ticks per isolated step, 50 per step when four share an entry) AND drop the G0 timed motion tick to 5 kHz. Not dispatched yet: the user asked to wait until the running agents finish, then pause.
+
+## Hand-shaped handler (branch handshape, 2026-11-30)
+
+- [x] disassembly of the SKR timed image and the bench trace: top costs were loop-invariant hoisting of every motor's queue/state addresses into stack slots per entry (~30 instr), `Option<Entry>` through the stack into out-of-line `start` with spills (~80), hot fields beyond 124-byte offsets, 15-instruction lowest-bit search, two redundant TIM2 reads per event
+- [x] reshaped: `repr(C)` hot words first, STEP word in the motor state, single-motor run straight-line, `take` from the queue into the state, multi-motor and continuing runs out of line, de Bruijn low bit, edge read reused as `now`; fill: queue high-water from the push's own length
+- [x] bench harness: I/O as volatile words at fixed addresses (as MMIO); scenario 2 fixed to measure a step inside an entry; before measured with the same harness
+- [x] QEMU cycles before -> after: inside an entry 471 -> 295, entry's last step + next taken 636 -> 385, kick 666 -> 592, four out of phase 755 -> 613, four in one write 1564 -> 1228; fill 1 motor 352 -> 326
+- [ ] target 200 cycles/step NOT met: remaining cost mostly inherent; next steps would be the entry prepared by the fill (handler copies ready state) or assembly
+- [x] full statistics' note_late moved after the falling edge (was inside the pulse: the 3.1 us pulse on the full mirror image); run_max includes the entry overhead (mean per entry can no longer exceed it)
+- [ ] hardware #173: measure entry cost (G0_COST.entry 50 ESTIMATED), lead calibration (1 us likely shorter than compare-to-spin, ~14 ticks)

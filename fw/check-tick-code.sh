@@ -36,7 +36,7 @@ ELF=${1:-target/thumbv6m-none-eabi/release/kiseki-fw-stm32}
 OBJDUMP=${OBJDUMP:-llvm-objdump}
 WIDE='__aeabi_uidiv|__aeabi_uidivmod|__aeabi_idiv|__aeabi_idivmod|__multi3|__aeabi_lmul|__muldi3|__aeabi_uldivmod|__aeabi_ldivmod|__udivti3|__divti3|__umodti3|__modti3|__udivmodti4|__ashlti3|__lshrti3|__ashrti3|__mulodi4|__muloti4'
 
-# name|max lines of code (instructions and literal-pool words)|allowed wide calls (count per helper, "" for none).
+# name|max lines of code (instructions and literal-pool words)|allowed wide calls (most calls per helper, "" for none).
 # A name starting with "~" matches anywhere in the demangled symbol
 # (generic methods print as `<Type<..>>::name::<..>`).
 # segment_done 176 (2026-11-30, review C: the ring length read once for the
@@ -56,24 +56,27 @@ SysTick|3550|__aeabi_uidiv=1
 # statistics); step_timed_out is the hand-over with `Filler::push` inlined
 # (one entry per motor sample, no per-step work); recip_change the
 # reciprocal on a speed change (division-free since review C: a table
-# seed, two Newton steps, an exact ceiling). Round C (one entry per step):
-# TIM2 is the run loop with the single-motor fast path (event_one,
-# event_many, start, refill out of line, listed too). Bounds cover the
-# bench image (2026-11-30: TIM2 204, step_timed_out 388 with the arm owed
-# for idle motors and the bench fill timing, event_one 211, event_many
-# 232, start 116, refill 154, recip_change 263 with the seed inlined).
+# seed, two Newton steps, an exact ceiling). Hand-shaped (ksk-3380,
+# 2026-11-30): TIM2 is the entry, the kick check and the single-motor run
+# (one event, the next armed) in line; out of line, listed too: the rest
+# of a single-motor run (`run_one_more`), the run with several motors
+# (`run_many`, `event_many`), the next entry taken straight from the
+# queue (`take`), the kick's refill. Bounds cover the bench image
+# (2026-11-30: TIM2 338, step_timed_out 318, run_one_more 198, run_many
+# 110, event_many 284, take 95, refill 47, recip_change 263).
 # Run it on a
 # timed image too: `sh check-tick-code.sh <timed ELF>`.
 CHECKS_TIMED='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
 kiseki_fw_core::motion::start_segment|200|
 kiseki_fw_core::motion::segment_done|180|
 SysTick|4100|__aeabi_uidiv=1
-TIM2|260|
+TIM2|380|
 ~::step_timed_out::<|420|
-~::event_one::<|260|
-~::event_many::<|420|
-~step_interval::Player<4>>::start|150|
-~::refill::<|200|
+~::run_one_more::<|230|
+~::run_many::<|130|
+~::event_many::<|330|
+~step_interval::Player<4>>::take::<|115|
+~::refill::<|60|
 kiseki_fw_support::step_interval::recip_change|300|'
 # Since ksk-dhie step 3 the fast path (formerly `Device::fast_path_busy`)
 # is inlined into SysTick (in SRAM with tick-in-ram) and the chore of the
@@ -137,8 +140,16 @@ echo "$CHECKS" | while IFS='|' read -r name max allow; do
   if [ "$n" -gt "$max" ]; then
     echo "check-tick-code: FAIL $name over its bound"; exit 1
   fi
-  if [ "${calls}" != "${allow}" ]; then
-    echo "check-tick-code: FAIL $name wide-arithmetic calls differ from the allowed set"; exit 1
+  # Allowed counts are maxima: fewer calls (an image with less
+  # instrumentation, e.g. `bench-lean`) pass; a helper not listed, or
+  # more calls of one than allowed, fail.
+  over=$(awk -v got="$calls" -v ok="$allow" 'BEGIN {
+      n = split(ok, a, " "); for (i = 1; i <= n; i++) { split(a[i], kv, "="); lim[kv[1]] = kv[2] }
+      n = split(got, g, " ");
+      for (i = 1; i <= n; i++) { split(g[i], kv, "=");
+        if (!(kv[1] in lim) || kv[2] + 0 > lim[kv[1]] + 0) printf "%s ", g[i] } }')
+  if [ -n "$over" ]; then
+    echo "check-tick-code: FAIL $name wide-arithmetic calls above the allowed maxima: $over"; exit 1
   fi
 done || fail=1
 exit $fail

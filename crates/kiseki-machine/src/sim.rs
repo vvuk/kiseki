@@ -110,8 +110,10 @@ pub struct SimOptions {
     /// `SimTx::FIRMWARE`); `None`: unbounded (the default).
     pub tx: Option<kiseki_sim::SimTx>,
     /// Device ticks per motion tick every simulated device reports and
-    /// runs (the simulator's clock is 10 MHz: 500 = 20 kHz, the default;
-    /// 1000 = 10 kHz, the G0 firmware's rate with timed steps).
+    /// runs (the simulator's clock is 10 MHz: 500 = 20 kHz). `None`: the
+    /// target firmware's rate, 500 with burst steps, with timed steps
+    /// the G0 timed firmware's 5 kHz
+    /// (`kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS`, 2000).
     pub motion_tick_ticks: Option<u32>,
     /// Every device's step output (`kiseki_sim::SimStepOutput`; default
     /// burst).
@@ -459,9 +461,12 @@ impl SimPrinter {
                 boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
                 tx: opts.tx,
                 step_output: opts.step_output,
-                motion_tick_ticks: opts
-                    .motion_tick_ticks
-                    .unwrap_or(SimConfig::default().motion_tick_ticks),
+                motion_tick_ticks: opts.motion_tick_ticks.unwrap_or(match opts.step_output {
+                    kiseki_sim::SimStepOutput::Burst => SimConfig::default().motion_tick_ticks,
+                    kiseki_sim::SimStepOutput::Timed(_) => {
+                        kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS
+                    }
+                }),
                 ..SimConfig::default()
             };
             let cycle = |v: &[Duration]| {

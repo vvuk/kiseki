@@ -429,16 +429,36 @@ spacing and leave the CPU free; (e) shortens the clumps. Each is a bean.
 ## Timed step output (G0, interval mechanism, behind `KISEKI_STEP_OUTPUT=timed`; EXPERIMENTAL)
 
 **Experimental; the default is burst.** Bench-tested on the SKR without
-driven motors (`docs/hardware-test-queue.md` #172, 2026-11-30): bit-exact
-at the limit, but the handler costs about 630 cycles per step (limit SKR
-1 step/tick, one motor 5), the tick at the limit runs close to the
-overrun guard's window (typical 677 of 800; the mirror bench image
-tripped it), and about 5 % of steps are late by fixed amounts of about
-2.7 to 4.3 us because the 1 us lead is shorter than Embassy's
-interrupt-masked sections (time queue, USB). The EBB36 timed image is
-over its flash budget. Open: a hand-shaped handler and a 5 kHz tick
-(user decision 2026-11-30, a later branch), driven motors, the default
-switch, EBB36, H723.
+driven motors (`docs/hardware-test-queue.md` #172, 2026-11-30, at the
+then 10 kHz tick): bit-exact at the limit, but the handler cost about 630
+cycles per step (limit SKR 1 step/tick, one motor 5), the tick at the
+limit ran close to the overrun guard's window (typical 677 of 800; the
+mirror bench image tripped it), and about 5 % of steps were late by fixed
+amounts of about 2.7 to 4.3 us because the 1 us lead is shorter than
+Embassy's interrupt-masked sections (time queue, USB). Since then (user
+decision 2026-11-30, ksk-3380): the handler's hot path is hand-shaped
+(about 385 cycles per step on the bench's count, target 200 not met, see
+"Arming") and the G0 timed motion tick is **5 kHz** (1600 device ticks);
+neither is measured on hardware yet (`docs/hardware-test-queue.md`
+#173). The EBB36 timed image is over its flash budget. Open: hardware
+measurement of both, driven motors, the default switch, EBB36, H723.
+
+**Tick rate 5 kHz** (timed builds only; burst builds stay at 20 kHz, the
+H723 is unchanged). Reported as `motion_tick_ticks` = 1600; the step
+lead is two ticks (400 us), so ordinary stops play out up to about 600
+us. The chord error at the proposal's aggressive case (Trident, 20 000
+mm/s^2, 1e6 mm/s^3) is a T^2 / 8 = 0.016 step plus 0.064 j T^3 = 8e-5
+step: 1.0 us at 100 mm/s (16 000 steps/s), still near the 1 us
+resolution the handler groups at (`docs/step-timing-proposal.md`
+section 2). Housekeeping runs one chore per motion tick in eight slots,
+so every chore runs at a quarter of the burst build's rate (PROPOSED,
+accepted for now by the user decision): heater and fan PWM edge
+resolution 800 us (fan at 100 Hz: 12.5 duty steps; heater 100 ms period:
+125), Credit latency up to four ticks (800 us), minimum sensor interval
+8 motion ticks = 1.6 ms (`SensorError::IntervalTooShort` below it),
+probe batch flush and sensor sampling up to 1.6 ms later, supervisor
+beat checked every 31 board slots (49.6 ms). All thermal safety bounds
+are hundreds of milliseconds (`docs/thermal.md`).
 
 Design: `docs/step-timing-proposal.md` (accepted 2026-11-29; mechanism
 changed by user decision the same day: per-motor step intervals instead
@@ -499,21 +519,52 @@ handler arms `lead` (1 us) before its own next action. Either way it then
 spins to the action's exact device tick before the BSRR write, so every
 step is written at its planned time plus a constant few cycles, unless a
 critical section delays the entry beyond the lead (module doc "Step time"
-and "Arming"). QEMU cycle-weighted counts (`fw/step-time-bench`, round C,
-normal image): an idle motor's step 676 cycles, a step ending its entry
-with the next taken 491, a step inside an entry 662, a DIR write 997, two
-motors in one write 1113, four 1575 (plus about 30 for exception entry
-and exit and about 15 for the counter reads): about 70-90 device ticks
-per step, not yet the 25 targeted (the Rust code spills; a hand-shaped
-hot path is open, ksk-3380).
+and "Arming").
+
+**Handler cost** (hand-shaped, ksk-3380, 2026-11-30). QEMU
+cycle-weighted counts (`fw/step-time-bench`: Cortex-M0+ cycle weights,
+no wait states, I/O as volatile words like the firmware's registers;
+normal image's statistics level; before -> after): a step inside an
+entry 471 -> 295 cycles, a step ending its entry with the next taken
+636 -> 385 (the path at one step per tick or more; the SKR measured 78.7
+device ticks = 630 cycles on it before), an idle motor's first step
+(kick) 666 -> 592, a DIR write 914 -> 867, two motors in one write 1092
+-> 868, four 1564 -> 1228, four motors out of phase (one step) 755 ->
+613. The target of about 200 cycles per step is not met. Where the
+cycles went (disassembly of the timed SKR image and the bench's
+per-address trace): the run loop hoisted every motor's queue and state
+addresses into stack slots on each entry (about 30 instructions before
+the first event); the next entry went through an `Option<Entry>` on the
+stack into an out-of-line `start` that spilled again (about 80); hot
+fields sat beyond the 124-byte immediate offset (three instructions per
+access); the lowest set bit took 15 instructions; and the low-time check
+and the loop re-read TIM2 CNT twice per event. Now: the hot words first
+(`repr(C)`), the STEP word in the motor's own 32-byte state, the common
+run (one event, the next armed) straight-line with one motor's state
+behind one pointer, the next entry read from the queue into that state
+(`take`, out of line so its addresses are not hoisted into every entry),
+the multi-motor run and a continuing run out of line, the lowest set bit
+by a de Bruijn multiply, the counter read that timed the falling edge
+reused as the next `now`. What remains on the 385-cycle path is mostly
+inherent to the design: exception entry, the kick word (an acquire), the
+spin and pulse, the queue pop (two barriers), the entry's clamps
+(staleness, DIR, spacing), the compare armed and checked, the idle word,
+the armed instant and the busy total. Getting to 200 would need the
+entry's preparation moved to the fill (the handler copying a ready
+state) or assembly.
 
 **Limit.** `step_interval::g0_timed(motors)`: worst case every step is its
 own entry; `motors * L * entry <= share` (1/2 of the tick) and `other +
 motors * fill + motors * L * entry <= budget` (7/8), `L * 2 us <= T`.
-`G0_COST` (PROPOSED, the one block to update from hardware): entry 79
-device ticks per step event (measured, #172: 78.7 with one motor; round
-C's QEMU estimate was 70), fill 40, other 190: SKR 1 step/tick (modelled
-tick 666 of the guard's 700), one motor 5. A compile-time assert keeps
+`G0_COST` (PROPOSED, the one block to update from hardware): entry 50
+device ticks per step event (ESTIMATED: #172 measured 78.7 for the old
+handler, whose bench count on that path was 636 cycles; the shaped one
+counts 385, so 48 by the same ratio), fill 40, other 190 (per tick, so
+unchanged at 5 kHz), period 1600 (`G0_TIMED_PERIOD`): SKR (four motors)
+4 steps/tick = 20 000 steps/s per motor (modelled tick 1 150 of the
+guard's 1 400, handler 800 of its share 800), one motor 16 = 80 000
+steps/s (EBB36). Before (10 kHz, entry 79): SKR 1 = 10 000 steps/s, one
+motor 5 = 50 000. A compile-time assert keeps
 the modelled wall time at the limit (handler preemptions included) within
 the overrun guard's window budget (`tick_guard::budget`, 7/8); the
 measured tick at the limit (677 typical) leaves about 3 %, so a mirror
@@ -539,8 +590,12 @@ counter's tick and the group window (worst 4 ticks early, 9 late in
 virtual time), across the counter's wrap, a handler late by 0-100 us
 (nothing lost), coincident motors sharing writes, full queues (held,
 merged, lost on a reversal), lock-out drop, busy <= entries x (run max +
-overhead). End to end (Ender 3 example at 10 kHz): worst error 0.86 us,
-X cruise intervals within one device tick (0.1 us) of 125 us.
+overhead). End to end (Ender 3 example at 5 kHz since 2026-11-30): every
+step within its window (its end included: a crossing at u = 1 plays at
+the end instant), worst error 0.26 us at one step per tick or more and
+7.0 us at the slowest steps checked (within the chord bound dp / v),
+X cruise intervals within one device tick (0.1 us) of 125 us. (At 10
+kHz: worst 0.86 us.)
 
 ## Validation at enqueue (fw-core, implemented, impl)
 

@@ -215,7 +215,7 @@ fn main() {
     // Step output (bean ksk-3kkc, docs/step-timing-proposal.md): `burst`
     // (default: every sample's steps as one burst in the motion tick) or
     // `timed` (G0 only: steps placed inside the tick, played by the TIM2
-    // compare interrupt; motion tick 10 kHz). The H723's timed output is
+    // compare interrupt; motion tick 5 kHz). The H723's timed output is
     // DMA playback (round D), not built yet.
     println!("cargo:rerun-if-env-changed=KISEKI_STEP_OUTPUT");
     let timed = match env("KISEKI_STEP_OUTPUT").as_deref() {
@@ -931,20 +931,20 @@ const RAMTEXT_TIMED: &[(&str, &str)] = &[
         ".text*._R*14kiseki_fw_core6motion14step_timed_out*",
     ),
     (
-        "step_interval::Player::event_one",
-        ".text*._R*17kiseki_fw_support13step_interval*6Player*9event_one*",
+        "step_interval::Player::take",
+        ".text*._R*17kiseki_fw_support13step_interval*6Player*4take*",
+    ),
+    (
+        "step_interval::Player::run_one_more",
+        ".text*._R*17kiseki_fw_support13step_interval*6Player*12run_one_more*",
+    ),
+    (
+        "step_interval::Player::run_many",
+        ".text*._R*17kiseki_fw_support13step_interval*6Player*8run_many*",
     ),
     (
         "step_interval::Player::event_many",
         ".text*._R*17kiseki_fw_support13step_interval*6Player*10event_many*",
-    ),
-    (
-        "step_interval::Player::collect",
-        ".text*._R*17kiseki_fw_support13step_interval*6Player*7collect*",
-    ),
-    (
-        "step_interval::Player::start",
-        ".text*._R*17kiseki_fw_support13step_interval*6Player*5start*",
     ),
     (
         "step_interval::Player::refill",
