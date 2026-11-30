@@ -221,7 +221,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCtx<'_, M, Q, P> {
     pub fn halt<H: MotionHal>(&mut self, hal: &mut H) {
         let now = hal.now();
         self.m.halt(&mut self.mp, now);
-        hal.discard_steps();
+        if crate::motion::ORDINARY_STOP_DROPS_STEPS {
+            hal.discard_steps();
+        }
     }
 
     /// A motor may be streaming (fast-path hint).

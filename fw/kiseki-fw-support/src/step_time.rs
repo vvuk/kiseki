@@ -388,17 +388,26 @@ impl<const S: usize, const T: usize, const DP: usize> Frame<S, T, DP> {
         self.set.get(slot).map_or(0, |x| x.load(Ordering::Relaxed))
     }
 
-    fn put_tail(&self, round: usize, mask: u32) -> bool {
-        let Some(x) = self.tail.get(round) else {
-            return false;
-        };
-        x.store(x.load(Ordering::Relaxed) | mask, Ordering::Relaxed);
+    /// Put `mask` into the first tail round at or after the frame's
+    /// rounds where none of its bits is set yet (a motor's steps never
+    /// share a round). `false`: the tail is full (the step is lost; the
+    /// caller counts it, which latches a fault).
+    fn push_tail(&self, mask: u32) -> bool {
         let n = self.tail_len.load(Ordering::Relaxed) as usize;
-        if round >= n {
-            self.tail_len
-                .store(round.wrapping_add(1) as u32, Ordering::Relaxed);
+        // The first round without one of these bits: tails of different
+        // motors share rounds, one motor's never do.
+        for (r, x) in self.tail.iter().enumerate() {
+            let w = x.load(Ordering::Relaxed);
+            if w & mask == 0 {
+                x.store(w | mask, Ordering::Relaxed);
+                if r >= n {
+                    self.tail_len
+                        .store(r.wrapping_add(1) as u32, Ordering::Relaxed);
+                }
+                return true;
+            }
         }
-        true
+        false
     }
 
     /// Events (occupied slots) in this frame: the bitmap's population
@@ -462,6 +471,16 @@ impl<const R: usize, const S: usize, const T: usize, const DP: usize> Table<R, S
         self.frames.get((abs as usize) & R.wrapping_sub(1))
     }
 
+    /// Start tick of frame `abs` if it is sealed (not yet played): lets a
+    /// handler (or a simulated player) look before [`Player::begin`].
+    pub fn sealed_start(&self, abs: u32) -> Option<u32> {
+        let f = self.frame(abs)?;
+        if f.ready.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        Some(f.start.load(Ordering::Relaxed))
+    }
+
     /// The frame with absolute number `abs` (diagnostics and tests).
     pub fn frame_at(&self, abs: u32) -> Option<&Frame<S, T, DP>> {
         self.frame(abs)
@@ -514,6 +533,15 @@ pub struct Stats {
     pub late_fills: u32,
     /// Steps discarded by [`Filler::clear`].
     pub discarded: u32,
+    /// Motor samples whose window the ring's free frames cut (a player
+    /// late by `R - 3` frames or more; placement compressed, counts exact).
+    pub clamped: u32,
+    /// Seals deferred because the player still held the frame's ring
+    /// slot.
+    pub seal_waits: u32,
+    /// Steps that could not be placed (a full burst tail, a full ring):
+    /// the count would be wrong, so [`Filler::fault`] latches.
+    pub lost: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -640,6 +668,11 @@ impl<const M: usize> Filler<M> {
         })
     }
 
+    /// A step was lost (see [`Stats::lost`]): the board latches a fault.
+    pub const fn fault(&self) -> bool {
+        self.stats.lost != 0
+    }
+
     /// The grid.
     pub const fn grid(&self) -> Grid {
         self.grid
@@ -683,9 +716,11 @@ impl<const M: usize> Filler<M> {
     ) -> i32 {
         // Frames from the base the ring may hold: R minus the frames the
         // player has not finished yet (the playing one and sealed ones).
+        // 0: the ring is full (the player is R - 1 or more frames late);
+        // nothing may be written, the fill refuses and latches.
         let playing = table.playing.load(Ordering::Acquire);
         let behind = self.base.wrapping_sub(playing) as i32;
-        (R as i32).saturating_sub(behind.clamp(0, R as i32)).max(1)
+        (R as i32).saturating_sub(behind.clamp(0, R as i32))
     }
 
     /// Place every sample of one motion tick (`jobs`, in evaluation order).
@@ -701,7 +736,8 @@ impl<const M: usize> Filler<M> {
         let s = i32::from(self.grid.slots);
         let earliest = (self.slot_q16(now) >> SLOT_BITS).saturating_add(1).max(0);
         // At most 8 frames of at most 128 slots.
-        let limit = self.frames_ahead(table).wrapping_mul(s).wrapping_sub(1);
+        let ahead = self.frames_ahead(table);
+        let limit = ahead.wrapping_mul(s).wrapping_sub(1);
         // Budget: a cheap bound first (existing events plus every step);
         // only when it fails, count exactly per level.
         let budget = u32::from(self.grid.budget);
@@ -709,6 +745,12 @@ impl<const M: usize> Filler<M> {
             .iter()
             .fold(0u32, |a, j| a.saturating_add(j.steps.unsigned_abs()));
         if total == 0 {
+            return;
+        }
+        if ahead == 0 {
+            // The player holds every frame: writing would alias one it has
+            // not played. Refuse; the count is wrong now, so latch.
+            self.stats.lost = self.stats.lost.saturating_add(total);
             return;
         }
         let mut level = 0u32;
@@ -735,6 +777,7 @@ impl<const M: usize> Filler<M> {
         }
         let mut tracks = self.tracks;
         let mut stats = self.stats;
+        let mut lost = 0u32;
         for j in jobs {
             self.place_job(
                 Some(table),
@@ -750,8 +793,10 @@ impl<const M: usize> Filler<M> {
                         Place::Slot(k) => {
                             frame.put(k as usize, mask);
                         }
-                        Place::Tail(_, r) => {
-                            frame.put_tail(r as usize, mask);
+                        Place::Tail(..) => {
+                            if !frame.push_tail(mask) {
+                                lost = lost.wrapping_add(1);
+                            }
                         }
                     }
                 },
@@ -765,6 +810,7 @@ impl<const M: usize> Filler<M> {
         }
         self.tracks = tracks;
         self.stats = stats;
+        self.stats.lost = self.stats.lost.wrapping_add(lost);
     }
 
     /// Most events in a frame the fill may still write (popcount; only
@@ -923,6 +969,11 @@ impl<const M: usize> Filler<M> {
         } else {
             w_hi
         };
+        if hi > limit {
+            // A lagging player left too few frames: the window is cut
+            // (counts stay exact; placement is compressed).
+            stats.clamped = stats.clamped.wrapping_add(1);
+        }
         let mut hi = hi.min(limit);
         let room = hi.saturating_sub(lo).saturating_add(1).max(0) as u32;
         // Precise at `gap`, else packed one slot apart, else a tail.
@@ -1018,6 +1069,13 @@ impl<const M: usize> Filler<M> {
                 fstart = fstart.wrapping_sub(s);
                 f = f.wrapping_sub(1);
             }
+            if k <= prev || k > limit {
+                // The clamps left no slot for this step (the DIR-setup
+                // shift in a window filled to the last slot, a cut
+                // window): it and the rest go to the tail, never onto
+                // this motor's previous slot.
+                break;
+            }
             if k > ideal && ideal < earliest {
                 stats.late_steps = stats.late_steps.wrapping_add(1);
             }
@@ -1038,8 +1096,11 @@ impl<const M: usize> Filler<M> {
             if first_frame.is_none() {
                 first_frame = Some(fr);
             }
-            for r in 0..tail {
-                put(fr, Place::Tail(0, r), b.step);
+            // After the rounds this frame's tail already holds (an earlier
+            // job of this fill, a catch-up sample, an earlier fill): a
+            // round per step, never ORed onto one of this motor's.
+            for _ in 0..tail {
+                put(fr, Place::Tail(0, 0), b.step);
             }
             prev = prev.max(k);
         }
@@ -1068,6 +1129,13 @@ impl<const M: usize> Filler<M> {
             let Some(f) = table.frame(self.base) else {
                 break;
             };
+            // Never seal into a ring slot the player has not finished with
+            // (the base frame R behind it); wait for it to catch up.
+            let playing = table.playing.load(Ordering::Acquire);
+            if self.base.wrapping_sub(playing) as i32 >= R as i32 {
+                self.stats.seal_waits = self.stats.seal_waits.wrapping_add(1);
+                break;
+            }
             let into = now.wrapping_sub(self.base_tick) as i32;
             if into >= 0 {
                 let cur = (into as u32)
@@ -1140,27 +1208,31 @@ impl<const M: usize> Filler<M> {
                 f.put(k, add);
             }
         }
-        let start = f.tail_len.load(Ordering::Relaxed) as usize;
         for (c, b) in carry.iter_mut().zip(self.bits.iter()) {
-            let mut r = start;
             while *c > 0 {
-                f.put_tail(r, b.step);
-                self.stats.tail = self.stats.tail.wrapping_add(1);
+                if f.push_tail(b.step) {
+                    self.stats.tail = self.stats.tail.wrapping_add(1);
+                } else {
+                    self.stats.lost = self.stats.lost.wrapping_add(1);
+                }
                 *c = c.wrapping_sub(1);
-                r = r.wrapping_add(1);
             }
         }
     }
 
-    /// Halt or fault: clear every frame not yet played (and the rest of
-    /// the playing one), forget the tracks. Returns the steps discarded.
+    /// Fault (the firmware no longer trusts itself): clear every step not
+    /// yet played (and the rest of the playing one), forget the tracks.
+    /// Sealed frames stay sealed, empty, so a player that lags passes
+    /// through them on its schedule (no resynchronisation needed); the
+    /// frames being filled stay unsealed. Every motor's next step writes
+    /// its DIR word again (the dropped frames may have held a reversal).
+    /// Call with the event interrupt masked. Returns the steps discarded.
     pub fn clear<const R: usize, const S: usize, const T: usize, const DP: usize>(
         &mut self,
         table: &Table<R, S, T, DP>,
     ) -> u32 {
         let mut gone = 0u32;
         for f in &table.frames {
-            f.ready.store(0, Ordering::Release);
             for k in 0..S {
                 let w = f.word(k);
                 for b in &self.bits {
@@ -1182,6 +1254,7 @@ impl<const M: usize> Filler<M> {
         }
         for t in &mut self.tracks {
             t.last = NEVER;
+            t.dir = 0;
         }
         self.stats.discarded = self.stats.discarded.wrapping_add(gone);
         gone
@@ -1205,6 +1278,11 @@ pub struct Event {
     /// STEP active word (write, wait the pulse width, write it with halves
     /// swapped).
     pub set: u32,
+    /// Device tick the event is due: the frame start plus the slot's
+    /// offset, but never earlier than one slot after this frame's DIR
+    /// write (DIR setup holds even when the player runs late). An event
+    /// whose `due` has passed fires at once.
+    pub due: u32,
 }
 
 /// The event interrupt's side: plays sealed frames in order, consuming
@@ -1212,6 +1290,13 @@ pub struct Event {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Player {
     frame: u32,
+    /// Device ticks per slot.
+    slot_ticks: u32,
+    /// Frame start of the current frame.
+    start: u32,
+    /// No event before this tick (DIR setup), when `hold_on`.
+    hold: u32,
+    hold_on: bool,
     /// Next slot to search from in the current frame.
     cursor: u16,
     /// Next tail round.
@@ -1222,10 +1307,15 @@ pub struct Player {
 }
 
 impl Player {
-    /// A player starting at absolute frame `frame`.
-    pub const fn new(frame: u32) -> Self {
+    /// A player starting at absolute frame `frame` on a grid of
+    /// `slot_ticks` device ticks per slot.
+    pub const fn new(frame: u32, slot_ticks: u32) -> Self {
         Self {
             frame,
+            slot_ticks,
+            start: 0,
+            hold: 0,
+            hold_on: false,
             cursor: 0,
             tail: 0,
             started: false,
@@ -1240,10 +1330,13 @@ impl Player {
 
     /// Start the current frame: `None` while it is not sealed (the caller
     /// retries when kicked; nothing is skipped). Publishes the frame as
-    /// playing.
+    /// playing. `now`: the device tick at which the caller writes the
+    /// returned DIR words (right after this call); the frame's events are
+    /// then due no earlier than one slot later.
     pub fn begin<const R: usize, const S: usize, const T: usize, const DP: usize>(
         &mut self,
         table: &Table<R, S, T, DP>,
+        now: u32,
     ) -> Option<FrameStart<DP>> {
         table.playing.store(self.frame, Ordering::Release);
         let f = table.frame(self.frame)?;
@@ -1258,12 +1351,17 @@ impl Player {
         self.cursor = 0;
         self.tail = 0;
         let mut dir = [0u32; DP];
+        let mut any = 0u32;
         for (d, s) in dir.iter_mut().zip(f.dir.iter()) {
             *d = s.load(Ordering::Relaxed);
+            any |= *d;
             s.store(0, Ordering::Relaxed);
         }
+        self.start = f.start.load(Ordering::Relaxed);
+        self.hold_on = any != 0;
+        self.hold = now.wrapping_add(self.slot_ticks);
         Some(FrameStart {
-            start: f.start.load(Ordering::Relaxed),
+            start: self.start,
             dir,
         })
     }
@@ -1294,9 +1392,16 @@ impl Player {
                     v
                 });
                 self.cursor = slot.wrapping_add(1) as u16;
+                let mut due = self
+                    .start
+                    .wrapping_add((slot as u32).wrapping_mul(self.slot_ticks));
+                if self.hold_on && (self.hold.wrapping_sub(due) as i32) > 0 {
+                    due = self.hold;
+                }
                 return Some(Event {
                     slot: slot as u16,
                     set,
+                    due,
                 });
             }
             w = w.wrapping_add(1);

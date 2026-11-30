@@ -9,12 +9,16 @@
 //! [`crate::SimConfig::step_output`]; the burst recording stays the
 //! default.
 //!
-//! The simulated player keeps up perfectly: a frame is played as soon as
-//! it is sealed, with each step at its frame start plus slot times slot
-//! length (a frame's burst tail, the over-limit case, one slot after its
-//! last event per round). [`crate::SimOutputs::steps`] counts a step when
-//! its frame is played, up to the evaluation lead (two motion ticks) before
-//! its recorded time; the simulated endstops read that count.
+//! The simulated player ([`SimTimedSpec::player_lag`]): by default it
+//! plays a frame as soon as it is sealed, with each step at its frame
+//! start plus slot times slot length (a frame's burst tail, the over-limit
+//! case, one slot after its last event per round);
+//! [`crate::SimOutputs::steps`] counts a step when its frame is played, up
+//! to the evaluation lead (two motion ticks) before its recorded time; the
+//! simulated endstops read that count. With a lag of `l` frames it plays
+//! as a real event interrupt that runs `l` frames late: frame `k` is
+//! finished (and its ring slot freed) only once `now >= start_k + (l + 1)
+//! T`, so the ring holds the frames a real player still owns.
 
 use kiseki_fw_support::step_time::{
     Chord, Filler, Grid, Job, LEAD_TICKS, MotorBits, Player, Table,
@@ -30,6 +34,10 @@ pub struct SimTimedSpec {
     pub budget: u16,
     /// Least slots between two steps of one motor.
     pub gap: u16,
+    /// The simulated player: `None` plays each frame when it is sealed;
+    /// `Some(l)` plays like an event interrupt `l` frames late (0: on
+    /// time).
+    pub player_lag: Option<u8>,
 }
 
 impl SimTimedSpec {
@@ -39,6 +47,7 @@ impl SimTimedSpec {
         slots: Grid::G0_10KHZ.slots,
         budget: Grid::G0_10KHZ.budget,
         gap: Grid::G0_10KHZ.gap,
+        player_lag: None,
     };
 }
 
@@ -53,7 +62,7 @@ pub enum SimStepOutput {
     Timed(SimTimedSpec),
 }
 
-const R: usize = 4;
+const R: usize = 8;
 const S: usize = kiseki_fw_support::step_time::MAX_SLOTS;
 const TAIL: usize = 128;
 const MOTORS: usize = 8;
@@ -65,6 +74,8 @@ pub(crate) struct TimedSim {
     jobs: Vec<Job>,
     pub(crate) lead: u32,
     slot_ticks: u32,
+    motion_ticks: u32,
+    lag: Option<u8>,
     dir: [i8; MOTORS],
 }
 
@@ -97,10 +108,12 @@ impl TimedSim {
         Some(Self {
             filler: Filler::new(grid, b, now)?,
             table: Box::default(),
-            player: Player::new(0),
+            player: Player::new(0, grid.slot_ticks),
             jobs: Vec::new(),
             lead: LEAD_TICKS.saturating_mul(motion_tick_ticks),
             slot_ticks: grid.slot_ticks,
+            motion_ticks: motion_tick_ticks,
+            lag: spec.player_lag,
             dir: [0; MOTORS],
         })
     }
@@ -134,7 +147,24 @@ impl TimedSim {
     pub(crate) fn seal_and_play(&mut self, now: Tick, out: &mut Vec<(Tick, u8, i8)>) {
         self.filler
             .seal(&self.table, now.wrapping_add(self.lead), now);
-        while let Some(fs) = self.player.begin(&self.table) {
+        loop {
+            let begun = match self.lag {
+                None => now,
+                Some(l) => {
+                    let Some(start) = self.table.sealed_start(self.player.frame()) else {
+                        break;
+                    };
+                    let l = u32::from(l);
+                    let done = start.wrapping_add((l + 1) * self.motion_ticks);
+                    if (now.wrapping_sub(done) as i32) < 0 {
+                        break;
+                    }
+                    start.wrapping_add(l * self.motion_ticks)
+                }
+            };
+            let Some(fs) = self.player.begin(&self.table, begun) else {
+                break;
+            };
             for (m, d) in self.dir.iter_mut().enumerate() {
                 let b = bits(m);
                 if fs.dir[0] & b.dir_fwd != 0 {
@@ -147,6 +177,8 @@ impl TimedSim {
             let mut last = 0u32;
             while let Some(ev) = self.player.next(&self.table) {
                 last = u32::from(ev.slot);
+                // The scheduled time (the window and error checks use it);
+                // a late player's pins are later by its lag.
                 let t = fs.start.wrapping_add(last.wrapping_mul(self.slot_ticks));
                 self.emit(ev.set, t, out);
             }
@@ -167,11 +199,17 @@ impl TimedSim {
         }
     }
 
-    /// Halt or fault: drop the unsealed frames (the played ones are
+    /// Lock-out or `Shutdown` fault: drop the pending frames (the played ones are
     /// trimmed by the caller from the log). Returns the steps dropped.
     pub(crate) fn clear(&mut self) -> u32 {
         self.jobs.clear();
         self.filler.clear(&self.table)
+    }
+
+    /// Steps the filler could not place (a full ring or tail): the
+    /// firmware latches `InternalError`.
+    pub(crate) fn lost(&self) -> u32 {
+        self.filler.stats.lost
     }
 
     pub(crate) fn stats(&self) -> kiseki_fw_support::step_time::Stats {

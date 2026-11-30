@@ -1785,7 +1785,8 @@ pub enum FaultCode {
     PositionMismatch,
     /// A firmware self-check found an internal error (a bug, never an
     /// input): `System`, `Shutdown`, `detail` = cause in bits 31..16
-    /// ([`INTERNAL_TICK_REFUSED`]), a cause value in 15..0. Latched like
+    /// ([`INTERNAL_TICK_REFUSED`], [`INTERNAL_STEPS_LOST`]), a cause value
+    /// in 15..0. Latched like
     /// [`FaultCode::InterruptPriority`] (until reset; motion, enables,
     /// heating and configuration refused), link up.
     InternalError,
@@ -1796,6 +1797,14 @@ pub enum FaultCode {
 /// in progress (`IrqCell`, a second user); that tick's work was skipped,
 /// so steps may be lost. Low 16 bits: refusals counted so far.
 pub const INTERNAL_TICK_REFUSED: u32 = 1 << 16;
+
+/// [`FaultCode::InternalError`] cause: the timed step output could not
+/// place steps it was handed (its event ring was full because the event
+/// interrupt fell `R - 1` frames behind, or a frame's burst tail
+/// overflowed), so the pins would no longer carry the evaluator's count.
+/// Low 16 bits: steps lost (saturated). Not a format change (a `detail`
+/// value).
+pub const INTERNAL_STEPS_LOST: u32 = 2 << 16;
 
 /// Fault severity, ordered from mildest.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

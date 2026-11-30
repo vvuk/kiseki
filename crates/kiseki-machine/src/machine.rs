@@ -4023,6 +4023,9 @@ pub fn lock_out_cause(f: &kiseki_proto::Fault) -> Option<&'static str> {
                 "a firmware internal error: a motion tick was refused its state (steps may be lost)",
             )
         }
+        FaultCode::InternalError if f.detail >> 16 == kiseki_proto::INTERNAL_STEPS_LOST >> 16 => {
+            Some("a firmware internal error: the timed step output lost steps")
+        }
         FaultCode::InternalError => Some("a firmware internal error"),
         _ => None,
     }

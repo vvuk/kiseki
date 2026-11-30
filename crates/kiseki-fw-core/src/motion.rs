@@ -375,7 +375,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT) | (1 << STOP_RELEASE)) != 0 {
             if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT)) != 0 {
                 self.stop_all(p);
-                hal.discard_steps();
+                if ORDINARY_STOP_DROPS_STEPS {
+                    hal.discard_steps();
+                }
                 self.clear_pins(hal.now());
             }
             if bits & (1 << STOP_HALT) != 0 {
@@ -462,7 +464,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             }
             MotionCmd::Halt(hdr) => {
                 self.halt(p, hal.now());
-                hal.discard_steps();
+                if ORDINARY_STOP_DROPS_STEPS {
+                    hal.discard_steps();
+                }
                 let ack = HaltAck { tick: hal.now() };
                 self.reply(p, out, &hdr, HaltEp::RESP_ID, &ack);
             }
@@ -702,7 +706,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     ) {
         if f.severity >= Severity::StopMotion {
             self.stop_all(p);
-            hal.discard_steps();
+            // Pending timed steps: dropped only where the firmware no
+            // longer trusts itself (a lock-out, set before this call) or
+            // releases the drivers (Shutdown); an ordinary fault lets
+            // them play out (see `ORDINARY_STOP_DROPS_STEPS`).
+            if ORDINARY_STOP_DROPS_STEPS || self.locked_out || f.severity >= Severity::Shutdown {
+                hal.discard_steps();
+            }
             self.clear_pins(hal.now());
             // Every heater off at once: announce first (H's write-then-
             // check sees it), then the pin writes; H disarms on its run.
@@ -1449,6 +1459,17 @@ fn start_segment<const M: usize, const Q: usize>(
 fn step_out<H: MotionHal>(hal: &mut H, i: usize, steps: i32) {
     hal.step(i as u8, steps);
 }
+
+/// Timed step output (a non-zero [`crate::StepOutput::step_lead`]) on an
+/// ordinary stop: a halt, a host-requested stop (`STOP_MOTION`,
+/// `STOP_HALT`), the host going away, a `StopMotion` fault. PROPOSED
+/// (`docs/decisions.md`, pending the user): `false`, the steps already
+/// placed play out (at most three motion ticks, 300 us at 10 kHz) so the
+/// reported position never leads the motor; `true` drops them at once
+/// ([`crate::StepOutput::discard_steps`]) and the position may lead the
+/// motor by up to three ticks of travel. Lock-outs and `Shutdown` faults
+/// drop either way. The burst output has nothing pending: no effect.
+pub(crate) const ORDINARY_STOP_DROPS_STEPS: bool = false;
 
 /// The timed hand-over (a timed back end only), out of line as
 /// [`step_out`].

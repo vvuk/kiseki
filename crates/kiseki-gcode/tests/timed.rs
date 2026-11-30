@@ -48,7 +48,8 @@ struct Outcome {
     final_steps: Vec<i64>,
 }
 
-fn scenario(timed: bool) -> Outcome {
+fn scenario(output: SimStepOutput) -> Outcome {
+    let timed = output != SimStepOutput::Burst;
     let cfg = config();
     let (sim, links) = SimPrinter::spawn(
         &cfg,
@@ -57,11 +58,7 @@ fn scenario(timed: bool) -> Outcome {
             start: Some([150.0, 150.0, 10.0]),
             record_steps: true,
             motion_tick_ticks: Some(MT),
-            step_output: if timed {
-                SimStepOutput::Timed(SimTimedSpec::G0)
-            } else {
-                SimStepOutput::Burst
-            },
+            step_output: output,
             ..SimOptions::default()
         },
     )
@@ -180,9 +177,10 @@ fn cruise_spread(times: &[u32], cruise: (usize, usize)) -> (f64, f64) {
     (worst, ideal)
 }
 
-#[test]
-fn timed_steps_end_to_end_at_10_khz() {
-    let t = scenario(true);
+const TIMED: SimStepOutput = SimStepOutput::Timed(SimTimedSpec::G0);
+
+/// The timed invariants of a finished scenario.
+fn check_timed(t: &Outcome) -> f64 {
     let o = &t.out;
     assert_eq!(o.discarded_steps, 0);
     let stats = o.timed_stats.unwrap();
@@ -258,10 +256,17 @@ fn timed_steps_end_to_end_at_10_khz() {
     let (spread, ideal) = cruise_spread(&xs, t.cruise);
     println!("timed: X cruise intervals within {spread} ticks of {ideal} (slot {SLOT})");
     assert!(spread <= f64::from(SLOT) + 1e-9);
+    ideal
+}
+
+#[test]
+fn timed_steps_end_to_end_at_10_khz() {
+    let t = scenario(TIMED);
+    let ideal = check_timed(&t);
 
     // The burst back end on the same scenario: positions identical where
     // the host compares them; intervals are whole ticks.
-    let b = scenario(false);
+    let b = scenario(SimStepOutput::Burst);
     // Homing stops where the simulated switch saw the motor (the timed
     // simulator counts a step when its frame plays, up to two ticks before
     // its time): the stop may differ by a microstep; every move after it
@@ -291,10 +296,26 @@ fn timed_steps_end_to_end_at_10_khz() {
     assert!(bspread >= f64::from(MT) / 2.0);
 }
 
-/// A halt mid-move on the timed back end drops the steps not yet on the
-/// pins (counted); the pins carry exactly the rest.
+/// The same scenario with the simulated event interrupt running two
+/// frames late throughout (the ring holds the frames it still owns): the
+/// pins carry every step, in its window, within the bound, and no window
+/// was cut.
 #[test]
-fn halt_discards_pending_timed_steps() {
+fn timed_steps_with_a_late_player() {
+    let t = scenario(SimStepOutput::Timed(SimTimedSpec {
+        player_lag: Some(2),
+        ..SimTimedSpec::G0
+    }));
+    let _ = check_timed(&t);
+    let st = t.out.timed_stats.unwrap();
+    assert_eq!((st.clamped, st.lost, st.seal_waits), (0, 0, 0), "{st:?}");
+}
+
+/// A halt mid-move on the timed back end (PROPOSED stop semantics): the
+/// steps already placed play out (none dropped), so the pins end where
+/// the device reports the motors, with an on-time player.
+#[test]
+fn halt_lets_pending_timed_steps_play_out() {
     let cfg = config();
     let (sim, links) = SimPrinter::spawn(
         &cfg,
@@ -303,7 +324,10 @@ fn halt_discards_pending_timed_steps() {
             start: Some([150.0, 150.0, 10.0]),
             record_steps: true,
             motion_tick_ticks: Some(MT),
-            step_output: SimStepOutput::Timed(SimTimedSpec::G0),
+            step_output: SimStepOutput::Timed(SimTimedSpec {
+                player_lag: Some(0),
+                ..SimTimedSpec::G0
+            }),
             ..SimOptions::default()
         },
     )
@@ -325,15 +349,80 @@ fn halt_discards_pending_timed_steps() {
     assert!(r.is_err());
     m.clock().sleep(std::time::Duration::from_millis(50));
     let o = sim.device(0).outputs();
-    assert!(o.discarded_steps > 0, "a moving halt drops pending steps");
-    // Pins + discarded = every step the evaluator counted.
+    assert_eq!(o.discarded_steps, 0, "an ordinary halt drops nothing");
+    // Pins = every step the evaluator counted = the device's position.
+    let counted: u64 = o
+        .sample_log
+        .iter()
+        .map(|s| u64::from(s.2.unsigned_abs()))
+        .sum();
+    assert_eq!(o.timed_log.len() as u64, counted);
+    // Per motor the pins' net travel is the evaluator's (the position the
+    // device reports): no lead of the report over the motor.
+    for mo in 0..4u8 {
+        let eval: i64 = o
+            .sample_log
+            .iter()
+            .filter(|s| s.1 == mo)
+            .map(|s| i64::from(s.2))
+            .sum();
+        let pins: i64 = o
+            .timed_log
+            .iter()
+            .filter(|e| e.1 == mo)
+            .map(|e| i64::from(e.2))
+            .sum();
+        assert_eq!(pins, eval, "motor {mo}: pins = reported position");
+    }
+    drop(m);
+    sim.stop();
+}
+
+/// The motion interrupt's overrun guard trips mid-move (a lock-out: the
+/// firmware no longer trusts itself): the steps not yet on the pins are
+/// dropped and counted; pins + dropped = every step counted.
+#[test]
+fn lock_out_drops_pending_timed_steps() {
+    let cfg = config();
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(11)),
+            start: Some([150.0, 150.0, 10.0]),
+            record_steps: true,
+            motion_tick_ticks: Some(MT),
+            step_output: SimStepOutput::Timed(SimTimedSpec {
+                player_lag: Some(1),
+                ..SimTimedSpec::G0
+            }),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let r = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || {
+                m.move_to([Some(200.0), Some(200.0), None], 150.0)
+            })
+            .unwrap();
+        m.clock().sleep(std::time::Duration::from_millis(300));
+        sim.device(0).inject_tick_overrun();
+        h.join().unwrap()
+    });
+    assert!(r.is_err());
+    m.clock().sleep(std::time::Duration::from_millis(50));
+    let o = sim.device(0).outputs();
+    assert!(o.discarded_steps > 0, "a lock-out drops pending steps");
     let counted: u64 = o
         .sample_log
         .iter()
         .map(|s| u64::from(s.2.unsigned_abs()))
         .sum();
     assert_eq!(o.timed_log.len() as u64 + o.discarded_steps, counted);
-    println!("halt: {} steps discarded", o.discarded_steps);
     drop(m);
     sim.stop();
 }

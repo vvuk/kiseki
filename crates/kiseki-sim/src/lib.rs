@@ -394,8 +394,9 @@ pub struct SimOutputs {
     /// Timed output ([`SimConfig::step_output`]): every step on the pins
     /// as (device tick, motor, direction), in play order.
     pub timed_log: Vec<(Tick, u8, i8)>,
-    /// Timed output: steps dropped by a halt or fault before reaching the
-    /// pins (the device's reported position includes them).
+    /// Timed output: steps dropped by a lock-out or `Shutdown` fault
+    /// before reaching the pins (the device's reported position includes
+    /// them; ordinary stops let them play out).
     pub discarded_steps: u64,
     /// Timed output with [`SimConfig::record_steps`]: every stepping
     /// sample as (instant, motor, steps, evaluator state it started from):
@@ -532,6 +533,8 @@ pub struct SimHal {
     tick_rate: f64,
     /// Timed step output, when selected.
     timed: Option<Box<timed::TimedSim>>,
+    /// The timed output's lost-steps fault was latched.
+    timed_latched: bool,
 }
 
 impl SimHal {
@@ -1255,6 +1258,7 @@ impl<const M: usize> CoreN<M> {
             therm_last: hooks.clock.now(),
             therm_secs: 0.0,
             tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
+            timed_latched: false,
             timed: match cfg.step_output {
                 SimStepOutput::Burst => None,
                 SimStepOutput::Timed(spec) => {
@@ -1406,6 +1410,26 @@ impl<const M: usize> Core for CoreN<M> {
                     severity: kiseki_proto::Severity::StopMotion,
                     tick,
                     detail: steps.unsigned_abs(),
+                },
+            );
+        }
+        // Timed output lost steps (a full ring or tail): the firmware
+        // latches InternalError as for a refused tick (the count on the
+        // pins would be wrong), once.
+        if let Some(lost) = hal.timed.as_ref().map(|t| t.lost())
+            && lost > 0
+            && !hal.timed_latched
+        {
+            hal.timed_latched = true;
+            let tick = hal.clock.now();
+            m.lock_out(
+                hal,
+                kiseki_proto::Fault {
+                    source: kiseki_proto::FaultSource::System,
+                    code: kiseki_proto::FaultCode::InternalError,
+                    severity: kiseki_proto::Severity::Shutdown,
+                    tick,
+                    detail: kiseki_proto::INTERNAL_STEPS_LOST | lost.min(0xFFFF),
                 },
             );
         }

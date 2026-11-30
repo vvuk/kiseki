@@ -303,8 +303,10 @@ pub trait StepOutput {
     /// ([`kiseki_motion_eval::Evaluator::chord_before_last`] gives the
     /// chord). The back end places every step inside the window (count
     /// exact) and plays them later; [`StepOutput::flush_steps`] follows as
-    /// for `step`. A triggered stop or disarm lets everything already
-    /// handed over play (no call). Default: `step`.
+    /// for `step`. A triggered stop, a disarm and every ordinary stop
+    /// (halt, host stop, session end, a `StopMotion` fault) let everything
+    /// already handed over play (no call; PROPOSED, see
+    /// `docs/decisions.md`). Default: `step`.
     #[inline(always)]
     fn step_timed(
         &mut self,
@@ -316,10 +318,11 @@ pub trait StepOutput {
         let _ = (at, eval);
         self.step(motor, steps);
     }
-    /// Halt or a motion-stopping fault: drop every step handed over but
+    /// The firmware no longer trusts itself (a lock-out: tick overrun,
+    /// internal error; a `Shutdown` fault): drop every step handed over but
     /// not yet on the pins (a timed back end's frames). Called after the
-    /// motors were stopped. The burst output has nothing pending. Default:
-    /// nothing.
+    /// motors were stopped. Ordinary stops do not call it (their steps
+    /// play out). The burst output has nothing pending. Default: nothing.
     #[inline(always)]
     fn discard_steps(&mut self) {}
     /// Energise (`true`) or release `motor`'s driver. Called only when the
@@ -922,7 +925,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         let now = self.hal.now();
         let mut mp = self.sh.motion();
         self.m.halt(&mut mp, now);
-        self.hal.discard_steps();
+        if motion::ORDINARY_STOP_DROPS_STEPS {
+            self.hal.discard_steps();
+        }
     }
 
     /// Clear the latched fault (re-arm), returning it.

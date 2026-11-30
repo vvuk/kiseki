@@ -198,7 +198,7 @@ fn reciprocal_accuracy_and_kinds() {
 
 // ------------------------------------------------------------ harness
 
-const R: usize = 4;
+const R: usize = 8;
 const S: usize = 128;
 const TL: usize = 128;
 type Tab = Table<R, S, TL, 1>;
@@ -221,6 +221,11 @@ struct Played {
     slot: u16,
     /// DIR was written at this frame's start.
     dir_frame: bool,
+    /// When the pulse actually happened (a late player catches up; DIR
+    /// writes at the actual frame start).
+    actual: u32,
+    /// Actual time of this frame's DIR write.
+    dir_at: u32,
 }
 
 /// One step as the evaluator counted it, with its sample.
@@ -253,7 +258,16 @@ struct Run<const M: usize> {
     table: &'static Tab,
     player: Player,
     motors: Vec<Motor>,
+    /// Player lag in frames: `None` plays every frame the moment it is
+    /// sealed (ahead of time); `Some(l)` finishes frame `k` only once
+    /// `now >= start_k + (l + 1) T` (an on-time player is `Some(0)`: the
+    /// frame being played is not consumed yet).
+    lag: Option<u32>,
 }
+
+/// The player lags the test runs use: ahead (plays at seal), on time,
+/// one and two frames late.
+const LAGS: [Option<u32>; 4] = [None, Some(0), Some(1), Some(2)];
 
 fn leak() -> &'static Tab {
     std::boxed::Box::leak(std::boxed::Box::new(Tab::new()))
@@ -271,7 +285,8 @@ impl<const M: usize> Run<M> {
             t,
             filler: Filler::new(grid, b, t0).unwrap(),
             table: leak(),
-            player: Player::new(0),
+            player: Player::new(0, grid.slot_ticks),
+            lag: None,
             motors: segs
                 .into_iter()
                 .zip(starts)
@@ -289,6 +304,11 @@ impl<const M: usize> Run<M> {
                 })
                 .collect(),
         }
+    }
+
+    fn lagged(mut self, lag: Option<u32>) -> Self {
+        self.lag = lag;
+        self
     }
 
     /// One motion-context run at `now`: evaluate every sample up to the
@@ -335,9 +355,27 @@ impl<const M: usize> Run<M> {
         self.filler.seal(self.table, now.wrapping_add(lead), now);
     }
 
-    /// Play every sealed frame (a player that keeps up).
-    fn play(&mut self) {
-        while let Some(fs) = self.player.begin(self.table) {
+    /// Play every sealed frame the player has reached by `now` (see
+    /// `lag`).
+    fn play(&mut self, now: u32) {
+        while let Some(f) = self.table.frame_at(self.player.frame()) {
+            if f.ready.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            let start = f.start.load(Ordering::Relaxed);
+            let begun = match self.lag {
+                None => start,
+                Some(l) => {
+                    if (now.wrapping_sub(start.wrapping_add((l + 1) * self.t)) as i32) < 0 {
+                        break;
+                    }
+                    start.wrapping_add(l * self.t)
+                }
+            };
+            let Some(fs) = self.player.begin(self.table, begun) else {
+                break;
+            };
+            let st = self.grid.slot_ticks;
             let mut dir_set = [false; 8];
             for (m, mo) in self.motors.iter_mut().enumerate() {
                 let b = bits(m);
@@ -350,33 +388,40 @@ impl<const M: usize> Run<M> {
                     dir_set[m] = true;
                 }
             }
+            // A late player fires every past event at once, one pulse
+            // (here one slot) after the other.
+            let mut cursor = begun;
             let mut last_slot = 0;
-            while let Some(ev) = self.player.next(self.table) {
-                last_slot = ev.slot;
-                for (m, mo) in self.motors.iter_mut().enumerate() {
-                    if ev.set & (1 << m) != 0 {
+            let mut emit = |motors: &mut Vec<Motor>, word: u32, slot: u16, sched: u32, due: u32| {
+                let actual = if (due.wrapping_sub(cursor) as i32) > 0 {
+                    due
+                } else {
+                    cursor
+                };
+                cursor = actual.wrapping_add(st);
+                for (m, mo) in motors.iter_mut().enumerate() {
+                    if word & (1 << m) != 0 {
                         mo.played.push(Played {
-                            tick: fs.start + u32::from(ev.slot) * self.grid.slot_ticks,
+                            tick: sched,
                             dir: mo.pins_dir,
-                            slot: ev.slot,
+                            slot,
                             dir_frame: dir_set[m],
+                            actual,
+                            dir_at: begun,
                         });
                     }
                 }
+            };
+            while let Some(ev) = self.player.next(self.table) {
+                last_slot = ev.slot;
+                let sched = fs.start + u32::from(ev.slot) * st;
+                emit(&mut self.motors, ev.set, ev.slot, sched, ev.due);
             }
             while let Some(w) = self.player.tail(self.table) {
                 // Tail rounds follow the last slot event, one slot each.
                 last_slot += 1;
-                for (m, mo) in self.motors.iter_mut().enumerate() {
-                    if w & (1 << m) != 0 {
-                        mo.played.push(Played {
-                            tick: fs.start + u32::from(last_slot) * self.grid.slot_ticks,
-                            dir: mo.pins_dir,
-                            slot: last_slot,
-                            dir_frame: dir_set[m],
-                        });
-                    }
-                }
+                let sched = fs.start + u32::from(last_slot) * st;
+                emit(&mut self.motors, w, last_slot, sched, sched);
             }
             self.player.end(self.table);
         }
@@ -390,8 +435,15 @@ impl<const M: usize> Run<M> {
             } else {
                 (rng(&mut s) % u64::from(jitter)) as u32
             };
-            self.tick(t0 + j * self.t + jit);
-            self.play();
+            let now = t0 + j * self.t + jit;
+            self.tick(now);
+            self.play(now);
+        }
+        // Drain: the motors are at rest, the player catches up.
+        for j in ticks..ticks + R as u32 + 6 {
+            let now = t0 + j * self.t;
+            self.tick(now);
+            self.play(now);
         }
     }
 }
@@ -533,9 +585,12 @@ fn check<const M: usize>(run: &Run<M>, precise_only: bool, windows: bool) -> Che
                     "motor {mi}: two steps in one slot"
                 );
                 if q.dir != p.dir {
-                    // DIR setup: at least one slot after the frame start.
+                    // DIR setup: at least one slot after the frame start,
+                    // and at least one slot after the actual DIR write.
                     assert!(
-                        p.dir_frame && p.slot >= 1,
+                        p.dir_frame
+                            && p.slot >= 1
+                            && p.actual.wrapping_sub(p.dir_at) as i32 >= g.slot_ticks as i32,
                         "motor {mi}: DIR setup {q:?} {p:?} {id:?}"
                     );
                 }
@@ -602,7 +657,7 @@ fn placement_within_bound_and_exact() {
     let mut fast = 0f64;
     let mut over = f64::MIN;
     let mut n = 0;
-    for seed in 1..=12u64 {
+    for (seed, lag) in (1..=12u64).flat_map(|s| LAGS.map(|l| (s, l))) {
         let mut s = seed * 7919;
         let t0 = (rng(&mut s) as u32) | 1;
         let t = grid.motion_ticks();
@@ -610,19 +665,22 @@ fn placement_within_bound_and_exact() {
             .map(|_| trajectory(&mut s, 20.0, 0.032, 1.6e-4, 1500, seed % 2 == 0))
             .collect();
         let st = starts::<4>(&mut s, t0, t);
-        let mut run = Run::<4>::new(grid, t0, st, segs);
+        let mut run = Run::<4>::new(grid, t0, st, segs).lagged(lag);
         run.run(t0, 1600, t / 2, seed);
         let c = check(&run, true, true);
         worst = worst.max(c.worst_err_slots);
         fast = fast.max(c.worst_fast);
         over = over.max(c.worst_over_bound);
         n += c.checked;
-        assert_eq!(run.filler.stats.tail, 0);
+        assert_eq!(run.filler.stats.tail, 0, "lag {lag:?}");
+        // Eight frames: two frames of player lag never cut a window.
+        assert_eq!(run.filler.stats.clamped, 0, "lag {lag:?}");
+        assert!(!run.filler.fault());
     }
     std::println!(
         "placement: {n} steps, worst |error| {worst:.3} slots ({fast:.3} at >= 1 step/tick), worst error minus bound {over:.4}"
     );
-    assert!(n > 100_000);
+    assert!(n > 400_000);
     assert!(over <= 0.0, "error above the bound by {over}");
 }
 
@@ -630,23 +688,25 @@ fn placement_within_bound_and_exact() {
 #[test]
 fn placement_on_the_h7_grid() {
     let grid = Grid::H7_20KHZ;
-    let mut s = 4242;
-    let t0 = 1000;
-    let t = grid.motion_ticks();
-    let segs = (0..3)
-        .map(|_| trajectory(&mut s, 10.0, 0.008, 2e-5, 2000, true))
-        .collect();
-    let st = starts::<3>(&mut s, t0, t);
-    let mut run = Run::<3>::new(grid, t0, st, segs);
-    run.run(t0, 2100, 0, 3);
-    let c = check(&run, true, true);
-    std::println!(
-        "h7 placement: {} steps, worst |error| {:.3} slots",
-        c.checked,
-        c.worst_err_slots
-    );
-    assert!(c.checked > 2_000);
-    assert!(c.worst_over_bound <= 0.0);
+    for lag in LAGS {
+        let mut s = 4242;
+        let t0 = 1000;
+        let t = grid.motion_ticks();
+        let segs = (0..3)
+            .map(|_| trajectory(&mut s, 10.0, 0.008, 2e-5, 2000, true))
+            .collect();
+        let st = starts::<3>(&mut s, t0, t);
+        let mut run = Run::<3>::new(grid, t0, st, segs).lagged(lag);
+        run.run(t0, 2100, 0, 3);
+        let c = check(&run, true, true);
+        std::println!(
+            "h7 placement (lag {lag:?}): {} steps, worst |error| {:.3} slots",
+            c.checked,
+            c.worst_err_slots
+        );
+        assert!(c.checked > 2_000);
+        assert!(c.worst_over_bound <= 0.0, "lag {lag:?}");
+    }
 }
 
 /// Budget: many motors stepping fast in one tick; the fill merges on
@@ -658,58 +718,62 @@ fn budget_merges_and_keeps_counts() {
         budget: 30,
         ..Grid::G0_10KHZ
     };
-    let mut s = 31337;
-    let t0 = 0x8000_0000;
-    let t = grid.motion_ticks();
-    // Misaligned stream phases: merging is best effort (a step never
-    // leaves its window to merge), counts exact.
-    let segs = (0..6)
-        .map(|_| trajectory(&mut s, 25.0, 0.3, 0.0, 800, false))
-        .collect();
-    let st = starts::<6>(&mut s, t0, t);
-    let mut run = Run::<6>::new(grid, t0, st, segs);
-    run.run(t0, 900, 0, 2);
-    let _ = check(&run, false, true);
-    assert!(run.filler.stats.merged > 0, "{:?}", run.filler.stats);
-    // One move: every motor's stream starts at the same tick (as the
-    // host starts a move's motors), so coarse cells coincide.
-    let segs = (0..6)
-        .map(|_| trajectory(&mut s, 25.0, 0.3, 0.0, 800, false))
-        .collect();
-    let st = [t0 + 3 * t + 123; 6];
-    let mut run = Run::<6>::new(grid, t0, st, segs);
-    // Record events per frame while playing.
-    let mut over_budget = 0;
-    for j in 0..900 {
-        run.tick(t0 + j * t);
-        // Events of the frames about to be played.
-        let mut k = run.player.frame();
-        while let Some(f) = run.table.frame_at(k) {
-            if f.ready.load(Ordering::Acquire) == 0 {
-                break;
+    for lag in LAGS {
+        let mut s = 31337;
+        let t0 = 0x8000_0000;
+        let t = grid.motion_ticks();
+        // Misaligned stream phases: merging is best effort (a step never
+        // leaves its window to merge), counts exact.
+        let segs = (0..6)
+            .map(|_| trajectory(&mut s, 25.0, 0.3, 0.0, 800, false))
+            .collect();
+        let st = starts::<6>(&mut s, t0, t);
+        let mut run = Run::<6>::new(grid, t0, st, segs).lagged(lag);
+        run.run(t0, 900, 0, 2);
+        let _ = check(&run, false, true);
+        assert!(run.filler.stats.merged > 0, "{:?}", run.filler.stats);
+        // One move: every motor's stream starts at the same tick (as the
+        // host starts a move's motors), so coarse cells coincide.
+        let segs = (0..6)
+            .map(|_| trajectory(&mut s, 25.0, 0.3, 0.0, 800, false))
+            .collect();
+        let st = [t0 + 3 * t + 123; 6];
+        let mut run = Run::<6>::new(grid, t0, st, segs).lagged(lag);
+        // Record events per frame while playing.
+        let mut over_budget = 0;
+        for j in 0..900 + R as u32 + 6 {
+            let now = t0 + j * t;
+            run.tick(now);
+            // Events of the frames about to be played.
+            let mut k = run.player.frame();
+            while let Some(f) = run.table.frame_at(k) {
+                if f.ready.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                if f.events() > 30 {
+                    over_budget += 1;
+                }
+                k += 1;
+                if k == run.filler.base() {
+                    break;
+                }
             }
-            if f.events() > 30 {
-                over_budget += 1;
-            }
-            k += 1;
-            if k == run.filler.base() {
-                break;
-            }
+            run.play(now);
         }
-        run.play();
+        let _ = check(&run, false, true);
+        assert!(run.filler.stats.merged > 0, "{:?}", run.filler.stats);
+        // Six motors at up to 25 steps per tick: the burst (max n events) fits
+        // 30, so merging always reaches the budget. (Frames are counted once
+        // per tick while they wait: a lagging player sees them more often.)
+        assert_eq!(over_budget, 0, "lag {lag:?} {:?}", run.filler.stats);
     }
-    let _ = check(&run, false, true);
-    assert!(run.filler.stats.merged > 0, "{:?}", run.filler.stats);
-    // Six motors at up to 25 steps per tick: the burst (max n events) fits
-    // 30, so merging always reaches the budget.
-    assert_eq!(over_budget, 0, "{:?}", run.filler.stats);
 }
 
 /// Above S / gap steps per tick a motor takes the coarse path (one slot
 /// apart), above the room of its window the tail: counts exact.
 #[test]
 fn coarse_and_tail_paths_keep_counts() {
-    for (grid, v) in [
+    for ((grid, v), lag) in [
         (
             Grid {
                 budget: u16::MAX,
@@ -718,7 +782,10 @@ fn coarse_and_tail_paths_keep_counts() {
             80.0,
         ),
         (Grid::H7_20KHZ, 120.0),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|g| LAGS.map(|l| (g, l)))
+    {
         let mut s = 5;
         let t0 = 77;
         let t = grid.motion_ticks();
@@ -726,7 +793,7 @@ fn coarse_and_tail_paths_keep_counts() {
             .map(|_| trajectory(&mut s, v, 2.0, 0.0, 400, true))
             .collect();
         let st = starts::<2>(&mut s, t0, t);
-        let mut run = Run::<2>::new(grid, t0, st, segs);
+        let mut run = Run::<2>::new(grid, t0, st, segs).lagged(lag);
         run.run(t0, 500, 0, 9);
         let _ = check(&run, false, run.filler.stats.tail == 0);
         assert!(run.filler.stats.coarse > 0);
@@ -746,47 +813,181 @@ fn late_fill_moves_steps_and_keeps_counts() {
         ..Grid::G0_10KHZ
     };
     let t = grid.motion_ticks();
-    let t0 = 5000;
-    let mut s = 8;
-    let segs = (0..3)
-        .map(|_| trajectory(&mut s, 10.0, 0.05, 0.0, 600, true))
-        .collect();
-    let st = starts::<3>(&mut s, t0, t);
-    let mut run = Run::<3>::new(grid, t0, st, segs);
-    let mut late_seen = false;
-    for j in 0..700u32 {
-        // Every 50th run is 2.5 ticks late (so its samples' windows have
-        // begun), the next ones catch up.
-        let late = if j % 50 == 0 { 5 * t / 2 } else { 0 };
-        let now = t0 + j * t + late;
-        run.tick(now);
-        // No step is ever placed before `now`.
-        let mut k = run.player.frame();
-        while k != run.filler.base() {
-            let f = run.table.frame_at(k).unwrap();
-            let start = f.start.load(Ordering::Relaxed);
-            for slot in 0..usize::from(grid.slots) {
-                if f.occupied(slot) {
-                    let tick = start + slot as u32 * grid.slot_ticks;
-                    if (tick.wrapping_sub(now) as i32) < 0 {
-                        late_seen = true;
+    for lag in LAGS {
+        let t0 = 5000;
+        let mut s = 8;
+        let segs = (0..3)
+            .map(|_| trajectory(&mut s, 10.0, 0.05, 0.0, 600, true))
+            .collect();
+        let st = starts::<3>(&mut s, t0, t);
+        let mut run = Run::<3>::new(grid, t0, st, segs).lagged(lag);
+        let mut late_seen = false;
+        for j in 0..700u32 {
+            // Every 50th run is 2.5 ticks late (so its samples' windows have
+            // begun), the next ones catch up.
+            let late = if j % 50 == 0 { 5 * t / 2 } else { 0 };
+            let now = t0 + j * t + late;
+            let old_base = run.filler.base();
+            run.tick(now);
+            // No step is ever placed before `now` (in the frames this run
+            // sealed; a lagging player may still hold older ones).
+            let mut k = old_base;
+            while k != run.filler.base() {
+                let f = run.table.frame_at(k).unwrap();
+                let start = f.start.load(Ordering::Relaxed);
+                for slot in 0..usize::from(grid.slots) {
+                    if f.occupied(slot) {
+                        let tick = start + slot as u32 * grid.slot_ticks;
+                        if (tick.wrapping_sub(now) as i32) < 0 {
+                            late_seen = true;
+                        }
                     }
                 }
+                k += 1;
             }
-            k += 1;
+            run.play(now);
         }
-        run.play();
+        for j in 700..700 + R as u32 + 6 {
+            let now = t0 + j * t;
+            run.tick(now);
+            run.play(now);
+        }
+        // Late steps leave their windows (late, never early beyond a slot of
+        // a window they were not moved out of): counts, directions, spacing.
+        let _ = check(&run, false, false);
+        let st = run.filler.stats;
+        assert!(st.late_fills > 0 && st.late_steps > 0, "{st:?}");
+        assert!(!late_seen, "a step was left in a slot before the fill");
     }
-    // Late steps leave their windows (late, never early beyond a slot of
-    // a window they were not moved out of): counts, directions, spacing.
-    let _ = check(&run, false, false);
-    let st = run.filler.stats;
-    assert!(st.late_fills > 0 && st.late_steps > 0, "{st:?}");
-    assert!(!late_seen, "a step was left in a slot before the fill");
 }
 
-/// Halt: clearing discards exactly the steps not yet played; the player
-/// then finds nothing.
+/// Discard with a lagging player (findings 1 and 2 of the round A review):
+/// the clear happens while sealed frames still wait for the player and a
+/// reversal's DIR word is among the dropped ones; the stream then resumes.
+/// The player must pass through, counts (played + discarded) stay exact
+/// and every later step goes in its own direction.
+#[test]
+fn clear_under_lag_then_resume() {
+    let grid = Grid::G0_10KHZ;
+    let t = grid.motion_ticks();
+    for (seed, lag) in (1..=6u64).flat_map(|s| [Some(0), Some(1), Some(2)].map(|l| (s, l))) {
+        let mut s = seed * 131;
+        let segs = (0..2)
+            .map(|_| trajectory(&mut s, 6.0, 0.2, 0.0, 1200, true))
+            .collect();
+        let mut run = Run::<2>::new(grid, 0, [3 * t, 3 * t + 17], segs).lagged(lag);
+        let mut gone_total = 0;
+        for j in 0..1300u32 {
+            let now = j * t;
+            run.tick(now);
+            if j % 97 == 50 {
+                // Steps handed over but not on the pins: the newest ones.
+                let mut per = [0usize; 2];
+                for k in 0..R as u32 {
+                    let f = run.table.frame_at(k).unwrap();
+                    for slot in 0..S {
+                        let w = f.word(slot);
+                        per[0] += (w & 1) as usize;
+                        per[1] += (w >> 1 & 1) as usize;
+                    }
+                    for r in 0..f.tail_len.load(Ordering::Relaxed) as usize {
+                        let w = f.tail[r].load(Ordering::Relaxed);
+                        per[0] += (w & 1) as usize;
+                        per[1] += (w >> 1 & 1) as usize;
+                    }
+                }
+                let gone = run.filler.clear(run.table);
+                assert_eq!(gone as usize, per[0] + per[1], "seed {seed} lag {lag:?}");
+                gone_total += gone;
+                for (m, n) in run.motors.iter_mut().zip(per) {
+                    let keep = m.ideal.len() - n;
+                    m.ideal.truncate(keep);
+                }
+            }
+            run.play(now);
+        }
+        for j in 1300..1300 + R as u32 + 6 {
+            run.tick(j * t);
+            run.play(j * t);
+        }
+        assert!(gone_total > 0);
+        let _ = check(&run, false, false);
+    }
+}
+
+/// Two samples of one motor whose steps both overflow into the same
+/// frame's burst tail (finding 3): a player two frames behind caps the
+/// window, so both go to the tail of frame 3. The second sample's rounds
+/// must follow the first's (nothing merges); a tail too short for them is
+/// counted as lost and flags a fault, never silent.
+#[test]
+fn repeated_tail_in_one_frame_keeps_counts() {
+    let grid = Grid {
+        budget: u16::MAX,
+        ..Grid::G0_10KHZ
+    };
+    let t = grid.motion_ticks();
+    for tail_rounds_enough in [true, false] {
+        let mut f = Filler::<1>::new(grid, [bits(0)], 0).unwrap();
+        let job = |at: u32| Job {
+            motor: 0,
+            steps: 105,
+            chord: Chord {
+                frac: 0,
+                d1: 105 * ONE as i32,
+            },
+            at,
+        };
+        let jobs = [job(3 * t), job(3 * t + t / 2)];
+        let mut played = 0u32;
+        let mut run = |table: &dyn Fn(&mut Filler<1>, &mut u32)| table(&mut f, &mut played);
+        if tail_rounds_enough {
+            let table: &'static Table<4, S, 256, 1> =
+                std::boxed::Box::leak(std::boxed::Box::new(Table::new()));
+            run(&|f, played| {
+                f.seal(table, 2 * t, 0); // frames 0 and 1 wait for the player
+                f.fill(table, &jobs, 0);
+                f.seal(table, 8 * t, 0);
+                let mut p = Player::new(0, grid.slot_ticks);
+                while p.begin(table, 0).is_some() {
+                    while let Some(e) = p.next(table) {
+                        *played += e.set & 1;
+                    }
+                    while let Some(w) = p.tail(table) {
+                        *played += w & 1;
+                    }
+                    p.end(table);
+                }
+            });
+        } else {
+            let table: &'static Table<4, S, 16, 1> =
+                std::boxed::Box::leak(std::boxed::Box::new(Table::new()));
+            run(&|f, played| {
+                f.seal(table, 2 * t, 0);
+                f.fill(table, &jobs, 0);
+                f.seal(table, 8 * t, 0);
+                let mut p = Player::new(0, grid.slot_ticks);
+                while p.begin(table, 0).is_some() {
+                    while let Some(e) = p.next(table) {
+                        *played += e.set & 1;
+                    }
+                    while let Some(w) = p.tail(table) {
+                        *played += w & 1;
+                    }
+                    p.end(table);
+                }
+            });
+        }
+        assert_eq!(played + f.stats.lost, 210, "{:?}", f.stats);
+        assert_eq!(f.fault(), f.stats.lost > 0);
+        if !tail_rounds_enough {
+            assert!(f.stats.lost > 0 && f.fault(), "{:?}", f.stats);
+        }
+    }
+}
+
+/// Fault: clearing discards exactly the steps not yet played; the player
+/// then passes through the sealed frames and finds nothing.
 #[test]
 fn clear_discards_pending() {
     let grid = Grid::G0_10KHZ;
@@ -798,7 +999,8 @@ fn clear_discards_pending() {
     let mut run = Run::<2>::new(grid, 0, [3 * t, 3 * t + 17], segs);
     run.run(0, 100, 0, 1);
     // Fill ahead without playing.
-    run.tick(100 * t);
+    let now = (100 + R as u32 + 6) * t;
+    run.tick(now);
     let pending = {
         let mut n = 0;
         for k in 0..R as u32 {
@@ -812,8 +1014,10 @@ fn clear_discards_pending() {
     let gone = run.filler.clear(run.table);
     assert_eq!(gone, pending);
     assert!(gone > 0);
-    assert!(run.player.begin(run.table).is_none());
+    let before: usize = run.motors.iter().map(|m| m.played.len()).sum();
+    run.play(now);
     let played: usize = run.motors.iter().map(|m| m.played.len()).sum();
+    assert_eq!(played, before, "nothing left to play after the clear");
     let counted: usize = run.motors.iter().map(|m| m.ideal.len()).sum();
     assert_eq!(played + gone as usize, counted);
 }
@@ -826,8 +1030,8 @@ fn player_waits_for_a_late_frame() {
     let t = grid.motion_ticks();
     let table = leak();
     let mut f = Filler::<1>::new(grid, [bits(0)], 0).unwrap();
-    let mut p = Player::new(0);
-    assert!(p.begin(table).is_none());
+    let mut p = Player::new(0, grid.slot_ticks);
+    assert!(p.begin(table, 0).is_none());
     assert_eq!(p.waits, 1);
     let job = Job {
         motor: 0,
@@ -839,10 +1043,10 @@ fn player_waits_for_a_late_frame() {
         at: 0,
     };
     f.fill(table, &[job], 0);
-    assert!(p.begin(table).is_none());
+    assert!(p.begin(table, 0).is_none());
     assert_eq!(p.waits, 1);
     f.seal(table, t, 0);
-    let fs = p.begin(table).unwrap();
+    let fs = p.begin(table, 0).unwrap();
     assert_eq!(fs.start, 0);
     // Forward from an integer: first step at DIR setup (slot >= 1) or its
     // ideal 33.
