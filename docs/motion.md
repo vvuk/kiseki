@@ -426,7 +426,19 @@ poll) first emits what is buffered, so samples keep their order.
 What would go further: (d) doubles any generator; (b) or (c) give even
 spacing and leave the CPU free; (e) shortens the clumps. Each is a bean.
 
-## Timed step output (G0, interval mechanism, behind `KISEKI_STEP_OUTPUT=timed`; not on hardware)
+## Timed step output (G0, interval mechanism, behind `KISEKI_STEP_OUTPUT=timed`; EXPERIMENTAL)
+
+**Experimental; the default is burst.** Bench-tested on the SKR without
+driven motors (`docs/hardware-test-queue.md` #172, 2026-11-30): bit-exact
+at the limit, but the handler costs about 630 cycles per step (limit SKR
+1 step/tick, one motor 5), the tick at the limit runs close to the
+overrun guard's window (typical 677 of 800; the mirror bench image
+tripped it), and about 5 % of steps are late by fixed amounts of about
+2.7 to 4.3 us because the 1 us lead is shorter than Embassy's
+interrupt-masked sections (time queue, USB). The EBB36 timed image is
+over its flash budget. Open: a hand-shaped handler and a 5 kHz tick
+(user decision 2026-11-30, a later branch), driven motors, the default
+switch, EBB36, H723.
 
 Design: `docs/step-timing-proposal.md` (accepted 2026-11-29; mechanism
 changed by user decision the same day: per-motor step intervals instead
@@ -498,9 +510,14 @@ hot path is open, ksk-3380).
 **Limit.** `step_interval::g0_timed(motors)`: worst case every step is its
 own entry; `motors * L * entry <= share` (1/2 of the tick) and `other +
 motors * fill + motors * L * entry <= budget` (7/8), `L * 2 us <= T`.
-`G0_COST` (round C, PROPOSED, the one block to update from hardware):
-entry 70 device ticks per step event, fill 40, other 190: SKR 1 step/tick,
-one motor 5. (Round B values, superseded:) entry 65 device ticks
+`G0_COST` (PROPOSED, the one block to update from hardware): entry 79
+device ticks per step event (measured, #172: 78.7 with one motor; round
+C's QEMU estimate was 70), fill 40, other 190: SKR 1 step/tick (modelled
+tick 666 of the guard's 700), one motor 5. A compile-time assert keeps
+the modelled wall time at the limit (handler preemptions included) within
+the overrun guard's window budget (`tick_guard::budget`, 7/8); the
+measured tick at the limit (677 typical) leaves about 3 %, so a mirror
+or USB burst can trip the guard there (the safe direction). (Round B values, superseded:) entry 65 device ticks
 (327 instructions with four motors active; 285 for one), 18 per further
 motor in the same write, fill 40 per sample (160 instructions at a kept
 reciprocal, 280 after a Newton step), other 190 (hardware, round B). SKR

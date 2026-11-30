@@ -849,6 +849,11 @@ pub fn report(
     );
     let _ = writeln!(
         s,
+        "  motor ticks still behind after the catch-up cap (steps late, positions exact) since boot: {}",
+        t1.catch_up
+    );
+    let _ = writeln!(
+        s,
         "  since boot: frames that failed to parse {}, partial frames lost on a session reset {}, replies and reports not queued (tx dropped) {}",
         t1.rx_bad, t1.rx_reset, t1.tx_dropped
     );

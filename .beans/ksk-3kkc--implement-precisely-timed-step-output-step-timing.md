@@ -13,7 +13,7 @@ Implements docs/step-timing-proposal.md (accepted with all section 8 recommendat
 ## Progress
 
 - [x] Round A: fw-support placement (chord, reciprocal), event frames and player, merging and budget, DIR clamps, late fill, host property tests; fw-core timed hand-over (`step_lead`, `step_timed`, `discard_steps`); simulator timed back end, 10 kHz selectable; e2e tests (`crates/kiseki-gcode/tests/timed.rs`); docs (2026-11-29, branch `steptime`, HANDOFF.md)
-- [ ] Round B: G0 TIM2-compare event interrupt behind `KISEKI_STEP_OUTPUT=timed`, priorities 0 events / 1 M / 2 H+HAL, bench profiles, STEP mirrored on EXP1 PB5/PB8/PB9; hardware test #169
+- [x] Round B: G0 TIM2-compare event interrupt behind `KISEKI_STEP_OUTPUT=timed`, priorities 0 events / 1 M / 2 H+HAL, bench profiles, STEP mirrored on EXP1 PB5/PB8/PB9; hardware test #169
 - [ ] Round C: driven motors burst vs timed, timed default on the G0, 10 kHz
 - [ ] Round D: H723 DMA playback with the dead-man gate; EBB36
 
@@ -103,4 +103,36 @@ handler; old code, bench and tests removed.
 - [ ] handler cost target <= 200 cycles/step not met (QEMU: 491-676 cycles + ~45): hand-shaped hot path (ksk-3380)
 - [ ] 64-tick stream-start trace (`--trace`) not built
 - [ ] bench profile b recorded at the device's tick rate (half speed on 10 kHz) not done
-- [ ] hardware #172
+- [x] hardware #172 (2026-11-30: lean, print mix, limit profile, analyser; results in the queue)
+
+## Landing fix round (2026-11-30, review D findings 1-3 + experimental marking)
+
+- [x] finding 1, flaky `ctx_two_threads_stream_without_refusal_bit_exactly`: refusals now print the latched fault. Reproduced deliberately (a 20 ms sleep in L at segment 50; no load loop needed, so no repeated run): `QueueUnderrun` StopMotion, motor 0 -- the test's M thread free-ran device time. Fix: M's clock is gated to the end of what L has queued less two ticks (still two real threads); passes with sleeps at segments 0, 50 and 120.
+- [x] finding 2: `catch_up_capped` reported (timing page 2 `Motion::catch_up`, `kiseki-cli bench stream`, 10 s log line; schema hash changes); test in `late_tick_catch_up_is_bounded`; fault stays OPEN
+- [x] finding 3: `G0_COST.entry` 79 (measured); compile-time asserts tie the modelled tick at the limit to `tick_guard::budget`; limit unchanged: SKR 1 step/tick, one motor 5
+- [x] option marked EXPERIMENTAL (fw/README, motion.md, decisions.md, boot warning); #172 results recorded; EBB36 timed build documented with `KISEKI_SIZE_BUDGET_PCT=90` (no check builds it)
+
+## Remaining (later branch)
+
+- [ ] hand-shaped handler (ksk-3380) and 5 kHz tick (user decision 2026-11-30)
+- [ ] review D finding 4: our PRIMASK sections (outbox copy, TxRoom, LINK_WORK) shorter, then calibrate `lead`
+- [ ] driven motors burst vs timed; timed default switch
+- [ ] EBB36 (flash budget), H723 DMA playback
+
+## STOP: possible real race found by Miri (landing round, 2026-11-30) -- blocks landing
+
+`cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule` fails
+`ctx_two_threads_stream_without_refusal_bit_exactly` under
+`-Zmiri-seed=2` (seeds 1 and 3 pass): `segment 1 refused: BadStart,
+latched fault None` (the plain Enqueue right after StartStream). Native
+runs pass, also with a 5 ms sleep in L before segment 1. Suspect:
+`LinkCore::enqueue` (link.rs ~1359) decides `idle = status & ACTIVE == 0
+&& seg_len == 0` from two separate loads; if M activates the stream,
+publishes ACTIVE and `stage_one` pops the start segment between them, L
+sees the old status and the new (empty) ring, so `idle` is true and a
+plain Enqueue is `BadStart`. Staging (this branch) pops the first segment
+ticks before the start, which opens this window; on hardware the motion
+interrupt can preempt L between the two loads. Not fixed (brief: stop and
+report). Candidate fix for the coordinator: read the ring length first and
+publish ACTIVE (release) before the pop, or have L count `staged` through a
+published word; then a Miri seed sweep and an adversarial `schedule` test.

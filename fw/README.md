@@ -962,19 +962,34 @@ preempted by SysTick:
   site that handler interrupted, or `unmarked`, as before. Lateness from a
   HAL handler's body outside its critical sections is gone.
 
-## Timed step output (`KISEKI_STEP_OUTPUT=timed`, G0 only)
+## Timed step output (`KISEKI_STEP_OUTPUT=timed`, G0 only) -- EXPERIMENTAL
+
+**Experimental option; the default is `burst`.** Bench-tested on the SKR
+only, with no motor driven (`docs/hardware-test-queue.md` #172,
+2026-11-30). Known limits:
+
+* the handler costs about 630 cycles (79 device ticks) per step, so the
+  advertised limit is low: SKR 1 step per tick per motor (10 000 steps/s,
+  four motors), one motor 5;
+* at that limit the tick runs close to the overrun guard's 7/8 window
+  (typical 677 of 800 measured): the bench image with analyser mirrors
+  tripped the guard on the limit profile;
+* the step lead (1 us) is shorter than Embassy's interrupt-masked
+  sections, so about 5 % of steps come out late by fixed amounts (about
+  2.7 to 4.3 us);
+* the EBB36 timed image is over its 85 % flash budget: build it with
+  `KISEKI_SIZE_BUDGET_PCT=90` (no check builds it).
 
 Bean ksk-3kkc, `docs/step-timing-proposal.md` section 3(a) (mechanism:
 per-motor step intervals, user decision 2026-11-29), `docs/motion.md`
-"Timed step output". **Not run on hardware**
-(`docs/hardware-test-queue.md` #169). The default build is still the
+"Timed step output". The default build is still the
 burst output; with the option off the motion tick's step path is
 unchanged (the segment staging and bounded catch-up of ksk-afus apply to
 both).
 
 ```sh
 KISEKI_STEP_OUTPUT=timed cargo build --release            # SKR, normal image
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STEP_OUTPUT=timed cargo build-small   # see Size below
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STEP_OUTPUT=timed KISEKI_SIZE_BUDGET_PCT=90 cargo build-small   # over budget, see Size below
 ```
 
 `KISEKI_STEP_OUTPUT=burst|timed` (default `burst`). `timed` is refused for
@@ -988,8 +1003,10 @@ What changes in a timed image:
   its eight slots, so every chore runs half as often (PWM edges 400 us,
   credit kicks 400 us, minimum sensor interval 800 us; proposal section 4).
   `MAX_STEPS_PER_TICK` = `kiseki_fw_support::step_interval::g0_timed(available
-  motors)` (PROPOSED, from the estimated cost): SKR 1 (10 000 steps/s per
-  motor, four motors), EBB36 6. Above it the per-sample check raises
+  motors)` (PROPOSED, `G0_COST` entry 79 measured on #172): SKR 1
+  (10 000 steps/s per motor, four motors), EBB36 5. A compile-time assert
+  keeps the modelled tick at the limit (handler preemptions included)
+  within the overrun guard's window budget (`tick_guard::budget`). Above it the per-sample check raises
   `Late` StopMotion.
 * **fw-core evaluates two ticks ahead** (`StepOutput::step_lead` = 1 600
   device ticks) and hands each sample to `step_timed`; `BoardHal` turns it

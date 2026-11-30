@@ -359,11 +359,12 @@ fn log_stats() {
         );
     } else {
         defmt::info!(
-            "motion tick cost max {} typical {} device ticks (period {}), overrunning ticks while moving {}",
+            "motion tick cost max {} typical {} device ticks (period {}), overrunning ticks while moving {}, motor ticks behind after the catch-up cap {}",
             cost,
             mean,
             motion::MOTION_TICK_TICKS,
-            overruns
+            overruns,
+            _st.catch_up
         );
         let ((fmax, fmean), c) = split;
         defmt::info!(

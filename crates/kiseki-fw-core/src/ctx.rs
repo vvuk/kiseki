@@ -236,6 +236,12 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCtx<'_, M, Q, P> {
         self.m.segment_starts()
     }
 
+    /// Motor ticks that ended still behind after the catch-up cap, since
+    /// boot (wrapping).
+    pub fn catch_up_capped(&self) -> u32 {
+        self.m.catch_up_capped()
+    }
+
     /// Whether `motor` has a stream running or queued.
     pub fn motor_busy(&self, motor: u8) -> bool {
         usize::from(motor) < M

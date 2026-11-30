@@ -199,9 +199,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     pub(crate) fn segment_starts(&self) -> u32 {
         self.starts
     }
-    /// Motor ticks that hit the catch-up cap still behind (counted; a
-    /// fault for a lag past the lead is OPEN).
-    #[allow(dead_code)]
+    /// Motor ticks that hit the catch-up cap still behind (since boot,
+    /// wrapping; reported in the timing statistics; a fault for a lag
+    /// past the lead is OPEN).
     pub(crate) fn catch_up_capped(&self) -> u32 {
         self.catch_up_capped
     }

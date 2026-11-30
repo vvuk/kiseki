@@ -684,6 +684,11 @@ pub enum TimingPage {
         /// Partial received frames discarded when the link started a new
         /// session (USB line-state change), since boot (wrapping).
         rx_reset: u32,
+        /// Motor ticks that ended still behind after the catch-up cap (a
+        /// late motion tick evaluates at most 2 samples per motor, so the
+        /// rest of the lag carries to later ticks: steps late by the lag,
+        /// positions exact), since boot (wrapping).
+        catch_up: u32,
     },
     /// Timed step output (`KISEKI_STEP_OUTPUT=timed`): the step event
     /// interrupt in the window (all zero and `timed` false otherwise). The
@@ -793,6 +798,8 @@ pub struct TickTiming {
     pub tx_dropped: u32,
     /// Partial frames lost on a session reset since boot.
     pub rx_reset: u32,
+    /// Motor ticks still behind after the catch-up cap, since boot.
+    pub catch_up: u32,
     /// Timed step output: see [`TimingPage::StepEvents`].
     pub timed: bool,
     /// Event interrupt entries.
@@ -864,6 +871,7 @@ impl TickTiming {
                 rx_bad: self.rx_bad,
                 tx_dropped: self.tx_dropped,
                 rx_reset: self.rx_reset,
+                catch_up: self.catch_up,
             }),
             3 => Some(TimingPage::StepEvents {
                 timed: self.timed,
@@ -938,7 +946,9 @@ impl TickTiming {
                 rx_bad,
                 tx_dropped,
                 rx_reset,
+                catch_up,
             } => {
+                self.catch_up = catch_up;
                 self.rx_bad = rx_bad;
                 self.tx_dropped = tx_dropped;
                 self.rx_reset = rx_reset;
@@ -2602,6 +2612,7 @@ mod tests {
             seg_work: u32::MAX,
             rx_bad: u32::MAX,
             tx_dropped: u32::MAX,
+            catch_up: u32::MAX,
             rx_reset: u32::MAX,
             timed: true,
             step_entries: u32::MAX,
@@ -2729,6 +2740,7 @@ mod tests {
                 rx_bad: u32::MAX,
                 tx_dropped: u32::MAX,
                 rx_reset: u32::MAX,
+                catch_up: u32::MAX,
             },
             TimingPage::StepEvents {
                 timed: true,

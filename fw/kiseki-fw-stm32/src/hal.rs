@@ -523,11 +523,14 @@ pub mod stat {
     /// `bench-stream`: largest entry lateness from the tick's own overrun
     /// (the previous body still running), see `BoardHal::note_tick_entry`.
     pub const LATE_OWN: usize = SPLIT + 5;
+    /// Motor ticks still behind after the catch-up cap, since boot
+    /// (fw-core's count, wrapping).
+    pub const CATCH_UP: usize = LATE_OWN + 1;
     /// `bench-stream` with timed step output: the filler's held, merged,
     /// lost (since boot) and queue high-water (motors 0-3, a byte each),
     /// then the fill cost since the last snapshot: minimum, median,
     /// maximum, ticks.
-    pub const STEPS: usize = LATE_OWN + 1;
+    pub const STEPS: usize = CATCH_UP + 1;
     #[cfg(all(step_timed, feature = "bench-stream"))]
     pub const STEP_WORDS: usize = 8;
     #[cfg(not(all(step_timed, feature = "bench-stream")))]
@@ -563,6 +566,8 @@ pub struct Stats {
     pub lost: u32,
     /// Overrunning ticks while moving since boot.
     pub overruns: u32,
+    /// Motor ticks still behind after the catch-up cap, since boot.
+    pub catch_up: u32,
     /// The interrupt did not serve this request in time (tripped, locked
     /// out before start, not running): these are the last snapshot's
     /// values again, not live ones.
@@ -611,6 +616,7 @@ impl Stats {
             late_own: g(stat::LATE_OWN),
             lost: g(stat::LATE + 2),
             overruns: g(stat::LATE + 3),
+            catch_up: g(stat::CATCH_UP),
             stale: false,
             split,
             steps,
@@ -1549,6 +1555,7 @@ impl Clock for BoardLink {
             rx_bad: 0,
             tx_dropped: 0,
             rx_reset: crate::sites::RX_RESET.load(Ordering::Relaxed),
+            catch_up: s.catch_up,
             ..Default::default()
         };
         #[cfg(step_timed)]

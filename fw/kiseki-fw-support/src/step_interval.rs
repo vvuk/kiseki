@@ -1914,7 +1914,10 @@ impl Limits {
 ///   taken (the path at one step per tick or more), 662 inside an entry,
 ///   676 for an idle motor's first step; plus 30 for the exception and
 ///   about 15 for the TIM2 counter reads on the APB: 67 to 90 device
-///   ticks. 70 is taken for the path at the limit (one step per sample).
+///   ticks. Hardware run 2026-11-30 (#172, lean timed image, one motor,
+///   one entry per step) measured 78.7 device ticks per step; 79 is
+///   taken (four motors at the limit measured 50 per step: coincident
+///   steps share entries).
 /// * `pulse`: each further motor in the same write, about 50.
 /// * `fill`: the median fill of one motor's sample measured in #171
 ///   round C (48 per tick for one motor including the call; 40 per motor
@@ -1925,7 +1928,7 @@ impl Limits {
 /// With 120 (the old handler) four motors would not fit one step per tick
 /// at all (4 x 120 = 480 > the share of 400).
 pub const G0_COST: IntervalCost = IntervalCost {
-    entry: 70,
+    entry: 79,
     pulse: 50,
     fill: 40,
     other: 190,
@@ -1933,11 +1936,26 @@ pub const G0_COST: IntervalCost = IntervalCost {
 
 /// The G0B1 at 10 kHz (800 device ticks per motion tick): the handler
 /// takes at most 1/2 of the core, the whole tick at most 7/8 (the overrun
-/// guard's window rule), least step period from [`PlayTiming::for_tick`]
-/// at 8 MHz (2 us). PROPOSED.
+/// guard's window rule, [`crate::tick_guard::budget`]: wall time, handler
+/// preemptions included), least step period from
+/// [`PlayTiming::for_tick`] at 8 MHz (2 us). PROPOSED.
 pub const fn g0_timed(motors: u32) -> Limits {
     Limits::derive(G0_COST, motors, 800, 4, 7, 16)
 }
+
+// The modelled wall time of a tick at the limit (other work, fills and the
+// handler's preemptions) is within the guard's window budget, for every
+// motor count a G0 board can have: the advertised limit never trips the
+// window rule by the model. (Measured margins are thinner: #172.)
+const _: () = {
+    let mut m = 1;
+    while m <= 8 {
+        let l = g0_timed(m);
+        assert!(l.budget == crate::tick_guard::budget(800));
+        assert!(l.tick_cost <= crate::tick_guard::budget(800));
+        m += 1;
+    }
+};
 
 #[cfg(test)]
 #[path = "step_interval_tests.rs"]

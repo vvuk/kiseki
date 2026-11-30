@@ -82,6 +82,11 @@ const _: () = {
     assert!(LIMITS.steps_per_tick >= 1);
     assert!(LIMITS.handler <= LIMITS.share);
     assert!(LIMITS.tick_cost <= LIMITS.budget);
+    // Wall time at the limit (handler preemptions included) within the
+    // overrun guard's window budget, the rule as the guard applies it.
+    assert!(
+        LIMITS.tick_cost <= kiseki_fw_support::tick_guard::budget(crate::motion::MOTION_TICK_TICKS)
+    );
     assert!(LIMITS.budget <= crate::motion::MOTION_TICK_TICKS);
     assert!(TIMING.valid());
     // The graceful burst (least period) is above the limit.

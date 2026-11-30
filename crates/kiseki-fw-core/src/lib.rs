@@ -852,6 +852,12 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.m.segment_starts()
     }
 
+    /// Motor ticks that ended still behind after the catch-up cap
+    /// (`CATCH_UP` samples per motor per tick), since boot, wrapping.
+    pub fn catch_up_capped(&self) -> u32 {
+        self.m.catch_up_capped()
+    }
+
     /// Segment starts that popped their ring in the boundary tick (test).
     #[cfg(test)]
     pub(crate) fn segment_start_pops(&self) -> u32 {

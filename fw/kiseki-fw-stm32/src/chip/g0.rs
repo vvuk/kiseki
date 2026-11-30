@@ -178,6 +178,11 @@ pub fn after_init(
         acr.icen(),
         acr.icrst()
     );
+    #[cfg(step_timed)]
+    defmt::warn!(
+        "timed step output (KISEKI_STEP_OUTPUT=timed) is EXPERIMENTAL: limit {} steps per motor per motion tick, some steps late by a few us (Embassy critical sections); default builds use burst",
+        crate::step_events::LIMITS.steps_per_tick
+    );
     [Ok(()), Ok(())]
 }
 

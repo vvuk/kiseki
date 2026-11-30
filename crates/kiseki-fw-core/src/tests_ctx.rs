@@ -358,21 +358,30 @@ fn ctx_two_threads_stream_without_refusal_bit_exactly() {
     let mut sh = shared();
     let (mut m, mut l) = contexts(&mut sh);
     let clock = AtomicU32::new(0);
+    // M's clock may not pass this device time: the end of what L has
+    // queued so far, less a margin. Without the gate M free-runs, and an
+    // L thread descheduled for a few ms on a loaded machine causes a
+    // genuine `QueueUnderrun` (reproduced with a 20 ms sleep in L): an
+    // OS-scheduling artefact, not the ordering this test checks.
+    let limit = AtomicU32::new(1000);
     let done = AtomicBool::new(false);
     // Every wait below is capped: a stuck condition fails the test with
     // its name instead of spinning (Miri's scheduler included).
     let cap: u32 = if cfg!(miri) { 20_000 } else { 20_000_000 };
     let steps = std::thread::scope(|s| {
-        let (clock, done) = (&clock, &done);
+        let (clock, limit, done) = (&clock, &limit, &done);
         let mt = s.spawn(move || {
             let mut hm = Mock::default();
             let mut ticks = 0u32;
             while !done.load(Ordering::Acquire) {
                 ticks += 1;
                 assert!(ticks < cap, "M thread: `done` never set");
-                hm.now = clock.load(Ordering::Relaxed).wrapping_add(10);
-                clock.store(hm.now, Ordering::Relaxed);
-                m.tick(&mut hm);
+                let next = clock.load(Ordering::Relaxed).wrapping_add(10);
+                if next <= limit.load(Ordering::Acquire) {
+                    hm.now = next;
+                    clock.store(hm.now, Ordering::Relaxed);
+                    m.tick(&mut hm);
+                }
                 std::thread::yield_now();
             }
             (hm.steps, m.motor_busy(0))
@@ -443,8 +452,15 @@ fn ctx_two_threads_stream_without_refusal_bit_exactly() {
             let acks = out.acks();
             assert_eq!(acks.len(), 1, "segment {k}");
             match acks[0] {
-                Ok(a) => free = a.free,
-                Err(e) => panic!("segment {k} refused: {e:?}"),
+                Ok(a) => {
+                    free = a.free;
+                    // Segment k ends at start + (k + 1) * dur motion ticks
+                    // of 10 device ticks; stop M two ticks short of it.
+                    let end = start.wrapping_add((u32::from(k) + 1) * dur * 10);
+                    let to = if k + 1 == n { u32::MAX } else { end - 20 };
+                    limit.store(to, Ordering::Release);
+                }
+                Err(e) => panic!("segment {k} refused: {e:?}, latched fault {:?}", l.fault()),
             }
         }
         // Wait for the stream to finish.

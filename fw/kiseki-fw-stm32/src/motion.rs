@@ -556,10 +556,14 @@ impl MotionSide {
         // A statistics request from thread mode (rare; after the guard's
         // end, so the copy is not in the statistics).
         let (hal, seen) = (&mut self.hal, &mut self.stats_seen);
+        let catch_up = self.ctx.catch_up_capped();
         #[cfg(feature = "bench-stream")]
         let split = &mut self.split;
         crate::hal::STATS.serve(seen, |w| {
             hal.fill_stats(w);
+            if let Some(x) = w.get_mut(crate::hal::stat::CATCH_UP) {
+                *x = catch_up;
+            }
             #[cfg(feature = "bench-stream")]
             split.fill(w);
         });

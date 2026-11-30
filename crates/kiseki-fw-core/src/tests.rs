@@ -1489,11 +1489,15 @@ fn late_tick_catch_up_is_bounded() {
     enq(&mut d, &mut o, &seg(1, StreamMark::End, 1, 0));
     advance(&mut d, &mut o, 150);
     let before = d.hal().steps[0];
+    assert_eq!(d.catch_up_capped(), 0, "on time: no capped catch-up");
     d.hal_mut().now = 250;
     d.tick(&mut o);
     let bound = i64::from(crate::motion::CATCH_UP);
     assert_eq!(d.hal().steps[0] - before, bound);
+    // The lag left behind is counted (the timing statistics report it).
+    assert_eq!(d.catch_up_capped(), 1);
     advance(&mut d, &mut o, 1000);
+    assert!(d.catch_up_capped() > 1, "still behind in the next ticks");
     assert_eq!(d.hal().steps[0], 50);
     assert!(d.fault().is_none(), "{:?}", d.fault());
 }
