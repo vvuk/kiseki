@@ -1,0 +1,93 @@
+# HTML site of the Markdown guides
+
+The guides in `docs/dev/` and `docs/user/` are plain Markdown and are meant
+to read well as such. This directory turns them into a static HTML site for
+comfortable reading, with rendered diagrams, navigation and a dark theme.
+The Markdown stays the source of truth; nothing in the `.md` files is
+specific to the site.
+
+## Build
+
+```sh
+docs/build-html.sh                 # docs/dev and docs/user -> docs/_site/
+docs/build-html.sh --out /tmp/site # another output directory
+docs/build-html.sh dev user agent  # name the sets (directories under docs/)
+```
+
+Needs Node 22. The first run installs the pinned dependencies with `npm ci`
+(the only step that uses the network). Open `docs/_site/index.html` in a
+browser; the site works from the file system and makes no network request:
+the fonts are embedded in the stylesheet and the Mermaid runtime is copied
+into `assets/`. `docs/_site/` and `node_modules/` are ignored by version
+control.
+
+A *set* is a directory under `docs/` with a `README.md` (its contents page)
+and chapter files, ordered by file name. A chapter's title is its first
+heading; a leading number ("4. Motion") becomes the chapter number.
+
+## What the site does
+
+| feature | how |
+|---|---|
+| navigation | a sidebar with every set and chapter, a table of contents for the page, previous and next links, an anchor on every heading |
+| links | links between the guides are rewritten from `.md` to `.html`; links to source files and other documents stay links into the repository |
+| code | highlighted at build time (Rust, shell, TOML, JSON, and small grammars for KDL and G-code in `build.mjs`) |
+| diagrams | fenced `mermaid` blocks are rendered in the browser with a theme taken from the page's colours; click one to enlarge it; a diagram that fails to parse is shown as its source |
+| themes | light and dark, following the system setting, with a switch that is remembered |
+| print | a print stylesheet; diagrams print in the light palette |
+| small screens | the sidebar becomes a drawer below about 970 px |
+
+## Diagram colours
+
+A node may carry a class in the Markdown, `A["label"]:::host`. Mermaid in a
+plain Markdown viewer ignores a class it has no definition for, so the
+diagram renders normally there. The site colours these classes and prints a
+key under the diagram:
+
+| class | meaning | colour |
+|---|---|---|
+| `host` | code on the Linux machine | blue |
+| `device` | code on a microcontroller | circuit-board green |
+| `wire` | links and messages | copper |
+| `motionctx`, `irqctx`, `threadctx` | firmware execution contexts: motion interrupt, peripheral interrupts, thread mode | copper, blue, neutral |
+
+To add a class: `KINDS` in `build.mjs` (the key's wording), `--<class>` and
+`--<class>-bg` in `site.css`, and the list in `site.js` `mermaidConfig`.
+
+Keep diagrams small: a few nodes, short labels, one idea each. A diagram
+much wider than the text column is shown at its natural size and scrolls.
+
+## Files
+
+| file | role |
+|---|---|
+| `../build-html.sh` | entry command |
+| `build.mjs` | the generator: Markdown to pages, link rewriting, templates, assets |
+| `site.css` | the design: type, colour, layout, print |
+| `site.js` | theme switch, diagram rendering, navigation |
+| `package.json`, `package-lock.json` | pinned dependencies |
+
+## Type and licences
+
+| use | face | licence |
+|---|---|---|
+| text and headings | Literata | SIL Open Font License 1.1 |
+| navigation, tables, diagrams | Atkinson Hyperlegible Next | SIL Open Font License 1.1 |
+| code | Commit Mono | SIL Open Font License 1.1 |
+
+The fonts come from the `@fontsource` packages. Their licence files, and
+those of Mermaid (MIT) and highlight.js (BSD-3-Clause), are copied into
+`_site/assets/licences/` with every build. markdown-it (MIT) is used at
+build time only.
+
+## Checking a change to the design
+
+```sh
+docs/build-html.sh
+chromium --headless=new --window-size=1500,2600 --virtual-time-budget=9000 \
+    --screenshot=/tmp/page.png "file://$PWD/docs/_site/dev/01-overview.html"
+```
+
+`--virtual-time-budget` gives the page time to render its diagrams. For the
+dark theme, set `data-theme="dark"` on the `<html>` element of a copy of the
+page.

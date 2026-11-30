@@ -12,18 +12,16 @@ bounds, planner) and the module documentation of
 ## The pipeline
 
 ```mermaid
-flowchart LR
-    subgraph Host
-        A["moves<br/>(pose, speed)"]:::host --> B["lookahead<br/>junction speeds"]:::host
-        B --> C["pieces<br/>constant accel"]:::host
-        C --> D["segments<br/>per motor"]:::host
-    end
-    D --> E["stream<br/>under credit"]:::wire
-    subgraph Device
-        E --> F["queue<br/>per motor"]:::device
-        F --> G["evaluator<br/>20 kHz"]:::device
-        G --> H["step pulses"]:::device
-    end
+flowchart TB
+    A["Host: moves (pose, speed)"]:::host
+    B["Host: lookahead sets junction speeds"]:::host
+    C["Host: pieces of constant acceleration"]:::host
+    D["Host: segments per motor"]:::host
+    E["Stream under credit"]:::wire
+    F["Device: queue per motor"]:::device
+    G["Device: evaluator at 20 kHz"]:::device
+    H["Device: step pulses"]:::device
+    A --> B --> C --> D --> E --> F --> G --> H
 ```
 
 ## Segments and the evaluator

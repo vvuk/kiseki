@@ -51,6 +51,8 @@ See [`docs/tools/README.md`](../tools/README.md).
 
 Diagrams are Mermaid. Three kinds of box recur: **host** (code that runs on
 the Linux machine), **device** (code that runs on a microcontroller) and
-**wire** (links and messages between them). The HTML version colours them;
-a plain Markdown viewer shows them uncoloured, and the labels say which is
-which.
+**wire** (links and messages between them). In the firmware chapter the
+boxes are execution contexts instead: the motion interrupt, the peripheral
+interrupts and thread mode. The HTML version colours these kinds and shows a
+key under each diagram; a plain Markdown viewer shows the boxes uncoloured,
+and the labels say which is which.

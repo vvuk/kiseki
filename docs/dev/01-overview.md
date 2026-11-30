@@ -12,23 +12,16 @@ This chapter gives the picture the other chapters fill in.
 ## What runs where
 
 ```mermaid
-flowchart TB
+flowchart LR
     subgraph H["Host: Linux machine"]
+        direction TB
         GC["G-code and jobs<br/>kiseki-gcode"]:::host
         MA["Machine: state, planner, queue<br/>kiseki-machine"]:::host
         HO["Client, clock model, relay hub<br/>kiseki-host"]:::host
         GC --> MA --> HO
     end
-    HO -- "USB serial" --- L1["link"]:::wire
-    HO -- "CAN" --- L2["link"]:::wire
-    subgraph D1["Device: mainboard MCU"]
-        F1["fw-core + board code<br/>kiseki-fw-stm32"]:::device
-    end
-    subgraph D2["Device: toolhead MCU"]
-        F2["fw-core + board code<br/>kiseki-fw-stm32"]:::device
-    end
-    L1 --- F1
-    L2 --- F2
+    HO -- "USB serial link" --> F1["Device: mainboard MCU<br/>fw-core + board code"]:::device
+    HO -- "CAN link" --> F2["Device: toolhead MCU<br/>fw-core + board code"]:::device
 ```
 
 * **Host.** One process. Today that process is the debug tool `kiseki-cli`;

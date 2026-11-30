@@ -72,15 +72,15 @@ stateDiagram-v2
     Configured --> Ready: enable
     Ready --> Configured: disable
     Ready --> Faulted: any fault
-    Configured --> Faulted: any fault
-    Connected --> Faulted: any fault
     Faulted --> Connected: recover
-    Faulted --> Configured: recover
-    Faulted --> Ready: recover
-    Ready --> Shutdown: shutdown
     Faulted --> Shutdown: shutdown
     Shutdown --> [*]
 ```
+
+The diagram shows the main path. A fault can also occur in `Connected` and
+`Configured`; `recover` returns to `Ready`, `Configured` or `Connected`
+depending on what the devices still hold; `shutdown` is possible from any
+state.
 
 | transition | what happens |
 |---|---|
@@ -115,17 +115,14 @@ Code: [`crates/kiseki-machine/src/queue.rs`](../../crates/kiseki-machine/src/que
 Two threads split the work at the planner.
 
 ```mermaid
-flowchart LR
-    subgraph CT["Command thread"]
-        Q1["queue_move, queue_dwell,<br/>queue_action"]:::host
-    end
-    subgraph MT["Motion thread"]
-        P["pending<br/>up to 64 items"]:::host --> W["window: lookahead<br/>up to 1024 moves, 2 s"]:::host
-        W --> C["commit moves starting<br/>within 250 ms"]:::host
-        C --> S["segments, sent<br/>under credit"]:::host
-    end
-    Q1 --> P
-    S --> D["device queues"]:::device
+flowchart TB
+    Q1["Command thread:<br/>queue_move, queue_dwell, queue_action"]:::host
+    P["Motion thread: pending, up to 64 items"]:::host
+    W["Motion thread: lookahead window,<br/>up to 1024 moves or 2 s"]:::host
+    C["Motion thread: commit moves<br/>starting within 250 ms"]:::host
+    S["Motion thread: segments,<br/>sent under credit"]:::host
+    D["Device queues"]:::device
+    Q1 --> P --> W --> C --> S --> D
 ```
 
 * The **command thread** reads G-code and calls `queue_move`, `queue_dwell`

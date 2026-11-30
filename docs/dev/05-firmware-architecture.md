@@ -37,20 +37,18 @@ The same cores run in two arrangements:
 
 ```mermaid
 flowchart TB
-    subgraph P0["Priority 0: SysTick, 20 kHz"]
-        M["MotionCtx<br/>M fast path, then one H chore"]:::device
-    end
-    subgraph P2["Priority 2: peripheral interrupts"]
-        I["USB, FDCAN, timers,<br/>UART, I2C, DMA (Embassy)"]:::device
-    end
-    subgraph T["Thread mode: Embassy executor"]
-        L["LinkCtx<br/>requests, jobs, transmit pump"]:::device
-        S["supervisor, ADC, driver bus,<br/>probe, link tasks"]:::device
-    end
-    M -- "transmit ring, fault rings,<br/>status words" --> L
-    L -- "segment rings, command rings,<br/>stop words" --> M
+    M["Motion interrupt: SysTick, priority 0<br/>MotionCtx: M fast path, then one H chore"]:::motionctx
+    I["Peripheral interrupts, priority 2<br/>USB, FDCAN, timers, UART, I2C, DMA"]:::irqctx
+    L["Thread mode: LinkCtx<br/>requests, jobs, transmit pump"]:::threadctx
+    S["Thread mode: other tasks<br/>supervisor, ADC, driver bus, probe"]:::threadctx
+    M <-- "SPSC rings and<br/>single-writer words" --> L
     I -. "wakes tasks" .-> L
+    I -. "wakes tasks" .-> S
 ```
+
+From the motion interrupt to thread mode go the transmit ring, the fault
+rings and published status words; the other way go the segment rings, the
+command rings and the stop words.
 
 | context | what runs | may be delayed by |
 |---|---|---|

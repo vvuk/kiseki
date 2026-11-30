@@ -12,16 +12,18 @@ layout", "Time in tests"); the full check block is in `AGENTS.md`.
 ## What is and is not covered
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph T["Tested on a PC"]
         A["fw-core: all device logic"]:::device
         B["fw-support: step pulses,<br/>rings, guards, tables"]:::device
-        C["host crates,<br/>end to end on the simulator"]:::host
+        C["host crates, end to end<br/>on the simulator"]:::host
+        A ~~~ B ~~~ C
     end
     subgraph N["Only on hardware"]
         D["chip code: clocks, pins,<br/>USB, CAN, ADC, timers"]:::device
         E["real timing: tick cost,<br/>pulse widths, latency"]:::device
         F["electrical behaviour"]:::device
+        D ~~~ E ~~~ F
     end
 ```
 

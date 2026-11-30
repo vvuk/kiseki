@@ -262,4 +262,6 @@ format changed):
 (cd web && npm ci && npm run check && npm run lint && npm test && npm run build)
 ```
 
+HTML site of the guides (`docs/dev`, `docs/user`; Node 22; only to read them or after changing `docs/tools/`): `docs/build-html.sh` writes `docs/_site/` (ignored).
+
 Details and optional SocketCAN tests: `docs/development.md`.

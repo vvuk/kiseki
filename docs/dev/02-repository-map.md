@@ -41,9 +41,7 @@ flowchart BT
     core --> link
     core --> sup
     stm --> core
-    stm --> sup
     sim --> core
-    sim --> sup
 ```
 
 Host side:
@@ -74,7 +72,8 @@ flowchart BT
     mon --> tele
 ```
 
-Not drawn, to keep the pictures readable: `kiseki-host` uses `kiseki-proto`,
+Not drawn, to keep the pictures readable: the firmware and the simulator also
+use `kiseki-fw-support` directly; `kiseki-host` uses `kiseki-proto`,
 `kiseki-motion-eval`, `kiseki-link` and `kiseki-time`; every host crate that
 waits or sleeps uses `kiseki-time`; `kiseki-machine` and `kiseki-cli` use
 `kiseki-sim` (the machine only behind its `sim` feature); the firmware's
