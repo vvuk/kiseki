@@ -612,7 +612,7 @@ discussion before the spike), no exact date.
 | Python required on host; Python-free build for core testing | — | design | [extensions-and-api](extensions-and-api.md) |
 | Core API (Python + Rust) under a separately declared front-end API; every G-code has a core method | — | design | [extensions-and-api](extensions-and-api.md) |
 | Front-end API is a clean break from Moonraker (shim possible later) | — | design | [extensions-and-api](extensions-and-api.md) |
-| Front-end wire format | — | OPEN | [extensions-and-api](extensions-and-api.md) |
+| Front-end wire format | — | OPEN (proposal: [daemon-proposal](daemon-proposal.md), decision 2) | [extensions-and-api](extensions-and-api.md) |
 | Config in KDL with includes and conditionals; host never rewrites user files; overlays with recorded base values and provenance | user files stay the user's | design | [config](config.md) |
 | One expression language for config conditions and macros: language undecided, to be compared (small typed expression language, minijinja, Rhai, Lua, macros as host extensions) when macros are designed | — | OPEN | [config](config.md) |
 | Python macros and Jinja-style G-code macros; no Klipper macro/printer.cfg compatibility | clean break | design | [config](config.md) |
@@ -641,6 +641,27 @@ discussion before the spike), no exact date.
 | Digital inputs via default methods on `Pins` (`input_count`, `read_input`); 2 group slots per device (2026-11-26) | existing HALs keep compiling | DECIDED 2026-11-26 (2 group slots), impl | [triggered-stops](triggered-stops.md) |
 | In macros, motion state defaults to the queued view (state when this command runs); an instantaneous view is available explicitly; sensors are instantaneous only | a macro usually reasons about where the toolhead will be, but must still be able to read what is happening now | design | [config](config.md) |
 | Performance targets | — | OPEN | [host-architecture](host-architecture.md) |
+
+## Host daemon (2026-11-30, ksk-a7ay; proposal, nothing built)
+
+Rows 1 to 8 are the questions of [daemon-proposal](daemon-proposal.md) section 10, in its order; each awaits the user.
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| 1. Daemon concurrency: OS threads on `kiseki-time` (command, intake, publisher) with synchronous sockets in a real-time server layer that never touches the machine; no async runtime | the machine API blocks; virtual-time tests need every wait on the `Clock`; clippy cannot police a runtime's timers | PROPOSED (design) | [daemon-proposal](daemon-proposal.md) |
+| 2. Front-end wire format: own JSON envelope (`id`/`method`/`params`, `topic`/`data`, closed error-code enum) over a Unix socket (one message per line) and a loopback WebSocket; types in `kiseki-api`, TypeScript checked against a Rust fixture; `api` stays 0 until a test version is tagged (closes "Front-end wire format" below when decided) | readable, typed from Rust, same check the telemetry types have | PROPOSED (design) | [daemon-proposal](daemon-proposal.md) |
+| 3. API shape: typed methods and one typed state document first; generic object model deferred to the extension work (reserved `ext` map) | nothing needs the tree until extensions publish state | PROPOSED (design; differs from the `design` rows below) | [daemon-proposal](daemon-proposal.md) |
+| 4. A minimal flat file store and one job at a time are in the daemon core; job queue, history, webcams stay out | a front end cannot start a print without it | PROPOSED (design; narrows "File storage, job queue ... not core") | [daemon-proposal](daemon-proposal.md) |
+| 5. Telemetry tap and `kiseki-monitor` stay separate and unchanged; the daemon starts the tap and publishes its own low-rate `state` topic; no telemetry history in the daemon | keeps the 2026-11-28 decision and the tap's cost guarantees | PROPOSED (design) | [daemon-proposal](daemon-proposal.md) |
+| 6. Nothing is re-energised or released without the user: automatic bring-up only with no session; after a fault `recover` and `reconnect` are explicit (a reconnect releases every motor); a print interrupted by a daemon restart is reported, never resumed | Z may drop at a release; resume needs position recovery that does not exist | PROPOSED (design) | [daemon-proposal](daemon-proposal.md) |
+| 7. Console G-code during a print: refused in slices 1 and 2; from slice 3 injected by the job runner between job lines and while paused | one interpreter, one modal state, a defined order | PROPOSED (design) | [daemon-proposal](daemon-proposal.md) |
+| 8. Network access, first slices: Unix socket by file mode, loopback TCP, WebSocket `Origin` check, non-loopback bind only on purpose with a warning, no authentication; tokens in slice 4 | the tap's stance; a loopback control port without an Origin check is reachable from any web page in a local browser | PROPOSED (design) | [daemon-proposal](daemon-proposal.md) |
+| One serialised command queue (command thread = command time) for everything that changes the machine; immediate commands (`estop`, job pause/resume/cancel, abort) and reads bypass it | modal G-code state and flush points make interleaved writers meaningless | PROPOSED (design) | [daemon-proposal](daemon-proposal.md) |
+| API `estop` = `Machine::halt`: heaters off, every device halted, Faulted, motors kept enabled (the 2026-11-27 signal rule); target 100 ms from frame to halt on the wire | one stop behaviour for signal and API | PROPOSED (design; latency not measured) | [daemon-proposal](daemon-proposal.md) |
+| Daemon signals follow the CLI rule of 2026-11-27 (first signal in a job cancels it, else halt, motors kept enabled) | already decided for the CLI | PROPOSED (design) | [daemon-proposal](daemon-proposal.md) |
+| Config reload: validate first (invalid leaves the session untouched), refused during a job, a changed config rebuilds the session (motors released, homing lost); a config that does not load leaves the API up with the diagnostics | `Machine` takes its config by value | PROPOSED (design) | [daemon-proposal](daemon-proposal.md) |
+| Worst-case machine-lock hold in front of `Machine::halt` | not measured; counter and hardware test planned for slice 2 | OPEN | [daemon-proposal](daemon-proposal.md) |
+| How the monitor's stream and the control API share one port (slice 4) | not designed | OPEN | [daemon-proposal](daemon-proposal.md) |
 
 ## Bench measurement image (2026-11-28)
 

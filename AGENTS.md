@@ -110,6 +110,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/host-architecture.md` | host layering, machine state machine, fault policy, clock service, moves, homing (implemented); daemon design (DESIGN) |
 | `docs/config.md` | printer config: format 1 as implemented (motion); overlays, conditionals, macros (DESIGN) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
+| `docs/daemon-proposal.md` | proposal (nothing built, eight user decisions pending): the host daemon `kiseki-daemon`: process and thread model on `kiseki-time`, daemon states, command queue and emergency stop path, JSON API over a Unix socket and a loopback WebSocket, jobs, config reload, extension seams, virtual-time testing, five build slices; where it differs from the older DESIGN text |
 | `docs/prior-art.md` | Prunt and printhor compared with Kiseki: approaches, licensing limits, ideas, references |
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |

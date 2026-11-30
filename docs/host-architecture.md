@@ -8,6 +8,10 @@ threads", "Layering (implemented)" and "Machine (implemented)" describe
 code. Everything else is the agreed direction for the host daemon (DESIGN):
 no daemon process, no object model, no API server, no Python. The
 print-time queue with lookahead is implemented ("Print-time queue").
+A buildable proposal for the daemon is in
+[daemon-proposal.md](daemon-proposal.md) (2026-11-30, awaiting user
+decisions); its section 11 lists where it differs from the DESIGN text
+here.
 
 ## Shape
 

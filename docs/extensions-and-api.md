@@ -2,6 +2,10 @@
 
 **DESIGN, NOT IMPLEMENTED.**
 
+A concrete proposal for the daemon and a first API
+([daemon-proposal.md](daemon-proposal.md), 2026-11-30, awaiting user
+decisions) differs from this page in places; its section 11 lists them.
+
 ## Extensions
 
 - **Python** extensions run in-process as async coroutines on one
