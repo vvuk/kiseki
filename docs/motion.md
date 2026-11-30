@@ -439,9 +439,19 @@ Embassy's interrupt-masked sections (time queue, USB). Since then (user
 decision 2026-11-30, ksk-3380): the handler's hot path is hand-shaped
 (about 385 cycles per step on the bench's count, target 200 not met, see
 "Arming") and the G0 timed motion tick is **5 kHz** (1600 device ticks);
-neither is measured on hardware yet (`docs/hardware-test-queue.md`
-#173). The EBB36 timed image is over its flash budget. Open: hardware
-measurement of both, driven motors, the default switch, EBB36, H723.
+measured on the SKR without driven motors on 2026-11-30
+(`docs/hardware-test-queue.md` #173): handler 69.9 device ticks (about
+560 cycles) per isolated step, 112.8 per entry when four motors share it
+(28.2 per step); the target of 200 cycles is not met (the QEMU count of
+385 undercounted the hardware). **Open finding:** on a single constant-rate
+motor about 10 % of step intervals deviate by more than 1 us (up to +-4.5
+us) in both timed and burst builds (burst +-7 us); attributed, not yet
+proven, to interrupt-masked sections (Embassy's time queue, the USB
+driver, our own PRIMASK sections). In the four-motor print mix the timed
+build's interval-to-interval change is 3.6 us median / 11.5 us p90 against
+45.5 / 52.3 us for burst. The EBB36 timed image is over its flash budget.
+Still owed: `lead` calibration, driven motors, the default switch, EBB36,
+H723.
 
 **Tick rate 5 kHz** (timed builds only; burst builds stay at 20 kHz, the
 H723 is unchanged). Reported as `motion_tick_ticks` = 1600; the step
@@ -557,14 +567,15 @@ state) or assembly.
 own entry; `motors * L * entry <= share` (1/2 of the tick) and `other +
 motors * fill + motors * L * entry <= budget` (7/8), `L * 2 us <= T`.
 `G0_COST` (PROPOSED, the one block to update from hardware): entry 50
-device ticks per step event (ESTIMATED: #172 measured 78.7 for the old
-handler, whose bench count on that path was 636 cycles; the shaped one
-counts 385, so 48 by the same ratio), fill 40, other 190 (per tick, so
-unchanged at 5 kHz), period 1600 (`G0_TIMED_PERIOD`): SKR (four motors)
-4 steps/tick = 20 000 steps/s per motor (modelled tick 1 150 of the
-guard's 1 400, handler 800 of its share 800), one motor 16 = 80 000
-steps/s (EBB36). Before (10 kHz, entry 79): SKR 1 = 10 000 steps/s, one
-motor 5 = 50 000. A compile-time assert keeps
+device ticks per step event (MEASURED, #173: 69.9 on profile a, 67.9 on
+d, isolated steps; four motors sharing an entry 112.8 per entry; the
+earlier estimate of 50 came from scaling the QEMU count and was wrong),
+fill 40, other 190 (per tick, so unchanged at 5 kHz), period 1600
+(`G0_TIMED_PERIOD`): SKR (four motors) 2 steps/tick = 10 000 steps/s per
+motor (modelled tick 910 of the guard's 1 400, handler 560 of its share
+800), one motor 11 = 55 000 steps/s (EBB36). Before (10 kHz, entry 79):
+SKR 1 = 10 000 steps/s, one motor 5 = 50 000. Measured at the SKR limit
+(profile c): tick median 543, max 1233, 0 overruns, bit-exact. A compile-time assert keeps
 the modelled wall time at the limit (handler preemptions included) within
 the overrun guard's window budget (`tick_guard::budget`, 7/8); the
 measured tick at the limit (677 typical) leaves about 3 %, so a mirror

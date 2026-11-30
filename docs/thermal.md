@@ -34,7 +34,7 @@ same code):
   tick, the duty each heater applies, forced fans). Never temperatures.
 * **Outputs**: software time-proportioning at the resolution of the
   thermal slot of the tick rotation (every 4th motion tick, 200 µs at
-  20 kHz; was every tick, 50 µs, before ksk-2v2n; accepted by the user
+  20 kHz and 800 µs in a 5 kHz timed G0 image; was every tick, 50 µs, before ksk-2v2n; accepted by the user
   2026-11-28): heaters with
   the configured period (default 100 ms: 500 steps; fine for
   MOSFET-switched DC loads; for a zero-cross SSR on mains use 1000 ms so
@@ -62,7 +62,9 @@ same code):
   in slots 0 and 4 of 8. Every time bound below that depends on how often
   the device checks grows by at most 4 motion ticks (200 µs) for thermal
   (deadline expiry, report and checks, re-assertion) and 8 (400 µs) for
-  the host-loss watch and the supervisor-beat check; the tables keep
+  the host-loss watch and the supervisor-beat check (in a 5 kHz timed G0
+  image a motion tick is 200 µs: 800 µs and 1.6 ms; all bounds below are
+  hundreds of ms or more, so none is affected; `docs/motion.md` "Timed step output"); the tables keep
   their numbers, which are hundreds of milliseconds or more. A fault a
   housekeeping item raises turns the heaters off in that tick and is
   reported on the next one. Hardware-timer PWM for fans is bean ksk-l3nj.
@@ -101,7 +103,7 @@ plant).
 | hazard | mechanism | where | bound |
 |---|---|---|---|
 | host crashes, hangs, is killed; control loop stops | every command expires: duty 0 at its deadline (2 s after the report; device cap 3 s) | device | off ≤ 2.25 s after the last report answered (test: 2.15 s); +≤ 2 s × 2.7 °C/s ≈ 5 °C |
-| link lost / USB unplugged / DTR drop / CAN node id dropped or replaced (ASSIGN of another id) | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently (always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::tick` (thermal slot every 4th motion tick, host watch every 8th: +200/+400 µs), fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
+| link lost / USB unplugged / DTR drop / CAN node id dropped or replaced (ASSIGN of another id) | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently (always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::tick` (thermal slot every 4th motion tick, host watch every 8th: +200/+400 µs at 20 kHz, +800 µs/+1.6 ms in a 5 kHz timed image), fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
 | host never configured the heater / wrong channel | heater refuses commands until `HeaterConfig` binds a channel and limits | device | never on |
 | control bug or wrong target drives too hot | `raw_hot` (= `max-temp`): `OverTemp` fault, all heaters off, power cut-off hook | device | ≤ 250 ms after the reading reaches `max-temp`; the host refuses targets above the heater's own `max-target` (config, strictly below `max-temp`) |
 | sensor open (wire broken, connector out) | range check: reading colder than `min-temp` → `SensorRange` (or `SensorJump` mid-report) | device | ≤ 250 ms (test 190 ms) |

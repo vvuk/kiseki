@@ -31,7 +31,7 @@ UART (`kiseki/driver/attach`, gated; tested on the simulator and host only);
 (`docs/step-timing-proposal.md`; per-motor step intervals, user decision
 2026-11-29): on the G0 an EXPERIMENTAL build option,
 `KISEKI_STEP_OUTPUT=timed` (one entry per motor sample played by a TIM2
-compare interrupt, 10 kHz tick, analyser mirror pins for bench images);
+compare interrupt, 5 kHz tick, analyser mirror pins for bench images);
 runs in the simulator and has been measured on the SKR on the bench with
 drivers off (#171, #172; no motor driven); burst output is the default. CAN firmware for
 the EBB36 CAN V1.2 toolhead (FDCAN in classic mode, discovery, node
@@ -67,7 +67,7 @@ simulation to N x real time); the web UI (`web/`, Svelte + TypeScript,
 uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
 Precisely timed steps (`docs/step-timing-proposal.md`, accepted; interval
 mechanism, `fw-support::step_interval`) run in the simulator's timed back
-end at 10 kHz (`SimStepOutput::Timed`); the default firmware emits
+end at 5 kHz (`SimStepOutput::Timed`); the default firmware emits
 per-tick bursts, timed output is the experimental build option above.
 
 ## Repo map

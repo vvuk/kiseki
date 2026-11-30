@@ -1718,6 +1718,10 @@ impl<const M: usize> Player<M> {
         if dirs != 0 {
             w = self.dir_actions::<S, IO>(io, dirs);
         }
+        // `collect` always includes the earliest motor, so `set` is nonzero
+        // here; `w` (a stale read when no DIR was written) is returned
+        // only for that unreachable case.
+        debug_assert!(set != 0 || dirs != 0);
         if set == 0 {
             return w;
         }
@@ -2125,19 +2129,15 @@ impl Limits {
 /// The G0B1's costs at 64 MHz, 8 cycles per device tick: **data**, the one
 /// block to update from a hardware run (the compile-time asserts in
 /// `step_events.rs` and the board build recompute the advertised
-/// `max_steps_per_tick` from it). PROPOSED; `entry` ESTIMATED until the
-/// hardware test of the hand-shaped handler measures it
-/// (`docs/hardware-test-queue.md`, `skr-bench-timed-lean`: busy / steps).
+/// `max_steps_per_tick` from it). PROPOSED; `entry` MEASURED.
 ///
 /// * `entry`, per step event of one motor, exception entry and exit
-///   included. The handler before ksk-3380's shaping measured 78.7 device
-///   ticks per step on the SKR (#172, lean image, one motor, one entry per
-///   step: each step ends its entry and takes the next), which matches
-///   `fw/step-time-bench`'s count for that path (636 cycles; QEMU,
-///   Cortex-M0+ cycle weights, no wait states, volatile I/O words as the
-///   firmware's registers). The hand-shaped handler counts 385 cycles on
-///   the same path (295 for a step inside an entry): 48 device ticks by
-///   the same ratio; 50 is taken.
+///   included: 70 device ticks, measured on the SKR (hardware test #173,
+///   2026-11-30, lean timed image, one motor, one entry per step: profile
+///   a 69.9, profile d 67.9 ticks per step; the QEMU cycle count of the
+///   hand-shaped handler, 385 cycles = 48 ticks, undercounted it). Four
+///   motors sharing one entry cost 112.8 per entry (28.2 per step), so 70
+///   is the conservative, one-step-per-entry figure.
 /// * `pulse`: each further motor in the same write, about 40 (not in the
 ///   limit: coincident steps only make it cheaper).
 /// * `fill`: the median fill of one motor's sample measured in #171
@@ -2148,7 +2148,7 @@ impl Limits {
 ///   5 kHz (each tick still evaluates every motor once; the housekeeping
 ///   chore per tick is the same chore).
 pub const G0_COST: IntervalCost = IntervalCost {
-    entry: 50,
+    entry: 70,
     pulse: 40,
     fill: 40,
     other: 190,

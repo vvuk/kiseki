@@ -179,3 +179,11 @@ right after StartStream, with `BadStart` and no fault latched.
 - [x] check-tick-code: allowed wide calls are maxima; timed function list updated
 - [x] docs: motion.md, fw/README, proposal status, decisions rows, hardware queue #173, dev/user pages
 - [ ] hardware #173
+
+## Hardware results (#173, 2026-11-30, handshape 3c0428e9, SKR, no motor driven)
+
+- [x] 5 kHz timed tick and hand-shaped handler run on the SKR: all four bench profiles bit-exact, 0 overruns; profile c (4 motors x 2 steps/tick) tick median 543 of 1600; handler 69.9 ticks per isolated step, 112.8 per entry with four sharing
+- [x] advertised limit recomputed from the measured cost (PROPOSED): SKR 2 steps/tick = 10 000 steps/s per motor, one motor 11 (the earlier 4 / 16 rested on an estimate of 50)
+- [x] four-motor print mix: interval-to-interval change 3.6 us median / 11.5 us p90 (timed) against 45.5 / 52.3 us (burst)
+- [ ] OPEN: on one constant-rate motor about 10 % of intervals deviate by more than 1 us (up to +-4.5 us), timed and burst; attributed (not proven) to interrupt-masked sections
+- [ ] `lead` calibration, driven motors, default switch, EBB36, H723

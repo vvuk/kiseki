@@ -37,3 +37,11 @@ Hand-shape the TIM2 handler hot path (target about 200 CPU cycles per step; meas
 - [ ] target 200 cycles/step NOT met: remaining cost mostly inherent; next steps would be the entry prepared by the fill (handler copies ready state) or assembly
 - [x] full statistics' note_late moved after the falling edge (was inside the pulse: the 3.1 us pulse on the full mirror image); run_max includes the entry overhead (mean per entry can no longer exceed it)
 - [ ] hardware #173: measure entry cost (G0_COST.entry 50 ESTIMATED), lead calibration (1 us likely shorter than compare-to-spin, ~14 ticks)
+
+## Hardware results (#173, 2026-11-30, handshape 3c0428e9, SKR, no motor driven)
+
+- [x] handler cost measured: 69.9 device ticks (about 560 cycles) per isolated step (profile a), 67.9 (d); four motors sharing an entry 112.8 per entry = 226 cycles per step. The QEMU count (385 cycles) undercounted the hardware. `G0_COST.entry` = 70; limits now SKR 2 steps/tick = 10 000 steps/s per motor, one motor 11 (PROPOSED)
+- [ ] the target of 200 cycles per step is NOT met (about 560 isolated, 226 per step with four sharing an entry); next: the entry prepared by the fill, or assembly
+- [ ] `lead` / `lead_kick` calibration (per chip, compare-to-spin latency plus margin)
+- [ ] about 10 % of single-motor step intervals deviate by more than 1 us (up to +-4.5 us) in timed and burst builds: attributed, not proven, to interrupt-masked sections (Embassy time queue, USB driver, our PRIMASK sections); measure and bound them
+- [ ] driven-motor tests

@@ -987,8 +987,11 @@ only, with no motor driven (`docs/hardware-test-queue.md` #172,
 * since 2026-11-30 (ksk-3380) the handler is hand-shaped (about 385
   cycles per step on the QEMU bench, was 636; target 200 not met) and the
   motion tick is 5 kHz; the advertised limit is recomputed from an
-  estimate (SKR 4 steps per tick = 20 000 steps/s per motor, one motor
-  16), not yet measured (`docs/hardware-test-queue.md` #173);
+  measured cost (hardware #173: 69.9 device ticks per isolated step, about
+  560 cycles; SKR 2 steps per tick = 10 000 steps/s per motor, one motor
+  11); about 10 % of single-motor step intervals deviate by more than 1 us
+  (up to +-4.5 us), attributed to interrupt-masked sections, open
+  (`docs/hardware-test-queue.md` #173);
 * the step lead (1 us) is shorter than Embassy's interrupt-masked
   sections, so about 5 % of steps come out late by fixed amounts (about
   2.7 to 4.3 us);
@@ -1020,9 +1023,8 @@ What changes in a timed image:
   us, credit kicks 800 us, minimum sensor interval 1.6 ms; proposal
   section 4). `MAX_STEPS_PER_TICK` =
   `kiseki_fw_support::step_interval::g0_timed(available motors)`
-  (PROPOSED, `G0_COST` entry 50 ESTIMATED from the bench count of the
-  hand-shaped handler; #173 measures it): SKR 4 (20 000 steps/s per motor,
-  four motors), EBB36 16 (80 000 steps/s). A compile-time assert
+  (PROPOSED, `G0_COST` entry 70 MEASURED on the SKR, #173): SKR 2 (10 000
+  steps/s per motor, four motors), EBB36 11 (55 000 steps/s). A compile-time assert
   keeps the modelled tick at the limit (handler preemptions included)
   within the overrun guard's window budget (`tick_guard::budget`). Above it the per-sample check raises
   `Late` StopMotion.
@@ -1050,7 +1052,7 @@ What changes in a timed image:
   per-tick rule subtracts it from SysTick's cost. QEMU instruction counts
   (`fw/step-time-bench/run.sh`, cycle-weighted): 295 cycles for a step
   inside an entry, 385 for a step ending its entry with the next taken
-  (636 before the shaping), 205-330 instructions per sample's fill. The
+  (636 before the shaping; the SKR measured about 560 cycles per isolated step, #173), 205-330 instructions per sample's fill. The
   handler with its out-of-line parts (`take`, `run_one_more`,
   `run_many`, `event_many`, `refill`), the hand-over with the fill
   (`step_timed_out`) and `recip_change` run from SRAM with `tick-in-ram`

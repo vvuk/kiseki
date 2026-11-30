@@ -28,7 +28,9 @@ fn unit(s: &mut u64) -> f64 {
     (rng(s) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// Motion tick of the G0 at 10 kHz, device ticks.
+/// Motion tick of the generic harness, device ticks (800: the mechanism
+/// tests are period independent and several tolerances are tuned to it;
+/// the advertised limits are checked at `G0_TIMED_PERIOD`).
 const T: u32 = 800;
 
 #[test]
@@ -866,7 +868,10 @@ fn arming_interleavings() {
     // (c) A second motor queued while idle with an earlier step than the
     // handler's armed instant: the arm moves earlier; that entry plays it
     // and re-arms for motor 0.
-    assert!(r.filler.push(r.q, 1, 1, c, 3 * T - T / 2 - 40));
+    assert!(
+        r.filler
+            .push(r.q, 1, 1, c, 3 * T - T / 2 - 5 * TIMING.lead_kick)
+    );
     let d = r.filler.tick_end(r.q).unwrap();
     assert_eq!(d.motors, 2);
     r.q.arm_idle(&mut r.io, d);
@@ -943,13 +948,13 @@ fn limits_from_the_cost_model() {
     assert!(l1.steps_per_tick >= l4.steps_per_tick);
     for l in [l1, l4] {
         assert!(l.handler <= l.share && l.tick_cost <= l.budget, "{l:?}");
-        assert!(l.steps_per_tick * 16 <= 800);
+        assert!(l.steps_per_tick * 16 <= G0_TIMED_PERIOD);
         // One more step per tick breaks a bound.
         let more = l.motors * (l.steps_per_tick + 1) * G0_COST.entry;
         assert!(
             more > l.share
                 || G0_COST.other + l.motors * G0_COST.fill + more > l.budget
-                || (l.steps_per_tick + 1) * 16 > 800,
+                || (l.steps_per_tick + 1) * 16 > G0_TIMED_PERIOD,
             "{l:?}"
         );
         assert!(l.admits(l.steps_per_tick as i32) && !l.admits(-(l.steps_per_tick as i32) - 1));

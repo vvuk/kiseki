@@ -219,7 +219,11 @@ fn check_timed(t: &Outcome, late: u32) -> f64 {
             // The window's end is included: a crossing at u = 1 (the chord
             // reaches the integer exactly at the sample's end, or the
             // rounded-up first crossing is clamped there, `Recip::first`)
-            // is played at the end instant (seen at 5 kHz).
+            // is played at the end instant (seen at 5 kHz). Which sample
+            // owns that step is decided by the evaluator's integer count,
+            // not by this window, and the bit-exact position check above
+            // fails on a doubled or lost step, so the inclusive end hides
+            // neither.
             let window = (if rev { 2 * MT } else { MT } + late) as i32;
             assert!(
                 rel >= -(SLOT as i32) && rel <= window,
