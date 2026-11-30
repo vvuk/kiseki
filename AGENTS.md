@@ -54,7 +54,10 @@ runs in every machine state and heated prints run end to end on `--sim`
 (print-time M104/M106, cold-extrusion guard); fans whose board-file pin
 has a free timer channel run on hardware PWM (`pwm=`, not run on hardware). Printer peripherals
 (user request 2026-11-30, simulator only): fans tied to the motors' enable
-state (`fan { with-motors }`, host rule, `docs/thermal.md` "Bound fans"). Eddy-current Z probe (LDC1612 over I2C,
+state (`fan { with-motors }`), temperature sensors without a heater
+(`temperature-sensor`) and fans that keep one below a target
+(`fan { cool }`, proportional band, never a fault for not cooling); host
+rules, `docs/thermal.md` "Bound fans". Eddy-current Z probe (LDC1612 over I2C,
 `docs/eddy-probe.md`): wire types, the fw-core probe trigger, a
 simulated chip, the `probe` config, calibration (`probe-calibrate`,
 guarded `zjog`) and Z homing by probe are implemented and run end to end

@@ -263,6 +263,17 @@ fan "hotend-fan" output="main:FAN1" {
   print, keeps running for `off-delay` seconds after they are released,
   and cannot be set with M106. If the host program dies the fan keeps its
   last state. Simulator only so far.
+* A `temperature-sensor "bay" sensor="main:T2" { sensor-type "ntc-100k-3950" }`
+  reads a thermistor input that has no heater (chamber, electronics bay).
+  It is shown, and a fan can be told to keep it cool:
+  `fan "bay-fan" output="main:FAN1" { cool "bay" { target 45; min-temp 35;
+  min-duty 0.3; } }` is off below 35 °C, runs at 30 % at 35 °C and
+  reaches 100 % at 45 °C. If the fan cannot hold the target the
+  temperature simply stays higher: that never stops a print. A failed
+  sensor gives a warning and the fan at full speed. Only if you add
+  `max-temp` to the `cool` block does a reading above it stop the
+  machine. Such a fan cannot be set with M106. Simulator only so far; the
+  chip's own temperature sensor cannot be used yet.
 * The G-code layer finds the tool heater as the one named `hotend` and the
   bed as the one named `bed`; the part fan is the fan named `part`.
 * How a fan output is switched is the board's and the firmware's business,

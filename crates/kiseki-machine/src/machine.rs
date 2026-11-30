@@ -4100,6 +4100,18 @@ impl Machine {
         lock(&self.inner).thermal.status()
     }
 
+    /// Every temperature sensor's state (`temperature-sensor` nodes).
+    pub fn sensors(&self) -> Vec<crate::SensorStatus> {
+        lock(&self.inner).thermal.sensor_status()
+    }
+
+    /// Thermal warnings raised since the last call (a temperature sensor
+    /// failing or returning, a `cool` fan going to its fault duty): not
+    /// faults; show them to the user.
+    pub fn take_thermal_warnings(&self) -> Vec<String> {
+        lock(&self.inner).thermal.take_warnings()
+    }
+
     /// Every fan's state.
     pub fn fans(&self) -> Vec<crate::FanStatus> {
         lock(&self.inner).thermal.fan_status()

@@ -17,8 +17,7 @@ Z probe on the EBB36's `Probe` header pin on CAN).
 `printers/trident-octopus-ebb36.kdl` (Voron Trident: Octopus V1.1 H723 on USB
 with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the
 Z probe, X and Y homed sensorless on the A/B modules' DIAG; its header lists
-what a Trident needs that format 1 cannot express yet: chamber
-sensor ksk-ttnj, LEDs ksk-qlgv, CAN through the
+what a Trident needs that format 1 cannot express yet: LEDs ksk-qlgv, CAN through the
 Octopus ksk-pg52/ksk-no9u).
 `printers/sovol-zero-sim.kdl`: simulator-only model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed; USB main board, CAN toolhead), for host-speed measurements.
 
@@ -393,7 +392,7 @@ Rules (all PROPOSED unless noted):
   X/Y offset from the nozzle, for probing at a point (`z-tilt`). Homing
   `xy-position` stays the nozzle's position.
 * Reserved for later format versions (refused as "not supported yet"):
-  `macro`, `led`, `neopixel`, `temperature-sensor`.
+  `macro`, `led`, `neopixel`.
 
 ### Z tilt (PROPOSED, 2026-11-28, ksk-o3tw)
 
@@ -649,6 +648,10 @@ fan "hotend-fan" output="main:FAN1" { heater "hotend"; on-above 50; }   // heate
 fan "controller" output="main:FAN2" {                                   // motor-linked
     with-motors { steppers "x" "y"; duty 1.0; idle-duty 0; off-delay 30; }
 }
+temperature-sensor "bay" sensor="main:T2" { sensor-type "ntc-100k-3950"; min-temp -20; max-temp 150; }
+fan "bay-fan" output="main:FAN1" {                                      // temperature-controlled
+    cool "bay" { target 45; min-temp 35; min-duty 0.3; max-duty 1.0; hysteresis 2; kick 0; fault-duty 1.0; }
+}
 ```
 
 Rules: `output` must be a board `heater` (fan: a board `fan`), `sensor` a
@@ -672,8 +675,23 @@ A `with-motors` fan (PROPOSED names and defaults; [thermal.md](thermal.md)
 (default: every stepper; unknown names refused) is enabled and for
 `off-delay` seconds after (default 30, 0..3600), else at `idle-duty`
 (default 0); all children optional (`with-motors` alone is valid). A fan
-has at most one of `heater` and `with-motors`; a bound fan cannot be set
-by M106 and does not count in `M106 P<n>`.
+has at most one of `heater`, `with-motors` and `cool`; a bound fan cannot
+be set by M106 and does not count in `M106 P<n>`.
+A `temperature-sensor` (PROPOSED) is a board `thermistor` read without a
+heater: `sensor-type` required (as for a heater), `min-temp` (default -20,
+-100..100) and `max-temp` (default 150, 30..500, at least 10 °C above)
+bound the plausible readings (outside: a sensor-fault warning, never a
+machine fault); its name may not be a heater's; each thermistor once. A
+`cool "<sensor or heater>"` fan (PROPOSED) keeps that reading at or below
+`target` (required): off below `min-temp` (default `target - 10`),
+`min-duty` (default 0.3) there rising linearly to `max-duty` (default 1)
+at `target`, stopping again below `min-temp - hysteresis` (default 2,
+0.1..50), `kick` seconds at full duty on each start (default 0, 0..10),
+`fault-duty` (default 1) while the sensor has no reading, optional
+`max-temp` (above `target`; a machine fault at or above it for 1 s;
+default: none, it never stops the machine). Refused: `min-temp` not below
+`target`, `min-duty` above `max-duty`, a band reaching outside the
+sensor's `min-temp..max-temp`, an unknown sensor name.
 The runaway numbers are checked at load against the device's own caps
 (kiseki-proto `MAX_RUNAWAY_WINDOW_MS`, `MAX_STUCK_REPORTS`,
 `MAX_JUMP_DIVISOR`: `jump` converted at the steepest point of the curve

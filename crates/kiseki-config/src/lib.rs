@@ -31,7 +31,10 @@ pub mod thermal;
 pub mod ztilt;
 use stall::resolve_stall;
 pub use stall::{STALL_ENABLE_FRACTION, STALL_MIN_RPS, StallConfig};
-pub use thermal::{ControlConfig, FanConfig, HeaterConfig, MotorFan, RunawayConfig, ThermalRef};
+pub use thermal::{
+    ControlConfig, CoolFan, FanConfig, HeaterConfig, MotorFan, RunawayConfig, SensorConfig,
+    ThermalRef,
+};
 
 pub use kiseki_board::model::Bootloader;
 pub use kiseki_kdl::{Diagnostic, Error, Origin};
@@ -880,6 +883,8 @@ pub struct PrinterConfig {
     pub axes: Vec<AxisConfig>,
     /// Heaters.
     pub heaters: Vec<HeaterConfig>,
+    /// Temperature sensors without a heater.
+    pub sensors: Vec<SensorConfig>,
     /// Fans.
     pub fans: Vec<FanConfig>,
     /// The extruder, if configured.
@@ -1240,6 +1245,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut machine = MachineConfig::default();
     let mut raw_heaters = Vec::new();
     let mut raw_fans = Vec::new();
+    let mut raw_sensors = Vec::new();
     let mut raw_probes = Vec::new();
     let mut raw_ztilt = None;
     let mut raw_probing = None;
@@ -1256,6 +1262,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             }
             Top::Heater(h) => raw_heaters.push(h),
             Top::Fan(f) => raw_fans.push(f),
+            Top::Sensor(s) => raw_sensors.push(s),
             Top::Device(d) => raw_devices.push((d, it.origin)),
             Top::Stepper(s) => raw_steppers.push(s),
             Top::Kinematics(k) => raw_kin = Some(k),
@@ -2319,11 +2326,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     }
     let mut find = find_dev;
-    let (heaters, fans) = thermal::resolve(
+    let (heaters, sensors, fans) = thermal::resolve(
         &devices,
         &mut find,
         &mut claim,
-        (raw_heaters, raw_fans),
+        (raw_heaters, raw_fans, raw_sensors),
         &steppers.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
         &mut e,
         &mut warnings,
@@ -2499,6 +2506,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         kinematics,
         axes: vec![x, y, z],
         heaters,
+        sensors,
         fans,
         extruder,
         probe,

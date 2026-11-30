@@ -63,6 +63,10 @@ pub struct SimThermal {
     pub stuck_on: Vec<bool>,
     /// Injected: heater wire open (never heats).
     pub disconnected: Vec<bool>,
+    /// Per plant: heat from outside the heater outputs, as a fraction of
+    /// the plant's `power` (0..1), e.g. stepper drivers warming an
+    /// electronics bay. Set by tests.
+    pub ext_heat: Vec<f64>,
     /// Injected: fan dead (never cools).
     pub fan_failed: Vec<bool>,
     /// Injected channel faults.
@@ -88,6 +92,7 @@ impl SimThermal {
         let c = spec.channels.len();
         Self {
             plants: spec.plants.iter().map(|p| Plant::new(*p)).collect(),
+            ext_heat: vec![0.0; spec.plants.len()],
             heater_on: vec![false; n],
             fan_on: vec![false; f],
             stuck_on: vec![false; n],
@@ -111,7 +116,7 @@ impl SimThermal {
         }
         self.time = t;
         for (pi, plant) in self.plants.iter_mut().enumerate() {
-            let mut u = 0.0f64;
+            let mut u = self.ext_heat.get(pi).copied().unwrap_or(0.0);
             for (h, &p) in self.spec.heaters.iter().enumerate() {
                 if p != Some(pi) {
                     continue;

@@ -1125,17 +1125,31 @@ fn one(
                         .map_or(String::new(), |r| format!(", {r:.2} °C/ADC code here"))
                 );
             }
+            for t in m.sensors() {
+                println!(
+                    "sensor {}: {}",
+                    t.name,
+                    match (t.temp, &t.fault) {
+                        (Some(v), _) => format!("{v:.1} °C"),
+                        (None, Some(f)) => format!("SENSOR FAULT: {f}"),
+                        (None, None) => "no reading".into(),
+                    }
+                );
+            }
             for f in m.fans() {
                 println!(
                     "fan {}: {:.0} %{}",
                     f.name,
                     f.duty * 100.0,
                     if f.forced {
-                        " (forced on by its heater link)"
+                        " (forced on by the device: heater link or cooling backstop)"
                     } else {
                         ""
                     }
                 );
+            }
+            for w in m.take_thermal_warnings() {
+                println!("WARNING: {w}");
             }
         }
         "heat" => {

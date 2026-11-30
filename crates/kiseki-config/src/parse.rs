@@ -25,6 +25,7 @@ pub(crate) enum Top {
     Axis(RawAxis),
     Heater(crate::thermal::RawHeater),
     Fan(crate::thermal::RawFan),
+    Sensor(crate::thermal::RawSensor),
     Extruder(RawExtruder),
     Probe(crate::probe::RawProbe),
     ZTilt(crate::ztilt::RawZTilt),
@@ -63,13 +64,21 @@ pub(crate) struct FileDoc {
 }
 
 /// Named node types (can be removed).
-pub(crate) const NAMED_TYPES: &[&str] = &["device", "stepper", "axis", "heater", "fan", "probe"];
+pub(crate) const NAMED_TYPES: &[&str] = &[
+    "device",
+    "stepper",
+    "axis",
+    "heater",
+    "fan",
+    "probe",
+    "temperature-sensor",
+];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, fan, extruder, probe, probing, z-tilt, bed-mesh";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, extruder, probe, probing, z-tilt, bed-mesh";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
-const NOT_YET: &[&str] = &["macro", "led", "neopixel", "temperature-sensor"];
+const NOT_YET: &[&str] = &["macro", "led", "neopixel"];
 
 const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
@@ -198,6 +207,12 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
             let f = crate::thermal::fan(ctx, node, name.clone())?;
             ("fan", Some(name), Top::Fan(f))
         }
+        "temperature-sensor" => {
+            shape(ctx, node, 1, &["sensor"], true);
+            let name = name_arg(ctx, node)?;
+            let s = crate::thermal::sensor(ctx, node, name.clone())?;
+            ("temperature-sensor", Some(name), Top::Sensor(s))
+        }
         "extruder" => {
             shape(ctx, node, 0, &[], true);
             ("extruder", None, Top::Extruder(extruder(ctx, node)?))
@@ -246,7 +261,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
                 format!("`{t}` is not supported yet (printer config format-version 1)"),
                 Some(
                     "this format covers devices, steppers, endstops, kinematics, axes, homing, \
-                     heaters, fans, the extruder and an eddy-current probe; macros come later",
+                     heaters, temperature sensors, fans, the extruder and an eddy-current probe; macros come later",
                 ),
             );
             return None;

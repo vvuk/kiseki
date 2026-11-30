@@ -80,6 +80,37 @@ pub struct FanStatus {
     pub forced: bool,
 }
 
+/// One temperature sensor's state (`temperature-sensor`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SensorStatus {
+    /// Config name.
+    pub name: String,
+    /// Temperature, °C (`None`: no valid reading yet, or a sensor fault).
+    pub temp: Option<f64>,
+    /// Why there is no reading (a sensor fault), if so.
+    pub fault: Option<String>,
+}
+
+pub(crate) struct SensorRt {
+    pub cfg: kiseki_config::SensorConfig,
+    divider: Divider,
+    pub temp: Option<f64>,
+    pub fault: Option<String>,
+}
+
+/// Where a `cool` fan's reading comes from.
+#[derive(Clone, Copy)]
+enum CoolSource {
+    Sensor(usize),
+    Heater(usize),
+}
+
+/// A `cool` fan's device-side backstop: the device forces the fan to full
+/// duty, whatever the host says or whether it is there at all, while the
+/// sensor reads at least this far above the target, °C (only when the
+/// sensor is on the fan's device). PROPOSED.
+pub const COOL_BACKSTOP_ABOVE_TARGET_C: f64 = 5.0;
+
 impl HeaterRt {
     /// Duty the device applies now, 0..1 (telemetry).
     pub(crate) fn duty_now(&self) -> f64 {
@@ -168,12 +199,21 @@ pub(crate) struct FanRt {
     off_left: f64,
     /// Device tick of the last report this fan saw.
     last_tick: Option<Tick>,
+    /// `cool`: the law's state and the reading's source.
+    cool: Option<(kiseki_thermal::cooling::CoolingFan, CoolSource)>,
+    /// `cool`: the fan runs at its fault duty for want of a reading.
+    cool_fault: bool,
 }
 
 /// Thermal side of the machine.
 pub(crate) struct Thermal {
     pub heaters: Vec<HeaterRt>,
     pub fans: Vec<FanRt>,
+    /// Temperature sensors without a heater.
+    pub sensors: Vec<SensorRt>,
+    /// Warnings raised while running (sensor faults, fans at their fault
+    /// duty), oldest first; drained by [`Thermal::take_warnings`].
+    warnings: Vec<String>,
     /// Per stepper (config order): the host enabled its driver and has
     /// not released it since (`with-motors` fans follow it).
     pub motor_on: Vec<(String, bool)>,
@@ -214,6 +254,9 @@ impl Thermal {
         }
         for f in &cfg.fans {
             need[f.output.device] = true;
+        }
+        for t in &cfg.sensors {
+            need[t.sensor.device] = true;
         }
         for (i, d) in devs.iter_mut().enumerate() {
             if !need[i] {
@@ -336,6 +379,26 @@ impl Thermal {
                 lowered_from: None,
             });
         }
+        let mut sensors = Vec::new();
+        for t in &cfg.sensors {
+            let dev = t.sensor.device;
+            let Some(info) = infos[dev] else { continue };
+            if t.sensor.index >= info.adc_channels {
+                return Err(missing(
+                    dev,
+                    format!(
+                        "temperature-sensor `{}` uses ADC channel {}; the device has {} channels",
+                        t.name, t.sensor.index, info.adc_channels
+                    ),
+                ));
+            }
+            sensors.push(SensorRt {
+                cfg: t.clone(),
+                divider: t.divider(info.adc_bits, info.oversample),
+                temp: None,
+                fault: None,
+            });
+        }
         let mut fans = Vec::new();
         for f in &cfg.fans {
             let dev = f.output.device;
@@ -357,6 +420,42 @@ impl Thermal {
                     channel: h.cfg.sensor.index,
                     rising: h.divider.rising(),
                     raw_on: h.divider.raw(*t).round() as u16,
+                })
+            });
+            let cool = f.cool.as_ref().and_then(|c| {
+                let src = sensors
+                    .iter()
+                    .position(|t| t.cfg.name == c.sensor)
+                    .map(CoolSource::Sensor)
+                    .or_else(|| {
+                        heaters
+                            .iter()
+                            .position(|h| h.cfg.name == c.sensor)
+                            .map(CoolSource::Heater)
+                    })?;
+                Some((kiseki_thermal::cooling::CoolingFan::new(c.params), src))
+            });
+            // `cool`: the device's own backstop, full duty a few °C above
+            // the target, when it reads the sensor itself.
+            let link = link.or_else(|| {
+                let (c, src) = cool.as_ref()?;
+                let (sd, channel, divider) = match *src {
+                    CoolSource::Sensor(i) => {
+                        let t = &sensors[i];
+                        (t.cfg.sensor.device, t.cfg.sensor.index, &t.divider)
+                    }
+                    CoolSource::Heater(i) => {
+                        let h = &heaters[i];
+                        (h.cfg.sensor.device, h.cfg.sensor.index, &h.divider)
+                    }
+                };
+                (sd == dev).then(|| FanLink {
+                    channel,
+                    rising: divider.rising(),
+                    raw_on: divider
+                        .raw(c.p.target + COOL_BACKSTOP_ABOVE_TARGET_C)
+                        .round()
+                        .clamp(0.0, 65_534.0) as u16,
                 })
             });
             devs[dev]
@@ -385,11 +484,15 @@ impl Thermal {
                 }),
                 off_left: 0.0,
                 last_tick: None,
+                cool,
+                cool_fault: false,
             });
         }
         Ok(Thermal {
             heaters,
             fans,
+            sensors,
+            warnings: Vec::new(),
             motor_on: cfg
                 .steppers
                 .iter()
@@ -526,6 +629,40 @@ impl Thermal {
                     let until = r.tick.wrapping_add((HOLD.as_secs_f64() * rate) as u32);
                     let _ = d.client.set_heater(h.cfg.output.index, duty16(duty), until);
                 }
+                // Temperature sensors: a reading outside the sensor's
+                // plausible range is a sensor fault (open or shorted), a
+                // warning, never a machine fault.
+                for t in self.sensors.iter_mut() {
+                    if t.cfg.sensor.device != dev {
+                        continue;
+                    }
+                    let raw = r.raw.get(usize::from(t.cfg.sensor.index)).copied();
+                    let temp = raw
+                        .filter(|&v| v != RAW_INVALID)
+                        .map(|v| t.divider.temperature(f64::from(v)));
+                    let fault = match temp {
+                        None => Some("no conversion (ADC stalled?)".to_string()),
+                        Some(v) if !v.is_finite() || v < t.cfg.min_temp => Some(format!(
+                            "reads below min-temp {} °C (open or disconnected?)",
+                            t.cfg.min_temp
+                        )),
+                        Some(v) if v > t.cfg.max_temp => Some(format!(
+                            "reads above max-temp {} °C (shorted?)",
+                            t.cfg.max_temp
+                        )),
+                        Some(_) => None,
+                    };
+                    if fault.is_some() != t.fault.is_some() {
+                        let w = match &fault {
+                            Some(m) => format!("temperature-sensor `{}`: {m}", t.cfg.name),
+                            None => format!("temperature-sensor `{}`: reading again", t.cfg.name),
+                        };
+                        eprintln!("machine: WARNING: {w}");
+                        self.warnings.push(w);
+                    }
+                    t.temp = if fault.is_some() { None } else { temp };
+                    t.fault = fault;
+                }
                 // Fans: device-forced state and host-side links.
                 for f in self.fans.iter_mut() {
                     if f.cfg.output.device != dev {
@@ -562,6 +699,42 @@ impl Thermal {
                             m.idle_duty
                         };
                     }
+                    if let Some((law, src)) = &mut f.cool {
+                        // Temperature-controlled: the cooling law on the
+                        // sensor's reading; no reading: the fault duty and
+                        // a warning. Never an alarm for a temperature that
+                        // does not fall; only the configured `max-temp`.
+                        let temp = match *src {
+                            CoolSource::Sensor(i) => self.sensors.get(i).and_then(|t| t.temp),
+                            CoolSource::Heater(i) => self.heaters.get(i).and_then(|h| h.temp),
+                        };
+                        let out = law.update(if dt > 0.0 { dt } else { 0.25 }, temp);
+                        f.duty = out.duty;
+                        if temp.is_none() != f.cool_fault {
+                            f.cool_fault = temp.is_none();
+                            let w = if f.cool_fault {
+                                format!(
+                                    "fan `{}`: no reading from `{}`; running at its fault duty {:.0} %",
+                                    f.cfg.name,
+                                    f.cfg.cool.as_ref().map_or("", |c| c.sensor.as_str()),
+                                    law.p.fault_duty * 100.0
+                                )
+                            } else {
+                                format!("fan `{}`: reading again, back to control", f.cfg.name)
+                            };
+                            eprintln!("machine: WARNING: {w}");
+                            self.warnings.push(w);
+                        }
+                        if out.over_max && control {
+                            new_alarm.get_or_insert(format!(
+                                "fan `{}`: `{}` reads {:.1} °C, at or above the fan's max-temp {:.1} °C",
+                                f.cfg.name,
+                                f.cfg.cool.as_ref().map_or("", |c| c.sensor.as_str()),
+                                temp.unwrap_or(f64::NAN),
+                                law.p.max_temp.unwrap_or(f64::NAN)
+                            ));
+                        }
+                    }
                     let want = duty16(if f.forced {
                         1.0
                     } else {
@@ -573,6 +746,11 @@ impl Thermal {
                     }
                 }
             }
+        }
+        // Nobody draining the warnings must not grow them without bound.
+        if self.warnings.len() > 64 {
+            let excess = self.warnings.len() - 64;
+            self.warnings.drain(..excess);
         }
         if let Some(a) = &new_alarm {
             self.alarm.get_or_insert(a.clone());
@@ -860,6 +1038,24 @@ impl Thermal {
                 hold: h.hold.or(h.prev_hold),
             })
             .collect()
+    }
+
+    /// Status of every temperature sensor.
+    pub fn sensor_status(&self) -> Vec<SensorStatus> {
+        self.sensors
+            .iter()
+            .map(|t| SensorStatus {
+                name: t.cfg.name.clone(),
+                temp: t.temp,
+                fault: t.fault.clone(),
+            })
+            .collect()
+    }
+
+    /// The warnings raised since the last call, oldest first (bounded:
+    /// each sensor and fan warns once per change of state).
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
     }
 
     /// Status of every fan.

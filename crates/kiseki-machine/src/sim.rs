@@ -858,6 +858,20 @@ pub fn with_model_calibration(mut cfg: PrinterConfig) -> PrinterConfig {
     cfg
 }
 
+/// The default plant of a `temperature-sensor`: an electronics bay,
+/// 10 W of heat at `ext_heat` 1 into 50 J/K, 0.2 W/K loss (50 °C rise, 250 s
+/// time constant), a fan at full quadruples the loss (12.5 °C rise), 2 s
+/// sensor lag.
+pub const ELECTRONICS_PLANT: kiseki_thermal::plant::PlantParams =
+    kiseki_thermal::plant::PlantParams {
+        power: 10.0,
+        capacity: 50.0,
+        loss: 0.2,
+        fan_loss: 3.0,
+        sensor_tau: 2.0,
+        ambient: 22.0,
+    };
+
 /// The simulated thermal hardware of device `dev`: every board
 /// `thermistor` an ADC channel (the divider of the heater using it, else a
 /// 100k NTC on its pull-up at ambient), every board `heater` an output
@@ -892,6 +906,24 @@ pub fn thermal_spec(
                 })
         })
         .collect();
+    // A `temperature-sensor` on this device gets a plant of its own, after
+    // the heaters' (no heater output drives it: tests warm it through
+    // `SimThermal::ext_heat`); a `cool` fan on that sensor cools it.
+    let sensors: Vec<&kiseki_config::SensorConfig> = cfg
+        .sensors
+        .iter()
+        .filter(|t| t.sensor.device == dev)
+        .collect();
+    let mut plants = plants;
+    for t in &sensors {
+        plants.push(
+            opts.plants
+                .iter()
+                .find(|(n, _)| *n == t.name)
+                .map(|(_, p)| *p)
+                .unwrap_or(ELECTRONICS_PLANT),
+        );
+    }
     let mut channels = Vec::new();
     let mut outs = Vec::new();
     let mut fans = Vec::new();
@@ -899,9 +931,11 @@ pub fn thermal_spec(
         match &r.kind {
             ResourceKind::Thermistor(t) => {
                 let user = heaters.iter().position(|h| h.sensor.name == r.name);
-                let divider = match user {
-                    Some(p) => heaters[p].divider(12, 1),
-                    None => Divider {
+                let sens = sensors.iter().position(|t| t.sensor.name == r.name);
+                let divider = match (user, sens) {
+                    (Some(p), _) => heaters[p].divider(12, 1),
+                    (None, Some(p)) => sensors[p].divider(12, 1),
+                    (None, None) => Divider {
                         curve: Curve::builtin("ntc-100k-3950")
                             .unwrap_or(Curve::Platinum { r0: 1000.0 }),
                         pullup: f64::from(t.pullup_ohm),
@@ -912,7 +946,7 @@ pub fn thermal_spec(
                 };
                 channels.push(kiseki_sim::SimChannelSpec {
                     divider,
-                    plant: user,
+                    plant: user.or(sens.map(|p| heaters.len() + p)),
                 });
             }
             ResourceKind::Heater(_) => {
@@ -924,6 +958,12 @@ pub fn thermal_spec(
                     .iter()
                     .find(|f| f.output.device == dev && f.output.name == r.name)
                     .map(|f| f.name.clone());
+                let cooled = cfg
+                    .fans
+                    .iter()
+                    .find(|f| f.output.device == dev && f.output.name == r.name)
+                    .and_then(|f| f.cool.as_ref())
+                    .map(|c| c.sensor.clone());
                 let cools = heaters
                     .iter()
                     .enumerate()
@@ -932,6 +972,13 @@ pub fn thermal_spec(
                         named || (name.as_deref() == Some("part") && !h.bed)
                     })
                     .map(|(i, _)| i)
+                    .chain(
+                        sensors
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| Some(&t.name) == cooled.as_ref())
+                            .map(|(i, _)| heaters.len() + i),
+                    )
                     .collect();
                 fans.push(cools);
             }

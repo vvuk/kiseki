@@ -9,6 +9,7 @@
 //!   temperatures to the raw units the device reports.
 //! * [`control`]: the [`control::Controller`] trait, bang-bang and the
 //!   model-based controller.
+//! * [`cooling`]: the cooling-fan law (keep a sensor below a target).
 //! * [`model`]: the lumped thermal model and its identification from a
 //!   calibration run.
 //! * [`monitor`]: host-side runaway rules in °C.
@@ -18,6 +19,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod control;
+pub mod cooling;
 pub mod model;
 pub mod monitor;
 pub mod plant;

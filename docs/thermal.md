@@ -451,6 +451,108 @@ fan "controller" output="main:FAN2" {
   print, off-delay, Faulted, shutdown, config errors). Not run on
   hardware (`docs/hardware-test-queue.md` #179).
 
+### Temperature sensors without a heater (`temperature-sensor`)
+
+```kdl
+temperature-sensor "bay" sensor="main:T2" {
+    sensor-type "ntc-100k-3950"   // as for a heater
+    min-temp -20                  // below: sensor fault (open NTC); default -20
+    max-temp 150                  // above: sensor fault (shorted NTC); default 150
+}
+```
+
+A board `thermistor` input read for display and for `cool` fans (part of
+ksk-ttnj; chamber heaters are not built). Nothing new on the device: every
+ADC channel is in every thermal report already; the host converts with
+the sensor model (`Thermal::sensors`, `Machine::sensors()`). The device
+checks nothing on such a channel (its range, jump and stale rules belong
+to heaters), so a failed sensor is a **host warning**, never a fault: a
+reading outside `min-temp..max-temp` or a missing conversion makes the
+sensor's temperature unknown, with one warning on the change and one when
+it reads again (`Machine::take_thermal_warnings()`, also on stderr).
+Names are shared with heaters. Only the first four thermistors of a
+board are reported (`MAX_WIRE_ADC`). The MCU's internal temperature
+sensor is not a source yet (bean ksk-cwoh: it needs the factory
+calibration words on the wire and a fifth channel).
+
+### Fans that keep a sensor cool (`cool`)
+
+User decision 2026-11-30 (the feature, and that a temperature which does
+not fall must never abort; names, defaults and the law PROPOSED), bean
+ksk-k4bt. For MCU, driver and electronics-bay cooling.
+
+```kdl
+fan "bay-fan" output="main:FAN1" {
+    cool "bay" {          // a temperature-sensor, or a heater (its sensor)
+        target 45         // required: keep the reading at or below this
+        min-temp 35       // the fan starts here (default target - 10)
+        min-duty 0.3      // duty at min-temp (default 0.3)
+        max-duty 1.0      // duty at target and above (default 1)
+        hysteresis 2      // a running fan stops below min-temp - hysteresis (default 2)
+        kick 0            // s at full duty on each start (default 0, up to 10)
+        fault-duty 1.0    // duty while the sensor has no reading (default 1)
+        // max-temp 70    // optional: machine fault at or above this for 1 s
+    }
+}
+```
+
+* **Law** (`kiseki_thermal::cooling::CoolingFan`): reverse-acting and
+  proportional. Off below `min-temp`; `min-duty` at `min-temp` rising
+  linearly to `max-duty` at `target` and above; once running it stops only
+  below `min-temp - hysteresis` (noise of ± 0.8 °C around `min-temp`
+  switches it once: test). All duties are scaled by the fan's `max-power`.
+  Why not the heater model or a PI: the heater controller needs an
+  identified plant and an actuator that adds heat; a cooling loop's plant
+  changes with the load it cools (the drivers' current), an integrator
+  winds up whenever the fan cannot reach the target, and nothing here
+  needs the reading held exactly. The band needs no tuning and cannot
+  wind up; the reading settles where the fan's cooling balances the heat,
+  somewhere inside `min-temp..target` (simulated bay, 6 W, which is 52 °C
+  with no fan: 36.1 °C at 38 % with the example's numbers), or above the target at `max-duty` if
+  the fan cannot do better. A PI option is parked (bean ksk-mhwq).
+* **Never a fault for not cooling**: the fan has no runaway monitor, no
+  "not cooling" rule and no time limit. Test: 10 W into the bay with a
+  dead fan holds 72 °C against a 45 °C target for 5 min with the fan
+  commanded at full and the machine not Faulted.
+* **Sensor failure**: no reading (open, shorted, ADC stalled; for a
+  heater's sensor: no conversion) → the fan runs at `fault-duty` (default
+  full) with a warning; back to the law when the reading returns. Not a
+  machine fault and not a print abort (PROPOSED; an option to fault is
+  parked in ksk-mhwq).
+* **`max-temp`** (optional, default none): the one explicit protection. A
+  reading at or above it for 1 s (`MAX_TEMP_HOLD_S`, four reports, so one
+  noisy report cannot stop a print) raises a thermal alarm: machine fault,
+  heaters off, motion halted, as for any thermal alarm; the fan keeps
+  running at full. Default off because a warm electronics bay is not a
+  hazard the firmware can remove by stopping (the drivers go on holding),
+  and the user asked for no abort; set it where stopping is wanted
+  (PROPOSED). It must lie above `target` and inside the sensor's range.
+* **Where and host loss**: the law runs on the host at every thermal
+  report (250 ms). The device gets a **backstop** when it reads the
+  sensor itself (sensor and fan on one device): the existing `FanLink`
+  with its threshold at `target + 5 °C`
+  (`COOL_BACKSTOP_ABOVE_TARGET_C`), so the device forces the fan to full
+  duty (`max-duty` and `max-power` do not apply to it) while the reading is
+  that hot, whatever the host does and with the host gone; it is shown as
+  `forced`. Below that, with the host gone, the fan keeps its last duty
+  (fans have no host-loss rule); the device releases the drivers and
+  turns the heaters off at host loss, so the heat sources stop. Sensor
+  and fan on different devices: no backstop (last duty only). An open
+  NTC reads cold, so the backstop does not cover a failed sensor with
+  the host gone.
+* **Machine fault**: fans keep being controlled while Faulted (the fan
+  loop runs with heaters held at 0).
+* A fan has one rule: `heater`, `with-motors` or `cool`; a bound fan
+  refuses M106 / `set_fan` and is skipped by `M106 P<n>`. The whole band
+  (`min-temp - hysteresis` to `max-temp`, or `target`) must lie inside what
+  the sensor can report, or the config is refused.
+* Simulator: every `temperature-sensor` gets a plant
+  (`sim::ELECTRONICS_PLANT`: 10 W at full `ext_heat`, 50 °C rise, 250 s,
+  a full fan quadruples the loss), warmed through `SimThermal::ext_heat`
+  and cooled by the `cool` fan naming it. Tests:
+  `kiseki-thermal/src/cooling.rs`, `kiseki-machine/tests/periph.rs`. Not
+  run on hardware (`docs/hardware-test-queue.md` #180).
+
 ## Sensor models
 
 `kiseki_thermal::sensor`. Raw sum → per-conversion code `c = raw / 16`

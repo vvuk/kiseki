@@ -3968,3 +3968,33 @@ fan "controller" output="main:FAN2" { with-motors { off-delay 10; } }
   last duty kept). Reset the board: fan off.
 - [ ] `enable`, `home`, a few jogs: the fan stays on throughout; `fan
   controller 0.5` is refused ("set by its `with-motors` rule").
+
+## 180. Temperature sensor and cooling fan (ksk-k4bt)
+
+Host-side law on existing device mechanisms (thermal reports, `fan/set`,
+`FanLink`). Needs a board with a spare thermistor input and fan output
+(SKR Mini E3 V3.0: none spare with a hotend and bed configured; use the
+Octopus T2 + FAN1 of `printers/trident-octopus-ebb36.kdl`, or a config
+without a bed heater and its `THB` + `FAN2`), a 100 k NTC that can be
+warmed by hand or a hot-air source, a fan or a meter/analyser on the fan
+output.
+
+- [ ] `kiseki-cli --config printers/<x>.kdl machine`, `temps`/status: the
+  sensor reads room temperature within 2 °C of a reference thermometer;
+  fan off.
+- [ ] Warm the thermistor slowly through 35 °C: the fan starts at about
+  30 % (analyser: 30 % duty at 100 Hz or the board's `pwm-hz`); at 40 °C
+  about 65 %; at 45 °C and above 100 %. Hold it above 45 °C for five
+  minutes: no fault, fan at 100 %.
+- [ ] Above 50 °C (`target + 5`): status shows the fan `forced` (device
+  backstop). Kill the host process while above 50 °C: the fan stays at
+  full; let the thermistor cool below 50 °C: the fan returns to the last
+  duty the host sent (stated behaviour).
+- [ ] Let it cool: the fan stays at 30 % down to 33 °C, then stops, and
+  does not restart until 35 °C.
+- [ ] Unplug the thermistor: within 0.5 s the fan runs at full and a
+  warning `temperature-sensor ... reads below min-temp` appears; the
+  machine does not fault. Plug it back: `reading again`, fan back to the
+  law. Short the input: same with `reads above max-temp`.
+- [ ] With `max-temp 60` in the `cool` block: warm past 60 °C: machine
+  fault within about 1.5 s naming the fan and `max-temp 60`.
