@@ -1,0 +1,855 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Host tests of `step_time`: arithmetic pinned against exact values and
+//! the evaluator, then seeded randomised runs of filler + player.
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation
+)]
+
+use super::*;
+extern crate std;
+use kiseki_motion_eval::{Evaluator, FRAC_BITS, ONE as Q55, Prepared, State};
+use std::vec::Vec;
+
+fn rng(s: &mut u64) -> u64 {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    *s
+}
+fn unit(s: &mut u64) -> f64 {
+    (rng(s) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+#[test]
+fn wide_mul_is_exact() {
+    let mut s = 0x1234_5678_9abc_def1;
+    for _ in 0..100_000 {
+        let (a, b) = (rng(&mut s) as u32, rng(&mut s) as u32);
+        assert_eq!(wide_mul(a, b), u64::from(a) * u64::from(b));
+    }
+    assert_eq!(wide_mul(u32::MAX, u32::MAX), u64::from(u32::MAX).pow(2));
+}
+
+#[test]
+fn lowest_bit_without_ctz() {
+    for b in 0..32 {
+        assert_eq!(lowest_bit_index(1 << b), b);
+        assert_eq!(lowest_bit_index((1 << b) | 0x8000_0000), b);
+        assert_eq!(lowest_bit_index(!0u32 << b), b);
+    }
+}
+
+#[test]
+fn chord_from_evaluator_terms() {
+    let c = Chord::from_q55(Q55 / 4, 3 * Q55 / 2);
+    assert_eq!(c.frac, ONE / 4);
+    assert_eq!(c.d1, 3 * ONE as i32 / 2);
+    let c = Chord::from_q55(0, -(Q55 / 2));
+    assert_eq!(c.d1, -(ONE as i32 / 2));
+    // D1_LIMIT fits.
+    let c = Chord::from_q55(Q55 - 1, kiseki_motion_eval::D1_LIMIT);
+    assert_eq!(c.d1, 127 << 24);
+    assert_eq!(c.frac, ONE - 1);
+}
+
+/// Exact crossing position u_i (as a rational) of step `i` of a sample
+/// from Q.55 `frac` with Q.55 `d1`, by the evaluator's floor.
+fn exact_u(frac: i64, d1: i64, i: i64) -> f64 {
+    let f = frac as f64 / Q55 as f64;
+    let d = (d1 as f64 / Q55 as f64).abs();
+    if d1 > 0 {
+        (i as f64 - f) / d
+    } else {
+        (i as f64 - 1.0 + f) / d
+    }
+}
+
+/// The crossing convention against `Evaluator`: on Q.24-representable
+/// terms the slots of `crossings` are exactly floor(u_i * S) of the exact
+/// crossings, and every crossing the evaluator counts lies in the tick.
+#[test]
+fn crossing_convention_matches_the_evaluator_floor() {
+    let mut s = 7u64;
+    let slots = 100u16;
+    for case in 0..20_000 {
+        // Terms on the Q.24 grid (low 31 bits zero): exact in the chord.
+        let frac = (rng(&mut s) as i64 & ((1 << 24) - 1)) << 31;
+        let mag = (rng(&mut s) % (40 << 24)) as i64 + 1;
+        let d1 = if case % 2 == 0 {
+            mag << 31
+        } else {
+            -(mag << 31)
+        };
+        let mut e = Evaluator::new(i128::from(frac) + (i128::from(case) << FRAC_BITS));
+        e.load_prepared(&Prepared {
+            d1,
+            d2: 0,
+            d3: 0,
+            duration: 1,
+        })
+        .unwrap();
+        let n = e.advance();
+        let (f, d) = e.chord_before_last();
+        assert_eq!((f, d), (frac, d1));
+        let mut r = Recip::default();
+        let (cr, _) = crossings(Chord::from_q55(f, d), n, slots, &mut r);
+        assert_eq!(cr.left(), n.unsigned_abs());
+        for (i, p) in cr.enumerate() {
+            let u = exact_u(frac, d1, i as i64 + 1);
+            assert!((0.0..=1.0 + 1e-12).contains(&u), "u {u} outside the tick");
+            let want = ((u * f64::from(slots)).floor() as u32).min(u32::from(slots));
+            let got = p >> SLOT_BITS;
+            // Q.24 reciprocal and Q.16 accumulation: at most one slot,
+            // and only where u * S is within 2^-10 of a slot edge.
+            if got != want {
+                let edge = (u * f64::from(slots)).fract();
+                assert!(
+                    got.abs_diff(want) == 1 && (edge < 1e-3 || edge > 1.0 - 1e-3),
+                    "case {case} step {i}: slot {got} want {want} (u {u})"
+                );
+            }
+        }
+    }
+}
+
+/// From an integer position the first backward step is at u = 0 (slot 0)
+/// and the first forward step at u = 1 / d1.
+#[test]
+fn integer_start_convention() {
+    let mut r = Recip::default();
+    let (mut c, _) = crossings(
+        Chord {
+            frac: 0,
+            d1: -(ONE as i32) * 2,
+        },
+        -2,
+        100,
+        &mut r,
+    );
+    assert_eq!(c.next(), Some(0));
+    assert_eq!(c.next().map(|p| p >> 16), Some(50));
+    let (mut c, _) = crossings(
+        Chord {
+            frac: 0,
+            d1: ONE as i32 * 2,
+        },
+        2,
+        100,
+        &mut r,
+    );
+    assert_eq!(c.next().map(|p| p >> 16), Some(50));
+    // The last step at exactly u = 1 stays in the window (slot S - 1 after
+    // the filler's clamp; S here before it).
+    assert_eq!(c.next().map(|p| p >> 16), Some(100));
+}
+
+/// The reciprocal along accelerating trajectories: kept, Newton or
+/// reseeded, it is never off by more than 2^-12 relative, so the last
+/// step's slot is never off by more than one slot (in fact < 0.03).
+#[test]
+fn reciprocal_accuracy_and_kinds() {
+    let mut s = 99u64;
+    let mut kinds = [0u32; 4];
+    let mut worst_rel = 0f64;
+    let mut worst_slot = 0f64;
+    for _ in 0..200 {
+        let mut r = Recip::default();
+        let mut d = (rng(&mut s) % (100 << 24)) as f64 + 65537.0;
+        let acc = (unit(&mut s) - 0.5) * d * 0.02;
+        for _ in 0..500 {
+            d = (d + acc).clamp(65537.0, 127.0 * 16_777_216.0);
+            let di = d as u32;
+            let (inv, k) = r.update(di);
+            kinds[k as usize] += 1;
+            let inv = inv.unwrap();
+            let exact = 2f64.powi(48) / f64::from(di);
+            let rel = (f64::from(inv) - exact).abs() / exact;
+            worst_rel = worst_rel.max(rel);
+            // Last step of a full tick: u ~ 1, error in slots ~ S * rel.
+            let n = (f64::from(di) / 16_777_216.0).floor().max(1.0);
+            // (x1 <= d: the sample's last crossing is at u <= 1.)
+            let u = (n * exact / 16_777_216.0).min(1.0);
+            let slot_err = (f64::from(inv) - exact) / exact * u * 100.0;
+            worst_slot = worst_slot.max(slot_err.abs());
+        }
+    }
+    assert!(
+        worst_rel <= 2f64.powi(-12) + 2f64.powi(-16),
+        "rel {worst_rel}"
+    );
+    assert!(worst_slot < 0.05, "slot {worst_slot}");
+    assert!(kinds[RecipKind::Kept as usize] > 0);
+    assert!(kinds[RecipKind::Newton as usize] > 0);
+    assert!(kinds[RecipKind::Reseed as usize] >= 200);
+    let mut r = Recip::default();
+    assert_eq!(r.update(SLOW_D1).1, RecipKind::Slow);
+    // A large jump reseeds; a constant d keeps.
+    assert_eq!(r.update(10 << 24).1, RecipKind::Reseed);
+    assert_eq!(r.update(10 << 24).1, RecipKind::Kept);
+    assert_eq!(r.update(15 << 24).1, RecipKind::Reseed);
+    assert_eq!(r.update((15 << 24) + (15 << 18)).1, RecipKind::Newton);
+}
+
+// ------------------------------------------------------------ harness
+
+const R: usize = 4;
+const S: usize = 128;
+const TL: usize = 128;
+type Tab = Table<R, S, TL, 1>;
+
+fn bits(m: usize) -> MotorBits {
+    MotorBits {
+        step: 1 << m,
+        dir_port: 0,
+        dir_fwd: 1 << (16 + 8 + m),
+        dir_rev: 1 << (8 + m),
+    }
+}
+
+/// One step on the pins.
+#[derive(Clone, Copy, Debug)]
+struct Played {
+    tick: u32,
+    dir: i8,
+    /// Slot inside its frame.
+    slot: u16,
+    /// DIR was written at this frame's start.
+    dir_frame: bool,
+}
+
+/// One step as the evaluator counted it, with its sample.
+#[derive(Clone, Copy, Debug)]
+struct Ideal {
+    at: u32,
+    dir: i8,
+    state: State,
+    /// 1-based index in the sample.
+    i: u32,
+    n: u32,
+    /// First stepping sample after a direction change.
+    rev: bool,
+}
+
+struct Motor {
+    eval: Evaluator,
+    next: u32,
+    segs: Vec<Prepared>,
+    ideal: Vec<Ideal>,
+    played: Vec<Played>,
+    pins_dir: i8,
+    last_dir: i8,
+}
+
+struct Run<const M: usize> {
+    grid: Grid,
+    t: u32,
+    filler: Filler<M>,
+    table: &'static Tab,
+    player: Player,
+    motors: Vec<Motor>,
+}
+
+fn leak() -> &'static Tab {
+    std::boxed::Box::leak(std::boxed::Box::new(Tab::new()))
+}
+
+impl<const M: usize> Run<M> {
+    fn new(grid: Grid, t0: u32, starts: [u32; M], segs: Vec<Vec<Prepared>>) -> Self {
+        let mut b = [MotorBits::default(); M];
+        for (m, x) in b.iter_mut().enumerate() {
+            *x = bits(m);
+        }
+        let t = grid.motion_ticks();
+        Self {
+            grid,
+            t,
+            filler: Filler::new(grid, b, t0).unwrap(),
+            table: leak(),
+            player: Player::new(0),
+            motors: segs
+                .into_iter()
+                .zip(starts)
+                .map(|(mut segs, start)| {
+                    segs.reverse();
+                    Motor {
+                        eval: Evaluator::new(0),
+                        next: start,
+                        segs,
+                        ideal: Vec::new(),
+                        played: Vec::new(),
+                        pins_dir: 0,
+                        last_dir: 0,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// One motion-context run at `now`: evaluate every sample up to the
+    /// lead, fill, seal.
+    fn tick(&mut self, now: u32) {
+        let lead = LEAD_TICKS * self.t;
+        let mut jobs = Vec::new();
+        for (mi, m) in self.motors.iter_mut().enumerate() {
+            loop {
+                if (now.wrapping_add(lead).wrapping_sub(m.next) as i32) < 0 {
+                    break;
+                }
+                if m.eval.is_idle() {
+                    let Some(p) = m.segs.pop() else { break };
+                    m.eval.load_prepared(&p).unwrap();
+                }
+                let n = m.eval.advance();
+                let st = m.eval.state_before_last();
+                let (f, d) = m.eval.chord_before_last();
+                if n != 0 {
+                    let rev = m.last_dir != 0 && m.last_dir != n.signum() as i8;
+                    m.last_dir = n.signum() as i8;
+                    for i in 1..=n.unsigned_abs() {
+                        m.ideal.push(Ideal {
+                            at: m.next,
+                            dir: n.signum() as i8,
+                            state: st,
+                            i,
+                            n: n.unsigned_abs(),
+                            rev,
+                        });
+                    }
+                    jobs.push(Job {
+                        motor: mi as u8,
+                        steps: n,
+                        chord: Chord::from_q55(f, d),
+                        at: m.next,
+                    });
+                }
+                m.next = m.next.wrapping_add(self.t);
+            }
+        }
+        self.filler.fill(self.table, &jobs, now);
+        self.filler.seal(self.table, now.wrapping_add(lead), now);
+    }
+
+    /// Play every sealed frame (a player that keeps up).
+    fn play(&mut self) {
+        while let Some(fs) = self.player.begin(self.table) {
+            let mut dir_set = [false; 8];
+            for (m, mo) in self.motors.iter_mut().enumerate() {
+                let b = bits(m);
+                if fs.dir[0] & b.dir_fwd != 0 {
+                    mo.pins_dir = 1;
+                    dir_set[m] = true;
+                }
+                if fs.dir[0] & b.dir_rev != 0 {
+                    mo.pins_dir = -1;
+                    dir_set[m] = true;
+                }
+            }
+            let mut last_slot = 0;
+            while let Some(ev) = self.player.next(self.table) {
+                last_slot = ev.slot;
+                for (m, mo) in self.motors.iter_mut().enumerate() {
+                    if ev.set & (1 << m) != 0 {
+                        mo.played.push(Played {
+                            tick: fs.start + u32::from(ev.slot) * self.grid.slot_ticks,
+                            dir: mo.pins_dir,
+                            slot: ev.slot,
+                            dir_frame: dir_set[m],
+                        });
+                    }
+                }
+            }
+            while let Some(w) = self.player.tail(self.table) {
+                // Tail rounds follow the last slot event, one slot each.
+                last_slot += 1;
+                for (m, mo) in self.motors.iter_mut().enumerate() {
+                    if w & (1 << m) != 0 {
+                        mo.played.push(Played {
+                            tick: fs.start + u32::from(last_slot) * self.grid.slot_ticks,
+                            dir: mo.pins_dir,
+                            slot: last_slot,
+                            dir_frame: dir_set[m],
+                        });
+                    }
+                }
+            }
+            self.player.end(self.table);
+        }
+    }
+
+    fn run(&mut self, t0: u32, ticks: u32, jitter: u32, seed: u64) {
+        let mut s = seed | 1;
+        for j in 0..ticks {
+            let jit = if jitter == 0 {
+                0
+            } else {
+                (rng(&mut s) % u64::from(jitter)) as u32
+            };
+            self.tick(t0 + j * self.t + jit);
+            self.play();
+        }
+    }
+}
+
+/// Position of a sample's cubic at tick fraction u (steps, f64).
+fn x_at(st: &State, u: f64) -> f64 {
+    let q = Q55 as f64;
+    let p = st.position as f64 / q;
+    let (d1, d2, d3) = (st.d1 as f64 / q, st.d2 as f64 / q, st.d3 as f64 / q);
+    p + u * d1 + u * (u - 1.0) / 2.0 * d2 + u * (u - 1.0) * (u - 2.0) / 6.0 * d3
+}
+fn v_at(st: &State, u: f64) -> f64 {
+    let q = Q55 as f64;
+    let (d1, d2, d3) = (st.d1 as f64 / q, st.d2 as f64 / q, st.d3 as f64 / q);
+    d1 + (u - 0.5) * d2 + (3.0 * u * u - 6.0 * u + 2.0) / 6.0 * d3
+}
+
+/// Ideal crossing of step `i` on the cubic (bisection; the cubic is
+/// monotone in the window for the samples checked).
+fn ideal_u(st: &State, dir: i8, i: u32) -> f64 {
+    let w = (st.position >> FRAC_BITS) as f64;
+    let target = if dir > 0 {
+        w + f64::from(i)
+    } else {
+        w - f64::from(i) + 1.0
+    };
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        let reached = if dir > 0 {
+            x_at(st, mid) >= target
+        } else {
+            x_at(st, mid) < target
+        };
+        if reached { hi = mid } else { lo = mid }
+    }
+    hi
+}
+
+/// Random trajectory: chained segments (cubic, quadratic, constant) with
+/// velocities up to `vmax` steps per tick and the given acceleration and
+/// jerk scales (steps per tick^2, per tick^3).
+fn trajectory(
+    s: &mut u64,
+    vmax: f64,
+    amax: f64,
+    jmax: f64,
+    ticks: u32,
+    reverse: bool,
+) -> Vec<Prepared> {
+    let q = Q55 as f64;
+    let mut v = 0.0f64;
+    let mut out = Vec::new();
+    let mut left = ticks as i64;
+    while left > 0 {
+        let dur = (20 + rng(s) % 300) as i64;
+        let dur = dur.min(left);
+        left -= dur;
+        let lo = if reverse { -vmax } else { 0.0 };
+        let target = lo + unit(s) * (vmax - lo);
+        let a = ((target - v) / dur as f64).clamp(-amax, amax);
+        let j = if rng(s).is_multiple_of(3) {
+            (unit(s) - 0.5) * 2.0 * jmax
+        } else {
+            0.0
+        };
+        // Keep |velocity| <= vmax over the segment (jerk adds j t^2 / 2).
+        let mut d2 = a;
+        let mut d3 = j;
+        let dt = dur as f64;
+        let vend = v + d2 * dt + d3 * dt * dt / 2.0;
+        if vend.abs() > vmax || (!reverse && vend < 0.0) {
+            d3 = 0.0;
+            d2 = ((target - v) / dt).clamp(-amax, amax);
+        }
+        out.push(Prepared {
+            d1: (v * q) as i64,
+            d2: (d2 * q) as i64,
+            d3: (d3 * q) as i64,
+            duration: dur as u32,
+        });
+        // Velocity after the segment (forward differences).
+        v += d2 * dt + d3 * dt * (dt - 1.0) / 2.0;
+        v = v.clamp(-vmax, vmax);
+    }
+    // Come to rest.
+    out.push(Prepared {
+        d1: 0,
+        d2: 0,
+        d3: 0,
+        duration: 4 * LEAD_TICKS,
+    });
+    out
+}
+
+struct Check {
+    worst_err_slots: f64,
+    /// Worst |error| at 1 step per tick or faster.
+    worst_fast: f64,
+    worst_over_bound: f64,
+    checked: u64,
+}
+
+/// Every invariant of a finished run; returns the measured placement
+/// error against the ideal cubic.
+fn check<const M: usize>(run: &Run<M>, precise_only: bool, windows: bool) -> Check {
+    let g = run.grid;
+    let st = f64::from(g.slot_ticks);
+    let t = f64::from(run.t);
+    let mut c = Check {
+        worst_err_slots: 0.0,
+        worst_fast: 0.0,
+        worst_over_bound: f64::MIN,
+        checked: 0,
+    };
+    for (mi, m) in run.motors.iter().enumerate() {
+        // Count exact: the pins carry every step the evaluator counted.
+        assert_eq!(m.played.len(), m.ideal.len(), "motor {mi}: count");
+        let mut prev: Option<Played> = None;
+        for (p, id) in m.played.iter().zip(m.ideal.iter()) {
+            assert_eq!(p.dir, id.dir, "motor {mi}: direction at {}", p.tick);
+            // Inside its own window (slot floor: up to one slot early).
+            // A reversal waits for the next frame boundary (DIR is written
+            // there): up to one more tick.
+            let rel = p.tick.wrapping_sub(id.at) as i32;
+            let late = if id.rev { 2 * run.t } else { run.t } as i32;
+            assert!(
+                !windows || (rel >= -(g.slot_ticks as i32) && rel < late),
+                "motor {mi}: step at {} outside window {}",
+                p.tick,
+                id.at
+            );
+            if let Some(q) = prev {
+                let gap = p.tick.wrapping_sub(q.tick) as i32;
+                // (Tail rounds of an over-full window may run into the
+                // next frame: not checked with `windows` off.)
+                assert!(
+                    !windows || gap >= g.slot_ticks as i32,
+                    "motor {mi}: two steps in one slot"
+                );
+                if q.dir != p.dir {
+                    // DIR setup: at least one slot after the frame start.
+                    assert!(
+                        p.dir_frame && p.slot >= 1,
+                        "motor {mi}: DIR setup {q:?} {p:?} {id:?}"
+                    );
+                }
+            }
+            prev = Some(*p);
+            // Placement error against the ideal cubic.
+            let u = ideal_u(&id.state, id.dir, id.i);
+            let v = v_at(&id.state, u).abs();
+            let v0 = v_at(&id.state, 0.0);
+            let v1 = v_at(&id.state, 1.0);
+            let q = Q55 as f64;
+            let (d2, d3) = (id.state.d2 as f64 / q, id.state.d3 as f64 / q);
+            if v0 * v1 <= 0.0 || v < 0.02 || id.rev {
+                continue; // near rest: only the window bound applies
+            }
+            if precise_only && f64::from(id.n) * f64::from(g.gap) * 2.0 > f64::from(g.slots) {
+                continue;
+            }
+            let ideal_tick = f64::from(id.at) + u * t;
+            let err = (f64::from(p.tick) - ideal_tick) / st;
+            // Bound: chord error a T^2 / 8 + 0.064 j T^3 (in steps) over
+            // the speed, plus the Q.24 truncation, plus one slot (floor).
+            let pos = d2.abs() / 8.0 + 0.0642 * d3.abs() + 2f64.powi(-22);
+            // Speed: its smallest magnitude over the window (the time
+            // error is the position error over the speed near the step).
+            let vmin = v.min(v0.abs()).min(v1.abs());
+            // Position over speed is first order: 5 % for the curvature.
+            // One slot (floor) plus the reciprocal tolerance (S x 2^-12).
+            let bound =
+                1.05 * pos / vmin * f64::from(g.slots) + 1.0 + f64::from(g.slots) * 2f64.powi(-12);
+            c.worst_err_slots = c.worst_err_slots.max(err.abs());
+            if vmin >= 1.0 {
+                c.worst_fast = c.worst_fast.max(err.abs());
+            }
+            c.worst_over_bound = c.worst_over_bound.max(err.abs() - bound);
+            c.checked += 1;
+        }
+    }
+    c
+}
+
+fn starts<const M: usize>(s: &mut u64, t0: u32, t: u32) -> [u32; M] {
+    let mut a = [0; M];
+    for x in &mut a {
+        *x = t0 + 3 * t + (rng(s) % u64::from(t)) as u32;
+    }
+    a
+}
+
+/// Property run: four motors, random phases, accelerations up to the
+/// proposal's aggressive case, no budget: counts exact, every step in its
+/// window, spacing and DIR rules, and the placement error within
+/// a T^2/8 (+ jerk term) over the speed plus one slot.
+#[test]
+fn placement_within_bound_and_exact() {
+    // 10 kHz G0 grid, 100 us tick. Aggressive case of the proposal:
+    // a = 3.2e6 steps/s^2 -> 0.032 steps/tick^2; j = 1.6e8 steps/s^3 ->
+    // 1.6e-4 steps/tick^3. Speeds up to 0.45 S/gap steps per tick.
+    let grid = Grid {
+        budget: u16::MAX,
+        ..Grid::G0_10KHZ
+    };
+    let mut worst = 0f64;
+    let mut fast = 0f64;
+    let mut over = f64::MIN;
+    let mut n = 0;
+    for seed in 1..=12u64 {
+        let mut s = seed * 7919;
+        let t0 = (rng(&mut s) as u32) | 1;
+        let t = grid.motion_ticks();
+        let segs = (0..4)
+            .map(|_| trajectory(&mut s, 20.0, 0.032, 1.6e-4, 1500, seed % 2 == 0))
+            .collect();
+        let st = starts::<4>(&mut s, t0, t);
+        let mut run = Run::<4>::new(grid, t0, st, segs);
+        run.run(t0, 1600, t / 2, seed);
+        let c = check(&run, true, true);
+        worst = worst.max(c.worst_err_slots);
+        fast = fast.max(c.worst_fast);
+        over = over.max(c.worst_over_bound);
+        n += c.checked;
+        assert_eq!(run.filler.stats.tail, 0);
+    }
+    std::println!(
+        "placement: {n} steps, worst |error| {worst:.3} slots ({fast:.3} at >= 1 step/tick), worst error minus bound {over:.4}"
+    );
+    assert!(n > 100_000);
+    assert!(over <= 0.0, "error above the bound by {over}");
+}
+
+/// The same on the H723 grid (S = 50 at 20 kHz): the placement is shared.
+#[test]
+fn placement_on_the_h7_grid() {
+    let grid = Grid::H7_20KHZ;
+    let mut s = 4242;
+    let t0 = 1000;
+    let t = grid.motion_ticks();
+    let segs = (0..3)
+        .map(|_| trajectory(&mut s, 10.0, 0.008, 2e-5, 2000, true))
+        .collect();
+    let st = starts::<3>(&mut s, t0, t);
+    let mut run = Run::<3>::new(grid, t0, st, segs);
+    run.run(t0, 2100, 0, 3);
+    let c = check(&run, true, true);
+    std::println!(
+        "h7 placement: {} steps, worst |error| {:.3} slots",
+        c.checked,
+        c.worst_err_slots
+    );
+    assert!(c.checked > 2_000);
+    assert!(c.worst_over_bound <= 0.0);
+}
+
+/// Budget: many motors stepping fast in one tick; the fill merges on
+/// coarser grids, events per frame stay within the budget whenever the
+/// burst could, counts stay exact.
+#[test]
+fn budget_merges_and_keeps_counts() {
+    let grid = Grid {
+        budget: 30,
+        ..Grid::G0_10KHZ
+    };
+    let mut s = 31337;
+    let t0 = 0x8000_0000;
+    let t = grid.motion_ticks();
+    // Misaligned stream phases: merging is best effort (a step never
+    // leaves its window to merge), counts exact.
+    let segs = (0..6)
+        .map(|_| trajectory(&mut s, 25.0, 0.3, 0.0, 800, false))
+        .collect();
+    let st = starts::<6>(&mut s, t0, t);
+    let mut run = Run::<6>::new(grid, t0, st, segs);
+    run.run(t0, 900, 0, 2);
+    let _ = check(&run, false, true);
+    assert!(run.filler.stats.merged > 0, "{:?}", run.filler.stats);
+    // One move: every motor's stream starts at the same tick (as the
+    // host starts a move's motors), so coarse cells coincide.
+    let segs = (0..6)
+        .map(|_| trajectory(&mut s, 25.0, 0.3, 0.0, 800, false))
+        .collect();
+    let st = [t0 + 3 * t + 123; 6];
+    let mut run = Run::<6>::new(grid, t0, st, segs);
+    // Record events per frame while playing.
+    let mut over_budget = 0;
+    for j in 0..900 {
+        run.tick(t0 + j * t);
+        // Events of the frames about to be played.
+        let mut k = run.player.frame();
+        while let Some(f) = run.table.frame_at(k) {
+            if f.ready.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            if f.events() > 30 {
+                over_budget += 1;
+            }
+            k += 1;
+            if k == run.filler.base() {
+                break;
+            }
+        }
+        run.play();
+    }
+    let _ = check(&run, false, true);
+    assert!(run.filler.stats.merged > 0, "{:?}", run.filler.stats);
+    // Six motors at up to 25 steps per tick: the burst (max n events) fits
+    // 30, so merging always reaches the budget.
+    assert_eq!(over_budget, 0, "{:?}", run.filler.stats);
+}
+
+/// Above S / gap steps per tick a motor takes the coarse path (one slot
+/// apart), above the room of its window the tail: counts exact.
+#[test]
+fn coarse_and_tail_paths_keep_counts() {
+    for (grid, v) in [
+        (
+            Grid {
+                budget: u16::MAX,
+                ..Grid::G0_10KHZ
+            },
+            80.0,
+        ),
+        (Grid::H7_20KHZ, 120.0),
+    ] {
+        let mut s = 5;
+        let t0 = 77;
+        let t = grid.motion_ticks();
+        let segs = (0..2)
+            .map(|_| trajectory(&mut s, v, 2.0, 0.0, 400, true))
+            .collect();
+        let st = starts::<2>(&mut s, t0, t);
+        let mut run = Run::<2>::new(grid, t0, st, segs);
+        run.run(t0, 500, 0, 9);
+        let _ = check(&run, false, run.filler.stats.tail == 0);
+        assert!(run.filler.stats.coarse > 0);
+        if grid.slots == 50 {
+            assert!(run.filler.stats.tail > 0, "{:?}", run.filler.stats);
+        }
+    }
+}
+
+/// Late fill: the motion context runs late (after the frame its samples
+/// fall into began): steps whose slots passed move to the first future
+/// slots, counted, count exact; nothing is ever placed in the past.
+#[test]
+fn late_fill_moves_steps_and_keeps_counts() {
+    let grid = Grid {
+        budget: u16::MAX,
+        ..Grid::G0_10KHZ
+    };
+    let t = grid.motion_ticks();
+    let t0 = 5000;
+    let mut s = 8;
+    let segs = (0..3)
+        .map(|_| trajectory(&mut s, 10.0, 0.05, 0.0, 600, true))
+        .collect();
+    let st = starts::<3>(&mut s, t0, t);
+    let mut run = Run::<3>::new(grid, t0, st, segs);
+    let mut late_seen = false;
+    for j in 0..700u32 {
+        // Every 50th run is 2.5 ticks late (so its samples' windows have
+        // begun), the next ones catch up.
+        let late = if j % 50 == 0 { 5 * t / 2 } else { 0 };
+        let now = t0 + j * t + late;
+        run.tick(now);
+        // No step is ever placed before `now`.
+        let mut k = run.player.frame();
+        while k != run.filler.base() {
+            let f = run.table.frame_at(k).unwrap();
+            let start = f.start.load(Ordering::Relaxed);
+            for slot in 0..usize::from(grid.slots) {
+                if f.occupied(slot) {
+                    let tick = start + slot as u32 * grid.slot_ticks;
+                    if (tick.wrapping_sub(now) as i32) < 0 {
+                        late_seen = true;
+                    }
+                }
+            }
+            k += 1;
+        }
+        run.play();
+    }
+    // Late steps leave their windows (late, never early beyond a slot of
+    // a window they were not moved out of): counts, directions, spacing.
+    let _ = check(&run, false, false);
+    let st = run.filler.stats;
+    assert!(st.late_fills > 0 && st.late_steps > 0, "{st:?}");
+    assert!(!late_seen, "a step was left in a slot before the fill");
+}
+
+/// Halt: clearing discards exactly the steps not yet played; the player
+/// then finds nothing.
+#[test]
+fn clear_discards_pending() {
+    let grid = Grid::G0_10KHZ;
+    let t = grid.motion_ticks();
+    let mut s = 3;
+    let segs = (0..2)
+        .map(|_| trajectory(&mut s, 5.0, 0.05, 0.0, 200, false))
+        .collect();
+    let mut run = Run::<2>::new(grid, 0, [3 * t, 3 * t + 17], segs);
+    run.run(0, 100, 0, 1);
+    // Fill ahead without playing.
+    run.tick(100 * t);
+    let pending = {
+        let mut n = 0;
+        for k in 0..R as u32 {
+            let f = run.table.frame_at(k).unwrap();
+            for slot in 0..S {
+                n += (f.word(slot) & 0b11).count_ones();
+            }
+        }
+        n
+    };
+    let gone = run.filler.clear(run.table);
+    assert_eq!(gone, pending);
+    assert!(gone > 0);
+    assert!(run.player.begin(run.table).is_none());
+    let played: usize = run.motors.iter().map(|m| m.played.len()).sum();
+    let counted: usize = run.motors.iter().map(|m| m.ideal.len()).sum();
+    assert_eq!(played + gone as usize, counted);
+}
+
+/// The player at a frame that is not sealed yet waits (nothing skipped)
+/// and plays it in full once sealed.
+#[test]
+fn player_waits_for_a_late_frame() {
+    let grid = Grid::G0_10KHZ;
+    let t = grid.motion_ticks();
+    let table = leak();
+    let mut f = Filler::<1>::new(grid, [bits(0)], 0).unwrap();
+    let mut p = Player::new(0);
+    assert!(p.begin(table).is_none());
+    assert_eq!(p.waits, 1);
+    let job = Job {
+        motor: 0,
+        steps: 3,
+        chord: Chord {
+            frac: 0,
+            d1: 3 * ONE as i32 + 1,
+        },
+        at: 0,
+    };
+    f.fill(table, &[job], 0);
+    assert!(p.begin(table).is_none());
+    assert_eq!(p.waits, 1);
+    f.seal(table, t, 0);
+    let fs = p.begin(table).unwrap();
+    assert_eq!(fs.start, 0);
+    // Forward from an integer: first step at DIR setup (slot >= 1) or its
+    // ideal 33.
+    let mut slots = Vec::new();
+    while let Some(e) = p.next(table) {
+        slots.push(e.slot);
+    }
+    assert_eq!(slots, [33, 66, 99]);
+    assert!(fs.dir[0] & bits(0).dir_fwd != 0);
+}

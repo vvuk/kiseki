@@ -3457,3 +3457,23 @@ fit. Results: (pending hardware run).
   `clear-fault` clears nothing and the fault is shown again; the second
   `identify` answers; `bootloader` is accepted. No watchdog reset (the
   interrupt kept counting while refused).
+
+## 169. Timed step fill cost and placement on the G0 (ksk-3kkc round B)
+
+- [ ] **Closes:** the round-A cost estimates of `docs/motion.md` "Timed
+  step placement" (instruction counts from QEMU's Cortex-M0 model, not
+  cycles): fill about 620 instructions per moving motor and 70 per step,
+  player `next` per event; and the placement on real pins.
+- **Equipment:** SKR Mini E3 V3.0 over USB, logic analyser on the EXP1
+  mirror pins (PB5/PB8/PB9, round B). **Motor power (VM) off.**
+- **Build:** the round-B timed image (`KISEKI_STEP_OUTPUT=timed`), bench
+  profiles a-d (round B defines them).
+- **Do:** run each bench profile on the burst image and the timed image;
+  read the bench statistics (tick cost, events per tick, merged ticks,
+  late fills, event lateness) and capture the mirror pins.
+- **Expected:** timed: step edges within 1 us plus the measured event
+  lateness of the ideal times; intervals at constant speed uniform to one
+  slot; counts equal to the burst image's; motion tick plus events under
+  70 % of the core at 4 motors and 100 k steps/s (proposal step 6 gate).
+  Record the measured cycles per motor and per step here and in
+  `docs/motion.md`.

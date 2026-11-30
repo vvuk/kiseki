@@ -109,6 +109,13 @@ pub struct SimOptions {
     /// Every device's transmit path (`kiseki_sim::SimTx`, e.g.
     /// `SimTx::FIRMWARE`); `None`: unbounded (the default).
     pub tx: Option<kiseki_sim::SimTx>,
+    /// Device ticks per motion tick every simulated device reports and
+    /// runs (the simulator's clock is 10 MHz: 500 = 20 kHz, the default;
+    /// 1000 = 10 kHz, the G0 firmware's rate with timed steps).
+    pub motion_tick_ticks: Option<u32>,
+    /// Every device's step output (`kiseki_sim::SimStepOutput`; default
+    /// burst).
+    pub step_output: kiseki_sim::SimStepOutput,
 }
 
 /// A non-planar simulated bed surface: the gap it adds at X/Y (mm, + =
@@ -259,6 +266,8 @@ impl Default for SimOptions {
             bed_surface: BedSurface::default(),
             probe_noise: 0.0,
             tx: None,
+            motion_tick_ticks: None,
+            step_output: kiseki_sim::SimStepOutput::Burst,
             boot_lock_out: Vec::new(),
         }
     }
@@ -449,6 +458,10 @@ impl SimPrinter {
                     .map(|_| opts.probe_spec.unwrap_or_default()),
                 boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
                 tx: opts.tx,
+                step_output: opts.step_output,
+                motion_tick_ticks: opts
+                    .motion_tick_ticks
+                    .unwrap_or(SimConfig::default().motion_tick_ticks),
                 ..SimConfig::default()
             };
             let cycle = |v: &[Duration]| {

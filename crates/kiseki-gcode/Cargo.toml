@@ -22,6 +22,7 @@ sim = ["kiseki-machine/sim"]
 kiseki-machine = { workspace = true, features = ["sim"] }
 kiseki-config.workspace = true
 kiseki-sim.workspace = true
+kiseki-motion-eval.workspace = true
 
 [lints]
 workspace = true
@@ -32,6 +33,10 @@ required-features = ["sim"]
 
 [[test]]
 name = "print"
+required-features = ["sim"]
+
+[[test]]
+name = "timed"
 required-features = ["sim"]
 
 [[test]]

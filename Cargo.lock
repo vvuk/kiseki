@@ -682,6 +682,7 @@ version = "0.1.0"
 dependencies = [
  "kiseki-config",
  "kiseki-machine",
+ "kiseki-motion-eval",
  "kiseki-sim",
  "kiseki-time",
  "thiserror",
@@ -784,7 +785,9 @@ version = "0.1.0"
 dependencies = [
  "kiseki-board",
  "kiseki-fw-core",
+ "kiseki-fw-support",
  "kiseki-link",
+ "kiseki-motion-eval",
  "kiseki-proto",
  "kiseki-thermal",
  "kiseki-time",

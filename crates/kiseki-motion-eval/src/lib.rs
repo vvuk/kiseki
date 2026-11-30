@@ -601,6 +601,33 @@ impl Evaluator {
         carry as i32
     }
 
+    /// The Q.55 fraction and first difference the last
+    /// [`Evaluator::advance`] started from (its sample's chord), rebuilt
+    /// from the current terms (no stored copy; exact by wrapping
+    /// arithmetic). Only meaningful right after an `advance` that
+    /// evaluated a sample (not after [`Evaluator::stop`]). Used by timed
+    /// step output to place the sample's steps inside its tick; changes
+    /// nothing about the evaluation.
+    #[inline(always)]
+    pub fn chord_before_last(&self) -> (i64, i64) {
+        let d2 = self.d2.wrapping_sub(self.d3);
+        let d1 = self.d1.wrapping_sub(d2);
+        (self.frac.wrapping_sub(d1) & FRAC_MASK, d1)
+    }
+
+    /// The full state the last [`Evaluator::advance`] started from (as
+    /// [`Evaluator::chord_before_last`]; same conditions).
+    pub fn state_before_last(&self) -> State {
+        let d2 = self.d2.wrapping_sub(self.d3);
+        let d1 = self.d1.wrapping_sub(d2);
+        State {
+            position: self.position().wrapping_sub(i128::from(d1)),
+            d1,
+            d2,
+            d3: self.d3,
+        }
+    }
+
     /// Abandon the current segment, keeping position, and zero the motion
     /// terms (used by halt).
     pub fn stop(&mut self) {

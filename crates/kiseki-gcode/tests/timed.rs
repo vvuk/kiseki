@@ -1,0 +1,339 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Precisely timed step output end to end (`docs/step-timing-proposal.md`,
+//! round A): the Ender 3 example on a simulated device at 10 kHz with the
+//! G0 timed back end (100 slots of 1 us, budget 30), homing, a constant
+//! speed move and a real print fragment, in virtual time. Checked: every
+//! position the host sees is bit-exact (motors = host mirror = targets),
+//! every step lies in its own sample's window, step times are within the
+//! chord bound of the ideal trajectory, intervals at constant speed are
+//! uniform to one slot, and the same scenario on the burst back end shows
+//! the intervals it replaces.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use kiseki_config::{LoadOptions, PrinterConfig};
+use kiseki_gcode::Interpreter;
+use kiseki_gcode::testprint::{Heat, TestPrint, generate};
+use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::{Machine, MachineOptions, State};
+use kiseki_motion_eval::{FRAC_BITS, ONE};
+use kiseki_sim::{SimOutputs, SimStepOutput, SimTimedSpec};
+use std::path::{Path, PathBuf};
+
+/// 10 kHz on the simulator's 10 MHz clock.
+const MT: u32 = 1000;
+const SLOT: u32 = MT / SimTimedSpec::G0.slots as u32;
+
+fn config() -> PrinterConfig {
+    let root: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root.join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root.join("boards")],
+            },
+        )
+        .unwrap(),
+    )
+}
+
+struct Outcome {
+    out: SimOutputs,
+    /// First and last step index of the X cruise (middle third of the
+    /// constant-speed move).
+    cruise: (usize, usize),
+    homed: Vec<i64>,
+    final_steps: Vec<i64>,
+}
+
+fn scenario(timed: bool) -> Outcome {
+    let cfg = config();
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(5)),
+            start: Some([150.0, 150.0, 10.0]),
+            record_steps: true,
+            motion_tick_ticks: Some(MT),
+            step_output: if timed {
+                SimStepOutput::Timed(SimTimedSpec::G0)
+            } else {
+                SimStepOutput::Burst
+            },
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    let dev = sim.device(0);
+    let x_steps = |o: &SimOutputs| -> usize {
+        if timed {
+            o.timed_log.iter().filter(|e| e.1 == 0).count()
+        } else {
+            o.step_log
+                .iter()
+                .filter(|e| e.1 == 0)
+                .map(|e| e.2.unsigned_abs() as usize)
+                .sum()
+        }
+    };
+    // Homing (X, Y switches, Z by the eddy probe): the host checks every
+    // stop position against its mirror.
+    m.home(&[]).unwrap();
+    let homed = sim.motor_steps();
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(homed, host, "homed: device = host mirror");
+    // Constant speed: X by 150 mm at 100 mm/s (8 000 steps/s, 0.8 steps
+    // per 100 us tick).
+    m.move_to([Some(30.0), Some(100.0), Some(10.0)], 100.0)
+        .unwrap();
+    m.clock().sleep(std::time::Duration::from_millis(50));
+    let a = x_steps(&dev.outputs());
+    m.move_to([Some(180.0), None, None], 100.0).unwrap();
+    m.clock().sleep(std::time::Duration::from_millis(50));
+    let b = x_steps(&dev.outputs());
+    let third = (b - a) / 3;
+    let cruise = (a + third, b - third);
+    // A real print fragment.
+    let prog = generate(&TestPrint {
+        layers: 1,
+        centre: [120.0, 120.0],
+        radius: 8.0,
+        chord: 0.4,
+        heat: Some(Heat {
+            bed: 50.0,
+            hotend: 200.0,
+        }),
+    });
+    let prog: String = prog
+        .lines()
+        .filter(|l| *l != "M84")
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let mut it = Interpreter::default();
+    let stats = it.run_timed(&m, prog.as_bytes(), |_| {});
+    assert_eq!(stats.error, None);
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(m.motion_stats().last_fault, None);
+    m.clock().sleep(std::time::Duration::from_millis(50));
+    // Bit-exact positions: simulated motors = host mirror = targets.
+    let final_steps = sim.motor_steps();
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(final_steps, host);
+    let q = m.queued_pose().unwrap();
+    let want = m.motor_targets([q[0], q[1], q[2]]);
+    assert_eq!(&host[..3], &want[..3]);
+    let out = dev.outputs();
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+    Outcome {
+        out,
+        cruise,
+        homed,
+        final_steps,
+    }
+}
+
+fn x_at(st: &kiseki_motion_eval::State, u: f64) -> f64 {
+    let q = ONE as f64;
+    let p = st.position as f64 / q;
+    let (d1, d2, d3) = (st.d1 as f64 / q, st.d2 as f64 / q, st.d3 as f64 / q);
+    p + u * d1 + u * (u - 1.0) / 2.0 * d2 + u * (u - 1.0) * (u - 2.0) / 6.0 * d3
+}
+fn v_at(st: &kiseki_motion_eval::State, u: f64) -> f64 {
+    let q = ONE as f64;
+    let (d1, d2, d3) = (st.d1 as f64 / q, st.d2 as f64 / q, st.d3 as f64 / q);
+    d1 + (u - 0.5) * d2 + (3.0 * u * u - 6.0 * u + 2.0) / 6.0 * d3
+}
+fn ideal_u(st: &kiseki_motion_eval::State, dir: i8, i: u32) -> f64 {
+    let w = (st.position >> FRAC_BITS) as f64;
+    let target = if dir > 0 {
+        w + f64::from(i)
+    } else {
+        w - f64::from(i) + 1.0
+    };
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        let r = if dir > 0 {
+            x_at(st, mid) >= target
+        } else {
+            x_at(st, mid) < target
+        };
+        if r { hi = mid } else { lo = mid }
+    }
+    hi
+}
+
+/// Worst |interval - ideal| over the X cruise, device ticks.
+fn cruise_spread(times: &[u32], cruise: (usize, usize)) -> (f64, f64) {
+    let ideal = 10_000_000.0 / 8_000.0;
+    let mut worst = 0f64;
+    for w in times[cruise.0..cruise.1].windows(2) {
+        let d = f64::from(w[1].wrapping_sub(w[0]));
+        worst = worst.max((d - ideal).abs());
+    }
+    (worst, ideal)
+}
+
+#[test]
+fn timed_steps_end_to_end_at_10_khz() {
+    let t = scenario(true);
+    let o = &t.out;
+    assert_eq!(o.discarded_steps, 0);
+    let stats = o.timed_stats.unwrap();
+    println!("timed stats: {stats:?}");
+    // Per motor: the k-th step on the pins is the k-th step the evaluator
+    // counted (count exact), in its own sample's window, in its direction,
+    // within the chord bound of the ideal cubic.
+    let mut worst = 0f64;
+    let mut worst_fast = 0f64;
+    let mut checked = 0u64;
+    for motor in 0..4u8 {
+        let pins: Vec<_> = o.timed_log.iter().filter(|e| e.1 == motor).collect();
+        let mut ideal = Vec::new();
+        let mut last_dir = 0i8;
+        for &(at, mo, n, st) in &o.sample_log {
+            if mo != motor {
+                continue;
+            }
+            let dir = n.signum() as i8;
+            let rev = last_dir != 0 && last_dir != dir;
+            last_dir = dir;
+            for i in 1..=n.unsigned_abs() {
+                ideal.push((at, dir, st, i, rev));
+            }
+        }
+        assert_eq!(pins.len(), ideal.len(), "motor {motor}: count");
+        let total: i64 = pins.iter().map(|e| i64::from(e.2)).sum();
+        assert_eq!(total, t.final_steps[usize::from(motor)]);
+        for (p, &(at, dir, st, i, rev)) in pins.iter().zip(&ideal) {
+            assert_eq!(p.2, dir, "motor {motor}: direction");
+            let rel = p.0.wrapping_sub(at) as i32;
+            let late = if rev { 2 * MT } else { MT } as i32;
+            assert!(
+                rel >= -(SLOT as i32) && rel < late,
+                "motor {motor}: step at {} outside its window at {at}",
+                p.0
+            );
+            let u = ideal_u(&st, dir, i);
+            let v = v_at(&st, u).abs();
+            let (v0, v1) = (v_at(&st, 0.0), v_at(&st, 1.0));
+            if v0 * v1 <= 0.0 || v < 0.02 || rev {
+                continue;
+            }
+            let q = ONE as f64;
+            let pos =
+                (st.d2 as f64 / q).abs() / 8.0 + 0.0642 * (st.d3 as f64 / q).abs() + 2f64.powi(-22);
+            let vmin = v.min(v0.abs()).min(v1.abs());
+            let err = (f64::from(rel) - u * f64::from(MT)) / f64::from(SLOT);
+            // One slot (floor) plus the reciprocal tolerance (S x 2^-12).
+            let bound = 1.05 * pos / vmin * 100.0 + 1.0 + 100.0 * 2f64.powi(-12);
+            assert!(
+                err.abs() <= bound,
+                "motor {motor}: error {err} slots above {bound}"
+            );
+            worst = worst.max(err.abs());
+            if vmin >= 1.0 {
+                worst_fast = worst_fast.max(err.abs());
+            }
+            checked += 1;
+        }
+    }
+    println!(
+        "timed: {checked} steps checked, worst |error| {worst:.3} slots ({worst_fast:.3} at >= 1 step/tick)"
+    );
+    assert!(checked > 10_000);
+    // Uniform intervals at constant speed: within one slot of the ideal.
+    let xs: Vec<u32> = o
+        .timed_log
+        .iter()
+        .filter(|e| e.1 == 0)
+        .map(|e| e.0)
+        .collect();
+    let (spread, ideal) = cruise_spread(&xs, t.cruise);
+    println!("timed: X cruise intervals within {spread} ticks of {ideal} (slot {SLOT})");
+    assert!(spread <= f64::from(SLOT) + 1e-9);
+
+    // The burst back end on the same scenario: positions identical where
+    // the host compares them; intervals are whole ticks.
+    let b = scenario(false);
+    // Homing stops where the simulated switch saw the motor (the timed
+    // simulator counts a step when its frame plays, up to two ticks before
+    // its time): the stop may differ by a microstep; every move after it
+    // is identical.
+    for i in 0..4 {
+        assert!(
+            (b.homed[i] - t.homed[i]).abs() <= 1,
+            "homed {:?} {:?}",
+            b.homed,
+            t.homed
+        );
+        assert_eq!(b.final_steps[i] - b.homed[i], t.final_steps[i] - t.homed[i]);
+    }
+    let mut bx = Vec::new();
+    for &(tick, motor, n) in &b.out.step_log {
+        if motor == 0 {
+            for _ in 0..n.unsigned_abs() {
+                bx.push(tick);
+            }
+        }
+    }
+    let (bspread, _) = cruise_spread(&bx, b.cruise);
+    println!(
+        "burst: X cruise intervals within {bspread} ticks of {ideal}; homed burst {:?} timed {:?}",
+        b.homed, t.homed
+    );
+    assert!(bspread >= f64::from(MT) / 2.0);
+}
+
+/// A halt mid-move on the timed back end drops the steps not yet on the
+/// pins (counted); the pins carry exactly the rest.
+#[test]
+fn halt_discards_pending_timed_steps() {
+    let cfg = config();
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(9)),
+            start: Some([150.0, 150.0, 10.0]),
+            record_steps: true,
+            motion_tick_ticks: Some(MT),
+            step_output: SimStepOutput::Timed(SimTimedSpec::G0),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    m.home(&[]).unwrap();
+    let r = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "op", || {
+                m.move_to([Some(200.0), Some(200.0), None], 150.0)
+            })
+            .unwrap();
+        m.clock().sleep(std::time::Duration::from_millis(300));
+        m.halt("test");
+        h.join().unwrap()
+    });
+    assert!(r.is_err());
+    m.clock().sleep(std::time::Duration::from_millis(50));
+    let o = sim.device(0).outputs();
+    assert!(o.discarded_steps > 0, "a moving halt drops pending steps");
+    // Pins + discarded = every step the evaluator counted.
+    let counted: u64 = o
+        .sample_log
+        .iter()
+        .map(|s| u64::from(s.2.unsigned_abs()))
+        .sum();
+    assert_eq!(o.timed_log.len() as u64 + o.discarded_steps, counted);
+    println!("halt: {} steps discarded", o.discarded_steps);
+    drop(m);
+    sim.stop();
+}

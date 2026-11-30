@@ -10,9 +10,11 @@
 pub mod can;
 pub mod probe;
 pub mod thermal;
+pub mod timed;
 pub mod tmc;
 pub use probe::{HeightFn, SimProbe, SimProbeFault, SimProbeSpec};
 pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
+pub use timed::{SimStepOutput, SimTimedSpec};
 pub use tmc::{DriverFlag, SimTmc2209, SimTmcBus, StallFault, TmcFault};
 
 use kiseki_fw_core::{
@@ -213,6 +215,11 @@ pub struct SimConfig {
     pub bench: bool,
     /// Record every segment the device is sent ([`SimOutputs::segment_log`]).
     pub record_segments: bool,
+    /// Burst output (default, as today's firmware) or precisely timed
+    /// steps ([`SimOutputs::timed_log`]). With timed output the device
+    /// evaluates every sample two motion ticks ahead of its instant;
+    /// positions and counts are unchanged.
+    pub step_output: SimStepOutput,
     /// The firmware's transmit path (a bounded queue drained at a limited
     /// rate, as USB CDC-ACM's IN endpoint drains `TX_SLOTS`), or `None`
     /// (default): everything a service produced is sent at once.
@@ -301,6 +308,7 @@ impl Default for SimConfig {
             bench: false,
             record_segments: false,
             tx: None,
+            step_output: SimStepOutput::Burst,
         }
     }
 }
@@ -383,6 +391,18 @@ pub struct SimOutputs {
     /// Every segment request received, in order (motor, stream start,
     /// segment) when [`SimConfig::record_segments`] is on.
     pub segment_log: Vec<(u8, bool, kiseki_proto::WireSegment)>,
+    /// Timed output ([`SimConfig::step_output`]): every step on the pins
+    /// as (device tick, motor, direction), in play order.
+    pub timed_log: Vec<(Tick, u8, i8)>,
+    /// Timed output: steps dropped by a halt or fault before reaching the
+    /// pins (the device's reported position includes them).
+    pub discarded_steps: u64,
+    /// Timed output with [`SimConfig::record_steps`]: every stepping
+    /// sample as (instant, motor, steps, evaluator state it started from):
+    /// the ideal trajectory the steps are checked against.
+    pub sample_log: Vec<(Tick, u8, i32, kiseki_motion_eval::State)>,
+    /// Timed output: the placement statistics (`step_time::Stats`).
+    pub timed_stats: Option<kiseki_fw_support::step_time::Stats>,
 }
 
 impl SimOutputs {
@@ -395,6 +415,10 @@ impl SimOutputs {
             ever_enabled: vec![false; motors],
             step_log: Vec::new(),
             segment_log: Vec::new(),
+            timed_log: Vec::new(),
+            sample_log: Vec::new(),
+            discarded_steps: 0,
+            timed_stats: None,
         }
     }
 }
@@ -506,9 +530,30 @@ pub struct SimHal {
     therm_last: Tick,
     therm_secs: f64,
     tick_rate: f64,
+    /// Timed step output, when selected.
+    timed: Option<Box<timed::TimedSim>>,
 }
 
 impl SimHal {
+    /// Timed output: seal and play what is due at now (the board's tick
+    /// hook; also after every fill).
+    fn timed_service(&mut self) {
+        let now = self.clock.now();
+        let Some(t) = self.timed.as_mut() else { return };
+        let mut played = Vec::new();
+        t.seal_and_play(now, &mut played);
+        let stats = t.stats();
+        if let Ok(mut o) = self.outputs.lock() {
+            for &(_, motor, dir) in &played {
+                if let Some(s) = o.steps.get_mut(usize::from(motor)) {
+                    *s += i64::from(dir);
+                }
+            }
+            o.timed_log.extend(played);
+            o.timed_stats = Some(stats);
+        }
+    }
+
     /// The thermal hardware advanced to now.
     fn thermal_now(&mut self) -> Option<std::sync::MutexGuard<'_, SimThermal>> {
         let now = self.clock.now();
@@ -676,6 +721,61 @@ impl Pins for SimHal {
     }
 }
 impl StepOutput for SimHal {
+    fn step_lead(&self) -> u32 {
+        self.timed.as_ref().map_or(0, |t| t.lead)
+    }
+    fn step_timed(
+        &mut self,
+        motor: u8,
+        steps: i32,
+        at: Tick,
+        eval: &kiseki_motion_eval::Evaluator,
+    ) {
+        if steps.unsigned_abs() > u32::from(self.max_steps) && self.overrun.is_none() {
+            self.overrun = Some((motor, steps));
+        }
+        if self.record_steps {
+            let tick = self.clock.now();
+            if let Ok(mut o) = self.outputs.lock() {
+                o.step_log.push((tick, motor, steps));
+                o.sample_log
+                    .push((at, motor, steps, eval.state_before_last()));
+            }
+        }
+        if let Some(t) = self.timed.as_mut() {
+            t.push(motor, steps, at, eval);
+        }
+    }
+    fn flush_steps(&mut self) {
+        let now = self.clock.now();
+        if let Some(t) = self.timed.as_mut() {
+            t.fill(now);
+        }
+        self.timed_service();
+    }
+    fn discard_steps(&mut self) {
+        let now = self.clock.now();
+        let Some(t) = self.timed.as_mut() else { return };
+        let mut gone = u64::from(t.clear());
+        if let Ok(mut o) = self.outputs.lock() {
+            // Played ahead of time in the simulator: steps after now never
+            // reached the pins.
+            let log = std::mem::take(&mut o.timed_log);
+            let mut keep = Vec::with_capacity(log.len());
+            for e in log {
+                if (e.0.wrapping_sub(now) as i32) > 0 {
+                    if let Some(s) = o.steps.get_mut(usize::from(e.1)) {
+                        *s -= i64::from(e.2);
+                    }
+                    gone += 1;
+                } else {
+                    keep.push(e);
+                }
+            }
+            o.timed_log = keep;
+            o.discarded_steps += gone;
+        }
+    }
     fn step(&mut self, motor: u8, steps: i32) {
         if steps.unsigned_abs() > u32::from(self.max_steps) && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
@@ -1155,6 +1255,13 @@ impl<const M: usize> CoreN<M> {
             therm_last: hooks.clock.now(),
             therm_secs: 0.0,
             tick_rate: f64::from(cfg.tick_rate_hz.max(1)),
+            timed: match cfg.step_output {
+                SimStepOutput::Burst => None,
+                SimStepOutput::Timed(spec) => {
+                    timed::TimedSim::new(spec, cfg.motion_tick_ticks, hooks.clock.now())
+                        .map(Box::new)
+                }
+            },
         };
         let mut hal = hal;
         // One `Shared` per simulated device, split once as the firmware does
@@ -1281,6 +1388,8 @@ impl<const M: usize> Core for CoreN<M> {
                 }
                 Some(i) => interleaved_tick(m, l, hal, out, i),
             }
+            // The board's tick hook of a timed back end: seal and play.
+            hal.timed_service();
         } else {
             // The tripped firmware's motion interrupt: intake only, so
             // forwarded requests are still answered.

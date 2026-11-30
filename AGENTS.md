@@ -57,6 +57,10 @@ and the separate `kiseki-monitor` (terminal UI, record/replay, WebSocket
 feed; `docs/monitor.md`) run on the simulator (`--pace N` holds a
 simulation to N x real time); the web UI (`web/`, Svelte + TypeScript,
 uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
+Precisely timed steps (`docs/step-timing-proposal.md`, accepted): round A
+(placement inside the tick, G0 event frames, `fw-support::step_time`) runs
+in the simulator's timed back end at 10 kHz (`SimStepOutput::Timed`); the
+firmware still emits per-tick bursts.
 
 ## Repo map
 
@@ -67,7 +71,7 @@ uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
 | `crates/kiseki-link` | `Link` trait, CAN framing codec, stream framing codec (COBS + CRC, for USB CDC-ACM/UART), in-memory links (real time `mem`, virtual time `vlink`), SocketCAN I/O, serial/pty `SerialLink` |
 | `crates/kiseki-fw-core` | no_std, no alloc, HAL-independent device logic as three cores (`MotionCore`, `HouseCore`, `LinkCore`) joined by `shared` (single-writer atomics, stop words, seqlock cells, SPSC rings from `fw-support::spsc`); `Device` wraps them under one lock (step 2 of `docs/firmware-contexts-proposal.md`; tests only); `ctx::split` gives `MotionCtx` (motion interrupt) and `LinkCtx` (thread mode), which the firmware and the simulator run (step 3); feature `schedule`: the cores one at a time in any order (`Device::run_m`/`run_h`/`run_l_*`, core-level adversarial tests in `tests_schedule.rs`); adversarial schedules on `MotionCtx`/`LinkCtx` with the interrupt run inside L's operations at its preemption points (`preempt.rs`, tests only) in `tests_ctx_schedule.rs`; TMC UART datagram codec (`tmc_uart`) |
 | `crates/kiseki-time` | `Clock` (real or virtual), `Monitor`, `Lock`, `World`: the deterministic virtual-time scheduler every host timer, sleep and wait goes through |
-| `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; `SimConfig::schedule`: the firmware's order (default) or `SimSchedule::Interleaved` (cores one at a time, seeded, H and L late); simulated TMC2209 register files (fault injection); `kiseki-sim` bin |
+| `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; `SimConfig::schedule`: the firmware's order (default) or `SimSchedule::Interleaved` (cores one at a time, seeded, H and L late); simulated TMC2209 register files (fault injection); `SimConfig::step_output`: burst (default) or timed steps (`timed.rs`: fw-support's placement in virtual time, a tick per step); `kiseki-sim` bin |
 | `crates/kiseki-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
 | `crates/kiseki-kdl` | shared strict-KDL machinery (diagnostics, did-you-mean, include/replace/remove layering) for board files and printer configs |
 | `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing, heaters, fans, extruder, probe, probing, z-tilt, bed-mesh), validated against board files |
@@ -102,7 +106,7 @@ uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/motion-shaping-proposal.md` | proposal (not implemented): where pressure advance and input shaping go, with offline numbers |
-| `docs/step-timing-proposal.md` | proposal (not implemented): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |
+| `docs/step-timing-proposal.md` | accepted, round A built (placement, simulator): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |
 | `docs/firmware-contexts-proposal.md` | firmware split into motion, housekeeping and link contexts with lock-free queues, priorities, budgets, dual-core outline (ksk-dhie: steps 1-3 built, step 3 not measured on hardware; step 4 and dual core proposal only) |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |

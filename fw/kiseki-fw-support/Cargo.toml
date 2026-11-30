@@ -28,3 +28,5 @@ kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
 embassy-sync = "0.8.0"
 # Datagram codec for the software UART tests (host only).
 kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
+# Timed step placement tests against the evaluator (host only).
+kiseki-motion-eval = { path = "../../crates/kiseki-motion-eval" }

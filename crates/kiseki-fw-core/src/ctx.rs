@@ -218,9 +218,10 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCtx<'_, M, Q, P> {
     }
 
     /// Immediate halt from the motion context (see [`Device::halt`]).
-    pub fn halt<H: MotionHal>(&mut self, hal: &H) {
+    pub fn halt<H: MotionHal>(&mut self, hal: &mut H) {
         let now = hal.now();
         self.m.halt(&mut self.mp, now);
+        hal.discard_steps();
     }
 
     /// A motor may be streaming (fast-path hint).

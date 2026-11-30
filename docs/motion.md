@@ -426,6 +426,77 @@ poll) first emits what is buffered, so samples keep their order.
 What would go further: (d) doubles any generator; (b) or (c) give even
 spacing and leave the CPU free; (e) shortens the clumps. Each is a bean.
 
+## Timed step placement (round A: placement, simulator; not on hardware)
+
+Design: `docs/step-timing-proposal.md` (accepted 2026-11-29). Code:
+`fw/kiseki-fw-support/src/step_time.rs` (placement, reciprocal, event
+frames, player; host-tested), fw-core's `StepOutput::step_lead` /
+`step_timed` / `discard_steps`, `crates/kiseki-sim/src/timed.rs` (the
+simulator's timed back end). The firmware images still use the burst
+output above: no image calls the new code (round B adds the G0 event
+interrupt behind a build option).
+
+**What stays bit-exact.** The evaluator, every sample and its step
+count, every position reported to the host, the mirror, the periodic
+position check and the trigger computations. A timed back end changes
+only *when* fw-core evaluates a sample (`lead` = 2 motion ticks before
+its instant, `StepOutput::step_lead`; 0 for the burst output, an
+inlined constant, so the burst image's tick is unchanged: SysTick 3 338
+instructions before and after, SKR image 16 bytes smaller) and *where
+inside the sample's window* `[at, at + T)` each step lands. That is
+device-local.
+
+**Crossing convention** (pinned by tests against `Evaluator`): forward
+from `p = w + f`, step `i` at `u_i = (i - f) / d1`; backward, step `i`
+as soon as the chord drops below `w - (i - 1)`: `u_i = (i - 1 + f) /
+|d1|` (from an integer position the first backward step is at `u = 0`).
+Slot `floor(u * S)`, i.e. a step is placed up to one slot early, never
+late (except where a clamp below moves it).
+
+**Arithmetic.** Fraction and `d1` in Q.24 (32 bits); the reciprocal
+`2^48 / d1` in Q.24 ticks per step, kept while the residual is below
+2^-16, one Newton step below 2^-6 (then at most 2^-12), a division
+otherwise; below `d1 = 2^-8` steps per tick (fewer than 39 steps/s at
+10 kHz) one division per step (at most one step per sample). Per step
+one add; the 64-bit products are four 16-bit multiplies (no helper).
+
+**Clamps.** Two slots between steps of one motor (`Grid::gap`, also across
+tick boundaries); more steps than fit at that spacing pack one slot
+apart (coarse path); more than the window holds go to the frame's burst
+tail (counted; above the step limit only). DIR changes at a frame start:
+a reversing motor's first new step is in the first frame after its last
+old step, at slot 1 or later (setup 1 slot; hold: the last old step's
+edge is at least one slot before the boundary). Because sample windows
+are not aligned with frames, a reversal can delay that first step by up
+to one tick (at near-zero speed). Budget (G0: 30 events per frame): above
+it the fill merges on a coarser grid aligned to frame starts (never
+earlier than the ideal slot), at most two counting passes, else the
+burst; best effort when motors' stream phases differ (a step never leaves
+its window to merge). Late fill: no step is placed before `now` + 1 slot;
+a frame sealed after it began has its past steps moved to the first
+future slots (count exact, counted).
+
+**Measured (host property tests, 470 000 steps, four motors, the
+proposal's aggressive acceleration and jerk, 10 kHz G0 grid):** every
+count exact, every step in its window, worst |error| against the ideal
+cubic 1.41 slots at 1 step/tick or faster (15 slots near rest, inside the
+bound there), never above `a T^2/8 + 0.064 j T^3` over the speed (+5 %
+for the first-order conversion) plus one slot plus `S x 2^-12`.
+End to end (`crates/kiseki-gcode/tests/timed.rs`, Ender 3 example at
+10 kHz, homing, a 150 mm move, a print layer): 167 000 steps, worst
+1.43 slots (1.01 at >= 1 step/tick); X at 100 mm/s: intervals within
+10 device ticks (one slot) of the ideal 1 250, against 750 with the
+burst output.
+
+**Cost on the Cortex-M0+** (instructions executed, thumbv6m release
+build of the fill under QEMU's Cortex-M0 model, not cycles, not measured
+on hardware): a fill with one motor and one step about 1 140, each further
+motor about 620, each further step about 70 (the proposal assumed about
+30 and 15..20 cycles); a fill over the budget (four motors x 10 steps)
+about 24 000 (two counting passes). Player, static size of the release
+code: `begin` 45, `next` 111 (the path per event is shorter), `end` 28.
+Lowering these is bean ksk-3380.
+
 ## Validation at enqueue (fw-core, implemented, impl)
 
 Code: `crates/kiseki-motion-eval/src/lib.rs` (`prepare`,

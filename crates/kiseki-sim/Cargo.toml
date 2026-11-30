@@ -14,6 +14,8 @@ serial = ["kiseki-link/serial", "dep:serialport"]
 
 [dependencies]
 kiseki-fw-core = { workspace = true, features = ["schedule", "bench"] }
+kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
+kiseki-motion-eval.workspace = true
 kiseki-proto = { workspace = true, features = ["std"] }
 kiseki-link = { workspace = true, features = ["std"] }
 kiseki-board.workspace = true

@@ -1,8 +1,28 @@
 # Precisely timed step output (proposal, not implemented)
 
 Status: ACCEPTED by the user on 2026-11-29 with every recommendation of
-section 8 (answers there); implementation follows (bean ksk-anuh). Nothing
-here is built yet. Measurements made after this was written (2026-11-29,
+section 8 (answers there); implementation in bean ksk-3kkc. **Round A done
+(2026-11-29, migration steps 2 and 3, host and simulator only):** the
+shared placement, the reciprocal, the G0 event frames and player, merging,
+budget, DIR clamps and late fill (`fw/kiseki-fw-support/src/step_time.rs`),
+fw-core's timed hand-over, the simulator's timed back end and 10 kHz
+end-to-end tests; results and what changed against this text in
+`docs/motion.md` "Timed step placement". Changes found while building:
+sample windows are not aligned with the output ticks (each stream starts
+at the host's tick), so a window straddles two frames and the output is a
+ring of four frames with a lead of two ticks, not two halves one tick
+ahead; stop latency is up to three ticks of travel, not two; the DIR hold
+clamp (old steps at or before slot S-2) is replaced by "DIR changes at
+the first frame after the last old step", which holds the same margins
+without knowing the next tick, but a reversal can then delay its first
+step by up to one tick; the measured fill cost is several times the
+estimate (ksk-3380); with timed steps the host's trigger-position
+convention (the burst staircase) is no longer the physical position, so
+the claimed homing improvement needs a host change (section 5). Remaining:
+round B (G0 event interrupt behind a build option, priorities, bench
+profiles, analyser pins), C (driven-motor comparison, timed default, 10
+kHz), D (H723 DMA playback with the dead-man gate, EBB36). Nothing runs
+on hardware yet. Measurements made after this was written (2026-11-29,
 SKR, tick in SRAM, contexts step 3) change some inputs: four motors
 typically cost 188 of 400 device ticks at 20 kHz (the section 4 table says
 96 %); the device lock is gone, yet the longest interrupt-masked stretch

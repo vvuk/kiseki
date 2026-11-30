@@ -1,11 +1,27 @@
 ---
 # ksk-3kkc
 title: Implement precisely timed step output (step-timing proposal, accepted 2026-11-29)
-status: todo
+status: in-progress
 type: feature
 priority: high
 created_at: 2026-11-30T02:41:04Z
-updated_at: 2026-11-30T02:41:04Z
+updated_at: 2026-11-30T03:18:16Z
 ---
 
 Implements docs/step-timing-proposal.md (accepted with all section 8 recommendations; G0 tick 10 kHz). Migration plan section 7. Rounds: (A) steps 2+3: fw-support placement (chord, reciprocal), per-tick event table, merging and budget, DIR clamps, late fill, host property tests; fw-core evaluates one tick ahead, StepOutput carries fraction and d1, simulator records sub-tick step times, e2e checks. (B) step 4: G0 TIM2-compare event interrupt behind a build option, priorities 0 events / 1 M / 2 H+HAL, bench profiles, mirror STEP bits on EXP1 header pins (PB5/PB8/PB9) for the logic analyser. (C) driven motors comparison, timed output default, 10 kHz. (D) H723 DMA playback with dead-man, EBB36. Related: ksk-afus (step-limit profile fails; the event budget replaces the 25 steps/tick limit), ksk-dhie.
+
+## Progress
+
+- [x] Round A: fw-support placement (chord, reciprocal), event frames and player, merging and budget, DIR clamps, late fill, host property tests; fw-core timed hand-over (`step_lead`, `step_timed`, `discard_steps`); simulator timed back end, 10 kHz selectable; e2e tests (`crates/kiseki-gcode/tests/timed.rs`); docs (2026-11-29, branch `steptime`, HANDOFF.md)
+- [ ] Round B: G0 TIM2-compare event interrupt behind `KISEKI_STEP_OUTPUT=timed`, priorities 0 events / 1 M / 2 H+HAL, bench profiles, STEP mirrored on EXP1 PB5/PB8/PB9; hardware test #169
+- [ ] Round C: driven motors burst vs timed, timed default on the G0, 10 kHz
+- [ ] Round D: H723 DMA playback with the dead-man gate; EBB36
+
+## Proposal corrections found in round A
+
+- Two halves one tick ahead cannot work: a stream starts at the host's tick, so a sample window straddles two output ticks. Built: a ring of four frames, evaluation two ticks ahead; stop latency up to three ticks of travel (proposal: two).
+- DIR hold clamp "last old step at or before slot S-2" needs the next tick's direction, unknown at fill time. Built: DIR changes at the first frame after the last old step, first new step at slot >= 1 (same margins); a reversal may delay its first step by up to one tick (near zero speed).
+- Reciprocal accuracy bound: the last step's slot error is S x e (u <= 1), not n x S x e; 2^-12 after Newton gives 0.025 slot (proposal asked 2^-13 relative for n = 50).
+- Fill cost is several times the estimate (about 620 instructions per motor, 70 per step under QEMU): ksk-3380.
+- Section 5's "homing improves without host changes": the host computes the trigger-instant position with the burst staircase convention; timed steps follow the ideal trajectory, so the host needs the output's lead to benefit (a capability, wire change).
+- Budget merging cannot coincide steps of motors whose stream phases differ without moving steps out of their windows: best effort there.

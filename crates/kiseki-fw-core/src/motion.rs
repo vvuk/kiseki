@@ -375,6 +375,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT) | (1 << STOP_RELEASE)) != 0 {
             if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT)) != 0 {
                 self.stop_all(p);
+                hal.discard_steps();
                 self.clear_pins(hal.now());
             }
             if bits & (1 << STOP_HALT) != 0 {
@@ -461,6 +462,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             }
             MotionCmd::Halt(hdr) => {
                 self.halt(p, hal.now());
+                hal.discard_steps();
                 let ack = HaltAck { tick: hal.now() };
                 self.reply(p, out, &hdr, HaltEp::RESP_ID, &ack);
             }
@@ -700,6 +702,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     ) {
         if f.severity >= Severity::StopMotion {
             self.stop_all(p);
+            hal.discard_steps();
             self.clear_pins(hal.now());
             // Every heater off at once: announce first (H's write-then-
             // check sees it), then the pin writes; H disarms on its run.
@@ -1139,6 +1142,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         stepped: &mut bool,
     ) -> Option<(usize, Fault)> {
         let mt = self.motion_tick_ticks.max(1);
+        // Timed output evaluates `lead` ahead; the burst output's lead is
+        // the constant 0 (inlined), so its path is the one before timed
+        // output existed.
+        let lead = hal.step_lead();
+        let due = now.wrapping_add(lead);
         let starts = &mut self.starts;
         for i in from..M {
             let Some(m) = self.motors.get_mut(i) else {
@@ -1147,7 +1155,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             if !m.active {
                 continue;
             }
-            while tick_diff(now, m.next_sample) >= 0 {
+            while tick_diff(due, m.next_sample) >= 0 {
                 if m.eval.is_idle() {
                     match start_segment(m, p, i) {
                         Start::Loaded => *starts = starts.wrapping_add(1),
@@ -1157,7 +1165,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 }
                 let steps = m.eval.advance();
                 if steps != 0 {
-                    step_out(hal, i, steps);
+                    if lead == 0 {
+                        step_out(hal, i, steps);
+                    } else {
+                        step_timed_out(hal, i, steps, m.next_sample, &m.eval);
+                    }
                     *stepped = true;
                 }
                 m.last_sample = m.next_sample;
@@ -1436,6 +1448,19 @@ fn start_segment<const M: usize, const Q: usize>(
 #[inline(never)]
 fn step_out<H: MotionHal>(hal: &mut H, i: usize, steps: i32) {
     hal.step(i as u8, steps);
+}
+
+/// The timed hand-over (a timed back end only), out of line as
+/// [`step_out`].
+#[inline(never)]
+fn step_timed_out<H: MotionHal>(
+    hal: &mut H,
+    i: usize,
+    steps: i32,
+    at: Tick,
+    eval: &kiseki_motion_eval::Evaluator,
+) {
+    hal.step_timed(i as u8, steps, at, eval);
 }
 
 /// Segment end bookkeeping: completion count, a credit kick when a

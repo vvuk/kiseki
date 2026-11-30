@@ -282,6 +282,46 @@ pub trait StepOutput {
     /// [`StepOutput::step`] was called (a poll without steps may skip it).
     /// Default: nothing buffered.
     fn flush_steps(&mut self) {}
+    /// Timed step output (`docs/step-timing-proposal.md`): device ticks by
+    /// which every sample is evaluated *before* its instant, so its steps
+    /// can be placed inside its own window `[at, at + motion tick)`.
+    /// `0` (default): the burst output; samples are evaluated at their
+    /// instant, [`StepOutput::step`] receives them and nothing else in
+    /// this trait is called. Non-zero: a timed back end; fw-core calls
+    /// [`StepOutput::step_timed`] instead of `step` and evaluates a sample
+    /// once `now + lead` reaches its instant (positions, counts and the
+    /// evaluator are unchanged; only when a sample is evaluated moves).
+    /// Must be constant for the device's life.
+    #[inline(always)]
+    fn step_lead(&self) -> u32 {
+        0
+    }
+    /// A sample's steps for a timed back end (only when
+    /// [`StepOutput::step_lead`] is non-zero): `steps` as for `step`
+    /// (exact), `at` the sample's instant (its window start), `eval` the
+    /// motor's evaluator right after the sample
+    /// ([`kiseki_motion_eval::Evaluator::chord_before_last`] gives the
+    /// chord). The back end places every step inside the window (count
+    /// exact) and plays them later; [`StepOutput::flush_steps`] follows as
+    /// for `step`. A triggered stop or disarm lets everything already
+    /// handed over play (no call). Default: `step`.
+    #[inline(always)]
+    fn step_timed(
+        &mut self,
+        motor: u8,
+        steps: i32,
+        at: Tick,
+        eval: &kiseki_motion_eval::Evaluator,
+    ) {
+        let _ = (at, eval);
+        self.step(motor, steps);
+    }
+    /// Halt or a motion-stopping fault: drop every step handed over but
+    /// not yet on the pins (a timed back end's frames). Called after the
+    /// motors were stopped. The burst output has nothing pending. Default:
+    /// nothing.
+    #[inline(always)]
+    fn discard_steps(&mut self) {}
     /// Energise (`true`) or release `motor`'s driver. Called only when the
     /// state changes; every driver starts released. Default: no enable pin.
     fn set_enabled(&mut self, _motor: u8, _on: bool) {}
@@ -882,6 +922,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         let now = self.hal.now();
         let mut mp = self.sh.motion();
         self.m.halt(&mut mp, now);
+        self.hal.discard_steps();
     }
 
     /// Clear the latched fault (re-arm), returning it.
