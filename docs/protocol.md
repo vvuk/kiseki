@@ -566,7 +566,15 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   timer did not count, 7 crystal after init (measured), 8 USB supply;
   ksk-naox): a firmware boot check failed. Same lock-out as
   `InterruptPriority`, link up (except 8, where no USB link is possible).
-- A locked-out device (`TickOverrun`, `InterruptPriority`, `BootCheck`)
+- `FaultCode::InternalError` (`System`, `Shutdown`, `detail` = cause in
+  bits 31..16, a value in 15..0; ksk-q35o): a firmware self-check found a
+  bug. Cause 1 (`kiseki_proto::INTERNAL_TICK_REFUSED`): a motion tick was
+  refused the motion interrupt's state (another access in progress), so
+  its work was skipped; value = refusals counted so far. Latched on the
+  next tick, before its body runs. Same lock-out as `InterruptPriority`,
+  link up. PROPOSED.
+- A locked-out device (`TickOverrun`, `InterruptPriority`, `BootCheck`,
+  `InternalError`)
   answers `ClearFault` with `None` and sends its fault again just before
   that ack, so a host that missed the boot-time report learns the cause;
   host bring-up refuses such a device (`MachineError::LockedOut`, naming

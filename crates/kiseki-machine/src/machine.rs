@@ -4018,6 +4018,12 @@ pub fn lock_out_cause(f: &kiseki_proto::Fault) -> Option<&'static str> {
             Some("interrupt priorities differ from the firmware's scheme")
         }
         FaultCode::BootCheck => Some(kiseki_proto::boot_check::describe(f.detail)),
+        FaultCode::InternalError if f.detail >> 16 == kiseki_proto::INTERNAL_TICK_REFUSED >> 16 => {
+            Some(
+                "a firmware internal error: a motion tick was refused its state (steps may be lost)",
+            )
+        }
+        FaultCode::InternalError => Some("a firmware internal error"),
         _ => None,
     }
 }

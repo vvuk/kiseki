@@ -55,6 +55,12 @@ SysTick|3550|__aeabi_uidiv=1
 # step 3 most of them sat in out-of-line callees this script did not scan
 # (only SysTick's one __aeabi_uldivmod was seen), so the counts are not a
 # regression in themselves; the chore cost is measured on hardware.
+# SysTick 3,249 -> 3,389 in step 3's fix round was not all on rarely taken
+# paths: the refusal path and `force_safe_levels` are rare, but M's
+# `publish_summary` runs once per forwarded command it applies (bounded by
+# CMDS_PER_TICK, on every tick that takes a command in). 3,389 -> 3,338
+# (ksk-q35o): the tripped path left SysTick (`tripped_tick`, out of line)
+# and the refused-tick latch is out of line (`TickHold::run_held`).
 # segment_done 165 -> 175 (step 3): the split ports reach the shared words
 # through their own references (`MotionPort`), five more instructions.
 

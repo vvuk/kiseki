@@ -235,7 +235,7 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
             let reboot = l.ctx.bootloader_pending();
             let fault = l.ctx.fault().is_some() || l.ctx.locked_out();
             let host = session && l.ctx.host_active();
-            let overrun = motion::TICK_TRIPPED.load(Ordering::Relaxed);
+            let overrun = motion::tick_tripped();
             let prio = PRIO_WRONG.load(Ordering::Relaxed);
             let boot = BOOT_CHECK.load(Ordering::Relaxed);
             let on = !reboot && pattern(step, overrun, boot, prio, fault, host);
@@ -275,6 +275,11 @@ pub async fn run(watchdog: bool, mut nvic: Option<cortex_m::peripheral::NVIC>) -
                 }
                 boot::reboot_to_bootloader();
             }
+        }
+
+        #[cfg(feature = "refused-tick-test")]
+        if frames == 5 && step == 0 {
+            motion::refused_tick_test();
         }
 
         #[cfg(feature = "watchdog-test")]
@@ -347,7 +352,7 @@ fn log_stats() {
             refused
         );
     }
-    if motion::TICK_TRIPPED.load(Ordering::Relaxed) {
+    if motion::tick_tripped() {
         defmt::error!(
             "motion tick overrun guard tripped (TickOverrun): motion interrupt runs only the liveness counter until reset"
         );

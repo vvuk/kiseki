@@ -332,8 +332,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
                 *s = self.p.topic().peek();
             }
             out.commit(n);
+            crate::preempt::point(crate::preempt::Point::PumpCommit);
             if d.topic {
                 self.p.topic().advance();
+                crate::preempt::point(crate::preempt::Point::PumpAdvance);
             }
             self.take_head(d.topic);
         }
@@ -348,6 +350,18 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         }
         self.l.flush_house(&mut self.p, out, usize::MAX);
         self.pending()
+    }
+
+    /// Datagrams in the transmit ring (tests).
+    #[cfg(test)]
+    pub(crate) fn ring_len(&self) -> usize {
+        self.rx.0.len()
+    }
+
+    /// H's `heaters_active` word as L reads it (tests).
+    #[cfg(test)]
+    pub(crate) fn heaters_active(&self) -> bool {
+        self.p.hw().heaters_active()
     }
 
     /// Remove the ring's head (a reply when `!topic`: counted out).

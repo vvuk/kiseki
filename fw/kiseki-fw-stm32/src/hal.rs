@@ -1352,7 +1352,7 @@ impl Clock for BoardLink {
             late_own: w.late_own,
             holds: w.holds,
             overruns: s.overruns,
-            tripped: crate::motion::TICK_TRIPPED.load(Ordering::Relaxed),
+            tripped: crate::motion::tick_tripped(),
             stale: s.stale,
             start_fast_max: split.start_max,
             start_fast_typical: split.start_mean,

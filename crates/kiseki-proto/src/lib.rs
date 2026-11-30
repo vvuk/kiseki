@@ -1783,7 +1783,19 @@ pub enum FaultCode {
     /// known path leads here): `Motor(i)`, `StopMotion`, `detail` the
     /// segment's sequence number. The segment is not loaded.
     PositionMismatch,
+    /// A firmware self-check found an internal error (a bug, never an
+    /// input): `System`, `Shutdown`, `detail` = cause in bits 31..16
+    /// ([`INTERNAL_TICK_REFUSED`]), a cause value in 15..0. Latched like
+    /// [`FaultCode::InterruptPriority`] (until reset; motion, enables,
+    /// heating and configuration refused), link up.
+    InternalError,
 }
+
+/// [`FaultCode::InternalError`] cause (bits 31..16 of `detail`): a motion
+/// tick was refused access to the motion state because another access was
+/// in progress (`IrqCell`, a second user); that tick's work was skipped,
+/// so steps may be lost. Low 16 bits: refusals counted so far.
+pub const INTERNAL_TICK_REFUSED: u32 = 1 << 16;
 
 /// Fault severity, ordered from mildest.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

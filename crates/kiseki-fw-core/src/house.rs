@@ -299,11 +299,22 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             // whatever the interleaving (two threads, a later second core).
             let Some(c) = p.cmds().peek() else { break };
             self.apply(c, hal, p, out);
+            // Its effect published before the command leaves the ring, as
+            // M does (`publish_summary`): L reads H's words for the next
+            // request once the ring is empty (`LinkCtx::ready`), which on
+            // a second core could otherwise see the pop first.
+            self.publish_words(p);
+            crate::preempt::point(crate::preempt::Point::HPop);
             let _ = p.cmds().pop();
             n = n.saturating_add(1);
         }
         // Commands left over (bounded drain): look again next time.
         self.backlog = !p.cmds().is_empty();
+        self.publish_words(p);
+    }
+
+    /// H's state words L reads (`heaters_active`, for `host_link_lost`).
+    fn publish_words(&self, p: &HousePort<'_, M, Q>) {
         p.hw()
             .set_heaters_active(p.tok(), self.thermal.any_active());
     }

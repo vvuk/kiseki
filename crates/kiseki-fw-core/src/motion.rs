@@ -395,6 +395,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             // Its effect published (status and group words) before the
             // command leaves the ring: L reads them for the next request.
             self.publish_summary(p);
+            crate::preempt::point(crate::preempt::Point::MPop);
             let _ = p.cmds().pop();
             n = n.saturating_add(1);
             changed = true;

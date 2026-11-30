@@ -44,7 +44,7 @@ use cortex_m::peripheral::syst::SystClkSource;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
 use kiseki_fw_core::{LinkCtx, MotionCtx, Shared};
-use kiseki_fw_support::irq_cell::IrqCell;
+use kiseki_fw_support::irq_cell::{Entry, IrqCell, TickHold};
 use kiseki_fw_support::tick_guard::{TickGuard, Verdict};
 use kiseki_proto::{Fault, FaultCode, FaultSource, Severity};
 
@@ -527,10 +527,10 @@ impl MotionSide {
     /// then through M (every exposed pin inactive, `TickOverrun` latched,
     /// which stops motion, releases the drivers and disarms the heaters,
     /// and refuses motion, enables and heating until reset), then the tick
-    /// body stops for good ([`TICK_TRIPPED`]).
+    /// body stops for good ([`TICK_HOLD`]).
     fn trip(&mut self, cost: u32) {
         crate::hal::force_safe_levels();
-        TICK_TRIPPED.store(true, Ordering::Relaxed);
+        TICK_HOLD.trip();
         self.ctx.tick_overrun(&mut self.hal, cost);
         self.hal.all_off();
         crate::hal::force_safe_levels();
@@ -557,10 +557,43 @@ fn run_chore(
     kiseki_fw_core::Clock::mark(hal, kiseki_fw_core::TickPhase::Chore);
 }
 
-/// The guard tripped: the motion interrupt runs only the liveness counter,
-/// the safe levels and M's and H's intake. Written by [`tick`] only (plain
-/// store: no CAS on the M0+); read by the supervisor (LED, log).
-pub static TICK_TRIPPED: AtomicBool = AtomicBool::new(false);
+/// The motion interrupt's entry state (`kiseki_fw_support::irq_cell::
+/// TickHold`): tripped (the guard: the interrupt runs only the liveness
+/// counter, the safe levels and M's and H's intake), or a refused tick's
+/// fault owed. Written by [`tick`] only (plain store: no CAS on the M0+);
+/// read by the supervisor (LED, log) and the statistics.
+pub static TICK_HOLD: TickHold = TickHold::new();
+
+/// The guard tripped (until reset).
+pub fn tick_tripped() -> bool {
+    TICK_HOLD.tripped()
+}
+
+/// The fault latched for a refused tick (`InternalError`,
+/// `INTERNAL_TICK_REFUSED`, low bits the refusal count): latched like a
+/// boot lock-out (motion, enables, heating and configuration refused until
+/// reset, link up), so the stream does not go on with the refused tick's
+/// steps lost.
+#[cold]
+#[inline(never)]
+fn latch_refused(m: &mut MotionSide, refusals: u8) {
+    let tick = m.hal.clock.now();
+    m.ctx.lock_out(
+        &mut m.hal,
+        Fault {
+            source: FaultSource::System,
+            code: FaultCode::InternalError,
+            severity: Severity::Shutdown,
+            tick,
+            detail: kiseki_proto::INTERNAL_TICK_REFUSED | u32::from(refusals),
+        },
+    );
+    LINK_WORK.signal(());
+    defmt::error!(
+        "motion tick refused its state ({} refusals, a second user): InternalError latched, motion, enables and heating refused until reset",
+        refusals
+    );
+}
 
 /// One motion tick.
 ///
@@ -587,23 +620,31 @@ fn tick() {
     // supervisor's motion-stall check (`status.rs`): keeps counting after
     // a trip, so the device stays up and reachable.
     crate::status::note_motion_tick();
-    if TICK_TRIPPED.load(Ordering::Relaxed) {
-        // Tripped: the outputs are re-forced safe on every tick by
-        // register writes (whatever thread mode does), then the intake.
-        crate::hal::force_safe_levels();
-        if MOTION.with(|m| m.ctx.intake_only(&mut m.hal)) == Some(true) {
-            LINK_WORK.signal(());
-        }
-        return;
-    }
     // The thread-mode site marked at entry: a hint, not proof of the
     // cause of a late entry.
     let site = crate::sites::current();
-    if MOTION.with(|m| m.run(start, site)).is_none() {
-        // Refused (a second user held the cell; counted for the
-        // supervisor): this tick's work is skipped, so the outputs go
-        // safe by register writes.
-        crate::hal::force_safe_levels();
+    // A refused earlier tick: `latch_refused` first, on this entry (the
+    // refused one could not reach M); the body then runs locked out.
+    match TICK_HOLD.run(&MOTION, latch_refused, |m| m.run(start, site)) {
+        Entry::Ran => {}
+        Entry::Refused => {
+            // Refused (a second user held the cell; counted for the
+            // supervisor, noted for the next tick's fault): this tick's
+            // work is skipped, so the outputs go safe by register writes.
+            crate::hal::force_safe_levels();
+        }
+        Entry::Tripped => tripped_tick(),
+    }
+}
+
+/// A tick after the guard tripped: the outputs are re-forced safe on every
+/// tick by register writes (whatever thread mode does), then the intake.
+#[cold]
+#[inline(never)]
+fn tripped_tick() {
+    crate::hal::force_safe_levels();
+    if MOTION.with(|m| m.ctx.intake_only(&mut m.hal)) == Some(true) {
+        LINK_WORK.signal(());
     }
 }
 
@@ -639,6 +680,24 @@ fn panic_test(d: &Motion) {
     if n >= 2000 {
         panic!("panic-test: deliberate panic with a motor busy");
     }
+}
+
+/// `refused-tick-test` feature (thread mode, once): take the motion
+/// interrupt's state with the interrupt running and hold it for three
+/// motion ticks (bounded at 1 ms by TIM2), so those ticks are refused.
+#[cfg(feature = "refused-tick-test")]
+pub fn refused_tick_test() {
+    defmt::warn!("refused-tick-test: thread mode holds the motion state for three ticks");
+    let _ = MOTION.with(|_| {
+        let t0 = crate::hal::TickTimer::now_raw();
+        let n0 = crate::status::MOTION_TICKS.load(Ordering::Relaxed);
+        while crate::status::MOTION_TICKS
+            .load(Ordering::Relaxed)
+            .wrapping_sub(n0)
+            < 3
+            && crate::hal::TickTimer::now_raw().wrapping_sub(t0) < TICK_HZ / 1000
+        {}
+    });
 }
 
 /// `slow-tick-test` feature: from 5 s after boot (USB is up by then) every

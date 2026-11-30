@@ -34,6 +34,11 @@ watchdog-test = []
 # periods, to check that the overrun guard trips (TickOverrun), USB stays
 # up and bootloader entry works.
 slow-tick-test = []
+# Hardware test only (ksk-q35o): 5 s after boot thread mode holds the
+# motion interrupt's state for three motion ticks (the bug the refused-tick
+# latch catches), to see InternalError latched, the drivers off and the link
+# up.
+refused-tick-test = []
 # Hardware tests only (ksk-naox): fake one failed boot check, to see the
 # device run locked out (BootCheck, LED five flashes) with the link up
 # (USB supply: down) and without a watchdog reset loop. Crystal check

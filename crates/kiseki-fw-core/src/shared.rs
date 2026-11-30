@@ -1218,6 +1218,7 @@ impl<'a, const M: usize, const Q: usize> LinkPort<'a, M, Q> {
     /// This context's writer token.
     #[inline(always)]
     pub(crate) fn tok(&self) -> LW<'_> {
+        crate::preempt::point(crate::preempt::Point::LWrite);
         LW(self.ann)
     }
     /// Push a segment for M and announce it; `false` when the ring is
@@ -1227,6 +1228,7 @@ impl<'a, const M: usize, const Q: usize> LinkPort<'a, M, Q> {
         let ok = self.segs.push(i, q).is_ok();
         if ok {
             self.lw.pushed(LW(self.ann));
+            crate::preempt::point(crate::preempt::Point::PushSeg);
         }
         ok
     }
@@ -1241,6 +1243,7 @@ impl<'a, const M: usize, const Q: usize> LinkPort<'a, M, Q> {
         let ok = self.mcmd.push(c).is_ok();
         if ok {
             self.lw.notify_m(LW(self.ann));
+            crate::preempt::point(crate::preempt::Point::SendM);
         }
         ok
     }
@@ -1250,6 +1253,7 @@ impl<'a, const M: usize, const Q: usize> LinkPort<'a, M, Q> {
         let ok = self.hcmd.push(c).is_ok();
         if ok {
             self.lw.notify_h(LW(self.ann));
+            crate::preempt::point(crate::preempt::Point::SendH);
         }
         ok
     }

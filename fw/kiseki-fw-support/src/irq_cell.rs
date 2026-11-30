@@ -174,6 +174,124 @@ impl<T> IrqCell<T> {
     }
 }
 
+/// The owning interrupt's entry state beside its [`IrqCell`]: running,
+/// tripped (the overrun guard: the body stops for good), or an entry was
+/// refused and the fault for it is owed. Written by the owning interrupt
+/// only (plain load and store: no read-modify-write on the M0+); read by
+/// thread mode (LED, statistics).
+///
+/// **A refused entry latches a fault** (ksk-q35o): a refusal skips the
+/// whole tick, and the next tick would otherwise go on with the stream,
+/// steps silently lost. The refused entry cannot record the fault itself
+/// (the value that holds the fault state is the one it was refused), so it
+/// notes the refusal here ([`TickHold::run`]); the next entry that gets the
+/// value runs `latch` first (the firmware latches
+/// `FaultCode::InternalError`, which stops motion until reset) and only
+/// then the body. The note stays until a `latch` ran.
+pub struct TickHold(AtomicU8);
+
+const HOLD_TRIPPED: u8 = 1;
+const HOLD_REFUSED: u8 = 2;
+
+/// What one [`TickHold::run`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    /// The body ran (after `latch`, if a refusal was owed).
+    Ran,
+    /// The cell refused this entry: nothing ran, the refusal is noted for
+    /// the next entry. The caller makes its outputs safe.
+    Refused,
+    /// Tripped ([`TickHold::trip`]): nothing ran; the caller runs its
+    /// tripped path.
+    Tripped,
+}
+
+impl Default for TickHold {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TickHold {
+    /// Running, nothing owed.
+    pub const fn new() -> Self {
+        Self(AtomicU8::new(0))
+    }
+
+    /// The overrun guard tripped (until reset).
+    pub fn tripped(&self) -> bool {
+        self.0.load(Ordering::Relaxed) & HOLD_TRIPPED != 0
+    }
+
+    /// A refused entry's fault is owed (no entry got the value since).
+    pub fn refusal_owed(&self) -> bool {
+        self.0.load(Ordering::Relaxed) & HOLD_REFUSED != 0
+    }
+
+    /// Trip (owning interrupt only): later entries return
+    /// [`Entry::Tripped`].
+    pub fn trip(&self) {
+        let v = self.0.load(Ordering::Relaxed);
+        self.0.store(v | HOLD_TRIPPED, Ordering::Relaxed);
+    }
+
+    /// One entry of the owning interrupt: `body` on `cell`'s value, with
+    /// `latch(value, refusals)` before it if an earlier entry was refused.
+    /// The running case costs one byte load and a branch more than
+    /// [`IrqCell::with`].
+    #[inline(always)]
+    pub fn run<T>(
+        &self,
+        cell: &IrqCell<T>,
+        latch: impl FnOnce(&mut T, u8),
+        body: impl FnOnce(&mut T),
+    ) -> Entry {
+        let st = self.0.load(Ordering::Relaxed);
+        if st != 0
+            && let Some(e) = self.run_held(st, cell, latch)
+        {
+            return e;
+        }
+        // `body` appears once (inlined into the caller: the firmware's
+        // fast path stays in the interrupt handler).
+        if cell.with(body).is_none() {
+            self.note_refused();
+            return Entry::Refused;
+        }
+        Entry::Ran
+    }
+
+    /// Tripped, or a refusal owed: `latch` (then `None`: the body runs),
+    /// or the entry's result.
+    #[cold]
+    #[inline(never)]
+    fn run_held<T>(
+        &self,
+        st: u8,
+        cell: &IrqCell<T>,
+        latch: impl FnOnce(&mut T, u8),
+    ) -> Option<Entry> {
+        if st & HOLD_TRIPPED != 0 {
+            return Some(Entry::Tripped);
+        }
+        let n = cell.refusals();
+        if cell.with(|v| latch(v, n)).is_none() {
+            return Some(Entry::Refused);
+        }
+        // Cleared only once `latch` ran (this interrupt is the only
+        // writer: nothing else stores between this load and the store).
+        self.0.store(st & !HOLD_REFUSED, Ordering::Relaxed);
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn note_refused(&self) {
+        let st = self.0.load(Ordering::Relaxed);
+        self.0.store(st | HOLD_REFUSED, Ordering::Relaxed);
+    }
+}
+
 /// One refused access (cold, out of line: one copy for every caller).
 /// Load and store (no read-modify-write on the M0+): a count lost to a
 /// race still leaves it non-zero.
@@ -256,6 +374,65 @@ mod tests {
         assert!(!called);
         assert_eq!(c.with(|_| c.install_with(|| [9; 4])), Some(false));
         assert_eq!(c.with(|v| v[3]), Some(4));
+    }
+
+    #[test]
+    fn a_refused_entry_latches_once_on_the_next_entry_then_runs() {
+        // (latched faults, body runs)
+        let c: IrqCell<(u32, u32)> = IrqCell::new();
+        let h = TickHold::new();
+        assert!(c.install((0, 0)).is_ok());
+        let latch = |v: &mut (u32, u32), n: u8| {
+            assert_eq!(n, 1, "the refusal count reaches the latch");
+            v.0 += 1;
+        };
+        assert_eq!(h.run(&c, latch, |v| v.1 += 1), Entry::Ran);
+        assert!(!h.refusal_owed());
+        // An entry preempting another access to the cell (a second user).
+        let inner = c.with(|_| h.run(&c, latch, |v| v.1 += 100));
+        assert_eq!(inner, Some(Entry::Refused));
+        assert!(h.refusal_owed());
+        // Refused again while the refusal is owed: still owed, once.
+        let again = c.with(|_| h.run(&c, latch, |v| v.1 += 100));
+        assert_eq!(again, Some(Entry::Refused));
+        assert!(h.refusal_owed());
+        // The next entry that gets the value: latch, then the body.
+        let latch2 = |v: &mut (u32, u32), n: u8| {
+            assert_eq!(n, 2);
+            v.0 += 1;
+        };
+        assert_eq!(h.run(&c, latch2, |v| v.1 += 1), Entry::Ran);
+        assert!(!h.refusal_owed());
+        assert_eq!(h.run(&c, latch, |v| v.1 += 1), Entry::Ran);
+        assert_eq!(c.with(|v| *v), Some((1, 3)));
+    }
+
+    #[test]
+    fn a_trip_in_the_body_after_the_latch_is_kept() {
+        let c: IrqCell<u32> = IrqCell::new();
+        let h = TickHold::new();
+        assert!(c.install(0).is_ok());
+        assert_eq!(
+            c.with(|_| h.run(&c, |_, _| {}, |_| {})),
+            Some(Entry::Refused)
+        );
+        assert_eq!(h.run(&c, |v, _| *v += 1, |_| h.trip()), Entry::Ran);
+        assert!(h.tripped() && !h.refusal_owed());
+    }
+
+    #[test]
+    fn a_tripped_hold_runs_nothing_and_keeps_an_owed_refusal() {
+        let c: IrqCell<u32> = IrqCell::new();
+        let h = TickHold::new();
+        assert!(c.install(0).is_ok());
+        assert_eq!(
+            c.with(|_| h.run(&c, |_, _| {}, |_| {})),
+            Some(Entry::Refused)
+        );
+        h.trip();
+        assert!(h.tripped() && h.refusal_owed());
+        assert_eq!(h.run(&c, |v, _| *v += 1, |v| *v += 1), Entry::Tripped);
+        assert_eq!(c.with(|v| *v), Some(0));
     }
 
     #[test]

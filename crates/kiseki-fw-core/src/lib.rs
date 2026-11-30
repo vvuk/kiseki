@@ -98,6 +98,7 @@ pub use probe::{MAX_PROBES, ProbeJob, Probes};
 pub use ring::Ring;
 pub use shared::{HousePort, LinkPort, MotionPort, Ports, Shared};
 
+mod preempt;
 #[cfg(any(test, feature = "schedule"))]
 mod schedule;
 #[cfg(test)]
@@ -106,6 +107,8 @@ mod test_api;
 mod tests;
 #[cfg(test)]
 mod tests_ctx;
+#[cfg(test)]
+mod tests_ctx_schedule;
 #[cfg(test)]
 mod tests_driver;
 #[cfg(test)]

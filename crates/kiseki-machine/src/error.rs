@@ -89,7 +89,7 @@ pub enum MachineError {
         got: kiseki_proto::LinkKind,
     },
     /// The device is locked out until reset (`TickOverrun`,
-    /// `InterruptPriority`, `BootCheck`): it answers, but refuses motion,
+    /// `InterruptPriority`, `BootCheck`, `InternalError`): it answers, but refuses motion,
     /// enables and heating.
     #[error(
         "device `{device}` is locked out until reset: {fault:?} (detail {:#010x}): {why}; it still answers identify and `kiseki/bootloader/enter`",

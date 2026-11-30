@@ -65,7 +65,7 @@ uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
 | `crates/kiseki-proto` | no_std wire types = the schema; endpoints/topics, `SCHEMA_HASH`, codec; `kiseki-schema-dump` bin |
 | `crates/kiseki-motion-eval` | no_std canonical integer segment evaluator shared by host and device |
 | `crates/kiseki-link` | `Link` trait, CAN framing codec, stream framing codec (COBS + CRC, for USB CDC-ACM/UART), in-memory links (real time `mem`, virtual time `vlink`), SocketCAN I/O, serial/pty `SerialLink` |
-| `crates/kiseki-fw-core` | no_std, no alloc, HAL-independent device logic as three cores (`MotionCore`, `HouseCore`, `LinkCore`) joined by `shared` (single-writer atomics, stop words, seqlock cells, SPSC rings from `fw-support::spsc`); `Device` wraps them under one lock (step 2 of `docs/firmware-contexts-proposal.md`; tests only); `ctx::split` gives `MotionCtx` (motion interrupt) and `LinkCtx` (thread mode), which the firmware and the simulator run (step 3); feature `schedule`: the cores one at a time in any order (`Device::run_m`/`run_h`/`run_l_*`, adversarial tests in `tests_schedule.rs`); TMC UART datagram codec (`tmc_uart`) |
+| `crates/kiseki-fw-core` | no_std, no alloc, HAL-independent device logic as three cores (`MotionCore`, `HouseCore`, `LinkCore`) joined by `shared` (single-writer atomics, stop words, seqlock cells, SPSC rings from `fw-support::spsc`); `Device` wraps them under one lock (step 2 of `docs/firmware-contexts-proposal.md`; tests only); `ctx::split` gives `MotionCtx` (motion interrupt) and `LinkCtx` (thread mode), which the firmware and the simulator run (step 3); feature `schedule`: the cores one at a time in any order (`Device::run_m`/`run_h`/`run_l_*`, core-level adversarial tests in `tests_schedule.rs`); adversarial schedules on `MotionCtx`/`LinkCtx` with the interrupt run inside L's operations at its preemption points (`preempt.rs`, tests only) in `tests_ctx_schedule.rs`; TMC UART datagram codec (`tmc_uart`) |
 | `crates/kiseki-time` | `Clock` (real or virtual), `Monitor`, `Lock`, `World`: the deterministic virtual-time scheduler every host timer, sleep and wait goes through |
 | `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; `SimConfig::schedule`: the firmware's order (default) or `SimSchedule::Interleaved` (cores one at a time, seeded, H and L late); simulated TMC2209 register files (fault injection); `kiseki-sim` bin |
 | `crates/kiseki-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
@@ -245,7 +245,7 @@ with the name of the stuck condition.
 ```sh
 (cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri timeout 600 cargo +nightly miri test \
     -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu -- log_ring spsc irq_cell mailbox)
-timeout 600 cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule   # seqlock cell, rings under interleaved cores
+timeout 600 cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule   # seqlock cell, rings under interleaved cores, preempted L (tests_ctx_schedule)
 ```
 
 Web front end (`web/`, needs Node 22; only when `web/` or the telemetry
