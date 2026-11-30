@@ -30,6 +30,7 @@
 //! | `M140 S<°C>` / `M190 S|R<°C>` | bed, as M104 / M109 | same |
 //! | `M105` | report temperatures (`T:<now> /<target> B:<now> /<target>`) | `temperatures` |
 //! | `M106 [S<0..255>] [P<n>]` / `M107 [P<n>]` | fan duty / off; `P` = n-th fan without a heater link, default the fan named `part` | `set_fan` |
+//! | `SET_LED [LED=<name>] BRIGHTNESS=<0..1>` | brightness of an `led` of the config (0 off, 1 on; `LED` may be left out with one led); queued state | `queue_led` |
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
 //! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh | `bed_mesh_calibrate` |
 //! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
@@ -120,6 +121,14 @@ pub enum Command {
     },
     /// M105.
     ReportTemps,
+    /// SET_LED: an `led` of the config (the only one if not named),
+    /// brightness 0..1.
+    Led {
+        /// `LED=`.
+        name: Option<String>,
+        /// `BRIGHTNESS=`.
+        brightness: f64,
+    },
     /// M106 / M107: fan (P index), duty 0..1.
     Fan {
         /// `P` word.
@@ -514,6 +523,31 @@ pub fn format_shaping(m: &Machine) -> String {
     )
 }
 
+/// `SET_LED [LED=<name>] BRIGHTNESS=<0..1>` (keys in any case and order).
+fn parse_set_led(args: &str) -> Result<Command, String> {
+    const USAGE: &str = "SET_LED [LED=<name>] BRIGHTNESS=<0..1>";
+    let (mut name, mut brightness) = (None, None);
+    for tok in args.split_whitespace() {
+        let Some((k, v)) = tok.split_once('=') else {
+            return Err(format!("SET_LED: `{tok}` is not KEY=VALUE ({USAGE})"));
+        };
+        match k.to_ascii_uppercase().as_str() {
+            "LED" if name.is_none() && !v.is_empty() => name = Some(v.to_string()),
+            "BRIGHTNESS" if brightness.is_none() => {
+                brightness = Some(
+                    v.parse::<f64>()
+                        .ok()
+                        .filter(|b| (0.0..=1.0).contains(b))
+                        .ok_or_else(|| format!("SET_LED: BRIGHTNESS must be 0..1, got `{v}`"))?,
+                );
+            }
+            _ => return Err(format!("SET_LED: unexpected `{tok}` ({USAGE})")),
+        }
+    }
+    let brightness = brightness.ok_or_else(|| format!("SET_LED: BRIGHTNESS missing ({USAGE})"))?;
+    Ok(Command::Led { name, brightness })
+}
+
 /// X, Y, Z, E and F words of a line.
 type Words = ([Option<f64>; 3], Option<f64>, Option<f64>);
 
@@ -562,6 +596,7 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
         "M900",
         "SET_PRESSURE_ADVANCE",
         "SET_INPUT_SHAPER",
+        "SET_LED",
     ];
     let canon = |n: &str| -> String {
         // G01 -> G1.
@@ -594,6 +629,10 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
             }
             return Ok(Some(cmd));
         }
+    }
+    if cname == "SET_LED" {
+        let t = body.trim_start();
+        return parse_set_led(t.get(name.len().min(t.len())..).unwrap_or("")).map(Some);
     }
     if cname == "Z_TILT_ADJUST" {
         // The settings live in the config; no parameters (yet).
@@ -1092,6 +1131,24 @@ impl Interpreter {
                 }
             }
             Command::ReportTemps => return Ok(Some(format_temps(m))),
+            Command::Led { name, brightness } => {
+                let cfg = m.config();
+                let name = match (name, cfg.leds.as_slice()) {
+                    (Some(n), _) => n,
+                    (None, [only]) => only.name.clone(),
+                    (None, leds) => {
+                        return Err(MachineError::Refused(format!(
+                            "SET_LED: name the led with LED= (leds: {})",
+                            leds.iter()
+                                .map(|l| l.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )));
+                    }
+                };
+                // Queued state: at the print time of this line.
+                m.queue_led(&name, brightness)?;
+            }
             Command::Fan { index, duty } => {
                 let cfg = m.config();
                 let free: Vec<&str> = cfg

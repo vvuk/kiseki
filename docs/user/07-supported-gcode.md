@@ -69,7 +69,7 @@ named `bed`. Only tool 0 exists: a `T` word other than `T0` is an error.
 | `M140` | `S<°C>` required | Set the bed target, as `M104` |
 | `M190` | `S<°C>` or `R<°C>` | Set the bed target and wait, as `M109` |
 | `M105` | `T` accepted | Report temperatures: `T:<now> /<target> B:<now> /<target>`, then other heaters by name |
-| `M106` | `S<0..255>` (default 255), `P<n>` | Set a fan's duty. `P` selects the n-th fan that has no heater link; without `P`, the fan named `part`, else the first such fan. Queued like `M104` |
+| `M106` | `S<0..255>` (default 255), `P<n>` | Set a fan's duty. `P` selects the n-th fan that has no heater link and no `with-motors` or `cool` rule; without `P`, the fan named `part`, else the first such fan. Queued like `M104` |
 | `M107` | `P<n>` | Fan off |
 
 A target of 0 turns a heater off. The host refuses a target above the
@@ -80,6 +80,7 @@ Fans linked to a heater are controlled by that link and cannot be set.
 
 | command | parameters | behaviour |
 |---|---|---|
+| `SET_LED` | `BRIGHTNESS=<0..1>`, `LED=<name>` (optional with one led) | Set the brightness of an `led` of the printer config (0 off, 1 on). Queued like `M106`: in a print it takes effect where it stands |
 | `Z_TILT_ADJUST` | none | Level the Z motors from probed heights (`z-tilt` in the config), then home Z again. Waits for queued motion; resets the Z offset. Prints progress |
 | `BED_MESH_CALIBRATE`, `G29` | none | Measure the bed mesh (`bed-mesh` in the config) and apply it to later moves. Waits for queued motion. Prints each point and the mesh |
 | `BED_MESH_CLEAR` | none | Drop the mesh. The Z motors stay where they are, so the logical Z changes by the compensation that was in effect |

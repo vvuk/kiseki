@@ -17,7 +17,7 @@ Z probe on the EBB36's `Probe` header pin on CAN).
 `printers/trident-octopus-ebb36.kdl` (Voron Trident: Octopus V1.1 H723 on USB
 with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the
 Z probe, X and Y homed sensorless on the A/B modules' DIAG; its header lists
-what a Trident needs that format 1 cannot express yet: LEDs ksk-qlgv, CAN through the
+what a Trident needs that format 1 cannot express yet: neopixels ksk-qlgv, CAN through the
 Octopus ksk-pg52/ksk-no9u).
 `printers/sovol-zero-sim.kdl`: simulator-only model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed; USB main board, CAN toolhead), for host-speed measurements.
 
@@ -392,7 +392,7 @@ Rules (all PROPOSED unless noted):
   X/Y offset from the nozzle, for probing at a point (`z-tilt`). Homing
   `xy-position` stays the nozzle's position.
 * Reserved for later format versions (refused as "not supported yet"):
-  `macro`, `led`, `neopixel`.
+  `macro`, `neopixel`.
 
 ### Z tilt (PROPOSED, 2026-11-28, ksk-o3tw)
 
@@ -652,6 +652,7 @@ temperature-sensor "bay" sensor="main:T2" { sensor-type "ntc-100k-3950"; min-tem
 fan "bay-fan" output="main:FAN1" {                                      // temperature-controlled
     cool "bay" { target 45; min-temp 35; min-duty 0.3; max-duty 1.0; hysteresis 2; kick 0; fault-duty 1.0; }
 }
+led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED strip on a switched output
 ```
 
 Rules: `output` must be a board `heater` (fan: a board `fan`), `sensor` a
@@ -692,6 +693,11 @@ at `target`, stopping again below `min-temp - hysteresis` (default 2,
 default: none, it never stops the machine). Refused: `min-temp` not below
 `target`, `min-duty` above `max-duty`, a band reaching outside the
 sensor's `min-temp..max-temp`, an unknown sensor name.
+An `led` (PROPOSED; [thermal.md](thermal.md) "LEDs") is a single-colour
+LED or strip on a board `fan` output of its own (the board's `led`
+resources are the firmware's status LEDs and are refused): `default`
+(0..1, default 0) is the brightness set when the host connects,
+`max-power` (default 1) the duty at brightness 1. Set with `SET_LED`.
 The runaway numbers are checked at load against the device's own caps
 (kiseki-proto `MAX_RUNAWAY_WINDOW_MS`, `MAX_STUCK_REPORTS`,
 `MAX_JUMP_DIVISOR`: `jump` converted at the steepest point of the curve

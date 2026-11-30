@@ -29,7 +29,7 @@ pub use mesh::{BedMesh, MeshEvent, MeshReadout, MeshStats};
 pub mod planner;
 pub mod probe;
 pub mod thermal;
-pub use thermal::{FanStatus, HeaterStatus, HoldStats, SensorStatus};
+pub use thermal::{FanStatus, HeaterStatus, HoldStats, LedStatus, SensorStatus};
 mod queue;
 pub mod shaping;
 pub use shaping::Shaping;

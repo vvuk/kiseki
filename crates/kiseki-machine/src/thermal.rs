@@ -91,6 +91,22 @@ pub struct SensorStatus {
     pub fault: Option<String>,
 }
 
+/// One LED's state (`led`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LedStatus {
+    /// Config name.
+    pub name: String,
+    /// Brightness, 0..1.
+    pub brightness: f64,
+}
+
+/// An `led`: a board fan output set by hand; no rule ever touches it.
+pub(crate) struct LedRt {
+    pub cfg: kiseki_config::LedConfig,
+    pub brightness: f64,
+    sent: Option<u16>,
+}
+
 pub(crate) struct SensorRt {
     pub cfg: kiseki_config::SensorConfig,
     divider: Divider,
@@ -211,6 +227,8 @@ pub(crate) struct Thermal {
     pub fans: Vec<FanRt>,
     /// Temperature sensors without a heater.
     pub sensors: Vec<SensorRt>,
+    /// LEDs on switched outputs.
+    pub leds: Vec<LedRt>,
     /// Warnings raised while running (sensor faults, fans at their fault
     /// duty), oldest first; drained by [`Thermal::take_warnings`].
     warnings: Vec<String>,
@@ -257,6 +275,9 @@ impl Thermal {
         }
         for t in &cfg.sensors {
             need[t.sensor.device] = true;
+        }
+        for l in &cfg.leds {
+            need[l.output.device] = true;
         }
         for (i, d) in devs.iter_mut().enumerate() {
             if !need[i] {
@@ -488,10 +509,51 @@ impl Thermal {
                 cool_fault: false,
             });
         }
+        // LEDs: plain fan outputs without a link, at their default
+        // brightness from the connect on.
+        let mut leds = Vec::new();
+        for l in &cfg.leds {
+            let dev = l.output.device;
+            let Some(info) = infos[dev] else { continue };
+            if l.output.index >= info.fans {
+                return Err(missing(
+                    dev,
+                    format!(
+                        "led `{}` is fan output {}; the device has {} fan outputs",
+                        l.name, l.output.index, info.fans
+                    ),
+                ));
+            }
+            let dname = || cfg.devices[dev].name.clone();
+            devs[dev]
+                .client
+                .configure_fan(&kiseki_proto::FanConfig {
+                    fan: l.output.index,
+                    link: None,
+                })
+                .map_err(|e| MachineError::Device {
+                    device: dname(),
+                    source: e,
+                })?;
+            let want = duty16(l.default * l.max_power);
+            devs[dev]
+                .client
+                .set_fan(l.output.index, want)
+                .map_err(|e| MachineError::Device {
+                    device: dname(),
+                    source: e,
+                })?;
+            leds.push(LedRt {
+                cfg: l.clone(),
+                brightness: l.default,
+                sent: Some(want),
+            });
+        }
         Ok(Thermal {
             heaters,
             fans,
             sensors,
+            leds,
             warnings: Vec::new(),
             motor_on: cfg
                 .steppers
@@ -628,6 +690,15 @@ impl Thermal {
                     };
                     let until = r.tick.wrapping_add((HOLD.as_secs_f64() * rate) as u32);
                     let _ = d.client.set_heater(h.cfg.output.index, duty16(duty), until);
+                }
+                // LEDs: only a send that failed is repeated.
+                for l in self.leds.iter_mut() {
+                    if l.cfg.output.device == dev && l.sent.is_none() {
+                        let want = duty16(l.brightness * l.cfg.max_power);
+                        if d.client.set_fan(l.cfg.output.index, want).is_ok() {
+                            l.sent = Some(want);
+                        }
+                    }
                 }
                 // Temperature sensors: a reading outside the sensor's
                 // plausible range is a sensor fault (open or shorted), a
@@ -1036,6 +1107,57 @@ impl Thermal {
                     h.controller.name()
                 },
                 hold: h.hold.or(h.prev_hold),
+            })
+            .collect()
+    }
+
+    /// LED by name.
+    pub fn led(&self, name: &str) -> Result<usize, MachineError> {
+        self.leds
+            .iter()
+            .position(|l| l.cfg.name == name)
+            .ok_or_else(|| {
+                MachineError::Refused(format!(
+                    "no led `{name}` (leds: {})",
+                    self.leds
+                        .iter()
+                        .map(|l| l.cfg.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })
+    }
+
+    /// Set LED `i` to `brightness` (0..1) and send it now (a topic: never
+    /// blocks). A send that fails is retried at the next thermal report.
+    pub fn apply_led<L: BlockingLink>(
+        &mut self,
+        i: usize,
+        brightness: f64,
+        devs: &mut [Device<L>],
+    ) -> Result<(), String>
+    where
+        L::Error: std::fmt::Debug,
+    {
+        let l = self.leds.get_mut(i).ok_or("no such led")?;
+        l.brightness = brightness.clamp(0.0, 1.0);
+        let want = duty16(l.brightness * l.cfg.max_power);
+        l.sent = None;
+        if let Some(d) = devs.get_mut(l.cfg.output.device)
+            && d.client.set_fan(l.cfg.output.index, want).is_ok()
+        {
+            l.sent = Some(want);
+        }
+        Ok(())
+    }
+
+    /// Status of every LED.
+    pub fn led_status(&self) -> Vec<LedStatus> {
+        self.leds
+            .iter()
+            .map(|l| LedStatus {
+                name: l.cfg.name.clone(),
+                brightness: l.brightness,
             })
             .collect()
     }

@@ -3998,3 +3998,23 @@ output.
   law. Short the input: same with `reads above max-temp`.
 - [ ] With `max-temp 60` in the `cool` block: warm past 60 °C: machine
   fault within about 1.5 s naming the fan and `max-temp 60`.
+
+## 181. LED on a switched output (ksk-qlgv part 1)
+
+Host-side role on a fan output; nothing new in the firmware. Needs an LED
+strip (or a meter/analyser) on a free fan output and
+
+```kdl
+led "case" output="main:FAN2" { default 0.25; }
+```
+
+- [ ] Reset the board with the host not running: the LED is off.
+- [ ] `kiseki-cli --config printers/<x>.kdl machine`: after bring-up the
+  LED is at 25 % (analyser: 25 % duty at the output's PWM frequency;
+  SKR FAN2 is hardware PWM on TIM15_CH2, 100 Hz unless `pwm-hz` says
+  otherwise). Visible flicker at 100 Hz: note it, and try `pwm-hz=1000`
+  in the board file.
+- [ ] `led case 1`, `led case 0`, G-code `SET_LED BRIGHTNESS=0.5`: the
+  output follows (100 %, off, 50 %).
+- [ ] With the LED on: a machine fault (e.g. `halt`), then kill the host:
+  the LED stays on in both; reset the board: off.

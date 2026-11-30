@@ -26,8 +26,8 @@
 //
 // What a Trident needs that this config cannot express yet (see
 // docs/config.md, "Voron Trident example"):
-//   * PS-ON, the Octopus RGB header, the Stealthburner LEDs: `led` and
-//     `neopixel` are reserved (ksk-qlgv); PS-ON is ksk-jlm3 / blt-c07b.
+//   * The Octopus RGB header and the Stealthburner LEDs: `neopixel` is
+//     reserved (ksk-qlgv). PS-ON is ksk-jlm3 / blt-c07b.
 //   * CAN through the Octopus (USB-CAN bridge, ksk-pg52, or the H723's own
 //     FDCAN link, ksk-no9u): not built; use a USB-CAN adapter.
 //   * An eddy probe on the EBB36 (ksk-b255): not built; this config uses a
@@ -268,6 +268,12 @@ fan "exhaust" output="main:FAN3"
 // VERIFY the part.
 temperature-sensor "chamber" sensor="main:T1" {
     sensor-type "ntc-100k-3950"
+}
+// Case light: an LED strip on Octopus FAN0 (any free fan output will do),
+// off until `SET_LED BRIGHTNESS=1` (docs/thermal.md "LEDs"). VERIFY the
+// strip's voltage against the fan supply jumper.
+led "case" output="main:FAN0" {
+    default 0
 }
 // Optional mod: a thermistor in the electronics bay on Octopus T2 and a
 // second bay fan on FAN1 that keeps it at or below 45 °C: off below

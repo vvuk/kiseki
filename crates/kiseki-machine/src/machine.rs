@@ -4100,6 +4100,57 @@ impl Machine {
         lock(&self.inner).thermal.status()
     }
 
+    /// Every LED's state (`led` nodes).
+    pub fn leds(&self) -> Vec<crate::LedStatus> {
+        lock(&self.inner).thermal.led_status()
+    }
+
+    /// Set an LED's brightness, 0..1 (0 = off, 1 = on), now. Works in
+    /// every state but Shutdown, Faulted included (a light is no hazard,
+    /// and it is useful when looking at a faulted printer).
+    pub fn set_led(&self, led: &str, brightness: f64) -> Result<(), MachineError> {
+        if !(0.0..=1.0).contains(&brightness) {
+            return Err(MachineError::Refused(format!(
+                "led brightness {brightness}: must be 0..1"
+            )));
+        }
+        let mut g = lock(&self.inner);
+        if g.state == State::Shutdown {
+            return Err(MachineError::State {
+                op: "set an led",
+                state: g.state.clone(),
+            });
+        }
+        let i = g.thermal.led(led)?;
+        let Inner { thermal, devs, .. } = &mut *g;
+        thermal
+            .apply_led(i, brightness, devs)
+            .map_err(MachineError::Refused)
+    }
+
+    /// Set an LED at PRINT TIME (`SET_LED` in a stream): checked now,
+    /// applied when print time reaches this point of the queue. Not
+    /// Ready: at once, as [`Machine::set_led`].
+    pub fn queue_led(&self, led: &str, brightness: f64) -> Result<(), MachineError> {
+        let i = {
+            let g = lock(&self.inner);
+            match g.thermal.led(led) {
+                Ok(i) if g.state == State::Ready && (0.0..=1.0).contains(&brightness) => i,
+                _ => {
+                    drop(g);
+                    return self.set_led(led, brightness);
+                }
+            }
+        };
+        self.queue_action(
+            Duration::ZERO,
+            Box::new(move |ctx| match ctx.thermal.as_deref_mut() {
+                Some(th) => th.apply_led(i, brightness, ctx.devices),
+                None => Err("no thermal state".into()),
+            }),
+        )
+    }
+
     /// Every temperature sensor's state (`temperature-sensor` nodes).
     pub fn sensors(&self) -> Vec<crate::SensorStatus> {
         lock(&self.inner).thermal.sensor_status()

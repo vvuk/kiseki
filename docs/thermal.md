@@ -553,6 +553,44 @@ fan "bay-fan" output="main:FAN1" {
   `kiseki-thermal/src/cooling.rs`, `kiseki-machine/tests/periph.rs`. Not
   run on hardware (`docs/hardware-test-queue.md` #180).
 
+## LEDs on switched outputs (`led`)
+
+User decision 2026-11-30 (the feature; names, defaults and the output
+choice PROPOSED), bean ksk-qlgv (part 1; neopixels are part 2, not built).
+
+```kdl
+led "case" output="main:FAN0" {
+    default 0        // brightness when the host connects, 0..1 (default 0)
+    max-power 1.0    // duty at brightness 1 (default 1)
+}
+```
+
+* **What it drives**: a board `fan` output, i.e. one of the board's
+  MOSFET-switched, PWM-capable outputs, which is where a 12/24 V LED or
+  LED strip is wired; the LED reuses the whole fan path (software PWM, or
+  the timer where the board file gives the output `pwm=`: no flicker
+  question at 25 kHz, 100 Hz otherwise). No wire, fw-core or firmware
+  change: `kiseki/fan/cfg` without a link, then `kiseki/fan/set`. An
+  output is a fan or an LED, never both (pin claim). The board files'
+  own `led` resources (`STATUS`) are the firmware's status LEDs and stay
+  with the firmware (refused with that message). A plain GPIO `output`
+  or a heater output as an LED, and more than four switched outputs per
+  device (`MAX_FANS`), are not built (bean ksk-jf0j).
+* **Machine**: `Machine::set_led(name, 0..1)` (every state but Shutdown,
+  Faulted included: a light is no hazard and is wanted when looking at a
+  faulted printer), `queue_led` (at print time, like a fan), `leds()`.
+  G-code `SET_LED [LED=<name>] BRIGHTNESS=<0..1>` (`LED` may be left out
+  when the config has one led; queued state like M106). CLI `led <name>
+  <0..1>`. No rule ever changes an LED: job end, cancel and faults leave
+  it alone.
+* **States**: device reset or power-on: off (the pin is driven inactive
+  like every fan output, and the same boot-pulse caveat applies,
+  `docs/hardware-test-queue.md` #174b); host connect: `default`; machine
+  fault, device fault, host loss, session end: unchanged (the fan rule:
+  only heaters go off); panic, HardFault, tick-overrun and bootloader
+  entry: forced inactive with the fan pins.
+* Tests: `kiseki-gcode/tests/periph.rs`. Not run on hardware (#181).
+
 ## Sensor models
 
 `kiseki_thermal::sensor`. Raw sum → per-conversion code `c = raw / 16`

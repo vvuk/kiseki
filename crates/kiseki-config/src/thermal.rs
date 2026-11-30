@@ -26,6 +26,7 @@ const FAN_CHILDREN: &str = "max-power, heater, on-above, with-motors, cool";
 const COOL_CHILDREN: &str =
     "target, min-temp, min-duty, max-duty, hysteresis, kick, fault-duty, max-temp";
 const SENSOR_CHILDREN: &str = "sensor-type, min-temp, max-temp";
+const LED_CHILDREN: &str = "default, max-power";
 const WITH_MOTORS_CHILDREN: &str = "steppers, duty, idle-duty, off-delay";
 const RUNAWAY_CHILDREN: &str = "heating-window, heating-rise, hold-band, hold-time, stuck-rise, \
      stuck-grace, device-window, device-rise, jump, stuck-time";
@@ -269,6 +270,119 @@ impl SensorConfig {
             oversample,
         }
     }
+}
+
+/// A single-colour LED or LED strip on a switched output (`led`): on,
+/// off and brightness by the output's PWM.
+#[derive(Clone, Debug)]
+pub struct LedConfig {
+    /// Name.
+    pub name: String,
+    /// Output (a board `fan`: any switched, PWM-capable output).
+    pub output: ThermalRef,
+    /// Brightness applied when the host connects, 0..1.
+    pub default: f64,
+    /// Duty at brightness 1, 0..1.
+    pub max_power: f64,
+    /// Where.
+    pub origin: Origin,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RawLed {
+    name: String,
+    output: Option<Ref>,
+    default: f64,
+    max_power: f64,
+    origin: Origin,
+}
+
+pub(crate) fn led(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawLed> {
+    let output = req(ctx, node, "output").and_then(|e| parse::reference(ctx, e));
+    let mut l = RawLed {
+        name,
+        output,
+        default: 0.0,
+        max_power: 1.0,
+        origin: ctx.origin(node.span().offset()),
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for c in children(node) {
+        if !once(ctx, &mut seen, c) {
+            continue;
+        }
+        match c.name().value() {
+            "default" => match ranged(ctx, c, 0.0, 1.0) {
+                Some(v) => l.default = v,
+                None => ok = false,
+            },
+            "max-power" => match ranged(ctx, c, 0.0, 1.0) {
+                Some(v) if v > 0.0 => l.max_power = v,
+                _ => ok = false,
+            },
+            _ => {
+                unknown_child(ctx, "led", c, LED_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(l)
+}
+
+/// Resolve `led` nodes: each drives a board `fan` output of its own.
+pub(crate) fn resolve_leds(
+    devices: &[crate::DeviceConfig],
+    find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
+    claim: &mut dyn FnMut(&mut Errs, &Origin, usize, &str, String),
+    raw: Vec<RawLed>,
+    e: &mut Errs,
+) -> Vec<LedConfig> {
+    let mut leds = Vec::new();
+    for l in raw {
+        let Some(o) = &l.output else { continue };
+        // The board's own `led` resources are the firmware's status LEDs.
+        if let Some(di) = devices.iter().position(|d| d.name == o.device)
+            && devices[di]
+                .board
+                .resource(&o.resource)
+                .is_some_and(|r| matches!(r.kind, ResourceKind::Led(_)))
+        {
+            e.at(
+                &o.origin,
+                format!(
+                    "led `{}`: `{}:{}` is the board's status LED, which the firmware drives itself",
+                    l.name, o.device, o.resource
+                ),
+                Some("an `led` uses a switched output: name one of the board's `fan` outputs (an LED strip is wired to one like a fan)".into()),
+            );
+            continue;
+        }
+        let Some(out) = lookup(devices, find_dev, e, o, "fan") else {
+            continue;
+        };
+        if let Some(p) = devices[out.device]
+            .board
+            .resource(&out.name)
+            .and_then(|x| x.kind.pin())
+        {
+            claim(
+                e,
+                &l.origin,
+                out.device,
+                p.as_str(),
+                format!("led `{}`", l.name),
+            );
+        }
+        leds.push(LedConfig {
+            name: l.name.clone(),
+            output: out,
+            default: l.default,
+            max_power: l.max_power,
+            origin: l.origin.clone(),
+        });
+    }
+    leds
 }
 
 /// Default plausible range of a `temperature-sensor`, °C. PROPOSED.
@@ -1440,6 +1554,17 @@ pub(crate) fn summary(c: &crate::PrinterConfig) -> String {
             t.pullup,
             t.min_temp,
             t.max_temp
+        );
+    }
+    for l in &c.leds {
+        let _ = writeln!(
+            s,
+            "  led {}: {}:{} (fan output {}), {:.0} % at connect",
+            l.name,
+            c.devices[l.output.device].name,
+            l.output.name,
+            l.output.index,
+            l.default * 100.0
         );
     }
     for f in &c.fans {

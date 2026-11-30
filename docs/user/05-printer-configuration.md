@@ -274,6 +274,13 @@ fan "hotend-fan" output="main:FAN1" {
   `max-temp` to the `cool` block does a reading above it stop the
   machine. Such a fan cannot be set with M106. Simulator only so far; the
   chip's own temperature sensor cannot be used yet.
+* `led "case" output="main:FAN3" { default 0 }` is a single-colour LED or
+  LED strip wired to one of the board's fan outputs (it needs an output of
+  its own). `default` is its brightness when the host connects. Switch it
+  with `SET_LED BRIGHTNESS=1` (0 to 1; add `LED=case` when there are
+  several). It keeps its state through faults and when the host exits.
+  The board's own status LED belongs to the firmware and cannot be used.
+  Addressable (neopixel) LEDs are not supported yet. Simulator only so far.
 * The G-code layer finds the tool heater as the one named `hotend` and the
   bed as the one named `bed`; the part fan is the fan named `part`.
 * How a fan output is switched is the board's and the firmware's business,

@@ -1177,6 +1177,13 @@ fn one(
             };
             m.set_fan(f, d)?;
         }
+        "led" => {
+            let (Some(l), Some(b)) = (w.next(), w.next().and_then(|v| v.parse::<f64>().ok()))
+            else {
+                return Err("led <name> <0..1>".into());
+            };
+            m.set_led(l, b)?;
+        }
         "calibrate" => {
             let (Some(h), Some(t)) = (w.next(), w.next().and_then(|v| v.parse::<f64>().ok()))
             else {
