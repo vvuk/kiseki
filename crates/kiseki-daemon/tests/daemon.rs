@@ -1,0 +1,1015 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The daemon core on the simulated Ender 3 config, in virtual time,
+//! driven through in-process clients (`LocalClient`): no sockets, no real
+//! time, deterministic (`docs/daemon-proposal.md`, section 8).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use kiseki_api::{
+    ApiError, Call, ErrorCode, EstopResult, FilesResult, GcodeRunParams, HomeParams,
+    JobStartParams, JobStartResult, Level, Notification, OutputResult, StateDoc, Summary, Topic,
+    TopicsParams,
+};
+use kiseki_config::{LoadOptions, PrinterConfig};
+use kiseki_daemon::{Daemon, DaemonOptions, LocalClient, SimSlot};
+use kiseki_gcode::testprint::{Heat, TestPrint, generate};
+use kiseki_machine::sim::SimOptions;
+use kiseki_time::Clock;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn config() -> PrinterConfig {
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("printers/ender3-skr-mini.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap(),
+    )
+}
+
+/// A heated test print of `layers` layers.
+fn program(layers: u32) -> String {
+    generate(&TestPrint {
+        layers,
+        centre: [110.0, 110.0],
+        radius: 8.0,
+        chord: 0.4,
+        heat: Some(Heat {
+            bed: 60.0,
+            hotend: 205.0,
+        }),
+    })
+}
+
+static DIRS: AtomicU32 = AtomicU32::new(0);
+
+struct Rig {
+    clock: Clock,
+    daemon: Option<Daemon>,
+    sim: SimSlot,
+    dir: PathBuf,
+}
+
+impl Rig {
+    /// A daemon on a simulated printer in a new virtual world, with
+    /// `files` in its G-code directory. Returns before bring-up ends.
+    fn new(seed: u64, files: &[(&str, &str)]) -> Rig {
+        let dir = std::env::temp_dir().join(format!(
+            "kiseki-daemon-test-{}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let clock = kiseki_time::World::new(seed);
+        let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+            clock: Some(clock.clone()),
+            seed,
+            start: Some([100.0, 100.0, 10.0]),
+            ..SimOptions::default()
+        });
+        let mut opts = DaemonOptions::new("ender3-skr-mini", Ok(config()), source, &dir);
+        opts.job_status_interval = Duration::from_millis(100);
+        let daemon = Daemon::spawn(&clock, opts).unwrap();
+        Rig {
+            clock,
+            daemon: Some(daemon),
+            sim,
+            dir,
+        }
+    }
+
+    /// As [`Rig::new`], brought up to `idle`.
+    fn up(seed: u64, files: &[(&str, &str)]) -> (Rig, LocalClient) {
+        let r = Rig::new(seed, files);
+        let c = r.client();
+        let d = wait(&c, 30, |d| d.summary != Summary::Connecting);
+        assert_eq!(d.summary, Summary::Idle, "{d:?}");
+        (r, c)
+    }
+
+    fn client(&self) -> LocalClient {
+        self.daemon.as_ref().unwrap().handle().client()
+    }
+
+    fn sleep(&self, ms: u64) {
+        self.clock.sleep(Duration::from_millis(ms));
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if let Some(d) = self.daemon.take() {
+            if std::thread::panicking() {
+                // A failed test: still end the daemon in order (its
+                // threads own the machine), without a second panic.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.shutdown()));
+            } else {
+                d.shutdown();
+                assert!(
+                    self.sim.lock().unwrap().is_none(),
+                    "the simulator was not stopped"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Wait up to `secs` of virtual time for a state.
+fn wait(c: &LocalClient, secs: u64, pred: impl FnMut(&StateDoc) -> bool) -> StateDoc {
+    match c.wait_state(Duration::from_secs(secs), pred) {
+        Some(d) => d,
+        None => panic!("state not reached within {secs} s: {:#?}", c.state()),
+    }
+}
+
+fn gcode(c: &LocalClient, line: &str) -> Result<OutputResult, ApiError> {
+    c.call(Call::GcodeRun(GcodeRunParams { line: line.into() }))
+        .map(|v| serde_json::from_value(v).unwrap())
+}
+
+fn home(c: &LocalClient) {
+    c.call(Call::MachineEnable).unwrap();
+    c.call(Call::MachineHome(HomeParams::default())).unwrap();
+}
+
+fn start(c: &LocalClient, file: &str) -> Result<JobStartResult, ApiError> {
+    c.call(Call::JobStart(JobStartParams { file: file.into() }))
+        .map(|v| serde_json::from_value(v).unwrap())
+}
+
+fn estop(c: &LocalClient) -> EstopResult {
+    serde_json::from_value(c.call(Call::Estop).unwrap()).unwrap()
+}
+
+fn machine(d: &StateDoc) -> &kiseki_api::MachineState {
+    d.machine.as_ref().expect("a machine")
+}
+
+fn job_line(d: &StateDoc) -> u64 {
+    d.job.as_ref().map_or(0, |j| j.read_line)
+}
+
+#[test]
+fn bring_up_reaches_idle() {
+    let r = Rig::new(1, &[]);
+    let c = r.client();
+    let h = c.hello().unwrap();
+    assert_eq!((h.kind.as_str(), h.api), ("hello", kiseki_api::API_VERSION));
+    assert_eq!(h.printer, "ender3-skr-mini");
+    assert_eq!(h.instance.len(), 16);
+    assert!(h.methods.iter().any(|m| m == "estop"));
+    // The API answers during bring-up; nothing queues.
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Connecting);
+    let e = gcode(&c, "M114").unwrap_err();
+    assert_eq!(
+        (e.code, e.summary),
+        (ErrorCode::State, Some(Summary::Connecting))
+    );
+    let d = wait(&c, 30, |d| d.summary == Summary::Idle);
+    assert_eq!(d.session, kiseki_api::Session::Up);
+    assert!(d.config.ok);
+    let m = machine(&d);
+    assert_eq!(m.state, "configured");
+    assert_eq!(m.homed, [false; 3]);
+    assert_eq!(m.devices.len(), 1);
+    assert!(
+        d.heaters
+            .iter()
+            .any(|h| h.name == "hotend" && h.target == 0.0)
+    );
+    assert_eq!((d.job, d.last_job), (None, None));
+    assert!(d.ext.is_empty());
+    println!("idle {:.3} s after the start", d.t_s);
+}
+
+#[test]
+fn a_config_that_does_not_load_leaves_the_api_up() {
+    let clock = kiseki_time::World::new(1);
+    let (source, sim) = kiseki_daemon::sim_source(SimOptions {
+        clock: Some(clock.clone()),
+        ..SimOptions::default()
+    });
+    let opts = DaemonOptions::new(
+        "broken",
+        Err(vec!["broken.kdl:3:1: error: unknown node `stepers`".into()]),
+        source,
+        std::env::temp_dir(),
+    );
+    let daemon = Daemon::spawn(&clock, opts).unwrap();
+    let c = daemon.handle().client();
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::ConfigError);
+    assert_eq!((d.config.ok, d.config.errors.len()), (false, 1));
+    assert!(d.machine.is_none());
+    let e = gcode(&c, "G28").unwrap_err();
+    assert_eq!(
+        (e.code, e.summary),
+        (ErrorCode::State, Some(Summary::ConfigError))
+    );
+    // estop is a no-op without a machine.
+    assert_eq!(
+        estop(&c),
+        EstopResult {
+            halted: false,
+            pending: false
+        }
+    );
+    assert!(sim.lock().unwrap().is_none());
+    drop(c);
+    daemon.shutdown();
+}
+
+#[test]
+fn console_gcode_moves_the_machine() {
+    let (r, c) = Rig::up(2, &[]);
+    // Machine rules apply: no motion before the motors are enabled.
+    let e = gcode(&c, "G1 X50 F6000").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Refused, "{e}");
+    let o = gcode(&c, "M17").unwrap();
+    assert!(o.machine.starts_with("ready"), "{}", o.machine);
+    // A typed call is the same path as its G-code.
+    let v = c.call(Call::MachineHome(HomeParams {
+        axes: vec!["x".into(), "y".into()],
+    }));
+    assert!(v.is_ok(), "{v:?}");
+    assert_eq!(machine(&c.state().unwrap()).homed, [true, true, false]);
+    let e = c
+        .call(Call::MachineHome(HomeParams {
+            axes: vec!["w".into()],
+        }))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::BadRequest);
+    gcode(&c, "G28 Z").unwrap();
+    // The answer comes when the motion has finished: the state shows it.
+    gcode(&c, "G1 X50 Y60 Z5 F6000").unwrap();
+    let d = c.state().unwrap();
+    let p = machine(&d).position;
+    for (got, want) in p.iter().zip([50.0, 60.0, 5.0]) {
+        assert!((got.unwrap() - want).abs() < 0.02, "{p:?}");
+    }
+    let phys = r.sim.lock().unwrap().as_ref().unwrap().toolhead();
+    assert!(
+        (phys[0] - 50.0).abs() < 0.02 && (phys[1] - 60.0).abs() < 0.02,
+        "{phys:?}"
+    );
+    // Modal state lives in the daemon, across requests.
+    gcode(&c, "G91").unwrap();
+    gcode(&c, "G1 X10").unwrap();
+    gcode(&c, "G90").unwrap();
+    let o = gcode(&c, "M114").unwrap();
+    assert!(o.output[0].contains("X:60.000"), "{:?}", o.output);
+    // A line that does not parse and an unknown command are refused; the
+    // daemon goes on.
+    assert_eq!(gcode(&c, "G1 Xabc").unwrap_err().code, ErrorCode::Refused);
+    assert_eq!(
+        gcode(&c, "FROBNICATE").unwrap_err().code,
+        ErrorCode::Refused
+    );
+    // Outside the travel: refused by the machine, nothing moved.
+    assert_eq!(gcode(&c, "G1 X5000").unwrap_err().code, ErrorCode::Refused);
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Idle);
+    assert!((machine(&d).position[0].unwrap() - 60.0).abs() < 0.02);
+    c.call(Call::MachineDisable).unwrap();
+    let d = c.state().unwrap();
+    assert_eq!(
+        (machine(&d).state.as_str(), machine(&d).homed),
+        ("configured", [false; 3])
+    );
+}
+
+#[test]
+fn a_print_starts_reports_progress_and_finishes() {
+    let text = program(2);
+    let (r, c) = Rig::up(3, &[("ring.gcode", &text), ("notes.txt", "x")]);
+    let f: FilesResult = serde_json::from_value(c.call(Call::FilesList).unwrap()).unwrap();
+    assert_eq!(f.files.len(), 1);
+    assert_eq!(
+        (f.files[0].name.as_str(), f.files[0].size),
+        ("ring.gcode", text.len() as u64)
+    );
+    // Names are single path components inside the directory.
+    assert_eq!(
+        start(&c, "../ring.gcode").unwrap_err().code,
+        ErrorCode::BadRequest
+    );
+    assert_eq!(
+        start(&c, "missing.gcode").unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+
+    c.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Job, Topic::Event],
+    }))
+    .unwrap();
+    // The motors are released: job.start enables them, as the CLI's print.
+    let s = start(&c, "ring.gcode").unwrap();
+    assert_eq!(s.total_lines, Some(text.lines().count() as u64));
+    assert_eq!(s.total_bytes, Some(text.len() as u64));
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Printing, "{d:?}");
+    assert_eq!(d.queue.running.as_deref(), Some("job.start"));
+    let d = wait(&c, 900, |d| d.job.is_none());
+    assert_eq!(d.summary, Summary::Idle);
+    let last = d.last_job.as_ref().expect("last_job");
+    assert_eq!(last.status.state, "done", "{:?}", last.output);
+    assert_eq!(Some(last.status.line), last.status.total_lines);
+    assert_eq!(last.status.progress, Some(1.0));
+    assert_eq!(last.status.layer, Some(2));
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+    assert_eq!(d.queue.running, None);
+
+    let notes = c.take_notifications();
+    let jobs: Vec<_> = notes
+        .iter()
+        .filter_map(|n| match n {
+            Notification::Job(j) => Some(j),
+            _ => None,
+        })
+        .collect();
+    assert!(jobs.len() > 20, "{} job notifications", jobs.len());
+    assert!(
+        jobs.windows(2)
+            .all(|w| w[0].line <= w[1].line && w[0].elapsed_s <= w[1].elapsed_s)
+    );
+    assert!(
+        jobs.iter().any(|j| j.line < j.read_line),
+        "executed lags read"
+    );
+    assert!(jobs.iter().any(|j| j.waiting.as_deref() == Some("hotend")));
+    assert!(
+        jobs.iter()
+            .any(|j| j.progress.is_some_and(|p| p > 0.2 && p < 0.8))
+    );
+    assert_eq!(jobs.last().unwrap().state, "done");
+    let events: Vec<_> = notes
+        .iter()
+        .filter_map(|n| match n {
+            Notification::Event(e) => Some(e.message.as_str()),
+            _ => None,
+        })
+        .collect();
+    for want in [
+        "state: idle -> printing",
+        "job ring.gcode: started",
+        "job ring.gcode: done",
+        "state: printing -> idle",
+    ] {
+        assert!(events.contains(&want), "no `{want}` in {events:?}");
+    }
+    // The console goes on after the job (the file's end code released
+    // the motors).
+    gcode(&c, "M114").unwrap();
+    // A second job starts; last_job is cleared at its start.
+    start(&c, "ring.gcode").unwrap();
+    assert_eq!(c.state().unwrap().last_job, None);
+    r.sleep(500);
+    c.call(Call::JobCancel).unwrap();
+    wait(&c, 30, |d| d.job.is_none());
+}
+
+#[test]
+fn pause_resume_and_console_refused_while_printing() {
+    let text = program(2);
+    let half = text.lines().count() as u64 / 2;
+    let (r, c) = Rig::up(4, &[("ring.gcode", &text)]);
+    // Nothing to pause yet.
+    let e = c.call(Call::JobPause).unwrap_err();
+    assert_eq!((e.code, e.summary), (ErrorCode::State, Some(Summary::Idle)));
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > half);
+
+    // Decision 7: while a job runs, console lines, typed machine calls and
+    // a second job are refused at once (not queued behind the job).
+    let t0 = r.clock.now();
+    for call in [
+        Call::GcodeRun(GcodeRunParams {
+            line: "M114".into(),
+        }),
+        Call::MachineHome(HomeParams::default()),
+        Call::MachineDisable,
+        Call::MachineRecover,
+        Call::JobStart(JobStartParams {
+            file: "ring.gcode".into(),
+        }),
+    ] {
+        let m = call.method();
+        let e = c.call(call).unwrap_err();
+        assert_eq!(
+            (e.code, e.summary),
+            (ErrorCode::State, Some(Summary::Printing)),
+            "{m}"
+        );
+    }
+    assert!(r.clock.elapsed(t0) < Duration::from_millis(200));
+    assert_eq!(c.call(Call::JobResume).unwrap_err().code, ErrorCode::State);
+
+    c.call(Call::JobPause).unwrap();
+    let d = wait(&c, 30, |d| d.summary == Summary::Paused);
+    assert_eq!(d.job.as_ref().unwrap().state, "paused");
+    assert!(
+        d.heaters.iter().any(|h| h.target > 0.0),
+        "heaters keep their targets"
+    );
+    // At rest while paused.
+    let p0 = machine(&d).position;
+    r.sleep(3000);
+    let d = c.state().unwrap();
+    assert_eq!((d.summary, machine(&d).position), (Summary::Paused, p0));
+    // Still refused while paused.
+    let e = gcode(&c, "M114").unwrap_err();
+    assert_eq!(
+        (e.code, e.summary),
+        (ErrorCode::State, Some(Summary::Paused))
+    );
+    assert_eq!(c.call(Call::JobPause).unwrap_err().code, ErrorCode::State);
+
+    c.call(Call::JobResume).unwrap();
+    wait(&c, 30, |d| d.summary == Summary::Printing);
+    let d = wait(&c, 900, |d| d.job.is_none());
+    let last = d.last_job.unwrap().status;
+    assert_eq!(last.state, "done");
+    assert!(last.paused_s >= 3.0, "{}", last.paused_s);
+    assert_eq!(d.summary, Summary::Idle);
+}
+
+#[test]
+fn cancel_ends_the_job_cleanly() {
+    let text = program(2);
+    let half = text.lines().count() as u64 / 2;
+    let (r, c) = Rig::up(5, &[("ring.gcode", &text)]);
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > half);
+    c.call(Call::JobCancel).unwrap();
+    let d = wait(&c, 30, |d| d.job.is_none());
+    assert_eq!(d.summary, Summary::Idle);
+    let last = d.last_job.as_ref().unwrap();
+    assert_eq!(last.status.state, "cancelled");
+    assert!(last.status.read_line < text.lines().count() as u64);
+    // Motion stopped cleanly: Ready and homed, heaters off.
+    let m = machine(&d);
+    assert_eq!((m.state.as_str(), m.homed), ("ready", [true; 3]));
+    assert!(d.heaters.iter().all(|h| h.target == 0.0));
+    r.sleep(300);
+    {
+        let g = r.sim.lock().unwrap();
+        let th = g.as_ref().unwrap().device(0).thermal();
+        assert!(th.lock().unwrap().heater_on.iter().all(|on| !on));
+    }
+    // Nothing to cancel now; the console takes work again.
+    assert_eq!(c.call(Call::JobCancel).unwrap_err().code, ErrorCode::State);
+    gcode(&c, "G1 X50 Y50 F6000").unwrap();
+    assert!((machine(&c.state().unwrap()).position[0].unwrap() - 50.0).abs() < 0.02);
+}
+
+/// Emergency stop while a console move runs: the path from the request to
+/// every device halted is bounded, the end state is the signal rule's
+/// (Faulted, heaters off, motors kept enabled), and nothing recovers by
+/// itself.
+#[test]
+fn estop_mid_move_halts_within_the_bound() {
+    let (r, c) = Rig::up(6, &[("ring.gcode", &program(1))]);
+    let other = r.client();
+    home(&c);
+    gcode(&c, "M104 S50").unwrap();
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    // A long slow move, not waited for: the command thread is busy.
+    let mv = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "G1 X200 Y200 F1200".into(),
+    }));
+    r.sleep(2000);
+    let before = r.sim.lock().unwrap().as_ref().unwrap().toolhead();
+    assert!(before[0] > 25.0 && before[0] < 190.0, "{before:?}");
+    assert_eq!(
+        c.state().unwrap().queue.running.as_deref(),
+        Some("gcode.run")
+    );
+
+    // From another client, while the queue is occupied.
+    let t0 = r.clock.now();
+    let e = estop(&other);
+    let took = r.clock.elapsed(t0);
+    assert_eq!(
+        e,
+        EstopResult {
+            halted: true,
+            pending: false
+        }
+    );
+    // The answer is sent after `Machine::halt` returned: every reachable
+    // device has acknowledged its halt. Intake poll (10 ms at most) plus
+    // the halt itself; the proposal's target is 100 ms.
+    println!(
+        "estop: request to halt acknowledged by every device in {:.3} ms of virtual time (simulator, ideal links)",
+        took.as_secs_f64() * 1e3
+    );
+    assert!(took <= Duration::from_millis(100), "{took:?}");
+    // The state the answer follows is already the faulted one.
+    let d = other.state().unwrap();
+    assert_eq!(d.summary, Summary::Faulted);
+    let m = machine(&d);
+    assert_eq!(m.state, "faulted");
+    assert_eq!(m.reason.as_deref(), Some(kiseki_daemon::core::ESTOP_REASON));
+    assert_eq!(m.homed, [false; 3]);
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+    // Motors kept enabled: the release is pending, not done.
+    assert!(m.release_in_s.is_some() && !m.fault_released, "{m:?}");
+    // The move's own answer: the machine faulted under it.
+    let resp = c
+        .wait(Some(mv), Duration::from_secs(5))
+        .expect("the move is answered");
+    assert_eq!(resp.error.unwrap().code, ErrorCode::Fault);
+    // The toolhead stopped where it was.
+    let at = r.sim.lock().unwrap().as_ref().unwrap().toolhead();
+    r.sleep(1000);
+    let later = r.sim.lock().unwrap().as_ref().unwrap().toolhead();
+    assert_eq!(at, later);
+    assert!(
+        at[0] < 195.0 && (at[0] - before[0]).abs() < 5.0,
+        "{before:?} -> {at:?}"
+    );
+    {
+        let g = r.sim.lock().unwrap();
+        let th = g.as_ref().unwrap().device(0).thermal();
+        assert!(th.lock().unwrap().heater_on.iter().all(|on| !on));
+    }
+
+    // Faulted: a second estop is a no-op; nothing but recover is taken;
+    // nothing recovers by itself.
+    assert_eq!(
+        estop(&c),
+        EstopResult {
+            halted: false,
+            pending: false
+        }
+    );
+    for call in [
+        Call::GcodeRun(GcodeRunParams { line: "G28".into() }),
+        Call::MachineEnable,
+        Call::JobStart(JobStartParams {
+            file: "ring.gcode".into(),
+        }),
+    ] {
+        let e = c.call(call).unwrap_err();
+        assert_eq!(
+            (e.code, e.summary),
+            (ErrorCode::State, Some(Summary::Faulted))
+        );
+    }
+    r.sleep(5000);
+    assert_eq!(c.state().unwrap().summary, Summary::Faulted);
+    // Explicit recover: back to idle, motors still enabled, homing lost.
+    c.call(Call::MachineRecover).unwrap();
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Idle);
+    assert_eq!(
+        (machine(&d).state.as_str(), machine(&d).homed),
+        ("ready", [false; 3])
+    );
+    home(&c);
+    gcode(&c, "G1 X30 Y30 F6000").unwrap();
+}
+
+#[test]
+fn estop_during_a_print_and_while_paused() {
+    let text = program(1);
+    let (r, c) = Rig::up(7, &[("ring.gcode", &text)]);
+    c.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Event],
+    }))
+    .unwrap();
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > 30);
+    assert!(estop(&c).halted);
+    let d = wait(&c, 5, |d| d.job.is_none());
+    assert_eq!(d.summary, Summary::Faulted);
+    let last = d.last_job.as_ref().unwrap().status.clone();
+    assert_eq!(last.state, "failed");
+    assert!(
+        last.reason.unwrap().contains("emergency stop"),
+        "{:?}",
+        d.last_job
+    );
+    assert!(d.heaters.iter().all(|h| h.target == 0.0));
+    // Job controls have nothing to act on.
+    assert_eq!(c.call(Call::JobResume).unwrap_err().code, ErrorCode::State);
+    let events: Vec<(Level, String)> = c
+        .take_notifications()
+        .into_iter()
+        .filter_map(|n| match n {
+            Notification::Event(e) => Some((e.level, e.message)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|(l, m)| *l == Level::Warn && m.starts_with("emergency stop requested"))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|(l, m)| *l == Level::Error && m.starts_with("machine faulted: emergency stop"))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|(l, m)| *l == Level::Error && m.starts_with("job ring.gcode: failed"))
+    );
+
+    // Recover, print again, pause, stop while paused.
+    c.call(Call::MachineRecover).unwrap();
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > 30);
+    c.call(Call::JobPause).unwrap();
+    wait(&c, 30, |d| d.summary == Summary::Paused);
+    assert!(estop(&c).halted);
+    let d = wait(&c, 5, |d| d.job.is_none());
+    assert_eq!(d.summary, Summary::Faulted);
+    assert_eq!(d.last_job.unwrap().status.state, "failed");
+    r.sleep(1000);
+}
+
+/// `estop` before the machine exists is remembered and acted on as soon
+/// as bring-up ends.
+#[test]
+fn estop_during_bring_up_halts_once_the_machine_exists() {
+    let r = Rig::new(8, &[]);
+    let c = r.client();
+    assert_eq!(c.state().unwrap().summary, Summary::Connecting);
+    assert_eq!(
+        estop(&c),
+        EstopResult {
+            halted: false,
+            pending: true
+        }
+    );
+    let d = wait(&c, 30, |d| d.summary != Summary::Connecting);
+    assert_eq!(d.summary, Summary::Faulted);
+    assert_eq!(
+        machine(&d).reason.as_deref(),
+        Some(kiseki_daemon::core::ESTOP_REASON)
+    );
+}
+
+/// A device-latched thermal fault mid-print: the job fails, the daemon is
+/// `faulted` and stays so until an explicit recover.
+#[test]
+fn a_fault_during_a_print_needs_an_explicit_recover() {
+    let text = program(2);
+    let third = text.lines().count() as u64 / 3;
+    let cfg = config();
+    let hc = cfg.heaters.iter().find(|h| h.name == "hotend").unwrap();
+    let (r, c) = Rig::up(9, &[("ring.gcode", &text)]);
+    c.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::Event, Topic::State],
+    }))
+    .unwrap();
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > third);
+    let th = r
+        .sim
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .device(hc.output.device)
+        .thermal();
+    th.lock().unwrap().channel_fault[usize::from(hc.sensor.index)] =
+        Some(kiseki_sim::ChannelFault::Short);
+    let d = wait(&c, 30, |d| d.summary == Summary::Faulted && d.job.is_none());
+    let last = d.last_job.as_ref().unwrap();
+    assert_eq!(last.status.state, "failed");
+    assert!(last.status.reason.is_some());
+    assert!(machine(&d).reason.is_some());
+    assert!(d.heaters.iter().all(|h| h.target == 0.0));
+    r.sleep(300);
+    assert!(!th.lock().unwrap().heater_on[usize::from(hc.output.index)]);
+    // No automatic recovery, and nothing runs.
+    r.sleep(10_000);
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Faulted);
+    let e = start(&c, "ring.gcode").unwrap_err();
+    assert_eq!(
+        (e.code, e.summary),
+        (ErrorCode::State, Some(Summary::Faulted))
+    );
+    // The subscriber saw the fault as an error event and as a state.
+    let notes = c.take_notifications();
+    assert!(notes.iter().any(
+        |n| matches!(n, Notification::Event(e) if e.level == Level::Error && e.message.starts_with("machine faulted"))
+    ));
+    assert!(
+        notes
+            .iter()
+            .any(|n| matches!(n, Notification::State(s) if s.summary == Summary::Faulted))
+    );
+    // With the sensor still shorted the device faults again at once: a
+    // recover cannot hide a standing fault.
+    let _ = c.call(Call::MachineRecover);
+    r.sleep(2000);
+    assert_eq!(c.state().unwrap().summary, Summary::Faulted);
+    // Fault removed, explicit recover: idle, the failed job still on record.
+    th.lock().unwrap().channel_fault[usize::from(hc.sensor.index)] = None;
+    r.sleep(1000);
+    c.call(Call::MachineRecover).unwrap();
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Idle, "{:?}", d.machine);
+    assert_eq!(d.last_job.unwrap().status.state, "failed");
+}
+
+/// Two clients, one subscribed: the subscriber's stream and the other's
+/// `state.get` describe the same state; the console is shared.
+#[test]
+fn two_clients_see_one_consistent_state() {
+    let (r, a) = Rig::up(10, &[]);
+    let b = r.client();
+    assert_ne!(a.id(), b.id());
+    let v = a
+        .call(Call::Subscribe(TopicsParams {
+            topics: vec![Topic::State, Topic::Console, Topic::Event],
+        }))
+        .unwrap();
+    assert_eq!(
+        v["topics"],
+        serde_json::json!(["state", "event", "console"])
+    );
+    // The subscriber starts from the current state and the event log.
+    let first = a.take_notifications();
+    assert!(matches!(&first[0], Notification::State(s) if s.summary == Summary::Idle));
+    let replay: Vec<u64> = first
+        .iter()
+        .filter_map(|n| match n {
+            Notification::Event(e) => Some(e.seq),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !replay.is_empty() && replay.windows(2).all(|w| w[1] == w[0] + 1),
+        "{replay:?}"
+    );
+
+    // B works; both send console lines (one modal state, one order).
+    home(&b);
+    gcode(&b, "G1 X40 Y40 F6000").unwrap();
+    gcode(&a, "G91").unwrap();
+    gcode(&b, "G1 X5").unwrap();
+    gcode(&a, "G1 Y5").unwrap();
+    gcode(&b, "G90").unwrap();
+    r.sleep(600);
+    let got = b.state().unwrap();
+    let p = machine(&got).position;
+    assert!(
+        (p[0].unwrap() - 45.0).abs() < 0.02 && (p[1].unwrap() - 45.0).abs() < 0.02,
+        "{p:?}"
+    );
+    let notes = a.take_notifications();
+    let last_state = notes
+        .iter()
+        .rev()
+        .find_map(|n| match n {
+            Notification::State(s) => Some((**s).clone()),
+            _ => None,
+        })
+        .expect("state notifications");
+    let strip = |d: &StateDoc| StateDoc {
+        t_s: 0.0,
+        heaters: Vec::new(),
+        ..d.clone()
+    };
+    assert_eq!(strip(&last_state), strip(&got));
+    // At most 4 state documents per second unless the summary changed.
+    let states: Vec<&StateDoc> = notes
+        .iter()
+        .filter_map(|n| match n {
+            Notification::State(s) => Some(&**s),
+            _ => None,
+        })
+        .collect();
+    assert!(states.len() > 4);
+    for w in states.windows(2) {
+        assert!(
+            w[1].t_s - w[0].t_s >= 0.249 || w[0].summary != w[1].summary,
+            "{} then {}",
+            w[0].t_s,
+            w[1].t_s
+        );
+    }
+    let console: Vec<(u64, &str)> = notes
+        .iter()
+        .filter_map(|n| match n {
+            Notification::Console(e) => Some((e.client, e.line.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        console,
+        [
+            (b.id().0, "G1 X40 Y40 F6000"),
+            (a.id().0, "G91"),
+            (b.id().0, "G1 X5"),
+            (a.id().0, "G1 Y5"),
+            (b.id().0, "G90"),
+        ]
+    );
+    // B subscribed to nothing and got nothing unasked.
+    assert!(b.take_notifications().is_empty());
+    // Unsubscribing ends the stream.
+    let v = a
+        .call(Call::Unsubscribe(TopicsParams {
+            topics: vec![Topic::State, Topic::Event],
+        }))
+        .unwrap();
+    assert_eq!(v["topics"], serde_json::json!(["console"]));
+    a.take_notifications();
+    gcode(&b, "G1 X60").unwrap();
+    r.sleep(600);
+    let notes = a.take_notifications();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(matches!(&notes[0], Notification::Console(e) if e.line == "G1 X60"));
+}
+
+#[test]
+fn malformed_and_unknown_messages_get_typed_errors() {
+    let (r, c) = Rig::up(11, &[]);
+    let before = c.state().unwrap();
+    let cases: [(&str, Option<u64>, ErrorCode); 9] = [
+        ("{nope", None, ErrorCode::BadRequest),
+        ("", None, ErrorCode::BadRequest),
+        ("[1,2,3]", None, ErrorCode::BadRequest),
+        ("\"estop\"", None, ErrorCode::BadRequest),
+        (r#"{"method":"estop"}"#, None, ErrorCode::BadRequest),
+        (
+            r#"{"id":"seven","method":"state.get"}"#,
+            None,
+            ErrorCode::BadRequest,
+        ),
+        (
+            r#"{"id":21,"method":"warp.engage","params":{}}"#,
+            Some(21),
+            ErrorCode::UnknownMethod,
+        ),
+        (
+            r#"{"id":22,"method":"gcode.run","params":{"line":17}}"#,
+            Some(22),
+            ErrorCode::BadRequest,
+        ),
+        (
+            r#"{"id":23,"method":"subscribe","params":{"topics":["weather"]}}"#,
+            Some(23),
+            ErrorCode::BadRequest,
+        ),
+    ];
+    for (text, id, code) in cases {
+        c.send_text(text);
+        let resp = c.wait(None, Duration::from_secs(1)).expect(text);
+        assert_eq!(resp.id, id, "{text}");
+        assert_eq!(resp.result, None);
+        assert_eq!(
+            resp.error.as_ref().map(|e| e.code),
+            Some(code),
+            "{text}: {resp:?}"
+        );
+    }
+    // Well-formed text works on the same connection; unknown fields are
+    // ignored and params may be absent.
+    c.send_text(r#"{"id":30,"method":"state.get","future":true}"#);
+    let resp = c.wait(Some(30), Duration::from_secs(1)).unwrap();
+    let d: StateDoc = serde_json::from_value(resp.result.unwrap()).unwrap();
+    assert_eq!(d.summary, Summary::Idle);
+    // Nothing was disturbed: no estop happened, the machine is as before.
+    assert_eq!(d.machine, before.machine);
+    assert_eq!(d.queue.pending, 0);
+    gcode(&c, "M17").unwrap();
+    r.sleep(100);
+}
+
+/// A client that goes away with a command running: the command runs to
+/// its end, its answer is dropped, the daemon and the other clients go on.
+#[test]
+fn a_client_disconnecting_mid_request_disturbs_nothing() {
+    let (r, c) = Rig::up(12, &[]);
+    let handle = r.daemon.as_ref().unwrap().handle();
+    home(&c);
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    let gone = r.client();
+    gone.call(Call::Subscribe(TopicsParams {
+        topics: vec![Topic::State, Topic::Console],
+    }))
+    .unwrap();
+    assert_eq!(handle.clients(), 2);
+    gone.send(Call::GcodeRun(GcodeRunParams {
+        line: "G1 X120 F3000".into(),
+    }));
+    // A second request of the same client waits in the queue behind it.
+    gone.send(Call::GcodeRun(GcodeRunParams {
+        line: "G1 Y60 F3000".into(),
+    }));
+    r.sleep(500);
+    let d = c.state().unwrap();
+    assert_eq!(
+        (d.queue.running.as_deref(), d.queue.pending),
+        (Some("gcode.run"), 1)
+    );
+    drop(gone);
+    assert_eq!(handle.clients(), 1);
+    // Reads are served meanwhile; both commands still run in order.
+    let d = wait(&c, 60, |d| {
+        d.queue.running.is_none() && d.queue.pending == 0
+    });
+    assert_eq!(d.summary, Summary::Idle);
+    let p = machine(&d).position;
+    assert!(
+        (p[0].unwrap() - 120.0).abs() < 0.02 && (p[1].unwrap() - 60.0).abs() < 0.02,
+        "{p:?}"
+    );
+    gcode(&c, "M114").unwrap();
+}
+
+/// The queue is bounded: one more command than it holds is refused
+/// `busy`, and every queued one is answered in order.
+#[test]
+fn a_full_queue_answers_busy() {
+    let (r, c) = Rig::up(13, &[]);
+    home(&c);
+    let ids: Vec<u64> = (0..kiseki_daemon::core::QUEUE_BOUND + 3)
+        .map(|_| {
+            c.send(Call::GcodeRun(GcodeRunParams {
+                line: "G4 P20".into(),
+            }))
+        })
+        .collect();
+    r.sleep(100);
+    let mut busy = 0;
+    let mut ok = 0;
+    for id in ids {
+        match c
+            .wait(Some(id), Duration::from_secs(60))
+            .unwrap()
+            .into_result()
+        {
+            Ok(_) => ok += 1,
+            Err(e) => {
+                assert_eq!(e.code, ErrorCode::Busy);
+                busy += 1;
+            }
+        }
+    }
+    // They all arrive in one intake pass, before the command thread takes
+    // the first: the bound is what queues.
+    assert_eq!((ok, busy), (kiseki_daemon::core::QUEUE_BOUND, 3));
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}
+
+/// The same seed gives the same event log, timestamps included.
+#[test]
+fn the_same_seed_gives_the_same_event_log() {
+    let run = |seed: u64| {
+        let (r, c) = Rig::up(seed, &[("ring.gcode", &program(1))]);
+        home(&c);
+        gcode(&c, "G1 X30 Y30 F6000").unwrap();
+        start(&c, "ring.gcode").unwrap();
+        wait(&c, 600, |d| job_line(d) > 40);
+        estop(&c);
+        wait(&c, 5, |d| d.job.is_none());
+        c.call(Call::Subscribe(TopicsParams {
+            topics: vec![Topic::Event],
+        }))
+        .unwrap();
+        let log: Vec<String> = c
+            .take_notifications()
+            .into_iter()
+            .filter_map(|n| match n {
+                Notification::Event(e) => Some(format!(
+                    "{} {:.6} {:?} {}",
+                    e.seq, e.t_s, e.level, e.message
+                )),
+                _ => None,
+            })
+            .collect();
+        r.sleep(10);
+        (log, c.hello().unwrap().instance)
+    };
+    let (a, ia) = run(21);
+    let (b, ib) = run(21);
+    assert!(a.len() >= 6, "{a:#?}");
+    assert_eq!(a, b);
+    assert_eq!(ia, ib);
+}
