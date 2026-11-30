@@ -730,6 +730,16 @@ pub enum TimingPage {
         fill: [u16; 3],
         /// Ticks in that statistic.
         fill_ticks: u32,
+        /// Device ticks spent in the event interrupt (each entry's own
+        /// time plus its untimed exception entry and exit): with `entries`
+        /// and the events of [`TimingPage::StepEvents`] the mean cost per
+        /// entry and per pulse.
+        busy: u32,
+        /// Event interrupt entries.
+        entries: u32,
+        /// Longest event interrupt run that played no pulse (idle frames
+        /// passed, a frame begun, the next instant armed; device ticks).
+        idle_run_max: u16,
     },
 }
 
@@ -807,6 +817,12 @@ pub struct TickTiming {
     pub step_run_max: u32,
     /// What the longest run did (packed, see [`TimingPage::StepEvents`]).
     pub step_run_path: u32,
+    /// Device ticks in the event interrupt.
+    pub step_busy: u32,
+    /// Event interrupt entries.
+    pub step_entries: u32,
+    /// Longest event interrupt run without a pulse.
+    pub step_idle_run_max: u32,
     /// Frames begun a frame or more late.
     pub step_late_frames: u32,
     /// Frames begun after their start (not sealed in time, or the event
@@ -881,6 +897,9 @@ impl TickTiming {
                 lost: self.step_lost,
                 fill: self.step_fill.map(sat16),
                 fill_ticks: self.step_fill_ticks,
+                busy: self.step_busy,
+                entries: self.step_entries,
+                idle_run_max: sat16(self.step_idle_run_max),
             }),
             _ => None,
         }
@@ -975,6 +994,9 @@ impl TickTiming {
                 lost,
                 fill,
                 fill_ticks,
+                busy,
+                entries,
+                idle_run_max,
             } => {
                 self.step_late_frames = late_frames;
                 self.step_waits = waits;
@@ -984,6 +1006,9 @@ impl TickTiming {
                 self.step_lost = lost;
                 self.step_fill = fill.map(u32::from);
                 self.step_fill_ticks = fill_ticks;
+                self.step_busy = busy;
+                self.step_entries = entries;
+                self.step_idle_run_max = u32::from(idle_run_max);
             }
         }
     }
@@ -2602,6 +2627,9 @@ mod tests {
             step_late_hist: [u32::MAX; STEP_LATE_BINS],
             step_run_max: u32::MAX,
             step_run_path: u32::MAX,
+            step_busy: u32::MAX,
+            step_entries: u32::MAX,
+            step_idle_run_max: u32::MAX,
             step_late_frames: u32::MAX,
             step_waits: u32::MAX,
             step_merged: u32::MAX,
@@ -2739,6 +2767,9 @@ mod tests {
                 lost: u32::MAX,
                 fill: [u16::MAX; 3],
                 fill_ticks: u32::MAX,
+                busy: u32::MAX,
+                entries: u32::MAX,
+                idle_run_max: u16::MAX,
             },
         ];
         for p in pages {

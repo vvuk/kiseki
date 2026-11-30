@@ -158,6 +158,13 @@ pub struct TimedLimits {
     pub share: u32,
     /// Worst-case handler time of a frame at the limit (device ticks).
     pub frame_cost: u32,
+    /// Motors the tick-cost bound assumes moving at once (0: the bound
+    /// was not applied, [`TimedLimits::derive`] alone).
+    pub motors: u32,
+    /// Whole motion tick (wall: own work, placement and the handler's
+    /// preemptions) with every one of `motors` at `steps_per_tick`
+    /// (device ticks; [`TimedLimits::with_tick`]).
+    pub tick_cost: u32,
 }
 
 impl TimedLimits {
@@ -189,6 +196,42 @@ impl TimedLimits {
             chunk,
             share,
             frame_cost: ev.saturating_add(chunks.saturating_mul(run)),
+            motors: 0,
+            tick_cost: 0,
+        }
+    }
+
+    /// The handler's limit (`self`, from [`TimedLimits::derive`]) lowered
+    /// until a whole motion tick with `motors` motors at the limit fits in
+    /// `tick_ticks` device ticks (the period: above it the tick overruns,
+    /// three in a row are `System/Late` StopMotion, and the catch-up of a
+    /// late tick costs more than the tick, so overruns feed themselves):
+    ///
+    /// `other + fill.base + motors * fill.sample + slots * fill.step +
+    /// tail * fill.tail_step + handler`, with `motors * L` steps of which
+    /// at most `events` in slot events and the rest in the tail, and the
+    /// handler's worst frame for those steps (`L + 2` per motor and frame,
+    /// every slot event its own entry, the tail in runs of `chunk`).
+    /// `steps_per_tick` 0: not even one step per motor fits.
+    pub const fn with_tick(
+        self,
+        play: PlayCost,
+        fill: FillCost,
+        motors: u32,
+        tick_ticks: u32,
+    ) -> Self {
+        let mut l = self.steps_per_tick;
+        loop {
+            let c = tick_cost(play, fill, motors, l, self.events, self.chunk);
+            if c <= tick_ticks || l == 0 {
+                return Self {
+                    steps_per_tick: l,
+                    motors,
+                    tick_cost: c,
+                    ..self
+                };
+            }
+            l = l.saturating_sub(1);
         }
     }
 
@@ -204,6 +247,73 @@ impl TimedLimits {
     }
 }
 
+/// Cost model of the motion tick's work besides the event interrupt, in
+/// device ticks, for [`TimedLimits::with_tick`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FillCost {
+    /// The tick's own work without placement (fast path evaluation,
+    /// chore, statistics, guard).
+    pub other: u32,
+    /// Fill and seal of a tick (no steps).
+    pub base: u32,
+    /// One motor sample with steps (the job, the reciprocal, the first
+    /// crossing, the frame lookup), its first step included.
+    pub sample: u32,
+    /// One more step into a slot event.
+    pub step: u32,
+    /// One step sent to the burst tail by the event budget.
+    pub tail_step: u32,
+}
+
+/// Whole motion tick with `motors` motors at `l` steps per tick (see
+/// [`TimedLimits::with_tick`]).
+pub const fn tick_cost(
+    play: PlayCost,
+    fill: FillCost,
+    motors: u32,
+    l: u32,
+    events: u32,
+    chunk: u32,
+) -> u32 {
+    let steps = motors.saturating_mul(l);
+    let slots = if steps < events { steps } else { events };
+    let tail = steps.saturating_sub(slots);
+    let samples = if l == 0 { 0 } else { motors };
+    // Each sample's first step is in `fill.sample`.
+    let firsts = if samples < slots { samples } else { slots };
+    let place = fill
+        .base
+        .saturating_add(samples.saturating_mul(fill.sample))
+        .saturating_add(slots.saturating_sub(firsts).saturating_mul(fill.step))
+        .saturating_add(tail.saturating_mul(fill.tail_step));
+    // The handler's frame: `l + 2` steps per motor (two sample windows
+    // overlap a frame), `events` of them slot events, the rest in tail
+    // rounds shared by the motors.
+    let per_frame = if l == 0 {
+        0
+    } else {
+        motors.saturating_mul(l.saturating_add(2))
+    };
+    let ev = if per_frame < events {
+        per_frame
+    } else {
+        events
+    };
+    let rounds = match motors {
+        0 => 0,
+        m => per_frame.saturating_sub(ev).div_ceil(m),
+    };
+    let chunk = if chunk == 0 { 1 } else { chunk };
+    let runs = rounds.div_ceil(chunk);
+    let handler = ev.saturating_mul(play.entry).saturating_add(
+        runs.saturating_mul(
+            play.entry
+                .saturating_add(chunk.saturating_sub(1).saturating_mul(play.pulse)),
+        ),
+    );
+    fill.other.saturating_add(place).saturating_add(handler)
+}
+
 /// The G0B1's event interrupt cost, ESTIMATED (PROPOSED until hardware
 /// test #169 measures it): QEMU instruction counts of
 /// `fw/step-time-bench` (ids 30-33: about 110 instructions per entry and
@@ -216,10 +326,37 @@ pub const G0_COST: PlayCost = PlayCost {
     pulse: 24,
 };
 
+/// The G0B1's placement and tick cost, from measurements in hand
+/// (ksk-3kkc fix round B2): QEMU instruction counts of
+/// `fw/step-time-bench` (fill + seal: 117 idle; 447 for one motor x one
+/// step; +52 per further slot step; 250 per further motor sample; about
+/// 86 per step the budget sends to the tail, from the 4 x 4 and 4 x 10
+/// scenarios at budget 3) at 1.86 cycles per instruction (hardware
+/// #169/#170 run 9: one motor x one step measured 104 device ticks median
+/// against 447 instructions), 8 cycles per device tick; `other`: the
+/// four-motor print mix's whole tick (typical 290) minus its placement
+/// (median 104), rounded up. PROPOSED until a bench run at the limit
+/// measures it.
+pub const G0_FILL: FillCost = FillCost {
+    other: 190,
+    base: 27,
+    sample: 46,
+    step: 12,
+    tail_step: 20,
+};
+
 /// The G0B1 at 10 kHz (800 device ticks per frame): the handler takes at
 /// most 3/8 of the core (the motion interrupt and thread mode keep the
-/// rest), 3 slot events per frame, runs of 2 pulses. PROPOSED.
+/// rest), 3 slot events per frame, runs of 2 pulses: the handler's own
+/// limit, before the tick bound ([`g0_timed`]). PROPOSED.
 pub const G0_TIMED: TimedLimits = TimedLimits::derive(G0_COST, 800, 3, 3, 2);
+
+/// What a G0B1 timed build with `motors` motors advertises: [`G0_TIMED`]
+/// lowered until a tick with every motor at the limit stays within the
+/// 800-tick period ([`TimedLimits::with_tick`]). PROPOSED.
+pub const fn g0_timed(motors: u32) -> TimedLimits {
+    G0_TIMED.with_tick(G0_COST, G0_FILL, motors, 800)
+}
 
 /// Pulse rules and the spin threshold, in device ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,6 +443,9 @@ pub struct PlayStats {
     pub waits: u32,
     /// What the longest run did ([`RunPath`], packed).
     pub run_path: u32,
+    /// Longest run that played no pulse (device ticks): the idle path
+    /// (idle frames passed, a frame begun, the next instant armed).
+    pub idle_run_max: u32,
 }
 
 /// What one handler run did (the bench attributes the longest run).
@@ -360,6 +500,7 @@ impl PlayStats {
         self.frame_events_max = 0;
         self.late_max = 0;
         self.run_max = 0;
+        self.idle_run_max = 0;
     }
 }
 
@@ -374,10 +515,11 @@ pub struct SharedPlayStats {
     pub waiting: AtomicBool,
 }
 
-const SHARED_WORDS: usize = 11 + LATE_BINS;
+const SHARED_WORDS: usize = 12 + LATE_BINS;
 const HIST0: usize = 10;
 const BUSY: usize = 8;
 const RUN_PATH: usize = HIST0 + LATE_BINS;
+const IDLE_RUN: usize = RUN_PATH + 1;
 
 impl SharedPlayStats {
     /// Zeroed (const: a `static`).
@@ -414,6 +556,7 @@ impl SharedPlayStats {
             busy: g(BUSY),
             waits: g(9),
             run_path: g(RUN_PATH),
+            idle_run_max: g(IDLE_RUN),
             late_hist,
         }
     }
@@ -424,6 +567,28 @@ impl SharedPlayStats {
         self.words
             .get(BUSY)
             .map_or(0, |w| w.load(Ordering::Relaxed))
+    }
+
+    /// A device tick (`now`, read in a context the handler preempts) and
+    /// the busy total that belong together: no handler run ended between
+    /// the two reads (re-read when one did; a run between them would be
+    /// counted on the wrong side of the instant, and a cost computed as
+    /// `t1 - t0 - (b1 - b0)` could go below zero and wrap). Bounded: after
+    /// four tries the last pair is returned (a run every few instructions
+    /// cannot happen: runs are `PlayTiming::resume` apart at least).
+    #[inline(always)]
+    pub fn busy_at(&self, now: impl Fn() -> u32) -> (u32, u32) {
+        let mut b = self.busy();
+        let mut t = now();
+        for _ in 0..4 {
+            let b2 = self.busy();
+            if b2 == b {
+                break;
+            }
+            b = b2;
+            t = now();
+        }
+        (t, b)
     }
 
     #[inline(always)]
@@ -446,7 +611,7 @@ impl SharedPlayStats {
             s.busy,
             s.waits,
         ];
-        let path = [s.run_path];
+        let path = [s.run_path, s.idle_run_max];
         for (w, x) in self
             .words
             .iter()
@@ -491,6 +656,8 @@ pub struct Events {
     last_low: u32,
     frame_events: u32,
     reset_seen: u32,
+    /// [`LATE_EDGES_US`] in device ticks.
+    late_edges: [u32; LATE_EDGES_US.len()],
     /// This run's path (`STATS`).
     path: RunPath,
     /// Statistics (kept when `service` runs with `STATS`).
@@ -511,6 +678,18 @@ impl Events {
             last_low: 0,
             frame_events: 0,
             reset_seen: 0,
+            late_edges: {
+                let mut e = [0u32; LATE_EDGES_US.len()];
+                let mut i = 0;
+                while i < e.len() {
+                    #[allow(clippy::indexing_slicing)]
+                    {
+                        e[i] = LATE_EDGES_US[i].saturating_mul(t.ticks_per_us);
+                    }
+                    i = i.wrapping_add(1);
+                }
+                e
+            },
             stats: PlayStats {
                 events: 0,
                 frames: 0,
@@ -524,6 +703,7 @@ impl Events {
                 busy: 0,
                 waits: 0,
                 run_path: 0,
+                idle_run_max: 0,
             },
             path: RunPath {
                 pulses: 0,
@@ -600,6 +780,9 @@ impl Events {
                 self.path.waiting = out == Outcome::Waiting;
                 self.stats.run_path = self.path.pack();
             }
+            if self.path.pulses == 0 && run > self.stats.idle_run_max {
+                self.stats.idle_run_max = run;
+            }
             shared.publish(&self.stats);
         }
         // Busy time in every build, taken last (after the publish).
@@ -656,28 +839,27 @@ impl Events {
     ) -> Outcome {
         let mut pulses = 0u32;
         let mut begun = false;
-        // Idle frames passed: at most the ring (only sealed frames are).
-        let mut skips = 0usize;
         loop {
             if !self.in_frame {
+                // Idle frames first: one load and one store each, at most
+                // the ring per run (only sealed frames are passed).
+                if !IO::MARKS_FRAMES && !begun {
+                    let n = self.player.pass_idle(table, R as u32);
+                    if STATS && n != 0 {
+                        self.stats.frames = self.stats.frames.wrapping_add(n);
+                        self.path.skipped = self.path.skipped.wrapping_add(n as u8);
+                    }
+                }
                 let Some((start, idle)) = table.sealed(self.player.frame()) else {
                     // Publishes the frame as the one being waited for.
                     let _ = self.player.begin(table, io.now());
                     io.disarm();
                     return Outcome::Waiting;
                 };
-                if idle && !IO::MARKS_FRAMES && skips < R {
-                    skips = skips.wrapping_add(1);
-                    if self.player.begin(table, io.now()).is_some() {
-                        self.player.end(table);
-                    }
-                    if STATS {
-                        self.stats.frames = self.stats.frames.wrapping_add(1);
-                        self.path.skipped = self.path.skipped.wrapping_add(1);
-                    }
-                    continue;
-                }
-                if begun || skips >= R {
+                // A frame begun in this run already, or the ring of idle
+                // frames passed and still one more: return, the rest
+                // next entry (`resume` later).
+                if begun || (idle && !IO::MARKS_FRAMES) {
                     return self.yield_at::<STATS, IO>(io, None);
                 }
                 if IO::MARKS_FRAMES && !self.reach(io, start) {
@@ -803,8 +985,8 @@ impl Events {
     fn note_late(&mut self, late: u32) {
         self.stats.late_max = self.stats.late_max.max(late);
         let mut bin = LATE_EDGES_US.len();
-        for (i, e) in LATE_EDGES_US.iter().enumerate() {
-            if late <= e.wrapping_mul(self.t.ticks_per_us) {
+        for (i, e) in self.late_edges.iter().enumerate() {
+            if late <= *e {
                 bin = i;
                 break;
             }

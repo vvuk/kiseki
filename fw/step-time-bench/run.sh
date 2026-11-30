@@ -47,12 +47,18 @@ names = {
     12: "fill+seal, 4 x 20 steps (over budget)",
     13: "fill+seal, 4 x 30 steps (over budget)",
     14: "fill+seal, 4 x 10 steps, no budget",
+    15: "fill+seal, 4 x 4 steps (budget 3)",
+    16: "fill+seal, 4 x 10 steps (budget 3)",
+    17: "fill+seal, 4 x 12 steps (budget 10)",
+    18: "fill+seal, 1 x 12 steps (budget 10)",
     20: "player: begin + 1 event + end",
     21: "player: begin + 16 events + end",
     30: "event handler: one event at its instant, next armed (4/frame)",
     31: "event handler: late, 3 events back to back + frame end + next armed",
     32: "event handler: one event at its instant, next armed (17/frame)",
     33: "event handler: late, 16 events back to back + frame end + next armed",
+    34: "event handler: 3 idle frames passed + frame begun + event armed",
+    35: "event handler: next frame not sealed (waiting)",
 }
 pc = re.compile(r'\[[0-9a-f]+/([0-9a-f]+)/')
 state, n, cur, out = 0, 0, None, []
@@ -80,7 +86,7 @@ with open(sys.argv[4]) as f:
                 hist[a] += 1
 for a, c in sorted(hist.items()):
     print(f"prof {a:08x} {c}")
-ids = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,20,21,30,31,32,33]
+ids = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,20,21,30,31,32,33,34,35]
 for i, c in zip(ids, out):
     print(f"{c:7d}  {names[i]}")
 if len(out) != len(ids):

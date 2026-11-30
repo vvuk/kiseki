@@ -597,12 +597,21 @@ fn main() {
         ))
     };
     // Timed step output: what the step event interrupt can carry within
-    // its share of the core (kiseki_fw_support::step_play::G0_TIMED; the
-    // tail shares rounds between motors, so the same for any motor count).
+    // its share of the core, lowered until a motion tick with every
+    // available motor at the limit fits the period
+    // (kiseki_fw_support::step_play::g0_timed).
     let (max_steps, why) = if timed {
+        let motors = res.motors.iter().filter(|m| !m.unused).count() as u32;
+        let l = kiseki_fw_support::step_play::g0_timed(motors);
+        if l.steps_per_tick == 0 {
+            fail(format!(
+                "board {}: timed step output: a motion tick with {motors} motors at one step per tick does not fit the period (kiseki_fw_support::step_play::g0_timed)",
+                board.id
+            ));
+        }
         (
-            kiseki_fw_support::step_play::G0_TIMED.steps_per_tick,
-            "timed step output: kiseki_fw_support::step_play::G0_TIMED",
+            l.steps_per_tick,
+            "timed step output: kiseki_fw_support::step_play::g0_timed, the handler's share and the tick cost with every motor at the limit",
         )
     } else {
         (

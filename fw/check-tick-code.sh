@@ -63,7 +63,7 @@ kiseki_fw_core::motion::start_segment|160|
 kiseki_fw_core::motion::segment_done|175|
 SysTick|4100|__aeabi_uidiv=1
 TIM2|1200|
-~::step_timed_out::<|170|
+~::step_timed_out::<|210|
 ~step_time::Filler<4>>::fill::<|480|
 kiseki_fw_support::step_time::place|320|
 kiseki_fw_support::step_time::place_fast|120|

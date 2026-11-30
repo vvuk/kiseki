@@ -64,10 +64,24 @@ pub const GRID: Grid = Grid::G0_10KHZ;
 /// The event table this build plays.
 pub type StepTable = Table<RING, SLOTS, TAIL, DIR_PORTS>;
 
-/// What this build carries (`step_play::G0_TIMED`: event budget, tail
-/// rounds and the advertised steps per tick from the handler's cost).
+/// Motors that can step (inert slots never do).
+const MOVING_MOTORS: u32 = {
+    let mut n = 0;
+    let mut i = 0;
+    while i < board::MOTOR_COUNT {
+        if board::MOTOR_AVAILABLE[i] {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+};
+
+/// What this build carries (`step_play::g0_timed`: event budget, tail
+/// rounds and the advertised steps per tick from the handler's cost and
+/// the whole tick's cost with every motor at the limit).
 pub const LIMITS: kiseki_fw_support::step_play::TimedLimits =
-    kiseki_fw_support::step_play::G0_TIMED;
+    kiseki_fw_support::step_play::g0_timed(MOVING_MOTORS);
 
 const _: () = {
     assert!(GRID.slots as usize == SLOTS);
@@ -79,6 +93,8 @@ const _: () = {
     assert!(GRID.budget as u32 == LIMITS.events);
     assert!(TIMING.max_pulses == LIMITS.chunk);
     assert!(LIMITS.frame_cost <= LIMITS.share);
+    assert!(LIMITS.steps_per_tick >= 1);
+    assert!(LIMITS.tick_cost <= crate::motion::MOTION_TICK_TICKS);
     // The tail holds a transient frame of one motor (2L + 2); the bound
     // holds for any motor count (the tail's rounds are shared), the
     // filler for at most `step_time::MAX_MOTORS`.
@@ -338,19 +354,18 @@ impl TimedOut {
         if self.n == 0 {
             return;
         }
-        let t0 = crate::hal::TickTimer::now_raw();
         #[cfg(feature = "bench-stream")]
-        let b0 = PLAY_STATS.busy();
+        let (t0, b0) = bench_pair();
+        #[cfg(not(feature = "bench-stream"))]
+        let t0 = crate::hal::TickTimer::now_raw();
         if let (Some(f), Some(jobs)) = (self.filler.as_mut(), self.jobs.get(..self.n)) {
             f.fill(&TABLE, jobs, t0);
         }
         self.n = 0;
         #[cfg(feature = "bench-stream")]
         {
-            let t1 = crate::hal::TickTimer::now_raw();
-            let own = t1
-                .wrapping_sub(t0)
-                .wrapping_sub(PLAY_STATS.busy().wrapping_sub(b0));
+            let (t1, b1) = bench_pair();
+            let own = t1.wrapping_sub(t0).saturating_sub(b1.wrapping_sub(b0));
             self.cost.acc = self.cost.acc.wrapping_add(own);
             self.cost.had = true;
         }
@@ -364,17 +379,15 @@ impl TimedOut {
     pub fn seal(&mut self, now: u32) -> Option<u32> {
         let f = self.filler.as_mut()?;
         #[cfg(feature = "bench-stream")]
-        let (t0, b0) = (crate::hal::TickTimer::now_raw(), PLAY_STATS.busy());
+        let (t0, b0) = bench_pair();
         let sealed = f.seal(&TABLE, now.wrapping_add(LEAD), now);
         if sealed.frames > 0 {
             kick_if_needed(sealed, f.backlog(&TABLE));
         }
         #[cfg(feature = "bench-stream")]
         {
-            let t1 = crate::hal::TickTimer::now_raw();
-            let own = t1
-                .wrapping_sub(t0)
-                .wrapping_sub(PLAY_STATS.busy().wrapping_sub(b0));
+            let (t1, b1) = bench_pair();
+            let own = t1.wrapping_sub(t0).saturating_sub(b1.wrapping_sub(b0));
             self.cost.end_tick(own);
         }
         let lost = f.stats.lost;
@@ -406,6 +419,15 @@ impl TimedOut {
     pub fn take_cost(&mut self) -> [u32; 4] {
         self.cost.take()
     }
+}
+
+/// Bench: the device tick and the event interrupt's busy total as a pair
+/// (`SharedPlayStats::busy_at`), out of line: the measured paths stay as
+/// in the normal image.
+#[cfg(feature = "bench-stream")]
+#[inline(never)]
+fn bench_pair() -> (u32, u32) {
+    PLAY_STATS.busy_at(crate::hal::TickTimer::now_raw)
 }
 
 /// Bench: placement cost per tick with steps (fill and seal, the event

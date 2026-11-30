@@ -57,3 +57,11 @@ Recommendation for the user: shorten ours (the TX channel copy) next; measure th
 ## Flash (fix round B, item 7)
 
 EBB36 CAN (no probe), `cargo build-small`: burst 103 080 bytes, timed 109 912 bytes (budget 104 448: **timed over by 5 464 bytes**; was 109 660 before this round). The +6 832 bytes: `place_slow` 1 368, TIM2 1 224, `place` 616, `relocate_late` 584, `motion::install` +416, `MotionCore::raise` +480, `recip_change` 372, SysTick +364, `Filler::fill` 344, `step_timed_out` 260, `steps_lost` 212, `place_fast` 192, `budget_tail` 188, `Player::begin` 120, `__divmoddi4` 108 + `q16_div` 66 (host-grid division, dead on the firmware's power-of-two grid), rest small. Cheap give-backs (the divider, about 200 bytes) do not reach the budget; the regrid's removal gave back what this round added. Not done: the budget was not raised.
+
+## Fix round B2 (2026-11-29)
+
+* Idle path: the seal writes `ready` = 1 (idle) or 2 (work); `Table::sealed` reads one word (no idle() scan), `Player::pass_idle` passes idle frames with one load and one store each, `playing` once. QEMU: 3 idle frames + a frame begun + its event armed = 248 instructions (about 460 cycles, ~58 device ticks with exception entry); an entry that finds the next frame unsealed = 61.
+* Bench: `PlayStats::idle_run_max`; wire `StepFill.busy/entries/idle_run_max` (schema hash changes, no PROTOCOL_VERSION bump); kiseki-cli prints mean cost per entry and per pulse, the handler's share of the frames' time, the longest run without a pulse. Lateness edges precomputed in ticks.
+* Placement max 65535: the busy total was read after the end tick, so a handler run after the end was subtracted from the placement and the u32 wrapped (saturated to 65535 on the wire). `SharedPlayStats::busy_at` reads tick and busy as a pair (re-read when a run ended in between); placement uses it with saturating_sub; the guard's end too (a run after the end no longer hides own work).
+* Limit: `TimedLimits::with_tick` + `G0_FILL` + `g0_timed(motors)` (ksk-afus): SKR 2 steps/tick (PROPOSED).
+* check-tick-code: step_timed_out bound 170 -> 210 (bench image only: the bench's busy/tick pair calls; normal timed image 125).

@@ -1571,6 +1571,9 @@ impl Clock for BoardLink {
             }
             t.step_run_max = p.run_max;
             t.step_run_path = p.run_path;
+            t.step_busy = p.busy.wrapping_sub(p0.busy);
+            t.step_entries = p.runs.wrapping_sub(p0.runs);
+            t.step_idle_run_max = p.idle_run_max;
             t.step_late_frames = p.late_frames.wrapping_sub(p0.late_frames);
             t.step_waits = p.waits.wrapping_sub(p0.waits);
             let f = [s.steps[0], s.steps[1], s.steps[2], s.steps[3]];

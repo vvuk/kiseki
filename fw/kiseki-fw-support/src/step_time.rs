@@ -561,6 +561,13 @@ pub fn lowest_bit_index(x: u32) -> u32 {
     TABLE.get(i).copied().map_or(0, u32::from)
 }
 
+/// `Frame::ready` of a sealed frame with nothing to play (no event, tail
+/// round or DIR word): the player passes it with one load and one store
+/// ([`Player::pass_idle`]).
+const READY_IDLE: u32 = 1;
+/// `Frame::ready` of a sealed frame with something to play.
+const READY_WORK: u32 = 2;
+
 /// The event table: a ring of `R` frames (`R` a power of two, at most
 /// eight; the firmware uses eight), `S` slot words each, a burst tail of
 /// `T` rounds, `DP` DIR ports.
@@ -607,10 +614,11 @@ impl<const R: usize, const S: usize, const T: usize, const DP: usize> Table<R, S
     #[inline(always)]
     pub fn sealed(&self, abs: u32) -> Option<(u32, bool)> {
         let f = self.frame(abs)?;
-        if f.ready.load(Ordering::Acquire) == 0 {
+        let r = f.ready.load(Ordering::Acquire);
+        if r == 0 {
             return None;
         }
-        Some((f.start.load(Ordering::Relaxed), f.idle()))
+        Some((f.start.load(Ordering::Relaxed), r == READY_IDLE))
     }
 
     /// The frame with absolute number `abs` (diagnostics and tests).
@@ -959,9 +967,14 @@ impl<const M: usize> Filler<M> {
             if into >= 0 {
                 self.relocate_late(f, into as u32);
             }
-            out.work |= !f.idle();
+            let idle = f.idle();
+            out.work |= !idle;
             f.start.store(self.base_tick, Ordering::Relaxed);
-            f.ready.store(1, Ordering::Release);
+            // The player tells an idle frame from this word alone.
+            f.ready.store(
+                if idle { READY_IDLE } else { READY_WORK },
+                Ordering::Release,
+            );
             self.base = self.base.wrapping_add(1);
             self.base_slot = self.base_slot.wrapping_add(u32::from(self.grid.slots));
             self.base_tick = self.base_tick.wrapping_add(mt);
@@ -1651,6 +1664,38 @@ impl Player {
         });
         self.tail = self.tail.wrapping_add(1);
         Some(w)
+    }
+
+    /// Pass up to `max` consecutive sealed idle frames from the current
+    /// one (not started): per frame one load of its ready word and one
+    /// store; `playing` is published once at the end. Returns the frames
+    /// passed. An idle frame holds nothing (its counters are zero and its
+    /// DIR words were never set), so there is nothing to clear.
+    #[inline(always)]
+    pub fn pass_idle<const R: usize, const S: usize, const T: usize, const DP: usize>(
+        &mut self,
+        table: &Table<R, S, T, DP>,
+        max: u32,
+    ) -> u32 {
+        let mut n = 0u32;
+        while n < max {
+            let Some(f) = table.frame(self.frame) else {
+                break;
+            };
+            if f.ready.load(Ordering::Acquire) != READY_IDLE {
+                break;
+            }
+            f.ready.store(0, Ordering::Release);
+            self.frame = self.frame.wrapping_add(1);
+            n = n.wrapping_add(1);
+        }
+        if n != 0 {
+            self.cursor = 0;
+            self.tail = 0;
+            self.started = false;
+            table.playing.store(self.frame, Ordering::Release);
+        }
+        n
     }
 
     /// The frame is done: clear its flag and counters, move to the next.

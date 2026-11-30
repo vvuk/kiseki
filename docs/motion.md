@@ -526,6 +526,17 @@ stream within it never loses a step (host test
 speed, player lags 0-2); one above it gets the per-sample `Late`
 StopMotion. The estimate is pessimistic on purpose; hardware #169 measures
 the cost and the limit is re-derived from it.
+**The tick bound (fix round B2).** The handler's limit alone is not enough:
+the motion tick places every motor's steps, and with four motors at 4
+steps/tick the whole tick (own work, placement, the handler's preemptions)
+is about 905 device ticks of an 800-tick period (`step_play::tick_cost`
+with `G0_FILL`), so every tick overruns, the catch-up of a late tick
+costs more than a tick (two samples per motor, late fills) and three
+overruns in a row raise `System/Late` StopMotion: bench profile c's
+failure (ksk-afus; the same mechanism at 25 steps/tick on burst images at
+20 kHz). `TimedLimits::with_tick` lowers the limit until the tick fits:
+`step_play::g0_timed(motors)` is what build.rs advertises (2 for the SKR's
+four motors, 4 for one motor).
 Late fill: no step is placed before `now` + 1 slot; a frame sealed after
 it began has its past steps moved to the first future slots (count exact,
 counted).

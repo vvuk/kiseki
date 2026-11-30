@@ -515,3 +515,72 @@ fn g0_limits_follow_from_the_cost_model() {
     };
     assert_eq!(RunPath::unpack(w.pack()), w);
 }
+
+#[test]
+fn g0_limit_from_the_tick_cost() {
+    // The numbers of the doc comments (fix round B2): the handler alone
+    // carries 4 steps per tick, the tick with four motors at 4 does not
+    // fit the period (the profile c failure), at 2 it does.
+    assert_eq!(G0_TIMED.steps_per_tick, 4);
+    let c4 = tick_cost(G0_COST, G0_FILL, 4, 4, 3, 2);
+    assert!(c4 > 800, "{c4}");
+    let l = g0_timed(4);
+    assert_eq!(l.steps_per_tick, 2, "{l:?}");
+    assert!(l.tick_cost <= 800);
+    assert!(tick_cost(G0_COST, G0_FILL, 4, 3, 3, 2) > 800);
+    // One motor (a toolhead board): the handler's limit stands.
+    assert_eq!(g0_timed(1).steps_per_tick, 4);
+    // Monotonic in the step count and the motor count.
+    for m in 1..=4 {
+        for s in 0..8 {
+            assert!(
+                tick_cost(G0_COST, G0_FILL, m, s, 3, 2)
+                    <= tick_cost(G0_COST, G0_FILL, m, s + 1, 3, 2)
+            );
+            assert!(
+                tick_cost(G0_COST, G0_FILL, m, s, 3, 2)
+                    <= tick_cost(G0_COST, G0_FILL, m + 1, s, 3, 2)
+            );
+        }
+    }
+}
+
+#[test]
+fn idle_frames_are_passed_in_one_cheap_run() {
+    let table: Table<8, 100, 64, 2> = Table::new();
+    let grid = crate::step_time::Grid::G0_10KHZ;
+    let Some(mut f) =
+        crate::step_time::Filler::<2>::new(grid, [crate::step_time::MotorBits::default(); 2], 0)
+    else {
+        panic!("filler");
+    };
+    // Seal six idle frames.
+    let s = f.seal(&table, 6 * 800, 0);
+    assert_eq!(s.frames, 6);
+    assert!(!s.work);
+    let mut p = crate::step_time::Player::new(0, grid.slot_ticks);
+    assert_eq!(p.pass_idle(&table, 4), 4);
+    assert_eq!(p.frame(), 4);
+    assert_eq!(p.pass_idle(&table, 8), 2);
+    assert_eq!(p.frame(), 6);
+    // Frame 6 is not sealed: nothing passed.
+    assert_eq!(p.pass_idle(&table, 8), 0);
+}
+
+#[test]
+fn busy_pairs_never_straddle_a_run() {
+    let s = SharedPlayStats::new();
+    let t = core::cell::Cell::new(100u32);
+    // A "run" lands between the busy load and the counter read on the
+    // first try: the pair is re-read.
+    let calls = core::cell::Cell::new(0u32);
+    let (tick, b) = s.busy_at(|| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            s.store_busy(50);
+            t.set(t.get() + 50);
+        }
+        t.get()
+    });
+    assert_eq!((tick, b), (150, 50));
+}

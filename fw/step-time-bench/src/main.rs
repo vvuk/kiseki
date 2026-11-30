@@ -282,6 +282,51 @@ fn run_handler(id: u32, steps: i32, table: &Tab) {
     black_box(&f);
 }
 
+/// The idle path: `id`: one entry that passes three idle frames, begins
+/// the fourth (one event, far ahead) and arms it; `id + 1`: one entry
+/// that finds the next frame not sealed (waiting).
+#[inline(never)]
+fn run_idle(id: u32, table: &Tab) {
+    use kiseki_fw_support::step_play::{Events, PlayTiming, SharedPlayStats};
+    let grid = Grid {
+        budget: u16::MAX,
+        ..Grid::G0_10KHZ
+    };
+    let Some(mut f) = Filler::<MOTORS>::new(grid, bits(), 0) else {
+        return;
+    };
+    let shared = SharedPlayStats::new();
+    let mut ev = Events::new(grid.slot_ticks, T, PlayTiming::for_tick(8_000_000));
+    let jobs = [Job {
+        motor: 0,
+        steps: 1,
+        chord: Chord {
+            frac: 0,
+            d1: (1 << 24) + 7,
+        },
+        at: 3 * T,
+    }];
+    f.fill(table, &jobs, 0);
+    f.seal(table, 5 * T, 0);
+    let mut io = BenchIo {
+        cnt: core::cell::Cell::new(10),
+        armed: 0,
+        port: 0,
+    };
+    mark_start(id);
+    let _ = black_box(ev.service::<false, 8, 100, 32, 2, _>(table, &mut io, &shared));
+    mark_end();
+    // Play frame 3's event and its end; frame 5 is not sealed.
+    io.cnt.set(5 * T + 1);
+    let _ = ev.service::<false, 8, 100, 32, 2, _>(table, &mut io, &shared);
+    let _ = ev.service::<false, 8, 100, 32, 2, _>(table, &mut io, &shared);
+    mark_start(id + 1);
+    let _ = black_box(ev.service::<false, 8, 100, 32, 2, _>(table, &mut io, &shared));
+    mark_end();
+    black_box(io.port);
+    black_box(&f);
+}
+
 // SAFETY: the reset handler named by `VECTORS`; see `mark_start`.
 #[unsafe(no_mangle)]
 pub extern "C" fn reset() -> ! {
@@ -313,6 +358,25 @@ pub extern "C" fn reset() -> ! {
             budget: u16::MAX,
             ..s(14, 4, 10)
         },
+        // The G0's budget (3 events per frame): at the advertised 4 steps
+        // per tick, and a reversal-sized frame (2L + 2).
+        Scen {
+            budget: 3,
+            ..s(15, 4, 4)
+        },
+        Scen {
+            budget: 3,
+            ..s(16, 4, 10)
+        },
+        // A larger budget at 12 steps per tick (the target).
+        Scen {
+            budget: 10,
+            ..s(17, 4, 12)
+        },
+        Scen {
+            budget: 10,
+            ..s(18, 1, 12)
+        },
     ];
     for sc in scens {
         let table = Tab::new();
@@ -325,6 +389,10 @@ pub extern "C" fn reset() -> ! {
     for (id, steps) in [(30, 4), (32, 17)] {
         let table = Tab::new();
         run_handler(id, steps, black_box(&table));
+    }
+    {
+        let table = Tab::new();
+        run_idle(34, black_box(&table));
     }
     all_done()
 }

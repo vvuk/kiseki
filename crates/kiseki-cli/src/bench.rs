@@ -906,6 +906,23 @@ pub fn report(
                 ""
             },
         );
+        let (busy, entries, events, frames) = (
+            sum(&|t| t.step_busy),
+            sum(&|t| t.step_entries),
+            sum(&|t| t.step_events),
+            sum(&|t| t.step_frames),
+        );
+        let per = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f64 / b as f64 };
+        let period = u64::from(sm.first().map_or(0, |t| t.period));
+        let im = max(&|t| t.step_idle_run_max);
+        let _ = writeln!(
+            s,
+            "  event interrupt cost: {busy} device ticks in {entries} entries: mean {:.1} per entry, {:.1} per pulse; {:.1} % of the frames' time; longest run without a pulse {im} ({:.1} us)",
+            per(busy, entries),
+            per(busy, events),
+            100.0 * per(busy, frames * period),
+            us(im),
+        );
         let _ = writeln!(
             s,
             "  event entry lateness max {} ({:.1} us); entries <=1 / <=2 / <=4 / <=8 / <=16 / >16 us: {}",
