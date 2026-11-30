@@ -642,7 +642,15 @@ software. Design, safety paths and the per-board pin table: `docs/thermal.md`
   from the motion interrupt's thermal chore, divide-free compare) and
   `fan_pwm_safe` (compare 0 and an update event; called by
   `force_safe_levels` and `BoardHal::all_off`, so every forced-safe path
-  covers it). The boot log prints each fan's timer, frequency and counts.
+  covers it) and `fan_pwm_park` (each hardware-PWM fan pin back to a
+  GPIO output at its inactive level; `hal::force_safe_terminal`: panic,
+  HardFault, unhandled exception, bootloader entry). The boot log prints
+  each fan's timer, frequency and counts.
+* Timer clock: read from Embassy at start-up. On the G0, TIM1 (no board
+  uses it yet) can be clocked from PLLQ (RCC_CCIPR TIM1SEL); its timing is
+  right only if Embassy's clock frequency honours that: check the boot log
+  line the first time a G0 board uses TIM1. The timers are not frozen
+  under a halted debugger.
 * Frequency range and resolution: `pwm-hz` 10..=50 000 (default 100). G0
   (64 MHz timer clock): 100 Hz = divider 10, 64 000 counts per period;
   25 kHz = 2 560; 50 kHz = 1 280. 0 % and 100 % are exact (compare 0;
@@ -671,7 +679,25 @@ KISEKI_TEST_FANS=PB9:TIM4_CH4,PB8:TIM4_CH3 cargo build --release
 
 Set a duty from the host without any printer config (no heater, no motor):
 `kiseki-cli --serial /dev/ttyACM0 fan <index> <duty> [--hold SECS]`, duty as
-`0..1`, `N%` or `A/B` (`1/255`).
+`0..1`, `N%` or `A/B` (`1/255`). The spec enters the device build hash
+reported by identify, so every test-fan image differs from the normal
+image (a printer config's bring-up refuses it) and from the others. The
+test-fan pins must be free: on-board use, motor pins, the driver bus
+(TMC UART) and the build's other pins are refused.
+
+### Boot-stage marker (`KISEKI_BOOT_MARKER`)
+
+`KISEKI_BOOT_MARKER=<pin>` (a free pin, as for test fans; for test and
+bench images) drives that pin at named boot stages so an analyser shows
+where in the boot another pin changes (`main.rs`): high at the first
+statement of `main`, low once `safe_outputs_early` has driven every power
+output inactive, high after `embassy_stm32::init`, low after the power
+outputs are held (`hold_power_outputs!`), high after the fan timers are set
+up, then left high. Hardware test #174b:
+
+```sh
+KISEKI_TEST_FANS=PB9:TIM17_CH1,PB8 KISEKI_BOOT_MARKER=PB5 cargo build --release
+```
 
 ## Bench image (`bench-stream`)
 

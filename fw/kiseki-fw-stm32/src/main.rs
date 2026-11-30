@@ -79,7 +79,13 @@ async fn main(_spawner: Spawner) {
     // Power outputs and driver enables inactive first, before anything
     // that can hang (hal.rs); then the watchdog (LSI, independent of the
     // clocks being set up next), so a hang in init resets too.
+    // Bench boot-stage marker (KISEKI_BOOT_MARKER; nothing otherwise):
+    // high at the first statement, low once the outputs are safe, high
+    // after embassy init, low after the power outputs are held, high
+    // after the fan timers are set up (fw/README.md "Boot-stage marker").
+    hal::boot_marker(true);
     hal::safe_outputs_early();
+    hal::boot_marker(false);
     // `tick-in-ram`: the tick's code into RAM before anything can run it.
     // If it does not verify, no motion tick and no watchdog (the
     // supervisor feeds it only while the tick runs): the device stays up
@@ -115,6 +121,7 @@ async fn main(_spawner: Spawner) {
     };
     chip::hal_interrupt_config(&mut config);
     let p = embassy_stm32::init(config);
+    hal::boot_marker(true);
     // Nothing else takes the core peripherals.
     let mut cp = cortex_m::Peripherals::take();
     // Interrupt priorities (`kiseki_fw_support::irq_prio`): SysTick at the
@@ -135,6 +142,7 @@ async fn main(_spawner: Spawner) {
     // is in its reset state (analog, hi-Z).
     let held = board::hold_power_outputs!(p);
     let hiz = board::hiz_outputs!(p);
+    hal::boot_marker(false);
     info!(
         "kiseki-fw-stm32 {} on {} ({}, opt-level {}), board hash {=u64:016x}, UID {}",
         env!("CARGO_PKG_VERSION"),
@@ -241,6 +249,7 @@ async fn main(_spawner: Spawner) {
     // Hardware-PWM fans (`board::FAN_PWM`): timers set up at 0 % before
     // the pins move to them; a bench-stream image has none.
     let fan_period = board::fan_pwm_init!(p);
+    hal::boot_marker(true);
     info!(
         "fan PWM per fan (timer, channel, AF, Hz; None: software, 100 Hz on the thermal chore) {=[?]}, counts per period {=[?]}",
         board::FAN_PWM,

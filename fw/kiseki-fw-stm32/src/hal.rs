@@ -270,6 +270,18 @@ pub fn force_safe_levels() {
     board::fan_pwm_safe();
 }
 
+/// [`force_safe_levels`], then every hardware-PWM fan pin back to a plain
+/// GPIO output (`board::fan_pwm_park`): its output data already holds the
+/// inactive level, so the pin is inactive whatever state a stray write
+/// left its timer in (polarity, mode, main output enable, clock). For the
+/// terminal paths only (panic, HardFault, unhandled exception, bootloader
+/// entry): the recoverable ones (stall layer 2, overrun guard, lock-outs)
+/// keep the pins on the timer so fan duty can be re-asserted.
+pub fn force_safe_terminal() {
+    force_safe_levels();
+    board::fan_pwm_park();
+}
+
 /// Set up one timer for hardware fan PWM (`board::fan_pwm_init!`, init,
 /// thread mode, before the motion interrupt): takes the timer (clock on,
 /// reset), and if [`kiseki_fw_support::pwm::Timing`] finds a prescaler
@@ -326,6 +338,9 @@ macro_rules! fan_pwm_timer {
                     tm.period
                 );
             }
+            // No timing: the timer's clock stays on and `fan_pwm_safe`
+            // keeps writing its unconfigured compare/update registers;
+            // harmless, its pins stay GPIO (software PWM).
             None => defmt::error!(
                 "fan PWM on TIM{=u8}: no timing for {=u32} Hz from a {=u32} Hz timer clock: its fans stay on software PWM",
                 $tim,
@@ -374,6 +389,42 @@ pub fn pin_to_timer(port: u8, n: u8, af: u8) {
     }
 }
 
+/// A hardware-PWM fan pin from the timer back to a GPIO output (terminal
+/// paths, `board::fan_pwm_park`): one mode write; the output data register
+/// holds the inactive level (written by `force_safe_levels` before).
+#[allow(dead_code)] // boards without a hardware-PWM fan (EBB36)
+#[inline(always)]
+pub fn pin_to_output(port: u8, n: u8) {
+    use embassy_stm32::pac::gpio::vals::Moder;
+    let Some(g) = crate::chip::gpio_block(port) else {
+        return;
+    };
+    let n = usize::from(n);
+    if n < 16 {
+        g.moder().modify(|w| w.set_moder(n, Moder::OUTPUT));
+    }
+}
+
+/// Bench boot-stage marker (`KISEKI_BOOT_MARKER`, test images): drive the
+/// marker pin to `high` as a push-pull output (GPIO clocks on first, so it
+/// works from the first statement of `main`). Stages in `main.rs`.
+#[cfg(boot_marker)]
+pub fn boot_marker(high: bool) {
+    use embassy_stm32::pac::gpio::vals::Moder;
+    crate::chip::enable_gpio_clocks();
+    let (port, n) = board::BOOT_MARKER;
+    write_level(port, n, high);
+    if let Some(g) = crate::chip::gpio_block(port) {
+        g.moder()
+            .modify(|w| w.set_moder(usize::from(n), Moder::OUTPUT));
+    }
+}
+
+/// No marker in this image.
+#[cfg(not(boot_marker))]
+#[inline(always)]
+pub fn boot_marker(_high: bool) {}
+
 /// Light the status LED with a direct BSRR write (panic handler).
 pub fn force_status_led_on() {
     let (port, n, high) = board::STATUS_LED_ON;
@@ -404,6 +455,10 @@ fn write_level(port: u8, n: u8, high: bool) {
 pub fn safe_outputs_early() {
     use embassy_stm32::pac::gpio::vals::Moder;
     crate::chip::enable_gpio_clocks();
+    // Includes `fan_pwm_safe`: the fan timers' clocks are still off here
+    // (enabled by `fan_pwm_init!` after `embassy_stm32::init`), so those
+    // writes are ignored by the hardware; harmless, and the pins are GPIO
+    // outputs at this point anyway.
     force_safe_levels();
     for &(port, n, _) in board::SAFE_LEVELS.iter() {
         let Some(gpio) = crate::chip::gpio_block(port) else {

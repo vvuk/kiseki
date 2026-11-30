@@ -376,8 +376,10 @@ fn main() {
     );
     let _ = writeln!(
         rs,
-        "/// Device build hash (board hash + chosen link name), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
-        device.build_hash()
+        "/// Device build hash (board hash + chosen link name, + `KISEKI_TEST_FANS` in a test-fan image), reported in identify.\npub const BOARD_HASH: u64 = {:#018x};",
+        env("KISEKI_TEST_FANS").map_or(device.build_hash(), |spec| {
+            kiseki_fw_support::tables::test_fans_hash(device.build_hash(), &spec)
+        })
     );
     let _ = writeln!(
         rs,
@@ -741,6 +743,29 @@ fn main() {
             .unwrap_or_else(|e| fail(format!("KISEKI_TEST_FANS={spec}: board {}: {e}", board.id)));
         println!(
             "cargo::warning=TEST FAN IMAGE (KISEKI_TEST_FANS={spec}): the board's fans are held off; fan indices are the test pins"
+        );
+    }
+    // Boot-stage marker (KISEKI_BOOT_MARKER, bench/test images only):
+    // after the test fans, so their pins count as used.
+    println!("cargo:rerun-if-env-changed=KISEKI_BOOT_MARKER");
+    println!("cargo::rustc-check-cfg=cfg(boot_marker)");
+    if let Some(spec) = env("KISEKI_BOOT_MARKER") {
+        let mut taken = vec![led_pin.clone()];
+        if let Some(pb) = &probe {
+            taken.extend([pb.scl.clone(), pb.sda.clone()]);
+        }
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        let m = kiseki_fw_support::tables::boot_marker(&device, &mut res, &spec, &taken)
+            .unwrap_or_else(|e| {
+                fail(format!(
+                    "KISEKI_BOOT_MARKER={spec}: board {}: {e}",
+                    board.id
+                ))
+            });
+        rs.push_str(&m);
+        println!("cargo::rustc-cfg=boot_marker");
+        println!(
+            "cargo::warning=BOOT MARKER IMAGE (KISEKI_BOOT_MARKER={spec}): the pin is driven at boot stages (fw/README.md)"
         );
     }
     // Fan PWM: hardware where the board file names a timer channel, unless

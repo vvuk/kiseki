@@ -358,7 +358,13 @@ gets 50 duty steps) and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   supervisor's stall layer 2 (repeated every period while stalled), the
   tick-overrun guard (repeated every tick after the trip), the lock-outs,
   bootloader entry (`all_off_masked` then `force_safe_levels`, then the
-  reset). Boot: the pin is driven inactive as a GPIO output first
+  reset). The terminal paths (panic, HardFault, unhandled exception,
+  bootloader entry) go through `hal::force_safe_terminal`, which after
+  that also switches every hardware-PWM fan pin back to a plain GPIO
+  output (`board::fan_pwm_park`; its output data already holds the
+  inactive level), so the level there does not depend on the timer's
+  configuration surviving a stray write; the recoverable paths keep the
+  pin on the timer so the duty can be re-asserted (impl). Boot: the pin is driven inactive as a GPIO output first
   (`safe_outputs_early`, `hold_power_outputs!`), the timer is started at
   compare 0, and only then the pin moves to the timer, so it never
   glitches active. A fan forced off by stall layer 2 comes back with the
@@ -372,10 +378,23 @@ gets 50 duty steps) and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   whatever level the pin had. For a fan that is acceptable (it is not a
   heater; a running fan is the safe side for a hotend). With the IWDG, a
   reset stops the timer (peripheral reset) and the pin is hi-Z until the
-  first instructions drive it inactive, as for every output.
+  first instructions drive it inactive, as for every output. Behind
+  Katapult with double-reset entry that hi-Z time includes Katapult's
+  ~0.5 s wait (`docs/katapult-interface.md`); see the boot-pulse finding
+  in `docs/hardware-test-queue.md` #174/#174b (OPEN). The fan timers are
+  not frozen under a halted debugger (no DBGMCU freeze bits): a
+  hardware-PWM fan keeps its duty while the core is halted.
 * **Bench**: `KISEKI_TEST_FANS` replaces the board's fans by free pins for
   measurement (`fw/README.md`, `docs/hardware-test-queue.md`); `kiseki-cli
-  fan <index> <duty>` sets one raw. Nothing here has run on hardware.
+  fan <index> <duty>` sets one raw. A test-fan image reports its own
+  build hash (`KISEKI_TEST_FANS` mixed in), so a printer config's
+  bring-up refuses it. Measured on the SKR 2026-11-30 (hardware test
+  #174, test fans on spare pins): hardware PWM 100 Hz at 99.997 Hz,
+  period jitter 0.04 us, duties exact to the analyser's resolution
+  (1/255 = 39.21 us, 50 % = 5000.17 us), duty changes glitch-free;
+  25 kHz at 25000.000 Hz; the overrun-guard trip took both test pins low
+  within 2.4 ms. Not measured: the board's real fan outputs, the H723 and
+  the EBB36.
 
 ## Sensor models
 

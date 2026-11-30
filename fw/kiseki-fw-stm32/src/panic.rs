@@ -28,7 +28,7 @@
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     cortex_m::interrupt::disable();
-    crate::hal::force_safe_levels();
+    crate::hal::force_safe_terminal();
     crate::hal::force_status_led_on();
     // Take the logger whatever its state (logger.rs): a frame some context
     // was writing is abandoned unpublished; a nested panic logs nothing.
@@ -68,7 +68,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 #[cortex_m_rt::exception]
 unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
     cortex_m::interrupt::disable();
-    crate::hal::force_safe_levels();
+    crate::hal::force_safe_terminal();
     crate::hal::force_status_led_on();
     // After a panic (its `udf`) the logger is already taken: nothing more.
     // A HardFault from a stack overflow may fault again here (lockup on the
@@ -86,7 +86,7 @@ unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
 #[cortex_m_rt::exception]
 unsafe fn DefaultHandler(_irqn: i16) -> ! {
     cortex_m::interrupt::disable();
-    crate::hal::force_safe_levels();
+    crate::hal::force_safe_terminal();
     crate::hal::force_status_led_on();
     loop {
         cortex_m::asm::nop();

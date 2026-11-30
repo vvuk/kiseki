@@ -531,6 +531,61 @@ pub fn fan_pwm(
     Ok(warn)
 }
 
+/// Every pin this build or the board's motors use (STEP, DIR, ENABLE,
+/// comm lines, the driver bus, output, held, hi-Z and ADC pins) plus
+/// `taken`: the pins a bench option must not claim.
+fn used_pins(r: &Resources, taken: &[&str]) -> Vec<String> {
+    let mut used: Vec<String> = Vec::new();
+    for m in &r.motors {
+        used.extend([m.step.pin.clone(), m.dir.pin.clone(), m.enable.pin.clone()]);
+        used.extend(m.comm_pin.clone());
+    }
+    for p in r.pins.iter().chain(&r.held).chain(&r.hiz) {
+        used.push(p.sig.pin.clone());
+    }
+    used.extend(r.adc.iter().map(|a| a.1.clone()));
+    // The shared driver bus (TMC UART), whether or not the board file
+    // reserves its pins.
+    if let Some(b) = &r.driver_bus {
+        match &b.wiring {
+            BusWiring::Resistor { tx, rx } => used.extend([tx.clone(), rx.clone()]),
+            BusWiring::HalfDuplexTx(p) | BusWiring::HalfDuplexRx(p) => used.push(p.clone()),
+        }
+    }
+    used.extend(taken.iter().map(|t| (*t).to_string()));
+    used
+}
+
+/// Boot-stage marker for the bench (`KISEKI_BOOT_MARKER=<pin>`, test
+/// images only): one free pin (as for test fans), its input slot made
+/// unavailable; returns `board.rs` code with `BOOT_MARKER: (port, pin)`.
+/// The firmware raises and lowers it at named boot stages
+/// (`hal::boot_marker`, `main.rs`), so an analyser shows where in the
+/// boot another pin changes.
+pub fn boot_marker(
+    device: &kiseki_board::Device<'_>,
+    r: &mut Resources,
+    spec: &str,
+    taken: &[&str],
+) -> Result<String, String> {
+    let name = spec.trim();
+    let pin = Pin::parse(name).ok_or_else(|| format!("`{name}` is not an MCU pin"))?;
+    if device.reserved_pins.contains(&pin) || used_pins(r, taken).iter().any(|u| u == pin.as_str())
+    {
+        return Err(format!("`{name}` is used by the board or this build"));
+    }
+    let (port, n) =
+        port_pin(pin.as_str()).ok_or_else(|| format!("`{name}` is not a GPIO port pin"))?;
+    for i in r.inputs.iter_mut() {
+        if i.pin == pin.as_str() {
+            i.available = false;
+        }
+    }
+    Ok(format!(
+        "/// Boot-stage marker pin (`KISEKI_BOOT_MARKER`): (port, pin).\npub const BOOT_MARKER: (u8, u8) = ({port}, {n});\n"
+    ))
+}
+
 /// Test fans for the bench (`KISEKI_TEST_FANS=<pin>[:TIMx_CHy[:hz]],...`,
 /// at most four): the listed free pins become this build's fans, in
 /// order, each with hardware PWM on the named channel or software PWM
@@ -554,16 +609,7 @@ pub fn test_fans(
             "expected 1 to {THERMAL_WIRE_MAX} entries `<pin>[:TIMx_CHy[:hz]]`"
         ));
     }
-    let mut used: Vec<String> = Vec::new();
-    for m in &r.motors {
-        used.extend([m.step.pin.clone(), m.dir.pin.clone(), m.enable.pin.clone()]);
-        used.extend(m.comm_pin.clone());
-    }
-    for p in r.pins.iter().chain(&r.held).chain(&r.hiz) {
-        used.push(p.sig.pin.clone());
-    }
-    used.extend(r.adc.iter().map(|a| a.1.clone()));
-    used.extend(taken.iter().map(|t| (*t).to_string()));
+    let used = used_pins(r, taken);
     let mut out = Vec::new();
     let mut pwm = Vec::new();
     for it in &items {
@@ -633,12 +679,32 @@ pub fn test_fans(
     Ok(())
 }
 
+/// The device build hash of a test-fan image: `base` (board + link) mixed
+/// with the `KISEKI_TEST_FANS` spec (FNV-1a 64), so a host never takes a
+/// test-fan image, whose fan indices are the test pins, for the normal
+/// image of the board (the machine layer checks the hash at bring-up).
+pub fn test_fans_hash(base: u64, spec: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in base
+        .to_be_bytes()
+        .iter()
+        .chain(b"kiseki-test-fans\n")
+        .chain(spec.trim().as_bytes())
+    {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
 /// `board.rs` code for the fans' hardware PWM: `FAN_PWM` (per fan:
 /// (timer, channel, AF, Hz) or `None`), `fan_pwm_init!` (sets every
 /// hardware-PWM timer up at 0 % and moves its pins to the timer; the fans'
 /// periods in counts, 0 = software), `fan_pwm_write` (one CCR store) and
 /// `fan_pwm_safe` (every hardware-PWM compare to 0 and an update event:
-/// the output inactive at once; register writes, any context).
+/// the output inactive at once; register writes, any context) and
+/// `fan_pwm_park` (every hardware-PWM fan pin back to a GPIO output at
+/// the inactive level written by the safe levels; terminal paths).
 pub fn fan_pwm_render(r: &Resources) -> String {
     let mut s = String::new();
     let fans = fans(r);
@@ -666,6 +732,7 @@ pub const FAN_PWM: [Option<(u8, u8, u8, u32)>; {n}] = [{}];",
     let mut init = String::new();
     let mut write = String::new();
     let mut safe = String::new();
+    let mut park = String::new();
     for t in &timers {
         let Some((kind, _)) = TimerKind::of(*t) else {
             continue;
@@ -702,6 +769,7 @@ pub const FAN_PWM: [Option<(u8, u8, u8, u32)>; {n}] = [{}];",
                 safe,
                 "embassy_stm32::pac::TIM{t}.ccr({c}).write(|w| w.set_ccr(0)); "
             );
+            let _ = write!(park, "crate::hal::pin_to_output({port}, {pin}); ");
         }
         let _ = write!(
             safe,
@@ -725,7 +793,10 @@ pub(crate) use fan_pwm_init;
 pub fn fan_pwm_write(fan: u8, ccr: u16) {{ let _ = ccr; match fan {{ {write}_ => {{}} }} }}
          /// Every hardware-PWM fan inactive at once (compare 0 and an update event); register writes only, any context.
          #[inline(always)]
-pub fn fan_pwm_safe() {{ {safe}}}"
+pub fn fan_pwm_safe() {{ {safe}}}
+         /// Every hardware-PWM fan pin back to a plain GPIO output (its output data already holds the inactive level): terminal paths only (panic, HardFault, bootloader entry), so the level no longer depends on the timer's configuration.
+         #[inline(always)]
+pub fn fan_pwm_park() {{ {park}}}"
     );
     s
 }
@@ -1396,16 +1467,7 @@ pub fn step_mirror(
             r.motors.len()
         ));
     }
-    let mut used: Vec<String> = Vec::new();
-    for m in &r.motors {
-        used.extend([m.step.pin.clone(), m.dir.pin.clone(), m.enable.pin.clone()]);
-        used.extend(m.comm_pin.clone());
-    }
-    for p in r.pins.iter().chain(&r.held).chain(&r.hiz) {
-        used.push(p.sig.pin.clone());
-    }
-    used.extend(r.adc.iter().map(|a| a.1.clone()));
-    used.extend(taken.iter().map(|t| (*t).to_string()));
+    let used = used_pins(r, taken);
     let mut seen: Vec<&str> = Vec::new();
     let mut pp = Vec::new();
     for n in &names {
@@ -1674,6 +1736,7 @@ mod tests {
         fan_pwm(&mut sw, G0_RESERVED, true).unwrap();
         assert!(sw.fan_pwm.iter().all(Option::is_none));
         assert!(fan_pwm_render(&sw).contains("pub fn fan_pwm_safe() { }"));
+        assert!(fan_pwm_render(&sw).contains("pub fn fan_pwm_park() { }"));
         // EBB36: both fans software (PA0/PA1 have only TIM2 channels).
         let b = ebb36();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
@@ -1751,6 +1814,37 @@ mod tests {
     }
 
     #[test]
+    fn boot_marker_takes_a_free_pin_only() {
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        test_fans(&d, &mut r, "PB9:TIM17_CH1,PB8", &[]).unwrap();
+        let s = boot_marker(&d, &mut r, "PB5", &[]).unwrap();
+        assert!(s.contains("BOOT_MARKER: (u8, u8) = (1, 5)"), "{s}");
+        assert!(
+            r.inputs
+                .iter()
+                .filter(|i| i.pin == "PB5")
+                .all(|i| !i.available)
+        );
+        for pin in ["PB9", "PC8", "PC6", "PC10", "PA13"] {
+            let e = boot_marker(&d, &mut r, pin, &["PA13"]).unwrap_err();
+            assert!(e.contains("used by the board"), "{pin}: {e}");
+        }
+    }
+
+    #[test]
+    fn test_fans_change_the_build_hash() {
+        let base = 0x1234_5678_9abc_def0;
+        let a = test_fans_hash(base, "PB9:TIM17_CH1,PB8");
+        let b = test_fans_hash(base, "PB9:TIM17_CH1:25000,PB8");
+        assert_ne!(a, base);
+        assert_ne!(a, b);
+        assert_ne!(a, test_fans_hash(base ^ 1, "PB9:TIM17_CH1,PB8"));
+        assert_eq!(a, test_fans_hash(base, " PB9:TIM17_CH1,PB8 "));
+    }
+
+    #[test]
     fn test_fans_replace_board_fans() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
@@ -1787,12 +1881,36 @@ mod tests {
         }
         let s = fan_pwm_render(&r);
         assert!(s.contains("(17, embassy_stm32::pac::TIM17, $p.TIM17, embassy_stm32::pac::timer::vals::OcmLimited::PWM_MODE1, true, pair, 25000, [(0, 0, false, 1, 9, 2)]"), "{s}");
+        // Terminal paths: only the hardware pin goes back to GPIO.
+        assert!(
+            s.contains("pub fn fan_pwm_park() { crate::hal::pin_to_output(1, 9); }"),
+            "{s}"
+        );
         // Errors: used pins, unknown channels, entropy timer, too many.
         let fresh = || resources(&d, &[], None).unwrap();
         let e = test_fans(&d, &mut fresh(), "PC6", &[]).unwrap_err();
         assert!(e.contains("used by the board"), "{e}");
         let e = test_fans(&d, &mut fresh(), "PB9:TIM3_CH1", &[]).unwrap_err();
         assert!(e.contains("has no TIM3_CH1"), "{e}");
+        // The driver bus pins (SKR: USART4 on PC10/PC11), even when the
+        // board file does not reserve them.
+        let mut nb = fresh();
+        nb.driver_bus = Some(DriverBus {
+            name: "TMC".into(),
+            periph: "USART2".into(),
+            wiring: BusWiring::Resistor {
+                tx: "PB9".into(),
+                rx: "PB5".into(),
+            },
+        });
+        for pin in ["PB9", "PB5"] {
+            let e = test_fans(&d, &mut nb.clone(), pin, &[]).unwrap_err();
+            assert!(e.contains("used by the board"), "{pin}: {e}");
+        }
+        for pin in ["PC10", "PC11"] {
+            let e = test_fans(&d, &mut fresh(), pin, &[]).unwrap_err();
+            assert!(e.contains("used by the board"), "{pin}: {e}");
+        }
         let e = test_fans(&d, &mut fresh(), "PB9,PB9", &[]).unwrap_err();
         assert!(e.contains("listed twice"), "{e}");
         let e = test_fans(&d, &mut fresh(), "PB9:TIM17_CH1:5", &[]).unwrap_err();
