@@ -43,6 +43,7 @@ directories with `--boards DIR`.
 | `printers/ender3-skr-mini.kdl` | cartesian bed-slinger, one SKR Mini E3 V3.0 on USB, Z homed with an eddy probe |
 | `printers/corexy-4z-ebb36.kdl` | CoreXY with four Z motors on a simulator-only mainboard, extruder and Z probe on an EBB36 toolhead on CAN |
 | `printers/trident-octopus-ebb36.kdl` | Voron Trident style: Octopus V1.1 H723 on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN, sensorless X and Y |
+| `printers/sovol-zero-sim.kdl` | SIMULATOR-ONLY model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed), 3-motor main board on USB, extruder toolhead on CAN; for host-speed measurements, not a real board |
 
 Each carries comments marking every value that must be verified on the real
 machine before first use.

@@ -1,0 +1,43 @@
+// NOT A REAL BOARD. SIMULATOR-ONLY MODEL of the toolhead board of a fast
+// CoreXY (printers/sovol-zero-sim.kdl): one TMC2209 extruder port, a hotend
+// heater, its thermistor and two fans, on CAN. The pins are placeholders
+// chosen only to be distinct; this is NOT the real board's pinout. The real
+// toolhead MCU is an STM32F103, which the firmware does not support
+// (hardware unsupported, nothing here has run on hardware); the chip below is
+// the STM32G0B1 (as on the EBB36) as a stand-in so that the file loads.
+format-version 1
+
+board {
+    name "Sovol Zero toolhead board (simulation only)"
+    vendor "Kiseki (simulation only)"
+    revision "1"
+    simulated #true
+}
+
+mcu "STM32G0B1CB" {
+    hse-hz 8_000_000
+    bootloader "none"
+    flash-kib 128
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "can" {
+    can "FDCAN2" rx="PB0" tx="PB1"
+}
+
+uart-bus "TMC" {
+    uart "USART2" rx="PA15"
+    mode "single-wire"
+}
+
+stepper "E" connector="E-Motor" {
+    step "PD0"; dir "PD1"; enable "PD2" active-low=#true
+    driver "tmc2209" { uart-bus "TMC" address=0; sense-ohm 0.11 }
+}
+
+heater "HE0" pin="PB13" active-low=#false connector="Hotend"
+fan "FAN1" pin="PA0" active-low=#false
+fan "FAN2" pin="PA1" active-low=#false
+thermistor "TH0" pin="PA3" pullup-ohm=4700
+
+led "STATUS" pin="PD3"

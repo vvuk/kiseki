@@ -1,0 +1,57 @@
+// NOT A REAL BOARD. SIMULATOR-ONLY MODEL of the main board of a fast CoreXY
+// (printers/sovol-zero-sim.kdl): three TMC2209 stepper ports (X, Y, Z), a bed
+// heater, a bed thermistor and a USB link. The pins are placeholders chosen
+// only to be distinct (and valid for the stand-in chip); this is NOT the real
+// board's pinout. The real main MCU is an STM32H750, which the firmware does
+// not support (hardware unsupported, nothing here has run on hardware); the
+// chip below is the supported STM32H723 (same core, 550 MHz class) as a
+// stand-in so that the file loads. What the simulator models for it is NOT
+// set here but by the simulator: a 20 kHz motion tick (500 ticks of its
+// 10 MHz clock) and a step limit per motor per tick (the simulator's default
+// is 25; the H723 estimate in docs/motion.md is 16, which the CLI cannot set).
+format-version 1
+
+board {
+    name "Sovol Zero main board (simulation only)"
+    vendor "Kiseki (simulation only)"
+    revision "1"
+    simulated #true
+}
+
+mcu "STM32H723ZE" {
+    hse-hz 25_000_000
+    bootloader "none"
+    flash-kib 512
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+uart-bus "TMC1" {
+    uart "USART3" tx="PD8" rx="PD9"
+    mode "single-wire-resistor"
+}
+
+stepper "X" connector="M1" {
+    step "PB13"; dir "PB12"; enable "PB14" active-low=#true
+    driver "tmc2209" { uart-bus "TMC1" address=0; sense-ohm 0.11 }
+}
+stepper "Y" connector="M2" {
+    step "PB10"; dir "PB2"; enable "PB11" active-low=#true
+    driver "tmc2209" { uart-bus "TMC1" address=1; sense-ohm 0.11 }
+}
+stepper "Z" connector="M3" {
+    step "PB0"; dir "PC5"; enable "PB1" active-low=#true
+    driver "tmc2209" { uart-bus "TMC1" address=2; sense-ohm 0.11 }
+}
+
+input "X-STOP" pin="PC0" external-pull="up" filter="rc"
+input "Y-STOP" pin="PC1" external-pull="up" filter="rc"
+input "Z-STOP" pin="PC2" external-pull="up" filter="rc"
+
+heater "HB" pin="PC9" active-low=#false connector="HB"
+thermistor "THB" pin="PC4" pullup-ohm=4700
+
+led "STATUS" pin="PD14"

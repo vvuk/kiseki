@@ -1,0 +1,123 @@
+// SIMULATOR-ONLY MODEL of a fast CoreXY printer in the class of the Sovol
+// Zero, to measure how the host stack copes at 1,200 mm/s and 40,000 mm/s^2.
+// NOT the real board's pinout; hardware unsupported (main MCU STM32H750,
+// toolhead STM32F103: neither is supported by the firmware); nothing here
+// has run on hardware. Boards: printers/boards/sovol-zero-sim-*.board.kdl.
+//
+// Run:  kiseki-cli --config printers/sovol-zero-sim.kdl --sim --sim-start 75,75,20 \
+//           gcode printers/sovol-zero-fast-moves.gcode   (also printers/sovol-zero-dense.gcode)
+//
+// Facts given by the user: CoreXY, one Z motor, three motors on the main
+// board, extruder + hotend heater + fans on a CAN toolhead board, TMC2209
+// drivers, X/Y/Z 80 steps/mm, advertised up to 1,200 mm/s and 40,000 mm/s^2.
+//
+// USER-GIVEN (not assumptions): build volume 152 x 152 x 152 mm; extruder
+// 500 steps/mm nominal (16 microsteps, 200 full steps/rev, 6.5 mm of filament
+// per motor revolution = 492.3, rounded to 500, to be tuned later; here
+// rotation-distance 6.4); square-corner velocity 5 mm/s as the base value.
+//
+// ASSUMPTIONS (everything else below; none is a measured fact):
+//   * 80 steps/mm as 200 full steps x 16 microsteps / 40 mm of belt per
+//     rotation (GT2, 20 teeth) for X, Y and, to match the stated 80 steps/mm,
+//     also Z (a belt-driven Z, rotation-distance 40)
+//   * Z limits 20 mm/s and 500 mm/s^2
+//   * extruder filament speed limit 100 mm/s, 20,000 mm/s^2, 1.75 mm
+//     filament, 0.4 mm nozzle
+//   * hotend thermistor the EPCOS 100k table type, max 285 C; bed 100k NTC,
+//     max 120 C; both bang-bang (simulation only)
+//   * run currents 1.0 A on X/Y, 0.8 A Z, 0.6 A E (motor ratings 1.5 A)
+//   * endstops at X max, Y max, Z min (switches), as in the other
+//     simulator-only examples; homing speeds modest
+format-version 1
+
+device "main" board="sovol-zero-sim-main" {
+    link "usb" id="zero-sim-main"
+}
+device "tool" board="sovol-zero-sim-tool" {
+    link "can" interface="can0" id="zero-sim-tool"
+}
+
+kinematics "corexy" {
+    max-velocity 1200
+    max-accel 40000
+    square-corner-velocity 5
+    a "belt-a"
+    b "belt-b"
+    z "z"
+    e "extruder"
+}
+
+stepper "belt-a" motor="main:X" {
+    rotation-distance 40
+    microsteps 16
+    run-current 1.0
+    max-current 1.5
+    driver-mode "spreadcycle"
+}
+stepper "belt-b" motor="main:Y" {
+    rotation-distance 40
+    microsteps 16
+    run-current 1.0
+    max-current 1.5
+    driver-mode "spreadcycle"
+}
+stepper "z" motor="main:Z" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.8
+    max-current 1.5
+}
+stepper "extruder" motor="tool:E" {
+    rotation-distance 6.4     // 500 steps/mm at 16 microsteps (user-given)
+    microsteps 16
+    run-current 0.6
+    max-current 1.5
+}
+extruder {
+    max-velocity 100
+    max-accel 20000
+    max-extrude-only-velocity 60
+    max-extrude-only-accel 5000
+    filament-diameter 1.75
+    nozzle-diameter 0.4
+}
+
+axis "x" {
+    position-min 0
+    position-max 152
+    endstop "main:X-STOP" trigger="low" pull="up" min-duration-us=100
+    homing { direction "max"; speed 60; second-speed 10; retract 5; accel 2000 }
+}
+axis "y" {
+    position-min 0
+    position-max 152
+    endstop "main:Y-STOP" trigger="low" pull="up" min-duration-us=100
+    homing { direction "max"; speed 60; second-speed 10; retract 5; accel 2000 }
+}
+axis "z" {
+    position-min 0
+    position-max 152
+    max-velocity 20
+    max-accel 500
+    endstop "main:Z-STOP" trigger="low" pull="up" min-duration-us=100
+    homing { direction "min"; position 0; speed 8; second-speed 2; retract 3 }
+}
+
+heater "hotend" output="tool:HE0" sensor="tool:TH0" {
+    sensor-type "epcos-b57560g104f"
+    max-temp 285
+    max-target 275
+    min-extrude-temp 170
+    control "bang-bang" { hysteresis 2; }
+}
+heater "bed" output="main:HB" sensor="main:THB" {
+    sensor-type "ntc-100k-3950"
+    max-temp 120
+    max-target 110
+    control "bang-bang" { hysteresis 1; }
+}
+fan "part" output="tool:FAN1"
+fan "hotend-fan" output="tool:FAN2" {
+    heater "hotend"
+    on-above 50
+}

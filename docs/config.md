@@ -20,6 +20,7 @@ Z probe, X and Y homed sensorless on the A/B modules' DIAG; its header lists
 what a Trident needs that format 1 cannot express yet: chamber
 sensor ksk-ttnj, controller fan ksk-lb6k, LEDs ksk-qlgv, CAN through the
 Octopus ksk-pg52/ksk-no9u).
+`printers/sovol-zero-sim.kdl`: simulator-only model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed; USB main board, CAN toolhead), for host-speed measurements.
 
 Units are mm, mm/s, mm/s^2, A unless the property name says otherwise.
 
