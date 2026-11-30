@@ -1,10 +1,11 @@
 ---
 # ksk-7chf
 title: 'Daemon slice 1: smallest kiseki-daemon on the simulator (state, console G-code, start/pause/cancel a print, estop) with CLI and web clients'
-status: todo
+status: in-progress
 type: task
+priority: normal
 created_at: 2026-11-30T21:04:30Z
-updated_at: 2026-11-30T21:04:30Z
+updated_at: 2026-11-30T21:59:33Z
 parent: ksk-a7ay
 ---
 

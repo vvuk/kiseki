@@ -1,9 +1,10 @@
 # Host daemon proposal
 
-Status: **PROPOSAL, nothing built** (2026-11-30, bean ksk-a7ay epic; slice 1
-ksk-7chf). Everything here is PROPOSED unless a row in
-[decisions.md](decisions.md) says otherwise; section 10 lists what the user
-has to decide before slice 1 starts. The daemon wraps code that exists
+Status: **ACCEPTED, nothing built** (2026-11-30, bean ksk-a7ay epic; slice 1
+ksk-7chf). The user confirmed the eight decisions of section 10 as
+recommended on 2026-11-30 (DECIDED rows 1 to 8 under "Host daemon" in
+[decisions.md](decisions.md)); everything else here is PROPOSED or OPEN as
+its row there says. The daemon wraps code that exists
 (`kiseki-machine`, `kiseki-gcode::job`, the telemetry tap) and adds no
 motion, thermal or protocol behaviour.
 
@@ -363,6 +364,8 @@ of the monitor with no behaviour change (shared foundation, first), then
 the daemon.
 
 ## 10. Decisions needed from the user
+
+All eight were decided on 2026-11-30 as recommended: (a) in every case.
 
 1. **Concurrency model.** (a) OS threads on `kiseki-time`, synchronous
    sockets, no async runtime; (b) an async runtime for the server layer
