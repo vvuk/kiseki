@@ -1,6 +1,27 @@
-# Precisely timed step output (proposal, not implemented)
+# Precisely timed step output (proposal; G0 implemented behind a build option)
 
-Status: ACCEPTED by the user on 2026-11-29 with every recommendation of
+**Mechanism changed by user decision (2026-11-29): per-motor step
+intervals replace the slot table of section 3(a).** Why: after rounds A
+and B on the SKR Mini E3 V3.0 (G0B1, 64 MHz, 10 kHz tick) the slot table
+(100 one-microsecond slots per tick, occupancy bitmaps, event budget,
+regrid, burst tail, ring of eight frames) cost hundreds of instructions
+per motor per tick in the motion tick, about 10 KiB of flash, and the
+honest limit was 2 steps per tick for four motors with overruns in the
+four-motor print mix; its per-frame analyser marker made the handler
+pathologically busy. What replaces section 3(a)'s table: per motor
+sample with steps the motion tick queues one entry (first step time,
+interval `T / |d1|`, count with direction, window end) into that motor's
+queue; the TIM2 compare interrupt emits the steps of every motor from
+those entries and arms the earliest motor's next step. The chord, the
+crossing convention, the incremental reciprocal and the rules (pulse
+widths, DIR setup and hold, least period) are kept; the table, frames,
+budget, regrid, tail, ring and player are removed. Implementation:
+`fw/kiseki-fw-support/src/step_interval.rs`, `docs/motion.md` "Timed
+step output", `docs/decisions.md` rows "Timed step output mechanism" and
+after. The rest of this document is the proposal as accepted; where it
+speaks of slots, frames and the event table, read the interval mechanism.
+
+Status (history): ACCEPTED by the user on 2026-11-29 with every recommendation of
 section 8 (answers there); implementation in bean ksk-3kkc. **Round A done
 (2026-11-29, migration steps 2 and 3, host and simulator only):** the
 shared placement, the reciprocal, the G0 event frames and player, merging,
@@ -286,6 +307,17 @@ the stm32-metapac pin tables):
   one timer.
 
 ### (a) One timer-compare interrupt per step event (recommended for the G0)
+
+> **Superseded table (2026-11-29, user decision):** the per-tick slot
+> table below was built (rounds A and B) and replaced by per-motor step
+> intervals: one entry {first, interval, count, direction} per motor
+> sample, O(1) in the motion tick; the compare interrupt keeps per motor
+> the next step time and advances it by the interval, raising every motor
+> due within 0.5 us in one BSRR write. Cost per step event about 300
+> instructions (QEMU), so the four-motor limit is set by events per
+> second times that cost (PROPOSED: 1 step per tick for four motors, 6
+> for one; `docs/decisions.md`). The text below is kept as the accepted
+> proposal.
 
 **How it works** (public knowledge, specialised here). The motion
 interrupt evaluates one tick ahead and writes the next tick's step events

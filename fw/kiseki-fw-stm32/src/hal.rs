@@ -326,8 +326,8 @@ fn mirror_init() {
     }
 }
 
-/// Bench analyser: toggle the marker pin (one owner: the step event
-/// interrupt with timed output, the motion tick with burst output).
+/// Bench analyser: toggle the marker pin (one owner: the motion tick's
+/// entry, burst and timed output alike).
 #[cfg(step_mirror)]
 #[inline(always)]
 pub fn mirror_marker_toggle() {
@@ -523,9 +523,10 @@ pub mod stat {
     /// `bench-stream`: largest entry lateness from the tick's own overrun
     /// (the previous body still running), see `BoardHal::note_tick_entry`.
     pub const LATE_OWN: usize = SPLIT + 5;
-    /// `bench-stream` with timed step output: the filler's merged,
-    /// clamped, seal waits, lost (since boot), then the placement cost
-    /// since the last snapshot: minimum, median, maximum, ticks.
+    /// `bench-stream` with timed step output: the filler's held, merged,
+    /// lost (since boot) and queue high-water (motors 0-3, a byte each),
+    /// then the fill cost since the last snapshot: minimum, median,
+    /// maximum, ticks.
     pub const STEPS: usize = LATE_OWN + 1;
     #[cfg(all(step_timed, feature = "bench-stream"))]
     pub const STEP_WORDS: usize = 8;
@@ -659,7 +660,7 @@ struct BenchWindows {
 #[cfg(all(step_timed, feature = "bench-stream"))]
 #[derive(Clone, Copy, Default)]
 struct StepWindow {
-    play0: kiseki_fw_support::step_play::PlayStats,
+    play0: kiseki_fw_support::step_interval::PlayStats,
     fill0: [u32; 4],
     cost: [u32; 4],
 }
@@ -761,23 +762,17 @@ impl BoardHal {
             held,
             adc_seen: [0; board::ADC_COUNT],
             #[cfg(step_timed)]
-            timed: crate::step_events::TimedOut::new(TickTimer::now_raw()),
+            timed: crate::step_events::TimedOut::new(),
         }
     }
 
-    /// Timed step output: start the frames over at device tick `start`
-    /// (boot, right before the motion interrupt starts).
-    #[cfg(step_timed)]
-    pub fn timed_restart(&mut self, start: u32) {
-        self.timed = crate::step_events::TimedOut::new(start);
-    }
-
-    /// Timed step output, every motion tick after the fast path: seal
-    /// (`TimedOut::seal`); `Some(lost)` when steps were lost.
+    /// Timed step output, every motion tick after the fast path: held
+    /// entries out and the pend owed (`TimedOut::tick_end`); `Some(lost)`
+    /// when steps were lost.
     #[cfg(step_timed)]
     #[inline(always)]
-    pub fn seal_steps(&mut self, now: u32) -> Option<u32> {
-        self.timed.seal(now)
+    pub fn timed_tick_end(&mut self) -> Option<u32> {
+        self.timed.tick_end()
     }
 
     /// The heater pins for the link half's forced-off writes.
@@ -815,7 +810,14 @@ impl BoardHal {
         {
             let f = self.timed.stats();
             let c = self.timed.take_cost();
-            for (i, v) in [f.merged, f.clamped, f.seal_waits, f.lost]
+            let q = &f.queue_max;
+            let qw = u32::from_le_bytes([
+                q.first().copied().unwrap_or(0),
+                q.get(1).copied().unwrap_or(0),
+                q.get(2).copied().unwrap_or(0),
+                q.get(3).copied().unwrap_or(0),
+            ]);
+            for (i, v) in [f.held, f.merged, f.lost, qw]
                 .into_iter()
                 .chain(c)
                 .enumerate()
@@ -1335,9 +1337,9 @@ impl StepOutput for BoardHal {
         crate::step_events::LEAD
     }
 
-    /// Timed step output: hold the sample for this tick's fill. A sample
-    /// above the limit is still placed in full and recorded as an overrun
-    /// (as the burst output).
+    /// Timed step output: the sample's entry into its motor's queue. A
+    /// sample above the limit is still queued in full and recorded as an
+    /// overrun (as the burst output).
     #[cfg(step_timed)]
     #[inline(always)]
     fn step_timed(
@@ -1356,12 +1358,11 @@ impl StepOutput for BoardHal {
         self.timed.push(motor, steps, at, eval);
     }
 
-    /// Timed step output: place this tick's samples into the frames.
+    /// Timed step output: nothing to flush (each sample was queued by
+    /// `step_timed`; the pend owed is made at the tick's end).
     #[cfg(step_timed)]
     #[inline(always)]
-    fn flush_steps(&mut self) {
-        self.timed.fill();
-    }
+    fn flush_steps(&mut self) {}
 
     /// Timed step output: lock-out or `Shutdown` fault: every step not yet
     /// on the pins is dropped.
@@ -1553,13 +1554,17 @@ impl Clock for BoardLink {
         #[cfg(step_timed)]
         let t = {
             let mut t = t;
-            let p = crate::step_events::PLAY_STATS.snapshot();
+            let p = crate::step_events::PLAY_STATS.read();
             let w = &self.windows.steps;
             let (p0, f0) = (w.play0, w.fill0);
             t.timed = true;
-            t.step_events = p.events.wrapping_sub(p0.events);
-            t.step_frames = p.frames.wrapping_sub(p0.frames);
-            t.step_frame_max = p.frame_events_max;
+            // One consistent snapshot (`SharedPlayStats::read`): entries,
+            // writes, steps and busy belong together.
+            t.step_entries = p.entries.wrapping_sub(p0.entries);
+            t.step_pulses = p.pulses.wrapping_sub(p0.pulses);
+            t.step_steps = p.steps.wrapping_sub(p0.steps);
+            t.step_busy = p.busy.wrapping_sub(p0.busy);
+            t.step_run_max = p.run_max;
             t.step_late_max = p.late_max;
             for ((o, a), b) in t
                 .step_late_hist
@@ -1569,18 +1574,14 @@ impl Clock for BoardLink {
             {
                 *o = a.wrapping_sub(b);
             }
-            t.step_run_max = p.run_max;
-            t.step_run_path = p.run_path;
-            t.step_busy = p.busy.wrapping_sub(p0.busy);
-            t.step_entries = p.runs.wrapping_sub(p0.runs);
-            t.step_idle_run_max = p.idle_run_max;
-            t.step_late_frames = p.late_frames.wrapping_sub(p0.late_frames);
-            t.step_waits = p.waits.wrapping_sub(p0.waits);
+            t.step_late_steps = p.late_steps.wrapping_sub(p0.late_steps);
+            t.step_dirs = p.dirs.wrapping_sub(p0.dirs);
+            t.step_capped = p.capped.wrapping_sub(p0.capped);
             let f = [s.steps[0], s.steps[1], s.steps[2], s.steps[3]];
-            t.step_merged = f[0].wrapping_sub(f0[0]);
-            t.step_clamped = f[1].wrapping_sub(f0[1]);
-            t.step_seal_waits = f[2].wrapping_sub(f0[2]);
-            t.step_lost = f[3].wrapping_sub(f0[3]);
+            t.step_held = f[0].wrapping_sub(f0[0]);
+            t.step_merged = f[1].wrapping_sub(f0[1]);
+            t.step_lost = f[2].wrapping_sub(f0[2]);
+            t.step_queue_max = f[3].to_le_bytes();
             let c = w.cost;
             t.step_fill = [c[0], c[1], c[2]];
             t.step_fill_ticks = c[3];
@@ -1594,7 +1595,7 @@ impl Clock for BoardLink {
             #[cfg(step_timed)]
             {
                 b.steps = StepWindow {
-                    play0: crate::step_events::PLAY_STATS.snapshot(),
+                    play0: crate::step_events::PLAY_STATS.read(),
                     fill0: [s.steps[0], s.steps[1], s.steps[2], s.steps[3]],
                     cost: [0; 4],
                 };

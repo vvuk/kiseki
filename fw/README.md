@@ -964,11 +964,13 @@ preempted by SysTick:
 
 ## Timed step output (`KISEKI_STEP_OUTPUT=timed`, G0 only)
 
-Bean ksk-3kkc round B, `docs/step-timing-proposal.md` section 3(a),
-`docs/motion.md` "Timed step placement". **Not run on hardware**
+Bean ksk-3kkc, `docs/step-timing-proposal.md` section 3(a) (mechanism:
+per-motor step intervals, user decision 2026-11-29), `docs/motion.md`
+"Timed step output". **Not run on hardware**
 (`docs/hardware-test-queue.md` #169). The default build is still the
-burst output; with the option off the motion tick's code is unchanged
-(`check-tick-code.sh`: SysTick 3 338 instructions before and after).
+burst output; with the option off the motion tick's step path is
+unchanged (the segment staging and bounded catch-up of ksk-afus apply to
+both).
 
 ```sh
 KISEKI_STEP_OUTPUT=timed cargo build --release            # SKR, normal image
@@ -985,51 +987,45 @@ What changes in a timed image:
   reported as `motion_tick_ticks` = 800. The housekeeping rotation keeps
   its eight slots, so every chore runs half as often (PWM edges 400 us,
   credit kicks 400 us, minimum sensor interval 800 us; proposal section 4).
-  `MAX_STEPS_PER_TICK` is what the step event interrupt can carry within
-  3/8 of the core (`kiseki_fw_support::step_play::G0_TIMED`, from its
-  estimated cost; PROPOSED): 4 (40 000 steps/s per motor, any motor
-  count). Above it the per-sample check raises `Late` StopMotion.
+  `MAX_STEPS_PER_TICK` = `kiseki_fw_support::step_interval::g0_timed(available
+  motors)` (PROPOSED, from the estimated cost): SKR 1 (10 000 steps/s per
+  motor, four motors), EBB36 6. Above it the per-sample check raises
+  `Late` StopMotion.
 * **fw-core evaluates two ticks ahead** (`StepOutput::step_lead` = 1 600
-  device ticks) and hands each sample to `step_timed`; `BoardHal` (motion
-  interrupt) places every tick's samples into the event frames
-  (`step_events::TimedOut`: `Filler::fill` in `flush_steps`,
-  `Filler::seal` after the fast path every tick with the fast path's
-  `now`); a lost step latches `InternalError` (`INTERNAL_STEPS_LOST`).
+  device ticks) and hands each sample to `step_timed`; `BoardHal` turns it
+  into one entry of that motor's queue (`step_events::TimedOut::push`,
+  `Filler::push`: first step time, interval, count; O(1)); after the fast
+  path, every tick, held entries go out and TIM2 is pended once when an
+  entry went to a motor the handler has idle (`TimedOut::tick_end`); a
+  lost step latches `InternalError` (`INTERNAL_STEPS_LOST`).
 * **The step event interrupt** (`src/step_events.rs`, TIM2 capture/compare
-  1, the device clock itself): `kiseki_fw_support::step_play::Events::
-  service` per entry. Per event: if the event is within 2 us, spin to its
-  instant, else program CCR1 and return; at the instant one BSRR write
-  of the set word (every STEP bit of the event, one port), poll TIM2 until
-  3 ticks (>= 250 ns, the `emit_pending` rule) have passed since a read
-  after the store, the reset word; at least 3 ticks low before the next
-  write (pulse or DIR). As soon as a frame is done the next sealed one is
-  begun: its DIR words go to their ports (DIR setup: every event of the
-  frame at least one slot, 1 us, after the DIR write) and its first event
-  is armed directly; an idle sealed frame is passed without an entry; not
-  sealed yet, the handler waits and the motion interrupt pends it when it
-  seals a frame with work or idle frames fill half the ring. Then the
-  events in slot order and the burst tail (never before the frame start).
-  One run plays at most 2 pulses and begins one frame, then re-arms 3 us
-  later (bounded run; late frames are caught up in such runs, never
-  skipping or replaying a bit). Every run adds its time to
-  `PLAY_STATS.busy`; the overrun guard's per-tick rule subtracts it from
-  SysTick's cost. QEMU instruction counts: about 150 per event entry in
-  the steady state (`fw/step-time-bench`). The handler and the tick's
-  placement functions (`step_timed_out`, `Filler::fill`, `place`,
-  `place_fast`, `budget_tail`) run from SRAM with `tick-in-ram` (`build.rs`
-  `RAMTEXT_TIMED`, linker ASSERTs). Analyser builds (`KISEKI_STEP_MIRROR`)
-  begin every frame at its start so the marker shows the frame grid.
+  1, the device clock itself): `kiseki_fw_support::step_interval::Player::
+  service` per entry. Per event: the motors due within 0.5 us (DIR writes
+  for a reversal first, at least 1 us after that motor's last STEP edge
+  and 1 us before its next), one BSRR set write, poll TIM2 until 3 ticks
+  (>= 250 ns) have passed since a read after the store, the reset word;
+  at least 3 ticks low before the next set write; each pulsed motor moves
+  on by its interval (at least 2 us after its last step), takes its next
+  entry at an entry's end; CCR1 for the earliest motor (spin when within
+  2 us). One run makes at most 4 STEP writes, then re-arms 3 us later.
+  Every run adds its time to `PLAY_STATS.busy`; the overrun guard's
+  per-tick rule subtracts it from SysTick's cost. QEMU instruction counts
+  (`fw/step-time-bench/run.sh`): about 285-330 per step event, 160-280 per
+  sample's fill. The handler, the hand-over with the fill
+  (`step_timed_out`) and `recip_change` run from SRAM with `tick-in-ram`
+  (`build.rs` `RAMTEXT_TIMED`, linker ASSERTs).
 * **Priorities** (M0+): 0 TIM2 (step events), 1 SysTick (motion tick), 2
   every other NVIC line; checked at boot and after start against
   `irq_prio::Scheme::timed` (lock-out `InterruptPriority` otherwise).
   What still holds the step events off: PRIMASK critical sections (every
   lock; the M0+ has no BASEPRI) and nothing else. The handler takes no
-  lock and touches only its `IrqCell`, the table's atomics (player side),
-  TIM2 CNT/CCR1/SR, the STEP and DIR BSRRs and its statistics words.
-* **Stops**: ordinary stops let placed frames play out (at most 3 ticks);
-  lock-outs and `Shutdown` faults run `discard_steps` inside a critical
-  section (the handler's armed event and every unplayed frame dropped;
-  the handler goes on through the emptied frames). `force_safe_levels`
+  lock and touches only its `IrqCell`, the queues (consumer side, idle
+  word), TIM2 CNT/CCR1/SR, the STEP and DIR BSRRs and its statistics
+  words.
+* **Stops**: ordinary stops let queued entries play out (at most two
+  ticks); lock-outs and `Shutdown` faults run `discard_steps` inside a
+  critical section (`Player::drop_all`: the taken and queued entries and
+  the filler's held ones dropped, counted). `force_safe_levels`
   (panic, hard fault, unhandled interrupt, overrun-guard trip, refused
   tick, motion stall, bootloader entry via `all_off`) first stops the
   step events for good (CC1IE off, line masked), then forces the pins
@@ -1039,18 +1035,18 @@ What changes in a timed image:
   (`docs/decisions.md`); priorities by the existing IPR/SHPR stores.
 
 **Bench statistics** (bench-stream images, `kiseki/system/timing` pages 3
-and 4, printed by `kiseki-cli bench stream` as `timed steps:` lines):
-events and frames played, most events per frame, event entry lateness
-(TIM2 CNT at entry minus the armed CCR1: interrupt entry latency plus
-whatever held it off) as a maximum and a histogram (<= 1, 2, 4, 8, 16,
-> 16 us), the longest handler run and what it did (pulses, frames begun,
-idle frames passed, DIR words, capped / late / waiting), frames begun a
-frame or more late, frames begun after their start, steps the event
-budget sent to the tail, clamped samples, seal
-waits, lost steps, and the placement cost per tick with steps (fill +
-seal, the handler's preemptions subtracted): minimum, median (1 us
-bins), maximum. The tick's own costs (`tick`, `fast path`) include the
-step events that preempted it.
+and 4, printed by `kiseki-cli bench stream` as `timed steps:`, `event
+interrupt cost:`, `event entry lateness`, `queues:` and `fill` lines):
+handler entries, STEP writes, steps, busy time and the mean per entry,
+per write and per step (one consistent snapshot: the mean per entry can
+never exceed the run maximum plus the 6-tick entry estimate), the longest
+run, DIR writes, capped runs, entry lateness (TIM2 CNT at entry minus the
+armed CCR1) as a maximum and a histogram (<= 1, 2, 4, 8, 16, > 16 us),
+steps emitted past their window, queue high-water per motor, entries held
+and merged by a full queue, lost steps, and the fill cost per tick with
+steps (the pushes only: evaluation and the handler's preemptions taken
+out): minimum, median (1 us bins), maximum. The tick's own costs (`tick`,
+`fast path`) include the step events that preempted it.
 
 **Mirror pins for a logic analyser** (bench images only, burst or timed):
 `KISEKI_STEP_MIRROR=<marker>,<motor 0 mirror>,<motor 1 mirror>...`
@@ -1062,7 +1058,7 @@ port; their input slots become unavailable). On the SKR Mini E3 V3.0 use
 |---|---|---|
 | 4 | PB8 | copy of motor 0's (X) STEP level, set and reset in the same BSRR write as the real STEP pin |
 | 5 | PB9 | copy of motor 1's (Y) STEP level, same write |
-| 10 | PB5 | marker: toggles at each output frame start (timed) or each motion tick entry (burst) |
+| 10 | PB5 | marker: toggles at each motion tick's entry (burst and timed alike; never in the step event interrupt) |
 | 2 | GND | analyser ground |
 
 Sample at 24 MHz or more (pulses are >= 375 ns). The real driver enables
@@ -1074,12 +1070,12 @@ KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --
 KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream
 ```
 
-**Size** (text + data, 2026-11-29): SKR normal burst 147 168, timed
-157 408 (+10.2 KiB: placement and handler; .bss +6.6 KiB, the event
-table 5.6 KiB); SKR bench burst with mirrors 154 712, timed with mirrors
-167 112. EBB36 (no probe) burst 103 072, timed 109 660: above its 85 %
-budget (104 448 of 122 880), so the timed EBB36 image builds only with
-`KISEKI_SIZE_BUDGET_PCT=90` for now (OPEN in `docs/decisions.md`).
+**Size** (text + data, 2026-11-29, interval mechanism; before it, the
+slot table): SKR normal burst 147 772 (147 168; +604: segment staging and
+bounded catch-up in fw-core), timed 152 932 (157 980). EBB36 (no probe)
+burst 103 712 (103 076), timed 106 884 (109 876): still above its 85 %
+budget (104 448 of 122 880; 87.0 %), so the timed EBB36 image builds only
+with `KISEKI_SIZE_BUDGET_PCT=90` for now (OPEN in `docs/decisions.md`).
 
 ## Eddy probe (LDC1612 coil board)
 

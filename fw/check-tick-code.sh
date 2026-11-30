@@ -40,34 +40,31 @@ WIDE='__aeabi_uidiv|__aeabi_uidivmod|__aeabi_idiv|__aeabi_idivmod|__multi3|__aea
 # A name starting with "~" matches anywhere in the demangled symbol
 # (generic methods print as `<Type<..>>::name::<..>`).
 CHECKS='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
-kiseki_fw_core::motion::start_segment|160|
+kiseki_fw_core::motion::start_segment|200|
 kiseki_fw_core::motion::segment_done|175|
 SysTick|3550|__aeabi_uidiv=1
 <kiseki_fw_stm32::hal::BoardHal>::emit_pending|700|
 ~::pulse_run_one::<|70|'
 # A timed step output image (KISEKI_STEP_OUTPUT=timed: it has the
-# `step_events::TABLE`; every image has a `TIM2` symbol, the default
-# handler's alias) has no burst path; instead the step event interrupt and the
-# placement the motion tick calls every tick are checked (ksk-3kkc round
-# B, 2026-11-29: SysTick 3,504 / bench 3,908: the seal and the lost-step
-# check inline, plus the bench's placement cost; TIM2 588 / bench 960:
-# the whole handler with `Player` and the bench statistics inlined, no
-# call but the cold refusal count; step_timed_out 125 / bench 148, fill
-# 433, place 286, place_fast 79; fix round B, same day: TIM2 819 with the
-# per-run cap, early frame begin and idle-frame pass (bench 1,117); place_fast 100 and the
-# new budget_tail 96 with the event budget applied at the fill). Bounds cover
-# the bench image. Run it
-# on a timed image too: `sh check-tick-code.sh <timed ELF>`.
+# `step_events::QUEUES`; every image has a `TIM2` symbol, the default
+# handler's alias) has no burst path; instead the step event interrupt and
+# the fill the motion tick calls are checked. Interval mechanism (ksk-3kkc,
+# user decision 2026-11-29): TIM2 is the whole handler with
+# `step_interval::Player::service` inlined (bench image: with the
+# statistics); step_timed_out is the hand-over with `Filler::push` inlined
+# (one entry per motor sample, no per-step work); recip_change the
+# reciprocal on a speed change (its one division: the reseed). Bounds
+# cover the bench image (2026-11-29: TIM2 1 246, step_timed_out 345 with
+# the bench fill timing, recip_change 166; normal image TIM2 984, step_timed_out 327).
+# Run it on a
+# timed image too: `sh check-tick-code.sh <timed ELF>`.
 CHECKS_TIMED='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
-kiseki_fw_core::motion::start_segment|160|
+kiseki_fw_core::motion::start_segment|200|
 kiseki_fw_core::motion::segment_done|175|
 SysTick|4100|__aeabi_uidiv=1
-TIM2|1200|
-~::step_timed_out::<|210|
-~step_time::Filler<4>>::fill::<|480|
-kiseki_fw_support::step_time::place|320|
-kiseki_fw_support::step_time::place_fast|120|
-kiseki_fw_support::step_time::budget_tail|110|'
+TIM2|1400|
+~::step_timed_out::<|380|
+kiseki_fw_support::step_interval::recip_change|190|__aeabi_uidiv=1'
 # Since ksk-dhie step 3 the fast path (formerly `Device::fast_path_busy`)
 # is inlined into SysTick (in SRAM with tick-in-ram) and the chore of the
 # tick is `motion::run_chore` (out of line, flash: H's intake and one
@@ -86,6 +83,9 @@ kiseki_fw_support::step_time::budget_tail|110|'
 # and the refused-tick latch is out of line (`TickHold::run_held`).
 # segment_done 165 -> 175 (step 3): the split ports reach the shared words
 # through their own references (`MotionPort`), five more instructions.
+# start_segment 146 -> 193 (ksk-afus, 2026-11-29): it takes the staged
+# segment first (`MMotor::staged`, a copy instead of the ring pop on the
+# boundary tick); the pop moved to `stage_one` (one motor per tick).
 
 NM=${NM:-llvm-nm}
 dis=$(mktemp)
@@ -96,7 +96,7 @@ trap 'rm -f "$dis" "$syms"' EXIT
 # `tick-in-ram` image the linker's global section markers share the tick
 # functions' addresses and would hide their names in objdump's labels).
 "$NM" -C -S --defined-only "$ELF" | awk '$3 ~ /^[tT]$/' >"$syms"
-if "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::step_events::TABLE$'; then
+if "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::step_events::QUEUES$'; then
   echo "check-tick-code: timed step output image"
   CHECKS=$CHECKS_TIMED
 fi

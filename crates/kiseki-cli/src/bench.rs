@@ -877,70 +877,48 @@ pub fn report(
         }
         let lm = max(&|t| t.step_late_max);
         let rm = max(&|t| t.step_run_max);
-        // The longest run's path (`step_play::RunPath`, packed).
-        let p = sm
-            .iter()
-            .max_by_key(|t| t.step_run_max)
-            .map_or(0, |t| t.step_run_path);
-        let _ = writeln!(
-            s,
-            "  timed steps: {} events in {} frames, events per frame max {}; handler run max {} ({:.1} us: {} pulses, {} frames begun, {} idle passed, {} DIR{}{}{})",
-            sum(&|t| t.step_events),
-            sum(&|t| t.step_frames),
-            max(&|t| t.step_frame_max),
-            rm,
-            us(rm),
-            p & 0xFF,
-            (p >> 8) & 31,
-            (p >> 13) & 31,
-            (p >> 18) & 31,
-            if p & (1 << 29) != 0 { ", capped" } else { "" },
-            if p & (1 << 30) != 0 {
-                ", late catch-up"
-            } else {
-                ""
-            },
-            if p & (1 << 31) != 0 {
-                ", left waiting"
-            } else {
-                ""
-            },
-        );
-        let (busy, entries, events, frames) = (
+        let (busy, entries, pulses, steps) = (
             sum(&|t| t.step_busy),
             sum(&|t| t.step_entries),
-            sum(&|t| t.step_events),
-            sum(&|t| t.step_frames),
+            sum(&|t| t.step_pulses),
+            sum(&|t| t.step_steps),
         );
         let per = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f64 / b as f64 };
         let period = u64::from(sm.first().map_or(0, |t| t.period));
-        let im = max(&|t| t.step_idle_run_max);
         let _ = writeln!(
             s,
-            "  event interrupt cost: {busy} device ticks in {entries} entries: mean {:.1} per entry, {:.1} per pulse; {:.1} % of the frames' time; longest run without a pulse {im} ({:.1} us)",
-            per(busy, entries),
-            per(busy, events),
-            100.0 * per(busy, frames * period),
-            us(im),
+            "  timed steps: {steps} steps in {pulses} STEP writes, {entries} handler entries; run max {rm} ({:.1} us); {} DIR writes, {} runs capped",
+            us(rm),
+            sum(&|t| t.step_dirs),
+            sum(&|t| t.step_capped),
         );
         let _ = writeln!(
             s,
-            "  event entry lateness max {} ({:.1} us); entries <=1 / <=2 / <=4 / <=8 / <=16 / >16 us: {}",
+            "  event interrupt cost: {busy} device ticks: mean {:.1} per entry (run max {rm}), {:.1} per write, {:.1} per step; {:.1} % of the window",
+            per(busy, entries),
+            per(busy, pulses),
+            per(busy, steps),
+            100.0 * per(busy, ticks * period),
+        );
+        let _ = writeln!(
+            s,
+            "  event entry lateness max {} ({:.1} us); entries <=1 / <=2 / <=4 / <=8 / <=16 / >16 us: {}; steps late (past their window) {}",
             lm,
             us(lm),
             hist.iter()
                 .map(u64::to_string)
                 .collect::<Vec<_>>()
-                .join(" / ")
+                .join(" / "),
+            sum(&|t| t.step_late_steps),
         );
+        let qm = sm.iter().fold([0u8; 4], |a, t| {
+            core::array::from_fn(|i| a[i].max(t.step_queue_max[i]))
+        });
         let _ = writeln!(
             s,
-            "  frames late (a frame or more) {}, begun after their start {}; steps to the tail (budget) {}, clamped {}, seal waits {}, steps lost {}",
-            sum(&|t| t.step_late_frames),
-            sum(&|t| t.step_waits),
+            "  queues: high-water per motor {qm:?}; entries held (full queue) {}, merged {}; steps lost {}",
+            sum(&|t| t.step_held),
             sum(&|t| t.step_merged),
-            sum(&|t| t.step_clamped),
-            sum(&|t| t.step_seal_waits),
             sum(&|t| t.step_lost)
         );
         let with: Vec<&TickTiming> = sm.iter().filter(|t| t.step_fill_ticks > 0).collect();
@@ -949,7 +927,7 @@ pub fn report(
         let (_, fmed, _) = spread(with.iter().map(|t| t.step_fill[1]).collect());
         let _ = writeln!(
             s,
-            "  placement (fill + seal, ticks with steps, event interrupt excluded): min {fmin} / median {fmed} / max {fmax} ({:.1} / {:.1} / {:.1} us) over {} ticks",
+            "  fill (entries pushed per tick with steps, evaluation and event interrupt excluded): min {fmin} / median {fmed} / max {fmax} ({:.1} / {:.1} / {:.1} us) over {} ticks",
             us(fmin),
             us(fmed),
             us(fmax),

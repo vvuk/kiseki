@@ -325,15 +325,10 @@ pub fn install(
         defmt::error!("motion interrupt not started (boot check)");
         return;
     }
-    // Timed step output: frame 0 starts one motion tick from now; the
-    // step event interrupt starts (waiting for its first frame) before
-    // the motion interrupt that fills it.
+    // Timed step output: the step event interrupt starts (every motor
+    // idle) before the motion interrupt that fills its queues.
     #[cfg(step_timed)]
-    {
-        let t0 = crate::hal::TickTimer::now_raw().wrapping_add(MOTION_TICK_TICKS);
-        let _ = MOTION.with(|m| m.hal.timed_restart(t0));
-        crate::step_events::start();
-    }
+    crate::step_events::start();
     syst.set_clock_source(SystClkSource::Core);
     syst.set_reload(SYSTICK_RELOAD);
     syst.clear_current();
@@ -431,9 +426,10 @@ impl MotionSide {
     /// One motion tick's body after the entry note (see [`tick`]).
     #[inline(always)]
     fn run(&mut self, start: u32, site: u8) {
-        // Bench analyser, burst output: the marker toggles every tick
-        // (timed output: every frame, in the step event interrupt).
-        #[cfg(all(step_mirror, not(step_timed)))]
+        // Bench analyser: the marker toggles at every motion tick's entry,
+        // burst and timed output alike (never in the step event
+        // interrupt, whose entry pattern stays as without mirrors).
+        #[cfg(step_mirror)]
         crate::hal::mirror_marker_toggle();
         // Timed step output: the event interrupt's busy time at the start
         // (the guard takes its preemptions out of this body's cost).
@@ -458,10 +454,10 @@ impl MotionSide {
         // `MotionCtx::tick` in two parts: the fast path inline (in SRAM
         // with `tick-in-ram`), the chore out of line (flash).
         let now = m.fast_path(hal);
-        // Timed step output: seal every tick (also without steps) with the
-        // `now` the fast path evaluated against; lost steps latch.
+        // Timed step output: held entries out and the pend owed, every
+        // tick; lost steps latch.
         #[cfg(step_timed)]
-        if let Some(lost) = hal.seal_steps(now) {
+        if let Some(lost) = hal.timed_tick_end() {
             steps_lost(m, hal, lost);
         }
         let chore = m.next_chore();
@@ -533,7 +529,7 @@ impl MotionSide {
         // The end of the whole body for the guard.
         // Timed step output: the per-tick rule judges this body's own work
         // (the event interrupt's share is bounded by construction,
-        // `step_play::G0_TIMED`); the window rule the wall time (PROPOSED).
+        // `step_interval::g0_timed`); the window rule the wall time (PROPOSED).
         // The end and the busy total are read as a pair, so a handler run
         // after the end is not taken out of this body (a run between the
         // start and `busy0` stays in it: conservative).
@@ -593,8 +589,8 @@ impl MotionSide {
     }
 }
 
-/// Timed step output: the filler could not place `lost` steps (a full
-/// burst tail or ring): the count is wrong, so `InternalError`
+/// Timed step output: the filler could not queue `lost` steps (a full
+/// queue holding an entry of the other direction): the count is wrong, so `InternalError`
 /// (`INTERNAL_STEPS_LOST`, low 16 bits the count) is latched like a boot
 /// lock-out, which also discards what is pending.
 #[cfg(step_timed)]

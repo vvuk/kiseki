@@ -26,10 +26,11 @@ with STEP on 4 GPIO ports (multi-port step slots, estimated 16 steps/tick),
 TMC2209 socket modules configured over each socket's own line by a software
 UART (`kiseki/driver/attach`, gated; tested on the simulator and host only);
 `fw/README.md`), not yet run on hardware. Precisely timed steps
-(`docs/step-timing-proposal.md`): placement and simulator done; on the
-G0 behind `KISEKI_STEP_OUTPUT=timed` (TIM2 compare event interrupt, 10
-kHz tick, analyser mirror pins for bench images) builds, not run on
-hardware (#169); burst output stays the default. CAN firmware for
+(`docs/step-timing-proposal.md`; per-motor step intervals, user decision
+2026-11-29): on the G0 behind `KISEKI_STEP_OUTPUT=timed` (one entry per
+motor sample, TIM2 compare event interrupt, 10 kHz tick, analyser mirror
+pins for bench images) builds and runs in the simulator, not run on
+hardware (#171); burst output stays the default. CAN firmware for
 the EBB36 CAN V1.2 toolhead (FDCAN in classic mode, discovery, node
 traffic; `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and
@@ -61,10 +62,10 @@ and the separate `kiseki-monitor` (terminal UI, record/replay, WebSocket
 feed; `docs/monitor.md`) run on the simulator (`--pace N` holds a
 simulation to N x real time); the web UI (`web/`, Svelte + TypeScript,
 uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
-Precisely timed steps (`docs/step-timing-proposal.md`, accepted): round A
-(placement inside the tick, G0 event frames, `fw-support::step_time`) runs
-in the simulator's timed back end at 10 kHz (`SimStepOutput::Timed`); the
-firmware still emits per-tick bursts.
+Precisely timed steps (`docs/step-timing-proposal.md`, accepted; interval
+mechanism, `fw-support::step_interval`) run in the simulator's timed back
+end at 10 kHz (`SimStepOutput::Timed`); the default firmware still emits
+per-tick bursts.
 
 ## Repo map
 
@@ -75,7 +76,7 @@ firmware still emits per-tick bursts.
 | `crates/kiseki-link` | `Link` trait, CAN framing codec, stream framing codec (COBS + CRC, for USB CDC-ACM/UART), in-memory links (real time `mem`, virtual time `vlink`), SocketCAN I/O, serial/pty `SerialLink` |
 | `crates/kiseki-fw-core` | no_std, no alloc, HAL-independent device logic as three cores (`MotionCore`, `HouseCore`, `LinkCore`) joined by `shared` (single-writer atomics, stop words, seqlock cells, SPSC rings from `fw-support::spsc`); `Device` wraps them under one lock (step 2 of `docs/firmware-contexts-proposal.md`; tests only); `ctx::split` gives `MotionCtx` (motion interrupt) and `LinkCtx` (thread mode), which the firmware and the simulator run (step 3); feature `schedule`: the cores one at a time in any order (`Device::run_m`/`run_h`/`run_l_*`, core-level adversarial tests in `tests_schedule.rs`); adversarial schedules on `MotionCtx`/`LinkCtx` with the interrupt run inside L's operations at its preemption points (`preempt.rs`, tests only) in `tests_ctx_schedule.rs`; TMC UART datagram codec (`tmc_uart`) |
 | `crates/kiseki-time` | `Clock` (real or virtual), `Monitor`, `Lock`, `World`: the deterministic virtual-time scheduler every host timer, sleep and wait goes through |
-| `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; `SimConfig::schedule`: the firmware's order (default) or `SimSchedule::Interleaved` (cores one at a time, seeded, H and L late); simulated TMC2209 register files (fault injection); `SimConfig::step_output`: burst (default) or timed steps (`timed.rs`: fw-support's placement in virtual time, a tick per step); `kiseki-sim` bin |
+| `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; `SimConfig::schedule`: the firmware's order (default) or `SimSchedule::Interleaved` (cores one at a time, seeded, H and L late); simulated TMC2209 register files (fault injection); `SimConfig::step_output`: burst (default) or timed steps (`timed.rs`: fw-support's `step_interval` filler and handler on a simulated counter, a tick per step); `kiseki-sim` bin |
 | `crates/kiseki-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
 | `crates/kiseki-kdl` | shared strict-KDL machinery (diagnostics, did-you-mean, include/replace/remove layering) for board files and printer configs |
 | `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing, heaters, fans, extruder, probe, probing, z-tilt, bed-mesh), validated against board files |
@@ -88,7 +89,7 @@ firmware still emits per-tick bursts.
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
 | `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`), typed telemetry model checked against the Rust types; later the control and config front ends; `web/README.md` |
-| `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family; `src/step_events.rs`: the G0's timed step output); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces (`step_time`, `step_play`: timed placement and event playback); `fw/README.md` |
+| `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family; `src/step_events.rs`: the G0's timed step output); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces (`step_interval`: timed step entries, queues and the event handler); `fw/README.md` |
 | `boards/` | board definition files `<id>.board.kdl` |
 | `docs/` | agent-facing source of truth for design and decisions |
 | `.beans/` | work tracking (beans); completed beans carry change summaries |
@@ -110,7 +111,7 @@ firmware still emits per-tick bursts.
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/motion-shaping-proposal.md` | proposal (not implemented): where pressure advance and input shaping go, with offline numbers |
-| `docs/step-timing-proposal.md` | accepted, round A built (placement, simulator): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |
+| `docs/step-timing-proposal.md` | accepted; G0 built with per-motor step intervals (user decision 2026-11-29, replacing the slot table): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |
 | `docs/firmware-contexts-proposal.md` | firmware split into motion, housekeeping and link contexts with lock-free queues, priorities, budgets, dual-core outline (ksk-dhie: steps 1-3 built, step 3 not measured on hardware; step 4 and dual core proposal only) |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |

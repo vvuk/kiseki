@@ -597,21 +597,21 @@ fn main() {
         ))
     };
     // Timed step output: what the step event interrupt can carry within
-    // its share of the core, lowered until a motion tick with every
-    // available motor at the limit fits the period
-    // (kiseki_fw_support::step_play::g0_timed).
+    // its share of the core with every available motor at the limit, and
+    // the whole motion tick within its budget
+    // (kiseki_fw_support::step_interval::g0_timed).
     let (max_steps, why) = if timed {
         let motors = res.motors.iter().filter(|m| !m.unused).count() as u32;
-        let l = kiseki_fw_support::step_play::g0_timed(motors);
+        let l = kiseki_fw_support::step_interval::g0_timed(motors);
         if l.steps_per_tick == 0 {
             fail(format!(
-                "board {}: timed step output: a motion tick with {motors} motors at one step per tick does not fit the period (kiseki_fw_support::step_play::g0_timed)",
+                "board {}: timed step output: a motion tick with {motors} motors at one step per tick does not fit the period (kiseki_fw_support::step_interval::g0_timed)",
                 board.id
             ));
         }
         (
             l.steps_per_tick,
-            "timed step output: kiseki_fw_support::step_play::g0_timed, the handler's share and the tick cost with every motor at the limit",
+            "timed step output: kiseki_fw_support::step_interval::g0_timed, the handler's share and the tick budget with every motor at the limit",
         )
     } else {
         (
@@ -919,8 +919,11 @@ const RAMTEXT_BURST: &[(&str, &str)] = &[
 ];
 
 /// `tick-in-ram` with `KISEKI_STEP_OUTPUT=timed`: the step event
-/// interrupt (TIM2, everything it calls inlined into it) and the
-/// filler's out-of-line functions the motion tick calls every tick.
+/// interrupt (TIM2, everything it calls inlined into it) and the fill's
+/// out-of-line functions the motion tick calls (the hand-over with
+/// `Filler::push` inlined into it, the reciprocal update on a speed
+/// change). The full-queue path (`queue_slow`) and the slow path's
+/// division stay in flash: rare.
 const RAMTEXT_TIMED: &[(&str, &str)] = &[
     ("TIM2", ".text.TIM2"),
     (
@@ -928,20 +931,8 @@ const RAMTEXT_TIMED: &[(&str, &str)] = &[
         ".text*._R*14kiseki_fw_core6motion14step_timed_out*",
     ),
     (
-        "step_time::Filler::fill",
-        ".text*._R*17kiseki_fw_support9step_time*6Filler*4fill*",
-    ),
-    (
-        "step_time::place",
-        ".text*._R*17kiseki_fw_support9step_time5place*",
-    ),
-    (
-        "step_time::place_fast",
-        ".text*._R*17kiseki_fw_support9step_time10place_fast*",
-    ),
-    (
-        "step_time::budget_tail",
-        ".text*._R*17kiseki_fw_support9step_time11budget_tail*",
+        "step_interval::recip_change",
+        ".text*._R*17kiseki_fw_support13step_interval12recip_change*",
     ),
 ];
 

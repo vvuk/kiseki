@@ -852,6 +852,12 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.m.segment_starts()
     }
 
+    /// Segment starts that popped their ring in the boundary tick (test).
+    #[cfg(test)]
+    pub(crate) fn segment_start_pops(&self) -> u32 {
+        self.m.segment_start_pops()
+    }
+
     /// No motor has a stream running or queued.
     pub fn motion_idle(&mut self) -> bool {
         let lp = self.sh.link();

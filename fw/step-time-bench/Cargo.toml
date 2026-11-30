@@ -1,5 +1,5 @@
-# Instruction-count bench of the timed step fill and player
-# (`kiseki_fw_support::step_time`) on the Cortex-M0 model of QEMU: not part
+# Instruction-count bench of the timed step fill and handler
+# (`kiseki_fw_support::step_interval`) on the Cortex-M0 model of QEMU: not part
 # of the firmware workspace, not built by the checks. Run `./run.sh`.
 [package]
 name = "step-time-bench"

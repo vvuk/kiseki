@@ -12,6 +12,7 @@
 //! publishes its state in [`crate::shared::MotionWords`]. Requests L
 //! forwards here are answered here (into the same outbox).
 
+use crate::Queued;
 use crate::groups::{Group, Trigger, Watch};
 use crate::shared::{
     ACTIVE, ENABLED, G_IN_USE, G_PINS, HouseWords, LinkWords, MotionPort, ProbeSnap, STOP_HALT,
@@ -74,6 +75,12 @@ struct MMotor {
     last_completed_seq: Option<u8>,
     enabled: bool,
     enabled_since: Tick,
+    /// The next segment, taken out of the ring ahead of its start by
+    /// [`MotionCore::stage_one`] (one motor per tick), so the tick in
+    /// which a segment ends only switches terms: four motors starting
+    /// segments in the same tick no longer pop four rings in it (ksk-afus).
+    /// Always of the motor's epoch when set (cleared on every stop).
+    staged: Option<Queued>,
 }
 
 impl MMotor {
@@ -91,6 +98,7 @@ impl MMotor {
             last_completed_seq: None,
             enabled: false,
             enabled_since: 0,
+            staged: None,
         }
     }
     fn status(&self) -> u8 {
@@ -134,6 +142,12 @@ pub struct MotionCore<const M: usize, const Q: usize, const P: usize> {
     probes: [ProbeSnap; MAX_PROBES],
     /// Segments started (wrapping; statistics only).
     starts: u32,
+    /// Segment starts that found nothing staged and popped the ring in the
+    /// boundary tick (stream starts, and a segment queued too late to be
+    /// staged).
+    start_pops: u32,
+    /// Next motor [`MotionCore::stage_one`] looks at.
+    stage_rr: u8,
 }
 
 /// Largest tick parameter: wrapping tick arithmetic compares signed
@@ -163,6 +177,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             seen_l: StopSeen::default(),
             probes: [ProbeSnap::default(); MAX_PROBES],
             starts: 0,
+            start_pops: 0,
+            stage_rr: 0,
         }
     }
 
@@ -180,6 +196,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     pub(crate) fn segment_starts(&self) -> u32 {
         self.starts
     }
+    /// Segment starts that popped the ring in their own tick.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn segment_start_pops(&self) -> u32 {
+        self.start_pops
+    }
     pub(crate) fn motor_active(&self, motor: u8) -> bool {
         self.motors
             .get(usize::from(motor))
@@ -191,7 +212,10 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     }
 
     fn busy(&self, p: &MotionPort<'_, M, Q>, i: usize) -> bool {
-        self.motors.get(i).is_some_and(|m| m.active) || p.seg_len(i) != 0
+        self.motors
+            .get(i)
+            .is_some_and(|m| m.active || m.staged.is_some())
+            || p.seg_len(i) != 0
     }
 
     fn unavailable<H: MotionHal>(hal: &H, motor: u8) -> bool {
@@ -647,6 +671,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         }
         m.eval.stop();
         m.active = false;
+        m.staged = None;
         p.mw().publish_stop(p.tok(), i, m.eval.position());
         m.epoch = p.mw().epoch(i);
         // Store (epoch) then load (the ring's tail in `discard`), against
@@ -1130,10 +1155,43 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if stepped {
             hal.flush_steps();
         }
+        if live {
+            self.stage_one(p);
+        }
         if !live {
             // Entered with the hint set: only a change needs the stores.
             self.hint_motion = false;
             self.sync_busy();
+        }
+    }
+
+    /// Stage the next segment of one active motor (round robin, one per
+    /// tick): its ring entry is popped now, so the tick its current segment
+    /// ends in only copies terms. Out of line and cold: a pop per segment,
+    /// spread over the ticks.
+    #[inline(never)]
+    #[cold]
+    fn stage_one(&mut self, p: &mut MotionPort<'_, M, Q>) {
+        for _ in 0..M {
+            let i = usize::from(self.stage_rr);
+            let n = i.wrapping_add(1);
+            self.stage_rr = if n >= M { 0 } else { n as u8 };
+            let Some(m) = self.motors.get_mut(i) else {
+                continue;
+            };
+            if !m.active || m.staged.is_some() || m.eval.is_idle() {
+                continue;
+            }
+            let q = loop {
+                match p.segs().pop(i) {
+                    Some(q) if q.epoch != m.epoch => continue,
+                    q => break q,
+                }
+            };
+            if q.is_some() {
+                m.staged = q;
+                return;
+            }
         }
     }
 
@@ -1158,6 +1216,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         let lead = hal.step_lead();
         let due = now.wrapping_add(lead);
         let starts = &mut self.starts;
+        let pops = &mut self.start_pops;
         for i in from..M {
             let Some(m) = self.motors.get_mut(i) else {
                 break;
@@ -1165,8 +1224,16 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             if !m.active {
                 continue;
             }
-            while tick_diff(due, m.next_sample) >= 0 {
+            // Catch-up bounded per tick ([`CATCH_UP`]): a late tick costs
+            // at most that many samples per motor, the rest follow in the
+            // next ticks, so an overrun cannot feed itself.
+            let mut n = 0u32;
+            while tick_diff(due, m.next_sample) >= 0 && n < CATCH_UP {
+                n = n.wrapping_add(1);
                 if m.eval.is_idle() {
+                    if m.staged.is_none() {
+                        *pops = pops.wrapping_add(1);
+                    }
                     match start_segment(m, p, i) {
                         Start::Loaded => *starts = starts.wrapping_add(1),
                         Start::Empty => break,
@@ -1422,12 +1489,16 @@ fn start_segment<const M: usize, const Q: usize>(
     p: &mut MotionPort<'_, M, Q>,
     i: usize,
 ) -> Start {
-    // Entries of an older epoch were pushed across a stop: dropped.
-    let q = loop {
-        match p.segs().pop(i) {
-            Some(q) if q.epoch != m.epoch => continue,
-            q => break q,
-        }
+    // The staged segment (popped ahead, of this epoch), else the ring;
+    // entries of an older epoch were pushed across a stop: dropped.
+    let q = match m.staged.take() {
+        Some(q) if q.epoch == m.epoch => Some(q),
+        _ => loop {
+            match p.segs().pop(i) {
+                Some(q) if q.epoch != m.epoch => continue,
+                q => break q,
+            }
+        },
     };
     let Some(q) = q else {
         m.active = false;
@@ -1472,6 +1543,13 @@ fn step_out<H: MotionHal>(hal: &mut H, i: usize, steps: i32) {
 /// burst output has nothing pending: no effect.
 pub(crate) const ORDINARY_STOP_DROPS_STEPS: bool = false;
 
+/// Most samples one motor evaluates per motion tick: a tick entered late
+/// (held off, or after an overrunning tick) catches up at most this many,
+/// so its cost stays bounded and an overrun cannot feed itself (ksk-afus);
+/// the rest follow one extra per tick. Two: a tick merged into its
+/// successor (one trigger lost) is caught up in that successor.
+pub(crate) const CATCH_UP: u32 = 2;
+
 /// The timed hand-over (a timed back end only), out of line as
 /// [`step_out`].
 #[inline(never)]
@@ -1499,7 +1577,8 @@ fn segment_done<const M: usize, const Q: usize>(
     m.completed = m.completed.wrapping_add(1);
     m.last_completed_seq = Some(m.current_seq);
     p.mw().set_completed(p.tok(), i, m.completed);
-    let left = p.seg_len(i);
+    // The staged next segment is still queued for this count.
+    let left = p.seg_len(i).wrapping_add(usize::from(m.staged.is_some()));
     // A quarter of the queue came free since the last report: a Credit
     // is due (H sends it).
     let free = Q.saturating_sub(left) as u16;

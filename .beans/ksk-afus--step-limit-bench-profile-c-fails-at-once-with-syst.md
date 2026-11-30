@@ -21,3 +21,19 @@ Cause: the steady tick cost at the advertised limit. QEMU counts (`fw/step-time-
 Fix (PROPOSED): `step_play::TimedLimits::with_tick` / `g0_timed(motors)` lowers the advertised limit until the tick with every available motor at the limit fits the period (`G0_FILL` cost model); SKR: 2 steps/tick (model 765 device ticks), one motor: 4. Compile-time assert `tick_cost <= period`. Profile c then runs at 2. Test: `step_play_tests::g0_limit_from_the_tick_cost`.
 
 - [ ] hardware: profile c at the new limit completes bit-exact without overruns; tick max under 800
+
+## Segment starts staged (2026-11-29, interval round)
+
+Confirmed from code: a segment boundary runs `segment_done` (170
+instructions) and `start_segment` (146, a ring pop of a 48-byte entry),
+both out of line in flash, per motor; four motors in one tick at 10 kHz
+need ~4 x 150-240 device ticks, above the 800-tick period at any step
+rate, and fw-core's catch-up evaluated every overdue sample of every
+motor in the next tick, so the overrun fed itself. Fix (burst and timed):
+`MotionCore::stage_one` pops one active motor's next segment per tick
+into `MMotor::staged` (the boundary tick only copies terms; the staged
+slot counts free in credits), and `CATCH_UP` = 2 samples per motor per
+tick. Tests: `four_motors_switch_segments_in_the_same_tick` (only the
+four stream starts pop in their own tick), `late_tick_catch_up_is_bounded`.
+
+- [ ] hardware #171: profile c completes on both outputs

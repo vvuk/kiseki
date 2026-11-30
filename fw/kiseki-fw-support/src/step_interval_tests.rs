@@ -1,0 +1,786 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Host tests of `step_interval`: the arithmetic pinned against exact values
+//! and the evaluator, then seeded runs of filler + player on a virtual
+//! counter (lateness, coincident motors, full queues, lock-out).
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation
+)]
+
+use super::*;
+extern crate std;
+use core::cell::Cell;
+use kiseki_motion_eval::{Evaluator, FRAC_BITS, ONE as Q55, Prepared};
+use std::vec::Vec;
+
+fn rng(s: &mut u64) -> u64 {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    *s
+}
+fn unit(s: &mut u64) -> f64 {
+    (rng(s) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Motion tick of the G0 at 10 kHz, device ticks.
+const T: u32 = 800;
+
+#[test]
+fn chord_from_evaluator_terms() {
+    let c = Chord::from_q55(Q55 / 4, 3 * Q55 / 2);
+    assert_eq!(c.frac, ONE / 4);
+    assert_eq!(c.d1, 3 * ONE as i32 / 2);
+    let c = Chord::from_q55(0, -(Q55 / 2));
+    assert_eq!(c.d1, -(ONE as i32 / 2));
+    let c = Chord::from_q55(Q55 - 1, kiseki_motion_eval::D1_LIMIT);
+    assert_eq!(c.d1, 127 << 24);
+    assert_eq!(c.frac, ONE - 1);
+}
+
+/// Exact crossing u_i of step `i` (1-based) of a sample from Q.55 `frac`
+/// with Q.55 `d1`, by the evaluator's floor.
+fn exact_u(frac: i64, d1: i64, i: i64) -> f64 {
+    let f = frac as f64 / Q55 as f64;
+    let d = (d1 as f64 / Q55 as f64).abs();
+    if d1 > 0 {
+        (i as f64 - f) / d
+    } else {
+        (i as f64 - 1.0 + f) / d
+    }
+}
+
+/// The nominal step times of an entry (Q.16 device ticks from `at`).
+fn nominal(e: &Entry, at: u32) -> Vec<f64> {
+    let mut v = Vec::new();
+    let mut t = f64::from(e.first.wrapping_sub(at)) + f64::from(e.frac) / 65536.0;
+    for _ in 0..e.steps.unsigned_abs() {
+        v.push(t);
+        t += f64::from(e.interval) / 65536.0;
+    }
+    v
+}
+
+/// The crossing convention against `Evaluator`: the entry's nominal step
+/// times are the exact crossings times T, within the reciprocal's error
+/// (2^-12 relative, plus the Q.24 chord) and one Q.16 unit, in both
+/// directions and from integer positions.
+#[test]
+fn crossing_convention_matches_the_evaluator_floor() {
+    let mut s = 7u64;
+    let mut f: Filler<1> = Filler::new(T).unwrap();
+    let mut worst = 0f64;
+    for case in 0..20_000 {
+        // Terms on the Q.24 grid (low 31 bits zero): exact in the chord.
+        let frac = if case % 7 == 0 {
+            0
+        } else {
+            (rng(&mut s) as i64 & ((1 << 24) - 1)) << 31
+        };
+        let mag = (rng(&mut s) % (40 << 24)) as i64 + 1;
+        let d1 = if case % 2 == 0 {
+            mag << 31
+        } else {
+            -(mag << 31)
+        };
+        let mut e = Evaluator::new(i128::from(frac) + (i128::from(case) << FRAC_BITS));
+        e.load_prepared(&Prepared {
+            d1,
+            d2: 0,
+            d3: 0,
+            duration: 1,
+        })
+        .unwrap();
+        let n = e.advance();
+        let (fr, d) = e.chord_before_last();
+        assert_eq!((fr, d), (frac, d1));
+        if n == 0 {
+            continue;
+        }
+        let at = 1000u32.wrapping_mul(case);
+        let en = f.entry(0, n, Chord::from_q55(fr, d), at).unwrap();
+        assert_eq!(i32::from(en.steps), n);
+        assert_eq!(en.end, at.wrapping_add(T));
+        for (i, t) in nominal(&en, at).into_iter().enumerate() {
+            let u = exact_u(frac, d1, i as i64 + 1);
+            assert!((0.0..=1.0 + 1e-12).contains(&u), "u {u} outside the tick");
+            let want = u * f64::from(T);
+            let err = (t - want).abs();
+            let tol = want * (2f64.powi(-12) + 2f64.powi(-15)) + 0.05;
+            assert!(err <= tol, "case {case} step {i}: {t} want {want}");
+            worst = worst.max(err);
+        }
+    }
+    assert!(worst < 0.25, "worst {worst} device ticks");
+}
+
+/// From an integer position the first backward step is at u = 0 and the
+/// first forward step at u = 1 / d1; the last at exactly u = 1 stays in
+/// the window.
+#[test]
+fn integer_start_convention() {
+    let mut f: Filler<1> = Filler::new(T).unwrap();
+    let e = f
+        .entry(
+            0,
+            -2,
+            Chord {
+                frac: 0,
+                d1: -(ONE as i32) * 2,
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!((e.first, e.frac), (0, 0));
+    assert_eq!((e.interval + 0x8000) >> 16, T / 2);
+    let e = f
+        .entry(
+            0,
+            2,
+            Chord {
+                frac: 0,
+                d1: ONE as i32 * 2,
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(e.first, T / 2);
+    let n = nominal(&e, 0);
+    assert!((n[1] - f64::from(T)).abs() < 0.1, "{n:?}");
+}
+
+/// The 32-bit reciprocal along accelerating speeds: kept, Newton or
+/// reseeded, the interval is never off by more than 2^-12 relative plus
+/// the mantissa's 2^-15.
+#[test]
+fn reciprocal_accuracy_and_kinds() {
+    let mut s = 99u64;
+    let mut kinds = [0u32; 4];
+    let mut worst_rel = 0f64;
+    for _ in 0..200 {
+        let mut r = Recip::default();
+        let mut d = (rng(&mut s) % (100 << 24)) as f64 + f64::from(1u32 << 24);
+        let acc = (unit(&mut s) - 0.5) * d * 0.02;
+        for _ in 0..500 {
+            d = (d + acc).clamp(f64::from(1u32 << 24), 127.0 * 16_777_216.0);
+            let di = d as u32;
+            let k = r.update(di);
+            kinds[k as usize] += 1;
+            let exact = f64::from(T) * 2f64.powi(40) / f64::from(di);
+            let rel = (f64::from(r.interval(T)) - exact).abs() / exact;
+            worst_rel = worst_rel.max(rel);
+        }
+    }
+    assert!(
+        worst_rel <= 2f64.powi(-12) + 2f64.powi(-15),
+        "rel {worst_rel}"
+    );
+    assert!(kinds[RecipKind::Kept as usize] > 0);
+    assert!(kinds[RecipKind::Newton as usize] > 0);
+    assert!(kinds[RecipKind::Reseed as usize] >= 200);
+    let mut r = Recip::default();
+    assert_eq!(r.update(SLOW_D1), RecipKind::Slow);
+    assert_eq!(r.update(10 << 24), RecipKind::Reseed);
+    assert_eq!(r.update(10 << 24), RecipKind::Kept);
+    // Below one step per tick: no interval (one step per sample).
+    assert_eq!(r.update((1 << 24) - (1 << 20)), RecipKind::Reseed);
+    assert_eq!(r.interval(T), u32::MAX);
+}
+
+// ------------------------------------------------------------ harness
+
+/// A virtual counter: every read costs `cost` device ticks (the handler's
+/// own time), waits jump.
+struct VIo {
+    t: Cell<u32>,
+    cost: u32,
+    armed: Option<u32>,
+    pended: bool,
+    /// (time, word) of every STEP write.
+    steps: Vec<(u32, u32)>,
+    /// (time, port, word) of every DIR write.
+    dirs: Vec<(u32, usize, u32)>,
+    /// Write order: `true` a DIR write (times can wrap).
+    order: Vec<bool>,
+}
+
+impl VIo {
+    fn new(t: u32, cost: u32) -> Self {
+        Self {
+            t: Cell::new(t),
+            cost,
+            armed: None,
+            pended: false,
+            steps: Vec::new(),
+            dirs: Vec::new(),
+            order: Vec::new(),
+        }
+    }
+    fn set(&self, t: u32) {
+        if (t.wrapping_sub(self.t.get()) as i32) > 0 {
+            self.t.set(t);
+        }
+    }
+}
+
+impl StepIo for VIo {
+    fn now(&self) -> u32 {
+        let t = self.t.get();
+        self.t.set(t.wrapping_add(self.cost));
+        t
+    }
+    fn wait_until(&mut self, at: u32) {
+        self.set(at);
+    }
+    fn arm(&mut self, at: u32) {
+        self.armed = Some(at);
+    }
+    fn disarm(&mut self) {
+        self.armed = None;
+    }
+    fn pend(&mut self) {
+        self.pended = true;
+    }
+    fn step_word(&mut self, w: u32) {
+        self.steps.push((self.t.get(), w));
+        self.order.push(false);
+    }
+    fn dir_word(&mut self, port: usize, w: u32) {
+        self.dirs.push((self.t.get(), port, w));
+        self.order.push(true);
+    }
+}
+
+fn bits(m: usize) -> MotorBits {
+    MotorBits {
+        step: 1 << m,
+        dir_port: 0,
+        dir_fwd: 1 << m,
+        dir_rev: 1 << (16 + m),
+    }
+}
+
+const TIMING: PlayTiming = PlayTiming::for_tick(8_000_000);
+
+/// One motor sample as queued: window start, steps, exact chord.
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    at: u32,
+    steps: i32,
+    frac: i64,
+    d1: i64,
+}
+
+struct Run<const M: usize> {
+    evals: [Evaluator; M],
+    segs: [Vec<Prepared>; M],
+    next: [u32; M],
+    filler: Filler<M>,
+    q: &'static Queues<M>,
+    player: Player<M>,
+    shared: &'static SharedPlayStats,
+    io: VIo,
+    /// The handler runs this many device ticks after its armed instant.
+    lag: u32,
+    /// The handler is held off (no entry at all) for these motion ticks.
+    stall: core::ops::Range<u32>,
+    samples: [Vec<Sample>; M],
+    tick: u32,
+    pends: u32,
+}
+
+fn leak<X>(x: X) -> &'static X {
+    std::boxed::Box::leak(std::boxed::Box::new(x))
+}
+
+impl<const M: usize> Run<M> {
+    fn new(t0: u32, segs: [Vec<Prepared>; M]) -> Self {
+        let mut b = [MotorBits::default(); M];
+        for (i, x) in b.iter_mut().enumerate() {
+            *x = bits(i);
+        }
+        Self {
+            evals: [const { Evaluator::new(0) }; M],
+            segs,
+            next: [t0; M],
+            filler: Filler::new(T).unwrap(),
+            q: leak(Queues::new()),
+            player: Player::new(b, TIMING),
+            shared: leak(SharedPlayStats::new()),
+            io: VIo::new(t0, 1),
+            lag: 0,
+            stall: 0..0,
+            samples: [const { Vec::new() }; M],
+            tick: 0,
+            pends: 0,
+        }
+    }
+
+    /// One motion tick at `now`: evaluate `LEAD_TICKS` ahead, fill, then
+    /// let the handler run up to the next tick (`jitter`: this tick's
+    /// entry lateness).
+    fn tick(&mut self, now: u32) {
+        // The handler outranks the motion tick: what was due before this
+        // (possibly late) entry has been played.
+        if !self.stall.contains(&self.tick) {
+            self.play_until(now);
+        }
+        self.io.set(now);
+        let due = now.wrapping_add(LEAD_TICKS * T);
+        let mut pend = false;
+        for i in 0..M {
+            while (due.wrapping_sub(self.next[i]) as i32) >= 0 {
+                if self.evals[i].is_idle() {
+                    if self.segs[i].is_empty() {
+                        break;
+                    }
+                    let p = self.segs[i].remove(0);
+                    self.evals[i].load_prepared(&p).unwrap();
+                }
+                let n = self.evals[i].advance();
+                if n != 0 {
+                    let (f, d) = self.evals[i].chord_before_last();
+                    self.samples[i].push(Sample {
+                        at: self.next[i],
+                        steps: n,
+                        frac: f,
+                        d1: d,
+                    });
+                    pend |= self
+                        .filler
+                        .push(self.q, i, n, Chord::from_q55(f, d), self.next[i]);
+                }
+                self.next[i] = self.next[i].wrapping_add(T);
+            }
+        }
+        pend |= self.filler.tick_end(self.q);
+        let stalled = self.stall.contains(&self.tick);
+        self.tick += 1;
+        if !stalled {
+            // Events during the fill (the handler preempts it), then the
+            // pend at the fill's end.
+            self.play_until(now.wrapping_add(50));
+            self.io.set(now.wrapping_add(50));
+        }
+        if pend {
+            self.io.pended = true;
+            if !stalled {
+                self.play_until(now.wrapping_add(50));
+            }
+        }
+    }
+
+    fn play_until(&mut self, horizon: u32) {
+        loop {
+            let stalled = self.stall.contains(&self.tick.wrapping_sub(1)) && self.tick > 0;
+            let at = if self.io.pended && !stalled {
+                self.io.pended = false;
+                self.pends += 1;
+                self.io.t.get()
+            } else if let Some(a) = self.io.armed {
+                let a = a.wrapping_add(self.lag);
+                if (a.wrapping_sub(horizon) as i32) >= 0 {
+                    break;
+                }
+                a
+            } else {
+                break;
+            };
+            self.io.set(at);
+            self.io.armed = None;
+            self.player
+                .service::<true, M, VIo>(self.q, &mut self.io, self.shared);
+        }
+    }
+
+    fn run(&mut self, t0: u32, ticks: u32, jitter: u32, seed: u64) {
+        let mut s = seed;
+        for k in 0..ticks {
+            let j = if jitter == 0 {
+                0
+            } else {
+                (rng(&mut s) % u64::from(jitter)) as u32
+            };
+            self.tick(t0.wrapping_add(k * T).wrapping_add(j));
+        }
+        // Drain: the handler finishes what is queued.
+        let end = t0.wrapping_add((ticks + 4) * T);
+        self.io.pended = true;
+        self.play_until(end.wrapping_add(1 << 20));
+    }
+}
+
+/// Per motor: (time of the set write, direction on the DIR pin).
+fn emitted<const M: usize>(r: &Run<M>) -> [Vec<(u32, i8)>; M] {
+    let mut out: [Vec<(u32, i8)>; M] = [const { Vec::new() }; M];
+    let mut dir = [0i8; M];
+    let (mut si, mut di) = (0, 0);
+    let s = &r.io.steps;
+    let d = &r.io.dirs;
+    // In write order.
+    for &is_dir in &r.io.order {
+        if is_dir {
+            for (m, x) in dir.iter_mut().enumerate() {
+                if d[di].2 & bits(m).dir_fwd != 0 {
+                    *x = 1;
+                }
+                if d[di].2 & bits(m).dir_rev != 0 {
+                    *x = -1;
+                }
+            }
+            di += 1;
+            continue;
+        }
+        let (t, w) = s[si];
+        // Set writes only (the reset word has the high halves).
+        if w & 0xFFFF != 0 {
+            for m in 0..M {
+                if w & bits(m).step != 0 {
+                    out[m].push((t, dir[m]));
+                }
+            }
+        }
+        si += 1;
+    }
+    out
+}
+
+#[derive(Debug, Default)]
+struct Check {
+    steps: u32,
+    worst_early: f64,
+    worst_late: f64,
+}
+
+/// Every queued step emitted once in order with the right direction, the
+/// pulse, spacing and DIR rules, and the placement error against the
+/// exact crossings.
+fn check<const M: usize>(r: &Run<M>) -> Check {
+    let mut c = Check::default();
+    let em = emitted(r);
+    // Pulse high: each set write followed by its reset write >= high later.
+    let s = &r.io.steps;
+    for w in s.windows(2) {
+        if w[0].1 & 0xFFFF != 0 {
+            assert_eq!(
+                w[1].1,
+                w[0].1.rotate_left(16),
+                "set not followed by its reset"
+            );
+            assert!(w[1].0.wrapping_sub(w[0].0) >= TIMING.high, "pulse high");
+        } else if w[1].1 & 0xFFFF != 0 {
+            assert!(w[1].0.wrapping_sub(w[0].0) >= TIMING.low, "pulse low");
+        }
+    }
+    for m in 0..M {
+        let want: Vec<(u32, f64, i8)> = r.samples[m]
+            .iter()
+            .flat_map(|x| {
+                (0..x.steps.unsigned_abs()).map(move |i| {
+                    let u = exact_u(x.frac, x.d1, i64::from(i) + 1);
+                    (x.at, u * f64::from(T), if x.steps > 0 { 1 } else { -1 })
+                })
+            })
+            .collect();
+        assert_eq!(em[m].len(), want.len(), "motor {m}: step count");
+        for (k, ((t, d), (at, w, wd))) in em[m].iter().zip(&want).enumerate() {
+            assert_eq!(d, wd, "motor {m} step {k}: direction");
+            let err = f64::from(t.wrapping_sub(*at) as i32) - w;
+            c.worst_early = c.worst_early.max(-err);
+            c.worst_late = c.worst_late.max(err);
+            if k > 0 {
+                assert!(
+                    t.wrapping_sub(em[m][k - 1].0) >= TIMING.min_period,
+                    "motor {m} step {k}: closer than the least period"
+                );
+            }
+        }
+        // DIR: every write for this motor at least hold after its last
+        // step and setup before its next.
+        for &(dt, _, w) in &r.io.dirs {
+            if w & (bits(m).dir_fwd | bits(m).dir_rev) == 0 {
+                continue;
+            }
+            let after = |a: u32, b: u32| (a.wrapping_sub(b) as i32) > 0;
+            if let Some(p) = em[m].iter().rev().find(|x| !after(x.0, dt)) {
+                assert!(
+                    dt.wrapping_sub(p.0) >= TIMING.dir_hold,
+                    "motor {m}: DIR hold"
+                );
+            }
+            if let Some(n) = em[m].iter().find(|x| after(x.0, dt)) {
+                assert!(
+                    n.0.wrapping_sub(dt) >= TIMING.dir_setup,
+                    "motor {m}: DIR setup"
+                );
+            }
+        }
+        c.steps += want.len() as u32;
+    }
+    let st = r.player.stats;
+    assert_eq!(st.steps, c.steps);
+    assert_eq!(r.filler.stats.steps, c.steps);
+    assert_eq!(r.filler.stats.lost, 0);
+    assert_eq!(r.player.holding(), 0);
+    // Busy and the maximum from one measurement.
+    assert!(
+        u64::from(st.busy) <= u64::from(st.entries) * u64::from(st.run_max + TIMING.overhead),
+        "busy {} entries {} run max {}",
+        st.busy,
+        st.entries,
+        st.run_max
+    );
+    c
+}
+
+/// Segments of one motor: random speeds within `max` steps per tick,
+/// accelerations within `acc` steps per tick per tick, reversals through
+/// zero, ending at rest.
+fn trajectory(s: &mut u64, ticks: u32, max: f64, acc: f64) -> Vec<Prepared> {
+    let q = |x: f64| (x * Q55 as f64) as i64;
+    let mut out = Vec::new();
+    let mut v = 0f64;
+    let mut left = ticks;
+    while left > 0 {
+        let n = (20 + rng(s) % 300).min(u64::from(left)) as u32;
+        let target = (unit(s) * 2.0 - 1.0) * max;
+        let a = ((target - v) / f64::from(n)).clamp(-acc, acc);
+        out.push(Prepared {
+            d1: q(v),
+            d2: q(a),
+            d3: 0,
+            duration: n,
+        });
+        v += a * f64::from(n);
+        left -= n;
+    }
+    // To rest.
+    let n = ((v.abs() / acc).ceil() as u32).max(1);
+    out.push(Prepared {
+        d1: q(v),
+        d2: q(-v / f64::from(n)),
+        d3: 0,
+        duration: n,
+    });
+    out
+}
+
+fn segs<const M: usize>(seed: u64, ticks: u32, max: f64, acc: f64) -> [Vec<Prepared>; M] {
+    let mut s = seed;
+    core::array::from_fn(|_| trajectory(&mut s, ticks, max, acc))
+}
+
+/// Within the G0's advertised limit, punctual and with tick jitter up to
+/// 50 us: counts exact, rules kept, every step within the chord bound plus
+/// the timer resolution and the group window early, and at most a few
+/// microseconds late (the handler's own time and the tick-boundary
+/// spacing).
+#[test]
+fn placement_within_bound_and_exact() {
+    // The virtual handler costs nothing: the rules are checked at four
+    // steps per tick, above the four-motor limit.
+    let l = f64::from(g0_timed(4).steps_per_tick.max(4));
+    // Seed 5 runs across the counter's wrap; seed 6 starts 2^31 ticks
+    // after the player's initial state (stale "last" times).
+    for (seed, jitter) in [(1u64, 0u32), (2, 400), (3, 0), (4, 400), (5, 400), (6, 0)] {
+        let t0 = match seed {
+            5 => u32::MAX - 1_000_000,
+            6 => 1 << 31,
+            s => 1000 * s as u32,
+        };
+        let mut r: Run<4> = Run::new(t0, segs(seed, 3000, l, 0.02));
+        r.run(t0, 3200, jitter, seed);
+        let c = check(&r);
+        assert!(c.steps > 10_000, "{c:?}");
+        assert!(c.worst_early <= f64::from(TIMING.group) + 1.5, "{c:?}");
+        assert!(c.worst_late <= 24.0, "{c:?}");
+        assert_eq!(r.player.stats.late_steps, 0, "{c:?}");
+    }
+}
+
+/// One motor at the single-motor limit and at constant 1000 steps/s (one
+/// step every 10 ticks): the interval is exact to the counter's tick.
+#[test]
+fn one_motor_constant_speed_intervals() {
+    let q = |x: f64| (x * Q55 as f64) as i64;
+    let mut r: Run<1> = Run::new(
+        0,
+        [std::vec![Prepared {
+            d1: q(0.1),
+            d2: 0,
+            d3: 0,
+            duration: 20_000,
+        }]],
+    );
+    r.run(0, 20_100, 400, 9);
+    check(&r);
+    let em = emitted(&r);
+    let d: Vec<u32> = em[0].windows(2).map(|w| w[1].0 - w[0].0).collect();
+    assert!(d.len() > 1900);
+    for x in &d {
+        assert!(x.abs_diff(8000) <= 8, "interval {x}");
+    }
+}
+
+/// A handler late by 0, 1, 10 and 100 us after each armed instant: every
+/// step still emitted once in order; lateness beyond the window counts
+/// late, never loses.
+#[test]
+fn late_handler_never_loses_steps() {
+    let l = f64::from(g0_timed(4).steps_per_tick.max(4));
+    for lag in [0u32, 8, 80, 800] {
+        let mut r: Run<4> = Run::new(0, segs(11 + u64::from(lag), 2000, l, 0.03));
+        r.lag = lag;
+        r.run(0, 2200, 200, 5);
+        check(&r);
+        if lag >= 800 {
+            assert!(r.player.stats.late_steps > 0);
+        }
+    }
+}
+
+/// Four motors at the same speed and phase: coincident steps share one
+/// write, the handler's entries stay at one per step time.
+#[test]
+fn coincident_motors_share_writes() {
+    let q = |x: f64| (x * Q55 as f64) as i64;
+    let seg = std::vec![Prepared {
+        d1: q(2.0),
+        d2: 0,
+        d3: 0,
+        duration: 1000,
+    }];
+    let mut r: Run<4> = Run::new(0, [seg.clone(), seg.clone(), seg.clone(), seg]);
+    r.run(0, 1100, 0, 1);
+    let c = check(&r);
+    let st = r.player.stats;
+    assert_eq!(c.steps, 4 * 2000);
+    assert_eq!(st.pulses, 2000);
+    assert!(st.entries <= 2000 + 10, "{st:?}");
+}
+
+/// The handler held off for several motion ticks: the queue fills, entries
+/// are held and merged, nothing is lost, every step comes out afterwards
+/// (as a burst at the least period).
+#[test]
+fn full_queue_holds_and_merges_without_loss() {
+    let q = |x: f64| (x * Q55 as f64) as i64;
+    let mut r: Run<2> = Run::new(
+        0,
+        [
+            std::vec![Prepared {
+                d1: q(1.5),
+                d2: 0,
+                d3: 0,
+                duration: 200,
+            }],
+            std::vec![Prepared {
+                d1: q(-0.7),
+                d2: 0,
+                d3: 0,
+                duration: 200,
+            }],
+        ],
+    );
+    r.stall = 20..30;
+    r.run(0, 300, 0, 1);
+    check(&r);
+    let f = r.filler.stats;
+    assert!(f.held > 0 && f.merged > 0, "{f:?}");
+    assert_eq!(f.queue_max[0] as usize, QUEUE);
+    assert!(r.player.stats.late_steps > 0);
+}
+
+/// A reversal while an entry is held: truly unrecoverable (the count
+/// would be wrong): counted lost, which the board latches.
+#[test]
+fn reversal_behind_a_full_queue_is_lost() {
+    let q: &Queues<1> = leak(Queues::new());
+    let mut f: Filler<1> = Filler::new(T).unwrap();
+    let c = Chord {
+        frac: 0,
+        d1: ONE as i32,
+    };
+    for k in 0..QUEUE as u32 {
+        f.push(q, 0, 1, c, k * T);
+    }
+    f.push(q, 0, 1, c, 9 * T);
+    f.push(q, 0, 2, c, 10 * T);
+    assert_eq!((f.stats.held, f.stats.merged, f.stats.lost), (1, 1, 0));
+    f.push(
+        q,
+        0,
+        -1,
+        Chord {
+            frac: 0,
+            d1: -(ONE as i32),
+        },
+        11 * T,
+    );
+    assert_eq!(f.stats.lost, 1);
+}
+
+/// The arming race: a push for an idle motor reports it (the board
+/// pends); for a busy one it does not.
+#[test]
+fn push_reports_an_idle_handler() {
+    let mut r: Run<2> = Run::new(0, [Vec::new(), Vec::new()]);
+    let c = Chord {
+        frac: 0,
+        d1: ONE as i32 * 3,
+    };
+    assert!(r.filler.push(r.q, 0, 3, c, 2 * T));
+    // The handler takes it: motor 0 busy, motor 1 idle.
+    r.io.set(10);
+    r.player.service::<true, 2, VIo>(r.q, &mut r.io, r.shared);
+    assert_eq!(r.q.idle(), 0b10);
+    assert!(!r.filler.push(r.q, 0, 3, c, 3 * T));
+    assert!(r.filler.push(r.q, 1, 3, c, 3 * T));
+}
+
+/// Lock-out: everything not emitted is dropped and counted; the handler
+/// goes idle and plays what is queued afterwards.
+#[test]
+fn drop_all_discards_pending() {
+    let l = f64::from(g0_timed(4).steps_per_tick.max(4));
+    let mut r: Run<4> = Run::new(0, segs(21, 400, l, 0.03));
+    for k in 0..100 {
+        r.tick(k * T);
+    }
+    let queued = r.filler.stats.steps;
+    let played = r.player.stats.steps;
+    let n = r.player.drop_all(r.q) + r.filler.clear();
+    assert_eq!(played + n, queued);
+    assert_eq!(r.player.active(), 0);
+    assert_eq!(r.q.idle(), 0b1111);
+    assert_eq!(r.player.stats.dropped, n);
+}
+
+/// The advertised limits: data, monotone in the motor count, inside both
+/// bounds.
+#[test]
+fn limits_from_the_cost_model() {
+    let l4 = g0_timed(4);
+    let l1 = g0_timed(1);
+    assert!(l4.steps_per_tick >= 1, "{l4:?}");
+    assert!(l1.steps_per_tick >= l4.steps_per_tick);
+    for l in [l1, l4] {
+        assert!(l.handler <= l.share && l.tick_cost <= l.budget, "{l:?}");
+        assert!(l.steps_per_tick * 16 <= 800);
+        // One more step per tick breaks a bound.
+        let more = l.motors * (l.steps_per_tick + 1) * G0_COST.entry;
+        assert!(
+            more > l.share
+                || G0_COST.other + l.motors * G0_COST.fill + more > l.budget
+                || (l.steps_per_tick + 1) * 16 > 800,
+            "{l:?}"
+        );
+        assert!(l.admits(l.steps_per_tick as i32) && !l.admits(-(l.steps_per_tick as i32) - 1));
+    }
+    assert!(TIMING.valid());
+}

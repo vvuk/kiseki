@@ -426,160 +426,91 @@ poll) first emits what is buffered, so samples keep their order.
 What would go further: (d) doubles any generator; (b) or (c) give even
 spacing and leave the CPU free; (e) shortens the clumps. Each is a bean.
 
-## Timed step placement (round A: placement, simulator; round B: G0 event interrupt behind a build option; not on hardware)
+## Timed step output (G0, interval mechanism, behind `KISEKI_STEP_OUTPUT=timed`; not on hardware)
 
-Design: `docs/step-timing-proposal.md` (accepted 2026-11-29). Code:
-`fw/kiseki-fw-support/src/step_time.rs` (placement, reciprocal, event
-frames, player; host-tested), fw-core's `StepOutput::step_lead` /
-`step_timed` / `discard_steps`, `crates/kiseki-sim/src/timed.rs` (the
-simulator's timed back end), `fw/kiseki-fw-support/src/step_play.rs`
-(the event interrupt's body, host-tested against a simulated counter) and
-`fw/kiseki-fw-stm32/src/step_events.rs` (round B: the G0's TIM2 compare
-interrupt and the filler side, built only with `KISEKI_STEP_OUTPUT=timed`,
-`fw/README.md` "Timed step output"). The default images still use the
-burst output above.
+Design: `docs/step-timing-proposal.md` (accepted 2026-11-29; mechanism
+changed by user decision the same day: per-motor step intervals instead
+of the slot table of rounds A and B). Code:
+`fw/kiseki-fw-support/src/step_interval.rs` (filler, queues, the event
+handler against a `StepIo` trait, the limit; host-tested),
+`fw/kiseki-fw-stm32/src/step_events.rs` (TIM2 glue), fw-core's
+`StepOutput::step_lead` / `step_timed` / `discard_steps`,
+`crates/kiseki-sim/src/timed.rs` (the same handler on a simulated
+counter), `crates/kiseki-gcode/tests/timed.rs` (end to end).
 
-**What stays bit-exact.** The evaluator, every sample and its step
-count, every position reported to the host, the mirror, the periodic
-position check and the trigger computations. A timed back end changes
-only *when* fw-core evaluates a sample (`lead` = 2 motion ticks before
-its instant, `StepOutput::step_lead`; 0 for the burst output, an
-inlined constant, so the burst image's tick is unchanged: SysTick 3 338
-instructions before and after, SKR image 16 bytes smaller) and *where
-inside the sample's window* `[at, at + T)` each step lands. That is
-device-local.
+**Entries.** fw-core evaluates every sample `LEAD_TICKS` = 2 motion
+ticks ahead (`step_lead`); the evaluator's count is the truth. For a
+sample with `n != 0` steps the board turns the chord (`Chord`: start
+fraction and `d1` in Q.24) into one `Entry`: first step at `at + u_1 T`
+(crossing convention below), interval `T / |d1|` in Q.16 device ticks
+from the motor's incremental reciprocal (`Recip`: kept within 2^-16,
+one Newton step within 2^-6, else a division; below `d1 = 2^-8` step per
+tick a division per sample, one step there), count with direction,
+window end `at + T`. O(1) per motor and sample; a motor without steps
+costs a test. Crossing convention (pinned against `Evaluator`): forward
+from `p = w + f`, step `i` at `u_i = (i - f) / d1`; backward `u_i = (i -
+1 + f) / |d1|`, the first backward step from an integer position at `u =
+0`. Error of the nominal times: below 0.25 device ticks over 20 000
+random samples (reciprocal 2^-12 relative), plus the chord bound below.
 
-**Crossing convention** (pinned by tests against `Evaluator`): forward
-from `p = w + f`, step `i` at `u_i = (i - f) / d1`; backward, step `i`
-as soon as the chord drops below `w - (i - 1)`: `u_i = (i - 1 + f) /
-|d1|` (from an integer position the first backward step is at `u = 0`).
-Slot `floor(u * S)`, i.e. a step is placed up to one slot early, never
-late (except where a clamp below moves it).
+**Handler.** Per motor the next action time; per event one pass collects
+the motors due within 0.5 us (DIR writes first, at once; STEP bits into
+one BSRR word), the pulse (low time since the last falling edge >= 3
+ticks, high >= 3 ticks timed from a counter read after the set write),
+each pulsed motor advanced by its interval (nominal times kept, the
+actual one clamped to the least period 2 us after the last step), the
+next entry taken at an entry's end, CCR1 armed for the earliest motor
+(spin when within 2 us; at most 4 writes per run, then re-armed 3 us
+later). DIR is its own action: >= 1 us after the motor's last STEP edge,
+>= 1 us before its next. Every clamp adds the 0.5 us group window, so the
+rules hold for a step fired early. A late handler fires what is due at
+once, in order; nothing is dropped except by a lock-out
+(`Player::drop_all`). A step after its window end plus 2.5 us counts in
+`late_steps`.
 
-**Arithmetic (32-bit, round A fixes).** Fraction and `d1` in Q.24.
-The reciprocal is 32-bit: `d1 = md 2^e` with a rounded 16-bit mantissa
-and `r ~ 2^32 / md` (17 bits), kept while `|r md - 2^32|` is below 2^-16,
-one Newton step below 2^-6, a 32-bit division otherwise (rounded up, so an
-exact slot edge stays on its slot); a small change across an octave only
-shifts `r`. Increment `inc = S r 2^(8-e)` (Q.16 slots per step) and the
-first crossing `(x1 r) S / 2^(16+e)` take one or two 32-bit multiplies, no
-64-bit arithmetic; both are recomputed only when `|d1|` changes (never at
-constant speed). Relative error at most about 2^-15 (0.003 slot at the
-window end); a crossing within `S 2^-14` of a slot edge may floor to the
-neighbouring slot (placement change against round A, within the bound).
-Below `d1 = 2^-8` steps per tick one division per sample.
+**Queues and lead.** Four entries per motor (load/store atomics; fill
+writes, handler reads). With the lead of two ticks a punctual tick queues
+entries one to two periods before their first step, so a motion tick up
+to one period late still queues in time; steady state holds the playing
+entry plus up to two queued. A full queue (handler stalled ~2 ticks
+more) holds one entry back and merges later same-direction entries into
+it (count exact, merged steps as a burst at the least period); a full
+queue holding the opposite direction is unrecoverable: the steps count as
+lost and the board latches `InternalError` (`INTERNAL_STEPS_LOST`).
 
-**Fast path.** Same direction, not late, `inc >= gap` slots and the first
-step at least `gap` after the motor's last one, the last inside the window
-and the ring: then every clamp is a no-op and each step is one add, one OR
-(plus bitmap bit and event count for a new event). Output identical to the
-general path. Tracks keep absolute slot numbers, so sealing a frame touches
-no track.
+**Arming.** The fill pends TIM2 when it queued for a motor the handler
+has idle (idle word written last in each run; a kick word tells the
+handler to look into idle queues). TIM2 outranks SysTick, so a handler
+run is atomic as the fill sees it: no masking (module doc "Arming race").
 
-**Clamps.** Two slots between steps of one motor (`Grid::gap`, also across
-tick boundaries) on the precise path; more steps than fit pack one slot
-apart (coarse path); more than the window holds go to the frame's burst
-tail, after the rounds it already holds (one motor never twice in a
-round); a full tail counts the step as lost and latches `InternalError`
-(`INTERNAL_STEPS_LOST`). DIR changes at a frame start: a reversing
-motor's first new step is in the first frame after its last old step, at
-slot 1 or later; the player also holds every event of a frame at least
-one slot after its actual DIR write (`Event::due`), so DIR setup holds
-when the event interrupt runs late. Spacing `>= gap` holds on the precise
-path only; late relocation and tail rounds are one slot apart (tail
-rounds: back to back at the pulse rules, 6 device ticks per pulse).
-
-**Tail size.** A frame overlaps two sample windows of one motor: at a
-smooth speed at most `L + 2` of its steps fall into one frame, in a
-transient (a reversal at speed, a late fill sending a window to the tail)
-up to `2L + 2`; the event budget can send all of them to the tail. The
-firmware checks `2L + 2 <= T` at compile time (`step_events.rs`: T = 64,
-`L` = `MAX_STEPS_PER_TICK`).
-
-**Ring.** Eight frames (`R = 8`): on time the fill writes frames
-`playing+1 .. playing+3`; up to four frames of player lag leave windows
-uncut. A lag that cuts a window is counted (`Stats::clamped`, counts
-exact); a seal into a ring slot the player still owns waits
-(`seal_waits`); a full ring refuses the fill and latches (`lost`).
-`clear` (lock-outs only) empties every frame but leaves sealed ones
-sealed (the player passes through them) and forgets each motor's DIR.
-
-**Budget (fix round B).** Applied as steps are placed, O(1) per step: a
-step that would open a new event in a frame already holding
-`Grid::budget` events goes to that frame's burst tail (rounds shared by
-every motor; a per-motor round hint keeps it O(1)). The tail plays back
-to back after the slot events, never before the frame start: timing
-degrades toward a burst as the rate rises, counts stay exact, and a frame
-costs the event interrupt at most `budget` events plus as many tail rounds
-as its busiest motor has steps there, whatever the motor count.
-
-**Advertised limit (timed G0, PROPOSED).** `step_play::TimedLimits::derive`
-turns the event interrupt's cost (`G0_COST`, estimated: 36 device ticks per
-entry with one pulse, 24 per further pulse in the same run; QEMU
-instruction counts x 2 cycles per instruction for SRAM code on the M0+,
-plus the pulse widths and the exception entry and exit) and its share of
-the frame (3/8 of 800 ticks = 300) into the event budget (3), the tail
-rounds within the share (6, in runs of 2) and `max_steps_per_tick` = 6 - 2
-= **4, i.e. 40 000 steps/s per motor, for one motor as for four**. A
-stream within it never loses a step (host test
-`limit_stream_keeps_budget_cost_and_counts`: 4 and 6 motors, reversals at
-speed, player lags 0-2); one above it gets the per-sample `Late`
-StopMotion. The estimate is pessimistic on purpose; hardware #169 measures
-the cost and the limit is re-derived from it.
-**The tick bound (fix round B2).** The handler's limit alone is not enough:
-the motion tick places every motor's steps, and with four motors at 4
-steps/tick the whole tick (own work, placement, the handler's preemptions)
-is about 905 device ticks of an 800-tick period (`step_play::tick_cost`
-with `G0_FILL`), so every tick overruns, the catch-up of a late tick
-costs more than a tick (two samples per motor, late fills) and three
-overruns in a row raise `System/Late` StopMotion: bench profile c's
-failure (ksk-afus; the same mechanism at 25 steps/tick on burst images at
-20 kHz). `TimedLimits::with_tick` lowers the limit until the tick fits:
-`step_play::g0_timed(motors)` is what build.rs advertises (2 for the SKR's
-four motors, 4 for one motor).
-Late fill: no step is placed before `now` + 1 slot; a frame sealed after
-it began has its past steps moved to the first future slots (count exact,
-counted).
-
-**Stops (DECIDED 2026-11-29).** Ordinary halt, host stop, session end,
-`StopMotion` faults and triggered stops let placed steps play out (at most
-3 ticks); only lock-outs and `Shutdown` faults drop them.
-
-**Measured (host property tests, 470 000 steps, four motors, the
-proposal's aggressive acceleration and jerk, 10 kHz G0 grid):** every
-count exact, every step in its window, worst |error| against the ideal
-cubic 1.41 slots at 1 step/tick or faster (15 slots near rest, inside the
-bound there), never above `a T^2/8 + 0.064 j T^3` over the speed (+5 %
-for the first-order conversion) plus one slot plus `S x 2^-12`.
-End to end (`crates/kiseki-gcode/tests/timed.rs`, Ender 3 example at
-10 kHz, homing, a 150 mm move, a print layer): 167 000 steps, worst
-1.43 slots (1.01 at >= 1 step/tick); X at 100 mm/s: intervals within
-10 device ticks (one slot) of the ideal 1 250, against 750 with the
+**Limit.** `step_interval::g0_timed(motors)`: worst case every step is its
+own entry; `motors * L * entry <= share` (1/2 of the tick) and `other +
+motors * fill + motors * L * entry <= budget` (7/8), `L * 2 us <= T`.
+`G0_COST` (PROPOSED, QEMU counts of `fw/step-time-bench` at 1.5 cycles
+per instruction plus exception entry and exit): entry 65 device ticks
+(327 instructions with four motors active; 285 for one), 18 per further
+motor in the same write, fill 40 per sample (160 instructions at a kept
+reciprocal, 280 after a Newton step), other 190 (hardware, round B). SKR
+(four motors): 1 step per tick (10 000 steps/s per motor); one motor: 6.
+Above it a sample still emits in full and raises `Late` StopMotion, as the
 burst output.
 
-**Cost on the Cortex-M0+** (instructions executed, thumbv6m release
-build under QEMU's Cortex-M0 model, `fw/step-time-bench/run.sh`; not
-cycles, not on hardware). Fill + seal per motion tick, round A -> after
-the round A fixes: no motor steps 254 -> 111; one motor one step 1 340 ->
-445; each further motor about 600 -> 248; each further step about 75 ->
-about 40 (35 in the multi-step loop); typical (3 motors x 2 steps) 2 763
--> 1 230 (accelerating 2 865 -> 1 557); over the budget 4 x 10 steps
-24 931 -> 6 189, 4 x 30 steps 60 586 -> 13 934. Player: `begin` + one
-event + `end` 185, + 16 events 363. The typical tick is about 19 % of the
-10 kHz budget counted as instructions (more in cycles); per motor and the
-over-budget path stay above the round's targets, bound by register
-pressure on the M0+'s eight low registers (spills in every loop) and by
-the regrid's per-event cost (bean ksk-3380).
+**Stops.** Ordinary stops (halt, host stop, session end, `StopMotion`
+faults, triggered stops) let queued entries play out (at most the lead,
+two ticks); lock-outs and `Shutdown` faults drop them inside a critical
+section (DECIDED, `docs/decisions.md`).
 
-**Event interrupt (round B, instructions under QEMU as above, the
-normal image's body without statistics).** One entry at an event's
-instant that plays it (set word, the 3-tick high time polled on the
-counter, reset word) and arms the next: 127-135 instructions; a late
-entry playing 16 events back to back and ending the frame 1 520 (about 85
-per event, most of it the polled high and low times). In the firmware
-add the exception entry and exit (about 16 cycles each, ARM's figure for
-the Cortex-M0+) and the TIM2/GPIO accesses; the handler runs from SRAM
-(`tick-in-ram`). Measured cycles: hardware test #169.
+**Simulator and tests.** The simulator runs the firmware's filler and
+handler on a counter that follows the device clock (`SimTimedSpec::
+handler_late`: every entry that many ticks after its instant). Host
+tests: counts exact per motor, monotone times, least period, pulse high
+and low, DIR setup and hold, placement within the chord bound plus the
+counter's tick and the group window (worst 4 ticks early, 9 late in
+virtual time), across the counter's wrap, a handler late by 0-100 us
+(nothing lost), coincident motors sharing writes, full queues (held,
+merged, lost on a reversal), lock-out drop, busy <= entries x (run max +
+overhead). End to end (Ender 3 example at 10 kHz): worst error 0.86 us,
+X cruise intervals within one device tick (0.1 us) of 125 us.
 
 ## Validation at enqueue (fw-core, implemented, impl)
 

@@ -685,61 +685,54 @@ pub enum TimingPage {
         rx_reset: u32,
     },
     /// Timed step output (`KISEKI_STEP_OUTPUT=timed`): the step event
-    /// interrupt in the window (all zero and `timed` false otherwise).
+    /// interrupt in the window (all zero and `timed` false otherwise). The
+    /// counters come from one consistent snapshot (one handler run's
+    /// publish), so `busy / entries` is the mean cost per entry and never
+    /// exceeds `run_max` plus the untimed entry overhead.
     StepEvents {
         /// The image has timed step output.
         timed: bool,
-        /// Step events played (one set write each; coincident steps of
-        /// several motors are one event).
-        events: u32,
-        /// Output frames (motion ticks) played.
-        frames: u32,
-        /// Most events in one frame.
-        frame_max: u16,
+        /// Event interrupt entries.
+        entries: u32,
+        /// STEP set writes (coincident steps of several motors are one).
+        pulses: u32,
+        /// Motor steps emitted.
+        steps: u32,
+        /// Device ticks spent in the event interrupt (each run's own time
+        /// plus its untimed exception entry and exit).
+        busy: u32,
+        /// Longest event interrupt run, entry to return (device ticks).
+        run_max: u16,
         /// Largest entry lateness of a compare interrupt (counter at
         /// entry minus the armed instant; device ticks).
         late_max: u16,
         /// Compare entries by lateness ([`STEP_LATE_BINS`]).
         late_hist: [u32; STEP_LATE_BINS],
-        /// Longest event interrupt run, entry to return (device ticks).
-        run_max: u16,
-        /// What the longest run did: pulses (bits 0-7), frames begun (8-12),
-        /// idle frames passed (13-17), DIR words (18-22), flags capped
-        /// (29), late by a frame or more (30), left waiting (31)
-        /// (`kiseki_fw_support::step_play::RunPath`).
-        run_path: u32,
     },
-    /// Timed step output: the placement (motion interrupt) in the window.
+    /// Timed step output: the fill (motion interrupt) and the rest of the
+    /// handler's counters in the window.
     StepFill {
-        /// Frames begun a whole frame or more after their start.
-        late_frames: u32,
-        /// Frames begun after their start (not sealed in time, or the
-        /// event interrupt held off; frames are normally begun early).
-        waits: u32,
-        /// Steps the event budget sent to a frame's burst tail.
+        /// Steps emitted after their sample's window (plus the least step
+        /// period): late, never lost.
+        late_steps: u32,
+        /// DIR writes (reversals and first entries).
+        dirs: u32,
+        /// Handler runs that returned at their write cap.
+        capped: u32,
+        /// Entries held back by a full queue (the handler far behind).
+        held: u32,
+        /// Entries merged into a held one.
         merged: u32,
-        /// Samples whose window the free ring frames cut (a late player).
-        clamped: u32,
-        /// Seals deferred because the player still held the ring slot.
-        seal_waits: u32,
-        /// Steps that could not be placed (latches `InternalError`).
+        /// Steps that could not be queued (latches `InternalError`).
         lost: u32,
-        /// Placement cost per tick with steps (fill and seal, event
-        /// interrupt time taken out): minimum, median, maximum (device
-        /// ticks; the median to 1 us).
+        /// Fill cost per tick with steps (every push of the tick, event
+        /// interrupt time and evaluation taken out): minimum, median,
+        /// maximum (device ticks; the median to 1 us).
         fill: [u16; 3],
         /// Ticks in that statistic.
         fill_ticks: u32,
-        /// Device ticks spent in the event interrupt (each entry's own
-        /// time plus its untimed exception entry and exit): with `entries`
-        /// and the events of [`TimingPage::StepEvents`] the mean cost per
-        /// entry and per pulse.
-        busy: u32,
-        /// Event interrupt entries.
-        entries: u32,
-        /// Longest event interrupt run that played no pulse (idle frames
-        /// passed, a frame begun, the next instant armed; device ticks).
-        idle_run_max: u16,
+        /// Most entries queued per motor (motors 0-3; since boot).
+        queue_max: [u8; 4],
     },
 }
 
@@ -803,43 +796,38 @@ pub struct TickTiming {
     pub rx_reset: u32,
     /// Timed step output: see [`TimingPage::StepEvents`].
     pub timed: bool,
-    /// Step events played.
-    pub step_events: u32,
-    /// Output frames played.
-    pub step_frames: u32,
-    /// Most events in one frame.
-    pub step_frame_max: u32,
+    /// Event interrupt entries.
+    pub step_entries: u32,
+    /// STEP set writes.
+    pub step_pulses: u32,
+    /// Motor steps emitted.
+    pub step_steps: u32,
+    /// Device ticks in the event interrupt.
+    pub step_busy: u32,
+    /// Longest event interrupt run.
+    pub step_run_max: u32,
     /// Largest event-interrupt entry lateness.
     pub step_late_max: u32,
     /// Entries by lateness.
     pub step_late_hist: [u32; STEP_LATE_BINS],
-    /// Longest event interrupt run.
-    pub step_run_max: u32,
-    /// What the longest run did (packed, see [`TimingPage::StepEvents`]).
-    pub step_run_path: u32,
-    /// Device ticks in the event interrupt.
-    pub step_busy: u32,
-    /// Event interrupt entries.
-    pub step_entries: u32,
-    /// Longest event interrupt run without a pulse.
-    pub step_idle_run_max: u32,
-    /// Frames begun a frame or more late.
-    pub step_late_frames: u32,
-    /// Frames begun after their start (not sealed in time, or the event
-    /// interrupt held off).
-    pub step_waits: u32,
-    /// Frames merged for the budget.
+    /// Steps emitted late.
+    pub step_late_steps: u32,
+    /// DIR writes.
+    pub step_dirs: u32,
+    /// Runs capped.
+    pub step_capped: u32,
+    /// Entries held by a full queue.
+    pub step_held: u32,
+    /// Entries merged into a held one.
     pub step_merged: u32,
-    /// Samples clamped by a late player.
-    pub step_clamped: u32,
-    /// Seals deferred.
-    pub step_seal_waits: u32,
     /// Steps lost.
     pub step_lost: u32,
-    /// Placement cost: minimum, median, maximum.
+    /// Fill cost: minimum, median, maximum.
     pub step_fill: [u32; 3],
-    /// Ticks in the placement cost.
+    /// Ticks in the fill cost.
     pub step_fill_ticks: u32,
+    /// Queue high-water per motor (0-3).
+    pub step_queue_max: [u8; 4],
 }
 
 fn sat16(v: u32) -> u16 {
@@ -880,26 +868,24 @@ impl TickTiming {
             }),
             3 => Some(TimingPage::StepEvents {
                 timed: self.timed,
-                events: self.step_events,
-                frames: self.step_frames,
-                frame_max: sat16(self.step_frame_max),
+                entries: self.step_entries,
+                pulses: self.step_pulses,
+                steps: self.step_steps,
+                busy: self.step_busy,
+                run_max: sat16(self.step_run_max),
                 late_max: sat16(self.step_late_max),
                 late_hist: self.step_late_hist,
-                run_max: sat16(self.step_run_max),
-                run_path: self.step_run_path,
             }),
             4 => Some(TimingPage::StepFill {
-                late_frames: self.step_late_frames,
-                waits: self.step_waits,
+                late_steps: self.step_late_steps,
+                dirs: self.step_dirs,
+                capped: self.step_capped,
+                held: self.step_held,
                 merged: self.step_merged,
-                clamped: self.step_clamped,
-                seal_waits: self.step_seal_waits,
                 lost: self.step_lost,
                 fill: self.step_fill.map(sat16),
                 fill_ticks: self.step_fill_ticks,
-                busy: self.step_busy,
-                entries: self.step_entries,
-                idle_run_max: sat16(self.step_idle_run_max),
+                queue_max: self.step_queue_max,
             }),
             _ => None,
         }
@@ -968,47 +954,43 @@ impl TickTiming {
             }
             TimingPage::StepEvents {
                 timed,
-                events,
-                frames,
-                frame_max,
+                entries,
+                pulses,
+                steps,
+                busy,
+                run_max,
                 late_max,
                 late_hist,
-                run_max,
-                run_path,
             } => {
                 self.timed = timed;
-                self.step_events = events;
-                self.step_frames = frames;
-                self.step_frame_max = u32::from(frame_max);
+                self.step_entries = entries;
+                self.step_pulses = pulses;
+                self.step_steps = steps;
+                self.step_busy = busy;
+                self.step_run_max = u32::from(run_max);
                 self.step_late_max = u32::from(late_max);
                 self.step_late_hist = late_hist;
-                self.step_run_max = u32::from(run_max);
-                self.step_run_path = run_path;
             }
             TimingPage::StepFill {
-                late_frames,
-                waits,
+                late_steps,
+                dirs,
+                capped,
+                held,
                 merged,
-                clamped,
-                seal_waits,
                 lost,
                 fill,
                 fill_ticks,
-                busy,
-                entries,
-                idle_run_max,
+                queue_max,
             } => {
-                self.step_late_frames = late_frames;
-                self.step_waits = waits;
+                self.step_late_steps = late_steps;
+                self.step_dirs = dirs;
+                self.step_capped = capped;
+                self.step_held = held;
                 self.step_merged = merged;
-                self.step_clamped = clamped;
-                self.step_seal_waits = seal_waits;
                 self.step_lost = lost;
                 self.step_fill = fill.map(u32::from);
                 self.step_fill_ticks = fill_ticks;
-                self.step_busy = busy;
-                self.step_entries = entries;
-                self.step_idle_run_max = u32::from(idle_run_max);
+                self.step_queue_max = queue_max;
             }
         }
     }
@@ -2620,24 +2602,22 @@ mod tests {
             tx_dropped: u32::MAX,
             rx_reset: u32::MAX,
             timed: true,
-            step_events: u32::MAX,
-            step_frames: u32::MAX,
-            step_frame_max: u32::MAX,
+            step_entries: u32::MAX,
+            step_pulses: u32::MAX,
+            step_steps: u32::MAX,
+            step_busy: u32::MAX,
+            step_run_max: u32::MAX,
             step_late_max: u32::MAX,
             step_late_hist: [u32::MAX; STEP_LATE_BINS],
-            step_run_max: u32::MAX,
-            step_run_path: u32::MAX,
-            step_busy: u32::MAX,
-            step_entries: u32::MAX,
-            step_idle_run_max: u32::MAX,
-            step_late_frames: u32::MAX,
-            step_waits: u32::MAX,
+            step_late_steps: u32::MAX,
+            step_dirs: u32::MAX,
+            step_capped: u32::MAX,
+            step_held: u32::MAX,
             step_merged: u32::MAX,
-            step_clamped: u32::MAX,
-            step_seal_waits: u32::MAX,
             step_lost: u32::MAX,
             step_fill: [u32::MAX; 3],
             step_fill_ticks: u32::MAX,
+            step_queue_max: [u8::MAX; 4],
         };
         for page in 0..TIMING_PAGES {
             let mut back = TickTiming::default();
@@ -2750,26 +2730,24 @@ mod tests {
             },
             TimingPage::StepEvents {
                 timed: true,
-                events: u32::MAX,
-                frames: u32::MAX,
-                frame_max: u16::MAX,
+                entries: u32::MAX,
+                pulses: u32::MAX,
+                steps: u32::MAX,
+                busy: u32::MAX,
+                run_max: u16::MAX,
                 late_max: u16::MAX,
                 late_hist: [u32::MAX; STEP_LATE_BINS],
-                run_max: u16::MAX,
-                run_path: u32::MAX,
             },
             TimingPage::StepFill {
-                late_frames: u32::MAX,
-                waits: u32::MAX,
+                late_steps: u32::MAX,
+                dirs: u32::MAX,
+                capped: u32::MAX,
+                held: u32::MAX,
                 merged: u32::MAX,
-                clamped: u32::MAX,
-                seal_waits: u32::MAX,
                 lost: u32::MAX,
                 fill: [u16::MAX; 3],
                 fill_ticks: u32::MAX,
-                busy: u32::MAX,
-                entries: u32::MAX,
-                idle_run_max: u16::MAX,
+                queue_max: [u8::MAX; 4],
             },
         ];
         for p in pages {

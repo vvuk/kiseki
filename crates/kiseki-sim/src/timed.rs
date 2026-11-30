@@ -2,53 +2,40 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Timed step output in the simulator: the firmware's placement
-//! (`kiseki_fw_support::step_time`: filler, event frames, player) run in
-//! virtual time, recording a device tick per step
-//! ([`crate::SimOutputs::timed_log`]). Selected by
-//! [`crate::SimConfig::step_output`]; the burst recording stays the
-//! default.
+//! Timed step output in the simulator: the firmware's mechanism
+//! (`kiseki_fw_support::step_interval`: filler, per-motor queues, the
+//! event handler) run in virtual time against a simulated counter,
+//! recording a device tick per step ([`crate::SimOutputs::timed_log`]).
+//! Selected by [`crate::SimConfig::step_output`]; the burst recording stays
+//! the default.
 //!
-//! The simulated player ([`SimTimedSpec::player_lag`]): by default it
-//! plays a frame as soon as it is sealed, with each step at its frame
-//! start plus slot times slot length (a frame's burst tail, the over-limit
-//! case, one slot after its last event per round);
-//! [`crate::SimOutputs::steps`] counts a step when its frame is played, up
-//! to the evaluation lead (two motion ticks) before its recorded time; the
-//! simulated endstops read that count. With a lag of `l` frames it plays
-//! as a real event interrupt that runs `l` frames late: frame `k` is
-//! finished (and its ring slot freed) only once `now >= start_k + (l + 1)
-//! T`, so the ring holds the frames a real player still owns.
+//! The simulated handler runs at each armed instant (and at each pend, at
+//! the end of the motion tick's fill), so the recorded times are the ones
+//! the firmware's handler would produce with a free interrupt entry; with
+//! [`SimTimedSpec::handler_late`] every entry runs that many device ticks
+//! after its armed instant (an interrupt held off). It plays everything due
+//! before the next motion tick: [`crate::SimOutputs::steps`] counts a step
+//! when it is played, up to one motion tick before its recorded time (the
+//! simulated endstops read that count).
 
-use kiseki_fw_support::step_time::{
-    Chord, Filler, Grid, Job, LEAD_TICKS, MotorBits, Player, Table,
+use kiseki_fw_support::step_interval::{
+    Chord, FillStats, Filler, LEAD_TICKS, MotorBits, Outcome, PlayStats, PlayTiming, Player,
+    Queues, SharedPlayStats, StepIo,
 };
 use kiseki_proto::Tick;
+use std::cell::Cell;
 
 /// Timed output parameters of a simulated device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SimTimedSpec {
-    /// Slots per motion tick (must divide the motion tick's device ticks).
-    pub slots: u16,
-    /// Event budget per frame (`u16::MAX`: none).
-    pub budget: u16,
-    /// Least slots between two steps of one motor.
-    pub gap: u16,
-    /// The simulated player: `None` plays each frame when it is sealed;
-    /// `Some(l)` plays like an event interrupt `l` frames late (0: on
-    /// time).
-    pub player_lag: Option<u8>,
+    /// `None`: the handler runs at each armed instant; `Some(x)`: every
+    /// entry runs `x` device ticks after it (a late interrupt).
+    pub handler_late: Option<u32>,
 }
 
 impl SimTimedSpec {
-    /// As the G0 firmware at 10 kHz: 100 slots, about 30 events, two-slot
-    /// spacing.
-    pub const G0: SimTimedSpec = SimTimedSpec {
-        slots: Grid::G0_10KHZ.slots,
-        budget: Grid::G0_10KHZ.budget,
-        gap: Grid::G0_10KHZ.gap,
-        player_lag: None,
-    };
+    /// As the G0 firmware at 10 kHz, the handler on time.
+    pub const G0: SimTimedSpec = SimTimedSpec { handler_late: None };
 }
 
 /// How a simulated device emits steps.
@@ -62,59 +49,106 @@ pub enum SimStepOutput {
     Timed(SimTimedSpec),
 }
 
-const R: usize = 8;
-const S: usize = kiseki_fw_support::step_time::MAX_SLOTS;
-const TAIL: usize = 128;
-const MOTORS: usize = 8;
-
-pub(crate) struct TimedSim {
-    filler: Filler<MOTORS>,
-    table: Box<Table<R, S, TAIL, 1>>,
-    player: Player,
-    jobs: Vec<Job>,
-    pub(crate) lead: u32,
-    slot_ticks: u32,
-    motion_ticks: u32,
-    lag: Option<u8>,
-    dir: [i8; MOTORS],
+/// The timed output's statistics (filler and handler).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TimedStats {
+    /// The motion tick's side.
+    pub fill: FillStats,
+    /// The event handler's side.
+    pub play: PlayStats,
 }
+
+const MOTORS: usize = 8;
 
 fn bits(m: usize) -> MotorBits {
     MotorBits {
         step: 1 << m,
         dir_port: 0,
-        dir_fwd: 1 << (24 + m),
-        dir_rev: 1 << (8 + m),
+        dir_fwd: 1 << (8 + m),
+        dir_rev: 1 << (24 + m),
     }
 }
 
+/// The simulated counter and pins.
+struct SimIo {
+    t: Cell<u32>,
+    armed: Option<u32>,
+    pended: bool,
+    dir: [i8; MOTORS],
+    out: Vec<(Tick, u8, i8)>,
+}
+
+impl StepIo for SimIo {
+    fn now(&self) -> u32 {
+        self.t.get()
+    }
+    fn wait_until(&mut self, at: u32) {
+        if (at.wrapping_sub(self.t.get()) as i32) > 0 {
+            self.t.set(at);
+        }
+    }
+    fn arm(&mut self, at: u32) {
+        self.armed = Some(at);
+    }
+    fn disarm(&mut self) {
+        self.armed = None;
+    }
+    fn pend(&mut self) {
+        self.pended = true;
+    }
+    fn step_word(&mut self, w: u32) {
+        if w & 0xFFFF == 0 {
+            return;
+        }
+        let t = self.t.get();
+        for m in 0..MOTORS {
+            if w & bits(m).step != 0 {
+                self.out.push((t, m as u8, self.dir[m]));
+            }
+        }
+    }
+    fn dir_word(&mut self, _port: usize, w: u32) {
+        for (m, d) in self.dir.iter_mut().enumerate() {
+            if w & bits(m).dir_fwd != 0 {
+                *d = 1;
+            }
+            if w & bits(m).dir_rev != 0 {
+                *d = -1;
+            }
+        }
+    }
+}
+
+pub(crate) struct TimedSim {
+    filler: Filler<MOTORS>,
+    q: Box<Queues<MOTORS>>,
+    player: Player<MOTORS>,
+    shared: SharedPlayStats,
+    io: SimIo,
+    pub(crate) lead: u32,
+    motion_ticks: u32,
+    late: u32,
+}
+
 impl TimedSim {
-    /// `None` when the spec does not fit the motion tick.
+    /// `None` when the motion tick does not fit the filler.
     pub(crate) fn new(spec: SimTimedSpec, motion_tick_ticks: u32, now: Tick) -> Option<Self> {
-        let slots = u32::from(spec.slots.max(1));
-        if !motion_tick_ticks.is_multiple_of(slots) {
-            return None;
-        }
-        let grid = Grid {
-            slots: spec.slots,
-            slot_ticks: motion_tick_ticks / slots,
-            budget: spec.budget,
-            gap: spec.gap,
-        };
-        let mut b = [MotorBits::default(); MOTORS];
-        for (i, x) in b.iter_mut().enumerate() {
-            *x = bits(i);
-        }
+        let b: [MotorBits; MOTORS] = core::array::from_fn(bits);
         Some(Self {
-            filler: Filler::new(grid, b, now)?,
-            table: Box::default(),
-            player: Player::new(0, grid.slot_ticks),
-            jobs: Vec::new(),
+            filler: Filler::new(motion_tick_ticks)?,
+            q: Box::default(),
+            player: Player::new(b, PlayTiming::for_tick(8_000_000)),
+            shared: SharedPlayStats::new(),
+            io: SimIo {
+                t: Cell::new(now),
+                armed: None,
+                pended: false,
+                dir: [0; MOTORS],
+                out: Vec::new(),
+            },
             lead: LEAD_TICKS.saturating_mul(motion_tick_ticks),
-            slot_ticks: grid.slot_ticks,
             motion_ticks: motion_tick_ticks,
-            lag: spec.player_lag,
-            dir: [0; MOTORS],
+            late: spec.handler_late.unwrap_or(0),
         })
     }
 
@@ -126,102 +160,132 @@ impl TimedSim {
         eval: &kiseki_motion_eval::Evaluator,
     ) {
         let (f, d) = eval.chord_before_last();
-        self.jobs.push(Job {
-            motor,
+        if self.filler.push(
+            &*self.q,
+            usize::from(motor),
             steps,
-            chord: Chord::from_q55(f, d),
+            Chord::from_q55(f, d),
             at,
-        });
-    }
-
-    /// Place the pending samples (fw-core's flush).
-    pub(crate) fn fill(&mut self, now: Tick) {
-        if !self.jobs.is_empty() {
-            self.filler.fill(&self.table, &self.jobs, now);
-            self.jobs.clear();
+        ) {
+            self.io.pended = true;
         }
     }
 
-    /// Seal what no sample can reach any more and play it: `(tick, motor,
-    /// direction)` per step, in play order.
+    /// The motion tick's end (fw-core's flush and the board's tick hook):
+    /// held entries out, the pend owed.
+    pub(crate) fn fill(&mut self, _now: Tick) {
+        if self.filler.tick_end(&*self.q) {
+            self.io.pended = true;
+        }
+    }
+
+    /// Run the handler for everything due before the next motion tick:
+    /// `(tick, motor, direction)` per step, in emission order.
     pub(crate) fn seal_and_play(&mut self, now: Tick, out: &mut Vec<(Tick, u8, i8)>) {
-        self.filler
-            .seal(&self.table, now.wrapping_add(self.lead), now);
+        self.fill(now);
+        // The simulated counter follows the device clock (its start can be
+        // anywhere: resynchronised when it is far from it).
+        let t = self.io.t.get();
+        if (now.wrapping_sub(t) as i32) > 0 || t.wrapping_sub(now) > 1 << 24 {
+            self.io.t.set(now);
+        }
+        let horizon = now.wrapping_add(self.motion_ticks);
         loop {
-            let begun = match self.lag {
-                None => now,
-                Some(l) => {
-                    let Some(start) = self.table.sealed_start(self.player.frame()) else {
-                        break;
-                    };
-                    let l = u32::from(l);
-                    let done = start.wrapping_add((l + 1) * self.motion_ticks);
-                    if (now.wrapping_sub(done) as i32) < 0 {
-                        break;
-                    }
-                    start.wrapping_add(l * self.motion_ticks)
+            let at = if self.io.pended {
+                self.io.pended = false;
+                later(self.io.t.get(), now)
+            } else if let Some(a) = self.io.armed {
+                let a = a.wrapping_add(self.late);
+                if (a.wrapping_sub(horizon) as i32) >= 0 {
+                    break;
                 }
-            };
-            let Some(fs) = self.player.begin(&self.table, begun) else {
+                a
+            } else {
                 break;
             };
-            for (m, d) in self.dir.iter_mut().enumerate() {
-                let b = bits(m);
-                if fs.dir[0] & b.dir_fwd != 0 {
-                    *d = 1;
-                }
-                if fs.dir[0] & b.dir_rev != 0 {
-                    *d = -1;
-                }
+            if (at.wrapping_sub(self.io.t.get()) as i32) > 0 {
+                self.io.t.set(at);
             }
-            let mut last = 0u32;
-            while let Some(ev) = self.player.next(&self.table) {
-                last = u32::from(ev.slot);
-                // The scheduled time (the window and error checks use it);
-                // a late player's pins are later by its lag.
-                let t = fs.start.wrapping_add(last.wrapping_mul(self.slot_ticks));
-                self.emit(ev.set, t, out);
-            }
-            while let Some(w) = self.player.tail(&self.table) {
-                last = last.wrapping_add(1);
-                let t = fs.start.wrapping_add(last.wrapping_mul(self.slot_ticks));
-                self.emit(w, t, out);
-            }
-            self.player.end(&self.table);
-        }
-    }
-
-    fn emit(&self, word: u32, t: Tick, out: &mut Vec<(Tick, u8, i8)>) {
-        for (m, d) in self.dir.iter().enumerate() {
-            if word & bits(m).step != 0 {
-                out.push((t, m as u8, *d));
+            self.io.armed = None;
+            if self
+                .player
+                .service::<true, MOTORS, SimIo>(&self.q, &mut self.io, &self.shared)
+                == Outcome::Idle
+            {
+                self.io.armed = None;
             }
         }
+        out.append(&mut self.io.out);
     }
 
-    /// Lock-out or `Shutdown` fault: drop the pending frames (the played ones are
-    /// trimmed by the caller from the log). Returns the steps dropped.
+    /// Lock-out or `Shutdown` fault: drop what is pending (the played
+    /// steps are trimmed by the caller from the log). Returns the steps
+    /// dropped.
     pub(crate) fn clear(&mut self) -> u32 {
-        self.jobs.clear();
-        self.filler.clear(&self.table)
+        self.io.armed = None;
+        self.player.drop_all(&*self.q) + self.filler.clear()
     }
 
-    /// Steps the filler could not place (a full ring or tail): the
-    /// firmware latches `InternalError`.
+    /// Steps the filler could not queue: the firmware latches
+    /// `InternalError`.
     pub(crate) fn lost(&self) -> u32 {
         self.filler.stats.lost
     }
 
-    pub(crate) fn stats(&self) -> kiseki_fw_support::step_time::Stats {
-        self.filler.stats
+    pub(crate) fn stats(&self) -> TimedStats {
+        TimedStats {
+            fill: self.filler.stats,
+            play: self.player.stats,
+        }
     }
+}
+
+fn later(a: u32, b: u32) -> u32 {
+    if (b.wrapping_sub(a) as i32) > 0 { b } else { a }
 }
 
 impl std::fmt::Debug for TimedSim {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TimedSim")
             .field("lead", &self.lead)
-            .field("stats", &self.filler.stats)
+            .field("stats", &self.stats())
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use kiseki_motion_eval::{Evaluator, ONE, Prepared};
+
+    /// One motor at 2.5 steps per tick: every step played once, forward.
+    #[test]
+    fn plays_every_step_in_order() {
+        let mt = 1000;
+        let mut t = TimedSim::new(SimTimedSpec::G0, mt, 3).unwrap();
+        let base = 3_225_000_000u32;
+        let mut e = Evaluator::new(0);
+        e.load_prepared(&Prepared {
+            d1: ONE * 5 / 2,
+            d2: 0,
+            d3: 0,
+            duration: 100,
+        })
+        .unwrap();
+        let mut out = Vec::new();
+        let mut n = 0;
+        for k in 0..110u32 {
+            let now = base + k * mt;
+            if k < 100 {
+                let s = e.advance();
+                n += s;
+                t.push(0, s, now + 2 * mt, &e);
+            }
+            t.seal_and_play(now, &mut out);
+        }
+        assert_eq!(out.len() as i32, n);
+        assert!(out.iter().all(|x| x.2 == 1), "{:?}", &out[..4]);
+        assert!(out.windows(2).all(|w| w[1].0 > w[0].0));
     }
 }

@@ -14,10 +14,10 @@ use std::vec::Vec;
 pub(crate) struct Mock {
     pub(crate) now: Tick,
     toggles: Vec<(u8, Tick)>,
-    pub(crate) steps: [i64; 2],
+    pub(crate) steps: [i64; 4],
     /// Buffered like the STM32 HAL: only `flush_steps` moves them to
     /// `steps`, so every test also checks that poll flushes.
-    pending: [i64; 2],
+    pending: [i64; 4],
 }
 
 impl Clock for Mock {
@@ -693,14 +693,17 @@ fn credit_is_not_per_segment() {
     advance(&mut d, &mut o, 10 + 2 * 5 * 10 - 1); // second done: 2 free
     let c: Vec<Credit> = o.take(CreditTopic::TOPIC_ID);
     assert_eq!(c.len(), 1);
-    assert_eq!((c[0].free, c[0].completed), (2, 2));
+    // Plus the third segment, staged out of the ring ahead of its start
+    // (`MMotor::staged`): its slot is free too.
+    assert_eq!((c[0].free, c[0].completed), (3, 2));
     enq(&mut d, &mut o, &seg(4, StreamMark::End, 5, 0));
     advance(&mut d, &mut o, 10 + 5 * 5 * 10);
     let c: Vec<Credit> = o.take(CreditTopic::TOPIC_ID);
-    // Freed 4 slots since the ack (free=1): one wake-up at 3 free, one at
-    // the stream end.
-    assert_eq!(c.len(), 2, "{c:?}");
-    assert_eq!((c[1].free, c[1].completed), (4, 5));
+    // Since the last report (free 3, the ack then free 2 again): the
+    // quarter-queue wake-up is not reached before the stream end, which
+    // reports once.
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert_eq!((c[0].free, c[0].completed), (4, 5));
     assert!(d.fault().is_none());
 }
 
@@ -1337,4 +1340,157 @@ fn starved_link_work_loses_no_final_credit() {
     let now = final_credits(false);
     assert!(!now.is_empty());
     assert_eq!(now, final_credits(true));
+}
+
+/// Four motors whose segments all end and start in the same ticks (bench
+/// profile c's shape, ksk-afus): every segment after a stream's first is
+/// staged out of its ring ahead of the boundary (one motor per tick), so a
+/// boundary tick pops no ring; positions are exact.
+#[test]
+fn four_motors_switch_segments_in_the_same_tick() {
+    let mut d: Device<Mock, 4, 4, 0> = Device::new(
+        Mock::default(),
+        Config {
+            board_hash: 0,
+            link: LinkKind::Virtual,
+            tick_rate_hz: 1_000_000,
+            motion_tick_ticks: 10,
+            max_segment_order: 3,
+            max_message: BUF as u16,
+            max_steps_per_tick: 8,
+            bootloader: BootloaderKind::Simulated,
+            reset_cause: ResetCause::default(),
+            watchdog: false,
+            bench: false,
+        },
+    );
+    let mut o = Out::default();
+    for motor in 0..4 {
+        d.motor_enable(MotorEnable {
+            motor,
+            enable: true,
+        })
+        .unwrap();
+    }
+    let one = kiseki_motion_eval::ONE;
+    let push = |d: &mut Device<Mock, 4, 4, 0>, o: &mut Out, motor: u8, s: u8, mark: StreamMark| {
+        // The last segment at rest (a stream ends at rest).
+        let v = if matches!(mark, StreamMark::End) {
+            0
+        } else {
+            one / 2 + i64::from(motor) * one / 8
+        };
+        let mut x = seg(s, mark, 20, v);
+        x.motor = motor;
+        let mut buf = [0u8; BUF];
+        let (key, n) = match x.mark {
+            StreamMark::Start(t) => (
+                StartStream::REQ_ID,
+                encode(
+                    &mut buf,
+                    StartStream::REQ_ID,
+                    1,
+                    &StreamStart {
+                        motor,
+                        seq: s,
+                        start: t,
+                        end: false,
+                        segment: x.segment,
+                    },
+                )
+                .unwrap(),
+            ),
+            StreamMark::End => (
+                EnqueueEnd::REQ_ID,
+                encode(
+                    &mut buf,
+                    EnqueueEnd::REQ_ID,
+                    1,
+                    &EnqueueSegment {
+                        motor,
+                        seq: s,
+                        segment: x.segment,
+                    },
+                )
+                .unwrap(),
+            ),
+            _ => (
+                Enqueue::REQ_ID,
+                encode(
+                    &mut buf,
+                    Enqueue::REQ_ID,
+                    1,
+                    &EnqueueSegment {
+                        motor,
+                        seq: s,
+                        segment: x.segment,
+                    },
+                )
+                .unwrap(),
+            ),
+        };
+        let _ = key;
+        d.handle(&buf[..n], o);
+    };
+    // Segments 0..3 now (ring depth 4), the rest as room comes free.
+    for motor in 0..4 {
+        push(&mut d, &mut o, motor, 0, StreamMark::Start(100));
+        for s in 1..4 {
+            push(&mut d, &mut o, motor, s, StreamMark::Mid);
+        }
+    }
+    let mut next = [4u8; 4];
+    let total = 12u8;
+    while d.hal().now != 100 + 10 * 20 * u32::from(total) + 50 {
+        d.hal_mut().now = d.hal().now.wrapping_add(1);
+        d.tick(&mut o);
+        // One more segment per motor in the middle of each segment.
+        let now = d.hal().now;
+        if now < 200 || (now - 100) % 200 != 100 {
+            continue;
+        }
+        for motor in 0..4u8 {
+            let i = usize::from(motor);
+            if next[i] < total {
+                let mark = if next[i] + 1 == total {
+                    StreamMark::End
+                } else {
+                    StreamMark::Mid
+                };
+                push(&mut d, &mut o, motor, next[i], mark);
+                next[i] += 1;
+            }
+        }
+    }
+    let acks: Vec<EnqueueResult> = o.acks();
+    assert!(acks.iter().all(Result::is_ok), "{acks:?}");
+    assert!(d.fault().is_none(), "{:?}", d.fault());
+    assert_eq!(d.segment_starts(), 4 * u32::from(total));
+    // Only the four stream starts popped in their own tick.
+    assert_eq!(d.segment_start_pops(), 4);
+    for motor in 0..4usize {
+        let v = 0.5 + motor as f64 / 8.0;
+        let want = (v * 20.0 * f64::from(total - 1)).floor() as i64;
+        assert_eq!(d.hal().steps[motor], want, "motor {motor}");
+    }
+}
+
+/// A tick entered ten periods late evaluates at most `CATCH_UP` samples per
+/// motor; the rest follow in the next ticks, and the position ends exact.
+#[test]
+fn late_tick_catch_up_is_bounded() {
+    let mut d = dev();
+    let mut o = Out::default();
+    let one = kiseki_motion_eval::ONE;
+    enq(&mut d, &mut o, &seg(0, StreamMark::Start(100), 50, one));
+    enq(&mut d, &mut o, &seg(1, StreamMark::End, 1, 0));
+    advance(&mut d, &mut o, 150);
+    let before = d.hal().steps[0];
+    d.hal_mut().now = 250;
+    d.tick(&mut o);
+    let bound = i64::from(crate::motion::CATCH_UP);
+    assert_eq!(d.hal().steps[0] - before, bound);
+    advance(&mut d, &mut o, 1000);
+    assert_eq!(d.hal().steps[0], 50);
+    assert!(d.fault().is_none(), "{:?}", d.fault());
 }

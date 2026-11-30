@@ -14,7 +14,7 @@ pub mod timed;
 pub mod tmc;
 pub use probe::{HeightFn, SimProbe, SimProbeFault, SimProbeSpec};
 pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
-pub use timed::{SimStepOutput, SimTimedSpec};
+pub use timed::{SimStepOutput, SimTimedSpec, TimedStats};
 pub use tmc::{DriverFlag, SimTmc2209, SimTmcBus, StallFault, TmcFault};
 
 use kiseki_fw_core::{
@@ -402,8 +402,8 @@ pub struct SimOutputs {
     /// sample as (instant, motor, steps, evaluator state it started from):
     /// the ideal trajectory the steps are checked against.
     pub sample_log: Vec<(Tick, u8, i32, kiseki_motion_eval::State)>,
-    /// Timed output: the placement statistics (`step_time::Stats`).
-    pub timed_stats: Option<kiseki_fw_support::step_time::Stats>,
+    /// Timed output: the filler's and the handler's statistics.
+    pub timed_stats: Option<TimedStats>,
 }
 
 impl SimOutputs {
@@ -538,8 +538,8 @@ pub struct SimHal {
 }
 
 impl SimHal {
-    /// Timed output: seal and play what is due at now (the board's tick
-    /// hook; also after every fill).
+    /// Timed output: run the event handler for what is due before the
+    /// next motion tick (the board's tick hook; also after every fill).
     fn timed_service(&mut self) {
         let now = self.clock.now();
         let Some(t) = self.timed.as_mut() else { return };
@@ -1392,7 +1392,7 @@ impl<const M: usize> Core for CoreN<M> {
                 }
                 Some(i) => interleaved_tick(m, l, hal, out, i),
             }
-            // The board's tick hook of a timed back end: seal and play.
+            // The board's tick hook of a timed back end: the handler runs.
             hal.timed_service();
         } else {
             // The tripped firmware's motion interrupt: intake only, so
@@ -1413,7 +1413,7 @@ impl<const M: usize> Core for CoreN<M> {
                 },
             );
         }
-        // Timed output lost steps (a full ring or tail): the firmware
+        // Timed output lost steps (a full queue behind a reversal): the firmware
         // latches InternalError as for a refused tick (the count on the
         // pins would be wrong), once.
         if let Some(lost) = hal.timed.as_ref().map(|t| t.lost())

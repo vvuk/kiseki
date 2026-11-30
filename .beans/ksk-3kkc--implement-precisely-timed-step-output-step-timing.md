@@ -65,3 +65,26 @@ EBB36 CAN (no probe), `cargo build-small`: burst 103 080 bytes, timed 109 912 by
 * Placement max 65535: the busy total was read after the end tick, so a handler run after the end was subtracted from the placement and the u32 wrapped (saturated to 65535 on the wire). `SharedPlayStats::busy_at` reads tick and busy as a pair (re-read when a run ended in between); placement uses it with saturating_sub; the guard's end too (a run after the end no longer hides own work).
 * Limit: `TimedLimits::with_tick` + `G0_FILL` + `g0_timed(motors)` (ksk-afus): SKR 2 steps/tick (PROPOSED).
 * check-tick-code: step_timed_out bound 170 -> 210 (bench image only: the bench's busy/tick pair calls; normal timed image 125).
+
+## Interval mechanism (user decision 2026-11-29)
+
+The slot table (frames, bitmaps, budget, regrid, tail, ring, player) is
+replaced by per-motor step intervals (`fw-support::step_interval`): one
+entry per motor sample (first step time, interval, count, window end),
+O(1) in the motion tick, per-motor queues of 4, the TIM2 handler emits
+every motor's steps from them and arms the earliest motor. Stats rebuilt
+(one snapshot, busy and run max from one measurement); mirror marker on
+the motion tick entry in both images; simulator and e2e on the new
+handler; old code, bench and tests removed.
+
+- [x] fill + queues + handler + host property tests (counts, monotone,
+  least period, pulse, DIR setup/hold, placement bound, counter wrap,
+  late handler, coincident motors, full queue, lock-out)
+- [x] firmware glue (step_events.rs, hal.rs, motion.rs, build.rs), tick
+  code check, QEMU bench (`fw/step-time-bench`)
+- [x] statistics (pages 3/4 rebuilt), mirrors, simulator, e2e
+- [x] slot-table code, tests, bench and docs removed or superseded
+- [ ] hardware #171: cost model, limits, analyser
+- [ ] optimisation: the handler runs ~300 instructions per event (Rust
+  codegen, spills); a hand-shaped hot loop (target ~120) would raise the
+  four-motor limit from 1 to about 3 steps/tick (bean ksk-3380)

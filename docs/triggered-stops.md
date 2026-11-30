@@ -575,7 +575,7 @@ sensor signal to a mainboard input so the stop is local.
 
 ## Timed step output (ksk-3kkc, simulator only)
 
-With timed steps (`docs/motion.md` "Timed step placement") a triggered
+With timed steps (`docs/motion.md` "Timed step output") a triggered
 stop lets the frames already placed play out (DECIDED 2026-11-29, as every
 ordinary stop): the motor travels up to two motion ticks past the trigger
 sample compared with the burst output (about 10 um at 50 mm/s homing at

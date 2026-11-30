@@ -7,11 +7,11 @@
 //! * [`step`] (no_std): step-pulse timing arithmetic shared by every chip
 //!   family's step output: pulse widths from the driver datasheet, the
 //!   per-tick step limit, burst planning.
-//! * [`step_time`] (no_std): precisely timed steps: chord placement inside
-//!   the tick, the incremental reciprocal, the event frames and their
-//!   player (merging, budget, DIR clamps, late fill).
-//! * [`step_play`] (no_std): the timed output's event interrupt without
-//!   the hardware (arm, spin, pulse and DIR rules, late frames, statistics).
+//! * [`step_interval`] (no_std): precisely timed steps by per-motor step
+//!   intervals: one entry per motor sample (first step time, interval,
+//!   count) from the chord and the incremental reciprocal, per-motor
+//!   queues, and the event interrupt without the hardware (pulse, DIR and
+//!   spacing rules, lateness, statistics, the advertised limit).
 //! * [`boot`] (no_std): reboot-to-bootloader rules: the 1200-baud touch
 //!   detector and the Katapult request value and RAM slot.
 //! * [`stall`] (no_std): liveness cross-checks between the motion
@@ -75,8 +75,7 @@ pub mod rcc_reset;
 pub mod spsc;
 pub mod stall;
 pub mod step;
-pub mod step_play;
-pub mod step_time;
+pub mod step_interval;
 pub mod sw_uart;
 pub mod tick_guard;
 #[cfg(any(feature = "tx-room", test))]

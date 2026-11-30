@@ -3,14 +3,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Precisely timed step output end to end (`docs/step-timing-proposal.md`,
-//! round A): the Ender 3 example on a simulated device at 10 kHz with the
-//! G0 timed back end (100 slots of 1 us, budget 30), homing, a constant
-//! speed move and a real print fragment, in virtual time. Checked: every
-//! position the host sees is bit-exact (motors = host mirror = targets),
-//! every step lies in its own sample's window, step times are within the
-//! chord bound of the ideal trajectory, intervals at constant speed are
-//! uniform to one slot, and the same scenario on the burst back end shows
-//! the intervals it replaces.
+//! interval mechanism, user decision 2026-11-29): the Ender 3 example on a
+//! simulated device at 10 kHz with the G0 timed back end (per-motor
+//! entries, the firmware's event handler on a simulated counter), homing,
+//! a constant speed move and a real print fragment, in virtual time.
+//! Checked: every position the host sees is bit-exact (motors = host
+//! mirror = targets), every step lies in its own sample's window, step
+//! times are within the chord bound of the ideal trajectory, intervals at
+//! constant speed are uniform to 1 us, and the same scenario on the burst
+//! back end shows the intervals it replaces.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_config::{LoadOptions, PrinterConfig};
@@ -24,7 +25,9 @@ use std::path::{Path, PathBuf};
 
 /// 10 kHz on the simulator's 10 MHz clock.
 const MT: u32 = 1000;
-const SLOT: u32 = MT / SimTimedSpec::G0.slots as u32;
+/// The tolerance unit: 1 us (the handler's group window and the counter's
+/// resolution are below it).
+const SLOT: u32 = 10;
 
 fn config() -> PrinterConfig {
     let root: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -180,7 +183,7 @@ fn cruise_spread(times: &[u32], cruise: (usize, usize)) -> (f64, f64) {
 const TIMED: SimStepOutput = SimStepOutput::Timed(SimTimedSpec::G0);
 
 /// The timed invariants of a finished scenario.
-fn check_timed(t: &Outcome) -> f64 {
+fn check_timed(t: &Outcome, late: u32) -> f64 {
     let o = &t.out;
     assert_eq!(o.discarded_steps, 0);
     let stats = o.timed_stats.unwrap();
@@ -212,9 +215,9 @@ fn check_timed(t: &Outcome) -> f64 {
         for (p, &(at, dir, st, i, rev)) in pins.iter().zip(&ideal) {
             assert_eq!(p.2, dir, "motor {motor}: direction");
             let rel = p.0.wrapping_sub(at) as i32;
-            let late = if rev { 2 * MT } else { MT } as i32;
+            let window = (if rev { 2 * MT } else { MT } + late) as i32;
             assert!(
-                rel >= -(SLOT as i32) && rel < late,
+                rel >= -(SLOT as i32) && rel < window,
                 "motor {motor}: step at {} outside its window at {at}",
                 p.0
             );
@@ -228,9 +231,21 @@ fn check_timed(t: &Outcome) -> f64 {
             let pos =
                 (st.d2 as f64 / q).abs() / 8.0 + 0.0642 * (st.d3 as f64 / q).abs() + 2f64.powi(-22);
             let vmin = v.min(v0.abs()).min(v1.abs());
-            let err = (f64::from(rel) - u * f64::from(MT)) / f64::from(SLOT);
-            // One slot (floor) plus the reciprocal tolerance (S x 2^-12).
-            let bound = 1.05 * pos / vmin * 100.0 + 1.0 + 100.0 * 2f64.powi(-12);
+            // A late handler's entry is late by `late`; the steps it then
+            // spins for are on time: anywhere in between.
+            let raw = (f64::from(rel) - u * f64::from(MT)) / f64::from(SLOT);
+            let l = f64::from(late) / f64::from(SLOT);
+            let err = if raw > l {
+                raw - l
+            } else if raw > 0.0 {
+                0.0
+            } else {
+                raw
+            };
+            // In 1 us units: the chord bound, one unit (the group window,
+            // the counter, the least-period clamp at sample boundaries)
+            // and the reciprocal tolerance (2^-12 of the tick).
+            let bound = 1.05 * pos / vmin * 100.0 + 2.0 + 100.0 * 2f64.powi(-12);
             assert!(
                 err.abs() <= bound,
                 "motor {motor}: error {err} slots above {bound}"
@@ -262,14 +277,14 @@ fn check_timed(t: &Outcome) -> f64 {
 #[test]
 fn timed_steps_end_to_end_at_10_khz() {
     let t = scenario(TIMED);
-    let ideal = check_timed(&t);
+    let ideal = check_timed(&t, 0);
 
     // The burst back end on the same scenario: positions identical where
     // the host compares them; intervals are whole ticks.
     let b = scenario(SimStepOutput::Burst);
     // Homing stops where the simulated switch saw the motor (the timed
-    // simulator counts a step when its frame plays, up to two ticks before
-    // its time): the stop may differ by a microstep; every move after it
+    // simulator counts a step when the handler plays it, up to one tick
+    // before its time): the stop may differ by a microstep; every move after it
     // is identical.
     for i in 0..4 {
         assert!(
@@ -296,19 +311,17 @@ fn timed_steps_end_to_end_at_10_khz() {
     assert!(bspread >= f64::from(MT) / 2.0);
 }
 
-/// The same scenario with the simulated event interrupt running two
-/// frames late throughout (the ring holds the frames it still owns): the
-/// pins carry every step, in its window, within the bound, and no window
-/// was cut.
+/// The same scenario with every event interrupt entry 20 us late (an
+/// interrupt held off throughout): the pins carry every step, in its
+/// window shifted by the lateness, within the bound, nothing lost.
 #[test]
-fn timed_steps_with_a_late_player() {
+fn timed_steps_with_a_late_handler() {
     let t = scenario(SimStepOutput::Timed(SimTimedSpec {
-        player_lag: Some(2),
-        ..SimTimedSpec::G0
+        handler_late: Some(200),
     }));
-    let _ = check_timed(&t);
+    let _ = check_timed(&t, 200);
     let st = t.out.timed_stats.unwrap();
-    assert_eq!((st.clamped, st.lost, st.seal_waits), (0, 0, 0), "{st:?}");
+    assert_eq!((st.fill.lost, st.fill.held), (0, 0), "{st:?}");
 }
 
 /// A halt mid-move on the timed back end (stop semantics DECIDED 2026-11-29): the
@@ -324,10 +337,7 @@ fn halt_lets_pending_timed_steps_play_out() {
             start: Some([150.0, 150.0, 10.0]),
             record_steps: true,
             motion_tick_ticks: Some(MT),
-            step_output: SimStepOutput::Timed(SimTimedSpec {
-                player_lag: Some(0),
-                ..SimTimedSpec::G0
-            }),
+            step_output: SimStepOutput::Timed(SimTimedSpec::G0),
             ..SimOptions::default()
         },
     )
@@ -392,8 +402,7 @@ fn lock_out_drops_pending_timed_steps() {
             record_steps: true,
             motion_tick_ticks: Some(MT),
             step_output: SimStepOutput::Timed(SimTimedSpec {
-                player_lag: Some(1),
-                ..SimTimedSpec::G0
+                handler_late: Some(100),
             }),
             ..SimOptions::default()
         },

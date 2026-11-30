@@ -3,33 +3,35 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Timed step output on the STM32G0 (`KISEKI_STEP_OUTPUT=timed`; bean
-//! ksk-3kkc round B, `docs/step-timing-proposal.md` section 3(a)).
+//! ksk-3kkc, `docs/step-timing-proposal.md` section 3(a): per-motor step
+//! intervals, user decision 2026-11-29).
 //!
-//! The motion interrupt (SysTick, level 1 in this build) places each
-//! sample's steps into the event frames of [`TABLE`] (`hal.rs`:
-//! `StepOutput::step_timed`, `flush_steps`, `BoardHal::seal_steps`); the
-//! **step event interrupt** (TIM2 capture/compare 1, level 0, the
-//! highest) plays them: [`TIM2`] runs
-//! `kiseki_fw_support::step_play::Events::service`, which at each event
-//! writes the set word to the STEP port's BSRR, holds it, writes the
-//! reset word, and programs CCR1 for the next event (or spins when it is
-//! within 2 us). TIM2 is the device clock itself (32-bit, 8 MHz, `hal.rs`
-//! `TickTimer`), so event times are device ticks.
+//! The motion interrupt (SysTick, level 1 in this build) turns each sample
+//! with steps into one entry (first step time, interval, count, direction)
+//! of that motor's queue in [`QUEUES`] (`hal.rs`: `StepOutput::step_timed`;
+//! `kiseki_fw_support::step_interval::Filler::push`, O(1) per motor); the
+//! **step event interrupt** (TIM2 capture/compare 1, level 0, the highest)
+//! emits them: [`TIM2`] runs `step_interval::Player::service`, which at
+//! each event writes the STEP bits of every due motor to the STEP port's
+//! BSRR in one write, holds it, writes the reset word, advances each motor
+//! by its interval and arms CCR1 for the earliest motor (or spins when it
+//! is within 2 us). TIM2 is the device clock itself (32-bit, 8 MHz, `hal.rs`
+//! `TickTimer`), so step times are device ticks.
 //!
-//! What it touches: its own state ([`EVENTS`], an `IrqCell` nothing else
-//! takes while it can run), the table's atomics (the player side only:
-//! `step_time` invariants), TIM2's CNT, CCR1 and SR, the BSRR of the STEP
-//! port and the DIR ports, and [`PLAY_STATS`] (plain stores). Nothing a
-//! thread-mode critical section protects: it never takes a lock, never
-//! logs.
+//! What it touches: its own state ([`PLAYER`], an `IrqCell` nothing else
+//! takes while it can run), the queues' consumer side and idle word,
+//! TIM2's CNT, CCR1 and SR, the BSRR of the STEP port and the DIR ports,
+//! and [`PLAY_STATS`] (plain stores). Never a lock, never a log.
+//!
+//! Arming: the fill pends TIM2 when it queued for a motor the handler has
+//! idle (`step_interval` "Arming race": TIM2 outranks SysTick, so each
+//! handler run is atomic as the fill sees it; no masking).
 //!
 //! What masks it: PRIMASK critical sections (every lock in the firmware;
 //! the M0+ has no BASEPRI), and [`stop`] for good: the overrun guard's
 //! trip, lock-outs through `force_safe_levels`, the panic and hard-fault
-//! handlers, bootloader entry. `discard_steps` (lock-outs, `Shutdown`
-//! faults) runs inside a critical section, so the interrupt is held off
-//! while the table is cleared and goes on afterwards through the emptied
-//! frames.
+//! handlers, bootloader entry. `discard` (lock-outs, `Shutdown` faults)
+//! runs inside a critical section.
 //!
 //! RM0444 Rev 6: TIM2 is NVIC position 15 (table 61, p. 313); CC1IF is set
 //! when CNT matches CCR1 (22.3.8, p. 639; 22.4.5 TIMx_SR, p. 671), raises
@@ -43,26 +45,12 @@ use crate::board;
 use embassy_stm32::interrupt;
 use embassy_stm32::pac;
 use kiseki_fw_support::irq_cell::IrqCell;
-use kiseki_fw_support::step_play::{EventIo, Events, PlayTiming, SharedPlayStats};
-use kiseki_fw_support::step_time::{Chord, Filler, Grid, Job, LEAD_TICKS, MotorBits, Stats, Table};
+use kiseki_fw_support::step_interval::{
+    Chord, FillStats, Filler, LEAD_TICKS, Limits, MotorBits, PlayTiming, Player, Queues,
+    SharedPlayStats, StepIo,
+};
 
-/// Frames in the ring (`step_time`: eight).
-pub const RING: usize = 8;
-/// Slots per frame (100 x 1 us at 10 kHz).
-pub const SLOTS: usize = 100;
-/// Burst-tail rounds per frame. The event budget sends a motor's steps
-/// past it to the tail: at most `L + 2` per frame at a smooth speed and
-/// `2L + 2` in a transient (a reversal at speed, a late fill), `L` the
-/// advertised steps per tick (checked below; spare rounds for a stream
-/// above the limit that the per-sample check stops).
-pub const TAIL: usize = 64;
-/// DIR ports of the board.
-pub const DIR_PORTS: usize = board::DIR_PORTS.len();
-/// The grid: G0 at 10 kHz.
-pub const GRID: Grid = Grid::G0_10KHZ;
-
-/// The event table this build plays.
-pub type StepTable = Table<RING, SLOTS, TAIL, DIR_PORTS>;
+const M: usize = board::MOTOR_COUNT;
 
 /// Motors that can step (inert slots never do).
 const MOVING_MOTORS: u32 = {
@@ -77,52 +65,44 @@ const MOVING_MOTORS: u32 = {
     n
 };
 
-/// What this build carries (`step_play::g0_timed`: event budget, tail
-/// rounds and the advertised steps per tick from the handler's cost and
-/// the whole tick's cost with every motor at the limit).
-pub const LIMITS: kiseki_fw_support::step_play::TimedLimits =
-    kiseki_fw_support::step_play::g0_timed(MOVING_MOTORS);
+/// What this build carries (`step_interval::g0_timed`: the handler's
+/// share and the whole tick with every available motor at the limit).
+pub const LIMITS: Limits = kiseki_fw_support::step_interval::g0_timed(MOVING_MOTORS);
+
+/// Pulse, DIR and spacing rules at the device tick (the same widths as
+/// `step::emit`).
+pub const TIMING: PlayTiming = PlayTiming::for_tick(crate::hal::TICK_HZ);
 
 const _: () = {
-    assert!(GRID.slots as usize == SLOTS);
-    assert!(GRID.motion_ticks() == crate::motion::MOTION_TICK_TICKS);
-    assert!(LIMITS.share == crate::motion::MOTION_TICK_TICKS / 8 * 3);
-    // The capability is the derived limit, the fill's budget is the one
-    // the derivation assumed, and the handler's runs are its chunks.
+    // The capability is the derived limit.
     assert!(board::MAX_STEPS_PER_TICK == LIMITS.steps_per_tick);
-    assert!(GRID.budget as u32 == LIMITS.events);
-    assert!(TIMING.max_pulses == LIMITS.chunk);
-    assert!(LIMITS.frame_cost <= LIMITS.share);
     assert!(LIMITS.steps_per_tick >= 1);
-    assert!(LIMITS.tick_cost <= crate::motion::MOTION_TICK_TICKS);
-    // The tail holds a transient frame of one motor (2L + 2); the bound
-    // holds for any motor count (the tail's rounds are shared), the
-    // filler for at most `step_time::MAX_MOTORS`.
-    assert!(
-        2 * LIMITS.steps_per_tick as usize + 2 <= TAIL,
-        "burst tail shorter than a transient frame at the limit: a legal stream could lose steps"
-    );
-    assert!(board::MOTOR_COUNT <= kiseki_fw_support::step_time::MAX_MOTORS);
+    assert!(LIMITS.handler <= LIMITS.share);
+    assert!(LIMITS.tick_cost <= LIMITS.budget);
+    assert!(LIMITS.budget <= crate::motion::MOTION_TICK_TICKS);
+    assert!(TIMING.valid());
+    // The graceful burst (least period) is above the limit.
+    assert!(LIMITS.steps_per_tick * TIMING.min_period <= crate::motion::MOTION_TICK_TICKS);
+    assert!(board::MOTOR_COUNT <= kiseki_fw_support::step_interval::MAX_MOTORS);
     assert!(board::STEP_PORTS.len() == 1);
 };
 
-/// The event frames (filled by the motion interrupt, played here).
-pub static TABLE: StepTable = StepTable::new();
+/// The per-motor entry queues (filled by the motion interrupt, played
+/// here).
+pub static QUEUES: Queues<M> = Queues::new();
 
 /// The event interrupt's state (installed by [`start`]).
-static EVENTS: IrqCell<Events> = IrqCell::new();
+static PLAYER: IrqCell<Player<M>> = IrqCell::new();
 
-/// The handler's statistics and its waiting flag.
+/// The handler's statistics.
 pub static PLAY_STATS: SharedPlayStats = SharedPlayStats::new();
-
-/// Pulse rules at the device tick (the same widths as `step::emit`).
-pub const TIMING: PlayTiming = PlayTiming::for_tick(crate::hal::TICK_HZ);
 
 /// The STEP port and DIR ports.
 const STEP_GPIO: pac::gpio::Gpio = match crate::chip::gpio_block(board::STEP_PORTS[0]) {
     Some(g) => g,
     None => panic!("STEP port not handled by this chip family"),
 };
+const DIR_PORTS: usize = board::DIR_PORTS.len();
 const DIR_GPIO: [pac::gpio::Gpio; DIR_PORTS] = {
     let mut g = [pac::GPIOA; DIR_PORTS];
     let mut i = 0;
@@ -144,7 +124,7 @@ const CC1IF: u32 = 1 << 1;
 
 struct Io;
 
-impl EventIo for Io {
+impl StepIo for Io {
     #[inline(always)]
     fn now(&self) -> u32 {
         pac::TIM2.cnt().read()
@@ -152,8 +132,8 @@ impl EventIo for Io {
     #[inline(always)]
     fn arm(&mut self, at: u32) {
         // CCR1 first: the old instant cannot match after this write; the
-        // new one is more than `near` ahead, so clearing the flag after
-        // it loses nothing.
+        // handler re-reads the counter after the flag clear, so a match
+        // the clear erased is caught there.
         pac::TIM2.ccr(0).write_value(at);
         self.disarm();
     }
@@ -177,15 +157,6 @@ impl EventIo for Io {
             g.bsrr().write_value(pac::gpio::regs::Bsrr(w));
         }
     }
-    #[cfg(step_mirror)]
-    #[inline(always)]
-    fn frame_marker(&mut self) {
-        crate::hal::mirror_marker_toggle();
-    }
-    /// Analyser builds: the marker shows the frame grid (every frame begun
-    /// at its start, one entry per frame).
-    #[cfg(step_mirror)]
-    const MARKS_FRAMES: bool = true;
 }
 
 /// TIM2 (capture/compare 1 only): the step event interrupt.
@@ -194,97 +165,13 @@ fn TIM2() {
     // Never refused: nothing else takes the cell while this interrupt can
     // run (`discard` takes it inside a critical section). Refused anyway:
     // the flag is cleared so the line does not storm.
-    let r = EVENTS.with(|e| {
-        e.service::<{ cfg!(feature = "bench-stream") }, RING, SLOTS, TAIL, DIR_PORTS, Io>(
-            &TABLE,
-            &mut Io,
-            &PLAY_STATS,
-        )
+    let r = PLAYER.with(|p| {
+        p.service::<{ cfg!(feature = "bench-stream") }, M, Io>(&QUEUES, &mut Io, &PLAY_STATS)
     });
     if r.is_none() {
         Io.disarm();
     }
 }
-
-/// Boot, before the motion interrupt starts: install the handler's state,
-/// enable the CC1 interrupt in TIM2 and unmask the line (its priority was
-/// set with the others, `chip::set_interrupt_priorities`), then pend it
-/// once: frame 0 is not sealed yet, so it waits for the first kick
-/// ([`kick_if_needed`]).
-pub fn start() {
-    if !EVENTS.install_with(|| Events::new(GRID.slot_ticks, GRID.motion_ticks(), TIMING)) {
-        return;
-    }
-    pac::TIM2.dier().modify(|w| w.set_ccie(0, true));
-    // SAFETY: unmasking an NVIC line is `unsafe` in cortex-m 0.7.10
-    // (`src/peripheral/nvic.rs`) because it can break a critical section
-    // that relies on the line being masked; none does here: every lock is
-    // a PRIMASK critical section, which masks this line too. The handler
-    // owns its state alone (`IrqCell`), shares the table with the motion
-    // interrupt only through the `step_time` atomics (one writer per
-    // word) and writes only TIM2's CCR1/SR and the STEP/DIR BSRRs.
-    #[allow(unsafe_code)]
-    unsafe {
-        cortex_m::peripheral::NVIC::unmask(interrupt::TIM2)
-    };
-    cortex_m::peripheral::NVIC::pend(interrupt::TIM2);
-}
-
-/// The motion interrupt sealed frames: pend the handler if it waits (it
-/// armed nothing) and a sealed frame has something to play, or idle
-/// frames fill half the ring (`step_play::kick_needed`).
-#[inline(always)]
-fn kick_if_needed(sealed: kiseki_fw_support::step_time::Sealed, backlog: u32) {
-    let waiting = PLAY_STATS
-        .waiting
-        .load(core::sync::atomic::Ordering::Relaxed);
-    if kiseki_fw_support::step_play::kick_needed(waiting, sealed, backlog, RING) {
-        cortex_m::peripheral::NVIC::pend(interrupt::TIM2);
-    }
-}
-
-/// Lock-out (the firmware no longer trusts itself): with every interrupt
-/// masked, forget the handler's armed event and run `clear` (the filler's
-/// `clear`). The compare stays armed: its entry finds the frame empty and
-/// the handler goes on through the emptied frames (`step_time`).
-pub fn discard(clear: impl FnOnce() -> u32) -> u32 {
-    cortex_m::interrupt::free(|_| {
-        let a = EVENTS.with(Events::drop_pending).unwrap_or(0);
-        a.wrapping_add(clear())
-    })
-}
-
-/// No step event from now on (until reset): CC1IE off and the line
-/// masked. Register writes only (the panic and fault handlers call it);
-/// safe in any context. A pulse in progress has completed: the handler
-/// never returns with STEP active, and nothing below it runs while it
-/// does (a hard fault inside it never returns to it).
-pub fn stop() {
-    pac::TIM2.dier().modify(|w| w.set_ccie(0, false));
-    cortex_m::peripheral::NVIC::mask(interrupt::TIM2);
-}
-
-/// The motion interrupt's side of the timed output (owned by `BoardHal`):
-/// the filler, this tick's samples, the lost-step latch, the bench's
-/// placement cost.
-pub struct TimedOut {
-    filler: Option<Filler<{ board::MOTOR_COUNT }>>,
-    jobs: [Job; JOBS],
-    n: usize,
-    /// `Stats::lost` already reported as a fault.
-    lost_seen: u32,
-    #[cfg(feature = "bench-stream")]
-    cost: FillCost,
-}
-
-/// Samples held per tick before a fill (fw-core catching up after a late
-/// tick hands two per motor).
-const JOBS: usize = 2 * board::MOTOR_COUNT;
-
-/// Evaluation lead: two motion ticks (`step_time::LEAD_TICKS`).
-pub const LEAD: u32 = LEAD_TICKS * crate::motion::MOTION_TICK_TICKS;
-
-const _: () = assert!(GRID.valid());
 
 /// Motor `i`'s BSRR words from the board tables (and the bench mirror
 /// bit, set and reset in the same write as STEP).
@@ -309,59 +196,92 @@ const fn bits(i: usize) -> MotorBits {
     }
 }
 
+/// Boot, before the motion interrupt starts: install the handler's state,
+/// enable the CC1 interrupt in TIM2 and unmask the line (its priority was
+/// set with the others, `chip::set_interrupt_priorities`). Nothing is
+/// armed: every motor is idle until the first fill pends the line.
+pub fn start() {
+    let b: [MotorBits; M] = core::array::from_fn(bits);
+    if !PLAYER.install_with(|| Player::new(b, TIMING)) {
+        return;
+    }
+    pac::TIM2.dier().modify(|w| w.set_ccie(0, true));
+    // SAFETY: unmasking an NVIC line is `unsafe` in cortex-m 0.7.10
+    // (`src/peripheral/nvic.rs`) because it can break a critical section
+    // that relies on the line being masked; none does here: every lock is
+    // a PRIMASK critical section, which masks this line too. The handler
+    // owns its state alone (`IrqCell`), shares the queues with the motion
+    // interrupt only through the `step_interval` atomics (one writer per
+    // word) and writes only TIM2's CCR1/SR and the STEP/DIR BSRRs.
+    #[allow(unsafe_code)]
+    unsafe {
+        cortex_m::peripheral::NVIC::unmask(interrupt::TIM2)
+    };
+}
+
+/// Lock-out (the firmware no longer trusts itself): with every interrupt
+/// masked, drop every step not yet on the pins (the handler's taken
+/// entries and the queues, then the filler's held ones via `clear`).
+pub fn discard(clear: impl FnOnce() -> u32) -> u32 {
+    cortex_m::interrupt::free(|_| {
+        let a = PLAYER.with(|p| p.drop_all(&QUEUES)).unwrap_or(0);
+        Io.disarm();
+        a.wrapping_add(clear())
+    })
+}
+
+/// No step event from now on (until reset): CC1IE off and the line
+/// masked. Register writes only (the panic and fault handlers call it);
+/// safe in any context. A pulse in progress has completed: the handler
+/// never returns with STEP active, and nothing below it runs while it
+/// does (a hard fault inside it never returns to it).
+pub fn stop() {
+    pac::TIM2.dier().modify(|w| w.set_ccie(0, false));
+    cortex_m::peripheral::NVIC::mask(interrupt::TIM2);
+}
+
+/// Evaluation lead: two motion ticks (`step_interval::LEAD_TICKS`).
+pub const LEAD: u32 = LEAD_TICKS * crate::motion::MOTION_TICK_TICKS;
+
+/// The motion interrupt's side of the timed output (owned by `BoardHal`):
+/// the filler, the pend owed this tick, the lost-step latch, the bench's
+/// fill cost.
+pub struct TimedOut {
+    filler: Option<Filler<M>>,
+    pend: bool,
+    /// `FillStats::lost` already reported as a fault.
+    lost_seen: u32,
+    #[cfg(feature = "bench-stream")]
+    cost: FillCost,
+}
+
 impl TimedOut {
-    /// Frame 0 starts at device tick `start` (the player starts there).
-    pub fn new(start: u32) -> Self {
-        let mut b = [MotorBits::default(); board::MOTOR_COUNT];
-        let mut i = 0;
-        while i < board::MOTOR_COUNT {
-            if let Some(x) = b.get_mut(i) {
-                *x = bits(i);
-            }
-            i += 1;
-        }
+    /// Nothing queued.
+    pub fn new() -> Self {
         Self {
-            filler: Filler::new(GRID, b, start),
-            jobs: [Job::default(); JOBS],
-            n: 0,
+            filler: Filler::new(crate::motion::MOTION_TICK_TICKS),
+            pend: false,
             lost_seen: 0,
             #[cfg(feature = "bench-stream")]
             cost: FillCost::new(),
         }
     }
 
-    /// One sample's steps (`StepOutput::step_timed`).
+    /// One sample's steps (`StepOutput::step_timed`): its entry, O(1).
     #[inline(always)]
     pub fn push(&mut self, motor: u8, steps: i32, at: u32, eval: &kiseki_motion_eval::Evaluator) {
-        if self.n >= JOBS {
-            self.fill();
-        }
-        let (f, d) = eval.chord_before_last();
-        if let Some(j) = self.jobs.get_mut(self.n) {
-            *j = Job {
-                motor,
-                steps,
-                chord: Chord::from_q55(f, d),
-                at,
-            };
-            self.n = self.n.wrapping_add(1);
-        }
-    }
-
-    /// Place the held samples (`StepOutput::flush_steps`).
-    #[inline(always)]
-    pub fn fill(&mut self) {
-        if self.n == 0 {
-            return;
-        }
         #[cfg(feature = "bench-stream")]
         let (t0, b0) = bench_pair();
-        #[cfg(not(feature = "bench-stream"))]
-        let t0 = crate::hal::TickTimer::now_raw();
-        if let (Some(f), Some(jobs)) = (self.filler.as_mut(), self.jobs.get(..self.n)) {
-            f.fill(&TABLE, jobs, t0);
+        let (f, d) = eval.chord_before_last();
+        if let Some(fl) = self.filler.as_mut() {
+            self.pend |= fl.push(
+                &QUEUES,
+                usize::from(motor),
+                steps,
+                Chord::from_q55(f, d),
+                at,
+            );
         }
-        self.n = 0;
         #[cfg(feature = "bench-stream")]
         {
             let (t1, b1) = bench_pair();
@@ -371,25 +291,18 @@ impl TimedOut {
         }
     }
 
-    /// Every tick, after the fast path, with the `now` fw-core evaluated
-    /// against: seal what no sample can reach any more and kick a waiting
-    /// handler. `Some(lost)`: steps newly lost (the caller latches
+    /// Every tick, after the fast path: held entries out, the pend owed
+    /// (once per tick). `Some(lost)`: steps newly lost (the caller latches
     /// `InternalError`).
     #[inline(always)]
-    pub fn seal(&mut self, now: u32) -> Option<u32> {
+    pub fn tick_end(&mut self) -> Option<u32> {
         let f = self.filler.as_mut()?;
-        #[cfg(feature = "bench-stream")]
-        let (t0, b0) = bench_pair();
-        let sealed = f.seal(&TABLE, now.wrapping_add(LEAD), now);
-        if sealed.frames > 0 {
-            kick_if_needed(sealed, f.backlog(&TABLE));
+        let pend = core::mem::take(&mut self.pend) | f.tick_end(&QUEUES);
+        if pend {
+            cortex_m::peripheral::NVIC::pend(interrupt::TIM2);
         }
         #[cfg(feature = "bench-stream")]
-        {
-            let (t1, b1) = bench_pair();
-            let own = t1.wrapping_sub(t0).saturating_sub(b1.wrapping_sub(b0));
-            self.cost.end_tick(own);
-        }
+        self.cost.end_tick();
         let lost = f.stats.lost;
         if lost != self.lost_seen {
             let new = lost.wrapping_sub(self.lost_seen);
@@ -402,18 +315,18 @@ impl TimedOut {
     /// Lock-out or `Shutdown` fault: drop every step not yet on the pins
     /// (interrupts masked meanwhile, [`discard`]).
     pub fn discard(&mut self) {
-        self.n = 0;
+        self.pend = false;
         let f = &mut self.filler;
-        let _ = discard(|| f.as_mut().map_or(0, |f| f.clear(&TABLE)));
+        let _ = discard(|| f.as_mut().map_or(0, Filler::clear));
     }
 
     /// The filler's statistics.
     #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
-    pub fn stats(&self) -> Stats {
+    pub fn stats(&self) -> FillStats {
         self.filler.as_ref().map(|f| f.stats).unwrap_or_default()
     }
 
-    /// Bench: the placement cost since the last take (minimum, median,
+    /// Bench: the fill cost since the last take (minimum, median,
     /// maximum, ticks), restarted.
     #[cfg(feature = "bench-stream")]
     pub fn take_cost(&mut self) -> [u32; 4] {
@@ -430,9 +343,9 @@ fn bench_pair() -> (u32, u32) {
     PLAY_STATS.busy_at(crate::hal::TickTimer::now_raw)
 }
 
-/// Bench: placement cost per tick with steps (fill and seal, the event
-/// interrupt's preemptions taken out): minimum, maximum and a histogram in
-/// 1 us bins for the median.
+/// Bench: fill cost per tick with steps (every push of the tick, the event
+/// interrupt's preemptions and the evaluation taken out): minimum, maximum
+/// and a histogram in 1 us bins for the median.
 #[cfg(feature = "bench-stream")]
 struct FillCost {
     acc: u32,
@@ -460,11 +373,11 @@ impl FillCost {
     }
 
     #[inline(always)]
-    fn end_tick(&mut self, seal: u32) {
+    fn end_tick(&mut self) {
         if !self.had {
             return;
         }
-        let c = self.acc.wrapping_add(seal);
+        let c = self.acc;
         self.acc = 0;
         self.had = false;
         self.min = self.min.min(c);

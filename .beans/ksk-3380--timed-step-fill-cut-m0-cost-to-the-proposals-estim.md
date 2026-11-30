@@ -17,5 +17,13 @@ Round A's fill (fw-support step_time) costs about 620 instructions per moving mo
 - Results (instructions): idle 254 -> 111; 1 motor 1 step 1 340 -> 445; per motor ~600 -> ~248; per step ~75 -> ~40; typical 3x2 2 763 -> 1 230 (accel 2 865 -> 1 557); over budget 4x10 24 931 -> 6 189, 4x30 60 586 -> 13 934
 - [ ] Per motor still ~250 (target 120-180) and over budget > 4 000: register spills on the M0+ (7 usable low registers, every loop spills) and ~80 instructions per regridded event. Next: run fill/seal from SRAM, hand-shaped loops (one frame base register), regrid on whole map words, measure cycles on the SKR (hardware queue #169)
 
+## After the interval mechanism (2026-11-29)
+
+The slot-table placement this bean targeted is gone. What remains: the
+interval handler's step event costs ~285-330 QEMU instructions (fill
+160-280 per sample); the four-motor limit (1 step/tick) is set by it.
+Next: a hand-shaped hot loop for `Player::run` (motor state in registers,
+no Option/bounds paths, one pass), target ~120 instructions per event.
+
 ## User decision 2026-11-30
 Hand-shape the TIM2 handler hot path (target about 200 CPU cycles per step; measured about 630 on the lean bench image: 78.7 device ticks per isolated step, 50 per step when four share an entry) AND drop the G0 timed motion tick to 5 kHz. Not dispatched yet: the user asked to wait until the running agents finish, then pause.
