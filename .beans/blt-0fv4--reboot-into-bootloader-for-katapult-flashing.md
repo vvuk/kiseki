@@ -1,11 +1,11 @@
 ---
 # blt-0fv4
 title: Reboot into bootloader for Katapult flashing
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-11-26T07:35:23Z
-updated_at: 2026-11-27T07:45:08Z
+updated_at: 2026-11-30T22:09:22Z
 parent: blt-ekw6
 blocked_by:
     - blt-afx2
@@ -41,3 +41,9 @@ Entering Katapult from the application relies on Katapult's documented bootloade
   linker ASSERTs. Only in `katapult` builds; other kinds ignore the touch.
 - fw/README "Flash with Katapult"; decisions PROPOSED in docs/decisions.md.
 - hardware check: see docs/hardware-test-queue.md #16-#19.
+
+
+
+## Summary of Changes
+
+Completed 2026-11-30 (user decision). The item "Reboot-to-bootloader on magic CAN frame" was never built and is dropped: bootloader entry over CAN goes through the protocol endpoint (`kiseki-cli bootloader`, hardware test #88).

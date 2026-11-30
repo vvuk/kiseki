@@ -5,8 +5,8 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-11-27T08:18:30Z
-updated_at: 2026-11-27T18:31:43Z
-parent: ksk-11g0
+updated_at: 2026-11-30T22:09:21Z
+parent: ksk-q0p2
 ---
 
 Milestone of the thermal epic.
