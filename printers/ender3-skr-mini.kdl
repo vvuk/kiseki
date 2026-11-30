@@ -79,11 +79,23 @@ extruder {
     filament-diameter 1.75
     nozzle-diameter 0.4
     // allow-cold-extrusion #true   // only with the filament unloaded (cold-extrusion guard: 170 °C)
+    // Pressure advance (off unless set; docs/config.md "Pressure advance"):
+    // seconds, i.e. mm of filament ahead per mm/s of filament speed. The
+    // value is found by a calibration print on the real printer (hardware
+    // test queue); 0.02..0.08 is typical for a direct drive, 0.3..1 for a
+    // bowden tube. Also at run time: SET_PRESSURE_ADVANCE ADVANCE=0.04.
+    // pressure-advance 0.04
+    // pressure-advance-smooth-time 0.04   // s, the default
 }
 
 axis "x" {
     position-min 0
     position-max 235
+    // Input shaper (off unless set; docs/config.md "Input shaping"): type
+    // zv, mzv or zvd and the frequency of this axis' resonance, measured
+    // on the real printer. Also at run time:
+    // SET_INPUT_SHAPER AXIS=X TYPE=mzv FREQUENCY=40.
+    // input-shaper "mzv" frequency=40 damping=0.1
     // The board's endstop inputs have 10K pull-ups: no MCU pull needed.
     endstop "main:X-STOP" trigger="high"   // VERIFY polarity with `endstops`
     homing {
@@ -96,6 +108,7 @@ axis "x" {
 axis "y" {
     position-min 0
     position-max 235
+    // input-shaper "mzv" frequency=35 damping=0.1
     // The board's endstop inputs have 10K pull-ups: no MCU pull needed.
     endstop "main:Y-STOP" trigger="high"   // VERIFY polarity with `endstops`
     homing {

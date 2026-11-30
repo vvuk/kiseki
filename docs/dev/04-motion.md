@@ -227,9 +227,13 @@ raises a `Late` fault on that motor.
 | every run ends with an end segment at rest | an empty queue without it is a fault, because devices are synchronised |
 | the motion tick works from device time | a late or lost tick delays work but never loses steps |
 
-## Not implemented
+## Shaping, advance and step timing
 
-Pressure advance and input shaping are a proposal only
-([`docs/motion-shaping-proposal.md`](../motion-shaping-proposal.md)). Steps
+Pressure advance and input shaping are built on the host and tested on
+the simulator: a transform stage between the planner's pieces and the
+segment generators (`crates/kiseki-machine/src/shaping.rs`) turns each
+motor's trajectory into a sum of time-shifted copies, still exactly
+piecewise quadratic, so the wire format and the evaluator are unchanged
+(`docs/host-architecture.md`, "Input shaping and pressure advance"). Steps
 are emitted in a burst at the start of each motion tick; precisely timed
 steps are in progress (chapter 6).

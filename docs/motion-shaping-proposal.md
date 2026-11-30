@@ -1,7 +1,38 @@
-# Pressure advance and input shaping: where they live (PROPOSAL)
+# Pressure advance and input shaping: where they live
 
-Status: proposal for the user (bean blt-8pad). Nothing here is
-implemented. Numbers from `cargo run --release -p kiseki-machine --example
+Status: **implemented on the simulator** (bean ksk-flk6, 2026-11-30;
+nothing run on hardware). The description of what is built is
+[host-architecture.md](host-architecture.md), "Input shaping and pressure
+advance"; this document stays as the design history. What was built
+differs from the recommendation below in these points:
+
+1. **Option A only, not the hybrid D.** Every shaped piece is emitted
+   exactly as an order-2 segment; dense stretches are reduced by the
+   existing per-device merge tolerance (a bounded-error quadratic merge),
+   not by a cubic refit with its own error budget. Measured on the
+   simulator's test prints the segment count rises 22 % (cartesian) to
+   44 % (CoreXY, CAN toolhead) with shapers on both axes and advance on,
+   and the 100 ms queued-time guarantee holds, so the refit was left as an
+   optimisation (bean ksk-g79n). The recommendation's item 3 ("before PA on
+   a CAN toolhead: longer E segments and deeper queues") was likewise not
+   needed on the simulator; it stays open for real CAN hardware
+   (hardware-test-queue #176).
+2. **Smoothed pressure advance is piecewise quadratic, not cubic.** Fact 1
+   below says a box window makes the advance piecewise cubic. The box
+   average of `de/dt` is the finite difference
+   `(e(t + w/2) - e(t - w/2)) / w`, a difference of two shifted piecewise
+   quadratics: order 2. So the advance is three more impulses on E and
+   needs no order-3 segments.
+3. **A common delay instead of history behind the commit point.** The
+   impulse sets are aligned on one common delay, so the stage needs only
+   committed motion and a run ends one shaper length late; the window and
+   horizon are unchanged.
+4. **Advance only on filament fed during X/Y/Z moves** (retractions are
+   not advanced); the proposal did not say.
+5. `MotorGen::add` did not need a third coefficient; it gained
+   `add_with`, which takes any quadratic over a sample range.
+
+The original proposal (bean blt-8pad) follows. Numbers from `cargo run --release -p kiseki-machine --example
 shaping_experiment` (offline, no devices) and from the continuous-motion
 runs of the planner (`docs/motion.md`, "Continuous motion").
 

@@ -33,6 +33,8 @@
 //! | `Z_TILT_ADJUST` | level the Z motors from probed heights (`z-tilt` in the config), then home Z again; flushes the queue; resets the Z offset | `z_tilt_adjust` |
 //! | `BED_MESH_CALIBRATE`, `G29` | measure the bed mesh (`bed-mesh` in the config) and apply it to later moves; flushes the queue; prints the mesh | `bed_mesh_calibrate` |
 //! | `BED_MESH_CLEAR` | stop compensating (drop the mesh); flushes the queue | `bed_mesh_clear` |
+//! | `SET_PRESSURE_ADVANCE [ADVANCE=<s>] [SMOOTH_TIME=<s>]`, `M900 K<s>` | pressure advance for later moves (0: off); waits for queued motion to end; no parameters: report | `set_pressure_advance` |
+//! | `SET_INPUT_SHAPER [AXIS=<X\|Y>] [TYPE=<zv\|mzv\|zvd\|none>] [FREQUENCY=<Hz>] [DAMPING=<ratio>]` | input shaper of one axis (both without `AXIS`) for later moves; waits for queued motion to end; no parameters: report | `set_input_shaper` |
 //!
 //! The tool heater is the one named `hotend` (else `extruder`, else the
 //! first with `min-extrude-temp`), the bed the one named `bed`. Heater
@@ -131,6 +133,24 @@ pub enum Command {
     BedMeshCalibrate,
     /// BED_MESH_CLEAR.
     BedMeshClear,
+    /// SET_PRESSURE_ADVANCE / M900 (absent values are kept; none: report).
+    PressureAdvance {
+        /// `ADVANCE=` / `K`, s.
+        advance: Option<f64>,
+        /// `SMOOTH_TIME=`, s.
+        smooth_time: Option<f64>,
+    },
+    /// SET_INPUT_SHAPER (nothing given: report).
+    InputShaper {
+        /// `AXIS=` (`None`: X and Y).
+        axis: Option<Axis>,
+        /// `TYPE=`: `Some(None)` is `none` (remove the shaper).
+        kind: Option<Option<kiseki_config::ShaperKind>>,
+        /// `FREQUENCY=`, Hz.
+        frequency: Option<f64>,
+        /// `DAMPING=`.
+        damping: Option<f64>,
+    },
     /// G21 (and other no-ops).
     Nothing,
     /// A command this layer does not know (its name, upper case).
@@ -405,6 +425,95 @@ fn command_name(s: &str) -> Option<String> {
     Some(format!("{}{}", first.to_ascii_uppercase(), digits))
 }
 
+/// `SET_PRESSURE_ADVANCE` / `SET_INPUT_SHAPER`: `KEY=VALUE` parameters.
+fn extended(name: &str, body: &str) -> Result<Command, String> {
+    let mut advance = None;
+    let mut smooth_time = None;
+    let mut axis = None;
+    let mut kind = None;
+    let mut frequency = None;
+    let mut damping = None;
+    let pa = name == "SET_PRESSURE_ADVANCE";
+    for p in body.split_whitespace().skip(1) {
+        let (k, v) = p
+            .split_once('=')
+            .ok_or_else(|| format!("{name}: `{p}` is not KEY=VALUE"))?;
+        let key = k.to_ascii_uppercase();
+        let number = || -> Result<f64, String> {
+            v.parse::<f64>()
+                .ok()
+                .filter(|f| f.is_finite())
+                .ok_or_else(|| format!("{name}: {key} needs a number, found `{v}`"))
+        };
+        match (pa, key.as_str()) {
+            (true, "ADVANCE") => advance = Some(number()?),
+            (true, "SMOOTH_TIME") => smooth_time = Some(number()?),
+            (false, "AXIS") => {
+                axis = Some(match v.to_ascii_uppercase().as_str() {
+                    "X" => Axis::X,
+                    "Y" => Axis::Y,
+                    _ => return Err(format!("{name}: AXIS is X or Y, not `{v}`")),
+                })
+            }
+            (false, "TYPE") => {
+                kind = Some(if v.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(kiseki_config::ShaperKind::from_name(v).ok_or_else(|| {
+                        format!("{name}: TYPE is zv, mzv, zvd or none, not `{v}`")
+                    })?)
+                })
+            }
+            (false, "FREQUENCY") => frequency = Some(number()?),
+            (false, "DAMPING") => damping = Some(number()?),
+            (true, _) => {
+                return Err(format!(
+                    "{name}: unknown parameter `{k}` (ADVANCE, SMOOTH_TIME)"
+                ));
+            }
+            (false, _) => {
+                return Err(format!(
+                    "{name}: unknown parameter `{k}` (AXIS, TYPE, FREQUENCY, DAMPING)"
+                ));
+            }
+        }
+    }
+    Ok(if pa {
+        Command::PressureAdvance {
+            advance,
+            smooth_time,
+        }
+    } else {
+        Command::InputShaper {
+            axis,
+            kind,
+            frequency,
+            damping,
+        }
+    })
+}
+
+/// What `SET_PRESSURE_ADVANCE` and `SET_INPUT_SHAPER` report.
+pub fn format_shaping(m: &Machine) -> String {
+    let s = m.shaping();
+    let sh = |a: &str, s: Option<kiseki_config::ShaperConfig>| match s {
+        Some(s) => format!(
+            "{a}: {} {} Hz damping {}",
+            s.kind.name(),
+            s.frequency,
+            s.damping
+        ),
+        None => format!("{a}: none"),
+    };
+    format!(
+        "pressure advance {} s (smooth time {} s); input shaper {}, {}",
+        s.advance,
+        s.smooth_time,
+        sh("X", s.x),
+        sh("Y", s.y)
+    )
+}
+
 /// X, Y, Z, E and F words of a line.
 type Words = ([Option<f64>; 3], Option<f64>, Option<f64>);
 
@@ -450,6 +559,9 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
         "G29",
         "BED_MESH_CALIBRATE",
         "BED_MESH_CLEAR",
+        "M900",
+        "SET_PRESSURE_ADVANCE",
+        "SET_INPUT_SHAPER",
     ];
     let canon = |n: &str| -> String {
         // G01 -> G1.
@@ -492,6 +604,9 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
             ));
         }
         return Ok(Some(Command::ZTiltAdjust));
+    }
+    if cname == "SET_PRESSURE_ADVANCE" || cname == "SET_INPUT_SHAPER" {
+        return extended(&cname, &body).map(Some);
     }
     let w = words(&body)?;
     let rest = &w[1..];
@@ -588,6 +703,20 @@ pub fn parse_line(line: &str) -> Result<Option<Command>, String> {
         }
         "M18" | "M84" => Command::Disable,
         "M114" => Command::ReportPosition,
+        "M900" => {
+            only("K")?;
+            let mut advance = None;
+            for (l, v) in rest {
+                advance = Some(num(*l, v)?);
+            }
+            if advance.is_none() {
+                return Err("M900: needs K<seconds> (the pressure advance)".into());
+            }
+            Command::PressureAdvance {
+                advance,
+                smooth_time: None,
+            }
+        }
         "M220" | "M221" => {
             only("S")?;
             let s = rest
@@ -866,6 +995,68 @@ impl Interpreter {
                 let had = m.bed_mesh_clear()?;
                 return Ok(Some(format_mesh_clear(had, before)));
             }
+            Command::PressureAdvance {
+                advance,
+                smooth_time,
+            } => {
+                if advance.is_some() || smooth_time.is_some() {
+                    m.set_pressure_advance(advance, smooth_time)?;
+                }
+                return Ok(Some(format_shaping(m)));
+            }
+            Command::InputShaper {
+                axis,
+                kind,
+                frequency,
+                damping,
+            } => {
+                if kind.is_some() || frequency.is_some() || damping.is_some() {
+                    let now = m.shaping();
+                    let axes = match axis {
+                        Some(a) => vec![a],
+                        None => vec![Axis::X, Axis::Y],
+                    };
+                    // Everything is checked before anything changes.
+                    let mut set = Vec::new();
+                    for a in axes {
+                        let cur = if a == Axis::X { now.x } else { now.y };
+                        let new = match (kind, cur) {
+                            (Some(None), _) => None,
+                            (Some(Some(k)), cur) => Some(kiseki_config::ShaperConfig {
+                                kind: k,
+                                frequency: frequency.or(cur.map(|c| c.frequency)).ok_or_else(
+                                    || {
+                                        MachineError::Refused(format!(
+                                            "SET_INPUT_SHAPER: axis {a} has no shaper yet: give FREQUENCY"
+                                        ))
+                                    },
+                                )?,
+                                damping: damping
+                                    .or(cur.map(|c| c.damping))
+                                    .unwrap_or(kiseki_config::SHAPER_DAMPING_DEFAULT),
+                            }),
+                            (None, Some(c)) => Some(kiseki_config::ShaperConfig {
+                                kind: c.kind,
+                                frequency: frequency.unwrap_or(c.frequency),
+                                damping: damping.unwrap_or(c.damping),
+                            }),
+                            (None, None) => {
+                                return Err(MachineError::Refused(format!(
+                                    "SET_INPUT_SHAPER: axis {a} has no shaper yet: give TYPE and FREQUENCY"
+                                )));
+                            }
+                        };
+                        if let Some(s) = &new {
+                            s.check().map_err(MachineError::Refused)?;
+                        }
+                        set.push((a, new));
+                    }
+                    for (a, new) in set {
+                        m.set_input_shaper(a, new)?;
+                    }
+                }
+                return Ok(Some(format_shaping(m)));
+            }
             Command::Absolute => self.absolute = true,
             Command::Relative => self.absolute = false,
             Command::AbsoluteE => self.relative_e = false,
@@ -1104,6 +1295,55 @@ impl Interpreter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_the_shaping_commands() {
+        use kiseki_config::ShaperKind;
+        assert_eq!(
+            parse_line("M900 K0.045").unwrap(),
+            Some(Command::PressureAdvance {
+                advance: Some(0.045),
+                smooth_time: None
+            })
+        );
+        assert!(parse_line("M900").is_err());
+        assert!(parse_line("M900 S1").is_err());
+        assert_eq!(
+            parse_line("set_pressure_advance advance=0.03 SMOOTH_TIME=0.02 ; note").unwrap(),
+            Some(Command::PressureAdvance {
+                advance: Some(0.03),
+                smooth_time: Some(0.02)
+            })
+        );
+        assert_eq!(
+            parse_line("SET_INPUT_SHAPER AXIS=y TYPE=MZV FREQUENCY=37.5 DAMPING=0.08").unwrap(),
+            Some(Command::InputShaper {
+                axis: Some(Axis::Y),
+                kind: Some(Some(ShaperKind::Mzv)),
+                frequency: Some(37.5),
+                damping: Some(0.08)
+            })
+        );
+        assert_eq!(
+            parse_line("SET_INPUT_SHAPER TYPE=none").unwrap(),
+            Some(Command::InputShaper {
+                axis: None,
+                kind: Some(None),
+                frequency: None,
+                damping: None
+            })
+        );
+        for bad in [
+            "SET_INPUT_SHAPER AXIS=Z TYPE=zv",
+            "SET_INPUT_SHAPER TYPE=ei FREQUENCY=40",
+            "SET_INPUT_SHAPER SHAPER_FREQ_X=40",
+            "SET_INPUT_SHAPER FREQUENCY",
+            "SET_PRESSURE_ADVANCE ADVANCE=abc",
+            "SET_PRESSURE_ADVANCE EXTRUDER=extruder",
+        ] {
+            assert!(parse_line(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn parses_the_subset() {

@@ -40,8 +40,14 @@ slice on the simulator: printer config (KDL), bring-up from it, cartesian and
 CoreXY kinematics, homing, a print-time queue with lookahead streaming
 moves continuously (extruder as a motion axis), slicer G-code
 (`kiseki-cli --config printers/<x>.kdl --sim gcode FILE`); simulations and
-tests run in deterministic virtual time (`kiseki-time`). The host daemon,
-pressure advance, input shaping, extensions and API are design only. Heaters,
+tests run in deterministic virtual time (`kiseki-time`). Input shaping
+(`zv`, `mzv`, `zvd` per axis) and pressure advance run on the simulator as
+a host transform stage between lookahead and segment generation
+(`kiseki-machine/src/shaping.rs`; exact order-2 segments, no wire change;
+config `input-shaper`, `pressure-advance`; G-code `SET_INPUT_SHAPER`,
+`SET_PRESSURE_ADVANCE`, `M900`; `docs/host-architecture.md` "Input shaping
+and pressure advance"), not on hardware, no calibration tools. The host
+daemon, extensions and API are design only. Heaters,
 fans, thermistors and device-side thermal safety are implemented and tested
 on the simulator (`docs/thermal.md`), not yet on hardware; thermal control
 runs in every machine state and heated prints run end to end on `--sim`
@@ -83,9 +89,9 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-sim` | fw-core with a drifting simulated clock, on a thread (real time) or as virtual-time events; `SimConfig::schedule`: the firmware's order (default) or `SimSchedule::Interleaved` (cores one at a time, seeded, H and L late); simulated TMC2209 register files (fault injection); `SimConfig::step_output`: burst (default) or timed steps (`timed.rs`: fw-support's `step_interval` filler and handler on a simulated counter, a tick per step); `kiseki-sim` bin |
 | `crates/kiseki-host` | host client, clock model, credit streamer, bit-exact mirror, dynamic JSON calls, TMC2209 configuration (`tmc2209`) |
 | `crates/kiseki-kdl` | shared strict-KDL machinery (diagnostics, did-you-mean, include/replace/remove layering) for board files and printer configs |
-| `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing, heaters, fans, extruder, probe, probing, z-tilt, bed-mesh), validated against board files |
+| `crates/kiseki-config` | printer config loader (format 1: devices, steppers, endstops, kinematics, axes, homing, heaters, fans, extruder with pressure advance, axis input shapers, probe, probing, z-tilt, bed-mesh), validated against board files |
 | `crates/kiseki-thermal` | thermal maths: sensor curves (datasheet tables, beta, Steinhart-Hart, PT1000) and ADC dividers, controllers (bang-bang, model-based), model fit, runaway monitor, simulated plant |
-| `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, print-time queue (`queue.rs`), lookahead (`lookahead.rs`), segment generation (`trajectory.rs`), homing, Z tilt (`ztilt.rs`), bed mesh (`mesh.rs`); `sim` feature: simulated printer from a config |
+| `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, print-time queue (`queue.rs`), lookahead (`lookahead.rs`), input shaping and pressure advance (`shaping.rs`), segment generation (`trajectory.rs`), homing, Z tilt (`ztilt.rs`), bed mesh (`mesh.rs`); `sim` feature: simulated printer from a config |
 | `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; print job runner (`job`: state machine, progress, pause/resume/cancel); `examples/gen_test_print` |
 | `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
 | `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer |
@@ -107,7 +113,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/protocol.md` | wire protocol as implemented: header, endpoints, schema hash, link, CAN framing, streams, credit, faults, sizes |
 | `docs/motion.md` | segment format, fixed point, limits, error bounds, bit-exactness rule |
 | `docs/board-definition.md` | board file format and decisions (id from file stem, links, jumpers, device instance) and how host and firmware build use it |
-| `docs/host-architecture.md` | host layering, machine state machine, fault policy, clock service, moves, homing (implemented); daemon design (DESIGN) |
+| `docs/host-architecture.md` | host layering, machine state machine, fault policy, clock service, moves, homing, print-time queue, input shaping and pressure advance (implemented); daemon design (DESIGN) |
 | `docs/config.md` | printer config: format 1 as implemented (motion); overlays, conditionals, macros (DESIGN) |
 | `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
 | `docs/daemon-proposal.md` | proposal (nothing built, eight user decisions pending): the host daemon `kiseki-daemon`: process and thread model on `kiseki-time`, daemon states, command queue and emergency stop path, JSON API over a Unix socket and a loopback WebSocket, jobs, config reload, extension seams, virtual-time testing, five build slices; where it differs from the older DESIGN text |
@@ -115,7 +121,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
-| `docs/motion-shaping-proposal.md` | proposal (not implemented): where pressure advance and input shaping go, with offline numbers |
+| `docs/motion-shaping-proposal.md` | design history of pressure advance and input shaping (implemented on the simulator; what is built is in `docs/host-architecture.md` "Input shaping and pressure advance"): options, offline numbers, how the build differs |
 | `docs/step-timing-proposal.md` | accepted; G0 built as the EXPERIMENTAL `KISEKI_STEP_OUTPUT=timed` option (per-motor step intervals played by a TIM2 compare interrupt, user decision 2026-11-29, replacing the slot table; bench-measured on the SKR with drivers off; burst is the default): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |
 | `docs/firmware-contexts-proposal.md` | firmware split into motion, housekeeping and link contexts with lock-free queues, priorities, budgets, dual-core outline (ksk-dhie: steps 1-3 built, step 3 not measured on hardware; step 4 and dual core proposal only) |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |

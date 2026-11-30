@@ -441,3 +441,100 @@ fn trident_home_z_tilt_adjust_then_print() {
     drop(m);
     sim.stop();
 }
+
+/// The example printer with input shapers on X and Y and pressure advance
+/// (`docs/host-architecture.md`, "Input shaping and pressure advance").
+fn shaped(name: &str) -> PrinterConfig {
+    use kiseki_config::{ShaperConfig, ShaperKind};
+    let mut cfg = config(name);
+    cfg.axes[0].input_shaper = Some(ShaperConfig {
+        kind: ShaperKind::Mzv,
+        frequency: 45.0,
+        damping: 0.1,
+    });
+    cfg.axes[1].input_shaper = Some(ShaperConfig {
+        kind: ShaperKind::Zvd,
+        frequency: 38.0,
+        damping: 0.08,
+    });
+    let x = cfg.extruder.as_mut().unwrap();
+    x.pressure_advance = 0.04;
+    x.pressure_advance_smooth_time = 0.03;
+    cfg
+}
+
+/// The heated test print with input shaping and pressure advance on: the
+/// same assertions as without (no fault, queued-time guarantee, motors
+/// exactly on the targets), and not grossly slower (measured, heating
+/// included: 221.7 s and 218.3 s unshaped, 223.2 s and 219.8 s shaped).
+#[test]
+fn shaped_heated_print_on_the_cartesian_printer() {
+    heated_print_with(
+        "ender3-skr-mini.kdl",
+        shaped("ender3-skr-mini.kdl"),
+        false,
+        228.0,
+    );
+}
+
+/// As above on CoreXY (each belt motor sums both axes' shapers) with the
+/// advanced extruder on the CAN toolhead.
+#[test]
+fn shaped_heated_print_on_the_corexy_printer_with_the_can_toolhead() {
+    heated_print_with(
+        "corexy-4z-ebb36.kdl",
+        shaped("corexy-4z-ebb36.kdl"),
+        true,
+        225.0,
+    );
+}
+
+/// `SET_INPUT_SHAPER`, `SET_PRESSURE_ADVANCE` and `M900` set the machine's
+/// shaping between moves; bad values stop the job.
+#[test]
+fn shaping_gcode_sets_the_machine() {
+    let cfg = config("ender3-skr-mini.kdl");
+    let (m, sim) = up(&cfg, 3, false);
+    let mut it = Interpreter::default();
+    let mut out = Vec::new();
+    let prog = "G28\nG1 X100 Y100 F6000\nSET_INPUT_SHAPER TYPE=mzv FREQUENCY=42\n\
+                SET_INPUT_SHAPER AXIS=Y TYPE=zv DAMPING=0.05\nM900 K0.05\n\
+                SET_PRESSURE_ADVANCE SMOOTH_TIME=0.02\nG1 X140 Y120\nG1 X100 Y100\nM400\n\
+                SET_INPUT_SHAPER\n";
+    let stats = it.run_timed(&m, prog.as_bytes(), |s| out.push(s.to_string()));
+    assert_eq!(stats.error, None, "{out:?}");
+    let s = m.shaping();
+    let (x, y) = (s.x.unwrap(), s.y.unwrap());
+    assert_eq!((x.kind.name(), x.frequency, x.damping), ("mzv", 42.0, 0.1));
+    assert_eq!((y.kind.name(), y.frequency, y.damping), ("zv", 42.0, 0.05));
+    assert_eq!((s.advance, s.smooth_time), (0.05, 0.02));
+    assert!(
+        out.last()
+            .unwrap()
+            .contains("pressure advance 0.05 s (smooth time 0.02 s)")
+            && out.last().unwrap().contains("X: mzv 42 Hz damping 0.1"),
+        "{out:?}"
+    );
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host);
+    for bad in [
+        "SET_INPUT_SHAPER AXIS=X FREQUENCY=2",
+        "SET_PRESSURE_ADVANCE ADVANCE=9",
+        "M900 K-1",
+    ] {
+        let mut out = Vec::new();
+        let stats = it.run_timed(&m, bad.as_bytes(), |s| out.push(s.to_string()));
+        assert!(stats.error.is_some(), "{bad}: {out:?}");
+    }
+    assert_eq!(m.shaping(), s);
+    m.set_input_shaper(kiseki_config::Axis::X, None).unwrap();
+    m.set_input_shaper(kiseki_config::Axis::Y, None).unwrap();
+    let mut out = Vec::new();
+    let stats = it.run_timed(&m, "SET_INPUT_SHAPER AXIS=X DAMPING=0.2".as_bytes(), |s| {
+        out.push(s.to_string())
+    });
+    assert!(stats.error.is_some(), "no shaper to modify: {out:?}");
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}

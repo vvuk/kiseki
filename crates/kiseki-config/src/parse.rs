@@ -69,14 +69,7 @@ pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, de
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
-const NOT_YET: &[&str] = &[
-    "macro",
-    "led",
-    "neopixel",
-    "temperature-sensor",
-    "input-shaper",
-    "pressure-advance",
-];
+const NOT_YET: &[&str] = &["macro", "led", "neopixel", "temperature-sensor"];
 
 const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
@@ -234,6 +227,18 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
                 None,
                 Top::BedMesh(crate::mesh::bed_mesh(ctx, node)?),
             )
+        }
+        "input-shaper" | "pressure-advance" => {
+            ctx.err_help(
+                node.name().span().offset(),
+                format!("`{raw_ty}` is not a top-level node"),
+                Some(if raw_ty == "input-shaper" {
+                    "write it inside an axis: `axis \"x\" { input-shaper \"mzv\" frequency=40 }`"
+                } else {
+                    "write it inside the extruder: `extruder { pressure-advance 0.04 }`"
+                }),
+            );
+            return None;
         }
         t if NOT_YET.contains(&t) => {
             ctx.err_help(

@@ -1928,3 +1928,94 @@ fn bed_mesh_loads_and_diagnostics() {
     );
     assert!(has(&e, "must stay within 0.5..5 mm"), "{e:?}");
 }
+
+/// `input-shaper` in an axis and `pressure-advance` in the extruder
+/// (`docs/config.md`, "Input shaping", "Pressure advance").
+#[test]
+fn input_shaper_and_pressure_advance() {
+    use kiseki_config::ShaperKind;
+    let with_e = |x_axis: &str, extruder: &str| -> String {
+        MIN.replace("    z \"z\"\n}", "    z \"z\"\n    e \"e\"\n}")
+            .replacen(
+                "axis \"x\" {\n",
+                &format!("axis \"x\" {{\n    {x_axis}\n"),
+                1,
+            )
+            + &format!(
+                "stepper \"e\" motor=\"main:E\" {{ rotation-distance 8; run-current 0.5; }}\n\
+                 extruder {{ allow-cold-extrusion #true; {extruder} }}\n"
+            )
+    };
+    // Off by default.
+    let c = load("shp0", &[("p.kdl", &with_e("", ""))]).unwrap();
+    assert!(c.axes.iter().all(|a| a.input_shaper.is_none()));
+    let x = c.extruder.unwrap();
+    assert_eq!(x.pressure_advance, 0.0);
+    assert_eq!(
+        x.pressure_advance_smooth_time,
+        kiseki_config::PRESSURE_ADVANCE_SMOOTH_DEFAULT
+    );
+    let c = load(
+        "shp1",
+        &[(
+            "p.kdl",
+            &with_e(
+                "input-shaper \"MZV\" frequency=42.5",
+                "pressure-advance 0.045; pressure-advance-smooth-time 0.02",
+            ),
+        )],
+    )
+    .unwrap();
+    let s = c.axes[0].input_shaper.unwrap();
+    assert_eq!(
+        (s.kind, s.frequency, s.damping),
+        (ShaperKind::Mzv, 42.5, 0.1)
+    );
+    assert!(c.axes[1].input_shaper.is_none());
+    let x = c.extruder.unwrap();
+    assert_eq!(
+        (x.pressure_advance, x.pressure_advance_smooth_time),
+        (0.045, 0.02)
+    );
+    for (n, axis, extruder, msg) in [
+        (
+            2,
+            "input-shaper \"ei\" frequency=40",
+            "",
+            "unknown input shaper type `ei`",
+        ),
+        (3, "input-shaper \"zv\"", "", "needs `frequency=<Hz>`"),
+        (4, "input-shaper \"zv\" frequency=2", "", "outside 5..=500"),
+        (
+            5,
+            "input-shaper \"zv\" frequency=40 damping=0.9",
+            "",
+            "damping 0.9 is outside",
+        ),
+        (
+            6,
+            "",
+            "pressure-advance 3",
+            "pressure advance 3 s is outside",
+        ),
+        (
+            7,
+            "",
+            "pressure-advance-smooth-time 0.001",
+            "smooth time 0.001 s is outside",
+        ),
+    ] {
+        let e = errors(&format!("shp{n}"), &[("p.kdl", &with_e(axis, extruder))]);
+        assert!(has(&e, msg), "{msg}: {e:?}");
+    }
+    // Z cannot be shaped; the old top-level spellings get a hint.
+    let src = MIN.replacen(
+        "axis \"z\" {\n",
+        "axis \"z\" {\n    input-shaper \"zv\" frequency=40\n",
+        1,
+    );
+    let e = errors("shp8", &[("p.kdl", &src)]);
+    assert!(has(&e, "`input-shaper` is only for X and Y"), "{e:?}");
+    let e = errors("shp9", &[("p.kdl", &format!("{MIN}input-shaper \"zv\"\n"))]);
+    assert!(has(&e, "`input-shaper` is not a top-level node"), "{e:?}");
+}

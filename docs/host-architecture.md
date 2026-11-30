@@ -1101,6 +1101,140 @@ with it at least 100 ms on every device, Trident print time +0.7 %. The
 the path slows. The simulated bus counts frames but does not
 model bit timing: the loads are computed.
 
+## Input shaping and pressure advance (implemented on the simulator, PROPOSED)
+
+Bean ksk-flk6; design history in
+[motion-shaping-proposal.md](motion-shaping-proposal.md). Code:
+`crates/kiseki-machine/src/shaping.rs` (pure), used by `queue.rs`
+`commit_move`. Nothing on the wire or in the evaluator changes; the
+bit-exact mirror is untouched. With neither feature set the stage does not
+exist and the planner's pieces reach the segment generators as before
+(test `disabled_shaping_is_bit_identical`).
+
+**Model.** Both features replace a pose coordinate by a finite sum of
+time-shifted copies of its planned trajectory:
+
+* Input shaping, per axis X and Y: `x_s(t) = Σ A_i x(t - t_i)`, `Σ A_i = 1`
+  (Singer and Seering 1990, "Preshaping command inputs to reduce system
+  vibration", ASME J. Dyn. Sys. Meas. Control 112(1), doi:10.1115/1.2894142).
+  A mode with natural frequency `ω_n`, damping ratio `ζ` and damped
+  frequency `ω_d = ω_n √(1-ζ²)` rings after the last impulse with an
+  amplitude proportional to `|Σ A_i e^{ζ ω_n t_i} e^{j ω_d t_i}|`; a shaper
+  makes that zero. With impulses spaced evenly by the phase `θ = ω_d Δ` and
+  `A_i = b_i K^i`, `K = e^{-ζ θ / √(1-ζ²)}`, the condition is
+  `Σ b_i e^{j i θ} = 0`. Own derivation from that condition
+  (`shaping::impulses`, checked numerically by `shaping::residual` in the
+  unit tests):
+
+  | type | impulses | spacing | `b` | length at 40 Hz, ζ 0 |
+  |---|---|---|---|---|
+  | `zv` | 2 | half a damped period (`θ = π`) | `1, 1` | 12.5 ms |
+  | `mzv` | 3 | 3/8 of a damped period (`θ = 3π/4`) | `1, √2, 1` | 18.75 ms |
+  | `zvd` | 3 | half a damped period (`θ = π`) | `1, 2, 1` | 25 ms |
+
+  Three evenly spaced impulses cancel the mode for any `θ` with
+  `b = (1, -2 cos θ, 1)`; `θ = π` is the double root (ZVD, also zero
+  derivative with respect to frequency), `θ = 3π/4` the shorter one. Residual
+  at a 10 % frequency error, ζ 0: ZV 15.6 %, MZV 8.5 %, ZVD 2.4 % (a longer
+  shaper tolerates a worse frequency estimate and rounds corners more).
+* Pressure advance: the linear model, the extruder leads the planned
+  filament position by `K` times the filament speed, with the speed
+  averaged over a window `w`. The mean of `de/dt` over `[t - w/2, t + w/2]`
+  is exactly `(e(t + w/2) - e(t - w/2)) / w`, so
+  `e_pa(t) = e(t) + (K/w)(e(t + w/2) - e(t - w/2))`: three impulses
+  `+K/w, 1, -K/w` at `-w/2, 0, +w/2`. The same idea (pressure advance as a
+  shaper on E with a centred moving average) is in Prunt
+  ([prior-art.md](prior-art.md)); the code here is our own.
+
+**Exact, order 2.** A sum of shifted piecewise quadratics is piecewise
+quadratic, so every motor's shaped position is exactly a quadratic in the
+sample index between two breakpoints (a planned piece boundary shifted by
+one impulse time). `shaping::emit` gives each such interval to the motor's
+`MotorGen` as one quadratic (`MotorGen::add_with`); anchoring, merging
+within the device's `merge-tolerance`, 1-sample segments at velocity steps
+and the wire limit checks are the generator's as for unshaped motion. No
+cubic segments are produced.
+
+**Time alignment.** Every channel's impulse set is shifted so that its
+centre (a shaper's amplitude-weighted mean time; the unit impulse of the
+advance set) sits at one common delay `D` (the largest lead any set needs:
+`max(mean_x, mean_y, w/2)`) and no impulse lies in the future. So X, Y, Z
+and E stay in step with each other: the shaped toolhead follows the planned
+path `D` late and the extrusion, advance included, is computed on the same
+delayed time base (this is how pressure advance stays in sync with the
+shaped X/Y motion). The stage needs committed motion only; the lookahead
+window and the commit horizon are unchanged. Print-time actions (M104,
+M106, M400's mark) fire `D` later to match.
+
+**Start, end, stops.** A run starts at rest (the stage sees the start pose
+for all earlier time) and ends `span` (the largest impulse delay, 10 to
+70 ms) after its planned end: the final commit emits that tail and closes
+every motor on the same whole-microstep target as unshaped motion, so the
+final motor positions are identical with and without shaping
+(`shaped_prints_end_exactly_on_every_target`). Pause, cancel
+(`stop_motion`) and the cold-extrusion stop replace the window by the
+shortest stop along the path and commit it through the same stage, so they
+end at rest on the commanded pose `span` later. A fault halts the devices
+as before (position lost until `recover`). Dwells inside a run are standing
+pieces like any other. Homing, probing, Z tilt, mesh probing and single
+moves (`move_to`) do not go through the queue and are **not shaped and not
+advanced**.
+
+**What is advanced.** Filament fed during a move with X/Y/Z motion
+(`E` increasing). Retractions, unretractions and other extrude-only moves
+are not: the planned E is split into an advanced and a plain channel that
+add up on the extruder motor, so a retraction takes exactly its length off
+(`advance_across_junctions_and_retractions`). At a stop before a retraction
+the advance decays over the window while the retraction starts; the two
+superpose.
+
+**Planner interaction.**
+
+* Lookahead and junction speeds are those of the unshaped path: shaping
+  does not change the plan, it changes how the motors follow it. A shaper
+  with positive amplitudes is a weighted mean, so the shaped axis speed and
+  acceleration never exceed the planned ones; a corner's velocity step is
+  split into one step per impulse.
+* Shaping rounds corners (the toolhead cuts a corner by roughly the
+  junction speed times the shaper length); nothing compensates for that.
+* Pressure advance adds `K r a` to the extruder speed at the end of an
+  acceleration (`r` filament per mm of path) and up to `r a (1 + 2K/w)` of
+  acceleration. `move_spec` lowers the move's acceleration and cruise speed
+  so both stay within the extruder's `max-velocity` (and 90 % of its step
+  rate limit) and `max-accel`: **the move is slowed, the advance is never
+  clipped** (`a_large_advance_slows_the_moves_within_the_extruder_limits`).
+  A step of the filament speed at a junction is multiplied by `K/w` in the
+  advance term, so `instantaneous-velocity` is divided by `max(1, K/w)`
+  while advance is on.
+* A CoreXY motor sums X and Y; with different shapers on the two axes the
+  sum is taken at slightly different times around a corner, so such motors
+  get a 5 % step-rate margin instead of 0.5 %. This is not a proven bound:
+  the segment generator still refuses any segment above the device's step
+  limit (a fault, never an overspeed).
+* Segment rate: each planned piece boundary appears once per impulse on
+  every motor it moves. Measured on the simulator with shapers on X and
+  Y plus advance 0.04 s: segments +22 % (cartesian) and +44 % (CoreXY with
+  the CAN toolhead) after merging (`shaped_prints_end_exactly_on_every_target`);
+  `printers/test-print.gcode` through `--sim print` takes 7:20 instead of
+  7:15 (cartesian) and 7:06 instead of 7:00 (CoreXY), planned motion time
+  of the small heated print +4 to +6 %; the 100 ms queued-time guarantee
+  held on every device. The corner floor of the segment-rate limit is not
+  scaled by the impulse count (bean ksk-znog). The cubic
+  refit of dense stretches from the proposal is not built (bean ksk-g79n).
+
+**Settings.** Config: `input-shaper` in an axis, `pressure-advance` and
+`pressure-advance-smooth-time` in `extruder` ([config.md](config.md)).
+Run time: `Machine::set_input_shaper`, `Machine::set_pressure_advance`
+(G-code `SET_INPUT_SHAPER`, `SET_PRESSURE_ADVANCE`, `M900 K`). A setter
+first waits for queued motion to end (like M400), so settings never change
+inside a run; the next run uses them.
+
+**Not built.** Calibration (resonance measurement, advance tuning
+patterns: beans ksk-2xzs, ksk-3f6m), EI and other shapers (ksk-2ehi), a
+change of settings without a stop (ksk-9ubx), cubic refit (ksk-g79n),
+a proven CoreXY step-rate bound (ksk-znog).
+Nothing has run on hardware: hardware-test-queue #176 to #178.
+
 ## Print jobs (implemented, PROPOSED)
 
 `kiseki_gcode::job` (in `kiseki-gcode`: it is a loop over the
@@ -1183,8 +1317,10 @@ placeholder.
 
 ## OPEN
 
-- Where input shaping and pressure advance sit: proposal
-  [motion-shaping-proposal.md](motion-shaping-proposal.md) (bean blt-8pad).
+- Input shaping and pressure advance: the user-visible choices of
+  "Input shaping and pressure advance" above are PROPOSED; whether the
+  extrusion should also follow the shaper's smoothing of the toolhead
+  speed (it follows the planned speed, delayed) is OPEN.
 - Horizon, window and merge tolerance values are PROPOSED; an adaptive
   horizon is a bean.
 - Performance targets (step rate, host CPU, CAN bandwidth). The author has

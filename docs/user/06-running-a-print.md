@@ -330,5 +330,6 @@ It shows the same data as charts with zoom into history. Reference:
 * Pause does not park, retract or lift.
 * No resume after a power loss or a fault; a faulted job is over.
 * No rapid eddy scan for the mesh, no temperature compensation of the probe.
-* No pressure advance and no input shaping.
+* Pressure advance and input shaping exist but have run on the simulator
+  only, and there is no calibration tool for either yet (chapter 5).
 * No object cancel, no filament change, no multiple tools.

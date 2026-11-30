@@ -84,7 +84,19 @@ Fans linked to a heater are controlled by that link and cannot be set.
 | `BED_MESH_CALIBRATE`, `G29` | none | Measure the bed mesh (`bed-mesh` in the config) and apply it to later moves. Waits for queued motion. Prints each point and the mesh |
 | `BED_MESH_CLEAR` | none | Drop the mesh. The Z motors stay where they are, so the logical Z changes by the compensation that was in effect |
 
-These take no parameters; their settings are in the printer config. Passing
+| `SET_PRESSURE_ADVANCE` | `ADVANCE=<s>`, `SMOOTH_TIME=<s>` (both optional) | Set pressure advance (0 turns it off) and its smoothing window for later moves. Waits for queued motion to end first, so the toolhead stops briefly. Without parameters: report the settings |
+| `M900` | `K<s>` | Same as `SET_PRESSURE_ADVANCE ADVANCE=<s>` |
+| `SET_INPUT_SHAPER` | `AXIS=X` or `Y` (default both), `TYPE=zv`, `mzv`, `zvd` or `none`, `FREQUENCY=<Hz>`, `DAMPING=<ratio>` | Set, change or remove (`TYPE=none`) the input shaper of an axis for later moves. Waits for queued motion to end first. Values not given keep their current setting; an axis without a shaper needs `TYPE` and `FREQUENCY`. Without parameters: report the settings |
+
+Pressure advance and input shaping have run on the simulator only. A
+setting changed by G-code lasts until the host stops; it is not written to
+the printer config. Both commands print one line:
+
+```text
+pressure advance 0.05 s (smooth time 0.04 s); input shaper X: mzv 42 Hz damping 0.1, Y: none
+```
+
+The first three take no parameters; their settings are in the printer config. Passing
 any is an error:
 
 ```text
@@ -101,7 +113,7 @@ A command not listed above is *unknown*. What happens is chosen with
 | `harmless` (default) | commands on the built-in harmless list are skipped, with one note per command name; **any other unknown command stops the job** |
 | `error` | every unknown command stops the job |
 | `warn` | every unknown command is skipped with a warning. **Unsafe on a real printer**: it would also skip commands that matter. For running slicer files on the simulator |
-| `ignore=M900,M204,...` | the harmless list plus the named commands are skipped silently; any other stops the job |
+| `ignore=M201,M204,...` | the harmless list plus the named commands are skipped silently; any other stops the job |
 
 The harmless list (`HARMLESS`) holds commands that can never affect motion,
 temperature or safety:

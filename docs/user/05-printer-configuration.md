@@ -139,6 +139,24 @@ hotend is below `min-extrude-temp` (170 °C by default);
 `allow-cold-extrusion #true` turns that off and is meant for an unloaded
 extruder.
 
+**Pressure advance** (simulator only so far) is off unless you set it:
+
+```kdl
+extruder {
+    pressure-advance 0.04               // seconds; 0 = off
+    pressure-advance-smooth-time 0.04   // seconds; the default
+}
+```
+
+The extruder then runs ahead of the planned filament position by
+`pressure-advance` times the filament speed, which evens out the line
+where the toolhead speeds up and slows down. Typical values are 0.02 to
+0.08 for a direct drive and 0.3 to 1 for a bowden tube; the right one comes
+from a calibration print. Retractions are not advanced. Where the advance
+would take the extruder past `max-velocity` or `max-accel`, the move is
+slowed. Change it while printing with `SET_PRESSURE_ADVANCE ADVANCE=0.05`
+or `M900 K0.05` (chapter 7).
+
 ### Axes, endstops and homing
 
 ```kdl
@@ -171,6 +189,25 @@ refuse, or drive the axis into its far end.
 `homing` gives the direction, the fast speed, the slow second approach, the
 retract distance, and for Z an `xy-position` to home at.
 `second-approach #false` uses a single approach.
+
+**Input shaping** (simulator only so far) reduces the ringing a resonance
+of the frame leaves after corners. It is off unless you add a shaper to an
+axis:
+
+```kdl
+axis "x" {
+    ...
+    input-shaper "mzv" frequency=40 damping=0.1
+}
+```
+
+The type is `zv` (shortest, needs an accurate frequency), `mzv` (a good
+default) or `zvd` (longest, most tolerant, rounds corners most).
+`frequency` is the resonance of that axis in Hz, measured on your printer
+(for now from the ripple spacing of a test print: speed divided by
+spacing); `damping` defaults to 0.1. X and Y only. Change it at run time
+with `SET_INPUT_SHAPER AXIS=X TYPE=mzv FREQUENCY=42` (chapter 7). Homing
+and probing moves are never shaped.
 
 ### Probe, heaters, fans
 

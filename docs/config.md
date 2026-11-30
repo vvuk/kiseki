@@ -76,6 +76,7 @@ extruder {                             // limits; the stepper is role `e` in `ki
     max-extrude-only-velocity 60       // retract/unretract/priming (default max-velocity)
     max-extrude-only-accel 5000        // (default max-accel)
     instantaneous-velocity 1           // filament speed step allowed at a junction (default 1)
+    // pressure-advance 0.04           // s, off by default ("Pressure advance" below)
     filament-diameter 1.75             // default 1.75
     nozzle-diameter 0.4                // default 0.4
     max-extrude-cross-section 0.64     // mm^2 per mm of path (default 4 x nozzle^2)
@@ -392,8 +393,7 @@ Rules (all PROPOSED unless noted):
   X/Y offset from the nozzle, for probing at a point (`z-tilt`). Homing
   `xy-position` stays the nozzle's position.
 * Reserved for later format versions (refused as "not supported yet"):
-  `macro`, `led`, `neopixel`,
-  `temperature-sensor`, `input-shaper`, `pressure-advance`.
+  `macro`, `led`, `neopixel`, `temperature-sensor`.
 
 ### Z tilt (PROPOSED, 2026-11-28, ksk-o3tw)
 
@@ -553,6 +553,50 @@ following relative `G91 G1 Z..` see the same Z as before G29); clearing
 compensation where the toolhead stands (printed); it is refused where that
 Z would be outside `position-min`..`position-max` (raise Z first). Clear at or above
 `fade-end`, or home, before relative Z moves that must not see the step.
+
+### Input shaping (PROPOSED, 2026-11-30, ksk-flk6)
+
+```kdl
+axis "x" {
+    ...
+    input-shaper "mzv" frequency=40 damping=0.1
+}
+```
+
+One optional child of `axis "x"` and `axis "y"` (refused on Z). The
+argument is the type: `zv`, `mzv` or `zvd`
+([host-architecture.md](host-architecture.md), "Input shaping and pressure
+advance", for what they are). `frequency` (Hz, required, 5 to 500) is the
+resonance of that axis, `damping` its damping ratio (0 to 0.5, default
+0.1). Without the node the axis is not shaped. The axis is the toolhead
+axis, whatever the kinematics: on CoreXY both belt motors get both axes'
+shapers. There is no measurement tool yet: the frequency comes from a
+ringing test print (hardware-test-queue #177). A top-level `input-shaper`
+node is refused with a hint.
+
+### Pressure advance (PROPOSED, 2026-11-30, ksk-flk6)
+
+```kdl
+extruder {
+    ...
+    pressure-advance 0.04               // s (default 0: off)
+    pressure-advance-smooth-time 0.04   // s (default 0.04)
+}
+```
+
+`pressure-advance` (0 to 2 s) is the time by which the extruder leads:
+mm of filament ahead per mm/s of filament speed. `pressure-advance-smooth-time`
+(0.005 to 0.2 s) is the window over which the filament speed is averaged
+for the advance term. Only filament fed during moves with X/Y/Z motion is
+advanced; retractions and other extrude-only moves are not. Moves are
+slowed where the advance would take the extruder past `max-velocity` or
+`max-accel`, and `instantaneous-velocity` is divided by
+`max(1, pressure-advance / pressure-advance-smooth-time)` while advance is
+on. The value comes from a calibration print (hardware-test-queue #178).
+
+Both can be changed at run time (`SET_INPUT_SHAPER`,
+`SET_PRESSURE_ADVANCE`, `M900 K`); a change waits for queued motion to end
+and is not written back to the file.
 
 ### Heaters and fans (PROPOSED, 2026-11-27)
 

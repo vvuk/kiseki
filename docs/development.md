@@ -107,6 +107,7 @@ discovery and timeouts are the same as on vcan (`DiscoveryOptions::for_bitrate`)
 | `crates/kiseki-machine/tests/lookahead.rs` | junction speeds vs closed form; property tests of the passes (axis/motor limits, continuity, geometry, time bounds, committed prefix); sampled segments vs the ideal trajectory |
 | `crates/kiseki-machine/tests/continuous.rs` | print-time queue: one run with stop-at-corners, lookahead through a circle, input pause and resume, step-rate limit on CoreXY diagonals |
 | `crates/kiseki-machine/tests/extruder.rs` | extrusion on both examples ending on every target, cross-device skew with E on the toolhead, cold-extrusion guard, refusal / abort / device loss mid-queue, host stall vs device underrun |
+| `crates/kiseki-machine/tests/shaping.rs` | input shaping and pressure advance on the captured wire segments: final positions equal with and without, settings toggled off are bit-identical, residual vibration of a simulated mode per shaper, advance = K x filament speed, junctions and retractions, extruder limits under a large advance, stop and dwell, run-time setters |
 
 | `crates/kiseki-machine/tests/determinism.rs` | the same scenario (relayed homing, moves, device vanishing, recovery) three times, once with random real yields/sleeps at every thread hand-off: bit-identical traces (step logs with ticks, relay records, clock models, reports) |
 | `crates/kiseki-gcode/tests/gcode.rs` | generated 300-move program through the whole stack in virtual time (2000-move variant `--ignored`) |

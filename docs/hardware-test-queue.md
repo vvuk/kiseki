@@ -3866,3 +3866,68 @@ every image must be rebuilt. The first item ran in part on 2026-11-30; no PWM ha
   on, `active-low=#false`), 0 % and 100 % constant; changing one fan's
   duty does not disturb the other; a fan on FAN0/FAN1 spins accordingly.
   Record the measured frequency (expected 100 Hz within the HSE tolerance).
+
+## 176. Input shaping and pressure advance: first motion on a real printer (ksk-flk6, OPEN)
+
+Nothing of ksk-flk6 has run on hardware. Needs a printer that already
+prints unshaped (motors, homing, heaters verified by the earlier entries).
+Equipment: the printer, filament, a ruler or calipers. Config: add
+`input-shaper "mzv" frequency=40` to axes X and Y and
+`pressure-advance 0.04` to `extruder`.
+
+- [ ] Dry run without filament (`allow-cold-extrusion #true`, filament
+  unloaded): `kiseki-cli --config printers/<x>.kdl print printers/test-print.gcode`.
+  Expected: the job completes, no fault, the end-of-job report shows every
+  device's least queued motion at or above the 100 ms guarantee, the motors
+  end on their targets (`machine position` equals the last G-code
+  position). Record the least queued motion per device and the job time
+  with and without the two settings (simulator: 7:20 vs 7:15 cartesian,
+  7:06 vs 7:00 CoreXY).
+- [ ] The same on the CAN toolhead printer (E advanced over CAN): record
+  the toolhead's least queued motion and any "below the guarantee"
+  warning. Expected none (simulated bus: 150 ms least queued). If it
+  falls below, record the print section; the remedy is the cubic refit
+  (bean ksk-g79n).
+- [ ] Pause and cancel during the print (`kiseki-cli` job keys): the
+  toolhead stops without a jerk, resume continues on the path.
+- [ ] `SET_INPUT_SHAPER`, `SET_PRESSURE_ADVANCE` and `M900 K0.05` from a
+  G-code file between moves: the toolhead stops for each, the report line
+  prints the new values.
+
+## 177. Input shaping: ringing test print (ksk-flk6, OPEN)
+
+Equipment: the printer, filament, calipers. No measurement tool exists
+(bean ksk-2xzs), so the frequency is read off a print.
+
+- [ ] Print a thin-walled square tower (one perimeter, 100 mm/s outer
+  wall, acceleration 3000 mm/s^2 or the printer's limit, square corner
+  velocity 5) with no shaper. Measure the ripple spacing `d` after a
+  corner on the X faces and the Y faces: `f = v / d` (speed over spacing).
+  Record both frequencies.
+- [ ] Set `input-shaper "mzv" frequency=<f>` per axis and print again.
+  Expected: the ripple after corners is gone or clearly weaker on both
+  faces; corners are slightly rounder. Record photographs side by side.
+- [ ] Repeat with `zv` and `zvd` at the same frequencies; record which
+  leaves the least ripple and the corner rounding of each.
+- [ ] Set the shaper 20 % off frequency: expected visible ripple again
+  with `zv`, less with `zvd` (simulator figures at 10 % error: 15.6 %,
+  8.5 % and 2.4 % residual for zv, mzv, zvd).
+
+## 178. Pressure advance: calibration print (ksk-flk6, OPEN)
+
+Equipment: the printer, filament. No tuning pattern generator exists
+(bean ksk-3f6m).
+
+- [ ] Print a 100 mm line set at alternating 20 and 100 mm/s (20 mm
+  slow, 60 mm fast, 20 mm slow), one line per value, with
+  `SET_PRESSURE_ADVANCE ADVANCE=<v>` before each line: 0 to 0.1 in steps
+  of 0.01 for a direct drive, 0 to 1 in steps of 0.1 for a bowden tube.
+  Expected: at 0 the line is thin after speeding up and fat after slowing
+  down; one value gives an even line. Record that value.
+- [ ] Print a 20 mm cube with sharp corners with that value: corners are
+  neither bulged nor thin. Record against a cube printed with advance 0.
+- [ ] Listen for the extruder skipping at the ends of accelerations with
+  the chosen value; if it does, the move limits are too high for the
+  extruder (`max-velocity`, `max-accel` in `extruder`): record them.
+- [ ] Retractions: no extra stringing or gaps compared with advance 0
+  (retractions are not advanced).

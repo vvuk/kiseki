@@ -65,6 +65,7 @@ Everything else. In particular:
 | eddy probe | not run | 90 to 105 |
 | Octopus H723: everything | not run | 74, 106 to 131 |
 | two-device printers, sensorless homing, Z tilt, bed mesh | not run | 132 to 147 |
+| input shaping, pressure advance | not run | 176 to 178 |
 | overrun guard, boot checks, lock-outs, logger flood on purpose-built test images | not run | 149, 154, 156, 157, 168 |
 
 ## Firmware images
@@ -93,6 +94,7 @@ Built while writing this guide, from `main`, with `arm-none-eabi-size`
 | triggered stops, local and relayed; homing; sensorless homing | 8 | `docs/triggered-stops.md` |
 | eddy probe: calibration, Z homing, mesh by static readings | 8 | `docs/eddy-probe.md` |
 | Z tilt, bed mesh | 8 | `docs/host-architecture.md` |
+| input shaping (zv, mzv, zvd), pressure advance | 4, 9 | `docs/host-architecture.md` "Input shaping and pressure advance" (hardware tests 176 to 178) |
 | thermal control and device-side safety | 7 | `docs/thermal.md` |
 | print jobs, telemetry, monitor, web UI | 9 | `docs/monitor.md` |
 
@@ -102,7 +104,6 @@ Built while writing this guide, from `main`, with `arm-none-eabi-size`
 |---|---|
 | host daemon, object model, API, front ends beyond the monitor | `docs/host-architecture.md`, `docs/extensions-and-api.md` |
 | Python extensions | `docs/extensions-and-api.md` |
-| pressure advance, input shaping | `docs/motion-shaping-proposal.md` |
 | CAN stop broadcast | `docs/triggered-stops.md` |
 | housekeeping in its own interrupt (contexts step 4), dual-core | `docs/firmware-contexts-proposal.md` |
 | config overlays, conditionals, macros | `docs/config.md` |
