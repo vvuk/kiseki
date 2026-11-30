@@ -219,15 +219,39 @@ fn shaped_prints_end_exactly_on_every_target() {
     }
 }
 
-/// Settings turned on and off again at run time leave no trace: the wire
-/// segments of the same moves are bit-identical to a machine that never
-/// had them.
+/// FNV-1a over the text of every segment request the simulated device
+/// received (motor, stream start, segment).
+fn stream_digest(sim: &SimPrinter, from: usize) -> (usize, u64) {
+    let log = sim.device(0).outputs().segment_log;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for entry in &log[from..] {
+        for b in format!("{entry:?}").bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    (log.len() - from, h)
+}
+
+/// The segment stream of [`print`] on the Ender example without shaping,
+/// as the simulated device receives it: (requests, digest). Recorded on
+/// `main` at 52047a78, the code before input shaping and pressure advance
+/// existed, with this file's `print` and [`stream_digest`] (the helpers
+/// use nothing that the branch added).
+const UNSHAPED_STREAM: (usize, u64) = (422, 0x5212_eb76_b7e9_57b5);
+
+/// With shaping off the planner's pieces go to the segment generators
+/// untouched: the device receives, bit for bit, the stream that the code
+/// before shaping existed sent for the same moves ([`UNSHAPED_STREAM`]),
+/// both on a machine that never had the settings and on one where they
+/// were turned on and off again at run time.
 #[test]
-fn disabled_shaping_is_bit_identical() {
+fn disabled_shaping_sends_the_recorded_unshaped_stream() {
     let cfg = config("ender3-skr-mini.kdl");
     let mut runs = Vec::new();
     for toggled in [false, true] {
-        let (m, sim) = up(&cfg, &sim_opts([100.0, 100.0, 20.0]));
+        let mut so = sim_opts([100.0, 100.0, 20.0]);
+        so.record_segments = true;
+        let (m, sim) = up(&cfg, &so);
         if toggled {
             m.set_input_shaper(Axis::X, Some(shaper(ShaperKind::Zvd, 40.0)))
                 .unwrap();
@@ -238,9 +262,16 @@ fn disabled_shaping_is_bit_identical() {
             assert!(!m.shaping().active());
         }
         m.take_captured_segments();
+        let n0 = sim.device(0).outputs().segment_log.len();
         print(&m, [110.0, 110.0], 15.0, 90, 1);
         m.wait_idle().unwrap();
         check_all(&m, &sim);
+        let digest = stream_digest(&sim, n0);
+        println!(
+            "toggled {toggled}: {} requests, digest {:#018x}",
+            digest.0, digest.1
+        );
+        assert_eq!(digest, UNSHAPED_STREAM, "toggled {toggled}");
         runs.push(m.take_captured_segments());
         m.shutdown().unwrap();
     }
@@ -566,6 +597,19 @@ fn run_time_setters() {
     // It waited for the move.
     assert!(m.clock().elapsed(t0).as_secs_f64() > 0.3);
     m.set_pressure_advance(Some(0.03), None).unwrap();
+    // Values already in force change nothing and do not wait for queued
+    // motion (a slicer repeats `M900 K<same>`); a bad value is refused
+    // without waiting either.
+    m.queue_move([Some(120.0), None, None], None, 100.0)
+        .unwrap();
+    let t0 = m.clock().now();
+    m.set_pressure_advance(Some(0.03), None).unwrap();
+    m.set_input_shaper(Axis::X, Some(shaper(ShaperKind::Mzv, 40.0)))
+        .unwrap();
+    m.set_input_shaper(Axis::Y, None).unwrap();
+    assert!(m.set_pressure_advance(Some(9.0), None).is_err());
+    assert!(m.clock().elapsed(t0).as_secs_f64() < 0.05);
+    assert!(!m.queue_health().idle, "the move is still running");
     let s = m.shaping();
     assert_eq!(s.x.unwrap().kind, ShaperKind::Mzv);
     assert_eq!(s.advance, 0.03);
@@ -579,4 +623,122 @@ fn run_time_setters() {
     m.wait_idle().unwrap();
     check_all(&m, &sim);
     m.shutdown().unwrap();
+}
+
+struct Lcg(u64);
+impl Lcg {
+    fn f(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
+    }
+}
+
+/// Position conservation under random input (deterministic seeds): tiny
+/// moves, exact reversals, retractions, zero-length moves, short dwells,
+/// sub-microstep moves, wipes that retract while moving and intermediate
+/// waits, with a long X shaper, a short heavily damped Y shaper and an
+/// advance sixteen times its window. At every idle point the simulated
+/// motors, the host mirror and the kinematic targets agree, and the final
+/// step counts equal those of the unshaped run on every motor (E
+/// included).
+#[test]
+fn random_operations_conserve_every_motor_position() {
+    for (name, start) in [
+        ("ender3-skr-mini.kdl", [100.0, 100.0, 5.0]),
+        ("corexy-4z-ebb36.kdl", [150.0, 150.0, 5.0]),
+    ] {
+        for seed in [1u64, 2] {
+            let mut ends = Vec::new();
+            for on in [false, true] {
+                let mut cfg = config(name);
+                if on {
+                    cfg.axes[0].input_shaper = Some(ShaperConfig {
+                        kind: ShaperKind::Zvd,
+                        frequency: 17.0,
+                        damping: 0.0,
+                    });
+                    cfg.axes[1].input_shaper = Some(ShaperConfig {
+                        kind: ShaperKind::Mzv,
+                        frequency: 140.0,
+                        damping: 0.5,
+                    });
+                    let e = cfg.extruder.as_mut().unwrap();
+                    e.pressure_advance = 0.08;
+                    e.pressure_advance_smooth_time = 0.005;
+                }
+                let (m, sim) = up(&cfg, &sim_opts(start));
+                let mut r = Lcg(seed);
+                let mut p = [start[0], start[1]];
+                let mut e = m.queued_pose().unwrap()[3];
+                for i in 0..300 {
+                    let c = r.f();
+                    let feed = 5.0 + 295.0 * r.f();
+                    if c < 0.45 {
+                        // tiny move, sometimes extruding
+                        let d = [0.6 * (r.f() - 0.5), 0.6 * (r.f() - 0.5)];
+                        p = [
+                            (p[0] + d[0]).clamp(start[0] - 20.0, start[0] + 20.0),
+                            (p[1] + d[1]).clamp(start[1] - 20.0, start[1] + 20.0),
+                        ];
+                        let ex = if r.f() < 0.6 {
+                            e += 0.03 * (d[0] * d[0] + d[1] * d[1]).sqrt();
+                            Some(e)
+                        } else {
+                            None
+                        };
+                        m.queue_move([Some(p[0]), Some(p[1]), None], ex, feed)
+                            .unwrap();
+                    } else if c < 0.6 {
+                        // exact reversal there and back, extruding one way
+                        let d = 3.0 * r.f() + 0.001;
+                        e += 0.04 * d;
+                        m.queue_move([Some(p[0] + d), None, None], Some(e), feed)
+                            .unwrap();
+                        m.queue_move([Some(p[0]), None, None], None, feed).unwrap();
+                    } else if c < 0.75 {
+                        // retract / unretract
+                        e -= 0.8;
+                        m.queue_move([None, None, None], Some(e), 40.0).unwrap();
+                        if r.f() < 0.5 {
+                            e += 0.8;
+                            m.queue_move([None, None, None], Some(e), 40.0).unwrap();
+                        }
+                    } else if c < 0.82 {
+                        // zero length
+                        m.queue_move([Some(p[0]), Some(p[1]), None], None, feed)
+                            .unwrap();
+                        m.queue_move([None, None, None], Some(e), feed).unwrap();
+                    } else if c < 0.88 {
+                        m.queue_dwell(std::time::Duration::from_millis((r.f() * 30.0) as u64))
+                            .unwrap();
+                    } else if c < 0.93 {
+                        // sub-microstep move
+                        p[0] += 0.001;
+                        e += 0.00003;
+                        m.queue_move([Some(p[0]), None, None], Some(e), feed)
+                            .unwrap();
+                    } else if c < 0.96 && i % 3 == 0 {
+                        m.wait_idle().unwrap();
+                        check_all(&m, &sim);
+                    } else {
+                        // long fast move with a wipe retract while moving
+                        let d = 15.0 * (r.f() - 0.5);
+                        p[1] = (p[1] + d).clamp(start[1] - 20.0, start[1] + 20.0);
+                        e -= 0.2;
+                        m.queue_move([None, Some(p[1]), None], Some(e), 300.0)
+                            .unwrap();
+                    }
+                }
+                m.wait_idle().unwrap();
+                assert_eq!(m.state(), State::Ready);
+                check_all(&m, &sim);
+                ends.push(sim.motor_steps());
+                m.shutdown().unwrap();
+            }
+            assert_eq!(ends[0], ends[1], "{name} seed {seed}");
+        }
+    }
 }

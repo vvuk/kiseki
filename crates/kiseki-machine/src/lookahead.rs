@@ -138,6 +138,15 @@ pub struct Cornering {
     /// Largest instantaneous change of the extruder's filament speed at a
     /// junction, mm/s.
     pub e_jump: f64,
+    /// With pressure advance, its smoothing window `w`, s (0: off): the
+    /// step allowed at the junction into a move is `e_jump` times
+    /// `min(1, T / w)`, `T` the least time that move can take
+    /// (`length / v_max`). The steps at all junctions inside any time
+    /// span `τ` then add up to at most `e_jump (τ / w + 1)`: every move
+    /// that starts in the span except the last also ends in it, so their
+    /// times add up to at most `τ`. The advance limits rest on this bound
+    /// (`docs/host-architecture.md`, "Limits: the proofs").
+    pub e_window: f64,
     /// Largest instantaneous change of the Z axis' velocity at a
     /// junction, mm/s (`f64::INFINITY`: no own limit). The machine sets
     /// it to the square-corner velocity the same deviation gives at the Z
@@ -165,6 +174,7 @@ impl Cornering {
                 0.0
             },
             e_jump,
+            e_window: 0.0,
             z_jump: f64::INFINITY,
             stop_at_corners: false,
         }
@@ -190,8 +200,9 @@ impl Cornering {
 ///
 /// Further limits: both moves' cruise limits; the extruder's filament
 /// speed may jump by at most `e_jump` (`v |r_b - r_a| <= e_jump`, `r` =
-/// filament per mm of path); the Z velocity likewise by `z_jump`; a dwell, an extrude-only move on either side
-/// or a reversal is a stop (0).
+/// filament per mm of path; less into a short move while pressure advance
+/// is on, [`Cornering::e_window`]); the Z velocity likewise by `z_jump`; a
+/// dwell, an extrude-only move on either side or a reversal is a stop (0).
 pub fn junction_speed(a: &MoveSpec, b: &MoveSpec, c: &Cornering) -> f64 {
     if c.stop_at_corners
         || a.kind != Kind::Move
@@ -214,7 +225,11 @@ pub fn junction_speed(a: &MoveSpec, b: &MoveSpec, c: &Cornering) -> f64 {
     }
     let de = (b.dir[3] - a.dir[3]).abs();
     if de > EPS {
-        v = v.min(c.e_jump / de);
+        let mut jump = c.e_jump;
+        if c.e_window > 0.0 && b.v_max > 0.0 {
+            jump *= (b.length / (b.v_max * c.e_window)).min(1.0);
+        }
+        v = v.min(jump / de);
     }
     let dz = (b.dir[2] - a.dir[2]).abs();
     if dz > EPS {

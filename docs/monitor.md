@@ -287,7 +287,7 @@ After the hello a new client gets the last 64 events (see `event`).
 |---|---|
 | `seq` | 1, 2, ... per tap; a gap is a dropped snapshot |
 | `t_s` | see above |
-| `print_time_s` | print time of the streaming run, `null` without one |
+| `print_time_s` | print time of the streaming run as the planner counts it, `null` without one. With input shaping or pressure advance on, the devices run the common delay `D` (typically 10 to 20 ms) behind it; the positions in the same snapshot are the real, delayed ones |
 | `state` | machine state as printed (`ready (motors enabled)`, `faulted (reason)`, `shut down`, ...) |
 | `job` | `null`, or `name`, `state` (`printing`, `pausing`, `paused`, `done`, `cancelled`, `failed: ...`), `line` (executed), `total_lines`, `layer`, `progress` (executed bytes share), `z_mm`, `elapsed_s`, `paused_s`, `remaining_s`, `waiting` (heater an M109/M190 waits for) |
 | `motion.idle` | nothing queued or moving |

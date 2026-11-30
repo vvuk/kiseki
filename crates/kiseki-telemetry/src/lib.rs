@@ -127,7 +127,9 @@ pub struct Snapshot {
     pub seq: u64,
     /// Host monotonic time since the tap started, s.
     pub t_s: f64,
-    /// Print time of the run streaming now, s (`null`: no run).
+    /// Print time of the run streaming now as the planner counts it, s
+    /// (`null`: no run). With shaping the devices run the common delay
+    /// behind it (`docs/monitor.md`).
     pub print_time_s: Option<f64>,
     /// Machine state as the host prints it (`ready (motors enabled)`,
     /// `faulted (reason)`, `shut down`, ...).

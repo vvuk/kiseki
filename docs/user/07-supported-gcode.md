@@ -84,9 +84,9 @@ Fans linked to a heater are controlled by that link and cannot be set.
 | `BED_MESH_CALIBRATE`, `G29` | none | Measure the bed mesh (`bed-mesh` in the config) and apply it to later moves. Waits for queued motion. Prints each point and the mesh |
 | `BED_MESH_CLEAR` | none | Drop the mesh. The Z motors stay where they are, so the logical Z changes by the compensation that was in effect |
 
-| `SET_PRESSURE_ADVANCE` | `ADVANCE=<s>`, `SMOOTH_TIME=<s>` (both optional) | Set pressure advance (0 turns it off) and its smoothing window for later moves. Waits for queued motion to end first, so the toolhead stops briefly. Without parameters: report the settings |
-| `M900` | `K<s>` | Same as `SET_PRESSURE_ADVANCE ADVANCE=<s>` |
-| `SET_INPUT_SHAPER` | `AXIS=X` or `Y` (default both), `TYPE=zv`, `mzv`, `zvd` or `none`, `FREQUENCY=<Hz>`, `DAMPING=<ratio>` | Set, change or remove (`TYPE=none`) the input shaper of an axis for later moves. Waits for queued motion to end first. Values not given keep their current setting; an axis without a shaper needs `TYPE` and `FREQUENCY`. Without parameters: report the settings |
+| `SET_PRESSURE_ADVANCE` | `ADVANCE=<s>`, `SMOOTH_TIME=<s>` (both optional) | Set pressure advance (0 turns it off) and its smoothing window for later moves. Waits for queued motion to end first, so the toolhead stops briefly; values that are already in force change nothing and do not stop it. Without parameters: report the settings |
+| `M900` | `K<s>` | Same as `SET_PRESSURE_ADVANCE ADVANCE=<s>`. Only `K` is accepted; any other parameter is an error |
+| `SET_INPUT_SHAPER` | `AXIS=X` or `Y` (default both), `TYPE=zv`, `mzv`, `zvd` or `none`, `FREQUENCY=<Hz>`, `DAMPING=<ratio>` | Set, change or remove (`TYPE=none`) the input shaper of an axis for later moves. Waits for queued motion to end first (not when nothing changes). Values not given keep their current setting; an axis without a shaper needs `TYPE` and `FREQUENCY`. Without parameters: report the settings |
 
 Pressure advance and input shaping have run on the simulator only. A
 setting changed by G-code lasts until the host stops; it is not written to

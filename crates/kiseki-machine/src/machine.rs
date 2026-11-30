@@ -948,10 +948,6 @@ impl Machine {
         let cfg = Arc::new(cfg);
         let clock = hub.clock();
         let queue: Queue = Arc::new(Monitor::new(&clock, QueueState::new()));
-        queue.lock().e_jump_scale = 1.0
-            / crate::shaping::Shaping::from_config(&cfg)
-                .advance_gain()
-                .max(1.0);
         let health = Arc::new(crate::health::Health::new(&clock));
         // Watched from now on: a service thread that fails to start
         // leaves the heaters unpowered (fail-safe).
@@ -1009,6 +1005,8 @@ impl Machine {
                 probe,
             },
         ));
+        let e_jump = lock(&inner).advance_junction();
+        queue.lock().e_jump = e_jump;
         let stop = Arc::new(AtomicBool::new(false));
         let service = {
             let (inner, stop, h) = (inner.clone(), stop.clone(), health.clone());
@@ -1394,10 +1392,31 @@ impl Machine {
                 "feed rate {feed} mm/s: must be a positive number"
             )));
         }
-        let (specs, g0) = {
+        // Planned again when the shaping settings changed between planning
+        // and queueing (another thread's setter): a move never runs under
+        // settings it was not planned for.
+        loop {
+            if self.queue_move_once(target, e, feed)? {
+                return Ok(());
+            }
+        }
+    }
+
+    /// One attempt of [`Machine::queue_move`]; `false`: the shaping
+    /// settings changed meanwhile, what is left of the move was not queued.
+    fn queue_move_once(
+        &self,
+        target: [Option<f64>; 3],
+        e: Option<f64>,
+        feed: f64,
+    ) -> Result<bool, MachineError> {
+        let (specs, g0, sg) = {
             let mut g = lock(&self.inner);
             g.require_ready("move")?;
-            let g0 = self.queue.lock().fault_gen;
+            let (g0, sg) = {
+                let s = self.queue.lock();
+                (s.fault_gen, s.shaping_gen)
+            };
             if !g.engine.active() && self.queue.lock().idle {
                 g.begin_op();
             }
@@ -1437,17 +1456,19 @@ impl Machine {
                 to[3] = e;
             }
             let specs = g.compensated_specs(from_motor, from, to, feed)?;
-            (specs, g0)
+            (specs, g0, sg)
         };
         for m in specs {
-            self.push_move(m, g0)?;
+            if !self.push_move(m, g0, sg)? {
+                return Ok(false);
+            }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Queue one planned motor-frame move, in pieces when it feeds
     /// filament for long.
-    fn push_move(&self, m: MoveSpec, g0: u64) -> Result<(), MachineError> {
+    fn push_move(&self, m: MoveSpec, g0: u64, sg: u64) -> Result<bool, MachineError> {
         // A long move that feeds filament is queued in pieces of at most
         // `EXTRUDE_PIECE` (same line and limits, full speed across the
         // joins): the commit-time cold-extrusion guard then checks again
@@ -1461,7 +1482,7 @@ impl Machine {
             1
         };
         if n == 1 {
-            return self.push(Item::Move(m), g0);
+            return self.push(Item::Move(m), g0, Some(sg));
         }
         let mut from = m.start;
         for k in 1..=n {
@@ -1472,11 +1493,13 @@ impl Machine {
             };
             if let Some(mut p) = MoveSpec::line(from, to, m.v_max, m.accel) {
                 p.dir = m.dir;
-                self.push(Item::Move(p), g0)?;
+                if !self.push(Item::Move(p), g0, Some(sg))? {
+                    return Ok(false);
+                }
             }
             from = to;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Queue a dwell (G4): the toolhead comes to rest at the end of the
@@ -1488,7 +1511,8 @@ impl Machine {
             g.require_ready("dwell")?;
             (g.queued_pose(), self.queue.lock().fault_gen)
         };
-        self.push(Item::Move(MoveSpec::dwell(pose, d.as_secs_f64())), g0)
+        self.push(Item::Move(MoveSpec::dwell(pose, d.as_secs_f64())), g0, None)
+            .map(|_| ())
     }
 
     /// Run `f` on the motion thread when print time reaches the end of the
@@ -1505,7 +1529,7 @@ impl Machine {
             g.require_ready("queue an action")?;
             self.queue.lock().fault_gen
         };
-        self.push(Item::Action(lead, f), g0)
+        self.push(Item::Action(lead, f), g0, None).map(|_| ())
     }
 
     /// Wait until everything queued has run and the toolhead is at rest
@@ -1615,9 +1639,24 @@ impl Machine {
         lock(&self.inner).shaping
     }
 
-    /// Set (or with `None` remove) the input shaper of axis X or Y. Waits
-    /// for queued motion to end first (the toolhead comes to rest): a
-    /// shaper never changes inside a run.
+    /// The limits planning applies because of the shaping settings in
+    /// force (none without shaping).
+    pub fn shaped_limits(&self) -> ShapedLimits {
+        let g = lock(&self.inner);
+        let (axis_velocity, axis_accel) = g
+            .mixed_axis_caps()
+            .unwrap_or(([f64::INFINITY; 3], [f64::INFINITY; 3]));
+        ShapedLimits {
+            axis_velocity,
+            axis_accel,
+            advance: g.advance_limits(),
+        }
+    }
+
+    /// Set (or with `None` remove) the input shaper of axis X or Y. A
+    /// value equal to the one in force changes nothing and does not wait;
+    /// otherwise waits for queued motion to end first (the toolhead comes
+    /// to rest): a shaper never changes inside a run.
     pub fn set_input_shaper(
         &self,
         axis: Axis,
@@ -1631,47 +1670,70 @@ impl Machine {
         if let Some(s) = &shaper {
             s.check().map_err(MachineError::Refused)?;
         }
-        self.wait_idle()?;
-        let mut g = lock(&self.inner);
-        if g.engine.active() {
-            return Err(MachineError::Refused(
-                "input shaper not changed: motion was queued meanwhile".into(),
-            ));
-        }
-        match axis {
-            Axis::X => g.shaping.x = shaper,
-            _ => g.shaping.y = shaper,
-        }
-        Ok(())
+        self.set_shaping("input shaper", |sh| {
+            match axis {
+                Axis::X => sh.x = shaper,
+                _ => sh.y = shaper,
+            }
+            Ok(())
+        })
     }
 
     /// Set pressure advance (`advance` s, 0 turns it off) and/or its
-    /// smoothing window (`smooth_time` s); `None` keeps a value. Waits for
-    /// queued motion to end first (the toolhead comes to rest): the advance
-    /// never changes inside a run.
+    /// smoothing window (`smooth_time` s); `None` keeps a value. Values
+    /// equal to those in force change nothing and do not wait; otherwise
+    /// waits for queued motion to end first (the toolhead comes to rest):
+    /// the advance never changes inside a run.
     pub fn set_pressure_advance(
         &self,
         advance: Option<f64>,
         smooth_time: Option<f64>,
     ) -> Result<(), MachineError> {
-        self.wait_idle()?;
-        let mut g = lock(&self.inner);
-        if g.cfg.extruder.is_none() {
+        if self.cfg.extruder.is_none() {
             return Err(MachineError::Refused(
                 "pressure advance needs an `extruder` in the printer config".into(),
             ));
         }
-        if g.engine.active() {
-            return Err(MachineError::Refused(
-                "pressure advance not changed: motion was queued meanwhile".into(),
-            ));
+        self.set_shaping("pressure advance", |sh| {
+            let k = advance.unwrap_or(sh.advance);
+            let w = smooth_time.unwrap_or(sh.smooth_time);
+            kiseki_config::check_pressure_advance(k, w).map_err(MachineError::Refused)?;
+            sh.advance = k;
+            sh.smooth_time = w;
+            Ok(())
+        })
+    }
+
+    /// Apply `change` to the shaping settings: checked first (an error
+    /// changes nothing and does not wait), nothing to do when it changes
+    /// nothing, else at rest with nothing queued.
+    fn set_shaping(
+        &self,
+        what: &str,
+        change: impl Fn(&mut crate::Shaping) -> Result<(), MachineError>,
+    ) -> Result<(), MachineError> {
+        let mut want = self.shaping();
+        change(&mut want)?;
+        if want == self.shaping() {
+            return Ok(());
         }
-        let k = advance.unwrap_or(g.shaping.advance);
-        let w = smooth_time.unwrap_or(g.shaping.smooth_time);
-        kiseki_config::check_pressure_advance(k, w).map_err(MachineError::Refused)?;
-        g.shaping.advance = k;
-        g.shaping.smooth_time = w;
-        self.queue.lock().e_jump_scale = 1.0 / g.shaping.advance_gain().max(1.0);
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        // Under both locks: nothing queued, nothing running. A move being
+        // planned on another thread right now is planned again
+        // (`shaping_gen`).
+        if g.engine.active() || !self.queue.lock().pending.is_empty() {
+            return Err(MachineError::Refused(format!(
+                "{what} not changed: motion was queued meanwhile"
+            )));
+        }
+        let mut next = g.shaping;
+        change(&mut next)?;
+        g.shaping = next;
+        let e_jump = g.advance_junction();
+        let mut s = self.queue.lock();
+        s.e_jump = e_jump;
+        s.shaping_gen += 1;
         Ok(())
     }
 
@@ -1728,8 +1790,10 @@ impl Machine {
     }
 
     /// Queue `item` unless a fault (or a queue stop) happened since the
-    /// fault generation `g0` was read (with the Ready check).
-    fn push(&self, item: Item, g0: u64) -> Result<(), MachineError> {
+    /// fault generation `g0` was read (with the Ready check). `Ok(false)`:
+    /// not queued, the shaping settings are no longer those of generation
+    /// `sg` under which the item was planned.
+    fn push(&self, item: Item, g0: u64, sg: Option<u64>) -> Result<bool, MachineError> {
         let cap = self.qopts.pending.max(1);
         let cornering = self.cornering;
         let mut item = Some(item);
@@ -1741,6 +1805,9 @@ impl Machine {
                 }
                 if s.fault_gen != g0 {
                     return Some(Err(s.gen_error()));
+                }
+                if sg.is_some_and(|sg| sg != s.shaping_gen) {
+                    return Some(Ok(false));
                 }
                 if s.pending.len() >= cap {
                     return None;
@@ -1763,8 +1830,9 @@ impl Machine {
                 let it = item.take()?;
                 if let Item::Move(mut m) = it {
                     let mut cornering = cornering;
-                    if s.e_jump_scale != 1.0 {
-                        cornering.e_jump *= s.e_jump_scale;
+                    if let Some((jump, window)) = s.e_jump {
+                        cornering.e_jump = jump;
+                        cornering.e_window = window;
                     }
                     m.v_junction = crate::queue::junction_for(s.last.as_ref(), &m, &cornering);
                     s.last = Some(m);
@@ -1776,12 +1844,12 @@ impl Machine {
                 s.kicked = true;
                 s.idle = false;
                 s.last_push = Some(clk.now());
-                Some(Ok(()))
+                Some(Ok(true))
             });
             match r {
-                Some(Ok(())) => {
+                Some(Ok(queued)) => {
                     self.queue.notify_all();
-                    return Ok(());
+                    return Ok(queued);
                 }
                 Some(Err(e)) => return Err(e),
                 None => {
@@ -2338,6 +2406,44 @@ pub(crate) fn step_cap(max_steps_per_tick: u8) -> f64 {
     (f64::from(max_steps_per_tick) - 0.05).clamp(0.5, 120.0)
 }
 
+/// The planner's margin below [`step_cap`]: wire rounding and the
+/// clock-rate estimate.
+pub(crate) const STEP_MARGIN: f64 = 0.995;
+
+/// Extruder limits under pressure advance ([`Inner::advance_limits`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AdvanceLimits {
+    /// Filament speed limit of moves with X/Y/Z motion, mm/s
+    /// (`max-velocity` and the step rate).
+    pub e_lim: f64,
+    /// Filament speed limit of extrude-only moves, mm/s.
+    pub only_lim: f64,
+    /// Largest filament acceleration `r a` of an advanced move, mm/s^2.
+    pub rate: f64,
+    /// Filament speed step allowed at a junction, mm/s.
+    pub jump: f64,
+    /// Bound on the advance term of the extruder's speed, mm/s.
+    pub reserve: f64,
+    /// The same next to a stop (extrude-only moves), mm/s.
+    pub reserve_only: f64,
+    /// Bound on the advance term of the extruder's acceleration outside
+    /// advanced moves, mm/s^2.
+    pub accel_reserve: f64,
+}
+
+/// The limits planning applies because of the shaping settings in force
+/// ([`Machine::shaped_limits`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapedLimits {
+    /// Per-axis velocity caps X, Y, Z, mm/s, for motors that mix axes
+    /// under different shapers (infinite: no cap).
+    pub axis_velocity: [f64; 3],
+    /// Per-axis acceleration caps likewise, mm/s^2.
+    pub axis_accel: [f64; 3],
+    /// Extruder limits under pressure advance.
+    pub advance: Option<AdvanceLimits>,
+}
+
 /// Seconds to a Duration, saturating (never panics).
 pub(crate) fn secs(s: f64) -> Duration {
     Duration::try_from_secs_f64(s.max(0.0)).unwrap_or(Duration::from_secs(u32::MAX.into()))
@@ -2416,6 +2522,151 @@ impl Inner {
         self.queue.lock().tail.unwrap_or_else(|| self.pose())
     }
 
+    /// Motion ticks per second of device `d` (fitted clock rate).
+    fn tick_rate(&self, d: usize) -> f64 {
+        let d = &self.devs[d];
+        d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1))
+    }
+
+    /// Per-axis velocity and acceleration caps (mm/s, mm/s^2 for X, Y, Z;
+    /// infinite: none) that keep every motor mixing axes under **different
+    /// impulse sets** (CoreXY belts with different X and Y shapers) within
+    /// its step rate and its `max-accel`; `None` when no motor does.
+    ///
+    /// Proof (`docs/host-architecture.md`, "Limits: the proofs"): a shaped
+    /// axis velocity is `Σ A_i v(t - d_i)` with `A_i > 0`, `Σ A_i = 1`, a
+    /// weighted mean of that axis' planned velocity at several times. When
+    /// all of a motor's axes share one impulse set, the motor's shaped rate
+    /// is the same mean of its planned rate, which every move keeps below
+    /// the cap. When they differ, the means are taken at different times,
+    /// possibly in different moves, and only
+    /// `|rate| <= Σ_j |c_j| max|v_j|` holds, the maxima over all moves.
+    /// Every move is planned within the axis caps `V_j` returned here
+    /// (`v |u_j| <= V_j`), chosen as the configured axis limits scaled so
+    /// that `Σ_j |c_j| V_j` is at most the motor's step-rate limit. The
+    /// same argument with accelerations gives the acceleration caps for a
+    /// motor with a `max-accel`.
+    pub(crate) fn mixed_axis_caps(&self) -> Option<([f64; 3], [f64; 3])> {
+        let sh = &self.shaping;
+        if sh.x == sh.y {
+            return None;
+        }
+        // The impulse set of each axis (Z: none).
+        let set = [sh.x, sh.y, None];
+        let k = &self.cfg.kinematics;
+        let lim_v = Axis::ALL.map(|ax| k.max_velocity.min(self.cfg.axis(ax).max_velocity));
+        let lim_a = Axis::ALL.map(|ax| k.max_accel.min(self.cfg.axis(ax).max_accel));
+        let (mut sv, mut sa) = (1.0f64, 1.0f64);
+        let mut any = false;
+        let mut used = [false; 3];
+        for i in 0..self.motors.len() {
+            let map = self.motor_map(i);
+            let on: Vec<usize> = (0..3).filter(|&j| map.c[j] != 0.0).collect();
+            if on.iter().all(|&j| set[j] == set[on[0]]) {
+                continue;
+            }
+            any = true;
+            for &j in &on {
+                used[j] = true;
+            }
+            let cap = STEP_MARGIN
+                * step_cap(
+                    self.devs[self.motors[i].device]
+                        .info
+                        .caps
+                        .max_steps_per_tick,
+                )
+                * self.tick_rate(self.motors[i].device);
+            let need: f64 = on.iter().map(|&j| map.c[j].abs() * lim_v[j]).sum();
+            if need > cap {
+                sv = sv.min(cap / need);
+            }
+            if let Some(ma) = self.cfg.steppers[i].max_accel {
+                let r = self.kin.row(i);
+                let need: f64 = on.iter().map(|&j| r[j].abs() * lim_a[j]).sum();
+                if need > ma {
+                    sa = sa.min(ma / need);
+                }
+            }
+        }
+        any.then(|| {
+            let cap = |lim: [f64; 3], s: f64| {
+                [0, 1, 2].map(|j| if used[j] { lim[j] * s } else { f64::INFINITY })
+            };
+            (cap(lim_v, sv), cap(lim_a, sa))
+        })
+    }
+
+    /// The extruder limits under pressure advance; `None` when it is off.
+    ///
+    /// With `q(t)` the planned speed of the advanced filament (0 outside
+    /// advanced moves) and `p(t)` that of the other filament motion, the
+    /// extruder runs at `p + q + (K/w) (q(t + w/2) - q(t - w/2))`
+    /// (`crate::shaping`). The last term, the *advance term*, is bounded
+    /// through how much `q` can change in a time span `τ`:
+    ///
+    /// * inside moves at most `rate τ`: every advanced move accelerates at
+    ///   `rate / r` at most (`r` its filament per mm of path);
+    /// * at junctions at most `jump (τ / w + 1)`
+    ///   ([`Cornering::e_window`]); `q` is 0 on both sides of a stop.
+    ///
+    /// Over the window (`τ = w`) the advance term is within
+    /// `reserve = K rate + 2 (K/w) jump`; next to a stop (an extrude-only
+    /// move starts and ends at rest; `τ = w/2`) within
+    /// `reserve_only = K rate / 2 + 1.5 (K/w) jump`. Every move that turns
+    /// the extruder is planned that much below its limit, so the limits
+    /// hold on the wire for any path. Its acceleration: `rate (1 + 2 K/w)`
+    /// in an advanced move, the move's own plus `accel_reserve =
+    /// 2 (K/w) rate` in any other. `rate` is the least of: both extruder
+    /// accelerations over `1 + 2 K/w`; half the lowest velocity limit over
+    /// `K` (the advance term of the acceleration takes at most half of
+    /// it); and the filament acceleration of a line with a cross-section
+    /// of `nozzle-diameter^2` at the toolhead's `max-accel` (a thicker
+    /// line accelerates more slowly while advance is on). `jump` is the
+    /// configured `instantaneous-velocity` over `max(1, K/w)`, and at most
+    /// an eighth of the lowest velocity limit over `K/w`.
+    pub(crate) fn advance_limits(&self) -> Option<AdvanceLimits> {
+        let x = self.cfg.extruder.as_ref()?;
+        if !self.shaping.advancing() {
+            return None;
+        }
+        let (k, g) = (self.shaping.advance, self.shaping.advance_gain());
+        let mut step = f64::INFINITY;
+        for i in 0..self.motors.len() {
+            let c3 = self.motor_map(i).c[3].abs();
+            if c3 > 1e-12 {
+                let d = self.motors[i].device;
+                let cap = step_cap(self.devs[d].info.caps.max_steps_per_tick);
+                step = step.min(STEP_MARGIN * cap * self.tick_rate(d) / c3);
+            }
+        }
+        let e_lim = x.max_velocity.min(step);
+        let only_lim = x.max_only_velocity.min(step);
+        let low = e_lim.min(only_lim);
+        let area = std::f64::consts::PI * x.filament_diameter * x.filament_diameter / 4.0;
+        let nominal = x.nozzle_diameter * x.nozzle_diameter / area;
+        let rate = (x.max_accel.min(x.max_only_accel) / (1.0 + 2.0 * g))
+            .min(low / (2.0 * k))
+            .min(nominal * self.cfg.kinematics.max_accel);
+        let gj = (g.min(1.0) * x.e_jump).min(low / 8.0);
+        Some(AdvanceLimits {
+            e_lim,
+            only_lim,
+            rate,
+            jump: gj / g,
+            reserve: k * rate + 2.0 * gj,
+            reserve_only: k * rate / 2.0 + 1.5 * gj,
+            accel_reserve: 2.0 * g * rate,
+        })
+    }
+
+    /// The cornering parameters `(e_jump, e_window)` pressure advance
+    /// needs; `None` when it is off.
+    pub(crate) fn advance_junction(&self) -> Option<(f64, f64)> {
+        self.advance_limits()
+            .map(|l| (l.jump, self.shaping.smooth_time))
+    }
+
     /// A planned move from `from` to `to` (pose) at `feed` with every limit
     /// along its direction; `None` for a move of zero length. Refusals:
     /// extrusion without an extruder, the cold-extrusion guard, too much
@@ -2473,6 +2724,15 @@ impl Inner {
                     a = a.min(c.max_accel / s);
                 }
             }
+            if let Some((vc, ac)) = self.mixed_axis_caps() {
+                for i in 0..3 {
+                    let s = u[i].abs();
+                    if s > 1e-12 {
+                        v = v.min(vc[i] / s);
+                        a = a.min(ac[i] / s);
+                    }
+                }
+            }
         }
         if let Some(x) = x {
             let s = u[3].abs();
@@ -2503,43 +2763,30 @@ impl Inner {
                 let d = &self.devs[self.motors[i].device];
                 let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
                 // 0.5 % below the cap: wire rounding and the clock-rate
-                // estimate. A motor that mixes X and Y under different
-                // shapers (CoreXY) sums the two axes at slightly different
-                // times around a corner: 5 % (PROPOSED; not a proven bound,
-                // the segment generator still refuses anything above the cap).
-                let margin =
-                    if self.shaping.x != self.shaping.y && map.c[0] != 0.0 && map.c[1] != 0.0 {
-                        0.95
-                    } else {
-                        0.995
-                    };
-                v = v.min(margin * step_cap(d.info.caps.max_steps_per_tick) * f / share);
+                // estimate. With shaping this stays a bound on the wire
+                // (`Inner::mixed_axis_caps`, `Inner::advance_limits`).
+                v = v.min(STEP_MARGIN * step_cap(d.info.caps.max_steps_per_tick) * f / share);
             }
         }
-        if let Some(x) = x
-            && !only
-            && de > 0.0
-            && self.shaping.advancing()
-        {
-            // Pressure advance (`crate::shaping`): the extruder runs
-            // `r v + K r a` at the end of an acceleration and changes its
-            // speed by up to `r a (1 + 2 K/w)` per second. The move is
-            // slowed so both stay within the extruder's limits; the advance
-            // itself is never clipped.
-            let r = u[3];
-            let (k, g) = (self.shaping.advance, self.shaping.advance_gain());
-            let mut e_lim = x.max_velocity;
-            for i in 0..self.motors.len() {
-                let c3 = self.motor_map(i).c[3].abs();
-                if c3 > 1e-12 {
-                    let d = &self.devs[self.motors[i].device];
-                    let f = d.clock.rate.max(1.0) / f64::from(d.info.caps.motion_tick_ticks.max(1));
-                    e_lim = e_lim.min(0.9 * step_cap(d.info.caps.max_steps_per_tick) * f / c3);
+        if let (Some(x), Some(al)) = (x, self.advance_limits()) {
+            // Pressure advance (`Inner::advance_limits`): every move that
+            // turns the extruder leaves room for the advance term, and
+            // advanced filament accelerates at `rate` at most. The move is
+            // slowed; the advance itself is never clipped.
+            let r = u[3].abs();
+            if r > 1e-12 {
+                if only {
+                    v = v.min((al.only_lim - al.reserve_only) / r);
+                    a = a.min((x.max_only_accel - al.accel_reserve) / r);
+                } else {
+                    v = v.min((al.e_lim - al.reserve) / r);
+                    if de > 0.0 {
+                        a = a.min(al.rate / r);
+                    } else {
+                        a = a.min((x.max_accel - al.accel_reserve) / r);
+                    }
                 }
             }
-            a = a.min(x.max_accel / (r * (1.0 + 2.0 * g)));
-            a = a.min(e_lim / (2.0 * k * r));
-            v = v.min((e_lim - k * r * a) / r);
         }
         v = v.min(self.link_limit(&m, v));
         if !(v.is_finite() && v > 0.0 && a.is_finite() && a > 0.0) {

@@ -152,9 +152,12 @@ The extruder then runs ahead of the planned filament position by
 `pressure-advance` times the filament speed, which evens out the line
 where the toolhead speeds up and slows down. Typical values are 0.02 to
 0.08 for a direct drive and 0.3 to 1 for a bowden tube; the right one comes
-from a calibration print. Retractions are not advanced. Where the advance
-would take the extruder past `max-velocity` or `max-accel`, the move is
-slowed. Change it while printing with `SET_PRESSURE_ADVANCE ADVANCE=0.05`
+from a calibration print. Retractions are not advanced. The extruder's
+limits always hold: while advance is on, moves leave room for it, so
+printing moves and retractions run a little below `max-velocity` and
+`max-extrude-only-velocity` (for example 41 of 50 and 35 of 40 mm/s at
+0.05 on the Ender example) and thick lines accelerate more slowly; the
+advance itself is never cut short. Change it while printing with `SET_PRESSURE_ADVANCE ADVANCE=0.05`
 or `M900 K0.05` (chapter 7).
 
 ### Axes, endstops and homing
@@ -207,7 +210,10 @@ default) or `zvd` (longest, most tolerant, rounds corners most).
 (for now from the ripple spacing of a test print: speed divided by
 spacing); `damping` defaults to 0.1. X and Y only. Change it at run time
 with `SET_INPUT_SHAPER AXIS=X TYPE=mzv FREQUENCY=42` (chapter 7). Homing
-and probing moves are never shaped.
+and probing moves are never shaped. On a CoreXY printer with different
+shapers on X and Y, the X and Y speeds are each limited so that a belt
+motor never exceeds its step rate; that only matters when `max-velocity`
+is set above half of what the belt motors can step.
 
 ### Probe, heaters, fans
 

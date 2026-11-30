@@ -363,11 +363,13 @@ impl Stage {
         let i = self.hist.partition_point(|p| p.t1 <= probe);
         match self.hist.get(i) {
             None => [self.after[c], 0.0, 0.0],
-            Some(p) if probe < p.t0 => {
-                // Before the first kept piece (only at the run's start).
-                let _ = p;
-                [self.before[c], 0.0, 0.0]
-            }
+            // Before the first kept piece: the pose the run (or the kept
+            // history) starts from.
+            Some(p) if probe < p.t0 && i == 0 => [self.before[c], 0.0, 0.0],
+            // In a rounding gap between two pieces (their times are sums
+            // associated differently): the pose at the start of the later
+            // one, where the earlier one ends.
+            Some(p) if probe < p.t0 => [p.origin[c] + p.dir[c] * p.s0, 0.0, 0.0],
             Some(p) => {
                 let d = tr - p.t0;
                 let g = p.dir[c];
@@ -576,6 +578,36 @@ mod tests {
         );
         assert!(zvd < mzv && mzv < zv, "{zv} {mzv} {zvd}");
         assert!(zv < 0.2 && zvd < 0.03, "{zv} {zvd}");
+    }
+
+    /// A probe in a rounding gap between two pieces reads the junction
+    /// pose, not the pose the kept history starts from (review finding 2).
+    #[test]
+    fn a_gap_between_pieces_reads_the_junction() {
+        let sh = Shaping {
+            x: Some(shaper(ShaperKind::Zv, 40.0, 0.0)),
+            ..Shaping::default()
+        };
+        let mut st = Stage::new(&sh).unwrap();
+        let a = MoveSpec::line([0.0; 4], [10.0, 0.0, 0.0, 0.0], 10.0, 100.0).unwrap();
+        let b = MoveSpec::line(a.end, [10.0, 5.0, 0.0, 0.0], 10.0, 100.0).unwrap();
+        let piece = |m: &MoveSpec, t0: f64| Piece {
+            t0,
+            duration: 1.0,
+            origin: m.start,
+            dir: m.dir,
+            s0: 0.0,
+            v: m.length,
+            a: 0.0,
+        };
+        st.push_move(&a, &[piece(&a, 0.0)]);
+        // The second move starts a hair after the first ends.
+        let gap = 1e-9;
+        st.push_move(&b, &[piece(&b, 1.0 + gap)]);
+        let p = st.planned_at(1.0 + gap / 2.0);
+        assert!((p[0] - 10.0).abs() < 1e-12 && p[1].abs() < 1e-12, "{p:?}");
+        // Before everything: the start.
+        assert_eq!(st.planned_at(-1.0)[0], 0.0);
     }
 
     #[test]

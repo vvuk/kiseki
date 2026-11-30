@@ -31,6 +31,19 @@ differs from the recommendation below in these points:
    not advanced); the proposal did not say.
 5. `MotorGen::add` did not need a third coefficient; it gained
    `add_with`, which takes any quadratic over a sample range.
+6. **Limits are proven and enforced in planning** (fix round after the
+   review, 2026-11-30). The proposal did not treat limits. A shaper is a
+   weighted mean (positive amplitudes summing to 1), so a motor whose axes
+   share one impulse set keeps every planned limit with no margin. CoreXY
+   belts under two different shapers are planned within per-axis velocity
+   (and acceleration) caps whose weighted sum is the belt limit; the first
+   build's 5 % margin was defeated by a zig-zag about a diagonal and is
+   gone. The advance term of the extruder is bounded through the filament
+   acceleration of advanced moves and a junction rule that scales the
+   allowed filament speed step into moves shorter than the smoothing
+   window; every move that turns the extruder is planned that much below
+   its limit. Proofs, costs and tests:
+   [host-architecture.md](host-architecture.md), "Limits: the proofs".
 
 The original proposal (bean blt-8pad) follows. Numbers from `cargo run --release -p kiseki-machine --example
 shaping_experiment` (offline, no devices) and from the continuous-motion

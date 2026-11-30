@@ -404,10 +404,14 @@ pub(crate) struct QueueState {
     /// A stop requested by the command thread ([`crate::Machine::stop_motion`]):
     /// handled by the motion thread like a cold-extrusion stop.
     pub stop_req: Option<String>,
-    /// Factor on the extruder's junction speed step (`e_jump`): 1, or
-    /// `1 / max(1, K/w)` with pressure advance, which multiplies a step of
-    /// the filament speed by `K/w` (`crate::shaping`).
-    pub e_jump_scale: f64,
+    /// With pressure advance: the extruder's junction speed step and the
+    /// advance window, `(e_jump, e_window)` of the cornering parameters
+    /// (`Inner::advance_limits`); `None` without (the config's
+    /// `instantaneous-velocity` as it is).
+    pub e_jump: Option<(f64, f64)>,
+    /// Counts changes of the shaping settings: a move planned under older
+    /// settings is planned again instead of being queued.
+    pub shaping_gen: u64,
 }
 
 impl QueueState {
@@ -434,7 +438,8 @@ impl QueueState {
             fault: None,
             stopped: None,
             stop_req: None,
-            e_jump_scale: 1.0,
+            e_jump: None,
+            shaping_gen: 0,
         }
     }
 }

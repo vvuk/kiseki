@@ -385,9 +385,11 @@ not involve. Sources of traffic, and the gaps found and fixed:
   the same 250 ms fire-and-forget clock request.
 * `Machine::connect` itself: devices connected later delay the earlier
   ones only by their identify and clock sampling (well under 1 s).
-* Dropping the `Machine` (host exits) halts every device but leaves the
-  drivers enabled; the devices release them at their timeout.
-  `Machine::shutdown` releases at once.
+* Dropping the `Machine` without `shutdown` (host exits) halts every
+  device and releases every motor, best effort, at most 200 ms per
+  request (`impl Drop for Machine`; see "Exit paths"). Where a request
+  does not get through, the device releases its drivers at its timeout.
+  `Machine::shutdown` does the same and reports errors.
 
 Tests: `crates/kiseki-machine/tests/host_loss.rs` (1 s timeout on both
 devices of the CoreXY example: 3.5 s idle, 3.5 s dwell, a 4.5 s homing
@@ -1108,8 +1110,12 @@ Bean ksk-flk6; design history in
 `crates/kiseki-machine/src/shaping.rs` (pure), used by `queue.rs`
 `commit_move`. Nothing on the wire or in the evaluator changes; the
 bit-exact mirror is untouched. With neither feature set the stage does not
-exist and the planner's pieces reach the segment generators as before
-(test `disabled_shaping_is_bit_identical`).
+exist and the planner's pieces reach the segment generators as before:
+test `disabled_shaping_sends_the_recorded_unshaped_stream` compares the
+segment stream the simulated device receives for a fixed job with a digest
+recorded on `main` before the feature existed (52047a78), on a machine
+that never had the settings and on one where they were turned on and off
+again at run time.
 
 **Model.** Both features replace a pose coordinate by a finite sum of
 time-shifted copies of its planned trajectory:
@@ -1167,15 +1173,22 @@ window and the commit horizon are unchanged. Print-time actions (M104,
 M106, M400's mark) fire `D` later to match.
 
 **Start, end, stops.** A run starts at rest (the stage sees the start pose
-for all earlier time) and ends `span` (the largest impulse delay, 10 to
-70 ms) after its planned end: the final commit emits that tail and closes
+for all earlier time) and ends `span` (the largest impulse delay:
+typically 10 to 70 ms; at the config limits 231 ms for a `zvd` shaper at
+5 Hz with damping 0.5, `1 / (5 √0.75)`, and 200 ms for the largest
+pressure-advance smooth time) after its planned end: the final commit emits that tail and closes
 every motor on the same whole-microstep target as unshaped motion, so the
 final motor positions are identical with and without shaping
-(`shaped_prints_end_exactly_on_every_target`). Pause, cancel
-(`stop_motion`) and the cold-extrusion stop replace the window by the
-shortest stop along the path and commit it through the same stage, so they
-end at rest on the commanded pose `span` later. A fault halts the devices
-as before (position lost until `recover`). Dwells inside a run are standing
+(`shaped_prints_end_exactly_on_every_target`;
+`random_operations_conserve_every_motor_position` for random input).
+Cancel (`stop_motion`) and the cold-extrusion stop replace the window by
+the shortest stop along the path and commit it through the same stage; a
+job's pause lets the motion already queued run to its end at rest (the
+job runner drains the queue, it does not cut it). Both end at rest on the
+commanded pose `span` later (`shaped_job_pause_resume_and_cancel` in
+`crates/kiseki-gcode/tests/job_shaping.rs`). A fault halts the devices
+as before, tail included (position lost until `recover`;
+`shaped_job_fault_mid_print`). Dwells inside a run are standing
 pieces like any other. Homing, probing, Z tilt, mesh probing and single
 moves (`move_to`) do not go through the queue and are **not shaped and not
 advanced**.
@@ -1197,20 +1210,10 @@ superpose.
   split into one step per impulse.
 * Shaping rounds corners (the toolhead cuts a corner by roughly the
   junction speed times the shaper length); nothing compensates for that.
-* Pressure advance adds `K r a` to the extruder speed at the end of an
-  acceleration (`r` filament per mm of path) and up to `r a (1 + 2K/w)` of
-  acceleration. `move_spec` lowers the move's acceleration and cruise speed
-  so both stay within the extruder's `max-velocity` (and 90 % of its step
-  rate limit) and `max-accel`: **the move is slowed, the advance is never
-  clipped** (`a_large_advance_slows_the_moves_within_the_extruder_limits`).
-  A step of the filament speed at a junction is multiplied by `K/w` in the
-  advance term, so `instantaneous-velocity` is divided by `max(1, K/w)`
-  while advance is on.
-* A CoreXY motor sums X and Y; with different shapers on the two axes the
-  sum is taken at slightly different times around a corner, so such motors
-  get a 5 % step-rate margin instead of 0.5 %. This is not a proven bound:
-  the segment generator still refuses any segment above the device's step
-  limit (a fault, never an overspeed).
+* Every limit that held on the wire without shaping still holds with it,
+  for any path, by planning ahead (the move is slowed; **the advance is
+  never clipped**, and a print never faults on its geometry). The proofs
+  and what they cost are in "Limits: the proofs" below.
 * Segment rate: each planned piece boundary appears once per impulse on
   every motor it moves. Measured on the simulator with shapers on X and
   Y plus advance 0.04 s: segments +22 % (cartesian) and +44 % (CoreXY with
@@ -1218,21 +1221,134 @@ superpose.
   `printers/test-print.gcode` through `--sim print` takes 7:20 instead of
   7:15 (cartesian) and 7:06 instead of 7:00 (CoreXY), planned motion time
   of the small heated print +4 to +6 %; the 100 ms queued-time guarantee
-  held on every device. The corner floor of the segment-rate limit is not
-  scaled by the impulse count (bean ksk-znog). The cubic
+  held on every device. Those figures are from before the limits below;
+  with them, `mzv` at 40 and 35 Hz on X and Y and advance 0.04 s (smooth
+  time 0.04 s), the file takes 7:23 (cartesian) and 7:08 (CoreXY), least
+  queued motion 150 ms on every device. The corner floor of the segment-rate
+  limit is not scaled by the impulse count (bean ksk-znog). The cubic
   refit of dense stretches from the proposal is not built (bean ksk-g79n).
+
+**Limits: the proofs.** `Inner::mixed_axis_caps`, `Inner::advance_limits`
+(`machine.rs`), `Cornering::e_window` (`lookahead.rs`); read back with
+`Machine::shaped_limits`. Tests: `crates/kiseki-machine/tests/shaping_limits.rs`.
+
+1. *One impulse set per motor: nothing to add.* A shaper's amplitudes are
+   positive and sum to 1 (unit test), so a shaped axis velocity
+   `Σ A_i v(t - d_i)` is a weighted mean of that axis' planned velocity at
+   several times, and likewise its acceleration between junctions (a
+   junction's velocity step is split into smaller ones). A motor whose
+   axes all carry the same impulse set (every cartesian motor; CoreXY
+   belts with the same shaper on X and Y, or none) runs at the same mean
+   of its own planned rate, `Σ A_i (c_x v_x + c_y v_y)(t - d_i)`. Every
+   planned move keeps that rate below the step limit (less 0.5 % for wire
+   rounding and the clock-rate estimate) and the motor's `max-accel`, so
+   the mean does too. No margin is needed.
+2. *CoreXY belts under two different impulse sets.* The two means are then
+   taken at different times, possibly in different moves, and the planned
+   per-move limit says nothing about the sum (a zig-zag about a diagonal
+   with legs of a quarter shaper period ran the summing belt `1 + tan δ`
+   times its planned rate and faulted the former 5 % margin: review
+   finding 1, now the regression test
+   `corexy_zigzag_under_different_shapers_stays_within_the_step_rate`).
+   What does hold is `|rate| <= |c_x| max|v_x| + |c_y| max|v_y|`, the
+   maxima taken over the whole run. So while the X and Y settings differ,
+   every move is planned within per-axis velocity caps `V_x`, `V_y`
+   (`v |u_x| <= V_x`, `v |u_y| <= V_y`): the configured limits
+   `min(kinematics max-velocity, axis max-velocity)`, scaled down together
+   where needed so that `|c_x| V_x + |c_y| V_y` is at most the belt
+   motors' step limit (less the same 0.5 %). The same argument with
+   accelerations gives per-axis acceleration caps for a belt motor with a
+   stepper `max-accel`. **Cost:** none while `max-velocity` is at most half
+   of the belt step limit (then the scale is 1); above that, moves along
+   X or Y are held to half the step limit, 45 degree moves keep the full
+   step limit they had (`√2 V`). The example printers are far below:
+   Trident on the Octopus H723, 160 microsteps/mm, 16 steps per 50 µs
+   tick: step limit 1984 mm/s, `max-velocity` 300, caps 300 (no cost up to
+   992 mm/s); `corexy-4z-ebb36` on the simulator board (25 steps per tick,
+   80 microsteps/mm): step limit 6207 mm/s, no cost. In the review's
+   configuration (`max-velocity` 230 at a step limit of 237.5 mm/s) X and
+   Y moves are held to 118 mm/s, diagonals stay at 167 mm/s. The segment
+   generator's check against the device limit stays as a defence; the
+   zig-zag and the random test
+   (`corexy_random_paths_under_different_shapers_stay_within_the_step_rate`:
+   random shaper pairs, zig-zags about every diagonal with leg times
+   around the impulse spacings, `max-velocity` at the step limit) never
+   reach it (peak 0.947 of 0.95 microsteps per tick).
+3. *The extruder under pressure advance* (any kinematics; the extruder
+   motor carries E only, so 1 covers it without advance). Its three
+   impulses are not a mean (`+K/w, 1, -K/w`). With `q(t)` the planned
+   speed of the advanced filament (0 outside advanced moves) and `p(t)`
+   that of all other filament motion, the extruder runs at
+   `p + q + (K/w) (q(t + w/2) - q(t - w/2))`. The last term is bounded by
+   how much `q` can change within a time span `τ`:
+   * inside moves by at most `R τ`: every advanced move accelerates at
+     most `R / r` (`r` its filament per mm of path);
+   * at junctions by at most `J (τ / w + 1)`: the filament speed step
+     allowed at the junction into a move is `J min(1, T / w)`, `T` the
+     least time that move can take (`length / v_max`). Every move that
+     starts inside the span, except the last, also ends inside it, so
+     those `T` add up to at most `τ`. Stops (a dwell, an extrude-only
+     move, a reversal) have `q = 0` on both sides.
+
+   Over the window (`τ = w`) the advance term is within
+   `K R + 2 (K/w) J`; next to a stop, where `q` starts from 0
+   (`τ = w/2`), within `K R / 2 + 1.5 (K/w) J`. Moves with X/Y/Z motion
+   that turn the extruder (printing moves, wipes that retract while
+   moving) are planned the first amount below the extruder's
+   `max-velocity` and its step limit (less 0.5 %), extrude-only moves the
+   second amount below `max-extrude-only-velocity` and the step limit.
+   Acceleration: an advanced move's is `r a (1 + 2K/w) <= R (1 + 2K/w)`,
+   any other move's its own plus at most `2 (K/w) R`, and those moves are
+   planned that much below `max-accel` / `max-extrude-only-accel`. The
+   constants: `R` is the least of both extruder accelerations over
+   `1 + 2K/w`, half the lowest velocity limit over `K`, and the filament
+   acceleration of a line of cross-section `nozzle-diameter²` at the
+   toolhead's `max-accel` (so a thicker line accelerates more slowly
+   while advance is on); `J` is `instantaneous-velocity` over
+   `max(1, K/w)`, and at most an eighth of the lowest velocity limit over
+   `K/w`. **Cost** with advance 0.05 s, smooth time 0.04 s: Ender example
+   (`max-velocity` 50, extrude-only 40 mm/s): printing moves up to
+   41.3 mm/s of filament, retractions 35.2 instead of 40 mm/s,
+   `instantaneous-velocity` 0.8 instead of 1 mm/s (less into moves
+   shorter than 40 ms); CoreXY and Trident examples (30 and 60 mm/s):
+   18.0 mm/s (43 mm³/s) and 53.5 mm/s. Reproduced before the fix, on the
+   wire: 4.68 mm/s at a `max-velocity` of 4 across a junction (review
+   finding 3), 47.2 mm/s at a `max-extrude-only-velocity` of 40 in a
+   retraction right after an advanced move (finding 4), 14.3 of 12 mm/s on
+   random paths; after it 2.98, 37.9 and 11.3
+   (`advance_across_a_junction_stays_within_max_velocity`,
+   `a_retraction_after_an_advanced_move_stays_within_its_limit`,
+   `advance_random_paths_stay_within_the_extruder_limit`).
+
+These bounds are for the worst path; an ordinary print uses a fraction of
+the reserve. Tracking what the neighbouring moves really do, instead of
+global constants, would give some of it back (bean ksk-znog).
 
 **Settings.** Config: `input-shaper` in an axis, `pressure-advance` and
 `pressure-advance-smooth-time` in `extruder` ([config.md](config.md)).
 Run time: `Machine::set_input_shaper`, `Machine::set_pressure_advance`
 (G-code `SET_INPUT_SHAPER`, `SET_PRESSURE_ADVANCE`, `M900 K`). A setter
-first waits for queued motion to end (like M400), so settings never change
-inside a run; the next run uses them.
+checks its values first (a bad value is refused at once), does nothing
+when they are already in force (a slicer that repeats `M900 K<same>` does
+not stop the toolhead), and otherwise waits for queued motion to end (like
+M400), so settings never change inside a run; the next run uses them. The
+change is made with nothing queued and nothing running, under the machine
+and queue locks; a move another thread planned under the old settings and
+has not queued yet is planned again (`QueueState::shaping_gen`). `M900`
+takes `K` only; any other parameter is an error like any unknown
+parameter.
+
+**Telemetry.** `print_time_s` in the telemetry tap is the planner's print
+time; with shaping on the devices run `D` behind it (the positions in the
+same snapshot are the real, delayed ones from the wire logs). Kept as it
+is (impl): nothing correlates the two today; a consumer that does must add
+`D` ([monitor.md](monitor.md)).
 
 **Not built.** Calibration (resonance measurement, advance tuning
 patterns: beans ksk-2xzs, ksk-3f6m), EI and other shapers (ksk-2ehi), a
 change of settings without a stop (ksk-9ubx), cubic refit (ksk-g79n),
-a proven CoreXY step-rate bound (ksk-znog).
+tighter (path-aware) limits and the corner floor of the segment-rate
+limit (ksk-znog).
 Nothing has run on hardware: hardware-test-queue #176 to #178.
 
 ## Print jobs (implemented, PROPOSED)

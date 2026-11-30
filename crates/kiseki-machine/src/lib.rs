@@ -44,9 +44,9 @@ pub use ztilt::{PointProbe, ZTiltEvent, ZTiltReport};
 pub use error::MachineError;
 pub use homing::{Approach, HomingReport};
 pub use machine::{
-    Calibration, ClearedFault, DeviceStatus, EndstopStatus, Machine, MachineLink, MachineOptions,
-    MotorPosition, MoveReport, OpenOptions, Position, State, Status, TempWait, can_ids,
-    lock_out_cause, open_links, open_links_report, open_links_with,
+    AdvanceLimits, Calibration, ClearedFault, DeviceStatus, EndstopStatus, Machine, MachineLink,
+    MachineOptions, MotorPosition, MoveReport, OpenOptions, Position, ShapedLimits, State, Status,
+    TempWait, can_ids, lock_out_cause, open_links, open_links_report, open_links_with,
 };
 pub use probe::{ProbeCalibrationReport, ProbeMeasurement, ProbeStatus};
 pub use queue::{

@@ -588,15 +588,28 @@ extruder {
 mm of filament ahead per mm/s of filament speed. `pressure-advance-smooth-time`
 (0.005 to 0.2 s) is the window over which the filament speed is averaged
 for the advance term. Only filament fed during moves with X/Y/Z motion is
-advanced; retractions and other extrude-only moves are not. Moves are
-slowed where the advance would take the extruder past `max-velocity` or
-`max-accel`, and `instantaneous-velocity` is divided by
-`max(1, pressure-advance / pressure-advance-smooth-time)` while advance is
-on. The value comes from a calibration print (hardware-test-queue #178).
+advanced; retractions and other extrude-only moves are not. While advance
+is on, every move that turns the extruder is planned with room for the
+advance term, so that `max-velocity`, `max-extrude-only-velocity`, both
+accelerations and the step rate hold for any path (the advance is never
+clipped): printing moves and retractions run somewhat below their
+configured limits (with 0.05 s and the default smooth time on the Ender
+example: 41.3 of 50 mm/s and 35.2 of 40 mm/s), lines thicker than
+`nozzle-diameter²` in cross-section accelerate more slowly, and
+`instantaneous-velocity` is divided by
+`max(1, pressure-advance / pressure-advance-smooth-time)` and reduced
+further into moves shorter than the smooth time
+([host-architecture.md](host-architecture.md), "Limits: the proofs"). The
+value comes from a calibration print (hardware-test-queue #178).
+
+On a CoreXY printer with different shapers on X and Y, moves are also
+kept within per-axis speeds whose sum is the belt motors' step limit; it
+costs nothing unless `max-velocity` is above half of that limit.
 
 Both can be changed at run time (`SET_INPUT_SHAPER`,
 `SET_PRESSURE_ADVANCE`, `M900 K`); a change waits for queued motion to end
-and is not written back to the file.
+(a command that changes nothing does not wait) and is not written back to
+the file.
 
 ### Heaters and fans (PROPOSED, 2026-11-27)
 

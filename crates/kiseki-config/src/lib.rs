@@ -702,7 +702,8 @@ impl ShaperKind {
 }
 
 /// Lowest shaper frequency, Hz (PROPOSED; bounds the shaper's length to
-/// 0.2 s).
+/// 0.2 s without damping, 0.231 s at the largest damping:
+/// `1 / (5 √(1 - 0.5²))` for `zvd`).
 pub const SHAPER_FREQUENCY_MIN: f64 = 5.0;
 /// Highest shaper frequency, Hz (PROPOSED).
 pub const SHAPER_FREQUENCY_MAX: f64 = 500.0;
