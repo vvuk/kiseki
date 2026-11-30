@@ -22,7 +22,8 @@ pub const RESOLUTION_WARN_C: f64 = 1.0;
 
 const HEATER_CHILDREN: &str = "sensor-type, min-temp, max-temp, max-target, max-power, pwm-period-ms, \
      min-extrude-temp, control, runaway";
-const FAN_CHILDREN: &str = "max-power, heater, on-above";
+const FAN_CHILDREN: &str = "max-power, heater, on-above, with-motors";
+const WITH_MOTORS_CHILDREN: &str = "steppers, duty, idle-duty, off-delay";
 const RUNAWAY_CHILDREN: &str = "heating-window, heating-rise, hold-band, hold-time, stuck-rise, \
      stuck-grace, device-window, device-rise, jump, stuck-time";
 
@@ -182,9 +183,42 @@ pub struct FanConfig {
     /// the temperature (host rule; the device enforces it too when the
     /// heater's sensor is on the fan's device).
     pub heater: Option<(String, f64)>,
+    /// Motor-linked (`with-motors`): runs while a stepper is enabled.
+    pub motors: Option<MotorFan>,
     /// Where.
     pub origin: Origin,
 }
+
+impl FanConfig {
+    /// What sets this fan's duty instead of the user (`None`: a manual
+    /// fan, set by M106 / `set_fan`). A heater-linked fan stays manual
+    /// below its threshold.
+    pub fn bound(&self) -> Option<&'static str> {
+        if self.motors.is_some() {
+            Some("`with-motors`")
+        } else {
+            None
+        }
+    }
+}
+
+/// A fan that follows the motors' enable state (`with-motors`), e.g. an
+/// electronics-bay fan cooling the stepper drivers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotorFan {
+    /// The steppers watched (never empty; default: every stepper): the
+    /// fan runs while any of them is enabled.
+    pub steppers: Vec<String>,
+    /// Duty while enabled, 0..1 (scaled by `max-power`).
+    pub duty: f64,
+    /// Duty otherwise, 0..1.
+    pub idle_duty: f64,
+    /// Seconds the fan keeps `duty` after the last stepper is released.
+    pub off_delay: f64,
+}
+
+/// Default `off-delay` of a `with-motors` fan, s. PROPOSED.
+pub const DEFAULT_MOTOR_FAN_OFF_DELAY_S: f64 = 30.0;
 
 // ------------------------------------------------------------------ raw
 
@@ -212,6 +246,7 @@ pub(crate) struct RawFan {
     max_power: f64,
     heater: Option<String>,
     on_above: Option<f64>,
+    motors: Option<MotorFan>,
     origin: Origin,
 }
 
@@ -515,6 +550,7 @@ pub(crate) fn fan(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<Raw
         max_power: 1.0,
         heater: None,
         on_above: None,
+        motors: None,
         origin: ctx.origin(node.span().offset()),
     };
     let mut seen = Vec::new();
@@ -537,11 +573,28 @@ pub(crate) fn fan(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<Raw
                 f.on_above = ranged(ctx, c, 0.0, 500.0);
                 ok &= f.on_above.is_some();
             }
+            "with-motors" => {
+                f.motors = with_motors(ctx, c);
+                ok &= f.motors.is_some();
+            }
             _ => {
                 unknown_child(ctx, "fan", c, FAN_CHILDREN);
                 ok = false;
             }
         }
+    }
+    if f.motors.is_some() && f.heater.is_some() {
+        ctx.err_help(
+            node.span().offset(),
+            format!(
+                "fan `{}`: `with-motors` and `heater` cannot both set one fan",
+                f.name
+            ),
+            Some(
+                "a fan is manual (M106), heater-linked or motor-linked; use two fans for two jobs",
+            ),
+        );
+        ok = false;
     }
     if f.heater.is_some() != f.on_above.is_some() {
         ctx.err_help(
@@ -554,6 +607,60 @@ pub(crate) fn fan(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<Raw
     ok.then_some(f)
 }
 
+/// `with-motors [{ steppers "x" "y"; duty 1; idle-duty 0; off-delay 30 }]`.
+fn with_motors(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<MotorFan> {
+    shape(ctx, c, 0, &[], true);
+    let mut m = MotorFan {
+        steppers: Vec::new(),
+        duty: 1.0,
+        idle_duty: 0.0,
+        off_delay: DEFAULT_MOTOR_FAN_OFF_DELAY_S,
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for k in children(c) {
+        if !once(ctx, &mut seen, k) {
+            continue;
+        }
+        match k.name().value() {
+            "steppers" => {
+                shape(ctx, k, usize::MAX, &[], false);
+                for e in args(k) {
+                    match v_str(ctx, e) {
+                        Some(s) => m.steppers.push(s),
+                        None => ok = false,
+                    }
+                }
+                if m.steppers.is_empty() {
+                    ctx.err_help(
+                        k.span().offset(),
+                        "`steppers` needs at least one stepper name",
+                        Some("leave `steppers` out to watch every stepper"),
+                    );
+                    ok = false;
+                }
+            }
+            "duty" => match ranged(ctx, k, 0.0, 1.0) {
+                Some(v) => m.duty = v,
+                None => ok = false,
+            },
+            "idle-duty" => match ranged(ctx, k, 0.0, 1.0) {
+                Some(v) => m.idle_duty = v,
+                None => ok = false,
+            },
+            "off-delay" => match ranged(ctx, k, 0.0, 3600.0) {
+                Some(v) => m.off_delay = v,
+                None => ok = false,
+            },
+            _ => {
+                unknown_child(ctx, "with-motors", k, WITH_MOTORS_CHILDREN);
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(m)
+}
+
 // ------------------------------------------------------------------ resolve
 
 /// Resolve heaters and fans against the devices' boards.
@@ -561,11 +668,12 @@ pub(crate) fn resolve(
     devices: &[crate::DeviceConfig],
     find_dev: &mut dyn FnMut(&mut Errs, &Ref) -> Option<usize>,
     claim: &mut dyn FnMut(&mut Errs, &Origin, usize, &str, String),
-    raw_heaters: Vec<RawHeater>,
-    raw_fans: Vec<RawFan>,
+    raw: (Vec<RawHeater>, Vec<RawFan>),
+    steppers: &[String],
     e: &mut Errs,
     warnings: &mut Vec<kiseki_kdl::Diagnostic>,
 ) -> (Vec<HeaterConfig>, Vec<FanConfig>) {
+    let (raw_heaters, raw_fans) = raw;
     let mut heaters = Vec::new();
     for h in raw_heaters {
         let (Some(o), Some(s), Some((st, curve)), Some(max_temp)) =
@@ -789,11 +897,44 @@ pub(crate) fn resolve(
             }
             _ => None,
         };
+        let mut motors = f.motors.clone();
+        if let Some(m) = &mut motors {
+            if let Some(bad) = m.steppers.iter().find(|s| !steppers.contains(s)) {
+                e.at(
+                    &f.origin,
+                    format!(
+                        "fan `{}`: `with-motors` names stepper `{bad}`, which does not exist",
+                        f.name
+                    ),
+                    Some(format!(
+                        "{}steppers: {}",
+                        did_you_mean(bad, steppers.iter().map(String::as_str)),
+                        steppers.join(", ")
+                    )),
+                );
+                continue;
+            }
+            if steppers.is_empty() {
+                e.at(
+                    &f.origin,
+                    format!(
+                        "fan `{}`: `with-motors` but the config has no stepper",
+                        f.name
+                    ),
+                    None,
+                );
+                continue;
+            }
+            if m.steppers.is_empty() {
+                m.steppers = steppers.to_vec();
+            }
+        }
         fans.push(FanConfig {
             name: f.name.clone(),
             output: out,
             max_power: f.max_power,
             heater,
+            motors,
             origin: f.origin.clone(),
         });
     }
@@ -906,9 +1047,17 @@ pub(crate) fn summary(c: &crate::PrinterConfig) -> String {
             c.devices[f.output.device].name,
             f.output.name,
             f.output.index,
-            f.heater.as_ref().map_or(String::new(), |(h, t)| format!(
-                ", on with heater {h} above {t} °C"
-            ))
+            match (&f.heater, &f.motors) {
+                (Some((h, t)), _) => format!(", on with heater {h} above {t} °C"),
+                (_, Some(m)) => format!(
+                    ", {:.0} % while a stepper is enabled ({}), {:.0} % {} s after the last is released",
+                    m.duty * 100.0,
+                    m.steppers.join(", "),
+                    m.idle_duty * 100.0,
+                    m.off_delay
+                ),
+                _ => String::new(),
+            }
         );
     }
     s

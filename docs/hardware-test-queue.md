@@ -3946,3 +3946,25 @@ Equipment: the printer, filament. No tuning pattern generator exists
   (retractions are not advanced). Retractions run below
   `max-extrude-only-velocity` while advance is on (Ender example at 0.05:
   35.2 of 40 mm/s); if stringing gets worse, record it and the limit.
+
+## 179. Fan tied to motor enable (ksk-lb6k)
+
+Host-side rule; nothing new in the firmware. Needs a board with drivers
+powered (motors may stay unplugged if the drivers tolerate it; otherwise
+motors connected and free to hold), a fan or a meter on the fan output,
+and a printer config with
+
+```kdl
+fan "controller" output="main:FAN2" { with-motors { off-delay 10; } }
+```
+
+- [ ] `kiseki-cli --config printers/<x>.kdl machine` then `enable`: the
+  fan output goes to 100 % within about 0.5 s of the enable (meter:
+  supply voltage across the fan header; analyser: the PWM pin constant
+  active).
+- [ ] `disable`: the fan stays on for 10 s (+0.25 s), then stops.
+- [ ] `enable`, then kill the host process (SIGKILL): the drivers release
+  after the host-loss timeout (5 s); the fan stays on (stated behaviour:
+  last duty kept). Reset the board: fan off.
+- [ ] `enable`, `home`, a few jogs: the fan stays on throughout; `fan
+  controller 0.5` is refused ("set by its `with-motors` rule").

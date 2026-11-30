@@ -28,8 +28,6 @@
 // docs/config.md, "Voron Trident example"):
 //   * Chamber thermistor (temperature-only sensor): `temperature-sensor`
 //     is reserved (ksk-ttnj).
-//   * Electronics-bay fan tied to the motors' enable: no such fan kind
-//     (ksk-lb6k); here a plain fan set by M106 P1.
 //   * PS-ON, the Octopus RGB header, the Stealthburner LEDs: `led` and
 //     `neopixel` are reserved (ksk-qlgv); PS-ON is ksk-jlm3 / blt-c07b.
 //   * CAN through the Octopus (USB-CAN bridge, ksk-pg52, or the H723's own
@@ -258,11 +256,15 @@ fan "hotend-fan" output="tool:FAN2" {   // VERIFY: hotend fan on FAN2 (a dead on
     heater "hotend"
     on-above 50
 }
-// Electronics-bay fans on Octopus FAN2: no motor-enable link yet
-// (ksk-lb6k); run them with M106 P1 S255 in the start G-code, or set the
-// FAN2 jumper to always-on fan supply. VERIFY.
-fan "controller" output="main:FAN2"
-// Exhaust (or nevermore) fan on FAN3: M106 P2.
+// Electronics-bay fans on Octopus FAN2: on while any stepper driver is
+// enabled and for 60 s after (docs/thermal.md "Bound fans"). VERIFY.
+fan "controller" output="main:FAN2" {
+    with-motors {
+        duty 1.0
+        off-delay 60
+    }
+}
+// Exhaust (or nevermore) fan on FAN3: M106 P1.
 fan "exhaust" output="main:FAN3"
 // Chamber thermistor on Octopus T1: not expressible yet (ksk-ttnj).
 

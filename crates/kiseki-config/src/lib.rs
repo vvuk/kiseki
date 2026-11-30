@@ -31,7 +31,7 @@ pub mod thermal;
 pub mod ztilt;
 use stall::resolve_stall;
 pub use stall::{STALL_ENABLE_FRACTION, STALL_MIN_RPS, StallConfig};
-pub use thermal::{ControlConfig, FanConfig, HeaterConfig, RunawayConfig, ThermalRef};
+pub use thermal::{ControlConfig, FanConfig, HeaterConfig, MotorFan, RunawayConfig, ThermalRef};
 
 pub use kiseki_board::model::Bootloader;
 pub use kiseki_kdl::{Diagnostic, Error, Origin};
@@ -2323,8 +2323,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         &devices,
         &mut find,
         &mut claim,
-        raw_heaters,
-        raw_fans,
+        (raw_heaters, raw_fans),
+        &steppers.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
         &mut e,
         &mut warnings,
     );

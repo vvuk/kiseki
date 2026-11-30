@@ -18,7 +18,7 @@ Z probe on the EBB36's `Probe` header pin on CAN).
 with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the
 Z probe, X and Y homed sensorless on the A/B modules' DIAG; its header lists
 what a Trident needs that format 1 cannot express yet: chamber
-sensor ksk-ttnj, controller fan ksk-lb6k, LEDs ksk-qlgv, CAN through the
+sensor ksk-ttnj, LEDs ksk-qlgv, CAN through the
 Octopus ksk-pg52/ksk-no9u).
 `printers/sovol-zero-sim.kdl`: simulator-only model of a fast CoreXY (1,200 mm/s, 40,000 mm/s^2, 152 mm bed; USB main board, CAN toolhead), for host-speed measurements.
 
@@ -646,6 +646,9 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
 }
 fan "part" output="main:FAN0" { max-power 1.0; }
 fan "hotend-fan" output="main:FAN1" { heater "hotend"; on-above 50; }   // heater-linked
+fan "controller" output="main:FAN2" {                                   // motor-linked
+    with-motors { steppers "x" "y"; duty 1.0; idle-duty 0; off-delay 30; }
+}
 ```
 
 Rules: `output` must be a board `heater` (fan: a board `fan`), `sensor` a
@@ -664,6 +667,13 @@ above 150 °C. `control "model"` needs `gain`, `time-constant`,
 heater-linked fan needs both `heater` and `on-above`; it runs at full
 power while that heater is at or above the temperature (host rule; the
 device enforces it too when the heater's sensor is on the fan's device).
+A `with-motors` fan (PROPOSED names and defaults; [thermal.md](thermal.md)
+"Bound fans") runs at `duty` (default 1) while any of its `steppers`
+(default: every stepper; unknown names refused) is enabled and for
+`off-delay` seconds after (default 30, 0..3600), else at `idle-duty`
+(default 0); all children optional (`with-motors` alone is valid). A fan
+has at most one of `heater` and `with-motors`; a bound fan cannot be set
+by M106 and does not count in `M106 P<n>`.
 The runaway numbers are checked at load against the device's own caps
 (kiseki-proto `MAX_RUNAWAY_WINDOW_MS`, `MAX_STUCK_REPORTS`,
 `MAX_JUMP_DIVISOR`: `jump` converted at the steepest point of the curve

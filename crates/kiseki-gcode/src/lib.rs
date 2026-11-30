@@ -1097,7 +1097,7 @@ impl Interpreter {
                 let free: Vec<&str> = cfg
                     .fans
                     .iter()
-                    .filter(|f| f.heater.is_none())
+                    .filter(|f| f.heater.is_none() && f.bound().is_none())
                     .map(|f| f.name.as_str())
                     .collect();
                 let name = match index {

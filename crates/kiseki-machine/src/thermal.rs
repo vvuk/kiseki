@@ -161,12 +161,22 @@ pub(crate) struct FanRt {
     pub forced: bool,
     device_forced: bool,
     sent: Option<u16>,
+    /// `with-motors`: indices into [`Thermal::motor_on`] of the steppers
+    /// watched.
+    motor_idx: Vec<usize>,
+    /// `with-motors`: seconds of `off-delay` left (device time).
+    off_left: f64,
+    /// Device tick of the last report this fan saw.
+    last_tick: Option<Tick>,
 }
 
 /// Thermal side of the machine.
 pub(crate) struct Thermal {
     pub heaters: Vec<HeaterRt>,
     pub fans: Vec<FanRt>,
+    /// Per stepper (config order): the host enabled its driver and has
+    /// not released it since (`with-motors` fans follow it).
+    pub motor_on: Vec<(String, bool)>,
     /// Per device: its tick rate (for deadlines).
     rates: Vec<u32>,
     /// An alarm not yet turned into a machine fault.
@@ -365,11 +375,26 @@ impl Thermal {
                 forced: false,
                 device_forced: false,
                 sent: None,
+                motor_idx: f.motors.as_ref().map_or(Vec::new(), |m| {
+                    cfg.steppers
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| m.steppers.contains(&s.name))
+                        .map(|(i, _)| i)
+                        .collect()
+                }),
+                off_left: 0.0,
+                last_tick: None,
             });
         }
         Ok(Thermal {
             heaters,
             fans,
+            motor_on: cfg
+                .steppers
+                .iter()
+                .map(|s| (s.name.clone(), false))
+                .collect(),
             rates: devs.iter().map(|d| d.info.caps.tick_rate_hz).collect(),
             alarm: None,
             notices,
@@ -514,6 +539,29 @@ impl Thermal {
                             .find(|h| h.cfg.name == *hn)
                             .is_some_and(|h| h.temp.is_none_or(|v| v >= *t))
                     });
+                    let dt = match f.last_tick.replace(r.tick) {
+                        Some(t) => f64::from(r.tick.wrapping_sub(t)) / rate,
+                        None => 0.0,
+                    };
+                    if let Some(m) = &f.cfg.motors {
+                        // Motor-linked: `duty` while a watched stepper is
+                        // enabled and for `off-delay` after, else
+                        // `idle-duty`.
+                        let on = f
+                            .motor_idx
+                            .iter()
+                            .any(|&i| self.motor_on.get(i).is_some_and(|x| x.1));
+                        if on {
+                            f.off_left = m.off_delay;
+                        } else {
+                            f.off_left = (f.off_left - dt).max(0.0);
+                        }
+                        f.duty = if on || f.off_left > 0.0 {
+                            m.duty
+                        } else {
+                            m.idle_duty
+                        };
+                    }
                     let want = duty16(if f.forced {
                         1.0
                     } else {
@@ -552,6 +600,45 @@ impl Thermal {
                 && let Some(d) = devs.get_mut(dev)
             {
                 let _ = d.client.set_heater(h.cfg.output.index, 0, 0);
+            }
+        }
+    }
+
+    /// A stepper's driver was enabled or released by the host.
+    pub fn set_motor(&mut self, stepper: &str, on: bool) {
+        if let Some(m) = self.motor_on.iter_mut().find(|m| m.0 == stepper) {
+            m.1 = on;
+        }
+    }
+
+    /// The host is leaving (shutdown, drop): every `with-motors` fan whose
+    /// steppers are all released goes to its idle duty now, without the
+    /// off-delay (nobody would end it). A fan whose stepper could not be
+    /// released keeps running.
+    pub fn motor_fans_idle<L: BlockingLink>(
+        &mut self,
+        devs: &mut [Device<L>],
+        failed: &dyn Fn(usize) -> bool,
+    ) where
+        L::Error: std::fmt::Debug,
+    {
+        for f in &mut self.fans {
+            let Some(m) = &f.cfg.motors else { continue };
+            if f.motor_idx
+                .iter()
+                .any(|&i| self.motor_on.get(i).is_some_and(|x| x.1))
+            {
+                continue;
+            }
+            f.off_left = 0.0;
+            f.duty = m.idle_duty;
+            let want = duty16(f.duty * f.cfg.max_power);
+            let dev = f.cfg.output.device;
+            if !failed(dev)
+                && let Some(d) = devs.get_mut(dev)
+                && d.client.set_fan(f.cfg.output.index, want).is_ok()
+            {
+                f.sent = Some(want);
             }
         }
     }

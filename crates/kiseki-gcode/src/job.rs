@@ -730,7 +730,11 @@ impl Runner<'_> {
                     .push(format!("warning: heater `{}` off: {e}", h.name));
             }
         }
-        for f in cfg.fans.iter().filter(|f| f.heater.is_none()) {
+        for f in cfg
+            .fans
+            .iter()
+            .filter(|f| f.heater.is_none() && f.bound().is_none())
+        {
             if let Err(e) = self.m.set_fan(&f.name, 0.0) {
                 self.output
                     .push(format!("warning: fan `{}` off: {e}", f.name));

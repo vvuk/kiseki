@@ -399,6 +399,58 @@ gets 50 duty steps) and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   within 2.4 ms. Not measured: the board's real fan outputs, the H723 and
   the EBB36.
 
+## Bound fans
+
+A fan is manual (M106 / `set_fan`), heater-linked (`heater` + `on-above`)
+or bound to a rule that sets its duty; a bound fan refuses manual
+commands and is not counted by `M106 P<n>`. One rule per fan (checked at
+config load).
+
+### Fans that follow the motors (`with-motors`)
+
+User decision 2026-11-30 (the feature; names and defaults PROPOSED), bean
+ksk-lb6k. For an electronics-bay fan over the stepper drivers.
+
+```kdl
+fan "controller" output="main:FAN2" {
+    with-motors {
+        steppers "belt-a" "belt-b"   // default: every stepper
+        duty 1.0                     // while one of them is enabled (default 1)
+        idle-duty 0                  // otherwise (default 0)
+        off-delay 30                 // s at `duty` after the last release (default 30, 0..3600)
+    }
+}
+```
+
+* **Where**: host side (`kiseki-machine/src/thermal.rs`, the fan loop of
+  `Thermal::process`). The host is the only place that enables and
+  releases drivers, and a fan has no deadline on the device, so the rule
+  needs no device support and no wire change. The machine records per
+  stepper whether it enabled the driver and has not released it since
+  (`Thermal::motor_on`: set by `enable`, cleared by `disable`, the
+  faulted release's confirmations and `recover`'s position read-back);
+  the fan is evaluated at every thermal report of its device (250 ms), so
+  it starts within one report of the enable. It follows the drivers, not
+  prints: homing, jogging and holding count.
+* **Machine fault**: a fault keeps the drivers enabled (so Z holds) and
+  the fan therefore keeps running; it stops `off-delay` after the faulted
+  release (default 10 min) has released them, or after `recover` +
+  `disable`.
+* **Shutdown / drop of the machine**: the motors are released and the fan
+  is sent its idle duty at once (no off-delay: nobody would end it). If a
+  release failed, that fan is left running.
+* **Host loss** (process killed, link dead): the fan keeps its last duty
+  for good; fans have no host-loss rule (as every fan). The device
+  releases the drivers at its host-loss timeout (5 s), so a fan left
+  running cools drivers that are off: harmless. A fan that was idle stays
+  idle while nothing is enabled. Device resets start with the fan off.
+* **Device-side enforcement** (the fan on whenever the device itself has
+  a driver enabled, e.g. a host that enabled the motors and then died
+  within the 5 s): not built; the host-loss timeout bounds that case.
+* Tests: `kiseki-machine/tests/periph.rs` (follows enable outside a
+  print, off-delay, Faulted, shutdown, config errors). Not run on
+  hardware (`docs/hardware-test-queue.md` #179).
+
 ## Sensor models
 
 `kiseki_thermal::sensor`. Raw sum → per-conversion code `c = raw / 16`

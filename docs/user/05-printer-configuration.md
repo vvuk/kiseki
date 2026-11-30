@@ -255,6 +255,14 @@ fan "hotend-fan" output="main:FAN1" {
   parameters from a calibration run.
 * A fan with a `heater` link runs whenever that heater is above `on-above`.
   The device enforces this on its own, whatever the host does.
+* A fan with `with-motors` runs while the stepper drivers are enabled, for
+  an electronics-bay fan: `fan "controller" output="main:FAN2" {
+  with-motors { duty 1.0; idle-duty 0; off-delay 30; } }`. All four
+  settings are optional (`steppers "x" "y"` limits it to some steppers;
+  default every stepper). It runs whenever the motors hold, also outside a
+  print, keeps running for `off-delay` seconds after they are released,
+  and cannot be set with M106. If the host program dies the fan keeps its
+  last state. Simulator only so far.
 * The G-code layer finds the tool heater as the one named `hotend` and the
   bed as the one named `bed`; the part fan is the fan named `part`.
 * How a fan output is switched is the board's and the firmware's business,

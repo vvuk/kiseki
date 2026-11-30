@@ -293,6 +293,15 @@ to #178).
 | A hang leaves a hardware-PWM fan running at its last duty (the timer runs on its own); a reset stops it | acceptable for a fan (not a heater; a running fan is the safe side for a hotend) | PROPOSED | [thermal](thermal.md) |
 | Bench: `KISEKI_TEST_FANS=<pin>[:TIMx_CHy[:hz]],...` makes free pins the image's fans (the board's fans held off), `kiseki-cli fan <i> <duty>` sets one raw | measure both paths on the analyser without switching a real fan output | impl | `fw/README.md`, [hardware-test-queue](hardware-test-queue.md) #174 |
 
+## Printer peripherals (2026-11-30)
+
+| decision | reason | status | doc |
+|---|---|---|---|
+| A fan can be tied to the motors' enable state, with a configurable duty while enabled | electronics-bay fan over the drivers | DECIDED 2026-11-30 (user) | [thermal](thermal.md) "Bound fans" |
+| Motor-linked fan config: `fan { with-motors { steppers ...; duty; idle-duty; off-delay } }`; defaults every stepper, duty 1, idle-duty 0, off-delay 30 s (0..3600); at most one of `heater` / `with-motors` per fan; a bound fan refuses M106 / `set_fan` and is skipped by `M106 P<n>` | one rule per output keeps "who sets this fan" answerable; 30 s lets the drivers' heat sinks cool | PROPOSED (implemented, ksk-lb6k) | [config](config.md) |
+| The motor-fan rule lives on the host: the machine tracks which steppers it enabled (`Thermal::motor_on`) and sets the fan at each thermal report (250 ms); no wire change | only the host enables and releases drivers; fans have no device deadline; reactions up to ~1 s are fine (user) | impl | [thermal](thermal.md) |
+| Motor fan on faults and host loss: Faulted keeps the fan on while the drivers stay enabled (until the faulted release + off-delay); shutdown/drop release the motors and send the idle duty at once; a dead host leaves the fan at its last duty (the device releases the drivers at its host-loss timeout; fans have no host-loss rule) | a running fan is the harmless side; no new device rule for a comfort feature | PROPOSED (implemented) | [thermal](thermal.md) |
+
 ## Eddy-current probe (2026-11-27, ksk-g84e)
 
 | decision | reason | status | doc |

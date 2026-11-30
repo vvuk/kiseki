@@ -1160,6 +1160,8 @@ impl Machine {
                     source: e,
                 });
             }
+            let name = g.motors[i].stepper.clone();
+            g.thermal.set_motor(&name, true);
             changed |= !was;
             if was {
                 // Enabled before this call (a host restart with the motors
@@ -2171,6 +2173,7 @@ impl Machine {
         let q = g.queue.clone();
         g.drop_queue(&q, "shut down");
         let r = g.release_all();
+        g.motor_fans_idle();
         g.state = State::Shutdown;
         g.homed = [false; 3];
         self.stop.store(true, Ordering::Relaxed);
@@ -2243,6 +2246,7 @@ impl Drop for Machine {
             g.heaters_off();
             g.halt_all(None);
             let _ = g.release_all();
+            g.motor_fans_idle();
             g.state = State::Shutdown;
         }
     }
@@ -3034,6 +3038,9 @@ impl Inner {
                 }
                 let left: Vec<u8> = seqs.iter().copied().filter(|x| *x != s).collect();
                 self.release[i] = if left.is_empty() {
+                    for m in self.motors.iter().filter(|m| m.device == i) {
+                        self.thermal.set_motor(&m.stepper, false);
+                    }
                     DevRelease::Done
                 } else {
                     DevRelease::Sent(left, *retry)
@@ -3100,6 +3107,14 @@ impl Inner {
             thermal, devs, hub, ..
         } = self;
         thermal.all_off(devs, &|i| hub.link_failed(i).is_some());
+    }
+
+    /// `with-motors` fans to idle as the host leaves (after the release).
+    pub(crate) fn motor_fans_idle(&mut self) {
+        let Inner {
+            thermal, devs, hub, ..
+        } = self;
+        thermal.motor_fans_idle(devs, &|i| hub.link_failed(i).is_some());
     }
 
     /// Keep every reachable device's host-loss timer fed without waiting
@@ -3261,8 +3276,14 @@ impl Inner {
             if self.hub.link_failed(d).is_some() {
                 continue;
             }
-            if let Err(e) = self.devs[d].client.enable_motor(m, false) {
-                first.get_or_insert((self.dname(d), e));
+            match self.devs[d].client.enable_motor(m, false) {
+                Ok(_) => {
+                    let name = self.motors[i].stepper.clone();
+                    self.thermal.set_motor(&name, false);
+                }
+                Err(e) => {
+                    first.get_or_insert((self.dname(d), e));
+                }
             }
         }
         // Released motors lose what Z tilt tracked (max-skew restarts),
@@ -3331,6 +3352,8 @@ impl Inner {
             }
             self.motors[i].raw = p.position;
             enabled += usize::from(p.enabled);
+            let name = self.motors[i].stepper.clone();
+            self.thermal.set_motor(&name, p.enabled);
             let (d, m) = (self.motors[i].device, self.motors[i].index);
             if let Ok(Some(info)) = self.devs[d].client.driver_info(m) {
                 configured &= info.configured;
@@ -4050,7 +4073,13 @@ impl Machine {
             Self::thermal_state(&g, "set a fan")?;
             let i = g.thermal.fans.iter().position(|f| f.cfg.name == fan);
             match i {
-                Some(i) if g.state == State::Ready && (0.0..=1.0).contains(&duty) => i,
+                Some(i)
+                    if g.state == State::Ready
+                        && (0.0..=1.0).contains(&duty)
+                        && g.thermal.fans[i].cfg.bound().is_none() =>
+                {
+                    i
+                }
                 _ => {
                     drop(g);
                     return self.set_fan(fan, duty);
@@ -4095,6 +4124,11 @@ impl Machine {
             .ok_or_else(|| {
                 MachineError::Refused(format!("no fan `{fan}` (fans: {})", names.join(", ")))
             })?;
+        if let Some(by) = f.cfg.bound() {
+            return Err(MachineError::Refused(format!(
+                "fan `{fan}` is set by its {by} rule, not by hand"
+            )));
+        }
         f.duty = duty;
         Ok(())
     }
