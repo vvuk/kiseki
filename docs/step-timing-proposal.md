@@ -1,6 +1,16 @@
 # Precisely timed step output (proposal, not implemented)
 
-Status: DESIGN for review (bean ksk-anuh). Nothing here is built. The user
+Status: ACCEPTED by the user on 2026-11-29 with every recommendation of
+section 8 (answers there); implementation follows (bean ksk-anuh). Nothing
+here is built yet. Measurements made after this was written (2026-11-29,
+SKR, tick in SRAM, contexts step 3) change some inputs: four motors
+typically cost 188 of 400 device ticks at 20 kHz (the section 4 table says
+96 %); the device lock is gone, yet the longest interrupt-masked stretch
+in thread mode is still about 92 device ticks (11.5 us: Embassy's own
+critical sections and logging), so that, not 1 us, is the worst-case event
+lateness until those sections stop masking the step timer; running the
+handler from RAM is available (`tick-in-ram`); necessary `unsafe` is
+allowed. The user
 verdict of 2026-11-29 is the input: per-tick bursts are not good enough;
 steps must be timed precisely by the firmware while the host keeps sending
 polynomial segments.
@@ -561,6 +571,13 @@ H723 bus contention; the dead-man gate (safety-critical: steps 4 and 7
 reviewed as safety-critical code).
 
 ## 8. Open questions for the user
+
+**Answered 2026-11-29: the recommended option in every question** (1
+accept; 2 as listed; 3 G0 to 10 kHz; 4 about 30 events per 100 us tick,
+merged above; 5 finish the playing half; 6 keep the burst path as
+comparison and fallback; 7 simulator reports the target's rate,
+selectable). The bench experiment of section 6 may run after or in
+parallel with the implementation; it is not a gate.
 
 1. **New `unsafe` for the G0 event interrupt** (NVIC unmask and priority
    of TIM2): accept as a listed exception like the hard-fault handler
