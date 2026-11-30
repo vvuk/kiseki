@@ -24,7 +24,8 @@
 //! * Anything else is a file from the static directory (`index.html` for
 //!   `/`; files under `/assets/` carry a content hash in their name and are
 //!   cached for a year, everything else is revalidated; symbolic links
-//!   inside the directory are followed: a local tool's own build), or, without one, a built-in page that says how to build the web
+//!   inside the directory are followed: a local tool's own build; served by
+//!   `kiseki-httpd`), or, without one, a built-in page that says how to build the web
 //!   app.
 //!
 //! The history lock is held only to copy `Arc` pointers. A client that does
@@ -33,14 +34,16 @@
 //! disconnected.
 
 use crate::history::{History, range_lines};
+use kiseki_httpd::{Query, Request, consume_request, refuse_non_get, reply, static_file};
 use kiseki_telemetry::Record;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::{Component, Path, PathBuf};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tungstenite::Message;
+
+pub use kiseki_httpd::{WRITE_TIMEOUT, default_static_dir};
 
 /// Default listen address.
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8765";
@@ -56,8 +59,6 @@ pub const BACKLOG_CAP_MAX: usize = 20_000;
 pub const RANGE_AUTO_MAX: usize = 3600;
 /// Live records queued per client before they are dropped.
 pub const CLIENT_QUEUE: usize = 256;
-/// A blocked client write longer than this disconnects the client.
-pub const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The page served without a static directory (how to build the web app).
 pub const PLACEHOLDER: &str = include_str!("../web/index.html");
@@ -166,21 +167,9 @@ pub fn serve(
     history: Arc<Mutex<History>>,
     hub: Hub,
 ) -> std::io::Result<SocketAddr> {
-    let l = TcpListener::bind(addr)?;
-    let bound = l.local_addr()?;
-    std::thread::Builder::new()
-        .name("web".into())
-        .spawn(move || {
-            for s in l.incoming().map_while(Result::ok) {
-                let (dir, h, hub) = (static_dir.clone(), history.clone(), hub.clone());
-                let _ = std::thread::Builder::new()
-                    .name("web-conn".into())
-                    .spawn(move || {
-                        let _ = handle(s, dir.as_deref(), &h, &hub);
-                    });
-            }
-        })?;
-    Ok(bound)
+    kiseki_httpd::serve(addr, "web", move |s| {
+        handle(s, static_dir.as_deref(), &history, &hub)
+    })
 }
 
 fn handle(
@@ -189,25 +178,9 @@ fn handle(
     history: &Mutex<History>,
     hub: &Hub,
 ) -> std::io::Result<()> {
-    s.set_read_timeout(Some(Duration::from_secs(5)))?;
-    s.set_write_timeout(Some(WRITE_TIMEOUT))?;
-    // Look at the request line without consuming it (the WebSocket
-    // handshake reads the request itself).
-    let mut buf = [0u8; 2048];
-    let mut n = 0;
-    for _ in 0..50 {
-        n = s.peek(&mut buf)?;
-        if n == 0 || buf[..n].windows(2).any(|w| w == b"\r\n") {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let head = String::from_utf8_lossy(&buf[..n]);
-    let mut parts = head.split_whitespace();
-    let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
-    let (path, query) = path.split_once('?').unwrap_or((path, ""));
-    let q = Query(query);
-    if path == "/ws" {
+    let req = Request::peek(&s)?;
+    let q = req.query();
+    if req.path == "/ws" {
         let cap = q
             .num("cap")
             .map_or(BACKLOG_CAP, |c| (c.max(0.0) as usize).min(BACKLOG_CAP_MAX));
@@ -220,28 +193,10 @@ fn handle(
             cap,
         );
     }
-    if path == "/history" {
-        return range(s, method, &q, history);
+    if req.path == "/history" {
+        return range(s, &req.method, &q, history);
     }
-    static_file(s, method, path, dir)
-}
-
-/// The query string of a request.
-struct Query<'a>(&'a str);
-
-impl Query<'_> {
-    fn raw(&self, k: &str) -> Option<&str> {
-        self.0
-            .split('&')
-            .filter_map(|p| p.split_once('='))
-            .find(|(n, _)| *n == k)
-            .map(|(_, v)| v)
-    }
-
-    /// A finite number, `None` when absent or not a number.
-    fn num(&self, k: &str) -> Option<f64> {
-        self.raw(k)?.parse().ok().filter(|v: &f64| v.is_finite())
-    }
+    static_file(s, &req.method, &req.path, dir, PLACEHOLDER)
 }
 
 /// How many backlog messages go out between flushes.
@@ -255,7 +210,8 @@ fn websocket(
     every_s: f64,
     cap: usize,
 ) -> std::io::Result<()> {
-    let mut ws = tungstenite::accept(s.try_clone()?).map_err(std::io::Error::other)?;
+    // No Origin check: the feed is read-only (docs/monitor.md).
+    let mut ws = kiseki_httpd::accept_websocket(s.try_clone()?, |_| true)?;
     // Register before copying the history: a record arriving in between
     // is then sent twice at worst (clients key snapshots by `seq`), never
     // lost.
@@ -325,16 +281,9 @@ fn range(
     q: &Query,
     history: &Mutex<History>,
 ) -> std::io::Result<()> {
-    let mut sink = [0u8; 4096];
-    let _ = s.read(&mut sink);
-    if method != "GET" && method != "HEAD" {
-        return reply(
-            &mut s,
-            method,
-            "405 Method Not Allowed",
-            "text/plain",
-            b"GET only\n",
-        );
+    consume_request(&mut s);
+    if refuse_non_get(&mut s, method)? {
+        return Ok(());
     }
     for k in ["from", "to", "step"] {
         if q.raw(k).is_some() && q.num(k).is_none() {
@@ -370,157 +319,4 @@ fn range(
         body.push(b'\n');
     }
     reply(&mut s, method, "200 OK", "application/x-ndjson", &body)
-}
-
-/// Cache policy of a response.
-const NO_STORE: &str = "no-store";
-/// Revalidate every time (index.html, unhashed files).
-const NO_CACHE: &str = "no-cache";
-/// Hashed build assets (`/assets/<name>-<hash>.js`).
-const IMMUTABLE: &str = "public, max-age=31536000, immutable";
-
-fn reply(
-    s: &mut TcpStream,
-    method: &str,
-    code: &str,
-    ctype: &str,
-    body: &[u8],
-) -> std::io::Result<()> {
-    reply_cached(s, method, code, ctype, NO_STORE, body)
-}
-
-fn reply_cached(
-    s: &mut TcpStream,
-    method: &str,
-    code: &str,
-    ctype: &str,
-    cache: &str,
-    body: &[u8],
-) -> std::io::Result<()> {
-    let head = format!(
-        "HTTP/1.1 {code}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    s.write_all(head.as_bytes())?;
-    if method != "HEAD" {
-        s.write_all(body)?;
-    }
-    s.flush()
-}
-
-fn content_type(p: &Path) -> &'static str {
-    match p.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "html" => "text/html; charset=utf-8",
-        "js" | "mjs" => "text/javascript; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "json" => "application/json",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "wasm" => "application/wasm",
-        "woff2" => "font/woff2",
-        "ico" => "image/x-icon",
-        "txt" => "text/plain; charset=utf-8",
-        "map" => "application/json",
-        _ => "application/octet-stream",
-    }
-}
-
-/// Where the built web app is looked for without `--static`: `web/dist`
-/// next to the binary or up to three directories above it (a repo's
-/// `target/{debug,release}/`), then the source tree this binary was built
-/// from. The first holding an `index.html` wins.
-pub fn default_static_dir() -> Option<PathBuf> {
-    let mut c: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        let mut d = exe.parent().map(Path::to_path_buf);
-        for _ in 0..4 {
-            let Some(p) = d else { break };
-            c.push(p.join("web/dist"));
-            d = p.parent().map(Path::to_path_buf);
-        }
-    }
-    c.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist"));
-    c.into_iter().find(|p| p.join("index.html").is_file())
-}
-
-/// `path` under `dir`, refusing anything that climbs out.
-fn resolve(dir: &Path, path: &str) -> Option<PathBuf> {
-    let rel = Path::new(path.trim_start_matches('/'));
-    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return None;
-    }
-    let p = dir.join(rel);
-    Some(if p.is_dir() { p.join("index.html") } else { p })
-}
-
-fn static_file(
-    mut s: TcpStream,
-    method: &str,
-    path: &str,
-    dir: Option<&Path>,
-) -> std::io::Result<()> {
-    // Consume the request (headers only: GET has no body here).
-    let mut sink = [0u8; 4096];
-    let _ = s.read(&mut sink);
-    if method != "GET" && method != "HEAD" {
-        return reply(
-            &mut s,
-            method,
-            "405 Method Not Allowed",
-            "text/plain",
-            b"GET only\n",
-        );
-    }
-    let Some(dir) = dir else {
-        return if path == "/" || path == "/index.html" {
-            reply(
-                &mut s,
-                method,
-                "200 OK",
-                "text/html; charset=utf-8",
-                PLACEHOLDER.as_bytes(),
-            )
-        } else {
-            reply(
-                &mut s,
-                method,
-                "404 Not Found",
-                "text/plain",
-                b"not found\n",
-            )
-        };
-    };
-    match resolve(dir, path).and_then(|p| std::fs::read(&p).ok().map(|b| (p, b))) {
-        Some((p, b)) => {
-            let cache = if path.starts_with("/assets/") {
-                IMMUTABLE
-            } else {
-                NO_CACHE
-            };
-            reply_cached(&mut s, method, "200 OK", content_type(&p), cache, &b)
-        }
-        None => reply(
-            &mut s,
-            method,
-            "404 Not Found",
-            "text/plain",
-            b"not found\n",
-        ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolve_refuses_escapes() {
-        let d = Path::new("/srv/web");
-        assert_eq!(resolve(d, "/../etc/passwd"), None);
-        assert_eq!(resolve(d, "/a/../../b"), None);
-        assert_eq!(
-            resolve(d, "/app.js"),
-            Some(PathBuf::from("/srv/web/app.js"))
-        );
-    }
 }

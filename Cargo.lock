@@ -710,6 +710,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiseki-httpd"
+version = "0.1.0"
+dependencies = [
+ "tungstenite",
+]
+
+[[package]]
 name = "kiseki-kdl"
 version = "0.1.0"
 dependencies = [
@@ -753,6 +760,7 @@ version = "0.1.0"
 dependencies = [
  "ctrlc",
  "flate2",
+ "kiseki-httpd",
  "kiseki-telemetry",
  "ratatui",
  "serde",

@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 kiseki-telemetry.workspace = true
+kiseki-httpd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # MIT. Terminal UI (crossterm backend, re-exported as ratatui::crossterm).

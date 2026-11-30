@@ -1,0 +1,15 @@
+[package]
+name = "kiseki-httpd"
+description = "Small synchronous HTTP front for local tools: request head, plain replies, static files, WebSocket upgrade. Shared by kiseki-monitor and kiseki-daemon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+# MIT OR Apache-2.0. Synchronous WebSocket server side (no async runtime).
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+
+[lints]
+workspace = true
