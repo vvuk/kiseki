@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: normal
 created_at: 2026-11-30T21:04:30Z
-updated_at: 2026-11-30T21:59:33Z
+updated_at: 2026-11-30T23:04:22Z
 parent: ksk-a7ay
 ---
 
@@ -56,3 +56,17 @@ and everything of slice 2 (ksk-dbvq), including `machine.abort`,
 CLI signal rule; the monitor address setting for the web app (slice 4,
 ksk-htax). The link-source item above is done for the simulator only.
 Follow-up: ksk-t6c7 (kiseki-time: notify from outside a virtual world).
+
+## Fix round (2026-11-30, after the independent review)
+
+Rebased onto main f11f04da. Review findings 1 to 17 acted on (docs/daemon-proposal.md section 12; decisions rows under Host daemon).
+
+- Blocker: the emergency stop is a latch. It always calls Machine::halt when a machine exists (never decided from published state), cancels every queued command (each answered cancelled; dropped in the answer), and only a machine.recover requested after the latest stop clears it. A recover gate in kiseki-machine (Machine::set_recover_gate, asked under the machine lock) keeps every other recover out, M999 on the console or in a job file included.
+- Major: the state document no longer waits for the machine lock (Machine::try_status); it advances every 250 ms during homing, shows queue.running, and carries the age of its machine part (machine_age_s).
+- Machine::enable ends its settle wait on the abort flag: estop during enable 14 ms on the simulator.
+- Server: WebSocket frame and message cap enforced by the library before buffering; 64 connections at once with a typed refusal; the Origin rule uses the connection's local address (a wildcard bind serves its own page); a half-closing Unix client gets its answers; the socket is hard-linked into place and removed only if still the same file; no default socket without XDG_RUNTIME_DIR; per-client inbox bound (256) that never refuses an estop.
+- One summary rule for the document and the refusals; job control answered from the requests so far; Daemon::shutdown repeats cancel or abort until the command thread has left its command; Daemon has a Drop.
+- Rust/TypeScript check covers enum values (fixture enums lists, schema.test.ts).
+- Tests: 25 virtual-time scenarios in tests/daemon.rs, 7 real-socket tests in tests/server.rs.
+
+Left for slice 2 (noted in ksk-dbvq): files.list on the intake thread, the hold of the machine lock by a recover in front of an estop, device faults cleared at bring-up versus decision 6, automated signal and CLI-against-daemon tests.

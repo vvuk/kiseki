@@ -33,7 +33,7 @@ api: ws://127.0.0.1:8780/api/ws; web app http://127.0.0.1:8780/#/control (files 
 | `--pace N` | hold the simulated printer to N times real time | 1 |
 | `--realtime` | simulate on the real clock instead of paced virtual time | off |
 | `--seed N` | the simulation's seed | 1 |
-| `--socket PATH` | the Unix socket | `$XDG_RUNTIME_DIR/kiseki.sock` |
+| `--socket PATH` | the Unix socket | `$XDG_RUNTIME_DIR/kiseki.sock`; required when `XDG_RUNTIME_DIR` is not set |
 | `--listen ADDR:PORT`, `--no-listen` | the WebSocket and the web app | `127.0.0.1:8780` |
 | `--allow-origin ORIGIN` | a further web origin that may connect (repeatable) | none |
 | `--static DIR` | the built web app | `web/dist` near the binary or in the source tree |
@@ -46,11 +46,23 @@ commands. Ctrl-C cancels a running job, shuts the simulated machine down
 and removes the socket; a second Ctrl-C exits at once.
 
 **Access.** The Unix socket is readable and writable by its owner only.
-The TCP port listens on loopback. `--listen` with another address makes
-the API reachable from the network **without any authentication** (the
-daemon prints a warning); use an ssh forward instead. A web page may
-connect only from the daemon's own address or one named with
-`--allow-origin`.
+The TCP port listens on loopback, and **any process of any user on the
+same machine can open it and drive the printer**: on a shared machine
+start the daemon with `--no-listen` and use the socket alone. `--listen`
+with another address makes the API reachable from the network **without
+any authentication** (the daemon prints a warning); use an ssh forward
+instead.
+
+A web page may connect only if it was opened at the address it reaches
+the daemon on (`http://127.0.0.1:8780`, `http://localhost:8780`; with
+`--listen 0.0.0.0:8780` also `http://<the machine's address>:8780`), or
+from an origin named with `--allow-origin`. A host name
+(`http://printer.local:8780`) or a forwarded port is such a case: the
+page loads, then shows that it cannot connect, until the daemon is
+started with `--allow-origin http://printer.local:8780`.
+
+The daemon serves at most 64 connections at once; one more is refused
+(an error line on the socket, `503` on the port).
 
 ## Files
 
@@ -67,7 +79,8 @@ names with a path are refused.
 ## The command-line client
 
 `kiseki-cli --daemon [SOCK] COMMAND`; `SOCK` defaults to the daemon's
-default socket.
+default socket (`$XDG_RUNTIME_DIR/kiseki.sock`; without
+`XDG_RUNTIME_DIR` it must be given).
 
 ```sh
 kiseki-cli --daemon status
@@ -121,10 +134,22 @@ error: state: gcode.run: not while faulted
 * **Emergency stop** never waits for other commands. It turns every heater
   off, halts every device and leaves the machine `faulted` with the motors
   still enabled (they are released after the config's
-  `faulted-release-timeout`). A running job ends `failed`.
+  `faulted-release-timeout`). A running job ends `failed`. It acts every
+  time it is sent, also on a machine that is already faulted.
+* **An emergency stop cancels what was sent before it.** Every command
+  still waiting is answered `cancelled` and does not run. From then on
+  the daemon refuses everything except `recover`, and only a `recover`
+  sent **after** the stop clears it: one that was already waiting or
+  running when the stop arrived does not, nor does `M999` on the console
+  or in a G-code file.
 * **Nothing recovers by itself.** After a fault (an emergency stop, a
   device fault) the daemon stays `faulted` and refuses everything except
   `recover`. Homing is lost.
+* **The state is always current, the machine values may lag.** While one
+  operation keeps the machine busy (homing, above all) the position and
+  temperatures shown are from before it; the state says how old they are
+  (`machine_age_s`, "values N s old" on the web page) and which command
+  runs.
 * A long console command (a slow move, a heat wait) can only be ended by
   the emergency stop for now.
 
@@ -148,6 +173,15 @@ The API is one JSON message per line on the Unix socket (types in
 `crates/kiseki-api`, described in `docs/daemon-proposal.md`, sections 4
 and 12). The version (`"api":0` in the first line the daemon sends) makes
 no compatibility promise yet.
+
+One-shot use works with a client that closes its sending side: the
+daemon answers every request it got, then closes.
+
+```sh
+echo '{"id":1,"method":"state.get"}' | nc -U "$XDG_RUNTIME_DIR/kiseki.sock"
+```
+
+A request line longer than 1 MiB ends the connection.
 
 ```text
 {"type":"hello","api":0,"daemon":"0.1.0","printer":"ender3-skr-mini","instance":"...","methods":[...]}

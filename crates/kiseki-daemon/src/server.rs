@@ -17,9 +17,15 @@
 //!
 //! Access is local only: the Unix socket by its file mode, the TCP port
 //! by binding loopback unless told otherwise. The WebSocket handshake
-//! refuses an `Origin` that is not the daemon's own address or one
-//! allowed on purpose: without that any web page open in a browser on the
-//! same machine could drive the printer through the loopback port.
+//! refuses an `Origin` that is not the address this very connection
+//! reached the daemon on, or one allowed on purpose: without that any web
+//! page open in a browser on the same machine could drive the printer
+//! through the loopback port.
+//!
+//! Bounds: [`MAX_CONNECTIONS`] connections at once over both listeners
+//! (one more is refused: a `busy` error line on the Unix socket, `503` on
+//! the TCP port), [`MAX_REQUEST`] bytes per request (checked before the
+//! request is buffered), [`MAX_BACKLOG`] bytes queued per connection.
 // Real sockets and real threads: the one module of this crate outside the
 // clock (the core never blocks on anything here).
 #![allow(clippy::disallowed_methods)]
@@ -39,6 +45,9 @@ use std::time::Duration;
 pub const MAX_BACKLOG: usize = 1 << 20;
 /// Longest request accepted, bytes.
 pub const MAX_REQUEST: usize = 1 << 20;
+/// Connections served at once, Unix socket and TCP port together (a
+/// WebSocket costs one thread, a Unix connection two).
+pub const MAX_CONNECTIONS: usize = 64;
 /// How long a WebSocket connection waits for a frame before it looks at
 /// its outbox again.
 const WS_READ_POLL: Duration = Duration::from_millis(20);
@@ -54,6 +63,10 @@ struct OutState {
     items: VecDeque<(bool, String)>,
     bytes: usize,
     dead: bool,
+    /// Nothing more will be queued: the writer ends once it is empty.
+    finishing: bool,
+    /// Responses queued so far (one per request).
+    responses: u64,
 }
 
 /// A connection's outbound queue.
@@ -79,17 +92,42 @@ impl Outbox {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        if g.dead {
+        if g.dead || (g.finishing && g.items.is_empty()) {
             return None;
         }
         g.bytes = 0;
         Some(g.items.drain(..).map(|(_, l)| l).collect())
     }
 
-    /// Mark the connection closed (its writer ends).
+    /// Mark the connection closed (its writer ends; what is queued is
+    /// dropped).
     pub fn close(&self) {
         self.lock().dead = true;
         self.cv.notify_all();
+    }
+
+    /// Whether [`Outbox::close`] was called or the backlog bound passed.
+    pub fn closed(&self) -> bool {
+        self.lock().dead
+    }
+
+    /// Nothing more is coming: the writer sends what is queued and ends.
+    pub fn finish(&self) {
+        self.lock().finishing = true;
+        self.cv.notify_all();
+    }
+
+    /// Wait until `n` responses have been queued or the connection is
+    /// closed (a write failed, the backlog bound was passed).
+    pub fn wait_responses(&self, n: u64) {
+        let mut g = self.lock();
+        while !g.dead && g.responses < n {
+            g = self
+                .cv
+                .wait_timeout(g, Duration::from_millis(500))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// Bytes queued.
@@ -104,8 +142,11 @@ impl Sink for Outbox {
         let state = matches!(&**m, ServerMessage::Notification(Notification::State(_)));
         {
             let mut g = self.lock();
-            if g.dead {
+            if g.dead || g.finishing {
                 return;
+            }
+            if matches!(&**m, ServerMessage::Response(_)) {
+                g.responses += 1;
             }
             let queued = state
                 .then(|| g.items.iter().position(|(s, _)| *s))
@@ -143,12 +184,15 @@ pub struct ServerOptions {
     pub static_dir: Option<PathBuf>,
 }
 
-/// The running server. Dropping it removes the Unix socket (the threads
-/// end with the process).
+/// The running server. Dropping it removes the Unix socket if it is still
+/// the one this server bound (the threads end with the process).
 #[derive(Debug)]
 pub struct Server {
     unix: Option<PathBuf>,
+    /// Device and inode of the socket as bound.
+    unix_id: Option<(u64, u64)>,
     tcp: Option<SocketAddr>,
+    limit: Arc<kiseki_httpd::Limit>,
 }
 
 impl Server {
@@ -161,11 +205,26 @@ impl Server {
     pub fn unix_path(&self) -> Option<&Path> {
         self.unix.as_deref()
     }
+
+    /// Connections being served now.
+    pub fn connections(&self) -> usize {
+        self.limit.live()
+    }
+}
+
+fn file_id(p: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(p)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        if let Some(p) = self.unix.take() {
+        if let Some(p) = self.unix.take()
+            && self.unix_id.is_some()
+            && file_id(&p) == self.unix_id
+        {
             let _ = std::fs::remove_file(p);
         }
     }
@@ -176,9 +235,12 @@ pub fn is_exposed(addr: &SocketAddr) -> bool {
     !addr.ip().is_loopback()
 }
 
-/// The origins a browser page served by the daemon at `addr` has: the
-/// address itself and, on loopback, the other spellings of it.
+/// The origins a browser page has when it was served by the daemon
+/// through the local address `addr` of a connection: the address itself
+/// and, on loopback, the other spellings of it. An IPv4 connection to an
+/// IPv6 wildcard socket counts as its IPv4 address.
 pub fn own_origins(addr: &SocketAddr) -> Vec<String> {
+    let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
     let port = addr.port();
     let mut v = vec![format!("http://{addr}")];
     if addr.ip().is_loopback() {
@@ -192,8 +254,19 @@ pub fn own_origins(addr: &SocketAddr) -> Vec<String> {
 
 /// The Origin rule: no `Origin` header (not a browser; a browser always
 /// sends one on a WebSocket handshake) or one of `allowed`, compared as
-/// text. The `Host` header is not looked at: a hostile page can make it
-/// equal its own origin (DNS rebinding).
+/// text. `allowed` is [`own_origins`] of the address **this connection**
+/// arrived on (so a daemon bound to a wildcard address serves its own page
+/// through whichever of the machine's addresses the browser used) plus
+/// the origins allowed on purpose.
+///
+/// Why this is safe against other sites: a page's origin is where the
+/// browser loaded it from. An origin `http://<ip>:<port>` equal to the
+/// address and port this connection reached is a page this daemon served.
+/// A hostile page has its own origin; with DNS rebinding it reaches the
+/// daemon under its own host name, which is never an address literal. The
+/// `Host` header is not looked at (such a page makes it equal its
+/// origin). A host name for the daemon (`printer.local`) or a forwarded
+/// port is not known here and needs `--allow-origin`.
 pub fn origin_allowed(origin: Option<&str>, allowed: &[String]) -> bool {
     origin.is_none_or(|o| {
         let o = o.trim_end_matches('/');
@@ -206,42 +279,66 @@ pub fn origin_allowed(origin: Option<&str>, allowed: &[String]) -> bool {
 /// Bind and serve. Errors before anything is served (a taken address, a
 /// path that is not a stale socket).
 pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Server> {
+    let limit = kiseki_httpd::Limit::new(MAX_CONNECTIONS);
     let mut server = Server {
         unix: None,
+        unix_id: None,
         tcp: None,
+        limit: limit.clone(),
     };
     if let Some(p) = &opts.unix {
         let l = bind_unix(p)?;
         server.unix = Some(p.clone());
+        server.unix_id = file_id(p);
         let h = handle.clone();
+        let limit = limit.clone();
         std::thread::Builder::new()
             .name("api-unix".into())
             .spawn(move || {
-                for s in l.incoming().map_while(Result::ok) {
+                for mut s in l.incoming().map_while(Result::ok) {
+                    let Some(permit) = limit.admit() else {
+                        // A typed refusal, written by the accept thread
+                        // (short, with a bounded wait), then closed.
+                        let _ = s.set_write_timeout(Some(Duration::from_millis(100)));
+                        let _ = s.write_all(too_many(limit.max()).as_bytes());
+                        continue;
+                    };
                     let h = h.clone();
                     let _ = std::thread::Builder::new()
                         .name("api-unix-conn".into())
-                        .spawn(move || unix_conn(&h, s));
+                        .spawn(move || {
+                            let _permit = permit;
+                            unix_conn(&h, s);
+                        });
                 }
             })?;
     }
     if let Some(addr) = &opts.tcp {
-        // The allowed origins need the bound port, which is only known
-        // after the bind (port 0 in tests).
-        let allowed: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (h, a, dir) = (handle.clone(), allowed.clone(), opts.static_dir.clone());
-        let bound = kiseki_httpd::serve(addr, "api-http", move |s| {
-            let allowed = a.lock().map(|g| g.clone()).unwrap_or_default();
-            http_conn(&h, s, &allowed, dir.as_deref())
+        let (h, dir) = (handle.clone(), opts.static_dir.clone());
+        let extra = opts.allow_origins.clone();
+        // On an error `server` is dropped: the socket bound above is
+        // removed.
+        let bound = kiseki_httpd::serve_limited(addr, "api-http", Some(limit), move |s| {
+            http_conn(&h, s, &extra, dir.as_deref())
         })?;
-        let mut origins = own_origins(&bound);
-        origins.extend(opts.allow_origins.iter().cloned());
-        if let Ok(mut g) = allowed.lock() {
-            *g = origins;
-        }
         server.tcp = Some(bound);
     }
     Ok(server)
+}
+
+/// The line a Unix connection beyond [`MAX_CONNECTIONS`] is answered with.
+fn too_many(max: usize) -> String {
+    let mut l = ServerMessage::Response(kiseki_api::Response {
+        id: None,
+        result: None,
+        error: Some(kiseki_api::ApiError::new(
+            kiseki_api::ErrorCode::Busy,
+            format!("too many connections ({max})"),
+        )),
+    })
+    .to_line();
+    l.push('\n');
+    l
 }
 
 /// Make `p` free for a Unix socket: only a socket nothing listens on is
@@ -281,18 +378,29 @@ fn claim(p: &Path) -> std::io::Result<()> {
 }
 
 /// Bind the socket so that it is never reachable with a wider mode than
-/// 0600: bound inside a new 0700 directory, set to 0600, then moved to its
-/// place.
+/// 0600: bound inside a new 0700 directory beside its place (a short name,
+/// so the temporary path is not longer than the final one unless that is
+/// shorter than about ten characters), set to 0600, then linked into its
+/// place. The link fails if something took the place since [`claim`]
+/// looked (another daemon starting at the same moment): nothing is
+/// replaced silently.
 fn bind_unix(p: &Path) -> std::io::Result<UnixListener> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     claim(p)?;
-    let dir = p.with_extension(format!("tmp-{}", std::process::id()));
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = p.with_file_name(format!(".k{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     let tmp = dir.join("s");
     let r = UnixListener::bind(&tmp).and_then(|l| {
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-        std::fs::rename(&tmp, p)?;
+        std::fs::hard_link(&tmp, p).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("{}: taken while this daemon started ({e})", p.display()),
+            )
+        })?;
         Ok(l)
     });
     let _ = std::fs::remove_dir_all(&dir);
@@ -315,39 +423,58 @@ fn unix_conn(h: &DaemonHandle, s: UnixStream) {
                         buf.push('\n');
                     }
                     if !buf.is_empty() && w.write_all(buf.as_bytes()).is_err() {
+                        // The client is gone, or does not read.
+                        out.close();
                         break;
                     }
                 }
-                out.close();
-                // Ends the reader too.
-                let _ = w.shutdown(std::net::Shutdown::Both);
+                if out.closed() {
+                    // Closed, not finished (a failed write, the backlog
+                    // bound): ends the reader too.
+                    let _ = w.shutdown(std::net::Shutdown::Both);
+                }
             })
     });
-    if writer.is_ok() {
-        read_lines(h, id, &s);
+    if let Ok(writer) = writer {
+        if let Some(requests) = read_lines(h, id, &s) {
+            // The client closed its sending side. It may still be reading
+            // (`echo request | nc -U socket`): every request is answered
+            // exactly once, so wait for those answers; a client that is
+            // gone altogether ends the wait at the first failed write.
+            out.wait_responses(requests);
+        }
+        h.disconnect(id);
+        out.finish();
+        let _ = writer.join();
+    } else {
+        h.disconnect(id);
     }
-    h.disconnect(id);
     out.close();
     let _ = s.shutdown(std::net::Shutdown::Both);
 }
 
-/// Requests, one per line, until the connection ends. A line longer than
-/// [`MAX_REQUEST`] ends it.
-fn read_lines(h: &DaemonHandle, id: ClientId, s: &UnixStream) {
+/// Requests, one per line, until the connection ends. `Some(n)`: the
+/// client ended its sending side after `n` requests; `None`: a read error
+/// or a line longer than [`MAX_REQUEST`], which ends the connection at
+/// once.
+fn read_lines(h: &DaemonHandle, id: ClientId, s: &UnixStream) -> Option<u64> {
     let mut r = BufReader::new(s);
+    let mut requests = 0;
     loop {
         let mut line = Vec::new();
         match (&mut r)
             .take(MAX_REQUEST as u64 + 1)
             .read_until(b'\n', &mut line)
         {
-            Ok(0) | Err(_) => return,
-            Ok(_) if line.len() > MAX_REQUEST => return,
+            Ok(0) => return Some(requests),
+            Err(_) => return None,
+            Ok(_) if line.len() > MAX_REQUEST => return None,
             Ok(_) => {}
         }
         let text = String::from_utf8_lossy(&line);
         let text = text.trim();
         if !text.is_empty() {
+            requests += 1;
             h.submit_text(id, text.to_string());
         }
     }
@@ -356,14 +483,20 @@ fn read_lines(h: &DaemonHandle, id: ClientId, s: &UnixStream) {
 fn http_conn(
     h: &DaemonHandle,
     s: TcpStream,
-    allowed: &[String],
+    extra_origins: &[String],
     dir: Option<&Path>,
 ) -> std::io::Result<()> {
     let req = kiseki_httpd::Request::peek(&s)?;
     if req.path != WS_PATH {
         return kiseki_httpd::static_file(s, &req.method, &req.path, dir, PLACEHOLDER);
     }
-    let mut ws = kiseki_httpd::accept_websocket(s.try_clone()?, |o| origin_allowed(o, allowed))?;
+    // The page this daemon serves has the origin of the address the
+    // browser reached it on: this connection's local address.
+    let mut allowed = own_origins(&s.local_addr()?);
+    allowed.extend(extra_origins.iter().cloned());
+    let mut ws = kiseki_httpd::accept_websocket(s.try_clone()?, MAX_REQUEST, |o| {
+        origin_allowed(o, &allowed)
+    })?;
     s.set_read_timeout(Some(WS_READ_POLL))?;
     let out = Arc::new(Outbox::default());
     let id = h.connect(out.clone());
@@ -391,12 +524,9 @@ fn ws_loop(
             ws.flush().map_err(std::io::Error::other)?;
         }
         match ws.read() {
-            Ok(Message::Text(t)) => {
-                if t.len() > MAX_REQUEST {
-                    return Ok(());
-                }
-                h.submit_text(id, t.as_str().to_string());
-            }
+            // Longer than MAX_REQUEST never gets here: the read fails on
+            // the frame header (`accept_websocket`'s limit).
+            Ok(Message::Text(t)) => h.submit_text(id, t.as_str().to_string()),
             Ok(Message::Close(_)) => return Ok(()),
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
@@ -415,7 +545,7 @@ mod tests {
         let doc: StateDoc = serde_json::from_value(serde_json::json!({
             "summary": "idle", "t_s": t,
             "config": {"ok": true, "file": "", "errors": []},
-            "session": "up", "last_error": null, "machine": null,
+            "session": "up", "last_error": null, "machine": null, "machine_age_s": 0.0,
             "heaters": [], "fans": [], "job": null, "last_job": null,
             "queue": {"running": null, "pending": 0}, "ext": {}
         }))
@@ -459,9 +589,18 @@ mod tests {
         let mut more = own.clone();
         more.push("http://localhost:5173".into());
         assert!(origin_allowed(Some("http://localhost:5173"), &more));
-        // A LAN bind allows only the address it was given.
+        // A connection that arrived on a LAN address: that address only
+        // (an IPv4 client of an IPv6 wildcard socket by its IPv4 address).
         let lan = own_origins(&"192.168.1.20:8780".parse().unwrap());
         assert_eq!(lan, ["http://192.168.1.20:8780"]);
+        let mapped = own_origins(&"[::ffff:192.168.1.20]:8780".parse().unwrap());
+        assert_eq!(mapped, lan);
+        assert!(!origin_allowed(Some("http://0.0.0.0:8780"), &lan));
+        assert!(!origin_allowed(Some("http://printer.local:8780"), &lan));
+        assert_eq!(
+            own_origins(&"[fd00::5]:8780".parse().unwrap()),
+            ["http://[fd00::5]:8780"]
+        );
         assert!(is_exposed(&"192.168.1.20:8780".parse().unwrap()));
         assert!(!is_exposed(&"127.0.0.1:8780".parse().unwrap()));
     }

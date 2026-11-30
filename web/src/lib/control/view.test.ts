@@ -109,7 +109,7 @@ describe('control view', () => {
     expect(view.failure).toBe('job.start: not-found: no file');
     const ok = view.run('estop', {});
     s.push({ id: s.last('estop').id, result: fixture.results.estop });
-    expect(await ok).toEqual({ halted: true, pending: false });
+    expect(await ok).toEqual({ halted: true, pending: false, dropped: 2 });
     expect(view.failure).toBeNull();
     s.push({ ...fixture.hello, api: 5 });
     expect(view.problem).toMatch(/version 5/);

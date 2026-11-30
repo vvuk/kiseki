@@ -99,6 +99,7 @@
   <Panel title="Machine" span={5}>
     {#snippet aside()}
       {#if d?.queue.running}<span>running {d.queue.running}{d.queue.pending ? `, ${d.queue.pending} waiting` : ''}</span>{/if}
+      {#if d && d.machine_age_s >= 1}<span title="The machine is busy with one operation; these values are from before it">values {fmt(d.machine_age_s, 0, 's')} old</span>{/if}
     {/snippet}
     {#if d?.machine}
       <dl class="pos">

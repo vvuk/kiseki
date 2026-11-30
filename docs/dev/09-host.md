@@ -272,16 +272,27 @@ flowchart LR
   cancel are handled by the intake and never wait for the queue. The stop
   is `Machine::halt`: heaters off, every device halted, Faulted, motors
   kept enabled.
-* **State.** One typed state document, rebuilt at most every 250 ms and
+* **The stop is a latch.** It always halts (never decided from published
+  state), cancels every queued command, and stays set until a
+  `machine.recover` requested after it has succeeded. Until then the
+  intake queues nothing else and the machine's recover gate
+  (`Machine::set_recover_gate`, asked under the machine lock) refuses
+  every recover, so a recover already on its way, or an `M999` in a job
+  file, cannot undo a stop.
+* **State.** One typed state document, rebuilt at least every 250 ms and
   after every command, pushed to subscribers of the `state` topic; events,
-  the shared console and job progress are further topics.
+  the shared console and job progress are further topics. The publisher
+  never waits for the machine lock (`Machine::try_status`): during a
+  homing approach the document still advances and shows the running
+  command, with the machine part marked by its age (`machine_age_s`).
 * **Tests** drive the core in virtual time through an in-process client
   (`LocalClient`), without sockets
   ([`tests/daemon.rs`](../../crates/kiseki-daemon/tests/daemon.rs)).
 
 The web types are checked against the Rust types through a fixture, as the
 telemetry types are (`crates/kiseki-api/tests/fixture.rs`,
-`web/src/lib/api/schema-check.ts`).
+`web/src/lib/api/schema-check.ts` for field names and types,
+`web/src/lib/api/schema.test.ts` for enum values).
 
 Reference: [`docs/daemon-proposal.md`](../daemon-proposal.md), section 12
 for what is built; [user guide page 9](../user/09-daemon.md).

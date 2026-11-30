@@ -145,7 +145,7 @@ to a device):
 | | config-error | no-device | connecting | idle | printing | paused | faulted | shutdown |
 |---|---|---|---|---|---|---|---|---|
 | reads, `subscribe` | yes | yes | yes | yes | yes | yes | yes | yes |
-| `estop` | no-op | no-op | after bring-up | yes | yes | yes | no-op | no-op |
+| `estop` | latch only (no machine) | latch only (no machine) | after bring-up | yes | yes | yes | yes (halts again) | yes (the machine ignores it) |
 | `config.reload` | yes | yes | no | yes | no | no | yes | yes |
 | `session.reconnect` | no | yes | no | yes | no | no | yes | yes |
 | `gcode.run`, `machine.*` motion and heat | no | no | no | yes (machine rules apply) | no (decision 7) | no (decision 7) | no | no |
@@ -453,16 +453,91 @@ User guide: [user/09-daemon.md](user/09-daemon.md).
 |---|---|---|
 | `daemon-command` | participant | bring-up through the link source, then the queue (bound 64) one command at a time; owns the console `Interpreter`, runs `Job::run`; at shutdown shuts the machine down and closes the link source |
 | `daemon-intake` | participant, 10 ms deadline | parses, answers reads from the published document, runs `estop` and job pause/resume/cancel, queues the rest |
-| `daemon-publisher` | daemon participant | `Shared::refresh` every 250 ms and on a kick |
-| server (`server.rs`) | plain OS threads, real time | Unix socket: acceptor, reader and writer per connection; TCP: acceptor, one thread per connection (WebSocket read with a 20 ms poll between writes) |
+| `daemon-publisher` | daemon participant | `Shared::refresh(false)` every 250 ms and on a kick; never waits for the machine lock |
+| server (`server.rs`) | plain OS threads, real time | Unix socket: acceptor, reader and writer per connection; TCP: acceptor, one thread per connection (WebSocket read with a 20 ms poll between writes); at most 64 connections |
 
-The state document is built by `Shared::refresh` (one `Machine::status`
-and `Machine::fans`), also called by the command thread after each command
-and by the intake after an `estop`, so an answer never precedes the state
-it caused. The intake itself never takes the machine lock except in
-`estop`: it refuses queued commands from the session and job it can see
-without it (`quick_summary`); the command thread makes the precise check
-with `Machine::state`.
+**The state document** is assembled by `Shared::refresh` from two parts:
+
+* the daemon's own state (session, queue with the running command, job,
+  last job), always as it is at that moment;
+* the last look at the machine (`machine`, `heaters`, `fans`), with its
+  age in `machine_age_s`.
+
+The publisher takes its look only if the machine lock is free
+(`Machine::try_status`, an additive hook in `kiseki-machine`); when an
+operation holds the lock it publishes with the previous look. So the
+document is at most 250 ms old (plus a client's own poll) whatever the
+command thread does, and shows `queue.running` from the kick at a
+command's start; its machine part is as old as the lock has been held: a
+homing approach holds it for the whole approach (1.5 s old in the test
+`the_state_document_advances_during_homing_and_moves`), a queued move
+does not (0 s there). The command thread after each command and the
+intake after an `estop` refresh with a waiting look, so an answer never
+precedes the state it caused. Nothing that decides whether the machine is
+halted reads the published document: the summary is used for refusal
+messages and for letting a queued command through to the command thread,
+which makes the precise check with `Machine::state`. The summary has one
+rule (`Shared::summary_of`), used for the document and for refusals
+alike: a machine fault first, then the job, and `printing` from the
+moment a `job.start` is accepted.
+
+**The emergency stop is a latch.** `estop`, on the intake thread, in this
+order:
+
+1. Sets the latch and counts the stop (`Live::latched`, `estop_seq`),
+   under the lock that also makes a new machine or a new job visible.
+2. Empties the command queue: every command waiting there is answered
+   `cancelled` ("cancelled by an emergency stop"); the answer's `dropped`
+   is their number. Only the intake queues, so nothing slips in behind.
+3. Calls `Machine::halt("emergency stop (api)")` whenever a machine
+   exists, also when it is already faulted (idempotent: heaters-off and
+   the halts are sent again; the first fault reason and its release timer
+   stay). It never looks at the published state. During bring-up there is
+   no machine yet: the answer says `pending`, and bring-up halts the
+   machine under the lock that makes it visible.
+
+While the latch is set:
+
+* The intake refuses every queued command except `machine.recover`
+  (`state`, summary `faulted`, "an emergency stop is latched").
+* A command the command thread had already taken from the queue compares
+  the stop count it was accepted under with the current one before it
+  starts, and is answered `cancelled` if a stop came in between. A
+  `job.start` checks again under the lock that publishes its job.
+* The machine's recover gate is shut (`Machine::set_recover_gate`, an
+  additive hook in `kiseki-machine`, asked by `Machine::recover` under
+  the machine lock): no recover clears the fault, whether it comes from
+  the API, from `M999` on the console or from `M999` in a job file
+  (`RecoverRefused`).
+
+**The latch is cleared only by a `machine.recover` that was requested
+after the latest `estop` and succeeded.** The command thread opens the
+gate for exactly that command (`recover_permit`) and the next stop shuts
+it again. A stop racing a recover therefore ends halted at every instant:
+
+| the stop arrives | what happens |
+|---|---|
+| while the recover waits in the queue | the recover is dropped with the queue (`cancelled`) |
+| after it was taken, before the machine's gate | `cancelled` if the command had not started (its stop count is stale); past that check the gate is shut: `fault`, "recover refused" |
+| after the gate, while `Machine::recover` holds the machine lock | `halt` waits for the lock and faults the machine again; the recover's answer is `fault`, "overtaken by an emergency stop" (or the recover's own alignment move ends on the abort flag: `fault`, "aborted") |
+| after the recover finished | an ordinary stop of a ready machine; the latch is set again |
+
+In the third row the machine is `ready` between the end of the recover
+and the halt that is already waiting for the lock; nothing can run in
+that gap (the queue is empty and the intake, which is inside `halt`,
+queues nothing), and a recover does not enable motors or set heater
+targets. Other commands in flight when a stop arrives (enable, a move,
+homing, a job) end faulted either because the halt's abort flag stops
+them or because the halt follows them; none of them can clear a fault.
+
+**How long `estop` waits.** `Machine::halt` sets the abort flag at once
+and then needs the machine lock. Holders of that lock and what ends them:
+a triggered homing approach and a move's supervision (the abort flag, at
+their next poll), the driver settle wait of `enable` (the abort flag,
+checked every 20 ms: an additive change to `Machine::enable`, which then
+faults "aborted"), a `recover` (not interruptible: its device round trips
+and their timeouts bound it; not measured on hardware, OPEN). While the
+intake is inside `halt` it answers nothing else.
 
 **API surface (14 methods, `api` 0):**
 
@@ -474,8 +549,8 @@ with `Machine::state`.
 | `gcode.run` `{line}` | queued | `{output, machine}` | answered when the line's motion has ended (`Machine::wait_idle`) |
 | `machine.home` `{axes}`, `machine.enable`, `machine.disable`, `machine.recover` | queued | `{output, machine}` | the same `Interpreter` path as G28, M17, M84, M999 |
 | `job.start` `{file}` | queued | `{file, total_bytes, total_lines}` | enables the motors if released; answered when the job has started |
-| `job.pause`, `job.resume`, `job.cancel` | immediate | `{}` | the `JobHandle` flags; refused `state` when there is nothing to act on |
-| `estop` | immediate | `{halted, pending}` | `Machine::halt("emergency stop (api)")` |
+| `job.pause`, `job.resume`, `job.cancel` | immediate | `{}` | the `JobHandle` flags; answered from what was asked of the job so far, not from the runner's status (which follows up to 100 ms later): a resume right after a pause is taken, a pause or resume after a cancel is refused "cancelling", a second cancel is accepted; refused `state` when there is nothing to act on |
+| `estop` | immediate | `{halted, pending, dropped}` | the latch above; `halted` whenever a machine exists |
 
 Topics `state`, `event`, `console`, `job` as in section 4. Errors as in
 section 4; a request without a readable `id` is answered with `"id":null`.
@@ -488,8 +563,10 @@ section 4; a request without a readable `id` is answered with `"id":null`.
 | link source real or simulated | simulator only: the binary refuses to start without `--sim`; `LinkSource` is a closure so slice 2 adds the real one without touching the core |
 | `job.start` answered at the job's final state | answered when the job has started (file open, motors enabled); progress on `job`, the end in `last_job` and `event` |
 | commands queued behind a `job.start` wait or are refused | refused: once a `job.start` is queued nothing else queues until the job has ended |
-| `estop` while `connecting`: "after bring-up" | remembered (`pending: true` in the answer); the machine is halted as soon as it exists |
-| `estop` while faulted or shut down: no-op | no-op, decided from the published state (at most 250 ms old) |
+| `estop` while `connecting`: "after bring-up" | the latch is set (`pending: true` in the answer); the machine is halted as soon as it exists |
+| `estop` while faulted or shut down: no-op | always `Machine::halt` when a machine exists (idempotent; a shut-down machine ignores it); never decided from the published state |
+| `estop` and the queue: not specified (`queue.clear` separate) | an `estop` cancels every queued command and latches: only a `machine.recover` requested afterwards clears it |
+| the publisher takes one short look at the machine | only if the machine lock is free; otherwise the document carries the previous look and its age (`machine_age_s`) |
 | `machine.abort`, `queue.clear`, `log.get`, `session.reconnect`, `config.reload` | not built (slice 2, ksk-dbvq). A long console command can be ended only by `estop` |
 | `no-device`: bring-up retried every 2 s | one bring-up at start, not retried (slice 2) |
 | `config-error` | built: a config that does not load leaves the API up with the diagnostics |
@@ -498,8 +575,11 @@ section 4; a request without a readable `id` is answered with `"id":null`.
 | `state` at most 4 per second | sent when it changed, at most every 250 ms, at once on a summary or job state change |
 | `console` topic | carries `gcode.run` lines; not replayed to a new subscriber |
 | one WebSocket thread pair per connection | one thread per WebSocket (`tungstenite` cannot be split): outbound messages wait up to 20 ms |
-| WebSocket `Origin` equal to the daemon's own address | compared as text with the bound address (on loopback also its `localhost`, `127.0.0.1`, `[::1]` spellings) and `--allow-origin`; a request without `Origin` (not a browser) is accepted; `Host` is ignored (DNS rebinding) |
-| Unix socket mode 0600 | bound inside a new 0700 directory, set to 0600, then renamed into place, so it is never reachable with a wider mode |
+| WebSocket `Origin` equal to the daemon's own address | compared as text with the local address of the connection itself (the address the browser reached the daemon on; on loopback also its `localhost`, `127.0.0.1`, `[::1]` spellings) and `--allow-origin`; a request without `Origin` (not a browser) is accepted; `Host` is ignored (DNS rebinding). A daemon bound to `0.0.0.0` so serves its own page through any of the machine's addresses; a host name or a forwarded port needs `--allow-origin` |
+| Unix socket mode 0600 | bound inside a new 0700 directory, set to 0600, then hard-linked into place (fails instead of replacing a socket another daemon bound meanwhile), so it is never reachable with a wider mode; removed at exit only if it is still the same file |
+| default socket `$XDG_RUNTIME_DIR/kiseki.sock` | the same, and no fallback: without `XDG_RUNTIME_DIR` the daemon and the CLI ask for the path (a fixed name in `/tmp` could be taken by another user) |
+| bounds (section 1: outbound 1 MiB) | also: 64 connections at once over both listeners (one more: a `busy` error line on the Unix socket, `503` on TCP, no thread); requests over 1 MiB end the connection, on the WebSocket at the frame header (`tungstenite` frame and message limits), before the payload is buffered; 256 requests of one client waiting for the intake (one more: `busy`; an `estop` is always taken). No idle timeout: a subscriber is idle by nature |
+| a Unix client that closes its sending side | still gets its answers (`echo request \| nc -U socket`): the connection is closed once every request it sent is answered, or at the first failed write |
 | the monitor page takes the monitor's address from a setting | not built: each page talks to the server that served it (`#/control` from `kiseki-daemon`, `#/monitor` from `kiseki-monitor --web`); one front door is slice 4 (ksk-htax) |
 | `--data` default, `<data>/gcode/` | as proposed; the directory is created at start |
 | data directory journal | nothing on disk (as proposed for slice 1) |
@@ -515,15 +595,48 @@ detector (bean ksk-t6c7). The daemon therefore does not do it: a server
 thread only pushes, `DaemonHandle::submit*` notifies only when the caller
 may block on the clock, and the intake polls every 10 ms.
 
-**`estop` path, measured on the simulator** (test
-`estop_mid_move_halts_within_the_bound`, ideal in-memory links): from the
-request to `Machine::halt` having returned (every device acknowledged its
-halt) 0.4 ms of virtual time, with the command thread busy in a move. A
-request arriving on a socket adds the intake poll (10 ms at most in a
-virtual world; none on a real clock) and, for a WebSocket, nothing on the
-inbound side. The test asserts the 100 ms target. This says nothing about
-hardware: the machine-lock hold in front of `Machine::halt` and the link
-write times are not measured there (OPEN, slice 2).
+**`estop` path, measured on the simulator** (ideal in-memory links, an
+in-process client, virtual time from the request to `Machine::halt`
+having returned, i.e. every device acknowledged its halt):
+
+| the command thread is in | time | test |
+|---|---|---|
+| a move | 0.4 ms | `estop_mid_move_halts_within_the_bound` |
+| a homing approach | 1.4 ms | `estop_under_long_operations_stays_within_the_bound` |
+| a heat wait (`M109`) | 0.4 ms | the same |
+| the 130 ms driver settle of `machine.enable`, 50 ms in | 14 ms (the settle wait's 20 ms step) | the same |
+
+Each asserts the 100 ms target. A request arriving on a socket adds the
+intake poll (10 ms at most in a virtual world; none on a real clock) and,
+for a WebSocket, nothing on the inbound side. A stop during a `recover`
+waits for the recover (see above). This says nothing about hardware: the
+machine-lock hold in front of `Machine::halt` and the link write times
+are not measured there (OPEN, slice 2).
+
+**Shutdown** (`Daemon::shutdown`, also on drop): first no further command
+starts; then the running one is cancelled (a job) or aborted (anything
+else), repeated every 20 ms until the command thread has left it, so a
+`job.start` caught between being taken and its job existing is not
+missed; a command taken from the queue after the shutdown began is
+answered `cancelled`. Once a job runs, a shutdown is a job cancel: the
+operation under way (a homing, a heat wait step) finishes first.
+
+**Changes outside the daemon crates** (all additive): `kiseki-machine`:
+`Machine::try_status`, `Machine::set_recover_gate` with
+`MachineError::RecoverRefused`, and `Machine::enable` starting an
+operation (`begin_op`) and ending its settle wait on the abort flag.
+`kiseki-httpd`: `Limit`, `serve_limited`, a message cap argument to
+`accept_websocket` (the monitor passes 64 KiB).
+
+**Known and left** (slice 2, ksk-dbvq): `files.list` reads the directory
+on the intake thread, in front of whatever follows it there, an `estop`
+included (a local directory; a slow mount would delay it); the
+loopback TCP port is open to every local user (decision 8;
+`--no-listen` leaves the owner-only socket); bring-up still reports and
+clears faults latched on the devices (`Machine::start`), which with real
+devices needs a line under decision 6; server threads are not joined
+(they end with the process); no automated test for signals or for
+`kiseki-cli --daemon` against a daemon.
 
 **Tests.** `crates/kiseki-daemon/tests/daemon.rs` (virtual time, through
 `LocalClient`): bring-up to idle; a config that does not load; console
@@ -533,8 +646,22 @@ mid-move with the bound, during a print, while paused and during
 bring-up; a device fault during a print with no automatic recovery; two
 clients with one subscribed; malformed and unknown messages; a client
 disconnecting mid-request; the queue bound; the same seed giving the same
-event log. `tests/server.rs` (real sockets): Unix socket framing, mode,
-typed errors and a vanished client; the WebSocket Origin check; a socket
+event log. The latch: a stop behind a queued recover, enable, home and
+move (the review's reproduction); stop and recover in one instant in
+both orders; a stop at 18 instants from 0 to 500 ms after a recover
+request; a stop with six commands queued (a `job.start` among them); a
+job file of `M999` lines against the recover gate; two stops; stop,
+recover, normal operation. The bound during enable, homing and a heat
+wait. The document advancing during homing and a move. Job control
+orderings; a shutdown at five instants of a `job.start` and a daemon
+dropped without `shutdown`; the per-client inbox bound with an `estop`
+behind it. `tests/server.rs` (real sockets): Unix socket framing, mode,
+typed errors and a vanished client; the WebSocket Origin check, also on
+a wildcard bind; an oversized WebSocket frame cut at its header; the
+connection bound on both listeners; a half-closing Unix client; a socket
 client driving a daemon in virtual time. `tests/outside_wake.rs`: the
 assumption above. `kiseki-api`: parsing, round trips, the fixture
-(`web/src/lib/api/fixture.json`, checked by `npm run check`).
+(`web/src/lib/api/fixture.json`: field names and leaf types checked by
+`npm run check`, enum values by `npm test`, `schema.test.ts`, against the
+fixture's `enums` lists, which a Rust `match` without a wildcard keeps
+complete).

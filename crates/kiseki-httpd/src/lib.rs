@@ -12,7 +12,9 @@
 //!   thread, with the read and write timeouts set.
 //! * [`Request::peek`] reads the request line without consuming it (the
 //!   WebSocket handshake reads the request itself).
-//! * [`accept_websocket`] upgrades, with a check of the `Origin` header.
+//! * [`accept_websocket`] upgrades, with a check of the `Origin` header
+//!   and a cap on inbound frames and messages.
+//! * [`Limit`] bounds the connections served at once ([`serve_limited`]).
 //! * [`static_file`] serves a file from a directory (`index.html` for
 //!   `/`; files under `/assets/` carry a content hash in their name and
 //!   are cached for a year, everything else is revalidated; symbolic
@@ -40,11 +42,80 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// A server-side WebSocket on a TCP connection.
 pub type WebSocket = tungstenite::WebSocket<TcpStream>;
 
+/// A bound on connections served at once (one thread each), shared by
+/// whatever listeners are given it.
+#[derive(Debug)]
+pub struct Limit {
+    max: usize,
+    live: std::sync::atomic::AtomicUsize,
+}
+
+/// One admitted connection; dropping it frees its place.
+#[derive(Debug)]
+pub struct Permit(std::sync::Arc<Limit>);
+
+impl Limit {
+    /// At most `max` connections at once.
+    pub fn new(max: usize) -> std::sync::Arc<Limit> {
+        std::sync::Arc::new(Limit {
+            max,
+            live: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// The bound.
+    pub fn max(&self) -> usize {
+        self.max
+    }
+
+    /// Connections admitted now.
+    pub fn live(&self) -> usize {
+        self.live.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A place for one more connection, or `None` when `max` are served.
+    pub fn admit(self: &std::sync::Arc<Self>) -> Option<Permit> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut n = self.live.load(SeqCst);
+        while n < self.max {
+            match self.live.compare_exchange(n, n + 1, SeqCst, SeqCst) {
+                Ok(_) => return Some(Permit(self.clone())),
+                Err(now) => n = now,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0
+            .live
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Serve on `addr` until the process ends; returns the bound address.
 /// Every connection runs `handler` on its own thread (named
 /// `<name>-conn`) with [`REQUEST_TIMEOUT`] and [`WRITE_TIMEOUT`] set; the
-/// handler's error only ends that connection.
+/// handler's error only ends that connection. No bound on connections:
+/// see [`serve_limited`].
 pub fn serve<F>(addr: &str, name: &str, handler: F) -> std::io::Result<SocketAddr>
+where
+    F: Fn(TcpStream) -> std::io::Result<()> + Send + Sync + 'static,
+{
+    serve_limited(addr, name, None, handler)
+}
+
+/// [`serve`] with a bound: a connection beyond `limit` is answered
+/// `503 Service Unavailable` by the accept thread and closed, without a
+/// thread of its own.
+pub fn serve_limited<F>(
+    addr: &str,
+    name: &str,
+    limit: Option<std::sync::Arc<Limit>>,
+    handler: F,
+) -> std::io::Result<SocketAddr>
 where
     F: Fn(TcpStream) -> std::io::Result<()> + Send + Sync + 'static,
 {
@@ -55,11 +126,36 @@ where
     std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            for s in l.incoming().map_while(Result::ok) {
+            for mut s in l.incoming().map_while(Result::ok) {
+                let permit = match &limit {
+                    None => None,
+                    Some(lim) => match lim.admit() {
+                        Some(p) => Some(p),
+                        None => {
+                            // Short and bounded: this is the accept thread.
+                            // The request is read first (a close with it
+                            // unread could reset the connection before the
+                            // answer is seen).
+                            let _ = s.set_read_timeout(Some(Duration::from_millis(50)));
+                            let _ = s.set_write_timeout(Some(Duration::from_millis(100)));
+                            consume_request(&mut s);
+                            let body = format!("too many connections ({})\n", lim.max());
+                            let _ = reply(
+                                &mut s,
+                                "GET",
+                                "503 Service Unavailable",
+                                "text/plain",
+                                body.as_bytes(),
+                            );
+                            continue;
+                        }
+                    },
+                };
                 let h = handler.clone();
                 let _ = std::thread::Builder::new()
                     .name(conn.clone())
                     .spawn(move || {
+                        let _permit = permit;
                         let _ = s
                             .set_read_timeout(Some(REQUEST_TIMEOUT))
                             .and_then(|()| s.set_write_timeout(Some(WRITE_TIMEOUT)))
@@ -133,9 +229,12 @@ impl Query<'_> {
 /// Upgrade `s` to a WebSocket. `origin_ok` is given the request's `Origin`
 /// header (`None` when absent: not a browser, which always sends one on a
 /// WebSocket handshake); a `false` answers the handshake with
-/// `403 Forbidden`.
+/// `403 Forbidden`. A frame or a message longer than `max_message` bytes
+/// fails the read that meets it (the limit is checked on the frame header,
+/// before the payload is buffered).
 pub fn accept_websocket(
     s: TcpStream,
+    max_message: usize,
     origin_ok: impl Fn(Option<&str>) -> bool,
 ) -> std::io::Result<WebSocket> {
     use tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -150,7 +249,11 @@ pub fn accept_websocket(
             Err(r)
         }
     };
-    tungstenite::accept_hdr(s, check).map_err(|e| std::io::Error::other(e.to_string()))
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(max_message))
+        .max_frame_size(Some(max_message));
+    tungstenite::accept_hdr_with_config(s, check, Some(config))
+        .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 /// Read and drop the request (headers only: a `GET` has no body here).

@@ -35,6 +35,12 @@ pub enum MachineError {
         /// Underlying error.
         source: HostError,
     },
+    /// [`crate::Machine::recover`] was refused by its owner's gate
+    /// ([`crate::Machine::set_recover_gate`]): the machine stays faulted.
+    #[error(
+        "recover refused: an emergency stop is latched; it needs a recover requested after the stop"
+    )]
+    RecoverRefused,
     /// A device request failed.
     #[error("device `{device}`: {source}")]
     Device {

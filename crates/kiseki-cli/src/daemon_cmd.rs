@@ -144,7 +144,7 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<i32> {
             rest.remove(i);
             PathBuf::from(a)
         }
-        _ => kiseki_api::default_socket(),
+        _ => kiseki_api::default_socket().ok_or(kiseki_api::NO_DEFAULT_SOCKET)?,
     };
     let (cmd, rest) = rest.split_first().ok_or(USAGE)?;
     let mut c = Conn::open(&sock)?;
@@ -211,9 +211,12 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<i32> {
                         "halted: heaters off, every device halted, motors kept enabled; `recover` when the cause is fixed",
                     (false, true) =>
                         "bring-up is running: the machine is halted as soon as it exists",
-                    (false, false) => "nothing to halt (no machine, or already faulted)",
+                    (false, false) => "nothing to halt (no machine)",
                 }
             )?;
+            if r.dropped > 0 {
+                writeln!(out, "{} queued command(s) cancelled", r.dropped)?;
+            }
         }
         other => return Err(format!("unknown command `{other}`\n{USAGE}").into()),
     }

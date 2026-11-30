@@ -1,4 +1,44 @@
 {
+  "enums": {
+    "error_code": [
+      "bad-request",
+      "unknown-method",
+      "state",
+      "refused",
+      "fault",
+      "busy",
+      "cancelled",
+      "not-found",
+      "io"
+    ],
+    "level": [
+      "info",
+      "warn",
+      "error"
+    ],
+    "session": [
+      "none",
+      "connecting",
+      "up",
+      "closing"
+    ],
+    "summary": [
+      "config-error",
+      "no-device",
+      "connecting",
+      "idle",
+      "printing",
+      "paused",
+      "faulted",
+      "shutdown"
+    ],
+    "topic": [
+      "state",
+      "event",
+      "console",
+      "job"
+    ]
+  },
   "hello": {
     "api": 0,
     "daemon": "0.1.0",
@@ -156,6 +196,7 @@
           "release_in_s": 590.5,
           "state": "faulted"
         },
+        "machine_age_s": 0.5,
         "queue": {
           "pending": 1,
           "running": "job.start"
@@ -275,6 +316,7 @@
   },
   "results": {
     "estop": {
+      "dropped": 2,
       "halted": true,
       "pending": false
     },
@@ -411,6 +453,7 @@
         "release_in_s": 590.5,
         "state": "faulted"
       },
+      "machine_age_s": 0.5,
       "queue": {
         "pending": 1,
         "running": "job.start"

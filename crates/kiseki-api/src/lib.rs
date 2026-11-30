@@ -41,14 +41,19 @@ pub const DEFAULT_ADDR: &str = "127.0.0.1:8780";
 /// Path of the WebSocket on the TCP port.
 pub const WS_PATH: &str = "/api/ws";
 
-/// The default Unix socket: `$XDG_RUNTIME_DIR/kiseki.sock`, else the
-/// temporary directory.
-pub fn default_socket() -> std::path::PathBuf {
+/// The default Unix socket: `$XDG_RUNTIME_DIR/kiseki.sock`. `None`
+/// without `XDG_RUNTIME_DIR`: there is no fallback to a fixed name in a
+/// world-writable directory (another user could sit on it and a client
+/// would talk to that user's process); the path is then given explicitly.
+pub fn default_socket() -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|d| !d.is_empty())
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
-        .join("kiseki.sock")
+        .map(|d| std::path::PathBuf::from(d).join("kiseki.sock"))
 }
+
+/// What to say when [`default_socket`] has no answer.
+pub const NO_DEFAULT_SOCKET: &str =
+    "XDG_RUNTIME_DIR is not set, so there is no default socket: give the socket path";
 
 /// How a method is served (`docs/daemon-proposal.md`, section 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,11 +511,14 @@ pub struct Ack {}
 /// Result of `estop`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EstopResult {
-    /// The machine was halted now (false: there is no machine, it is
-    /// already faulted or shut down, or see `pending`).
+    /// The machine was halted now: heaters off and a halt sent to every
+    /// device, also when it was faulted already (false: there is no
+    /// machine, or see `pending`).
     pub halted: bool,
     /// Bring-up is running: the machine is halted as soon as it exists.
     pub pending: bool,
+    /// Queued commands this stop cancelled (each answered `cancelled`).
+    pub dropped: u32,
 }
 
 /// Result of `subscribe` / `unsubscribe`: the client's topics afterwards.
@@ -704,8 +712,14 @@ pub struct StateDoc {
     pub session: Session,
     /// Why there is no session, or the last bring-up error.
     pub last_error: Option<String>,
-    /// The machine while a session is up.
+    /// The machine while a session is up, as last looked at.
     pub machine: Option<MachineState>,
+    /// Seconds since that look (`machine`, `heaters`, `fans`). The
+    /// publisher never waits for the machine: while an operation holds
+    /// the machine lock (a homing approach, the enable settle, a recover)
+    /// this grows and the rest of the document stays current. 0 without a
+    /// machine.
+    pub machine_age_s: f64,
     /// Heaters.
     pub heaters: Vec<HeaterState>,
     /// Fans.

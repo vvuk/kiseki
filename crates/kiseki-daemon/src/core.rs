@@ -17,8 +17,12 @@
 //!   state; runs immediate commands (`estop`, job pause/resume/cancel);
 //!   puts queued commands on the command queue.
 //! * **publisher** (daemon participant): every [`STATE_INTERVAL`] and on a
-//!   kick, one short look at the machine; builds the state document,
-//!   derives events, hands both to the subscribers.
+//!   kick, one look at the machine if its lock is free (it never waits for
+//!   it); builds the state document, derives events, hands both to the
+//!   subscribers.
+//!
+//! The emergency stop is a latch ([`Live::latched`]): see [`intake`]'s
+//! `estop` arm and `docs/daemon-proposal.md`, section 12.
 //!
 //! Clients are [`Sink`]s: whatever a core thread hands them must never
 //! block (the server's are bounded queues, [`LocalClient`] is a monitor).
@@ -34,8 +38,10 @@ use kiseki_config::PrinterConfig;
 use kiseki_gcode::job::{Job, JobHandle, JobOptions, JobState};
 use kiseki_gcode::{Command, GcodeError, Interpreter, UnknownPolicy};
 use kiseki_machine::telemetry::{BoundTap, Tap};
-use kiseki_machine::{Machine, MachineError, MachineLink, MachineOptions, State};
-use kiseki_time::{Clock, Joiner, Lock, Monitor};
+use kiseki_machine::{
+    FanStatus, Machine, MachineError, MachineLink, MachineOptions, State, Status,
+};
+use kiseki_time::{Clock, Joiner, Monitor};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -46,16 +52,23 @@ use std::time::{Duration, Instant};
 /// How often the intake looks at the inbox when nothing wakes it (a
 /// thread outside a virtual world does not: see [`DaemonHandle::submit`]).
 pub const INTAKE_POLL: Duration = Duration::from_millis(10);
-/// Longest interval between two looks at the machine, and the shortest
-/// between two `state` notifications that are not a summary or job state
-/// change.
+/// Longest interval between two state documents (the publisher's period),
+/// and the shortest between two `state` notifications that are not a
+/// summary or job state change. The machine part of a document can be
+/// older while an operation holds the machine lock (`machine_age_s`).
 pub const STATE_INTERVAL: Duration = Duration::from_millis(250);
 /// Commands that may wait in the queue; one more is refused `busy`.
 pub const QUEUE_BOUND: usize = 64;
+/// Requests one client may have waiting for the intake; one more is
+/// refused `busy` at once (an `estop` is always taken).
+pub const INBOX_BOUND: usize = 256;
 /// Events kept (and replayed to a new `event` subscriber).
 pub const EVENT_LOG: usize = 500;
 /// Output lines of a finished job kept in `last_job`.
 pub const JOB_OUTPUT_KEPT: usize = 200;
+/// How often [`Daemon::shutdown`] repeats its cancel or abort while a
+/// command is still running.
+const SHUTDOWN_POLL: Duration = Duration::from_millis(20);
 /// The reason of an API emergency stop (the machine's fault reason).
 pub const ESTOP_REASON: &str = "emergency stop (api)";
 
@@ -149,18 +162,27 @@ struct Queued {
     client: ClientId,
     id: u64,
     call: Call,
+    /// [`Live::estop_seq`] when the intake accepted it: an emergency stop
+    /// since then cancels it.
+    estop_seq: u64,
 }
 
 #[derive(Default)]
 struct CmdQueue {
     items: VecDeque<Queued>,
     running: Option<&'static str>,
+    /// [`Daemon::shutdown`] has begun: nothing more is taken from the
+    /// queue.
+    closing: bool,
+    /// The command thread ends (after the intake and the publisher).
     stop: bool,
 }
 
 #[derive(Default)]
 struct Inbox {
     items: VecDeque<Incoming>,
+    /// Items waiting, per client ([`INBOX_BOUND`]).
+    waiting: BTreeMap<ClientId, usize>,
     stop: bool,
 }
 
@@ -178,14 +200,37 @@ struct Live {
     job: Option<JobHandle>,
     /// A `job.start` is queued or opening its file: nothing else queues.
     starting: bool,
+    /// What the clients asked of the job (the runner shows it up to
+    /// 100 ms later): job control is answered from these.
+    want_paused: bool,
+    cancelling: bool,
     last_job: Option<JobReport>,
     last_error: Option<String>,
-    /// `estop` arrived during bring-up: halt as soon as the machine exists.
-    estop_pending: bool,
+    /// Emergency stops so far.
+    estop_seq: u64,
+    /// The emergency stop latch: set by every `estop`, cleared only by a
+    /// `machine.recover` that was requested after the latest `estop` and
+    /// succeeded. While set: nothing but `machine.recover` queues, the
+    /// machine's recover gate refuses every other recover (`M999` from the
+    /// console or a job file), and a machine that comes into existence
+    /// (bring-up) is halted at once.
+    latched: bool,
+    /// The command thread is running the `machine.recover` that may clear
+    /// the latch (reset by the next `estop`).
+    recover_permit: bool,
+}
+
+/// The last look at the machine.
+#[derive(Clone)]
+struct Snap {
+    at: Instant,
+    status: Status,
+    fans: Vec<FanStatus>,
 }
 
 struct Published {
     doc: Arc<StateDoc>,
+    snap: Option<Snap>,
     /// The document last sent on the `state` topic, and when.
     sent: Option<(Arc<StateDoc>, Instant)>,
     events: VecDeque<Event>,
@@ -209,9 +254,10 @@ struct Shared {
     published: Mutex<Published>,
     clients: Mutex<BTreeMap<ClientId, ClientEntry>>,
     next_client: AtomicU64,
-    /// Serialises building and storing the state document (held across
-    /// the look at the machine, hence a clock lock).
-    build: Lock<()>,
+    /// Serialises assembling and storing the state document (never held
+    /// across a look at the machine or any wait).
+    build: Mutex<()>,
+    /// [`Daemon::shutdown`] has begun: nothing new starts.
     stopping: AtomicBool,
 }
 
@@ -292,42 +338,57 @@ impl Shared {
         lock(&self.published).doc.clone()
     }
 
-    /// The summary without a look at the machine (no machine lock): the
-    /// session and the job as they are now, faulted and shut down as last
-    /// published.
-    fn quick_summary(&self) -> Summary {
+    /// The one rule for the summary, from the session, the machine state
+    /// as last seen and the job.
+    fn summary_of(&self, l: &Live, machine: Option<&State>) -> Summary {
         if !self.config_ok {
             return Summary::ConfigError;
         }
-        let published = self.doc().summary;
-        let l = lock(&self.live);
         match l.session {
             Session::None => Summary::NoDevice,
             Session::Connecting => Summary::Connecting,
             Session::Closing => Summary::Shutdown,
-            Session::Up => match l.job.as_ref().map(|j| j.status().state) {
-                Some(JobState::Paused) => Summary::Paused,
-                Some(_) => Summary::Printing,
-                None if l.starting => Summary::Printing,
-                None if matches!(published, Summary::Faulted | Summary::Shutdown) => published,
-                None => Summary::Idle,
+            Session::Up => match machine {
+                // Up, not looked at yet (the instant after bring-up).
+                None => Summary::Connecting,
+                Some(State::Faulted(_)) => Summary::Faulted,
+                Some(State::Shutdown) => Summary::Shutdown,
+                Some(_) => match l.job.as_ref().map(|j| j.status().state) {
+                    Some(JobState::Paused) => Summary::Paused,
+                    Some(_) => Summary::Printing,
+                    // A `job.start` is accepted: printing from then on.
+                    None if l.starting => Summary::Printing,
+                    None => Summary::Idle,
+                },
             },
         }
     }
 
-    /// One look at the machine: the state document.
-    fn build_doc(&self) -> StateDoc {
-        let (session, machine, job, last_job, last_error) = {
+    /// The summary now, without a look at the machine (no machine lock):
+    /// the session and the job as they are, the machine state as last
+    /// seen. For refusals and their messages only: nothing that decides
+    /// whether the machine is halted reads it.
+    fn quick_summary(&self) -> Summary {
+        let state = lock(&self.published)
+            .snap
+            .as_ref()
+            .map(|s| s.status.state.clone());
+        self.summary_of(&lock(&self.live), state.as_ref())
+    }
+
+    /// Assemble the state document from the last look at the machine and
+    /// the daemon's own state as it is now.
+    fn build_doc(&self, snap: Option<&Snap>) -> StateDoc {
+        let (session, summary, job, last_job, last_error) = {
             let l = lock(&self.live);
             (
                 l.session,
-                l.machine.clone(),
+                self.summary_of(&l, snap.map(|s| &s.status.state)),
                 l.job.as_ref().map(JobHandle::status),
                 l.last_job.clone(),
                 l.last_error.clone(),
             )
         };
-        let status = machine.as_ref().map(|m| (m.status(), m.fans()));
         let queue = {
             let q = self.queue.lock();
             QueueState {
@@ -336,30 +397,17 @@ impl Shared {
             }
         };
         let job = job.as_ref().map(convert::job_status);
-        let summary = if !self.config_ok {
-            Summary::ConfigError
-        } else {
-            match (session, &status) {
-                (Session::None, _) => Summary::NoDevice,
-                (Session::Connecting, _) => Summary::Connecting,
-                (Session::Closing, _) => Summary::Shutdown,
-                (Session::Up, Some((s, _))) => match (&s.state, &job) {
-                    (State::Faulted(_), _) => Summary::Faulted,
-                    (State::Shutdown, _) => Summary::Shutdown,
-                    (_, Some(j)) if j.state == "paused" => Summary::Paused,
-                    (_, Some(_)) => Summary::Printing,
-                    _ => Summary::Idle,
-                },
-                (Session::Up, None) => Summary::NoDevice,
-            }
-        };
-        let (machine, heaters, fans) = match &status {
-            Some((s, f)) => (
-                Some(convert::machine_state(s)),
-                s.heaters.iter().map(convert::heater).collect(),
-                f.iter().map(convert::fan).collect(),
+        let (machine, heaters, fans, machine_age_s) = match snap {
+            Some(s) => (
+                Some(convert::machine_state(&s.status)),
+                s.status.heaters.iter().map(convert::heater).collect(),
+                s.fans.iter().map(convert::fan).collect(),
+                self.clock
+                    .now()
+                    .saturating_duration_since(s.at)
+                    .as_secs_f64(),
             ),
-            None => (None, Vec::new(), Vec::new()),
+            None => (None, Vec::new(), Vec::new(), 0.0),
         };
         StateDoc {
             summary,
@@ -368,6 +416,7 @@ impl Shared {
             session,
             last_error,
             machine,
+            machine_age_s,
             heaters,
             fans,
             job,
@@ -377,14 +426,41 @@ impl Shared {
         }
     }
 
-    /// Build the state document, store it, derive events from what
-    /// changed and send it to the `state` subscribers (at once on a
-    /// summary or job state change, else at most every
-    /// [`STATE_INTERVAL`]). May wait for the machine lock: never called
+    /// Look at the machine, build the state document, store it, derive
+    /// events from what changed and send it to the `state` subscribers (at
+    /// once on a summary or job state change, else at most every
+    /// [`STATE_INTERVAL`]).
+    ///
+    /// `wait`: wait for the machine lock (the command thread after its own
+    /// operation, the intake after a halt). Without it the look is taken
+    /// only if the lock is free; otherwise the document is built from the
+    /// previous look (`machine_age_s` says how old) and everything the
+    /// daemon itself knows (session, queue, job) is current. Never called
     /// with a `std` lock held.
-    fn refresh(&self) -> Arc<StateDoc> {
-        let _g = self.build.lock();
-        let doc = Arc::new(self.build_doc());
+    fn refresh(&self, wait: bool) -> Arc<StateDoc> {
+        let machine = self.machine();
+        let look = machine.as_ref().and_then(|m| {
+            if wait {
+                Some((m.status(), m.fans()))
+            } else {
+                m.try_status()
+            }
+        });
+        let at = self.clock.now();
+        drop(machine);
+        let _g = lock(&self.build);
+        let snap = {
+            let mut p = lock(&self.published);
+            if lock(&self.live).machine.is_none() {
+                p.snap = None;
+            } else if let Some((status, fans)) = look
+                && p.snap.as_ref().is_none_or(|s| s.at <= at)
+            {
+                p.snap = Some(Snap { at, status, fans });
+            }
+            p.snap.clone()
+        };
+        let doc = Arc::new(self.build_doc(snap.as_ref()));
         let (prev, send) = {
             let mut p = lock(&self.published);
             let prev = std::mem::replace(&mut p.doc, doc.clone());
@@ -424,11 +500,24 @@ impl Shared {
         }
         doc
     }
+
+    /// The machine's recover gate: no latch, or the command thread is
+    /// running the recover that may clear it.
+    fn recover_allowed(&self) -> bool {
+        let l = lock(&self.live);
+        !l.latched || l.recover_permit
+    }
+
+    /// Whether an emergency stop arrived after `seq` was read.
+    fn estopped_since(&self, seq: u64) -> bool {
+        lock(&self.live).estop_seq != seq
+    }
 }
 
 fn same_but_time(a: &StateDoc, b: &StateDoc) -> bool {
     let strip = |d: &StateDoc| StateDoc {
         t_s: 0.0,
+        machine_age_s: 0.0,
         ..d.clone()
     };
     strip(a) == strip(b)
@@ -512,6 +601,7 @@ impl Daemon {
             },
             last_error: None,
             machine: None,
+            machine_age_s: 0.0,
             heaters: Vec::new(),
             fans: Vec::new(),
             job: None,
@@ -546,12 +636,17 @@ impl Daemon {
                 machine: None,
                 job: None,
                 starting: false,
+                want_paused: false,
+                cancelling: false,
                 last_job: None,
                 last_error: None,
-                estop_pending: false,
+                estop_seq: 0,
+                latched: false,
+                recover_permit: false,
             }),
             published: Mutex::new(Published {
                 doc: Arc::new(first),
+                snap: None,
                 sent: None,
                 events: VecDeque::new(),
                 event_seq: 0,
@@ -559,7 +654,7 @@ impl Daemon {
             }),
             clients: Mutex::new(BTreeMap::new()),
             next_client: AtomicU64::new(1),
-            build: Lock::new(clock, ()),
+            build: Mutex::new(()),
             stopping: AtomicBool::new(false),
         });
         let command = {
@@ -602,34 +697,63 @@ impl Daemon {
     /// shut down (`Machine::shutdown`: every device halted, motors
     /// released) and the link source closed. Blocks on the clock.
     pub fn shutdown(mut self) {
-        let s = &self.shared;
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        if self.command.is_none() {
+            return;
+        }
+        let s = self.shared.clone();
         s.stopping.store(true, Ordering::SeqCst);
-        let (job, machine) = {
-            let l = lock(&s.live);
-            (l.job.clone(), l.machine.clone())
-        };
-        match (job, machine) {
-            (Some(j), _) => j.cancel(),
-            (None, Some(m)) if s.queue.lock().running.is_some() => m.abort(),
-            _ => {}
+        // No further command starts: the command thread sees `closing`
+        // under the lock it pops with.
+        s.queue.lock().closing = true;
+        s.queue.notify_all();
+        // Stop what runs, and keep at it until the command thread has left
+        // it: one look could fall between a `job.start` being taken and
+        // its job existing, or before an operation that drops an abort
+        // requested while idle.
+        while s.queue.lock().running.is_some() {
+            let (job, machine) = {
+                let l = lock(&s.live);
+                (l.job.clone(), l.machine.clone())
+            };
+            match (job, machine) {
+                (Some(j), _) => j.cancel(),
+                (None, Some(m)) => m.abort(),
+                _ => {}
+            }
+            let _ = s
+                .queue
+                .wait_timeout(SHUTDOWN_POLL, |q| q.running.is_none().then_some(()));
         }
         s.inbox.lock().stop = true;
         s.inbox.notify_all();
         s.pubsig.lock().stop = true;
         s.pubsig.notify_all();
-        s.queue.lock().stop = true;
-        s.queue.notify_all();
-        // The command thread drops the machine last: the others first.
-        for j in [
-            self.intake.take(),
-            self.publisher.take(),
-            self.command.take(),
-        ]
-        .into_iter()
-        .flatten()
+        // The command thread drops the machine last: the others, which may
+        // hold a reference to it for the length of a look or a halt, have
+        // ended before it is told to close the session.
+        for j in [self.intake.take(), self.publisher.take()]
+            .into_iter()
+            .flatten()
         {
             let _ = j.join();
         }
+        s.queue.lock().stop = true;
+        s.queue.notify_all();
+        if let Some(j) = self.command.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+/// A daemon dropped without [`Daemon::shutdown`] is shut down the same
+/// way (its threads own the machine): the drop blocks on the clock.
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -687,7 +811,38 @@ impl DaemonHandle {
 
     fn push(&self, i: Incoming) {
         let s = &self.shared;
-        s.inbox.lock().items.push_back(i);
+        let (c, estop) = match &i {
+            // A stop is taken whatever waits (a line that only mentions
+            // the word passes too: the bound is about memory, and this
+            // errs towards taking a stop).
+            Incoming::Text(c, t) => (*c, t.contains("\"estop\"")),
+            Incoming::Call(c, _, call) => (*c, matches!(call, Call::Estop)),
+        };
+        let refused = {
+            let mut g = s.inbox.lock();
+            let n = g.waiting.entry(c).or_insert(0);
+            if *n >= INBOX_BOUND && !estop {
+                Some(i)
+            } else {
+                *n += 1;
+                g.items.push_back(i);
+                None
+            }
+        };
+        if let Some(i) = refused {
+            let id = match i {
+                Incoming::Call(_, id, _) => Some(id),
+                Incoming::Text(_, t) => match kiseki_api::parse_request(&t) {
+                    Ok((id, _)) => Some(id),
+                    Err((id, _)) => id,
+                },
+            };
+            let e = ApiError::new(
+                ErrorCode::Busy,
+                format!("too many requests waiting ({INBOX_BOUND}); read the answers first"),
+            );
+            return s.respond(c, id, Err(e));
+        }
         // A thread outside a virtual world (a server connection) does not
         // wake a participant: the wake-up would land at whatever virtual
         // instant the world happens to be at. The intake's poll picks the
@@ -870,14 +1025,18 @@ fn publisher_loop(s: &Shared) {
         if stop == Some(true) {
             return;
         }
-        s.refresh();
+        // Never waits for the machine lock.
+        s.refresh(false);
     }
 }
 
 fn intake_loop(s: &Arc<Shared>) {
     loop {
         let batch = s.inbox.wait_timeout(INTAKE_POLL, |i| {
-            (i.stop || !i.items.is_empty()).then(|| (i.stop, std::mem::take(&mut i.items)))
+            (i.stop || !i.items.is_empty()).then(|| {
+                i.waiting.clear();
+                (i.stop, std::mem::take(&mut i.items))
+            })
         });
         let Some((stop, batch)) = batch else {
             continue;
@@ -960,61 +1119,109 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             s.respond(c, Some(id), r);
         }
         Call::JobPause | Call::JobResume | Call::JobCancel => {
-            let job = lock(&s.live).job.clone();
-            let state = job.as_ref().map(|j| j.status().state);
-            let ok = match (&call, &state) {
-                (Call::JobPause, Some(JobState::Running)) => true,
-                (Call::JobResume, Some(JobState::Paused | JobState::Pausing)) => true,
-                (Call::JobCancel, Some(st)) => !st.is_final(),
-                _ => false,
-            };
-            match (ok, job) {
-                (true, Some(j)) => {
-                    match call {
-                        Call::JobPause => j.pause(),
-                        Call::JobResume => j.resume(),
-                        _ => j.cancel(),
-                    }
-                    s.respond_ok(c, id, &Ack {});
-                }
-                _ => {
-                    let what = state.map_or("no job".to_string(), |st| format!("the job is {st}"));
-                    s.respond(
-                        c,
-                        Some(id),
-                        Err(ApiError::state(
-                            s.quick_summary(),
-                            format!("{}: {what}", call.method()),
+            // Answered from what was asked of the job so far, not from the
+            // runner's status (which follows up to 100 ms later).
+            let r: Result<(), String> = {
+                let mut l = lock(&s.live);
+                let job = l.job.clone();
+                let state = job.as_ref().map(|j| j.status().state);
+                match (job, state) {
+                    (Some(j), Some(st)) if !st.is_final() => match call {
+                        Call::JobCancel => {
+                            l.cancelling = true;
+                            j.cancel();
+                            Ok(())
+                        }
+                        _ if l.cancelling => Err("the job is cancelling".into()),
+                        Call::JobPause if l.want_paused => Err(format!(
+                            "the job is {}",
+                            if st == JobState::Paused {
+                                "paused"
+                            } else {
+                                "pausing"
+                            }
                         )),
-                    );
+                        Call::JobPause => {
+                            l.want_paused = true;
+                            j.pause();
+                            Ok(())
+                        }
+                        _ if !l.want_paused => Err("the job is not paused".into()),
+                        _ => {
+                            l.want_paused = false;
+                            j.resume();
+                            Ok(())
+                        }
+                    },
+                    (_, Some(st)) => Err(format!("the job is {st}")),
+                    _ => Err("no job".into()),
                 }
+            };
+            match r {
+                Ok(()) => s.respond_ok(c, id, &Ack {}),
+                Err(what) => s.respond(
+                    c,
+                    Some(id),
+                    Err(ApiError::state(
+                        s.quick_summary(),
+                        format!("{}: {what}", call.method()),
+                    )),
+                ),
             }
         }
         Call::Estop => {
+            // 1. The latch, before anything that can wait: from here on
+            //    nothing but a later `machine.recover` queues, the
+            //    machine's recover gate is shut, and a command the command
+            //    thread has already taken sees a newer `estop_seq`.
             let (session, machine) = {
                 let mut l = lock(&s.live);
-                if l.session == Session::Connecting {
-                    l.estop_pending = true;
-                }
+                l.estop_seq += 1;
+                l.latched = true;
+                l.recover_permit = false;
                 (l.session, l.machine.clone())
             };
+            // 2. Everything queued before the stop is refused, each with
+            //    its own typed answer. Only this thread queues, so nothing
+            //    can slip in behind the drain.
+            let dropped: Vec<Queued> = s.queue.lock().items.drain(..).collect();
+            if dropped.iter().any(|q| matches!(q.call, Call::JobStart(_))) {
+                lock(&s.live).starting = false;
+            }
+            for q in &dropped {
+                let e = ApiError::new(
+                    ErrorCode::Cancelled,
+                    format!("{}: cancelled by an emergency stop", q.call.method()),
+                );
+                s.respond(q.client, Some(q.id), Err(e));
+            }
+            let n = dropped.len() as u32;
+            let note = if n == 0 {
+                String::new()
+            } else {
+                format!("; {n} queued command(s) cancelled")
+            };
+            // 3. The halt, whenever a machine exists: never decided from
+            //    the published state. `Machine::halt` is idempotent (the
+            //    heaters-off and the halts are sent again, the first fault
+            //    reason is kept). It sets the abort flag at once and then
+            //    waits for the machine lock; whatever holds that lock
+            //    (homing, the enable settle, a move's supervision) ends on
+            //    the abort flag.
             let r = match (session, machine) {
-                (Session::Up, Some(m))
-                    if !matches!(s.doc().summary, Summary::Faulted | Summary::Shutdown) =>
-                {
+                (_, Some(m)) => {
                     s.event(
                         Level::Warn,
-                        format!("emergency stop requested by client {}", c.0),
+                        format!("emergency stop requested by client {}{note}", c.0),
                     );
-                    // Abort flag, heaters off, halt to every device,
-                    // Faulted; motors stay enabled (the signal rule).
                     m.halt(ESTOP_REASON);
                     EstopResult {
                         halted: true,
                         pending: false,
+                        dropped: n,
                     }
                 }
-                (Session::Connecting, _) => {
+                (Session::Connecting, None) => {
                     s.event(
                         Level::Warn,
                         format!(
@@ -1025,16 +1232,18 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     EstopResult {
                         halted: false,
                         pending: true,
+                        dropped: n,
                     }
                 }
                 _ => EstopResult {
                     halted: false,
                     pending: false,
+                    dropped: n,
                 },
             };
             if r.halted {
                 // The answer follows the published state.
-                s.refresh();
+                s.refresh(true);
             }
             s.respond_ok(c, id, &r);
         }
@@ -1045,6 +1254,20 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             // is refused by the command thread, which looks at the machine.
             if !matches!(summary, Summary::Idle | Summary::Faulted) {
                 let e = ApiError::state(summary, format!("{}: not while {summary}", call.method()));
+                return s.respond(c, Some(id), Err(e));
+            }
+            let (latched, estop_seq) = {
+                let l = lock(&s.live);
+                (l.latched, l.estop_seq)
+            };
+            if latched && !matches!(call, Call::MachineRecover) {
+                let e = ApiError::state(
+                    Summary::Faulted,
+                    format!(
+                        "{}: an emergency stop is latched; machine.recover first",
+                        call.method()
+                    ),
+                );
                 return s.respond(c, Some(id), Err(e));
             }
             let full = {
@@ -1060,6 +1283,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                         client: c,
                         id,
                         call,
+                        estop_seq,
                     });
                     false
                 }
@@ -1072,6 +1296,8 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 return s.respond(c, Some(id), Err(e));
             }
             s.queue.notify_all();
+            // The document shows what waits.
+            s.kick();
         }
     }
 }
@@ -1096,11 +1322,14 @@ impl CommandThread {
         if let Some(cfg) = cfg {
             self.bring_up(cfg, &mut source, mopts, telemetry);
         }
-        self.s.refresh();
+        self.s.refresh(true);
         loop {
             let next = self.s.queue.wait_until(None, |q| {
                 if q.stop {
                     return Some(None);
+                }
+                if q.closing {
+                    return None;
                 }
                 let c = q.items.pop_front()?;
                 q.running = Some(c.call.method());
@@ -1109,6 +1338,8 @@ impl CommandThread {
             let Some(Some(cmd)) = next else { break };
             self.execute(cmd);
             self.s.queue.lock().running = None;
+            // `Daemon::shutdown` waits for this.
+            self.s.queue.notify_all();
             self.s.kick();
         }
         self.close();
@@ -1159,11 +1390,20 @@ impl CommandThread {
                 Err(e) => s.event(Level::Warn, format!("telemetry tap not started: {e}")),
             }
         }
+        // The latch reaches into the machine: while it is set no recover
+        // (API, `M999` on the console or in a job file) clears a fault.
+        let gate = Arc::downgrade(&s);
+        m.set_recover_gate(Some(Arc::new(move || {
+            gate.upgrade().is_none_or(|s| s.recover_allowed())
+        })));
+        // An `estop` during bring-up set the latch: under the lock that
+        // makes the machine visible, so a stop either finds the machine
+        // (and halts it itself) or is acted on here.
         let estop = {
             let mut l = lock(&s.live);
             l.machine = Some(m.clone());
             l.session = Session::Up;
-            std::mem::take(&mut l.estop_pending)
+            l.latched
         };
         if estop {
             m.halt(ESTOP_REASON);
@@ -1176,6 +1416,7 @@ impl CommandThread {
         let m = {
             let mut l = lock(&s.live);
             l.job = None;
+            l.starting = false;
             if l.session == Session::Up {
                 l.session = Session::Closing;
             }
@@ -1194,6 +1435,7 @@ impl CommandThread {
             if m.state() != State::Shutdown {
                 let _ = m.shutdown();
             }
+            m.set_recover_gate(None);
             drop(m);
         }
         if let Some(f) = self.on_close.take() {
@@ -1204,8 +1446,26 @@ impl CommandThread {
 
     fn execute(&mut self, cmd: Queued) {
         let s = self.s.clone();
-        let Queued { client, id, call } = cmd;
+        let Queued {
+            client,
+            id,
+            call,
+            estop_seq,
+        } = cmd;
         let method = call.method();
+        // Taken from the queue as a stop or the shutdown arrived.
+        let cancelled = if s.estopped_since(estop_seq) {
+            Some("cancelled by an emergency stop")
+        } else if s.stopping.load(Ordering::SeqCst) {
+            Some("the daemon is shutting down")
+        } else {
+            None
+        };
+        if let Some(why) = cancelled {
+            self.clear_starting(&call);
+            let e = ApiError::new(ErrorCode::Cancelled, format!("{method}: {why}"));
+            return s.respond(client, Some(id), Err(e));
+        }
         let Some(m) = s.machine() else {
             self.clear_starting(&call);
             let e = ApiError::state(s.quick_summary(), format!("{method}: no machine"));
@@ -1242,7 +1502,7 @@ impl CommandThread {
                         error,
                     }
                 };
-                s.refresh();
+                s.refresh(true);
                 s.notify(Notification::Console(entry));
                 s.respond(client, Some(id), r.and_then(|o| to_value(&o)));
             }
@@ -1260,20 +1520,47 @@ impl CommandThread {
                     })
                     .collect();
                 let r = axes.and_then(|axes| self.typed(&m, Command::Home(axes)));
-                s.refresh();
+                s.refresh(true);
                 s.respond(client, Some(id), r);
             }
-            Call::MachineEnable | Call::MachineDisable | Call::MachineRecover => {
+            Call::MachineEnable | Call::MachineDisable => {
                 let c = match call {
                     Call::MachineEnable => Command::Enable,
-                    Call::MachineDisable => Command::Disable,
-                    _ => Command::Recover,
+                    _ => Command::Disable,
                 };
                 let r = self.typed(&m, c);
-                s.refresh();
+                s.refresh(true);
                 s.respond(client, Some(id), r);
             }
-            Call::JobStart(p) => self.job(&m, client, id, &p.file),
+            Call::MachineRecover => {
+                // The one recover that may clear the latch: requested after
+                // the latest stop. A stop from here on shuts the gate again
+                // (`recover_permit`); one that arrives after the machine's
+                // gate was passed halts the machine once the recover has
+                // released the machine lock.
+                {
+                    let mut l = lock(&s.live);
+                    l.recover_permit = l.estop_seq == estop_seq;
+                }
+                let mut r = self.typed(&m, Command::Recover);
+                {
+                    let mut l = lock(&s.live);
+                    l.recover_permit = false;
+                    if l.estop_seq != estop_seq {
+                        if r.is_ok() {
+                            r = Err(ApiError::new(
+                                ErrorCode::Fault,
+                                "machine.recover: overtaken by an emergency stop; the machine is halted",
+                            ));
+                        }
+                    } else if r.is_ok() {
+                        l.latched = false;
+                    }
+                }
+                s.refresh(true);
+                s.respond(client, Some(id), r);
+            }
+            Call::JobStart(p) => self.job(&m, client, id, &p.file, estop_seq),
             // Reads and immediate commands never reach the queue.
             _ => s.respond(
                 client,
@@ -1316,7 +1603,7 @@ impl CommandThread {
 
     /// `job.start`: answered when the job has started; occupies this
     /// thread until the job's final state.
-    fn job(&mut self, m: &Arc<Machine>, client: ClientId, id: u64, file: &str) {
+    fn job(&mut self, m: &Arc<Machine>, client: ClientId, id: u64, file: &str, estop_seq: u64) {
         let s = self.s.clone();
         let open = || -> Result<Job, ApiError> {
             let path = files::resolve(&s.gcode_dir, file)?;
@@ -1339,21 +1626,37 @@ impl CommandThread {
             )
             .map_err(|e| ApiError::new(ErrorCode::Io, format!("{file}: {e}")))
         };
-        let job = match open() {
+        // The job becomes visible under the lock an `estop` latches with:
+        // a stop that came while the file was opened (or the motors were
+        // enabled) is seen here and the job never runs.
+        let opened = open().and_then(|job| {
+            let h = job.handle();
+            let mut l = lock(&s.live);
+            if l.estop_seq != estop_seq {
+                return Err(ApiError::new(
+                    ErrorCode::Cancelled,
+                    "job.start: cancelled by an emergency stop",
+                ));
+            }
+            l.job = Some(h.clone());
+            l.starting = false;
+            l.want_paused = false;
+            l.cancelling = false;
+            l.last_job = None;
+            Ok((job, h))
+        });
+        let (job, h) = match opened {
             Ok(j) => j,
             Err(e) => {
                 lock(&s.live).starting = false;
-                s.refresh();
+                s.refresh(true);
                 return s.respond(client, Some(id), Err(e));
             }
         };
-        let h = job.handle();
         let first = h.status();
-        {
-            let mut l = lock(&s.live);
-            l.job = Some(h.clone());
-            l.starting = false;
-            l.last_job = None;
+        if s.stopping.load(Ordering::SeqCst) {
+            // `Daemon::shutdown` may have looked before the job existed.
+            h.cancel();
         }
         if let Some(t) = &self.tap {
             let h = h.clone();
@@ -1394,6 +1697,8 @@ impl CommandThread {
         {
             let mut l = lock(&s.live);
             l.job = None;
+            l.want_paused = false;
+            l.cancelling = false;
             l.last_job = Some(JobReport {
                 status: convert::job_status(&report.status),
                 output: report.output[from..].to_vec(),
@@ -1401,7 +1706,7 @@ impl CommandThread {
         }
         // The console goes on from where the job left the modal state.
         self.it = report.interpreter;
-        s.refresh();
+        s.refresh(true);
     }
 }
 

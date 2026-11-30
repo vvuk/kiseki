@@ -594,7 +594,12 @@ pub struct Machine {
     clock: Clock,
     cleared_faults: Vec<ClearedFault>,
     warnings: Vec<String>,
+    recover_gate: std::sync::Mutex<Option<RecoverGate>>,
 }
+
+/// Asked by [`Machine::recover`] under the machine lock before it clears a
+/// fault ([`Machine::set_recover_gate`]). Must not block.
+pub type RecoverGate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// A fault a device still held from an earlier session, cleared by
 /// [`Machine::connect`].
@@ -1041,7 +1046,23 @@ impl Machine {
             clock: clock.clone(),
             cleared_faults,
             warnings,
+            recover_gate: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Install a gate on [`Machine::recover`] (every caller: API, G-code
+    /// `M999`, a job file): while it answers `false` a faulted machine
+    /// stays faulted and `recover` fails with
+    /// [`MachineError::RecoverRefused`]. It is asked with the machine lock
+    /// held, so a [`Machine::halt`] is either seen by it or runs after the
+    /// recover and faults the machine again: an owner that latches its
+    /// emergency stop there (the daemon) cannot have a stop undone by a
+    /// recover that was already on its way.
+    pub fn set_recover_gate(&self, gate: Option<RecoverGate>) {
+        *self
+            .recover_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = gate;
     }
 
     /// [`Machine::connect`] then [`Machine::configure`].
@@ -1139,7 +1160,8 @@ impl Machine {
     }
 
     /// Energise every motor and wait the driver settle time.
-    /// Configured -> Ready.
+    /// Configured -> Ready. [`Machine::abort`] during the settle wait
+    /// faults the machine (as it does for motion) within one 20 ms step.
     pub fn enable(&self) -> Result<(), MachineError> {
         let mut g = lock(&self.inner);
         match g.state {
@@ -1151,6 +1173,7 @@ impl Machine {
                 });
             }
         }
+        g.begin_op();
         let cfg = g.cfg.clone();
         let mut changed = false;
         for i in 0..g.motors.len() {
@@ -1187,6 +1210,14 @@ impl Machine {
             let t0 = clk.now();
             while clk.elapsed(t0) < settle {
                 clk.sleep(Duration::from_millis(20));
+                // [`Machine::abort`] (and so `halt`) ends the settle wait:
+                // an emergency stop does not sit out the settle time.
+                if g.abort.load(Ordering::Relaxed) {
+                    return Err(g.fault_lost(Lost {
+                        device: None,
+                        reason: "aborted".into(),
+                    }));
+                }
                 if let Err(l) = g.service(&[]) {
                     return Err(g.fault_lost(l));
                 }
@@ -1238,7 +1269,19 @@ impl Machine {
 
     /// Status (state, position, clocks).
     pub fn status(&self) -> Status {
-        let g = lock(&self.inner);
+        Self::status_of(&lock(&self.inner))
+    }
+
+    /// [`Machine::status`] and [`Machine::fans`] in one look, only if the
+    /// machine lock is free: `None` while an operation holds it (a homing
+    /// approach, the enable settle, a recover). Never waits: for a
+    /// publisher that must not stall behind a long operation.
+    pub fn try_status(&self) -> Option<(Status, Vec<crate::FanStatus>)> {
+        let g = self.inner.try_lock()?;
+        Some((Self::status_of(&g), g.thermal.fan_status()))
+    }
+
+    fn status_of(g: &Inner) -> Status {
         let now = g.clock().now();
         Status {
             state: g.state.clone(),
@@ -2158,6 +2201,14 @@ impl Machine {
                 }
             }
             _ => return Ok(g.state.clone()),
+        }
+        let gate = self
+            .recover_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if gate.is_some_and(|ok| !ok()) {
+            return Err(MachineError::RecoverRefused);
         }
         // Nothing queued before the fault survives it (a pending item or a
         // window the motion thread has not dropped yet).

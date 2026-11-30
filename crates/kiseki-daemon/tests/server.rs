@@ -8,7 +8,8 @@
 //! (outside the world) into a daemon running in virtual time.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 // Real sockets against a real clock (and plain socket I/O from the test
-// thread): nothing here sleeps.
+// thread). The only sleeps are 5 ms steps of capped waits for a server
+// thread to notice a closed connection.
 #![allow(clippy::disallowed_methods)]
 
 use kiseki_api::{ServerMessage, Summary};
@@ -32,6 +33,10 @@ fn sock(name: &str) -> PathBuf {
 /// A daemon on the real clock whose config did not load: the API is up,
 /// there is no machine (the server never needs one).
 fn config_error_daemon(name: &str) -> (Daemon, Server, PathBuf) {
+    config_error_daemon_on(name, "127.0.0.1:0")
+}
+
+fn config_error_daemon_on(name: &str, tcp: &str) -> (Daemon, Server, PathBuf) {
     let clock = kiseki_time::Clock::real();
     let (source, _) = kiseki_daemon::sim_source(SimOptions::default());
     let opts = DaemonOptions::new(
@@ -46,7 +51,7 @@ fn config_error_daemon(name: &str) -> (Daemon, Server, PathBuf) {
         &daemon.handle(),
         ServerOptions {
             unix: Some(path.clone()),
-            tcp: Some("127.0.0.1:0".into()),
+            tcp: Some(tcp.into()),
             allow_origins: vec!["http://localhost:5173".into()],
             static_dir: None,
         },
@@ -133,7 +138,7 @@ fn unix_socket_serves_lines_with_typed_errors() {
     a.send("\n{\"id\":4,\"method\":\"estop\"}\n{\"id\":5,\"method\":\"files.list\"}");
     assert_eq!(
         a.read()["result"],
-        json!({"halted": false, "pending": false})
+        json!({"halted": false, "pending": false, "dropped": 0})
     );
     assert_eq!(a.read()["id"], 5);
 
@@ -238,6 +243,197 @@ fn websocket_checks_the_origin() {
     s.read_to_string(&mut page).unwrap();
     assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
     assert!(page.contains("The Kiseki daemon is running"));
+    drop(srv);
+    daemon.shutdown();
+}
+
+/// A daemon bound to every address serves its own page through whichever
+/// address the browser used, and still refuses every other origin.
+#[test]
+fn a_wildcard_bind_accepts_the_origin_of_the_address_reached() {
+    let (daemon, srv, _path) = config_error_daemon_on("wild", "0.0.0.0:0");
+    let port = srv.tcp_addr().unwrap().port();
+    assert!(server::is_exposed(&srv.tcp_addr().unwrap()));
+    let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    for bad in [
+        format!("http://evil.example:{port}"),
+        // The bind address is not where any page was loaded from.
+        format!("http://0.0.0.0:{port}"),
+        // Another address of some machine: not the one this connection
+        // arrived on.
+        format!("http://192.0.2.7:{port}"),
+        format!("http://printer.local:{port}"),
+    ] {
+        match ws_connect(addr, Some(&bad)) {
+            Err(tungstenite::Error::Http(r)) => assert_eq!(r.status(), 403, "{bad}"),
+            Ok(_) => panic!("origin {bad} was accepted"),
+            Err(e) => panic!("origin {bad}: {e}"),
+        }
+    }
+    for ok in [
+        format!("http://127.0.0.1:{port}"),
+        format!("http://localhost:{port}"),
+        "http://localhost:5173".to_string(),
+    ] {
+        let mut ws = ws_connect(addr, Some(&ok)).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        let hello: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(hello["type"], "hello", "{ok}");
+        let _ = ws.close(None);
+    }
+    drop(srv);
+    daemon.shutdown();
+}
+
+/// A frame declared longer than the request cap ends the connection when
+/// its header arrives: the payload is never waited for, let alone kept.
+#[test]
+fn an_oversized_websocket_frame_is_refused_at_its_header() {
+    let (daemon, srv, _path) = config_error_daemon("big");
+    let addr = srv.tcp_addr().unwrap();
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(
+        format!(
+            "GET /api/ws HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    // The handshake answer and the hello frame.
+    let mut seen = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while !String::from_utf8_lossy(&seen).contains("\"type\":\"hello\"") {
+        let n = s.read(&mut chunk).unwrap();
+        assert!(n > 0, "closed before the hello");
+        seen.extend_from_slice(&chunk[..n]);
+    }
+    assert!(seen.starts_with(b"HTTP/1.1 101"));
+    assert_eq!(daemon.handle().clients(), 1);
+    // A masked text frame of 8 MiB: the header and 16 bytes of it, no more.
+    let mut frame = vec![0x81, 0x80 | 127];
+    frame.extend_from_slice(&(8u64 << 20).to_be_bytes());
+    frame.extend_from_slice(&[1, 2, 3, 4]);
+    frame.extend_from_slice(&[b'x'; 16]);
+    s.write_all(&frame).unwrap();
+    // The daemon ends the connection without the other 8 MiB.
+    let mut rest = Vec::new();
+    let end = s.read_to_end(&mut rest);
+    assert!(end.is_ok(), "the connection was not closed: {end:?}");
+    for _ in 0..2000 {
+        if daemon.handle().clients() == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(daemon.handle().clients(), 0);
+    // A frame at the cap is still a request (answered: not JSON).
+    let mut ws = ws_connect(addr, None).unwrap();
+    let _hello = ws.read().unwrap();
+    ws.send(tungstenite::Message::text("x".repeat(server::MAX_REQUEST)))
+        .unwrap();
+    let r: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(r["error"]["code"], "bad-request");
+    drop(srv);
+    daemon.shutdown();
+}
+
+/// Connections are bounded over both listeners; one more gets a typed
+/// refusal and no thread; a place freed is a place again.
+#[test]
+fn connections_beyond_the_bound_are_refused() {
+    let (daemon, srv, path) = config_error_daemon("cap");
+    let addr = srv.tcp_addr().unwrap();
+    let mut held: Vec<Conn> = (0..server::MAX_CONNECTIONS)
+        .map(|_| {
+            let mut c = Conn::open(&path);
+            assert_eq!(c.read()["type"], "hello");
+            c
+        })
+        .collect();
+    assert_eq!(srv.connections(), server::MAX_CONNECTIONS);
+    // Unix: an error line, then the end.
+    let mut over = Conn::open(&path);
+    let r = over.read();
+    assert_eq!(
+        (r["id"].clone(), r["error"]["code"].clone()),
+        (Value::Null, json!("busy"))
+    );
+    assert!(
+        r["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("too many connections")
+    );
+    let mut l = String::new();
+    assert_eq!(over.r.read_line(&mut l).unwrap(), 0, "{l}");
+    // TCP: 503, for a page and for the WebSocket alike.
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut page = String::new();
+    let _ = s.read_to_string(&mut page);
+    assert!(page.starts_with("HTTP/1.1 503"), "{page}");
+    match ws_connect(addr, None) {
+        Err(tungstenite::Error::Http(r)) => assert_eq!(r.status(), 503),
+        Ok(_) => panic!("accepted beyond the bound"),
+        Err(e) => panic!("{e}"),
+    }
+    // The ones inside the bound still work, an estop included.
+    let r = held[0].call(r#"{"id":1,"method":"estop"}"#);
+    assert_eq!(r["result"]["halted"], false);
+    assert_eq!(daemon.handle().clients(), server::MAX_CONNECTIONS);
+    // One leaves: its place is free (bounded wait on its threads).
+    held.pop();
+    for _ in 0..2000 {
+        if srv.connections() < server::MAX_CONNECTIONS {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(srv.connections(), server::MAX_CONNECTIONS - 1);
+    let mut again = Conn::open(&path);
+    assert_eq!(again.read()["type"], "hello");
+    drop(again);
+    drop(held);
+    drop(srv);
+    daemon.shutdown();
+}
+
+/// `echo request | nc -U socket`: the client ends its sending side and
+/// still reads its answers.
+#[test]
+fn a_half_closed_unix_client_gets_its_answers() {
+    let (daemon, srv, path) = config_error_daemon("half");
+    let mut c = Conn::open(&path);
+    c.send(r#"{"id":1,"method":"state.get"}"#);
+    c.send(r#"{"id":2,"method":"files.list"}"#);
+    c.send("not json");
+    c.w.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(c.read()["type"], "hello");
+    let r = c.read();
+    assert_eq!(
+        (r["id"].clone(), r["result"]["summary"].clone()),
+        (json!(1), json!("config-error"))
+    );
+    assert_eq!(c.read()["id"], 2);
+    assert_eq!(c.read()["error"]["code"], "bad-request");
+    // Then the daemon closes its side.
+    let mut l = String::new();
+    assert_eq!(c.r.read_line(&mut l).unwrap(), 0, "{l}");
+    for _ in 0..2000 {
+        if daemon.handle().clients() == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(daemon.handle().clients(), 0);
+    // A client that says nothing and half-closes just ends.
+    let mut c = Conn::open(&path);
+    c.w.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(c.read()["type"], "hello");
+    let mut l = String::new();
+    assert_eq!(c.r.read_line(&mut l).unwrap(), 0, "{l}");
     drop(srv);
     daemon.shutdown();
 }

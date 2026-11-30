@@ -227,7 +227,8 @@ fn a_config_that_does_not_load_leaves_the_api_up() {
         estop(&c),
         EstopResult {
             halted: false,
-            pending: false
+            pending: false,
+            dropped: 0
         }
     );
     assert!(sim.lock().unwrap().is_none());
@@ -510,7 +511,8 @@ fn estop_mid_move_halts_within_the_bound() {
         e,
         EstopResult {
             halted: true,
-            pending: false
+            pending: false,
+            dropped: 0
         }
     );
     // The answer is sent after `Machine::halt` returned: every reachable
@@ -551,15 +553,22 @@ fn estop_mid_move_halts_within_the_bound() {
         assert!(th.lock().unwrap().heater_on.iter().all(|on| !on));
     }
 
-    // Faulted: a second estop is a no-op; nothing but recover is taken;
+    // Faulted: a second estop halts again (idempotent: the reason and the
+    // release timer of the first stay); nothing but recover is taken;
     // nothing recovers by itself.
+    let release = m.release_in_s.unwrap();
     assert_eq!(
         estop(&c),
         EstopResult {
-            halted: false,
-            pending: false
+            halted: true,
+            pending: false,
+            dropped: 0
         }
     );
+    let d = c.state().unwrap();
+    let m = machine(&d);
+    assert_eq!(m.reason.as_deref(), Some(kiseki_daemon::core::ESTOP_REASON));
+    assert!(m.release_in_s.unwrap() < release, "{m:?}");
     for call in [
         Call::GcodeRun(GcodeRunParams { line: "G28".into() }),
         Call::MachineEnable,
@@ -658,7 +667,8 @@ fn estop_during_bring_up_halts_once_the_machine_exists() {
         estop(&c),
         EstopResult {
             halted: false,
-            pending: true
+            pending: true,
+            dropped: 0
         }
     );
     let d = wait(&c, 30, |d| d.summary != Summary::Connecting);
@@ -1012,4 +1022,456 @@ fn the_same_seed_gives_the_same_event_log() {
     assert!(a.len() >= 6, "{a:#?}");
     assert_eq!(a, b);
     assert_eq!(ia, ib);
+}
+
+// ---- the emergency stop latch (review finding 1) ----
+
+fn toolhead(r: &Rig) -> [f64; 3] {
+    r.sim.lock().unwrap().as_ref().unwrap().toolhead()
+}
+
+fn answer(c: &LocalClient, id: u64, secs: u64) -> Result<serde_json::Value, ApiError> {
+    c.wait(Some(id), Duration::from_secs(secs))
+        .unwrap_or_else(|| panic!("request {id} was not answered"))
+        .into_result()
+}
+
+/// Faulted and staying so: nothing moves, nothing heats, for `ms`.
+fn assert_stays_halted(r: &Rig, c: &LocalClient, ms: u64) {
+    let at = toolhead(r);
+    r.sleep(ms);
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Faulted, "{d:?}");
+    assert_eq!(machine(&d).state, "faulted");
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{:?}", d.heaters);
+    assert_eq!(toolhead(r), at, "the toolhead moved after the stop");
+}
+
+/// The reviewer's reproduction: after a stop, one client sends recover,
+/// enable, home, a move and a stop in one go. The stop used to be answered
+/// `halted: false` (decided from the published summary) and everything
+/// before it then ran.
+#[test]
+fn estop_behind_a_recover_and_more_is_never_dropped() {
+    let (r, c) = Rig::up(31, &[]);
+    home(&c);
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    assert!(estop(&c).halted);
+    assert_eq!(c.state().unwrap().summary, Summary::Faulted);
+    let before = toolhead(&r);
+    let rec = c.send(Call::MachineRecover);
+    let en = c.send(Call::MachineEnable);
+    let hm = c.send(Call::MachineHome(HomeParams::default()));
+    let mv = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "G1 X150 Y150 F3000".into(),
+    }));
+    let es = c.send(Call::Estop);
+    let e: EstopResult = serde_json::from_value(answer(&c, es, 5).unwrap()).unwrap();
+    assert!(e.halted && !e.pending, "{e:?}");
+    // The recover was requested before this stop: it does not clear it.
+    let rec = answer(&c, rec, 20).unwrap_err();
+    assert!(
+        matches!(rec.code, ErrorCode::Cancelled | ErrorCode::Fault),
+        "{rec:?}"
+    );
+    // Behind the first stop's latch nothing but a recover was taken.
+    for id in [en, hm, mv] {
+        let e = answer(&c, id, 20).unwrap_err();
+        assert_eq!(
+            (e.code, e.summary),
+            (ErrorCode::State, Some(Summary::Faulted)),
+            "{e:?}"
+        );
+        assert!(e.message.contains("emergency stop is latched"), "{e:?}");
+    }
+    assert_stays_halted(&r, &c, 5000);
+    assert_eq!(toolhead(&r), before);
+    // A recover requested after the stop clears it; then all is normal.
+    c.call(Call::MachineRecover).unwrap();
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+    home(&c);
+    gcode(&c, "G1 X30 Y30 F6000").unwrap();
+    let at = toolhead(&r);
+    assert!(
+        (at[0] - 30.0).abs() < 0.1 && (at[1] - 30.0).abs() < 0.1,
+        "{at:?}"
+    );
+}
+
+/// The same with the recover alone, and with the stop sent first: only
+/// the order of the requests decides, at one and the same instant.
+#[test]
+fn estop_and_recover_in_one_instant_follow_their_order() {
+    let (r, c) = Rig::up(32, &[]);
+    home(&c);
+    assert!(estop(&c).halted);
+    // recover, then stop: halted.
+    let rec = c.send(Call::MachineRecover);
+    let e = estop(&c);
+    assert!(e.halted, "{e:?}");
+    assert!(answer(&c, rec, 20).is_err());
+    assert_stays_halted(&r, &c, 2000);
+    // stop, then recover: the recover was requested after it and clears it.
+    let es = c.send(Call::Estop);
+    let rec = c.send(Call::MachineRecover);
+    assert!(answer(&c, es, 5).is_ok());
+    answer(&c, rec, 20).unwrap();
+    r.sleep(1000);
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Idle);
+    // Not re-energised by the recover: heater targets stay 0.
+    assert!(d.heaters.iter().all(|h| h.target == 0.0));
+}
+
+/// A stop sent at several instants after a recover was requested: before
+/// the command thread took it, while it runs, after it finished. Whatever
+/// the instant, the machine ends halted, and a later recover brings it
+/// back.
+#[test]
+fn estop_racing_a_recover_always_ends_halted() {
+    let (r, c) = Rig::up(36, &[]);
+    let other = r.client();
+    home(&c);
+    assert!(estop(&c).halted);
+    let mut outcomes = std::collections::BTreeMap::<String, u32>::new();
+    for us in [
+        0u64, 20, 50, 100, 150, 200, 300, 400, 500, 700, 1000, 1500, 2000, 3000, 5000, 10_000,
+        50_000, 500_000,
+    ] {
+        let rec = c.send(Call::MachineRecover);
+        r.clock.sleep(Duration::from_micros(us));
+        let e = estop(&other);
+        assert!(e.halted, "{us} us: {e:?}");
+        let a = answer(&c, rec, 20);
+        let kind = match &a {
+            Ok(_) => "recovered, then halted".to_string(),
+            Err(e) if e.code == ErrorCode::Cancelled => "cancelled in the queue".into(),
+            Err(e) if e.message.contains("overtaken") => "overtaken while running".into(),
+            Err(e) if e.message.contains("recover refused") => "refused at the gate".into(),
+            // The halt's abort flag ended the recover's own alignment move.
+            Err(e) if e.code == ErrorCode::Fault && e.message.contains("aborted") => {
+                "aborted while running".into()
+            }
+            Err(e) => panic!("{us} us: {e:?}"),
+        };
+        println!("stop {us} us after the recover request: {kind}");
+        *outcomes.entry(kind).or_default() += 1;
+        assert_stays_halted(&r, &c, 700);
+        // Nothing else is taken meanwhile.
+        let e = c.call(Call::MachineEnable).unwrap_err();
+        assert_eq!(e.code, ErrorCode::State, "{us} us");
+        c.call(Call::MachineRecover).unwrap();
+        assert_eq!(c.state().unwrap().summary, Summary::Idle, "{us} us");
+        // Back to faulted for the next round.
+        assert!(estop(&c).halted);
+    }
+    println!("{outcomes:?}");
+    // The instants cover a recover that finished first and one that did not.
+    assert!(
+        outcomes.contains_key("recovered, then halted"),
+        "{outcomes:?}"
+    );
+    assert!(outcomes.len() >= 2, "{outcomes:?}");
+}
+
+/// A stop with commands waiting: each is answered `cancelled`, none runs,
+/// a queued `job.start` leaves nothing behind.
+#[test]
+fn estop_cancels_everything_queued() {
+    let (r, c) = Rig::up(37, &[("ring.gcode", &program(1))]);
+    let other = r.client();
+    home(&c);
+    gcode(&c, "G1 X20 Y20 F6000").unwrap();
+    let running = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "G1 X200 Y200 F1200".into(),
+    }));
+    r.sleep(500);
+    let mut queued: Vec<u64> = (0..4)
+        .map(|i| {
+            c.send(Call::GcodeRun(GcodeRunParams {
+                line: format!("G1 X{} Y50 F6000", 50 + 10 * i),
+            }))
+        })
+        .collect();
+    queued.push(c.send(Call::MachineDisable));
+    queued.push(c.send(Call::JobStart(JobStartParams {
+        file: "ring.gcode".into(),
+    })));
+    r.sleep(100);
+    let d = other.state().unwrap();
+    assert_eq!(
+        (d.queue.running.as_deref(), d.queue.pending),
+        (Some("gcode.run"), 6)
+    );
+    // The document and the refusals agree from the moment the start waits.
+    assert_eq!(d.summary, Summary::Printing);
+    let e = estop(&other);
+    assert_eq!(
+        e,
+        EstopResult {
+            halted: true,
+            pending: false,
+            dropped: 6
+        }
+    );
+    for id in queued {
+        let e = answer(&c, id, 5).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Cancelled, "{e:?}");
+        assert!(e.message.contains("emergency stop"), "{e:?}");
+    }
+    assert_eq!(answer(&c, running, 5).unwrap_err().code, ErrorCode::Fault);
+    let d = other.state().unwrap();
+    assert_eq!((d.summary, d.queue.pending), (Summary::Faulted, 0));
+    assert_eq!(d.job, None);
+    assert_stays_halted(&r, &c, 3000);
+    // Each request was answered once.
+    assert!(!c.answered(running));
+    // After a recover the console is free again (no start left pending).
+    c.call(Call::MachineRecover).unwrap();
+    gcode(&c, "M114").unwrap();
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+}
+
+/// While the latch is set no recover gets through the machine: a job file
+/// that keeps sending `M999` cannot undo a stop.
+#[test]
+fn a_recover_inside_a_job_cannot_undo_an_estop() {
+    let text = "M999\n".repeat(200_000);
+    let (r, c) = Rig::up(38, &[("recover.gcode", &text)]);
+    home(&c);
+    start(&c, "recover.gcode").unwrap();
+    wait(&c, 60, |d| job_line(d) > 50);
+    assert!(estop(&c).halted);
+    let d = wait(&c, 5, |d| d.job.is_none());
+    assert_eq!(d.summary, Summary::Faulted);
+    let last = d.last_job.unwrap().status;
+    assert_eq!(last.state, "failed");
+    assert!(last.read_line < 190_000, "the job ran on: {last:?}");
+    // It was the machine's recover gate that stopped it.
+    assert!(
+        last.reason.as_deref().unwrap().contains("recover refused"),
+        "{last:?}"
+    );
+    assert_stays_halted(&r, &c, 2000);
+    // The console's M999 is refused like any command but machine.recover.
+    let e = gcode(&c, "M999").unwrap_err();
+    assert_eq!(
+        (e.code, e.summary),
+        (ErrorCode::State, Some(Summary::Faulted))
+    );
+    assert_stays_halted(&r, &c, 500);
+    c.call(Call::MachineRecover).unwrap();
+    assert_eq!(c.state().unwrap().summary, Summary::Idle);
+    // Without a latch the console's M999 is an ordinary command.
+    gcode(&c, "M999").unwrap();
+}
+
+/// The 100 ms target (simulator) also holds while the command thread is in
+/// homing, a heat wait or the driver settle time of an enable.
+#[test]
+fn estop_under_long_operations_stays_within_the_bound() {
+    let (r, c) = Rig::up(33, &[]);
+    let other = r.client();
+    let stop = |what: &str, call: Call, lead_ms: u64, running: &str| {
+        let id = c.send(call);
+        r.sleep(lead_ms);
+        assert_eq!(
+            other.state().unwrap().queue.running.as_deref(),
+            Some(running),
+            "{what}"
+        );
+        let t0 = r.clock.now();
+        let e = estop(&other);
+        let took = r.clock.elapsed(t0);
+        println!(
+            "estop during {what}: {:.3} ms of virtual time",
+            took.as_secs_f64() * 1e3
+        );
+        assert!(e.halted, "{what}: {e:?}");
+        assert!(took <= Duration::from_millis(100), "{what}: {took:?}");
+        let a = answer(&c, id, 10);
+        assert!(a.is_err(), "{what}: {a:?}");
+        assert_stays_halted(&r, &c, 500);
+        c.call(Call::MachineRecover).unwrap();
+        let _ = c.call(Call::MachineDisable);
+    };
+    // The settle time of the enable (130 ms): stopped 50 ms into it.
+    stop("machine.enable", Call::MachineEnable, 50, "machine.enable");
+    c.call(Call::MachineEnable).unwrap();
+    stop(
+        "machine.home",
+        Call::MachineHome(HomeParams::default()),
+        700,
+        "machine.home",
+    );
+    c.call(Call::MachineEnable).unwrap();
+    stop(
+        "a heat wait",
+        Call::GcodeRun(GcodeRunParams {
+            line: "M109 S150".into(),
+        }),
+        2000,
+        "gcode.run",
+    );
+}
+
+// ---- the published state (review findings 2, 10) ----
+
+/// The state document keeps advancing while the command thread holds the
+/// machine lock (a homing approach), shows the command that runs, and
+/// says how old its machine part is.
+#[test]
+fn the_state_document_advances_during_homing_and_moves() {
+    let (r, c) = Rig::up(39, &[]);
+    let other = r.client();
+    c.call(Call::MachineEnable).unwrap();
+    let watch = |call: Call, running: &str, ms: u64| {
+        let id = c.send(call);
+        let (mut max_age, mut max_machine_age) = (0.0f64, 0.0f64);
+        let t0 = r.clock.now();
+        let base = other.state().unwrap().t_s;
+        for i in 0..(ms / 50) {
+            r.sleep(50);
+            let d = other.state().unwrap();
+            let now = base + r.clock.elapsed(t0).as_secs_f64();
+            max_age = max_age.max(now - d.t_s);
+            max_machine_age = max_machine_age.max(d.machine_age_s);
+            assert_eq!(d.queue.running.as_deref(), Some(running), "poll {i}");
+        }
+        println!(
+            "{running}: document at most {max_age:.3} s old, its machine part {max_machine_age:.3} s"
+        );
+        // The publisher's period plus the poll's own step.
+        assert!(max_age <= 0.31, "{running}: {max_age}");
+        (id, max_machine_age)
+    };
+    let (id, _) = watch(
+        Call::MachineHome(HomeParams::default()),
+        "machine.home",
+        1500,
+    );
+    answer(&c, id, 120).unwrap();
+    let d = c.state().unwrap();
+    assert_eq!(
+        (d.queue.running.clone(), d.machine_age_s < 0.3),
+        (None, true)
+    );
+    assert_eq!(machine(&d).homed, [true; 3]);
+    // A long move does not hold the machine lock: the machine part stays
+    // fresh.
+    let (id, machine_age) = watch(
+        Call::GcodeRun(GcodeRunParams {
+            line: "G1 X200 Y200 F1500".into(),
+        }),
+        "gcode.run",
+        3000,
+    );
+    assert!(machine_age <= 0.31, "{machine_age}");
+    answer(&c, id, 120).unwrap();
+}
+
+// ---- job control (review finding 11), shutdown (finding 4) ----
+
+#[test]
+fn job_control_answers_follow_the_requests() {
+    let text = program(1);
+    let (r, c) = Rig::up(35, &[("ring.gcode", &text)]);
+    home(&c);
+    start(&c, "ring.gcode").unwrap();
+    wait(&c, 600, |d| job_line(d) > 30);
+    // Pause, then resume at once (the runner has not shown `pausing` yet):
+    // the resume is taken and the job goes on.
+    c.call(Call::JobPause).unwrap();
+    let e = c.call(Call::JobPause).unwrap_err();
+    assert!(e.message.contains("pausing"), "{e:?}");
+    c.call(Call::JobResume).unwrap();
+    let e = c.call(Call::JobResume).unwrap_err();
+    assert!(e.message.contains("not paused"), "{e:?}");
+    let line = job_line(&c.state().unwrap());
+    r.sleep(3000);
+    let d = c.state().unwrap();
+    assert_eq!(d.summary, Summary::Printing);
+    assert!(job_line(&d) > line, "the job did not go on");
+    // Pause for real, cancel, then nothing but a cancel is taken.
+    c.call(Call::JobPause).unwrap();
+    wait(&c, 30, |d| d.summary == Summary::Paused);
+    c.call(Call::JobCancel).unwrap();
+    for call in [Call::JobResume, Call::JobPause] {
+        let e = c.call(call).unwrap_err();
+        assert_eq!(e.code, ErrorCode::State);
+        assert!(e.message.contains("cancelling"), "{e:?}");
+    }
+    c.call(Call::JobCancel).unwrap();
+    let d = wait(&c, 30, |d| d.job.is_none());
+    assert_eq!(d.last_job.unwrap().status.state, "cancelled");
+    assert_eq!(c.call(Call::JobCancel).unwrap_err().code, ErrorCode::State);
+    // A new job starts with a clean slate.
+    start(&c, "ring.gcode").unwrap();
+    c.call(Call::JobPause).unwrap();
+    wait(&c, 60, |d| d.summary == Summary::Paused);
+    c.call(Call::JobResume).unwrap();
+    wait(&c, 30, |d| d.summary == Summary::Printing);
+    c.call(Call::JobCancel).unwrap();
+    wait(&c, 30, |d| d.job.is_none());
+}
+
+/// A shutdown while `job.start` is enabling the motors or opening its
+/// file, at several instants: it always ends and the job does not run on
+/// (promptly in the start phase; once the job runs, a shutdown is a job
+/// cancel, which lets the operation under way finish).
+#[test]
+fn shutdown_during_a_job_start_ends_promptly() {
+    let text = program(1);
+    for (seed, ms) in [(40, 0), (41, 15), (42, 120), (43, 140), (44, 400)] {
+        let (mut r, c) = Rig::up(seed, &[("ring.gcode", &text)]);
+        let _id = c.send(Call::JobStart(JobStartParams {
+            file: "ring.gcode".into(),
+        }));
+        r.sleep(ms);
+        let t0 = r.clock.now();
+        drop(c);
+        r.daemon.take().unwrap().shutdown();
+        let took = r.clock.elapsed(t0);
+        println!(
+            "shutdown {ms} ms into job.start: {:.3} s",
+            took.as_secs_f64()
+        );
+        let limit = if ms < 200 { 1 } else { 60 };
+        assert!(took < Duration::from_secs(limit), "{ms} ms: {took:?}");
+        assert!(r.sim.lock().unwrap().is_none());
+    }
+    // A daemon dropped without `shutdown` ends the same way.
+    let (mut r, c) = Rig::up(45, &[]);
+    c.call(Call::MachineEnable).unwrap();
+    drop(c);
+    drop(r.daemon.take());
+    assert!(
+        r.sim.lock().unwrap().is_none(),
+        "the simulator was not stopped"
+    );
+}
+
+/// One client cannot fill the inbox; a stop is taken whatever waits.
+#[test]
+fn the_inbox_is_bounded_per_client_and_never_refuses_an_estop() {
+    let (r, c) = Rig::up(46, &[]);
+    let other = r.client();
+    c.call(Call::MachineEnable).unwrap();
+    let bound = kiseki_daemon::core::INBOX_BOUND;
+    // All sent in one instant: the intake has not run in between.
+    let ids: Vec<u64> = (0..bound + 5).map(|_| c.send(Call::StateGet)).collect();
+    let es = c.send(Call::Estop);
+    let fine = other.send(Call::StateGet);
+    let mut busy = 0;
+    for id in ids {
+        if let Err(e) = answer(&c, id, 5) {
+            assert_eq!(e.code, ErrorCode::Busy, "{e:?}");
+            busy += 1;
+        }
+    }
+    assert_eq!(busy, 5);
+    let e: EstopResult = serde_json::from_value(answer(&c, es, 5).unwrap()).unwrap();
+    assert!(e.halted);
+    answer(&other, fine, 5).unwrap();
+    assert_stays_halted(&r, &c, 200);
 }

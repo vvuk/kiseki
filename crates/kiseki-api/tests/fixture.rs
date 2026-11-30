@@ -19,6 +19,10 @@
 //! 3. On the web side `npm run check` asserts that the deep key set and
 //!    leaf types of the fixture equal those of the TypeScript types
 //!    (`web/src/lib/api/schema-check.ts`), and `npm test` parses it.
+//! 4. Enum values: the fixture's `enums` lists every variant of every
+//!    string enum (see [`enums`]); `npm test` (`schema.test.ts`) asserts
+//!    each list equals the TypeScript union's value list, and that every
+//!    enum-typed value elsewhere in the fixture is one of them.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::*;
@@ -69,6 +73,7 @@ fn state() -> StateDoc {
                 link_failed: Some("link lost".into()),
             }],
         }),
+        machine_age_s: 0.5,
         heaters: vec![HeaterState {
             name: "hotend".into(),
             temp: Some(204.5),
@@ -98,6 +103,87 @@ fn error() -> ApiError {
         message: "printing".into(),
         summary: Some(Summary::Printing),
     }
+}
+
+/// Every variant of every enum that crosses the wire as a string. The
+/// `match` in each has no wildcard: a variant added in `kiseki-api` stops
+/// this file compiling until it is listed.
+fn enums() -> Value {
+    let summary = [
+        Summary::ConfigError,
+        Summary::NoDevice,
+        Summary::Connecting,
+        Summary::Idle,
+        Summary::Printing,
+        Summary::Paused,
+        Summary::Faulted,
+        Summary::Shutdown,
+    ];
+    for v in &summary {
+        match v {
+            Summary::ConfigError
+            | Summary::NoDevice
+            | Summary::Connecting
+            | Summary::Idle
+            | Summary::Printing
+            | Summary::Paused
+            | Summary::Faulted
+            | Summary::Shutdown => {}
+        }
+    }
+    let error_code = [
+        ErrorCode::BadRequest,
+        ErrorCode::UnknownMethod,
+        ErrorCode::State,
+        ErrorCode::Refused,
+        ErrorCode::Fault,
+        ErrorCode::Busy,
+        ErrorCode::Cancelled,
+        ErrorCode::NotFound,
+        ErrorCode::Io,
+    ];
+    for v in &error_code {
+        match v {
+            ErrorCode::BadRequest
+            | ErrorCode::UnknownMethod
+            | ErrorCode::State
+            | ErrorCode::Refused
+            | ErrorCode::Fault
+            | ErrorCode::Busy
+            | ErrorCode::Cancelled
+            | ErrorCode::NotFound
+            | ErrorCode::Io => {}
+        }
+    }
+    for v in &TOPICS {
+        match v {
+            Topic::State | Topic::Event | Topic::Console | Topic::Job => {}
+        }
+    }
+    let session = [
+        Session::None,
+        Session::Connecting,
+        Session::Up,
+        Session::Closing,
+    ];
+    for v in &session {
+        match v {
+            Session::None | Session::Connecting | Session::Up | Session::Closing => {}
+        }
+    }
+    let level = [Level::Info, Level::Warn, Level::Error];
+    for v in &level {
+        match v {
+            Level::Info | Level::Warn | Level::Error => {}
+        }
+    }
+    json!({
+        "summary": summary,
+        "error_code": error_code,
+        "topic": TOPICS,
+        "session": session,
+        "level": level,
+    })
 }
 
 fn fixture() -> Value {
@@ -161,6 +247,7 @@ fn fixture() -> Value {
             Call::Estop => serde_json::to_value(EstopResult {
                 halted: true,
                 pending: false,
+                dropped: 2,
             }),
         }
         .unwrap();
@@ -173,6 +260,7 @@ fn fixture() -> Value {
     assert_eq!(requests.len(), METHODS.len(), "a method is missing here");
     let note = |n: Notification| serde_json::to_value(ServerMessage::Notification(n)).unwrap();
     json!({
+        "enums": enums(),
         "hello": ServerMessage::Hello(Hello {
             kind: "hello".into(),
             api: API_VERSION,

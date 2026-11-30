@@ -50,7 +50,8 @@ and pressure advance"), not on hardware, no calibration tools. Host daemon
 (`docs/daemon-proposal.md`, accepted 2026-11-30): slice 1 runs on the
 simulator only (`kiseki-daemon --config printers/<x>.kdl --sim`: owns the
 machine, one serialised command queue, console G-code, one print job with
-pause/resume/cancel, emergency stop outside the queue, typed JSON API
+pause/resume/cancel, emergency stop outside the queue (a latch: cancels
+what is queued, cleared only by a recover requested after it), typed JSON API
 (`kiseki-api`) on a Unix socket and a loopback WebSocket with an Origin
 check, no authentication; clients `kiseki-cli --daemon` and the web
 `#/control` page); real devices, reconnect, config reload, upload, tokens

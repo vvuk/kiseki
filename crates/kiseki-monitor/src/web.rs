@@ -199,6 +199,9 @@ fn handle(
     static_file(s, &req.method, &req.path, dir, PLACEHOLDER)
 }
 
+/// Longest inbound WebSocket message (the feed takes none of substance).
+const MAX_INBOUND: usize = 64 << 10;
+
 /// How many backlog messages go out between flushes.
 const FLUSH_EVERY: usize = 64;
 
@@ -211,7 +214,7 @@ fn websocket(
     cap: usize,
 ) -> std::io::Result<()> {
     // No Origin check: the feed is read-only (docs/monitor.md).
-    let mut ws = kiseki_httpd::accept_websocket(s.try_clone()?, |_| true)?;
+    let mut ws = kiseki_httpd::accept_websocket(s.try_clone()?, MAX_INBOUND, |_| true)?;
     // Register before copying the history: a record arriving in between
     // is then sent twice at worst (clients key snapshots by `seq`), never
     // lost.

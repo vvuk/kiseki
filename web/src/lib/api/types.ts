@@ -15,28 +15,38 @@ export const WS_PATH = '/api/ws';
 type N = number | null;
 type S = string | null;
 
-export type Summary =
-  | 'config-error'
-  | 'no-device'
-  | 'connecting'
-  | 'idle'
-  | 'printing'
-  | 'paused'
-  | 'faulted'
-  | 'shutdown';
-export type ErrorCode =
-  | 'bad-request'
-  | 'unknown-method'
-  | 'state'
-  | 'refused'
-  | 'fault'
-  | 'busy'
-  | 'cancelled'
-  | 'not-found'
-  | 'io';
-export type Topic = 'state' | 'event' | 'console' | 'job';
-export type Session = 'none' | 'connecting' | 'up' | 'closing';
-export type Level = 'info' | 'warn' | 'error';
+// The string enums as value lists (the types derive from them):
+// schema.test.ts compares each list with the Rust enum's variants, which
+// the fixture carries in `enums`.
+export const SUMMARIES = [
+  'config-error',
+  'no-device',
+  'connecting',
+  'idle',
+  'printing',
+  'paused',
+  'faulted',
+  'shutdown',
+] as const;
+export type Summary = (typeof SUMMARIES)[number];
+export const ERROR_CODES = [
+  'bad-request',
+  'unknown-method',
+  'state',
+  'refused',
+  'fault',
+  'busy',
+  'cancelled',
+  'not-found',
+  'io',
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
+export const TOPICS = ['state', 'event', 'console', 'job'] as const;
+export type Topic = (typeof TOPICS)[number];
+export const SESSIONS = ['none', 'connecting', 'up', 'closing'] as const;
+export type Session = (typeof SESSIONS)[number];
+export const LEVELS = ['info', 'warn', 'error'] as const;
+export type Level = (typeof LEVELS)[number];
 
 export interface Hello {
   type: 'hello';
@@ -130,6 +140,8 @@ export interface StateDoc {
   session: Session;
   last_error: S;
   machine: MachineState | null;
+  /** Seconds since the daemon last looked at the machine (machine, heaters, fans). */
+  machine_age_s: number;
   heaters: HeaterState[];
   fans: FanState[];
   job: JobStatus | null;
@@ -171,6 +183,8 @@ export type Ack = Empty;
 export interface EstopResult {
   halted: boolean;
   pending: boolean;
+  /** Queued commands the stop cancelled. */
+  dropped: number;
 }
 export interface TopicsResult {
   topics: Topic[];

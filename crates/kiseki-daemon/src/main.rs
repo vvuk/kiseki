@@ -17,12 +17,16 @@
 //!   virtual time held to real time (`--pace N`: N times real time,
 //!   default 1), or on the real clock with `--realtime`.
 //! * `--socket PATH`: the Unix socket (default
-//!   `$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600).
+//!   `$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600; required when
+//!   `XDG_RUNTIME_DIR` is not set).
 //! * `--listen ADDR:PORT`: the WebSocket (`/api/ws`) and the web app
-//!   (default `127.0.0.1:8780`). An address that is not loopback is
-//!   reachable from the network and has no authentication.
+//!   (default `127.0.0.1:8780`). Any process of any local user can open
+//!   the loopback port (`--no-listen`: the owner-only socket alone). An
+//!   address that is not loopback is reachable from the network and has
+//!   no authentication.
 //! * `--allow-origin ORIGIN`: a further origin a browser page may connect
-//!   from (the Vite dev server: `http://localhost:5173`).
+//!   from (the Vite dev server: `http://localhost:5173`; a host name the
+//!   daemon is reached by).
 //! * `--data DIR`: the data directory (default
 //!   `$XDG_DATA_HOME/kiseki/<printer>/`); G-code files are in `DIR/gcode/`.
 //! * `--telemetry`: the telemetry tap, as `kiseki-cli print --telemetry`.
@@ -51,7 +55,7 @@ struct Opts {
     seed: u64,
     pace: f64,
     realtime: bool,
-    socket: PathBuf,
+    socket: Option<PathBuf>,
     listen: Option<String>,
     allow_origins: Vec<String>,
     static_dir: Option<PathBuf>,
@@ -102,7 +106,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     .filter(|v: &f64| v.is_finite() && *v > 0.0)
                     .ok_or("--pace: a positive number (1 = real time)")?;
             }
-            "--socket" => o.socket = val("--socket")?.into(),
+            "--socket" => o.socket = Some(val("--socket")?.into()),
             "--listen" => o.listen = Some(val("--listen")?),
             "--no-listen" => o.listen = None,
             "--allow-origin" => o.allow_origins.push(val("--allow-origin")?),
@@ -118,6 +122,12 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     }
     if o.config.as_os_str().is_empty() {
         return Err(format!("--config FILE is required\n{USAGE}"));
+    }
+    if o.socket.is_none() {
+        return Err(format!(
+            "{} with --socket PATH",
+            kiseki_api::NO_DEFAULT_SOCKET
+        ));
     }
     if !o.sim {
         return Err(
@@ -266,7 +276,7 @@ fn run(o: Opts) -> Result<(), String> {
     let srv = server::start(
         &daemon.handle(),
         ServerOptions {
-            unix: Some(o.socket.clone()),
+            unix: o.socket.clone(),
             tcp: o.listen.clone(),
             allow_origins: o.allow_origins.clone(),
             static_dir: static_dir.clone(),
@@ -284,11 +294,17 @@ fn run(o: Opts) -> Result<(), String> {
         "printer `{printer}`; G-code files in {}",
         gcode_dir.display()
     );
-    eprintln!("api: unix socket {} (mode 0600)", o.socket.display());
+    if let Some(p) = srv.unix_path() {
+        eprintln!("api: unix socket {} (mode 0600)", p.display());
+    }
     if let Some(a) = srv.tcp_addr() {
         if server::is_exposed(&a) {
             eprintln!(
                 "warning: the API on {a} is reachable from the network and has no authentication"
+            );
+            eprintln!(
+                "note: a browser page may connect when it was opened at the address it reaches this daemon on (http://<address>:{}); a host name or a forwarded port needs --allow-origin http://NAME:PORT",
+                a.port()
             );
         }
         match &static_dir {

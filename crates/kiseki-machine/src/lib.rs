@@ -45,8 +45,9 @@ pub use error::MachineError;
 pub use homing::{Approach, HomingReport};
 pub use machine::{
     AdvanceLimits, Calibration, ClearedFault, DeviceStatus, EndstopStatus, Machine, MachineLink,
-    MachineOptions, MotorPosition, MoveReport, OpenOptions, Position, ShapedLimits, State, Status,
-    TempWait, can_ids, lock_out_cause, open_links, open_links_report, open_links_with,
+    MachineOptions, MotorPosition, MoveReport, OpenOptions, Position, RecoverGate, ShapedLimits,
+    State, Status, TempWait, can_ids, lock_out_cause, open_links, open_links_report,
+    open_links_with,
 };
 pub use probe::{ProbeCalibrationReport, ProbeMeasurement, ProbeStatus};
 pub use queue::{
