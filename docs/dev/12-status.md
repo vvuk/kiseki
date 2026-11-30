@@ -110,9 +110,10 @@ Built while writing this guide, from `main`, with `arm-none-eabi-size`
 ## In progress
 
 * **Precisely timed step output** (bean ksk-3kkc). Design
-  `docs/step-timing-proposal.md`; placement code, simulator back end and
-  fw-core hooks are on `main` but unused by firmware images; the firmware
-  mechanism is being built on a separate branch (chapter 6).
+  `docs/step-timing-proposal.md`; on the STM32G0 it is an experimental build
+  option (`KISEKI_STEP_OUTPUT=timed`, chapter 6), measured on the SKR on the
+  bench with drivers off (queue entries 171, 172); burst output is the
+  default. No motor has been driven with it.
 
 ## Known open problems
 
@@ -140,20 +141,5 @@ defects.
 
 ## Documents that disagree with the code
 
-Found while writing these guides and deliberately not fixed here (the list
-is also in bean ksk-uzlr):
-
-| document | says | code |
-|---|---|---|
-| `fw/README.md` "Status" | segment queue depth 32 per motor | `motion::QUEUE_DEPTH` is 64 |
-| `fw/README.md` "Status", "Flash with Katapult" | nothing has run on hardware; every Katapult command untested | the queue entries 148 to 167 and bean ksk-sta8 record SKR runs, including a Katapult flash |
-| `fw/README.md` "Talk to the board" | identify example with `protocol_version: 11`, board hash `4ff523eacb76c37f`, nine capability fields | protocol version 12; the board file hashes to `2ae4bbb6a61d56e8` (device build hash `b969263cc63160f6` for USB); `Capabilities` has 13 fields |
-| `fw/README.md` "Layout", "Status" | lists the source files without `logger.rs`, `ramtext.rs`, `sites.rs`, `socket_bus.rs`; calls the fault handlers "the crate's only `unsafe`"; 87 fw-support tests | those files exist; `unsafe` is also in the logger, the RAM copy and the priority setup; 158 tests |
-| `docs/thermal.md` safety table | `HardFault` and `DefaultHandler` are "the crate's only `unsafe`" | as above |
-| `README.md` | lookahead, heaters and extruders "not started"; `kiseki-cli stream` as a first thing to try | all implemented on the simulator; `stream` fails until `driver setup 0 --current A` has run |
-| `docs/overview.md` | lookahead planner is design only; a rest-to-rest planner | the print-time queue with lookahead is implemented |
-| `docs/motion.md` "Merging" | merge tolerance default 0 on USB | `MERGE_TOLERANCE_OTHER` is 0.1 (the doc comment on `QueueOptions::merge_tolerance` says 0 too) |
-| `docs/host-architecture.md` "connect" | the reported hash must equal `Board::hash()` | the host compares with `Device::build_hash()` (board hash plus link name) |
-| `docs/triggered-stops.md` status | the STM32 firmware side is not implemented | the firmware reads its inputs and runs fw-core's trigger code in the motion tick; it is untested on hardware (bean blt-omot in progress) |
-| `docs/development.md` "Bootloader and flashing", "Hardware on hand" | reboot into the bootloader not implemented; two board files | `kiseki/bootloader/enter` and the 1200-baud rule are implemented; `boards/` has seven files |
-| `docs/protocol.md` "Faults" | `FaultSource` and the fault codes listed without the thermal, probe and lock-out additions | `FaultSource::{Heater, Probe}` and 23 fault codes exist |
+None known. The eleven disagreements found while writing these guides
+(bean ksk-uzlr) were fixed in the documents (bean ksk-uf92).

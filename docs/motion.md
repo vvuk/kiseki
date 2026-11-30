@@ -188,7 +188,7 @@ horizon and threads: [host-architecture.md](host-architecture.md),
     across move boundaries, with zero error beyond wire rounding (0.05 mm
     arcs at 150 mm/s, exact ratio: 0.01 E segments per move instead of 1).
   - **Tolerance merging**: `merge-tolerance` per device (default 0.25 µstep
-    on CAN, 0 on USB; `QueueOptions::merge_tolerance` overrides): error vs
+    on CAN, 0.1 on USB and other links; `QueueOptions::merge_tolerance` overrides): error vs
     the ideal at most the tolerance plus the anchoring and rounding bounds,
     never accumulating (every segment ends on the ideal; the mirror
     evaluates exactly what is sent). Slicer-rounded E on the same arcs:

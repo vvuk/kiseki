@@ -267,7 +267,7 @@ pub struct QueueOptions {
     /// Motion-thread period while a run streams. PROPOSED 1 ms.
     pub period: Duration,
     /// Per-motor merge tolerance override, microsteps; `None`: each
-    /// device's config `merge-tolerance` (0.25 on CAN, 0 otherwise).
+    /// device's config `merge-tolerance` (0.25 on CAN, 0.1 otherwise).
     pub merge_tolerance: Option<f64>,
     /// Guaranteed queued time per motor on every device: the planner keeps
     /// at least this much sent motion on each device (merging, then a path

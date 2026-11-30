@@ -212,8 +212,9 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   (stable identify: schema hash, protocol version, device id; then
   `kiseki/describe`: queue depth, capabilities), then checks against the
   config: **device id** (when the config gives `id=`: `IdMismatch`),
-  **board hash** (`DeviceInfo::board_hash` must equal
-  `Board::hash()` of the board file the config names; mismatch:
+  **board hash** (`DeviceInfo::board_hash` is the device build hash, the board
+  hash plus the link name, and must equal `build_hash()` of the board file the
+  config names resolved for the chosen link; mismatch:
   `BoardMismatch`, "rebuild the firmware from that board file and flash
   it"), link kind (`LinkMismatch`), every used motor and input index exists
   (`MissingResource`), queue depth >= 4 and a stop-group slot, each

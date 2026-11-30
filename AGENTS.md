@@ -18,8 +18,10 @@ per-motor polynomial segments, pin schedules and sensors over a
 transport-abstract protocol (USB, CAN, later others). Status: hardware-free
 spike done (protocol, CAN framing, simulated device, bit-exact streaming;
 triggered stops with host relay, simulator only);
-first hardware bring-up (SKR Mini E3 V3.0 over USB): firmware speaks the
-protocol over USB CDC-ACM, not yet verified on hardware. The firmware crate
+first hardware bring-up (SKR Mini E3 V3.0 over USB): the firmware has run
+on the board (boot, USB CDC-ACM enumeration, identify, clock exchange, motion
+tick cost measured with a bench image, drivers held off); no motor driven, no
+heater switched, nothing homed or printed (`docs/hardware-test-queue.md`). The firmware crate
 serves several chip families behind `src/chip/` (STM32G0B1; STM32H723 for
 the Octopus V1.1 H723: USB, clock sync, thermal, inputs, 8 socket motors
 with STEP on 4 GPIO ports (multi-port step slots, estimated 16 steps/tick),
@@ -27,10 +29,11 @@ TMC2209 socket modules configured over each socket's own line by a software
 UART (`kiseki/driver/attach`, gated; tested on the simulator and host only);
 `fw/README.md`), not yet run on hardware. Precisely timed steps
 (`docs/step-timing-proposal.md`; per-motor step intervals, user decision
-2026-11-29): on the G0 behind `KISEKI_STEP_OUTPUT=timed` (one entry per
-motor sample, TIM2 compare event interrupt, 10 kHz tick, analyser mirror
-pins for bench images) builds and runs in the simulator, not run on
-hardware (#171); burst output stays the default. CAN firmware for
+2026-11-29): on the G0 an EXPERIMENTAL build option,
+`KISEKI_STEP_OUTPUT=timed` (one entry per motor sample played by a TIM2
+compare interrupt, 10 kHz tick, analyser mirror pins for bench images);
+runs in the simulator and has been measured on the SKR on the bench with
+drivers off (#171, #172; no motor driven); burst output is the default. CAN firmware for
 the EBB36 CAN V1.2 toolhead (FDCAN in classic mode, discovery, node
 traffic; `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and
@@ -64,8 +67,8 @@ simulation to N x real time); the web UI (`web/`, Svelte + TypeScript,
 uPlot charts; `kiseki-monitor --web`) shows them live with zoom into history.
 Precisely timed steps (`docs/step-timing-proposal.md`, accepted; interval
 mechanism, `fw-support::step_interval`) run in the simulator's timed back
-end at 10 kHz (`SimStepOutput::Timed`); the default firmware still emits
-per-tick bursts.
+end at 10 kHz (`SimStepOutput::Timed`); the default firmware emits
+per-tick bursts, timed output is the experimental build option above.
 
 ## Repo map
 
@@ -111,7 +114,7 @@ per-tick bursts.
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/motion-shaping-proposal.md` | proposal (not implemented): where pressure advance and input shaping go, with offline numbers |
-| `docs/step-timing-proposal.md` | accepted; G0 built with per-motor step intervals (user decision 2026-11-29, replacing the slot table): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |
+| `docs/step-timing-proposal.md` | accepted; G0 built as the EXPERIMENTAL `KISEKI_STEP_OUTPUT=timed` option (per-motor step intervals played by a TIM2 compare interrupt, user decision 2026-11-29, replacing the slot table; bench-measured on the SKR with drivers off; burst is the default): precisely timed steps inside each motion tick: placement maths, per-chip output (G0 event interrupt, H723 DMA playback, RP2040 PIO), tick rate, migration, open questions |
 | `docs/firmware-contexts-proposal.md` | firmware split into motion, housekeeping and link contexts with lock-free queues, priorities, budgets, dual-core outline (ksk-dhie: steps 1-3 built, step 3 not measured on hardware; step 4 and dual core proposal only) |
 | `docs/triggered-stops.md` | homing/probing: stop groups, trigger-tick reference, keepalive, host relay (implemented, sim only); CAN stop broadcast (design) |
 | `docs/development.md` | checks, test layout, lints, workflow, hardware on hand, open beans |

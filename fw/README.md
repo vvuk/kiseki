@@ -29,12 +29,16 @@ fw/
     src/i2c_bus.rs       the build's I2C bus: async driver, bounded 16-bit register access, bus clear
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
     src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
+    src/logger.rs        defmt global logger over a lock-free ring (RTT-compatible control block)
+    src/ramtext.rs       boot copy of the motion tick's code into SRAM (`tick-in-ram`)
+    src/sites.rs         lateness attribution: which thread-mode site held the motion interrupt off
+    src/socket_bus.rs    Octopus H723 socket modules: TMC2209 over a software UART per socket line
   kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule, CAN bit timing, nonce
                          mixer, LDC1612 registers + I2C bus recovery (no_std), board -> resource
                          tables and probe bus choice (feature `build`, used by build.rs)
 ```
 
-Host tests, run from `fw/` (the workspace default target is thumbv6m, so the host target must be named): `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)`. The unit-test line reports the tests (87 at the time of writing); the second `test result` line is the doc tests and reports 0. From the repo root without `cd fw` nothing of this crate runs (it is not in the root workspace).
+Host tests, run from `fw/` (the workspace default target is thumbv6m, so the host target must be named): `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)`. The unit-test line reports the tests (the count grows with the crate); the second `test result` line is the doc tests and reports 0. From the repo root without `cd fw` nothing of this crate runs (it is not in the root workspace).
 
 One crate for every **STM32 chip family** (`kiseki-fw-stm32`; another vendor
 would get its own crate, e.g. `kiseki-fw-rp2040`), not per board: boards
@@ -62,8 +66,12 @@ HAL-independent logic stays in `crates/kiseki-fw-core`.
 
 Talks the Kiseki protocol over USB (SKR Mini E3 V3.0; EBB36 for bench
 bring-up) or CAN (EBB36 CAN V1.2, see "CAN link" below), generates step
-pulses for the board's steppers and runs scheduled pin toggles. **Nothing here has run on hardware
-yet**; the owed tests are in `docs/hardware-test-queue.md`.
+pulses for the board's steppers and runs scheduled pin toggles. **Hardware:
+only the SKR Mini E3 V3.0 has run, over USB** (boot, enumeration, identify,
+clock exchange, motion-tick cost with a bench image and drivers held off);
+no motor has been driven and no heater switched. Everything else here, and
+every other board, has not run. What was observed and what is still owed is
+in `docs/hardware-test-queue.md`.
 
 * Clocks from the board file (HSE 8 MHz -> PLL -> 64 MHz on the SKR Mini E3
   V3.0). USB's 48 MHz comes from HSI48, trimmed by the CRS against the host's
@@ -107,8 +115,9 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   forces heater/fan/driver pins safe after 100 ms without motion ticks,
   and the motion interrupt turns heaters off after 300 ms without
   supervisor beats. The safe levels are driven through the PAC as the
-  first thing in `main`; `HardFault` and `DefaultHandler` (the crate's
-  only `unsafe`, `#![deny(unsafe_code)]`) force them too. Sizes:
+  first thing in `main`; `HardFault` and `DefaultHandler` (`unsafe` by
+  signature; the crate is `#![deny(unsafe_code)]` and every other `unsafe` is
+  listed in `docs/decisions.md`) force them too. Sizes:
   see "Build" (table at opt-level 2).
   Hardware tests #51-#60.
 * `kiseki-fw-core::Device` handles every message: Identify (schema hash,
@@ -120,7 +129,7 @@ yet**; the owed tests are in `docs/hardware-test-queue.md`.
   tick. It wraps every 2^32 / 8 MHz = 536.9 s; the wire carries the raw `u32`
   and the host extends it, which only needs readings < 268 s apart.
 * Motors: one per board `stepper`, in board order (SKR: 0 X, 1 Y, 2 Z, 3 E).
-  Segment queue depth 32 per motor.
+  Segment queue depth 64 per motor (`motion::QUEUE_DEPTH`).
 * Motion tick: 20 kHz (`motion_tick_ticks` 400) from **SysTick**, whose
   interrupt runs fw-core's `MotionCtx` (ksk-2v2n, ksk-dhie step 3): every tick the **fast path**
   (pin schedule, segment evaluation, step bursts, trigger and keepalive
@@ -1313,14 +1322,15 @@ What you should see:
 * defmt output in the terminal, like (serial and timestamps differ):
 
   ```
-  0.000000 INFO  kiseki-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash 4ff523eacb76c37f, serial 2E0019000F50533135363620
+  0.000000 INFO  kiseki-fw-stm32 0.1.0 on btt-skr-mini-e3-v3.0 (STM32G0B1RE), board hash b969263cc63160f6, serial 2E0019000F50533135363620
   0.000000 INFO  app at 0x08002000 (bootloader katapult), link usb, clock HSE -> 64 MHz, status LED PD8
   0.000000 INFO  device tick 8000000 Hz on TIM2 (timer clock 64000000 Hz)
   0.3xxxxx INFO  USB configured
   ```
 
   `USB configured` appears once the board is plugged into a host (with a
-  data cable). The board hash must match
+  data cable). The logged hash is the device build hash (board hash plus
+  link name); it must match the `device build hash` line for link `usb` of
   `cargo run -p kiseki-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl`
   run from the repository root.
 * A panic prints its message over defmt and probe-rs exits with an error.
@@ -1479,8 +1489,10 @@ although memory.x allows 384 KiB.
 
 ## Flash with Katapult (switching between Klipper and Kiseki)
 
-**Every command in this section is untested on hardware** (tests 16-19 in
-`docs/hardware-test-queue.md`). Katapult interface facts and their sources:
+**Tests 16-19 in `docs/hardware-test-queue.md` are not ticked.** The first SKR
+image was flashed with flashtool through Katapult (test 17 observation, bean
+ksk-sta8) and did not enumerate (fixed); the other commands in this section
+are untested on hardware. Katapult interface facts and their sources:
 `docs/katapult-interface.md`.
 
 Prerequisite: Katapult is installed on the board (built for STM32G0B1, USB,
@@ -1594,22 +1606,26 @@ charge-only one). The board can be powered from USB alone for this.
    ```
    DeviceInfo {
        schema_hash: ...,
-       protocol_version: 11,
-       board_hash: 5761550789633295231,
+       protocol_version: 12,
+       board_hash: 13360251812036305142,
        link: Usb,
        caps: Capabilities {
            tick_rate_hz: 8000000,
            motion_tick_ticks: 400,
            max_segment_order: 3,
            motors: 4,
-           queue_depth: 32,
+           queue_depth: 64,
            pins: 0,
            pin_schedule_depth: 8,
            sensors: 0,
+           inputs: ...,
+           groups: ...,
            max_message: 512,
+           max_steps_per_tick: ...,
+           unavailable_motors: 0,
        },
    }
-   schema hash ..., board hash 4ff523eacb76c37f, link Usb, max message 512 (client uses 512)
+   schema hash ..., board hash b969263cc63160f6, link Usb, max message 512 (client uses 512)
    SystemInfo {
        bootloader: Katapult,          # SdCard in a KISEKI_BOOTLOADER=sd-card@0x2000 build
        reset_cause: ResetCause { power: true, pin: true, software: false, independent_watchdog: false, ... },
@@ -1620,8 +1636,9 @@ charge-only one). The board can be powered from USB alone for this.
    (`SystemInfo` is printed multi-line; abbreviated here.) After a watchdog
    reset `independent_watchdog: true` and a WARNING line follow.
 
-   `board hash` must equal the one `kiseki-cli board check` prints for the
-   board file the image was built from.
+   `board hash` here is the device build hash: it must equal the `device build
+   hash` that `kiseki-cli board check` prints for link `usb` of the board file
+   the image was built from.
 
 3. Clock sync (50 samples, 5 ms apart):
 

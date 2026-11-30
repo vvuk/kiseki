@@ -13,18 +13,23 @@ Early. Not usable for printing yet.
 - Done: a hardware-free spike. Wire protocol, CAN framing, the device logic
   running in a simulator, clock synchronisation, and bit-exact motion
   streaming are implemented and tested on a PC.
-- Starting: first hardware bring-up on an Ender 3 with a BTT SKR Mini E3
-  V3.0 board over USB. Device firmware lives in `fw/` (Embassy), not yet
-  verified on hardware. See `fw/README.md` for building and flashing.
-- First host machine slice, on the simulator only: printer config (KDL),
-  bring-up from it, cartesian and CoreXY kinematics, a rest-to-rest move
-  planner, homing and a motion-only G-code subset
+- First hardware bring-up on an Ender 3 with a BTT SKR Mini E3 V3.0 board
+  over USB: the firmware in `fw/` (Embassy) has been flashed and has run on
+  the board (boot, USB, identify, clock exchange, motion-tick cost with
+  drivers held off). No motor has been driven, no heater switched, nothing
+  homed or printed; `docs/hardware-test-queue.md` lists what is still owed.
+  See `fw/README.md` for building and flashing.
+- Host machine, on the simulator only: printer config (KDL), bring-up from
+  it, cartesian and CoreXY kinematics, a print-time queue with lookahead,
+  homing, heaters, fans and the extruder, probing, Z tilt, bed mesh, slicer
+  G-code and print jobs
   (`cargo run -p kiseki-cli -- --config printers/ender3-skr-mini.kdl --sim machine`).
   Scripted simulator runs (`--sim gcode FILE`, `--sim machine "..."`) run
   in deterministic virtual time, much faster than real time; `--realtime`
-  forces real time.
-- Not started: the host daemon, lookahead, heaters/extruders, web and
-  touchscreen front ends.
+  forces real time. A live monitor (`kiseki-monitor`, terminal and web UI)
+  shows a simulated print.
+- Not started: the host daemon, pressure advance, input shaping, and the
+  control front ends.
 
 ## Build and test
 
@@ -43,7 +48,6 @@ The CLI starts a simulated device in-process when no CAN interface is given:
 ```sh
 cargo run -p kiseki-cli -- identify          # device info and schema check
 cargo run -p kiseki-cli -- clock             # estimate the device clock
-cargo run -p kiseki-cli -- stream            # stream a demo move and verify position
 cargo run -p kiseki-proto --features std --bin kiseki-schema-dump   # writes schema-out/
 cargo run -p kiseki-cli -- call kiseki/motion/pos '{"motor":0}'      # call by name via schema file
 cargo run -p kiseki-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl
@@ -54,7 +58,7 @@ Over a (virtual) CAN bus, with the simulator as a separate process:
 ```sh
 sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0
 cargo run -p kiseki-sim --features socketcan -- --can vcan0 &
-cargo run -p kiseki-cli --features socketcan -- --can vcan0 stream
+cargo run -p kiseki-cli --features socketcan -- --can vcan0 identify
 ```
 
 Over a serial port (a USB CDC-ACM board, see `fw/README.md`), or the simulator

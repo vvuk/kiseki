@@ -1222,10 +1222,15 @@ Measured values: pending hardware run (`docs/hardware-test-queue.md`
 
 ## Faults, halt, clear-fault
 
-- `Fault { source: System|Protocol|Motor(n)|Pin(n)|Sensor(n)|Group(g), code,
-  severity, tick, detail }`. Codes: `QueueUnderrun`, `SequenceGap`, `Late`,
-  `BadMessage`, `TxOverflow`, `KeepaliveLost` (`StopMotion`, detail = seq). Severity ordered `Warning < Pause < StopMotion
-  < Shutdown`.
+- `Fault { source: System|Protocol|Motor(n)|Pin(n)|Sensor(n)|Group(g)|Heater(i)|Probe(i), code,
+  severity, tick, detail }`. Codes (23, `FaultCode` in `kiseki-proto`): `QueueUnderrun`, `SequenceGap`, `Late`,
+  `BadMessage`, `TxOverflow`, `KeepaliveLost` (`StopMotion`, detail = seq),
+  `HostLost`, the thermal codes (`OverTemp`, `SensorRange`, `SensorJump`,
+  `SensorStuck`, `HeatingStalled`, `SensorStale`, `HeaterDeadline`; see below
+  and [thermal.md](thermal.md)), `SupervisorLost`, `MotionStalled`, the probe
+  codes (`ProbeError`, `ProbeStale`), the lock-outs and checks (`TickOverrun`,
+  `InterruptPriority`, `BootCheck`), `PositionMismatch` and `InternalError`.
+  Severity ordered `Warning < Pause < StopMotion < Shutdown`.
 - `PositionMismatch` (`Motor(i)`, `StopMotion`, detail = the segment's
   seq; ksk-t9n3): at a segment start the motor's position is not the one
   the segment was validated at when it was queued (a 32-bit check word of

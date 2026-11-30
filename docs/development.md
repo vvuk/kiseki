@@ -255,7 +255,10 @@ the dev profile stays `"s"`.
 - Ender 3 with BTT SKR Mini E3 V3.0 (STM32G0B1), first target, over USB.
 - Sovol SV06 Ace (GD32F425 toolboard + Linux-GPIO mainboard), later.
 - Debug probe, logic analyser, spare USB and CAN boards.
-- Board files in `boards/`: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`.
+- Board files in `boards/`: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`, and
+  the Octopus V1.1 family (`btt-octopus-v1.1` and its `-f407`, `-f429`,
+  `-f446`, `-h723` variants); only the first has run (see
+  `docs/hardware-test-queue.md`).
 
 Nothing in `fw/` is verified until it has run on the board. Every hardware
 test still owed is in `docs/hardware-test-queue.md` (ordered, with commands
@@ -268,7 +271,7 @@ resource tables) runs on the host with
 
 ## Bootloader and flashing
 
-Decided 2026-11-25, not implemented (bean blt-0fv4): assume the Katapult
+Decided 2026-11-25; the firmware side is implemented (`kiseki/bootloader/enter`, the 1200-baud rule; `fw/README.md`), the hardware flashing tests 16-19 are not ticked (bean blt-0fv4): assume the Katapult
 bootloader for now, so a printer can be switched between Klipper and Kiseki
 firmware quickly. It affects only flashing. Firmware gets a low-level
 reboot-into-bootloader path: on USB, opening the CDC port at 1200 baud; on

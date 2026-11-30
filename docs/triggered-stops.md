@@ -1,8 +1,10 @@
 # Triggered stops: homing and probing
 
 Status: **IMPLEMENTED for the local and host-relayed paths, proven on the
-simulator only** (2026-11-26). Not implemented: the CAN stop broadcast (bean
-blt-q5qq), the STM32 firmware side (blt-omot), sampled-sensor thresholds
+simulator only** (2026-11-26). The STM32 firmware side (blt-omot) reads its
+inputs and runs fw-core's trigger code in the motion tick; it has not run on
+hardware. Not implemented: the CAN stop broadcast (bean
+blt-q5qq), sampled-sensor thresholds
 (blt-bt37), decelerating stops. Tracked in bean `blt-fy93`. The section "As
 implemented" below is the reference; the earlier sections are the design
 rationale.

@@ -49,10 +49,10 @@ motivate a new stack:
 Implemented today (hardware-free spike): protocol crate, CAN framing, a
 device core that runs in a simulator, a host library that syncs clocks and
 streams motion bit-exactly, a CLI, a board-definition loader, and a first
-machine slice (printer config, bring-up, cartesian/CoreXY kinematics, a
-rest-to-rest planner, homing, a G-code subset), all proven on the
-simulator. The host daemon (lookahead planner, object model, extensions,
-API) is DESIGN only; see [host-architecture.md](host-architecture.md).
+machine layer (printer config, bring-up, cartesian/CoreXY kinematics, a
+print-time queue with lookahead, homing, heaters, probing, Z tilt, bed mesh,
+a G-code layer with print jobs), all proven on the simulator. The host
+daemon (object model, extensions, API) is DESIGN only; see [host-architecture.md](host-architecture.md).
 
 ### Motion split
 
