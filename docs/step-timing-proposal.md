@@ -302,7 +302,7 @@ set and reset words, the spacing clamp below).
 | timers | TIM1-4, 6, 7, 14-17, LPTIM1-2 (RM0444 Rev 6 Figure 1, p. 58) | TIM1-8, 12-17, 23, 24, LPTIM1-5 (stm32-metapac 21.0.0 `metadata_0422.rs`) |
 | DMA | DMA1 7 channels, DMA2 5 channels (RM0444 Rev 6 section 10.3, p. 276) through DMAMUX; **cannot reach GPIO** (above) | DMA1 and DMA2 with 8 streams each, BDMA, DMAMUX1 with 8 request generator channels (RM0468 Rev 3 p. 672); DMA1/2 reach AHB4 (GPIO), not the DTCM (Table 2, p. 106) |
 | same DMA request on two channels | not allowed unless never active together (RM0444 Rev 6 section 11.4.4 caution, p. 301) | same rule (RM0468 Rev 3 caution, p. 679) |
-| used by Kiseki / embassy | TIM2 device clock (counter only, no interrupt, compare channels unused: `hal.rs` `TickTimer`), TIM3 embassy time driver (`Cargo.toml` `time-driver-tim3`), TIM16 at boot only (`entropy.rs`), DMA1 CH1/CH2 for the probe I2C (`probe.rs`) | TIM2, TIM3 as on the G0; LPTIM1 at boot (`chip/h7.rs`) |
+| used by Kiseki / embassy | TIM2 device clock (counter only, no interrupt, compare channels unused: `hal.rs` `TickTimer`), TIM4 embassy time driver on the G0B1 (`Cargo.toml` chip feature, `time-driver-tim4`), TIM16 at boot only (`entropy.rs`), DMA1 CH1/CH2 for the probe I2C (`probe.rs`) | TIM2, TIM3 as on the G0; LPTIM1 at boot (`chip/h7.rs`) |
 | flash wait states at the clock used | 2 WS at 64 MHz (RM0444 Rev 6 Table 13, p. 75) | ITCM/flash per `chip/h7.rs` |
 
 Timer outputs on STEP pins (source: DS13560 Rev 6 alternate-function
@@ -310,7 +310,7 @@ tables pp. 58-61; DS13313 Rev 5 pin tables pp. 57-84; cross-checked with
 the stm32-metapac pin tables):
 
 * SKR Mini E3 V3.0: PB13 TIM1_CH1N / TIM15_CH1N, PB10 TIM2_CH3 (TIM2 is
-  the device clock), PB0 TIM1_CH2N / TIM3_CH3 (TIM3 is the time driver),
+  the device clock), PB0 TIM1_CH2N / TIM3_CH3 (TIM3 was the time driver until ksk-8syf, now TIM4),
   PB3 TIM1_CH2 / TIM2_CH2. No four independent timers.
 * EBB36: PD0 TIM16_CH1 (one motor).
 * Octopus H723: only PF9 (TIM14_CH1, TIM17_CH1N, TIM23_CH4), PE6

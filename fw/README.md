@@ -327,7 +327,7 @@ in `docs/hardware-test-queue.md`.
   Every 10 s the log reports the longest and the typical
   motion tick (`motion tick cost max N typical T device ticks (period 400)`). defmt
   logs over RTT (the firmware's own logger, see "Logging" below; no
-  `panic-probe`). The Embassy time driver uses TIM3 at 1 MHz
+  `panic-probe`). The Embassy time driver uses TIM4 (G0B1, shared vector `TIM3_TIM4`) or TIM3 (H723) at 1 MHz
   (embassy-time `tick-hz-1_000_000`), independent of the device tick.
 
 ## Build
@@ -520,7 +520,7 @@ of the main future):
 
 | image | thread mode | deepest HAL handler | `SysTick` | worst case |
 |---|---|---|---|---|
-| G0 SKR (default) | 2 788 (`main` 8 + rt main 16 + `Executor::run` 16 + main-future poll chain 2 748, mostly `usb_link::run`/`rx_loop` locals) | 224 (`USART3_4_5_6_LPUART1` 32 -> a defmt line 192); USB 48, TIM3 64, DMA 200 | 848 | 2 788 + 32 + 224 + 32 + 848 = 3 924 |
+| G0 SKR (default) | 2 788 (`main` 8 + rt main 16 + `Executor::run` 16 + main-future poll chain 2 748, mostly `usb_link::run`/`rx_loop` locals) | 224 (`USART3_4_5_6_LPUART1` 32 -> a defmt line 192); USB 48, TIM3_TIM4 (time driver) 64, DMA 200 | 848 | 2 788 + 32 + 224 + 32 + 848 = 3 924 |
 | H723 | not followed (same tasks; assume the G0's) | 216 (`OTG_HS`); TIM3 40 | 776 | about 2 800 + 104 + 216 + 104 + 776 = 4 000 (104-byte frames with FP state) |
 
 The nesting adds one HAL frame plus one exception frame (about 260 bytes
@@ -629,8 +629,8 @@ software. Design, safety paths and the per-board pin table: `docs/thermal.md`
 * Build options: `KISEKI_FAN_PWM=board` (default) or `software` (every fan
   on software PWM). A `bench-stream` image never sets a timer up (no fan pin
   is written there). The build fails with a message naming the fan when the
-  board file asks for a timer this firmware uses (TIM2 device tick, TIM3
-  Embassy's time driver, G0: TIM16 CAN nonce entropy), one it cannot drive
+  board file asks for a timer this firmware uses (TIM2 device tick,
+  Embassy's time driver: TIM4 on the G0B1, TIM3 on the H723, G0: TIM16 CAN nonce entropy), one it cannot drive
   (only 16-bit TIM1, TIM3, TIM4, TIM8, TIM15, TIM16, TIM17), a channel the
   timer lacks, a channel twice or one timer at two frequencies.
 * Generated in `board.rs` (`kiseki_fw_support::tables::fan_pwm_render`):
@@ -666,15 +666,15 @@ the named channel, software PWM without one) and keeps the board's own fans
 held inactive and unswitchable. Not with `bench-stream` (it drops fan
 commands). On the SKR's EXP1 (DS13560 Rev 6 Tables 15/16, p. 58-59): PB9 has
 TIM17_CH1 (AF2) and TIM4_CH4 (AF9); PB8 has TIM16_CH1 (reserved: CAN nonce
-entropy) and TIM4_CH3 (AF9); PB5 only TIM3_CH2 (Embassy's time driver). So:
+entropy) and TIM4_CH3 (AF9); PB5 only TIM3_CH2 (free since ksk-8syf, but the build's time driver is TIM4: TIM4 is refused). So:
 
 ```sh
 # hardware PWM on PB9 (TIM17_CH1, 100 Hz) as fan 0, software PWM on PB8 as fan 1
 KISEKI_TEST_FANS=PB9:TIM17_CH1,PB8 cargo build --release
 # the same at 25 kHz
 KISEKI_TEST_FANS=PB9:TIM17_CH1:25000,PB8 cargo build --release
-# a general-purpose timer instead (TIM4_CH4 on PB9, TIM4_CH3 on PB8, one frequency)
-KISEKI_TEST_FANS=PB9:TIM4_CH4,PB8:TIM4_CH3 cargo build --release
+# a general-purpose timer instead (TIM3_CH2 on PB5; TIM4 is the time driver)
+KISEKI_TEST_FANS=PB5:TIM3_CH2,PB8 cargo build --release
 ```
 
 Set a duty from the host without any printer config (no heater, no motor):

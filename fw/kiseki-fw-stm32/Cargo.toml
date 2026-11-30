@@ -8,21 +8,24 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+# Embassy's time driver timer is tied to the chip feature (ksk-8syf): TIM4
+# on the G0B1 (frees TIM3_CH1/CH2 on PC6/PC7 for the SKR fans), TIM3 on the
+# H723 (the Octopus fans use TIM4). `Family::reserved_timers` says the same.
 # Exactly one chip feature. It must match the board file's `mcu` (checked by
 # build.rs); Cargo cannot derive features from the board file. The chip
 # family's build command (fw/.cargo/config.toml aliases) picks the feature
 # and the target; build.rs names the command when they do not fit.
 default = ["stm32g0b1re"]
-stm32g0b1re = ["embassy-stm32/stm32g0b1re"]
+stm32g0b1re = ["embassy-stm32/stm32g0b1re", "embassy-stm32/time-driver-tim4"]
 # The 256 KiB G0B1 can run its flash as one or two banks (DUAL_BANK option
 # byte); embassy-stm32 needs the choice. It only affects the flash driver,
 # which is unused; the address range is the same either way.
-stm32g0b1rc = ["embassy-stm32/stm32g0b1rc", "embassy-stm32/single-bank"]
+stm32g0b1rc = ["embassy-stm32/stm32g0b1rc", "embassy-stm32/single-bank", "embassy-stm32/time-driver-tim4"]
 # 128 KiB G0B1 (EBB36). The default `stm32g0b1re` also builds for it (same
 # die, build.rs), so this is only for an exact-part build.
-stm32g0b1cb = ["embassy-stm32/stm32g0b1cb"]
+stm32g0b1cb = ["embassy-stm32/stm32g0b1cb", "embassy-stm32/time-driver-tim4"]
 # STM32H723ZE (Octopus V1.1 H723), thumbv7em-none-eabihf: `cargo build-h7`.
-stm32h723ze = ["embassy-stm32/stm32h723ze"]
+stm32h723ze = ["embassy-stm32/stm32h723ze", "embassy-stm32/time-driver-tim3"]
 
 # Hardware test only (docs/hardware-test-queue.md): panic in the motion
 # tick 0.1 s after a driver is enabled, to check the panic safe state.
@@ -80,7 +83,7 @@ bench-timed-lean = ["bench-stream"]
 boot-ramtext-test = []
 
 [dependencies]
-embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "time-driver-tim3", "unstable-pac"] }
+embassy-stm32 = { version = "0.6.0", features = ["defmt", "rt", "unstable-pac"] }
 embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
 embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-1_000_000"] }
 embedded-io-async = "0.7.0"

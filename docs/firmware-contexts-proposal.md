@@ -83,7 +83,7 @@ re-checked in silicon). Assignment:
 |---|---|
 | 0 (highest) | M: the motion tick interrupt |
 | 1 | H: a software-pended interrupt, pended by M every 4th tick |
-| 2 | every HAL interrupt: USB, FDCAN, embassy time driver (TIM3), UART, I2C, DMA |
+| 2 | every HAL interrupt: USB, FDCAN, embassy time driver (TIM4 on the G0B1, TIM3 on the H723), UART, I2C, DMA |
 | thread | L: Embassy thread executor |
 | 3 | spare (a future async interrupt executor for L work that needs to preempt the thread executor) |
 

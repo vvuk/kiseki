@@ -371,7 +371,7 @@ pub const PRIO_SCHEME: kiseki_fw_support::irq_prio::Scheme =
 
 /// Every NVIC line to its level, SysTick to the motion level
 /// ([`PRIO_SCHEME`], `kiseki_fw_support::irq_prio`). Before SysTick is started and before
-/// any driver other than embassy's time driver (TIM3, enabled in `init`
+/// any driver other than embassy's time driver (TIM4, vector `TIM3_TIM4`, enabled in `init`
 /// at its reset priority 0) has unmasked a line; embassy's `enable`
 /// unmasks without touching the priority (embassy-hal-internal 0.5.0
 /// `src/interrupt.rs` line 151), so the levels set here hold for every
@@ -389,7 +389,7 @@ pub fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
         }
         // SAFETY: a plain store to an NVIC priority register (always
         // implemented on ARMv6-M); changing a priority cannot break memory
-        // safety. Lines `init` already enabled (the TIM3 time driver, the
+        // safety. Lines `init` already enabled (the TIM4 time driver, the
         // DMA lines) change priority while enabled, which the architecture
         // permits for a line that is not active (architecture rule, section not
         // re-checked in the ARMv6-M ARM: the new

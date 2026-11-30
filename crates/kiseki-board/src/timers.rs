@@ -12,7 +12,7 @@
 //! Add pins from the same datasheet table when a board needs them.
 //!
 //! Whether the firmware can use a timer at all (TIM2 is the device tick,
-//! TIM3 Embassy's time driver, ...) is firmware knowledge and checked by
+//! TIM4 Embassy's time driver on the G0B1, ...) is firmware knowledge and checked by
 //! the firmware build (`kiseki_fw_support::tables::fan_pwm`), not here.
 
 /// One timer output channel of a pin.

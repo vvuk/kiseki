@@ -53,7 +53,7 @@ command rings and the stop words.
 | context | what runs | may be delayed by |
 |---|---|---|
 | **Motion interrupt** (SysTick, logical priority 0) | `motion.rs` `tick`: M's fast path, H's intake and one chore, overrun checks | only a section that masks interrupts |
-| **Peripheral interrupts** (priority 2) | Embassy's handlers for USB, FDCAN, its time driver (TIM3), the driver UART, I2C and DMA | the motion interrupt |
+| **Peripheral interrupts** (priority 2) | Embassy's handlers for USB, FDCAN, its time driver (TIM4 on the G0B1, TIM3 on the H723), the driver UART, I2C and DMA | the motion interrupt |
 | **Thread mode** | the Embassy executor: link receive and transmit tasks, `link_work`, supervisor, ADC sampling, driver bus, probe | everything above |
 
 Priority 1 is left free for a future housekeeping interrupt (step 4 of the

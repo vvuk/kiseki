@@ -975,11 +975,11 @@ fn socket_comm_pin_rules() {
 /// again (2026-11-27, user decision "every board has Katapult"): SKR,
 /// EBB36 and the Octopus variants declare `bootloader "katapult"`. Bumped
 /// on purpose (2026-11-30, ksk-l3nj, user decision "hardware PWM for
-/// fans"): the SKR's FAN2 and the H723's FAN0..FAN3 declare `pwm=`.
+/// fans"): the SKR's FAN2 and the H723's FAN0..FAN3 declare `pwm=`. Bumped again (2026-11-30, ksk-8syf): the SKR's FAN0 and FAN1 declare `pwm=` (TIM3).
 #[test]
 fn existing_board_hashes_are_pinned() {
     for (id, hash) in [
-        ("btt-skr-mini-e3-v3.0", 0xe713_08be_99b1_bcb2_u64),
+        ("btt-skr-mini-e3-v3.0", 0xdc1a_219f_46ce_251d_u64),
         ("btt-ebb36-v1.2", 0xed3d_0767_9b3e_ab98),
         ("btt-octopus-v1.1-f446", 0x0d18_1526_522b_98d0),
         ("btt-octopus-v1.1-f407", 0x173d_ecd5_22ef_8410),

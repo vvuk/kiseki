@@ -21,7 +21,7 @@
 //!   HardFault or a panic: their handlers spin) -> no feed -> reset;
 //! * motion interrupt dead while the executor runs (SysTick stopped) ->
 //!   counter frozen -> no feed -> reset;
-//! * Embassy's time driver (TIM3) dead -> this task never wakes -> reset.
+//! * Embassy's time driver (TIM4 on the G0B1, TIM3 on the H723) dead -> this task never wakes -> reset.
 //!
 //! Timeout [`WATCHDOG_TIMEOUT_MS`] = 500 ms against a feed every
 //! [`PERIOD_MS`] = 50 ms. Nothing legitimate blocks the executor for long:

@@ -44,7 +44,10 @@ impl Family {
         match self {
             Family::G0 => &[
                 (2, "device tick and step timer"),
-                (3, "Embassy time driver (`time-driver-tim3`)"),
+                (
+                    4,
+                    "Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+                ),
                 (
                     16,
                     "CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
@@ -52,7 +55,10 @@ impl Family {
             ],
             Family::H7 => &[
                 (2, "device tick and step timer"),
-                (3, "Embassy time driver (`time-driver-tim3`)"),
+                (
+                    3,
+                    "Embassy time driver (`time-driver-tim3` from the chip feature)",
+                ),
             ],
         }
     }

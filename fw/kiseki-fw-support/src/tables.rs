@@ -1701,11 +1701,11 @@ mod tests {
         Board::load(p).unwrap()
     }
 
-    const G0_RESERVED: &[(u8, &str)] = &[(2, "device tick"), (3, "time driver"), (16, "entropy")];
+    const G0_RESERVED: &[(u8, &str)] = &[(2, "device tick"), (4, "time driver"), (16, "entropy")];
 
     #[test]
     fn fan_pwm_per_board() {
-        // SKR: FAN2 (PB15) on TIM15_CH2, AF5; FAN0/FAN1 software.
+        // SKR: FAN0/FAN1 on TIM3_CH1/CH2 (AF1), FAN2 (PB15) on TIM15_CH2, AF5.
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
@@ -1716,8 +1716,18 @@ mod tests {
         assert_eq!(
             r.fan_pwm,
             [
-                None,
-                None,
+                Some(FanPwm {
+                    timer: 3,
+                    channel: 1,
+                    af: 1,
+                    hz: 100
+                }),
+                Some(FanPwm {
+                    timer: 3,
+                    channel: 2,
+                    af: 1,
+                    hz: 100
+                }),
                 Some(FanPwm {
                     timer: 15,
                     channel: 2,
@@ -1727,7 +1737,11 @@ mod tests {
             ]
         );
         let s = fan_pwm_render(&r);
-        assert!(s.contains("pub const FAN_PWM: [Option<(u8, u8, u8, u32)>; 3] = [None, None, Some((15, 2, 5, 100))];"), "{s}");
+        assert!(s.contains("pub const FAN_PWM: [Option<(u8, u8, u8, u32)>; 3] = [Some((3, 1, 1, 100)), Some((3, 2, 1, 100)), Some((15, 2, 5, 100))];"), "{s}");
+        assert!(
+            s.contains("fan_pwm_timer!(3, embassy_stm32::pac::TIM3, $p.TIM3,"),
+            "{s}"
+        );
         assert!(s.contains("fan_pwm_timer!(15, embassy_stm32::pac::TIM15, $p.TIM15, embassy_stm32::pac::timer::vals::Ocm::PWM_MODE1, true, single, 100, [(2, 1, false, 1, 15, 5)], period)"), "{s}");
         assert!(s.contains("2 => embassy_stm32::pac::TIM15.ccr(1).write(|w| w.set_ccr(ccr))"));
         assert!(s.contains("embassy_stm32::pac::TIM15.ccr(1).write(|w| w.set_ccr(0)); embassy_stm32::pac::TIM15.egr().write(|w| w.set_ug(true));"));
@@ -1790,9 +1804,9 @@ mod tests {
             r.fan_pwm = pwm;
             fan_pwm(&mut r, G0_RESERVED, false)
         };
-        let e = run(vec![p(3, 1, 100), None, None]).unwrap_err();
+        let e = run(vec![p(4, 1, 100), None, None]).unwrap_err();
         assert!(
-            e.contains("fan `FAN0`: TIM3_CH1: TIM3 is this firmware's time driver"),
+            e.contains("fan `FAN0`: TIM4_CH1: TIM4 is this firmware's time driver"),
             "{e}"
         );
         let e = run(vec![p(2, 3, 100), None, None]).unwrap_err();
@@ -1803,14 +1817,14 @@ mod tests {
         assert!(e.contains("entropy"), "{e}");
         let e = run(vec![None, None, p(17, 2, 100)]).unwrap_err();
         assert!(e.contains("TIM17 has no channel 2"), "{e}");
-        let e = run(vec![p(4, 1, 100), p(4, 1, 100), None]).unwrap_err();
+        let e = run(vec![p(3, 1, 100), p(3, 1, 100), None]).unwrap_err();
         assert!(
-            e.contains("TIM4_CH1 is already the PWM output of fan `FAN0`"),
+            e.contains("TIM3_CH1 is already the PWM output of fan `FAN0`"),
             "{e}"
         );
-        let e = run(vec![p(4, 1, 100), p(4, 2, 200), None]).unwrap_err();
+        let e = run(vec![p(3, 1, 100), p(3, 2, 200), None]).unwrap_err();
         assert!(e.contains("one frequency per timer"), "{e}");
-        run(vec![p(4, 1, 100), p(4, 2, 100), p(15, 2, 25_000)]).unwrap();
+        run(vec![p(3, 1, 100), p(3, 2, 100), p(15, 2, 25_000)]).unwrap();
     }
 
     #[test]

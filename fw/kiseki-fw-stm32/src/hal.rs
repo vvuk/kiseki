@@ -58,7 +58,7 @@ pub const TICK_HZ: u32 = 8_000_000;
 
 /// Free-running device tick counter on TIM2 (32-bit, up-counting, no
 /// interrupts). TIM2 is used for nothing else; Embassy's time driver is on
-/// TIM3.
+/// TIM4 (G0B1) or TIM3 (H723), chosen by the chip feature.
 pub struct TickTimer {
     tim: Timer<'static, TIM2>,
 }
@@ -310,6 +310,11 @@ macro_rules! fan_pwm_timer {
                     w.set_cen(false);
                     w.set_arpe(true);
                 });
+                // No timer interrupt, ever: DIER back to its reset value 0.
+                // On the G0B1 TIM3 shares the `TIM3_TIM4` vector with
+                // Embassy's time driver (TIM4), whose handler must never see
+                // a fan timer's flags (ksk-8syf).
+                r.dier().write(|_| {});
                 r.psc().write_value(tm.psc);
                 r.arr().write(|w| w.set_arr(tm.arr()));
                 $(

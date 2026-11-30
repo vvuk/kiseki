@@ -218,7 +218,7 @@ fan "hotend-fan" output="main:FAN1" {
   channel runs on hardware PWM (fine duty steps; frequency from the board
   file's `pwm-hz`, default 100 Hz), every other on the device's software
   PWM (100 Hz, 50 duty steps, 12.5 in a timed-step image). Today: SKR Mini
-  E3 V3.0 FAN2 hardware, FAN0 and FAN1 software; EBB36 both fans software;
+  E3 V3.0 FAN0 to FAN2 hardware (FAN0 and FAN1 share one frequency); EBB36 both fans software;
   Octopus H723 FAN0 to FAN3 hardware. To put the part fan on a hardware
   channel, wire it to such an output. Not yet verified on hardware
   (test 174). Heaters are always software PWM.

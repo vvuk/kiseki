@@ -3722,7 +3722,8 @@ PB8 (D0) (and GND), no fan, heater or motor switched. Images in
 PB9 on TIM17_CH1 at 100 Hz, fan 1 = PB8 on software PWM),
 `skr-testfans-25khz.elf` (`...PB9:TIM17_CH1:25000,PB8`),
 `skr-testfans-tim4.elf` (`PB9:TIM4_CH4,PB8:TIM4_CH3`, both hardware on the
-general-purpose TIM4), `skr-testfans-slowtick.elf` (100 Hz image plus
+general-purpose TIM4; since ksk-8syf TIM4 is the time driver and the build
+refuses it: use `PB5:TIM3_CH2` or a TIM17 pin instead), `skr-testfans-slowtick.elf` (100 Hz image plus
 `--features slow-tick-test`), and the normal `skr.elf` (FAN2 PB15 on
 TIM15_CH2: boot log only, its output is not probed). The board's own fans
 (PC6, PC7, PB15) stay held inactive in every test-fan image. Expected
@@ -3789,8 +3790,8 @@ results below. OPEN until fixed and re-measured: the boot pulse.
 - [ ] Bootloader entry (Katapult installed): `fan 0 50%`, then
   `$CLI --serial $DEV bootloader`: PB9 low before the reset (then the pin
   is in its reset state under Katapult).
-- [ ] TIM4 image: the same duty table on both pins (both hardware).
-- [ ] Not yet run: boot log lines, bootloader entry, TIM4 image. Since the
+- [ ] General-purpose-timer image (`PB5:TIM3_CH2` plus a second pin; TIM4 is refused since ksk-8syf): the same duty table (hardware).
+- [ ] Not yet run: boot log lines, bootloader entry, general-purpose-timer image. Since the
   fix round the terminal paths (panic, HardFault, bootloader entry) also
   return each hardware-PWM fan pin to a plain GPIO output
   (`hal::force_safe_terminal`): in the bootloader-entry check, PB9 is low
@@ -3824,3 +3825,35 @@ the fan timers are set up and stays high.
   only reference, to repeat the "no high phase" observation.
 - [ ] Identify on the test-fan images now reports a build hash different
   from `skr.elf`'s and from each other's (`KISEKI_TEST_FANS` enters it).
+
+## 175. G0 time driver on TIM4; SKR FAN0/FAN1 hardware PWM on TIM3 (ksk-8syf, OPEN)
+
+Embassy's time driver moved from TIM3 to TIM4 on the G0B1 (chip feature
+`time-driver-tim4`; the vector is the shared `TIM3_TIM4`). The SKR board
+file now has FAN0 `pwm="TIM3_CH1"` (PC6, AF1), FAN1 `pwm="TIM3_CH2"` (PC7,
+AF1), 100 Hz (one frequency, one timer). The SKR board hash changed, so
+every image must be rebuilt. The first item ran in part on 2026-11-30; no PWM has been measured on PC6/PC7.
+
+- [ ] Time driver on TIM4 (normal image, no test fans): the board
+  enumerates over USB, `kiseki-cli --serial $DEV identify` answers, clock
+  exchange converges (`clock` shows offset and drift settling), the
+  supervisor/status task keeps running (LED 1 Hz, no watchdog or
+  `StatusStalled` reset over 5 minutes: Embassy's timers wake). Log shows
+  one `fan PWM on TIM3: ...` and one `fan PWM on TIM15: ...` line.
+  Expected: as before the move; any hang or missing wake-up means the
+  time driver or its interrupt (`TIM3_TIM4`, level 2) is wrong.
+  - **Result 2026-11-30 (SKR, normal image, nothing energised):** the
+    board enumerates, `identify` answers, `clock` and `clock --seconds 5`
+    converge (7999999.6 Hz, -0.05 ppm, max residual 228 device ticks).
+    Registers read over the probe: TIM4 running with its interrupts on
+    (CR1 0x01, DIER 0x07); TIM3 CR1 0x81, DIER 0, PSC 9, ARR 63999
+    (100 Hz), CCR1 = CCR2 = 0, CCER 0x11; PC6/PC7 in alternate function
+    AF1 and reading low. Not done: the 5 minute run, the LED and the
+    log lines.
+- [ ] PWM on the real fan pins (OPEN, needs a fan or an analyser lead on
+  PC6 and PC7 (FAN0/FAN1 header or the MOSFET gate), 3.3 V logic):
+  `kiseki-cli --serial $DEV fan 0 50%` and `fan 1 25%`, then 0 % and 100 %.
+  Expected: 100 Hz square wave on PC6 at 50 % and on PC7 at 25 % (high =
+  on, `active-low=#false`), 0 % and 100 % constant; changing one fan's
+  duty does not disturb the other; a fan on FAN0/FAN1 spins accordingly.
+  Record the measured frequency (expected 100 Hz within the HSE tolerance).

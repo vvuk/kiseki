@@ -301,7 +301,7 @@ gets 50 duty steps) and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   G0B1, DS13313 Rev 5 Table 8 for the H723), one fan per channel, one
   frequency per timer. The firmware build (`kiseki_fw_support::tables::
   fan_pwm`) refuses a timer it uses itself (TIM2 device tick on both
-  families, TIM3 Embassy's time driver on both, TIM16 the G0's CAN nonce
+  families, Embassy's time driver (TIM4 on the G0B1, TIM3 on the H723), TIM16 the G0's CAN nonce
   entropy), a timer it cannot drive (32-bit, basic or other timers: only
   16-bit TIM1, TIM3, TIM4, TIM8, TIM15, TIM16, TIM17 channels, never the
   complementary `CHyN` outputs) and a channel the timer lacks.
@@ -310,8 +310,8 @@ gets 50 duty steps) and 800 µs in a 5 kHz timed G0 image (12.5 steps).
 
   | board | fan | pin | PWM |
   |---|---|---|---|
-  | SKR Mini E3 V3.0 | FAN0 | PC6 | software (TIM3_CH1/TIM2_CH3 only: both used) |
-  | | FAN1 | PC7 | software (TIM3_CH2/TIM2_CH4 only: both used) |
+  | SKR Mini E3 V3.0 | FAN0 | PC6 | TIM3_CH1, AF1 (TIM2_CH3 is the device tick's timer) |
+  | | FAN1 | PC7 | TIM3_CH2, AF1 (one frequency with FAN0: same timer) |
   | | FAN2 | PB15 | TIM15_CH2, AF5 |
   | EBB36 V1.2 | FAN1 | PA0 | software (TIM2_CH1 only) |
   | | FAN2 | PA1 | software (TIM2_CH2; TIM15_CH1N is complementary) |
@@ -321,8 +321,11 @@ gets 50 duty steps) and 800 µs in a 5 kHz timed G0 image (12.5 steps).
   | | FAN3 | PD13 | TIM4_CH2, AF2 |
   | | FAN4, FAN5 | PD14, PD15 | software, beyond the wire's four fans (never switched; TIM4_CH3/CH4 exist) |
 
-  Freeing TIM3 on the G0 (Embassy's time driver to another timer) would
-  give the SKR's FAN0/FAN1 hardware PWM: bean ksk-8syf; complementary
+  Embassy's time driver is on TIM4 on the G0B1 (chip feature
+  `time-driver-tim4`, bean ksk-8syf), which frees TIM3 for the SKR's
+  FAN0/FAN1; TIM3 and TIM4 share the `TIM3_TIM4` vector, so the fan timer
+  set-up writes DIER 0 and never enables a TIM3 interrupt. TIM4's pins
+  (PB6-PB9, PD12-PD15) are used by no SKR or EBB36 fan. Complementary
   outputs (the EBB36's PA1 TIM15_CH1N): bean ksk-5h5x.
 * **Frequency and resolution**: `pwm-hz`, 10 to 50 000 Hz, default 100 Hz
   (the software path's frequency, so moving a fan to a timer changes its
