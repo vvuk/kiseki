@@ -2,9 +2,14 @@
 
 **DESIGN, NOT IMPLEMENTED.**
 
-A concrete proposal for the daemon and a first API
-([daemon-proposal.md](daemon-proposal.md), 2026-11-30, awaiting user
-decisions) differs from this page in places; its section 11 lists them.
+The daemon and its first API are specified in
+[daemon-proposal.md](daemon-proposal.md) (accepted 2026-11-30; slice 1
+built on the simulator: `crates/kiseki-api`, `crates/kiseki-daemon`). It
+differs from this page in places (its section 11 lists them: a typed
+state document instead of the object tree, one JSON envelope as the wire
+format, a minimal file store and one job in core) and wins where they
+disagree. Extensions, Python and the object model on this page are still
+design only.
 
 ## Extensions
 

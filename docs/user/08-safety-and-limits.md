@@ -150,7 +150,7 @@ These are gaps in the design as built, not missing tests.
 | kinematics | cartesian, CoreXY |
 | links | USB, classic CAN at up to 1 Mbit/s; one link per firmware image |
 | boards with firmware | SKR Mini E3 V3.0, EBB36 CAN V1.2, Octopus V1.1 H723 |
-| host | one process per session (`kiseki-cli`); no daemon, no API |
+| host | one process per session (`kiseki-cli`); the daemon and its API drive the simulator only ([page 9](09-daemon.md)), without authentication |
 
 ## If you bring up real hardware anyway
 

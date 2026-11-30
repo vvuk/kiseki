@@ -6,12 +6,16 @@ machine slice (`crates/kiseki-config`, `crates/kiseki-machine`,
 `crates/kiseki-gcode`, `kiseki-cli --config`) exist; the sections "Link
 threads", "Layering (implemented)" and "Machine (implemented)" describe
 code. Everything else is the agreed direction for the host daemon (DESIGN):
-no daemon process, no object model, no API server, no Python. The
+no object model, no Python. The
 print-time queue with lookahead is implemented ("Print-time queue").
-A buildable proposal for the daemon is in
-[daemon-proposal.md](daemon-proposal.md) (2026-11-30, awaiting user
-decisions); its section 11 lists where it differs from the DESIGN text
-here.
+The daemon is specified in [daemon-proposal.md](daemon-proposal.md)
+(accepted 2026-11-30); its section 11 lists where it differs from the
+DESIGN text here, and it wins where they disagree. Its first slice is
+built on the simulator only (`crates/kiseki-daemon`, `crates/kiseki-api`,
+`crates/kiseki-httpd`; proposal section 12): a daemon process that owns a
+simulated machine, with a JSON API on a Unix socket and a loopback
+WebSocket. It uses the layers below unchanged (`Machine`, `Interpreter`,
+`Job`), on `kiseki-time` threads.
 
 ## Shape
 

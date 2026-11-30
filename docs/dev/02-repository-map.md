@@ -78,8 +78,11 @@ use `kiseki-fw-support` directly; `kiseki-host` uses `kiseki-proto`,
 waits or sleeps uses `kiseki-time`; `kiseki-machine` and `kiseki-cli` use
 `kiseki-sim` (the machine only behind its `sim` feature); the firmware's
 `build.rs` uses `kiseki-board` through `kiseki-fw-support`'s `build` feature.
-`kiseki-monitor` depends on `kiseki-telemetry` only: it is a separate tool
-that reads a stream and shares no code with the host.
+`kiseki-monitor` depends on `kiseki-telemetry` and `kiseki-httpd` only: it is
+a separate tool that reads a stream and shares no code with the host.
+`kiseki-daemon` sits on `kiseki-machine`, `kiseki-gcode`, `kiseki-api`,
+`kiseki-httpd` and `kiseki-time`; `kiseki-cli` uses `kiseki-api` for its
+`--daemon` client.
 
 ### Device crates
 
@@ -121,6 +124,9 @@ The firmware source files, one line each, are listed in chapter 5.
 | [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | the debug tool: single-device commands in `main.rs`, whole-printer commands in `machine_cmd.rs`, `bench.rs`, `devices_cmd.rs` | the usage text at the top of `main.rs` and `machine_cmd.rs` |
 | [`kiseki-telemetry`](../../crates/kiseki-telemetry/src/lib.rs) | the record types of the telemetry tap (newline-delimited JSON) | `lib.rs` |
 | [`kiseki-monitor`](../../crates/kiseki-monitor/src/main.rs) | the separate live-statistics tool: terminal UI, record and replay, WebSocket feed and static files for the web UI | `main.rs` |
+| [`kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs) | small synchronous HTTP front shared by the monitor and the daemon: accept loop, request head, replies, static files, WebSocket upgrade with an `Origin` hook | `lib.rs` |
+| [`kiseki-api`](../../crates/kiseki-api/src/lib.rs) | wire types of the daemon API: envelope, methods and their classes, results, errors, topics, the state document; fixture for the web types | `lib.rs`, `tests/fixture.rs` |
+| [`kiseki-daemon`](../../crates/kiseki-daemon/src/lib.rs) | the host daemon, slice 1 (simulator only): command, intake and publisher threads on `kiseki-time`, Unix socket and WebSocket server, the `kiseki-daemon` binary | `core.rs`, `server.rs`, `files.rs`, `main.rs` |
 
 ### Simulator
 

@@ -111,6 +111,10 @@ discovery and timeouts are the same as on vcan (`DiscoveryOptions::for_bitrate`)
 
 | `crates/kiseki-machine/tests/determinism.rs` | the same scenario (relayed homing, moves, device vanishing, recovery) three times, once with random real yields/sleeps at every thread hand-off: bit-identical traces (step logs with ticks, relay records, clock models, reports) |
 | `crates/kiseki-gcode/tests/gcode.rs` | generated 300-move program through the whole stack in virtual time (2000-move variant `--ignored`) |
+| `crates/kiseki-daemon/tests/daemon.rs` | the daemon core on the simulated Ender 3 in virtual time through in-process clients: bring-up, console, a print with pause/resume/cancel, console refused while printing, estop (bound asserted) in every state, a device fault with explicit recover, two clients, typed errors, a vanished client, queue bound, same seed same event log |
+| `crates/kiseki-daemon/tests/server.rs` | real sockets: Unix socket framing, mode 0600 and typed errors, WebSocket Origin check, a socket client driving a daemon in virtual time |
+| `crates/kiseki-daemon/tests/outside_wake.rs` | `Monitor::notify_all` from outside a virtual world: delivered, not deterministic (why the intake polls) |
+| `crates/kiseki-api/tests/fixture.rs` | the API fixture for the web types (`KISEKI_UPDATE_FIXTURE=1` rewrites it) |
 | `crates/kiseki-time/src/lib.rs` | scheduler: virtual sleeps, deterministic interleaving with perturbation; fail-fast tests (deadlock with daemons, budget, stale deadlines, panicking callbacks and participants, watchdog, shutdown) |
 | `crates/kiseki-fw-core/src/tests_thermal.rs` | device thermal: gate, PWM duty, deadlines and the 3 s cap, every limit and runaway rule, stale ADC, host loss, disconnect, fault latching and recovery, tighten-only reconfiguration, linked fans |
 | `crates/kiseki-thermal` (`src/sensor.rs`, `tests/control.rs`) | datasheet spot values and round trips; controllers on the plant (bang-bang band, model overshoot, ±30 % mismatch, part fan), identification, monitor |

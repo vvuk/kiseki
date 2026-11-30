@@ -236,6 +236,56 @@ streams, and serves a WebSocket feed plus the built `web/` front end.
 
 Reference: [`docs/monitor.md`](../monitor.md).
 
+## The daemon (slice 1, simulator only)
+
+Code: [`crates/kiseki-daemon`](../../crates/kiseki-daemon/src/core.rs),
+[`crates/kiseki-api`](../../crates/kiseki-api/src/lib.rs),
+[`crates/kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs).
+
+`kiseki-daemon` wraps the layers above in a long-running process: it owns
+one `Machine` (on a simulated printer only so far), the console's
+`Interpreter` and the running `Job`, and serves a JSON API to several
+clients. It adds no motion, thermal or protocol behaviour.
+
+```mermaid
+flowchart LR
+    cli["kiseki-cli --daemon"] -- "Unix socket, JSON lines" --> srv
+    web["web #/control"] -- "WebSocket /api/ws" --> srv
+    srv["server threads<br>(real time)"] -- "inbox" --> intake
+    intake["intake<br>reads, estop,<br>job pause/resume/cancel"] -- "queue (64)" --> command
+    command["command thread<br>console, typed calls, Job::run"] --> machine["Machine"]
+    intake -- "halt" --> machine
+    publisher["publisher<br>state document, events"] --> machine
+    publisher -- "topics" --> srv
+```
+
+* **Core and server.** The core (`core.rs`) takes time and blocks only
+  through `kiseki-time`: a command thread, an intake thread and a
+  publisher. The server (`server.rs`) is the one module on real sockets;
+  its threads never touch the machine and never wake a virtual world: they
+  push into an inbox the intake polls every 10 ms (on a real clock the
+  push wakes it at once).
+* **One queue.** Everything that changes the machine runs on the command
+  thread, one command at a time, so every client shares one modal G-code
+  state. A print occupies it; meanwhile other queued commands are refused.
+* **Immediate commands.** The emergency stop and job pause, resume and
+  cancel are handled by the intake and never wait for the queue. The stop
+  is `Machine::halt`: heaters off, every device halted, Faulted, motors
+  kept enabled.
+* **State.** One typed state document, rebuilt at most every 250 ms and
+  after every command, pushed to subscribers of the `state` topic; events,
+  the shared console and job progress are further topics.
+* **Tests** drive the core in virtual time through an in-process client
+  (`LocalClient`), without sockets
+  ([`tests/daemon.rs`](../../crates/kiseki-daemon/tests/daemon.rs)).
+
+The web types are checked against the Rust types through a fixture, as the
+telemetry types are (`crates/kiseki-api/tests/fixture.rs`,
+`web/src/lib/api/schema-check.ts`).
+
+Reference: [`docs/daemon-proposal.md`](../daemon-proposal.md), section 12
+for what is built; [user guide page 9](../user/09-daemon.md).
+
 ## Virtual time
 
 Code: [`crates/kiseki-time/src/lib.rs`](../../crates/kiseki-time/src/lib.rs).

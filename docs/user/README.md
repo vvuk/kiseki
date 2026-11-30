@@ -28,6 +28,7 @@ from the code and from `fw/README.md`.
 | 6 | [Running a print on the simulator](06-running-a-print.md) | G-code files, print jobs, heating, homing, probe calibration, Z tilt, bed mesh, the monitor |
 | 7 | [Supported G-code](07-supported-gcode.md) | every command the parser accepts, and what happens to the rest |
 | 8 | [Safety and limits](08-safety-and-limits.md) | what the firmware protects against, and what has not been validated |
+| 9 | [The daemon on the simulator](09-daemon.md) | `kiseki-daemon`, its command-line client and the web control page; simulator only |
 
 For how the system works inside, see the [developer guide](../dev/README.md).
 

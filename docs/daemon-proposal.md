@@ -1,12 +1,15 @@
 # Host daemon proposal
 
-Status: **ACCEPTED, nothing built** (2026-11-30, bean ksk-a7ay epic; slice 1
-ksk-7chf). The user confirmed the eight decisions of section 10 as
-recommended on 2026-11-30 (DECIDED rows 1 to 8 under "Host daemon" in
-[decisions.md](decisions.md)); everything else here is PROPOSED or OPEN as
-its row there says. The daemon wraps code that exists
-(`kiseki-machine`, `kiseki-gcode::job`, the telemetry tap) and adds no
-motion, thermal or protocol behaviour.
+Status: **ACCEPTED; slice 1 built on the simulator** (2026-11-30, bean
+ksk-a7ay epic; slice 1 ksk-7chf). The user confirmed the eight decisions of
+section 10 as recommended on 2026-11-30 (DECIDED rows 1 to 8 under "Host
+daemon" in [decisions.md](decisions.md)); everything else here is PROPOSED
+or OPEN as its row there says. Section 12 says what slice 1 built and where
+it differs from sections 1 to 9; slices 2 to 5 are not built (beans
+ksk-dbvq, ksk-12l3, ksk-htax, ksk-u9b3). Nothing here has run against a
+real device. The daemon wraps code that exists (`kiseki-machine`,
+`kiseki-gcode::job`, the telemetry tap) and adds no motion, thermal or
+protocol behaviour.
 
 Sources: [host-architecture.md](host-architecture.md) (implemented layers,
 daemon DESIGN text), [extensions-and-api.md](extensions-and-api.md),
@@ -435,3 +438,103 @@ The older text is left in place; this list says what would change.
 | extensions-and-api.md: front-end wire format OPEN | JSON envelope (decision 2) |
 | config.md "Configuring through the API" | not addressed; file reload only (section 6) |
 | monitor.md: "Control: the tap is read-only; pause/cancel stay on the CLI" | still true of the tap; control moves to the daemon API |
+
+## 12. Slice 1 as built (2026-11-30, ksk-7chf)
+
+Crates: `kiseki-api` (wire types, fixture), `kiseki-daemon` (`core`,
+`server`, `files`, the `kiseki-daemon` binary), `kiseki-httpd` (moved out
+of the monitor). Clients: `kiseki-cli --daemon [SOCK] ...`
+(`crates/kiseki-cli/src/daemon_cmd.rs`) and the web route `#/control`.
+User guide: [user/09-daemon.md](user/09-daemon.md).
+
+**Threads as built** (`crates/kiseki-daemon/src/core.rs`):
+
+| thread | kind | does |
+|---|---|---|
+| `daemon-command` | participant | bring-up through the link source, then the queue (bound 64) one command at a time; owns the console `Interpreter`, runs `Job::run`; at shutdown shuts the machine down and closes the link source |
+| `daemon-intake` | participant, 10 ms deadline | parses, answers reads from the published document, runs `estop` and job pause/resume/cancel, queues the rest |
+| `daemon-publisher` | daemon participant | `Shared::refresh` every 250 ms and on a kick |
+| server (`server.rs`) | plain OS threads, real time | Unix socket: acceptor, reader and writer per connection; TCP: acceptor, one thread per connection (WebSocket read with a 20 ms poll between writes) |
+
+The state document is built by `Shared::refresh` (one `Machine::status`
+and `Machine::fans`), also called by the command thread after each command
+and by the intake after an `estop`, so an answer never precedes the state
+it caused. The intake itself never takes the machine lock except in
+`estop`: it refuses queued commands from the session and job it can see
+without it (`quick_summary`); the command thread makes the precise check
+with `Machine::state`.
+
+**API surface (14 methods, `api` 0):**
+
+| method | class | result | notes |
+|---|---|---|---|
+| `state.get` | read | `StateDoc` | the last published document |
+| `subscribe`, `unsubscribe` `{topics}` | read | `{topics}` | a new `state` subscriber gets the document at once, a new `event` subscriber the kept log (500), a new `job` subscriber the running job's status |
+| `files.list` | read | `{dir, files[{name,size}]}` | regular files `*.gcode`, `*.gco`, `*.g`; symbolic links are not listed or opened |
+| `gcode.run` `{line}` | queued | `{output, machine}` | answered when the line's motion has ended (`Machine::wait_idle`) |
+| `machine.home` `{axes}`, `machine.enable`, `machine.disable`, `machine.recover` | queued | `{output, machine}` | the same `Interpreter` path as G28, M17, M84, M999 |
+| `job.start` `{file}` | queued | `{file, total_bytes, total_lines}` | enables the motors if released; answered when the job has started |
+| `job.pause`, `job.resume`, `job.cancel` | immediate | `{}` | the `JobHandle` flags; refused `state` when there is nothing to act on |
+| `estop` | immediate | `{halted, pending}` | `Machine::halt("emergency stop (api)")` |
+
+Topics `state`, `event`, `console`, `job` as in section 4. Errors as in
+section 4; a request without a readable `id` is answered with `"id":null`.
+
+**Differences from sections 1 to 9** (each is `impl` or PROPOSED in
+[decisions.md](decisions.md)):
+
+| proposal | built |
+|---|---|
+| link source real or simulated | simulator only: the binary refuses to start without `--sim`; `LinkSource` is a closure so slice 2 adds the real one without touching the core |
+| `job.start` answered at the job's final state | answered when the job has started (file open, motors enabled); progress on `job`, the end in `last_job` and `event` |
+| commands queued behind a `job.start` wait or are refused | refused: once a `job.start` is queued nothing else queues until the job has ended |
+| `estop` while `connecting`: "after bring-up" | remembered (`pending: true` in the answer); the machine is halted as soon as it exists |
+| `estop` while faulted or shut down: no-op | no-op, decided from the published state (at most 250 ms old) |
+| `machine.abort`, `queue.clear`, `log.get`, `session.reconnect`, `config.reload` | not built (slice 2, ksk-dbvq). A long console command can be ended only by `estop` |
+| `no-device`: bring-up retried every 2 s | one bring-up at start, not retried (slice 2) |
+| `config-error` | built: a config that does not load leaves the API up with the diagnostics |
+| the tap survives a session change (`telemetry.rs`) | no change to `kiseki-machine`: there is one session per daemon run, the tap (`--telemetry`) is started on it as `kiseki-cli print` does |
+| signals follow the CLI rule | simulator: a signal cancels a running job, shuts the simulated machine down and removes the socket; the CLI rule for real devices is slice 2 |
+| `state` at most 4 per second | sent when it changed, at most every 250 ms, at once on a summary or job state change |
+| `console` topic | carries `gcode.run` lines; not replayed to a new subscriber |
+| one WebSocket thread pair per connection | one thread per WebSocket (`tungstenite` cannot be split): outbound messages wait up to 20 ms |
+| WebSocket `Origin` equal to the daemon's own address | compared as text with the bound address (on loopback also its `localhost`, `127.0.0.1`, `[::1]` spellings) and `--allow-origin`; a request without `Origin` (not a browser) is accepted; `Host` is ignored (DNS rebinding) |
+| Unix socket mode 0600 | bound inside a new 0700 directory, set to 0600, then renamed into place, so it is never reachable with a wider mode |
+| the monitor page takes the monitor's address from a setting | not built: each page talks to the server that served it (`#/control` from `kiseki-daemon`, `#/monitor` from `kiseki-monitor --web`); one front door is slice 4 (ksk-htax) |
+| `--data` default, `<data>/gcode/` | as proposed; the directory is created at start |
+| data directory journal | nothing on disk (as proposed for slice 1) |
+
+**The open assumption of section 1** (a thread outside a virtual world
+waking a participant): checked by reading `kiseki-time` and by
+`crates/kiseki-daemon/tests/outside_wake.rs`. The wake-up is delivered,
+but at whatever virtual instant the world has reached (not
+deterministic), and one landing between a waiter's registration and its
+hand-over of the run token leaves a stale deadline event and the world's
+count of timed waits one too high until it fires, which weakens the stall
+detector (bean ksk-t6c7). The daemon therefore does not do it: a server
+thread only pushes, `DaemonHandle::submit*` notifies only when the caller
+may block on the clock, and the intake polls every 10 ms.
+
+**`estop` path, measured on the simulator** (test
+`estop_mid_move_halts_within_the_bound`, ideal in-memory links): from the
+request to `Machine::halt` having returned (every device acknowledged its
+halt) 0.4 ms of virtual time, with the command thread busy in a move. A
+request arriving on a socket adds the intake poll (10 ms at most in a
+virtual world; none on a real clock) and, for a WebSocket, nothing on the
+inbound side. The test asserts the 100 ms target. This says nothing about
+hardware: the machine-lock hold in front of `Machine::halt` and the link
+write times are not measured there (OPEN, slice 2).
+
+**Tests.** `crates/kiseki-daemon/tests/daemon.rs` (virtual time, through
+`LocalClient`): bring-up to idle; a config that does not load; console
+G-code and typed calls; a print start to finish with progress; pause,
+resume and console refused while printing and while paused; cancel; estop
+mid-move with the bound, during a print, while paused and during
+bring-up; a device fault during a print with no automatic recovery; two
+clients with one subscribed; malformed and unknown messages; a client
+disconnecting mid-request; the queue bound; the same seed giving the same
+event log. `tests/server.rs` (real sockets): Unix socket framing, mode,
+typed errors and a vanished client; the WebSocket Origin check; a socket
+client driving a daemon in virtual time. `tests/outside_wake.rs`: the
+assumption above. `kiseki-api`: parsing, round trips, the fixture
+(`web/src/lib/api/fixture.json`, checked by `npm run check`).

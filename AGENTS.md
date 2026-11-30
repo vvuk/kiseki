@@ -46,8 +46,16 @@ a host transform stage between lookahead and segment generation
 (`kiseki-machine/src/shaping.rs`; exact order-2 segments, no wire change;
 config `input-shaper`, `pressure-advance`; G-code `SET_INPUT_SHAPER`,
 `SET_PRESSURE_ADVANCE`, `M900`; `docs/host-architecture.md` "Input shaping
-and pressure advance"), not on hardware, no calibration tools. The host
-daemon, extensions and API are design only. Heaters,
+and pressure advance"), not on hardware, no calibration tools. Host daemon
+(`docs/daemon-proposal.md`, accepted 2026-11-30): slice 1 runs on the
+simulator only (`kiseki-daemon --config printers/<x>.kdl --sim`: owns the
+machine, one serialised command queue, console G-code, one print job with
+pause/resume/cancel, emergency stop outside the queue, typed JSON API
+(`kiseki-api`) on a Unix socket and a loopback WebSocket with an Origin
+check, no authentication; clients `kiseki-cli --daemon` and the web
+`#/control` page); real devices, reconnect, config reload, upload, tokens
+and extensions are slices 2 to 5, not built. Extensions and the object
+model are design only. Heaters,
 fans, thermistors and device-side thermal safety are implemented and tested
 on the simulator (`docs/thermal.md`), not yet on hardware; thermal control
 runs in every machine state and heated prints run end to end on `--sim`
@@ -101,12 +109,14 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-machine` | machine layer: bring-up from a config, supervision/faults, clock service, kinematics, single-move planner, print-time queue (`queue.rs`), lookahead (`lookahead.rs`), input shaping and pressure advance (`shaping.rs`), segment generation (`trajectory.rs`), homing, Z tilt (`ztilt.rs`), bed mesh (`mesh.rs`); `sim` feature: simulated printer from a config |
 | `crates/kiseki-gcode` | thin G-code layer (motion and extrusion, heaters and fans, unknown-command policy) over `kiseki-machine`; print job runner (`job`: state machine, progress, pause/resume/cancel); `examples/gen_test_print` |
 | `crates/kiseki-board` | loads board definition files (`boards/*.board.kdl`): KDL parse, `based-on`, validation, board hash; used by host and firmware build |
-| `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer |
+| `crates/kiseki-cli` | `kiseki-cli` debug tool (simulated device in-process by default); `--config FILE [--sim] config\|machine\|gcode` drives a whole printer; `--daemon [SOCK] status\|gcode\|print\|pause\|resume\|cancel\|estop\|...` is a client of a running `kiseki-daemon` |
 | `crates/kiseki-telemetry` | telemetry tap stream format (newline-delimited JSON `hello`/`snap`/`event`), shared by the host tap (`kiseki-machine/src/telemetry.rs`) and the monitor; not the public API |
 | `crates/kiseki-monitor` | `kiseki-monitor`: separate live-statistics tool (TUI, record/replay, WebSocket + static files for the web UI); sample stream in `testdata/` |
 | `crates/kiseki-httpd` | small synchronous HTTP front shared by `kiseki-monitor --web` and the daemon: accept loop, request head, replies, static files, WebSocket upgrade with an `Origin` check hook (real time, no async runtime) |
+| `crates/kiseki-api` | wire types of the daemon API (no I/O): JSON envelope, the methods with their class (queued, immediate, read), results, closed error codes, topics, the typed state document, `API_VERSION` 0; `tests/fixture.rs` writes `web/src/lib/api/fixture.json` |
+| `crates/kiseki-daemon` | host daemon, slice 1 (simulator only): `core` (command, intake, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, static files; the one real-time module), `files` (flat G-code directory), `kiseki-daemon` bin |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
-| `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`), typed telemetry model checked against the Rust types; later the control and config front ends; `web/README.md` |
+| `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`) and the control page (`#/control`, fed by `kiseki-daemon`), typed telemetry and API models checked against the Rust types; later the config front end; `web/README.md` |
 | `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family; `src/step_events.rs`: the G0's timed step output); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces (`step_interval`: timed step entries, queues and the event handler); `fw/README.md` |
 | `boards/` | board definition files `<id>.board.kdl` |
 | `docs/` | agent-facing source of truth for design and decisions |
@@ -121,10 +131,10 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/protocol.md` | wire protocol as implemented: header, endpoints, schema hash, link, CAN framing, streams, credit, faults, sizes |
 | `docs/motion.md` | segment format, fixed point, limits, error bounds, bit-exactness rule |
 | `docs/board-definition.md` | board file format and decisions (id from file stem, links, jumpers, device instance) and how host and firmware build use it |
-| `docs/host-architecture.md` | host layering, machine state machine, fault policy, clock service, moves, homing, print-time queue, input shaping and pressure advance (implemented); daemon design (DESIGN) |
+| `docs/host-architecture.md` | host layering, machine state machine, fault policy, clock service, moves, homing, print-time queue, input shaping and pressure advance (implemented); older daemon design text (DESIGN; `docs/daemon-proposal.md` wins where they differ) |
 | `docs/config.md` | printer config: format 1 as implemented (motion); overlays, conditionals, macros (DESIGN) |
-| `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED) |
-| `docs/daemon-proposal.md` | proposal (nothing built, eight user decisions pending): the host daemon `kiseki-daemon`: process and thread model on `kiseki-time`, daemon states, command queue and emergency stop path, JSON API over a Unix socket and a loopback WebSocket, jobs, config reload, extension seams, virtual-time testing, five build slices; where it differs from the older DESIGN text |
+| `docs/extensions-and-api.md` | extensions and API layering (DESIGN, NOT IMPLEMENTED; the first API is `docs/daemon-proposal.md`) |
+| `docs/daemon-proposal.md` | host daemon: accepted design (process and thread model, states, command classes, API, jobs, config, seams, slices; eight user decisions of 2026-11-30) and, in section 12, slice 1 as built on the simulator: threads, API surface table, differences from the proposal, the estop path measured in virtual time |
 | `docs/prior-art.md` | Prunt and printhor compared with Kiseki: approaches, licensing limits, ideas, references |
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
@@ -139,7 +149,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/hardware-test-queue.md` | ordered checklist of every hardware test still owed: commands, expected results, equipment, bean closed |
 | `fw/README.md` | building and flashing firmware |
 | `docs/dev/README.md` | developer guide to the internals, 12 chapters with diagrams: overview, repo map, protocol, motion, firmware architecture, step output and drivers, thermal, triggered stops, host, simulator and tests, build system, where things stand |
-| `docs/user/README.md` | user guide, 8 pages: getting started, building firmware (every option), flashing and troubleshooting, `kiseki-cli` against a device, printer config, running a print on the simulator, supported G-code, safety and limits; each page states its hardware status |
+| `docs/user/README.md` | user guide, 9 pages: getting started, building firmware (every option), flashing and troubleshooting, `kiseki-cli` against a device, printer config, running a print on the simulator, supported G-code, safety and limits, the daemon with its CLI client and web control page on the simulator; each page states its hardware status |
 | `docs/tools/README.md` | static HTML site of the Markdown guides: `docs/build-html.sh` writes `docs/_site/` (Node 22; offline once built) |
 
 ## Working rules
@@ -293,8 +303,8 @@ with the name of the stuck condition.
 timeout 600 cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule   # seqlock cell, rings under interleaved cores, preempted L (tests_ctx_schedule)
 ```
 
-Web front end (`web/`, needs Node 22; only when `web/` or the telemetry
-format changed):
+Web front end (`web/`, needs Node 22; only when `web/`, the telemetry
+format or `kiseki-api` changed):
 
 ```sh
 (cd web && npm ci && npm run check && npm run lint && npm test && npm run build)

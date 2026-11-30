@@ -1,0 +1,159 @@
+# 9. The daemon on the simulator
+
+> **Hardware status:** simulator only. `kiseki-daemon` refuses to start
+> without `--sim`; it has never opened a real device. Every command on this
+> page was run while writing it. Real devices are a later slice
+> (`docs/daemon-proposal.md`, section 9).
+
+`kiseki-daemon` is one long-running process per printer. It owns the
+(simulated) machine, takes commands from several clients at once, runs one
+print job at a time and publishes its state. Clients are `kiseki-cli
+--daemon` and the web page `#/control`. The telemetry monitor stays a
+separate tool ([page 6](06-running-a-print.md), "The monitor").
+
+## Start it
+
+```sh
+cargo build -p kiseki-daemon -p kiseki-cli
+(cd web && npm ci && npm run build)        # only for the web page
+target/debug/kiseki-daemon --config printers/ender3-skr-mini.kdl --sim
+```
+
+```text
+sim: virtual time, paced at 1x real time
+printer `ender3-skr-mini`; G-code files in /home/you/.local/share/kiseki/ender3-skr-mini/gcode
+api: unix socket /run/user/1000/kiseki.sock (mode 0600)
+api: ws://127.0.0.1:8780/api/ws; web app http://127.0.0.1:8780/#/control (files from .../web/dist)
+```
+
+| option | meaning | default |
+|---|---|---|
+| `--config FILE`, `--boards DIR` | the printer config and board files, as `kiseki-cli` | `boards/` in the working directory |
+| `--sim` | required | |
+| `--pace N` | hold the simulated printer to N times real time | 1 |
+| `--realtime` | simulate on the real clock instead of paced virtual time | off |
+| `--seed N` | the simulation's seed | 1 |
+| `--socket PATH` | the Unix socket | `$XDG_RUNTIME_DIR/kiseki.sock` |
+| `--listen ADDR:PORT`, `--no-listen` | the WebSocket and the web app | `127.0.0.1:8780` |
+| `--allow-origin ORIGIN` | a further web origin that may connect (repeatable) | none |
+| `--static DIR` | the built web app | `web/dist` near the binary or in the source tree |
+| `--data DIR` | data directory; G-code files are in `DIR/gcode/` | `$XDG_DATA_HOME/kiseki/<printer>/` |
+| `--telemetry[=PATH\|ADDR:PORT]` | the telemetry tap for `kiseki-monitor` | off |
+
+A config that does not load does not stop the daemon: it stays up in the
+state `config-error` with the diagnostics in its state, and takes no
+commands. Ctrl-C cancels a running job, shuts the simulated machine down
+and removes the socket; a second Ctrl-C exits at once.
+
+**Access.** The Unix socket is readable and writable by its owner only.
+The TCP port listens on loopback. `--listen` with another address makes
+the API reachable from the network **without any authentication** (the
+daemon prints a warning); use an ssh forward instead. A web page may
+connect only from the daemon's own address or one named with
+`--allow-origin`.
+
+## Files
+
+A print starts from a file in the daemon's G-code directory. There is no
+upload yet: copy files there.
+
+```sh
+cp printers/small-print.gcode ~/.local/share/kiseki/ender3-skr-mini/gcode/
+```
+
+Only plain files with the extensions `.gcode`, `.gco` and `.g` are listed;
+names with a path are refused.
+
+## The command-line client
+
+`kiseki-cli --daemon [SOCK] COMMAND`; `SOCK` defaults to the daemon's
+default socket.
+
+```sh
+kiseki-cli --daemon status
+kiseki-cli --daemon enable
+kiseki-cli --daemon home            # or: home x y
+kiseki-cli --daemon gcode G1 X50 Y50 F6000
+kiseki-cli --daemon gcode M114
+kiseki-cli --daemon files
+kiseki-cli --daemon print small-print.gcode
+```
+
+```text
+printer ender3-skr-mini: idle
+machine configured
+position X not homed Y not homed Z not homed
+heater hotend: 22.0 / 0 °C
+heater bed: 22.0 / 0 °C
+...
+X:50.0000 Y:50.0000 Z:3.9991 E:0.0000
+machine ready (motors enabled)
+...
+small-print.gcode running: 53.1 %, line 26 of 58, layer 1, 177 s elapsed, about 156 s left
+small-print.gcode done: 100.0 %, line 58 of 58, layer 2, 191 s elapsed, about 0 s left
+```
+
+| command | does |
+|---|---|
+| `status` | summary, machine state, position, heaters, fans, job, last job |
+| `gcode LINE` | one console line; returns when its motion has ended |
+| `home [x] [y] [z]`, `enable`, `disable`, `recover` | the same as G28, M17, M84, M999 |
+| `files` | the G-code directory |
+| `print FILE [--no-wait]` | start a job and follow it; exit code 0 done, 1 failed, 2 cancelled. Interrupting the client leaves the job running |
+| `pause`, `resume`, `cancel` | job control (from another terminal) |
+| `estop` | emergency stop |
+
+A refused command prints the error code and the reason and exits with 1:
+
+```text
+error: state: gcode.run: not while faulted
+```
+
+## Rules to know
+
+* **One console.** Every client's lines go through one interpreter in one
+  order: G90/G91, the feed rate and the E position are shared.
+* **The console does not enable the motors.** Send `M17` (or `enable`)
+  first. Starting a print enables them.
+* **While a job runs or is paused, console lines and `home`, `enable`,
+  `disable`, `recover` are refused.** Pause, resume, cancel and the
+  emergency stop work.
+* **Emergency stop** never waits for other commands. It turns every heater
+  off, halts every device and leaves the machine `faulted` with the motors
+  still enabled (they are released after the config's
+  `faulted-release-timeout`). A running job ends `failed`.
+* **Nothing recovers by itself.** After a fault (an emergency stop, a
+  device fault) the daemon stays `faulted` and refuses everything except
+  `recover`. Homing is lost.
+* A long console command (a slow move, a heat wait) can only be ended by
+  the emergency stop for now.
+
+## The web page
+
+With `web/dist` built, open `http://127.0.0.1:8780/#/control`: state and
+position, heaters and fans, enable / home / release / recover, the shared
+console, a file list with start, pause, resume and cancel, the event log,
+and the emergency stop button. The page reconnects by itself when the
+daemon restarts.
+
+The `Monitor` section of the same app is fed by `kiseki-monitor --web`,
+not by the daemon: opened from the daemon's port it shows "monitor away".
+Start the daemon with `--telemetry` and run `kiseki-monitor --web` as on
+[page 6](06-running-a-print.md), then open the monitor on its own port
+(8765).
+
+## Scripts
+
+The API is one JSON message per line on the Unix socket (types in
+`crates/kiseki-api`, described in `docs/daemon-proposal.md`, sections 4
+and 12). The version (`"api":0` in the first line the daemon sends) makes
+no compatibility promise yet.
+
+```text
+{"type":"hello","api":0,"daemon":"0.1.0","printer":"ender3-skr-mini","instance":"...","methods":[...]}
+> {"id":1,"method":"gcode.run","params":{"line":"M114"}}
+{"id":1,"result":{"output":["X:50.0000 Y:50.0000 Z:3.9991 E:0.0000"],"machine":"ready (motors enabled)"}}
+> {"id":2,"method":"subscribe","params":{"topics":["state"]}}
+{"id":2,"result":{"topics":["state"]}}
+{"topic":"state","data":{"summary":"idle",...}}
+```

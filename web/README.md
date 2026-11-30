@@ -1,11 +1,14 @@
 # Kiseki web front end
 
-Svelte 5 + TypeScript + Vite; charts with uPlot. The live monitor is the
-first section (`#/monitor`); the control and configuration front ends are
-meant to grow here as further routes (`src/routes.ts`). See
-`docs/monitor.md` ("Web UI") for what each panel shows.
+Svelte 5 + TypeScript + Vite; charts with uPlot. Two sections
+(`src/routes.ts`): the live monitor (`#/monitor`, fed by
+`kiseki-monitor --web`; `docs/monitor.md`, "Web UI") and the control page
+(`#/control`, fed by `kiseki-daemon`; `docs/user/09-daemon.md`). Each page
+talks to the server that served it: open the monitor on the monitor's
+port and the control page on the daemon's. A configuration front end is
+meant to grow here as a further route.
 
-## Build (what `kiseki-monitor --web` serves)
+## Build (what `kiseki-monitor --web` and `kiseki-daemon` serve)
 
 ```sh
 cd web
@@ -26,6 +29,11 @@ cargo run -p kiseki-monitor -- --replay crates/kiseki-monitor/testdata/trident-s
 # The dev server with hot reload; /ws and /history are proxied to the
 # monitor (KISEKI_MONITOR=http://host:port to point elsewhere)
 cd web && npm run dev
+
+# The control page: a daemon on the simulator. `/api/ws` is proxied to it
+# (KISEKI_DAEMON=http://host:port to point elsewhere); the daemon checks
+# the WebSocket's Origin, so the dev server's must be allowed.
+cargo run -p kiseki-daemon -- --config printers/ender3-skr-mini.kdl --sim --allow-origin http://localhost:5173
 ```
 
 ## Checks
@@ -45,6 +53,16 @@ fixture's shape and the TypeScript types differ
 (`src/lib/telemetry/schema-check.ts`). After a Rust change:
 `KISEKI_UPDATE_FIXTURE=1 cargo test -p kiseki-monitor --test schema`, then
 fix `types.ts` until the check passes.
+
+The typed API model (`src/lib/api/types.ts`) is checked the same way
+against `kiseki-api`: `cargo test -p kiseki-api --test fixture` compares
+`src/lib/api/fixture.json` with the hello, a request and a result per
+method, the response envelope and a notification per topic, and
+`src/lib/api/schema-check.ts` fails `npm run check` when the shapes or the
+set of methods differ. After a Rust change:
+`KISEKI_UPDATE_FIXTURE=1 cargo test -p kiseki-api --test fixture`.
+`npm test` also runs the API client and the control page's state against
+a fake socket.
 
 `npm run shots -- URL OUTDIR` takes screenshots at desktop, laptop and
 phone sizes in both schemes and reports console errors (needs a Chromium;

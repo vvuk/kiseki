@@ -28,8 +28,11 @@ Early. Not usable for printing yet.
   in deterministic virtual time, much faster than real time; `--realtime`
   forces real time. A live monitor (`kiseki-monitor`, terminal and web UI)
   shows a simulated print.
-- Not started: the host daemon, pressure advance, input shaping, and the
-  control front ends.
+- The host daemon's first slice runs on the simulator only
+  (`kiseki-daemon --sim`, `kiseki-cli --daemon`, a web control page;
+  `docs/user/09-daemon.md`).
+- Not started: the daemon on real devices, pressure advance, input
+  shaping.
 
 ## Build and test
 
