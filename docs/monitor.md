@@ -297,7 +297,7 @@ After the hello a new client gets the last 64 events (see `event`).
 | `motion.window` | moves in the lookahead window |
 | `motion.toolhead_mm` | X, Y, Z now (`null` per unhomed axis), from the streams and clock models |
 | `motion.extruder_mm` | extruder position (machine frame) |
-| `motion.speed_mm_s` | XYZ speed over the interval (none while an axis is unhomed: a position set by bring-up or homing is not a speed) |
+| `motion.speed_mm_s` | XYZ speed over the interval (homed axes only; none when no axis is homed or when an axis became homed in the interval: a position set by bring-up or homing is not a speed) |
 | `motion.moves`, `runs`, `planned_s` | since machine bring-up |
 | `motion.segments`, `segments_per_s` | sent, all devices |
 | `motion.merged_share` | pieces absorbed by merging / (absorbed + segments generated), moves since machine bring-up |

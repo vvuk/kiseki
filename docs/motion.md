@@ -216,7 +216,7 @@ horizon and threads: [host-architecture.md](host-architecture.md),
   fine-chord arcs, polyline corners, a shaped corner's impulse steps);
   there is no separate threshold (PROPOSED). The cubic is bounded like any
   open segment (`max_segment_ticks`, 256 pieces, emitted half a horizon
-  ahead) and by `MAX_CUBIC_DURATION`; its candidate must keep the
+  ahead) and by `FIT_CUBIC_MAX` = 2^15 samples (host cap; the device allows `MAX_CUBIC_DURATION` = 2^18, but the d3 rounding term grows as n^3: about 3e-5 µstep at 2^15, 0.016 at 2^18, and the merge check is on the unrounded candidate); its candidate must keep the
   evaluator's cubic delta bound below 100 µstep/tick and its per-tick step
   0.01 below the device's step cap, else it is not taken (never a fault).
   Measured on the simulator (`docs/host-architecture.md`, "Queue-time
@@ -228,8 +228,8 @@ horizon and threads: [host-architecture.md](host-architecture.md),
   j/n)` from the exact start position `P`, against `tolerance + min(|P -
   A_0|, KINK_TOLERANCE)`; a one-piece segment carries at most the corner
   tolerance. So every sample is within `tolerance + KINK_TOLERANCE` of the
-  ideal trajectory plus the wire rounding (about 1e-3 µstep for these
-  durations; "Error bounds" above), the same bound as before (merge
+  ideal trajectory plus the wire rounding (about 1e-3 µstep for durations up to the
+  cubic cap; "Error bounds" above), the same bound as before (merge
   tolerance plus a carried-in corner offset of at most 0.01): 0.11 µstep =
   1.4 µm at 80 steps/mm on USB (0.1), 0.26 µstep = 3.3 µm on CAN (0.25);
   per tick the step differs from the ideal by at most twice that. Nothing
@@ -239,7 +239,12 @@ horizon and threads: [host-architecture.md](host-architecture.md),
   0.1, 0.260 at 0.25) plus, on the simulator over the pinned job,
   `fitted_stream_stays_within_the_bound_of_the_exact_one` (every motor at
   every tick against the exact stream, merge tolerance 0: worst 0.101 µstep,
-  bound 0.122).
+  bound 0.122). The bound is asserted at generator level (every tick of
+  every emitted segment through the canonical evaluator, plus a seeded
+  fuzz of random polylines, `fuzzed_polylines_stay_valid_within_the_bound_and_the_cap`),
+  independent of the plan; the queue-level tests compare final positions,
+  step caps and (without the segment-rate limiter, whose plan depends on
+  the segmentation) the trajectory against the exact stream.
 * **End.** The last piece of a run is a linear decel-to-rest segment onto
   each motor's whole-microstep target (`n + 1/2`), built like
   `decel_to_rest`; it carries the end flag.

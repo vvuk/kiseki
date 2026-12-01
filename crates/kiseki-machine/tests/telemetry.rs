@@ -135,11 +135,11 @@ fn tap_streams_and_stays_deterministic() {
             .any(|s| s.motion.speed_mm_s.unwrap_or(0.0) > 50.0),
         "no snapshot saw the toolhead moving"
     );
-    // No speed from a position that bring-up or homing set: none while an
-    // axis is unhomed, and none above the moves' 150 mm/s (the first
-    // snapshot used to read the jump to the start position as a speed).
+    // No speed from a position that bring-up or homing set: none while no
+    // axis is homed, and none above the moves' 150 mm/s (the first snapshot
+    // used to read the jump to the start position as a speed).
     for s in &snaps {
-        if s.motion.toolhead_mm.iter().any(Option::is_none) {
+        if s.motion.toolhead_mm.iter().all(Option::is_none) {
             assert_eq!(s.motion.speed_mm_s, None, "seq {}", s.seq);
         }
         assert!(
@@ -244,4 +244,69 @@ fn a_late_client_sees_a_fault_from_before_it_connected() {
     drop(m);
     sim.stop();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A printer that homes only X and Y (Z never homed) still reports a speed
+/// while it moves in X and Y, and no snapshot reads the jump of a position
+/// that homing set as a speed.
+#[test]
+fn speed_is_reported_with_z_unhomed() {
+    let dir = std::env::temp_dir().join(format!("kiseki-tap-xy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("t.sock");
+    let cfg = config("corexy-4z-ebb36.kdl");
+    let (m, sim) = bring_up(&cfg, &sim_opts([280.0, 270.0, 6.0]));
+    let m = Arc::new(m);
+    let tap = Tap::start(
+        &m,
+        TapOptions {
+            listen: vec![Listen::Unix(sock.clone())],
+            source: "test".into(),
+            interval: INTERVAL,
+        },
+    )
+    .unwrap();
+    let mut c = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+    c.set_nonblocking(true).unwrap();
+    m.home(&[kiseki_config::Axis::X, kiseki_config::Axis::Y])
+        .unwrap();
+    for i in 0..6 {
+        let x = if i % 2 == 0 { 50.0 } else { 200.0 };
+        m.queue_move([Some(x), Some(100.0), None], None, 100.0)
+            .unwrap();
+    }
+    m.wait_idle().unwrap();
+    m.clock().sleep(INTERVAL * 3);
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 65536];
+    while let Ok(n) = c.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    tap.stop();
+    let snaps: Vec<_> = String::from_utf8(buf)
+        .unwrap()
+        .lines()
+        .filter_map(|l| match Record::from_line(l).unwrap() {
+            Record::Snap(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        snaps.iter().any(|s| s.motion.toolhead_mm[2].is_none()
+            && s.motion.speed_mm_s.unwrap_or(0.0) > 50.0),
+        "no speed with Z unhomed"
+    );
+    for s in &snaps {
+        assert!(
+            s.motion.speed_mm_s.unwrap_or(0.0) <= 101.0,
+            "seq {}: {:?} mm/s",
+            s.seq,
+            s.motion.speed_mm_s
+        );
+    }
+    drop(m);
+    sim.stop();
 }

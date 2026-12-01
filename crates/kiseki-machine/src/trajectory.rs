@@ -53,7 +53,7 @@
 //! motor whose motion depends only on the path distance (the extruder at
 //! a constant extrusion ratio, Z in vase mode, a standing motor) gets one
 //! segment per constant-acceleration stretch across move boundaries, with
-//! zero error at tolerance 0 when the ratio is exactly constant; a ratio
+//! no error beyond rounding at tolerance 0 when the ratio is exactly constant; a ratio
 //! that varies by slicer rounding merges within the tolerance.
 //!
 //! **Cubic fit** ([`FitOptions::cubic`], user decision 2026-11-30, the
@@ -63,7 +63,7 @@
 //! check. A stretch is "dense" exactly when this happens: the pieces are
 //! too short or turn too much for one quadratic (fine-chord arcs, the
 //! corners of a polyline, a shaped corner's impulse steps). The cubic
-//! spans at most `MAX_CUBIC_DURATION` samples (and `max_chunk`,
+//! spans at most `FIT_CUBIC_MAX` (2^15) samples (and `max_chunk`,
 //! `MAX_PARTS` pieces, and the queue's half horizon like every open
 //! segment); the evaluator's cubic range bound (`CUBIC_D1_BOUND`) and the
 //! step cap are checked on the candidate. Nothing else changes: the last
@@ -308,6 +308,14 @@ struct Open {
     start: f64,
 }
 
+/// Longest cubic the fit emits, samples (the device accepts up to
+/// `MAX_CUBIC_DURATION` = 2^18). The merge check is on the unrounded
+/// candidate; the d3 rounding term grows as `n^3` (about 3e-5 µstep at 2^15,
+/// 0.016 at 2^18, where the 55-bit clamp of `d3_frac_bits` bites), so the
+/// cap keeps it negligible against the 1e-3 the bound allows for. Ordinary
+/// segments end far sooner (`max_chunk`, the half horizon).
+const FIT_CUBIC_MAX: u64 = 1 << 15;
+
 /// Most pieces one merged segment may cover.
 const MAX_PARTS: usize = 256;
 
@@ -403,7 +411,7 @@ impl Open {
         }
         // Cubic: b i + c i² + e i³ = y at i = i1, i2, n; with z = y / i,
         // b + c i + e i² = z is a quadratic through three points.
-        if kb - k0 < 3 || kb - k0 > u64::from(MAX_CUBIC_DURATION) {
+        if kb - k0 < 3 || kb - k0 > FIT_CUBIC_MAX {
             return None;
         }
         let (i1, i2) = ((kb - k0) / 3, 2 * (kb - k0) / 3);
@@ -876,5 +884,209 @@ mod tests {
             q.peak_step(n)
         );
         assert!(q.peak_step(n) >= steps - 1e-12);
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn f(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// Pieces `(len, v, a)` (per-sample velocity and acceleration at the
+    /// piece's start, positions continuous at the piece ends, velocity
+    /// jumps = corners) through a generator: the emitted segments, every
+    /// one through `validate` and every tick through the evaluator, against
+    /// the ideal. Returns (segments, cubics, longest cubic, worst error,
+    /// peak step).
+    fn run_pieces(
+        fit: FitOptions,
+        tol: f64,
+        cap: f64,
+        pieces: &[(u64, f64, f64)],
+    ) -> Result<(usize, u64, u32, f64, f64), String> {
+        let map = MotorMap {
+            c: [1.0, 0.0, 0.0, 0.0],
+            base: 0.5,
+        };
+        let start = map.target([0.0; 4]);
+        let mut g = MotorGen::new(map, start, tol, 1 << 24, cap);
+        g.fit = fit;
+        let mut table = vec![]; // (first sample, position one before, v, a)
+        let (mut k, mut p) = (1u64, 0.5f64);
+        for &(len, v, a) in pieces {
+            let p0 = p;
+            table.push((k, p0, v, a));
+            let ks = k;
+            g.add_with(k, k + len, move |kk| {
+                let i = (kk - (ks - 1)) as f64;
+                Quad {
+                    k0: kk,
+                    a0: p0 + v * i + a * i * i,
+                    a1: v + 2.0 * a * i,
+                    a2: a,
+                    a3: 0.0,
+                }
+            })
+            .map_err(|e| e.0)?;
+            p = p0 + v * len as f64 + a * (len * len) as f64;
+            k += len;
+        }
+        g.close().map_err(|e| e.0)?;
+        let ideal = |kk: u64| -> f64 {
+            let (ks, p0, v, a) = table[table.partition_point(|t| t.0 <= kk) - 1];
+            let i = (kk - (ks - 1)) as f64;
+            p0 + v * i + a * i * i
+        };
+        let (mut pos, mut kk, mut worst, mut peak, mut longest) = (start, 0u64, 0.0f64, 0.0f64, 0);
+        for w in &g.out {
+            let s = Segment {
+                duration: w.duration,
+                d1: w.d1,
+                d2: w.d2,
+                d3: w.d3,
+            };
+            kiseki_motion_eval::validate(pos, &s).map_err(|e| format!("validate {e:?}"))?;
+            if w.d3 != 0 {
+                longest = longest.max(w.duration);
+            }
+            let mut prev = raw_f64(pos);
+            for j in 1..=w.duration {
+                let q = raw_f64(state_after(pos, &s, j).unwrap().position);
+                worst = worst.max((q - ideal(kk + u64::from(j))).abs());
+                peak = peak.max((q - prev).abs());
+                prev = q;
+            }
+            pos = end_state(pos, &s).unwrap().position;
+            kk += u64::from(w.duration);
+        }
+        Ok((g.out.len(), g.cubics, longest, worst, peak))
+    }
+
+    /// Random polylines of constant-acceleration pieces (1 to 400 samples,
+    /// velocity jumps up to 0.5 µstep/tick, tolerances 0, 0.1 and 0.25,
+    /// step caps 2.95, 7.95 and 15.95), seeded: every emitted segment is
+    /// valid for the device, every tick is within `tol + KINK_TOLERANCE`
+    /// plus rounding of the ideal and under the step cap. A job the
+    /// generator cannot carry (an unphysical corner at a velocity near the
+    /// cap) may fail only where the exact generator fails too.
+    #[test]
+    fn fuzzed_polylines_stay_valid_within_the_bound_and_the_cap() {
+        let mut r = Lcg(12345);
+        let (mut cubics, mut ran, mut fail_default, mut fail_legacy) = (0, 0, 0, 0);
+        for case in 0..450 {
+            let tol = [0.0, 0.1, 0.25][case % 3];
+            let cap = [2.95, 7.95, 15.95][(case / 3) % 3];
+            let n = 5 + (r.f() * 60.0) as usize;
+            let mut pieces = vec![];
+            let mut v = r.f() * cap * 0.9;
+            for _ in 0..n {
+                let len = 1 + (r.f().powi(3) * 400.0) as u64;
+                let jump = if r.f() < 0.5 {
+                    (r.f() - 0.5) * 0.05
+                } else {
+                    r.f() - 0.5
+                };
+                let vmax = 0.995 * cap;
+                v = (v + jump).clamp(-vmax, vmax);
+                let target = ((r.f() * 2.0 - 1.0) * vmax).clamp(-vmax, vmax);
+                let a = (target - v) / (2.0 * len as f64) * r.f();
+                pieces.push((len, v, a));
+                v = (v + 2.0 * a * len as f64).clamp(-vmax, vmax);
+            }
+            if !pieces.iter().all(|&(len, v, a)| {
+                (0..len).all(|i| (v + a * (2.0 * i as f64 + 1.0)).abs() <= 0.995 * cap)
+            }) {
+                continue;
+            }
+            ran += 1;
+            let legacy = run_pieces(FitOptions::LEGACY, tol, cap, &pieces);
+            fail_legacy += u32::from(legacy.is_err());
+            match run_pieces(FitOptions::DEFAULT, tol, cap, &pieces) {
+                Err(e) => {
+                    assert!(legacy.is_err(), "case {case}: only the fit fails: {e}");
+                    fail_default += 1;
+                }
+                Ok((_, c, longest, worst, peak)) => {
+                    cubics += c;
+                    assert!(longest <= FIT_CUBIC_MAX as u32, "case {case}: {longest}");
+                    let bound = tol + KINK_TOLERANCE + 2e-3;
+                    assert!(
+                        worst <= bound,
+                        "case {case} tol {tol}: {worst} > {bound} legacy {legacy:?}"
+                    );
+                    assert!(peak <= cap, "case {case}: step {peak} > cap {cap}");
+                }
+            }
+        }
+        println!(
+            "{ran} jobs, {cubics} cubics, failures: default {fail_default}, legacy {fail_legacy}"
+        );
+        assert!(ran > 300 && cubics > 100, "{ran} jobs, {cubics} cubics");
+        assert!(fail_default <= fail_legacy);
+    }
+
+    /// A smooth dense stretch longer than the cap (256 pieces of 200
+    /// samples along a cubic): the cubics stop at `FIT_CUBIC_MAX` samples
+    /// and the trajectory stays within the bound.
+    #[test]
+    fn a_cubic_never_exceeds_the_fit_cap() {
+        let f = |t: f64| 0.5 + 1.0 * t + 1e-5 * t * t + 1e-10 * t * t * t;
+        let map = MotorMap {
+            c: [1.0, 0.0, 0.0, 0.0],
+            base: 0.5,
+        };
+        let start = map.target([0.0; 4]);
+        let mut g = MotorGen::new(map, start, 0.25, 1 << 24, 8.0);
+        let (len, pieces) = (200u64, 600u64);
+        for c in 0..pieces {
+            let ka = 1 + c * len;
+            g.add_with(ka, ka + len, |k| {
+                let t = k as f64;
+                Quad {
+                    k0: k,
+                    a0: f(t),
+                    a1: 1.0 + 2e-5 * t + 3e-10 * t * t,
+                    a2: 1e-5 + 3e-10 * t,
+                    a3: 0.0,
+                }
+            })
+            .unwrap();
+        }
+        g.close().unwrap();
+        let (mut pos, mut k, mut worst, mut longest) = (start, 0u64, 0.0f64, 0u32);
+        for w in &g.out {
+            let s = Segment {
+                duration: w.duration,
+                d1: w.d1,
+                d2: w.d2,
+                d3: w.d3,
+            };
+            kiseki_motion_eval::validate(pos, &s).unwrap();
+            if w.d3 != 0 {
+                longest = longest.max(w.duration);
+            }
+            for j in 1..=w.duration {
+                let q = raw_f64(state_after(pos, &s, j).unwrap().position);
+                worst = worst.max((q - f((k + u64::from(j)) as f64)).abs());
+            }
+            pos = end_state(pos, &s).unwrap().position;
+            k += u64::from(w.duration);
+        }
+        println!(
+            "{} segments, {} cubic, longest {longest}, worst {worst}",
+            g.out.len(),
+            g.cubics
+        );
+        assert!(g.cubics > 0 && longest as u64 <= FIT_CUBIC_MAX, "{longest}");
+        assert!(
+            longest as u64 > FIT_CUBIC_MAX / 2,
+            "no cubic near the cap: {longest}"
+        );
+        assert!(worst <= 0.25 + KINK_TOLERANCE + 2e-3, "{worst}");
     }
 }

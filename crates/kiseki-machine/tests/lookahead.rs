@@ -391,8 +391,9 @@ fn sampled_segments_follow_the_ideal_trajectory() {
         counts.push((fit, tol, segs, kinks, cubics));
     }
     // The default fit: never more segments than before, fewer once there
-    // is a tolerance (corners and dense stretches fitted), no cubic and
-    // the same corners at tolerance 0 (exact merging only).
+    // is a tolerance (corners and dense stretches fitted); at tolerance 0
+    // this job gets no cubic and the same corners (the stream is not
+    // bit-identical to LEGACY in general, only the bound is the same).
     for &(fit, tol, segs, kinks, cubics) in &counts {
         if fit != FitOptions::DEFAULT {
             continue;

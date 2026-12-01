@@ -611,14 +611,33 @@ impl EvState {
     }
 }
 
+/// XYZ speed over an interval from the homed axes only. An axis that was
+/// unhomed at the interval's start and is homed now had its position set in
+/// it (bring-up or homing): that jump is not a speed, so the interval has
+/// none. An axis unhomed at the end, or at both ends, adds nothing (a
+/// printer that homes only X and Y still has a speed); no homed axis, no
+/// speed.
+fn speed_over(prev: &[Option<f64>; 3], now: &[Option<f64>; 3], dt: f64) -> Option<f64> {
+    let mut d2 = 0.0;
+    let mut any = false;
+    for (a, b) in prev.iter().zip(now) {
+        match (a, b) {
+            (Some(a), Some(b)) => {
+                d2 += (b - a).powi(2);
+                any = true;
+            }
+            (None, Some(_)) => return None,
+            _ => {}
+        }
+    }
+    if any { finite(d2.sqrt() / dt) } else { None }
+}
+
 /// Rates over the last interval.
 fn rates(s: &mut Snapshot, p: &Prev, toolhead: &[Option<f64>; 3], dt: f64) {
     let r = |a: u64, b: u64| finite(b.saturating_sub(a) as f64 / dt);
     s.motion.segments_per_s = r(p.snap.motion.segments, s.motion.segments);
-    let d2: Option<f64> = (0..3)
-        .map(|i| Some((toolhead[i]? - p.toolhead[i]?).powi(2)))
-        .sum();
-    s.motion.speed_mm_s = d2.and_then(|d| finite(d.sqrt() / dt));
+    s.motion.speed_mm_s = speed_over(&p.toolhead, toolhead, dt);
     for (d, pd) in s.devices.iter_mut().zip(&p.snap.devices) {
         d.segments_per_s = r(pd.segments, d.segments);
         d.link.tx_bytes_per_s = r(pd.link.tx_bytes, d.link.tx_bytes);
@@ -751,9 +770,8 @@ impl Machine {
             .map(|(m, &r)| m.mm_at(r))
             .collect();
         let p = g.kin.toolhead_from_motors(&mm);
-        // Unhomed axes have no speed: the position they report jumps when
-        // bring-up or homing sets it (the first snapshot used to read the
-        // jump from the origin to the start position as a speed).
+        // Unhomed axes report no position; the speed skips them and drops the
+        // interval in which one became homed (`speed_over`).
         let toolhead = [0, 1, 2].map(|i| g.homed[i].then_some(p[i]));
         let segments: u64 = st.per_device.iter().map(|d| d.0).sum();
         let pieces = st.merged + st.generated;
@@ -869,6 +887,42 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_skips_unhomed_axes_and_drops_the_interval_of_a_set_position() {
+        let n = None;
+        let s = |a, b| speed_over(&a, &b, 0.5);
+        // X and Y homed, Z not: 3 mm in X in 0.5 s is 6 mm/s.
+        assert_eq!(
+            s([Some(0.0), Some(0.0), n], [Some(3.0), Some(0.0), n]),
+            Some(6.0)
+        );
+        // All three homed.
+        assert_eq!(
+            s(
+                [Some(0.0), Some(0.0), Some(0.0)],
+                [Some(3.0), Some(4.0), Some(0.0)]
+            ),
+            Some(10.0)
+        );
+        // Nothing homed: no speed (not zero).
+        assert_eq!(s([n; 3], [n; 3]), None);
+        // The interval in which an axis became homed (its position was
+        // set: the 786 mm/s artefact), whatever else moved: no speed.
+        assert_eq!(
+            s(
+                [Some(0.0), Some(0.0), n],
+                [Some(0.0), Some(0.0), Some(393.0)]
+            ),
+            None
+        );
+        assert_eq!(s([n; 3], [Some(100.0), Some(100.0), Some(5.0)]), None);
+        // An axis that became unhomed adds nothing; the others still count.
+        assert_eq!(
+            s([Some(0.0), Some(0.0), Some(0.0)], [Some(3.0), Some(0.0), n]),
+            Some(6.0)
+        );
+    }
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("kiseki-claim-{}-{name}", std::process::id()));

@@ -747,6 +747,72 @@ impl Lcg {
     }
 }
 
+/// `count` random operations (see the test below), deterministic in `seed`.
+fn random_ops(m: &Machine, sim: &SimPrinter, start: [f64; 3], seed: u64, count: usize) {
+    let mut r = Lcg(seed);
+    let mut p = [start[0], start[1]];
+    let mut e = m.queued_pose().unwrap()[3];
+    for i in 0..count {
+        let c = r.f();
+        let feed = 5.0 + 295.0 * r.f();
+        if c < 0.45 {
+            // tiny move, sometimes extruding
+            let d = [0.6 * (r.f() - 0.5), 0.6 * (r.f() - 0.5)];
+            p = [
+                (p[0] + d[0]).clamp(start[0] - 20.0, start[0] + 20.0),
+                (p[1] + d[1]).clamp(start[1] - 20.0, start[1] + 20.0),
+            ];
+            let ex = if r.f() < 0.6 {
+                e += 0.03 * (d[0] * d[0] + d[1] * d[1]).sqrt();
+                Some(e)
+            } else {
+                None
+            };
+            m.queue_move([Some(p[0]), Some(p[1]), None], ex, feed)
+                .unwrap();
+        } else if c < 0.6 {
+            // exact reversal there and back, extruding one way
+            let d = 3.0 * r.f() + 0.001;
+            e += 0.04 * d;
+            m.queue_move([Some(p[0] + d), None, None], Some(e), feed)
+                .unwrap();
+            m.queue_move([Some(p[0]), None, None], None, feed).unwrap();
+        } else if c < 0.75 {
+            // retract / unretract
+            e -= 0.8;
+            m.queue_move([None, None, None], Some(e), 40.0).unwrap();
+            if r.f() < 0.5 {
+                e += 0.8;
+                m.queue_move([None, None, None], Some(e), 40.0).unwrap();
+            }
+        } else if c < 0.82 {
+            // zero length
+            m.queue_move([Some(p[0]), Some(p[1]), None], None, feed)
+                .unwrap();
+            m.queue_move([None, None, None], Some(e), feed).unwrap();
+        } else if c < 0.88 {
+            m.queue_dwell(std::time::Duration::from_millis((r.f() * 30.0) as u64))
+                .unwrap();
+        } else if c < 0.93 {
+            // sub-microstep move
+            p[0] += 0.001;
+            e += 0.00003;
+            m.queue_move([Some(p[0]), None, None], Some(e), feed)
+                .unwrap();
+        } else if c < 0.96 && i % 3 == 0 {
+            m.wait_idle().unwrap();
+            check_all(m, sim);
+        } else {
+            // long fast move with a wipe retract while moving
+            let d = 15.0 * (r.f() - 0.5);
+            p[1] = (p[1] + d).clamp(start[1] - 20.0, start[1] + 20.0);
+            e -= 0.2;
+            m.queue_move([None, Some(p[1]), None], Some(e), 300.0)
+                .unwrap();
+        }
+    }
+}
+
 /// Position conservation under random input (deterministic seeds): tiny
 /// moves, exact reversals, retractions, zero-length moves, short dwells,
 /// sub-microstep moves, wipes that retract while moving and intermediate
@@ -781,68 +847,7 @@ fn random_operations_conserve_every_motor_position() {
                     e.pressure_advance_smooth_time = 0.005;
                 }
                 let (m, sim) = up(&cfg, &sim_opts(start));
-                let mut r = Lcg(seed);
-                let mut p = [start[0], start[1]];
-                let mut e = m.queued_pose().unwrap()[3];
-                for i in 0..300 {
-                    let c = r.f();
-                    let feed = 5.0 + 295.0 * r.f();
-                    if c < 0.45 {
-                        // tiny move, sometimes extruding
-                        let d = [0.6 * (r.f() - 0.5), 0.6 * (r.f() - 0.5)];
-                        p = [
-                            (p[0] + d[0]).clamp(start[0] - 20.0, start[0] + 20.0),
-                            (p[1] + d[1]).clamp(start[1] - 20.0, start[1] + 20.0),
-                        ];
-                        let ex = if r.f() < 0.6 {
-                            e += 0.03 * (d[0] * d[0] + d[1] * d[1]).sqrt();
-                            Some(e)
-                        } else {
-                            None
-                        };
-                        m.queue_move([Some(p[0]), Some(p[1]), None], ex, feed)
-                            .unwrap();
-                    } else if c < 0.6 {
-                        // exact reversal there and back, extruding one way
-                        let d = 3.0 * r.f() + 0.001;
-                        e += 0.04 * d;
-                        m.queue_move([Some(p[0] + d), None, None], Some(e), feed)
-                            .unwrap();
-                        m.queue_move([Some(p[0]), None, None], None, feed).unwrap();
-                    } else if c < 0.75 {
-                        // retract / unretract
-                        e -= 0.8;
-                        m.queue_move([None, None, None], Some(e), 40.0).unwrap();
-                        if r.f() < 0.5 {
-                            e += 0.8;
-                            m.queue_move([None, None, None], Some(e), 40.0).unwrap();
-                        }
-                    } else if c < 0.82 {
-                        // zero length
-                        m.queue_move([Some(p[0]), Some(p[1]), None], None, feed)
-                            .unwrap();
-                        m.queue_move([None, None, None], Some(e), feed).unwrap();
-                    } else if c < 0.88 {
-                        m.queue_dwell(std::time::Duration::from_millis((r.f() * 30.0) as u64))
-                            .unwrap();
-                    } else if c < 0.93 {
-                        // sub-microstep move
-                        p[0] += 0.001;
-                        e += 0.00003;
-                        m.queue_move([Some(p[0]), None, None], Some(e), feed)
-                            .unwrap();
-                    } else if c < 0.96 && i % 3 == 0 {
-                        m.wait_idle().unwrap();
-                        check_all(&m, &sim);
-                    } else {
-                        // long fast move with a wipe retract while moving
-                        let d = 15.0 * (r.f() - 0.5);
-                        p[1] = (p[1] + d).clamp(start[1] - 20.0, start[1] + 20.0);
-                        e -= 0.2;
-                        m.queue_move([None, Some(p[1]), None], Some(e), 300.0)
-                            .unwrap();
-                    }
-                }
+                random_ops(&m, &sim, start, seed, 300);
                 m.wait_idle().unwrap();
                 assert_eq!(m.state(), State::Ready);
                 check_all(&m, &sim);
@@ -852,4 +857,170 @@ fn random_operations_conserve_every_motor_position() {
             assert_eq!(ends[0], ends[1], "{name} seed {seed}");
         }
     }
+}
+
+/// The device's per-tick step limit of the device driving motor `i`.
+fn device_max_steps(m: &Machine, i: usize) -> f64 {
+    let name = m.position().motors[i].device.clone();
+    let d = m
+        .config()
+        .devices
+        .iter()
+        .position(|d| d.name == name)
+        .unwrap();
+    m.with_devices(|devs, _| f64::from(devs[d].info.caps.max_steps_per_tick))
+}
+
+/// The whole queue under random operations with CoreXY (two motors per
+/// move), two different shapers and pressure advance, with the default
+/// fit and with [`FitOptions::LEGACY`]: no segment of either exceeds a
+/// device's step limit in any tick, nothing faults, and every motor ends
+/// on the same microstep.
+#[test]
+fn fitted_queue_under_random_operations_keeps_the_cap_and_the_final_positions() {
+    let start = [150.0, 150.0, 5.0];
+    let mut ends = Vec::new();
+    let mut counts = Vec::new();
+    for fit in [FitOptions::LEGACY, FitOptions::DEFAULT] {
+        let mut cfg = config("corexy-4z-ebb36.kdl");
+        cfg.axes[0].input_shaper = Some(shaper(ShaperKind::Mzv, 47.0));
+        cfg.axes[1].input_shaper = Some(shaper(ShaperKind::Zvd, 38.0));
+        let e = cfg.extruder.as_mut().unwrap();
+        e.pressure_advance = 0.06;
+        e.pressure_advance_smooth_time = 0.02;
+        let queue = QueueOptions {
+            fit,
+            ..QueueOptions::default()
+        };
+        let (m, sim) = up_q(&cfg, &sim_opts(start), queue);
+        m.take_captured_segments();
+        random_ops(&m, &sim, start, 5, 150);
+        m.wait_idle().unwrap();
+        assert_eq!(m.state(), State::Ready);
+        check_all(&m, &sim);
+        let segs = m.take_captured_segments();
+        let motors = 1 + segs.iter().map(|(i, _)| *i).max().unwrap();
+        for i in 0..motors {
+            let cap = device_max_steps(&m, i);
+            let t = trace(&segs, i);
+            let peak = t
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0, f64::max);
+            assert!(peak <= cap, "{fit:?} motor {i}: {peak} > {cap} per tick");
+        }
+        counts.push((segs.len(), segs.iter().filter(|(_, w)| w.d3 != 0).count()));
+        ends.push(sim.motor_steps());
+        m.shutdown().unwrap();
+    }
+    println!(
+        "segments (total, cubic): legacy {:?}, default {:?}",
+        counts[0], counts[1]
+    );
+    assert_eq!(ends[0], ends[1], "final positions");
+    assert_eq!(counts[0].1, 0);
+    assert!(counts[1].1 > 0, "no cubic in the fitted run");
+    assert!(counts[1].0 < counts[0].0);
+}
+
+/// Pause/cancel (`stop_motion`, which a job's pause and cancel use) and
+/// halt landing at many instants of a dense, shaped, fitted run (cubic
+/// segments in flight): after a stop the machine is Ready, the motors rest
+/// on the kinematic targets of the queued pose and the host mirror equals
+/// the device; after a halt it is Faulted, nothing moves any more and the
+/// host mirror is within a few microsteps of the device (it is an estimate at the halt). The run must contain cubics.
+#[test]
+fn stops_and_halts_inside_cubic_segments_leave_host_and_device_in_agreement() {
+    let ms = std::time::Duration::from_millis;
+    let mut cubics = 0;
+    for halt in [false, true] {
+        for at in (300..2700).step_by(450) {
+            let cfg = shaped(
+                "ender3-skr-mini.kdl",
+                ShaperKind::Mzv,
+                ShaperKind::Zvd,
+                0.04,
+            );
+            let mut so = sim_opts([100.0, 100.0, 20.0]);
+            so.record_segments = true;
+            let (m, sim) = up(&cfg, &so);
+            let n0 = sim.device(0).outputs().segment_log.len();
+            let m = Arc::new(m);
+            let (m2, clk) = (m.clone(), m.clock().clone());
+            let stopper = clk
+                .spawn("stopper", move || {
+                    m2.clock().sleep(ms(at));
+                    if halt {
+                        m2.halt("test halt");
+                    } else {
+                        m2.stop_motion("test stop").unwrap();
+                    }
+                })
+                .unwrap();
+            // The run is queued until the stop arrives (the queue refuses).
+            let mut refused = false;
+            let mut e = m.queued_pose().unwrap()[3];
+            'outer: for _ in 0..4 {
+                for chords in [90usize, 60] {
+                    let (c, r) = ([110.0, 110.0], 15.0);
+                    let mut p = [c[0] + r, c[1]];
+                    for i in 1..=chords {
+                        let a = 2.0 * std::f64::consts::PI * i as f64 / chords as f64;
+                        let q = [c[0] + r * a.cos(), c[1] + r * a.sin()];
+                        e += 0.033 * ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+                        if m.queue_move([Some(q[0]), Some(q[1]), None], Some(e), 80.0)
+                            .is_err()
+                        {
+                            refused = true;
+                            break 'outer;
+                        }
+                        p = q;
+                    }
+                }
+            }
+            stopper.join().unwrap();
+            let _ = m.wait_idle();
+            let (h, steps, log) = (
+                m.position(),
+                sim.motor_steps(),
+                sim.device(0).outputs().segment_log,
+            );
+            cubics += log[n0..].iter().filter(|(_, _, w)| w.d3 != 0).count();
+            let host: Vec<i64> = h.motors.iter().map(|x| x.usteps).collect();
+            let off: i64 = host
+                .iter()
+                .zip(&steps)
+                .map(|(a, b)| (a - b).abs())
+                .max()
+                .unwrap();
+            assert!(refused, "the stop must arrive while moves are being queued");
+            if halt {
+                // The host's mirror is an estimate at the halt: the device
+                // stopped a moment from it (1 to 2 microsteps at 6400
+                // steps/s measured, the same with the legacy fit).
+                assert!(
+                    off <= 4,
+                    "halt at {at} ms: host {host:?} vs device {steps:?}"
+                );
+            } else {
+                assert_eq!(host, steps, "stop at {at} ms: host vs device");
+            }
+            if halt {
+                assert!(matches!(m.state(), State::Faulted(_)), "at {at} ms");
+            } else {
+                assert_eq!(m.state(), State::Ready, "at {at} ms");
+                check_all(&m, &sim);
+            }
+            // At rest: nothing moves afterwards.
+            clk.sleep(std::time::Duration::from_millis(300));
+            assert_eq!(
+                sim.motor_steps(),
+                steps,
+                "halt {halt} at {at} ms: moved after the stop"
+            );
+            m.shutdown().unwrap();
+        }
+    }
+    println!("cubic segments received over the sweep: {cubics}");
+    assert!(cubics > 20, "{cubics}");
 }

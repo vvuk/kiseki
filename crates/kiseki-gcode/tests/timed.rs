@@ -45,6 +45,8 @@ fn config() -> PrinterConfig {
 
 struct Outcome {
     out: SimOutputs,
+    /// Segments with a cubic term the device received.
+    cubics: usize,
     /// First and last step index of the X cruise (middle third of the
     /// constant-speed move).
     cruise: (usize, usize),
@@ -53,6 +55,11 @@ struct Outcome {
 }
 
 fn scenario(output: SimStepOutput) -> Outcome {
+    scenario_with(output, 0.4)
+}
+
+/// [`scenario`] with the print fragment's chord length (mm).
+fn scenario_with(output: SimStepOutput, chord: f64) -> Outcome {
     let timed = output != SimStepOutput::Burst;
     let cfg = config();
     let (sim, links) = SimPrinter::spawn(
@@ -61,6 +68,7 @@ fn scenario(output: SimStepOutput) -> Outcome {
             clock: Some(kiseki_time::World::new(5)),
             start: Some([150.0, 150.0, 10.0]),
             record_steps: true,
+            record_segments: true,
             motion_tick_ticks: Some(MT),
             step_output: output,
             ..SimOptions::default()
@@ -103,7 +111,7 @@ fn scenario(output: SimStepOutput) -> Outcome {
         layers: 1,
         centre: [120.0, 120.0],
         radius: 8.0,
-        chord: 0.4,
+        chord,
         heat: Some(Heat {
             bed: 50.0,
             hotend: 200.0,
@@ -128,11 +136,13 @@ fn scenario(output: SimStepOutput) -> Outcome {
     let want = m.motor_targets([q[0], q[1], q[2]]);
     assert_eq!(&host[..3], &want[..3]);
     let out = dev.outputs();
+    let cubics = out.segment_log.iter().filter(|e| e.2.d3 != 0).count();
     m.shutdown().unwrap();
     drop(m);
     sim.stop();
     Outcome {
         out,
+        cubics,
         cruise,
         homed,
         final_steps,
@@ -320,6 +330,20 @@ fn timed_steps_end_to_end_at_5_khz() {
         b.homed, t.homed
     );
     assert!(bspread >= f64::from(MT) / 2.0);
+}
+
+/// A dense print fragment (0.1 mm chords: the fit sends cubic segments) on
+/// the timed back end: positions bit-exact (checked in the scenario), every
+/// step in its sample's window and within the chord bound of the ideal
+/// cubic, none lost.
+#[test]
+fn timed_steps_of_cubic_segments_are_bit_exact() {
+    let t = scenario_with(TIMED, 0.1);
+    println!("cubic segments received: {}", t.cubics);
+    assert!(t.cubics > 50, "{} cubic segments", t.cubics);
+    let _ = check_timed(&t, 0);
+    let st = t.out.timed_stats.unwrap();
+    assert_eq!((st.fill.lost, st.fill.held), (0, 0), "{st:?}");
 }
 
 /// The same scenario with every event interrupt entry 20 us late (an
