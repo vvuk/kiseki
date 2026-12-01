@@ -5012,6 +5012,79 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   socket removed; `journalctl --user -u kiseki-daemon` shows the daemon's
   stderr.
 
+## 210. BTT Eddy USB: boot and USB enumeration (ksk-aqh1)
+
+RP2040 image of `fw/kiseki-fw-rp` (`cargo build-rp`, `docs/rp2040.md`),
+flashed by UF2 (BOOTSEL; `fw/README.md` "RP2040"). Nothing else connected
+to the Eddy USB but the host's USB.
+
+- [ ] The UF2 copy completes and the board leaves BOOTSEL mode by itself;
+  expected a CDC-ACM device `Kiseki device`, VID 1209 PID 0001, serial
+  number = a device id derived from the flash unique id, stable across
+  power cycles. If it does not boot: the second-stage bootloader
+  (`boot2-generic-03h`) against the flash part (the user stated a flash
+  clock divider of 4; check what embassy-rp's generic stage 2 uses).
+- [ ] With a debug probe on SWD (optional): the boot log lines (board, device
+  tick 1 MHz, motion tick 10 kHz, reset cause, watchdog on).
+- [ ] Unplug and replug 5 times, close and reopen the port 5 times: it
+  enumerates each time; no watchdog reset (system info reset cause).
+
+## 211. BTT Eddy USB: identify and system info
+
+- [ ] `kiseki-cli --serial PATH identify`: schema hash equal to the host's,
+  board hash = `btt-eddy-usb`'s, link USB, `tick_rate_hz` 1000000,
+  `motion_tick_ticks` 100, no motors, `max_message` 512, one probe.
+- [ ] `system info`: bootloader none, watchdog true, reset cause power.
+
+## 212. BTT Eddy USB: clock exchange quality
+
+- [ ] Clock exchanges for 10 min (the host's clock model as in the SKR's
+  clock test): record the rate error (ppm, the 12 MHz crystal) and the
+  model's stated uncertainty; expected comparable to the SKR's (the 1 µs
+  tick adds at most 1 µs of quantisation). Pass: uncertainty below 100 µs
+  after the model settles; record the value.
+
+## 213. BTT Eddy USB: LDC1612 chip id and raw readings on GPIO20/GPIO21
+
+The pins (I2C0, GPIO20 SDA, GPIO21 SCL) are user-stated, the address 0x2A
+assumed and the pull-ups unverified (internal ones switched on).
+
+- [ ] `probe` configuration from a printer config with
+  `probe "eddy" sensor="eddy:LDC"` and `reference-clock "external"
+  hz=12_000_000`: the device logs the LDC1612 ids (0x5449/0x3055); a
+  `Nack` result means another address (try 0x2B) or wrong pins.
+- [ ] Raw readings with the coil in air, then over the bed at about 5, 2
+  and 0.5 mm: values change monotonically; no `Bus` readings over 10 min of
+  streaming; record the sample rate seen by the host (expected 250/s).
+- [ ] With a scope (optional): SCL at 400 kHz, rise time with internal
+  pull-ups only (decides whether `internal-pull-up` stays).
+
+## 214. Two devices: SKR Mini E3 + BTT Eddy USB bring-up
+
+- [ ] A printer config with `device "main"` (SKR) and `device "eddy"`
+  (Eddy USB), the probe on `eddy:LDC`, Z homing by the probe: `machine`
+  brings up both devices, both clock models settle, `probe` reads a height
+  after calibration (`docs/eddy-probe.md`, "User procedure").
+
+## 215. Relayed-trigger latency, Eddy USB to the SKR (drivers off first)
+
+- [ ] Bench, Z driver held off (or a bench image): arm a probe stop group
+  with the SKR's Z motor as member and trigger it by bringing metal to the
+  coil; record the Eddy's trigger tick, the SKR's stop tick (both mapped to
+  host time) and the host arrival times of `Triggered` and of the relayed
+  stop. Repeat 50 times. Expected (estimate, `docs/rp2040.md`): trigger to
+  stop about 1.5 ms typical, under 4 ms worst; record the distribution.
+
+## 216. Z homing through the relay on the Ender 3 (needs the user)
+
+- [ ] After #214 and #215: `home z` at 5 mm/s, then at 3 mm/s, 10 times
+  each; record the reported stop latency and overshoot (simulator: 3.7 ms,
+  0.019 mm at 5 mm/s, 0.011 mm at 3 mm/s) and the repeatability of the
+  homed Z (paper test or a dial gauge). The user watches with a hand on
+  the power switch; a probe that never triggers drives the nozzle into the
+  bed until the approach bound (`docs/eddy-probe.md`, "No metal under the
+  coil").
+
 ## 220. Config reload with the SKR attached (ksk-2j7t) (needs the user)
 
 - **Energised:** X and Y drivers enabled and homed before the reload

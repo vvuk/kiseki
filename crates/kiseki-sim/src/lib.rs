@@ -211,9 +211,10 @@ impl SimResources {
                 Some((bus, u.address))
             })
             .collect();
-        if motors.is_empty() || motors.len() > MAX_SIM_MOTORS {
+        // 0 steppers: a probe-only device (BTT Eddy USB, ksk-aqh1).
+        if motors.len() > MAX_SIM_MOTORS {
             return Err(format!(
-                "board {} has {} steppers; the simulator takes 1..={MAX_SIM_MOTORS}",
+                "board {} has {} steppers; the simulator takes 0..={MAX_SIM_MOTORS}",
                 board.id,
                 motors.len()
             ));
@@ -1426,6 +1427,7 @@ fn make_core(
 ) -> Box<dyn Core> {
     // The motor count is a const generic of the device core.
     match cfg.resources.motors.len() {
+        0 => Box::new(CoreN::<0>::new(cfg, outputs, hooks, mtu)),
         1 => Box::new(CoreN::<1>::new(cfg, outputs, hooks, mtu)),
         2 => Box::new(CoreN::<2>::new(cfg, outputs, hooks, mtu)),
         3 => Box::new(CoreN::<3>::new(cfg, outputs, hooks, mtu)),

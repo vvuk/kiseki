@@ -235,8 +235,8 @@ mod rp_tests {
         assert_eq!(rp2040_i2c_pin(26), Some((1, false)));
         assert_eq!(rp2040_i2c_pin(29), Some((0, true)));
         assert_eq!(rp2040_i2c_pin(30), None);
-        // Every I2C0 pair (SDA 4k, SCL 4k+1): the candidates hardware
-        // test #212 tries.
+        // Every I2C0 pair (SDA 4k, SCL 4k+1); the BTT Eddy USB's is
+        // GPIO20/GPIO21.
         let i2c0: Vec<(u8, u8)> = (0..=29u8)
             .filter(|&n| rp2040_i2c_pin(n) == Some((0, false)))
             .map(|n| (n, n + 1))

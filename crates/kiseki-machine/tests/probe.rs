@@ -688,6 +688,50 @@ fn probe_on_another_device_than_the_z_motors() {
     sim.stop();
 }
 
+/// The probe on its own probe-only USB device (BTT Eddy USB: RP2040,
+/// `boards/btt-eddy-usb.board.kdl`, no motors), Z on the SKR: the
+/// first real two-device layout (ksk-aqh1). The simulated RP2040 runs at
+/// its firmware's rates (1 MHz device tick, 10 kHz motion tick) next to
+/// the mainboard's 10 MHz, and the trigger reaches the Z motor through the
+/// host relay. Homes Z within tolerance at 5 mm/s and 3 mm/s and reports
+/// the stop latency and overshoot the simulator shows (link delays 0.3 ms
+/// and 0.8 ms, `sim_opts`; not USB frame timing).
+#[test]
+fn probe_on_a_probe_only_usb_device() {
+    let t = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let t = t.replace(
+        "probe \"eddy\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {",
+        "device \"eddy\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\nprobe \"eddy\" sensor=\"eddy:LDC\" {",
+    );
+    for speed in [5.0, 3.0] {
+        let text = t.replace(
+            "        speed 5                     // at most the probe's limit (10 mm/s)",
+            &format!("        speed {speed}"),
+        );
+        let cfg = config_text(&format!("probe-only-usb-device-{speed}"), &text);
+        let p = cfg.probe.as_ref().unwrap();
+        assert_eq!(cfg.devices[p.device].name, "eddy");
+        assert!(
+            cfg.steppers
+                .iter()
+                .filter(|s| s.role.moves(Axis::Z))
+                .all(|s| s.motor.device != p.device)
+        );
+        let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
+        m.home(&[Axis::X, Axis::Y]).unwrap();
+        let r = m.home(&[Axis::Z]).unwrap();
+        let a = &r[0].approaches[0];
+        println!(
+            "speed {speed} mm/s: stop latency {:?} s, overshoot {:.4} mm, uncertainty {:.4} mm",
+            a.stop_latency, a.overshoot, a.uncertainty
+        );
+        let err = m.position().toolhead[2].unwrap() - height(&sim);
+        assert!(err.abs() < HOME_TOL, "{err}");
+        drop(m);
+        sim.stop();
+    }
+}
+
 /// Z homed, then the probe reads "far" all the way down (too much drive
 /// current, another sheet, a hot bed, a moved coil): the re-home is bounded
 /// by the known Z (never below trigger - 1.5 mm, at least 0.3 mm), so it

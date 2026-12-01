@@ -117,7 +117,11 @@ simulator only); first-run config `printers/ender3-eddy-hwtest.kdl`
 the belted Z drops on release); the probe bus clock (400 or 100 kHz)
 and the MCU's internal pull-ups are build options the config must match
 (`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`); no temperature
-compensation (user decision 2026-12-01). Z tilt levelling (three or more Z motors, switch probe, `z-tilt`,
+compensation (user decision 2026-12-01). RP2040 (`fw/kiseki-fw-rp`, ksk-aqh1 stage 1):
+firmware for the BTT Eddy USB as a probe-only second device (fw-core with
+no motors, 1 MHz device tick, USB CDC-ACM, LDC1612 on I2C0) builds, not
+run on hardware; on the simulator Z homes through the host relay by a
+probe on a motorless RP2040 device (`docs/rp2040.md`). Z tilt levelling (three or more Z motors, switch probe, `z-tilt`,
 G-code `Z_TILT_ADJUST`) runs on the simulator (`docs/host-architecture.md`
 "Z tilt"). Bed mesh (`probing` and `bed-mesh` in the config, switch probe
 by probe-at-point, eddy probe by static readings; bilinear Z compensation
@@ -162,6 +166,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `crates/kiseki-daemon` | host daemon, slices 1 and 2 (simulator; real devices through `real_source`, not run on hardware): `core` (command, intake, publisher threads on `kiseki-time`; `Daemon`, `DaemonHandle`, in-process `LocalClient`), `server` (Unix socket JSON lines, WebSocket `/api/ws` with the Origin check, static files; the one real-time module), `files` (flat G-code directory), `kiseki-daemon` bin (`--sim` or the config's devices); systemd example in `docs/user/examples/` |
 | `printers/` | example printer configs (+ `printers/boards/`: simulator-only board) and a test G-code file |
 | `web/` | web front end (Svelte 5 + TypeScript + Vite, uPlot): app shell with the live monitor page (`#/monitor`, fed by `kiseki-monitor --web`) and the control page (`#/control`, fed by `kiseki-daemon`), typed telemetry and API models checked against the Rust types; later the config front end; `web/README.md` |
+| `fw/kiseki-fw-rp` | RP2040 firmware (in the `fw/` workspace, `cargo build-rp`): stage 1, a probe-only device (BTT Eddy USB: fw-core with no motors, USB CDC-ACM, LDC1612 on I2C0); `docs/rp2040.md` |
 | `fw/` | separate Cargo workspace (not in the root workspace) for device firmware: Embassy, `fw/kiseki-fw-stm32` for every STM32 family (chip code in `src/chip/<family>.rs`: G0B1, H723; one build command per family; `src/step_events.rs`: the G0's timed step output); boards differ only by data from the board file, read via `kiseki-board` in `build.rs`; `fw/kiseki-fw-support` host-testable pieces (`step_interval`: timed step entries, queues and the event handler); `fw/README.md` |
 | `boards/` | board definition files `<id>.board.kdl` |
 | `docs/` | agent-facing source of truth for design and decisions |
@@ -182,6 +187,7 @@ per-tick bursts, timed output is the experimental build option above.
 | `docs/daemon-proposal.md` | host daemon: accepted design (process and thread model, states, command classes, API, jobs, config, seams, slices; eight user decisions of 2026-11-30) and, in section 12, slice 1 as built on the simulator: threads, API surface table, differences from the proposal, the estop path measured in virtual time; in section 13, slice 2 (real devices, retry, reconnect, safety argument, measurements; not run on hardware); in section 14, slice 2b (reload, abort, queue clear, log; abort vs cancel vs estop) |
 | `docs/prior-art.md` | Prunt and printhor compared with Kiseki: approaches, licensing limits, ideas, references |
 | `docs/thermal.md` | heaters, fans, thermistors: device/host split, safety argument (hazard -> mechanism -> bound), sensor sources, controllers, calibration |
+| `docs/rp2040.md` | RP2040 port stage 1: crate structure, device tick (1 MHz), the probe-only device (fw-core with no motors), relayed-trigger latency chain, BTT Eddy USB board facts |
 | `docs/eddy-probe.md` | eddy-current Z probe (LDC1612): device/host split, wire, chip facts with datasheet references, latency budget, calibration model, homing |
 | `docs/tmc2209.md` | TMC2209 support: device/host split, every datasheet fact used with page, current formula and worked examples, enable timing, VM-absent behaviour |
 | `docs/motion-shaping-proposal.md` | design history of pressure advance and input shaping (implemented on the simulator; what is built is in `docs/host-architecture.md` "Input shaping and pressure advance"): options, offline numbers, how the build differs |
@@ -334,6 +340,7 @@ cargo build --release --target thumbv6m-none-eabi \
   && cargo clippy --release \
   && KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
+  && cargo build-rp && cargo clippy-rp \
   && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
 

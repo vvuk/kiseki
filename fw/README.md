@@ -33,6 +33,15 @@ fw/
     src/ramtext.rs       boot copy of the motion tick's code into SRAM (`tick-in-ram`)
     src/sites.rs         lateness attribution: which thread-mode site held the motion interrupt off
     src/socket_bus.rs    Octopus H723 socket modules: TMC2209 over a software UART per socket line
+  kiseki-fw-rp/          RP2040 firmware crate (stage 1: probe-only device, BTT Eddy USB; docs/rp2040.md)
+    build.rs             board file -> memory.x (boot2 + flash + RAM), board.rs; refuses placeholder boards
+    src/main.rs          clocks, flash unique id, priorities, task wiring
+    src/motion.rs        fw-core contexts with no motors: MotionCtx on SysTick (10 kHz), LinkCtx in thread mode
+    src/hal.rs           fw-core traits (no outputs), device tick = system timer (1 MHz)
+    src/usb_link.rs      CDC-ACM + stream framing (as the STM32 one, no bootloader touch)
+    src/probe.rs         LDC1612 sampling on embassy-rp I2C with fw-support's chip logic
+    src/status.rs        watchdog feed, LED, reset cause
+    (outbox.rs and logger.rs: the STM32 crate's files, by #[path])
   kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule, CAN bit timing, nonce
                          mixer, LDC1612 registers + I2C bus recovery (no_std), board -> resource
                          tables and probe bus choice (feature `build`, used by build.rs)
@@ -1521,6 +1530,36 @@ replaces Katapult; for that build with `KISEKI_BOOTLOADER=none`.
 Bench bring-up before any CAN wiring: `KISEKI_LINK=usb` builds the same
 firmware with the USB link on the USB-C port (one link per image), so the
 board can be tested with `kiseki-cli --serial ...` like the SKR.
+
+## RP2040 (`kiseki-fw-rp`, BTT Eddy USB) -- not run on hardware
+
+Design, board facts and latency: `docs/rp2040.md`. Build from `fw/`:
+
+```sh
+cargo build-rp            # KISEKI_BOARD defaults to btt-eddy-usb
+cargo clippy-rp
+```
+
+Toolchain: stable Rust with the `thumbv6m-none-eabi` target (the same as
+the G0). Flash budget 128 KiB (the link fails above it); the Eddy USB
+image is about 99 KB. `KISEKI_DEVICE_ID`, `KISEKI_WATCHDOG=on|off` (default
+on) work as on the STM32 images; a board file with `placeholder` is refused
+unless `KISEKI_ALLOW_PLACEHOLDER=1` (test image, never flash it).
+
+Flash by UF2 (the ROM bootloader; nothing else to install): hold BOOTSEL
+while plugging in USB (or while pressing reset), the board appears as a
+USB drive `RPI-RP2`; convert and copy:
+
+```sh
+elf2uf2-rs target/thumbv6m-none-eabi/release/kiseki-fw-rp kiseki-eddy.uf2   # cargo install elf2uf2-rs
+cp kiseki-eddy.uf2 /media/$USER/RPI-RP2/
+# or: picotool load -x target/thumbv6m-none-eabi/release/kiseki-fw-rp -t elf
+```
+
+The device then enumerates as the same CDC-ACM `Kiseki device` as the
+STM32 images, serial number = device id from the flash chip's 64-bit
+unique id. defmt logs go over RTT (SWD debug probe only). Hardware tests
+#210 to #216.
 
 ## Flash and run with a debug probe (probe-rs)
 
