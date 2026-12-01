@@ -10,7 +10,7 @@
 //! ```text
 //! kiseki-cli --serial PATH bench stream [--profile a|b|c|d|s|all] [--seconds N]
 //!     [--config FILE] [--gcode FILE] [--motor M] [--steps N] [--from N]
-//!     [--series NAME]...
+//!     [--series NAME]... [--repeat K]
 //! kiseki-cli --sim-bench bench stream ...     (simulated bench device, virtual time)
 //! ```
 //!
@@ -53,6 +53,11 @@
 //! * `d`: one motor (`--motor`, default the config's extruder index if
 //!   the device has it, else 0) replaying the extruder's segments of the
 //!   same recording (extrusion with retractions).
+//!
+//! `--repeat K` (1..=100, default 1) runs the chosen profiles (a sweep
+//! included) K times in a row, each with a fresh common start tick, so its
+//! phase against the device's motion tick differs from run to run
+//! (hardware tests #188, #189: profile c and the `rev4` series repeated).
 //!
 //! Two independent guards before anything streams: `kiseki/system/info`
 //! must report `bench: true`, and for every motor of the device
@@ -119,12 +124,14 @@ pub struct Opts {
     /// Sweep series to run (`--series NAME`, repeatable; [`Series::name`]);
     /// empty: all.
     pub series: Vec<String>,
+    /// Run the chosen profiles this many times (`--repeat K`, 1..=100).
+    pub repeat: u32,
 }
 
 impl Opts {
     /// Parse `bench stream ...` (`args[0]` is `stream`).
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let usage = "usage: bench stream [--profile a|b|c|d|s|all] [--seconds N] [--config FILE] [--gcode FILE] [--boards DIR] [--motor M] [--leds MS] [--steps N] [--from N] [--series steady1|steady2|steady3|steady4|rev4]...";
+        let usage = "usage: bench stream [--profile a|b|c|d|s|all] [--seconds N] [--config FILE] [--gcode FILE] [--boards DIR] [--motor M] [--leds MS] [--steps N] [--from N] [--series steady1|steady2|steady3|steady4|rev4]... [--repeat K]";
         if args.first().map(String::as_str) != Some("stream") {
             return Err(usage.into());
         }
@@ -139,6 +146,7 @@ impl Opts {
             steps: None,
             from: 1,
             series: Vec::new(),
+            repeat: 1,
         };
         let mut it = args.iter().skip(1);
         while let Some(a) = it.next() {
@@ -199,6 +207,13 @@ impl Opts {
                     if !o.series.contains(&v) {
                         o.series.push(v);
                     }
+                }
+                "--repeat" => {
+                    o.repeat = val()?
+                        .parse()
+                        .ok()
+                        .filter(|n: &u32| (1..=100).contains(n))
+                        .ok_or("--repeat: 1..=100")?;
                 }
                 "--leds" => {
                     o.leds = Some(Duration::from_millis(
@@ -1208,8 +1223,32 @@ where
         None
     };
     let mut out = Vec::new();
+    for round in 1..=o.repeat {
+        if o.repeat > 1 {
+            println!("repeat {round} of {}", o.repeat);
+        }
+        if stop() {
+            break;
+        }
+        out.extend(run_round(c, caps, o, stop, rec.as_ref())?);
+    }
+    Ok(out)
+}
+
+/// One pass over the chosen profiles (`--repeat` runs several).
+fn run_round<L: BlockingLink>(
+    c: &mut Client<L>,
+    caps: &Capabilities,
+    o: &Opts,
+    stop: &dyn Fn() -> bool,
+    rec: Option<&Recording>,
+) -> Res<Vec<String>>
+where
+    L::Error: std::fmt::Debug,
+{
+    let mut out = Vec::new();
     for &p in &o.profiles {
-        let prof = match (p, &rec) {
+        let prof = match (p, rec) {
             ('a', _) => profile_a(caps, o.motor.unwrap_or(0), o.seconds),
             ('c', _) => {
                 if let Some(n) = o.steps
@@ -2162,6 +2201,17 @@ mod tests {
             "{}",
             r[0]
         );
+        // `--repeat 2` (hardware tests #188, #189): profile c twice, two
+        // reports, each clean.
+        let mut o2 = o.clone();
+        o2.repeat = 2;
+        let r2 = main(&mut c, &caps, &o2).unwrap();
+        assert_eq!(r2.len(), 2, "{r2:?}");
+        assert!(r2.iter().all(|r| r.contains("fault: none; final positions bit-exact")));
+        let mut args: Vec<String> = ["stream", "--repeat", "3"].map(String::from).to_vec();
+        assert_eq!(Opts::parse(&args).unwrap().repeat, 3);
+        args[2] = "0".into();
+        assert!(Opts::parse(&args).is_err());
         let lim = caps.max_steps_per_tick;
         o.steps = Some(lim + 1);
         let e = main(&mut c, &caps, &o).unwrap_err().to_string();

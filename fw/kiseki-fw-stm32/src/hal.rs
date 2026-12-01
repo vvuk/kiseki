@@ -669,6 +669,12 @@ pub struct BoardHal {
     /// another exception), measured from max(expected, previous end).
     #[cfg(feature = "bench-stream")]
     tick_late_own: u32,
+    /// `bench-stream`: burst counters (ksk-dphk, `stat::BURSTS`): this
+    /// tick's `emit` calls, the motors that stepped in it (a bit each) and
+    /// whether one stepped twice (a two-sample tick); the largest emit
+    /// count per tick and the two-sample ticks since the last snapshot.
+    #[cfg(feature = "bench-stream")]
+    burst: BurstCount,
     /// TIM2 at the end of this tick's fast path (`TickPhase::Reports`).
     #[cfg_attr(feature = "bench-lean", allow(dead_code))]
     fast_end: u32,
@@ -721,8 +727,16 @@ pub mod stat {
     pub const STEP_WORDS: usize = 8;
     #[cfg(not(all(step_timed, feature = "bench-stream")))]
     pub const STEP_WORDS: usize = 0;
+    /// `bench-stream`: most `emit` calls in one tick and ticks with a
+    /// motor stepping twice (two samples), since the last snapshot
+    /// (ksk-dphk).
+    pub const BURSTS: usize = STEPS + STEP_WORDS;
+    #[cfg(feature = "bench-stream")]
+    pub const BURST_WORDS: usize = 2;
+    #[cfg(not(feature = "bench-stream"))]
+    pub const BURST_WORDS: usize = 0;
     /// `tick-profile`: per phase maximum and mean.
-    pub const PROFILE: usize = STEPS + STEP_WORDS;
+    pub const PROFILE: usize = BURSTS + BURST_WORDS;
     #[cfg(feature = "tick-profile")]
     const PROFILE_WORDS: usize = 2 * crate::hal::PROFILE_PHASES;
     #[cfg(not(feature = "tick-profile"))]
@@ -762,6 +776,10 @@ pub struct Stats {
     /// Bench split words (`stat::SPLIT`).
     #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
     pub split: [u32; 5],
+    /// `bench-stream`: burst counters (`stat::BURSTS`): most emits in one
+    /// tick, two-sample ticks.
+    #[cfg_attr(not(feature = "bench-stream"), allow(dead_code))]
+    pub bursts: [u32; stat::BURST_WORDS],
     /// Timed step output words (`stat::STEPS`).
     #[cfg_attr(not(all(step_timed, feature = "bench-stream")), allow(dead_code))]
     pub steps: [u32; stat::STEP_WORDS],
@@ -784,6 +802,10 @@ impl Stats {
         for (i, x) in split.iter_mut().enumerate() {
             *x = g(stat::SPLIT + i);
         }
+        let mut bursts = [0; stat::BURST_WORDS];
+        for (i, x) in bursts.iter_mut().enumerate() {
+            *x = g(stat::BURSTS + i);
+        }
         let mut steps = [0; stat::STEP_WORDS];
         for (i, x) in steps.iter_mut().enumerate() {
             *x = g(stat::STEPS + i);
@@ -805,6 +827,7 @@ impl Stats {
             catch_up: g(stat::CATCH_UP),
             stale: false,
             split,
+            bursts,
             steps,
             #[cfg(feature = "tick-profile")]
             profile,
@@ -887,6 +910,21 @@ pub struct Window {
     pub holds: [u32; crate::sites::SITES],
     pub seg_hold: u32,
     pub seg_work: u32,
+    /// Most `emit` calls in one motion tick (ksk-dphk).
+    pub emits_max: u32,
+    /// Motion ticks with a motor stepping twice (two samples).
+    pub doubles: u32,
+}
+
+/// `bench-stream`: the burst counters of [`BoardHal`] (ksk-dphk).
+#[cfg(feature = "bench-stream")]
+#[derive(Clone, Copy)]
+struct BurstCount {
+    emits: u8,
+    seen: u32,
+    double: bool,
+    emits_max: u32,
+    doubles: u32,
 }
 
 #[cfg(feature = "bench-stream")]
@@ -908,6 +946,8 @@ impl Window {
         }
         self.seg_hold = self.seg_hold.max(o.seg_hold);
         self.seg_work = self.seg_work.max(o.seg_work);
+        self.emits_max = self.emits_max.max(o.emits_max);
+        self.doubles = self.doubles.wrapping_add(o.doubles);
     }
 }
 
@@ -947,6 +987,14 @@ impl BoardHal {
             tick_prev_end: 0,
             #[cfg(feature = "bench-stream")]
             tick_late_own: 0,
+            #[cfg(feature = "bench-stream")]
+            burst: BurstCount {
+                emits: 0,
+                seen: 0,
+                double: false,
+                emits_max: 0,
+                doubles: 0,
+            },
             fast_end: 0,
             fast_cost: kiseki_fw_support::tick_guard::CostStats::new(),
             chore_cost: [kiseki_fw_support::tick_guard::CostStats::new();
@@ -1001,6 +1049,11 @@ impl BoardHal {
         put(stat::LATE + 3, self.overrun_mon.singles);
         #[cfg(feature = "bench-stream")]
         put(stat::LATE_OWN, core::mem::take(&mut self.tick_late_own));
+        #[cfg(feature = "bench-stream")]
+        {
+            put(stat::BURSTS, core::mem::take(&mut self.burst.emits_max));
+            put(stat::BURSTS + 1, core::mem::take(&mut self.burst.doubles));
+        }
         #[cfg(all(step_timed, feature = "bench-stream"))]
         {
             let f = self.timed.stats();
@@ -1032,6 +1085,10 @@ impl BoardHal {
     /// step slots over the board's STEP ports). A motor whose buffer is
     /// empty is untouched.
     fn emit_pending(&mut self, mut pending: [i32; board::MOTOR_COUNT]) {
+        #[cfg(feature = "bench-stream")]
+        {
+            self.burst.emits = self.burst.emits.saturating_add(1);
+        }
         let mut pins = [StepPin {
             port: 0,
             pin: 0,
@@ -1167,6 +1224,16 @@ impl BoardHal {
     #[inline(always)]
     pub fn set_tick_entry(&mut self, start: u32) {
         self.tick_at = start;
+        // `bench-stream`: the previous tick's burst counters.
+        #[cfg(feature = "bench-stream")]
+        {
+            let b = &mut self.burst;
+            b.emits_max = b.emits_max.max(u32::from(b.emits));
+            if b.double {
+                b.doubles = b.doubles.wrapping_add(1);
+            }
+            (b.emits, b.seen, b.double) = (0, 0, false);
+        }
     }
 
     /// `bench-stream`: the tick body ended at TIM2 `end` (the base of the
@@ -1297,6 +1364,8 @@ impl BoardLink {
             late_site: s.late.1,
             late_own: s.late_own,
             handle: self.take_handle_hold(),
+            emits_max: s.bursts.first().copied().unwrap_or(0),
+            doubles: s.bursts.get(1).copied().unwrap_or(0),
             holds: crate::sites::take_holds(),
             ..Window::default()
         };
@@ -1535,6 +1604,12 @@ impl StepOutput for BoardHal {
         }
         if steps.unsigned_abs() > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
+        }
+        #[cfg(feature = "bench-stream")]
+        {
+            let bit = 1u32.checked_shl(u32::from(motor)).unwrap_or(0);
+            self.burst.double |= self.burst.seen & bit != 0;
+            self.burst.seen |= bit;
         }
         if let Some(old) = self.pending.push(usize::from(motor), steps) {
             self.emit_pending(old);

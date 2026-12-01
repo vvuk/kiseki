@@ -322,7 +322,7 @@ fn log_stats() {
     // `bench-stream`: the log's own window (`hal::Window`);
     // `kiseki/system/timing` reads the same maxima through its own.
     #[cfg(feature = "bench-stream")]
-    let Some((((cost, mean), (late, late_site, hold), split, overruns, holds), _st)) =
+    let Some((((cost, mean), (late, late_site, hold), split, overruns, holds), (_st, _bursts))) =
         motion::with_link_at(crate::sites::Site::Supervisor, |l| {
             let (w, st) = l.hal.take_log_window();
             let mut c = [(0, 0); kiseki_fw_core::Chore::COUNT];
@@ -337,7 +337,7 @@ fn log_stats() {
                     st.overruns,
                     w.holds,
                 ),
-                st,
+                (st, (w.emits_max, w.doubles)),
             )
         })
     else {
@@ -399,6 +399,12 @@ fn log_stats() {
         holds[8],
         holds[9],
         crate::logger::dropped_total()
+    );
+    #[cfg(feature = "bench-stream")]
+    defmt::info!(
+        "burst ticks: most emits in one tick {}, ticks with a motor stepping twice {}",
+        _bursts.0,
+        _bursts.1
     );
     // The bench image reads these through its windows (`hal::Window`).
     #[cfg(not(feature = "bench-stream"))]
