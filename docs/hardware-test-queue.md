@@ -4079,11 +4079,11 @@ kiseki-cli --serial /dev/serial/by-id/<skr> bench stream --profile all --seconds
 A real WS2812B or SK6812 strip (a few LEDs) on the SKR's Neopixel1
 header (PA8 through the 74LVC1G125 level shifter), header power by
 jumper "Neo-PWR1" on 5 V. Default image (`cargo build --release`).
-Config: the commented `neopixel "strip"` example of
+Config: the `neopixel "strip"` node of
 `printers/ender3-skr-mini.kdl` with `count` set to the strip.
 
 - [ ] Bring-up (`kiseki-cli --config printers/ender3-skr-mini.kdl machine`): the strip shows the `default` colour.
-- [ ] `neopixel strip 1 0 0`, `neopixel strip 0 1 0 @2`, `neopixel strip 0 0 1 @1-3`, G-code `SET_LED LED=strip RANGE=1-2 GREEN=1`: the right LEDs in the right colours (wrong colours: `color-order`).
+- [ ] `neopixel strip 1 0 0`, `neopixel strip 0 1 0 @2`, `neopixel strip 0 0 1 @1-3`, G-code `SET_LED RANGE=1-2 GREEN=1`: the right LEDs in the right colours (wrong colours: `color-order`).
 - [ ] `max-brightness 0.25`: visibly dimmer; current at full white about a quarter of the uncapped value (meter in the 5 V line).
 - [ ] An SK6812RGBW strip with `color-order "GRBW"`: `WHITE=1` lights the white LED only.
 - [ ] Machine fault and host kill: the strip keeps its colours; board reset: the strip keeps what it had latched or goes dark (LED-dependent), the data line is low.

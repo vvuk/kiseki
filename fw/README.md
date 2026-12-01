@@ -447,6 +447,17 @@ PROPOSED: 112 848 bytes, 91.8 %, after the transmit fix, the tick
 from SRAM and the session-bounded wait; bean ksk-01vg).
 `KISEKI_SIZE_BUDGET_PCT=<1..100>` overrides the budget for an experiment.
 
+**Image size does not depend on the checkout path.** Panic locations put
+the path of each source file into `.rodata`, so the size (and the margin
+under the budget) used to change with the directory the tree was checked
+out in and with the home directory (the cargo registry path). The
+`rustc-wrapper` in `fw/.cargo/config.toml` (`fw/rustc-remap.sh`) maps the
+tree to `/kiseki` and the cargo home to `/cargo`; no host path is left in
+the flash image (`objcopy -O binary -j .text -j .rodata -j .data | strings`).
+Margin of the EBB36 default image (neopixel off, 2026-11-30): 104 156 of
+104 448 bytes, 292 bytes (0.24 %) under the 85 % budget: a small
+margin, to be handled with bean ksk-01vg.
+
 Sizes 2026-11-28 (ksk-184d; `arm-none-eabi-size`, bytes; flash used =
 text + data):
 
@@ -700,12 +711,17 @@ the pin/channel/AF is checked against the chip table like a fan's
 
 * `KISEKI_NEOPIXEL=board` (default on boards above 128 KiB flash: the
   SKR) or `off` (default on 128 KiB boards: the EBB36, whose image with
-  the chain is above the 85 % size budget: 104 444 bytes without it,
+  the chain is above the 85 % size budget: 104 156 bytes without it,
   +4.6 KiB with it; `KISEKI_SIZE_BUDGET_PCT` for an experiment).
   `off` leaves the LED code out of fw-core's request handling (the
   device answers `kiseki/led/info` with "unknown key").
-* H723: no driver yet (bean ksk-zp13); the Octopus's PB0 rests low and
-  the build warns.
+* H723: no driver yet (bean ksk-zp13). The Octopus's `neopixel` names
+  no timer function, so PB0 is not touched (a reset input into the
+  board's buffer) and the build says nothing.
+* The LED state (2 x 256 bytes) and the waveform live only in an image
+  with the driver: an image without it (`off`, the EBB36 default, or a
+  family without the driver) has none of the LED RAM or code (EBB36:
+  103 884 + 272 bytes, 4 bytes less than before the branch).
 
 **Bench test chain** (`KISEKI_TEST_NEOPIXEL=<pin>:TIMx_CHy[N]`): the
 chain's data line moves to a free pin the analyser reaches, the board's

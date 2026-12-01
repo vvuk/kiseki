@@ -548,12 +548,22 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
             .filter(|b| (0.0..=1.0).contains(b))
             .ok_or_else(|| format!("SET_LED: {k} must be 0..1, got `{v}`"))
     };
-    let led_no = |k: &str, v: &str| -> Result<u16, String> {
-        v.parse::<u16>()
-            .ok()
-            .filter(|n| *n >= 1)
-            .map(|n| n - 1)
-            .ok_or_else(|| format!("SET_LED: {k} counts LEDs from 1, got `{v}`"))
+    // `v`: the number's text, `whole`: the value it came from (`RANGE=1-`).
+    let led_no = |k: &str, v: &str, whole: &str| -> Result<u16, String> {
+        let n: u64 = v.parse().map_err(|_| {
+            format!(
+                "SET_LED: {k} is a whole number from 1 (RANGE: `<first>-<last>`), got `{whole}`"
+            )
+        })?;
+        if n < 1 {
+            return Err(format!("SET_LED: {k} counts LEDs from 1, got `{whole}`"));
+        }
+        u16::try_from(n - 1).map_err(|_| {
+            format!(
+                "SET_LED: {k} `{whole}` is beyond the chain (at most {} LEDs)",
+                u16::MAX
+            )
+        })
     };
     for tok in args.split_whitespace() {
         let Some((k, v)) = tok.split_once('=') else {
@@ -568,14 +578,14 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
             ("BRIGHTNESS", _) if brightness.is_none() => brightness = Some(unit(&ku, v)?),
             (_, Some(c)) if rgbw[c].is_none() => rgbw[c] = Some(unit(&ku, v)?),
             ("INDEX", _) if range.is_none() => {
-                let i = led_no(&ku, v)?;
+                let i = led_no(&ku, v, v)?;
                 range = Some(kiseki_machine::PixelRange::Span(i, i));
             }
             ("RANGE", _) if range.is_none() => {
                 let (a, b) = v
                     .split_once('-')
                     .ok_or_else(|| format!("SET_LED: RANGE is <first>-<last>, got `{v}`"))?;
-                let (a, b) = (led_no(&ku, a)?, led_no(&ku, b)?);
+                let (a, b) = (led_no(&ku, a, v)?, led_no(&ku, b, v)?);
                 if a > b {
                     return Err(format!("SET_LED: RANGE `{v}` runs backwards"));
                 }
@@ -599,22 +609,49 @@ fn parse_set_led(args: &str) -> Result<Command, String> {
     }
 }
 
-/// The `led` or `neopixel` a `SET_LED` without `LED=` means: the only one.
-fn only_light(m: &Machine, name: Option<String>) -> Result<String, MachineError> {
+/// Which light a `SET_LED` form addresses: the BRIGHTNESS form an `led`,
+/// the colour form a `neopixel` (docs/thermal.md "LEDs").
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LightKind {
+    Led,
+    Neopixel,
+}
+
+/// The light a `SET_LED` without `LED=` means: the only one *of the kind
+/// the form addresses*, so adding a neopixel to a printer with one `led`
+/// (or the other way round) leaves existing lines working.
+fn only_light(m: &Machine, name: Option<String>, kind: LightKind) -> Result<String, MachineError> {
     if let Some(n) = name {
         return Ok(n);
     }
     let cfg = m.config();
-    let all: Vec<&str> = cfg
-        .leds
-        .iter()
-        .map(|l| l.name.as_str())
-        .chain(cfg.neopixels.iter().map(|n| n.name.as_str()))
-        .collect();
+    let (all, what, other): (Vec<&str>, &str, Vec<&str>) = match kind {
+        LightKind::Led => (
+            cfg.leds.iter().map(|l| l.name.as_str()).collect(),
+            "led",
+            cfg.neopixels.iter().map(|n| n.name.as_str()).collect(),
+        ),
+        LightKind::Neopixel => (
+            cfg.neopixels.iter().map(|n| n.name.as_str()).collect(),
+            "neopixel",
+            cfg.leds.iter().map(|l| l.name.as_str()).collect(),
+        ),
+    };
     match all.as_slice() {
         [only] => Ok((*only).to_string()),
+        [] => Err(MachineError::Refused(format!(
+            "SET_LED: no {what} is configured{}",
+            if other.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " (this form addresses {what}s; the other kind: {})",
+                    other.join(", ")
+                )
+            }
+        ))),
         _ => Err(MachineError::Refused(format!(
-            "SET_LED: name the led with LED= (leds: {})",
+            "SET_LED: name the {what} with LED= ({what}s: {})",
             all.join(", ")
         ))),
     }
@@ -1204,7 +1241,7 @@ impl Interpreter {
             }
             Command::ReportTemps => return Ok(Some(format_temps(m))),
             Command::Led { name, brightness } => {
-                let name = only_light(m, name)?;
+                let name = only_light(m, name, LightKind::Led)?;
                 if m.config().neopixels.iter().any(|n| n.name == name) {
                     return Err(MachineError::Refused(format!(
                         "SET_LED: `{name}` is a neopixel: set it with RED=, GREEN=, BLUE= (and WHITE=), not BRIGHTNESS="
@@ -1214,7 +1251,7 @@ impl Interpreter {
                 m.queue_led(&name, brightness)?;
             }
             Command::Pixels { name, range, rgbw } => {
-                let name = only_light(m, name)?;
+                let name = only_light(m, name, LightKind::Neopixel)?;
                 if m.config().leds.iter().any(|l| l.name == name) {
                     return Err(MachineError::Refused(format!(
                         "SET_LED: `{name}` is a single-colour led: set it with BRIGHTNESS="

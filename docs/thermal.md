@@ -685,9 +685,11 @@ or to a chain the device lacks changes nothing and is counted
 **Frame buffer.** `kiseki_fw_core::MAX_LED_BYTES` = 256 bytes per frame
 (85 RGB or 64 RGBW LEDs), one chain per device
 (`MAX_LED_CHAINS` = 1). RAM: fw-core keeps two 256-byte buffers
-(staging, latched) in every image (528 bytes of `.bss` with the state);
-an image with the driver adds the waveform buffer (one byte per bit:
-2 049 bytes) and the driver: on the SKR +2 648 bytes `.bss`. The config
+(staging, latched; 528 bytes of `.bss` with the state) in the board's
+`LedPort`, which exists only in an image with the LED code (`cfg(neopixel)`:
+an image built without it, such as the EBB36 default, holds no LED RAM and
+no LED code); an image with the driver adds the waveform buffer (one byte
+per bit: 2 049 bytes) and the driver: on the SKR +2 640 bytes `.bss`. The config
 is checked against the device's reported `max_bytes` at bring-up (a
 chain too long is refused naming the LEDs that fit).
 
@@ -712,13 +714,18 @@ Table 55, p. 298) writes one compare byte per update event (byte to
 word, zero-extended: RM0444 Table 51, p. 283), and a final 0 leaves the
 line low. Thread mode encodes the frame and starts the channel; no
 interrupt is enabled on the timer or the DMA channel, no code runs per
-bit and nothing masks interrupts. The data pin runs at OSPEEDR "high"
+bit. The only interrupt masking is Embassy's own short critical sections
+that every task takes (the `WORK` signal and the 250 µs timer wait: a
+few cycles each; the motion interrupt is not delayed by anything the LED
+code does). The data pin runs at OSPEEDR "high"
 (edges at most 11 ns at 50 pF against a shortest high time of 344 ns:
 DS13560 Rev 6 Table 58, p. 97). The waveform buffer is one byte per bit
 (2 049 bytes for 256 frame bytes).
 
 *Effect on the motion tick.* No code: the motion interrupt is never
-masked or preempted by the LED path (no LED interrupt exists). Bus: one
+preempted by the LED path (no LED interrupt exists), and the LED code
+masks interrupts only inside those short critical sections of Embassy's
+signal and timer. Bus: one
 DMA transfer per bit (800 000 per second while a frame is on the wire,
 at most 2.56 ms per 256-byte frame), each an SRAM read and an APB write
 of a few bus cycles at 64 MHz, i.e. the DMA owns the bus for well under
@@ -734,9 +741,13 @@ chain on the same timer is a build error.
 
 *Pin states.* Boot: the pin is a GPIO output driven low (safe levels)
 until the timer runs with compare 0; then it moves to the timer, still
-low. Panic, HardFault, tick overrun and bootloader entry
+low. Panic, HardFault, unhandled exception and bootloader entry
 (`hal::force_safe_terminal`): the DMA channel stops and the pin goes
-back to a low GPIO output, like the hardware-PWM fan pins; a frame on
+back to a low GPIO output, like the hardware-PWM fan pins. A tick
+overrun trip, a refused tick, a motion stall and the lock-outs are
+recoverable and call only `force_safe_levels`: like the fan pins, the
+LED pin stays on its timer and the chain keeps running (no hazard, and
+a lit printer is wanted). On the terminal paths a frame on
 the wire is cut short (LEDs keep what they had latched; the first LEDs
 may take a part of the new frame). Machine fault, device fault, host
 loss, session end: unchanged (as single-colour LEDs: no hazard, and a
@@ -748,8 +759,9 @@ the LED code answers it with "unknown key").
 **Families and builds.** G0B1: SKR Mini E3 V3.0 (PA8 = TIM1_CH1) on by
 default; EBB36 (PD3 = TIM1_CH2N) off by default (128 KiB flash:
 `KISEKI_NEOPIXEL=board` builds it but the image is then above the 85 %
-budget, `fw/README.md`). H723 (Octopus PB0): no driver yet, the pin
-rests low (bean ksk-zp13). One chain per device (bean ksk-8g0x);
+budget, `fw/README.md`). H723 (Octopus PB0): no driver yet and the board file names no timer
+function for the pin, so the build does not touch it (it stays a reset
+input into the board's buffer; no warning; bean ksk-zp13). One chain per device (bean ksk-8g0x);
 effects and animations are host-side future work (bean ksk-o6c5).
 
 **Current.** The datasheets give no supply current per LED in a table
@@ -770,7 +782,10 @@ w])` (every state but Shutdown), `queue_neopixel` (at print time, as
 no INDEX/RANGE = every LED; `WHITE` only on a GRBW/RGBW chain;
 `BRIGHTNESS=` stays the single-colour form and is refused on a chain (and
 colours on an `led`). `LED` may be left out when the config has exactly
-one `led` or `neopixel`. CLI `neopixel <name> <r> <g> <b> [<w>]
+one light *of the kind the form addresses* (BRIGHTNESS: the only `led`;
+colours, INDEX, RANGE: the only `neopixel`), so adding a neopixel to a
+printer with one `led` leaves its `SET_LED BRIGHTNESS=` lines working
+(PROPOSED); ambiguity inside a kind is an error naming that kind's lights. CLI `neopixel <name> <r> <g> <b> [<w>]
 [@<n>|@<a>-<b>]`. An `led` and a `neopixel` may not share a name.
 
 Tests: `fw/kiseki-fw-support/src/neopixel.rs` (timing per clock, encoder
@@ -779,7 +794,13 @@ against the datasheet windows, decode), `crates/kiseki-fw-core/src/tests_led.rs`
 code), `crates/kiseki-host/tests/led.rs`, `crates/kiseki-config/tests/config.rs`
 (`neopixel_*`), `crates/kiseki-gcode/tests/neopixel.rs` (end to end
 through the simulated chain, which decodes the encoder's waveform
-against both datasheets).
+against both datasheets), and the CLI `led` and
+`bench stream --leds` against a simulated device with a chain).
+The simulated chain checks the encoder's compare words against the
+datasheet windows; it does not model the timer's preload by one period,
+the final 0 word, the DMA request pending while the channel is disabled
+or the end-of-frame detection. Those rest on reading RM0444 until
+hardware test #182 runs.
 
 ## Sensor models
 

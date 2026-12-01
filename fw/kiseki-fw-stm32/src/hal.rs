@@ -1213,8 +1213,11 @@ pub struct BoardLink {
     handle_hold_max: u32,
     /// The addressable LED chain's driver (`neopixel.rs`); `None`: the
     /// timer clock cannot make the waveform.
+    /// Its RAM (two frame buffers and the waveform) exists only in an
+    /// image with the LED code (`cfg(neopixel)`), in a static (not in
+    /// this struct, which the main task's future would carry too).
     #[cfg(neopixel)]
-    leds: Option<crate::neopixel::Chain>,
+    leds: &'static mut kiseki_fw_core::LedPort<crate::neopixel::Driver>,
     /// The last snapshot of the motion interrupt's statistics (means).
     #[cfg(feature = "bench-stream")]
     last: Stats,
@@ -1238,7 +1241,7 @@ impl BoardLink {
             uid: embassy_stm32::uid::uid(),
             handle_hold_max: 0,
             #[cfg(neopixel)]
-            leds: None,
+            leds: crate::neopixel::port(),
             #[cfg(feature = "bench-stream")]
             last: Stats::default(),
             #[cfg(feature = "bench-stream")]
@@ -1249,7 +1252,7 @@ impl BoardLink {
     /// Install the LED chain's driver (`board::neopixel_init!`).
     #[cfg(neopixel)]
     pub fn set_leds(&mut self, chain: Option<crate::neopixel::Chain>) {
-        self.leds = chain;
+        self.leds.drv_mut().0 = chain;
     }
 
     /// Drive the status LED (lit = `true`).
@@ -1897,22 +1900,14 @@ impl DeviceIdentity for BoardLink {
 #[cfg(neopixel)]
 impl kiseki_fw_core::Leds for BoardLink {
     const LEDS: bool = true;
-    fn led_chains(&self) -> u8 {
-        u8::from(self.leds.is_some())
+    fn led_info(&mut self) -> kiseki_proto::LedInfo {
+        self.leds.info()
     }
-    fn led_busy(&self) -> bool {
-        self.leds.as_ref().is_some_and(crate::neopixel::Chain::busy)
+    fn led_write(&mut self, w: &kiseki_proto::LedWrite, now: kiseki_proto::Tick) -> bool {
+        self.leds.write(w, now)
     }
-    fn led_send(&mut self, frame: &[u8]) {
-        if let Some(c) = self.leds.as_mut() {
-            c.send(frame);
-        }
-    }
-    fn led_gap_ticks(&self) -> u32 {
-        // Rounded up, plus one tick for the last bit's own period.
-        (TICK_HZ / 1_000_000)
-            .saturating_mul(kiseki_fw_support::neopixel::RESET_GAP_US)
-            .saturating_add(TICK_HZ / 500_000)
+    fn led_poll(&mut self, now: kiseki_proto::Tick) -> bool {
+        self.leds.poll(now)
     }
 }
 /// No chain in this image: fw-core's LED requests are compiled out.

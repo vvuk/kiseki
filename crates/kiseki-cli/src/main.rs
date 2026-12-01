@@ -1316,6 +1316,8 @@ fn real_main() -> Res {
             CanLink::with_clock(d, 0x101, 0x100, clock.clone()),
             kiseki_sim::SimConfig {
                 bench: true,
+                // A chain, so `led` and `bench stream --leds` can be tried.
+                neopixel: true,
                 resources: kiseki_sim::SimResources {
                     motors: (0..4).map(|m| Some((0, m))).collect(),
                     ..kiseki_sim::SimResources::default()
@@ -1339,7 +1341,11 @@ fn real_main() -> Res {
             let (h, d) = kiseki_link::mem::can_pair();
             let sim = kiseki_sim::spawn(
                 kiseki_link::canlink::CanLink::new(d, 0x101, 0x100),
-                kiseki_sim::SimConfig::default(),
+                kiseki_sim::SimConfig {
+                    // A chain, so `led` can be tried.
+                    neopixel: true,
+                    ..kiseki_sim::SimConfig::default()
+                },
             );
             let mut c = Client::new(kiseki_link::canlink::CanLink::new(h, 0x100, 0x101));
             let r = run(&mut c, &cmd, &schema_dir);
@@ -1376,5 +1382,81 @@ mod fan_duty_tests {
         assert_eq!(parse_fan_duty("1/0"), None);
         assert_eq!(parse_fan_duty("-1%"), None);
         assert_eq!(parse_fan_duty("x"), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod led_cmd_tests {
+    use super::*;
+    use kiseki_link::canlink::CanLink;
+    use kiseki_sim::{SimConfig, spawn_virtual};
+
+    fn cmd(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_string()).collect()
+    }
+
+    /// `led` against a simulated device that has a chain (and one that has
+    /// none): frames reach the waveform path and read back as typed.
+    #[test]
+    fn led_command_drives_a_simulated_chain() {
+        let clock = kiseki_time::World::new(5);
+        let (h, d) = kiseki_link::vlink::can_pair(&clock, 5);
+        let sim = spawn_virtual(
+            CanLink::with_clock(d, 0x101, 0x100, clock.clone()),
+            SimConfig {
+                neopixel: true,
+                ..SimConfig::default()
+            },
+        );
+        let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
+        run(&mut c, &cmd(&["led", "info"]), "").unwrap();
+        run(&mut c, &cmd(&["led", "ff0000", "00ff00", "0000ff"]), "").unwrap();
+        clock.sleep(Duration::from_millis(5));
+        assert_eq!(
+            sim.outputs().leds.shown,
+            [0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff]
+        );
+        // Repeats rotate the frame by one LED each time.
+        run(
+            &mut c,
+            &cmd(&[
+                "led", "ff0000", "00ff00", "0000ff", "--repeat", "3", "--every", "5",
+            ]),
+            "",
+        )
+        .unwrap();
+        clock.sleep(Duration::from_millis(5));
+        let o = sim.outputs().leds;
+        assert_eq!(o.errors, 0);
+        assert_eq!(o.frames.len(), 4);
+        assert_eq!(o.frames[3].2, [0, 0, 0xff, 0xff, 0, 0, 0, 0xff, 0]);
+        assert_eq!(c.led_info().unwrap().frames, 4);
+        // Bad input: odd hex, empty, too long.
+        for bad in [
+            cmd(&["led", "abc"]),
+            cmd(&["led", "zz"]),
+            cmd(&["led"]),
+            cmd(&["led", &"00".repeat(257)]),
+        ] {
+            assert!(run(&mut c, &bad, "").is_err(), "{bad:?}");
+        }
+        assert_eq!(c.led_info().unwrap().frames, 4);
+        drop(c);
+        sim.stop().unwrap();
+
+        // No chain: the command says so and sends nothing.
+        let clock = kiseki_time::World::new(6);
+        let (h, d) = kiseki_link::vlink::can_pair(&clock, 5);
+        let sim = spawn_virtual(
+            CanLink::with_clock(d, 0x101, 0x100, clock.clone()),
+            SimConfig::default(),
+        );
+        let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock));
+        let e = run(&mut c, &cmd(&["led", "ff0000"]), "").unwrap_err();
+        assert!(e.to_string().contains("drives 0 chains"), "{e}");
+        run(&mut c, &cmd(&["led", "info"]), "").unwrap();
+        drop(c);
+        sim.stop().unwrap();
     }
 }

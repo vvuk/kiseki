@@ -1172,6 +1172,8 @@ mod tests {
                     motors: (0..4).map(|m| Some((0, m))).collect(),
                     ..kiseki_sim::SimResources::default()
                 },
+                // An addressable LED chain (`--leds`, `led`).
+                neopixel: true,
                 // A fan the bench image must hide.
                 thermal: SimThermalSpec {
                     fans: vec![vec![]],
@@ -1564,6 +1566,42 @@ mod tests {
         // 2 s run: window 0.5 s .. 1.5 s, a sample every 0.25 s.
         assert!((3..=6).contains(&v.samples.len()), "{}", v.samples.len());
         leave_stopped(&mut c, &caps);
+        drop(c);
+        sim.stop().unwrap();
+    }
+
+    /// `--leds MS` (hardware test #183) against a simulated device that has
+    /// a chain: whole frames go out while streaming, every one reads back
+    /// right from the waveform, the motion is untouched; against one without
+    /// a chain the option is refused.
+    #[test]
+    fn leds_option_streams_frames_beside_the_motion() {
+        let (mut c, sim) = setup(true);
+        let caps = c.identify().unwrap().caps;
+        let mut o = opts("a");
+        o.leds = Some(Duration::from_millis(5));
+        let r = main(&mut c, &caps, &o).unwrap();
+        assert!(
+            r[0].contains("fault: none; final positions bit-exact"),
+            "{}",
+            r[0]
+        );
+        let leds = sim.outputs().leds;
+        assert_eq!(leds.errors, 0, "waveform or timing errors");
+        assert!(leds.frames.len() >= 10, "{} frames", leds.frames.len());
+        // Whole buffer, changing every frame.
+        assert!(leds.frames.iter().all(|f| f.2.len() == 256));
+        assert_ne!(leds.frames[0].2, leds.frames[1].2);
+        assert!(c.led_info().unwrap().frames >= 10);
+        drop(c);
+        sim.stop().unwrap();
+
+        let (mut c, sim) = setup_tx(OLD_TX);
+        let caps = c.identify().unwrap().caps;
+        let mut o = opts("a");
+        o.leds = Some(Duration::from_millis(5));
+        let e = main(&mut c, &caps, &o).unwrap_err().to_string();
+        assert!(e.contains("drives no LED chain"), "{e}");
         drop(c);
         sim.stop().unwrap();
     }

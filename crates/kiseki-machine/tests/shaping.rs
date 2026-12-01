@@ -252,7 +252,8 @@ const UNSHAPED_STREAM: (usize, u64) = (430, 0x9448_7071_7c08_5752);
 /// were turned on and off again at run time.
 #[test]
 fn disabled_shaping_sends_the_recorded_unshaped_stream() {
-    let cfg = config("ender3-skr-mini.kdl");
+    // The stream was recorded without the example's LED strip.
+    let cfg = config_without_neopixels("unshaped-stream", "ender3-skr-mini.kdl");
     let mut runs = Vec::new();
     for toggled in [false, true] {
         let mut so = sim_opts([100.0, 100.0, 20.0]);

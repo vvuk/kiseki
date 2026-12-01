@@ -300,7 +300,7 @@ fan "hotend-fan" output="main:FAN1" {
   and so the current the strip draws: check the strip's current at full
   white against your 5 V supply; `default` is the colour (red green blue
   and, for RGBW, white, each 0 to 1) when the host connects. Set it with
-  `SET_LED LED=strip RED=1 GREEN=0.5` (all LEDs), `INDEX=3` (one LED,
+  `SET_LED RED=1 GREEN=0.5` (all LEDs; add `LED=strip` when there are several neopixels), `INDEX=3` (one LED,
   counted from 1) or `RANGE=1-4`. The firmware holds up to 85 RGB or 64
   RGBW LEDs (checked when the machine starts). It keeps its colours
   through faults and when the host exits. Supported on the SKR Mini E3

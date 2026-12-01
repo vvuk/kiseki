@@ -15,6 +15,12 @@ const GAP: u32 = 5;
 #[derive(Default, Debug)]
 struct Mock<const L: bool = true> {
     now: Tick,
+    port: LedPort<Chain>,
+}
+
+#[derive(Default, Debug)]
+struct Chain {
+    now: Tick,
     chains: u8,
     /// The frame on the wire ends at this tick.
     busy_until: Option<Tick>,
@@ -22,7 +28,7 @@ struct Mock<const L: bool = true> {
     frame_ticks: u32,
     /// Every frame handed over: (tick, bytes).
     sent: Vec<(Tick, Vec<u8>)>,
-    /// `led_send` while busy or inside the gap (must never happen).
+    /// `send` while busy or inside the gap (must never happen).
     violations: u32,
     last_end: Option<Tick>,
 }
@@ -52,16 +58,15 @@ impl<const L: bool> Sensors for Mock<L> {
         0
     }
 }
-impl<const L: bool> Leds for Mock<L> {
-    const LEDS: bool = L;
-    fn led_chains(&self) -> u8 {
+impl LedDriver for Chain {
+    fn chains(&self) -> u8 {
         self.chains
     }
-    fn led_busy(&self) -> bool {
+    fn busy(&self) -> bool {
         self.busy_until.is_some_and(|t| self.now < t)
     }
-    fn led_send(&mut self, frame: &[u8]) {
-        if self.led_busy() || self.last_end.is_some_and(|e| self.now < e + GAP) {
+    fn send(&mut self, frame: &[u8]) {
+        if self.busy() || self.last_end.is_some_and(|e| self.now < e + GAP) {
             self.violations += 1;
         }
         let end = self.now + self.frame_ticks;
@@ -69,8 +74,27 @@ impl<const L: bool> Leds for Mock<L> {
         self.last_end = Some(end);
         self.sent.push((self.now, frame.to_vec()));
     }
-    fn led_gap_ticks(&self) -> u32 {
+    fn gap_ticks(&self) -> u32 {
         GAP
+    }
+}
+impl<const L: bool> Leds for Mock<L> {
+    const LEDS: bool = L;
+    fn led_info(&mut self) -> LedInfo {
+        self.port.info()
+    }
+    fn led_write(&mut self, w: &LedWrite, now: Tick) -> bool {
+        self.port.drv_mut().now = self.now;
+        self.port.write(w, now)
+    }
+    fn led_poll(&mut self, now: Tick) -> bool {
+        self.port.drv_mut().now = self.now;
+        self.port.poll(now)
+    }
+}
+impl<const L: bool> Mock<L> {
+    fn chain(&self) -> &Chain {
+        self.port.drv()
     }
 }
 
@@ -91,9 +115,12 @@ type Dev = Device<Mock, 1, 4, 0>;
 fn dev(chains: u8) -> Dev {
     let mut d = Device::new(
         Mock {
-            chains,
-            frame_ticks: 20,
-            ..Mock::default()
+            now: 0,
+            port: LedPort::new(Chain {
+                chains,
+                frame_ticks: 20,
+                ..Chain::default()
+            }),
         },
         Config {
             board_hash: 0,
@@ -168,7 +195,7 @@ fn no_chain_is_inert() {
     );
     write(&mut d, 0, &[1, 2, 3], Some(3));
     run(&mut d, 50);
-    assert!(d.hal().sent.is_empty());
+    assert!(d.hal().chain().sent.is_empty());
     assert_eq!(info(&mut d).refused, 1);
 }
 
@@ -187,10 +214,10 @@ fn chunks_are_latched_as_one_frame() {
     write(&mut d, 0, &frame[..32], None);
     write(&mut d, 32, &frame[32..64], None);
     run(&mut d, 30);
-    assert!(d.hal().sent.is_empty());
+    assert!(d.hal().chain().sent.is_empty());
     write(&mut d, 64, &frame[64..], Some(80));
-    assert_eq!(d.hal().sent.len(), 1, "sent at once when idle");
-    assert_eq!(d.hal().sent[0].1, frame);
+    assert_eq!(d.hal().chain().sent.len(), 1, "sent at once when idle");
+    assert_eq!(d.hal().chain().sent[0].1, frame);
     assert_eq!(info(&mut d).frames, 1);
 }
 
@@ -202,20 +229,20 @@ fn partial_update_keeps_the_rest_of_staging() {
     // Only the middle LED changes.
     write(&mut d, 3, &[7, 8, 9], Some(9));
     assert_eq!(
-        d.hal().sent.last().unwrap().1,
+        d.hal().chain().sent.last().unwrap().1,
         [10, 11, 12, 7, 8, 9, 30, 31, 32]
     );
     // A shorter frame (`show` below what was written before).
     run(&mut d, 40);
     write(&mut d, 0, &[], Some(3));
-    assert_eq!(d.hal().sent.last().unwrap().1, [10, 11, 12]);
+    assert_eq!(d.hal().chain().sent.last().unwrap().1, [10, 11, 12]);
 }
 
 #[test]
 fn a_frame_latched_during_transmission_waits_and_the_latest_wins() {
     let mut d = dev(1);
     write(&mut d, 0, &[1, 1, 1], Some(3));
-    assert_eq!(d.hal().sent.len(), 1);
+    assert_eq!(d.hal().chain().sent.len(), 1);
     // On the wire for 20 ticks. Two more frames arrive meanwhile, the
     // second in two chunks: the first of them is never sent, and no
     // frame mixes the two.
@@ -224,13 +251,13 @@ fn a_frame_latched_during_transmission_waits_and_the_latest_wins() {
     run(&mut d, 2);
     write(&mut d, 0, &[3], None);
     run(&mut d, 2);
-    assert_eq!(d.hal().sent.len(), 1);
+    assert_eq!(d.hal().chain().sent.len(), 1);
     write(&mut d, 1, &[3, 3], Some(3));
     run(&mut d, 60);
-    let sent = &d.hal().sent;
+    let sent = &d.hal().chain().sent;
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].1, [3, 3, 3]);
-    assert_eq!(d.hal().violations, 0);
+    assert_eq!(d.hal().chain().violations, 0);
     assert_eq!(info(&mut d).frames, 3);
 }
 
@@ -245,30 +272,30 @@ fn a_half_written_frame_is_never_sent() {
     // First chunk of a third frame, no `show` yet.
     write(&mut d, 0, &[9, 9, 9], None);
     run(&mut d, 60);
-    assert_eq!(d.hal().sent[1].1, [2, 2, 2, 2, 2, 2]);
-    assert_eq!(d.hal().sent.len(), 2);
+    assert_eq!(d.hal().chain().sent[1].1, [2, 2, 2, 2, 2, 2]);
+    assert_eq!(d.hal().chain().sent.len(), 2);
 }
 
 #[test]
 fn reset_gap_between_frames() {
     let mut d = dev(1);
     write(&mut d, 0, &[1], Some(1));
-    let t0 = d.hal().sent[0].0;
+    let t0 = d.hal().chain().sent[0].0;
     write(&mut d, 0, &[2], Some(1));
     run(&mut d, 100);
-    let sent = &d.hal().sent;
+    let sent = &d.hal().chain().sent;
     assert_eq!(sent.len(), 2);
     // Frame 20 ticks, then at least the gap.
     assert!(sent[1].0 >= t0 + 20 + GAP, "{} {}", sent[1].0, t0);
-    assert_eq!(d.hal().violations, 0);
+    assert_eq!(d.hal().chain().violations, 0);
     // Continuous updates: every hand-over respects busy and gap.
     for i in 0..200u32 {
         write(&mut d, 0, &[i as u8], Some(1));
         run(&mut d, 1 + i % 7);
     }
     run(&mut d, 100);
-    assert_eq!(d.hal().violations, 0);
-    assert_eq!(d.hal().sent.last().unwrap().1, [199]);
+    assert_eq!(d.hal().chain().violations, 0);
+    assert_eq!(d.hal().chain().sent.last().unwrap().1, [199]);
 }
 
 #[test]
@@ -313,14 +340,14 @@ fn out_of_range_writes_change_nothing() {
     }
     assert_eq!(info(&mut d).refused, bad.len() as u16);
     run(&mut d, 40);
-    assert_eq!(d.hal().sent.len(), 1);
+    assert_eq!(d.hal().chain().sent.len(), 1);
     // Staging is untouched: the next plain show sends the old bytes.
     write(&mut d, 0, &[], Some(3));
-    assert_eq!(d.hal().sent.last().unwrap().1, [5, 5, 5]);
+    assert_eq!(d.hal().chain().sent.last().unwrap().1, [5, 5, 5]);
     // The last byte of the buffer is writable, and a full frame latches.
     run(&mut d, 40);
     write(&mut d, max - 1, &[0xAB], Some(max));
-    let f = &d.hal().sent.last().unwrap().1;
+    let f = &d.hal().chain().sent.last().unwrap().1;
     assert_eq!((f.len(), f[255], f[0]), (256, 0xAB, 5));
 }
 
@@ -339,15 +366,18 @@ fn works_while_faulted() {
     assert!(d.fault().is_some());
     write(&mut d, 0, &[1, 2, 3], Some(3));
     run(&mut d, 40);
-    assert_eq!(d.hal().sent.len(), 1);
+    assert_eq!(d.hal().chain().sent.len(), 1);
 }
 
 #[test]
 fn an_image_without_the_led_code_answers_unknown_key_and_ignores_writes() {
     let mut d: Device<Mock<false>, 1, 4, 0> = Device::new(
         Mock {
-            chains: 1,
-            ..Mock::default()
+            now: 0,
+            port: LedPort::new(Chain {
+                chains: 1,
+                ..Chain::default()
+            }),
         },
         Config {
             board_hash: 0,
@@ -383,5 +413,5 @@ fn an_image_without_the_led_code_answers_unknown_key_and_ignores_writes() {
         d.hal_mut().now += 1;
         d.poll(&mut out);
     }
-    assert!(d.hal().sent.is_empty());
+    assert!(d.hal().chain().sent.is_empty());
 }

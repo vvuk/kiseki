@@ -1,5 +1,7 @@
 [build]
 target = "thumbv6m-none-eabi"
+# Paths in the image do not depend on the checkout (rustc-remap.sh).
+rustc-wrapper = "./rustc-remap.sh"
 
 [target.thumbv6m-none-eabi]
 # `cargo run --release` flashes over a debug probe and streams defmt logs.

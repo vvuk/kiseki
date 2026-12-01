@@ -226,18 +226,19 @@ fan "hotend-fan" output="main:FAN1" {
     on-above 50                   // heat-sink fan: on whenever the hotend is warm
 }
 
-// Optional: an addressable LED strip (WS2812B / SK6812) on the SKR's
-// Neopixel1 header (data PA8, TIM1_CH1 + DMA in the firmware). Check
-// the strip's current at full white against the 5 V supply (see
-// docs/thermal.md "Addressable LEDs"); the cap scales every channel and
-// so the mean current. Set it with `SET_LED LED=strip RED=1 GREEN=0.5`
-// (all LEDs), `INDEX=3` or `RANGE=1-4` (LEDs from 1). Uncomment to use:
-// neopixel "strip" output="main:Neopixel1" {
-//     count 10                      // LEDs in the chain (at most 85 RGB / 64 RGBW)
-//     color-order "GRB"             // GRB (default), RGB, GRBW, RGBW
-//     max-brightness 0.5            // cap on every channel, 0..1
-//     default 0 0 0.2               // red green blue [white] at connect
-// }
+// An addressable LED strip (WS2812B / SK6812) on the SKR's Neopixel1
+// header (data PA8, TIM1_CH1 + DMA in the firmware). Delete this node if
+// no strip is connected. Check the strip's current at full white against
+// the 5 V supply (docs/thermal.md "Addressable LEDs"); the cap scales
+// every channel and so the mean current. Set it with
+// `SET_LED RED=1 GREEN=0.5` (all LEDs), `INDEX=3` or `RANGE=1-4` (LEDs
+// from 1); `LED=strip` only when the printer has several neopixels.
+neopixel "strip" output="main:Neopixel1" {
+    count 10                      // LEDs in the chain (at most 85 RGB / 64 RGBW)
+    color-order "GRB"             // GRB (default), RGB, GRBW, RGBW
+    max-brightness 0.5            // cap on every channel, 0..1
+    default 0 0 0.2               // red green blue [white] at connect
+}
 
 // Bed mesh with the eddy probe (BED_MESH_CALIBRATE or G29 after G28): at
 // every grid point the toolhead stops with the coil at the probing lift

@@ -595,10 +595,10 @@ impl Thermal {
         // hold its frame; then the default colours go out.
         let mut pixels = Vec::new();
         for n in &cfg.neopixels {
+            // Asked of every device that carries a chain, whatever else it
+            // has: a chain the device cannot drive is a start-up error,
+            // never a silently missing light.
             let dev = n.device;
-            if infos[dev].is_none() {
-                continue;
-            }
             let dname = || cfg.devices[dev].name.clone();
             let info = devs[dev].client.led_info().map_err(|e| {
                 missing(

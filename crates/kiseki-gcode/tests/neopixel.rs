@@ -207,3 +207,228 @@ fn chain_beyond_the_device_buffer_is_refused() {
     let e = e.to_string();
     assert!(e.contains("300 bytes") && e.contains("85 LEDs"), "{e}");
 }
+
+/// The Ender 3 example without its heaters and fans, so the device that
+/// carries the chain has nothing else (review finding 1: the chain used
+/// to be dropped silently when the thermal bring-up skipped the device).
+fn load_chain_only(test: &str, extra: &str) -> PrinterConfig {
+    let mut text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    let a = text.find("heater \"hotend\"").unwrap();
+    let b = text.find("// An addressable LED strip").unwrap();
+    text.replace_range(a..b, "");
+    let marker = "\nneopixel ";
+    if let Some(i) = text.find(marker) {
+        let end = text[i + 1..]
+            .find("\n}")
+            .map_or(text.len(), |j| i + 1 + j + 2);
+        text.replace_range(i..end, "");
+    }
+    text.push_str(extra);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("gneo-{test}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("p.kdl");
+    std::fs::write(&p, text).unwrap();
+    PrinterConfig::load(
+        &p,
+        &LoadOptions {
+            board_dirs: vec![root().join("boards")],
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_chain_on_a_device_with_nothing_else_is_set_up() {
+    let cfg = load_chain_only(
+        "alone",
+        "\nneopixel \"bar\" output=\"main:Neopixel1\" { count 4; default 0 0 1; }\n",
+    );
+    assert!(cfg.heaters.is_empty() && cfg.fans.is_empty() && cfg.leds.is_empty());
+    let (m, sim) = spawn(&cfg).unwrap();
+    assert_eq!(m.neopixels().len(), 1);
+    assert_eq!(shown(&m, &sim), [0u8, 0, 255].repeat(4));
+    let mut it = Interpreter::default();
+    it.run_line(&m, "SET_LED LED=bar RED=1", 1).unwrap();
+    assert_eq!(shown(&m, &sim), [0u8, 255, 0].repeat(4));
+}
+
+#[test]
+fn a_chain_the_device_cannot_hold_is_refused_on_a_device_with_nothing_else() {
+    let cfg = load_chain_only(
+        "alone-long",
+        "\nneopixel \"bar\" output=\"main:Neopixel1\" { count 100; }\n",
+    );
+    let Err(e) = spawn(&cfg) else {
+        panic!("100 RGB LEDs accepted");
+    };
+    let e = e.to_string();
+    assert!(e.contains("300 bytes") && e.contains("85 LEDs"), "{e}");
+}
+
+/// `SET_LED` without `LED=` resolves per kind (PROPOSED rule): the
+/// BRIGHTNESS form means the only `led`, the colour form the only
+/// `neopixel`, so adding one kind to a printer does not break the lines
+/// written for the other. Ambiguity inside a kind stays an error.
+#[test]
+fn led_name_is_resolved_per_kind() {
+    let cfg = load(
+        "kinds",
+        "\nneopixel \"bar\" output=\"main:Neopixel1\" { count 4; }\nled \"lamp\" output=\"main:FAN2\"\n",
+    );
+    let (m, sim) = spawn(&cfg).unwrap();
+    let mut it = Interpreter::default();
+    it.run_line(&m, "SET_LED BRIGHTNESS=1", 1).unwrap();
+    it.run_line(&m, "SET_LED RED=1", 2).unwrap();
+    assert_eq!(shown(&m, &sim), [0u8, 255, 0].repeat(4));
+    let lamp = m.leds();
+    assert!((lamp[0].brightness - 1.0).abs() < 1e-9, "{lamp:?}");
+    // Each form refuses the other kind's name.
+    let e = it.run_line(&m, "SET_LED LED=lamp RED=1", 3).unwrap_err();
+    assert!(e.to_string().contains("single-colour"), "{e}");
+    let e = it
+        .run_line(&m, "SET_LED LED=bar BRIGHTNESS=1", 4)
+        .unwrap_err();
+    assert!(e.to_string().contains("neopixel"), "{e}");
+    m.shutdown().unwrap();
+
+    // Two of a kind: named, for that kind only.
+    let cfg = load_chain_only(
+        "kinds2",
+        "\nneopixel \"a\" output=\"main:Neopixel1\" { count 2; }\nled \"l1\" output=\"main:FAN0\"\nled \"l2\" output=\"main:FAN1\"\n",
+    );
+    let (m, _sim) = spawn(&cfg).unwrap();
+    let mut it = Interpreter::default();
+    let e = it.run_line(&m, "SET_LED BRIGHTNESS=1", 1).unwrap_err();
+    let e = e.to_string();
+    assert!(
+        e.contains("l1") && e.contains("l2") && !e.contains("`a`"),
+        "{e}"
+    );
+    it.run_line(&m, "SET_LED GREEN=1", 2).unwrap();
+    m.shutdown().unwrap();
+
+    // None of the kind: say so.
+    let cfg = load(
+        "kinds0",
+        "\nneopixel \"a\" output=\"main:Neopixel1\" { count 2; }\n",
+    );
+    let (m, _sim) = spawn(&cfg).unwrap();
+    let mut it = Interpreter::default();
+    let e = it.run_line(&m, "SET_LED BRIGHTNESS=1", 1).unwrap_err();
+    assert!(e.to_string().contains("no led is configured"), "{e}");
+    m.shutdown().unwrap();
+}
+
+/// An INDEX or RANGE that is not a number, or beyond what any chain
+/// holds, says which (review finding 7); an index beyond this chain is
+/// the machine's error naming the chain.
+#[test]
+fn index_errors_say_what_is_wrong() {
+    let cfg = load(
+        "index",
+        "\nneopixel \"bar\" output=\"main:Neopixel1\" { count 4; }\n",
+    );
+    let (m, _sim) = spawn(&cfg).unwrap();
+    let mut it = Interpreter::default();
+    let err = |it: &mut Interpreter, l: &str| it.run_line(&m, l, 1).unwrap_err().to_string();
+    let e = err(&mut it, "SET_LED LED=bar INDEX=99999999 RED=1");
+    assert!(e.contains("beyond") && !e.contains("from 1"), "{e}");
+    let e = err(&mut it, "SET_LED LED=bar RANGE=1- RED=1");
+    assert!(e.contains("whole number") && e.contains("`1-`"), "{e}");
+    let e = err(&mut it, "SET_LED LED=bar INDEX=1.5 RED=1");
+    assert!(e.contains("whole number"), "{e}");
+    let e = err(&mut it, "SET_LED LED=bar INDEX=-1 RED=1");
+    assert!(e.contains("whole number"), "{e}");
+    let e = err(&mut it, "SET_LED LED=bar INDEX=0 RED=1");
+    assert!(e.contains("from 1"), "{e}");
+    let e = err(&mut it, "SET_LED LED=bar INDEX=5 RED=1");
+    assert!(e.contains("bar") || e.contains('4'), "{e}");
+    m.shutdown().unwrap();
+}
+
+/// Print-time ordering with input shaping on: the devices run the shaper's
+/// common delay `D` behind the plan and a queued colour change fires `D`
+/// later (docs/host-architecture.md "Input shaping"). That is the centre
+/// of the shaped motion: the last steps (the shaper's tail, at most its
+/// span) can still follow it, as for M104/M106. Checked against the same
+/// move without shaping: there the frame starts after the last step; with
+/// shaping it starts later relative to the move's start (D later), and
+/// still before the end of the tail.
+#[test]
+fn queued_colour_follows_a_shaped_move() {
+    let base = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
+    // Device ticks: the simulator's default tick rate.
+    let tick_hz = 10_000_000.0;
+    // (first step, last step, red frame start) of one move and a colour
+    // change queued behind it.
+    let run = |name: &str, shaped: bool| -> (u32, u32, u32) {
+        let mut text = base.clone();
+        if shaped {
+            for (axis, f) in [("40", "15"), ("35", "12")] {
+                text = text.replacen(
+                    &format!("// input-shaper \"mzv\" frequency={axis} damping=0.1"),
+                    &format!("input-shaper \"zvd\" frequency={f} damping=0.1"),
+                    1,
+                );
+            }
+            assert!(text.contains("input-shaper \"zvd\" frequency=15"));
+        }
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("gneo-{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("p.kdl");
+        std::fs::write(&p, text).unwrap();
+        let cfg = PrinterConfig::load(
+            &p,
+            &LoadOptions {
+                board_dirs: vec![root().join("boards")],
+            },
+        )
+        .unwrap();
+        let (sim, links) = SimPrinter::spawn(
+            &cfg,
+            &SimOptions {
+                clock: Some(kiseki_time::World::new(2)),
+                start: Some([30.0, 30.0, 4.0]),
+                record_steps: true,
+                ..SimOptions::default()
+            },
+        )
+        .unwrap();
+        let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+        let mut it = Interpreter::default();
+        it.run_line(&m, "M17", 1).unwrap();
+        it.run_line(&m, "G28 X Y", 2).unwrap();
+        m.wait_idle().unwrap();
+        let after_homing = sim.device(0).outputs().step_log.len();
+        it.run_line(&m, "G1 X120 Y60 F3000", 3).unwrap();
+        it.run_line(&m, "SET_LED RED=1", 4).unwrap();
+        m.wait_idle().unwrap();
+        let o = sim.device(0).outputs();
+        assert_eq!(o.leds.errors, 0);
+        let steps = &o.step_log[after_homing..];
+        let first = steps.iter().map(|s| s.0).min().unwrap();
+        let last = steps.iter().map(|s| s.0).max().unwrap();
+        let (start, _, bytes) = o.leds.frames.last().unwrap().clone();
+        // The example caps every channel at 0.5.
+        assert_eq!(bytes[..3], [0, 128, 0], "the red frame is the last one");
+        m.shutdown().unwrap();
+        (first, last, start)
+    };
+    let (f0, l0, s0) = run("plain", false);
+    assert!(s0 >= l0, "unshaped: frame at {s0}, last step at {l0}");
+    let (f1, l1, s1) = run("shaped", true);
+    let ms = |t: u32| f64::from(t) / tick_hz * 1e3;
+    let (late0, late1) = (ms(s0 - f0), ms(s1.wrapping_sub(f1)));
+    // Shaped: later than unshaped (the common delay is tens of ms) ...
+    assert!(
+        late1 > late0 + 15.0,
+        "unshaped {late0} ms, shaped {late1} ms"
+    );
+    // ... and not later than the end of the shaped tail (span < 100 ms).
+    assert!(
+        ms(s1) + 100.0 >= ms(l1),
+        "frame at {} ms, last step {} ms",
+        ms(s1),
+        ms(l1)
+    );
+}

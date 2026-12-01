@@ -235,7 +235,12 @@ staging bytes `offset..`; `show = Some(n)` latches staging bytes `..n` as
 one frame (latest wins while one is on the wire; never torn). A write
 out of range changes nothing and counts in `refused`. Accepted in every
 device state (also faulted and in a bench image). The host sends a frame
-as chunks of 32 bytes with `show` on the last (`Client::led_frame`).
+as chunks of 32 bytes with `show` on the last (`Client::led_frame`). A
+topic has no reply and nothing counts it: a chunk lost on the link (CAN)
+is not noticed, and the `show` chunk then latches the old staging bytes
+for that range (a mixed frame, which the next frame replaces); LEDs
+accept that, `refused` only counts what the device received and
+refused.
 
 Topics, device -> host: `kiseki/fault` (`Fault`), `kiseki/motion/credit`
 (`Credit`), `kiseki/sensor/batch` (`SensorBatch`, 8 samples, dummy sensors),

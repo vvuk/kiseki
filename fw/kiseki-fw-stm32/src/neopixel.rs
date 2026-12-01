@@ -30,7 +30,9 @@
 //!   register cannot produce).
 //!
 //! Effect on the motion interrupt: none by code (nothing here runs in an
-//! interrupt or masks one). While a frame is on the wire the DMA takes
+//! interrupt; thread mode takes only Embassy's own short critical
+//! sections, in `WORK.signal`/`wait` and the timer wait, a few cycles each, the same
+//! as every other task). While a frame is on the wire the DMA takes
 //! the bus for one transfer per bit, 800 000 per second, each a read and
 //! a write; a frame of 256 bytes lasts 2.56 ms. The motion tick may lose
 //! those bus cycles to the DMA (a few per cent of the tick's time while a
@@ -98,6 +100,15 @@ impl Chain {
         let ch = pac::DMA1.ch(CH);
         ch.cr().modify(|w| w.set_en(false));
         let n = encode(frame, &self.timing, self.wave);
+        // The waveform was written with ordinary stores and the DMA reads
+        // it as soon as the channel is enabled below. The register accesses
+        // that follow are volatile, and the compiler orders volatile
+        // accesses only against each other: without this fence it may move
+        // the buffer stores after the enable, and the DMA would clock out
+        // stale words. The M0+ has no cache and no write buffer that
+        // reorders, so a compiler fence is all the ordering needed
+        // (embassy-stm32 does the same before it enables a channel).
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         pac::DMA1.ifcr().write(|w| {
             w.set_gif(CH, true);
         });
@@ -115,6 +126,40 @@ impl Chain {
         });
         WORK.signal(());
     }
+}
+
+/// The chain as fw-core's LED port drives it (`None`: no chain, the timer
+/// clock could not make the waveform).
+pub struct Driver(pub Option<Chain>);
+
+impl kiseki_fw_core::LedDriver for Driver {
+    fn chains(&self) -> u8 {
+        u8::from(self.0.is_some())
+    }
+    fn busy(&self) -> bool {
+        self.0.as_ref().is_some_and(Chain::busy)
+    }
+    fn send(&mut self, frame: &[u8]) {
+        if let Some(c) = self.0.as_mut() {
+            c.send(frame);
+        }
+    }
+    fn gap_ticks(&self) -> u32 {
+        // Rounded up, plus one tick for the last bit's own period.
+        (crate::hal::TICK_HZ / 1_000_000)
+            .saturating_mul(kiseki_fw_support::neopixel::RESET_GAP_US)
+            .saturating_add(crate::hal::TICK_HZ / 500_000)
+    }
+}
+
+static PORT: static_cell::StaticCell<kiseki_fw_core::LedPort<Driver>> =
+    static_cell::StaticCell::new();
+
+/// The port's static storage (the frame buffers), taken once at start-up
+/// (`BoardLink::new`; a second call panics like any `StaticCell` reuse,
+/// which cannot happen after init). No chain until `set_leds`.
+pub fn port() -> &'static mut kiseki_fw_core::LedPort<Driver> {
+    PORT.init_with(|| kiseki_fw_core::LedPort::new(Driver(None)))
 }
 
 /// Stop the DMA channel (terminal paths, before the pin is parked: no
@@ -219,7 +264,8 @@ pub async fn run() {
             let more = crate::motion::with_link(|l| {
                 l.ctx.led_poll(&mut l.hal, crate::hal::TickTimer::now_raw())
             });
-            if more != Some(true) {
+            // `None`: the link half is not up yet; poll again.
+            if more == Some(false) {
                 break;
             }
         }

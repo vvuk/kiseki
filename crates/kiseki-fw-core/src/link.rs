@@ -208,11 +208,6 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     probes: [ProbeState; MAX_PROBES],
     probe_job: Option<PendingProbe>,
     probe_batch_min: u32,
-    /// The addressable LED chain's buffers and transmit state; created
-    /// by the first LED request. Its RAM (two frame buffers,
-    /// 2 x [`crate::MAX_LED_BYTES`]) is part of `LinkCore` in every image,
-    /// also one without the LED code, which never initialises it.
-    leds: Option<crate::led::LedCore>,
     bootloader_pending: bool,
     host_seen: bool,
     inputs_configured: u32,
@@ -256,7 +251,6 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             probes: [const { ProbeState::new() }; MAX_PROBES],
             probe_job: None,
             probe_batch_min: probe_batch_min(cfg.tick_rate_hz),
-            leds: None,
             bootloader_pending: false,
             host_seen: false,
             inputs_configured: 0,
@@ -278,11 +272,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     /// Advance the LED chain's transmit state ([`crate::led`]); `true`
     /// while a frame is on the wire, in its reset gap or waiting.
     pub(crate) fn led_poll<H: LinkHal>(&mut self, hal: &mut H, now: Tick) -> bool {
-        H::LEDS && self.leds.as_mut().is_some_and(|l| l.poll(hal, now))
-    }
-
-    fn led_core(&mut self) -> &mut crate::led::LedCore {
-        self.leds.get_or_insert_with(crate::led::LedCore::new)
+        H::LEDS && hal.led_poll(now)
     }
 
     /// Hand over `work` for the next request; afterwards
@@ -978,15 +968,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 self.reply(out, &hdr, ProbeStreamEp::RESP_ID, &res);
             });
         } else if H::LEDS && key_matches(k, LedInfoEp::REQ_ID) {
-            let info = self.led_core().info(hal);
+            let info = hal.led_info();
             self.reply(out, &hdr, LedInfoEp::RESP_ID, &info);
         } else if H::LEDS && key_matches(k, LedWriteTopic::TOPIC_ID) {
             // Not safety-gated: LEDs work in every state (faulted, bench).
             topic!(LedWrite, |r| {
-                let l = self.led_core();
-                if l.write(hal, &r) {
-                    l.poll(hal, now);
-                }
+                hal.led_write(&r, now);
             });
         } else if key_matches(k, SystemInfoEp::REQ_ID) {
             let info = SystemInfo {

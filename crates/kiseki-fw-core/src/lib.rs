@@ -93,7 +93,7 @@ pub mod tmc_uart;
 pub use ctx::{LinkCtx, MotionCtx, TickDone};
 pub use groups::MAX_GROUPS;
 pub use house::{HouseCore, HouseHal};
-pub use led::{Leds, MAX_LED_BYTES, MAX_LED_CHAINS};
+pub use led::{LedDriver, LedPort, Leds, MAX_LED_BYTES, MAX_LED_CHAINS};
 pub use link::{EnqueuePrep, LinkCore, LinkHal, SegmentWork};
 pub use motion::{MotionCore, MotionHal};
 pub use probe::{MAX_PROBES, ProbeJob, Probes};

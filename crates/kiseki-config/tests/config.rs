@@ -2107,6 +2107,11 @@ fn neopixel_errors_are_explained() {
             "neopixel \"a\" output=\"main:Neopixel1\" { count 3; }\nneopixel \"b\" output=\"main:Neopixel1\" { count 3; }",
             "already neopixel `a`",
         ),
+        // Two nodes of one name (the second also on the same output).
+        (
+            "neopixel \"a\" output=\"main:Neopixel1\" { count 3; }\nneopixel \"a\" output=\"main:Neopixel1\" { count 3; }",
+            "duplicate neopixel \"a\"",
+        ),
     ];
     for (i, (text, msg)) in cases.iter().enumerate() {
         let e = errors(&format!("neo_err{i}"), &[("p.kdl", &with(text))]);

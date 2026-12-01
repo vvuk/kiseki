@@ -9,11 +9,11 @@
 //! The host writes colour bytes into a *staging* buffer in chunks
 //! ([`LedWrite`]); a write with `show` copies the staging bytes into the
 //! *latched* frame in one step, so a frame is never torn by a later
-//! chunk. [`LedCore::poll`] hands the latched frame to the board
-//! ([`Leds::led_send`]) when the chain is idle and the reset gap since
+//! chunk. [`LedPort::poll`] hands the latched frame to the driver
+//! ([`LedDriver::send`]) when the chain is idle and the reset gap since
 //! the last frame has passed; a frame latched meanwhile replaces the one
 //! still waiting (latest wins). The board never sees a frame change while
-//! it clocks one out: it gets the bytes once, at `led_send`.
+//! it clocks one out: it gets the bytes once, at `send`.
 
 use kiseki_proto::{LED_CHUNK_BYTES, LedInfo, LedWrite, Tick};
 
@@ -25,32 +25,112 @@ pub const MAX_LED_CHAINS: usize = 1;
 /// waveform buffer.
 pub const MAX_LED_BYTES: usize = 256;
 
-/// The board's addressable LED output. Every method has a default (no
-/// chain): an image without one is inert.
+/// The board's addressable LED output as fw-core sees it: what the link
+/// half's HAL offers. Every method has a default (no chain): an image
+/// without one is inert, and without [`Leds::LEDS`] it holds no LED
+/// state at all (the buffers live in the board's [`LedPort`], which an
+/// image without the code does not have).
 pub trait Leds {
     /// The image has the LED code at all. `false` (the default) compiles
     /// fw-core's LED requests out: the device answers
     /// [`kiseki_proto::LedInfoEp`] like any unknown key and ignores
-    /// [`kiseki_proto::LedWriteTopic`] (flash on small boards).
+    /// [`kiseki_proto::LedWriteTopic`] (flash and RAM on small boards).
     const LEDS: bool = false;
+    /// The answer to [`kiseki_proto::LedInfoEp`].
+    fn led_info(&mut self) -> LedInfo {
+        LedInfo {
+            chains: 0,
+            max_bytes: 0,
+            frames: 0,
+            refused: 0,
+        }
+    }
+    /// Apply one [`LedWrite`] (with the hand-over a `show` may start);
+    /// `false` = refused. `now` is the device tick.
+    fn led_write(&mut self, w: &LedWrite, now: Tick) -> bool {
+        let _ = (w, now);
+        false
+    }
+    /// Advance the transmit state; `true` while a frame is on the wire, in
+    /// its reset gap or waiting (poll again soon).
+    fn led_poll(&mut self, now: Tick) -> bool {
+        let _ = now;
+        false
+    }
+}
+
+/// The chain's hardware, below [`LedPort`]. Every method has a default
+/// (no chain).
+pub trait LedDriver {
     /// Chains this image drives (0 or 1; at most [`MAX_LED_CHAINS`]).
-    fn led_chains(&self) -> u8 {
+    fn chains(&self) -> u8 {
         0
     }
     /// The chain is still clocking a frame out.
-    fn led_busy(&self) -> bool {
+    fn busy(&self) -> bool {
         false
     }
     /// Clock `frame` out (bytes in wire order, most significant bit
-    /// first). Called only while not [`Leds::led_busy`] and after the
+    /// first). Called only while not [`LedDriver::busy`] and after the
     /// reset gap; the board copies or encodes the bytes before returning.
-    fn led_send(&mut self, frame: &[u8]) {
+    fn send(&mut self, frame: &[u8]) {
         let _ = frame;
     }
     /// Low time the board needs between two frames, device ticks (at
     /// least the LEDs' reset time).
-    fn led_gap_ticks(&self) -> u32 {
+    fn gap_ticks(&self) -> u32 {
         0
+    }
+}
+
+/// A chain's buffers and transmit state plus its driver: what a board with
+/// the LED code holds (in its link half's HAL) and implements [`Leds`]
+/// with. Its RAM is 2 x [`MAX_LED_BYTES`] and a few bytes; an image without
+/// the LED code does not contain it.
+#[derive(Debug)]
+pub struct LedPort<D> {
+    core: LedCore,
+    drv: D,
+}
+
+impl<D: LedDriver + Default> Default for LedPort<D> {
+    fn default() -> Self {
+        Self::new(D::default())
+    }
+}
+
+impl<D: LedDriver> LedPort<D> {
+    /// A port with nothing latched.
+    pub const fn new(drv: D) -> Self {
+        Self {
+            core: LedCore::new(),
+            drv,
+        }
+    }
+    /// The driver.
+    pub fn drv(&self) -> &D {
+        &self.drv
+    }
+    /// The driver, mutably.
+    pub fn drv_mut(&mut self) -> &mut D {
+        &mut self.drv
+    }
+    /// What the device reports ([`kiseki_proto::LedInfoEp`]).
+    pub fn info(&self) -> LedInfo {
+        self.core.info(&self.drv)
+    }
+    /// Apply one write; a latched frame is handed over at once when the
+    /// chain is idle. `false` = refused (counted, nothing changed).
+    pub fn write(&mut self, w: &LedWrite, now: Tick) -> bool {
+        let ok = self.core.write(&self.drv, w);
+        if ok {
+            self.core.poll(&mut self.drv, now);
+        }
+        ok
+    }
+    /// Advance the transmit state; see [`Leds::led_poll`].
+    pub fn poll(&mut self, now: Tick) -> bool {
+        self.core.poll(&mut self.drv, now)
     }
 }
 
@@ -64,7 +144,7 @@ enum Phase {
     Gap(Tick),
 }
 
-/// One chain's buffers and transmit state.
+/// One chain's buffers and transmit state (inside [`LedPort`]).
 #[derive(Debug)]
 pub struct LedCore {
     staging: [u8; MAX_LED_BYTES],
@@ -79,7 +159,7 @@ pub struct LedCore {
 }
 
 impl LedCore {
-    pub(crate) const fn new() -> Self {
+    const fn new() -> Self {
         Self {
             staging: [0; MAX_LED_BYTES],
             latched: [0; MAX_LED_BYTES],
@@ -92,8 +172,8 @@ impl LedCore {
     }
 
     /// What the device reports ([`kiseki_proto::LedInfoEp`]).
-    pub(crate) fn info<H: Leds>(&self, hal: &H) -> LedInfo {
-        let chains = hal.led_chains().min(MAX_LED_CHAINS as u8);
+    fn info<D: LedDriver>(&self, hal: &D) -> LedInfo {
+        let chains = hal.chains().min(MAX_LED_CHAINS as u8);
         LedInfo {
             chains,
             max_bytes: if chains == 0 { 0 } else { MAX_LED_BYTES as u16 },
@@ -103,7 +183,7 @@ impl LedCore {
     }
 
     /// Apply one write; `false` = refused (counted, nothing changed).
-    pub(crate) fn write<H: Leds>(&mut self, hal: &H, w: &LedWrite) -> bool {
+    fn write<D: LedDriver>(&mut self, hal: &D, w: &LedWrite) -> bool {
         let ok = self.try_write(hal, w).is_some();
         if !ok {
             self.refused = self.refused.wrapping_add(1);
@@ -111,8 +191,8 @@ impl LedCore {
         ok
     }
 
-    fn try_write<H: Leds>(&mut self, hal: &H, w: &LedWrite) -> Option<()> {
-        if w.chain >= hal.led_chains().min(MAX_LED_CHAINS as u8) {
+    fn try_write<D: LedDriver>(&mut self, hal: &D, w: &LedWrite) -> Option<()> {
+        if w.chain >= hal.chains().min(MAX_LED_CHAINS as u8) {
             return None;
         }
         let len = usize::from(w.len);
@@ -140,19 +220,19 @@ impl LedCore {
     /// Advance the transmit state; hands a waiting frame to the board
     /// when the chain is idle. `true` while something is in progress or
     /// waiting (poll again soon).
-    pub(crate) fn poll<H: Leds>(&mut self, hal: &mut H, now: Tick) -> bool {
-        if self.phase == Phase::Sending && !hal.led_busy() {
+    fn poll<D: LedDriver>(&mut self, hal: &mut D, now: Tick) -> bool {
+        if self.phase == Phase::Sending && !hal.busy() {
             self.phase = Phase::Gap(now);
         }
         if let Phase::Gap(t) = self.phase
-            && now.wrapping_sub(t) >= hal.led_gap_ticks()
+            && now.wrapping_sub(t) >= hal.gap_ticks()
         {
             self.phase = Phase::Idle;
         }
         if self.phase == Phase::Idle && self.waiting {
             self.waiting = false;
             if let Some(f) = self.latched.get(..usize::from(self.latched_len)) {
-                hal.led_send(f);
+                hal.send(f);
                 self.phase = Phase::Sending;
             }
         }

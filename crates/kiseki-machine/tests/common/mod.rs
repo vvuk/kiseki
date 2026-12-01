@@ -33,6 +33,29 @@ pub fn config(name: &str) -> PrinterConfig {
     )
 }
 
+/// An example printer without its `neopixel` nodes: for a test that pins a
+/// recorded wire stream, whose request boundaries move with the bring-up
+/// traffic (the LED chain adds a few round trips at connect).
+pub fn config_without_neopixels(test: &str, name: &str) -> PrinterConfig {
+    let text = std::fs::read_to_string(root().join("printers").join(name)).unwrap();
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in text.lines() {
+        if line.starts_with("neopixel ") {
+            skipping = !line.trim_end().ends_with('}');
+            continue;
+        }
+        if skipping {
+            skipping = line != "}";
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    assert!(!out.contains("\nneopixel "), "a neopixel node is left");
+    config_text(test, &out)
+}
+
 /// A config from text, written next to the example printers' boards.
 pub fn config_text(test: &str, text: &str) -> PrinterConfig {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("machine-{test}"));
