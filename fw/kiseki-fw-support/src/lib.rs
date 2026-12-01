@@ -71,6 +71,8 @@ pub mod i2c;
 pub mod irq_cell;
 pub mod irq_prio;
 pub mod ldc1612;
+#[cfg(any(feature = "ldc1612-task", test))]
+pub mod ldc1612_task;
 pub mod log_ring;
 pub mod mailbox;
 pub mod neopixel;

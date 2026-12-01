@@ -713,6 +713,13 @@ where
             .map_err(|e| HostError::Invalid(format!("probe {probe}: stream refused: {e:?}")))
     }
 
+    /// The probe task's poll timing since the previous call (each call
+    /// starts a new window on the device; ksk-yr89).
+    pub fn eddy_probe_stats(&mut self, probe: u8) -> Result<EddyProbeStats, HostError> {
+        self.request::<EddyProbeStatsEp>(&probe)?
+            .map_err(|e| HostError::Invalid(format!("probe {probe}: stats refused: {e:?}")))
+    }
+
     /// Take the probe batches received so far (oldest first).
     pub fn take_probe(&mut self) -> Vec<ProbeBatch> {
         self.probe.drain(..).collect()

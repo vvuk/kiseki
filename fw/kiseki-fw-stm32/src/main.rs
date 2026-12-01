@@ -33,14 +33,14 @@ mod entropy;
 mod hal;
 #[cfg(probe_bus)]
 mod i2c_bus;
+#[cfg(probe_bus)]
+mod ldc1612;
 mod logger;
 mod motion;
 #[cfg(neopixel)]
 mod neopixel;
 mod outbox;
 mod panic;
-#[cfg(probe_bus)]
-mod probe;
 #[cfg(tick_in_ram)]
 mod ramtext;
 mod sites;
@@ -470,9 +470,9 @@ async fn main(_spawner: Spawner) {
     // Thermistor sampling (adc.rs).
     let adc_task = adc::run(thermistors);
 
-    // Eddy probe sampling (probe.rs), when the build has a probe bus.
+    // Eddy probe sampling (ldc1612.rs), when the build has a probe bus.
     #[cfg(probe_bus)]
-    let probe_task = probe::run(board::probe_parts!(p));
+    let probe_task = ldc1612::run(board::probe_parts!(p));
     #[cfg(not(probe_bus))]
     let probe_task = async {};
 

@@ -104,6 +104,7 @@ impl SchemaFile {
                 ep::<HeaterReleaseEp>(),
                 ep::<ProbeConfigEp>(),
                 ep::<ProbeStreamEp>(),
+                ep::<EddyProbeStatsEp>(),
                 ep::<LedInfoEp>(),
             ],
             topics_out: vec![

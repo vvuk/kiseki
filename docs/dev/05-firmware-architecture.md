@@ -267,7 +267,7 @@ shows the fault on the LED only.
 | `status.rs` | supervisor: watchdog feed, status LED patterns, reset cause, delayed reboot, statistics log |
 | `adc.rs` | thermistor sampling task |
 | `driver_bus.rs`, `socket_bus.rs` | TMC2209 UART: a shared bus, or one software-UART line per driver socket |
-| `probe.rs`, `i2c_bus.rs` | eddy probe sampling and the I2C bus |
+| `ldc1612.rs`, `i2c_bus.rs` | LDC1612 driver seams (fw-core hand-off; the I2C bus as a `BusPort`) for the shared task `kiseki_fw_support::ldc1612_task` (configure, poll, recovery; generic over `embedded_hal_async::i2c::I2c`) |
 | `boot.rs` | reboot into Katapult |
 | `logger.rs` | the defmt logger |
 | `panic.rs` | panic, HardFault and default handlers |

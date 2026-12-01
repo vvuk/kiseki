@@ -1360,6 +1360,17 @@ fn one(
                 Some(Err(e)) => println!("  reading failed: {e}"),
                 None => {}
             }
+            match st.eddy_polls {
+                Some(Ok(s)) if s.polls > 0 => println!(
+                    "  eddy probe polls with data since the last `probe`: {}, each {}..{} us (typical {} us), longest interval between polls {} us",
+                    s.polls, s.poll_min_us, s.poll_max_us, s.poll_typical_us, s.interval_max_us
+                ),
+                Some(Ok(_)) => println!(
+                    "  eddy probe polls with data: none measured (simulator, or no conversion)"
+                ),
+                Some(Err(e)) => println!("  eddy probe poll timing: {e}"),
+                None => {}
+            }
         }
         "probe-calibrate" => {
             ensure_enabled(m)?;

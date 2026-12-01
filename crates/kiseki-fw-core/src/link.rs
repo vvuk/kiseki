@@ -962,6 +962,11 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                     self.reply(out, &hdr, ProbeConfigEp::RESP_ID, &res);
                 }
             });
+        } else if key_matches(k, EddyProbeStatsEp::REQ_ID) {
+            req!(u8, |probe| {
+                let res = self.eddy_probe_stats(hal, probe);
+                self.reply(out, &hdr, EddyProbeStatsEp::RESP_ID, &res);
+            });
         } else if key_matches(k, ProbeStreamEp::REQ_ID) {
             req!(ProbeStream, |r| {
                 let res = self.probe_stream(hal, p, r);
@@ -1613,6 +1618,24 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             reading,
         });
         self.publish_probe(p, usize::from(probe));
+    }
+
+    /// The sampling task's poll timing for `kiseki/eddy-probe/stats`
+    /// (ksk-yr89): called with the reading of a poll that read DATA.
+    pub(crate) fn eddy_probe_poll_time(&mut self, probe: u8, dur_us: u32, interval_us: u32) {
+        if let Some(st) = self.probes.get_mut(usize::from(probe)) {
+            st.poll.record(dur_us, interval_us);
+        }
+    }
+
+    fn eddy_probe_stats<H: LinkHal>(&mut self, hal: &H, probe: u8) -> EddyProbeStatsResult {
+        if probe >= Self::probe_count(hal) {
+            return Err(ProbeError::NoSuchProbe);
+        }
+        self.probes
+            .get_mut(usize::from(probe))
+            .map(|st| st.poll.take())
+            .ok_or(ProbeError::NoSuchProbe)
     }
 
     fn probe_stream<H: LinkHal>(

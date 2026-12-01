@@ -27,6 +27,8 @@
 #[path = "../../kiseki-fw-stm32/src/adc.rs"]
 mod adc;
 mod hal;
+#[cfg(probe_bus)]
+mod ldc1612;
 #[allow(dead_code)]
 #[path = "../../kiseki-fw-stm32/src/logger.rs"]
 mod logger;
@@ -34,8 +36,6 @@ mod motion;
 #[path = "../../kiseki-fw-stm32/src/outbox.rs"]
 mod outbox;
 mod panic;
-#[cfg(probe_bus)]
-mod probe;
 mod status;
 mod usb_link;
 
@@ -216,8 +216,13 @@ async fn main(_spawner: Spawner) {
     let supervisor = status::run(wd, board::WATCHDOG, led);
     #[cfg(probe_bus)]
     let probe_task = {
-        let (periph, scl, sda) = board::probe_parts!(p);
-        probe::run(periph, scl, sda, board::ProbeIrqs)
+        let (i2c, scl, sda) = board::probe_parts!(p);
+        ldc1612::run(ldc1612::Port {
+            i2c,
+            scl,
+            sda,
+            irqs: board::ProbeIrqs,
+        })
     };
     #[cfg(not(probe_bus))]
     let probe_task = core::future::pending::<()>();

@@ -578,3 +578,36 @@ fn ctx_probe_cell_collision_fires_one_tick_later_with_the_same_trigger_tick() {
     assert_eq!(t[0].tick, first, "trigger tick = first sample of the run");
     assert!(d.fault().is_none());
 }
+
+#[test]
+fn poll_timing_is_reported_per_window() {
+    let mut d = dev(0);
+    let r: EddyProbeStatsResult = reply(&mut d, EddyProbeStatsEp::REQ_ID, &0u8);
+    assert_eq!(r, Err(ProbeError::NoSuchProbe));
+    let mut d = dev(1);
+    let r: EddyProbeStatsResult = reply(&mut d, EddyProbeStatsEp::REQ_ID, &0u8);
+    assert_eq!(r, Ok(EddyProbeStats::default()));
+    d.eddy_probe_poll_time(0, 1_500, 2_000);
+    d.eddy_probe_poll_time(0, 2_400, 2_900);
+    d.eddy_probe_poll_time(0, 1_400, 0);
+    d.eddy_probe_poll_time(7, 9_999, 9_999); // no such probe: ignored
+    let r: EddyProbeStatsResult = reply(&mut d, EddyProbeStatsEp::REQ_ID, &0u8);
+    let s = r.unwrap();
+    assert_eq!(s.polls, 3);
+    assert_eq!((s.poll_min_us, s.poll_max_us), (1_400, 2_400));
+    assert_eq!(s.interval_max_us, 2_900);
+    // Running mean from 1500: + (2400-1500)/16, then towards 1400.
+    assert!((1_500..1_560).contains(&s.poll_typical_us), "{s:?}");
+    // A new window; the typical value stays; saturation to u16.
+    let r: EddyProbeStatsResult = reply(&mut d, EddyProbeStatsEp::REQ_ID, &0u8);
+    let t = r.unwrap();
+    assert_eq!(
+        (t.polls, t.poll_min_us, t.poll_max_us, t.interval_max_us),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(t.poll_typical_us, s.poll_typical_us);
+    d.eddy_probe_poll_time(0, u32::MAX, u32::MAX);
+    let r: EddyProbeStatsResult = reply(&mut d, EddyProbeStatsEp::REQ_ID, &0u8);
+    let u = r.unwrap();
+    assert_eq!((u.poll_max_us, u.interval_max_us), (u16::MAX, u16::MAX));
+}

@@ -153,6 +153,7 @@ DATA bit 28 stays 0 with AH/AL_ERR2OUT off.
 |---|---|---|
 | `kiseki/probe/cfg` (0x30) | request -> `Result<ProbeChipId, ProbeError>` | `ProbeConfig { probe, bus, bus_mode, address, channel, rcount, settlecount, clock_dividers, idrive, clock, deglitch, sample_offset_ticks, stale_ticks, far_status }` (`bus_mode`: bit 0 100 kHz, bit 1 internal pull-ups, "Firmware") |
 | `kiseki/probe/stream` (0x31) | request -> `Result<(), ProbeError>` | `ProbeStream { probe, decimate }` (0 = off, boots off) |
+| `kiseki/eddy-probe/stats` (0x32) | request `u8` (probe) -> `Result<EddyProbeStats, ProbeError>` | `EddyProbeStats { polls, poll_min_us, poll_typical_us, poll_max_us, interval_max_us }`: poll timing since the previous read (ksk-yr89, Firmware) |
 | `kiseki/probe/batch` (0x4c) | topic device -> host | `ProbeBatch { probe, dropped, count, samples: [ProbeSample { tick, reading }; 4] }` |
 | `kiseki/trigger/arm` | (existing) | new `TriggerCondition::Probe { probe, above, threshold, count }` |
 
@@ -223,9 +224,17 @@ biased, only noisier).
 
 ## Firmware (STM32, implemented, not run on hardware)
 
-`fw/kiseki-fw-stm32/src/probe.rs` (the chip's board code: configure, poll),
-`fw/kiseki-fw-stm32/src/i2c_bus.rs` (the bus: hardware setup, bounded
-16-bit register read/write, GPIO bus clear),
+The LDC1612 driver is one task for both firmware crates (user decision
+2026-12-01): `fw/kiseki-fw-support/src/ldc1612_task.rs` (feature
+`ldc1612-task`: configure, poll, the session and the outer loop with
+recovery, generic over `embedded_hal_async::i2c::I2c`, embassy-time
+timeouts; host-tested against a mock bus on embassy-time's mock driver,
+`ldc1612_task_tests.rs`). Per chip only the seams:
+`fw/kiseki-fw-stm32/src/i2c_bus.rs` (`BusPort`: build the embassy-stm32
+driver at the build's clock and pull-ups, clear the bus with the pins
+as GPIO) and `fw/kiseki-fw-stm32/src/ldc1612.rs` (`ProbeLink`: the
+hand-off to fw-core under the device lock); the RP2040 has both in
+`fw/kiseki-fw-rp/src/ldc1612.rs` (`docs/rp2040.md`);
 `fw/kiseki-fw-support/src/ldc1612.rs` (register logic, STATUS decisions,
 poll period, reset delay) and `fw/kiseki-fw-support/src/i2c.rs` (generic
 bus logic: timing constants, bus matching, health, recovery, frames;
@@ -285,13 +294,31 @@ probe bus, 0 otherwise.
   | RP_OVERRIDE_EN | AUTO_AMP_DIS | REF_CLK_SRC (external) | INTB_DIS |
   0x0001 with sleep cleared (starts conversions). Ids are read before the
   reset, so nothing is written to a chip that is not an LDC161x.
-* **Poll** every 1 ms (2 ms at 100 kHz; `Timer::at`, no catch-up bursts) while fw-core has
+* **Poll rule** (ksk-yr89, PROPOSED): the period (1 ms at 400 kHz,
+  2 ms at 100 kHz) counts from the previous poll's scheduled start, but
+  the next poll starts at least a quarter period (`ldc1612::poll_gap_us`:
+  250 µs, 500 µs) after the previous one ended (`ldc1612_task::next_poll`).
+  A poll that fits three quarters of the period keeps the grid exactly;
+  a slower one (slow edges) stretches the period to its own length plus
+  the gap, so polls never run back to back and the bus and the executor
+  are idle at least the gap every poll. Interval between STATUS reads:
+  `max(period, poll + gap)`.
+* **Poll timing report** (ksk-yr89): every poll that read DATA reports
+  its duration (STATUS start to LSB end) and the longest interval
+  between poll starts since the previous report with its reading;
+  fw-core keeps minimum, typical (running mean, 1/16) and maximum and
+  answers `kiseki/eddy-probe/stats` (0x32, `EddyProbeStats`; each read
+  starts a new window). `kiseki-cli --config ... machine`, command
+  `probe`, prints it after the reading. A poll with DATA is three 47-bit
+  reads, so the real SCL period is about `poll / 141` (10 µs = 100 kHz
+  nominal), read without a logic analyser.
+* **Poll** on that rule while fw-core has
   the probe configured: read STATUS; a fatal error bit pushes
   `Status(v)`; else UNREADCONVx of the channel reads DATAx_MSB then
   DATAx_LSB and pushes `Data(msb << 16 | lsb)` (or `Far` after a tolerated
   bit) with the TIM2 tick read under the lock right after the transfer.
 * **Faults**: every await on the bus is one register read or write in
-  `probe.rs` (`read`, `write`), each wrapped in
+  the shared task (`Regs::read16`, `write16`), each wrapped in
   `embassy_time::with_timeout(1 ms)` (4 ms at 100 kHz), so an async DMA/interrupt wait that
   never completes is cut off too (the fix round's answer to the review:
   `Config::timeout` alone bounds only embassy's busy waits on BUSY/START);
@@ -300,13 +327,24 @@ probe bus, 0 otherwise.
   delay it by that much (CPU budget, hardware test queue). A failed transfer
   pushes `Bus` (an armed trigger stops on it at the next motion tick),
   drops the driver, clears the bus with GPIO (up to 9 SCL clocks at
-  100 kHz until SDA is released, then a STOP: `i2c::recover`, at most
-  ~110 µs of busy wait), waits 10 ms, rebuilds the driver and rewrites the
+  100 kHz until SDA is released, then a STOP: `i2c::recover`; each SCL
+  release waits for the line to read high, at most 50 µs
+  (`i2c::RISE_WAIT_US`, ksk-yr89), before its 5 µs high half is counted,
+  so the clocks register on slow internal pull-ups; about 110 µs of busy
+  wait plus the rise times, at most about 0.7 ms), waits 10 ms, rebuilds the driver and rewrites the
   configuration fw-core still holds (a chip that lost power is back in its
   reset state). A dead bus therefore costs about 1 ms of thread time per
   11 ms (4 ms per 14 ms at 100 kHz). If the task stalls completely, fw-core's `stale_ticks` rule stops
   an armed trigger. Link loss cancels a pending job (`cancel_probe_job`,
-  next to `cancel_driver_job`).
+  next to `cancel_driver_job`). A transfer cut off by the timeout is
+  dropped mid-flight, then the driver; both chip libraries reset the
+  peripheral when the next driver is built (embassy-stm32 0.6.0
+  `rcc.enable_and_reset` in `I2c::new`, and its transfer drop guard
+  disables DMA requests and interrupts; embassy-rp 0.10.0 `reset::reset`
+  in `I2c::new_inner`, no drop guard: the block stays mid-transfer until
+  the bus clear takes the pins as GPIO and the rebuild resets it), so the
+  one recovery path is correct on both (host test
+  `a_transfer_that_never_ends_times_out_and_recovers`).
 * **Clock stretching**: none needed; the LDC1612 does not stretch
   (§7.5.1); the STM32 I2C supports it anyway.
 * Not done (bean ksk-7j8t): a bit-banged master (not needed on the SKR or
@@ -410,19 +448,23 @@ the edges are slow (Firmware, "Rise time") and a slow SCL rise stretches
 every bit, because the master counts the high time only after it sees
 SCL high. At the documented worst case (55 kOhm, 100 pF: RC 5.5 µs,
 about 6.6 µs to the 0.7 VDD level) the SCL period is about 16 to 17 µs,
-about **60 kHz effective**: a register read takes about 0.78 ms (47
-bits), a STATUS + DATA poll about **2.4 ms**, **longer than the 2 ms poll
-period** (the task is `Timer::at` without catch-up, so polls then run
-back to back plus the executor's slack; nothing is queued or doubled).
-What holds: STATUS is still read within 4 ms of every conversion end (no
-conversion is skipped; the latch is read once, no double count), the
-4 ms per-transfer timeout, the 26 ms stale bound. What grows: the worst
-stop latency to about **11.5 to 12 ms** and the overshoot to about
-**36 µm at 3 mm/s** (60 µm at 5 mm/s). Test 195 measures the real SCL
-period; the latency and overshoot above scale with it (a bit of 10 µs
-gives 10.1 ms, 30 µm). Whether the poll period should follow the
-measured transfer time (or be 3 ms at 100 kHz) is open (bean ksk-yr89,
-after the `rp2040` branch lands). The sample's
+about **60 kHz effective**: a register read takes about 0.8 ms (47
+bits), a STATUS + DATA poll about **2.4 ms**, longer than the 2 ms
+period. The poll rule (Firmware, ksk-yr89) then spaces STATUS reads by
+the poll plus the 0.5 ms gap: **2.9 ms**, so the firmware share is
+2.9 + 2.4 + 0.5 + 0.1 = about **5.9 ms** (3.1 ms at a 10 µs bit) and the
+worst stop latency about **12 ms** (6.0 conversion + 5.9); overshoot
+about **36 µm at 3 mm/s** (60 µm at 5 mm/s). What holds: STATUS is
+read within 2.9 ms of every conversion end (no conversion is skipped;
+the latch is read once, no double count), the 4 ms per-transfer
+timeout, the 26 ms stale bound; the bus is idle at least 0.5 ms per
+poll (load at most 2.4 / 2.9 = 83 % while a conversion is read every
+poll, about 47 % at 250 samples/s). The device reports the real poll
+duration and interval (`kiseki/eddy-probe/stats`, the `probe` command),
+so test 195 reads the bit rate and the firmware share directly; the
+host's `ProbeConfig::stop_latency_s` still uses the 10 µs bit (10.1 ms),
+which only affects the homing speed limit's margin (open point,
+ksk-yr89 handoff). The sample's
 mid-point estimate (`sample_offset_ticks`) uses half the bus's poll
 period (1 ms at 100 kHz). The stepped approach ("Approach bounds")
 runs steps of at most 1 mm with a 20 ms read between them; with

@@ -387,6 +387,9 @@ pub struct ProbeStatus {
     pub jog: (f64, f64, f64),
     /// A reading now (if the probe is ready).
     pub reading: Option<Result<ProbeMeasurement, String>>,
+    /// The device's poll timing over that reading (since the previous
+    /// status; `kiseki/eddy-probe/stats`, ksk-yr89), if the probe is ready.
+    pub eddy_polls: Option<Result<kiseki_proto::EddyProbeStats, String>>,
 }
 
 /// The wire configuration of `p` for a device ticking at `rate` Hz.
@@ -627,6 +630,12 @@ impl Inner {
             self.probe_measure(Duration::from_millis(READ_MS))
                 .map_err(|e| e.to_string())
         });
+        let eddy_polls = p.ready.is_ok().then(|| {
+            self.devs[p.cfg.device]
+                .client
+                .eddy_probe_stats(0)
+                .map_err(|e| e.to_string())
+        });
         Ok(ProbeStatus {
             name: p.cfg.name.clone(),
             ready: p.ready.clone(),
@@ -637,6 +646,7 @@ impl Inner {
             session: p.session.is_some(),
             jog: (p.jog.down, p.jog.up, p.cfg.calibrate.max_descent),
             reading,
+            eddy_polls,
         })
     }
 

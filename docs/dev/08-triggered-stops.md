@@ -167,7 +167,8 @@ flowchart LR
 
 * **Device.** The host computes the chip's register values from the printer
   config and sends them (`kiseki/probe/cfg`). A thread-mode task
-  (`probe.rs`, bus in `i2c_bus.rs`) polls the chip and timestamps every
+  (the LDC1612 task `kiseki_fw_support::ldc1612_task`, shared by the STM32
+  and RP2040 images; per-chip seams in `ldc1612.rs` and `i2c_bus.rs`) polls the chip and timestamps every
   conversion. fw-core (`probe.rs` in fw-core, the link core) publishes the
   latest sample in a sequence-locked cell and batches samples for the host on
   request. The motion core's trigger check compares the raw reading with a

@@ -75,6 +75,60 @@ pub(crate) struct ProbeState {
     pub dropped: u16,
     /// Tick of the last batch sent (rate bound).
     pub last_batch: Option<Tick>,
+    /// Poll timing reported by the sampling task (`kiseki/eddy-probe/stats`).
+    pub poll: PollStats,
+}
+
+/// The sampling task's poll timing since the last stats read, µs.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PollStats {
+    polls: u32,
+    min: u32,
+    max: u32,
+    /// Running mean x 16 (weight 1/16), kept across reads.
+    typical16: u32,
+    interval_max: u32,
+}
+
+impl PollStats {
+    /// A poll that read DATA took `dur_us`; the longest interval between
+    /// poll starts since the previous one was `interval_us`.
+    pub(crate) fn record(&mut self, dur_us: u32, interval_us: u32) {
+        let dur = dur_us.min(u32::from(u16::MAX));
+        self.min = if self.polls == 0 {
+            dur
+        } else {
+            self.min.min(dur)
+        };
+        self.max = self.max.max(dur);
+        self.typical16 = if self.typical16 == 0 {
+            dur.saturating_mul(16)
+        } else {
+            // t16 += dur - t16 / 16 (bounded: t16 <= 16 x u16::MAX).
+            self.typical16
+                .saturating_sub(self.typical16 / 16)
+                .saturating_add(dur)
+        };
+        self.interval_max = self.interval_max.max(interval_us);
+        self.polls = self.polls.saturating_add(1);
+    }
+
+    /// The window as the wire reports it; starts a new window.
+    pub(crate) fn take(&mut self) -> kiseki_proto::EddyProbeStats {
+        let sat = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
+        let s = kiseki_proto::EddyProbeStats {
+            polls: self.polls,
+            poll_min_us: sat(self.min),
+            poll_typical_us: sat(self.typical16 / 16),
+            poll_max_us: sat(self.max),
+            interval_max_us: sat(self.interval_max),
+        };
+        *self = Self {
+            typical16: self.typical16,
+            ..Self::default()
+        };
+        s
+    }
 }
 
 impl ProbeState {
@@ -89,6 +143,13 @@ impl ProbeState {
             fill: 0,
             dropped: 0,
             last_batch: None,
+            poll: PollStats {
+                polls: 0,
+                min: 0,
+                max: 0,
+                typical16: 0,
+                interval_max: 0,
+            },
         }
     }
 

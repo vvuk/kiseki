@@ -953,6 +953,13 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.l.probe_sample(&lp, probe, read_tick, reading);
     }
 
+    /// The sampling task's timing of a poll of probe `probe` that read
+    /// DATA: its duration and the longest interval between poll starts
+    /// since the previous report, µs (`kiseki/eddy-probe/stats`, ksk-yr89).
+    pub fn eddy_probe_poll_time(&mut self, probe: u8, dur_us: u32, interval_us: u32) {
+        self.l.eddy_probe_poll_time(probe, dur_us, interval_us);
+    }
+
     /// Immediate halt: discard queues and scheduled toggles, disarm every
     /// stop group and trigger. A latched fault stays latched.
     pub fn halt(&mut self) {

@@ -234,6 +234,16 @@ impl StatusLatch {
 pub const fn poll_us(khz: u16) -> u32 {
     crate::i2c::poll_us(khz)
 }
+
+/// Least idle time between the end of one poll and the start of the next,
+/// µs: a quarter of [`poll_us`] (250 µs at 400 kHz, 500 µs at 100 kHz). A
+/// poll that takes more than three quarters of the period (slow edges on
+/// internal pull-ups) stretches the period by this rule instead of
+/// running polls back to back (`ldc1612_task::next_poll`, ksk-yr89).
+/// PROPOSED.
+pub const fn poll_gap_us(khz: u16) -> u32 {
+    poll_us(khz) / 4
+}
 /// Delay after `RESET_DEV` before the next transaction, µs. The datasheet
 /// gives none; 1 ms is margin. PROPOSED (hardware test queue).
 pub const RESET_DELAY_US: u32 = 1_000;

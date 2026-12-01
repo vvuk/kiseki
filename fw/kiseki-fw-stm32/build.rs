@@ -737,8 +737,8 @@ fn main() {
                  pub type ProbeI2c = embassy_stm32::peripherals::{periph};\n\
                  pub type ProbeScl = embassy_stm32::peripherals::{scl};\n\
                  pub type ProbeSda = embassy_stm32::peripherals::{sda};\n\
-                 /// Takes (I2C, SCL, SDA, TX DMA, RX DMA) for the probe.\n\
-                 macro_rules! probe_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{scl}, $p.{sda}, $p.DMA1_CH1, $p.DMA1_CH2) }}; }}\npub(crate) use probe_parts;\n\
+                 /// Takes (I2C, SCL, SDA, TX DMA, RX DMA) for the probe as its bus port.\n\
+                 macro_rules! probe_parts {{ ($p:ident) => {{ crate::i2c_bus::Port {{ i2c: $p.{periph}, scl: $p.{scl}, sda: $p.{sda}, tx: $p.DMA1_CH1, rx: $p.DMA1_CH2 }} }}; }}\npub(crate) use probe_parts;\n\
                  embassy_stm32::bind_interrupts!(pub struct ProbeIrqs {{ {irq} => embassy_stm32::i2c::EventInterruptHandler<ProbeI2c>, embassy_stm32::i2c::ErrorInterruptHandler<ProbeI2c>; DMA1_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH1>; DMA1_CHANNEL2_3 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH2>; }});",
                 src = pb.source,
                 bi = match built.board_index {
@@ -1050,6 +1050,12 @@ const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
     // it; user decision 2026-11-29: leave its size alone for now, even to
     // the point of not fitting; sorted out later, bean ksk-01vg).
     ("btt-ebb36-v1.2", true, 100),
+    // EBB36 without a probe bus (CAN default): 104 332 of 104 448 bytes
+    // before the shared LDC1612 task branch; 105 092 (85.5 %) after it
+    // (fw-core's `kiseki/eddy-probe/stats` endpoint, +760 bytes, in every
+    // image). Raised 85 -> 86 (PROPOSED, user direction 2026-12-01: do
+    // not cut for this image's size; bean ksk-01vg).
+    ("btt-ebb36-v1.2", false, 86),
 ];
 
 /// `tick-in-ram`: the functions run from SRAM, as (name for the link

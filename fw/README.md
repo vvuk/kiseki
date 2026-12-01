@@ -25,8 +25,8 @@ fw/
     src/driver_bus.rs    TMC2209 UART (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the link lock
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
-    src/probe.rs         eddy probe (LDC1612) sampling task, a client of i2c_bus (KISEKI_PROBE)
-    src/i2c_bus.rs       the build's I2C bus: async driver, bounded 16-bit register access, bus clear
+    src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (KISEKI_PROBE)
+    src/i2c_bus.rs       the build's I2C bus as the task's BusPort: async driver at the build's clock, GPIO bus clear
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
     src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
     src/logger.rs        defmt global logger over a lock-free ring (RTT-compatible control block)
@@ -39,7 +39,7 @@ fw/
     src/motion.rs        fw-core contexts with no motors: MotionCtx on SysTick (10 kHz), LinkCtx in thread mode
     src/hal.rs           fw-core traits (no outputs), device tick = system timer (1 MHz)
     src/usb_link.rs      CDC-ACM + stream framing (as the STM32 one, no bootloader touch)
-    src/probe.rs         LDC1612 sampling on embassy-rp I2C with fw-support's chip logic
+    src/ldc1612.rs       LDC1612 driver seams on embassy-rp I2C (bus port, fw-core hand-off) for fw-support's shared task
     src/status.rs        watchdog feed, LED, reset cause
     (outbox.rs and logger.rs: the STM32 crate's files, by #[path])
   kiseki-fw-support/     host-testable: step timing, 1200-baud touch rule, CAN bit timing, nonce
@@ -1345,7 +1345,7 @@ without pull-ups):
 
 | variable | values | effect |
 |---|---|---|
-| `KISEKI_PROBE_KHZ` | `400` (default), `100` | I2C clock; at 100 kHz the poll period is 2 ms and the per-transfer timeout 4 ms (1 ms each at 400 kHz; `kiseki_proto::probe_timing`) |
+| `KISEKI_PROBE_KHZ` | `400` (default), `100` | I2C clock; at 100 kHz the poll period is 2 ms (at least 0.5 ms idle after each poll) and the per-transfer timeout 4 ms (1 ms, 0.25 ms and 1 ms at 400 kHz; `kiseki_proto::probe_timing`, `ldc1612::poll_gap_us`) |
 | `KISEKI_PROBE_PULLUPS` | `external` (default), `internal` | the STM32's own pull-ups (25..55 kOhm, DS13560 p. 93) on SCL and SDA |
 
 The printer config must say the same (`probe { i2c-khz 100;

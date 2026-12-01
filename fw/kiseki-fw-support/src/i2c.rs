@@ -127,13 +127,44 @@ pub trait OpenDrainPair {
     /// Release or pull low SDA.
     fn sda(&mut self, release: bool);
     /// SCL reads high.
-    fn scl_high(&self) -> bool;
+    fn scl_high(&mut self) -> bool;
     /// SDA reads high.
-    fn sda_high(&self) -> bool;
-    /// Wait half a bit time (at least 5 µs: 100 kHz standard mode, which
-    /// any I2C device accepts; preemption only makes it longer, which I2C
-    /// tolerates because the master owns SCL).
-    fn half_bit(&mut self);
+    fn sda_high(&mut self) -> bool;
+    /// Busy-wait at least `us` µs (preemption only makes it longer, which
+    /// I2C tolerates because the master owns SCL).
+    fn delay_us(&mut self, us: u32);
+}
+
+/// Half a bit of the bus clear, µs: 100 kHz standard mode, which any I2C
+/// device accepts. Counted from the moment SCL is seen high (a high half)
+/// or from the pull-down (a low half).
+pub const HALF_BIT_US: u32 = 5;
+
+/// Longest wait for a released line to read high, µs (ksk-yr89): the
+/// internal pull-ups (25-55 kOhm against 30-100 pF, RC up to 5.5 µs, about
+/// 6.6 µs to 0.7 VDD) are far inside it; a line still low after it is held
+/// by something else. PROPOSED.
+pub const RISE_WAIT_US: u32 = 50;
+
+/// Wait (bounded by [`RISE_WAIT_US`]) for a released line to read high.
+fn rise<P: OpenDrainPair>(p: &mut P, high: fn(&mut P) -> bool) -> bool {
+    for _ in 0..RISE_WAIT_US {
+        if high(p) {
+            return true;
+        }
+        p.delay_us(1);
+    }
+    high(p)
+}
+
+/// Release SCL and wait for it to rise, then hold the high half.
+fn scl_high_half(p: &mut impl OpenDrainPair) -> bool {
+    p.scl(true);
+    if !rise(p, |p| p.scl_high()) {
+        return false;
+    }
+    p.delay_us(HALF_BIT_US);
+    true
 }
 
 /// Result of [`recover`].
@@ -151,13 +182,15 @@ pub enum Recovery {
 
 /// Standard bus clear: with both lines released, clock SCL up to 9 times
 /// until SDA is released (a slave stuck mid-byte finishes it and sees a
-/// NACK), then a STOP condition. Bounded: at most 9 clocks + STOP, about
-/// 22 half bits (~110 µs at 5 µs).
+/// NACK), then a STOP condition. Every SCL release waits for the line to
+/// read high (at most [`RISE_WAIT_US`]) before its high half is counted,
+/// so the clocks register at the slave on slow pull-ups too (ksk-yr89).
+/// Bounded: at most 9 clocks + STOP, 22 half bits (~110 µs at 5 µs) plus
+/// the rise times (at most [`RISE_WAIT_US`] each, 11 SCL rises and the
+/// last SDA rise, about 0.7 ms in the worst case).
 pub fn recover(p: &mut impl OpenDrainPair) -> Recovery {
     p.sda(true);
-    p.scl(true);
-    p.half_bit();
-    if !p.scl_high() {
+    if !scl_high_half(p) {
         return Recovery::SclStuck;
     }
     for _ in 0..9 {
@@ -165,23 +198,26 @@ pub fn recover(p: &mut impl OpenDrainPair) -> Recovery {
             break;
         }
         p.scl(false);
-        p.half_bit();
-        p.scl(true);
-        p.half_bit();
+        p.delay_us(HALF_BIT_US);
+        if !scl_high_half(p) {
+            return Recovery::SclStuck;
+        }
     }
     if !p.sda_high() {
         return Recovery::SdaStuck;
     }
     // STOP: SDA low while SCL low, SCL high, then SDA high.
     p.scl(false);
-    p.half_bit();
+    p.delay_us(HALF_BIT_US);
     p.sda(false);
-    p.half_bit();
-    p.scl(true);
-    p.half_bit();
+    p.delay_us(HALF_BIT_US);
+    if !scl_high_half(p) {
+        return Recovery::SclStuck;
+    }
     p.sda(true);
-    p.half_bit();
-    if p.sda_high() && p.scl_high() {
+    let sda = rise(p, |p| p.sda_high());
+    p.delay_us(HALF_BIT_US);
+    if sda && p.scl_high() {
         Recovery::Free
     } else {
         Recovery::SdaStuck
@@ -338,6 +374,15 @@ mod tests {
         clocks: u32,
         stop: bool,
         halves: u32,
+        /// Time a released SCL needs to read high, µs (slow pull-up).
+        rise_us: u32,
+        /// µs since SCL was last released.
+        since_rel: u32,
+        /// Shortest time SCL read high before being pulled low again
+        /// (after its rise), µs.
+        min_high: u32,
+        now: u32,
+        high_at: Option<u32>,
     }
 
     impl Bus {
@@ -351,6 +396,11 @@ mod tests {
                 clocks: 0,
                 stop: false,
                 halves: 0,
+                rise_us: 0,
+                since_rel: 0,
+                min_high: u32::MAX,
+                now: 0,
+                high_at: None,
             }
         }
     }
@@ -360,6 +410,12 @@ mod tests {
             if release && !self.scl_rel && !self.scl_short {
                 self.clocks += 1;
                 self.hold = self.hold.saturating_sub(1);
+                self.since_rel = 0;
+            }
+            if !release && self.scl_rel {
+                if let Some(t) = self.high_at.take() {
+                    self.min_high = self.min_high.min(self.now - t);
+                }
             }
             self.scl_rel = release;
         }
@@ -369,14 +425,22 @@ mod tests {
             }
             self.sda_rel = release;
         }
-        fn scl_high(&self) -> bool {
-            self.scl_rel && !self.scl_short
+        fn scl_high(&mut self) -> bool {
+            let h = self.scl_rel && !self.scl_short && self.since_rel >= self.rise_us;
+            if h && self.high_at.is_none() {
+                self.high_at = Some(self.now);
+            }
+            h
         }
-        fn sda_high(&self) -> bool {
+        fn sda_high(&mut self) -> bool {
             self.sda_high_now(self.sda_rel)
         }
-        fn half_bit(&mut self) {
-            self.halves += 1;
+        fn delay_us(&mut self, us: u32) {
+            if us == HALF_BIT_US {
+                self.halves += 1;
+            }
+            self.now += us;
+            self.since_rel = self.since_rel.saturating_add(us);
         }
     }
 
@@ -411,5 +475,22 @@ mod tests {
         b.scl_short = true;
         assert_eq!(recover(&mut b), Recovery::SclStuck);
         assert_eq!(b.clocks, 0);
+    }
+
+    #[test]
+    fn recovery_waits_for_a_slow_scl_rise() {
+        // 12 µs to VIH (slower than the documented worst case): every high
+        // half still lasts a full half bit after SCL reads high.
+        let mut b = Bus::new(5);
+        b.rise_us = 12;
+        assert_eq!(recover(&mut b), Recovery::Free);
+        assert_eq!(b.clocks, 5 + 1);
+        assert!(b.stop);
+        assert!(b.min_high >= HALF_BIT_US, "high half {} µs", b.min_high);
+        // Within the bound: a rise slower than RISE_WAIT_US is a held line.
+        let mut b = Bus::new(0);
+        b.rise_us = RISE_WAIT_US + 1;
+        assert_eq!(recover(&mut b), Recovery::SclStuck);
+        assert!(b.now <= RISE_WAIT_US + 1);
     }
 }

@@ -1666,6 +1666,34 @@ pub struct ProbeStream {
 /// Response of [`ProbeStreamEp`].
 pub type ProbeStreamResult = Result<(), ProbeError>;
 
+/// Response of [`EddyProbeStatsEp`] (request: the probe index): the probe
+/// task's poll timing in the window since the previous read (each read
+/// starts a new window; ksk-yr89). A poll that read DATA is one STATUS
+/// read plus DATA MSB and LSB; its duration on a slow bus shows the real
+/// bit rate (three 47-bit reads, `probe_timing::READ_BITS`) and, with the
+/// interval, the firmware share of the stop latency
+/// (`docs/eddy-probe.md` "Latency budget and overshoot").
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EddyProbeStats {
+    /// Polls that read DATA in the window (saturating).
+    pub polls: u32,
+    /// Their duration, µs (saturated to `u16`): minimum and maximum in the
+    /// window (0 when `polls` is 0) and typical (running mean, weight
+    /// 1/16, kept across windows).
+    pub poll_min_us: u16,
+    /// See `poll_min_us`.
+    pub poll_typical_us: u16,
+    /// See `poll_min_us`.
+    pub poll_max_us: u16,
+    /// Longest interval between two poll starts in the window, µs
+    /// (saturated to `u16`): the longest a new conversion can wait for its
+    /// STATUS read.
+    pub interval_max_us: u16,
+}
+
+/// Response of [`EddyProbeStatsEp`].
+pub type EddyProbeStatsResult = Result<EddyProbeStats, ProbeError>;
+
 /// One reading of a probe.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProbeReading {
@@ -2307,6 +2335,7 @@ kiseki_endpoints! {
     // Eddy-current probe (0x30..).
     0x30 ProbeConfigEp: ProbeConfig => ProbeConfigResult, "kiseki/probe/cfg";
     0x31 ProbeStreamEp: ProbeStream => ProbeStreamResult, "kiseki/probe/stream";
+    0x32 EddyProbeStatsEp: u8 => EddyProbeStatsResult, "kiseki/eddy-probe/stats";
     // Addressable LEDs (0x38..).
     0x38 LedInfoEp: () => LedInfo, "kiseki/led/info";
 }
@@ -2563,7 +2592,7 @@ mod tests {
     fn keys_unique_per_direction_and_complete() {
         // Derived from the declarations: every endpoint and topic is in
         // its direction's key list exactly once, and the lists are unique.
-        assert_eq!(ENDPOINTS.len(), 33);
+        assert_eq!(ENDPOINTS.len(), 34);
         assert_eq!(HOST_TO_DEVICE_KEYS.len(), ENDPOINTS.len() + TOPICS_IN.len());
         assert_eq!(
             DEVICE_TO_HOST_KEYS.len(),

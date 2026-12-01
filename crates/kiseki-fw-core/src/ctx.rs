@@ -486,6 +486,10 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
     pub fn probe_sample(&mut self, probe: u8, read_tick: Tick, reading: ProbeReading) {
         self.l.probe_sample(&self.p, probe, read_tick, reading);
     }
+    /// See [`Device::eddy_probe_poll_time`].
+    pub fn eddy_probe_poll_time(&mut self, probe: u8, dur_us: u32, interval_us: u32) {
+        self.l.eddy_probe_poll_time(probe, dur_us, interval_us);
+    }
     /// See [`Device::clear_fault`].
     pub fn clear_fault(&mut self) -> Option<Fault> {
         self.l.clear_fault(&mut self.p)

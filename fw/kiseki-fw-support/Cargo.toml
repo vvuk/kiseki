@@ -9,7 +9,7 @@ license.workspace = true
 
 [features]
 # Firmware logging: defmt::Format for the types the firmware logs (ksk-184d).
-defmt = ["dep:defmt"]
+defmt = ["dep:defmt", "kiseki-proto/defmt", "embassy-time?/defmt"]
 # std + kiseki-board: resource mapping and code generation for build.rs.
 build = ["dep:kiseki-board"]
 # The firmware runs on one core: `irq_cell::IrqCell` is `Sync` (on a target
@@ -17,15 +17,27 @@ build = ["dep:kiseki-board"]
 single-core = []
 # Waiting for a transmit slot bounded by the host session (`tx_room`).
 tx-room = ["dep:embassy-sync"]
+# The LDC1612 sampling task shared by the firmware crates (`ldc1612_task`):
+# async over `embedded_hal_async::i2c::I2c`, embassy-time timers.
+ldc1612-task = ["dep:embassy-time", "dep:embedded-hal", "dep:embedded-hal-async"]
 
 [dependencies]
 defmt = { version = "1.0.1", optional = true }
 embassy-sync = { version = "0.8.0", optional = true }
+embassy-time = { version = "0.5.1", optional = true }
+embedded-hal = { version = "1.0.0", optional = true }
+embedded-hal-async = { version = "1.0.0", optional = true }
 kiseki-board = { path = "../../crates/kiseki-board", optional = true }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }
 
 [dev-dependencies]
 embassy-sync = "0.8.0"
+# Host tests of the LDC1612 task: embassy-time's mock driver (time moves
+# only when a test advances it) and a host critical section for it.
+embassy-time = { version = "0.5.1", features = ["mock-driver", "generic-queue-8"] }
+critical-section = { version = "1.2.0", features = ["std"] }
+embedded-hal = "1.0.0"
+embedded-hal-async = "1.0.0"
 # Datagram codec for the software UART tests (host only).
 kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
 # Timed step placement tests against the evaluator (host only).

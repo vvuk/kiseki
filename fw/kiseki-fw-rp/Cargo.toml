@@ -32,7 +32,7 @@ kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false, features = ["defmt"] }
 kiseki-link = { path = "../../crates/kiseki-link", default-features = false, features = ["defmt"] }
 # `single-core`: core 1 is never launched (docs/rp2040.md, "One core").
-kiseki-fw-support = { path = "../kiseki-fw-support", features = ["defmt", "tx-room", "single-core"] }
+kiseki-fw-support = { path = "../kiseki-fw-support", features = ["defmt", "tx-room", "single-core", "ldc1612-task"] }
 
 [build-dependencies]
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false }

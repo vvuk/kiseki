@@ -1984,13 +1984,13 @@ handled); 195, 90, 91, 93 and 190 need the wiring done but no motion
 - **Do:** after 195. The user's wiring (section header): EXP1.8 (PA9,
   SCL), EXP1.6 (PA10, SDA), 5 V from EXP1 pin 1 (the coil board
   regulates), GND; build the image in the section header; check the
-  defmt log line `probe bus I2C1 (SCL PA9, SDA PA10) at 100 kHz,
-  internal pull-ups true`; `kiseki-cli --config
+  defmt log lines `ldc1612 bus I2C1 (SCL PA9, SDA PA10)` and
+  `ldc1612 bus: SCL 0x9 SDA 0xa at 100 kHz, internal pull-ups true`; `kiseki-cli --config
   printers/ender3-eddy-hwtest.kdl machine "probe"` (drivers off: the
   command does not enable). (Other boards: EXP1.4/EXP1.5, 3.3 V from SPI1
   pin 7 unless the coil board has a regulator.)
 - **Expected:** reply `Ok` with ids 0x5449 / 0x3055 and the log line
-  `probe: LDC1612 at 0x2a`; address 0x2B (ADDR low) gives `NoChip`; with
+  `ldc1612: at 0x2a`; address 0x2B (ADDR low) gives `NoChip`; with
   the coil board unpowered `NoChip` or `Bus` within a few ms, USB and the
   status LED unaffected.
 - **Also (merged former 90):** note whether the coil board has a CLKIN
@@ -2042,8 +2042,11 @@ instead.)
   at 100 kHz), never above 6 ms (8 ms at 100 kHz); STATUS polls 1 ms
   apart on the analyser (2 ms at 100 kHz with a 10 µs bit, each poll with
   data about 1.4 ms long; with the slow-rise SCL period measured in 195,
-  about 16 µs, a poll is about 2.4 ms and the polls run back to back,
-  bean ksk-yr89; sample intervals then up to about 8 ms).
+  about 16 µs, a poll is about 2.4 ms and the poll rule spaces STATUS
+  reads by the poll plus 0.5 ms, about 2.9 ms, ksk-yr89; sample intervals
+  then up to about 8 ms). Without the analyser: `machine "probe"` prints
+  the device's poll timing (`kiseki/eddy-probe/stats`): longest interval
+  between polls at most max(2 ms, poll + 0.5 ms) + 0.5 ms task latency.
 
 ## 94. Raw frequency sanity vs distance; chip error flags
 
@@ -2224,6 +2227,12 @@ instead.)
 - **Also (fix round):** every bus await is under `with_timeout(1 ms)` (4 ms at 100 kHz):
   with SDA shorted to GND the task must not hang (the log keeps showing
   failures every 10 ms), and an armed approach stops on `Bus` or stale.
+- **Also (ksk-yr89, bus clear on slow pull-ups):** on the 100 kHz
+  internal-pull-up image, after restoring the line the first recovery
+  must report the bus free (no `SclStuck`/`SdaStuck` line once the line
+  is back): the clear now waits up to 50 µs for each SCL rise before
+  counting its high half (`i2c::RISE_WAIT_US`). A `SclStuck` with every
+  line connected means the rise is slower than 50 µs: report it.
 
 ## 103. CPU cost at the step-rate limit
 
@@ -2418,6 +2427,14 @@ instead.)
 > bus shows errors. Not measured in that case: the real SCL period and
 > therefore the real stop latency (assume the slow-rise figures, about 12
 > ms, until the firmware reports its transfer time, bean ksk-yr89).
+> **Since ksk-yr89 the firmware reports it:** `machine "probe"` prints
+> "eddy probe polls with data ...: N, each MIN..MAX us (typical T us),
+> longest interval between polls I us". Record all four. A poll with data
+> is three 47-bit reads: SCL period about T / 141 (10 µs nominal: about
+> 1 410 µs; the slow-rise worst case about 2 400 µs). Expected: T between
+> 1 410 and 2 500 µs, I at most max(2 000, MAX + 500) + 500 µs. The
+> firmware share of the stop latency is then about I + MAX + 0.6 ms;
+> enter it in `docs/eddy-probe.md` "Latency budget and overshoot".
 
 
 - [ ] **Closes:** the user decision of 2026-12-01 (100 kHz on the STM32's
@@ -2433,8 +2450,8 @@ instead.)
   coil board wired as in the section header; motor supply off or the
   motors never enabled; the image from the section header. Optional: an
   oscilloscope for the rise time.
-- **Do:** boot; check the log line `probe bus I2C1 (SCL PA9, SDA PA10)
-  at 100 kHz, internal pull-ups true`; capture and decode I2C during
+- **Do:** boot; check the log lines `ldc1612 bus I2C1 (SCL PA9, SDA PA10)` and
+  `ldc1612 bus: SCL 0x9 SDA 0xa at 100 kHz, internal pull-ups true`; capture and decode I2C during
   `kiseki-cli --config printers/ender3-eddy-hwtest.kdl machine "probe"`
   (configuration and sampling; does not enable) and then 10 minutes of
   sampling with the probe configured (`defmt` log on RTT or the daemon
@@ -2460,10 +2477,12 @@ instead.)
     a few µs between bytes (report it, do not continue to 90);
   - poll cadence: STATUS polls start 2 ms apart when the period is near
     10 µs; with a stretched period (about 16 µs) a poll (STATUS + DATA,
-    about 2.4 ms) is longer than 2 ms and polls run back to back (bean
-    ksk-yr89): record the cadence and the poll length, they feed
-    `docs/eddy-probe.md` "Latency budget and overshoot" (about 11.5 to 12
-    ms stop latency at the slow end);
+    about 2.4 ms) is longer than 2 ms and the poll rule starts the next
+    one 0.5 ms after it ends (about 2.9 ms apart, ksk-yr89; never back to
+    back): record the cadence and the poll length and compare them with
+    the device's report (`machine "probe"`), they feed
+    `docs/eddy-probe.md` "Latency budget and overshoot" (about 12 ms stop
+    latency at the slow end);
   - no `Bus` failure, no `SdaStuck`/`SclStuck` and no bus-recovery line
     in the defmt log over the 10 minutes.
   - **The rise time itself (30 to 70 %), the 0.7 VDD level and the data
@@ -5068,7 +5087,9 @@ internal pull-ups).
   (`Bus`, the log names the image's mode).
 - [ ] Raw readings with the coil in air, then over the bed at about 5, 2
   and 0.5 mm: values change monotonically; no `Bus` readings over 10 min of
-  streaming; record the sample rate seen by the host (expected 250/s).
+  streaming; record the sample rate seen by the host (expected 250/s). Read the
+  device's poll timing after it (`probe` prints "eddy probe polls with
+  data"): record it as in #217.
 - [ ] With a scope (optional): SCL at 100 kHz, rise time.
 
 ## 214. Two devices: SKR Mini E3 + BTT Eddy USB bring-up
@@ -5113,15 +5134,21 @@ Image built with `KISEKI_PROBE_PULLUPS=external cargo build-rp` (internal
 pull-ups off, 100 kHz).
 
 - [ ] The image logs the idle levels at start, before any traffic
-  (`probe bus idle levels: SCL high .., SDA high ..`; SWD probe for the
+  (`ldc1612 bus idle levels: SCL high .., SDA high ..`; SWD probe for the
   log). Without a probe for the log: configure the probe with a config
   saying `i2c-khz 100` and no `i2c-internal-pull-ups` and read the result.
-- [ ] Idle SCL and SDA high and the chip id read (`LDC1612 at 0x2a`):
+- [ ] Idle SCL and SDA high and the chip id read (`ldc1612: at 0x2a`):
   external pull-ups exist; then build `KISEKI_PROBE_KHZ=400
   KISEKI_PROBE_PULLUPS=external` and set `i2c-khz 400` (or leave the
   config default), repeat #213 at 400 kHz, and record it in the board
   file and `docs/rp2040.md`. Lines low or `Bus`/`Nack`: no external
   pull-ups; keep the default image (100 kHz, internal).
+- [ ] Poll timing without a scope (ksk-yr89): with the probe configured,
+  `machine "probe"` twice (the second shows the window since the first):
+  record the poll duration min/typical/max and the longest interval. At
+  100 kHz with a 10 µs bit a poll with data is about 1 410 µs (SCL period
+  about typical / 141); on internal pull-ups up to about 2 400 µs. The
+  interval must stay at most max(2 000, max + 500) + 500 µs.
 - [ ] With a scope (optional): rise time with internal pull-ups only; 400
   kHz needs it under 300 ns, which 50-80 kOhm (datasheet 5.5.3.4) cannot
   give with any real bus capacitance.
