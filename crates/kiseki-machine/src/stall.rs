@@ -246,7 +246,7 @@ impl Inner {
             axis,
             correction: approach.shift,
             approaches: vec![approach],
-            probe: None,
+            eddy_probe: None,
         })
     }
 

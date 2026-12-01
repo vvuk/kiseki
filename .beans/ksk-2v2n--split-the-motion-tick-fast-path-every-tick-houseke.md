@@ -25,7 +25,7 @@ Split, hints, O(1) ring clear (host-loss action), lazy outbox, defmt non-blockin
 
 SKR Mini E3 V3.0 (G0B1), default image, nothing configured, device ticks of 125 ns (period 400):
 tick typical 76, max 197; fast path typical 32; thermal slot typical 65, max 149; credits 20;
-host-watch 15 (125 max once, at host loss); sensors 8; probe-flush 16; board 13.
+host-watch 15 (125 max once, at host loss); sensors 8; eddy-probe-flush 16; board 13.
 Max entry lateness 1989 at site `log`. Lock holds up to: usb-handle 211, driver-bus 217,
 probe 192, supervisor 167. Idle typical 76 = 19 % (was 183 = 46 %); target 10-15 % not met
 because of the thermal slot.
@@ -46,7 +46,7 @@ because of the thermal slot.
 
 ## Hardware measurement after the fix round (2026-11-28, SKR Mini, default image, idle, nothing configured)
 
-Tick typical 62, max 199 of 400 device ticks; fast path 33; thermal typical 10, max 150; credits 19; host-watch 15; sensors 5; probe-flush 14; board 10. Lock holds 4-14 ticks (usb-handle 97 once). Max entry lateness 2897 device ticks at site log (see follow-up bean). USB configured 0.35 s after reset. Delta review: land. Not yet measured: heaters configured, motors moving, guard trip (tests 148-152).
+Tick typical 62, max 199 of 400 device ticks; fast path 33; thermal typical 10, max 150; credits 19; host-watch 15; sensors 5; eddy-probe-flush 14; board 10. Lock holds 4-14 ticks (usb-handle 97 once). Max entry lateness 2897 device ticks at site log (see follow-up bean). USB configured 0.35 s after reset. Delta review: land. Not yet measured: heaters configured, motors moving, guard trip (tests 148-152).
 
 
 

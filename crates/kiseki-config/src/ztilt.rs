@@ -318,10 +318,10 @@ pub(crate) fn resolve(
                 );
             }
         }
-        if z.probe.is_some() {
+        if z.eddy_probe.is_some() {
             e.at(
                 o,
-                "z-tilt with the eddy-current probe (`endstop probe=`) is not supported yet; it needs a switch-type Z probe as the Z endstop",
+                "z-tilt with the eddy-current probe (`endstop eddy-probe=`) is not supported yet; it needs a switch-type Z probe as the Z endstop",
                 None,
             );
         } else if z.stall.is_some() || z.endstop.is_none() {

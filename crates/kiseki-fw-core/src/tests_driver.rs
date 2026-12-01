@@ -63,7 +63,7 @@ impl StepOutput for Mock {
     }
 }
 impl DeviceIdentity for Mock {}
-impl crate::Probes for Mock {}
+impl crate::EddyProbes for Mock {}
 impl crate::Leds for Mock {}
 impl Thermal for Mock {}
 impl Sensors for Mock {
@@ -93,7 +93,7 @@ impl StepOutput for Plain {
     fn step(&mut self, _motor: u8, _steps: i32) {}
 }
 impl DeviceIdentity for Plain {}
-impl crate::Probes for Plain {}
+impl crate::EddyProbes for Plain {}
 impl crate::Leds for Plain {}
 impl Thermal for Plain {}
 impl Sensors for Plain {

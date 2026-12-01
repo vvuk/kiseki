@@ -28,12 +28,12 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     /// H alone: its intake (everything M and L published), then chore `c`
-    /// (not [`Chore::ProbeFlush`], which is L's: see [`Device::run_l_probe`];
+    /// (not [`Chore::EddyProbeFlush`], which is L's: see [`Device::run_l_eddy_probe`];
     /// [`Chore::Board`] does nothing). H's messages stay queued for L.
     pub fn run_h(&mut self, c: Chore, now: Tick, out: &mut impl Outbox) {
         let mut hp = self.sh.house();
         self.h.absorb(&mut self.hal, &mut hp, out, usize::MAX);
-        if !matches!(c, Chore::ProbeFlush | Chore::Board) {
+        if !matches!(c, Chore::EddyProbeFlush | Chore::Board) {
             self.h.housekeeping(c, now, &mut self.hal, &mut hp);
         }
     }
@@ -59,9 +59,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.sh.house_msgs_pending()
     }
 
-    /// L's probe batch flush (the [`Chore::ProbeFlush`] slot).
-    pub fn run_l_probe(&mut self, now: Tick, out: &mut impl Outbox) {
-        self.l.flush_probe_batches(self.sh.topic_seq(), now, out);
+    /// L's eddy probe batch flush (the [`Chore::EddyProbeFlush`] slot).
+    pub fn run_l_eddy_probe(&mut self, now: Tick, out: &mut impl Outbox) {
+        self.l
+            .flush_eddy_probe_batches(self.sh.topic_seq(), now, out);
     }
 
     /// Settle every core (the wrappers' step-2 order), sending H's

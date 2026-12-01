@@ -5,7 +5,7 @@
 //! The `probing` node: how the bed is measured at a point, shared by Z
 //! tilt and the bed mesh (`docs/config.md`, "Probing"). The probe's X/Y
 //! offset from the nozzle stays with the probe: `probe-offset` on axis Z
-//! for a switch probe, `offset` in `probe` for the eddy probe
+//! for a switch probe, `offset` in `eddy-probe` for the eddy probe
 //! ([`crate::PrinterConfig::probe_xy_offset`]).
 //!
 //! All PROPOSED vocabulary (bean ksk-lddy).

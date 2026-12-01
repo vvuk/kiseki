@@ -61,7 +61,7 @@
 use crate::MachineError;
 use crate::machine::Inner;
 use kiseki_config::Axis;
-use kiseki_config::probe::MapHeight;
+use kiseki_config::eddy_probe::MapHeight;
 use std::time::Duration;
 
 /// Shortest piece a move is split into, mm of path.
@@ -610,7 +610,7 @@ impl Inner {
             .homing
             .clone()
             .ok_or_else(|| Self::mesh_err("the Z axis has no homing"))?;
-        let eddy = zc.probe.is_some();
+        let eddy = zc.eddy_probe.is_some();
         let off = self.cfg.probe_xy_offset();
         let pr = self.cfg.probing.clone();
         let Some(hxy) = h.xy else {
@@ -624,7 +624,7 @@ impl Inner {
         };
         if eddy {
             let p = self
-                .probe
+                .eddy_probe
                 .as_ref()
                 .ok_or_else(|| Self::mesh_err("the config has no `probe`"))?;
             if let Err(e) = &p.ready {
@@ -642,7 +642,7 @@ impl Inner {
             }
             if p.session.is_some() {
                 return Err(Self::mesh_err(
-                    "a probe calibration session is open (`probe-calibrate accept` or `abort`)",
+                    "a probe calibration session is open (`eddy-probe-calibrate accept` or `abort`)",
                 ));
             }
         }
@@ -836,9 +836,9 @@ impl Inner {
         let z = self.toolhead()[2];
         let mut hs = Vec::new();
         for _ in 0..pr.samples {
-            let m = match self.probe_measure(Duration::from_secs_f64(pr.dwell_ms / 1000.0)) {
+            let m = match self.eddy_probe_measure(Duration::from_secs_f64(pr.dwell_ms / 1000.0)) {
                 Ok(m) => m,
-                Err(MachineError::Probe(e)) if e == "aborted" => {
+                Err(MachineError::EddyProbe(e)) if e == "aborted" => {
                     self.mesh_abort_point()?;
                     return Err(Self::mesh_err("aborted"));
                 }

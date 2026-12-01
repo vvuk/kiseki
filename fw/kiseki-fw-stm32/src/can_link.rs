@@ -406,7 +406,7 @@ pub async fn rx_loop(
             let _ = ch;
             motion::end_session(crate::sites::Site::CanHandle, |l| {
                 l.ctx.cancel_driver_job();
-                l.ctx.cancel_probe_job();
+                l.ctx.cancel_eddy_probe_job();
                 l.ctx.host_link_lost(&mut l.hal);
             });
         }

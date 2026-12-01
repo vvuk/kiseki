@@ -126,13 +126,13 @@ fn example_printers_load() {
     assert_eq!(z.role, Role::Z);
     // Z homes against the eddy probe (no endstop input).
     assert!(c.axis(Axis::Z).endstop.is_none());
-    assert_eq!(c.axis(Axis::Z).probe.as_deref(), Some("eddy"));
+    assert_eq!(c.axis(Axis::Z).eddy_probe.as_deref(), Some("eddy"));
     let h = c.axis(Axis::Z).homing.clone().unwrap();
     assert_eq!(
         (h.speed, h.second_speed, h.retract, h.xy),
         (5.0, None, 2.0, Some((117.5, 117.5)))
     );
-    let p = c.probe.as_ref().unwrap();
+    let p = c.eddy_probe.as_ref().unwrap();
     assert_eq!(
         (
             p.address,
@@ -144,14 +144,14 @@ fn example_printers_load() {
         (0x2A, 0, 3000, 750, 0x2001)
     );
     // Wired to EXP1.4 (PB8) / EXP1.5 (PB9): raw pins, which the firmware
-    // must have been built for (`KISEKI_PROBE=EXP1.4,EXP1.5`).
+    // must have been built for (`KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`).
     assert!(matches!(
         &p.bus,
-        probe::ProbeBusConfig::Pins { scl, sda } if scl == "PB8" && sda == "PB9"
+        eddy_probe::EddyProbeBusConfig::Pins { scl, sda } if scl == "PB8" && sda == "PB9"
     ));
     assert_eq!(
         p.wire_bus(),
-        kiseki_proto::ProbeBus::Pins {
+        kiseki_proto::EddyProbeBus::Pins {
             scl: 0x18,
             sda: 0x19
         }
@@ -161,11 +161,11 @@ fn example_printers_load() {
     assert!(p.calibration.is_none());
     assert_eq!(
         p.calibration_problem,
-        Some(probe::CalibrationProblem::Missing)
+        Some(eddy_probe::CalibrationProblem::Missing)
     );
     assert!(
         p.calibration_file
-            .ends_with("printers/ender3-skr-mini.probe.kdl")
+            .ends_with("printers/ender3-skr-mini.eddy-probe.kdl")
     );
     assert_eq!(
         c.devices[0].link.transport,
@@ -394,7 +394,10 @@ fn errors_have_locations_and_suggestions() {
     let e = errors("probe", &[("p.kdl", &format!("{MIN}macro \"p\" {{}}\n"))]);
     assert!(has(&e, "`macro` is not supported yet"));
     // A probe needs its bus and chip.
-    let e = errors("probe2", &[("p.kdl", &format!("{MIN}probe \"p\" {{}}\n"))]);
+    let e = errors(
+        "eddy_probe2",
+        &[("p.kdl", &format!("{MIN}eddy-probe \"p\" {{}}\n"))],
+    );
     assert!(has(&e, "needs its I2C bus"), "{e:?}");
     assert!(has(&e, "needs `chip`"), "{e:?}");
 
@@ -1440,48 +1443,48 @@ fn unconfigurable_socket_modules_refuse_settings_and_warn_about_current() {
 }
 
 /// `MIN` with Z homing against probe `p` (`probe` text appended).
-fn probe_cfg(probe: &str, homing: &str) -> String {
+fn eddy_probe_cfg(probe: &str, homing: &str) -> String {
     let z = MIN.replace(
         "    endstop \"main:Z-STOP\" trigger=\"high\"\n    homing { direction \"min\"; speed 5; }",
-        &format!("    endstop probe=\"p\"\n    homing {{ {homing} }}"),
+        &format!("    endstop eddy-probe=\"p\"\n    homing {{ {homing} }}"),
     );
-    assert!(z.contains("endstop probe"), "MIN changed");
+    assert!(z.contains("endstop eddy-probe"), "MIN changed");
     format!("{z}{probe}\n")
 }
 
 const CHIP: &str = "chip \"ldc1612\"; reference-clock \"external\" hz=12_000_000;";
 
 #[test]
-fn probe_config_forms_and_checks() {
+fn eddy_probe_config_forms_and_checks() {
     let ok_h = "direction \"min\"; speed 5; xy-position 100 100;";
     // Raw header pins: EXP1.4 = PB8 (SCL), EXP1.5 = PB9 (SDA).
     let c = load(
         "probe-pins",
         &[(
             "p.kdl",
-            &probe_cfg(
-                &format!("probe \"p\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {{ {CHIP} }}"),
+            &eddy_probe_cfg(
+                &format!("eddy-probe \"p\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {{ {CHIP} }}"),
                 ok_h,
             ),
         )],
     )
     .unwrap();
-    let p = c.probe.unwrap();
+    let p = c.eddy_probe.unwrap();
     assert_eq!(
         p.wire_bus(),
-        kiseki_proto::ProbeBus::Pins {
+        kiseki_proto::EddyProbeBus::Pins {
             scl: 0x18,
             sda: 0x19
         }
     );
-    assert_eq!(p.calibration_file.file_name().unwrap(), "p.probe.kdl");
+    assert_eq!(p.calibration_file.file_name().unwrap(), "p.eddy-probe.kdl");
     // A board bus that does not exist.
     let e = errors(
         "probe-nobus",
         &[(
             "p.kdl",
-            &probe_cfg(
-                &format!("probe \"p\" sensor=\"main:I2C2\" {{ {CHIP} }}"),
+            &eddy_probe_cfg(
+                &format!("eddy-probe \"p\" sensor=\"main:I2C2\" {{ {CHIP} }}"),
                 ok_h,
             ),
         )],
@@ -1492,8 +1495,8 @@ fn probe_config_forms_and_checks() {
         "probe-same",
         &[(
             "p.kdl",
-            &probe_cfg(
-                &format!("probe \"p\" scl=\"main:EXP1.4\" sda=\"main:EXP1.4\" {{ {CHIP} }}"),
+            &eddy_probe_cfg(
+                &format!("eddy-probe \"p\" scl=\"main:EXP1.4\" sda=\"main:EXP1.4\" {{ {CHIP} }}"),
                 ok_h,
             ),
         )],
@@ -1504,8 +1507,8 @@ fn probe_config_forms_and_checks() {
         "probe-hz",
         &[(
             "p.kdl",
-            &probe_cfg(
-                "probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; }",
+            &eddy_probe_cfg(
+                "eddy-probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; }",
                 ok_h,
             ),
         )],
@@ -1515,8 +1518,8 @@ fn probe_config_forms_and_checks() {
         "probe-hz2",
         &[(
             "p.kdl",
-            &probe_cfg(
-                "probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; reference-clock \"external\"; }",
+            &eddy_probe_cfg(
+                "eddy-probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; reference-clock \"external\"; }",
                 ok_h,
             ),
         )],
@@ -1524,26 +1527,28 @@ fn probe_config_forms_and_checks() {
     assert!(has(&e, "needs `hz=`"), "{e:?}");
     // far-flags: default amplitude-high; none = all fatal; data-invalidating
     // flags cannot be tolerated.
-    assert_eq!(p.far_status, kiseki_proto::PROBE_STATUS_AHE);
+    assert_eq!(p.far_status, kiseki_proto::EDDY_PROBE_STATUS_AHE);
     let c = load(
         "probe-far0",
         &[(
             "p.kdl",
-            &probe_cfg(
-                &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} far-flags; }}"),
+            &eddy_probe_cfg(
+                &format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} far-flags; }}"),
                 ok_h,
             ),
         )],
     )
     .unwrap();
-    assert_eq!(c.probe.unwrap().far_status, 0);
+    assert_eq!(c.eddy_probe.unwrap().far_status, 0);
     for bad in ["under-range", "amplitude-low", "watchdog", "zero-count"] {
         let e = errors(
             &format!("probe-far-{bad}"),
             &[(
                 "p.kdl",
-                &probe_cfg(
-                    &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} far-flags \"{bad}\"; }}"),
+                &eddy_probe_cfg(
+                    &format!(
+                        "eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} far-flags \"{bad}\"; }}"
+                    ),
                     ok_h,
                 ),
             )],
@@ -1556,20 +1561,22 @@ fn probe_config_forms_and_checks() {
         "probe-approach",
         &[(
             "p.kdl",
-            &probe_cfg(
-                &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} home-max-approach 25; }}"),
+            &eddy_probe_cfg(
+                &format!(
+                    "eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} home-max-approach 25; }}"
+                ),
                 ok_h,
             ),
         )],
     )
     .unwrap();
-    assert_eq!(c.probe.unwrap().max_approach, 25.0);
+    assert_eq!(c.eddy_probe.unwrap().max_approach, 25.0);
     let e = errors(
         "probe-approach-low",
         &[(
             "p.kdl",
-            &probe_cfg(
-                &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} home-max-approach 2; }}"),
+            &eddy_probe_cfg(
+                &format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} home-max-approach 2; }}"),
                 ok_h,
             ),
         )],
@@ -1580,8 +1587,8 @@ fn probe_config_forms_and_checks() {
         "probe-clk-low",
         &[(
             "p.kdl",
-            &probe_cfg(
-                "probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; reference-clock \"external\" hz=1_500_000; }",
+            &eddy_probe_cfg(
+                "eddy-probe \"p\" sensor=\"main:I2C1\" { chip \"ldc1612\"; reference-clock \"external\" hz=1_500_000; }",
                 ok_h,
             ),
         )],
@@ -1593,8 +1600,8 @@ fn probe_config_forms_and_checks() {
         "probe-coil-xy",
         &[(
             "p.kdl",
-            &probe_cfg(
-                &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} offset x=-30 y=0; }}"),
+            &eddy_probe_cfg(
+                &format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} offset x=-30 y=0; }}"),
                 "direction \"min\"; speed 5; xy-position 180 100;",
             ),
         )],
@@ -1606,15 +1613,15 @@ fn probe_config_forms_and_checks() {
         "probe-fast",
         &[(
             "p.kdl",
-            &probe_cfg(
-                &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}"),
+            &eddy_probe_cfg(
+                &format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}"),
                 "direction \"min\"; speed 20; second-speed 2;",
             ),
         )],
     );
-    assert!(has(&e, "above the probe's limit"), "{e:?}");
+    assert!(has(&e, "above the eddy probe's limit"), "{e:?}");
     assert!(has(&e, "needs `xy-position`"), "{e:?}");
-    assert!(has(&e, "do not apply to probe homing"), "{e:?}");
+    assert!(has(&e, "do not apply to eddy-probe homing"), "{e:?}");
     // Only Z, and the probe must exist.
     let e = errors(
         "probe-x",
@@ -1622,44 +1629,48 @@ fn probe_config_forms_and_checks() {
             "p.kdl",
             &MIN.replace(
                 "    endstop \"main:X-STOP\" trigger=\"high\"",
-                "    endstop probe=\"nope\"",
+                "    endstop eddy-probe=\"nope\"",
             ),
         )],
     );
-    assert!(has(&e, "only Z homes against a probe"), "{e:?}");
+    assert!(has(&e, "only Z homes against an eddy probe"), "{e:?}");
 }
 
 #[test]
-fn probe_calibration_file_is_loaded_and_checked() {
+fn eddy_probe_calibration_file_is_loaded_and_checked() {
     let ok_h = "direction \"min\"; speed 5; xy-position 100 100;";
-    let text = probe_cfg(
-        &format!("probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}"),
+    let text = eddy_probe_cfg(
+        &format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}"),
         ok_h,
     );
     let c = load("probe-cal", &[("p.kdl", &text)]).unwrap();
-    let p = c.probe.unwrap();
+    let p = c.eddy_probe.unwrap();
     let pts: Vec<(f64, f64)> = (0..=50)
         .map(|i| {
             let h = f64::from(i) * 0.1;
             (h, 3.0e6 + 3.0e5 * (-(h + 2.75) / 2.0).exp())
         })
         .collect();
-    let (m, _) = probe::FreqMap::fit(&pts, p.settings()).unwrap();
+    let (m, _) = eddy_probe::FreqMap::fit(&pts, p.settings()).unwrap();
     let good = m.to_kdl("p");
-    let c = load("probe-cal2", &[("p.kdl", &text), ("p.probe.kdl", &good)]).unwrap();
-    assert_eq!(c.probe.unwrap().calibration, Some(m.clone()));
-    // Other chip settings: loaded as a warning, homing refused later.
-    let (m2, _) = probe::FreqMap::fit(&pts, "other".into()).unwrap();
     let c = load(
-        "probe-cal3",
-        &[("p.kdl", &text), ("p.probe.kdl", &m2.to_kdl("p"))],
+        "probe-cal2",
+        &[("p.kdl", &text), ("p.eddy-probe.kdl", &good)],
     )
     .unwrap();
-    let p = c.probe.unwrap();
+    assert_eq!(c.eddy_probe.unwrap().calibration, Some(m.clone()));
+    // Other chip settings: loaded as a warning, homing refused later.
+    let (m2, _) = eddy_probe::FreqMap::fit(&pts, "other".into()).unwrap();
+    let c = load(
+        "probe-cal3",
+        &[("p.kdl", &text), ("p.eddy-probe.kdl", &m2.to_kdl("p"))],
+    )
+    .unwrap();
+    let p = c.eddy_probe.unwrap();
     assert!(p.calibration.is_none());
     assert!(matches!(
         p.calibration_problem,
-        Some(probe::CalibrationProblem::Mismatch { .. })
+        Some(eddy_probe::CalibrationProblem::Mismatch { .. })
     ));
     assert!(
         c.warnings
@@ -1671,7 +1682,7 @@ fn probe_calibration_file_is_loaded_and_checked() {
         "probe-cal4",
         &[
             ("p.kdl", &text),
-            ("p.probe.kdl", &good.replace("rms", "rmz")),
+            ("p.eddy-probe.kdl", &good.replace("rms", "rmz")),
         ],
     );
     assert!(has(&e, "rmz"), "{e:?}");
@@ -2186,7 +2197,7 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
         )
         .replace("x=\"PLACEHOLDER\" y=\"PLACEHOLDER\"", "x=-20 y=10");
     let c = load("eddy-hwtest-filled", &[("p.kdl", &filled)]).unwrap();
-    let p = c.probe.as_ref().unwrap();
+    let p = c.eddy_probe.as_ref().unwrap();
     assert_eq!(p.max_approach, 10.0);
     assert_eq!(p.clock_hz, 12.0e6);
     assert_eq!(p.fref_divider, 1);
@@ -2198,11 +2209,11 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
     assert_eq!(z.rotation_distance, 8.0);
     assert!(matches!(
         &p.bus,
-        kiseki_config::probe::ProbeBusConfig::Pins { scl, sda } if scl == "PA9" && sda == "PA10"
+        kiseki_config::eddy_probe::EddyProbeBusConfig::Pins { scl, sda } if scl == "PA9" && sda == "PA10"
     ));
     assert_eq!(
         p.wire_bus(),
-        kiseki_proto::ProbeBus::Pins {
+        kiseki_proto::EddyProbeBus::Pins {
             scl: 0x09,
             sda: 0x0A
         }
@@ -2227,7 +2238,30 @@ fn ender3_eddy_hwtest_placeholders_stop_the_loader() {
         .replace("i2c-khz 100", "")
         .replace("i2c-internal-pull-ups #true", "");
     let c = load("eddy-hwtest-def", &[("p.kdl", &def)]).unwrap();
-    let p = c.probe.as_ref().unwrap();
+    let p = c.eddy_probe.as_ref().unwrap();
     assert_eq!((p.i2c_khz, p.i2c_internal_pull_ups), (400, false));
     assert!((p.stop_latency_s() - 0.008).abs() < 1e-12);
+}
+
+/// The old eddy-probe names (before the rename, ksk-hycy) are refused with
+/// a diagnostic that names the new ones.
+#[test]
+fn old_probe_names_say_they_were_renamed() {
+    let e = errors(
+        "old-probe-node",
+        &[(
+            "p.kdl",
+            &format!("{MIN}probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}\n"),
+        )],
+    );
+    assert!(has(&e, "`probe` was renamed to `eddy-probe`"), "{e:?}");
+    let t = MIN.replace(
+        "    endstop \"main:Z-STOP\" trigger=\"high\"\n    homing { direction \"min\"; speed 5; }",
+        "    endstop probe=\"p\"\n    homing { direction \"min\"; speed 5; }",
+    );
+    let e = errors("old-probe-prop", &[("p.kdl", &t)]);
+    assert!(
+        has(&e, "`probe=` of `endstop` was renamed to `eddy-probe=`"),
+        "{e:?}"
+    );
 }

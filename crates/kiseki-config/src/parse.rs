@@ -29,7 +29,7 @@ pub(crate) enum Top {
     Led(crate::thermal::RawLed),
     Neopixel(crate::neopixel::RawNeopixel),
     Extruder(RawExtruder),
-    Probe(crate::probe::RawProbe),
+    EddyProbe(crate::eddy_probe::RawEddyProbe),
     ZTilt(crate::ztilt::RawZTilt),
     Probing(crate::probing::ProbingConfig),
     BedMesh(crate::mesh::RawMesh),
@@ -72,13 +72,13 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "axis",
     "heater",
     "fan",
-    "probe",
+    "eddy-probe",
     "temperature-sensor",
     "led",
     "neopixel",
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, probe, probing, z-tilt, bed-mesh";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, eddy-probe, probing, z-tilt, bed-mesh";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -233,11 +233,11 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
             shape(ctx, node, 0, &[], true);
             ("extruder", None, Top::Extruder(extruder(ctx, node)?))
         }
-        "probe" => {
+        "eddy-probe" => {
             shape(ctx, node, 1, &["sensor", "scl", "sda"], true);
             let name = name_arg(ctx, node)?;
-            let p = crate::probe::probe(ctx, node, name.clone())?;
-            ("probe", Some(name), Top::Probe(p))
+            let p = crate::eddy_probe::eddy_probe(ctx, node, name.clone())?;
+            ("eddy-probe", Some(name), Top::EddyProbe(p))
         }
         "z-tilt" => {
             shape(ctx, node, 0, &[], true);
@@ -279,6 +279,14 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
                     "this format covers devices, steppers, endstops, kinematics, axes, homing, \
                      heaters, temperature sensors, fans, LEDs, the extruder and an eddy-current probe; macros come later",
                 ),
+            );
+            return None;
+        }
+        "probe" => {
+            ctx.err_help(
+                node.name().span().offset(),
+                "the node `probe` was renamed to `eddy-probe`".to_string(),
+                Some("write `eddy-probe \"<name>\" sensor=... { ... }`; `probe` is now only a general word (`probing`, `probe-offset` for a switch probe)".to_string()),
             );
             return None;
         }
@@ -1097,7 +1105,7 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
         max_velocity: None,
         max_accel: None,
         endstop: None,
-        probe: None,
+        eddy_probe: None,
         stall: None,
         homing: None,
         probe_offset: None,
@@ -1132,12 +1140,20 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
                 a.homing = homing(ctx, c);
                 ok &= a.homing.is_some();
             }
-            "endstop" if prop(c, "probe").is_some() => {
-                // `endstop probe="<name>"`: home against a probe.
-                shape(ctx, c, 0, &["probe"], false);
-                let e = prop(c, "probe");
+            "endstop" if prop(c, "probe").is_some() && prop(c, "eddy-probe").is_none() => {
+                ctx.err_help(
+                    c.span().offset(),
+                    "the property `probe=` of `endstop` was renamed to `eddy-probe=`".to_string(),
+                    Some("write `endstop eddy-probe=\"<name>\"`".to_string()),
+                );
+                ok = false;
+            }
+            "endstop" if prop(c, "eddy-probe").is_some() => {
+                // `endstop eddy-probe="<name>"`: home against a probe.
+                shape(ctx, c, 0, &["eddy-probe"], false);
+                let e = prop(c, "eddy-probe");
                 match e.and_then(|e| v_str(ctx, e)) {
-                    Some(n) => a.probe = Some((n, ctx.origin(c.span().offset()))),
+                    Some(n) => a.eddy_probe = Some((n, ctx.origin(c.span().offset()))),
                     None => ok = false,
                 }
             }

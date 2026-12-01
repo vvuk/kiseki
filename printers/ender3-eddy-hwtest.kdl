@@ -20,8 +20,8 @@
 // 100 kHz on the STM32's internal pull-ups (about 40 kOhm: slow edges,
 // outside the I2C specification, checked first by test 195). Firmware
 // built for exactly that (normal image, never a bench image):
-//     (cd fw && KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100 \
-//         KISEKI_PROBE_PULLUPS=internal cargo build --release)
+//     (cd fw && KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100 \
+//         KISEKI_EDDY_PROBE_PULLUPS=internal cargo build --release)
 //
 // Z: belt-driven through a geared motor; it DROPS when the motor is not
 // energised. The motors are released by: the end of every `kiseki-cli
@@ -138,7 +138,7 @@ axis "z" {
     // Deliberately small for the first runs: once Z is homed no move goes
     // above 30 mm. Raise it to the real travel after test 97.
     position-max 30
-    endstop probe="eddy"
+    endstop eddy-probe="eddy"
     max-velocity 5
     max-accel 100
     homing {
@@ -156,7 +156,7 @@ axis "z" {
 // (PA9, I2C1 AF6), SDA on EXP1 pin 6 (PA10), 5 V from EXP1 pin 1 (the
 // coil board regulates to 3.3 V), GND on EXP1 pin 2. No Ender display on
 // EXP1 at the same time. No pull-ups anywhere but the STM32's own.
-probe "eddy" scl="main:EXP1.8" sda="main:EXP1.6" {
+eddy-probe "eddy" scl="main:EXP1.8" sda="main:EXP1.6" {
     chip "ldc1612" address=0x2a channel=0  // user-stated: 0x2A
     i2c-khz 100               // standard mode: the weak pull-ups (test 195)
     i2c-internal-pull-ups #true // the coil board has none, none can be added

@@ -50,7 +50,7 @@ impl StepOutput for Mock {
     }
 }
 impl DeviceIdentity for Mock {}
-impl crate::Probes for Mock {}
+impl crate::EddyProbes for Mock {}
 impl crate::Leds for Mock {}
 impl Thermal for Mock {}
 impl Sensors for Mock {
@@ -1212,7 +1212,7 @@ fn tick_runs_one_chore_per_call_at_the_documented_rates() {
     for c in [
         Chore::HostWatch,
         Chore::Sensors,
-        Chore::ProbeFlush,
+        Chore::EddyProbeFlush,
         Chore::Board,
     ] {
         assert_eq!(chore_spacing(c), 8, "{c:?}");
@@ -1243,7 +1243,7 @@ fn tick_runs_one_chore_per_call_at_the_documented_rates() {
         Chore::Credits,
         Chore::HostWatch,
         Chore::Sensors,
-        Chore::ProbeFlush,
+        Chore::EddyProbeFlush,
         Chore::Board,
     ] {
         let s = chore_spacing(c);

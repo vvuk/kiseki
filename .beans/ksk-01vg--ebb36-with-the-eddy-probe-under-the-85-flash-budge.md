@@ -8,7 +8,7 @@ created_at: 2026-11-29T07:03:13Z
 updated_at: 2026-11-29T07:03:13Z
 ---
 
-The EBB36 image with the LDC1612 probe bus (KISEKI_PROBE=I2C.3,I2C.4) is 107 628 of 122 880 bytes (87.6 %) at the size profile (ksk-184d, 2026-11-28) and runs under a listed budget exception of 90 % (fw/kiseki-fw-stm32/build.rs SIZE_BUDGET_EXCEPTIONS). Goal: 85 %, then about 75 %. Remove the exception when done.
+The EBB36 image with the LDC1612 probe bus (KISEKI_EDDY_PROBE=I2C.3,I2C.4) is 107 628 of 122 880 bytes (87.6 %) at the size profile (ksk-184d, 2026-11-28) and runs under a listed budget exception of 90 % (fw/kiseki-fw-stm32/build.rs SIZE_BUDGET_EXCEPTIONS). Goal: 85 %, then about 75 %. Remove the exception when done.
 
 Ideas measured or estimated in ksk-184d:
 - [x] Source paths in panic locations: done 2026-11-30 (neopixel fix round) with a rustc wrapper (`fw/rustc-remap.sh`, set in `fw/.cargo/config.toml`) that remaps the tree and the cargo home; the image no longer depends on the checkout path (saved 256 bytes on the EBB36 default image here: most path strings were already shared).

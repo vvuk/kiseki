@@ -157,7 +157,7 @@ pub fn rcc_config() -> embassy_stm32::rcc::Config {
 ///
 /// **TIM2 frozen in debug halt** (DBGMCU_APB1FZR.DBG_TIM2_STOP, bit 0): the
 /// motion interrupt's cost and lateness statistics subtract TIM2 readings;
-/// with TIM2 running while a probe halted the core inside the interrupt,
+/// with TIM2 running while a debug probe halted the core inside the interrupt,
 /// the halt's duration was counted as cost (hardware test 17 read
 /// `tick_cost_max` 420 087 254 = 52 s). Frozen, device time stands still
 /// with the core. Only a debug halt is affected.

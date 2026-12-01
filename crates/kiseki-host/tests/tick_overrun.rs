@@ -144,12 +144,12 @@ fn injected_overrun_latches_refuses_and_stays_reachable() {
         Err(DriverError::Faulted)
     );
     assert_eq!(
-        c.request::<ProbeStreamEp>(&ProbeStream {
-            probe: 0,
+        c.request::<EddyProbeStreamEp>(&EddyProbeStream {
+            eddy_probe: 0,
             decimate: 1,
         })
         .unwrap(),
-        Err(ProbeError::Faulted)
+        Err(EddyProbeError::Faulted)
     );
     // The way out: reboot into the bootloader.
     let ack = c

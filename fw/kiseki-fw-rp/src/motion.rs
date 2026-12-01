@@ -3,16 +3,16 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The motion interrupt and the two execution contexts, for a device
-//! without motors (`docs/rp2040.md`, "The probe-only device").
+//! without motors (`docs/rp2040.md`, "The eddy-probe-only device").
 //!
 //! The same split as the STM32 firmware (`docs/firmware-contexts-proposal.md`
 //! step 3): fw-core's [`Shared`] state is split once at boot into
 //! `MotionCtx` (M and H), owned by the **SysTick exception** alone
 //! ([`MOTION`], an `IrqCell`: no lock), and `LinkCtx` (L) in thread mode
 //! behind a thread-mode mutex. With no motors M's fast path is the stop
-//! group work: the probe trigger check against the latest sample and the
+//! group work: the eddy probe trigger check against the latest sample and the
 //! group keepalives, then `Triggered`/`GroupStopped` reports; H's rotation
-//! runs as on every device (credits, host-loss watch, probe batch flush).
+//! runs as on every device (credits, host-loss watch, eddy probe batch flush).
 //!
 //! SysTick runs from the core clock (125 MHz) at [`MOTION_HZ`]; the device
 //! tick is the system timer (1 MHz, the same crystal), so they do not
@@ -39,7 +39,7 @@ use kiseki_proto::Fault;
 /// Core clock (SysTick source).
 pub const SYSCLK_HZ: u32 = crate::board::SYSCLK_HZ;
 
-/// Motion tick rate: 10 kHz, as the G0's burst build (impl): the probe
+/// Motion tick rate: 10 kHz, as the G0's burst build (impl): the eddy probe
 /// trigger check and the housekeeping rotation run at the same rates as
 /// on the SKR. With no motors a tick costs a few µs.
 pub const MOTION_HZ: u32 = 10_000;
@@ -155,7 +155,7 @@ pub fn end_session(f: impl FnOnce(&mut LinkSide)) {
 static LINK_WORK: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
     embassy_sync::signal::Signal::new();
 
-/// Thread mode: L's transmit path and probe batch flush, woken by the
+/// Thread mode: L's transmit path and eddy probe batch flush, woken by the
 /// motion interrupt.
 pub async fn link_work() {
     loop {
@@ -163,9 +163,9 @@ pub async fn link_work() {
         loop {
             let more = with_link(|l| {
                 let mut out = ChannelOutbox::new(&TX);
-                #[cfg(probe_bus)]
+                #[cfg(eddy_probe_bus)]
                 l.ctx
-                    .flush_probe_batches(crate::hal::TickTimer::now_raw(), &mut out);
+                    .flush_eddy_probe_batches(crate::hal::TickTimer::now_raw(), &mut out);
                 l.ctx.pump(&mut out)
             }) == Some(true);
             if !more {
@@ -229,7 +229,7 @@ impl MotionSide {
     /// of L, then the overrun guard.
     fn run(&mut self, start: u32) {
         let done = self.ctx.tick(&mut self.hal);
-        if done.link || done.chore == kiseki_fw_core::Chore::ProbeFlush {
+        if done.link || done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
             LINK_WORK.signal(());
         }
         let end = crate::hal::TickTimer::now_raw();

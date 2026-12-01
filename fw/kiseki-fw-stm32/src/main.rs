@@ -31,9 +31,9 @@ mod driver_bus;
 #[cfg(link_can)]
 mod entropy;
 mod hal;
-#[cfg(probe_bus)]
+#[cfg(eddy_probe_bus)]
 mod i2c_bus;
-#[cfg(probe_bus)]
+#[cfg(eddy_probe_bus)]
 mod ldc1612;
 mod logger;
 mod motion;
@@ -470,11 +470,11 @@ async fn main(_spawner: Spawner) {
     // Thermistor sampling (adc.rs).
     let adc_task = adc::run(thermistors);
 
-    // Eddy probe sampling (ldc1612.rs), when the build has a probe bus.
-    #[cfg(probe_bus)]
-    let probe_task = ldc1612::run(board::probe_parts!(p));
-    #[cfg(not(probe_bus))]
-    let probe_task = async {};
+    // Eddy probe sampling (ldc1612.rs), when the build has an eddy probe bus.
+    #[cfg(eddy_probe_bus)]
+    let eddy_probe_task = ldc1612::run(board::eddy_probe_parts!(p));
+    #[cfg(not(eddy_probe_bus))]
+    let eddy_probe_task = async {};
 
     // Addressable LED chain: frame sequencing (neopixel.rs), with the
     // link work when the image has a chain.
@@ -485,7 +485,7 @@ async fn main(_spawner: Spawner) {
 
     join(
         join4(link_task, supervisor, bus, adc_task),
-        join(probe_task, link_work),
+        join(eddy_probe_task, link_work),
     )
     .await;
 }

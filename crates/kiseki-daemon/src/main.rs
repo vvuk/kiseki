@@ -168,7 +168,7 @@ fn default_data(printer: &str) -> PathBuf {
     base.join("kiseki").join(printer)
 }
 
-/// Load the printer config (with the simulator's probe calibration under
+/// Load the printer config (with the simulator's eddy-probe calibration under
 /// `--sim`): the config, or its diagnostics one per line.
 fn load_config(
     path: &std::path::Path,
@@ -185,15 +185,15 @@ fn load_config(
         if !sim {
             return cfg;
         }
-        // The simulator's probe is not the machine's: its calibration
+        // The simulator's eddy probe is not the machine's: its calibration
         // comes from the simulator's model, and a calibration run
         // here never writes the real machine's file.
-        if let Some(p) = cfg.probe.as_mut() {
+        if let Some(p) = cfg.eddy_probe.as_mut() {
             let name = p
                 .calibration_file
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("printer.probe.kdl")
+                .unwrap_or("printer.eddy-probe.kdl")
                 .to_string();
             p.calibration_file = std::env::temp_dir().join(format!("kiseki-sim-{name}"));
         }

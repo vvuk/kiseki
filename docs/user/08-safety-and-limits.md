@@ -140,7 +140,7 @@ These are gaps in the design as built, not missing tests.
   faults, and stops a reading that is in range but does not follow the bed
   at least half the trigger height above it; but if the nozzle started less than 10 mm above
   the bed, it reaches the bed. Start Z homing a few mm above the bed and
-  check `probe` first (simulator only so far).
+  check `eddy-probe` first (simulator only so far).
 * **A single motion tick that never returns** is caught only by the
   watchdog, which is off by default.
 * **Stack overflow** in the firmware is not detected.

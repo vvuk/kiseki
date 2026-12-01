@@ -69,7 +69,7 @@ does this, in order:
    board resources to code is in `kiseki_fw_support::tables` (feature
    `build`), which is host-tested.
 6. **Emit `cfg` flags** that select code: `chip_family`, `link_usb` or
-   `link_can`, `probe_bus`, `driver_bus` or `socket_bus`, `driver_bus_wiring`,
+   `link_can`, `eddy_probe_bus`, `driver_bus` or `socket_bus`, `driver_bus_wiring`,
    `tick_in_ram`, `small_flash`.
 7. **Generate the linker scripts**: `memory.x` (flash origin after the
    bootloader, RAM, and for Katapult builds a region for the bootloader
@@ -101,7 +101,7 @@ values in the user guide; this table is the complete list.
 | `KISEKI_STATUS_PIN` | status LED pin |
 | `KISEKI_SPARE_PINS` | header pins exposed to the host as toggle pins |
 | `KISEKI_UNUSED_MOTORS` | steppers kept as inert slots |
-| `KISEKI_PROBE` | the eddy probe's I2C bus |
+| `KISEKI_EDDY_PROBE` | the eddy probe's I2C bus |
 | `KISEKI_WATCHDOG` | independent watchdog on or off |
 | `KISEKI_HEAT_WITHOUT_WATCHDOG` | allow heating in an image without a watchdog |
 | `KISEKI_TICK_IN_RAM` | run the motion tick from SRAM or flash |

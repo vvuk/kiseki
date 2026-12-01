@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Eddy-current probe: configuration job, samples, stream, probe trigger.
+//! Eddy-current probe: configuration job, samples, stream, eddy probe trigger.
 extern crate std;
 use super::*;
 use kiseki_motion_eval::ONE;
@@ -15,7 +15,7 @@ const MT: u32 = 10;
 struct Mock {
     now: Tick,
     steps: [i64; 2],
-    probes: u8,
+    eddy_probes: u8,
 }
 
 impl Clock for Mock {
@@ -35,10 +35,10 @@ impl StepOutput for Mock {
     }
 }
 impl DeviceIdentity for Mock {}
-impl Probes for Mock {
+impl EddyProbes for Mock {
     const EDDY_PROBE: bool = true;
-    fn probe_count(&self) -> u8 {
-        self.probes
+    fn eddy_probe_count(&self) -> u8 {
+        self.eddy_probes
     }
 }
 impl Thermal for Mock {}
@@ -82,10 +82,10 @@ impl Out {
 type Dev = Device<Mock, 2, 4, 0>;
 
 /// 10 kHz ticks (1 ms = 10 ticks).
-fn dev(probes: u8) -> Dev {
+fn dev(eddy_probes: u8) -> Dev {
     let mut d = Device::new(
         Mock {
-            probes,
+            eddy_probes,
             ..Mock::default()
         },
         Config {
@@ -127,10 +127,10 @@ fn reply<T: for<'a> serde::Deserialize<'a>>(d: &mut Dev, key: WireKey, body: &im
     v.remove(0)
 }
 
-fn cfg() -> ProbeConfig {
-    ProbeConfig {
-        probe: 0,
-        bus: kiseki_proto::ProbeBus::Board(0),
+fn cfg() -> EddyProbeConfig {
+    EddyProbeConfig {
+        eddy_probe: 0,
+        bus: kiseki_proto::EddyProbeBus::Board(0),
         bus_mode: 0,
         address: 0x2A,
         channel: 0,
@@ -138,34 +138,34 @@ fn cfg() -> ProbeConfig {
         settlecount: 750,
         clock_dividers: 0x2001,
         idrive: 15,
-        clock: ProbeClock::External,
+        clock: EddyProbeClock::External,
         deglitch: 5,
         sample_offset_ticks: 25,
         stale_ticks: 140,
-        far_status: kiseki_proto::PROBE_STATUS_AHE,
+        far_status: kiseki_proto::EDDY_PROBE_STATUS_AHE,
     }
 }
 
-/// Configure probe 0 and finish the job successfully.
+/// Configure eddy probe 0 and finish the job successfully.
 fn configure(d: &mut Dev) {
     let mut o = Out::default();
-    send(d, &mut o, ProbeConfigEp::REQ_ID, &cfg());
+    send(d, &mut o, EddyProbeConfigEp::REQ_ID, &cfg());
     assert!(o.0.is_empty(), "accepted jobs answer later");
-    let job = d.take_probe_job().unwrap();
+    let job = d.take_eddy_probe_job().unwrap();
     assert_eq!(job.cfg, cfg());
-    assert!(d.take_probe_job().is_none());
-    let id = ProbeChipId {
+    assert!(d.take_eddy_probe_job().is_none());
+    let id = EddyProbeChipId {
         manufacturer: 0x5449,
         device: 0x3055,
     };
-    d.finish_probe_job(Ok(id), &mut o);
-    let r: Vec<ProbeConfigResult> = o.take(ProbeConfigEp::RESP_ID);
+    d.finish_eddy_probe_job(Ok(id), &mut o);
+    let r: Vec<EddyProbeConfigResult> = o.take(EddyProbeConfigEp::RESP_ID);
     assert_eq!(r, std::vec![Ok(id)]);
 }
 
 fn sample(d: &mut Dev, v: u32) {
     let now = d.hal().now;
-    d.probe_sample(0, now, ProbeReading::Data(v));
+    d.eddy_probe_sample(0, now, EddyProbeReading::Data(v));
 }
 
 const G: GroupRef = GroupRef { group: 1, seq: 3 };
@@ -173,8 +173,8 @@ const G: GroupRef = GroupRef { group: 1, seq: 3 };
 fn arm(d: &mut Dev, threshold: u32, count: u8) -> ArmResult {
     let a = TriggerArm {
         group: G,
-        condition: TriggerCondition::Probe {
-            probe: 0,
+        condition: TriggerCondition::EddyProbe {
+            eddy_probe: 0,
             above: true,
             threshold,
             count,
@@ -221,88 +221,88 @@ fn tick(d: &mut Dev, out: &mut Out, n: u32) {
 }
 
 #[test]
-fn no_probe_and_bad_parameters_are_refused() {
+fn no_eddy_probe_and_bad_parameters_are_refused() {
     let mut d = dev(0);
-    let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &cfg());
-    assert_eq!(r, Err(ProbeError::NoSuchProbe));
+    let r: EddyProbeConfigResult = reply(&mut d, EddyProbeConfigEp::REQ_ID, &cfg());
+    assert_eq!(r, Err(EddyProbeError::NoSuchEddyProbe));
     let mut d = dev(1);
     for bad in [
-        ProbeConfig { rcount: 8, ..cfg() },
-        ProbeConfig {
+        EddyProbeConfig { rcount: 8, ..cfg() },
+        EddyProbeConfig {
             settlecount: 3,
             ..cfg()
         },
-        ProbeConfig {
+        EddyProbeConfig {
             clock_dividers: 0x0001,
             ..cfg()
         },
-        ProbeConfig {
+        EddyProbeConfig {
             clock_dividers: 0x2000,
             ..cfg()
         },
-        ProbeConfig {
+        EddyProbeConfig {
             clock_dividers: 0x2401,
             ..cfg()
         },
-        ProbeConfig {
+        EddyProbeConfig {
             idrive: 32,
             ..cfg()
         },
-        ProbeConfig {
+        EddyProbeConfig {
             deglitch: 3,
             ..cfg()
         },
-        ProbeConfig {
+        EddyProbeConfig {
             channel: 2,
             ..cfg()
         },
-        ProbeConfig {
+        EddyProbeConfig {
             address: 0x80,
             ..cfg()
         },
-        ProbeConfig {
+        EddyProbeConfig {
             stale_ticks: 9,
             ..cfg()
         },
     ] {
-        let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &bad);
-        assert_eq!(r, Err(ProbeError::BadParameter), "{bad:?}");
+        let r: EddyProbeConfigResult = reply(&mut d, EddyProbeConfigEp::REQ_ID, &bad);
+        assert_eq!(r, Err(EddyProbeError::BadParameter), "{bad:?}");
     }
     // One job at a time.
     let mut o = Out::default();
-    send(&mut d, &mut o, ProbeConfigEp::REQ_ID, &cfg());
-    let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &cfg());
-    assert_eq!(r, Err(ProbeError::Busy));
+    send(&mut d, &mut o, EddyProbeConfigEp::REQ_ID, &cfg());
+    let r: EddyProbeConfigResult = reply(&mut d, EddyProbeConfigEp::REQ_ID, &cfg());
+    assert_eq!(r, Err(EddyProbeError::Busy));
 }
 
 #[test]
 fn samples_before_configuration_are_ignored_and_a_failed_job_leaves_it_unconfigured() {
     let mut d = dev(1);
     sample(&mut d, 1000);
-    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::EddyProbeNotReady));
     let mut o = Out::default();
-    send(&mut d, &mut o, ProbeConfigEp::REQ_ID, &cfg());
-    let _ = d.take_probe_job().unwrap();
-    d.finish_probe_job(Err(ProbeError::NoChip), &mut o);
-    let r: Vec<ProbeConfigResult> = o.take(ProbeConfigEp::RESP_ID);
-    assert_eq!(r, std::vec![Err(ProbeError::NoChip)]);
-    assert!(d.probe_config(0).is_none());
+    send(&mut d, &mut o, EddyProbeConfigEp::REQ_ID, &cfg());
+    let _ = d.take_eddy_probe_job().unwrap();
+    d.finish_eddy_probe_job(Err(EddyProbeError::NoChip), &mut o);
+    let r: Vec<EddyProbeConfigResult> = o.take(EddyProbeConfigEp::RESP_ID);
+    assert_eq!(r, std::vec![Err(EddyProbeError::NoChip)]);
+    assert!(d.eddy_probe_config(0).is_none());
     sample(&mut d, 1000);
-    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::EddyProbeNotReady));
 }
 
 #[test]
 fn arming_needs_a_fresh_good_sample_below_the_threshold() {
     let mut d = dev(1);
     configure(&mut d);
-    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::EddyProbeNotReady));
     // Error flag (ERR_AE).
     let now = d.hal().now;
-    d.probe_sample(0, now, ProbeReading::Data(0x1000_0400));
-    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    d.eddy_probe_sample(0, now, EddyProbeReading::Data(0x1000_0400));
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::EddyProbeNotReady));
     // Bus error.
-    d.probe_sample(0, now, ProbeReading::Bus);
-    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    d.eddy_probe_sample(0, now, EddyProbeReading::Bus);
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::EddyProbeNotReady));
     // Already past: refused, like a switch that reads triggered.
     sample(&mut d, 2500);
     assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::AlreadyTriggered));
@@ -310,18 +310,18 @@ fn arming_needs_a_fresh_good_sample_below_the_threshold() {
     sample(&mut d, 1500);
     let mut o = Out::default();
     tick(&mut d, &mut o, 120);
-    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::ProbeNotReady));
+    assert_eq!(arm(&mut d, 2000, 1), Err(GroupError::EddyProbeNotReady));
     sample(&mut d, 1500);
     assert_eq!(arm(&mut d, 0x1000_0000, 1), Err(GroupError::BadParameter));
     assert_eq!(arm(&mut d, 2000, 0), Err(GroupError::BadParameter));
     assert_eq!(
-        arm(&mut d, 2000, PROBE_MAX_COUNT + 1),
+        arm(&mut d, 2000, EDDY_PROBE_MAX_COUNT + 1),
         Err(GroupError::BadParameter)
     );
     assert!(arm(&mut d, 2000, 1).is_ok());
     // Reconfiguring under an armed trigger is refused.
-    let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &cfg());
-    assert_eq!(r, Err(ProbeError::Armed));
+    let r: EddyProbeConfigResult = reply(&mut d, EddyProbeConfigEp::REQ_ID, &cfg());
+    assert_eq!(r, Err(EddyProbeError::Armed));
 }
 
 #[test]
@@ -387,16 +387,16 @@ fn armed_moving() -> (Dev, Out) {
     (d, o)
 }
 
-fn assert_probe_fault(d: &mut Dev, o: &mut Out, code: FaultCode) {
+fn assert_eddy_probe_fault(d: &mut Dev, o: &mut Out, code: FaultCode) {
     let f: Vec<Fault> = o.take(FaultTopic::TOPIC_ID);
     assert_eq!(f.len(), 1, "{f:?}");
     assert_eq!(f[0].code, code);
-    assert_eq!(f[0].source, FaultSource::Probe(0));
+    assert_eq!(f[0].source, FaultSource::EddyProbe(0));
     assert_eq!(f[0].severity, Severity::StopMotion);
     assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
     let s: Vec<GroupStopped> = o.take(GroupStoppedTopic::TOPIC_ID);
     assert_eq!(s.len(), 1);
-    assert_eq!(s[0].cause, StopCause::ProbeFault);
+    assert_eq!(s[0].cause, StopCause::EddyProbeFault);
     let at = d.hal().steps[0];
     tick(d, o, 50);
     assert_eq!(d.hal().steps[0], at, "stopped");
@@ -406,16 +406,16 @@ fn assert_probe_fault(d: &mut Dev, o: &mut Out, code: FaultCode) {
 #[test]
 fn an_error_reading_while_armed_stops_and_faults() {
     for reading in [
-        ProbeReading::Data(0x8000_0100),
-        ProbeReading::Data(0x2000_0100),
-        ProbeReading::Status(0x0200),
-        ProbeReading::Bus,
+        EddyProbeReading::Data(0x8000_0100),
+        EddyProbeReading::Data(0x2000_0100),
+        EddyProbeReading::Status(0x0200),
+        EddyProbeReading::Bus,
     ] {
         let (mut d, mut o) = armed_moving();
         let now = d.hal().now;
-        d.probe_sample(0, now, reading);
+        d.eddy_probe_sample(0, now, reading);
         tick(&mut d, &mut o, 1);
-        assert_probe_fault(&mut d, &mut o, FaultCode::ProbeError);
+        assert_eddy_probe_fault(&mut d, &mut o, FaultCode::EddyProbeError);
     }
 }
 
@@ -426,7 +426,7 @@ fn no_fresh_sample_while_armed_stops_and_faults() {
     tick(&mut d, &mut o, 80);
     assert!(d.fault().is_none());
     tick(&mut d, &mut o, 10);
-    assert_probe_fault(&mut d, &mut o, FaultCode::ProbeStale);
+    assert_eddy_probe_fault(&mut d, &mut o, FaultCode::EddyProbeStale);
 }
 
 /// Homing from far with amplitude-high present (`docs/eddy-probe.md`,
@@ -439,7 +439,11 @@ fn far_readings_arm_stay_fresh_and_never_trigger() {
     configure(&mut d);
     let far = |d: &mut Dev| {
         let now = d.hal().now;
-        d.probe_sample(0, now, ProbeReading::Far(kiseki_proto::PROBE_STATUS_AHE));
+        d.eddy_probe_sample(
+            0,
+            now,
+            EddyProbeReading::Far(kiseki_proto::EDDY_PROBE_STATUS_AHE),
+        );
     };
     far(&mut d);
     join_and_move(&mut d);
@@ -475,13 +479,17 @@ fn far_readings_that_stop_go_stale() {
     let mut d = dev(1);
     configure(&mut d);
     let now = d.hal().now;
-    d.probe_sample(0, now, ProbeReading::Far(kiseki_proto::PROBE_STATUS_AHE));
+    d.eddy_probe_sample(
+        0,
+        now,
+        EddyProbeReading::Far(kiseki_proto::EDDY_PROBE_STATUS_AHE),
+    );
     join_and_move(&mut d);
     arm(&mut d, 2000, 1).unwrap();
     stream(&mut d);
     let mut o = Out::default();
     tick(&mut d, &mut o, 120);
-    assert_probe_fault(&mut d, &mut o, FaultCode::ProbeStale);
+    assert_eddy_probe_fault(&mut d, &mut o, FaultCode::EddyProbeStale);
 }
 
 /// A far mask naming anything but amplitude-high is refused.
@@ -489,12 +497,12 @@ fn far_readings_that_stop_go_stale() {
 fn far_mask_beyond_amplitude_high_is_refused() {
     let mut d = dev(1);
     for bad in [0x0200u16, 0x2000, 0x0100, 0x0800, 0x1000, 0x0001] {
-        let c = ProbeConfig {
-            far_status: kiseki_proto::PROBE_STATUS_AHE | bad,
+        let c = EddyProbeConfig {
+            far_status: kiseki_proto::EDDY_PROBE_STATUS_AHE | bad,
             ..cfg()
         };
-        let r: ProbeConfigResult = reply(&mut d, ProbeConfigEp::REQ_ID, &c);
-        assert_eq!(r, Err(ProbeError::BadParameter), "{bad:#x}");
+        let r: EddyProbeConfigResult = reply(&mut d, EddyProbeConfigEp::REQ_ID, &c);
+        assert_eq!(r, Err(EddyProbeError::BadParameter), "{bad:#x}");
     }
 }
 
@@ -502,11 +510,11 @@ fn far_mask_beyond_amplitude_high_is_refused() {
 fn stream_batches_are_decimated_and_rate_bounded() {
     let mut d = dev(1);
     configure(&mut d);
-    let r: ProbeStreamResult = reply(
+    let r: EddyProbeStreamResult = reply(
         &mut d,
-        ProbeStreamEp::REQ_ID,
-        &ProbeStream {
-            probe: 0,
+        EddyProbeStreamEp::REQ_ID,
+        &EddyProbeStream {
+            eddy_probe: 0,
             decimate: 2,
         },
     );
@@ -518,7 +526,7 @@ fn stream_batches_are_decimated_and_rate_bounded() {
         sample(&mut d, 1000 + i);
         tick(&mut d, &mut o, 1);
     }
-    let b: Vec<ProbeBatch> = o.take(ProbeTopic::TOPIC_ID);
+    let b: Vec<EddyProbeBatch> = o.take(EddyProbeTopic::TOPIC_ID);
     assert_eq!(b.len(), 1);
     assert_eq!(b[0].count, 4);
     let v: Vec<u32> = b[0]
@@ -528,15 +536,15 @@ fn stream_batches_are_decimated_and_rate_bounded() {
         .collect();
     assert_eq!(v, std::vec![1001, 1003, 1005, 1007]);
     tick(&mut d, &mut o, 200);
-    let b: Vec<ProbeBatch> = o.take(ProbeTopic::TOPIC_ID);
+    let b: Vec<EddyProbeBatch> = o.take(EddyProbeTopic::TOPIC_ID);
     assert_eq!(b.len(), 1);
     assert_eq!(b[0].dropped, 24, "32 kept - 4 sent - 4 buffered");
     // Off.
-    let r: ProbeStreamResult = reply(
+    let r: EddyProbeStreamResult = reply(
         &mut d,
-        ProbeStreamEp::REQ_ID,
-        &ProbeStream {
-            probe: 0,
+        EddyProbeStreamEp::REQ_ID,
+        &EddyProbeStream {
+            eddy_probe: 0,
             decimate: 0,
         },
     );
@@ -545,15 +553,18 @@ fn stream_batches_are_decimated_and_rate_bounded() {
         sample(&mut d, i);
         tick(&mut d, &mut o, 300);
     }
-    assert!(o.take::<ProbeBatch>(ProbeTopic::TOPIC_ID).is_empty());
+    assert!(
+        o.take::<EddyProbeBatch>(EddyProbeTopic::TOPIC_ID)
+            .is_empty()
+    );
 }
 
-/// Row "probe trigger" (`docs/firmware-contexts-proposal.md` section 4):
-/// M reads the probe cell while L is mid-write (a collision): it sees no
+/// Row "eddy probe trigger" (`docs/firmware-contexts-proposal.md` section 4):
+/// M reads the eddy probe cell while L is mid-write (a collision): it sees no
 /// new sample that tick and fires on the next, with the same trigger tick;
 /// the stop is late by one motion tick, no fault.
 #[test]
-fn ctx_probe_cell_collision_fires_one_tick_later_with_the_same_trigger_tick() {
+fn ctx_eddy_probe_cell_collision_fires_one_tick_later_with_the_same_trigger_tick() {
     let mut d = dev(1);
     configure(&mut d);
     sample(&mut d, 1000);
@@ -569,10 +580,10 @@ fn ctx_probe_cell_collision_fires_one_tick_later_with_the_same_trigger_tick() {
     sample(&mut d, 2100);
     tick(&mut d, &mut o, 30);
     sample(&mut d, 2200);
-    d.sh.probe_cell_for_test(0).hold_for_test(true);
+    d.sh.eddy_probe_cell_for_test(0).hold_for_test(true);
     tick(&mut d, &mut o, 1);
     assert!(o.take::<Triggered>(TriggeredTopic::TOPIC_ID).is_empty());
-    d.sh.probe_cell_for_test(0).hold_for_test(false);
+    d.sh.eddy_probe_cell_for_test(0).hold_for_test(false);
     tick(&mut d, &mut o, 1);
     let t: Vec<Triggered> = o.take(TriggeredTopic::TOPIC_ID);
     assert_eq!(t.len(), 1);
@@ -584,14 +595,14 @@ fn ctx_probe_cell_collision_fires_one_tick_later_with_the_same_trigger_tick() {
 fn poll_timing_is_reported_per_window() {
     let mut d = dev(0);
     let r: EddyProbeStatsResult = reply(&mut d, EddyProbeStatsEp::REQ_ID, &0u8);
-    assert_eq!(r, Err(ProbeError::NoSuchProbe));
+    assert_eq!(r, Err(EddyProbeError::NoSuchEddyProbe));
     let mut d = dev(1);
     let r: EddyProbeStatsResult = reply(&mut d, EddyProbeStatsEp::REQ_ID, &0u8);
     assert_eq!(r, Ok(EddyProbeStats::default()));
     d.eddy_probe_poll_time(0, 1_500, 2_000);
     d.eddy_probe_poll_time(0, 2_400, 2_900);
     d.eddy_probe_poll_time(0, 1_400, 0);
-    d.eddy_probe_poll_time(7, 9_999, 9_999); // no such probe: ignored
+    d.eddy_probe_poll_time(7, 9_999, 9_999); // no such eddy probe: ignored
     let r: EddyProbeStatsResult = reply(&mut d, EddyProbeStatsEp::REQ_ID, &0u8);
     let s = r.unwrap();
     assert_eq!(s.polls, 3);

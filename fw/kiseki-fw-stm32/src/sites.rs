@@ -51,10 +51,10 @@ pub enum Site {
     DriverBus,
     /// Socket line jobs.
     SocketBus,
-    /// Probe sampling and configuration task. Under the lock: store one
-    /// sample (`probe_sample`), take a job or copy the configuration,
+    /// EddyProbe sampling and configuration task. Under the lock: store one
+    /// sample (`eddy_probe_sample`), take a job or copy the configuration,
     /// finish a job; I2C transfers, the read tick and log lines are outside.
-    Probe,
+    EddyProbe,
     /// Supervisor: LED, statistics. Under the lock: read fault/host/reboot
     /// state and set the LED pin; take the statistics (copies); the
     /// motion-stall latch. Every log line is after the lock.
@@ -80,7 +80,7 @@ pub const NAMES: [&str; SITES] = [
     "can-handle",
     "driver-bus",
     "socket-bus",
-    "probe",
+    "eddy-probe",
     "supervisor",
     "log",
     "link-work",

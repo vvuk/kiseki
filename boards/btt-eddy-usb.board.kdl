@@ -11,7 +11,7 @@
 // Still needed:
 //   1. I2C0 external pull-ups fitted or not: hardware test #217 decides.
 //      The bus clock and the internal pull-ups are not board facts here:
-//      build options KISEKI_PROBE_KHZ / KISEKI_PROBE_PULLUPS (this board's
+//      build options KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS (this
 //      image defaults to 100 kHz with internal pull-ups) that the printer
 //      config's `i2c-khz` / `i2c-internal-pull-ups` must match.
 //   2. Status LED: GPIO and polarity, if there is one (none declared).

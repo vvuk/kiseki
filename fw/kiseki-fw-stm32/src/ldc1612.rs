@@ -7,7 +7,7 @@
 //! ([`crate::i2c_bus::Port`]) and device lock (`docs/eddy-probe.md`).
 //!
 //! A thread-mode task, never the motion interrupt. The hand-off below
-//! takes the device lock at the `Probe` lateness site for a few µs per
+//! takes the device lock at the `EddyProbe` lateness site for a few µs per
 //! call; each reading is stamped with the device tick read before the
 //! lock (waiting for a motion tick in progress neither lengthens the
 //! hold nor skews the stamp).
@@ -20,47 +20,48 @@ use crate::outbox::ChannelOutbox;
 use crate::sites::Site;
 use defmt::info;
 use kiseki_fw_support::ldc1612_task::{self as task, EddyProbeLink, PollTime};
-use kiseki_proto::{ProbeConfig, ProbeConfigResult, ProbeReading};
+use kiseki_proto::{EddyProbeConfig, EddyProbeConfigResult, EddyProbeReading};
 
-/// Probe index this task samples.
-const PROBE: u8 = 0;
+/// EddyProbe index this task samples.
+const EDDY_PROBE: u8 = 0;
 
 struct Link;
 
 impl EddyProbeLink for Link {
-    fn take_job(&mut self) -> Option<ProbeConfig> {
-        motion::with_link_at(Site::Probe, |l| l.ctx.take_probe_job())
+    fn take_job(&mut self) -> Option<EddyProbeConfig> {
+        motion::with_link_at(Site::EddyProbe, |l| l.ctx.take_eddy_probe_job())
             .flatten()
             .map(|j| j.cfg)
     }
 
-    fn config(&mut self) -> Option<ProbeConfig> {
-        motion::with_link_at(Site::Probe, |l| l.ctx.probe_config(PROBE)).flatten()
+    fn config(&mut self) -> Option<EddyProbeConfig> {
+        motion::with_link_at(Site::EddyProbe, |l| l.ctx.eddy_probe_config(EDDY_PROBE)).flatten()
     }
 
-    fn push(&mut self, reading: ProbeReading, poll: Option<PollTime>) {
+    fn push(&mut self, reading: EddyProbeReading, poll: Option<PollTime>) {
         let tick = TickTimer::now_raw();
-        motion::with_link_at(Site::Probe, |l| {
-            l.ctx.probe_sample(PROBE, tick, reading);
+        motion::with_link_at(Site::EddyProbe, |l| {
+            l.ctx.eddy_probe_sample(EDDY_PROBE, tick, reading);
             if let Some(t) = poll {
-                l.ctx.eddy_probe_poll_time(PROBE, t.dur_us, t.interval_us);
+                l.ctx
+                    .eddy_probe_poll_time(EDDY_PROBE, t.dur_us, t.interval_us);
             }
         });
     }
 
-    async fn finish(&mut self, r: ProbeConfigResult) {
+    async fn finish(&mut self, r: EddyProbeConfigResult) {
         // A session end cancelled the job: finishing it is then a no-op.
         let _ = crate::outbox::wait_room(&motion::TX).await;
-        motion::with_link_at(Site::Probe, |l| {
+        motion::with_link_at(Site::EddyProbe, |l| {
             let mut out = ChannelOutbox::new(&motion::TX);
-            l.ctx.finish_probe_job(r, &mut out);
+            l.ctx.finish_eddy_probe_job(r, &mut out);
         });
     }
 }
 
 /// The sampling task (never returns).
 pub async fn run(mut port: Port) -> ! {
-    let (name, scl_name, sda_name) = board::PROBE_BUS;
+    let (name, scl_name, sda_name) = board::EDDY_PROBE_BUS;
     info!("ldc1612 bus {} (SCL {}, SDA {})", name, scl_name, sda_name);
-    task::run(&mut port, &mut Link, &board::PROBE_BUILT).await
+    task::run(&mut port, &mut Link, &board::EDDY_PROBE_BUILT).await
 }

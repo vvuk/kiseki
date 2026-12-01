@@ -14,7 +14,7 @@ Generic (move): in fw/kiseki-fw-support/src/ldc1612.rs: bus timing constants and
 
 Chip-specific (stays): register map, config/init values, id check, status latch, data assembly, poll period, reset delay.
 
-Shape: fw-support `i2c` module (host-tested: recovery, health, timing, bus matching) + a firmware-side bus type in the stm32 crate that a device driver borrows; ldc1612 becomes a client of it. Keep behaviour identical (same timeouts, same faults); all firmware images build; fw-support tests pass. Consider whether the wire-level ProbeBus/KISEKI_PROBE naming should become a generic I2C bus declaration in board files (note only; separate decision). Related: ksk-19g5 (probe bus on H7), ksk-b255 (probe on EBB36) should build on the split module.
+Shape: fw-support `i2c` module (host-tested: recovery, health, timing, bus matching) + a firmware-side bus type in the stm32 crate that a device driver borrows; ldc1612 becomes a client of it. Keep behaviour identical (same timeouts, same faults); all firmware images build; fw-support tests pass. Consider whether the wire-level ProbeBus/KISEKI_EDDY_PROBE naming should become a generic I2C bus declaration in board files (note only; separate decision). Related: ksk-19g5 (probe bus on H7), ksk-b255 (probe on EBB36) should build on the split module.
 
 ## Summary of Changes
 
@@ -23,4 +23,4 @@ Shape: fw-support `i2c` module (host-tested: recovery, health, timing, bus match
 - New `fw/kiseki-fw-stm32/src/i2c_bus.rs`: `Bus` (hardware setup, bounded `read16`/`write16`), `Failed`, `clear_bus`, GPIO `Lines`. `probe.rs` is a client of it.
 - Behaviour, timeouts, error mapping and wire unchanged. EBB36+probe text 107364 -> 107396 bytes.
 - Docs: eddy-probe.md, fw/README.md.
-- Note (not decided): a generic board-file I2C declaration could replace the probe-named KISEKI_PROBE / ProbeBus when a second I2C device appears; i2c_bus.rs still uses the probe-named board aliases (ProbeI2c, ProbeIrqs), which is the part to generalise then.
+- Note (not decided): a generic board-file I2C declaration could replace the probe-named KISEKI_EDDY_PROBE / ProbeBus when a second I2C device appears; i2c_bus.rs still uses the probe-named board aliases (ProbeI2c, ProbeIrqs), which is the part to generalise then.

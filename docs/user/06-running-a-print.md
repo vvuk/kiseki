@@ -167,7 +167,7 @@ kiseki-cli --config printers/ender3-skr-mini.kdl --sim --sim-start 20,20,3 \
 | `temps` | every heater's reading, target and duty; every fan |
 | `heat <heater> <°C>`, `wait <heater>`, `fan <fan> <0..1>` | set a target, wait for it, set a fan |
 | `calibrate <heater> <°C> [fan]` | record a heat-up and fit the model controller's parameters |
-| `probe`, `probe-calibrate start\|accept\|abort\|reset-jog`, `zjog <mm>` | eddy probe (below) |
+| `eddy-probe`, `eddy-probe-calibrate start\|accept\|abort\|reset-jog`, `zjog <mm>` | eddy probe (below) |
 | `z-tilt`, `probe-at <x> <y>` | Z tilt (below) |
 | `mesh calibrate\|clear\|show` | bed mesh (below) |
 | `recover` | after a fault: clear it and return to a usable state |
@@ -208,30 +208,30 @@ calibration that maps the probe's frequency to height. The procedure:
 
 ```sh
 kiseki-cli --config printers/ender3-skr-mini.kdl --sim --sim-start 30,30,6 machine \
-  "home x y; probe-calibrate start; zjog -1; zjog -1; zjog -1; zjog -1; zjog -1; zjog -1; probe-calibrate accept; home z; probe"
+  "home x y; eddy-probe-calibrate start; zjog -1; zjog -1; zjog -1; zjog -1; zjog -1; zjog -1; eddy-probe-calibrate accept; home z; probe"
 ```
 
-1. `probe` shows the chip ids, the calibration state and a reading.
-2. `probe-calibrate start` moves to the calibration position. Z is now
+1. `eddy-probe` shows the chip ids, the calibration state and a reading.
+2. `eddy-probe-calibrate start` moves to the calibration position. Z is now
    unhomed.
 3. `zjog -<mm>` (at most 5 mm per jog), then smaller steps, lowers the
    nozzle until a sheet of paper under it just drags. Each jog prints the
    reading. The total travel is bounded (`calibrate { max-descent }`).
-4. `probe-calibrate accept` declares this position Z = 0, lifts, samples
+4. `eddy-probe-calibrate accept` declares this position Z = 0, lifts, samples
    every 0.1 mm on the way down, fits the map and writes it.
 5. `home z` then homes with the probe.
 
 ```text
 zjog -1: 3046006.0 Hz (± 2.8 Hz, 25 samples, DATA 34069001), height 0.9993 mm
 zjog -1: 3075851.7 Hz (± 3.0 Hz, 25 samples, DATA 34402819), height -0.0003 mm
-probe calibration: this position is Z = 0; up to the top, then sampling every height on the way down to Z = 0
-probe calibration: 51 points 0.000..5.000 mm, 3006226..3075851 Hz, fit RMS 0.0009 mm (largest 0.0026 mm); written to /tmp/kiseki-sim-ender3-skr-mini.probe.kdl
+eddy-probe calibration: this position is Z = 0; up to the top, then sampling every height on the way down to Z = 0
+eddy-probe calibration: 51 points 0.000..5.000 mm, 3006226..3075851 Hz, fit RMS 0.0009 mm (largest 0.0026 mm); written to /tmp/kiseki-sim-ender3-skr-mini.eddy-probe.kdl
 homed Z with the probe: 3028149.5 Hz (± 2.7 Hz, 25 samples, DATA 33869279), height 1.9816 mm; correction -0.0009 mm, overshoot 0.0127 mm, lifted first, stop latency 2.55 ms
 ```
 
 On the simulator the probe uses a calibration from the simulator's own
 model, and a calibration run writes to the temporary directory, never next
-to the config. On a real machine the file is `<printer>.probe.kdl` next to
+to the config. On a real machine the file is `<printer>.eddy-probe.kdl` next to
 the config, and **`zjog` moves blind**: every step goes down by what you
 type.
 
@@ -240,7 +240,7 @@ On a real printer, start `home z` with the nozzle less than
 probe approach goes no further than that, in 1 mm steps, and faults if
 the reading does not show the bed coming closer. An unhomed Z is brought
 to the bed by guarded `zjog` steps of a distance you type, inside
-`probe-calibrate`. On a printer whose Z drops when the motors are
+`eddy-probe-calibrate`. On a printer whose Z drops when the motors are
 released (a belted Z), do every Z step in **one interactive session**
 (`kiseki-cli --config FILE machine` with no commands: one command per
 line), because the motors are released at the end of every `machine`

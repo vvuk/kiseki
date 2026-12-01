@@ -57,8 +57,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=KISEKI_ALLOW_PLACEHOLDER");
     println!("cargo:rerun-if-env-changed=KISEKI_DEVICE_ID");
     println!("cargo:rerun-if-env-changed=KISEKI_WATCHDOG");
-    println!("cargo:rerun-if-env-changed=KISEKI_PROBE_KHZ");
-    println!("cargo:rerun-if-env-changed=KISEKI_PROBE_PULLUPS");
+    println!("cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_KHZ");
+    println!("cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_PULLUPS");
     println!("cargo:rerun-if-changed=build.rs");
     let board_path = match std::env::var("KISEKI_BOARD") {
         Ok(p) if Path::new(&p).is_absolute() => PathBuf::from(p),
@@ -234,7 +234,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(link_usb)");
     println!("cargo::rustc-check-cfg=cfg(link_can)");
     println!("cargo::rustc-cfg=link_usb");
-    println!("cargo::rustc-check-cfg=cfg(probe_bus)");
+    println!("cargo::rustc-check-cfg=cfg(eddy_probe_bus)");
     println!("cargo::rustc-check-cfg=cfg(adc)");
     let led = board.resources.iter().find_map(|r| match &r.kind {
         ResourceKind::Led(o) => Some((r.name.clone(), o.clone())),
@@ -262,7 +262,7 @@ fn main() {
         }
     }
 
-    // The probe bus: the board's first `i2c-bus` (pin functions:
+    // The eddy probe bus: the board's first `i2c-bus` (pin functions:
     // `kiseki_fw_support::chip::rp2040_i2c_pin`, host-tested).
     let i2c = board
         .buses
@@ -275,18 +275,21 @@ fn main() {
             _ => None,
         });
     // The bus clock and the internal pull-ups: build options shared with
-    // the STM32 image (`KISEKI_PROBE_KHZ` 100|400, `KISEKI_PROBE_PULLUPS`
+    // the STM32 image (`KISEKI_EDDY_PROBE_KHZ` 100|400, `KISEKI_EDDY_PROBE_PULLUPS`
     // internal|external), checked by the device against the printer
     // config's `i2c-khz` / `i2c-internal-pull-ups` (the `bus_mode` byte).
     // Unset, this crate builds 100 kHz with internal pull-ups on: a board
     // whose external pull-ups are not confirmed (the Eddy USB, test #217)
     // is only in spec at standard mode (docs/rp2040.md, "Bus clock").
-    let (khz_spec, pu_spec) = (env("KISEKI_PROBE_KHZ"), env("KISEKI_PROBE_PULLUPS"));
+    let (khz_spec, pu_spec) = (
+        env("KISEKI_EDDY_PROBE_KHZ"),
+        env("KISEKI_EDDY_PROBE_PULLUPS"),
+    );
     if i2c.is_none() && (khz_spec.is_some() || pu_spec.is_some()) {
-        fail("KISEKI_PROBE_KHZ / KISEKI_PROBE_PULLUPS: this board has no i2c-bus");
+        fail("KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS: this board has no i2c-bus");
     }
     if let Some((i, name, periph, scl, sda)) = &i2c {
-        let mode = kiseki_fw_support::tables::probe_bus_mode(
+        let mode = kiseki_fw_support::tables::eddy_probe_bus_mode(
             Some(khz_spec.as_deref().unwrap_or("100")),
             Some(pu_spec.as_deref().unwrap_or("internal")),
         )
@@ -310,9 +313,9 @@ fn main() {
             n
         };
         let (scl_n, sda_n) = (pin(scl, "SCL", 1), pin(sda, "SDA", 0));
-        println!("cargo::rustc-cfg=probe_bus");
+        println!("cargo::rustc-cfg=eddy_probe_bus");
         // Board bus index as the printer config's `sensor="<dev>:<bus>"`
-        // sends it (`ProbeBus::Board`); a pin request never matches
+        // sends it (`EddyProbeBus::Board`); a pin request never matches
         // (0xFE: no STM32-style pin code exists for an RP2040 GPIO).
         let index = board
             .buses
@@ -322,10 +325,10 @@ fn main() {
             .count();
         let _ = writeln!(
             rs,
-            "/// The probe bus (board `i2c-bus`, its block and pins).\npub const PROBE_BUS: (&str, &str, &str) = ({name:?}, {:?}, {:?});\n\
-             /// The bus this image drives with its clock and pull-ups, for the host's request check.\npub const PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: Some({index}), scl: 0xFE, sda: 0xFE, mode: kiseki_proto::ProbeBusMode {{ khz: {khz}, internal_pull_ups: {pu} }} }};\n\
-             /// (I2C block, SCL, SDA) peripherals.\nmacro_rules! probe_parts {{ ($p:ident) => {{ ($p.{periph}, $p.PIN_{scl_n}, $p.PIN_{sda_n}) }}; }}\npub(crate) use probe_parts;\n\
-             // The I2C block's interrupt binding.\nembassy_rp::bind_interrupts!(pub struct ProbeIrqs {{ {periph}_IRQ => embassy_rp::i2c::InterruptHandler<embassy_rp::peripherals::{periph}>; }});",
+            "/// The eddy probe bus (board `i2c-bus`, its block and pins).\npub const EDDY_PROBE_BUS: (&str, &str, &str) = ({name:?}, {:?}, {:?});\n\
+             /// The bus this image drives with its clock and pull-ups, for the host's request check.\npub const EDDY_PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: Some({index}), scl: 0xFE, sda: 0xFE, mode: kiseki_proto::EddyProbeBusMode {{ khz: {khz}, internal_pull_ups: {pu} }} }};\n\
+             /// (I2C block, SCL, SDA) peripherals.\nmacro_rules! eddy_probe_parts {{ ($p:ident) => {{ ($p.{periph}, $p.PIN_{scl_n}, $p.PIN_{sda_n}) }}; }}\npub(crate) use eddy_probe_parts;\n\
+             // The I2C block's interrupt binding.\nembassy_rp::bind_interrupts!(pub struct EddyProbeIrqs {{ {periph}_IRQ => embassy_rp::i2c::InterruptHandler<embassy_rp::peripherals::{periph}>; }});",
             scl.as_str(),
             sda.as_str(),
             khz = mode.khz,

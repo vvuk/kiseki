@@ -103,9 +103,9 @@ pub fn ender_z_switch() -> String {
     let i = t.find("\nbed-mesh {").unwrap();
     let j = i + t[i..].find("\n}\n").unwrap() + 3;
     let t = format!("{}{}", &t[..i], &t[j..]);
-    assert!(t.contains("endstop probe=\"eddy\"") && t.contains("xy-position 117.5 117.5"));
+    assert!(t.contains("endstop eddy-probe=\"eddy\"") && t.contains("xy-position 117.5 117.5"));
     t.replace(
-        "endstop probe=\"eddy\"",
+        "endstop eddy-probe=\"eddy\"",
         "endstop \"main:Z-STOP\" trigger=\"high\"",
     )
     .replace("xy-position 117.5 117.5", "second-speed 1")

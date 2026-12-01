@@ -3,13 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The build's I2C bus as the shared LDC1612 task's [`BusPort`]
-//! (`KISEKI_PROBE`, `board::PROBE_BUS`; the task and its tests are
+//! (`KISEKI_EDDY_PROBE`, `board::EDDY_PROBE_BUS`; the task and its tests are
 //! `kiseki_fw_support::ldc1612_task`, the bus logic `kiseki_fw_support::i2c`).
 //!
 //! [`Port::open`] builds the embassy-stm32 async driver (DMA +
-//! interrupts) at the build's clock and pull-ups (`board::PROBE_BUILT.mode`:
-//! 400 kHz without internal pull-ups unless `KISEKI_PROBE_KHZ` /
-//! `KISEKI_PROBE_PULLUPS` say otherwise). Embassy's `Config::timeout` (the
+//! interrupts) at the build's clock and pull-ups (`board::EDDY_PROBE_BUILT.mode`:
+//! 400 kHz without internal pull-ups unless `KISEKI_EDDY_PROBE_KHZ` /
+//! `KISEKI_EDDY_PROBE_PULLUPS` say otherwise). Embassy's `Config::timeout` (the
 //! task's per-transfer bound, `i2c::transaction_timeout_us`) bounds its own
 //! busy waits on BUSY/START inside a transfer; the task bounds every
 //! transfer future with the same value. Building the driver resets the
@@ -34,13 +34,13 @@ use kiseki_fw_support::i2c as bus;
 use kiseki_fw_support::ldc1612_task::{BusPort, OdLines};
 
 /// The build's bus clock, kHz.
-const KHZ: u16 = board::PROBE_BUILT.mode.khz;
+const KHZ: u16 = board::EDDY_PROBE_BUILT.mode.khz;
 
-/// (I2C, SCL, SDA, TX DMA, RX DMA), from `board::probe_parts!`.
+/// (I2C, SCL, SDA, TX DMA, RX DMA), from `board::eddy_probe_parts!`.
 pub struct Port {
-    pub i2c: Peri<'static, board::ProbeI2c>,
-    pub scl: Peri<'static, board::ProbeScl>,
-    pub sda: Peri<'static, board::ProbeSda>,
+    pub i2c: Peri<'static, board::EddyProbeI2c>,
+    pub scl: Peri<'static, board::EddyProbeScl>,
+    pub sda: Peri<'static, board::EddyProbeSda>,
     pub tx: Peri<'static, DMA1_CH1>,
     pub rx: Peri<'static, DMA1_CH2>,
 }
@@ -71,15 +71,15 @@ impl BusPort for Port {
         let mut c = i2c::Config::default();
         c.frequency = Hertz(u32::from(KHZ) * 1_000);
         c.timeout = Duration::from_micros(u64::from(bus::transaction_timeout_us(KHZ)));
-        c.scl_pullup = board::PROBE_BUILT.mode.internal_pull_ups;
-        c.sda_pullup = board::PROBE_BUILT.mode.internal_pull_ups;
+        c.scl_pullup = board::EDDY_PROBE_BUILT.mode.internal_pull_ups;
+        c.sda_pullup = board::EDDY_PROBE_BUILT.mode.internal_pull_ups;
         I2c::new(
             self.i2c.reborrow(),
             self.scl.reborrow(),
             self.sda.reborrow(),
             self.tx.reborrow(),
             self.rx.reborrow(),
-            board::ProbeIrqs,
+            board::EddyProbeIrqs,
             c,
         )
     }

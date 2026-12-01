@@ -585,11 +585,11 @@ pub struct SystemInfo {
 }
 
 /// Number of housekeeping chores in [`TickTiming`] (fw-core's `Chore`
-/// order: thermal, credits, host-watch, sensors, probe-flush, board).
+/// order: thermal, credits, host-watch, sensors, eddy-probe-flush, board).
 pub const TIMING_CHORES: usize = 6;
 
 /// Number of thread-mode lock sites in [`TickTiming::holds`] (firmware
-/// order: unmarked, usb-handle, can-handle, driver-bus, socket-bus, probe,
+/// order: unmarked, usb-handle, can-handle, driver-bus, socket-bus, eddy probe,
 /// supervisor, log, link-work, other).
 pub const TIMING_SITES: usize = 10;
 
@@ -1271,16 +1271,16 @@ pub enum TriggerCondition {
         min_ticks: u32,
     },
     /// Eddy-current probe threshold (`docs/eddy-probe.md`): `count`
-    /// consecutive fresh samples of probe `probe` with their 28-bit data
+    /// consecutive fresh samples of eddy probe `eddy probe` with their 28-bit data
     /// value at or above (`above`) / at or below `threshold`. The trigger
     /// tick is the tick of the first sample of that run (each sample's tick
-    /// is its conversion's estimated mid-point, [`ProbeConfig`]). While
+    /// is its conversion's estimated mid-point, [`EddyProbeConfig`]). While
     /// armed, a sample with an error, a bus error or no fresh sample within
-    /// the probe's `stale_ticks` stops the group and latches a
-    /// `StopMotion` fault ([`FaultCode::ProbeError`], [`FaultCode::ProbeStale`]).
-    Probe {
-        /// Probe index.
-        probe: u8,
+    /// the eddy probe's `stale_ticks` stops the group and latches a
+    /// `StopMotion` fault ([`FaultCode::EddyProbeError`], [`FaultCode::EddyProbeStale`]).
+    EddyProbe {
+        /// EddyProbe index.
+        eddy_probe: u8,
         /// Fire at or above `threshold` (true) or at or below it.
         above: bool,
         /// Raw 28-bit data threshold (`DATA` of SNOSCY9A Eq. 6).
@@ -1345,10 +1345,10 @@ pub enum GroupError {
     Faulted,
     /// The input is not configured ([`InputConfigEp`]).
     InputNotConfigured,
-    /// The probe of a [`TriggerCondition::Probe`] is not configured, its
+    /// The eddy probe of a [`TriggerCondition::EddyProbe`] is not configured, its
     /// latest sample is older than its `stale_ticks` or carries an error:
     /// nothing was armed.
-    ProbeNotReady,
+    EddyProbeNotReady,
     /// Join or trigger arm while a driver job on a socket line is running
     /// (its software UART masks interrupts); retry after its reply.
     SocketBusy,
@@ -1366,9 +1366,9 @@ pub enum StopCause {
     /// Disarmed while member motors still had motion ([`GroupDisarmEp`]
     /// stops them; reported only in [`DisarmAck`]).
     Disarm,
-    /// The probe of the armed [`TriggerCondition::Probe`] failed or went
+    /// The eddy probe of the armed [`TriggerCondition::EddyProbe`] failed or went
     /// stale (a fault is raised too).
-    ProbeFault,
+    EddyProbeFault,
 }
 
 /// Trigger fired (device -> host, [`TriggeredTopic`]).
@@ -1430,31 +1430,31 @@ pub struct DisarmAck {
 
 // ---------------------------------------------------------------- eddy-current probe
 
-/// Samples per [`ProbeBatch`] (the batch fits [`MIN_LINK_MESSAGE`]).
-pub const PROBE_BATCH_LEN: usize = 4;
-/// Shortest interval between two [`ProbeBatch`]es of one probe, ms
+/// Samples per [`EddyProbeBatch`] (the batch fits [`MIN_LINK_MESSAGE`]).
+pub const EDDY_PROBE_BATCH_LEN: usize = 4;
+/// Shortest interval between two [`EddyProbeBatch`]es of one eddy probe, ms
 /// (device-enforced): at most 66 batches = 266 samples per second per
-/// probe, above the default 250 conversions/s; samples that would need
+/// eddy probe, above the default 250 conversions/s; samples that would need
 /// more are dropped and counted (the host decimates faster rates instead,
 /// so a stationary reading keeps every sample it asks for). PROPOSED.
-pub const PROBE_BATCH_MIN_MS: u32 = 15;
-/// Largest `count` of a [`TriggerCondition::Probe`].
-pub const PROBE_MAX_COUNT: u8 = 16;
+pub const EDDY_PROBE_BATCH_MIN_MS: u32 = 15;
+/// Largest `count` of a [`TriggerCondition::EddyProbe`].
+pub const EDDY_PROBE_MAX_COUNT: u8 = 16;
 
 /// Reference clock of an LDC1612 (`CONFIG.REF_CLK_SRC`, SNOSCY9A Table 27).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProbeClock {
+pub enum EddyProbeClock {
     /// Internal oscillator (43.4 MHz typical, 35 to 55 MHz, SNOSCY9A §6.5).
     Internal,
     /// A clock on the CLKIN pin (an oscillator on the coil board).
     External,
 }
 
-/// The I2C bus a probe's chip is on: the printer config's choice, carried
+/// The I2C bus an eddy probe's chip is on: the printer config's choice, carried
 /// to the device, which refuses a bus its image cannot drive
-/// ([`ProbeError::Bus`]).
+/// ([`EddyProbeError::Bus`]).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProbeBus {
+pub enum EddyProbeBus {
     /// The board file's `i2c-bus` number `n` (0 = the first `i2c-bus` in
     /// the file).
     Board(u8),
@@ -1468,59 +1468,59 @@ pub enum ProbeBus {
     },
 }
 
-/// Clock and pull-ups of a probe's I2C bus: the printer config's choice
-/// (`probe { i2c-khz; i2c-internal-pull-ups }`), fixed in the image at
-/// build time (`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`). Carried as one
-/// byte ([`ProbeBusMode::code`], [`ProbeConfig::bus_mode`]) so the device
-/// refuses a config its image was not built for ([`ProbeError::Bus`]),
-/// like [`ProbeBus`]; the byte keeps the decoder small (the EBB36 image
+/// Clock and pull-ups of an eddy probe's I2C bus: the printer config's choice
+/// (`eddy-probe { i2c-khz; i2c-internal-pull-ups }`), fixed in the image at
+/// build time (`KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`). Carried as one
+/// byte ([`EddyProbeBusMode::code`], [`EddyProbeConfig::bus_mode`]) so the device
+/// refuses a config its image was not built for ([`EddyProbeError::Bus`]),
+/// like [`EddyProbeBus`]; the byte keeps the decoder small (the EBB36 image
 /// has little flash to spare).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProbeBusMode {
-    /// SCL clock, kHz: [`PROBE_I2C_KHZ_FAST`] (the default) or
-    /// [`PROBE_I2C_KHZ_STANDARD`].
+pub struct EddyProbeBusMode {
+    /// SCL clock, kHz: [`EDDY_PROBE_I2C_KHZ_FAST`] (the default) or
+    /// [`EDDY_PROBE_I2C_KHZ_STANDARD`].
     pub khz: u16,
     /// The MCU's internal pull-ups on SCL and SDA (a coil board without
     /// its own, `docs/eddy-probe.md` "Firmware"); default off.
     pub internal_pull_ups: bool,
 }
 
-/// [`ProbeConfig::bus_mode`] bit: standard mode (100 kHz); clear = fast
+/// [`EddyProbeConfig::bus_mode`] bit: standard mode (100 kHz); clear = fast
 /// mode (400 kHz).
-pub const PROBE_BUS_STANDARD_MODE: u8 = 1 << 0;
-/// [`ProbeConfig::bus_mode`] bit: the MCU's internal pull-ups on.
-pub const PROBE_BUS_INTERNAL_PULL_UPS: u8 = 1 << 1;
+pub const EDDY_PROBE_BUS_STANDARD_MODE: u8 = 1 << 0;
+/// [`EddyProbeConfig::bus_mode`] bit: the MCU's internal pull-ups on.
+pub const EDDY_PROBE_BUS_INTERNAL_PULL_UPS: u8 = 1 << 1;
 
 /// I2C fast mode, kHz (the default; the LDC1612's maximum, SNOSCY9A
 /// §7.5.1).
-pub const PROBE_I2C_KHZ_FAST: u16 = 400;
+pub const EDDY_PROBE_I2C_KHZ_FAST: u16 = 400;
 /// I2C standard mode, kHz.
-pub const PROBE_I2C_KHZ_STANDARD: u16 = 100;
+pub const EDDY_PROBE_I2C_KHZ_STANDARD: u16 = 100;
 
-impl ProbeBusMode {
+impl EddyProbeBusMode {
     /// 400 kHz, no internal pull-ups.
-    pub const DEFAULT: ProbeBusMode = ProbeBusMode {
-        khz: PROBE_I2C_KHZ_FAST,
+    pub const DEFAULT: EddyProbeBusMode = EddyProbeBusMode {
+        khz: EDDY_PROBE_I2C_KHZ_FAST,
         internal_pull_ups: false,
     };
 
     /// The wire byte (0 = the default).
     pub const fn code(self) -> u8 {
         let mut c = 0;
-        if self.khz == PROBE_I2C_KHZ_STANDARD {
-            c |= PROBE_BUS_STANDARD_MODE;
+        if self.khz == EDDY_PROBE_I2C_KHZ_STANDARD {
+            c |= EDDY_PROBE_BUS_STANDARD_MODE;
         }
         if self.internal_pull_ups {
-            c |= PROBE_BUS_INTERNAL_PULL_UPS;
+            c |= EDDY_PROBE_BUS_INTERNAL_PULL_UPS;
         }
         c
     }
 }
 
-/// Probe bus timing derived from the bus clock, shared by the firmware
+/// EddyProbe bus timing derived from the bus clock, shared by the firmware
 /// (poll period, per-transfer timeout) and the host (latency budget, the
 /// sample's mid-point estimate): `docs/eddy-probe.md`, "Latency budget".
-pub mod probe_timing {
+pub mod eddy_probe_timing {
     /// Bit times of one 16-bit register read (SNOSCY9A Fig. 12): START,
     /// address+W (9), register (9), repeated START, address+R (9), two
     /// bytes (18), STOP: 47 including the START/STOP conditions.
@@ -1537,7 +1537,7 @@ pub mod probe_timing {
         us.div_ceil(500) * 500
     }
 
-    /// Poll period of the probe task, µs: a poll (STATUS, DATA MSB, LSB =
+    /// Poll period of the eddy probe task, µs: a poll (STATUS, DATA MSB, LSB =
     /// three reads) takes at most three quarters of it, at least 1 ms;
     /// 1 000 µs at 400 kHz, 2 000 µs at 100 kHz.
     pub const fn poll_us(khz: u16) -> u32 {
@@ -1553,20 +1553,20 @@ pub mod probe_timing {
     }
 }
 
-/// Request of [`ProbeConfigEp`]: (re)configure probe `probe`, an LDC1612
+/// Request of [`EddyProbeConfigEp`]: (re)configure eddy probe `eddy probe`, an LDC1612
 /// on the I2C bus `bus`, single channel, continuous conversion.
 /// The register values are the chip's (SNOSCY9A §7.6); the host computes
 /// them from the printer config. The device writes them in sleep mode
 /// (§7.4.1), checks the chip ids, starts conversions and sampling. Refused
-/// while a trigger on this probe is armed. RAM only.
+/// while a trigger on this eddy probe is armed. RAM only.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProbeConfig {
-    /// Probe index.
-    pub probe: u8,
+pub struct EddyProbeConfig {
+    /// EddyProbe index.
+    pub eddy_probe: u8,
     /// The I2C bus.
-    pub bus: ProbeBus,
-    /// The bus's clock and pull-ups ([`ProbeBusMode::code`]: bit 0
-    /// [`PROBE_BUS_STANDARD_MODE`], bit 1 [`PROBE_BUS_INTERNAL_PULL_UPS`];
+    pub bus: EddyProbeBus,
+    /// The bus's clock and pull-ups ([`EddyProbeBusMode::code`]: bit 0
+    /// [`EDDY_PROBE_BUS_STANDARD_MODE`], bit 1 [`EDDY_PROBE_BUS_INTERNAL_PULL_UPS`];
     /// 0 = 400 kHz, external pull-ups).
     pub bus_mode: u8,
     /// 7-bit I2C address (0x2A ADDR low, 0x2B ADDR high, §7.5.1).
@@ -1583,94 +1583,94 @@ pub struct ProbeConfig {
     /// `IDRIVEx` code 0..=31 (`DRIVE_CURRENTx` 15:11, Table 30).
     pub idrive: u8,
     /// Reference clock source.
-    pub clock: ProbeClock,
+    pub clock: EddyProbeClock,
     /// `MUX_CONFIG.DEGLITCH` code: 1, 4, 5 or 7 (Table 28).
     pub deglitch: u8,
     /// Subtracted from the tick at which a conversion was read to give the
     /// sample's tick (the host's estimate of the conversion's mid-point
     /// age: half a conversion plus half a poll period).
     pub sample_offset_ticks: u32,
-    /// Largest age of the latest sample while a trigger on this probe is
+    /// Largest age of the latest sample while a trigger on this eddy probe is
     /// armed, device ticks (>= 1 ms of ticks, < 2^31).
     pub stale_ticks: u32,
     /// `STATUS` error bits (Table 25) that, alone, mark a conversion as
-    /// "far from metal" ([`ProbeReading::Far`]) instead of an error. Only
-    /// [`PROBE_FAR_ALLOWED`] may be set (the device refuses anything else,
-    /// [`ProbeError::BadParameter`]); 0 = every error bit is fatal.
+    /// "far from metal" ([`EddyProbeReading::Far`]) instead of an error. Only
+    /// [`EDDY_PROBE_FAR_ALLOWED`] may be set (the device refuses anything else,
+    /// [`EddyProbeError::BadParameter`]); 0 = every error bit is fatal.
     pub far_status: u16,
 }
 
 /// `STATUS.ERR_AHE` (bit 10, Table 25): sensor amplitude above the
 /// chip's upper threshold, which a fixed drive current gives with the coil
 /// far from metal (little eddy-current loss).
-pub const PROBE_STATUS_AHE: u16 = 1 << 10;
-/// The only `STATUS` error bits a [`ProbeConfig::far_status`] may name
+pub const EDDY_PROBE_STATUS_AHE: u16 = 1 << 10;
+/// The only `STATUS` error bits a [`EddyProbeConfig::far_status`] may name
 /// (`docs/eddy-probe.md`, "Chip error flags"): under-range, over-range and
 /// watchdog invalidate the conversion, amplitude-low means strong damping
 /// (near metal or a fault), zero-count no measurement; none of those may
 /// pass as "far".
-pub const PROBE_FAR_ALLOWED: u16 = PROBE_STATUS_AHE;
+pub const EDDY_PROBE_FAR_ALLOWED: u16 = EDDY_PROBE_STATUS_AHE;
 
 /// Chip ids read at configuration (`MANUFACTURER_ID`, `DEVICE_ID`).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProbeChipId {
+pub struct EddyProbeChipId {
     /// 0x5449 for TI (Fig. 14).
     pub manufacturer: u16,
     /// 0x3055 for the LDC1612/LDC1614 (Fig. 14).
     pub device: u16,
 }
 
-/// Why a probe request failed.
+/// Why an eddy probe request failed.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum ProbeError {
-    /// No such probe (this image has no probe bus, or the index is out of
+pub enum EddyProbeError {
+    /// No such eddy probe (this image has no eddy probe bus, or the index is out of
     /// range).
-    NoSuchProbe,
+    NoSuchEddyProbe,
     /// A register value or parameter is out of the allowed range.
     BadParameter,
     /// A configuration is already in progress.
     Busy,
-    /// A trigger on this probe is armed; disarm first.
+    /// A trigger on this eddy probe is armed; disarm first.
     Armed,
     /// No acknowledge at the address (chip missing, unpowered or wired
     /// wrong).
     NoChip,
-    /// The ids read back are not an LDC1612/LDC1614 ([`ProbeChipId`] as
+    /// The ids read back are not an LDC1612/LDC1614 ([`EddyProbeChipId`] as
     /// `manufacturer << 16 | device`).
     WrongChip(u32),
     /// I2C bus error (arbitration, bus error, timeout) or the bus could
     /// not be brought up.
     Bus,
-    /// The probe is not configured.
+    /// The eddy probe is not configured.
     NotConfigured,
     /// The device tripped its motion-interrupt overrun guard
     /// ([`FaultCode::TickOverrun`]): nothing is configured until reset.
     Faulted,
 }
 
-/// Response of [`ProbeConfigEp`].
-pub type ProbeConfigResult = Result<ProbeChipId, ProbeError>;
+/// Response of [`EddyProbeConfigEp`].
+pub type EddyProbeConfigResult = Result<EddyProbeChipId, EddyProbeError>;
 
-/// Request of [`ProbeStreamEp`]: publish every `decimate`-th sample of
-/// probe `probe` in [`ProbeBatch`]es (0 = off; boots off). Bounded by
-/// [`PROBE_BATCH_MIN_MS`].
+/// Request of [`EddyProbeStreamEp`]: publish every `decimate`-th sample of
+/// eddy probe `eddy probe` in [`EddyProbeBatch`]es (0 = off; boots off). Bounded by
+/// [`EDDY_PROBE_BATCH_MIN_MS`].
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProbeStream {
-    /// Probe index.
-    pub probe: u8,
+pub struct EddyProbeStream {
+    /// EddyProbe index.
+    pub eddy_probe: u8,
     /// Every n-th sample; 0 stops.
     pub decimate: u16,
 }
 
-/// Response of [`ProbeStreamEp`].
-pub type ProbeStreamResult = Result<(), ProbeError>;
+/// Response of [`EddyProbeStreamEp`].
+pub type EddyProbeStreamResult = Result<(), EddyProbeError>;
 
-/// Response of [`EddyProbeStatsEp`] (request: the probe index): the probe
+/// Response of [`EddyProbeStatsEp`] (request: the eddy probe index): the eddy probe
 /// task's poll timing in the window since the previous read (each read
 /// starts a new window; ksk-yr89). A poll that read DATA is one STATUS
 /// read plus DATA MSB and LSB; its duration on a slow bus shows the real
-/// bit rate (three 47-bit reads, `probe_timing::READ_BITS`) and, with the
+/// bit rate (three 47-bit reads, `eddy_probe_timing::READ_BITS`) and, with the
 /// interval, the firmware share of the stop latency
 /// (`docs/eddy-probe.md` "Latency budget and overshoot").
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1692,11 +1692,11 @@ pub struct EddyProbeStats {
 }
 
 /// Response of [`EddyProbeStatsEp`].
-pub type EddyProbeStatsResult = Result<EddyProbeStats, ProbeError>;
+pub type EddyProbeStatsResult = Result<EddyProbeStats, EddyProbeError>;
 
-/// One reading of a probe.
+/// One reading of an eddy probe.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProbeReading {
+pub enum EddyProbeReading {
     /// `DATAx_MSB << 16 | DATAx_LSB` as read (Tables 1 and 2): bits 27:0
     /// the conversion, bits 31:28 the chip's flags ERR_UR, ERR_OR, ERR_WD,
     /// ERR_AE. A value with any flag set is an error.
@@ -1707,21 +1707,21 @@ pub enum ProbeReading {
     /// The I2C transaction failed (no acknowledge, bus error, timeout).
     Bus,
     /// A conversion arrived with only tolerated `STATUS` error bits
-    /// ([`ProbeConfig::far_status`], the bits as read): "far from metal".
+    /// ([`EddyProbeConfig::far_status`], the bits as read): "far from metal".
     /// Its value is not given: it never counts toward a trigger, never sets
     /// a height, and is fresh (an armed trigger sees it as below the
     /// threshold, not as an error and not as staleness).
     Far(u16),
 }
 
-impl ProbeReading {
-    /// Flag bits of [`ProbeReading::Data`] (ERR_UR, ERR_OR, ERR_WD, ERR_AE).
+impl EddyProbeReading {
+    /// Flag bits of [`EddyProbeReading::Data`] (ERR_UR, ERR_OR, ERR_WD, ERR_AE).
     pub const DATA_FLAGS: u32 = 0xF000_0000;
 
     /// The 28-bit conversion of an error-free reading.
     pub const fn value(self) -> Option<u32> {
         match self {
-            ProbeReading::Data(v) if v & Self::DATA_FLAGS == 0 => Some(v),
+            EddyProbeReading::Data(v) if v & Self::DATA_FLAGS == 0 => Some(v),
             _ => None,
         }
     }
@@ -1731,33 +1731,33 @@ impl ProbeReading {
     /// for a bus error.
     pub const fn code(self) -> u32 {
         match self {
-            ProbeReading::Data(v) => v,
-            ProbeReading::Status(s) | ProbeReading::Far(s) => s as u32,
-            ProbeReading::Bus => u32::MAX,
+            EddyProbeReading::Data(v) => v,
+            EddyProbeReading::Status(s) | EddyProbeReading::Far(s) => s as u32,
+            EddyProbeReading::Bus => u32::MAX,
         }
     }
 }
 
-/// One probe sample.
+/// One eddy probe sample.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProbeSample {
+pub struct EddyProbeSample {
     /// Device tick (the conversion's estimated mid-point).
     pub tick: Tick,
     /// What was read.
-    pub reading: ProbeReading,
+    pub reading: EddyProbeReading,
 }
 
-/// Probe samples (device -> host, [`ProbeTopic`]).
+/// EddyProbe samples (device -> host, [`EddyProbeTopic`]).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProbeBatch {
-    /// Probe index.
-    pub probe: u8,
+pub struct EddyProbeBatch {
+    /// EddyProbe index.
+    pub eddy_probe: u8,
     /// Samples dropped since the previous batch (rate bound, full outbox).
     pub dropped: u16,
     /// Valid entries of `samples`.
     pub count: u8,
     /// Samples, oldest first.
-    pub samples: [ProbeSample; PROBE_BATCH_LEN],
+    pub samples: [EddyProbeSample; EDDY_PROBE_BATCH_LEN],
 }
 
 // ---------------------------------------------------------------- thermal
@@ -2016,8 +2016,8 @@ pub enum FaultSource {
     Group(u8),
     /// A heater (heater index, `kiseki/heater/cfg`); thermal faults.
     Heater(u8),
-    /// An eddy-current probe (probe index, `kiseki/probe/cfg`).
-    Probe(u8),
+    /// An eddy-current probe (eddy probe index, `kiseki/eddy probe/cfg`).
+    EddyProbe(u8),
 }
 
 /// What happened.
@@ -2074,14 +2074,14 @@ pub enum FaultCode {
     /// heater, fan and driver pin safe): every heater off and disarmed,
     /// `StopMotion`.
     MotionStalled,
-    /// The probe of an armed [`TriggerCondition::Probe`] reported an error:
+    /// The eddy probe of an armed [`TriggerCondition::EddyProbe`] reported an error:
     /// the group stopped, `StopMotion`. `detail` = the reading
-    /// ([`ProbeReading::code`]).
-    ProbeError,
-    /// The probe of an armed [`TriggerCondition::Probe`] delivered no fresh
+    /// ([`EddyProbeReading::code`]).
+    EddyProbeError,
+    /// The eddy probe of an armed [`TriggerCondition::EddyProbe`] delivered no fresh
     /// sample within its `stale_ticks`: the group stopped, `StopMotion`.
     /// `detail` = age of the latest sample in device ticks.
-    ProbeStale,
+    EddyProbeStale,
     /// The firmware's motion interrupt overran its budget (8 ticks in a
     /// row at 7/8 of the period or more, or 7/8 of a 64-tick window), which
     /// would starve the link and the supervisor:
@@ -2333,8 +2333,8 @@ kiseki_endpoints! {
     0x2a FanConfigEp: FanConfigReq => ThermalResult, "kiseki/fan/cfg";
     0x2b HeaterReleaseEp: u8 => ThermalResult, "kiseki/heater/release";
     // Eddy-current probe (0x30..).
-    0x30 ProbeConfigEp: ProbeConfig => ProbeConfigResult, "kiseki/probe/cfg";
-    0x31 ProbeStreamEp: ProbeStream => ProbeStreamResult, "kiseki/probe/stream";
+    0x30 EddyProbeConfigEp: EddyProbeConfig => EddyProbeConfigResult, "kiseki/eddy-probe/cfg";
+    0x31 EddyProbeStreamEp: EddyProbeStream => EddyProbeStreamResult, "kiseki/eddy-probe/stream";
     0x32 EddyProbeStatsEp: u8 => EddyProbeStatsResult, "kiseki/eddy-probe/stats";
     // Addressable LEDs (0x38..).
     0x38 LedInfoEp: () => LedInfo, "kiseki/led/info";
@@ -2349,7 +2349,7 @@ kiseki_topics! {
     0x44 TriggerAliveTopic: GroupRef, "kiseki/trigger/alive";
     0x45 GroupStoppedTopic: GroupStopped, "kiseki/group/stopped";
     0x48 ThermalTopic: ThermalReport, "kiseki/thermal/report";
-    0x4c ProbeTopic: ProbeBatch, "kiseki/probe/batch";
+    0x4c EddyProbeTopic: EddyProbeBatch, "kiseki/eddy-probe/batch";
 }
 
 kiseki_topics! {
@@ -2944,24 +2944,24 @@ mod tests {
     }
 
     #[test]
-    fn probe_messages_fit() {
+    fn eddy_probe_messages_fit() {
         // Worst cases incl. the header: the batch fits MIN_LINK_MESSAGE.
         let mut buf = [0u8; 256];
-        let worst = ProbeSample {
+        let worst = EddyProbeSample {
             tick: u32::MAX,
-            reading: ProbeReading::Data(u32::MAX),
+            reading: EddyProbeReading::Data(u32::MAX),
         };
-        let b = ProbeBatch {
-            probe: 255,
+        let b = EddyProbeBatch {
+            eddy_probe: 255,
             dropped: u16::MAX,
             count: 255,
-            samples: [worst; PROBE_BATCH_LEN],
+            samples: [worst; EDDY_PROBE_BATCH_LEN],
         };
-        let n = encode(&mut buf, ProbeTopic::TOPIC_ID, 255, &b).unwrap();
+        let n = encode(&mut buf, EddyProbeTopic::TOPIC_ID, 255, &b).unwrap();
         assert!(n <= MIN_LINK_MESSAGE, "{n}");
-        let c = ProbeConfig {
-            probe: 255,
-            bus: ProbeBus::Pins { scl: 255, sda: 255 },
+        let c = EddyProbeConfig {
+            eddy_probe: 255,
+            bus: EddyProbeBus::Pins { scl: 255, sda: 255 },
             bus_mode: u8::MAX,
             address: 255,
             channel: 255,
@@ -2969,21 +2969,21 @@ mod tests {
             settlecount: u16::MAX,
             clock_dividers: u16::MAX,
             idrive: 255,
-            clock: ProbeClock::External,
+            clock: EddyProbeClock::External,
             deglitch: 255,
             sample_offset_ticks: u32::MAX,
             stale_ticks: u32::MAX,
             far_status: u16::MAX,
         };
-        let n = encode(&mut buf, ProbeConfigEp::REQ_ID, 255, &c).unwrap();
+        let n = encode(&mut buf, EddyProbeConfigEp::REQ_ID, 255, &c).unwrap();
         assert!(n <= MIN_LINK_MESSAGE, "{n}");
         let a = TriggerArm {
             group: GroupRef {
                 group: 255,
                 seq: 255,
             },
-            condition: TriggerCondition::Probe {
-                probe: 255,
+            condition: TriggerCondition::EddyProbe {
+                eddy_probe: 255,
                 above: true,
                 threshold: u32::MAX,
                 count: 255,
@@ -2991,9 +2991,12 @@ mod tests {
             alive_ticks: u32::MAX,
         };
         assert!(encode(&mut buf, TriggerArmEp::REQ_ID, 0, &a).unwrap() <= 20);
-        assert_eq!(ProbeReading::Data(0x0123_4567).value(), Some(0x0123_4567));
-        assert_eq!(ProbeReading::Data(0x1123_4567).value(), None);
-        assert_eq!(ProbeReading::Bus.value(), None);
+        assert_eq!(
+            EddyProbeReading::Data(0x0123_4567).value(),
+            Some(0x0123_4567)
+        );
+        assert_eq!(EddyProbeReading::Data(0x1123_4567).value(), None);
+        assert_eq!(EddyProbeReading::Bus.value(), None);
     }
 
     #[test]

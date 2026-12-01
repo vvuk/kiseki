@@ -111,7 +111,7 @@ name = "review2"
 required-features = ["sim"]
 
 [[test]]
-name = "probe"
+name = "eddy_probe"
 required-features = ["sim"]
 
 [[test]]

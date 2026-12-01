@@ -56,8 +56,8 @@
 //! before the first homing), `home [x] [y] [z]`, `move X.. Y.. Z.. [F..]`
 //! (absolute, F in mm/min), `enable`, `disable`, `position`, `recover`,
 //! `shutdown`, `sleep <s>`, or any G-code line of the supported subset
-//! (`G1 X10 F3000`, `G28`, `M114`, ...), and for an eddy probe `probe`
-//! (status and a reading), `probe-calibrate start|accept|abort|reset-jog` and
+//! (`G1 X10 F3000`, `G28`, `M114`, ...), and for an eddy probe `eddy-probe`
+//! (status and a reading), `eddy-probe-calibrate start|accept|abort|reset-jog` and
 //! `zjog <mm>` (docs/eddy-probe.md, "User procedure"); with `z-tilt` in the
 //! config `z-tilt` (level the Z motors, live progress; same as G-code
 //! `Z_TILT_ADJUST`) and `probe-at <x> <y>` (one switch-probe measurement
@@ -279,9 +279,9 @@ pub fn main(args: &[String]) -> Res {
     let virtual_time = (o.sim || all_sim) && !o.pty && !o.realtime && !interactive;
     let mut cfg = cfg;
     if (o.sim || all_sim)
-        && let Some(p) = cfg.probe.as_mut()
+        && let Some(p) = cfg.eddy_probe.as_mut()
     {
-        // The simulator's probe is not the machine's: use a calibration
+        // The simulator's eddy probe is not the machine's: use a calibration
         // from the simulator's own model, and keep any calibration run on
         // the simulator away from the real machine's file.
         let real = p.calibration_file.clone();
@@ -289,10 +289,10 @@ pub fn main(args: &[String]) -> Res {
             "kiseki-sim-{}",
             real.file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("printer.probe.kdl")
+                .unwrap_or("printer.eddy-probe.kdl")
         ));
         eprintln!(
-            "sim: probe `{}` uses a calibration from the simulator's model (not {}); a calibration run here writes {}",
+            "sim: eddy probe `{}` uses a calibration from the simulator's model (not {}); a calibration run here writes {}",
             p.name,
             real.display(),
             p.calibration_file.display()
@@ -1041,9 +1041,9 @@ fn one(
                 let Some(s) = r.approaches.last() else {
                     continue;
                 };
-                if let Some(pm) = &r.probe {
+                if let Some(pm) = &r.eddy_probe {
                     println!(
-                        "homed {} with the probe: {pm}; correction {:+.4} mm, overshoot {:.4} mm{}{}",
+                        "homed {} with the eddy probe: {pm}; correction {:+.4} mm, overshoot {:.4} mm{}{}",
                         r.axis,
                         r.correction,
                         s.overshoot,
@@ -1317,14 +1317,14 @@ fn one(
                 c.config_text(fan)
             );
         }
-        "probe" => {
-            let st = m.probe_status()?;
+        "eddy-probe" => {
+            let st = m.eddy_probe_status()?;
             match &st.ready {
                 Ok(id) => println!(
-                    "probe {}: chip ids 0x{:04x} 0x{:04x}",
+                    "eddy-probe {}: chip ids 0x{:04x} 0x{:04x}",
                     st.name, id.manufacturer, id.device
                 ),
-                Err(e) => println!("probe {}: NOT WORKING: {e}", st.name),
+                Err(e) => println!("eddy-probe {}: NOT WORKING: {e}", st.name),
             }
             match &st.calibration {
                 Ok(c) => println!(
@@ -1362,7 +1362,7 @@ fn one(
             }
             match st.eddy_polls {
                 Some(Ok(s)) if s.polls > 0 => println!(
-                    "  eddy probe polls with data since the last `probe`: {}, each {}..{} us (typical {} us), longest interval between polls {} us",
+                    "  eddy probe polls with data since the last `eddy-probe`: {}, each {}..{} us (typical {} us), longest interval between polls {} us",
                     s.polls, s.poll_min_us, s.poll_max_us, s.poll_typical_us, s.interval_max_us
                 ),
                 Some(Ok(_)) => println!(
@@ -1372,27 +1372,27 @@ fn one(
                 None => {}
             }
         }
-        "probe-calibrate" => {
+        "eddy-probe-calibrate" => {
             ensure_enabled(m)?;
             match w.next() {
                 Some("start") => {
-                    let r = m.probe_calibrate_start()?;
-                    println!("probe calibration: at the calibration X/Y; Z is NOT homed now.");
+                    let r = m.eddy_probe_calibrate_start()?;
+                    println!("eddy-probe calibration: at the calibration X/Y; Z is NOT homed now.");
                     println!("  reading: {r}");
                     println!(
                         "  Put a sheet of paper under the nozzle. Lower it with `zjog -<mm>` (at most 5 mm per jog: large steps only while the gap is clearly larger), then smaller steps (`zjog -0.1`, `zjog -0.02`) until the paper just drags; finish with a small upward step if you went too far."
                     );
                     println!(
-                        "  WARNING: zjog moves blind (Z is unhomed): every step goes down by what you type. Too far presses the nozzle into the bed. Then `probe-calibrate accept` (or `abort`)."
+                        "  WARNING: zjog moves blind (Z is unhomed): every step goes down by what you type. Too far presses the nozzle into the bed. Then `eddy-probe-calibrate accept` (or `abort`)."
                     );
                 }
                 Some("accept") => {
                     println!(
-                        "probe calibration: this position is Z = 0; up to the top, then sampling every height on the way down to Z = 0"
+                        "eddy-probe calibration: this position is Z = 0; up to the top, then sampling every height on the way down to Z = 0"
                     );
-                    let r = m.probe_calibrate_accept()?;
+                    let r = m.eddy_probe_calibrate_accept()?;
                     println!(
-                        "probe calibration: {} points {:.3}..{:.3} mm, {:.0}..{:.0} Hz, fit RMS {:.4} mm (largest {:.4} mm); written to {}",
+                        "eddy-probe calibration: {} points {:.3}..{:.3} mm, {:.0}..{:.0} Hz, fit RMS {:.4} mm (largest {:.4} mm); written to {}",
                         r.map.points.len(),
                         r.map.h_lo,
                         r.map.h_hi,
@@ -1405,26 +1405,28 @@ fn one(
                     for wn in &r.warnings {
                         println!("  WARNING: {wn}");
                     }
-                    println!("  Z is not homed: home it with the probe now (`home z`).");
+                    println!("  Z is not homed: home it with the eddy probe now (`home z`).");
                 }
                 Some("abort") => {
-                    m.probe_calibrate_abort();
-                    println!("probe calibration aborted; Z is not homed (the jog budget is kept)");
+                    m.eddy_probe_calibrate_abort();
+                    println!(
+                        "eddy-probe calibration aborted; Z is not homed (the jog budget is kept)"
+                    );
                 }
                 Some("reset-jog") => {
-                    let (d, u) = m.probe_jog_reset()?;
+                    let (d, u) = m.eddy_probe_jog_reset()?;
                     println!(
                         "WARNING: manual jog budget reset (it had gone down {d:.2} mm, up {u:.2} mm). zjog moves blind: only do this with the nozzle visibly clear of the bed and of the top of the Z axis."
                     );
                 }
-                _ => return Err("probe-calibrate start|accept|abort|reset-jog".into()),
+                _ => return Err("eddy-probe-calibrate start|accept|abort|reset-jog".into()),
             }
         }
         "zjog" => {
             let d: f64 = w.next().and_then(|v| v.parse().ok()).ok_or(
-                "zjog <mm> (negative = down, at most 5 mm per jog; only during probe-calibrate)",
+                "zjog <mm> (negative = down, at most 5 mm per jog; only during eddy-probe-calibrate)",
             )?;
-            let r = m.probe_jog(d)?;
+            let r = m.eddy_probe_jog(d)?;
             println!("zjog {d:+}: {r}");
         }
         h if h.starts_with('g') || h.starts_with('m') || h.starts_with('n') => {
@@ -1437,7 +1439,7 @@ fn one(
         }
         other => {
             return Err(format!(
-                "unknown command `{other}` (status, endstops, home, move, position, enable, disable, recover, shutdown, sleep, temps, heat, wait, fan, calibrate, probe, probe-calibrate, zjog, quit, or G-code)"
+                "unknown command `{other}` (status, endstops, home, move, position, enable, disable, recover, shutdown, sleep, temps, heat, wait, fan, calibrate, eddy-probe, eddy-probe-calibrate, zjog, quit, or G-code)"
             )
             .into());
         }

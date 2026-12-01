@@ -27,7 +27,7 @@
 //!   the chip ids, reset it and write the registers
 //!   (`ldc1612::init_writes`, sleep first, wake last), then finish the
 //!   job (the reply);
-//! * while fw-core has the probe configured: read STATUS each poll; on a
+//! * while fw-core has the eddy probe configured: read STATUS each poll; on a
 //!   new conversion of the channel read DATA MSB then LSB and push `Data`;
 //!   a fatal STATUS error bit pushes `Status`; a conversion after only
 //!   tolerated bits pushes `Far` (`ldc1612::StatusLatch`); a failed
@@ -69,7 +69,9 @@ use crate::ldc1612::{self as ldc, StatusAction, StatusLatch};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal_async::i2c::{ErrorKind, I2c};
-use kiseki_proto::{ProbeChipId, ProbeConfig, ProbeConfigResult, ProbeError, ProbeReading};
+use kiseki_proto::{
+    EddyProbeChipId, EddyProbeConfig, EddyProbeConfigResult, EddyProbeError, EddyProbeReading,
+};
 
 macro_rules! log_info {
     ($($t:tt)*) => {{
@@ -121,15 +123,15 @@ pub struct PollTime {
 #[allow(async_fn_in_trait)]
 pub trait EddyProbeLink {
     /// A configuration job, if one is pending (marks it taken).
-    fn take_job(&mut self) -> Option<ProbeConfig>;
+    fn take_job(&mut self) -> Option<EddyProbeConfig>;
     /// The configuration fw-core holds (`None`: not sampling).
-    fn config(&mut self) -> Option<ProbeConfig>;
+    fn config(&mut self) -> Option<EddyProbeConfig>;
     /// Push a reading, stamped with the device tick read now (before the
     /// lock), with the poll timing when the poll read DATA.
-    fn push(&mut self, reading: ProbeReading, poll: Option<PollTime>);
+    fn push(&mut self, reading: EddyProbeReading, poll: Option<PollTime>);
     /// Finish the taken job with `r` once the reply has room (a session
     /// end that cancelled the job makes this a no-op).
-    async fn finish(&mut self, r: ProbeConfigResult);
+    async fn finish(&mut self, r: EddyProbeConfigResult);
 }
 
 /// A failed transfer (`nack`: the address or a byte was not
@@ -174,7 +176,7 @@ impl<B: I2c> Regs<'_, B> {
     }
 
     /// Ids, reset, registers (sleep first, wake last).
-    async fn configure(&mut self, c: &ProbeConfig) -> Result<ProbeChipId, ProbeError> {
+    async fn configure(&mut self, c: &EddyProbeConfig) -> Result<EddyProbeChipId, EddyProbeError> {
         let e = |f: Failed| bus::config_error(f.nack);
         let a = c.address;
         let m = self.read16(a, ldc::reg::MANUFACTURER_ID).await.map_err(e)?;
@@ -236,7 +238,7 @@ impl PollClock {
 async fn poll<B: I2c, L: EddyProbeLink>(
     regs: &mut Regs<'_, B>,
     link: &mut L,
-    c: &ProbeConfig,
+    c: &EddyProbeConfig,
     latch: &mut StatusLatch,
     clock: &mut PollClock,
     start: Instant,
@@ -286,7 +288,7 @@ async fn session<B: I2c, L: EddyProbeLink>(
             // no recovery.
             if let Err(e) = bus::check_bus(built, cfg.bus, cfg.bus_mode) {
                 log_warn!(
-                    "eddy probe: config names another bus than this image's (built for SCL 0x{=u8:x} SDA 0x{=u8:x}, board bus {}, {} kHz, internal pull-ups {}); rebuild with KISEKI_PROBE=<the config's pins> and KISEKI_PROBE_KHZ / KISEKI_PROBE_PULLUPS matching `i2c-khz` / `i2c-internal-pull-ups`",
+                    "eddy probe: config names another bus than this image's (built for SCL 0x{=u8:x} SDA 0x{=u8:x}, board bus {}, {} kHz, internal pull-ups {}); rebuild with KISEKI_EDDY_PROBE=<the config's pins> and KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS matching `i2c-khz` / `i2c-internal-pull-ups`",
                     built.scl,
                     built.sda,
                     built.board_index,
@@ -307,7 +309,7 @@ async fn session<B: I2c, L: EddyProbeLink>(
                 ),
                 Err(_e) => log_warn!("ldc1612: configuration failed: {}", _e),
             }
-            let bus_failed = matches!(r, Err(ProbeError::Bus));
+            let bus_failed = matches!(r, Err(EddyProbeError::Bus));
             link.finish(r).await;
             if bus_failed {
                 return;
@@ -324,7 +326,7 @@ async fn session<B: I2c, L: EddyProbeLink>(
             restore = false;
             if let Some(c) = link.config() {
                 if regs.configure(&c).await.is_err() {
-                    link.push(ProbeReading::Bus, None);
+                    link.push(EddyProbeReading::Bus, None);
                     return;
                 }
                 log_info!("ldc1612: configuration restored after a bus recovery");
@@ -337,7 +339,7 @@ async fn session<B: I2c, L: EddyProbeLink>(
                 .await
                 .is_err()
             {
-                link.push(ProbeReading::Bus, None);
+                link.push(EddyProbeReading::Bus, None);
                 return;
             }
             health.ok();

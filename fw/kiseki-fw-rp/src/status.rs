@@ -9,7 +9,7 @@
 //! this task only while the motion interrupt keeps ticking, so a stuck
 //! executor or a stopped motion tick resets the chip within
 //! [`WATCHDOG_TIMEOUT_MS`]. There is no power output to make safe on a
-//! probe-only device; a reset ends the session and the host sees the
+//! eddy-probe-only device; a reset ends the session and the host sees the
 //! device vanish (its triggered stops then fault by keepalive on the
 //! device that owns the motors, `docs/triggered-stops.md`).
 //!
@@ -22,7 +22,7 @@
 //! task waits `BOOTLOADER_REBOOT_DELAY_MS` for the reply to leave, then
 //! calls the ROM's `reset_to_usb_boot` (RP2040 datasheet 2.8.3.1.5): the
 //! chip resets through the watchdog into BOOTSEL mode (USB mass storage,
-//! UF2). The probe-only Eddy USB has no outputs; a future RP2040 board
+//! UF2). The eddy-probe-only Eddy USB has no outputs; a future RP2040 board
 //! with motors or heaters relies on the same fw-core refusal while a
 //! stream runs and on fw-core's outputs-off step before the flag is set.
 

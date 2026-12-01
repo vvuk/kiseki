@@ -103,7 +103,7 @@ fn home_all(m: &Machine, sim: &SimPrinter) -> [f64; 3] {
     assert_eq!(m.homed(), [true; 3]);
     let mut slack = [0.0; 3];
     for r in &reps {
-        if let Some(pm) = &r.probe {
+        if let Some(pm) = &r.eddy_probe {
             // Probe homing (the Ender's Z): Z is set from a stationary
             // reading through the calibration (here the simulator's own
             // model): within 10 µm of the physical height.

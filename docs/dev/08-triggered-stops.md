@@ -81,7 +81,7 @@ group is disarmed. A triggered stop is not a fault.
 * `Digital { input, level, min_ticks }`: an input at a level for a minimum
   time. The trigger tick is the *first* tick of the qualifying run, so a
   debounce filter does not move the reference.
-* `Probe { probe, above, threshold, count }`: the eddy probe's raw reading
+* `EddyProbe { eddy_probe, above, threshold, count }`: the eddy probe's raw reading
   past a raw threshold for a number of consecutive samples.
 
 **Three paths, the fastest wins:**
@@ -145,7 +145,7 @@ Three kinds of endstop are supported by the config:
 |---|---|---|
 | switch or probe output on any free input pin | `endstop "main:X-STOP" trigger="high"` | `Digital` |
 | sensorless: a TMC2209's stall output on its DIAG pin | `endstop stall="x" threshold=N` | `Digital` on the DIAG input; the host switches the driver's mode for the move and restores it (`stall.rs`) |
-| eddy probe | `endstop probe="eddy"` | `Probe` |
+| eddy probe | `endstop eddy-probe="eddy"` | `EddyProbe` |
 
 Built on the same mechanism: **Z tilt** (`ztilt.rs`: probe at three or more
 points, compute each Z motor's correction, move the motors individually,
@@ -166,7 +166,7 @@ flowchart LR
 ```
 
 * **Device.** The host computes the chip's register values from the printer
-  config and sends them (`kiseki/probe/cfg`). A thread-mode task
+  config and sends them (`kiseki/eddy-probe/cfg`). A thread-mode task
   (the LDC1612 task `kiseki_fw_support::ldc1612_task`, shared by the STM32
   and RP2040 images; per-chip seams in `ldc1612.rs` and `i2c_bus.rs`) polls the chip and timestamps every
   conversion. fw-core (`probe.rs` in fw-core, the link core) publishes the
@@ -174,17 +174,17 @@ flowchart LR
   request. The motion core's trigger check compares the raw reading with a
   raw threshold. The device never converts to frequency or height. An error
   flag or a stale sample while armed stops the group and latches a fault
-  (`ProbeError`, `ProbeStale`), so a dead probe cannot let the nozzle reach
+  (`EddyProbeError`, `EddyProbeStale`), so a dead probe cannot let the nozzle reach
   the bed.
 * **Host.** `kiseki_machine::probe` converts readings to frequency and, with
-  a calibration, to height. Calibration (`probe-calibrate`) is a guided
+  a calibration, to height. Calibration (`eddy-probe-calibrate`) is a guided
   procedure: the user jogs the nozzle down to the bed with bounded manual
   steps (`zjog`), then the machine lifts to the top of the calibration
   range and samples frequency at every height on the way down, fits the map and
-  writes `<printer>.probe.kdl` next to the config. Homing picks the raw
+  writes `<printer>.eddy-probe.kdl` next to the config. Homing picks the raw
   threshold for the configured trigger height from that map.
 * **Bus choice.** The probe's I2C bus is chosen when the firmware is built
-  (`KISEKI_PROBE`); the config names it too and the device refuses a bus it
+  (`KISEKI_EDDY_PROBE`); the config names it too and the device refuses a bus it
   was not built for.
 
 The reading drifts with temperature and nothing compensates for it yet. The
@@ -195,7 +195,7 @@ are in `docs/eddy-probe.md`.
 
 | what | where |
 |---|---|
-| device: groups, triggers, filter, keepalive, idempotent and stale stops | `crates/kiseki-fw-core/src/tests_groups.rs`, `tests_probe.rs` |
+| device: groups, triggers, filter, keepalive, idempotent and stale stops | `crates/kiseki-fw-core/src/tests_groups.rs`, `tests_eddy_probe.rs` |
 | two simulated devices with drift and link delay: local and relayed paths, reference against simulator ground truth, keepalive loss, races | `crates/kiseki-host/tests/triggered.rs` |
 | the relay over real link types (ptys; virtual CAN opt-in) | `crates/kiseki-host/tests/triggered_links.rs` |
 | homing outcomes on whole simulated printers | `crates/kiseki-machine/tests/motion.rs`, `single_approach.rs`, `sensorless.rs`, `probe.rs`, `ztilt.rs`, `mesh.rs` |

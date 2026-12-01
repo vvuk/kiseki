@@ -85,12 +85,12 @@ pub async fn run(usb: Peri<'static, USB>, device_id: &kiseki_proto::DeviceId) {
 }
 
 /// Start a new host session (configured, reset/unplug, DTR change):
-/// forget partial input and the old session's replies, cancel its probe
+/// forget partial input and the old session's replies, cancel its eddy probe
 /// job and run fw-core's host-loss handling (groups disarmed).
 fn new_session<const N: usize>(dec: &mut Decoder<N>) {
     dec.reset();
     motion::end_session(|l| {
-        l.ctx.cancel_probe_job();
+        l.ctx.cancel_eddy_probe_job();
         l.ctx.host_link_lost(&mut l.hal);
     });
 }

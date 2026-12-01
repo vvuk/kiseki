@@ -27,7 +27,7 @@ Found by ksk-sta8 (hardware test 17, SKR Mini E3 V3.0): the SysTick motion body 
 
 - Enumerates on USB about 0.5 s after reset; identify and clock sync work (8000031.8 Hz, +3.98 ppm, max residual 2634 ticks).
 - Idle tick cost: typical 183, max 255 device ticks of 400; no overruns.
-- tick-profile typical per phase (includes measurement overhead): thermal 57, pins 41, reports 41, motion 33, stats 28, entry 16, host-watch 15, probe-flush 15, groups 14, sensors 7. host-watch max 2117 (host-loss action, one tick).
+- tick-profile typical per phase (includes measurement overhead): thermal 57, pins 41, reports 41, motion 33, stats 28, entry 16, host-watch 15, eddy-probe-flush 15, groups 14, sensors 7. host-watch max 2117 (host-loss action, one tick).
 - Max entry lateness up to 18846 device ticks (2.3 ms): something in thread mode blocks SysTick; cause not found.
 - Guard trip, stack high-water and cost while moving: not yet tested (hardware tests 148-150).
 - Delta review: land; minors carried to the follow-up bean.

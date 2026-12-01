@@ -162,7 +162,7 @@ messages; 5 and 6 added the stricter arming rules, errors and
 ksk-g84e, `TriggerCondition::Probe { probe, above, threshold, count }`: an
 eddy-current probe's raw DATA past a raw threshold for `count`
 consecutive samples, the trigger tick being the run's first sample; an
-error or stale sample while armed stops the group (`StopCause::ProbeFault`)
+error or stale sample while armed stops the group (`StopCause::EddyProbeFault`)
 and latches a `StopMotion` fault ([eddy-probe.md](eddy-probe.md)).
 The trigger tick is the first tick of the run at `level` that lasted
 `min_ticks`, so a debounce filter does not move the reference. There is no

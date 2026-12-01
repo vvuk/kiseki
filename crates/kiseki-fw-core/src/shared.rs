@@ -24,10 +24,10 @@
 //! * No `unsafe`: the rings' storage is in `kiseki_fw_support::spsc`.
 
 use crate::Queued;
-use crate::probe::MAX_PROBES;
+use crate::eddy_probe::MAX_EDDY_PROBES;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering, fence};
 use kiseki_fw_support::spsc::{self, Consumers, Observers, RingSet};
-use kiseki_proto::{Fault, ProbeReading, ProbeSample, Tick};
+use kiseki_proto::{EddyProbeReading, EddyProbeSample, Fault, Tick};
 
 pub(crate) use crate::house::HouseCmd;
 pub(crate) use crate::motion::MotionCmd;
@@ -251,27 +251,27 @@ impl<const N: usize> SeqCell<N> {
     }
 }
 
-/// What the motion core needs of a probe (written by L).
+/// What the motion core needs of an eddy probe (written by L).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct ProbeSnap {
-    /// Configured (`ProbeConfig::stale_ticks`), `None` = not sampling.
+pub(crate) struct EddyProbeSnap {
+    /// Configured (`EddyProbeConfig::stale_ticks`), `None` = not sampling.
     pub stale_ticks: Option<u32>,
     /// Latest sample (tick already offset).
-    pub latest: Option<ProbeSample>,
+    pub latest: Option<EddyProbeSample>,
     /// Samples since configuration (wrapping).
     pub seq: u32,
 }
 
-impl ProbeSnap {
+impl EddyProbeSnap {
     fn encode(&self) -> [u32; 6] {
         let (kind, val, tick) = match self.latest {
             None => (0, 0, 0),
             Some(s) => {
                 let (k, v) = match s.reading {
-                    ProbeReading::Data(v) => (1, v),
-                    ProbeReading::Status(v) => (2, u32::from(v)),
-                    ProbeReading::Bus => (3, 0),
-                    ProbeReading::Far(v) => (4, u32::from(v)),
+                    EddyProbeReading::Data(v) => (1, v),
+                    EddyProbeReading::Status(v) => (2, u32::from(v)),
+                    EddyProbeReading::Bus => (3, 0),
+                    EddyProbeReading::Far(v) => (4, u32::from(v)),
                 };
                 (k, v, s.tick)
             }
@@ -288,15 +288,15 @@ impl ProbeSnap {
     fn decode(w: [u32; 6]) -> Self {
         let [cfg, stale, kind, val, tick, seq] = w;
         let reading = match kind {
-            1 => Some(ProbeReading::Data(val)),
-            2 => Some(ProbeReading::Status(val as u16)),
-            3 => Some(ProbeReading::Bus),
-            4 => Some(ProbeReading::Far(val as u16)),
+            1 => Some(EddyProbeReading::Data(val)),
+            2 => Some(EddyProbeReading::Status(val as u16)),
+            3 => Some(EddyProbeReading::Bus),
+            4 => Some(EddyProbeReading::Far(val as u16)),
             _ => None,
         };
         Self {
             stale_ticks: (cfg != 0).then_some(stale),
-            latest: reading.map(|reading| ProbeSample { tick, reading }),
+            latest: reading.map(|reading| EddyProbeSample { tick, reading }),
             seq,
         }
     }
@@ -342,8 +342,8 @@ pub(crate) struct MotionWords<const M: usize> {
     groups: AtomicU32,
     /// Inputs watched by an unfired digital trigger.
     armed_inputs: AtomicU32,
-    /// Probes watched by an unfired probe trigger.
-    armed_probes: AtomicU8,
+    /// EddyProbes watched by an unfired eddy probe trigger.
+    armed_eddy_probes: AtomicU8,
     /// M's fault latch is set.
     latched: AtomicBool,
     /// The tick-overrun lockout (until reset).
@@ -377,7 +377,7 @@ impl<const M: usize> MotionWords<M> {
             }; M],
             groups: AtomicU32::new(0),
             armed_inputs: AtomicU32::new(0),
-            armed_probes: AtomicU8::new(0),
+            armed_eddy_probes: AtomicU8::new(0),
             latched: AtomicBool::new(false),
             locked_out: AtomicBool::new(false),
             kicks: AtomicU32::new(0),
@@ -432,8 +432,8 @@ impl<const M: usize> MotionWords<M> {
     pub(crate) fn armed_inputs(&self) -> u32 {
         self.armed_inputs.load(Ordering::Acquire)
     }
-    pub(crate) fn armed_probes(&self) -> u8 {
-        self.armed_probes.load(Ordering::Acquire)
+    pub(crate) fn armed_eddy_probes(&self) -> u8 {
+        self.armed_eddy_probes.load(Ordering::Acquire)
     }
     pub(crate) fn latched(&self) -> bool {
         self.latched.load(Ordering::Acquire)
@@ -495,10 +495,10 @@ impl<const M: usize> MotionWords<M> {
     fn fault_pushed(&self, t: MW<'_>) {
         bump_news(&self.news, t.0);
     }
-    pub(crate) fn set_groups(&self, _: MW<'_>, groups: u32, inputs: u32, probes: u8) {
+    pub(crate) fn set_groups(&self, _: MW<'_>, groups: u32, inputs: u32, eddy_probes: u8) {
         self.groups.store(groups, Ordering::Release);
         self.armed_inputs.store(inputs, Ordering::Release);
-        self.armed_probes.store(probes, Ordering::Release);
+        self.armed_eddy_probes.store(eddy_probes, Ordering::Release);
     }
     pub(crate) fn set_pins(&self, _: MW<'_>, pending: bool) {
         let g = self.groups.load(Ordering::Relaxed);
@@ -649,7 +649,7 @@ pub(crate) struct LinkWords<const M: usize> {
     socket_taken: AtomicBool,
     /// Per motor bit (< 8): a register bus and not configured.
     gated: AtomicU8,
-    probes: [SeqCell<6>; MAX_PROBES],
+    eddy_probes: [SeqCell<6>; MAX_EDDY_PROBES],
     /// Wrapping counts bumped after every L write M's (`news_m`: stop
     /// requests, segment pushes, motion commands) and H's (`news_h`: stop
     /// requests, host heard, acknowledgements, lost Credits, house
@@ -675,7 +675,7 @@ impl<const M: usize> LinkWords<M> {
             inputs_configured: AtomicU32::new(0),
             socket_taken: AtomicBool::new(false),
             gated: AtomicU8::new(0),
-            probes: [const { SeqCell::new() }; MAX_PROBES],
+            eddy_probes: [const { SeqCell::new() }; MAX_EDDY_PROBES],
             news_m: AtomicU32::new(0),
             news_h: AtomicU32::new(0),
             stop: StopWord::new(),
@@ -756,9 +756,9 @@ impl<const M: usize> LinkWords<M> {
     pub(crate) fn gated(&self) -> u8 {
         self.gated.load(Ordering::Acquire)
     }
-    /// Probe `p` as last written, `None` on a collision with the writer.
-    pub(crate) fn probe(&self, p: usize) -> Option<ProbeSnap> {
-        self.probes.get(p)?.read().map(ProbeSnap::decode)
+    /// EddyProbe `p` as last written, `None` on a collision with the writer.
+    pub(crate) fn eddy_probe(&self, p: usize) -> Option<EddyProbeSnap> {
+        self.eddy_probes.get(p)?.read().map(EddyProbeSnap::decode)
     }
     pub(crate) fn set_latched(&self, _: LW<'_>, v: bool) {
         self.latched.store(v, Ordering::Release);
@@ -791,8 +791,8 @@ impl<const M: usize> LinkWords<M> {
     pub(crate) fn set_gated(&self, _: LW<'_>, v: u8) {
         self.gated.store(v, Ordering::Release);
     }
-    pub(crate) fn set_probe(&self, _: LW<'_>, p: usize, s: &ProbeSnap) {
-        if let Some(c) = self.probes.get(p) {
+    pub(crate) fn set_eddy_probe(&self, _: LW<'_>, p: usize, s: &EddyProbeSnap) {
+        if let Some(c) = self.eddy_probes.get(p) {
             c.write(s.encode());
         }
     }
@@ -933,10 +933,10 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
         )
     }
 
-    /// Tests: probe `p`'s cell.
+    /// Tests: eddy probe `p`'s cell.
     #[cfg(test)]
-    pub(crate) fn probe_cell_for_test(&self, p: usize) -> &SeqCell<6> {
-        &self.lw.probes[p]
+    pub(crate) fn eddy_probe_cell_for_test(&self, p: usize) -> &SeqCell<6> {
+        &self.lw.eddy_probes[p]
     }
 
     /// Segments in motor `i`'s ring.

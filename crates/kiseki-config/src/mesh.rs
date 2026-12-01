@@ -163,7 +163,7 @@ pub(crate) fn bed_mesh(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMesh> {
 pub(crate) fn resolve(
     raw: Option<RawMesh>,
     axes: &[Option<AxisConfig>; 3],
-    probe: Option<&crate::probe::ProbeConfig>,
+    probe: Option<&crate::eddy_probe::EddyProbeConfig>,
     probing: &ProbingConfig,
     e: &mut Errs,
 ) -> Option<BedMeshConfig> {
@@ -204,7 +204,7 @@ pub(crate) fn resolve(
         );
     }
     if let [Some(x), Some(y), Some(z)] = axes {
-        let eddy = z.probe.is_some();
+        let eddy = z.eddy_probe.is_some();
         let off = if eddy {
             probe.map_or((0.0, 0.0), |p| p.offset)
         } else {
@@ -261,7 +261,7 @@ pub(crate) fn resolve(
         } else if z.stall.is_some() || z.endstop.is_none() {
             e.at(
                 o,
-                "bed-mesh needs a Z probe as the Z endstop: a switch-type probe (`endstop \"<device>:<input>\"` with `probe-offset`) or the eddy probe (`endstop probe=`)",
+                "bed-mesh needs a Z probe as the Z endstop: a switch-type probe (`endstop \"<device>:<input>\"` with `probe-offset`) or the eddy probe (`endstop eddy-probe=`)",
                 None,
             );
         } else {

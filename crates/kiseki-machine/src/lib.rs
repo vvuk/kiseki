@@ -27,8 +27,8 @@ mod machine;
 pub mod mesh;
 pub mod neopixel;
 pub use mesh::{BedMesh, MeshEvent, MeshReadout, MeshStats};
+pub mod eddy_probe;
 pub mod planner;
-pub mod probe;
 pub mod thermal;
 pub use neopixel::{NeopixelStatus, PixelRange};
 pub use thermal::{FanStatus, HeaterStatus, HoldStats, LedStatus, SensorStatus};
@@ -43,6 +43,7 @@ pub mod trajectory;
 pub mod ztilt;
 pub use ztilt::{PointProbe, ZTiltEvent, ZTiltReport};
 
+pub use eddy_probe::{EddyProbeCalibrationReport, EddyProbeMeasurement, EddyProbeStatus};
 pub use error::MachineError;
 pub use homing::{Approach, HomingReport};
 pub use machine::{
@@ -51,7 +52,6 @@ pub use machine::{
     RecoverGate, ShapedLimits, State, Status, TempWait, can_ids, lock_out_cause, open_links,
     open_links_report, open_links_with,
 };
-pub use probe::{ProbeCalibrationReport, ProbeMeasurement, ProbeStatus};
 pub use queue::{
     ActionContext, AllowExtrusion, ExtrusionGuard, MAX_PLANNED_AHEAD, MotionStats, PENDING_AHEAD,
     PeriodicTask, PrintAction, QueueHealth, QueueOptions,

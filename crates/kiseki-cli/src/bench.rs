@@ -900,7 +900,7 @@ const CHORES: [&str; TIMING_CHORES] = [
     "credits",
     "host-watch",
     "sensors",
-    "probe-flush",
+    "eddy-probe-flush",
     "board",
 ];
 const SITES: [&str; TIMING_SITES] = [
@@ -909,7 +909,7 @@ const SITES: [&str; TIMING_SITES] = [
     "can-handle",
     "driver-bus",
     "socket-bus",
-    "probe",
+    "eddy-probe",
     "supervisor",
     "log",
     "link-work",

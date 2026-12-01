@@ -1673,15 +1673,15 @@ impl StepOutput for BoardHal {
     }
 }
 
-/// One LDC1612 probe when the build has a probe bus (`KISEKI_PROBE`,
-/// `probe.rs`); none otherwise (every probe request is `NoSuchProbe`).
+/// One LDC1612 eddy probe when the build has an eddy probe bus (`KISEKI_EDDY_PROBE`,
+/// `ldc1612.rs`); none otherwise (every eddy probe request is `NoSuchEddyProbe`).
 /// The motion half has no part in the LED chain.
 impl kiseki_fw_core::Leds for BoardHal {}
 
-impl kiseki_fw_core::Probes for BoardHal {
-    const EDDY_PROBE: bool = cfg!(probe_bus);
-    fn probe_count(&self) -> u8 {
-        u8::from(cfg!(probe_bus))
+impl kiseki_fw_core::EddyProbes for BoardHal {
+    const EDDY_PROBE: bool = cfg!(eddy_probe_bus);
+    fn eddy_probe_count(&self) -> u8 {
+        u8::from(cfg!(eddy_probe_bus))
     }
 }
 
@@ -2011,10 +2011,10 @@ impl kiseki_fw_core::Leds for BoardLink {
 #[cfg(not(neopixel))]
 impl kiseki_fw_core::Leds for BoardLink {}
 
-impl kiseki_fw_core::Probes for BoardLink {
-    const EDDY_PROBE: bool = cfg!(probe_bus);
-    fn probe_count(&self) -> u8 {
-        u8::from(cfg!(probe_bus))
+impl kiseki_fw_core::EddyProbes for BoardLink {
+    const EDDY_PROBE: bool = cfg!(eddy_probe_bus);
+    fn eddy_probe_count(&self) -> u8 {
+        u8::from(cfg!(eddy_probe_bus))
     }
 }
 

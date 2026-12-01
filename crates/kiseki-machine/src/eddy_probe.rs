@@ -2,26 +2,26 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Eddy-current Z probe on the host (`docs/eddy-probe.md`): bring-up,
+//! Eddy-current Z eddy probe on the host (`docs/eddy-probe.md`): bring-up,
 //! stationary readings, the calibration session with its guarded manual Z
-//! jog, and Z homing against the probe.
+//! jog, and Z homing against the eddy probe.
 //!
 //! The device only compares raw DATA with a raw threshold; every
 //! conversion to frequency and height is here, through the calibration
-//! map ([`kiseki_config::probe::FreqMap`]).
+//! map ([`kiseki_config::eddy_probe::FreqMap`]).
 //!
 //! Safety (a Z homing bug drives the nozzle into the bed): every refusal
 //! is checked before motion, including a plausible start reading; the
 //! approach is a series of triggered steps of at most 1 mm, bounded with Z
 //! unhomed by `home-max-approach` (default 10 mm) and with Z homed by a
 //! floor above the known bed, and between steps the reading must show the
-//! bed approaching (`docs/eddy-probe.md`, "Approach bounds"); a probe
+//! bed approaching (`docs/eddy-probe.md`, "Approach bounds"); an eddy probe
 //! error or stale stream
 //! during the approach stops the motors on the device (fw-core) and faults
 //! the machine here; Z is set from a stationary reading after the stop,
 //! which must agree with the trigger height; the manual jog moves at most
 //! 1 mm per step and a bounded total (down, up net and up total, kept for
-//! the machine's life until Z homes or `probe-calibrate reset-jog`), only
+//! the machine's life until Z homes or `eddy-eddy-probe-calibrate reset-jog`), only
 //! during calibration. An approach that does not trigger faults the
 //! machine (no automatic retry): the nozzle most likely reached the bed.
 
@@ -29,10 +29,10 @@ use crate::MachineError;
 use crate::homing::{Approach, HomingReport, TrigErr};
 use crate::machine::Inner;
 use kiseki_config::Axis;
-use kiseki_config::probe::{FreqMap, MapHeight, ProbeConfig as Cfg};
+use kiseki_config::eddy_probe::{EddyProbeConfig as Cfg, FreqMap, MapHeight};
 use kiseki_host::HostError;
 use kiseki_host::trigger::Outcome;
-use kiseki_proto::{GroupError, ProbeChipId, ProbeReading, TriggerCondition};
+use kiseki_proto::{EddyProbeChipId, EddyProbeReading, GroupError, TriggerCondition};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -42,7 +42,7 @@ use std::time::Duration;
 /// the user watches; PROPOSED bound). The total stays bounded by the jog
 /// budget ([`JogBudget`], `calibrate { max-descent }`).
 pub const MAX_JOG_MM: f64 = 5.0;
-/// Stationary sampling time for homing and `probe`, ms.
+/// Stationary sampling time for homing and `eddy probe`, ms.
 pub const READ_MS: u64 = 100;
 /// After the approach stops, Z from the stationary reading must lie
 /// within this much below the trigger height, mm (overshoot is about
@@ -50,14 +50,14 @@ pub const READ_MS: u64 = 100;
 pub const AGREE_BELOW: f64 = 0.5;
 /// ... and this much above it, mm (noise and the conversion's mean).
 pub const AGREE_ABOVE: f64 = 0.25;
-/// When the arm finds the probe already past the trigger height and Z
+/// When the arm finds the eddy probe already past the trigger height and Z
 /// position is unknown: one lift of `home-trigger-height` plus this, mm
 /// (3 mm on the Ender 3 example), then a fresh reading must be far.
 pub const REARM_LIFT_MARGIN: f64 = 1.0;
 /// Calibration: the sweep starts this far above its top point, so the top
 /// point is approached downward too, mm.
 pub const SWEEP_OVERSHOOT: f64 = 0.5;
-/// With Z homed before a probe home, the approach is never commanded below
+/// With Z homed before an eddy probe home, the approach is never commanded below
 /// `trigger height - HOMED_APPROACH_BELOW` of the known Z, mm.
 pub const HOMED_APPROACH_BELOW: f64 = 1.5;
 /// ... and never below this known Z, mm.
@@ -132,7 +132,7 @@ pub fn approach_progress(
         MapHeight::Height(h) if h <= trig => Ok(Progress::Arrived),
         MapHeight::AboveRange => match prev {
             Some(p) => Err(format!(
-                "the probe read {p:.3} mm, then far after moving {moved:.3} mm toward the bed: the reading does not follow the bed"
+                "the eddy probe read {p:.3} mm, then far after moving {moved:.3} mm toward the bed: the reading does not follow the bed"
             )),
             None => Ok(Progress::Far),
         },
@@ -141,7 +141,7 @@ pub fn approach_progress(
                 && p - h < APPROACH_MIN_RATIO * moved
             {
                 return Err(format!(
-                    "the probe read {p:.3} mm, then {h:.3} mm after moving {moved:.3} mm toward the bed (expected at least {:.3} mm less): the reading is stuck or does not follow the bed",
+                    "the eddy probe read {p:.3} mm, then {h:.3} mm after moving {moved:.3} mm toward the bed (expected at least {:.3} mm less): the reading is stuck or does not follow the bed",
                     APPROACH_MIN_RATIO * moved
                 ));
             }
@@ -149,7 +149,7 @@ pub fn approach_progress(
                 && p - h > APPROACH_MAX_RATIO * moved + APPROACH_SLACK
             {
                 return Err(format!(
-                    "the probe read {p:.3} mm, then {h:.3} mm after moving {moved:.3} mm toward the bed (expected at most {:.3} mm less): Z moves farther than commanded (check the Z `rotation-distance` and microsteps) or the calibration is wrong",
+                    "the eddy probe read {p:.3} mm, then {h:.3} mm after moving {moved:.3} mm toward the bed (expected at most {:.3} mm less): Z moves farther than commanded (check the Z `rotation-distance` and microsteps) or the calibration is wrong",
                     APPROACH_MAX_RATIO * moved + APPROACH_SLACK
                 ));
             }
@@ -163,7 +163,7 @@ pub fn approach_progress(
 /// span (`f_hi - f_lo`) beyond either end of the calibrated range. Far
 /// outside it (another coil, a wrong `reference-clock`, dividers or
 /// calibration file, a broken coil) the map's heights mean nothing.
-pub fn plausible_start(m: &ProbeMeasurement, map: &FreqMap) -> Result<(), String> {
+pub fn plausible_start(m: &EddyProbeMeasurement, map: &FreqMap) -> Result<(), String> {
     if m.samples == 0 {
         return Ok(());
     }
@@ -171,35 +171,35 @@ pub fn plausible_start(m: &ProbeMeasurement, map: &FreqMap) -> Result<(), String
     let (lo, hi) = (map.f_lo - span, map.f_hi + span);
     if !(lo..=hi).contains(&m.freq) {
         return Err(format!(
-            "the probe reads {:.0} Hz, outside the plausible {lo:.0}..{hi:.0} Hz for its calibration ({:.0}..{:.0} Hz over {:.2}..{:.2} mm): check `reference-clock`, the dividers, the coil and the calibration file",
+            "the eddy probe reads {:.0} Hz, outside the plausible {lo:.0}..{hi:.0} Hz for its calibration ({:.0}..{:.0} Hz over {:.2}..{:.2} mm): check `reference-clock`, the dividers, the coil and the calibration file",
             m.freq, map.f_lo, map.f_hi, map.h_lo, map.h_hi
         ));
     }
     Ok(())
 }
 
-/// The lowest known Z a probe approach may be commanded to when Z was
-/// homed before it (a guard against a probe that reads "far" all the way
+/// The lowest known Z an eddy probe approach may be commanded to when Z was
+/// homed before it (a guard against an eddy probe that reads "far" all the way
 /// down: the approach then stops above the bed instead of running the full
 /// travel bound).
 pub fn homed_approach_floor(trigger: f64) -> f64 {
     (trigger - HOMED_APPROACH_BELOW).max(HOMED_APPROACH_FLOOR)
 }
 /// Stream rate the host asks for at most, samples/s: one batch of
-/// `PROBE_BATCH_LEN` per `PROBE_BATCH_MIN_MS` (266/s); faster conversion
+/// `EDDY_PROBE_BATCH_LEN` per `EDDY_PROBE_BATCH_MIN_MS` (266/s); faster conversion
 /// rates are decimated evenly, so no sample is dropped by the rate bound.
 fn stream_decimate(conversion_s: f64) -> u16 {
-    let cap =
-        kiseki_proto::PROBE_BATCH_LEN as f64 * 1000.0 / f64::from(kiseki_proto::PROBE_BATCH_MIN_MS);
+    let cap = kiseki_proto::EDDY_PROBE_BATCH_LEN as f64 * 1000.0
+        / f64::from(kiseki_proto::EDDY_PROBE_BATCH_MIN_MS);
     ((1.0 / conversion_s) / cap).ceil().clamp(1.0, 1000.0) as u16
 }
 
-/// The probe at run time.
+/// The eddy probe at run time.
 #[derive(Debug, Clone)]
-pub(crate) struct ProbeRt {
+pub(crate) struct EddyProbeRt {
     pub cfg: Cfg,
     /// Configuration result at bring-up (the chip ids or why not).
-    pub ready: Result<ProbeChipId, String>,
+    pub ready: Result<EddyProbeChipId, String>,
     /// The calibration in force (from the file at load, or a new run).
     pub map: Option<FreqMap>,
     /// Why there is none.
@@ -208,7 +208,7 @@ pub(crate) struct ProbeRt {
     pub session: Option<Session>,
     /// The manual jog budget: kept across sessions (abort and start again
     /// does not reset it), reset only by a successful Z homing or
-    /// `probe-calibrate reset-jog`.
+    /// `eddy-eddy-probe-calibrate reset-jog`.
     pub jog: JogBudget,
 }
 
@@ -241,7 +241,7 @@ impl JogBudget {
         };
         if n.down > max_descent + 1e-9 {
             return Err(format!(
-                "zjog {d}: the jog has gone down {:.2} mm since Z was last homed, the bound is {max_descent} mm (`calibrate {{ max-descent }}`); check the setup (`probe-calibrate reset-jog` resets it)",
+                "zjog {d}: the jog has gone down {:.2} mm since Z was last homed, the bound is {max_descent} mm (`calibrate {{ max-descent }}`); check the setup (`eddy-eddy-probe-calibrate reset-jog` resets it)",
                 self.down
             ));
         }
@@ -253,7 +253,7 @@ impl JogBudget {
         }
         if n.up > 2.0 * max_descent + 1e-9 {
             return Err(format!(
-                "zjog {d}: the jog has gone up {:.2} mm in total since Z was last homed, the bound is {} mm; check the setup (`probe-calibrate reset-jog` resets it)",
+                "zjog {d}: the jog has gone up {:.2} mm in total since Z was last homed, the bound is {} mm; check the setup (`eddy-eddy-probe-calibrate reset-jog` resets it)",
                 self.up,
                 2.0 * max_descent
             ));
@@ -281,7 +281,7 @@ pub fn sweep_plan(height: f64, step: f64, zmax: f64) -> Vec<f64> {
     v
 }
 
-/// The lift after the arm found the probe already past the trigger: with
+/// The lift after the arm found the eddy probe already past the trigger: with
 /// Z's position known (`known_z`, Z homed before this homing), at most
 /// `2 x retract` but never above `zmax` (refused when there is no room);
 /// unknown, one blind lift of `trigger + REARM_LIFT_MARGIN`.
@@ -296,7 +296,7 @@ pub fn rearm_lift(
             let d = (2.0 * retract).min(zmax - z);
             if d < 0.1 {
                 Err(format!(
-                    "the probe reads past the trigger height at Z{z:.2}, at the top of the Z axis: check the probe"
+                    "the eddy probe reads past the trigger height at Z{z:.2}, at the top of the Z axis: check the eddy-probe"
                 ))
             } else {
                 Ok(d)
@@ -306,9 +306,9 @@ pub fn rearm_lift(
     }
 }
 
-/// A stationary probe reading.
+/// A stationary eddy probe reading.
 #[derive(Debug, Clone)]
-pub struct ProbeMeasurement {
+pub struct EddyProbeMeasurement {
     /// Error-free samples averaged.
     pub samples: usize,
     /// Samples with an error (any error fails homing and calibration).
@@ -317,7 +317,7 @@ pub struct ProbeMeasurement {
     /// a reading with any is "far" (above the range) and never a height.
     pub far: usize,
     /// The first error seen.
-    pub first_error: Option<ProbeReading>,
+    pub first_error: Option<EddyProbeReading>,
     /// Mean DATA.
     pub data: f64,
     /// Mean sensor frequency, Hz.
@@ -328,7 +328,7 @@ pub struct ProbeMeasurement {
     pub height: Option<MapHeight>,
 }
 
-impl std::fmt::Display for ProbeMeasurement {
+impl std::fmt::Display for EddyProbeMeasurement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
@@ -345,7 +345,7 @@ impl std::fmt::Display for ProbeMeasurement {
         match self.height {
             _ if self.far > 0 => write!(
                 f,
-                ", FAR (amplitude-high): no height; near the bed this means the probe does not see it and homing would not trigger"
+                ", FAR (amplitude-high): no height; near the bed this means the eddy probe does not see it and homing would not trigger"
             )?,
             Some(MapHeight::Height(h)) => write!(f, ", height {h:.4} mm")?,
             Some(MapHeight::BelowRange) => {
@@ -363,7 +363,7 @@ impl std::fmt::Display for ProbeMeasurement {
 
 /// Result of a calibration run.
 #[derive(Debug, Clone)]
-pub struct ProbeCalibrationReport {
+pub struct EddyProbeCalibrationReport {
     /// The map (also in force now).
     pub map: FreqMap,
     /// Fit warnings.
@@ -372,34 +372,34 @@ pub struct ProbeCalibrationReport {
     pub file: PathBuf,
 }
 
-/// Probe status for display.
+/// EddyProbe status for display.
 #[derive(Debug, Clone)]
-pub struct ProbeStatus {
+pub struct EddyProbeStatus {
     /// Name.
     pub name: String,
     /// Configured at bring-up (chip ids) or why not.
-    pub ready: Result<ProbeChipId, String>,
+    pub ready: Result<EddyProbeChipId, String>,
     /// The calibration in force, or why there is none.
     pub calibration: Result<FreqMap, String>,
     /// A calibration session is open.
     pub session: bool,
     /// Manual jog since Z was last homed (down, up) and the bound M, mm.
     pub jog: (f64, f64, f64),
-    /// A reading now (if the probe is ready).
-    pub reading: Option<Result<ProbeMeasurement, String>>,
+    /// A reading now (if the eddy probe is ready).
+    pub reading: Option<Result<EddyProbeMeasurement, String>>,
     /// The device's poll timing over that reading (since the previous
-    /// status; `kiseki/eddy-probe/stats`, ksk-yr89), if the probe is ready.
+    /// status; `kiseki/eddy-probe/stats`, ksk-yr89), if the eddy probe is ready.
     pub eddy_polls: Option<Result<kiseki_proto::EddyProbeStats, String>>,
 }
 
 /// The wire configuration of `p` for a device ticking at `rate` Hz.
-pub(crate) fn wire_config(p: &Cfg, rate: f64) -> kiseki_proto::ProbeConfig {
+pub(crate) fn wire_config(p: &Cfg, rate: f64) -> kiseki_proto::EddyProbeConfig {
     let t_c = p.conversion_s();
     let ticks = |s: f64| (s * rate).round().clamp(1.0, f64::from(u32::MAX >> 1)) as u32;
-    kiseki_proto::ProbeConfig {
-        probe: 0,
+    kiseki_proto::EddyProbeConfig {
+        eddy_probe: 0,
         bus: p.wire_bus(),
-        bus_mode: kiseki_proto::ProbeBusMode {
+        bus_mode: kiseki_proto::EddyProbeBusMode {
             khz: p.i2c_khz,
             internal_pull_ups: p.i2c_internal_pull_ups,
         }
@@ -411,8 +411,12 @@ pub(crate) fn wire_config(p: &Cfg, rate: f64) -> kiseki_proto::ProbeConfig {
         clock_dividers: p.clock_dividers(),
         idrive: p.drive_current,
         clock: match p.clock {
-            kiseki_config::probe::ClockSource::External => kiseki_proto::ProbeClock::External,
-            kiseki_config::probe::ClockSource::Internal => kiseki_proto::ProbeClock::Internal,
+            kiseki_config::eddy_probe::ClockSource::External => {
+                kiseki_proto::EddyProbeClock::External
+            }
+            kiseki_config::eddy_probe::ClockSource::Internal => {
+                kiseki_proto::EddyProbeClock::Internal
+            }
         },
         deglitch: p.deglitch,
         // Half a conversion plus half the firmware's poll (1 ms at 400 kHz,
@@ -420,48 +424,51 @@ pub(crate) fn wire_config(p: &Cfg, rate: f64) -> kiseki_proto::ProbeConfig {
         sample_offset_ticks: ticks(t_c / 2.0 + p.poll_s() / 2.0),
         // Four conversions plus 10 ms of task and batch slack: at 5 mm/s
         // that is at most about 0.13 mm of blind travel before the device
-        // stops on a stalled probe.
+        // stops on a stalled eddy probe.
         stale_ticks: ticks(4.0 * t_c + 0.010).max(ticks(0.001)),
         far_status: p.far_status,
     }
 }
 
-impl ProbeRt {
-    /// Configure the probe on its device (bring-up). A failure is kept
+impl EddyProbeRt {
+    /// Configure the eddy probe on its device (bring-up). A failure is kept
     /// (and reported as a warning), not fatal: the machine runs, Z homing
-    /// with the probe refuses.
+    /// with the eddy probe refuses.
     pub(crate) fn connect<L: kiseki_link::BlockingLink>(
         cfg: &kiseki_config::PrinterConfig,
         devs: &mut [kiseki_host::trigger::Device<L>],
         warnings: &mut Vec<String>,
-    ) -> Option<ProbeRt>
+    ) -> Option<EddyProbeRt>
     where
         L::Error: std::fmt::Debug,
     {
-        let p = cfg.probe.clone()?;
+        let p = cfg.eddy_probe.clone()?;
         let d = &mut devs[p.device];
         let wire = wire_config(&p, f64::from(d.info.caps.tick_rate_hz.max(1)));
-        let ready = d.client.configure_probe(&wire).map_err(|e| e.to_string());
+        let ready = d
+            .client
+            .configure_eddy_probe(&wire)
+            .map_err(|e| e.to_string());
         if let Err(e) = &ready {
             warnings.push(format!(
-                "probe `{}` on device `{}`: {e}; Z homing with the probe is refused",
+                "eddy probe `{}` on device `{}`: {e}; Z homing with the eddy probe is refused",
                 p.name, cfg.devices[p.device].name
             ));
         }
         let problem = match &p.calibration_problem {
             None => None,
-            Some(kiseki_config::probe::CalibrationProblem::Missing) => Some(format!(
-                "not calibrated ({} does not exist): run `probe-calibrate start`",
+            Some(kiseki_config::eddy_probe::CalibrationProblem::Missing) => Some(format!(
+                "not calibrated ({} does not exist): run `eddy-eddy-probe-calibrate start`",
                 p.calibration_file.display()
             )),
-            Some(kiseki_config::probe::CalibrationProblem::Mismatch { file, config }) => {
+            Some(kiseki_config::eddy_probe::CalibrationProblem::Mismatch { file, config }) => {
                 Some(format!(
-                    "the calibration {} was made with other chip settings (file: {file}; config: {config}): run `probe-calibrate start` again",
+                    "the calibration {} was made with other chip settings (file: {file}; config: {config}): run `eddy-eddy-probe-calibrate start` again",
                     p.calibration_file.display()
                 ))
             }
         };
-        Some(ProbeRt {
+        Some(EddyProbeRt {
             map: p.calibration.clone(),
             cfg: p,
             ready,
@@ -473,17 +480,17 @@ impl ProbeRt {
 }
 
 impl Inner {
-    fn probe_ref(&self) -> Result<&ProbeRt, MachineError> {
-        self.probe
+    fn eddy_probe_ref(&self) -> Result<&EddyProbeRt, MachineError> {
+        self.eddy_probe
             .as_ref()
-            .ok_or_else(|| MachineError::Refused("the config has no `probe`".into()))
+            .ok_or_else(|| MachineError::Refused("the config has no `eddy probe`".into()))
     }
 
-    fn probe_ready(&self) -> Result<&ProbeRt, MachineError> {
-        let p = self.probe_ref()?;
+    fn eddy_probe_ready(&self) -> Result<&EddyProbeRt, MachineError> {
+        let p = self.eddy_probe_ref()?;
         if let Err(e) = &p.ready {
             return Err(MachineError::Refused(format!(
-                "probe `{}` is not working ({e}); fix it and restart",
+                "eddy probe `{}` is not working ({e}); fix it and restart",
                 p.cfg.name
             )));
         }
@@ -508,11 +515,11 @@ impl Inner {
 
     /// A stationary reading over `dwell`: samples whose whole conversion
     /// lies after the call are averaged.
-    pub(crate) fn probe_measure(
+    pub(crate) fn eddy_probe_measure(
         &mut self,
         dwell: Duration,
-    ) -> Result<ProbeMeasurement, MachineError> {
-        let p = self.probe_ready()?.clone();
+    ) -> Result<EddyProbeMeasurement, MachineError> {
+        let p = self.eddy_probe_ready()?.clone();
         let d = p.cfg.device;
         let dname = self.dname(d);
         let dev_err = |e: HostError| MachineError::Device {
@@ -522,20 +529,23 @@ impl Inner {
         let clk = self.clock();
         let t_c = p.cfg.conversion_s();
         let rate = f64::from(self.devs[d].info.caps.tick_rate_hz.max(1));
-        let _ = self.devs[d].client.take_probe();
+        let _ = self.devs[d].client.take_eddy_probe();
         let dec = stream_decimate(t_c);
-        self.devs[d].client.probe_stream(0, dec).map_err(dev_err)?;
+        self.devs[d]
+            .client
+            .eddy_probe_stream(0, dec)
+            .map_err(dev_err)?;
         let start = clk.now();
         let from = self.devs[d].clock.tick_at(start) + (t_c * rate).ceil() as u64;
         let to = from + (dwell.as_secs_f64() * rate) as u64;
-        // A batch leaves the device at most every PROBE_BATCH_MIN_MS.
+        // A batch leaves the device at most every EDDY_PROBE_BATCH_MIN_MS.
         let until = dwell
             + Duration::from_secs_f64(t_c * f64::from(dec))
-            + Duration::from_millis(2 * u64::from(kiseki_proto::PROBE_BATCH_MIN_MS) + 10);
-        let mut readings: Vec<ProbeReading> = Vec::new();
+            + Duration::from_millis(2 * u64::from(kiseki_proto::EDDY_PROBE_BATCH_MIN_MS) + 10);
+        let mut readings: Vec<EddyProbeReading> = Vec::new();
         let r = loop {
             if self.abort.load(std::sync::atomic::Ordering::Relaxed) {
-                break Err(MachineError::Probe("aborted".into()));
+                break Err(MachineError::EddyProbe("aborted".into()));
             }
             if let Err(l) = self.service(&[]) {
                 let e = self.fault_lost(l);
@@ -546,7 +556,7 @@ impl Inner {
             if let Err(e) = dv.client.pump(Duration::ZERO) {
                 break Err(dev_err(e));
             }
-            for b in dv.client.take_probe() {
+            for b in dv.client.take_eddy_probe() {
                 for s in b.samples.iter().take(usize::from(b.count)) {
                     let t = dv.clock.extend_near(s.tick, now);
                     if t >= from && t <= to {
@@ -559,7 +569,7 @@ impl Inner {
             }
             clk.sleep(Duration::from_millis(2));
         };
-        let off = self.devs[d].client.probe_stream(0, 0);
+        let off = self.devs[d].client.eddy_probe_stream(0, 0);
         r?;
         off.map_err(dev_err)?;
         let good: Vec<f64> = readings
@@ -567,7 +577,7 @@ impl Inner {
             .filter_map(|r| r.value())
             .map(f64::from)
             .collect();
-        let is_far = |r: &ProbeReading| matches!(r, ProbeReading::Far(_));
+        let is_far = |r: &EddyProbeReading| matches!(r, EddyProbeReading::Far(_));
         let far = readings.iter().filter(|r| is_far(r)).count();
         let errors = readings.len() - good.len() - far;
         let first_error = readings
@@ -575,7 +585,7 @@ impl Inner {
             .copied()
             .find(|r| r.value().is_none() && !is_far(r));
         if good.is_empty() && far > 0 {
-            return Ok(ProbeMeasurement {
+            return Ok(EddyProbeMeasurement {
                 samples: 0,
                 errors,
                 far,
@@ -587,13 +597,14 @@ impl Inner {
             });
         }
         if good.is_empty() {
-            return Err(MachineError::Probe(format!(
-                "no probe sample in {} ms ({} errors{}): is the probe sampling?{}",
+            return Err(MachineError::EddyProbe(format!(
+                "no eddy probe sample in {} ms ({} errors{}): is the eddy probe sampling?{}",
                 dwell.as_millis(),
                 errors,
                 first_error.map_or(String::new(), |e| format!(", first {e:?}")),
                 match first_error {
-                    Some(ProbeReading::Status(w)) if w & kiseki_proto::PROBE_STATUS_AHE != 0 =>
+                    Some(EddyProbeReading::Status(w))
+                        if w & kiseki_proto::EDDY_PROBE_STATUS_AHE != 0 =>
                         " (amplitude-high: the coil is far from metal; `far-flags \"amplitude-high\"` tolerates it as far)",
                     _ => "",
                 }
@@ -604,7 +615,7 @@ impl Inner {
         let k = p.cfg.freq_of_data(1 << 20) / f64::from(1u32 << 20);
         let freq = data * k;
         let var = good.iter().map(|v| (v * k - freq).powi(2)).sum::<f64>() / n;
-        Ok(ProbeMeasurement {
+        Ok(EddyProbeMeasurement {
             samples: good.len(),
             errors,
             far,
@@ -623,11 +634,11 @@ impl Inner {
         })
     }
 
-    /// Status (with a reading when the probe works).
-    pub(crate) fn probe_status(&mut self) -> Result<ProbeStatus, MachineError> {
-        let p = self.probe_ref()?.clone();
+    /// Status (with a reading when the eddy probe works).
+    pub(crate) fn eddy_probe_status(&mut self) -> Result<EddyProbeStatus, MachineError> {
+        let p = self.eddy_probe_ref()?.clone();
         let reading = p.ready.is_ok().then(|| {
-            self.probe_measure(Duration::from_millis(READ_MS))
+            self.eddy_probe_measure(Duration::from_millis(READ_MS))
                 .map_err(|e| e.to_string())
         });
         let eddy_polls = p.ready.is_ok().then(|| {
@@ -636,7 +647,7 @@ impl Inner {
                 .eddy_probe_stats(0)
                 .map_err(|e| e.to_string())
         });
-        Ok(ProbeStatus {
+        Ok(EddyProbeStatus {
             name: p.cfg.name.clone(),
             ready: p.ready.clone(),
             calibration: p
@@ -665,11 +676,11 @@ impl Inner {
 
     /// Open a calibration session: X and Y homed, move to the calibration
     /// X/Y; Z becomes unhomed (the jog is blind until `accept`).
-    pub(crate) fn probe_cal_begin(&mut self) -> Result<ProbeMeasurement, MachineError> {
-        let p = self.probe_ready()?.clone();
+    pub(crate) fn eddy_probe_cal_begin(&mut self) -> Result<EddyProbeMeasurement, MachineError> {
+        let p = self.eddy_probe_ready()?.clone();
         if !(self.homed[0] && self.homed[1]) {
             return Err(MachineError::Refused(
-                "probe calibration: home X and Y first (`home x y`)".into(),
+                "eddy probe calibration: home X and Y first (`home x y`)".into(),
             ));
         }
         // `calibration-xy` is where the coil goes.
@@ -677,7 +688,7 @@ impl Inner {
         let (x, y) = (x - p.cfg.offset.0, y - p.cfg.offset.1);
         if !p.cfg.calibrate.height.is_finite() {
             return Err(MachineError::Refused(
-                "probe calibration: bad height".into(),
+                "eddy probe calibration: bad height".into(),
             ));
         }
         check_writable(&p.cfg.calibration_file).map_err(MachineError::Refused)?;
@@ -692,19 +703,19 @@ impl Inner {
         )?;
         let z_known = self.homed[2];
         self.homed[2] = false;
-        if let Some(pr) = self.probe.as_mut() {
+        if let Some(pr) = self.eddy_probe.as_mut() {
             pr.session = Some(Session { z_known });
         }
-        self.probe_measure(Duration::from_millis(READ_MS))
+        self.eddy_probe_measure(Duration::from_millis(READ_MS))
     }
 
     /// Manual Z jog during calibration: `d` mm (negative = down), at most
     /// [`MAX_JOG_MM`], total descent bounded.
-    pub(crate) fn probe_jog(&mut self, d: f64) -> Result<ProbeMeasurement, MachineError> {
-        let p = self.probe_ready()?.clone();
+    pub(crate) fn eddy_probe_jog(&mut self, d: f64) -> Result<EddyProbeMeasurement, MachineError> {
+        let p = self.eddy_probe_ready()?.clone();
         if p.session.is_none() {
             return Err(MachineError::Refused(
-                "zjog is only allowed during probe calibration (`probe-calibrate start`)".into(),
+                "zjog is only allowed during eddy probe calibration (`eddy-eddy-probe-calibrate start`)".into(),
             ));
         }
         if !(d.is_finite() && d != 0.0 && d.abs() <= MAX_JOG_MM) {
@@ -724,49 +735,51 @@ impl Inner {
             .after(d, c.max_descent)
             .map_err(MachineError::Refused)?;
         // Counted before the move: a move that fails half way still counts.
-        if let Some(pr) = self.probe.as_mut() {
+        if let Some(pr) = self.eddy_probe.as_mut() {
             pr.jog = next;
         }
         let accel = self.cfg.axis(Axis::Z).max_accel;
         self.axis_move(Axis::Z, d, c.speed, accel)?;
-        self.probe_measure(Duration::from_millis(READ_MS))
+        self.eddy_probe_measure(Duration::from_millis(READ_MS))
     }
 
-    /// Reset the manual jog budget (`probe-calibrate reset-jog`): the user
+    /// Reset the manual jog budget (`eddy-eddy-probe-calibrate reset-jog`): the user
     /// states the nozzle is clear of the bed. Returns what it was.
-    pub(crate) fn probe_jog_reset(&mut self) -> Result<JogBudget, MachineError> {
+    pub(crate) fn eddy_probe_jog_reset(&mut self) -> Result<JogBudget, MachineError> {
         let pr = self
-            .probe
+            .eddy_probe
             .as_mut()
-            .ok_or_else(|| MachineError::Refused("the config has no `probe`".into()))?;
+            .ok_or_else(|| MachineError::Refused("the config has no `eddy probe`".into()))?;
         Ok(std::mem::take(&mut pr.jog))
     }
 
     /// A successful Z homing: Z is known again, the jog budget restarts.
-    pub(crate) fn probe_z_homed(&mut self) {
-        if let Some(pr) = self.probe.as_mut() {
+    pub(crate) fn eddy_probe_z_homed(&mut self) {
+        if let Some(pr) = self.eddy_probe.as_mut() {
             pr.jog = JogBudget::default();
         }
     }
 
     /// End a calibration session without a result.
-    pub(crate) fn probe_cal_abort(&mut self) {
-        if let Some(p) = self.probe.as_mut() {
+    pub(crate) fn eddy_probe_cal_abort(&mut self) {
+        if let Some(p) = self.eddy_probe.as_mut() {
             p.session = None;
         }
     }
 
     /// Accept the jogged position as Z = 0, sweep up, fit, write the file.
-    pub(crate) fn probe_cal_accept(&mut self) -> Result<ProbeCalibrationReport, MachineError> {
-        let p = self.probe_ready()?.clone();
+    pub(crate) fn eddy_probe_cal_accept(
+        &mut self,
+    ) -> Result<EddyProbeCalibrationReport, MachineError> {
+        let p = self.eddy_probe_ready()?.clone();
         if p.session.is_none() {
             return Err(MachineError::Refused(
-                "no calibration session (`probe-calibrate start`)".into(),
+                "no calibration session (`eddy-eddy-probe-calibrate start`)".into(),
             ));
         }
         // Whatever happens next, the session is over.
-        self.probe_cal_abort();
-        let r = self.probe_sweep(&p);
+        self.eddy_probe_cal_abort();
+        let r = self.eddy_probe_sweep(&p);
         if r.is_err() {
             // Z is only known relative to the paper test: not homed.
             self.homed[2] = false;
@@ -774,7 +787,10 @@ impl Inner {
         r
     }
 
-    fn probe_sweep(&mut self, p: &ProbeRt) -> Result<ProbeCalibrationReport, MachineError> {
+    fn eddy_probe_sweep(
+        &mut self,
+        p: &EddyProbeRt,
+    ) -> Result<EddyProbeCalibrationReport, MachineError> {
         let c = p.cfg.calibrate;
         self.set_axis_here(Axis::Z, 0.0);
         let zmax = self.cfg.axis(Axis::Z).max;
@@ -783,7 +799,7 @@ impl Inner {
         let mut points = Vec::with_capacity(plan.len());
         for (i, &z) in plan.iter().enumerate() {
             if !(z >= 0.0 && z <= zmax) {
-                return Err(MachineError::Probe(format!(
+                return Err(MachineError::EddyProbe(format!(
                     "calibration: sweep target Z{z} outside 0..{zmax} (bug)"
                 )));
             }
@@ -801,19 +817,19 @@ impl Inner {
                 continue;
             }
             self.wait_serviced(Duration::from_secs_f64(c.settle_ms / 1000.0))?;
-            let m = self.probe_measure(Duration::from_secs_f64(c.dwell_ms / 1000.0))?;
+            let m = self.eddy_probe_measure(Duration::from_secs_f64(c.dwell_ms / 1000.0))?;
             if m.far > 0 {
-                return Err(MachineError::Probe(format!(
+                return Err(MachineError::EddyProbe(format!(
                     "calibration at Z{z:.3}: {m}: amplitude-high inside the calibrated range; lower `drive-current` or `calibrate {{ height }}`"
                 )));
             }
             if m.errors > 0 || m.samples < 3 {
-                return Err(MachineError::Probe(format!(
-                    "calibration at Z{z:.3}: {m}: the probe must read cleanly at every height"
+                return Err(MachineError::EddyProbe(format!(
+                    "calibration at Z{z:.3}: {m}: the eddy probe must read cleanly at every height"
                 )));
             }
             if m.freq >= p.cfg.max_freq() * 0.98 {
-                return Err(MachineError::Probe(format!(
+                return Err(MachineError::EddyProbe(format!(
                     "calibration at Z{z:.3}: {:.0} Hz is at the chip's limit {:.0} Hz (f_IN < f_REF/4): raise `fin-divider`",
                     m.freq,
                     p.cfg.max_freq()
@@ -822,18 +838,18 @@ impl Inner {
             points.push((z, m.freq));
         }
         let (map, warnings) =
-            FreqMap::fit(&points, p.cfg.settings()).map_err(MachineError::Probe)?;
+            FreqMap::fit(&points, p.cfg.settings()).map_err(MachineError::EddyProbe)?;
         let file = p.cfg.calibration_file.clone();
         write_atomic(&file, &map.to_kdl(&p.cfg.name))
-            .map_err(|e| MachineError::Probe(format!("writing {}: {e}", file.display())))?;
-        if let Some(pr) = self.probe.as_mut() {
+            .map_err(|e| MachineError::EddyProbe(format!("writing {}: {e}", file.display())))?;
+        if let Some(pr) = self.eddy_probe.as_mut() {
             pr.map = Some(map.clone());
             pr.problem = None;
         }
-        // Z is known from the paper test, but home it with the probe
+        // Z is known from the paper test, but home it with the eddy probe
         // before printing (the documented procedure).
         self.homed[2] = false;
-        Ok(ProbeCalibrationReport {
+        Ok(EddyProbeCalibrationReport {
             map,
             warnings,
             file,
@@ -842,30 +858,30 @@ impl Inner {
 
     // ---------------------------------------------------------- homing
 
-    /// Everything Z probe homing needs, checked before any motion.
-    pub(crate) fn validate_probe_homing(&mut self) -> Result<(), MachineError> {
+    /// Everything Z eddy probe homing needs, checked before any motion.
+    pub(crate) fn validate_eddy_probe_homing(&mut self) -> Result<(), MachineError> {
         let axis = Axis::Z;
         let ac = self.cfg.axis(axis).clone();
         let h = ac
             .homing
             .clone()
             .ok_or_else(|| MachineError::Refused("homing z: no `homing`".into()))?;
-        let p = self.probe_ready()?.clone();
+        let p = self.eddy_probe_ready()?.clone();
         if p.session.is_some() {
             return Err(MachineError::Refused(
-                "homing z: a probe calibration session is open (`probe-calibrate accept` or `abort`)".into(),
+                "homing z: an eddy probe calibration session is open (`eddy-eddy-probe-calibrate accept` or `abort`)".into(),
             ));
         }
         let Some(map) = &p.map else {
             return Err(MachineError::Refused(format!(
-                "homing z: probe `{}`: {}",
+                "homing z: eddy probe `{}`: {}",
                 p.cfg.name,
                 p.problem.clone().unwrap_or_else(|| "not calibrated".into())
             )));
         };
         if !(self.homed[0] && self.homed[1]) {
             return Err(MachineError::Refused(
-                "homing z: the probe homes at the Z `xy-position`: home X and Y first".into(),
+                "homing z: the eddy probe homes at the Z `xy-position`: home X and Y first".into(),
             ));
         }
         for hh in [
@@ -892,10 +908,10 @@ impl Inner {
         Ok(())
     }
 
-    fn probe_height_now(&mut self) -> Result<(ProbeMeasurement, MapHeight), MachineError> {
-        let m = self.probe_measure(Duration::from_millis(READ_MS))?;
+    fn eddy_probe_height_now(&mut self) -> Result<(EddyProbeMeasurement, MapHeight), MachineError> {
+        let m = self.eddy_probe_measure(Duration::from_millis(READ_MS))?;
         if m.errors > 0 {
-            return Err(self.homing_error(format!("probe reading has errors: {m}")));
+            return Err(self.homing_error(format!("eddy probe reading has errors: {m}")));
         }
         let h = m.height.unwrap_or(MapHeight::AboveRange);
         Ok((m, h))
@@ -905,8 +921,8 @@ impl Inner {
         MachineError::Homing { axis: Axis::Z, msg }
     }
 
-    /// Z homing with the probe (after [`Inner::validate_probe_homing`]).
-    pub(crate) fn home_probe_run(
+    /// Z homing with the eddy probe (after [`Inner::validate_eddy_probe_homing`]).
+    pub(crate) fn home_eddy_probe_run(
         &mut self,
         moved: &mut bool,
     ) -> Result<HomingReport, MachineError> {
@@ -915,7 +931,7 @@ impl Inner {
         let Some(h) = ac.homing.clone() else {
             return Err(self.homing_error("no homing".into()));
         };
-        let p = self.probe_ready()?.clone();
+        let p = self.eddy_probe_ready()?.clone();
         let Some(map) = p.map.clone() else {
             return Err(self.homing_error("not calibrated".into()));
         };
@@ -946,16 +962,16 @@ impl Inner {
             MapHeight::BelowRange => true,
             MapHeight::AboveRange => false,
         };
-        let (m0, mut start) = self.probe_height_now()?;
+        let (m0, mut start) = self.eddy_probe_height_now()?;
         plausible_start(&m0, &map).map_err(|e| self.homing_error(e))?;
         if near(start) {
-            self.probe_lift(lift, known, &h)?;
+            self.eddy_probe_lift(lift, known, &h)?;
             *moved = true;
             lifted = true;
-            let (m2, now2) = self.probe_height_now()?;
+            let (m2, now2) = self.eddy_probe_height_now()?;
             if near(now2) {
                 return Err(self.homing_error(format!(
-                    "the probe still reads near the bed after lifting {lift} mm ({m2}): check the probe, its calibration and that the coil is over the bed"
+                    "the eddy probe still reads near the bed after lifting {lift} mm ({m2}): check the eddy-probe, its calibration and that the coil is over the bed"
                 )));
             }
             plausible_start(&m2, &map).map_err(|e| self.homing_error(e))?;
@@ -967,8 +983,8 @@ impl Inner {
         let f_trig = map
             .freq_at(trig)
             .ok_or_else(|| self.homing_error("trigger height outside the calibration".into()))?;
-        let cond = TriggerCondition::Probe {
-            probe: 0,
+        let cond = TriggerCondition::EddyProbe {
+            eddy_probe: 0,
             above: true,
             threshold: p.cfg.data_of_freq(f_trig),
             count: p.cfg.trigger_samples,
@@ -1002,11 +1018,11 @@ impl Inner {
                     )));
                 } else if known {
                     format!(
-                        "homing z: the probe did not trigger before the approach floor Z{floor:.2} (trigger height {trig} - {HOMED_APPROACH_BELOW} mm, at least {HOMED_APPROACH_FLOOR} mm, of the Z known from the last homing): {HOMED_BOUND_ADVICE}"
+                        "homing z: the eddy probe did not trigger before the approach floor Z{floor:.2} (trigger height {trig} - {HOMED_APPROACH_BELOW} mm, at least {HOMED_APPROACH_FLOOR} mm, of the Z known from the last homing): {HOMED_BOUND_ADVICE}"
                     )
                 } else {
                     format!(
-                        "homing z: the probe did not see the bed within the unhomed approach bound {unhomed_bound:.1} mm (`home-max-approach`); the last reading was {}. Either the nozzle started higher than that above the bed, or the probe does not see the bed (no metal under the coil at `xy-position`, a wrong coil `offset`, a lifted or unplugged coil, a stuck reading). Check `probe` a few mm above the bed before `recover`",
+                        "homing z: the eddy probe did not see the bed within the unhomed approach bound {unhomed_bound:.1} mm (`home-max-approach`); the last reading was {}. Either the nozzle started higher than that above the bed, or the eddy probe does not see the bed (no metal under the coil at `xy-position`, a wrong coil `offset`, a lifted or unplugged coil, a stuck reading). Check `eddy probe` a few mm above the bed before `recover`",
                         match prev {
                             Some(v) => format!("{v:.3} mm"),
                             None => "far".into(),
@@ -1033,10 +1049,12 @@ impl Inner {
                     clock_retries += 1;
                     continue;
                 }
-                Err(TrigErr::Host(HostError::Group(GroupError::ProbeNotReady))) if ran == 0.0 => {
+                Err(TrigErr::Host(HostError::Group(GroupError::EddyProbeNotReady)))
+                    if ran == 0.0 =>
+                {
                     // Refused at arm: nothing of this move ran.
                     return Err(self.homing_error(
-                            "the device refused to arm the probe trigger (not configured, no fresh error-free sample): check `probe`".into(),
+                            "the device refused to arm the eddy probe trigger (not configured, no fresh error-free sample): check `eddy probe`".into(),
                         ));
                 }
                 Err(TrigErr::Host(e)) => {
@@ -1067,17 +1085,17 @@ impl Inner {
                     self.axis_move(axis, d, h.speed, h.accel)?;
                     self.abort_point(axis)?;
                     lifted = true;
-                    let (m2, now2) = self.probe_height_now()?;
+                    let (m2, now2) = self.eddy_probe_height_now()?;
                     if near(now2) {
                         return Err(self.homing_error(format!(
-                            "the probe read past the trigger height at arm and still reads near the bed after lifting {d:.2} mm ({m2}): check the probe and its calibration"
+                            "the eddy probe read past the trigger height at arm and still reads near the bed after lifting {d:.2} mm ({m2}): check the eddy probe and its calibration"
                         )));
                     }
                     continue;
                 }
                 Outcome::AlreadyTriggered => {
                     return Err(self.homing_error(
-                        "the probe reads past the trigger height even after lifting: check the probe and its calibration".into(),
+                        "the eddy probe reads past the trigger height even after lifting: check the eddy probe and its calibration".into(),
                     ));
                 }
                 Outcome::NotTriggered => {
@@ -1086,8 +1104,9 @@ impl Inner {
                     let moved_now = (z_before - self.toolhead()[2]).max(0.0);
                     ran += moved_now;
                     self.abort_point(axis)?;
-                    let verdict = match self.probe_measure(Duration::from_millis(STEP_READ_MS)) {
-                        Ok(m) if m.errors > 0 => Err(format!("probe reading has errors: {m}")),
+                    let verdict = match self.eddy_probe_measure(Duration::from_millis(STEP_READ_MS))
+                    {
+                        Ok(m) if m.errors > 0 => Err(format!("eddy probe reading has errors: {m}")),
                         Ok(m) => approach_progress(
                             prev,
                             m.height.unwrap_or(MapHeight::AboveRange),
@@ -1103,7 +1122,7 @@ impl Inner {
                         Ok(Progress::Arrived) => break rep,
                         Err(e) => {
                             let msg = format!(
-                                "homing z: stopped the probe approach after {ran:.2} mm: {e}; check the probe, the coil and its `offset` before `recover`"
+                                "homing z: stopped the eddy probe approach after {ran:.2} mm: {e}; check the eddy-probe, the coil and its `offset` before `recover`"
                             );
                             self.fault(msg.clone());
                             return Err(MachineError::Faulted(msg));
@@ -1112,14 +1131,17 @@ impl Inner {
                 }
                 Outcome::Fault(f) => {
                     let msg = format!(
-                        "homing z: device fault {:?} on {:?} during the probe approach (motion stopped)",
+                        "homing z: device fault {:?} on {:?} during the eddy probe approach (motion stopped)",
                         f.code, f.source
                     );
                     self.fault(msg.clone());
                     return Err(MachineError::Faulted(msg));
                 }
                 Outcome::StopUnconfirmed(_) | Outcome::StoppedAtDeadline => {
-                    let msg = format!("homing z: probe approach ended badly: {:?}", rep.outcome);
+                    let msg = format!(
+                        "homing z: eddy probe approach ended badly: {:?}",
+                        rep.outcome
+                    );
                     self.fault(msg.clone());
                     return Err(MachineError::Faulted(msg));
                 }
@@ -1128,20 +1150,20 @@ impl Inner {
         self.abort_point(axis)?;
         // 4. Stationary reading through the map sets Z.
         let stop_z = self.toolhead()[2];
-        let (m, now) = self.probe_height_now()?;
+        let (m, now) = self.eddy_probe_height_now()?;
         if m.far > 0 {
             return Err(self.homing_error(format!(
-                "after the trigger the probe reads far (amplitude-high) ({m}): check the probe"
+                "after the trigger the eddy probe reads far (amplitude-high) ({m}): check the eddy-probe"
             )));
         }
         let MapHeight::Height(z) = now else {
             return Err(self.homing_error(format!(
-                "after the trigger the probe reads outside the calibration ({m})"
+                "after the trigger the eddy probe reads outside the calibration ({m})"
             )));
         };
         if !(trig - AGREE_BELOW..=trig + AGREE_ABOVE).contains(&z) {
             return Err(self.homing_error(format!(
-                "after the trigger at {trig} mm the probe reads {z:.4} mm: expected within -{AGREE_BELOW}/+{AGREE_ABOVE} mm; check the probe and its calibration"
+                "after the trigger at {trig} mm the eddy probe reads {z:.4} mm: expected within -{AGREE_BELOW}/+{AGREE_ABOVE} mm; check the eddy probe and its calibration"
             )));
         }
         self.set_axis_here(axis, z);
@@ -1178,13 +1200,13 @@ impl Inner {
                 backed_off: lifted,
                 clock_retries,
             }],
-            probe: Some(m),
+            eddy_probe: Some(m),
         })
     }
 
     /// Lift Z by `d` (blind unless the position is `known`: then never
     /// above the axis maximum).
-    fn probe_lift(
+    fn eddy_probe_lift(
         &mut self,
         d: f64,
         known: bool,
@@ -1197,7 +1219,8 @@ impl Inner {
         }
         if d <= 0.0 {
             return Err(self.homing_error(
-                "the probe reads near the bed at the top of the Z axis: check the probe".into(),
+                "the eddy probe reads near the bed at the top of the Z axis: check the eddy-probe"
+                    .into(),
             ));
         }
         self.axis_move(Axis::Z, d, h.speed, h.accel)?;
@@ -1205,24 +1228,24 @@ impl Inner {
     }
 }
 
-/// Why a homed probe approach stopped at its floor, and how to home over
+/// Why a homed eddy probe approach stopped at its floor, and how to home over
 /// the full travel.
-const HOMED_BOUND_ADVICE: &str = "either the probe does not see the bed (every reading far: too much `drive-current`, another sheet, a hot bed, a moved coil, no metal under the coil) or the known Z is wrong (lost steps, the bed or the coil moved). To home over the full travel: release the motors (Z becomes unhomed), check the probe near the bed with `probe` (a numeric height, not far), then home Z";
+const HOMED_BOUND_ADVICE: &str = "either the eddy probe does not see the bed (every reading far: too much `drive-current`, another sheet, a hot bed, a moved coil, no metal under the coil) or the known Z is wrong (lost steps, the bed or the coil moved). To home over the full travel: release the motors (Z becomes unhomed), check the eddy probe near the bed with `eddy probe` (a numeric height, not far), then home Z";
 
 /// Can a calibration file be written at `path`? Checked at
-/// `probe-calibrate start`, so a read-only directory is reported before
+/// `eddy-eddy-probe-calibrate start`, so a read-only directory is reported before
 /// the jog and the sweep, not after.
 fn check_writable(path: &std::path::Path) -> Result<(), String> {
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let probe = dir.join(".kiseki-write-test.tmp");
-    let r = std::fs::File::create(&probe).map(|_| ());
-    let _ = std::fs::remove_file(&probe);
+    let eddy_probe = dir.join(".kiseki-write-test.tmp");
+    let r = std::fs::File::create(&eddy_probe).map(|_| ());
+    let _ = std::fs::remove_file(&eddy_probe);
     r.map_err(|e| {
         format!(
-            "probe calibration: cannot write the calibration file in {} ({e}): make the directory writable or set `calibration` to a writable path",
+            "eddy probe calibration: cannot write the calibration file in {} ({e}): make the directory writable or set `calibration` to a writable path",
             dir.display()
         )
     })
@@ -1384,7 +1407,7 @@ mod tests {
             points: vec![],
             settings: String::new(),
         };
-        let m = |freq: f64, samples: usize, far: usize| ProbeMeasurement {
+        let m = |freq: f64, samples: usize, far: usize| EddyProbeMeasurement {
             samples,
             errors: 0,
             far,
@@ -1428,13 +1451,13 @@ mod tests {
     fn atomic_write_and_read_only_directory() {
         let dir = std::env::temp_dir().join(format!("kiseki-probe-atomic-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("p.probe.kdl");
+        let f = dir.join("p.eddy-probe.kdl");
         write_atomic(&f, "a").unwrap();
         write_atomic(&f, "b").unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "b");
         assert!(!f.with_extension("kdl.tmp").exists());
         assert!(check_writable(&f).is_ok());
-        let missing = dir.join("no/such/dir/p.probe.kdl");
+        let missing = dir.join("no/such/dir/p.eddy-probe.kdl");
         let e = check_writable(&missing).unwrap_err();
         assert!(e.contains("cannot write"), "{e}");
         assert!(write_atomic(&missing, "x").is_err());

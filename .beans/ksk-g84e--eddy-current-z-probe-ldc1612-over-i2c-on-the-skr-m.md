@@ -16,13 +16,13 @@ Reference (user decision 2026-11-27): the user's own eddy-ng at ~/proj/k/ng/eddy
 ## Progress (round 1, 2026-11-27)
 
 - [x] Design note `docs/eddy-probe.md` (chip facts with SNOSCY9A refs, latency budget, calibration model, homing plan)
-- [x] Wire types: `kiseki/probe/cfg` 0x30, `kiseki/probe/stream` 0x31, `kiseki/probe/batch` 0x4c, `TriggerCondition::Probe`, probe faults
+- [x] Wire types: `kiseki/eddy-probe/cfg` 0x30, `kiseki/eddy-probe/stream` 0x31, `kiseki/eddy-probe/batch` 0x4c, `TriggerCondition::Probe`, probe faults
 - [x] fw-core: probe job/finish, samples, bounded stream, probe trigger (count, stale, error -> stop + StopMotion fault), unit tests
 - [x] Simulated LDC1612 (`kiseki_sim::SimProbe`) with faults
 - [x] Docs: protocol, triggered-stops, decisions, AGENTS.md (status, index, eddy-ng rule), hardware tests 90-96; deferred beans ksk-6i7g, ksk-3is6, ksk-azb8, ksk-b255, ksk-83g0, ksk-z4ke
-- [x] STM32 LDC1612 driver (async I2C task, build.rs probe bus `KISEKI_PROBE`, fw-support ldc1612 logic + bus recovery, hardware tests 90a-90f, sizes; bit-bang/INTB deferred to ksk-7j8t)
-- [x] Config: `probe` node, `endstop probe=`, calibration file load/validate
-- [x] Host: client probe API, bring-up configuration, `machine "probe"` readout
+- [x] STM32 LDC1612 driver (async I2C task, build.rs probe bus `KISEKI_EDDY_PROBE`, fw-support ldc1612 logic + bus recovery, hardware tests 90a-90f, sizes; bit-bang/INTB deferred to ksk-7j8t)
+- [x] Config: `probe` node, `endstop eddy-probe=`, calibration file load/validate
+- [x] Host: client probe API, bring-up configuration, `machine "eddy-probe"` readout
 - [x] Host: calibration session (guarded manual Z jog, sweep, fit, atomic write)
 - [x] Host: probe Z homing (lift-first, approach, stationary read, set Z, retract)
 - [x] Sim printer wiring (height source from toolhead Z), ender3 config update, end-to-end tests (calibrate, home within tolerance, error mid-approach, already near bed, no calibration, full print)
@@ -42,7 +42,7 @@ within 0.11 mm and fault. Hardware tests 97-99 ([probe-host]).
 - [x] 2 No metal: coil-based xy-position + config errors, NotTriggered faults (no retry), sim test, docs and Ender VERIFY comment; bean ksk-qp36 for an early no-change check
 - [x] 3 Temperature drift documented (docs, config, ksk-azb8)
 - [x] 4 Calibration sweeps top-down (downward approach, never below Z=0), plan unit-tested
-- [x] 5 zjog budget across sessions (down, net up, total up), `probe-calibrate reset-jog`, reset on Z homing
+- [x] 5 zjog budget across sessions (down, net up, total up), `eddy-probe-calibrate reset-jog`, reset on Z homing
 - [x] 6 Re-arm lift: clamped when Z homed, trigger + 1 mm when not; fresh far reading before the retry
 - [x] 7 Minors: with_timeout on every bus await, batch bound 15 ms + decimation, reference-clock required, QR fit + derivative check, fsync'd atomic write + writability at start, hardware tests renumbered 90-105, probe-on-another-device sim test
 - [ ] Delta review of the fix round

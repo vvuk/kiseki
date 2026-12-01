@@ -213,15 +213,15 @@ Thermal endpoints (keys 0x28..; section "Thermal" below):
 (0x2a) `FanConfig` -> `Result<(), ThermalError>`.
 
 Eddy-current probe endpoints (keys 0x30..; [eddy-probe.md](eddy-probe.md)):
-`kiseki/probe/cfg` (0x30) `ProbeConfig` (with `bus: ProbeBus`, the
+`kiseki/eddy-probe/cfg` (0x30) `EddyProbeConfig` (with `bus: EddyProbeBus`, the
 config's I2C bus: a board `i2c-bus` number or an SCL/SDA pin pair) ->
-`Result<ProbeChipId, ProbeError>` (answered after the board's bus job,
-like `kiseki/driver/reg`; `Bus` for a bus the image cannot drive); `kiseki/eddy-probe/stats` (0x32, request the probe index, `Result<EddyProbeStats, ProbeError>`: the sampling task's poll duration min/typical/max and longest poll interval since the previous read; each read starts a new window, so one reader at a time; only in images with the eddy probe, an unknown key elsewhere; `docs/eddy-probe.md`); `kiseki/probe/stream` (0x31) `ProbeStream { probe,
-decimate }` -> `Result<(), ProbeError>`. Device -> host topic
-`kiseki/probe/batch` (0x4c, `ProbeBatch`, 4 samples, worst 52 B, at most
-one per 15 ms). `ProbeConfig.far_status` names the STATUS bits tolerated
-as "far" (only ERR_AHE, `PROBE_FAR_ALLOWED`); such a conversion arrives as
-`ProbeReading::Far(bits)` with no value (eddy-probe.md, "Chip error
+`Result<EddyProbeChipId, EddyProbeError>` (answered after the board's bus job,
+like `kiseki/driver/reg`; `Bus` for a bus the image cannot drive); `kiseki/eddy-probe/stats` (0x32, request the probe index, `Result<EddyProbeStats, EddyProbeError>`: the sampling task's poll duration min/typical/max and longest poll interval since the previous read; each read starts a new window, so one reader at a time; only in images with the eddy probe, an unknown key elsewhere; `docs/eddy-probe.md`); `kiseki/eddy-probe/stream` (0x31) `EddyProbeStream { probe,
+decimate }` -> `Result<(), EddyProbeError>`. Device -> host topic
+`kiseki/eddy-probe/batch` (0x4c, `EddyProbeBatch`, 4 samples, worst 52 B, at most
+one per 15 ms). `EddyProbeConfig.far_status` names the STATUS bits tolerated
+as "far" (only ERR_AHE, `EDDY_PROBE_FAR_ALLOWED`); such a conversion arrives as
+`EddyProbeReading::Far(bits)` with no value (eddy-probe.md, "Chip error
 flags"). `TriggerCondition::Probe { probe, above, threshold, count
 }` arms a probe threshold (worst `TriggerArm` 20 B).
 
@@ -608,7 +608,7 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   it, motion, enables and heating are refused as for any fault, and fan
   configuration, driver attach/register/configured, probe configuration
   and streams and sensor configuration answer `Faulted`
-  (`ThermalError`, `DriverError`, `ProbeError`, `SensorError`;
+  (`ThermalError`, `DriverError`, `EddyProbeError`, `SensorError`;
   `fan/set` is ignored). The device stops polling, so the fault goes out
   with the next reply to any request (`kiseki-cli identify` prints it),
   not spontaneously.
@@ -1251,7 +1251,7 @@ Measured values: pending hardware run (`docs/hardware-test-queue.md`
   `HostLost`, the thermal codes (`OverTemp`, `SensorRange`, `SensorJump`,
   `SensorStuck`, `HeatingStalled`, `SensorStale`, `HeaterDeadline`; see below
   and [thermal.md](thermal.md)), `SupervisorLost`, `MotionStalled`, the probe
-  codes (`ProbeError`, `ProbeStale`), the lock-outs and checks (`TickOverrun`,
+  codes (`EddyProbeError`, `EddyProbeStale`), the lock-outs and checks (`TickOverrun`,
   `InterruptPriority`, `BootCheck`), `PositionMismatch` and `InternalError`.
   Severity ordered `Warning < Pause < StopMotion < Shutdown`.
 - `PositionMismatch` (`Motor(i)`, `StopMotion`, detail = the segment's

@@ -15,11 +15,11 @@
 use crate::Queued;
 use crate::groups::{Group, Trigger, Watch};
 use crate::shared::{
-    ACTIVE, ENABLED, G_IN_USE, G_PINS, HouseWords, LinkWords, MotionPort, ProbeSnap, STOP_HALT,
+    ACTIVE, ENABLED, EddyProbeSnap, G_IN_USE, G_PINS, HouseWords, LinkWords, MotionPort, STOP_HALT,
     STOP_HEAT, STOP_MOTION, STOP_RELEASE, StopSeen,
 };
 use crate::{
-    Clock, MAX_GROUPS, MAX_PROBES, Outbox, Pins, Probes, StepOutput, Thermal, TickPhase,
+    Clock, EddyProbes, MAX_EDDY_PROBES, MAX_GROUPS, Outbox, Pins, StepOutput, Thermal, TickPhase,
     send_topic_with, send_with,
 };
 use kiseki_motion_eval::Evaluator;
@@ -27,8 +27,8 @@ use kiseki_proto::*;
 use serde::Serialize;
 
 /// What M needs of the board.
-pub trait MotionHal: Clock + Pins + StepOutput + Thermal + Probes {}
-impl<T: Clock + Pins + StepOutput + Thermal + Probes> MotionHal for T {}
+pub trait MotionHal: Clock + Pins + StepOutput + Thermal + EddyProbes {}
+impl<T: Clock + Pins + StepOutput + Thermal + EddyProbes> MotionHal for T {}
 
 /// Commands from L to M. Requests carry their header: M answers them.
 #[derive(Debug, Clone, Copy)]
@@ -138,8 +138,8 @@ pub struct MotionCore<const M: usize, const Q: usize, const P: usize> {
     backlog: bool,
     seen_h: StopSeen,
     seen_l: StopSeen,
-    /// Last consistent copy of each probe cell.
-    probes: [ProbeSnap; MAX_PROBES],
+    /// Last consistent copy of each eddy probe cell.
+    eddy_probes: [EddyProbeSnap; MAX_EDDY_PROBES],
     /// Segments started (wrapping; statistics only).
     starts: u32,
     /// Segment starts that found nothing staged and popped the ring in the
@@ -177,7 +177,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             backlog: false,
             seen_h: StopSeen::default(),
             seen_l: StopSeen::default(),
-            probes: [ProbeSnap::default(); MAX_PROBES],
+            eddy_probes: [EddyProbeSnap::default(); MAX_EDDY_PROBES],
             starts: 0,
             start_pops: 0,
             catch_up_capped: 0,
@@ -282,7 +282,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     /// Publish every summary word from the state (after a change).
     fn publish_summary(&self, p: &MotionPort<'_, M, Q>) {
         let (mut member, mut stopped, mut armed) = (0u32, 0u32, 0u32);
-        let (mut inputs, mut probes) = (0u32, 0u8);
+        let (mut inputs, mut eddy_probes) = (0u32, 0u8);
         let mut in_use = false;
         for g in self.groups.iter().flatten() {
             in_use = true;
@@ -304,7 +304,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             {
                 match t.watch {
                     Watch::Digital { input, .. } if input < 32 => inputs |= 1 << input,
-                    Watch::Probe { probe, .. } if probe < 8 => probes |= 1 << probe,
+                    Watch::EddyProbe { eddy_probe, .. } if eddy_probe < 8 => {
+                        eddy_probes |= 1 << eddy_probe
+                    }
                     _ => {}
                 }
             }
@@ -316,7 +318,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if self.pins.iter().any(Option::is_some) {
             w |= G_PINS;
         }
-        p.mw().set_groups(p.tok(), w, inputs, probes);
+        p.mw().set_groups(p.tok(), w, inputs, eddy_probes);
         for (i, m) in self.motors.iter().enumerate() {
             p.mw().set_status(p.tok(), i, m.status());
         }
@@ -877,12 +879,16 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         Ok(())
     }
 
-    /// Probe `probe` as L last published it (the last consistent copy on
+    /// EddyProbe `eddy probe` as L last published it (the last consistent copy on
     /// a collision with L's write).
-    fn probe_snap(&mut self, p: &MotionPort<'_, M, Q>, probe: u8) -> Option<ProbeSnap> {
-        let i = usize::from(probe);
-        let slot = self.probes.get_mut(i)?;
-        if let Some(s) = p.lw().probe(i) {
+    fn eddy_probe_snap(
+        &mut self,
+        p: &MotionPort<'_, M, Q>,
+        eddy_probe: u8,
+    ) -> Option<EddyProbeSnap> {
+        let i = usize::from(eddy_probe);
+        let slot = self.eddy_probes.get_mut(i)?;
+        if let Some(s) = p.lw().eddy_probe(i) {
             *slot = s;
         }
         Some(*slot)
@@ -929,34 +935,36 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                     min_ticks,
                 }
             }
-            TriggerCondition::Probe {
-                probe,
+            TriggerCondition::EddyProbe {
+                eddy_probe,
                 above,
                 threshold,
                 count,
             } => {
-                if probe >= hal.probe_count().min(MAX_PROBES as u8) {
+                if eddy_probe >= hal.eddy_probe_count().min(MAX_EDDY_PROBES as u8) {
                     return Err(GroupError::NoSuchInput);
                 }
-                if count == 0 || count > PROBE_MAX_COUNT || threshold >= 1 << 28 {
+                if count == 0 || count > EDDY_PROBE_MAX_COUNT || threshold >= 1 << 28 {
                     return Err(GroupError::BadParameter);
                 }
-                let st = self.probe_snap(p, probe).ok_or(GroupError::NoSuchInput)?;
-                let stale = st.stale_ticks.ok_or(GroupError::ProbeNotReady)?;
-                let s = st.latest.ok_or(GroupError::ProbeNotReady)?;
+                let st = self
+                    .eddy_probe_snap(p, eddy_probe)
+                    .ok_or(GroupError::NoSuchInput)?;
+                let stale = st.stale_ticks.ok_or(GroupError::EddyProbeNotReady)?;
+                let s = st.latest.ok_or(GroupError::EddyProbeNotReady)?;
                 let v = match s.reading {
-                    ProbeReading::Far(_) => None,
-                    r => Some(r.value().ok_or(GroupError::ProbeNotReady)?),
+                    EddyProbeReading::Far(_) => None,
+                    r => Some(r.value().ok_or(GroupError::EddyProbeNotReady)?),
                 };
                 let age = tick_diff(now, s.tick);
                 if age < 0 || age as u32 > stale {
-                    return Err(GroupError::ProbeNotReady);
+                    return Err(GroupError::EddyProbeNotReady);
                 }
-                if v.is_some_and(|v| probe_past(v, above, threshold)) {
+                if v.is_some_and(|v| eddy_probe_past(v, above, threshold)) {
                     return Err(GroupError::AlreadyTriggered);
                 }
-                Watch::Probe {
-                    probe,
+                Watch::EddyProbe {
+                    eddy_probe,
                     above,
                     threshold,
                     count,
@@ -1304,7 +1312,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 continue;
             };
             let mut stop = None;
-            let mut probe_fault = None;
+            let mut eddy_probe_fault = None;
             if let Some(t) = g.trigger.as_mut() {
                 if t.fired.is_none() {
                     match &mut t.watch {
@@ -1326,8 +1334,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                                 t.since = None;
                             }
                         }
-                        Watch::Probe {
-                            probe,
+                        Watch::EddyProbe {
+                            eddy_probe,
                             above,
                             threshold,
                             count,
@@ -1335,10 +1343,10 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                             seen,
                         } => {
                             let snap = {
-                                let k = usize::from(*probe);
-                                match self.probes.get_mut(k) {
+                                let k = usize::from(*eddy_probe);
+                                match self.eddy_probes.get_mut(k) {
                                     Some(slot) => {
-                                        if let Some(s) = p.lw().probe(k) {
+                                        if let Some(s) = p.lw().eddy_probe(k) {
                                             *slot = s;
                                         }
                                         Some(*slot)
@@ -1346,13 +1354,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                                     None => None,
                                 }
                             };
-                            match probe_check(snap.as_ref(), now, *above, *threshold, seen) {
-                                ProbeCheck::Nothing => {}
-                                ProbeCheck::Below => {
+                            match eddy_probe_check(snap.as_ref(), now, *above, *threshold, seen) {
+                                EddyProbeCheck::Nothing => {}
+                                EddyProbeCheck::Below => {
                                     *run = 0;
                                     t.since = None;
                                 }
-                                ProbeCheck::Past(tick) => {
+                                EddyProbeCheck::Past(tick) => {
                                     let since = *t.since.get_or_insert(tick);
                                     *run = run.saturating_add(1);
                                     if *run >= *count {
@@ -1361,9 +1369,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                                         stop = Some(StopCause::LocalTrigger);
                                     }
                                 }
-                                ProbeCheck::Fault(code, detail) => {
-                                    stop = Some(StopCause::ProbeFault);
-                                    probe_fault = Some((*probe, code, detail));
+                                EddyProbeCheck::Fault(code, detail) => {
+                                    stop = Some(StopCause::EddyProbeFault);
+                                    eddy_probe_fault = Some((*eddy_probe, code, detail));
                                 }
                             }
                         }
@@ -1397,7 +1405,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 self.stop_group(p, g.id, cause, now);
                 changed = true;
             }
-            if let Some((probe, code, detail)) = probe_fault {
+            if let Some((eddy_probe, code, detail)) = eddy_probe_fault {
                 if let Some(Some(slot)) = self.groups.get_mut(i)
                     && let Some(t) = slot.trigger.as_mut()
                 {
@@ -1408,7 +1416,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                     hal,
                     p,
                     Fault {
-                        source: FaultSource::Probe(probe),
+                        source: FaultSource::EddyProbe(eddy_probe),
                         code,
                         severity: Severity::StopMotion,
                         tick: now,
@@ -1638,7 +1646,7 @@ pub(crate) fn heaters_safe<H: Thermal>(hal: &mut H) {
 }
 
 /// `v` is past `threshold` in the trigger's direction.
-pub(crate) fn probe_past(v: u32, above: bool, threshold: u32) -> bool {
+pub(crate) fn eddy_probe_past(v: u32, above: bool, threshold: u32) -> bool {
     if above {
         v >= threshold
     } else {
@@ -1646,40 +1654,40 @@ pub(crate) fn probe_past(v: u32, above: bool, threshold: u32) -> bool {
     }
 }
 
-enum ProbeCheck {
+enum EddyProbeCheck {
     Nothing,
     Below,
     Past(Tick),
     Fault(FaultCode, u32),
 }
 
-fn probe_check(
-    st: Option<&ProbeSnap>,
+fn eddy_probe_check(
+    st: Option<&EddyProbeSnap>,
     now: Tick,
     above: bool,
     threshold: u32,
     seen: &mut u32,
-) -> ProbeCheck {
+) -> EddyProbeCheck {
     let Some(st) = st else {
-        return ProbeCheck::Fault(FaultCode::ProbeError, u32::MAX);
+        return EddyProbeCheck::Fault(FaultCode::EddyProbeError, u32::MAX);
     };
     let (Some(stale), Some(s)) = (st.stale_ticks, st.latest) else {
-        return ProbeCheck::Fault(FaultCode::ProbeError, u32::MAX);
+        return EddyProbeCheck::Fault(FaultCode::EddyProbeError, u32::MAX);
     };
     if st.seq != *seen {
         *seen = st.seq;
-        if let ProbeReading::Far(_) = s.reading {
-            return ProbeCheck::Below;
+        if let EddyProbeReading::Far(_) = s.reading {
+            return EddyProbeCheck::Below;
         }
         return match s.reading.value() {
-            Some(v) if probe_past(v, above, threshold) => ProbeCheck::Past(s.tick),
-            Some(_) => ProbeCheck::Below,
-            None => ProbeCheck::Fault(FaultCode::ProbeError, s.reading.code()),
+            Some(v) if eddy_probe_past(v, above, threshold) => EddyProbeCheck::Past(s.tick),
+            Some(_) => EddyProbeCheck::Below,
+            None => EddyProbeCheck::Fault(FaultCode::EddyProbeError, s.reading.code()),
         };
     }
     let age = tick_diff(now, s.tick);
     if age > 0 && age as u32 > stale {
-        return ProbeCheck::Fault(FaultCode::ProbeStale, age as u32);
+        return EddyProbeCheck::Fault(FaultCode::EddyProbeStale, age as u32);
     }
-    ProbeCheck::Nothing
+    EddyProbeCheck::Nothing
 }

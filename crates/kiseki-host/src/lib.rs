@@ -222,8 +222,8 @@ pub const DRAIN_MAX: Duration = Duration::from_millis(500);
 /// Thermal reports a [`Client`] keeps until taken (4 Hz: 16 s).
 pub const MAX_THERMAL_REPORTS: usize = 64;
 
-/// Probe batches a [`Client`] keeps until taken (at most 50/s: 2 s).
-pub const MAX_PROBE_BATCHES: usize = 100;
+/// Eddy-probe batches a [`Client`] keeps until taken (at most 50/s: 2 s).
+pub const MAX_EDDY_PROBE_BATCHES: usize = 100;
 
 /// A connection to one device over one link.
 pub struct Client<L> {
@@ -237,10 +237,10 @@ pub struct Client<L> {
     /// Thermal reports, kept apart from [`Event`]s so that operations
     /// draining events (moves, homing) never lose them.
     thermal: VecDeque<ThermalReport>,
-    /// Probe batches, kept apart like `thermal`; `probe_dropped` counts
+    /// Probe batches, kept apart like `thermal`; `eddy_probe_dropped` counts
     /// batches dropped because nobody took them.
-    probe: VecDeque<ProbeBatch>,
-    probe_dropped: u64,
+    eddy_probe: VecDeque<EddyProbeBatch>,
+    eddy_probe_dropped: u64,
     clock: Clock,
     identity: Option<Identity>,
     /// Timeout for single requests.
@@ -267,8 +267,8 @@ where
             events_dropped: 0,
             identity: None,
             thermal: VecDeque::new(),
-            probe: VecDeque::new(),
-            probe_dropped: 0,
+            eddy_probe: VecDeque::new(),
+            eddy_probe_dropped: 0,
             timeout: Duration::from_millis(500),
         }
     }
@@ -403,13 +403,13 @@ where
                 self.thermal.pop_front();
             }
             self.thermal.push_back(r);
-        } else if key_matches(&hdr.key, ProbeTopic::TOPIC_ID) {
-            let b = decode(body).map_err(|_| HostError::Decode("ProbeBatch"))?;
-            if self.probe.len() >= MAX_PROBE_BATCHES {
-                self.probe.pop_front();
-                self.probe_dropped += 1;
+        } else if key_matches(&hdr.key, EddyProbeTopic::TOPIC_ID) {
+            let b = decode(body).map_err(|_| HostError::Decode("EddyProbeBatch"))?;
+            if self.eddy_probe.len() >= MAX_EDDY_PROBE_BATCHES {
+                self.eddy_probe.pop_front();
+                self.eddy_probe_dropped += 1;
             }
-            self.probe.push_back(b);
+            self.eddy_probe.push_back(b);
         } else if key_matches(&hdr.key, TriggerAliveTopic::TOPIC_ID) {
             let t = decode(body).map_err(|_| HostError::Decode("TriggerAlive"))?;
             self.push_event(Event::TriggerAlive(t));
@@ -678,27 +678,30 @@ where
         self.thermal.drain(..).collect()
     }
 
-    /// Configure a probe (the chip is written and its ids checked;
+    /// Configure an eddy probe (the chip is written and its ids checked;
     /// sampling starts).
-    pub fn configure_probe(&mut self, c: &ProbeConfig) -> Result<ProbeChipId, HostError> {
-        self.request::<ProbeConfigEp>(c)?.map_err(|e| {
+    pub fn configure_eddy_probe(
+        &mut self,
+        c: &EddyProbeConfig,
+    ) -> Result<EddyProbeChipId, HostError> {
+        self.request::<EddyProbeConfigEp>(c)?.map_err(|e| {
             HostError::Invalid(format!(
-                "probe {}: configuration refused: {}",
-                c.probe,
+                "eddy probe {}: configuration refused: {}",
+                c.eddy_probe,
                 match e {
-                    ProbeError::NoSuchProbe =>
-                        "this firmware image has no probe bus (or not this one)".to_string(),
-                    ProbeError::NoChip => format!(
+                    EddyProbeError::NoSuchEddyProbe =>
+                        "this firmware image has no eddy-probe bus (or not this one)".to_string(),
+                    EddyProbeError::NoChip => format!(
                         "no chip answers at 0x{:02x}: wiring, power or address",
                         c.address
                     ),
-                    ProbeError::WrongChip(id) =>
+                    EddyProbeError::WrongChip(id) =>
                         format!("ids 0x{id:08x} are not an LDC1612's (0x54493055)"),
-                    ProbeError::Bus =>
+                    EddyProbeError::Bus =>
                         "I2C bus error, or this firmware image was built for another I2C bus \
-                         than the config's (rebuild it with `KISEKI_PROBE=<the config's SCL,SDA \
-                         header pins>`, e.g. `EXP1.4,EXP1.5`, and `KISEKI_PROBE_KHZ` / \
-                         `KISEKI_PROBE_PULLUPS` matching the config's `i2c-khz` / \
+                         than the config's (rebuild it with `KISEKI_EDDY_PROBE=<the config's SCL,SDA \
+                         header pins>`, e.g. `EXP1.4,EXP1.5`, and `KISEKI_EDDY_PROBE_KHZ` / \
+                         `KISEKI_EDDY_PROBE_PULLUPS` matching the config's `i2c-khz` / \
                          `i2c-internal-pull-ups`; the device log names what it was built for)"
                             .to_string(),
                     e => format!("{e:?}"),
@@ -707,27 +710,30 @@ where
         })
     }
 
-    /// Stream every `decimate`-th sample of `probe` (0 = off).
-    pub fn probe_stream(&mut self, probe: u8, decimate: u16) -> Result<(), HostError> {
-        self.request::<ProbeStreamEp>(&ProbeStream { probe, decimate })?
-            .map_err(|e| HostError::Invalid(format!("probe {probe}: stream refused: {e:?}")))
+    /// Stream every `decimate`-th sample of eddy probe `eddy_probe` (0 = off).
+    pub fn eddy_probe_stream(&mut self, eddy_probe: u8, decimate: u16) -> Result<(), HostError> {
+        self.request::<EddyProbeStreamEp>(&EddyProbeStream {
+            eddy_probe,
+            decimate,
+        })?
+        .map_err(|e| HostError::Invalid(format!("eddy probe {eddy_probe}: stream refused: {e:?}")))
     }
 
-    /// The probe task's poll timing since the previous call (each call
+    /// The eddy-probe task's poll timing since the previous call (each call
     /// starts a new window on the device; ksk-yr89).
     pub fn eddy_probe_stats(&mut self, probe: u8) -> Result<EddyProbeStats, HostError> {
         self.request::<EddyProbeStatsEp>(&probe)?
-            .map_err(|e| HostError::Invalid(format!("probe {probe}: stats refused: {e:?}")))
+            .map_err(|e| HostError::Invalid(format!("eddy probe {probe}: stats refused: {e:?}")))
     }
 
-    /// Take the probe batches received so far (oldest first).
-    pub fn take_probe(&mut self) -> Vec<ProbeBatch> {
-        self.probe.drain(..).collect()
+    /// Take the eddy-probe batches received so far (oldest first).
+    pub fn take_eddy_probe(&mut self) -> Vec<EddyProbeBatch> {
+        self.eddy_probe.drain(..).collect()
     }
 
-    /// Probe batches dropped because they were not taken in time.
-    pub fn probe_batches_dropped(&self) -> u64 {
-        self.probe_dropped
+    /// Eddy-probe batches dropped because they were not taken in time.
+    pub fn eddy_probe_batches_dropped(&self) -> u64 {
+        self.eddy_probe_dropped
     }
 
     /// The device's thermal resources.

@@ -105,7 +105,7 @@ G0 timer + DMA driver (SKR on by default, EBB36 build option, bench
 chain `KISEKI_TEST_NEOPIXEL`), run on the simulator, not on hardware; no
 H723 driver (ksk-zp13). Eddy-current Z probe (LDC1612 over I2C,
 `docs/eddy-probe.md`): wire types, the fw-core probe trigger, a
-simulated chip, the `probe` config, calibration (`probe-calibrate`,
+simulated chip, the `eddy-probe` config, calibration (`eddy-probe-calibrate`,
 guarded `zjog`) and Z homing by probe are implemented and run end to end
 on the simulator (the Ender 3 example homes Z by probe); the STM32 driver
 is built, not run on hardware; probe homing approaches in checked 1 mm
@@ -116,7 +116,7 @@ simulator only); first-run config `printers/ender3-eddy-hwtest.kdl`
 195, 190-194; every Z step in one interactive `machine` session because
 the belted Z drops on release); the probe bus clock (400 or 100 kHz)
 and the MCU's internal pull-ups are build options the config must match
-(`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`); no temperature
+(`KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`); no temperature
 compensation (user decision 2026-12-01). RP2040 (`fw/kiseki-fw-rp`, ksk-aqh1 stage 1):
 firmware for the BTT Eddy USB as a probe-only second device (fw-core with
 no motors, 1 MHz device tick, USB CDC-ACM, LDC1612 on I2C0 at 100 kHz
@@ -331,11 +331,11 @@ cargo build --release --target thumbv6m-none-eabi \
 # (and the timed option), fw fmt,
 # fw-support tests:
 (cd fw && cargo fmt --check && cargo build --release && ./check-tick-code.sh \
-  && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release \
-  && KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100 KISEKI_PROBE_PULLUPS=internal cargo build --release \
+  && KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release \
+  && KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100 KISEKI_EDDY_PROBE_PULLUPS=internal cargo build --release \
   && KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small \
   && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small \
-  && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_PROBE=I2C.3,I2C.4 cargo build-small \
+  && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7 \
   && KISEKI_STEP_OUTPUT=timed KISEKI_STEP_MIRROR=PB5,PB8,PB9 cargo build --release --features bench-stream \
   && KISEKI_STEP_OUTPUT=timed cargo clippy --release \
@@ -343,7 +343,7 @@ cargo build --release --target thumbv6m-none-eabi \
   && cargo clippy --release \
   && KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7 \
-  && KISEKI_PROBE_KHZ=400 KISEKI_PROBE_PULLUPS=external cargo build-rp \
+  && KISEKI_EDDY_PROBE_KHZ=400 KISEKI_EDDY_PROBE_PULLUPS=external cargo build-rp \
   && cargo build-rp && (cd .. && cargo run -q -p kiseki-uf2 -- \
        fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp fw/target/kiseki-eddy-usb.uf2) \
   && cargo clippy-rp \

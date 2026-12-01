@@ -135,7 +135,7 @@ fn new_session<const N: usize>(dec: &mut Decoder<N>, ch: &TxChannel) {
     // one it is writing (`motion::end_session`, `outbox::end_session`).
     motion::end_session(crate::sites::Site::UsbHandle, |l| {
         l.ctx.cancel_driver_job();
-        l.ctx.cancel_probe_job();
+        l.ctx.cancel_eddy_probe_job();
         l.ctx.host_link_lost(&mut l.hal);
     });
 }

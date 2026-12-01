@@ -1222,9 +1222,9 @@ pub fn stm32g0_fdcan_irqs(periph: &str) -> Option<(&'static str, &'static str)> 
     }
 }
 
-/// The eddy probe's I2C bus of this build (`KISEKI_PROBE`).
+/// The eddy probe's I2C bus of this build (`KISEKI_EDDY_PROBE`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProbeBus {
+pub struct EddyProbeBus {
     /// Peripheral (`"I2C1"`).
     pub periph: String,
     /// SCL pin.
@@ -1234,13 +1234,13 @@ pub struct ProbeBus {
     /// Where it came from (`board i2c-bus "I2C1"`, `EXP1.4/EXP1.5`).
     pub source: String,
     /// Its number among the board's `i2c-bus` nodes (file order) when it
-    /// is one of them (what the printer config's `ProbeBus::Board` names).
+    /// is one of them (what the printer config's `EddyProbeBus::Board` names).
     pub board_index: Option<u8>,
-    /// Clock and pull-ups ([`probe_bus_mode`]; default 400 kHz, none).
-    pub mode: kiseki_proto::ProbeBusMode,
+    /// Clock and pull-ups ([`eddy_probe_bus_mode`]; default 400 kHz, none).
+    pub mode: kiseki_proto::EddyProbeBusMode,
 }
 
-impl ProbeBus {
+impl EddyProbeBus {
     /// What the firmware compares the host's requested bus with.
     pub fn built(&self) -> Option<crate::i2c::BuiltBus> {
         let code = |p: &str| port_pin(p).map(|(port, n)| (port << 4) | n);
@@ -1253,20 +1253,20 @@ impl ProbeBus {
     }
 }
 
-/// The probe bus's clock and pull-ups from `KISEKI_PROBE_KHZ` (`100` or
-/// `400`, default 400) and `KISEKI_PROBE_PULLUPS` (`internal` or
+/// The eddy probe bus's clock and pull-ups from `KISEKI_EDDY_PROBE_KHZ` (`100` or
+/// `400`, default 400) and `KISEKI_EDDY_PROBE_PULLUPS` (`internal` or
 /// `external`, default external: the coil board or the main board has
 /// them). Unset = the defaults, so other boards' images are unchanged.
-pub fn probe_bus_mode(
+pub fn eddy_probe_bus_mode(
     khz: Option<&str>,
     pull_ups: Option<&str>,
-) -> Result<kiseki_proto::ProbeBusMode, String> {
+) -> Result<kiseki_proto::EddyProbeBusMode, String> {
     let khz = match khz.map(str::trim) {
-        None | Some("400") => kiseki_proto::PROBE_I2C_KHZ_FAST,
-        Some("100") => kiseki_proto::PROBE_I2C_KHZ_STANDARD,
+        None | Some("400") => kiseki_proto::EDDY_PROBE_I2C_KHZ_FAST,
+        Some("100") => kiseki_proto::EDDY_PROBE_I2C_KHZ_STANDARD,
         Some(v) => {
             return Err(format!(
-                "KISEKI_PROBE_KHZ={v}: 100 (standard mode) or 400 (fast mode)"
+                "KISEKI_EDDY_PROBE_KHZ={v}: 100 (standard mode) or 400 (fast mode)"
             ));
         }
     };
@@ -1275,11 +1275,11 @@ pub fn probe_bus_mode(
         Some("internal") => true,
         Some(v) => {
             return Err(format!(
-                "KISEKI_PROBE_PULLUPS={v}: internal (the MCU's, about 40 kOhm) or external"
+                "KISEKI_EDDY_PROBE_PULLUPS={v}: internal (the MCU's, about 40 kOhm) or external"
             ));
         }
     };
-    Ok(kiseki_proto::ProbeBusMode {
+    Ok(kiseki_proto::EddyProbeBusMode {
         khz,
         internal_pull_ups,
     })
@@ -1334,26 +1334,26 @@ fn signal_pin(board: &kiseki_board::Board, reference: &str) -> Result<String, St
     }
 }
 
-/// The probe bus from `KISEKI_PROBE`: unset = the board's first `i2c-bus`
-/// (none: no probe); `off`; an `i2c-bus` name; or `<scl>,<sda>` as header
+/// The eddy probe bus from `KISEKI_EDDY_PROBE`: unset = the board's first `i2c-bus`
+/// (none: no eddy probe); `off`; an `i2c-bus` name; or `<scl>,<sda>` as header
 /// references (`EXP1.4,EXP1.5`) or `@<pin>`, which must be free (not used
 /// on-board, not a spare output pin) and have a hardware I2C function
 /// ([`stm32g0_i2c`]). Input slots on those pins become unavailable.
-pub fn probe_bus(
+pub fn eddy_probe_bus(
     device: &kiseki_board::Device<'_>,
     spec: Option<&str>,
     res: &mut Resources,
-) -> Result<Option<ProbeBus>, String> {
+) -> Result<Option<EddyProbeBus>, String> {
     let board = device.board;
     let first_bus = || {
         board.buses.iter().find_map(|b| match &b.kind {
-            BusKind::I2c { periph, scl, sda } => Some(ProbeBus {
+            BusKind::I2c { periph, scl, sda } => Some(EddyProbeBus {
                 periph: periph.clone(),
                 scl: scl.as_str().to_string(),
                 sda: sda.as_str().to_string(),
                 source: format!("board i2c-bus \"{}\"", b.name),
                 board_index: Some(0),
-                mode: kiseki_proto::ProbeBusMode::DEFAULT,
+                mode: kiseki_proto::EddyProbeBusMode::DEFAULT,
             }),
             _ => None,
         })
@@ -1370,50 +1370,54 @@ pub fn probe_bus(
         None | Some("") => first_bus(),
         Some("off") => None,
         Some(s) if !s.contains(',') => match board.bus("i2c-bus", s).map(|b| &b.kind) {
-            Some(BusKind::I2c { periph, scl, sda }) => Some(ProbeBus {
+            Some(BusKind::I2c { periph, scl, sda }) => Some(EddyProbeBus {
                 periph: periph.clone(),
                 scl: scl.as_str().to_string(),
                 sda: sda.as_str().to_string(),
                 source: format!("board i2c-bus \"{s}\""),
                 board_index: index_of(s),
-                mode: kiseki_proto::ProbeBusMode::DEFAULT,
+                mode: kiseki_proto::EddyProbeBusMode::DEFAULT,
             }),
-            _ => return Err(format!("KISEKI_PROBE={s}: no i2c-bus `{s}` on the board")),
+            _ => {
+                return Err(format!(
+                    "KISEKI_EDDY_PROBE={s}: no i2c-bus `{s}` on the board"
+                ));
+            }
         },
         Some(s) => {
             let mut it = s.split(',').map(str::trim);
             let (Some(a), Some(b), None) = (it.next(), it.next(), it.next()) else {
-                return Err(format!("KISEKI_PROBE={s}: expected `<scl>,<sda>`"));
+                return Err(format!("KISEKI_EDDY_PROBE={s}: expected `<scl>,<sda>`"));
             };
-            let scl = signal_pin(board, a).map_err(|e| format!("KISEKI_PROBE SCL: {e}"))?;
-            let sda = signal_pin(board, b).map_err(|e| format!("KISEKI_PROBE SDA: {e}"))?;
+            let scl = signal_pin(board, a).map_err(|e| format!("KISEKI_EDDY_PROBE SCL: {e}"))?;
+            let sda = signal_pin(board, b).map_err(|e| format!("KISEKI_EDDY_PROBE SDA: {e}"))?;
             for p in [&scl, &sda] {
                 let used = kiseki_board::model::Pin::parse(p)
                     .is_some_and(|pin| device.reserved_pins.contains(&pin));
                 if used {
-                    return Err(format!("KISEKI_PROBE: {p} is used on-board"));
+                    return Err(format!("KISEKI_EDDY_PROBE: {p} is used on-board"));
                 }
                 if res.pins.iter().any(|o| o.sig.pin == *p) {
                     return Err(format!(
-                        "KISEKI_PROBE: {p} is also a spare output pin (KISEKI_SPARE_PINS)"
+                        "KISEKI_EDDY_PROBE: {p} is also a spare output pin (KISEKI_SPARE_PINS)"
                     ));
                 }
             }
             if scl == sda {
-                return Err("KISEKI_PROBE: SCL and SDA are the same pin".into());
+                return Err("KISEKI_EDDY_PROBE: SCL and SDA are the same pin".into());
             }
             let periph = stm32g0_i2c(&scl, &sda).ok_or_else(|| {
                 format!(
-                    "KISEKI_PROBE: no STM32G0B1 I2C has SCL on {scl} and SDA on {sda} (hardware I2C only; candidates in kiseki_fw_support::tables::STM32G0B1_I2C)"
+                    "KISEKI_EDDY_PROBE: no STM32G0B1 I2C has SCL on {scl} and SDA on {sda} (hardware I2C only; candidates in kiseki_fw_support::tables::STM32G0B1_I2C)"
                 )
             })?;
-            Some(ProbeBus {
+            Some(EddyProbeBus {
                 periph: periph.to_string(),
                 scl,
                 sda,
                 source: format!("{a}/{b}"),
                 board_index: None,
-                mode: kiseki_proto::ProbeBusMode::DEFAULT,
+                mode: kiseki_proto::EddyProbeBusMode::DEFAULT,
             })
         }
     };
@@ -1751,7 +1755,7 @@ pub fn timed_bits(r: &Resources) -> Result<String, String> {
 /// frame (timed) or motion tick (burst), each further one copies that
 /// motor's STEP level in the same BSRR write, so it must be on the
 /// motor's STEP port. Every pin must be free: not used on-board, not a
-/// resource of this build, not in `taken` (status LED, probe bus), listed
+/// resource of this build, not in `taken` (status LED, eddy probe bus), listed
 /// once; an input slot on one becomes unavailable (index kept). Rendered as `board::MIRROR_MARKER` (port, pin) and
 /// `board::MIRROR_BITS` (per motor: the mirror's pin number + 1 on the
 /// STEP port, 0 none).
@@ -2594,20 +2598,20 @@ mod tests {
     }
 
     #[test]
-    fn probe_bus_choices() {
+    fn eddy_probe_bus_choices() {
         let b = skr();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        let def = probe_bus(&d, None, &mut r).unwrap().unwrap();
+        let def = eddy_probe_bus(&d, None, &mut r).unwrap().unwrap();
         assert_eq!(
             (def.periph.as_str(), def.scl.as_str(), def.sda.as_str()),
             ("I2C1", "PB6", "PB7")
         );
-        assert_eq!(probe_bus(&d, Some("off"), &mut r).unwrap(), None);
-        assert_eq!(probe_bus(&d, Some("I2C1"), &mut r).unwrap(), Some(def));
-        assert!(probe_bus(&d, Some("I2C9"), &mut r).is_err());
+        assert_eq!(eddy_probe_bus(&d, Some("off"), &mut r).unwrap(), None);
+        assert_eq!(eddy_probe_bus(&d, Some("I2C1"), &mut r).unwrap(), Some(def));
+        assert!(eddy_probe_bus(&d, Some("I2C9"), &mut r).is_err());
         // EXP1 pins 4/5 (PB8/PB9): I2C1 AF6.
-        let exp = probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r)
+        let exp = eddy_probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -2622,7 +2626,7 @@ mod tests {
         );
         // EXP1 8/6 (TX1 PA9 / RX1 PA10): I2C1 too (DS13560 Rev 6 Table 13,
         // p. 56: PA9 I2C1_SCL AF6, PA10 I2C1_SDA AF6), the first-run wiring.
-        let tx = probe_bus(&d, Some("EXP1.8,EXP1.6"), &mut r)
+        let tx = eddy_probe_bus(&d, Some("EXP1.8,EXP1.6"), &mut r)
             .unwrap()
             .unwrap();
         assert_eq!(tx.periph, "I2C1");
@@ -2631,21 +2635,21 @@ mod tests {
         assert_eq!((b.scl, b.sda), (0x09, 0x0A));
         // Clock and pull-ups: defaults, the first-run choice, refusals.
         assert_eq!(
-            probe_bus_mode(None, None).unwrap(),
-            kiseki_proto::ProbeBusMode::DEFAULT
+            eddy_probe_bus_mode(None, None).unwrap(),
+            kiseki_proto::EddyProbeBusMode::DEFAULT
         );
-        let m = probe_bus_mode(Some("100"), Some("internal")).unwrap();
+        let m = eddy_probe_bus_mode(Some("100"), Some("internal")).unwrap();
         assert_eq!((m.khz, m.internal_pull_ups), (100, true));
-        assert!(probe_bus_mode(Some("1000"), None).is_err());
-        assert!(probe_bus_mode(None, Some("yes")).is_err());
+        assert!(eddy_probe_bus_mode(Some("1000"), None).is_err());
+        assert!(eddy_probe_bus_mode(None, Some("yes")).is_err());
         // Swapped, no I2C function, power pin, on-board pin.
-        assert!(probe_bus(&d, Some("EXP1.5,EXP1.4"), &mut r).is_err());
-        assert!(probe_bus(&d, Some("IO.1,IO.2"), &mut r).is_err());
-        assert!(probe_bus(&d, Some("EXP1.1,EXP1.5"), &mut r).is_err());
-        assert!(probe_bus(&d, Some("@PB6,@PB7"), &mut r).is_err());
-        // A spare output pin cannot also be the probe bus.
+        assert!(eddy_probe_bus(&d, Some("EXP1.5,EXP1.4"), &mut r).is_err());
+        assert!(eddy_probe_bus(&d, Some("IO.1,IO.2"), &mut r).is_err());
+        assert!(eddy_probe_bus(&d, Some("EXP1.1,EXP1.5"), &mut r).is_err());
+        assert!(eddy_probe_bus(&d, Some("@PB6,@PB7"), &mut r).is_err());
+        // A spare output pin cannot also be the eddy probe bus.
         let mut r = resources(&d, &["EXP1.4"], None).unwrap();
-        assert!(probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r).is_err());
+        assert!(eddy_probe_bus(&d, Some("EXP1.4,EXP1.5"), &mut r).is_err());
         assert_eq!(stm32g0_i2c("PB3", "PB4"), Some("I2C2"));
         assert_eq!(stm32g0_i2c_irq("I2C3"), Some("I2C2_3"));
     }

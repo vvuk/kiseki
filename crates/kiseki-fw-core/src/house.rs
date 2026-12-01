@@ -474,7 +474,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
 
     // ------------------------------------------------------------ chores
 
-    /// Run housekeeping item `c` for `now` (absorbing first). `ProbeFlush`
+    /// Run housekeeping item `c` for `now` (absorbing first). `EddyProbeFlush`
     /// and `Board` are not H's (L and board code).
     pub(crate) fn housekeeping<H: HouseHal>(
         &mut self,
@@ -488,7 +488,7 @@ impl<const M: usize, const Q: usize> HouseCore<M, Q> {
             Chore::Credits => self.flush_credits(p),
             Chore::HostWatch => self.run_host_watch(hal, p, now),
             Chore::Sensors => self.run_sensors(hal, p, now),
-            Chore::ProbeFlush | Chore::Board => {}
+            Chore::EddyProbeFlush | Chore::Board => {}
         }
     }
 

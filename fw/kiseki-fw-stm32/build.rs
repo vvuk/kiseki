@@ -681,65 +681,68 @@ fn main() {
     }
     kiseki_fw_support::tables::check_safe_ports(&res, family.ports())
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
-    // Eddy probe I2C bus (KISEKI_PROBE; docs/eddy-probe.md "Firmware"):
+    // Eddy probe I2C bus (KISEKI_EDDY_PROBE; docs/eddy-probe.md "Firmware"):
     // marks its pins' input slots unavailable, so it goes before render.
-    println!("cargo:rerun-if-env-changed=KISEKI_PROBE");
-    let probe_spec = env("KISEKI_PROBE");
-    if probe_spec.is_some() && family != Family::G0 {
+    println!("cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE");
+    let eddy_probe_spec = env("KISEKI_EDDY_PROBE");
+    if eddy_probe_spec.is_some() && family != Family::G0 {
         fail(format!(
-            "KISEKI_PROBE: the eddy probe bus is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-19g5)",
+            "KISEKI_EDDY_PROBE: the eddy probe bus is built for the STM32G0 only so far (I2C/DMA on {}: bean ksk-19g5)",
             mcu.chip
         ));
     }
-    // Without KISEKI_PROBE the board's default bus is used (G0 only).
-    let probe = match family {
+    // Without KISEKI_EDDY_PROBE the board's default bus is used (G0 only).
+    let eddy_probe = match family {
         Family::G0 => {
-            kiseki_fw_support::tables::probe_bus(&device, probe_spec.as_deref(), &mut res)
+            kiseki_fw_support::tables::eddy_probe_bus(&device, eddy_probe_spec.as_deref(), &mut res)
                 .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)))
         }
         Family::H7 => None,
     };
-    // The probe bus's clock and pull-ups (KISEKI_PROBE_KHZ,
-    // KISEKI_PROBE_PULLUPS; docs/eddy-probe.md "Firmware"): unset = 400 kHz
+    // The eddy probe bus's clock and pull-ups (KISEKI_EDDY_PROBE_KHZ,
+    // KISEKI_EDDY_PROBE_PULLUPS; docs/eddy-probe.md "Firmware"): unset = 400 kHz
     // and no internal pull-ups (the image is unchanged).
-    println!("cargo:rerun-if-env-changed=KISEKI_PROBE_KHZ");
-    println!("cargo:rerun-if-env-changed=KISEKI_PROBE_PULLUPS");
-    let (khz_spec, pu_spec) = (env("KISEKI_PROBE_KHZ"), env("KISEKI_PROBE_PULLUPS"));
-    let mut probe = probe;
-    if let Some(pb) = probe.as_mut() {
+    println!("cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_KHZ");
+    println!("cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_PULLUPS");
+    let (khz_spec, pu_spec) = (
+        env("KISEKI_EDDY_PROBE_KHZ"),
+        env("KISEKI_EDDY_PROBE_PULLUPS"),
+    );
+    let mut eddy_probe = eddy_probe;
+    if let Some(pb) = eddy_probe.as_mut() {
         pb.mode =
-            kiseki_fw_support::tables::probe_bus_mode(khz_spec.as_deref(), pu_spec.as_deref())
+            kiseki_fw_support::tables::eddy_probe_bus_mode(khz_spec.as_deref(), pu_spec.as_deref())
                 .unwrap_or_else(|e| fail(e));
     } else if khz_spec.is_some() || pu_spec.is_some() {
-        fail("KISEKI_PROBE_KHZ / KISEKI_PROBE_PULLUPS: this build has no probe bus");
+        fail("KISEKI_EDDY_PROBE_KHZ / KISEKI_EDDY_PROBE_PULLUPS: this build has no eddy probe bus");
     }
-    size_budget(&out, &board.id, probe.is_some(), flash_len);
-    println!("cargo::rustc-check-cfg=cfg(probe_bus)");
-    match &probe {
+    size_budget(&out, &board.id, eddy_probe.is_some(), flash_len);
+    println!("cargo::rustc-check-cfg=cfg(eddy_probe_bus)");
+    match &eddy_probe {
         Some(pb) => {
             let irq = kiseki_fw_support::tables::stm32g0_i2c_irq(&pb.periph).unwrap_or_else(|| {
                 fail(format!(
-                    "board {}: probe bus on {}: not an I2C this build supports",
+                    "board {}: eddy probe bus on {}: not an I2C this build supports",
                     board.id, pb.periph
                 ))
             });
             let built = pb.built().unwrap_or_else(|| {
                 fail(format!(
-                    "board {}: probe bus pins {}/{}: not an STM32 port pin",
+                    "board {}: eddy probe bus pins {}/{}: not an STM32 port pin",
                     board.id, pb.scl, pb.sda
                 ))
             });
-            println!("cargo::rustc-cfg=probe_bus");
+            println!("cargo::rustc-cfg=eddy_probe_bus");
             let _ = writeln!(
                 rs,
-                "/// Probe I2C: peripheral, SCL, SDA ({src}).\npub const PROBE_BUS: (&str, &str, &str) = ({periph:?}, {scl:?}, {sda:?});\n\
-                 /// The bus this image was built for, checked against the host's request.\npub const PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: {bi}, scl: {sc}, sda: {sd}, mode: kiseki_proto::ProbeBusMode {{ khz: {khz}, internal_pull_ups: {pu} }} }};\n\
-                 pub type ProbeI2c = embassy_stm32::peripherals::{periph};\n\
-                 pub type ProbeScl = embassy_stm32::peripherals::{scl};\n\
-                 pub type ProbeSda = embassy_stm32::peripherals::{sda};\n\
-                 /// Takes (I2C, SCL, SDA, TX DMA, RX DMA) for the probe as its bus port.\n\
-                 macro_rules! probe_parts {{ ($p:ident) => {{ crate::i2c_bus::Port {{ i2c: $p.{periph}, scl: $p.{scl}, sda: $p.{sda}, tx: $p.DMA1_CH1, rx: $p.DMA1_CH2 }} }}; }}\npub(crate) use probe_parts;\n\
-                 embassy_stm32::bind_interrupts!(pub struct ProbeIrqs {{ {irq} => embassy_stm32::i2c::EventInterruptHandler<ProbeI2c>, embassy_stm32::i2c::ErrorInterruptHandler<ProbeI2c>; DMA1_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH1>; DMA1_CHANNEL2_3 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH2>; }});",
+                "/// EddyProbe I2C: peripheral, SCL, SDA ({src}).\npub const EDDY_PROBE_BUS: (&str, &str, &str) = ({periph:?}, {scl:?}, {sda:?});\n\
+                 /// The bus this image was built for, checked against the host's request.\npub const EDDY_PROBE_BUILT: kiseki_fw_support::i2c::BuiltBus = kiseki_fw_support::i2c::BuiltBus {{ board_index: {bi}, scl: {sc}, sda: {sd}, mode: kiseki_proto::EddyProbeBusMode {{ khz: {khz}, internal_pull_ups: {pu} }} }};\n\
+                 pub type EddyProbeI2c = embassy_stm32::peripherals::{periph};\n\
+                 pub type EddyProbeScl = embassy_stm32::peripherals::{scl};\n\
+                 pub type EddyProbeSda = embassy_stm32::peripherals::{sda};\n\
+                 /// Takes (I2C, SCL, SDA, TX DMA, RX DMA) for the eddy probe as its bus port.\n\
+                 macro_rules! eddy_probe_parts {{ ($p:ident) => {{ crate::i2c_bus::Port {{ i2c: $p.{periph}, scl: $p.{scl}, sda: $p.{sda}, tx: $p.DMA1_CH1, rx: $p.DMA1_CH2 }} }}; }}\npub(crate) use eddy_probe_parts;\n\
+                 embassy_stm32::bind_interrupts!(pub struct EddyProbeIrqs {{ {irq} => embassy_stm32::i2c::EventInterruptHandler<EddyProbeI2c>, embassy_stm32::i2c::ErrorInterruptHandler<EddyProbeI2c>; DMA1_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH1>; DMA1_CHANNEL2_3 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH2>; }});",
                 src = pb.source,
                 bi = match built.board_index {
                     Some(i) => format!("Some({i})"),
@@ -757,7 +760,7 @@ fn main() {
         None => {
             let _ = writeln!(
                 rs,
-                "/// No probe bus in this build.\n#[allow(dead_code)]\npub const PROBE_BUS: Option<()> = None;"
+                "/// No eddy probe bus in this build.\n#[allow(dead_code)]\npub const EDDY_PROBE_BUS: Option<()> = None;"
             );
         }
     }
@@ -770,7 +773,7 @@ fn main() {
             fail("KISEKI_STEP_MIRROR is for bench images only (--features bench-stream)");
         }
         let mut taken = vec![led_pin.clone()];
-        if let Some(pb) = &probe {
+        if let Some(pb) = &eddy_probe {
             taken.extend([pb.scl.clone(), pb.sda.clone()]);
         }
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
@@ -794,7 +797,7 @@ fn main() {
             );
         }
         let mut taken = vec![led_pin.clone()];
-        if let Some(pb) = &probe {
+        if let Some(pb) = &eddy_probe {
             taken.extend([pb.scl.clone(), pb.sda.clone()]);
         }
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
@@ -810,7 +813,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=KISEKI_TEST_NEOPIXEL");
     if let Some(spec) = env("KISEKI_TEST_NEOPIXEL") {
         let mut taken = vec![led_pin.clone()];
-        if let Some(pb) = &probe {
+        if let Some(pb) = &eddy_probe {
             taken.extend([pb.scl.clone(), pb.sda.clone()]);
         }
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
@@ -832,7 +835,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(boot_marker)");
     if let Some(spec) = env("KISEKI_BOOT_MARKER") {
         let mut taken = vec![led_pin.clone()];
-        if let Some(pb) = &probe {
+        if let Some(pb) = &eddy_probe {
             taken.extend([pb.scl.clone(), pb.sda.clone()]);
         }
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
@@ -1037,7 +1040,7 @@ fn check_opt_level(board: &str, flash_kib: u32) {
 /// the FLASH region, so growth shows when it happens.
 const SIZE_BUDGET_PCT: u32 = 85;
 
-/// Images allowed above [`SIZE_BUDGET_PCT`]: (board id, probe bus built,
+/// Images allowed above [`SIZE_BUDGET_PCT`]: (board id, eddy probe bus built,
 /// percentage). Each is a debt with a bean that removes it.
 const SIZE_BUDGET_EXCEPTIONS: &[(&str, bool, u32)] = &[
     // EBB36 with the eddy probe: 107 628 of 122 880 bytes (87.6 %,
@@ -1156,10 +1159,10 @@ fn ramtext_sections(timed: bool) -> String {
     )
 }
 
-fn size_budget(out: &Path, board: &str, probe: bool, flash_len: u32) {
+fn size_budget(out: &Path, board: &str, eddy_probe: bool, flash_len: u32) {
     let pct = SIZE_BUDGET_EXCEPTIONS
         .iter()
-        .find(|(b, p, _)| *b == board && *p == probe)
+        .find(|(b, p, _)| *b == board && *p == eddy_probe)
         .map_or(SIZE_BUDGET_PCT, |e| e.2);
     // Experiments only (an image to measure that is over its budget).
     println!("cargo:rerun-if-env-changed=KISEKI_SIZE_BUDGET_PCT");
@@ -1173,7 +1176,7 @@ fn size_budget(out: &Path, board: &str, probe: bool, flash_len: u32) {
     };
     let budget = u64::from(flash_len) * u64::from(pct) / 100;
     let x = format!(
-        "/* Generated by build.rs: flash size budget of {board} (probe bus: {probe}). */\n\
+        "/* Generated by build.rs: flash size budget of {board} (eddy probe bus: {eddy_probe}). */\n\
          ASSERT(__sidata + (__edata - __sdata) - ORIGIN(FLASH) <= {budget}, \
          \"flash size budget: image above {pct} % of the FLASH region ({budget} of {flash_len} bytes; fw/kiseki-fw-stm32/build.rs SIZE_BUDGET_PCT, fw/README.md)\");\n"
     );

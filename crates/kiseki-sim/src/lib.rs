@@ -8,11 +8,11 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod can;
-pub mod probe;
+pub mod eddy_probe;
 pub mod thermal;
 pub mod timed;
 pub mod tmc;
-pub use probe::{HeightFn, SimProbe, SimProbeFault, SimProbeSpec};
+pub use eddy_probe::{HeightFn, SimEddyProbe, SimEddyProbeFault, SimEddyProbeSpec};
 pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
 pub use timed::{SimStepOutput, SimTimedSpec, TimedStats};
 pub use tmc::{DriverFlag, SimTmc2209, SimTmcBus, StallFault, TmcFault};
@@ -97,12 +97,12 @@ pub fn firmware_rp_ticks(device: &kiseki_board::Device<'_>) -> Option<(u32, u32)
 /// The RP-series firmware's device tick rate (the system timer, 1 MHz).
 pub const RP_TICK_HZ: u32 = 1_000_000;
 
-/// The probe bus mode an RP2040 image is built with by default
+/// The eddy probe bus mode an RP2040 image is built with by default
 /// (`fw/kiseki-fw-rp/build.rs`: 100 kHz, internal pull-ups on, while the
 /// Eddy USB's external pull-ups are unconfirmed); the printer config's
 /// `i2c-khz` / `i2c-internal-pull-ups` must match it.
-pub const RP_PROBE_BUS_MODE: u8 =
-    kiseki_proto::PROBE_BUS_STANDARD_MODE | kiseki_proto::PROBE_BUS_INTERNAL_PULL_UPS;
+pub const RP_EDDY_PROBE_BUS_MODE: u8 =
+    kiseki_proto::EDDY_PROBE_BUS_STANDARD_MODE | kiseki_proto::EDDY_PROBE_BUS_INTERNAL_PULL_UPS;
 
 /// The simulator's clock rate (Hz): [`SimConfig::default`]'s `tick_rate_hz`.
 pub const SIM_TICK_HZ: u32 = 10_000_000;
@@ -218,7 +218,7 @@ impl SimResources {
                 Some((bus, u.address))
             })
             .collect();
-        // 0 steppers: a probe-only device (BTT Eddy USB, ksk-aqh1).
+        // 0 steppers: an eddy-probe-only device (BTT Eddy USB, ksk-aqh1).
         if motors.len() > MAX_SIM_MOTORS {
             return Err(format!(
                 "board {} has {} steppers; the simulator takes 0..={MAX_SIM_MOTORS}",
@@ -289,8 +289,8 @@ pub struct SimConfig {
     pub watchdog: bool,
     /// The image was built with `KISEKI_HEAT_WITHOUT_WATCHDOG`.
     pub heat_without_watchdog: bool,
-    /// A simulated LDC1612 eddy-current probe (probe 0), or none.
-    pub probe: Option<SimProbeSpec>,
+    /// A simulated LDC1612 eddy-current probe (eddy probe 0), or none.
+    pub eddy_probe: Option<SimEddyProbeSpec>,
     /// Latched with `Device::lock_out` right after start, in order, as
     /// the firmware does for a failed priority or boot check (the last
     /// one is the fault the device holds).
@@ -400,7 +400,7 @@ impl Default for SimConfig {
             thermal: SimThermalSpec::default(),
             watchdog: true,
             heat_without_watchdog: false,
-            probe: None,
+            eddy_probe: None,
             boot_lock_out: Vec::new(),
             boot_fault: Vec::new(),
             schedule: SimSchedule::Firmware,
@@ -563,7 +563,7 @@ pub enum InputSource {
     Custom(InputFn),
     /// High while a motor's net microsteps (on this or another simulated
     /// device) are at least `steps` (`above`) or at most `steps`
-    /// (`!above`): an endstop or probe closing at a physical position.
+    /// (`!above`): an endstop or eddy probe closing at a physical position.
     /// These first three are *driven* levels (a push-pull sensor): the
     /// pull configuration does not change them.
     Motor {
@@ -579,7 +579,7 @@ pub enum InputSource {
         /// Compare direction.
         above: bool,
     },
-    /// A contact (switch, open-collector probe output) between the line
+    /// A contact (switch, open-collector eddy probe output) between the line
     /// and GND (`to_gnd`) or V+, closed while `closed` returns true. When
     /// open the line is set by the pulls: the MCU pull configured over
     /// `kiseki/input/cfg`, else the board's external pull; with neither it
@@ -644,7 +644,7 @@ pub struct SimHal {
     unique_id: Vec<u8>,
     thermal: Arc<Mutex<SimThermal>>,
     heat_without_watchdog: bool,
-    probes: u8,
+    eddy_probes: u8,
     /// Bench image ([`SimConfig::bench`]).
     bench: bool,
     therm_last: Tick,
@@ -863,10 +863,10 @@ impl SimChain {
     }
 }
 
-impl kiseki_fw_core::Probes for SimHal {
+impl kiseki_fw_core::EddyProbes for SimHal {
     const EDDY_PROBE: bool = true;
-    fn probe_count(&self) -> u8 {
-        self.probes
+    fn eddy_probe_count(&self) -> u8 {
+        self.eddy_probes
     }
 }
 
@@ -1135,7 +1135,7 @@ pub struct SimHandle {
     inputs: Inputs,
     tmc: Arc<Mutex<SimTmcBus>>,
     thermal: Arc<Mutex<SimThermal>>,
-    probe: Arc<Mutex<SimProbe>>,
+    eddy_probe: Arc<Mutex<SimEddyProbe>>,
     join: Option<kiseki_time::Joiner<Result<(), SimError>>>,
     /// Virtual-time device: set when it ended (`""`: stopped, else the
     /// link error).
@@ -1214,8 +1214,8 @@ impl SimHandle {
     }
 
     /// The simulated eddy-current probe (fault injection, height source).
-    pub fn probe(&self) -> Arc<Mutex<SimProbe>> {
-        self.probe.clone()
+    pub fn eddy_probe(&self) -> Arc<Mutex<SimEddyProbe>> {
+        self.eddy_probe.clone()
     }
 
     /// Test hook: the device vanishes from the link (`true`): everything it
@@ -1323,7 +1323,7 @@ where
         host_alive: Arc::default(),
         identity: Arc::default(),
         thermal: Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone()))),
-        probe: new_probe(&cfg),
+        eddy_probe: new_eddy_probe(&cfg),
     };
     run_with(link, cfg, outputs, stop, hooks)
 }
@@ -1343,11 +1343,13 @@ struct Hooks {
     /// state-free `Device::identity` (set when the device is built).
     identity: Arc<Mutex<Vec<u8>>>,
     thermal: Arc<Mutex<SimThermal>>,
-    probe: Arc<Mutex<SimProbe>>,
+    eddy_probe: Arc<Mutex<SimEddyProbe>>,
 }
 
-fn new_probe(cfg: &SimConfig) -> Arc<Mutex<SimProbe>> {
-    Arc::new(Mutex::new(SimProbe::new(cfg.probe.unwrap_or_default())))
+fn new_eddy_probe(cfg: &SimConfig) -> Arc<Mutex<SimEddyProbe>> {
+    Arc::new(Mutex::new(SimEddyProbe::new(
+        cfg.eddy_probe.unwrap_or_default(),
+    )))
 }
 
 fn new_tmc(r: &SimResources) -> Arc<Mutex<SimTmcBus>> {
@@ -1388,8 +1390,8 @@ struct CoreN<const M: usize> {
     out: VecOut,
     hooks: Hooks,
     cfg: SimConfig,
-    probe_last: Tick,
-    probe_secs: f64,
+    eddy_probe_last: Tick,
+    eddy_probe_secs: f64,
     /// [`SimSchedule::Interleaved`] state.
     inter: Option<Interleave>,
     /// Requests waiting for a free transmit slot ([`SimTx::backpressure`]).
@@ -1494,7 +1496,7 @@ impl<const M: usize> CoreN<M> {
             unique_id: cfg.unique_id.clone(),
             thermal: hooks.thermal.clone(),
             heat_without_watchdog: cfg.heat_without_watchdog,
-            probes: u8::from(cfg.probe.is_some()),
+            eddy_probes: u8::from(cfg.eddy_probe.is_some()),
             bench: cfg.bench,
             therm_last: hooks.clock.now(),
             therm_secs: 0.0,
@@ -1551,7 +1553,7 @@ impl<const M: usize> CoreN<M> {
             let n = kiseki_fw_core::can_node::identity_reply(&l.identity(&hal), &mut b);
             *id = b[..n].to_vec();
         }
-        let probe_last = hooks.clock.now();
+        let eddy_probe_last = hooks.clock.now();
         Self {
             hal,
             m,
@@ -1564,8 +1566,8 @@ impl<const M: usize> CoreN<M> {
             tx_last: hooks.clock.now(),
             tripped: false,
             hooks,
-            probe_last,
-            probe_secs: 0.0,
+            eddy_probe_last,
+            eddy_probe_secs: 0.0,
             inter: match cfg.schedule {
                 SimSchedule::Firmware => None,
                 SimSchedule::Interleaved { seed, max_lag } => Some(Interleave {
@@ -1638,8 +1640,8 @@ impl<const M: usize> Core for CoreN<M> {
             match self.inter.as_mut() {
                 None => {
                     let done = m.tick(hal);
-                    if done.chore == kiseki_fw_core::Chore::ProbeFlush {
-                        l.flush_probe_batches(done.now, out);
+                    if done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
+                        l.flush_eddy_probe_batches(done.now, out);
                     }
                 }
                 Some(i) => interleaved_tick(m, l, hal, out, i),
@@ -1718,19 +1720,19 @@ impl<const M: usize> Core for CoreN<M> {
             };
             l.finish_driver_job(hal, r, out);
         }
-        // The probe's sampling task, outside `handle` as on hardware.
-        if self.cfg.probe.is_some() {
+        // The eddy probe's sampling task, outside `handle` as on hardware.
+        if self.cfg.eddy_probe.is_some() {
             let now = hal.clock.now();
-            self.probe_secs += f64::from(now.wrapping_sub(self.probe_last))
+            self.eddy_probe_secs += f64::from(now.wrapping_sub(self.eddy_probe_last))
                 / f64::from(self.cfg.tick_rate_hz.max(1));
-            self.probe_last = now;
-            if let Ok(mut p) = hooks.probe.lock() {
-                if let Some(job) = l.take_probe_job() {
-                    let r = p.configure(job.cfg, self.probe_secs);
-                    l.finish_probe_job(r, out);
+            self.eddy_probe_last = now;
+            if let Ok(mut p) = hooks.eddy_probe.lock() {
+                if let Some(job) = l.take_eddy_probe_job() {
+                    let r = p.configure(job.cfg, self.eddy_probe_secs);
+                    l.finish_eddy_probe_job(r, out);
                 }
-                for (_, reading) in p.advance(self.probe_secs) {
-                    l.probe_sample(0, now, reading);
+                for (_, reading) in p.advance(self.eddy_probe_secs) {
+                    l.eddy_probe_sample(0, now, reading);
                 }
             }
         }
@@ -1835,8 +1837,8 @@ fn interleaved_tick<const M: usize>(
     if i.h_late == 0 {
         for (c, t) in i.chores.drain(..) {
             m.chore(hal, c, t);
-            if c == kiseki_fw_core::Chore::ProbeFlush {
-                l.flush_probe_batches(t, out);
+            if c == kiseki_fw_core::Chore::EddyProbeFlush {
+                l.flush_eddy_probe_batches(t, out);
             }
         }
         i.h_late = i.lag();
@@ -1899,7 +1901,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let inputs = new_inputs(&cfg.resources);
     let tmc = new_tmc(&cfg.resources);
     let thermal = Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone())));
-    let probe = new_probe(cfg);
+    let eddy_probe = new_eddy_probe(cfg);
     let hooks = Hooks {
         halt: halt.clone(),
         mute: mute.clone(),
@@ -1911,7 +1913,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         host_alive: Arc::default(),
         identity: Arc::default(),
         thermal: thermal.clone(),
-        probe: probe.clone(),
+        eddy_probe: eddy_probe.clone(),
     };
     Parts {
         handle: SimHandle {
@@ -1925,7 +1927,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             inputs,
             tmc,
             thermal,
-            probe,
+            eddy_probe,
             join: None,
             ended: Arc::default(),
         },

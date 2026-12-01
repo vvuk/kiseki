@@ -48,7 +48,7 @@ impl<const L: bool> StepOutput for Mock<L> {
     fn step(&mut self, _motor: u8, _steps: i32) {}
 }
 impl<const L: bool> DeviceIdentity for Mock<L> {}
-impl<const L: bool> Probes for Mock<L> {}
+impl<const L: bool> EddyProbes for Mock<L> {}
 impl<const L: bool> Thermal for Mock<L> {}
 impl<const L: bool> Sensors for Mock<L> {
     fn sensor_count(&self) -> u8 {

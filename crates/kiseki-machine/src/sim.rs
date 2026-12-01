@@ -94,8 +94,8 @@ pub struct SimOptions {
     /// override; empty = none.
     pub heat_without_watchdog: Vec<bool>,
     /// The simulated eddy-current probe's model (for a config with a
-    /// `probe`; default [`kiseki_sim::SimProbeSpec::default`]).
-    pub probe_spec: Option<kiseki_sim::SimProbeSpec>,
+    /// `probe`; default [`kiseki_sim::SimEddyProbeSpec::default`]).
+    pub eddy_probe_spec: Option<kiseki_sim::SimEddyProbeSpec>,
     /// Physical toolhead Z at which the nozzle touches the bed (the
     /// probe's height is toolhead Z minus this; default 0).
     pub bed_z: f64,
@@ -269,7 +269,7 @@ impl Default for SimOptions {
             adc_noise: 1.0,
             watchdog: Vec::new(),
             heat_without_watchdog: Vec::new(),
-            probe_spec: None,
+            eddy_probe_spec: None,
             bed_z: 0.0,
             bed_tilt: [0.0; 3],
             bed_surface: BedSurface::default(),
@@ -364,7 +364,7 @@ impl Bed {
 /// A running simulated printer.
 pub struct SimPrinter {
     bed: Option<Bed>,
-    probe: Option<Arc<Mutex<kiseki_sim::SimProbe>>>,
+    eddy_probe: Option<Arc<Mutex<kiseki_sim::SimEddyProbe>>>,
     sims: Vec<SimHandle>,
     #[allow(dead_code)]
     ptys: Vec<kiseki_sim::PtySim>,
@@ -482,13 +482,13 @@ impl SimPrinter {
                 },
                 heat_without_watchdog: !opts.heat_without_watchdog.is_empty()
                     && opts.heat_without_watchdog[i % opts.heat_without_watchdog.len()],
-                probe: cfg.probe.as_ref().filter(|p| p.device == i).map(|_| {
-                    opts.probe_spec.unwrap_or_else(|| match rp {
+                eddy_probe: cfg.eddy_probe.as_ref().filter(|p| p.device == i).map(|_| {
+                    opts.eddy_probe_spec.unwrap_or_else(|| match rp {
                         // The RP2040 image's default build: its board
                         // bus 0 at 100 kHz with internal pull-ups.
-                        Some(_) => kiseki_sim::SimProbeSpec {
-                            bus: Some(kiseki_proto::ProbeBus::Board(0)),
-                            bus_mode: kiseki_sim::RP_PROBE_BUS_MODE,
+                        Some(_) => kiseki_sim::SimEddyProbeSpec {
+                            bus: Some(kiseki_proto::EddyProbeBus::Board(0)),
+                            bus_mode: kiseki_sim::RP_EDDY_PROBE_BUS_MODE,
                             ..Default::default()
                         },
                         None => Default::default(),
@@ -756,9 +756,9 @@ impl SimPrinter {
             };
             handles[es.device].set_input(usize::from(es.index), source);
         }
-        let mut probe = None;
-        if let Some(p) = &cfg.probe {
-            let h = handles[p.device].probe();
+        let mut eddy_probe = None;
+        if let Some(p) = &cfg.eddy_probe {
+            let h = handles[p.device].eddy_probe();
             let (phys, bed_z) = (phys.clone(), opts.bed_z);
             let b = bed_cfg.clone();
             if let Ok(mut g) = h.lock() {
@@ -767,13 +767,13 @@ impl SimPrinter {
                     None => phys.toolhead()[2] - bed_z,
                 }));
             }
-            probe = Some(h);
+            eddy_probe = Some(h);
         }
         let bed = bed_cfg;
         Ok((
             SimPrinter {
                 bed,
-                probe,
+                eddy_probe,
                 sims,
                 ptys,
                 delays,
@@ -857,8 +857,8 @@ impl SimPrinter {
 
     /// The simulated eddy-current probe (config with a `probe`): fault
     /// injection, `min_height` (the crash check).
-    pub fn probe(&self) -> Option<Arc<Mutex<kiseki_sim::SimProbe>>> {
-        self.probe.clone()
+    pub fn eddy_probe(&self) -> Option<Arc<Mutex<kiseki_sim::SimEddyProbe>>> {
+        self.eddy_probe.clone()
     }
 
     /// Every endstop closing so far.
@@ -877,14 +877,14 @@ impl SimPrinter {
     }
 }
 
-/// A probe calibration computed from the simulator's own model (`spec`,
-/// default [`kiseki_sim::SimProbeSpec::default`]) for `p`'s settings, as
+/// An eddy-probe calibration computed from the simulator's own model (`spec`,
+/// default [`kiseki_sim::SimEddyProbeSpec::default`]) for `p`'s settings, as
 /// if the paper test had found the bed exactly. FOR THE SIMULATOR ONLY:
 /// tests and `--sim` inject it; never write it as a machine's calibration.
 pub fn model_calibration(
-    p: &kiseki_config::probe::ProbeConfig,
-    spec: Option<kiseki_sim::SimProbeSpec>,
-) -> Result<kiseki_config::probe::FreqMap, String> {
+    p: &kiseki_config::eddy_probe::EddyProbeConfig,
+    spec: Option<kiseki_sim::SimEddyProbeSpec>,
+) -> Result<kiseki_config::eddy_probe::FreqMap, String> {
     let spec = spec.unwrap_or_default();
     let c = p.calibrate;
     let n = (c.height / c.step).round() as usize;
@@ -894,18 +894,18 @@ pub fn model_calibration(
             (h, spec.freq(h))
         })
         .collect();
-    kiseki_config::probe::FreqMap::fit(&pts, p.settings()).map(|(m, _)| m)
+    kiseki_config::eddy_probe::FreqMap::fit(&pts, p.settings()).map(|(m, _)| m)
 }
 
-/// `cfg` with [`model_calibration`] in force for its probe (unchanged
-/// without one). For tests and `--sim` only. Also widens the probe's
+/// `cfg` with [`model_calibration`] in force for its eddy probe (unchanged
+/// without one). For tests and `--sim` only. Also widens the eddy probe's
 /// `home-max-approach` to the whole Z travel ([`SIM_MAX_APPROACH`]): the
 /// simulated toolhead starts in the middle of Z, far above the 10 mm a
 /// real printer allows, and the example configs keep the hardware
 /// default (review finding: a simulator value in an example would be
 /// copied to hardware). Tests of the bound set it back.
 pub fn with_model_calibration(mut cfg: PrinterConfig) -> PrinterConfig {
-    if let Some(p) = cfg.probe.as_mut() {
+    if let Some(p) = cfg.eddy_probe.as_mut() {
         p.max_approach = p.max_approach.max(SIM_MAX_APPROACH);
         if let Ok(m) = model_calibration(p, None) {
             p.calibration = Some(m);

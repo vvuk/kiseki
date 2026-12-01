@@ -113,7 +113,7 @@ heater "hotend" output="tool:HE0" {
     max-power 1.0
 }
 fan "part" output="main:FAN0"
-probe "bltouch" input="main:EXP1.9" servo="main:Z-PROBE.3"   // header pins by number
+eddy-probe "bltouch" input="main:EXP1.9" servo="main:Z-PROBE.3"   // header pins by number
 neopixel "case" output="main:Neopixel1" { count 8; }
 ```
 
@@ -122,7 +122,7 @@ Implemented as printer config format 1 (`crates/kiseki-config`,
 is named by `path=` (the `/dev/serial/by-id/` path) rather than
 `serial=`, and the endstop sits on the `axis`, not the `stepper` (any free
 `input`, header or raw pin; see [config.md](config.md)).
-`heater`, `fan`, `probe` and `led` are not in format 1 yet.
+`heater`, `fan`, `eddy-probe` and `led` are not in format 1 yet.
 
 The host checks the following:
 * that each resource exists and has the right kind (`motor=` requires a `stepper`,

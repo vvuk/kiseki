@@ -188,7 +188,7 @@ pub fn priority_fault(r: Option<&kiseki_fw_support::irq_prio::Readback>) -> kise
 }
 
 /// Supervisor frames (1 s each) after start at which the priorities are
-/// checked again: by then the link, the buses and the probe have created
+/// checked again: by then the link, the buses and the eddy probe have created
 /// their drivers (each does so on its task's first poll).
 const PRIO_RECHECK_FRAMES: u32 = 2;
 
@@ -368,7 +368,7 @@ fn log_stats() {
         );
         let ((fmax, fmean), c) = split;
         defmt::info!(
-            "tick split max/typical: fast {}/{}, thermal {}/{}, credits {}/{}, host-watch {}/{}, sensors {}/{}, probe-flush {}/{}, board {}/{}",
+            "tick split max/typical: fast {}/{}, thermal {}/{}, credits {}/{}, host-watch {}/{}, sensors {}/{}, eddy-probe-flush {}/{}, board {}/{}",
             fmax,
             fmean,
             c[0].0,
@@ -386,7 +386,7 @@ fn log_stats() {
         );
     }
     defmt::info!(
-        "max entry lateness {} device ticks (site {}), longest LinkCtx::handle (CAN) {}; link work max (no longer holds the motion tick): usb-handle {} can-handle {} driver-bus {} socket-bus {} probe {} supervisor {} link-work {} other {}; log lines dropped {}",
+        "max entry lateness {} device ticks (site {}), longest LinkCtx::handle (CAN) {}; link work max (no longer holds the motion tick): usb-handle {} can-handle {} driver-bus {} socket-bus {} eddy probe {} supervisor {} link-work {} other {}; log lines dropped {}",
         late,
         crate::sites::name(late_site),
         hold,

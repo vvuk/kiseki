@@ -5,7 +5,7 @@
 //! L, the link core: request decode and routing, replies for L-owned
 //! requests, configuration and identity, stream bookkeeping (expected
 //! sequence, tail position, closed) and the producer side of the segment
-//! rings, driver and probe jobs, probe sampling and batches, input
+//! rings, driver and eddy probe jobs, eddy probe sampling and batches, input
 //! configuration, and the single publisher of `Fault` records (user
 //! decision 2026-11-28) and of H's messages
 //! (`docs/firmware-contexts-proposal.md` sections 2 and 3).
@@ -15,17 +15,17 @@
 //! against published words, serialisation and clock reads are L's.
 
 use crate::Leds;
+use crate::eddy_probe::{self, EddyProbeState, PendingEddyProbe};
 use crate::house::HouseCmd;
 use crate::motion::{MotionCmd, heaters_safe};
-use crate::probe::{self, PendingProbe, ProbeState};
 use crate::ring::Ring;
 use crate::shared::{
-    ACTIVE, ENABLED, G_IN_USE, G_PINS, HouseMsg, LinkPort, ProbeSnap, STOP_HALT, STOP_HEAT,
+    ACTIVE, ENABLED, EddyProbeSnap, G_IN_USE, G_PINS, HouseMsg, LinkPort, STOP_HALT, STOP_HEAT,
     STOP_MOTION, STOP_RELEASE, TopicSeq,
 };
 use crate::{
-    BOOTLOADER_REBOOT_DELAY_MS, Clock, Config, DeviceIdentity, DriverJob, MAX_GROUPS, MAX_PROBES,
-    MAX_SENSORS, Outbox, Pins, ProbeJob, Probes, Queued, Sensors, StepOutput, Thermal,
+    BOOTLOADER_REBOOT_DELAY_MS, Clock, Config, DeviceIdentity, DriverJob, EddyProbeJob, EddyProbes,
+    MAX_EDDY_PROBES, MAX_GROUPS, MAX_SENSORS, Outbox, Pins, Queued, Sensors, StepOutput, Thermal,
     send_topic_with, send_with,
 };
 use kiseki_motion_eval::{
@@ -40,10 +40,10 @@ const SYNC_EPOCH_TRIES: usize = 64;
 
 /// What L needs of the board.
 pub trait LinkHal:
-    Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes + Leds
+    Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds
 {
 }
-impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes + Leds> LinkHal
+impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds> LinkHal
     for T
 {
 }
@@ -205,9 +205,9 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     pub(crate) cfg: Config,
     motors: [LMotor; M],
     driver_job: Option<PendingDriver>,
-    probes: [ProbeState; MAX_PROBES],
-    probe_job: Option<PendingProbe>,
-    probe_batch_min: u32,
+    eddy_probes: [EddyProbeState; MAX_EDDY_PROBES],
+    eddy_probe_job: Option<PendingEddyProbe>,
+    eddy_probe_batch_min: u32,
     bootloader_pending: bool,
     host_seen: bool,
     inputs_configured: u32,
@@ -236,9 +236,9 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     pub(crate) work_hits: u32,
 }
 
-/// [`PROBE_BATCH_MIN_MS`] in device ticks.
-fn probe_batch_min(tick_rate_hz: u32) -> u32 {
-    let min = u64::from(tick_rate_hz).saturating_mul(u64::from(PROBE_BATCH_MIN_MS)) / 1000;
+/// [`EDDY_PROBE_BATCH_MIN_MS`] in device ticks.
+fn eddy_probe_batch_min(tick_rate_hz: u32) -> u32 {
+    let min = u64::from(tick_rate_hz).saturating_mul(u64::from(EDDY_PROBE_BATCH_MIN_MS)) / 1000;
     u32::try_from(min).unwrap_or(u32::MAX)
 }
 
@@ -248,9 +248,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             cfg,
             motors: [const { LMotor::new() }; M],
             driver_job: None,
-            probes: [const { ProbeState::new() }; MAX_PROBES],
-            probe_job: None,
-            probe_batch_min: probe_batch_min(cfg.tick_rate_hz),
+            eddy_probes: [const { EddyProbeState::new() }; MAX_EDDY_PROBES],
+            eddy_probe_job: None,
+            eddy_probe_batch_min: eddy_probe_batch_min(cfg.tick_rate_hz),
             bootloader_pending: false,
             host_seen: false,
             inputs_configured: 0,
@@ -955,22 +955,22 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 let res = self.enter_bootloader(hal, p, r);
                 self.reply(out, &hdr, BootloaderEnterEp::RESP_ID, &res);
             });
-        } else if key_matches(k, ProbeConfigEp::REQ_ID) {
-            req!(ProbeConfig, |r| {
-                if let Err(e) = self.probe_request(hal, p, hdr, r) {
-                    let res: ProbeConfigResult = Err(e);
-                    self.reply(out, &hdr, ProbeConfigEp::RESP_ID, &res);
+        } else if key_matches(k, EddyProbeConfigEp::REQ_ID) {
+            req!(EddyProbeConfig, |r| {
+                if let Err(e) = self.eddy_probe_request(hal, p, hdr, r) {
+                    let res: EddyProbeConfigResult = Err(e);
+                    self.reply(out, &hdr, EddyProbeConfigEp::RESP_ID, &res);
                 }
             });
         } else if H::EDDY_PROBE && key_matches(k, EddyProbeStatsEp::REQ_ID) {
-            req!(u8, |probe| {
-                let res = self.eddy_probe_stats(hal, probe);
+            req!(u8, |eddy_probe| {
+                let res = self.eddy_probe_stats(hal, eddy_probe);
                 self.reply(out, &hdr, EddyProbeStatsEp::RESP_ID, &res);
             });
-        } else if key_matches(k, ProbeStreamEp::REQ_ID) {
-            req!(ProbeStream, |r| {
-                let res = self.probe_stream(hal, p, r);
-                self.reply(out, &hdr, ProbeStreamEp::RESP_ID, &res);
+        } else if key_matches(k, EddyProbeStreamEp::REQ_ID) {
+            req!(EddyProbeStream, |r| {
+                let res = self.eddy_probe_stream(hal, p, r);
+                self.reply(out, &hdr, EddyProbeStreamEp::RESP_ID, &res);
             });
         } else if H::LEDS && key_matches(k, LedInfoEp::REQ_ID) {
             let info = hal.led_info();
@@ -1508,52 +1508,52 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         })
     }
 
-    // ------------------------------------------------------------ probe
+    // ------------------------------------------------------------ eddy probe
 
-    fn probe_count<H: LinkHal>(hal: &H) -> u8 {
-        hal.probe_count().min(MAX_PROBES as u8)
+    fn eddy_probe_count<H: LinkHal>(hal: &H) -> u8 {
+        hal.eddy_probe_count().min(MAX_EDDY_PROBES as u8)
     }
 
-    fn publish_probe(&self, p: &LinkPort<'_, M, Q>, i: usize) {
-        if let Some(st) = self.probes.get(i) {
-            let s = ProbeSnap {
+    fn publish_eddy_probe(&self, p: &LinkPort<'_, M, Q>, i: usize) {
+        if let Some(st) = self.eddy_probes.get(i) {
+            let s = EddyProbeSnap {
                 stale_ticks: st.cfg.map(|c| c.stale_ticks),
                 latest: st.latest,
                 seq: st.seq,
             };
-            p.lw().set_probe(p.tok(), i, &s);
+            p.lw().set_eddy_probe(p.tok(), i, &s);
         }
     }
 
-    fn probe_request<H: LinkHal>(
+    fn eddy_probe_request<H: LinkHal>(
         &mut self,
         hal: &H,
         p: &LinkPort<'_, M, Q>,
         hdr: Header,
-        r: ProbeConfig,
-    ) -> Result<(), ProbeError> {
+        r: EddyProbeConfig,
+    ) -> Result<(), EddyProbeError> {
         if p.mw().locked_out() {
-            return Err(ProbeError::Faulted);
+            return Err(EddyProbeError::Faulted);
         }
-        if r.probe >= Self::probe_count(hal) {
-            return Err(ProbeError::NoSuchProbe);
+        if r.eddy_probe >= Self::eddy_probe_count(hal) {
+            return Err(EddyProbeError::NoSuchEddyProbe);
         }
-        probe::check(&r, (self.cfg.tick_rate_hz / 1000).max(1))?;
-        if r.probe < 8 && p.mw().armed_probes() & (1 << r.probe) != 0 {
-            return Err(ProbeError::Armed);
+        eddy_probe::check(&r, (self.cfg.tick_rate_hz / 1000).max(1))?;
+        if r.eddy_probe < 8 && p.mw().armed_eddy_probes() & (1 << r.eddy_probe) != 0 {
+            return Err(EddyProbeError::Armed);
         }
-        if self.probe_job.is_some() {
-            return Err(ProbeError::Busy);
+        if self.eddy_probe_job.is_some() {
+            return Err(EddyProbeError::Busy);
         }
-        if let Some(st) = self.probes.get_mut(usize::from(r.probe)) {
+        if let Some(st) = self.eddy_probes.get_mut(usize::from(r.eddy_probe)) {
             st.cfg = None;
             st.latest = None;
         }
-        self.publish_probe(p, usize::from(r.probe));
-        self.probe_job = Some(PendingProbe {
+        self.publish_eddy_probe(p, usize::from(r.eddy_probe));
+        self.eddy_probe_job = Some(PendingEddyProbe {
             seq: hdr.seq_no,
-            job: ProbeJob {
-                probe: r.probe,
+            job: EddyProbeJob {
+                eddy_probe: r.eddy_probe,
                 cfg: r,
             },
             taken: false,
@@ -1561,8 +1561,8 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         Ok(())
     }
 
-    pub(crate) fn take_probe_job(&mut self) -> Option<ProbeJob> {
-        let j = self.probe_job.as_mut()?;
+    pub(crate) fn take_eddy_probe_job(&mut self) -> Option<EddyProbeJob> {
+        let j = self.eddy_probe_job.as_mut()?;
         if j.taken {
             return None;
         }
@@ -1570,90 +1570,92 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         Some(j.job)
     }
 
-    pub(crate) fn finish_probe_job(
+    pub(crate) fn finish_eddy_probe_job(
         &mut self,
         p: &LinkPort<'_, M, Q>,
-        result: ProbeConfigResult,
+        result: EddyProbeConfigResult,
         out: &mut impl Outbox,
     ) {
-        let Some(j) = self.probe_job.filter(|j| j.taken) else {
+        let Some(j) = self.eddy_probe_job.filter(|j| j.taken) else {
             return;
         };
-        self.probe_job = None;
-        if let Some(st) = self.probes.get_mut(usize::from(j.job.probe)) {
+        self.eddy_probe_job = None;
+        if let Some(st) = self.eddy_probes.get_mut(usize::from(j.job.eddy_probe)) {
             st.cfg = result.ok().map(|_| j.job.cfg);
             st.latest = None;
         }
-        self.publish_probe(p, usize::from(j.job.probe));
+        self.publish_eddy_probe(p, usize::from(j.job.eddy_probe));
         let hdr = Header {
-            key: ProbeConfigEp::RESP_ID,
+            key: EddyProbeConfigEp::RESP_ID,
             seq_no: j.seq,
         };
         self.send(out, &hdr, &result);
     }
 
-    pub(crate) fn cancel_probe_job(&mut self) {
-        self.probe_job = None;
+    pub(crate) fn cancel_eddy_probe_job(&mut self) {
+        self.eddy_probe_job = None;
     }
 
-    pub(crate) fn probe_config(&self, probe: u8) -> Option<ProbeConfig> {
-        self.probes.get(usize::from(probe)).and_then(|s| s.cfg)
+    pub(crate) fn eddy_probe_config(&self, eddy_probe: u8) -> Option<EddyProbeConfig> {
+        self.eddy_probes
+            .get(usize::from(eddy_probe))
+            .and_then(|s| s.cfg)
     }
 
-    pub(crate) fn probe_sample(
+    pub(crate) fn eddy_probe_sample(
         &mut self,
         p: &LinkPort<'_, M, Q>,
-        probe: u8,
+        eddy_probe: u8,
         read_tick: Tick,
-        reading: ProbeReading,
+        reading: EddyProbeReading,
     ) {
-        let Some(st) = self.probes.get_mut(usize::from(probe)) else {
+        let Some(st) = self.eddy_probes.get_mut(usize::from(eddy_probe)) else {
             return;
         };
         let Some(cfg) = st.cfg else {
             return;
         };
-        st.push(ProbeSample {
+        st.push(EddyProbeSample {
             tick: read_tick.wrapping_sub(cfg.sample_offset_ticks),
             reading,
         });
-        self.publish_probe(p, usize::from(probe));
+        self.publish_eddy_probe(p, usize::from(eddy_probe));
     }
 
     /// The sampling task's poll timing for `kiseki/eddy-probe/stats`
     /// (ksk-yr89): called with the reading of a poll that read DATA.
-    pub(crate) fn eddy_probe_poll_time(&mut self, probe: u8, dur_us: u32, interval_us: u32) {
-        if let Some(st) = self.probes.get_mut(usize::from(probe)) {
+    pub(crate) fn eddy_probe_poll_time(&mut self, eddy_probe: u8, dur_us: u32, interval_us: u32) {
+        if let Some(st) = self.eddy_probes.get_mut(usize::from(eddy_probe)) {
             st.eddy_poll.record(dur_us, interval_us);
         }
     }
 
-    fn eddy_probe_stats<H: LinkHal>(&mut self, hal: &H, probe: u8) -> EddyProbeStatsResult {
-        if probe >= Self::probe_count(hal) {
-            return Err(ProbeError::NoSuchProbe);
+    fn eddy_probe_stats<H: LinkHal>(&mut self, hal: &H, eddy_probe: u8) -> EddyProbeStatsResult {
+        if eddy_probe >= Self::eddy_probe_count(hal) {
+            return Err(EddyProbeError::NoSuchEddyProbe);
         }
-        self.probes
-            .get_mut(usize::from(probe))
+        self.eddy_probes
+            .get_mut(usize::from(eddy_probe))
             .map(|st| st.eddy_poll.take())
-            .ok_or(ProbeError::NoSuchProbe)
+            .ok_or(EddyProbeError::NoSuchEddyProbe)
     }
 
-    fn probe_stream<H: LinkHal>(
+    fn eddy_probe_stream<H: LinkHal>(
         &mut self,
         hal: &H,
         p: &LinkPort<'_, M, Q>,
-        r: ProbeStream,
-    ) -> ProbeStreamResult {
+        r: EddyProbeStream,
+    ) -> EddyProbeStreamResult {
         if p.mw().locked_out() {
-            return Err(ProbeError::Faulted);
+            return Err(EddyProbeError::Faulted);
         }
-        if r.probe >= Self::probe_count(hal) {
-            return Err(ProbeError::NoSuchProbe);
+        if r.eddy_probe >= Self::eddy_probe_count(hal) {
+            return Err(EddyProbeError::NoSuchEddyProbe);
         }
         let st = self
-            .probes
-            .get_mut(usize::from(r.probe))
-            .ok_or(ProbeError::NoSuchProbe)?;
+            .eddy_probes
+            .get_mut(usize::from(r.eddy_probe))
+            .ok_or(EddyProbeError::NoSuchEddyProbe)?;
         st.decimate = r.decimate;
         st.dec_count = 0;
         st.fill = 0;
@@ -1661,19 +1663,24 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         Ok(())
     }
 
-    /// Probe sample batches (the `ProbeFlush` chore; L's because L owns
+    /// EddyProbe sample batches (the `EddyProbeFlush` chore; L's because L owns
     /// the samples and their batch).
-    pub(crate) fn flush_probe_batches(&mut self, ts: &TopicSeq, now: Tick, out: &mut impl Outbox) {
-        let min = self.probe_batch_min;
-        for i in 0..MAX_PROBES {
+    pub(crate) fn flush_eddy_probe_batches(
+        &mut self,
+        ts: &TopicSeq,
+        now: Tick,
+        out: &mut impl Outbox,
+    ) {
+        let min = self.eddy_probe_batch_min;
+        for i in 0..MAX_EDDY_PROBES {
             if !self
-                .probes
+                .eddy_probes
                 .get(i)
-                .is_some_and(|st| usize::from(st.fill) >= PROBE_BATCH_LEN)
+                .is_some_and(|st| usize::from(st.fill) >= EDDY_PROBE_BATCH_LEN)
             {
                 continue;
             }
-            let Some(st) = self.probes.get(i).copied() else {
+            let Some(st) = self.eddy_probes.get(i).copied() else {
                 continue;
             };
             if let Some(last) = st.last_batch
@@ -1682,14 +1689,14 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             {
                 continue;
             }
-            let b = ProbeBatch {
-                probe: i as u8,
+            let b = EddyProbeBatch {
+                eddy_probe: i as u8,
                 dropped: st.dropped,
                 count: st.fill,
                 samples: st.buf,
             };
-            if self.publish(ts, out, ProbeTopic::TOPIC_ID, &b)
-                && let Some(st) = self.probes.get_mut(i)
+            if self.publish(ts, out, EddyProbeTopic::TOPIC_ID, &b)
+                && let Some(st) = self.eddy_probes.get_mut(i)
             {
                 st.fill = 0;
                 st.dropped = 0;

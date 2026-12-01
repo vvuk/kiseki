@@ -22,7 +22,7 @@ User decision 2026-12-01: after the I2C coil wired directly to the SKR works, mo
 
 ## Summary of Changes (fix round, 2026-12-01)
 
-- Rebased on main with eddyprep; the probe bus now uses eddyprep's build options (`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`; RP default 100 kHz, internal pull-ups), the config's `i2c-khz` / `i2c-internal-pull-ups`, the wire `bus_mode` check and timing from the clock. Board-format `clock-out` and `internal-pull-up` removed.
+- Rebased on main with eddyprep; the probe bus now uses eddyprep's build options (`KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`; RP default 100 kHz, internal pull-ups), the config's `i2c-khz` / `i2c-internal-pull-ups`, the wire `bus_mode` check and timing from the clock. Board-format `clock-out` and `internal-pull-up` removed.
 - `crates/kiseki-uf2`: UF2 writer + checker (elf2uf2-rs refuses rustc's ELF); in the fw check block.
 - Coil thermistor (GPIO26, NTC 100k 3950, 4.7 kOhm ASSUMED) through the shared ADC task; usable as `temperature-sensor`.
 - ROM bootloader reboot (ksk-cmut). Reset cause from CHIP_RESET. System clock check at boot. Budget 512 KiB.

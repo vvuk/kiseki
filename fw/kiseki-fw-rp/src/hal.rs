@@ -2,11 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! fw-core's board traits for a probe-only RP2040 device.
+//! fw-core's board traits for an eddy-probe-only RP2040 device.
 //!
 //! No motors, toggle pins, inputs, heaters or fans: every such trait takes
-//! its "nothing here" default; the probe count comes from the board file
-//! (`cfg(probe_bus)`), the ADC channels are the board's `thermistor`s
+//! its "nothing here" default; the eddy probe count comes from the board file
+//! (`cfg(eddy_probe_bus)`), the ADC channels are the board's `thermistor`s
 //! (values from the ADC task, `adc.rs`, shared with the STM32 image). The same type serves the motion
 //! interrupt's half and thread mode's half (two instances; neither holds
 //! a peripheral: the LED and the I2C bus belong to their own tasks).
@@ -16,7 +16,7 @@
 //! from the crystal (RP2040 datasheet section 4.6.1). 1 µs per tick, a
 //! 32-bit wrap every 2^32 µs = 71.6 min.
 
-use kiseki_fw_core::{Clock, DeviceIdentity, Leds, Pins, Probes, Sensors, StepOutput, Thermal};
+use kiseki_fw_core::{Clock, DeviceIdentity, EddyProbes, Leds, Pins, Sensors, StepOutput, Thermal};
 use kiseki_proto::{FirmwareVersion, Tick};
 
 /// Device tick rate (the system timer: 1 MHz).
@@ -96,10 +96,10 @@ impl Thermal for Hal {
 
 impl Leds for Hal {}
 
-impl Probes for Hal {
-    const EDDY_PROBE: bool = cfg!(probe_bus);
-    fn probe_count(&self) -> u8 {
-        u8::from(cfg!(probe_bus))
+impl EddyProbes for Hal {
+    const EDDY_PROBE: bool = cfg!(eddy_probe_bus);
+    fn eddy_probe_count(&self) -> u8 {
+        u8::from(cfg!(eddy_probe_bus))
     }
 }
 

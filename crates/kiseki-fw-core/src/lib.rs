@@ -79,24 +79,24 @@ use serde::Serialize;
 pub mod can_node;
 pub mod can_port;
 pub mod ctx;
+pub mod eddy_probe;
 mod groups;
 mod house;
 pub mod led;
 mod link;
 mod motion;
-pub mod probe;
 mod ring;
 pub mod shared;
 pub mod thermal;
 pub use thermal::Thermal;
 pub mod tmc_uart;
 pub use ctx::{LinkCtx, MotionCtx, TickDone};
+pub use eddy_probe::{EddyProbeJob, EddyProbes, MAX_EDDY_PROBES};
 pub use groups::MAX_GROUPS;
 pub use house::{HouseCore, HouseHal};
 pub use led::{LedDriver, LedPort, Leds, MAX_LED_BYTES, MAX_LED_CHAINS};
 pub use link::{EnqueuePrep, LinkCore, LinkHal, SegmentWork};
 pub use motion::{MotionCore, MotionHal};
-pub use probe::{MAX_PROBES, ProbeJob, Probes};
 pub use ring::Ring;
 pub use shared::{HousePort, LinkPort, MotionPort, Ports, Shared};
 
@@ -114,6 +114,8 @@ mod tests_ctx_schedule;
 #[cfg(test)]
 mod tests_driver;
 #[cfg(test)]
+mod tests_eddy_probe;
+#[cfg(test)]
 mod tests_groups;
 #[cfg(test)]
 mod tests_host;
@@ -121,8 +123,6 @@ mod tests_host;
 mod tests_led;
 #[cfg(test)]
 mod tests_prepared;
-#[cfg(test)]
-mod tests_probe;
 #[cfg(test)]
 mod tests_schedule;
 #[cfg(test)]
@@ -179,7 +179,7 @@ pub enum TickPhase {
     Pins,
     /// Segment evaluation and step output.
     Motion,
-    /// Stop group triggers (digital and probe) and keepalives.
+    /// Stop group triggers (digital and eddy probe) and keepalives.
     Groups,
     /// H and L take in what M published this tick (heater disarm after an
     /// M fault, fault records); nothing when M published nothing.
@@ -218,8 +218,8 @@ pub enum Chore {
     HostWatch,
     /// Sensor sampling and batches.
     Sensors,
-    /// Probe sample batches.
-    ProbeFlush,
+    /// EddyProbe sample batches.
+    EddyProbeFlush,
     /// Nothing in fw-core: board code's own housekeeping (the firmware's
     /// supervisor-beat check).
     Board,
@@ -246,7 +246,7 @@ pub const CHORE_ROTATION: [Chore; 8] = [
     Chore::Sensors,
     Chore::Thermal,
     Chore::Credits,
-    Chore::ProbeFlush,
+    Chore::EddyProbeFlush,
     Chore::Board,
 ];
 
@@ -256,7 +256,7 @@ pub const CHORE_ROTATION: [Chore; 8] = [
 pub const fn chore_spacing(c: Chore) -> u32 {
     match c {
         Chore::Thermal | Chore::Credits => 4,
-        Chore::HostWatch | Chore::Sensors | Chore::ProbeFlush | Chore::Board => 8,
+        Chore::HostWatch | Chore::Sensors | Chore::EddyProbeFlush | Chore::Board => 8,
     }
 }
 
@@ -266,7 +266,7 @@ pub trait Pins {
     fn pin_count(&self) -> u8;
     /// Toggle pin `pin` (< `pin_count`).
     fn toggle(&mut self, pin: u8);
-    /// Number of digital inputs usable as trigger sources (endstops, probe
+    /// Number of digital inputs usable as trigger sources (endstops, eddy probe
     /// outputs). Default: none.
     fn input_count(&self) -> u8 {
         0
@@ -434,10 +434,13 @@ pub trait DeviceIdentity {
 
 /// Everything a board provides.
 pub trait Hal:
-    Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes + Leds
+    Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds
 {
 }
-impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + Probes + Leds> Hal for T {}
+impl<T: Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds> Hal
+    for T
+{
+}
 
 /// Outgoing message sink full.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,7 +456,7 @@ pub trait Outbox {
     /// a bounded transport refuses it while only its reply reserve
     /// ([`REPLY_RESERVE`]) is free, so a request handled with a free slot
     /// always has room for its reply. Every topic the device sends is
-    /// either retried (Credit, Fault, Triggered, GroupStopped, probe
+    /// either retried (Credit, Fault, Triggered, GroupStopped, eddy probe
     /// batches) or periodic (thermal reports, sensor batches); a refusal is
     /// counted in `tx_dropped`.
     fn grant_topic(&mut self) -> Result<&mut [u8], OutboxFull> {
@@ -925,39 +928,45 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
         self.l.cancel_driver_job(&lp);
     }
 
-    /// Take the pending probe configuration job, if one is waiting.
-    pub fn take_probe_job(&mut self) -> Option<ProbeJob> {
-        self.l.take_probe_job()
+    /// Take the pending eddy probe configuration job, if one is waiting.
+    pub fn take_eddy_probe_job(&mut self) -> Option<EddyProbeJob> {
+        self.l.take_eddy_probe_job()
     }
 
-    /// Finish the taken probe job and send the reply.
-    pub fn finish_probe_job(&mut self, result: ProbeConfigResult, out: &mut impl Outbox) {
+    /// Finish the taken eddy probe job and send the reply.
+    pub fn finish_eddy_probe_job(&mut self, result: EddyProbeConfigResult, out: &mut impl Outbox) {
         let lp = self.sh.link();
-        self.l.finish_probe_job(&lp, result, out);
+        self.l.finish_eddy_probe_job(&lp, result, out);
     }
 
-    /// Drop the pending or running probe job without a reply.
-    pub fn cancel_probe_job(&mut self) {
-        self.l.cancel_probe_job();
+    /// Drop the pending or running eddy probe job without a reply.
+    pub fn cancel_eddy_probe_job(&mut self) {
+        self.l.cancel_eddy_probe_job();
     }
 
-    /// The configuration probe `probe` is sampling with, if any.
-    pub fn probe_config(&self, probe: u8) -> Option<ProbeConfig> {
-        self.l.probe_config(probe)
+    /// The configuration eddy probe `eddy probe` is sampling with, if any.
+    pub fn eddy_probe_config(&self, eddy_probe: u8) -> Option<EddyProbeConfig> {
+        self.l.eddy_probe_config(eddy_probe)
     }
 
-    /// A new reading of probe `probe`, read at device tick `read_tick`
-    /// (published to M through the probe cell).
-    pub fn probe_sample(&mut self, probe: u8, read_tick: Tick, reading: ProbeReading) {
+    /// A new reading of eddy probe `eddy probe`, read at device tick `read_tick`
+    /// (published to M through the eddy probe cell).
+    pub fn eddy_probe_sample(
+        &mut self,
+        eddy_probe: u8,
+        read_tick: Tick,
+        reading: EddyProbeReading,
+    ) {
         let lp = self.sh.link();
-        self.l.probe_sample(&lp, probe, read_tick, reading);
+        self.l
+            .eddy_probe_sample(&lp, eddy_probe, read_tick, reading);
     }
 
-    /// The sampling task's timing of a poll of probe `probe` that read
+    /// The sampling task's timing of a poll of eddy probe `eddy probe` that read
     /// DATA: its duration and the longest interval between poll starts
     /// since the previous report, µs (`kiseki/eddy-probe/stats`, ksk-yr89).
-    pub fn eddy_probe_poll_time(&mut self, probe: u8, dur_us: u32, interval_us: u32) {
-        self.l.eddy_probe_poll_time(probe, dur_us, interval_us);
+    pub fn eddy_probe_poll_time(&mut self, eddy_probe: u8, dur_us: u32, interval_us: u32) {
+        self.l.eddy_probe_poll_time(eddy_probe, dur_us, interval_us);
     }
 
     /// Immediate halt: discard queues and scheduled toggles, disarm every
@@ -986,7 +995,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     /// Everything stops at once as for any `Shutdown` fault, the fault
     /// replaces whatever was latched and can never be cleared (`ClearFault`
     /// answers `None` until reset); motion, enables, heating, fan
-    /// configuration, driver attach/register/configured, probe and sensor
+    /// configuration, driver attach/register/configured, eddy probe and sensor
     /// and input configuration stay refused.
     pub fn tick_overrun(&mut self, cost: u32) {
         {
@@ -1024,7 +1033,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             Chore::HostWatch,
             Chore::Thermal,
             Chore::Sensors,
-            Chore::ProbeFlush,
+            Chore::EddyProbeFlush,
             Chore::Credits,
         ] {
             self.housekeeping(c, now, out);
@@ -1148,7 +1157,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     }
 
     /// Run housekeeping item `c` for `now` ([`Chore::Board`]: nothing;
-    /// [`Chore::ProbeFlush`] is L's). Takes in whatever was announced
+    /// [`Chore::EddyProbeFlush`] is L's). Takes in whatever was announced
     /// since the last settle first.
     pub fn housekeeping(&mut self, c: Chore, now: Tick, out: &mut impl Outbox) {
         if self.sh.unsettled() {
@@ -1173,8 +1182,9 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             );
         }
         match c {
-            Chore::ProbeFlush => {
-                self.l.flush_probe_batches(self.sh.topic_seq(), now, out);
+            Chore::EddyProbeFlush => {
+                self.l
+                    .flush_eddy_probe_batches(self.sh.topic_seq(), now, out);
                 return false;
             }
             Chore::Board => return false,

@@ -560,7 +560,7 @@ pub(crate) struct Inner {
     /// Cold-extrusion guard override (`None`: thermal, see `may_extrude`).
     pub guard: Option<Arc<dyn ExtrusionGuard>>,
     /// The eddy-current probe, if configured.
-    pub probe: Option<crate::probe::ProbeRt>,
+    pub eddy_probe: Option<crate::eddy_probe::EddyProbeRt>,
     /// The bed mesh in force (`crate::mesh`): applied while X, Y and Z are
     /// homed; discarded when Z is homed again.
     pub mesh: Option<crate::mesh::BedMesh>,
@@ -1068,7 +1068,7 @@ impl Machine {
         }
         check_step_rates(&cfg, &kin, &devs, &motors)?;
         let mut thermal = crate::thermal::Thermal::connect(&cfg, &mut devs)?;
-        let probe = crate::probe::ProbeRt::connect(&cfg, &mut devs, &mut warnings);
+        let eddy_probe = crate::eddy_probe::EddyProbeRt::connect(&cfg, &mut devs, &mut warnings);
         let abort = Arc::new(AtomicBool::new(false));
         let halt_gate = Arc::new(HaltGate::default());
         let n = devs.len();
@@ -1131,7 +1131,7 @@ impl Machine {
                 // one the thermal guard applies as on hardware.
                 guard: (simulated && cfg.extruder.as_ref().is_some_and(|x| x.heater.is_none()))
                     .then(|| Arc::new(AllowExtrusion) as Arc<dyn ExtrusionGuard>),
-                probe,
+                eddy_probe,
             },
         ));
         // A driver may already be energised (a host restart inside the
@@ -2249,63 +2249,65 @@ impl Machine {
         }
     }
 
-    /// Probe status with a 100 ms reading (`machine "probe"`).
-    pub fn probe_status(&self) -> Result<crate::ProbeStatus, MachineError> {
+    /// Probe status with a 100 ms reading (`machine "eddy-probe"`).
+    pub fn eddy_probe_status(&self) -> Result<crate::EddyProbeStatus, MachineError> {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.begin_op()?;
-        g.probe_status()
+        g.eddy_probe_status()
     }
 
-    /// Open a probe calibration session (`probe-calibrate start`): X and
-    /// Y must be homed; the toolhead moves to the probe's calibration X/Y
-    /// and Z becomes unhomed. Then [`Machine::probe_jog`] down onto a
-    /// sheet of paper and [`Machine::probe_calibrate_accept`].
-    pub fn probe_calibrate_start(&self) -> Result<crate::ProbeMeasurement, MachineError> {
+    /// Open a probe calibration session (`eddy-probe-calibrate start`): X and
+    /// Y must be homed; the toolhead moves to the eddy probe's calibration X/Y
+    /// and Z becomes unhomed. Then [`Machine::eddy_probe_jog`] down onto a
+    /// sheet of paper and [`Machine::eddy_probe_calibrate_accept`].
+    pub fn eddy_probe_calibrate_start(&self) -> Result<crate::EddyProbeMeasurement, MachineError> {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
-        g.require_ready("calibrate the probe")?;
+        g.require_ready("calibrate the eddy probe")?;
         g.begin_op()?;
         self.forget_tail();
-        g.probe_cal_begin()
+        g.eddy_probe_cal_begin()
     }
 
     /// Guarded manual Z jog, only during a calibration session: at most
     /// 1 mm per call, the session's total descent bounded
     /// (`calibrate { max-descent }`). Returns a reading after the jog.
-    pub fn probe_jog(&self, d: f64) -> Result<crate::ProbeMeasurement, MachineError> {
+    pub fn eddy_probe_jog(&self, d: f64) -> Result<crate::EddyProbeMeasurement, MachineError> {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("jog Z")?;
         g.begin_op()?;
         self.forget_tail();
-        g.probe_jog(d)
+        g.eddy_probe_jog(d)
     }
 
     /// Accept the jogged position as Z = 0 (the nozzle just grips the
     /// paper), sweep up, fit and write the calibration file. Z is left
-    /// unhomed: home it with the probe next.
-    pub fn probe_calibrate_accept(&self) -> Result<crate::ProbeCalibrationReport, MachineError> {
+    /// unhomed: home it with the eddy probe next.
+    pub fn eddy_probe_calibrate_accept(
+        &self,
+    ) -> Result<crate::EddyProbeCalibrationReport, MachineError> {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
-        g.require_ready("calibrate the probe")?;
+        g.require_ready("calibrate the eddy probe")?;
         g.begin_op()?;
         self.forget_tail();
-        g.probe_cal_accept()
+        g.eddy_probe_cal_accept()
     }
 
-    /// Reset the manual jog budget (`probe-calibrate reset-jog`): only
+    /// Reset the manual jog budget (`eddy-probe-calibrate reset-jog`): only
     /// when the nozzle is known to be clear of the bed and of the top of
     /// the axis; the bound exists because zjog moves blind. Returns the
     /// budget it had used (down, up mm).
-    pub fn probe_jog_reset(&self) -> Result<(f64, f64), MachineError> {
-        let b = lock(&self.inner).probe_jog_reset()?;
+    pub fn eddy_probe_jog_reset(&self) -> Result<(f64, f64), MachineError> {
+        let b = lock(&self.inner).eddy_probe_jog_reset()?;
         Ok((b.down, b.up))
     }
 
     /// Close a calibration session without a result (Z stays unhomed).
-    pub fn probe_calibrate_abort(&self) {
-        lock(&self.inner).probe_cal_abort();
+    pub fn eddy_probe_calibrate_abort(&self) {
+        lock(&self.inner).eddy_probe_cal_abort();
     }
 
     /// After a fault: clear every device's fault, re-read every motor's
@@ -3505,7 +3507,7 @@ impl Inner {
             self.heaters_off();
             self.halt_all(l.device);
             self.homed = [false; 3];
-            if let Some(p) = self.probe.as_mut() {
+            if let Some(p) = self.eddy_probe.as_mut() {
                 p.session = None;
             }
             if !matches!(self.state, State::Faulted(_)) {

@@ -1934,8 +1934,8 @@ In bring-up order (fix round renumbering; formerly 90-99 and 90a-90f).
 board (0x2A, own 12 MHz oscillator and 3.3 V regulator, **no I2C
 pull-ups**) on EXP1: SCL pin 8 (PA9), SDA pin 6 (PA10), 5 V pin 1, GND
 pin 2; the bus at 100 kHz on the STM32's internal pull-ups. Image:
-`(cd fw && KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100
-KISEKI_PROBE_PULLUPS=internal cargo build --release)`; config
+`(cd fw && KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100
+KISEKI_EDDY_PROBE_PULLUPS=internal cargo build --release)`; config
 `printers/ender3-eddy-hwtest.kdl` (two PLACEHOLDERs: Z
 `invert-direction`, probe `offset`). Where a test below names EXP1.4/
 EXP1.5 or 400 kHz, the user's printer uses this instead.
@@ -1986,7 +1986,7 @@ handled); 195, 90, 91, 93 and 190 need the wiring done but no motion
   regulates), GND; build the image in the section header; check the
   defmt log lines `ldc1612 bus I2C1 (SCL PA9, SDA PA10)` and
   `ldc1612 bus: SCL 0x9 SDA 0xa at 100 kHz, internal pull-ups true`; `kiseki-cli --config
-  printers/ender3-eddy-hwtest.kdl machine "probe"` (drivers off: the
+  printers/ender3-eddy-hwtest.kdl machine "eddy-probe"` (drivers off: the
   command does not enable). (Other boards: EXP1.4/EXP1.5, 3.3 V from SPI1
   pin 7 unless the coil board has a regulator.)
 - **Expected:** reply `Ok` with ids 0x5449 / 0x3055 and the log line
@@ -2000,16 +2000,16 @@ handled); 195, 90, 91, 93 and 190 need the wiring done but no motion
 
 ## 91. I2C bus on header pins and a build/config mismatch
 
-- [ ] **Closes:** the `scl=`/`sda=` form (`ProbeBus::Pins`), once the
+- [ ] **Closes:** the `scl=`/`sda=` form (`EddyProbeBus::Pins`), once the
   firmware drives a bus there.
-- **Do:** the user's wiring (EXP1.8/EXP1.6), `probe "eddy"
+- **Do:** the user's wiring (EXP1.8/EXP1.6), `eddy-probe "eddy"
   scl="main:EXP1.8" sda="main:EXP1.6"` with `i2c-khz 100` and
-  `i2c-internal-pull-ups #true`, `machine "probe"`.
+  `i2c-internal-pull-ups #true`, `machine "eddy-probe"`.
 - **Expected:** chip ids read, or a clear `Bus` refusal ("built for another
   I2C bus than the config's") if the image was built for other pins; Z
-  homing then refuses with that message. Also build once without `KISEKI_PROBE` (bus
+  homing then refuses with that message. Also build once without `KISEKI_EDDY_PROBE` (bus
   PB6/PB7): configuration must be refused `Bus` with the host message
-  naming `KISEKI_PROBE`, and the device log must name the pins it was
+  naming `KISEKI_EDDY_PROBE`, and the device log must name the pins it was
   built for (PB6/PB7).
 - **Also (bus clock and pull-ups, fix round):** with the correct image,
   remove `i2c-khz 100` from a copy of the config (400 kHz): refused
@@ -2044,7 +2044,7 @@ instead.)
   data about 1.4 ms long; with the slow-rise SCL period measured in 195,
   about 16 µs, a poll is about 2.4 ms and the poll rule spaces STATUS
   reads by the poll plus 0.5 ms, about 2.9 ms, ksk-yr89; sample intervals
-  then up to about 8 ms). Without the analyser: `machine "probe"` prints
+  then up to about 8 ms). Without the analyser: `machine "eddy-probe"` prints
   the device's poll timing (`kiseki/eddy-probe/stats`): longest interval
   between polls at most max(2 ms, poll + 0.5 ms) + 0.5 ms task latency.
 
@@ -2059,7 +2059,7 @@ instead.)
   5 mm; f_IN below f_REF / 4 (otherwise raise `fin-divider`). Amplitude
   errors: adjust `drive-current` (IDRIVE) or the coil height.
 - **Also (chip error flags, fix round):** log the raw readings (`machine
-  "probe"` prints FAR counts) from the top of Z down to the bed at the
+  "eddy-probe"` prints FAR counts) from the top of Z down to the bed at the
   configured `drive-current`. Expected: STATUS ERR_AHE (FAR) only far
   from the bed (above the calibrated range) and none at 0 to 5 mm; no
   ERR_ALE, UR, OR, WD, ZC anywhere; DATA bit 28 (ERR_AE) never set
@@ -2076,7 +2076,7 @@ instead.)
   25 on the real bed). One session (Z session rule, but the carriage
   lifted to **15 mm above the bed, measured with a ruler**). The lowest
   height this test commands is 15 + 1 - 8 = **8 mm above the bed**; check
-  the ruler before the first downward jog. `home x y; probe-calibrate
+  the ruler before the first downward jog. `home x y; eddy-probe-calibrate
   start`, then:
   1. `zjog 1` (must go up: 16 mm);
   2. `zjog -5.5` (refused: over 5 mm per jog);
@@ -2085,12 +2085,12 @@ instead.)
   4. `zjog -1` (refused: 8.5 > the budget of 8, nothing moves), `zjog
      -0.5` (accepted: 8 mm above the bed, down 8 of 8), `zjog -0.1`
      (refused);
-  5. `probe-calibrate abort`, `probe-calibrate start`, `zjog -0.1`
+  5. `eddy-probe-calibrate abort`, `eddy-probe-calibrate start`, `zjog -0.1`
      (refused: the budget survives the abort);
   6. `zjog 5` three times (13, 18, 23 mm: up 16 = 2 x 8, net up 8), then
      `zjog 0.5` (refused: net up and total up bounds);
-  7. `probe-calibrate reset-jog` (prints the warning; the nozzle is 23 mm
-     up and visibly clear), `probe-calibrate abort`, `zjog -0.1`
+  7. `eddy-probe-calibrate reset-jog` (prints the warning; the nozzle is 23 mm
+     up and visibly clear), `eddy-probe-calibrate abort`, `zjog -0.1`
      (refused: no session).
 - **Expected:** each refusal says why and moves nothing; every accepted
   step moves Z by exactly the asked amount (feeler / ruler); the nozzle
@@ -2104,14 +2104,14 @@ instead.)
 
 ## 96. Calibration run
 
-- [ ] **Closes:** the calibration procedure and fit (`probe-calibrate`).
+- [ ] **Closes:** the calibration procedure and fit (`eddy-probe-calibrate`).
 - **Do:** one session (Z session rule: carriage lifted to 20 mm, ruler,
-  first-run `max-descent` 25): home X Y, `probe-calibrate
+  first-run `max-descent` 25): home X Y, `eddy-probe-calibrate
   start`, `zjog 1` (must go up), bring the nozzle to the paper with
   guarded jogs of your choosing (`zjog -5` while far, then smaller),
-  `probe-calibrate accept`. End with the carriage supported.
+  `eddy-probe-calibrate accept`. End with the carriage supported.
 - **Expected:** fit RMS <= 0.05 mm (eddy-ng typically reports a few µm),
-  monotonic, the generated `<printer>.probe.kdl` written next to the
+  monotonic, the generated `<printer>.eddy-probe.kdl` written next to the
   config; a reading after moving to Z 2 agrees with 2.0 within ±0.025 mm.
 - **Also (backlash, fix round):** watch the sweep: one move up to 5.5 mm,
   then 0.1 mm steps **down** to the paper height, never below it. Then
@@ -2125,8 +2125,8 @@ instead.)
 - [ ] **Closes:** probe Z homing accuracy.
 - **Do:** one session (Z session rule). Unhomed starts must be below
   `home-max-approach` (10 mm): home Z 5 times from unhomed starts of 3,
-  5 and 8 mm (raise with `probe-calibrate start; zjog <mm>;
-  probe-calibrate abort`, which leaves Z unhomed), then 5 times with Z
+  5 and 8 mm (raise with `eddy-probe-calibrate start; zjog <mm>;
+  eddy-probe-calibrate abort`, which leaves Z unhomed), then 5 times with Z
   homed from 5, 10, 20 and 28 mm (`move Z..`; `position-max` is 30; the
   homed path is bounded by the known-Z floor, not by 10 mm). After each,
   record Z and a dial indicator / feeler reading at the same XY. End
@@ -2175,7 +2175,7 @@ instead.)
 
 - [ ] **Closes:** the firmware share of the latency budget (about 1.95 ms,
   `docs/eddy-probe.md`), the 0.5 ms task-latency estimate.
-- **Do:** spare pin toggled in a debug build when `probe_sample` pushes, and
+- **Do:** spare pin toggled in a debug build when `eddy_probe_sample` pushes, and
   analyser on SDA (end of the LSB byte) and on the Z STEP pin during an
   armed approach.
 - **Expected:** last STEP pulse at most 2 ms after the LSB read of the
@@ -2184,7 +2184,7 @@ instead.)
 
 ## 101. Coil unplugged mid-approach
 
-- [ ] **Closes:** the armed-probe error path (`ProbeError` / `ProbeStale`).
+- [ ] **Closes:** the armed-probe error path (`EddyProbeError` / `EddyProbeStale`).
 - **Do:** one session (Z session rule). Start a Z homing from 8 mm with
   Z unhomed (or from up to 28 mm with Z homed: the known-Z floor
   bounds it) and pull the coil board's I2C cable (or its power) during
@@ -2192,18 +2192,18 @@ instead.)
   fault keeps Z energised (`faulted-release-timeout "off"`) until
   `recover` or the end of the session.
 - **Expected:** Z stops within milliseconds (bus error or stale), the
-  device latches a `ProbeError`/`ProbeStale` `StopMotion` fault, homing
+  device latches a `EddyProbeError`/`EddyProbeStale` `StopMotion` fault, homing
   fails, the machine faults; nothing continues towards the bed.
 - **Also (broken coil, delta review):** the coil itself open (cut or
   lifted trace, or a jumper removed in series with it) and then shorted
   (a jumper across it), the I2C bus intact. First stationary: `machine
-  "probe"` shows errors (WD, ZC, UR or ALE), **never AHE / FAR alone**;
+  "eddy-probe"` shows errors (WD, ZC, UR or ALE), **never AHE / FAR alone**;
   then an armed approach from 8 mm unhomed (hand on the power switch): refused
   at arm or stopped at once with a fatal flag. This settles the VERIFY in
   `docs/eddy-probe.md` ("open or shorted coil"); if an open coil reads
   AHE only, it would pass as "far": record it and open a bean.
 - **Also (homed approach floor, delta review):** Z homed, then raise
-  `drive-current` until `probe` reads FAR at 2 mm above the bed (or lift
+  `drive-current` until `eddy-probe` reads FAR at 2 mm above the bed (or lift
   the coil on its mount), hand on the power switch, `home z`: the nozzle
   stops about 0.5 mm above the bed (trigger 2 - 1.5 mm) without touching
   it, the machine faults with the "approach floor" message. Restore
@@ -2218,11 +2218,11 @@ instead.)
   SDA, SCL, the coil board's power, and short SDA to GND; then restore
   it. The approach moves in 1 mm steps with a 20 ms pause: pull during
   a step (watch it move).
-- **Expected:** each time Z stops within 15 ms (`ProbeError` on `Bus`,
-  or `ProbeStale` within `stale_ticks`; at 100 kHz a transfer times out
+- **Expected:** each time Z stops within 15 ms (`EddyProbeError` on `Bus`,
+  or `EddyProbeStale` within `stale_ticks`; at 100 kHz a transfer times out
   after 4 ms); USB stays up, the IWDG does not
   reset, the log shows `SdaStuck`/`SclStuck` at most every 100 failures;
-  after restoring the line the next `kiseki/probe/cfg` (or the
+  after restoring the line the next `kiseki/eddy-probe/cfg` (or the
   automatic restore) works without a reboot.
 - **Also (fix round):** every bus await is under `with_timeout(1 ms)` (4 ms at 100 kHz):
   with SDA shorted to GND the task must not hang (the log keeps showing
@@ -2246,7 +2246,7 @@ instead.)
 - **Do:** run a Z move near the step-rate limit with the probe sampling
   at 250 samples/s and streaming; read the longest motion tick (logged
   every 10 s) and compare with the same move with the probe off
-  (`KISEKI_PROBE=off`).
+  (`KISEKI_EDDY_PROBE=off`).
 - **Expected:** no `Late` or tick-overrun fault; longest tick grows by at
   most a few µs (I2C and DMA interrupts only).
 - **Also:** the probe task shares the executor with the supervisor;
@@ -2277,9 +2277,9 @@ instead.)
 ## 105. Probe on the toolhead, Z on the mainboard (relay)
 - [ ] **Closes:** probe homing with the probe on another device than
   the Z motors (host relay path; simulated in
-  `probe_on_another_device_than_the_z_motors`).
+  `eddy_probe_on_another_device_than_the_z_motors`).
 - **Do:** only once an EBB36 image with a probe bus exists
-  (`KISEKI_PROBE=I2C.3,I2C.4`, bean ksk-b255): home Z at 2 and 5 mm/s
+  (`KISEKI_EDDY_PROBE=I2C.3,I2C.4`, bean ksk-b255): home Z at 2 and 5 mm/s
   with the coil on the EBB36 and Z on the mainboard; record stop latency
   and overshoot.
 - **Expected:** stop latency below the 8 ms budget plus one link round
@@ -2288,19 +2288,19 @@ instead.)
 ## 190. First light: the eddy config on the real device, drivers off (needs the user)
 
 - [ ] **Closes:** the host's probe bring-up against a real device
-  (`ProbeRt::connect` has only run on the simulator) and the `probe`
+  (`EddyProbeRt::connect` has only run on the simulator) and the `eddy-probe`
   readout with nothing moving (ksk-qp36 prerequisites).
 - **Equipment:** the Ender 3, SKR with the image from the section header
-  (`KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100
-  KISEKI_PROBE_PULLUPS=internal`), coil board wired (195, 90), the
+  (`KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100
+  KISEKI_EDDY_PROBE_PULLUPS=internal`), coil board wired (195, 90), the
   carriage resting on the bed or a block (motors never enabled); a
   ruler or feeler stack; a steel sheet.
 - **Do:** `printers/ender3-eddy-hwtest.kdl` with the placeholders filled
   (191, the measured offset); `kiseki-cli --config
-  printers/ender3-eddy-hwtest.kdl machine "probe"` (does not enable)
+  printers/ender3-eddy-hwtest.kdl machine "eddy-probe"` (does not enable)
   with the coil in free air (lifted well away from any metal), then held
-  by hand about 10, 5, 3, 2 and 1 mm above the sheet, `probe` at each.
-- **Expected:** bring-up prints no probe warning and `probe` shows ids
+  by hand about 10, 5, 3, 2 and 1 mm above the sheet, `eddy-probe` at each.
+- **Expected:** bring-up prints no probe warning and `eddy-probe` shows ids
   0x5449 0x3055, "not calibrated", and a reading: in free air FAR
   (amplitude-high) or a steady frequency; near the sheet a frequency that
   rises as the coil gets closer, no error flags at 1 to 5 mm. Record the
@@ -2334,7 +2334,7 @@ instead.)
   `offset x= y=` too, e.g. 0 0, nothing in this test uses it), and then
   do the distance part in the interactive session with that config
   (carriage resting on the 30 mm block, `enable`, `home x y`,
-  `probe-calibrate start`, `zjog 1` first: it must go **up**; then
+  `eddy-probe-calibrate start`, `zjog 1` first: it must go **up**; then
   `zjog 5` four times = 20 mm believed, measure). A wrong guess for
   `invert-direction` moves that first 1 mm jog down, harmless with the
   carriage 30 mm above the bed (the block is under it, not the bed).
@@ -2371,13 +2371,13 @@ instead.)
   guarded jogs of a typed distance inside a calibration session until
   the nozzle touches the bed (`docs/eddy-probe.md`, "User procedure").
 - **Do:** one session (Z session rule): Start, carriage lifted by hand
-  to 20 mm (ruler; never above 22), `enable`, `home x y`, `probe-calibrate start`,
+  to 20 mm (ruler; never above 22), `enable`, `home x y`, `eddy-probe-calibrate start`,
   `zjog 1` (must go up), then `zjog -5` while the gap is clearly larger
   than 5 mm, smaller jogs below, `zjog -0.1` and `-0.02` with paper;
-  `probe` at about 5 mm on the way. Then `probe-calibrate abort`, `zjog`
+  `eddy-probe` at about 5 mm on the way. Then `eddy-probe-calibrate abort`, `zjog`
   is refused outside the session; End.
 - **Expected:** the nozzle ends where intended without touching the bed
-  harder than the paper; each jog moves exactly its distance; `probe`
+  harder than the paper; each jog moves exactly its distance; `eddy-probe`
   shows a frequency clearly above the free-air one (190) and no flag;
   the budget (`max-descent` 25) is never reached by a normal approach
   (20 mm lift); do not try to reach it here (test 95 exercises it with
@@ -2404,7 +2404,7 @@ instead.)
   check), restart the session and `home z`: refused before any motion
   with "plausible" in the message; restore the calibration.
   (b) No metal / coil lifted: the nozzle about 12 mm above the bed (193's
-  jogs, then `probe-calibrate abort`; above the 10 mm bound on purpose,
+  jogs, then `eddy-probe-calibrate abort`; above the 10 mm bound on purpose,
   so the bound ends the approach before the bed); lift the coil off its
   mount and hold it in free air, `home z`.
   (c) Coil lifted mid-approach: `recover`, raise the nozzle to about 8 mm
@@ -2422,7 +2422,7 @@ instead.)
   the bed. (d) Z homes; it moves in 1 mm steps (2/3 mm in the last 4 mm)
   with a short pause between them (audible); record the approach time
   from 8 mm (about 3.5 s expected at 3 mm/s with the pauses; report it).
-  After every fault, before any new `home z`: raise Z and check `probe`
+  After every fault, before any new `home z`: raise Z and check `eddy-probe`
   (each attempt grants another 10 mm).
 
 ## 195. I2C bus with the internal pull-ups at 100 kHz, drivers off (needs the user)
@@ -2439,7 +2439,7 @@ instead.)
 > bus shows errors. Not measured in that case: the real SCL period and
 > therefore the real stop latency (assume the slow-rise figures, about 12
 > ms, until the firmware reports its transfer time, bean ksk-yr89).
-> **Since ksk-yr89 the firmware reports it:** `machine "probe"` prints
+> **Since ksk-yr89 the firmware reports it:** `machine "eddy-probe"` prints
 > "eddy probe polls with data ...: N, each MIN..MAX us (typical T us),
 > longest interval between polls I us". Record all four. A poll with data
 > is three 47-bit reads: SCL period about T / 141 (10 µs nominal: about
@@ -2468,7 +2468,7 @@ instead.)
   oscilloscope for the rise time.
 - **Do:** boot; check the log lines `ldc1612 bus I2C1 (SCL PA9, SDA PA10)` and
   `ldc1612 bus: SCL 0x9 SDA 0xa at 100 kHz, internal pull-ups true`; capture and decode I2C during
-  `kiseki-cli --config printers/ender3-eddy-hwtest.kdl machine "probe"`
+  `kiseki-cli --config printers/ender3-eddy-hwtest.kdl machine "eddy-probe"`
   (configuration and sampling; does not enable) and then 10 minutes of
   sampling with the probe configured (`defmt` log on RTT or the daemon
   log).
@@ -2496,14 +2496,14 @@ instead.)
     about 2.4 ms) is longer than 2 ms and the poll rule starts the next
     one 0.5 ms after it ends (about 2.9 ms apart, ksk-yr89; never back to
     back): record the cadence and the poll length and compare them with
-    the device's report (`machine "probe"`), they feed
+    the device's report (`machine "eddy-probe"`), they feed
     `docs/eddy-probe.md` "Latency budget and overshoot" (about 12 ms stop
     latency at the slow end);
   - no `Bus` failure, no `SdaStuck`/`SclStuck` and no bus-recovery line
     in the defmt log over the 10 minutes.
   - **The rise time itself (30 to 70 %), the 0.7 VDD level and the data
     set-up are NOT judged by the analyser.** They need an oscilloscope:
-    optional extra step, SCL and SDA idle-high and during `probe`:
+    optional extra step, SCL and SDA idle-high and during `eddy-probe`:
     expect about 1.7 µs (0.6 to 4.7 µs), above the 1 µs the I2C
     specification allows at 100 kHz (record it); SDA settled before each
     SCL rise; SCL high above 2.31 V. Without a scope the decoded ACKs, the
@@ -3195,16 +3195,16 @@ ksk-4jsr.
 - [ ] **Closes:** the eddy mesh by stationary calibrated readings, sign and
   coil offset included (ksk-lddy).
 - **Equipment:** the Ender 3 with the LDC1612 coil, calibrated
-  (`probe-calibrate`) at printing temperature; a 1 mm feeler blade, paper;
+  (`eddy-probe-calibrate`) at printing temperature; a 1 mm feeler blade, paper;
   a flat steel shim 1 to 2 mm thick (calipered). Operator at the e-stop
   for every move below Z5, as in 145 (Ctrl-C halts; the REPL has no abort).
 - **Do (first use, in order; stop at the first mismatch):**
   1. *Coil offset, before any mesh.* `home`; `move X117.5 Y117.5 Z2.5`
      (the nozzle at the homing point, the coil at that plus `offset`;
-     with `offset x=0 y=0` both over the same point); `probe` and note the
+     with `offset x=0 y=0` both over the same point); `eddy-probe` and note the
      height. Lay the shim on the bed directly under the coil (at nozzle
-     X/Y plus `offset`); `probe` again. Move it to under the nozzle if the
-     offset is non-zero; `probe` again.
+     X/Y plus `offset`); `eddy-probe` again. Move it to under the nozzle if the
+     offset is non-zero; `eddy-probe` again.
   2. `mesh calibrate; mesh show` twice; note H and L as in 145.
   3. and 4. Exactly as 145 steps 3 and 4 (Z1, `position`, 1 mm blade at
      H and at L).
@@ -3343,7 +3343,7 @@ ksk-4jsr.
 - **Expected:** every 10 s three lines. `motion tick cost max N typical T`:
   idle T at most about 60 (15 % of 400; before ksk-2v2n 183) and N well
   below 350. `tick split max/typical: fast F/f, thermal ..., credits ...,
-  host-watch ..., sensors ..., probe-flush ..., board ...`: record every
+  host-watch ..., sensors ..., eddy-probe-flush ..., board ...`: record every
   pair; the thermal max (a report tick) is the worst housekeeping item.
   `max entry lateness L device ticks (site S), ...; lock hold max: ...`:
   record L, S and every hold. With defmt-rtt no longer blocking
@@ -3366,7 +3366,7 @@ ksk-4jsr.
   Mini, G0B1, default image, nothing configured): tick typical 76, max
   197 of 400; fast path typical 32; thermal slot typical 65, max 149;
   credits 20; host-watch 15 (125 max once, at host loss); sensors 8;
-  probe-flush 16; board 13. Max entry lateness 1989 at site `log`. Lock
+  eddy-probe-flush 16; board 13. Max entry lateness 1989 at site `log`. Lock
   holds up to: usb-handle 211, driver-bus 217, probe 192, supervisor 167
   (each the motion tick's own maximum plus the actual hold: measured
   outside the critical section then). Fix round: the thermal slot idles
@@ -3569,7 +3569,7 @@ ksk-4jsr.
 - **Expected:** idle `motion tick cost ... typical T` at most 68 (main:
   62), fast path `f` at most 36 (main: 33), `max` well below 350; every
   housekeeping slot within a few device ticks of main's (thermal 150/10,
-  credits 19/19, host-watch 16/16, sensors 6/5, probe-flush 15/14, board
+  credits 19/19, host-watch 16/16, sensors 6/5, eddy-probe-flush 15/14, board
   15/10). With host traffic the thermal slot is no larger than idle (the
   report is serialised by the `link-work` site in thread mode, not in the
   tick); the `link-work` lock hold (one message per hold) shows that
@@ -3585,7 +3585,7 @@ ksk-4jsr.
   70-71 (62), max 226 (199); fast path 37/36 (35/33); thermal 175/21
   (150/10) idle, max 231 with host traffic (442); tick max with host
   traffic 283-384 (491); credits 18/18 (19/19); host-watch 26/26 (16/16),
-  333 at host loss (124); sensors 17/17 (6/5); probe-flush 19/19 (15/14);
+  333 at host loss (124); sensors 17/17 (6/5); eddy-probe-flush 19/19 (15/14);
   board 20/16 (15/10). Lock holds under clock/identify traffic:
   usb-handle 666-694 (590-620), the log's "other" 306-353, which was the
   `link-work` site printed under the wrong label (fixed: the line now
@@ -3598,7 +3598,7 @@ ksk-4jsr.
   PASSED.** Tick typical/max, host silent 52/204 (62/199); fast path
   max/typical 26-27/24-25 (35/33); thermal 164/13-16 (150/10); credits
   12/11 (19/19); host-watch 18/17, 346 at host loss (16/16, 124);
-  sensors 10/9 (6/5); probe-flush 14/14 (15/14); board 16/11 (15/10);
+  sensors 10/9 (6/5); eddy-probe-flush 14/14 (15/14); board 16/11 (15/10);
   tick max with host traffic (clock, identify) 262-385 (491); lock holds
   with traffic usb-handle 656-684 (590-620), link-work 343-346; max entry
   lateness with traffic 1488-3033 (1544-4728). The review fix round
@@ -3641,7 +3641,7 @@ ksk-4jsr.
   thermistor fitted, no motor needed; SWD under reset for the log
   (`KISEKI_STATUS_PIN=PB9`).
 - **Build:** `cd fw && KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_STATUS_PIN=PB9
-  cargo build-small` (and once with `KISEKI_PROBE=I2C.3,I2C.4` if an
+  cargo build-small` (and once with `KISEKI_EDDY_PROBE=I2C.3,I2C.4` if an
   LDC1612 is fitted).
 - **Do:** flash, boot, `$CLI --can can0 --id <ID> identify`, read the
   thermistor (`thermal` status), let it run 60 s idle with the host
@@ -5095,8 +5095,8 @@ The pins (I2C0, GPIO20 SDA, GPIO21 SCL) are user-stated, the address 0x2A
 assumed. After #217; the image and config as #217 decided (default 100 kHz,
 internal pull-ups).
 
-- [ ] `probe` configuration from a printer config with
-  `probe "eddy" sensor="eddy:LDC"`, `i2c-khz 100`, `i2c-internal-pull-ups
+- [ ] `eddy-probe` configuration from a printer config with
+  `eddy-probe "eddy" sensor="eddy:LDC"`, `i2c-khz 100`, `i2c-internal-pull-ups
   #true` and `reference-clock "external" hz=12_000_000`: the device logs
   the LDC1612 ids (0x5449/0x3055); a `Nack` result means another address
   (try 0x2B) or wrong pins. A config without the two bus lines is refused
@@ -5104,7 +5104,7 @@ internal pull-ups).
 - [ ] Raw readings with the coil in air, then over the bed at about 5, 2
   and 0.5 mm: values change monotonically; no `Bus` readings over 10 min of
   streaming; record the sample rate seen by the host (expected 250/s). Read the
-  device's poll timing after it (`probe` prints "eddy probe polls with
+  device's poll timing after it (`eddy-probe` prints "eddy probe polls with
   data"): record it as in #217. **Fail:** a maximum poll duration above
   3 000 µs (as #195: the bus is too slow for the latency budget).
 - [ ] With a scope (optional): SCL at 100 kHz, rise time.
@@ -5113,7 +5113,7 @@ internal pull-ups).
 
 - [ ] A printer config with `device "main"` (SKR) and `device "eddy"`
   (Eddy USB), the probe on `eddy:LDC`, Z homing by the probe: `machine`
-  brings up both devices, both clock models settle, `probe` reads a height
+  brings up both devices, both clock models settle, `eddy-probe` reads a height
   after calibration (`docs/eddy-probe.md`, "User procedure").
 
 ## 215. Relayed-trigger latency, Eddy USB to the SKR (drivers off first)
@@ -5147,7 +5147,7 @@ session (the Z session rule of the eddy section).
 ## 217. BTT Eddy USB: are there external I2C pull-ups? (first bus test)
 
 Before any I2C traffic at the default settings: decides the bus clock.
-Image built with `KISEKI_PROBE_PULLUPS=external cargo build-rp` (internal
+Image built with `KISEKI_EDDY_PROBE_PULLUPS=external cargo build-rp` (internal
 pull-ups off, 100 kHz).
 
 - [ ] The image logs the idle levels at start, before any traffic
@@ -5155,13 +5155,13 @@ pull-ups off, 100 kHz).
   log). Without a probe for the log: configure the probe with a config
   saying `i2c-khz 100` and no `i2c-internal-pull-ups` and read the result.
 - [ ] Idle SCL and SDA high and the chip id read (`ldc1612: at 0x2a`):
-  external pull-ups exist; then build `KISEKI_PROBE_KHZ=400
-  KISEKI_PROBE_PULLUPS=external` and set `i2c-khz 400` (or leave the
+  external pull-ups exist; then build `KISEKI_EDDY_PROBE_KHZ=400
+  KISEKI_EDDY_PROBE_PULLUPS=external` and set `i2c-khz 400` (or leave the
   config default), repeat #213 at 400 kHz, and record it in the board
   file and `docs/rp2040.md`. Lines low or `Bus`/`Nack`: no external
   pull-ups; keep the default image (100 kHz, internal).
 - [ ] Poll timing without a scope (ksk-yr89): with the probe configured,
-  `machine "probe"` twice (the second shows the window since the first):
+  `machine "eddy-probe"` twice (the second shows the window since the first):
   record the poll duration min/typical/max and the longest interval. At
   100 kHz with a 10 µs bit a poll with data is about 1 410 µs (SCL period
   about typical / 141); on internal pull-ups up to about 2 400 µs. The

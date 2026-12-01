@@ -31,10 +31,10 @@ use embassy_rp::i2c::{self, I2c, Instance, SclPin, SdaPin};
 use embassy_rp::interrupt::typelevel::Binding;
 use kiseki_fw_support::i2c::{self as bus_logic, OpenDrainPair};
 use kiseki_fw_support::ldc1612_task::{self as task, BusPort, EddyProbeLink, OdLines, PollTime};
-use kiseki_proto::{ProbeConfig, ProbeConfigResult, ProbeReading};
+use kiseki_proto::{EddyProbeConfig, EddyProbeConfigResult, EddyProbeReading};
 
-/// Probe index this task samples.
-const PROBE: u8 = 0;
+/// EddyProbe index this task samples.
+const EDDY_PROBE: u8 = 0;
 
 /// The I2C block, its pins and interrupt binding.
 pub struct Port<T: Instance + 'static, C: SclPin<T> + 'static, D: SdaPin<T> + 'static, B> {
@@ -69,18 +69,20 @@ where
             scl: OutputOpenDrain::new(self.scl.reborrow(), Level::High),
             sda: OutputOpenDrain::new(self.sda.reborrow(), Level::High),
         };
-        l.scl.set_pullup(board::PROBE_BUILT.mode.internal_pull_ups);
-        l.sda.set_pullup(board::PROBE_BUILT.mode.internal_pull_ups);
+        l.scl
+            .set_pullup(board::EDDY_PROBE_BUILT.mode.internal_pull_ups);
+        l.sda
+            .set_pullup(board::EDDY_PROBE_BUILT.mode.internal_pull_ups);
         l
     }
 
     fn open(&mut self) -> Self::Bus<'_> {
         let mut cfg = i2c::Config::default();
-        cfg.frequency = u32::from(board::PROBE_BUILT.mode.khz) * 1_000;
-        // KISEKI_PROBE_PULLUPS (default internal on this crate: the Eddy
+        cfg.frequency = u32::from(board::EDDY_PROBE_BUILT.mode.khz) * 1_000;
+        // KISEKI_EDDY_PROBE_PULLUPS (default internal on this crate: the Eddy
         // USB's external pull-ups are unconfirmed, test #217).
-        cfg.sda_pullup = board::PROBE_BUILT.mode.internal_pull_ups;
-        cfg.scl_pullup = board::PROBE_BUILT.mode.internal_pull_ups;
+        cfg.sda_pullup = board::EDDY_PROBE_BUILT.mode.internal_pull_ups;
+        cfg.scl_pullup = board::EDDY_PROBE_BUILT.mode.internal_pull_ups;
         I2c::new_async(
             self.i2c.reborrow(),
             self.scl.reborrow(),
@@ -94,31 +96,32 @@ where
 struct Link;
 
 impl EddyProbeLink for Link {
-    fn take_job(&mut self) -> Option<ProbeConfig> {
-        motion::with_link(|l| l.ctx.take_probe_job())
+    fn take_job(&mut self) -> Option<EddyProbeConfig> {
+        motion::with_link(|l| l.ctx.take_eddy_probe_job())
             .flatten()
             .map(|j| j.cfg)
     }
 
-    fn config(&mut self) -> Option<ProbeConfig> {
-        motion::with_link(|l| l.ctx.probe_config(PROBE)).flatten()
+    fn config(&mut self) -> Option<EddyProbeConfig> {
+        motion::with_link(|l| l.ctx.eddy_probe_config(EDDY_PROBE)).flatten()
     }
 
-    fn push(&mut self, reading: ProbeReading, poll: Option<PollTime>) {
+    fn push(&mut self, reading: EddyProbeReading, poll: Option<PollTime>) {
         let tick = TickTimer::now_raw();
         motion::with_link(|l| {
-            l.ctx.probe_sample(PROBE, tick, reading);
+            l.ctx.eddy_probe_sample(EDDY_PROBE, tick, reading);
             if let Some(t) = poll {
-                l.ctx.eddy_probe_poll_time(PROBE, t.dur_us, t.interval_us);
+                l.ctx
+                    .eddy_probe_poll_time(EDDY_PROBE, t.dur_us, t.interval_us);
             }
         });
     }
 
-    async fn finish(&mut self, r: ProbeConfigResult) {
+    async fn finish(&mut self, r: EddyProbeConfigResult) {
         let _ = crate::outbox::wait_room(&motion::TX).await;
         motion::with_link(|l| {
             let mut out = ChannelOutbox::new(&motion::TX);
-            l.ctx.finish_probe_job(r, &mut out);
+            l.ctx.finish_eddy_probe_job(r, &mut out);
         });
     }
 }
@@ -131,7 +134,7 @@ where
     D: SdaPin<T> + 'static,
     B: Binding<T::Interrupt, i2c::InterruptHandler<T>> + Copy,
 {
-    let (name, scl_name, sda_name) = board::PROBE_BUS;
+    let (name, scl_name, sda_name) = board::EDDY_PROBE_BUS;
     info!("ldc1612 bus {} (SCL {}, SDA {})", name, scl_name, sda_name);
     {
         // The idle line levels with this build's pull-ups, before any
@@ -143,8 +146,8 @@ where
             "ldc1612 bus idle levels: SCL high {}, SDA high {} (internal pull-ups {})",
             l.scl_high(),
             l.sda_high(),
-            board::PROBE_BUILT.mode.internal_pull_ups
+            board::EDDY_PROBE_BUILT.mode.internal_pull_ups
         );
     }
-    task::run(&mut port, &mut Link, &board::PROBE_BUILT).await
+    task::run(&mut port, &mut Link, &board::EDDY_PROBE_BUILT).await
 }

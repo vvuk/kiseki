@@ -11,7 +11,9 @@
 //! bus transfers; this module says which registers to write and read, what
 //! a STATUS word means and how to combine DATA.
 
-use kiseki_proto::{ProbeChipId, ProbeClock, ProbeConfig, ProbeError, ProbeReading};
+use kiseki_proto::{
+    EddyProbeChipId, EddyProbeClock, EddyProbeConfig, EddyProbeError, EddyProbeReading,
+};
 
 /// Register addresses (register map, Fig. 14). Per-channel registers take
 /// the channel (0 or 1) as an offset.
@@ -110,14 +112,14 @@ pub mod status {
 
 /// The `CONFIG` word for `c`: its channel active, IDRIVE override, fixed
 /// amplitude, its clock source, INTB off; asleep or converting.
-pub fn config_value(c: &ProbeConfig, sleep: bool) -> u16 {
+pub fn config_value(c: &EddyProbeConfig, sleep: bool) -> u16 {
     use config_bits::*;
     let mut v = (u16::from(c.channel & 1) << ACTIVE_CHAN_SHIFT)
         | RP_OVERRIDE_EN
         | AUTO_AMP_DIS
         | INTB_DIS
         | RESERVED;
-    if c.clock == ProbeClock::External {
+    if c.clock == EddyProbeClock::External {
         v |= REF_CLK_SRC;
     }
     if sleep {
@@ -132,7 +134,7 @@ pub fn config_value(c: &ProbeConfig, sleep: bool) -> u16 {
 /// (`IDRIVE` in 15:11, `INIT_IDRIVE` 10:6 written 0, Table 30), the error
 /// routing and the mux, and last CONFIG with sleep cleared, which starts
 /// conversions (§7.4.2).
-pub fn init_writes(c: &ProbeConfig) -> [(u8, u16); 8] {
+pub fn init_writes(c: &EddyProbeConfig) -> [(u8, u16); 8] {
     let ch = c.channel & 1;
     [
         (reg::CONFIG, config_value(c, true)),
@@ -150,14 +152,14 @@ pub fn init_writes(c: &ProbeConfig) -> [(u8, u16); 8] {
 }
 
 /// Check the ids read back (Fig. 14).
-pub fn check_ids(manufacturer: u16, device: u16) -> Result<ProbeChipId, ProbeError> {
+pub fn check_ids(manufacturer: u16, device: u16) -> Result<EddyProbeChipId, EddyProbeError> {
     if manufacturer == MANUFACTURER_TI && device == DEVICE_LDC161X {
-        Ok(ProbeChipId {
+        Ok(EddyProbeChipId {
             manufacturer,
             device,
         })
     } else {
-        Err(ProbeError::WrongChip(
+        Err(EddyProbeError::WrongChip(
             (u32::from(manufacturer) << 16) | u32::from(device),
         ))
     }
@@ -165,7 +167,7 @@ pub fn check_ids(manufacturer: u16, device: u16) -> Result<ProbeChipId, ProbeErr
 
 /// The 32-bit reading from `DATAx_MSB` (read first) and `DATAx_LSB`
 /// (Tables 1 and 2; §7.5.3: MSB first gives a coherent pair): flags in
-/// 31:28, the conversion in 27:0. This is [`ProbeReading::Data`]'s value.
+/// 31:28, the conversion in 27:0. This is [`EddyProbeReading::Data`]'s value.
 pub fn data(msb: u16, lsb: u16) -> u32 {
     (u32::from(msb) << 16) | u32::from(lsb)
 }
@@ -175,18 +177,18 @@ pub fn data(msb: u16, lsb: u16) -> u32 {
 pub enum StatusAction {
     /// No new conversion and no error.
     Idle,
-    /// A fatal error bit is set: push [`ProbeReading::Status`] (reading
+    /// A fatal error bit is set: push [`EddyProbeReading::Status`] (reading
     /// STATUS cleared it, §8.1.8). A pending conversion is read on the next
     /// poll.
-    Error(ProbeReading),
+    Error(EddyProbeReading),
     /// A new conversion on our channel: read DATA MSB then LSB and push
     /// [`StatusLatch::reading`].
     ReadData,
 }
 
 /// The STATUS error bits since the last DATA read that the configuration
-/// tolerates as "far" (`ProbeConfig::far_status`, only ERR_AHE): the next
-/// conversion read is then pushed as [`ProbeReading::Far`], never as a
+/// tolerates as "far" (`EddyProbeConfig::far_status`, only ERR_AHE): the next
+/// conversion read is then pushed as [`EddyProbeReading::Far`], never as a
 /// value, so a tolerated flag can only ever mean "far" (it cannot count
 /// toward a trigger). A fresh latch per configuration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -197,13 +199,13 @@ pub struct StatusLatch {
 impl StatusLatch {
     /// Decide from a STATUS word (Table 25), for channel `ch`, with the
     /// tolerated bits `far_mask` (anything outside
-    /// [`kiseki_proto::PROBE_FAR_ALLOWED`] is fatal regardless).
+    /// [`kiseki_proto::EDDY_PROBE_FAR_ALLOWED`] is fatal regardless).
     pub fn on_status(&mut self, status_word: u16, ch: u8, far_mask: u16) -> StatusAction {
         let errs = status_word & status::ERRORS;
-        let tolerated = far_mask & kiseki_proto::PROBE_FAR_ALLOWED;
+        let tolerated = far_mask & kiseki_proto::EDDY_PROBE_FAR_ALLOWED;
         if errs & !tolerated != 0 {
             self.far = 0;
-            StatusAction::Error(ProbeReading::Status(status_word))
+            StatusAction::Error(EddyProbeReading::Status(status_word))
         } else {
             self.far |= errs;
             if status_word & status::unreadconv(ch) != 0 {
@@ -217,13 +219,13 @@ impl StatusLatch {
     /// The reading of the DATA words just read (MSB, LSB): `Far` (the
     /// latched bits) if a tolerated flag came since the last read, else
     /// `Data`.
-    pub fn reading(&mut self, msb: u16, lsb: u16) -> ProbeReading {
+    pub fn reading(&mut self, msb: u16, lsb: u16) -> EddyProbeReading {
         if self.far != 0 {
             let f = self.far;
             self.far = 0;
-            ProbeReading::Far(f)
+            EddyProbeReading::Far(f)
         } else {
-            ProbeReading::Data(data(msb, lsb))
+            EddyProbeReading::Data(data(msb, lsb))
         }
     }
 }
@@ -253,10 +255,10 @@ pub const RESET_DELAY_US: u32 = 1_000;
 mod tests {
     use super::*;
 
-    fn cfg(ch: u8, clock: ProbeClock) -> ProbeConfig {
-        ProbeConfig {
-            probe: 0,
-            bus: kiseki_proto::ProbeBus::Board(0),
+    fn cfg(ch: u8, clock: EddyProbeClock) -> EddyProbeConfig {
+        EddyProbeConfig {
+            eddy_probe: 0,
+            bus: kiseki_proto::EddyProbeBus::Board(0),
             bus_mode: 0,
             address: 0x2A,
             channel: ch,
@@ -268,7 +270,7 @@ mod tests {
             deglitch: 5,
             sample_offset_ticks: 0,
             stale_ticks: 80_000,
-            far_status: kiseki_proto::PROBE_STATUS_AHE,
+            far_status: kiseki_proto::EDDY_PROBE_STATUS_AHE,
         }
     }
 
@@ -300,7 +302,7 @@ mod tests {
 
     #[test]
     fn init_sequence_sleeps_first_and_wakes_last() {
-        let w = init_writes(&cfg(0, ProbeClock::External));
+        let w = init_writes(&cfg(0, EddyProbeClock::External));
         assert_eq!(w[0].0, reg::CONFIG);
         // ch 0, sleep, RP override, AUTO_AMP_DIS, CLKIN, INTB_DIS, reserved.
         assert_eq!(w[0].1, 0x2000 | 0x1000 | 0x0400 | 0x0200 | 0x0080 | 0x0001);
@@ -311,7 +313,7 @@ mod tests {
         assert_eq!(w[5], (0x19, 0xE0FC));
         assert_eq!(w[6], (0x1B, 0x020D));
         assert_eq!(w[7], (reg::CONFIG, w[0].1 & !0x2000));
-        let w = init_writes(&cfg(1, ProbeClock::Internal));
+        let w = init_writes(&cfg(1, EddyProbeClock::Internal));
         assert_eq!(w[7].1, 0x4000 | 0x1000 | 0x0400 | 0x0080 | 0x0001);
         assert_eq!(w[1].0, 0x09);
     }
@@ -320,14 +322,14 @@ mod tests {
     fn ids() {
         assert_eq!(
             check_ids(0x5449, 0x3055),
-            Ok(ProbeChipId {
+            Ok(EddyProbeChipId {
                 manufacturer: 0x5449,
                 device: 0x3055
             })
         );
         assert_eq!(
             check_ids(0xFFFF, 0x3055),
-            Err(ProbeError::WrongChip(0xFFFF_3055))
+            Err(EddyProbeError::WrongChip(0xFFFF_3055))
         );
     }
 
@@ -335,19 +337,22 @@ mod tests {
     fn data_words() {
         assert_eq!(data(0x1234, 0x5678), 0x1234_5678);
         assert_eq!(
-            ProbeReading::Data(data(0x0234, 0x5678)).value(),
+            EddyProbeReading::Data(data(0x0234, 0x5678)).value(),
             Some(0x0234_5678)
         );
-        assert_eq!(ProbeReading::Data(data(0x8234, 0x5678)).value(), None);
+        assert_eq!(EddyProbeReading::Data(data(0x8234, 0x5678)).value(), None);
     }
 
     #[test]
     fn status_decisions() {
-        const AHE: u16 = kiseki_proto::PROBE_STATUS_AHE;
+        const AHE: u16 = kiseki_proto::EDDY_PROBE_STATUS_AHE;
         let mut l = StatusLatch::default();
         assert_eq!(l.on_status(0x0000, 0, AHE), StatusAction::Idle);
         assert_eq!(l.on_status(0x0008, 0, AHE), StatusAction::ReadData);
-        assert_eq!(l.reading(0x0123, 0x4567), ProbeReading::Data(0x0123_4567));
+        assert_eq!(
+            l.reading(0x0123, 0x4567),
+            EddyProbeReading::Data(0x0123_4567)
+        );
         assert_eq!(l.on_status(0x0004, 0, AHE), StatusAction::Idle);
         assert_eq!(l.on_status(0x0004, 1, AHE), StatusAction::ReadData);
         // DRDY alone is not ours to act on.
@@ -357,30 +362,33 @@ mod tests {
         for bit in [0x0200u16, 0x0100, 0x2000, 0x1000, 0x0800] {
             assert_eq!(
                 l.on_status(bit | 0x0008, 0, AHE),
-                StatusAction::Error(ProbeReading::Status(bit | 0x0008))
+                StatusAction::Error(EddyProbeReading::Status(bit | 0x0008))
             );
             assert_eq!(
                 l.on_status(bit | AHE | 0x0008, 0, AHE),
-                StatusAction::Error(ProbeReading::Status(bit | AHE | 0x0008))
+                StatusAction::Error(EddyProbeReading::Status(bit | AHE | 0x0008))
             );
         }
         // AHE tolerated: the conversion is read but pushed as Far.
         assert_eq!(l.on_status(AHE | 0x0008, 0, AHE), StatusAction::ReadData);
-        assert_eq!(l.reading(0x0123, 0x4567), ProbeReading::Far(AHE));
-        assert_eq!(l.reading(0x0123, 0x4567), ProbeReading::Data(0x0123_4567));
+        assert_eq!(l.reading(0x0123, 0x4567), EddyProbeReading::Far(AHE));
+        assert_eq!(
+            l.reading(0x0123, 0x4567),
+            EddyProbeReading::Data(0x0123_4567)
+        );
         // AHE before its conversion shows: the next read is still Far.
         assert_eq!(l.on_status(AHE, 0, AHE), StatusAction::Idle);
         assert_eq!(l.on_status(0x0008, 0, AHE), StatusAction::ReadData);
-        assert_eq!(l.reading(1, 2), ProbeReading::Far(AHE));
+        assert_eq!(l.reading(1, 2), EddyProbeReading::Far(AHE));
         // Not tolerated (mask 0): AHE is fatal.
         assert_eq!(
             l.on_status(AHE | 0x0008, 0, 0),
-            StatusAction::Error(ProbeReading::Status(AHE | 0x0008))
+            StatusAction::Error(EddyProbeReading::Status(AHE | 0x0008))
         );
         // A mask beyond AHE is ignored: ALE stays fatal.
         assert_eq!(
             l.on_status(0x0208, 0, 0xFFFF),
-            StatusAction::Error(ProbeReading::Status(0x0208))
+            StatusAction::Error(EddyProbeReading::Status(0x0208))
         );
     }
 }

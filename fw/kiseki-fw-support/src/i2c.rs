@@ -13,7 +13,7 @@
 //! I2C device so far; they hold for any 400 kHz device with 16-bit
 //! registers.
 
-use kiseki_proto::{ProbeBus, ProbeBusMode, ProbeError};
+use kiseki_proto::{EddyProbeBus, EddyProbeBusMode, EddyProbeError};
 
 /// A write of register `r`: address byte then the value MSB first
 /// (§7.5.1, Fig. 11).
@@ -28,7 +28,7 @@ pub fn read_value(b: [u8; 2]) -> u16 {
 }
 
 /// Bus timing from the bus clock (kHz): one definition shared with the
-/// host's latency budget ([`kiseki_proto::probe_timing`]): register read
+/// host's latency budget ([`kiseki_proto::eddy_probe_timing`]): register read
 /// time ([`read_us`]: 118 µs at 400 kHz, 470 µs at 100 kHz), poll period,
 /// per-transaction timeout ([`transaction_timeout_us`]: about eight reads
 /// on the wire, since the motion interrupt can delay the driver's steps
@@ -36,7 +36,7 @@ pub fn read_value(b: [u8; 2]) -> u16 {
 /// `with_timeout` of this, and embassy's own busy waits on BUSY/START use
 /// it as their deadline, so a stuck bus costs at most this long per
 /// attempt: 1 ms at 400 kHz, 4 ms at 100 kHz; PROPOSED).
-pub use kiseki_proto::probe_timing::{READ_BITS, poll_us, read_us, transaction_timeout_us};
+pub use kiseki_proto::eddy_probe_timing::{READ_BITS, poll_us, read_us, transaction_timeout_us};
 /// Bit times of one register write (Fig. 11): START, address (9), register
 /// (9), two bytes (18), STOP.
 pub const WRITE_BITS: u32 = 38;
@@ -47,15 +47,15 @@ pub const RETRY_US: u32 = 10_000;
 
 /// Map one failed bus transfer to a configuration error: no acknowledge
 /// = no chip; anything else (arbitration, bus error, timeout) = `Bus`.
-pub fn config_error(nack: bool) -> ProbeError {
+pub fn config_error(nack: bool) -> EddyProbeError {
     if nack {
-        ProbeError::NoChip
+        EddyProbeError::NoChip
     } else {
-        ProbeError::Bus
+        EddyProbeError::Bus
     }
 }
 
-/// The I2C bus this image was built for (`KISEKI_PROBE`): the hardware
+/// The I2C bus this image was built for (`KISEKI_EDDY_PROBE`): the hardware
 /// bus is fixed at build time, so the host's requested bus is only checked
 /// against it ([`check_bus`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,30 +66,34 @@ pub struct BuiltBus {
     pub scl: u8,
     /// SDA pin code.
     pub sda: u8,
-    /// Clock and pull-ups (`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`).
-    pub mode: ProbeBusMode,
+    /// Clock and pull-ups (`KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`).
+    pub mode: EddyProbeBusMode,
 }
 
 /// Does the host's requested bus name the one this image drives? A board
 /// bus by its number; pins by both codes (so a config naming the pins of
 /// the board's own bus matches too). An unresolvable pin
 /// (the host sends 0xFF) never matches.
-pub fn bus_matches(built: &BuiltBus, requested: ProbeBus) -> bool {
+pub fn bus_matches(built: &BuiltBus, requested: EddyProbeBus) -> bool {
     match requested {
-        ProbeBus::Board(n) => built.board_index == Some(n),
-        ProbeBus::Pins { scl, sda } => scl == built.scl && sda == built.sda,
+        EddyProbeBus::Board(n) => built.board_index == Some(n),
+        EddyProbeBus::Pins { scl, sda } => scl == built.scl && sda == built.sda,
     }
 }
 
 /// [`bus_matches`] and the same clock and pull-ups (`mode`, the wire byte
-/// [`ProbeBusMode::code`]), as a configuration
-/// result: a mismatch is [`ProbeError::Bus`], refused before any bus
+/// [`EddyProbeBusMode::code`]), as a configuration
+/// result: a mismatch is [`EddyProbeError::Bus`], refused before any bus
 /// traffic.
-pub fn check_bus(built: &BuiltBus, requested: ProbeBus, mode: u8) -> Result<(), ProbeError> {
+pub fn check_bus(
+    built: &BuiltBus,
+    requested: EddyProbeBus,
+    mode: u8,
+) -> Result<(), EddyProbeError> {
     if bus_matches(built, requested) && built.mode.code() == mode {
         Ok(())
     } else {
-        Err(ProbeError::Bus)
+        Err(EddyProbeError::Bus)
     }
 }
 
@@ -254,57 +258,57 @@ mod tests {
         board_index: None,
         scl: 0x18,
         sda: 0x19,
-        mode: ProbeBusMode::DEFAULT,
+        mode: EddyProbeBusMode::DEFAULT,
     };
     const SKR_BOARD: BuiltBus = BuiltBus {
         board_index: Some(0),
         scl: 0x16,
         sda: 0x17,
-        mode: ProbeBusMode::DEFAULT,
+        mode: EddyProbeBusMode::DEFAULT,
     };
     const D: u8 = 0;
 
     #[test]
     fn bus_check_pins() {
-        let pins = |scl, sda| ProbeBus::Pins { scl, sda };
+        let pins = |scl, sda| EddyProbeBus::Pins { scl, sda };
         assert_eq!(check_bus(&SKR_PINS, pins(0x18, 0x19), D), Ok(()));
         // Swapped, other pins, unresolved pin, a board bus the image is not.
         assert_eq!(
             check_bus(&SKR_PINS, pins(0x19, 0x18), D),
-            Err(ProbeError::Bus)
+            Err(EddyProbeError::Bus)
         );
         assert_eq!(
             check_bus(&SKR_PINS, pins(0x16, 0x17), D),
-            Err(ProbeError::Bus)
+            Err(EddyProbeError::Bus)
         );
         assert_eq!(
             check_bus(&SKR_PINS, pins(0xFF, 0xFF), D),
-            Err(ProbeError::Bus)
+            Err(EddyProbeError::Bus)
         );
         assert_eq!(
-            check_bus(&SKR_PINS, ProbeBus::Board(0), D),
-            Err(ProbeError::Bus)
+            check_bus(&SKR_PINS, EddyProbeBus::Board(0), D),
+            Err(EddyProbeError::Bus)
         );
     }
 
     #[test]
     fn bus_check_board_bus() {
-        assert_eq!(check_bus(&SKR_BOARD, ProbeBus::Board(0), D), Ok(()));
+        assert_eq!(check_bus(&SKR_BOARD, EddyProbeBus::Board(0), D), Ok(()));
         assert_eq!(
-            check_bus(&SKR_BOARD, ProbeBus::Board(1), D),
-            Err(ProbeError::Bus)
+            check_bus(&SKR_BOARD, EddyProbeBus::Board(1), D),
+            Err(EddyProbeError::Bus)
         );
         // The config may name the board bus's own pins (PB6/PB7).
         assert!(bus_matches(
             &SKR_BOARD,
-            ProbeBus::Pins {
+            EddyProbeBus::Pins {
                 scl: 0x16,
                 sda: 0x17
             }
         ));
         assert!(!bus_matches(
             &SKR_BOARD,
-            ProbeBus::Pins {
+            EddyProbeBus::Pins {
                 scl: 0x18,
                 sda: 0x19
             }
@@ -315,8 +319,8 @@ mod tests {
     fn bus_check_mode() {
         // The first-run SKR bus: EXP1.8/EXP1.6 (PA9/PA10), 100 kHz,
         // internal pull-ups. The config must say the same.
-        let slow = ProbeBusMode {
-            khz: kiseki_proto::PROBE_I2C_KHZ_STANDARD,
+        let slow = EddyProbeBusMode {
+            khz: kiseki_proto::EDDY_PROBE_I2C_KHZ_STANDARD,
             internal_pull_ups: true,
         };
         let built = BuiltBus {
@@ -325,23 +329,26 @@ mod tests {
             sda: 0x0A,
             mode: slow,
         };
-        let pins = ProbeBus::Pins {
+        let pins = EddyProbeBus::Pins {
             scl: 0x09,
             sda: 0x0A,
         };
         assert_eq!(slow.code(), 3);
-        assert_eq!(ProbeBusMode::DEFAULT.code(), 0);
+        assert_eq!(EddyProbeBusMode::DEFAULT.code(), 0);
         assert_eq!(check_bus(&built, pins, slow.code()), Ok(()));
-        assert_eq!(check_bus(&built, pins, D), Err(ProbeError::Bus));
-        let no_pu = ProbeBusMode {
+        assert_eq!(check_bus(&built, pins, D), Err(EddyProbeError::Bus));
+        let no_pu = EddyProbeBusMode {
             internal_pull_ups: false,
             ..slow
         };
-        assert_eq!(check_bus(&built, pins, no_pu.code()), Err(ProbeError::Bus));
-        let fast_pu = ProbeBusMode { khz: 400, ..slow };
+        assert_eq!(
+            check_bus(&built, pins, no_pu.code()),
+            Err(EddyProbeError::Bus)
+        );
+        let fast_pu = EddyProbeBusMode { khz: 400, ..slow };
         assert_eq!(
             check_bus(&built, pins, fast_pu.code()),
-            Err(ProbeError::Bus)
+            Err(EddyProbeError::Bus)
         );
     }
 
@@ -367,8 +374,8 @@ mod tests {
             assert!(transaction_timeout_us(khz) >= 8 * read_us(khz));
             assert!(4 * 3 * read_us(khz) <= 3 * poll_us(khz));
         }
-        assert_eq!(config_error(true), ProbeError::NoChip);
-        assert_eq!(config_error(false), ProbeError::Bus);
+        assert_eq!(config_error(true), EddyProbeError::NoChip);
+        assert_eq!(config_error(false), EddyProbeError::Bus);
     }
 
     #[test]

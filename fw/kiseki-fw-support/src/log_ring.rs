@@ -5,7 +5,7 @@
 //! The firmware's defmt logger, minus the hardware (ksk-z0tu).
 //!
 //! The firmware logs defmt frames into an RTT up-channel ring that a debug
-//! probe reads. The logger never masks interrupts for a frame: only the
+//! eddy probe reads. The logger never masks interrupts for a frame: only the
 //! few-instruction [`Gate`] operations run in a critical section; encoding
 //! and copying run with interrupts enabled. This module holds every rule
 //! that can be tested without a chip:
@@ -168,7 +168,7 @@ impl Stager {
     /// for the whole frame, and only while the host's read cursor keeps
     /// moving: see [`PanicWait`]) for the host to read; if room still lacks, it
     /// discards the oldest unread frames (whole, up to a 0 delimiter), so
-    /// the panic message is the newest thing in the ring for a probe that
+    /// the panic message is the newest thing in the ring for an eddy probe that
     /// attaches later. Only a panic frame larger than the ring is dropped.
     pub fn stage<R: Ring>(&mut self, ring: &R, bytes: &[u8], wait: &mut impl FnMut()) {
         if self.overflow {

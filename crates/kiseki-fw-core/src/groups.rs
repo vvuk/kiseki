@@ -20,10 +20,10 @@ pub(crate) enum Watch {
         level: bool,
         min_ticks: u32,
     },
-    /// Probe samples past `threshold`, `count` in a row; `run` = samples
-    /// of the current run, `seen` = probe sample counter last evaluated.
-    Probe {
-        probe: u8,
+    /// EddyProbe samples past `threshold`, `count` in a row; `run` = samples
+    /// of the current run, `seen` = eddy probe sample counter last evaluated.
+    EddyProbe {
+        eddy_probe: u8,
         above: bool,
         threshold: u32,
         count: u8,
@@ -36,7 +36,7 @@ pub(crate) enum Watch {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Trigger {
     pub watch: Watch,
-    /// First tick of the current run (input at `level`, or probe samples
+    /// First tick of the current run (input at `level`, or eddy probe samples
     /// past the threshold: that run's first sample tick).
     pub since: Option<Tick>,
     pub alive_ticks: u32,

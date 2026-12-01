@@ -28,7 +28,7 @@ Do after ksk-dhie step 2 lands (code size is moving).
   embassy is generic or inlined, so their code is monomorphised in, and
   optimised at the level of, the firmware crate: root 2 with everything
   else at `s` saves 200 B. The image level is the root crate's level.
-- EBB36 CAN with the eddy probe (`KISEKI_PROBE=I2C.3,I2C.4`) overflows at
+- EBB36 CAN with the eddy probe (`KISEKI_EDDY_PROBE=I2C.3,I2C.4`) overflows at
   level 2 by 2716 B.
 - Largest items at level 2: the main task future (12.3 KiB), the CAN
   link Join3 (10.8 KiB), the main Join (9.9 KiB), motion/house

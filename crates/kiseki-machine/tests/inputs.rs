@@ -44,7 +44,7 @@ fn bring_up_configures_the_used_inputs() {
 
 /// Ender 3 with its Z sensor on the SKR's Z-PROBE header (PC14, no
 /// pull-up on the board) as an NPN probe: a contact to GND, closing at Z0.
-fn probe_config(test: &str, pull: &str) -> kiseki_config::PrinterConfig {
+fn eddy_probe_config(test: &str, pull: &str) -> kiseki_config::PrinterConfig {
     let text = ender_z_switch().replace(
         "endstop \"main:Z-STOP\" trigger=\"high\"",
         &format!("endstop \"main:Z-PROBE.2\" trigger=\"low\"{pull}"),
@@ -69,8 +69,8 @@ fn home_z(
 }
 
 #[test]
-fn header_pin_probe_homes_with_the_board_default_pull() {
-    let cfg = probe_config("probe-default", "");
+fn header_pin_eddy_probe_homes_with_the_board_default_pull() {
+    let cfg = eddy_probe_config("probe-default", "");
     let e = cfg.axis(Axis::Z).endstop.clone().unwrap();
     assert_eq!((e.pull, e.pull_from_config), (Pull::Up, false));
     let (r, m, sim) = home_z(&cfg, NPN);
@@ -82,8 +82,8 @@ fn header_pin_probe_homes_with_the_board_default_pull() {
 }
 
 #[test]
-fn floating_npn_probe_is_refused_before_any_motion() {
-    let cfg = probe_config("probe-nopull", " pull=\"none\"");
+fn floating_npn_eddy_probe_is_refused_before_any_motion() {
+    let cfg = eddy_probe_config("probe-nopull", " pull=\"none\"");
     // The loader warns: nothing pulls the line.
     assert!(
         cfg.warnings

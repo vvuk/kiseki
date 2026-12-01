@@ -14,7 +14,9 @@
 //! reaches fw-core half a poll period after its end (as the firmware's
 //! poll). Faults can be injected.
 
-use kiseki_proto::{ProbeChipId, ProbeClock, ProbeConfig, ProbeError, ProbeReading};
+use kiseki_proto::{
+    EddyProbeChipId, EddyProbeClock, EddyProbeConfig, EddyProbeError, EddyProbeReading,
+};
 use std::sync::Arc;
 
 /// Height source: nozzle height above the bed, mm.
@@ -22,7 +24,7 @@ pub type HeightFn = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 /// Frequency model and chip clocks.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SimProbeSpec {
+pub struct SimEddyProbeSpec {
     /// Coil frequency far from the bed, Hz.
     pub f_far: f64,
     /// Frequency rise scale, Hz.
@@ -43,22 +45,22 @@ pub struct SimProbeSpec {
     /// half of it after its end).
     pub poll_s: f64,
     /// The I2C bus the simulated image is "built for" (the firmware's
-    /// `KISEKI_PROBE`): a configuration naming another bus is refused
-    /// [`ProbeError::Bus`]. `None`: any bus is accepted (a simulator has no
+    /// `KISEKI_EDDY_PROBE`): a configuration naming another bus is refused
+    /// [`EddyProbeError::Bus`]. `None`: any bus is accepted (a simulator has no
     /// build; the default, so every printer config simulates).
-    pub bus: Option<kiseki_proto::ProbeBus>,
+    pub bus: Option<kiseki_proto::EddyProbeBus>,
     /// With `bus` set: the image's bus clock and pull-ups
-    /// ([`kiseki_proto::ProbeBusMode::code`], 0 = 400 kHz, external), also
-    /// refused [`ProbeError::Bus`] on a mismatch.
+    /// ([`kiseki_proto::EddyProbeBusMode::code`], 0 = 400 kHz, external), also
+    /// refused [`EddyProbeError::Bus`] on a mismatch.
     pub bus_mode: u8,
     /// Nozzle height above which every conversion carries `STATUS.ERR_AHE`
     /// (amplitude high: the coil far from metal, little damping), mm;
-    /// infinite = never. Reported as [`ProbeReading::Far`] when the
+    /// infinite = never. Reported as [`EddyProbeReading::Far`] when the
     /// configuration tolerates it (`far_status`), else as a `Status` error.
     pub ahe_above_mm: f64,
 }
 
-impl Default for SimProbeSpec {
+impl Default for SimEddyProbeSpec {
     /// About a BTT-Eddy-like coil: 3.0 MHz far, about 2.5 % rise at the
     /// bed, coil 2.75 mm above the nozzle; 12 MHz CLKIN; ±5 Hz noise;
     /// amplitude-high above 8 mm (so homing from any normal height starts
@@ -81,7 +83,7 @@ impl Default for SimProbeSpec {
     }
 }
 
-impl SimProbeSpec {
+impl SimEddyProbeSpec {
     /// Coil frequency at nozzle height `h` (no noise), Hz.
     pub fn freq(&self, h: f64) -> f64 {
         self.f_far + self.delta * (-(h.max(0.0) + self.coil_mm) / self.decay_mm).exp()
@@ -90,7 +92,7 @@ impl SimProbeSpec {
 
 /// Injected faults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SimProbeFault {
+pub enum SimEddyProbeFault {
     /// Working.
     #[default]
     None,
@@ -116,14 +118,14 @@ pub enum SimProbeFault {
 }
 
 /// The simulated chip and sampling task.
-pub struct SimProbe {
+pub struct SimEddyProbe {
     /// Model and clocks.
-    pub spec: SimProbeSpec,
+    pub spec: SimEddyProbeSpec,
     /// Nozzle height source; `None`: far from any bed (100 mm).
     pub height: Option<HeightFn>,
     /// Injected fault.
-    pub fault: SimProbeFault,
-    cfg: Option<ProbeConfig>,
+    pub fault: SimEddyProbeFault,
+    cfg: Option<EddyProbeConfig>,
     /// Seconds (device clock) of the next conversion end.
     next: f64,
     sum_h: f64,
@@ -137,9 +139,9 @@ pub struct SimProbe {
     pub min_height: f64,
 }
 
-impl std::fmt::Debug for SimProbe {
+impl std::fmt::Debug for SimEddyProbe {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SimProbe")
+        f.debug_struct("SimEddyProbe")
             .field("spec", &self.spec)
             .field("fault", &self.fault)
             .field("cfg", &self.cfg)
@@ -147,13 +149,13 @@ impl std::fmt::Debug for SimProbe {
     }
 }
 
-impl SimProbe {
+impl SimEddyProbe {
     /// A chip with `spec`.
-    pub fn new(spec: SimProbeSpec) -> Self {
+    pub fn new(spec: SimEddyProbeSpec) -> Self {
         Self {
             spec,
             height: None,
-            fault: SimProbeFault::None,
+            fault: SimEddyProbeFault::None,
             cfg: None,
             next: 0.0,
             sum_h: 0.0,
@@ -165,25 +167,29 @@ impl SimProbe {
         }
     }
 
-    fn f_ref(&self, c: &ProbeConfig) -> f64 {
+    fn f_ref(&self, c: &EddyProbeConfig) -> f64 {
         let clk = match c.clock {
-            ProbeClock::External => self.spec.external_hz,
-            ProbeClock::Internal => self.spec.internal_hz,
+            EddyProbeClock::External => self.spec.external_hz,
+            EddyProbeClock::Internal => self.spec.internal_hz,
         };
         clk / f64::from((c.clock_dividers & 0x3FF).max(1))
     }
 
     /// Conversion time of `c` (SNOSCY9A Eq. 7), s.
-    pub fn conversion_s(&self, c: &ProbeConfig) -> f64 {
+    pub fn conversion_s(&self, c: &EddyProbeConfig) -> f64 {
         (f64::from(c.rcount) * 16.0 + 4.0) / self.f_ref(c)
     }
 
     /// Apply a configuration job at device time `now_s`.
-    pub fn configure(&mut self, c: ProbeConfig, now_s: f64) -> Result<ProbeChipId, ProbeError> {
+    pub fn configure(
+        &mut self,
+        c: EddyProbeConfig,
+        now_s: f64,
+    ) -> Result<EddyProbeChipId, EddyProbeError> {
         self.cfg = None;
         match self.fault {
-            SimProbeFault::Missing => return Err(ProbeError::NoChip),
-            SimProbeFault::Bus => return Err(ProbeError::Bus),
+            SimEddyProbeFault::Missing => return Err(EddyProbeError::NoChip),
+            SimEddyProbeFault::Bus => return Err(EddyProbeError::Bus),
             _ => {}
         }
         if self
@@ -191,10 +197,10 @@ impl SimProbe {
             .bus
             .is_some_and(|b| b != c.bus || self.spec.bus_mode != c.bus_mode)
         {
-            return Err(ProbeError::Bus);
+            return Err(EddyProbeError::Bus);
         }
         if c.address != self.spec.address {
-            return Err(ProbeError::NoChip);
+            return Err(EddyProbeError::NoChip);
         }
         // Wake-up 16384 / f_INT (§7.4.2) and the settle time (Eq. 9),
         // then conversions back to back.
@@ -204,7 +210,7 @@ impl SimProbe {
         self.sum_h = 0.0;
         self.n_h = 0;
         self.stuck = None;
-        Ok(ProbeChipId {
+        Ok(EddyProbeChipId {
             manufacturer: 0x5449,
             device: 0x3055,
         })
@@ -221,7 +227,7 @@ impl SimProbe {
 
     /// Advance to device time `now_s`; the readings due by then, each with
     /// its delivery time (s).
-    pub fn advance(&mut self, now_s: f64) -> Vec<(f64, ProbeReading)> {
+    pub fn advance(&mut self, now_s: f64) -> Vec<(f64, EddyProbeReading)> {
         let mut out = Vec::new();
         let Some(c) = self.cfg else {
             return out;
@@ -242,10 +248,10 @@ impl SimProbe {
             self.n_h = 0;
             self.next += t_c;
             let reading = match self.fault {
-                SimProbeFault::Silent | SimProbeFault::Missing => continue,
-                SimProbeFault::Bus => ProbeReading::Bus,
+                SimEddyProbeFault::Silent | SimEddyProbeFault::Missing => continue,
+                SimEddyProbeFault::Bus => EddyProbeReading::Bus,
                 fault => {
-                    let f = if fault == SimProbeFault::NoMetal {
+                    let f = if fault == SimEddyProbeFault::NoMetal {
                         self.spec.f_far
                     } else {
                         self.spec.freq(mean)
@@ -255,25 +261,25 @@ impl SimProbe {
                         .round()
                         .clamp(0.0, f64::from(0x0FFF_FFFFu32))
                         as u32;
-                    let data = if fault == SimProbeFault::Stuck {
+                    let data = if fault == SimEddyProbeFault::Stuck {
                         *self.stuck.get_or_insert(data)
                     } else {
                         data
                     };
-                    const AHE: u16 = kiseki_proto::PROBE_STATUS_AHE;
-                    if fault == SimProbeFault::Amplitude {
+                    const AHE: u16 = kiseki_proto::EDDY_PROBE_STATUS_AHE;
+                    if fault == SimEddyProbeFault::Amplitude {
                         // STATUS ERR_ALE with UNREADCONV0.
-                        ProbeReading::Status(0x0208)
-                    } else if fault == SimProbeFault::Far
-                        || (fault != SimProbeFault::NoMetal && mean > self.spec.ahe_above_mm)
+                        EddyProbeReading::Status(0x0208)
+                    } else if fault == SimEddyProbeFault::Far
+                        || (fault != SimEddyProbeFault::NoMetal && mean > self.spec.ahe_above_mm)
                     {
                         if c.far_status & AHE != 0 {
-                            ProbeReading::Far(AHE)
+                            EddyProbeReading::Far(AHE)
                         } else {
-                            ProbeReading::Status(AHE | 0x0008)
+                            EddyProbeReading::Status(AHE | 0x0008)
                         }
                     } else {
-                        ProbeReading::Data(data)
+                        EddyProbeReading::Data(data)
                     }
                 }
             };
@@ -294,10 +300,10 @@ impl SimProbe {
 mod tests {
     use super::*;
 
-    fn cfg() -> ProbeConfig {
-        ProbeConfig {
-            probe: 0,
-            bus: kiseki_proto::ProbeBus::Board(0),
+    fn cfg() -> EddyProbeConfig {
+        EddyProbeConfig {
+            eddy_probe: 0,
+            bus: kiseki_proto::EddyProbeBus::Board(0),
             bus_mode: 0,
             address: 0x2A,
             channel: 0,
@@ -305,17 +311,17 @@ mod tests {
             settlecount: 750,
             clock_dividers: 0x2001,
             idrive: 15,
-            clock: ProbeClock::External,
+            clock: EddyProbeClock::External,
             deglitch: 5,
             sample_offset_ticks: 0,
             stale_ticks: 1000,
-            far_status: kiseki_proto::PROBE_STATUS_AHE,
+            far_status: kiseki_proto::EDDY_PROBE_STATUS_AHE,
         }
     }
 
     #[test]
     fn conversions_follow_eq7_and_eq6() {
-        let mut p = SimProbe::new(SimProbeSpec::default());
+        let mut p = SimEddyProbe::new(SimEddyProbeSpec::default());
         p.height = Some(Arc::new(|| 2.0));
         assert!((p.conversion_s(&cfg()) - 0.003_999).abs() < 1e-6);
         p.configure(cfg(), 0.0).unwrap();
@@ -327,7 +333,7 @@ mod tests {
         }
         // 1 s minus the wake-up and settle time, one per 4 ms.
         assert!((248..=250).contains(&got.len()), "{}", got.len());
-        let spec = SimProbeSpec::default();
+        let spec = SimEddyProbeSpec::default();
         for (_, r) in got {
             let d = r.value().unwrap();
             // Eq. 6 with FIN_DIVIDER 2, f_REF 12 MHz.
@@ -338,62 +344,65 @@ mod tests {
 
     #[test]
     fn a_bus_the_image_was_not_built_for_is_refused() {
-        use kiseki_proto::ProbeBus;
-        let pins = ProbeBus::Pins {
+        use kiseki_proto::EddyProbeBus;
+        let pins = EddyProbeBus::Pins {
             scl: 0x18,
             sda: 0x19,
         };
-        let mut p = SimProbe::new(SimProbeSpec {
+        let mut p = SimEddyProbe::new(SimEddyProbeSpec {
             bus: Some(pins),
-            ..SimProbeSpec::default()
+            ..SimEddyProbeSpec::default()
         });
-        assert_eq!(p.configure(cfg(), 0.0), Err(ProbeError::Bus));
-        assert!(p.configure(ProbeConfig { bus: pins, ..cfg() }, 0.0).is_ok());
+        assert_eq!(p.configure(cfg(), 0.0), Err(EddyProbeError::Bus));
+        assert!(
+            p.configure(EddyProbeConfig { bus: pins, ..cfg() }, 0.0)
+                .is_ok()
+        );
         // The right pins at another clock or pull-up setting.
-        let slow =
-            kiseki_proto::PROBE_BUS_STANDARD_MODE | kiseki_proto::PROBE_BUS_INTERNAL_PULL_UPS;
+        let slow = kiseki_proto::EDDY_PROBE_BUS_STANDARD_MODE
+            | kiseki_proto::EDDY_PROBE_BUS_INTERNAL_PULL_UPS;
         assert_eq!(
             p.configure(
-                ProbeConfig {
+                EddyProbeConfig {
                     bus: pins,
                     bus_mode: slow,
                     ..cfg()
                 },
                 0.0
             ),
-            Err(ProbeError::Bus)
+            Err(EddyProbeError::Bus)
         );
         // No built bus: anything goes.
-        let mut any = SimProbe::new(SimProbeSpec::default());
+        let mut any = SimEddyProbe::new(SimEddyProbeSpec::default());
         assert!(
-            any.configure(ProbeConfig { bus: pins, ..cfg() }, 0.0)
+            any.configure(EddyProbeConfig { bus: pins, ..cfg() }, 0.0)
                 .is_ok()
         );
     }
 
     #[test]
     fn injected_faults() {
-        let mut p = SimProbe::new(SimProbeSpec::default());
-        p.fault = SimProbeFault::Missing;
-        assert_eq!(p.configure(cfg(), 0.0), Err(ProbeError::NoChip));
-        p.fault = SimProbeFault::None;
+        let mut p = SimEddyProbe::new(SimEddyProbeSpec::default());
+        p.fault = SimEddyProbeFault::Missing;
+        assert_eq!(p.configure(cfg(), 0.0), Err(EddyProbeError::NoChip));
+        p.fault = SimEddyProbeFault::None;
         assert_eq!(
             p.configure(
-                ProbeConfig {
+                EddyProbeConfig {
                     address: 0x2B,
                     ..cfg()
                 },
                 0.0
             ),
-            Err(ProbeError::NoChip)
+            Err(EddyProbeError::NoChip)
         );
         p.configure(cfg(), 0.0).unwrap();
         // Far from the bed (no height source: 100 mm): amplitude-high,
         // tolerated as Far, or an error when not tolerated.
         let r = p.advance(0.05);
-        assert!(!r.is_empty() && r.iter().all(|(_, r)| matches!(r, ProbeReading::Far(_))));
+        assert!(!r.is_empty() && r.iter().all(|(_, r)| matches!(r, EddyProbeReading::Far(_))));
         p.configure(
-            ProbeConfig {
+            EddyProbeConfig {
                 far_status: 0,
                 ..cfg()
             },
@@ -401,28 +410,36 @@ mod tests {
         )
         .unwrap();
         let r = p.advance(0.1);
-        assert!(!r.is_empty() && r.iter().all(|(_, r)| matches!(r, ProbeReading::Status(_))));
+        assert!(
+            !r.is_empty()
+                && r.iter()
+                    .all(|(_, r)| matches!(r, EddyProbeReading::Status(_)))
+        );
         p.height = Some(Arc::new(|| 2.0));
-        p.fault = SimProbeFault::Amplitude;
+        p.fault = SimEddyProbeFault::Amplitude;
         let r = p.advance(0.15);
         assert!(!r.is_empty() && r.iter().all(|(_, r)| r.value().is_none()));
-        p.fault = SimProbeFault::Bus;
-        assert!(p.advance(0.2).iter().all(|(_, r)| *r == ProbeReading::Bus));
-        p.fault = SimProbeFault::Silent;
+        p.fault = SimEddyProbeFault::Bus;
+        assert!(
+            p.advance(0.2)
+                .iter()
+                .all(|(_, r)| *r == EddyProbeReading::Bus)
+        );
+        p.fault = SimEddyProbeFault::Silent;
         assert!(p.advance(0.3).is_empty());
-        p.fault = SimProbeFault::Stuck;
+        p.fault = SimEddyProbeFault::Stuck;
         let r = p.advance(0.4);
         assert!(r.len() > 2 && r.iter().all(|(_, x)| *x == r[0].1));
         // At 2 mm (in reach of the bed) a lifted coil reads amplitude-high
         // (an error here: this configuration does not tolerate it) ...
-        p.fault = SimProbeFault::Far;
+        p.fault = SimEddyProbeFault::Far;
         let r = p.advance(0.5);
         assert!(!r.is_empty());
         assert!(r.iter().all(
-            |(_, r)| matches!(r, ProbeReading::Status(w) if w & kiseki_proto::PROBE_STATUS_AHE != 0)
+            |(_, r)| matches!(r, EddyProbeReading::Status(w) if w & kiseki_proto::EDDY_PROBE_STATUS_AHE != 0)
         ));
         // ... and a coil over no metal reads the free-air frequency.
-        p.fault = SimProbeFault::NoMetal;
+        p.fault = SimEddyProbeFault::NoMetal;
         let r = p.advance(0.6);
         let free = (p.spec.f_far / 2.0 / 12.0e6 * (1u64 << 28) as f64) as u32;
         assert!(!r.is_empty());

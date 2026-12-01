@@ -25,7 +25,7 @@ fw/
     src/driver_bus.rs    TMC2209 UART (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the link lock
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
-    src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (KISEKI_PROBE)
+    src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (KISEKI_EDDY_PROBE)
     src/i2c_bus.rs       the build's I2C bus as the task's BusPort: async driver at the build's clock, GPIO bus clear
     src/status.rs        supervisor: IWDG feed, status LED patterns, reset cause, delayed reboot
     src/panic.rs         panic handler (outputs safe, LED on; the IWDG then resets)
@@ -385,12 +385,12 @@ Targets: `rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf`.
 
 ```sh
 cargo build --release                                              # SKR Mini E3 V3.0, USB
-KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release                   # SKR with the eddy probe bus
-KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100 KISEKI_PROBE_PULLUPS=internal \
+KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release                   # SKR with the eddy probe bus
+KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100 KISEKI_EDDY_PROBE_PULLUPS=internal \
     cargo build --release                                          # the user's Ender 3: coil board without pull-ups
 KISEKI_BOARD=btt-ebb36-v1.2 cargo build-small                      # EBB36, CAN
 KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_LINK=usb cargo build-small      # EBB36, USB
-KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
+KISEKI_BOARD=btt-ebb36-v1.2 KISEKI_EDDY_PROBE=I2C.3,I2C.4 cargo build-small   # EBB36, CAN, eddy probe
 KISEKI_BOARD=btt-octopus-v1.1-h723 cargo build-h7                  # Octopus H723, USB
 cargo clippy --release && KISEKI_BOARD=btt-ebb36-v1.2 cargo clippy-small \
   && KISEKI_BOARD=btt-octopus-v1.1-h723 cargo clippy-h7            # one clippy per family and profile
@@ -491,7 +491,7 @@ bytes, 80 bytes (0.08 %) under the 85 % budget after ksk-dphk
 (2026-12-01, +212 bytes: the two-bank step buffer and the scheduled due
 time; 104 156 and 292 bytes before); 104 416, **32 bytes**, after the
 shared LDC1612 task (2026-12-01; the eddy probe stats endpoint is
-compiled out of images without the probe, `Probes::EDDY_PROBE`): a very
+compiled out of images without the probe, `EddyProbes::EDDY_PROBE`): a very
 small margin, to be handled with bean ksk-01vg.
 
 Sizes 2026-11-28 (ksk-184d; `arm-none-eabi-size`, bytes; flash used =
@@ -500,11 +500,11 @@ text + data):
 | image | profile | text / data / bss | flash used | app region | used |
 |---|---|---|---|---|---|
 | SKR Mini E3 V3.0 (default, probe on I2C1) | `release` | 138 332 / 16 328 / 21 872 | 154 660 | 504 KiB | 30 % |
-| SKR, `KISEKI_PROBE=EXP1.4,EXP1.5` | `release` | 138 296 / 16 328 / 21 872 | 154 624 | 504 KiB | 30 % |
+| SKR, `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5` | `release` | 138 296 / 16 328 / 21 872 | 154 624 | 504 KiB | 30 % |
 | EBB36 CAN | `release-small` | 95 996 / 272 / 18 560 | 96 268 | 120 KiB | 78 % |
-| EBB36 CAN, `KISEKI_PROBE=I2C.3,I2C.4` | `release-small` | 107 356 / 272 / 19 104 | 107 628 | 120 KiB | 88 % |
+| EBB36 CAN, `KISEKI_EDDY_PROBE=I2C.3,I2C.4` | `release-small` | 107 356 / 272 / 19 104 | 107 628 | 120 KiB | 88 % |
 | EBB36 USB | `release-small` | 94 300 / 184 / 17 464 | 94 484 | 120 KiB | 77 % |
-| EBB36 USB, `KISEKI_PROBE=I2C.3,I2C.4` | `release-small` | 105 840 / 184 / 18 008 | 106 024 | 120 KiB | 86 % |
+| EBB36 USB, `KISEKI_EDDY_PROBE=I2C.3,I2C.4` | `release-small` | 105 840 / 184 / 18 008 | 106 024 | 120 KiB | 86 % |
 | Octopus H723 | `release` | 131 292 / 29 780 / 34 944 | 161 072 | 384 KiB | 41 % |
 
 Before (2026-11-28, all at level 2): SKR 157 732, EBB36 CAN 119 580
@@ -635,10 +635,10 @@ feature (hardware test only) floods the log to show the drop report.
 
 Earlier figures (opt-level `"s"`): eddy probe driver (2026-11-27, `llvm-size`): SKR default (probe on I2C1)
 text 93032, data 12032, bss 17244 (was 81340 / 12032 / 16720 before the
-driver; `KISEKI_PROBE=EXP1.4,EXP1.5` 92952 / 12032 / 17244, `off` 81436 /
+driver; `KISEKI_EDDY_PROBE=EXP1.4,EXP1.5` 92952 / 12032 / 17244, `off` 81436 /
 12032 / 16728); EBB36 CAN 82552 / 4040 / 9668 (was 82420 / 4040 / 9660),
 EBB36 USB 80636 / 3952 / 8556 (was 80484 / 3952 / 8548), EBB36 CAN with
-`KISEKI_PROBE=I2C.3,I2C.4` 93616 / 4040 / 10180. The driver costs about
+`KISEKI_EDDY_PROBE=I2C.3,I2C.4` 93616 / 4040 / 10180. The driver costs about
 11.6 KiB flash and 0.5 KiB RAM.
 Thermal (heaters, fans, ADC) with the motion queue depth 64
 (2026-11-27, `motion` on thermal `main`): text 77572, data 11832, bss 16456
@@ -985,7 +985,7 @@ the 144 KiB is the stack):
 |---|---|---|---|---|---|
 | SKR (release) | flash | 141 512 / 16 488 / 22 336 | 0 | 158 000 (30.6 %) | 38 824 / 108 624 |
 | SKR (release) | SRAM | 142 296 / 16 488 / 22 336 | 12 924 | 158 784 (30.8 %) | 51 748 / 95 700 |
-| SKR + probe (`KISEKI_PROBE=EXP1.4,EXP1.5`) | flash | 141 536 / 16 488 / 22 336 | 0 | 158 024 (30.6 %) | 38 824 / 108 624 |
+| SKR + probe (`KISEKI_EDDY_PROBE=EXP1.4,EXP1.5`) | flash | 141 536 / 16 488 / 22 336 | 0 | 158 024 (30.6 %) | 38 824 / 108 624 |
 | SKR + probe | SRAM | 142 304 / 16 488 / 22 336 | 12 924 | 158 792 (30.8 %) | 51 748 / 95 700 |
 | EBB36 CAN (`build-small`) | flash | 100 324 / 272 / 19 080 | 0 | 100 596 (81.9 %) | 19 352 / 128 096 |
 | EBB36 CAN | SRAM | 100 980 / 272 / 19 080 | 8 408 | 101 252 (82.4 %) | 27 760 / 119 688 |
@@ -1322,18 +1322,18 @@ with `KISEKI_SIZE_BUDGET_PCT=90` for now (OPEN in `docs/decisions.md`).
 Design and register facts: `docs/eddy-probe.md`. **Not run on hardware**
 (hardware tests 90 to 105).
 
-The probe bus is chosen at build time with `KISEKI_PROBE`:
+The probe bus is chosen at build time with `KISEKI_EDDY_PROBE`:
 
-| `KISEKI_PROBE` | bus |
+| `KISEKI_EDDY_PROBE` | bus |
 |---|---|
 | unset | the board's first `i2c-bus` (SKR: I2C1 on PB6/PB7, the EEPROM pads; EBB36: none, so no probe) |
-| `off` | no probe (`probe_count` 0, every probe request `NoSuchProbe`) |
+| `off` | no probe (`eddy_probe_count` 0, every probe request `NoSuchEddyProbe`) |
 | `<name>` | the board's `i2c-bus` of that name |
 | `<scl>,<sda>` | header pins (`EXP1.4,EXP1.5`) or `@PB8,@PB9`; must be free and have a hardware I2C function (build error otherwise) |
 
-The printer config names the bus too (`probe "eddy" scl=... sda=...` or
+The printer config names the bus too (`eddy-probe "eddy" scl=... sda=...` or
 `sensor=`); the host sends it with the probe configuration and the firmware
-**refuses a bus it was not built for** (`ProbeError::Bus` at bring-up,
+**refuses a bus it was not built for** (`EddyProbeError::Bus` at bring-up,
 a warning in the device log naming the pins it was built for). So the
 config and the build must agree: `printers/ender3-skr-mini.kdl` uses
 `scl="main:EXP1.4" sda="main:EXP1.5"`, which needs the build line below.
@@ -1347,19 +1347,19 @@ without pull-ups):
 
 | variable | values | effect |
 |---|---|---|
-| `KISEKI_PROBE_KHZ` | `400` (default), `100` | I2C clock; at 100 kHz the poll period is 2 ms (at least 0.5 ms idle after each poll) and the per-transfer timeout 4 ms (1 ms, 0.25 ms and 1 ms at 400 kHz; `kiseki_proto::probe_timing`, `ldc1612::poll_gap_us`) |
-| `KISEKI_PROBE_PULLUPS` | `external` (default), `internal` | the STM32's own pull-ups (25..55 kOhm, DS13560 p. 93) on SCL and SDA |
+| `KISEKI_EDDY_PROBE_KHZ` | `400` (default), `100` | I2C clock; at 100 kHz the poll period is 2 ms (at least 0.5 ms idle after each poll) and the per-transfer timeout 4 ms (1 ms, 0.25 ms and 1 ms at 400 kHz; `kiseki_proto::eddy_probe_timing`, `ldc1612::poll_gap_us`) |
+| `KISEKI_EDDY_PROBE_PULLUPS` | `external` (default), `internal` | the STM32's own pull-ups (25..55 kOhm, DS13560 p. 93) on SCL and SDA |
 
-The printer config must say the same (`probe { i2c-khz 100;
+The printer config must say the same (`eddy-probe { i2c-khz 100;
 i2c-internal-pull-ups #true }`): the host sends it with the probe
-configuration and the image refuses a mismatch (`ProbeError::Bus`, the
+configuration and the image refuses a mismatch (`EddyProbeError::Bus`, the
 log names the build's values). Unset, the image is unchanged. Either
 variable without a probe bus fails the build.
 
 ### Wiring on the SKR Mini E3 V3.0
 
 ```sh
-(cd fw && KISEKI_PROBE=EXP1.4,EXP1.5 cargo build --release)
+(cd fw && KISEKI_EDDY_PROBE=EXP1.4,EXP1.5 cargo build --release)
 ```
 
 | coil board | SKR Mini E3 V3.0 | note |
@@ -1370,13 +1370,13 @@ variable without a probe bus fails the build.
 | VCC | SPI1 pin 7 (3.3 V) | EXP1 pin 1 is **5 V**: only for a coil board with its own regulator. A bare LDC1612 needs 2.7 to 3.6 V (SNOSCY9A §6.3). VERIFY the coil board |
 
 Alternative: EXP1 pin 8 (PA9, SCL) and pin 6 (PA10, SDA), also I2C1 at
-AF6 (`KISEKI_PROBE=EXP1.8,EXP1.6`; DS13560 Rev 6 Table 13, p. 56; the
+AF6 (`KISEKI_EDDY_PROBE=EXP1.8,EXP1.6`; DS13560 Rev 6 Table 13, p. 56; the
 image uses no USART1, whose TX/RX these pins also carry). **The user's
 Ender 3 uses this** (user-stated 2026-12-01): a BTT Eddy coil board with
 its own 3.3 V regulator fed from EXP1 pin 1 (5 V), GND pin 2, address
 0x2A, own 12 MHz oscillator, and no pull-ups (none can be added), built
-with `KISEKI_PROBE=EXP1.8,EXP1.6 KISEKI_PROBE_KHZ=100
-KISEKI_PROBE_PULLUPS=internal`; config `printers/ender3-eddy-hwtest.kdl`. Either uses the display header: no Ender
+with `KISEKI_EDDY_PROBE=EXP1.8,EXP1.6 KISEKI_EDDY_PROBE_KHZ=100
+KISEKI_EDDY_PROBE_PULLUPS=internal`; config `printers/ender3-eddy-hwtest.kdl`. Either uses the display header: no Ender
 display at the same time. Not PB6/PB7: no header has them; they carry the
 on-board AT24C32 EEPROM (0x50, never used by this firmware) with 4.7 kOhm
 pull-ups R75/R76 to 3.3 V ([SCH], board file).
@@ -1386,8 +1386,8 @@ on PB8/PB9 (EXP1 is the encoder header; any pull-ups there are on the
 display side). **VERIFY** on the SKR schematic and on the coil board:
 if neither has them, fit 2.2 to 4.7 kOhm from SCL and SDA to 3.3 V (to
 3.3 V, never 5 V). The MCU's ~40 kOhm internal pull-ups are too weak
-for 400 kHz; they are enabled only with `KISEKI_PROBE_PULLUPS=internal`,
-meant with `KISEKI_PROBE_KHZ=100` (rise time about 1.7 µs at 50 pF,
+for 400 kHz; they are enabled only with `KISEKI_EDDY_PROBE_PULLUPS=internal`,
+meant with `KISEKI_EDDY_PROBE_KHZ=100` (rise time about 1.7 µs at 50 pF,
 still above the 1 µs the I2C specification allows at 100 kHz:
 hardware test 195 measures it; `docs/eddy-probe.md` "Firmware").
 Hardware test 92 checks the rise time with external pull-ups. Keep the cable short (a few tens of cm); the
@@ -1397,7 +1397,7 @@ coil board's ADDR pin picks 0x2A (low) or 0x2B (high).
 
 The board file has a 4-pin `I2C` header (PB3 SCL, PB4 SDA, 5 V, GND)
 but no `i2c-bus`: default EBB36 images have no probe.
-`KISEKI_PROBE=I2C.3,I2C.4` builds one (I2C2, AF8); the toolhead-probe
+`KISEKI_EDDY_PROBE=I2C.3,I2C.4` builds one (I2C2, AF8); the toolhead-probe
 flow over CAN is bean ksk-b255.
 
 ## CAN link (EBB36 CAN V1.2)
@@ -1549,13 +1549,13 @@ above it); the Eddy USB image is about 100 KB. `KISEKI_DEVICE_ID`,
 file with `placeholder` is refused unless `KISEKI_ALLOW_PLACEHOLDER=1`
 (test image, never flash it).
 
-Probe bus: `KISEKI_PROBE_KHZ=100|400` and `KISEKI_PROBE_PULLUPS=internal|external`
+Probe bus: `KISEKI_EDDY_PROBE_KHZ=100|400` and `KISEKI_EDDY_PROBE_PULLUPS=internal|external`
 as on the STM32 images, but unset this crate builds **100 kHz with
 internal pull-ups** (the Eddy USB's external pull-ups are unconfirmed,
 hardware test #217). The printer config's probe must match:
 `i2c-khz 100` and `i2c-internal-pull-ups #true` (else the device refuses
 the configuration). After #217 shows external pull-ups:
-`KISEKI_PROBE_KHZ=400 KISEKI_PROBE_PULLUPS=external cargo build-rp` and
+`KISEKI_EDDY_PROBE_KHZ=400 KISEKI_EDDY_PROBE_PULLUPS=external cargo build-rp` and
 drop both config lines.
 
 Flash by UF2 (the ROM bootloader; nothing else to install): hold BOOTSEL

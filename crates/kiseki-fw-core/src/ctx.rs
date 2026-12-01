@@ -117,7 +117,7 @@ impl Outbox for RingOutbox<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TickDone {
     /// The chore of this tick ([`Chore::Board`]: board code runs its own;
-    /// [`Chore::ProbeFlush`]: L's, board code wakes L).
+    /// [`Chore::EddyProbeFlush`]: L's, board code wakes L).
     pub chore: Chore,
     /// `now` of the fast path.
     pub now: Tick,
@@ -166,7 +166,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCtx<'_, M, Q, P> {
     }
 
     /// H alone: its intake, then chore `c` (nothing for
-    /// [`Chore::ProbeFlush`], L's, and [`Chore::Board`]).
+    /// [`Chore::EddyProbeFlush`], L's, and [`Chore::Board`]).
     pub fn chore<H: HouseHal>(&mut self, hal: &mut H, c: Chore, now: Tick) {
         self.h.absorb(hal, &mut self.hp, &mut self.out, usize::MAX);
         self.h.housekeeping(c, now, hal, &mut self.hp);
@@ -381,9 +381,9 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         }
     }
 
-    /// L's probe batch flush ([`Chore::ProbeFlush`]).
-    pub fn flush_probe_batches(&mut self, now: Tick, out: &mut impl Outbox) {
-        self.l.flush_probe_batches(self.p.topic(), now, out);
+    /// L's eddy probe batch flush ([`Chore::EddyProbeFlush`]).
+    pub fn flush_eddy_probe_batches(&mut self, now: Tick, out: &mut impl Outbox) {
+        self.l.flush_eddy_probe_batches(self.p.topic(), now, out);
     }
 
     /// Advance the addressable LED chain ([`crate::led`]): thread mode
@@ -466,29 +466,35 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
     pub fn cancel_driver_job(&mut self) {
         self.l.cancel_driver_job(&self.p);
     }
-    /// See [`Device::take_probe_job`].
-    pub fn take_probe_job(&mut self) -> Option<ProbeJob> {
-        self.l.take_probe_job()
+    /// See [`Device::take_eddy_probe_job`].
+    pub fn take_eddy_probe_job(&mut self) -> Option<EddyProbeJob> {
+        self.l.take_eddy_probe_job()
     }
-    /// See [`Device::finish_probe_job`].
-    pub fn finish_probe_job(&mut self, result: ProbeConfigResult, out: &mut impl Outbox) {
-        self.l.finish_probe_job(&self.p, result, out);
+    /// See [`Device::finish_eddy_probe_job`].
+    pub fn finish_eddy_probe_job(&mut self, result: EddyProbeConfigResult, out: &mut impl Outbox) {
+        self.l.finish_eddy_probe_job(&self.p, result, out);
     }
-    /// See [`Device::cancel_probe_job`].
-    pub fn cancel_probe_job(&mut self) {
-        self.l.cancel_probe_job();
+    /// See [`Device::cancel_eddy_probe_job`].
+    pub fn cancel_eddy_probe_job(&mut self) {
+        self.l.cancel_eddy_probe_job();
     }
-    /// See [`Device::probe_config`].
-    pub fn probe_config(&self, probe: u8) -> Option<ProbeConfig> {
-        self.l.probe_config(probe)
+    /// See [`Device::eddy_probe_config`].
+    pub fn eddy_probe_config(&self, eddy_probe: u8) -> Option<EddyProbeConfig> {
+        self.l.eddy_probe_config(eddy_probe)
     }
-    /// See [`Device::probe_sample`].
-    pub fn probe_sample(&mut self, probe: u8, read_tick: Tick, reading: ProbeReading) {
-        self.l.probe_sample(&self.p, probe, read_tick, reading);
+    /// See [`Device::eddy_probe_sample`].
+    pub fn eddy_probe_sample(
+        &mut self,
+        eddy_probe: u8,
+        read_tick: Tick,
+        reading: EddyProbeReading,
+    ) {
+        self.l
+            .eddy_probe_sample(&self.p, eddy_probe, read_tick, reading);
     }
     /// See [`Device::eddy_probe_poll_time`].
-    pub fn eddy_probe_poll_time(&mut self, probe: u8, dur_us: u32, interval_us: u32) {
-        self.l.eddy_probe_poll_time(probe, dur_us, interval_us);
+    pub fn eddy_probe_poll_time(&mut self, eddy_probe: u8, dur_us: u32, interval_us: u32) {
+        self.l.eddy_probe_poll_time(eddy_probe, dur_us, interval_us);
     }
     /// See [`Device::clear_fault`].
     pub fn clear_fault(&mut self) -> Option<Fault> {

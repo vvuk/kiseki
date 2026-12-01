@@ -537,9 +537,9 @@ physical microstep (the earlier +0.5 µstep was the boot-origin bug under
 "Position convention", not simulator modelling).
 
 **Z homing with an eddy probe** (PROPOSED, `crates/kiseki-machine/src/probe.rs`,
-[eddy-probe.md](eddy-probe.md)): an axis with `endstop probe=` homes
+[eddy-probe.md](eddy-probe.md)): an axis with `endstop eddy-probe=` homes
 differently, checked whole before any motion: refused without a working
-probe (bring-up's `kiseki/probe/cfg` failed), without a matching
+probe (bring-up's `kiseki/eddy-probe/cfg` failed), without a matching
 calibration, during a calibration session, or with X/Y unhomed. Then: move
 the coil to `xy-position` (nozzle = it minus the coil offset); a stationary 100 ms reading (amplitude-high
 "far" samples read as above the range); below trigger height +
@@ -560,14 +560,14 @@ lifts once (`2 x retract` clamped to the axis top when Z was homed, else
 trigger height + 1 mm), reads again (must be far) and retries once;
 the bound used up without a trigger -> machine fault, no retry; a device fault during the approach (probe error or
 stale stream: the device stopped the group itself) -> machine fault;
-`ProbeNotReady` at arm -> `Homing` error; then a stationary 100 ms reading
+`EddyProbeNotReady` at arm -> `Homing` error; then a stationary 100 ms reading
 through the map **sets Z** (it must lie within -0.5/+0.25 mm of the
 trigger height, else `Homing` error); retract to trigger height + retract
-(absolute). Calibration: `probe_calibrate_start` (X/Y homed, move to
-`calibration-xy`, Z unhomed), `probe_jog` (only in the session, at most
+(absolute). Calibration: `eddy_probe_calibrate_start` (X/Y homed, move to
+`calibration-xy`, Z unhomed), `eddy_probe_jog` (only in the session, at most
 5 mm per jog, the user's distance, at `calibrate { speed }`; budget M = `max-descent` kept
-across sessions until a successful Z homing or `probe_jog_reset`: down
-total <= M, net up <= M, up total <= 2 M), `probe_calibrate_accept`
+across sessions until a successful Z homing or `eddy_probe_jog_reset`: down
+total <= M, net up <= M, up total <= 2 M), `eddy_probe_calibrate_accept`
 (Z = 0 here, one move up to the top + 0.5 mm, then sampling every step
 top-down to exactly 0, each approached downward like homing; fit by QR, atomic write with fsync,
 the new map in force, Z left unhomed). A fault ends the session.
@@ -715,7 +715,7 @@ Switch probe: the probe-at-point primitive with the nozzle at `point -
 probe-offset`, depth `max-range`; value = trigger Z - homing `position`.
 Eddy probe: Z to `lift` (the reading height), across, `settle-ms`, then
 `samples` stationary readings of `dwell-ms` each through the calibration
-(`Inner::probe_measure`, the path homing and `probe` use); value = motor Z
+(`Inner::eddy_probe_measure`, the path homing and `eddy-probe` use); value = motor Z
 - mean height; refused when a reading has errors, is far, below or above
 the calibrated range, or the readings spread more than
 `sample-tolerance` (eddy-probe.md, "Bed mesh by static readings"). Either

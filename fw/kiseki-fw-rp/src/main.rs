@@ -2,14 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Kiseki firmware for RP-series boards (RP2040), stage 1: a probe-only
+//! Kiseki firmware for RP-series boards (RP2040), stage 1: an eddy-probe-only
 //! device (BTT Eddy USB: RP2040 + LDC1612 on I2C, its own USB link).
 //!
 //! Brings up the clocks (12 MHz crystal, 125 MHz system clock), the
 //! device tick (the system timer, 1 MHz), fw-core's contexts with no
-//! motors (the motion interrupt on SysTick runs the probe trigger check
+//! motors (the motion interrupt on SysTick runs the eddy probe trigger check
 //! and housekeeping, `motion.rs`), the USB CDC-ACM link with the Kiseki
-//! stream framing (`usb_link.rs`), the probe sampling task (`probe.rs`),
+//! stream framing (`usb_link.rs`), the eddy probe sampling task (`ldc1612.rs`),
 //! the thermistor ADC task (`adc.rs`, shared source) and the supervisor
 //! (`status.rs`: watchdog, LED, reboot into the ROM's USB bootloader). defmt logs go over
 //! RTT through the STM32 image's logger (`logger.rs`, shared source).
@@ -27,7 +27,7 @@
 #[path = "../../kiseki-fw-stm32/src/adc.rs"]
 mod adc;
 mod hal;
-#[cfg(probe_bus)]
+#[cfg(eddy_probe_bus)]
 mod ldc1612;
 #[allow(dead_code)]
 #[path = "../../kiseki-fw-stm32/src/logger.rs"]
@@ -214,18 +214,18 @@ async fn main(_spawner: Spawner) {
 
     let link_task = usb_link::run(p.USB, &device_id);
     let supervisor = status::run(wd, board::WATCHDOG, led);
-    #[cfg(probe_bus)]
-    let probe_task = {
-        let (i2c, scl, sda) = board::probe_parts!(p);
+    #[cfg(eddy_probe_bus)]
+    let eddy_probe_task = {
+        let (i2c, scl, sda) = board::eddy_probe_parts!(p);
         ldc1612::run(ldc1612::Port {
             i2c,
             scl,
             sda,
-            irqs: board::ProbeIrqs,
+            irqs: board::EddyProbeIrqs,
         })
     };
-    #[cfg(not(probe_bus))]
-    let probe_task = core::future::pending::<()>();
+    #[cfg(not(eddy_probe_bus))]
+    let eddy_probe_task = core::future::pending::<()>();
     #[cfg(adc)]
     let adc_task = {
         let (a, ch) = board::adc_parts!(p);
@@ -237,7 +237,7 @@ async fn main(_spawner: Spawner) {
     #[cfg(not(adc))]
     let adc_task = core::future::pending::<()>();
     embassy_futures::join::join(
-        join4(link_task, supervisor, probe_task, motion::link_work()),
+        join4(link_task, supervisor, eddy_probe_task, motion::link_work()),
         adc_task,
     )
     .await;

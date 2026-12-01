@@ -4,21 +4,21 @@
 
 //! Eddy-current probe end to end on the simulator, in virtual time
 //! (`docs/eddy-probe.md`): calibration by the paper procedure, then Z
-//! homing against it; probe faults during the approach; a start near the
+//! homing against it; eddy probe faults during the approach; a start near the
 //! bed; refusals without a calibration; refused fits.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 mod common;
 use common::*;
 use kiseki_config::Axis;
-use kiseki_config::probe::MapHeight;
+use kiseki_config::eddy_probe::MapHeight;
 use kiseki_machine::sim::{SimOptions, SimPrinter};
 use kiseki_machine::*;
-use kiseki_sim::SimProbeFault;
+use kiseki_sim::SimEddyProbeFault;
 use std::time::Duration;
 
 /// Physical toolhead Z at which the nozzle touches the simulated bed: not
-/// 0, so the tests prove that Z comes from the probe, not the start.
+/// 0, so the tests prove that Z comes from the eddy probe, not the start.
 const BED_Z: f64 = 0.37;
 /// Stated Z homing tolerance on the simulator, mm.
 const HOME_TOL: f64 = 0.010;
@@ -28,15 +28,15 @@ const HOME_TOL: f64 = 0.010;
 const KEEPALIVE_BOUND_MS: f64 = 50.0;
 
 /// The Ender 3 example in its own directory, with NO calibration (the
-/// test's own run writes `printer.probe.kdl` there).
+/// test's own run writes `printer.eddy probe.kdl` there).
 fn uncalibrated(test: &str) -> kiseki_config::PrinterConfig {
     let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
-    let mut cfg = config_text(&format!("probe-{test}"), &text);
-    let p = cfg.probe.as_mut().unwrap();
+    let mut cfg = config_text(&format!("eddy-probe-{test}"), &text);
+    let p = cfg.eddy_probe.as_mut().unwrap();
     // `config_text` injects the simulator's model calibration: remove it
     // and any file an earlier run left.
     let _ = std::fs::remove_file(&p.calibration_file);
-    assert!(p.calibration_file.ends_with("printer.probe.kdl"));
+    assert!(p.calibration_file.ends_with("printer.eddy-probe.kdl"));
     p.calibration = None;
     cfg
 }
@@ -51,7 +51,8 @@ fn ender() -> kiseki_config::PrinterConfig {
 /// The same with the default unhomed approach bound (10 mm).
 fn default_bound() -> kiseki_config::PrinterConfig {
     let mut cfg = ender();
-    cfg.probe.as_mut().unwrap().max_approach = kiseki_config::probe::PROBE_DEFAULT_MAX_APPROACH;
+    cfg.eddy_probe.as_mut().unwrap().max_approach =
+        kiseki_config::eddy_probe::EDDY_PROBE_DEFAULT_MAX_APPROACH;
     cfg
 }
 
@@ -71,7 +72,7 @@ fn height(sim: &SimPrinter) -> f64 {
 fn paper(m: &Machine, sim: &SimPrinter) -> f64 {
     for step in [1.0, 0.1, 0.02] {
         while height(sim) > step * 1.2 {
-            m.probe_jog(-step).unwrap();
+            m.eddy_probe_jog(-step).unwrap();
         }
     }
     let h = height(sim);
@@ -93,15 +94,21 @@ fn calibrate_then_home_z_within_tolerance() {
     );
     assert_eq!(sim.motor_steps(), before);
     // zjog only inside a session.
-    assert!(matches!(m.probe_jog(-0.1), Err(MachineError::Refused(_))));
-    let r = m.probe_calibrate_start().unwrap();
+    assert!(matches!(
+        m.eddy_probe_jog(-0.1),
+        Err(MachineError::Refused(_))
+    ));
+    let r = m.eddy_probe_calibrate_start().unwrap();
     println!("start: {r}");
     assert_eq!(r.height, None);
     assert!(!m.homed()[2]);
     // A step above 5 mm is refused.
-    assert!(matches!(m.probe_jog(-5.5), Err(MachineError::Refused(_))));
+    assert!(matches!(
+        m.eddy_probe_jog(-5.5),
+        Err(MachineError::Refused(_))
+    ));
     let h0 = paper(&m, &sim);
-    let rep = m.probe_calibrate_accept().unwrap();
+    let rep = m.eddy_probe_calibrate_accept().unwrap();
     println!(
         "calibration: {} points, RMS {:.5} mm, largest {:.5} mm, {:.0}..{:.0} Hz, warnings {:?}, paper height {h0:.4}",
         rep.map.points.len(),
@@ -117,7 +124,7 @@ fn calibrate_then_home_z_within_tolerance() {
     // Home Z from high up: Z is then the height above the paper-test zero.
     m.move_to([Some(60.0), Some(70.0), None], 100.0).unwrap();
     let r = m.home(&[Axis::Z]).unwrap();
-    println!("{:?}", r[0].probe);
+    println!("{:?}", r[0].eddy_probe);
     let mut worst = 0.0f64;
     for k in 0..3 {
         let z = m.position().toolhead[2].unwrap();
@@ -139,12 +146,12 @@ fn calibrate_then_home_z_within_tolerance() {
     }
     println!("worst Z homing error {:.2} um", worst * 1e3);
     // Never touched the bed during homing (the paper test went lowest).
-    let p = sim.probe().unwrap();
+    let p = sim.eddy_probe().unwrap();
     let low = p.lock().unwrap().min_height;
     assert!(low >= h0 - 1e-9, "{low}");
     // The written file loads with the config and matches.
     let back = kiseki_config::PrinterConfig::load(&cfg.file, &opts_load()).unwrap();
-    let bp = back.probe.unwrap();
+    let bp = back.eddy_probe.unwrap();
     assert_eq!(bp.calibration_file, rep.file);
     assert_eq!(bp.calibration, Some(rep.map.clone()));
     drop(m);
@@ -164,27 +171,27 @@ fn zjog_takes_a_distance_up_to_5_mm_within_the_budget() {
     let cfg = uncalibrated("distance");
     let (m, sim) = bring_up(&cfg, &opts(40.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
-    m.probe_calibrate_start().unwrap();
+    m.eddy_probe_calibrate_start().unwrap();
     let z0 = sim.toolhead()[2];
     for d in [-5.0, -5.0, -2.5, -0.1] {
-        m.probe_jog(d).unwrap();
+        m.eddy_probe_jog(d).unwrap();
     }
     assert!((z0 - sim.toolhead()[2] - 12.6).abs() < 0.01);
     for d in [-5.01, 5.01, 0.0, f64::NAN] {
         let a = sim.motor_steps();
         assert!(
-            matches!(m.probe_jog(d), Err(MachineError::Refused(_))),
+            matches!(m.eddy_probe_jog(d), Err(MachineError::Refused(_))),
             "{d}"
         );
         assert_eq!(a, sim.motor_steps(), "{d}");
     }
     // 12.6 of 20 used: a 5 mm jog fits, the next 5 mm one does not.
-    m.probe_jog(-5.0).unwrap();
-    let e = m.probe_jog(-5.0).unwrap_err();
+    m.eddy_probe_jog(-5.0).unwrap();
+    let e = m.eddy_probe_jog(-5.0).unwrap_err();
     assert!(e.to_string().contains("max-descent"), "{e}");
-    m.probe_jog(-2.4).unwrap();
+    m.eddy_probe_jog(-2.4).unwrap();
     assert!((z0 - sim.toolhead()[2] - 20.0).abs() < 0.01);
-    m.probe_calibrate_abort();
+    m.eddy_probe_calibrate_abort();
     drop(m);
     sim.stop();
 }
@@ -194,31 +201,31 @@ fn zjog_total_descent_is_bounded() {
     let cfg = uncalibrated("descent");
     let (m, sim) = bring_up(&cfg, &opts(40.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
-    m.probe_calibrate_start().unwrap();
+    m.eddy_probe_calibrate_start().unwrap();
     let z0 = sim.toolhead()[2];
     for _ in 0..20 {
-        m.probe_jog(-1.0).unwrap();
+        m.eddy_probe_jog(-1.0).unwrap();
     }
     // 20 mm down (max-descent 20): the next step is refused; up is fine,
     // and does not give the budget back.
-    let e = m.probe_jog(-0.1).unwrap_err();
+    let e = m.eddy_probe_jog(-0.1).unwrap_err();
     assert!(e.to_string().contains("max-descent"), "{e}");
-    m.probe_jog(1.0).unwrap();
-    assert!(m.probe_jog(-0.5).is_err());
+    m.eddy_probe_jog(1.0).unwrap();
+    assert!(m.eddy_probe_jog(-0.5).is_err());
     assert!((z0 - sim.toolhead()[2] - 19.0).abs() < 0.01);
-    m.probe_calibrate_abort();
-    assert!(m.probe_jog(1.0).is_err(), "no jog outside a session");
+    m.eddy_probe_calibrate_abort();
+    assert!(m.eddy_probe_jog(1.0).is_err(), "no jog outside a session");
     drop(m);
     sim.stop();
 }
 
-/// Home Z with the model calibration while a fault hits the probe after
+/// Home Z with the model calibration while a fault hits the eddy probe after
 /// `after` of the approach.
-fn fault_mid_approach(fault: SimProbeFault) {
+fn fault_mid_approach(fault: SimEddyProbeFault) {
     let cfg = ender();
     let (m, sim) = bring_up(&cfg, &opts(60.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
-    let p = sim.probe().unwrap();
+    let p = sim.eddy_probe().unwrap();
     let (r, z_at) = std::thread::scope(|s| {
         let h = m
             .clock()
@@ -249,7 +256,7 @@ fn fault_mid_approach(fault: SimProbeFault) {
     assert!(z_at > 30.0, "{z_at}");
     assert!(
         matches!(r, Err(MachineError::Faulted(_))),
-        "a probe fault during the approach faults: {r:?}"
+        "an eddy probe fault during the approach faults: {r:?}"
     );
     assert!(matches!(m.state(), State::Faulted(_)));
     assert!(!m.homed()[2]);
@@ -265,17 +272,17 @@ fn fault_mid_approach(fault: SimProbeFault) {
 
 #[test]
 fn bus_error_mid_approach_stops_and_faults() {
-    fault_mid_approach(SimProbeFault::Bus);
+    fault_mid_approach(SimEddyProbeFault::Bus);
 }
 
 #[test]
-fn silent_probe_mid_approach_stops_and_faults() {
-    fault_mid_approach(SimProbeFault::Silent);
+fn silent_eddy_probe_mid_approach_stops_and_faults() {
+    fault_mid_approach(SimEddyProbeFault::Silent);
 }
 
 #[test]
 fn amplitude_error_mid_approach_stops_and_faults() {
-    fault_mid_approach(SimProbeFault::Amplitude);
+    fault_mid_approach(SimEddyProbeFault::Amplitude);
 }
 
 #[test]
@@ -288,16 +295,16 @@ fn near_the_bed_lifts_first_and_stuck_near_refuses() {
     assert!(r[0].approaches[0].backed_off, "lifted first: {r:?}");
     let err = m.position().toolhead[2].unwrap() - height(&sim);
     assert!(err.abs() < HOME_TOL, "{err}");
-    let low = sim.probe().unwrap().lock().unwrap().min_height;
+    let low = sim.eddy_probe().unwrap().lock().unwrap().min_height;
     // The lowest point was the start: the lift went up first.
     assert!(low >= 0.99, "{low}");
     drop(m);
     sim.stop();
-    // A probe frozen at a near-bed value: lift once (bounded), then refuse.
+    // An eddy probe frozen at a near-bed value: lift once (bounded), then refuse.
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 1.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     m.clock().sleep(Duration::from_millis(50));
-    sim.probe().unwrap().lock().unwrap().fault = SimProbeFault::Stuck;
+    sim.eddy_probe().unwrap().lock().unwrap().fault = SimEddyProbeFault::Stuck;
     let z0 = sim.toolhead()[2];
     let e = m.home(&[Axis::Z]).unwrap_err();
     println!("{e}");
@@ -314,7 +321,7 @@ fn near_the_bed_lifts_first_and_stuck_near_refuses() {
 fn reading_through_the_model_calibration() {
     let cfg = ender();
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 2.5));
-    let st = m.probe_status().unwrap();
+    let st = m.eddy_probe_status().unwrap();
     let r = st.reading.unwrap().unwrap();
     println!("{r}");
     let Some(MapHeight::Height(h)) = r.height else {
@@ -327,11 +334,11 @@ fn reading_through_the_model_calibration() {
 }
 
 #[test]
-fn noisy_or_reversed_probe_calibration_is_refused() {
+fn noisy_or_reversed_eddy_probe_calibration_is_refused() {
     for (name, spec, want) in [
         (
             "noisy",
-            kiseki_sim::SimProbeSpec {
+            kiseki_sim::SimEddyProbeSpec {
                 noise_hz: 20_000.0,
                 ..Default::default()
             },
@@ -339,7 +346,7 @@ fn noisy_or_reversed_probe_calibration_is_refused() {
         ),
         (
             "reversed",
-            kiseki_sim::SimProbeSpec {
+            kiseki_sim::SimEddyProbeSpec {
                 delta: -3.0e5,
                 f_far: 3.3e6,
                 ..Default::default()
@@ -349,15 +356,15 @@ fn noisy_or_reversed_probe_calibration_is_refused() {
     ] {
         let cfg = uncalibrated(name);
         let mut so = opts(8.0);
-        so.probe_spec = Some(spec);
+        so.eddy_probe_spec = Some(spec);
         let (m, sim) = bring_up(&cfg, &so);
         m.home(&[Axis::X, Axis::Y]).unwrap();
-        m.probe_calibrate_start().unwrap();
+        m.eddy_probe_calibrate_start().unwrap();
         paper(&m, &sim);
-        let e = m.probe_calibrate_accept().unwrap_err();
+        let e = m.eddy_probe_calibrate_accept().unwrap_err();
         println!("{name}: {e}");
         assert!(e.to_string().contains(want), "{e}");
-        assert!(!cfg.probe.as_ref().unwrap().calibration_file.exists());
+        assert!(!cfg.eddy_probe.as_ref().unwrap().calibration_file.exists());
         // Still uncalibrated: homing Z refuses.
         assert!(matches!(m.home(&[Axis::Z]), Err(MachineError::Refused(_))));
         drop(m);
@@ -374,12 +381,12 @@ fn noisy_or_reversed_probe_calibration_is_refused() {
 fn homing_from_far_with_amplitude_high() {
     let cfg = ender();
     assert_eq!(
-        cfg.probe.as_ref().unwrap().far_status,
-        kiseki_proto::PROBE_STATUS_AHE
+        cfg.eddy_probe.as_ref().unwrap().far_status,
+        kiseki_proto::EDDY_PROBE_STATUS_AHE
     );
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 40.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
-    let r = m.probe_status().unwrap().reading.unwrap().unwrap();
+    let r = m.eddy_probe_status().unwrap().reading.unwrap().unwrap();
     println!("far: {r}");
     assert!(r.far > 0 && r.errors == 0 && r.samples == 0, "{r}");
     assert_eq!(r.height, Some(MapHeight::AboveRange));
@@ -397,7 +404,7 @@ fn homing_from_far_with_amplitude_high() {
 #[test]
 fn far_flags_none_makes_amplitude_high_fatal() {
     let mut cfg = ender();
-    cfg.probe.as_mut().unwrap().far_status = 0;
+    cfg.eddy_probe.as_mut().unwrap().far_status = 0;
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 40.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     let z0 = sim.toolhead()[2];
@@ -411,7 +418,7 @@ fn far_flags_none_makes_amplitude_high_fatal() {
 }
 
 /// No metal under the coil (wrong `xy-position`, a removed sheet on a
-/// non-metal bed, a fallen coil): every reading is far and the probe
+/// non-metal bed, a fallen coil): every reading is far and the eddy probe
 /// never triggers. With Z unhomed the approach stops at
 /// `home-max-approach` (default 10 mm, not the axis travel); homing fails,
 /// the machine faults (no automatic retry), Z stays unhomed and a second
@@ -419,10 +426,10 @@ fn far_flags_none_makes_amplitude_high_fatal() {
 #[test]
 fn no_metal_under_the_coil_stops_at_the_unhomed_bound_and_faults() {
     let cfg = default_bound();
-    let bound = cfg.probe.as_ref().unwrap().max_approach;
+    let bound = cfg.eddy_probe.as_ref().unwrap().max_approach;
     assert_eq!(bound, 10.0);
     let mut so = opts(BED_Z + 20.0);
-    so.probe_spec = Some(kiseki_sim::SimProbeSpec {
+    so.eddy_probe_spec = Some(kiseki_sim::SimEddyProbeSpec {
         delta: 0.0,
         ahe_above_mm: f64::NEG_INFINITY,
         ..Default::default()
@@ -460,9 +467,9 @@ fn valid_free_air_reading_stops_at_the_unhomed_bound() {
     let cfg = default_bound();
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
-    sim.probe().unwrap().lock().unwrap().fault = SimProbeFault::NoMetal;
+    sim.eddy_probe().unwrap().lock().unwrap().fault = SimEddyProbeFault::NoMetal;
     m.clock().sleep(Duration::from_millis(50));
-    let r = m.probe_status().unwrap().reading.unwrap().unwrap();
+    let r = m.eddy_probe_status().unwrap().reading.unwrap().unwrap();
     assert!(r.samples > 0 && r.far == 0, "{r}");
     assert_eq!(r.height, Some(MapHeight::AboveRange));
     let e = m.home(&[Axis::Z]).unwrap_err();
@@ -481,7 +488,7 @@ fn valid_free_air_reading_stops_at_the_unhomed_bound() {
 fn implausible_start_reading_is_refused_before_motion() {
     let cfg = ender();
     let mut so = opts(BED_Z + 3.0);
-    so.probe_spec = Some(kiseki_sim::SimProbeSpec {
+    so.eddy_probe_spec = Some(kiseki_sim::SimEddyProbeSpec {
         external_hz: 16.0e6,
         ..Default::default()
     });
@@ -509,7 +516,7 @@ fn stuck_in_range_reading_stops_after_one_step() {
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 5.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
     m.clock().sleep(Duration::from_millis(50));
-    sim.probe().unwrap().lock().unwrap().fault = SimProbeFault::Stuck;
+    sim.eddy_probe().unwrap().lock().unwrap().fault = SimEddyProbeFault::Stuck;
     let e = m.home(&[Axis::Z]).unwrap_err();
     println!("{e}");
     assert!(
@@ -526,17 +533,17 @@ fn stuck_in_range_reading_stops_after_one_step() {
 /// Home Z from far above; inject `fault` once the nozzle is below `at` mm
 /// above the bed (inside the calibrated range); returns the error and the
 /// height where it stopped.
-fn fault_in_range(fault: SimProbeFault, at: f64) -> (MachineError, f64, f64) {
+fn fault_in_range(fault: SimEddyProbeFault, at: f64) -> (MachineError, f64, f64) {
     fault_in_range_from(fault, at, 20.0)
 }
 
 /// As `fault_in_range`, homing from `start` mm above the bed (the start
 /// height sets the phase of the approach steps against the freeze point).
-fn fault_in_range_from(fault: SimProbeFault, at: f64, start: f64) -> (MachineError, f64, f64) {
+fn fault_in_range_from(fault: SimEddyProbeFault, at: f64, start: f64) -> (MachineError, f64, f64) {
     let cfg = ender();
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + start));
     m.home(&[Axis::X, Axis::Y]).unwrap();
-    let p = sim.probe().unwrap();
+    let p = sim.eddy_probe().unwrap();
     let (r, z_at) = std::thread::scope(|s| {
         let h = m
             .clock()
@@ -568,9 +575,12 @@ fn fault_in_range_from(fault: SimProbeFault, at: f64, start: f64) -> (MachineErr
 /// within one more step (never below half the trigger height).
 #[test]
 fn reading_frozen_mid_approach_stops_above_the_bed() {
-    let (e, _, stop) = fault_in_range(SimProbeFault::Stuck, 3.2);
+    let (e, _, stop) = fault_in_range(SimEddyProbeFault::Stuck, 3.2);
     assert!(e.to_string().contains("stuck"), "{e}");
-    let trig = config("ender3-skr-mini.kdl").probe.unwrap().trigger_height;
+    let trig = config("ender3-skr-mini.kdl")
+        .eddy_probe
+        .unwrap()
+        .trigger_height;
     assert!(stop > trig / 2.0 - 0.02, "{stop}");
 }
 
@@ -581,7 +591,7 @@ fn reading_frozen_mid_approach_stops_above_the_bed() {
 /// trigger height above the bed for every freeze point in the last steps.
 #[test]
 fn reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height() {
-    let trig = ender().probe.unwrap().trigger_height;
+    let trig = ender().eddy_probe.unwrap().trigger_height;
     let mut lowest = f64::INFINITY;
     // Dense sweep (delta review): six start heights (the phase of the
     // approach steps) x freeze points every 0.05 mm from 2.75 mm down to
@@ -593,7 +603,7 @@ fn reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height() {
         let start = 8.0 + f64::from(k) * 0.11;
         for i in 0..14 {
             let at = 2.75 - f64::from(i) * 0.05;
-            let (e, z_at, stop) = fault_in_range_from(SimProbeFault::Stuck, at, start);
+            let (e, z_at, stop) = fault_in_range_from(SimEddyProbeFault::Stuck, at, start);
             if z_at < trig {
                 // Past the trigger already: the device stopped it.
                 continue;
@@ -616,7 +626,7 @@ fn reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height() {
 /// mount): stopped at the end of the step.
 #[test]
 fn coil_lifted_mid_approach_stops() {
-    let (e, z_at, stop) = fault_in_range(SimProbeFault::Far, 4.0);
+    let (e, z_at, stop) = fault_in_range(SimEddyProbeFault::Far, 4.0);
     assert!(e.to_string().contains("then far"), "{e}");
     assert!(z_at - stop < 2.0 + 0.02, "{z_at} -> {stop}");
 }
@@ -628,47 +638,47 @@ fn zjog_budget_survives_abort_and_bounds_up() {
     let cfg = uncalibrated("budget");
     let (m, sim) = bring_up(&cfg, &opts(40.0));
     m.home(&[Axis::X, Axis::Y]).unwrap();
-    m.probe_calibrate_start().unwrap();
+    m.eddy_probe_calibrate_start().unwrap();
     for _ in 0..15 {
-        m.probe_jog(-1.0).unwrap();
+        m.eddy_probe_jog(-1.0).unwrap();
     }
-    m.probe_calibrate_abort();
-    m.probe_calibrate_start().unwrap();
+    m.eddy_probe_calibrate_abort();
+    m.eddy_probe_calibrate_start().unwrap();
     for _ in 0..5 {
-        m.probe_jog(-1.0).unwrap();
+        m.eddy_probe_jog(-1.0).unwrap();
     }
-    let e = m.probe_jog(-0.1).unwrap_err();
+    let e = m.eddy_probe_jog(-0.1).unwrap_err();
     assert!(e.to_string().contains("max-descent"), "{e}");
     // Up: net at most 20 above the start, total up at most 40.
     for _ in 0..40 {
-        m.probe_jog(1.0).unwrap();
+        m.eddy_probe_jog(1.0).unwrap();
     }
-    let e = m.probe_jog(0.5).unwrap_err();
+    let e = m.eddy_probe_jog(0.5).unwrap_err();
     println!("{e}");
-    assert!(m.probe_status().unwrap().jog.1 >= 40.0 - 1e-9);
-    assert_eq!(m.probe_jog_reset().unwrap(), (20.0, 40.0));
-    m.probe_jog(-1.0).unwrap();
-    m.probe_calibrate_abort();
+    assert!(m.eddy_probe_status().unwrap().jog.1 >= 40.0 - 1e-9);
+    assert_eq!(m.eddy_probe_jog_reset().unwrap(), (20.0, 40.0));
+    m.eddy_probe_jog(-1.0).unwrap();
+    m.eddy_probe_calibrate_abort();
     drop(m);
     sim.stop();
 }
 
-/// The probe on another device than the Z motors (EBB36 toolhead on CAN,
+/// The eddy probe on another device than the Z motors (EBB36 toolhead on CAN,
 /// Z on the mainboard): the stop goes through the host relay. Homes Z
 /// within tolerance on the simulator.
 #[test]
-fn probe_on_another_device_than_the_z_motors() {
+fn eddy_probe_on_another_device_than_the_z_motors() {
     let t = std::fs::read_to_string(root().join("printers/corexy-4z-ebb36.kdl")).unwrap();
     let a = t.find("    endstop \"tool:Probe.1\"").unwrap();
     let b = a + t[a..].find("    }\n}\n").unwrap() + "    }\n".len();
     let text = format!(
-        "{}    endstop probe=\"eddy\"\n    homing {{ direction \"min\"; speed 5; retract 2; xy-position 150 150; }}\n{}\nprobe \"eddy\" scl=\"tool:@PB8\" sda=\"tool:@PB9\" {{\n    chip \"ldc1612\"\n    reference-clock \"external\" hz=12_000_000\n}}\n",
+        "{}    endstop eddy-probe=\"eddy\"\n    homing {{ direction \"min\"; speed 5; retract 2; xy-position 150 150; }}\n{}\neddy-probe \"eddy\" scl=\"tool:@PB8\" sda=\"tool:@PB9\" {{\n    chip \"ldc1612\"\n    reference-clock \"external\" hz=12_000_000\n}}\n",
         &t[..a],
         &t[b..]
     );
-    let mut cfg = config_text("probe-other-device", &text);
-    cfg.probe.as_mut().unwrap().max_approach = 100.0; // default 10 mm
-    let p = cfg.probe.as_ref().unwrap();
+    let mut cfg = config_text("eddy-probe-other-device", &text);
+    cfg.eddy_probe.as_mut().unwrap().max_approach = 100.0; // default 10 mm
+    let p = cfg.eddy_probe.as_ref().unwrap();
     let zdev: Vec<usize> = cfg
         .steppers
         .iter()
@@ -686,13 +696,13 @@ fn probe_on_another_device_than_the_z_motors() {
     println!("{:?}", r[0].approaches[0]);
     let err = m.position().toolhead[2].unwrap() - height(&sim);
     assert!(err.abs() < HOME_TOL, "{err}");
-    let low = sim.probe().unwrap().lock().unwrap().min_height;
+    let low = sim.eddy_probe().unwrap().lock().unwrap().min_height;
     assert!(low > 1.0, "{low}");
     drop(m);
     sim.stop();
 }
 
-/// The Eddy USB case: the probe on a second, motorless RP2040 device
+/// The Eddy USB case: the eddy probe on a second, motorless RP2040 device
 /// (`boards/btt-eddy-usb.board.kdl`, 1 MHz device tick, 10 kHz motion
 /// tick, its image's default bus: 100 kHz, internal pull-ups), the Z motor
 /// on the mainboard (10 MHz simulated), the trigger reaching Z through the
@@ -700,10 +710,10 @@ fn probe_on_another_device_than_the_z_motors() {
 ///
 /// * modelled links (0.3 ms down, 0.8 ms up): Z homes within tolerance at
 ///   5 and 3 mm/s, stop latency under 5 ms;
-/// * the probe device's up-link 6 ms: the relay is late by that much,
+/// * the eddy probe device's up-link 6 ms: the relay is late by that much,
 ///   latency under 10 ms, Z still within tolerance;
 /// * the up-link 40 ms (relay far too late): the mainboard's own
-///   keepalive stops Z (the probe device's alives arrive late too) before
+///   keepalive stops Z (the eddy probe device's alives arrive late too) before
 ///   the relay: latency below the keepalive bound, and the homed Z is
 ///   still corrected from the trigger tick.
 ///
@@ -711,13 +721,13 @@ fn probe_on_another_device_than_the_z_motors() {
 /// that does not state the image's bus mode is refused.
 fn eddy_usb_config(text: &str) -> String {
     text.replace(
-        "probe \"eddy\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {",
-        "device \"eddy\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\ntemperature-sensor \"coil\" sensor=\"eddy:TH0\" {\n    sensor-type \"ntc-100k-3950\"\n}\nprobe \"eddy\" sensor=\"eddy:LDC\" {\n    i2c-khz 100\n    i2c-internal-pull-ups #true",
+        "eddy-probe \"eddy\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\" {",
+        "device \"eddy\" board=\"btt-eddy-usb\" {\n    link \"usb\" id=\"eddy-usb\"\n}\ntemperature-sensor \"coil\" sensor=\"eddy:TH0\" {\n    sensor-type \"ntc-100k-3950\"\n}\neddy-probe \"eddy\" sensor=\"eddy:LDC\" {\n    i2c-khz 100\n    i2c-internal-pull-ups #true",
     )
 }
 
 #[test]
-fn probe_on_a_probe_only_usb_device() {
+fn eddy_probe_on_an_eddy_probe_only_usb_device() {
     let t = eddy_usb_config(
         &std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap(),
     );
@@ -754,10 +764,10 @@ fn probe_on_a_probe_only_usb_device() {
             &format!("        speed {}", c.speed),
         );
         let cfg = config_text(
-            &format!("probe-only-usb-device-{}-{}", c.speed, c.up_ms),
+            &format!("eddy-probe-only-usb-device-{}-{}", c.speed, c.up_ms),
             &text,
         );
-        let p = cfg.probe.as_ref().unwrap();
+        let p = cfg.eddy_probe.as_ref().unwrap();
         assert_eq!(cfg.devices[p.device].name, "eddy");
         assert!(
             cfg.steppers
@@ -805,7 +815,7 @@ fn probe_on_a_probe_only_usb_device() {
     // The coil board's thermistor (GPIO26, ADC0) reads as a temperature
     // sensor on the motorless device: room temperature in the simulator.
     {
-        let cfg = config_text("probe-only-usb-device-coil", &t);
+        let cfg = config_text("eddy-probe-only-usb-device-coil", &t);
         let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
         m.clock().sleep(Duration::from_secs(3));
         let coil = m.sensors().into_iter().find(|s| s.name == "coil").unwrap();
@@ -818,20 +828,20 @@ fn probe_on_a_probe_only_usb_device() {
     // the 400 kHz default is refused before anything moves.
     let fast = t.replace("    i2c-khz 100\n    i2c-internal-pull-ups #true\n", "");
     assert_ne!(fast, t);
-    let cfg = config_text("probe-only-usb-device-mode", &fast);
+    let cfg = config_text("eddy-probe-only-usb-device-mode", &fast);
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 15.0));
-    let st = m.probe_status().unwrap();
+    let st = m.eddy_probe_status().unwrap();
     assert!(st.ready.is_err(), "{:?}", st.ready);
     drop(m);
     sim.stop();
 }
 
-/// Z homed, then the probe reads "far" all the way down (too much drive
+/// Z homed, then the eddy probe reads "far" all the way down (too much drive
 /// current, another sheet, a hot bed, a moved coil): the re-home is bounded
 /// by the known Z (never below trigger - 1.5 mm, at least 0.3 mm), so it
 /// stops above the bed and faults with the reason, Z unhomed.
 #[test]
-fn homed_rehome_with_a_probe_always_far_stops_above_the_bed() {
+fn homed_rehome_with_an_eddy_probe_always_far_stops_above_the_bed() {
     let cfg = ender();
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));
     m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
@@ -842,7 +852,7 @@ fn homed_rehome_with_a_probe_always_far_stops_above_the_bed() {
     let err = m.position().toolhead[2].unwrap() - height(&sim);
     assert!(err.abs() < HOME_TOL, "{err}");
     // Now every reading is far.
-    sim.probe().unwrap().lock().unwrap().spec.ahe_above_mm = f64::NEG_INFINITY;
+    sim.eddy_probe().unwrap().lock().unwrap().spec.ahe_above_mm = f64::NEG_INFINITY;
     let e = m.home(&[Axis::Z]).unwrap_err();
     println!("{e}");
     assert!(
@@ -851,8 +861,8 @@ fn homed_rehome_with_a_probe_always_far_stops_above_the_bed() {
     );
     assert!(matches!(m.state(), State::Faulted(_)));
     assert!(!m.homed()[2]);
-    let trig = cfg.probe.as_ref().unwrap().trigger_height;
-    let floor = kiseki_machine::probe::homed_approach_floor(trig);
+    let trig = cfg.eddy_probe.as_ref().unwrap().trigger_height;
+    let floor = kiseki_machine::eddy_probe::homed_approach_floor(trig);
     assert!(
         (floor - 0.5).abs() < 1e-9,
         "Ender trigger 2 mm: floor 0.5 mm"
@@ -869,7 +879,7 @@ fn homed_rehome_with_a_probe_always_far_stops_above_the_bed() {
 #[test]
 fn homing_moves_the_coil_not_the_nozzle_to_the_xy_position() {
     let mut cfg = ender();
-    cfg.probe.as_mut().unwrap().offset = (-30.0, 12.0);
+    cfg.eddy_probe.as_mut().unwrap().offset = (-30.0, 12.0);
     let (px, py) = cfg.axis(Axis::Z).homing.as_ref().unwrap().xy.unwrap();
     let (m, sim) = bring_up(&cfg, &opts(BED_Z + 20.0));
     m.home(&[Axis::X, Axis::Y, Axis::Z]).unwrap();
@@ -915,8 +925,8 @@ fn steps_longer_than_believed_stop_the_approach() {
 }
 
 /// User decision 2026-12-01: the bus clock and pull-ups reach the device
-/// with the probe configuration; an image built for other values refuses
-/// (`Bus`, the probe is not ready), the matching one configures.
+/// with the eddy probe configuration; an image built for other values refuses
+/// (`Bus`, the eddy probe is not ready), the matching one configures.
 #[test]
 fn bus_clock_and_pull_ups_must_match_the_image() {
     let text = std::fs::read_to_string(root().join("printers/ender3-skr-mini.kdl")).unwrap();
@@ -925,12 +935,12 @@ fn bus_clock_and_pull_ups_must_match_the_image() {
         "    i2c-khz 100\n    i2c-internal-pull-ups #true\n    home-trigger-height 2",
     );
     assert_ne!(slow, text);
-    let pins = kiseki_proto::ProbeBus::Pins {
+    let pins = kiseki_proto::EddyProbeBus::Pins {
         scl: 0x18,
         sda: 0x19,
     };
     let built_slow =
-        kiseki_proto::PROBE_BUS_STANDARD_MODE | kiseki_proto::PROBE_BUS_INTERNAL_PULL_UPS;
+        kiseki_proto::EDDY_PROBE_BUS_STANDARD_MODE | kiseki_proto::EDDY_PROBE_BUS_INTERNAL_PULL_UPS;
     for (name, cfg_text, image_mode, ok) in [
         ("bus-slow-slow", &slow, built_slow, true),
         ("bus-slow-fast", &slow, 0, false),
@@ -939,13 +949,13 @@ fn bus_clock_and_pull_ups_must_match_the_image() {
     ] {
         let cfg = config_text(name, cfg_text);
         let mut so = opts(BED_Z + 20.0);
-        so.probe_spec = Some(kiseki_sim::SimProbeSpec {
+        so.eddy_probe_spec = Some(kiseki_sim::SimEddyProbeSpec {
             bus: Some(pins),
             bus_mode: image_mode,
             ..Default::default()
         });
         let (m, sim) = bring_up(&cfg, &so);
-        let st = m.probe_status().unwrap();
+        let st = m.eddy_probe_status().unwrap();
         println!("{name}: {:?}", st.ready);
         assert_eq!(st.ready.is_ok(), ok, "{name}: {:?}", st.ready);
         drop(m);

@@ -20,7 +20,7 @@
 //! * [`Link`] (`LinkCtx`: L) in **thread mode**, in [`LINK`] behind a
 //!   thread-mode mutex that masks nothing: the USB/CAN receive task
 //!   (`handle` for every datagram, once [`link_ready`]), the driver and
-//!   socket bus tasks, the probe task, the supervisor and [`link_work`]
+//!   socket bus tasks, the eddy probe task, the supervisor and [`link_work`]
 //!   (L's transmit path: the ring, fault records, H's messages into
 //!   [`TX`]); the board's link half is [`BoardLink`].
 //!
@@ -251,13 +251,13 @@ fn end_session_wait(site: crate::sites::Site) {
 }
 
 /// Wakes [`link_work`]: the motion interrupt handed L something (its
-/// transmit ring, fault records, H's messages, the probe flush slot).
+/// transmit ring, fault records, H's messages, the eddy probe flush slot).
 static LINK_WORK: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
     embassy_sync::signal::Signal::new();
 
 /// Thread mode: L's transmit path (`LinkCtx::pump`: the interrupt's
 /// datagrams in ring order, fault records, H's messages) into [`TX`], and
-/// L's probe batch flush, woken by the motion interrupt. One pump per
+/// L's eddy probe batch flush, woken by the motion interrupt. One pump per
 /// lock hold; repeated while [`TX`] has room and something is pending.
 pub async fn link_work() {
     loop {
@@ -265,9 +265,9 @@ pub async fn link_work() {
         loop {
             let more = with_link_at(crate::sites::Site::LinkWork, |l| {
                 let mut out = ChannelOutbox::new(&TX);
-                #[cfg(probe_bus)]
+                #[cfg(eddy_probe_bus)]
                 l.ctx
-                    .flush_probe_batches(crate::hal::TickTimer::now_raw(), &mut out);
+                    .flush_eddy_probe_batches(crate::hal::TickTimer::now_raw(), &mut out);
                 l.ctx.pump(&mut out)
             }) == Some(true);
             if !more {
@@ -477,7 +477,8 @@ impl MotionSide {
         }
         let chore = m.next_chore();
         run_chore(m, hal, chore, now);
-        if m.link_due() || (cfg!(probe_bus) && chore == kiseki_fw_core::Chore::ProbeFlush) {
+        if m.link_due() || (cfg!(eddy_probe_bus) && chore == kiseki_fw_core::Chore::EddyProbeFlush)
+        {
             LINK_WORK.signal(());
         }
         if chore == kiseki_fw_core::Chore::Board && self.supervisor_stalled() {

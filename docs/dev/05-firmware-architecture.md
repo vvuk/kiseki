@@ -124,7 +124,7 @@ faults.
 | 1, 5 | `Credits`: `Credit` messages | 4 ticks |
 | 2 | `HostWatch`: host-loss watchdog | 8 ticks (400 us) |
 | 3 | `Sensors`: sensor sampling and batches | 8 ticks |
-| 6 | `ProbeFlush`: probe sample batches | 8 ticks |
+| 6 | `EddyProbeFlush`: probe sample batches | 8 ticks |
 | 7 | `Board`: board code's own item, the supervisor-beat check | 8 ticks |
 
 Each chore is time-based: it does what is due at the current device tick, so

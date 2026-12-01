@@ -37,7 +37,7 @@
 //!   Without room the panic frame waits for the host only while the host's
 //!   read cursor still moves (it gives up after 3 idle steps) and at most
 //!   100 ms in any case ([`panic_wait`]), then discards the oldest unread
-//!   frames whole, so a probe that attaches later still finds the panic
+//!   frames whole, so a debug probe that attaches later still finds the panic
 //!   message (unless the watchdog resets the chip first: a reset clears
 //!   the ring).
 

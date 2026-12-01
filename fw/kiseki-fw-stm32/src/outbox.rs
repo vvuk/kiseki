@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Outgoing datagrams, shared by every link: thread mode alone (L, ksk-dhie
-//! step 3: the receive tasks, the bus and probe tasks, and `link_work`,
+//! step 3: the receive tasks, the bus and eddy probe tasks, and `link_work`,
 //! which pumps what the motion interrupt put in fw-core's transmit ring)
 //! commits replies and Credit/Fault messages into [`TxChannel`]; the
 //! link's transmit task drains it. If the link stops draining, the channel fills and the device
@@ -36,7 +36,7 @@ pub const TX_SLOTS: usize = 8;
 const _: () = assert!(TX_SLOTS > REPLY_RESERVE + 1);
 
 /// Tasks that may wait for room at once: USB or CAN receive loop, USB
-/// transmit loop (session end), driver bus, socket lines, probe. More only
+/// transmit loop (session end), driver bus, socket lines, eddy probe. More only
 /// cost a wake-all.
 const WAITERS: usize = 6;
 
@@ -119,7 +119,7 @@ impl Datagram {
     }
 }
 
-/// Outgoing queue: filled in thread mode only (the link, bus and probe
+/// Outgoing queue: filled in thread mode only (the link, bus and eddy probe
 /// tasks, and `motion::link_work` pumping the motion interrupt's ring).
 pub type TxChannel = Channel<CriticalSectionRawMutex, Datagram, TX_SLOTS>;
 

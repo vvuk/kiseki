@@ -8,75 +8,76 @@
 //! about 118 µs at 400 kHz. So nothing here touches the bus. Board code
 //! runs a thread-mode sampling task that
 //!
-//! * takes a configuration job ([`crate::Device::take_probe_job`]), writes
+//! * takes a configuration job ([`crate::Device::take_eddy_probe_job`]), writes
 //!   the registers and hands the result back
-//!   ([`crate::Device::finish_probe_job`], which sends the reply), and
+//!   ([`crate::Device::finish_eddy_probe_job`], which sends the reply), and
 //! * polls the chip and pushes every new conversion, or the error it got
-//!   instead, with [`crate::Device::probe_sample`] (a few µs under the
+//!   instead, with [`crate::Device::eddy_probe_sample`] (a few µs under the
 //!   device lock).
 //!
-//! The trigger check (`TriggerCondition::Probe`) and the stale check run in
+//! The trigger check (`TriggerCondition::EddyProbe`) and the stale check run in
 //! [`crate::Device::poll`] (the motion tick) on the latest pushed sample:
 //! raw counts against a raw threshold, no float, constant work. The
 //! frequency to height map is host knowledge.
 
 use kiseki_proto::{
-    PROBE_BATCH_LEN, ProbeConfig, ProbeError, ProbeReading, ProbeSample, Tick, VarSeq,
+    EDDY_PROBE_BATCH_LEN, EddyProbeConfig, EddyProbeError, EddyProbeReading, EddyProbeSample, Tick,
+    VarSeq,
 };
 
-/// Probes fw-core handles. PROVISIONAL.
-pub const MAX_PROBES: usize = 1;
+/// EddyProbes fw-core handles. PROVISIONAL.
+pub const MAX_EDDY_PROBES: usize = 1;
 
-/// The board's probe buses. Every method has a default (no probe).
-pub trait Probes {
+/// The board's eddy probe buses. Every method has a default (no eddy probe).
+pub trait EddyProbes {
     /// The image has an eddy-current probe (LDC1612) sampling task.
     /// `false` (the default) compiles `kiseki/eddy-probe/stats` out: the
     /// device answers [`kiseki_proto::EddyProbeStatsEp`] like any unknown
     /// key (its reply encoder is about 0.7-1 KB of flash, finding 1 of the
     /// `ldc` review).
     const EDDY_PROBE: bool = false;
-    /// Probes this image samples (0 or 1; at most [`MAX_PROBES`]).
-    fn probe_count(&self) -> u8 {
+    /// EddyProbes this image samples (0 or 1; at most [`MAX_EDDY_PROBES`]).
+    fn eddy_probe_count(&self) -> u8 {
         0
     }
 }
 
-/// A probe configuration for board code to apply
-/// ([`crate::Device::take_probe_job`]).
+/// An eddy probe configuration for board code to apply
+/// ([`crate::Device::take_eddy_probe_job`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProbeJob {
-    /// Probe index.
-    pub probe: u8,
+pub struct EddyProbeJob {
+    /// EddyProbe index.
+    pub eddy_probe: u8,
     /// Checked register values.
-    pub cfg: ProbeConfig,
+    pub cfg: EddyProbeConfig,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct PendingProbe {
+pub(crate) struct PendingEddyProbe {
     pub seq: VarSeq,
-    pub job: ProbeJob,
+    pub job: EddyProbeJob,
     pub taken: bool,
 }
 
-const EMPTY: ProbeSample = ProbeSample {
+const EMPTY: EddyProbeSample = EddyProbeSample {
     tick: 0,
-    reading: ProbeReading::Bus,
+    reading: EddyProbeReading::Bus,
 };
 
 /// Per-probe state.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ProbeState {
+pub(crate) struct EddyProbeState {
     /// Configured (last job succeeded); `None` = not sampling.
-    pub cfg: Option<ProbeConfig>,
+    pub cfg: Option<EddyProbeConfig>,
     /// Latest pushed sample (tick already offset).
-    pub latest: Option<ProbeSample>,
+    pub latest: Option<EddyProbeSample>,
     /// Samples pushed since configuration (wrapping); a trigger remembers
     /// the last one it evaluated.
     pub seq: u32,
     /// Stream: every n-th sample, 0 = off.
     pub decimate: u16,
     pub dec_count: u16,
-    pub buf: [ProbeSample; PROBE_BATCH_LEN],
+    pub buf: [EddyProbeSample; EDDY_PROBE_BATCH_LEN],
     pub fill: u8,
     pub dropped: u16,
     /// Tick of the last batch sent (rate bound).
@@ -138,7 +139,7 @@ impl EddyProbePollStats {
     }
 }
 
-impl ProbeState {
+impl EddyProbeState {
     pub(crate) const fn new() -> Self {
         Self {
             cfg: None,
@@ -146,7 +147,7 @@ impl ProbeState {
             seq: 0,
             decimate: 0,
             dec_count: 0,
-            buf: [EMPTY; PROBE_BATCH_LEN],
+            buf: [EMPTY; EDDY_PROBE_BATCH_LEN],
             fill: 0,
             dropped: 0,
             last_batch: None,
@@ -161,7 +162,7 @@ impl ProbeState {
     }
 
     /// Record a sample (tick already offset) and feed the stream.
-    pub(crate) fn push(&mut self, s: ProbeSample) {
+    pub(crate) fn push(&mut self, s: EddyProbeSample) {
         self.latest = Some(s);
         self.seq = self.seq.wrapping_add(1);
         if self.decimate == 0 {
@@ -183,9 +184,9 @@ impl ProbeState {
     }
 }
 
-/// Register-value checks of a [`ProbeConfig`] (SNOSCY9A references in
-/// `kiseki_proto::ProbeConfig`). `min_stale` = 1 ms of device ticks.
-pub(crate) fn check(c: &ProbeConfig, min_stale: u32) -> Result<(), ProbeError> {
+/// Register-value checks of a [`EddyProbeConfig`] (SNOSCY9A references in
+/// `kiseki_proto::EddyProbeConfig`). `min_stale` = 1 ms of device ticks.
+pub(crate) fn check(c: &EddyProbeConfig, min_stale: u32) -> Result<(), EddyProbeError> {
     let fin = c.clock_dividers >> 12;
     let fref = c.clock_dividers & 0x03FF;
     let ok = c.address <= 0x7F
@@ -197,13 +198,13 @@ pub(crate) fn check(c: &ProbeConfig, min_stale: u32) -> Result<(), ProbeError> {
         && c.clock_dividers & 0x0C00 == 0
         && c.idrive <= 31
         && matches!(c.deglitch, 1 | 4 | 5 | 7)
-        && c.far_status & !kiseki_proto::PROBE_FAR_ALLOWED == 0
+        && c.far_status & !kiseki_proto::EDDY_PROBE_FAR_ALLOWED == 0
         && c.stale_ticks >= min_stale
         && c.stale_ticks <= i32::MAX as u32
         && c.sample_offset_ticks <= i32::MAX as u32;
     if ok {
         Ok(())
     } else {
-        Err(ProbeError::BadParameter)
+        Err(EddyProbeError::BadParameter)
     }
 }

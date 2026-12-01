@@ -104,7 +104,7 @@ impl Sensors for Board {
     }
 }
 impl DeviceIdentity for Board {}
-impl crate::Probes for Board {}
+impl crate::EddyProbes for Board {}
 impl crate::Leds for Board {}
 impl Thermal for Board {
     fn adc_count(&self) -> u8 {
@@ -367,7 +367,7 @@ const TOPICS: [WireKey; 8] = [
     SensorTopic::TOPIC_ID,
     TriggeredTopic::TOPIC_ID,
     GroupStoppedTopic::TOPIC_ID,
-    ProbeTopic::TOPIC_ID,
+    EddyProbeTopic::TOPIC_ID,
 ];
 
 /// What the host saw, in wire order.

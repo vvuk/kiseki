@@ -84,8 +84,8 @@ pub struct HomingReport {
     /// (the difference between where the host thought the axis was and
     /// where the endstop says it is).
     pub correction: f64,
-    /// Probe homing: the stationary reading that set Z.
-    pub probe: Option<crate::ProbeMeasurement>,
+    /// Eddy-probe homing: the stationary reading that set Z.
+    pub eddy_probe: Option<crate::EddyProbeMeasurement>,
 }
 
 impl Inner {
@@ -148,7 +148,7 @@ impl Inner {
             Ok(r) => {
                 if axis == Axis::Z {
                     // Z known again: the manual jog budget restarts.
-                    self.probe_z_homed();
+                    self.eddy_probe_z_homed();
                 }
                 Ok(r)
             }
@@ -175,8 +175,8 @@ impl Inner {
     /// triggered approaches (planned and queueable whole), the back-offs
     /// and the retract target. Refused if anything would fail.
     fn validate_homing(&mut self, axis: Axis) -> Result<(), MachineError> {
-        if axis == Axis::Z && self.cfg.axis(axis).probe.is_some() {
-            return self.validate_probe_homing();
+        if axis == Axis::Z && self.cfg.axis(axis).eddy_probe.is_some() {
+            return self.validate_eddy_probe_homing();
         }
         let cfg = self.cfg.clone();
         let ac = cfg.axis(axis);
@@ -246,8 +246,8 @@ impl Inner {
         axis: Axis,
         moved: &mut bool,
     ) -> Result<HomingReport, MachineError> {
-        if axis == Axis::Z && self.cfg.axis(axis).probe.is_some() {
-            return self.home_probe_run(moved);
+        if axis == Axis::Z && self.cfg.axis(axis).eddy_probe.is_some() {
+            return self.home_eddy_probe_run(moved);
         }
         if self.cfg.axis(axis).stall.is_some() {
             return self.home_stall_run(axis, moved);
@@ -354,7 +354,7 @@ impl Inner {
                 axis,
                 correction: fast.shift,
                 approaches: vec![fast],
-                probe: None,
+                eddy_probe: None,
             });
         };
         // Now the axis position is known (from the fast trigger): the
@@ -392,7 +392,7 @@ impl Inner {
             axis,
             correction,
             approaches: vec![fast, slow],
-            probe: None,
+            eddy_probe: None,
         })
     }
 
@@ -554,7 +554,7 @@ impl Inner {
                     min_ticks: (min_us * 1e-6 * rate).round() as u32,
                 }
             }
-            c @ TriggerCondition::Probe { .. } => c,
+            c @ TriggerCondition::EddyProbe { .. } => c,
         };
         self.seq = self.seq.wrapping_add(1);
         let mv = TriggeredMove::new(

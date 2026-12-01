@@ -6,7 +6,7 @@
 //! logger takes over whatever its state, `logger.rs`), then `udf`. With
 //! the watchdog running nothing feeds it any more, so the chip resets
 //! about 0.5 s later. There are no power outputs to force safe on a
-//! probe-only device. No panic is reachable in this crate by design (no
+//! eddy-probe-only device. No panic is reachable in this crate by design (no
 //! alloc, no panics on any input); this is the required handler.
 
 #[panic_handler]

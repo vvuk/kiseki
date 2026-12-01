@@ -487,7 +487,7 @@ How the bed is measured at a point, for Z tilt and the bed mesh alike.
 Code: `crates/kiseki-config/src/probing.rs`. Optional: without the node
 the defaults apply. The probe's X/Y offset from the nozzle stays with the
 probe: `probe-offset x= y=` on axis Z for a switch probe, `offset` in
-`probe` for the eddy probe.
+`eddy-probe` for the eddy probe.
 
 ```kdl
 probing {
@@ -532,7 +532,7 @@ probe: with the probe offset `(ox, oy)` (probe minus nozzle) the nozzle
 goes to `point - offset`, so the reachable region is `X position-min +
 ox .. position-max + ox`, the same for Y; the error states it. Z homes on
 the probe (a switch probe as the Z endstop with `probe-offset`, or
-`endstop probe=`) at an `xy-position` (the mesh is zero there).
+`endstop eddy-probe=`) at an `xy-position` (the mesh is zero there).
 `fade-end` above `fade-start`, at most `position-max`, and the fade span
 at least twice `max-range` (motor Z then rises steadily with logical Z
 through the fade). Switch probe: the `probing` checks above, and `lift` at
@@ -729,12 +729,25 @@ rule. A device node may say `heat-without-watchdog #true` (see
 
 ### Eddy-current probe (PROPOSED, 2026-11-27, ksk-g84e)
 
+"Probe" is the general word: a switch probe (Klicky, Tap, an inductive switch) is
+the Z `endstop "<device>:<input>"` plus `probe-offset`; the settings shared by
+every kind are `probing`, `z-tilt` and `bed-mesh`. Everything specific to the
+LDC1612 eddy-current probe is spelled `eddy-probe`: the top-level node below,
+the `endstop eddy-probe="<name>"` property, the calibration file
+`<config stem>.eddy-probe.kdl`, and the `eddy-probe` and `eddy-probe-calibrate`
+commands of `kiseki-cli machine`. The old spellings (`probe "<name>"`,
+`endstop probe=`) are refused with a message that names the new ones. Axis Z has
+one endstop, so a printer that declares both kinds homes Z, meshes and tilts
+with the kind that is its Z endstop; an `eddy-probe` node whose Z endstop is a
+switch is still configured for its own commands. Choosing the mesh/tilt probe
+independently is bean ksk-a23a.
+
 Design, chip facts, latency budget and the user procedure:
 [eddy-probe.md](eddy-probe.md). Code: `crates/kiseki-config/src/probe.rs`.
 
 ```kdl
-probe "eddy" sensor="main:I2C1" {           // a board `i2c-bus` by name, or two pins:
-// probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {   // header pins / `@PB8`
+eddy-probe "eddy" sensor="main:I2C1" {           // a board `i2c-bus` by name, or two pins:
+// eddy-probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {   // header pins / `@PB8`
     chip "ldc1612" address=0x2a channel=0   // required; address 0x2a or 0x2b, channel 0 or 1
     reference-clock "external" hz=12_000_000  // REQUIRED, no default: "external" needs hz= (2..40 MHz); "internal": 43.4 MHz nominal
     fin-divider 2           // 1..15 (default 2): f_IN = f_coil / FIN must stay below f_REF / 4
@@ -748,33 +761,33 @@ probe "eddy" sensor="main:I2C1" {           // a board `i2c-bus` by name, or two
     home-trigger-height 2   // mm, 1..10 (default 2): the device trigger's height
     safe-start-offset 1     // mm (default 1): homing lifts first below trigger + this
     home-max-approach 10    // mm, 1..1000 (default 10, PROPOSED): longest approach with Z unhomed
-    i2c-khz 400             // bus clock: 400 (default) or 100; the image must match (KISEKI_PROBE_KHZ)
-    i2c-internal-pull-ups #false  // MCU pull-ups on SCL/SDA (default #false; KISEKI_PROBE_PULLUPS=internal)
+    i2c-khz 400             // bus clock: 400 (default) or 100; the image must match (KISEKI_EDDY_PROBE_KHZ)
+    i2c-internal-pull-ups #false  // MCU pull-ups on SCL/SDA (default #false; KISEKI_EDDY_PROBE_PULLUPS=internal)
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position)
     far-flags "amplitude-high"   // chip flags tolerated as "far" (default; `far-flags` alone: all fatal; only this one allowed)
-    calibration "ender3-skr-mini.probe.kdl"   // default `<config stem>.probe.kdl`, next to the config
+    calibration "ender3-skr-mini.eddy-probe.kdl"   // default `<config stem>.eddy-probe.kdl`, next to the config
     calibrate { height 5; step 0.1; settle-ms 50; dwell-ms 100; speed 2; max-descent 20; }  // defaults
 }
 axis "z" {
-    endstop probe="eddy"    // instead of an endstop input
+    endstop eddy-probe="eddy"    // instead of an endstop input
     homing { direction "min"; speed 5; retract 2; xy-position 117.5 117.5; }
 }
 ```
 
-Rules: one `probe`; `sensor=` names a board `i2c-bus` (its number among
+Rules: one `eddy-probe`; `sensor=` names a board `i2c-bus` (its number among
 the board's `i2c-bus` nodes goes to the device), or `scl=` and `sda=` name
 two pins on one device (any single-pin reference, like other raw-pin
 uses); the bus pins are claimed like every other pin use; the firmware
 decides whether it can drive the chosen bus (it refuses `Bus` at bring-up
 otherwise). The derived register values are checked at load (f_REF <= 35
-MHz, RCOUNT range). `endstop probe=` only on Z, with `direction "min"` and
+MHz, RCOUNT range). `endstop eddy-probe=` only on Z, with `direction "min"` and
 `xy-position` required; `position`, `second-speed` and `second-approach`
 are refused (one approach; the probe's reading sets Z); the homing speed
 must be at most `min(10, 0.25 x home-trigger-height / (L + (trigger-samples
 - 1) x t_C))` mm/s with L the worst-case stop latency (8 ms on a 400 kHz
 bus, about 10.1 ms at 100 kHz with a 10 µs bit, up to about 12 ms with slow rise; eddy-probe.md, "Latency budget");
 `i2c-khz` is 100 or 400 and, with `i2c-internal-pull-ups`, must match
-the firmware build (`KISEKI_PROBE_KHZ`, `KISEKI_PROBE_PULLUPS`): the
+the firmware build (`KISEKI_EDDY_PROBE_KHZ`, `KISEKI_EDDY_PROBE_PULLUPS`): the
 device refuses a mismatch with `Bus` at bring-up (eddy-probe.md,
 "Firmware"); `home-trigger-height + safe-start-offset` must lie within
 `calibrate { height }`; `home-max-approach` must be above
@@ -787,8 +800,8 @@ was a warning about the nozzle-based point). `reference-clock` is required.
 ("stays fatal", eddy-probe.md, "Chip error flags").
 
 **Calibration file** (generated by the calibration run, written
-atomically; never hand-written, never committed: `/printers/*.probe.kdl`
-is ignored): one `probe-calibration "<probe>" format-version=1` node with
+atomically; never hand-written, never committed: `/printers/*.eddy-probe.kdl`
+is ignored): one `eddy-probe-calibration "<eddy-probe>" format-version=1` node with
 `settings` (the chip settings it was made with), `frequency-range`,
 `height-range`, `coefficients` (Chebyshev, degree 9), `rms`,
 `max-residual` and the `points`. Loaded strictly with the config: a

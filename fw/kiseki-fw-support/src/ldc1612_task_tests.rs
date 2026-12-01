@@ -23,7 +23,7 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 use embassy_time::MockDriver;
 use embedded_hal_async::i2c::{ErrorType, NoAcknowledgeSource, Operation};
-use kiseki_proto::{ProbeBus, ProbeBusMode, ProbeClock};
+use kiseki_proto::{EddyProbeBus, EddyProbeBusMode, EddyProbeClock};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -38,16 +38,16 @@ const BUILT: BuiltBus = BuiltBus {
     board_index: Some(0),
     scl: 0x16,
     sda: 0x17,
-    mode: ProbeBusMode {
+    mode: EddyProbeBusMode {
         khz: 100,
         internal_pull_ups: true,
     },
 };
 
-fn cfg() -> ProbeConfig {
-    ProbeConfig {
-        probe: 0,
-        bus: ProbeBus::Board(0),
+fn cfg() -> EddyProbeConfig {
+    EddyProbeConfig {
+        eddy_probe: 0,
+        bus: EddyProbeBus::Board(0),
         bus_mode: BUILT.mode.code(),
         address: ADDR,
         channel: 0,
@@ -55,11 +55,11 @@ fn cfg() -> ProbeConfig {
         settlecount: 750,
         clock_dividers: 0x2001,
         idrive: 15,
-        clock: ProbeClock::External,
+        clock: EddyProbeClock::External,
         deglitch: 5,
         sample_offset_ticks: 0,
         stale_ticks: 80_000,
-        far_status: kiseki_proto::PROBE_STATUS_AHE,
+        far_status: kiseki_proto::EDDY_PROBE_STATUS_AHE,
     }
 }
 
@@ -282,32 +282,32 @@ impl BusPort for Port {
 /// fw-core's side: one pending job, the configuration in force, pushes.
 #[derive(Default)]
 struct Core {
-    job: Option<ProbeConfig>,
-    taken: Option<ProbeConfig>,
-    cfg: Option<ProbeConfig>,
-    pushes: Vec<(Instant, ProbeReading, Option<PollTime>)>,
-    results: Vec<ProbeConfigResult>,
+    job: Option<EddyProbeConfig>,
+    taken: Option<EddyProbeConfig>,
+    cfg: Option<EddyProbeConfig>,
+    pushes: Vec<(Instant, EddyProbeReading, Option<PollTime>)>,
+    results: Vec<EddyProbeConfigResult>,
 }
 
 struct Link(Rc<RefCell<Core>>);
 
 impl EddyProbeLink for Link {
-    fn take_job(&mut self) -> Option<ProbeConfig> {
+    fn take_job(&mut self) -> Option<EddyProbeConfig> {
         let mut c = self.0.borrow_mut();
         let j = c.job.take();
         c.taken = j;
         j
     }
-    fn config(&mut self) -> Option<ProbeConfig> {
+    fn config(&mut self) -> Option<EddyProbeConfig> {
         self.0.borrow().cfg
     }
-    fn push(&mut self, reading: ProbeReading, poll: Option<PollTime>) {
+    fn push(&mut self, reading: EddyProbeReading, poll: Option<PollTime>) {
         self.0
             .borrow_mut()
             .pushes
             .push((Instant::now(), reading, poll));
     }
-    async fn finish(&mut self, r: ProbeConfigResult) {
+    async fn finish(&mut self, r: EddyProbeConfigResult) {
         let mut c = self.0.borrow_mut();
         if let Some(j) = c.taken.take() {
             c.cfg = r.ok().map(|_| j);
@@ -439,7 +439,7 @@ fn configuration_sequence_then_polling_at_the_period() {
     assert!(w[1] - w[0] >= Duration::from_micros(u64::from(ldc::RESET_DELAY_US)));
     assert_eq!(
         b.core.borrow().results,
-        vec![Ok(ProbeChipId {
+        vec![Ok(EddyProbeChipId {
             manufacturer: ldc::MANUFACTURER_TI,
             device: 0x3055
         })]
@@ -471,7 +471,7 @@ fn a_new_conversion_is_read_once_and_reports_its_timing() {
     let data: Vec<_> = core.pushes.iter().map(|p| (p.1, p.2)).collect();
     assert_eq!(data.len(), 2, "{data:?}");
     for (r, t) in &data {
-        assert_eq!(*r, ProbeReading::Data(0x0123_4567));
+        assert_eq!(*r, EddyProbeReading::Data(0x0123_4567));
         let t = t.unwrap();
         // STATUS + MSB + LSB at 470 µs each, polled every 10 µs.
         assert!((1_410..1_450).contains(&t.dur_us), "{t:?}");
@@ -490,7 +490,10 @@ fn chip_id_mismatch_is_refused_without_a_recovery() {
     b.chip.borrow_mut().regs[usize::from(ldc::reg::DEVICE_ID)] = 0x3054;
     b.run(BUILT, 10_000);
     let core = b.core.borrow();
-    assert_eq!(core.results, vec![Err(ProbeError::WrongChip(0x5449_3054))]);
+    assert_eq!(
+        core.results,
+        vec![Err(EddyProbeError::WrongChip(0x5449_3054))]
+    );
     assert_eq!(core.cfg, None);
     let log = b.log();
     // Two id reads, no write, no poll, the driver kept.
@@ -510,7 +513,7 @@ fn no_chip_answers_the_configuration() {
     let b = configured_bench();
     b.chip.borrow_mut().absent = true;
     b.run(BUILT, 10_000);
-    assert_eq!(b.core.borrow().results, vec![Err(ProbeError::NoChip)]);
+    assert_eq!(b.core.borrow().results, vec![Err(EddyProbeError::NoChip)]);
     // A NACK is not a bus fault: no recovery.
     assert_eq!(b.log().iter().filter(|(_, e)| *e == Ev::Open).count(), 1);
 }
@@ -523,14 +526,14 @@ fn a_config_for_another_bus_is_refused_with_no_traffic() {
     c.bus_mode = 0; // 400 kHz external: not this image's mode
     b.core.borrow_mut().job = Some(c);
     b.run(BUILT, 5_000);
-    assert_eq!(b.core.borrow().results, vec![Err(ProbeError::Bus)]);
+    assert_eq!(b.core.borrow().results, vec![Err(EddyProbeError::Bus)]);
     assert!(transfers(&b.log()).is_empty());
     let b = Bench::new();
     let mut c = cfg();
-    c.bus = ProbeBus::Board(1);
+    c.bus = EddyProbeBus::Board(1);
     b.core.borrow_mut().job = Some(c);
     b.run(BUILT, 5_000);
-    assert_eq!(b.core.borrow().results, vec![Err(ProbeError::Bus)]);
+    assert_eq!(b.core.borrow().results, vec![Err(EddyProbeError::Bus)]);
     assert!(transfers(&b.log()).is_empty());
 }
 
@@ -540,7 +543,7 @@ fn a_bus_error_during_configuration_ends_the_session() {
     let b = configured_bench();
     b.chip.borrow_mut().faults = vec![Some(Fault::Arbitration)];
     b.run(BUILT, 15_000);
-    assert_eq!(b.core.borrow().results, vec![Err(ProbeError::Bus)]);
+    assert_eq!(b.core.borrow().results, vec![Err(EddyProbeError::Bus)]);
     let ev: Vec<Ev> = b
         .log()
         .iter()
@@ -571,16 +574,20 @@ fn each_status_fault_flag_and_data_flag() {
         b.run(BUILT, 12_000);
         let core = b.core.borrow();
         let got: Vec<_> = core.pushes.iter().map(|p| p.1).collect();
-        if s == kiseki_proto::PROBE_STATUS_AHE {
+        if s == kiseki_proto::EDDY_PROBE_STATUS_AHE {
             // Tolerated: the conversion is read and pushed as Far.
-            assert_eq!(got[0], ProbeReading::Far(s), "bit {bit}");
+            assert_eq!(got[0], EddyProbeReading::Far(s), "bit {bit}");
             assert!(core.pushes[0].2.is_some());
         } else {
             // Fatal: Status, no DATA read in that poll; the pending
             // conversion is read on the next.
-            assert_eq!(got[0], ProbeReading::Status(s | STATUS_NEW), "bit {bit}");
+            assert_eq!(
+                got[0],
+                EddyProbeReading::Status(s | STATUS_NEW),
+                "bit {bit}"
+            );
             assert!(core.pushes[0].2.is_none());
-            assert_eq!(got[1], ProbeReading::Data(0), "bit {bit}");
+            assert_eq!(got[1], EddyProbeReading::Data(0), "bit {bit}");
         }
     }
     // DATA flag bits (31:28) are passed on as read.
@@ -591,7 +598,10 @@ fn each_status_fault_flag_and_data_flag() {
         c.status = vec![STATUS_NEW];
     }
     b.run(BUILT, 12_000);
-    assert_eq!(b.core.borrow().pushes[0].1, ProbeReading::Data(0x8001_0000));
+    assert_eq!(
+        b.core.borrow().pushes[0].1,
+        EddyProbeReading::Data(0x8001_0000)
+    );
 }
 
 #[test]
@@ -614,7 +624,10 @@ fn a_stale_chip_pushes_nothing() {
 fn assert_recovered(b: &Bench) {
     let log = b.log();
     let core = b.core.borrow();
-    assert_eq!(core.pushes.first().map(|p| p.1), Some(ProbeReading::Bus));
+    assert_eq!(
+        core.pushes.first().map(|p| p.1),
+        Some(EddyProbeReading::Bus)
+    );
     let close = log.iter().position(|e| e.1 == Ev::Close).unwrap();
     assert_eq!(log[close + 1].1, Ev::Lines);
     assert_eq!(log[close + 1].0, log[close].0, "lines taken at the close");
@@ -721,7 +734,7 @@ fn a_bus_held_low_is_cleared_until_free_then_restored() {
     assert_eq!(
         core.pushes
             .iter()
-            .filter(|p| p.1 == ProbeReading::Bus)
+            .filter(|p| p.1 == EddyProbeReading::Bus)
             .count(),
         3
     );
@@ -759,7 +772,7 @@ fn a_dead_bus_is_retried_at_the_retry_pace_without_end() {
     assert!(
         core.pushes
             .iter()
-            .filter(|p| p.1 == ProbeReading::Bus)
+            .filter(|p| p.1 == EddyProbeReading::Bus)
             .count()
             >= opens
     );

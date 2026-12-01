@@ -70,13 +70,13 @@ The endpoints by area (the full table with types is `ENDPOINTS` in the code):
 | stop groups and inputs | `kiseki/group/join`, `kiseki/trigger/arm`, `kiseki/group/disarm`, `kiseki/group/list`, `kiseki/input/levels`, `kiseki/input/cfg` |
 | pins and sensors | `kiseki/pin/toggle`, `kiseki/sensor/cfg` |
 | thermal | `kiseki/thermal/info`, `kiseki/heater/cfg`, `kiseki/fan/cfg`, `kiseki/heater/release` |
-| eddy probe | `kiseki/probe/cfg`, `kiseki/probe/stream` |
+| eddy probe | `kiseki/eddy-probe/cfg`, `kiseki/eddy-probe/stream` |
 
 Topics:
 
 | direction | topics |
 |---|---|
-| device to host | `kiseki/fault`, `kiseki/motion/credit`, `kiseki/sensor/batch`, `kiseki/trigger/fired`, `kiseki/trigger/alive`, `kiseki/group/stopped`, `kiseki/thermal/report`, `kiseki/probe/batch` |
+| device to host | `kiseki/fault`, `kiseki/motion/credit`, `kiseki/sensor/batch`, `kiseki/trigger/fired`, `kiseki/trigger/alive`, `kiseki/group/stopped`, `kiseki/thermal/report`, `kiseki/eddy-probe/batch` |
 | host to device | `kiseki/group/stop`, `kiseki/group/alive`, `kiseki/heater/set`, `kiseki/fan/set` |
 
 Heater and fan commands are topics on purpose: the device's answer is the

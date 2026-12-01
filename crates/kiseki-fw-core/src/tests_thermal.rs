@@ -58,7 +58,7 @@ impl Sensors for Mock {
     }
 }
 impl DeviceIdentity for Mock {}
-impl crate::Probes for Mock {}
+impl crate::EddyProbes for Mock {}
 impl crate::Leds for Mock {}
 impl Thermal for Mock {
     fn adc_count(&self) -> u8 {
@@ -890,7 +890,7 @@ fn dead_can_link_heater_deadline_and_host_loss_still_act() {
     assert!(d.hal().heater[0]);
     // The host is gone: no node frame arrives any more, but discovery
     // traffic from other hosts or passive scans goes on (every 10 ms a
-    // QUERY of each scope, PROBE, READ_ID, TWIN and an unforced RESET for
+    // QUERY of each scope, EDDY_PROBE, READ_ID, TWIN and an unforced RESET for
     // our key), handled exactly as the firmware does. None of it may keep
     // the device alive. Within the 1 s host-loss timeout (shorter than the
     // 2 s heater deadline) the heater is off.
@@ -1236,7 +1236,7 @@ fn ctx_h_stop_word_reaches_m_next_tick() {
     }
 }
 
-/// The probe cell: a reader racing the writer on another thread gets
+/// The eddy probe cell: a reader racing the writer on another thread gets
 /// either a consistent copy or nothing, never a torn one (under Miri:
 /// also data-race free).
 #[test]

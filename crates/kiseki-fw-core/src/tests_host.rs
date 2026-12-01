@@ -35,7 +35,7 @@ impl StepOutput for Mock {
     }
 }
 impl DeviceIdentity for Mock {}
-impl crate::Probes for Mock {}
+impl crate::EddyProbes for Mock {}
 impl crate::Leds for Mock {}
 impl Thermal for Mock {}
 impl Sensors for Mock {
@@ -387,7 +387,7 @@ fn limit_is_cached_in_ticks_when_set() {
     );
 }
 
-/// An image without the eddy probe (`Probes::EDDY_PROBE` false, the
+/// An image without the eddy probe (`EddyProbes::EDDY_PROBE` false, the
 /// default) has no `kiseki/eddy-probe/stats` handler: the request is an
 /// unknown key (`ldc` review finding 1: its reply encoder costs flash in
 /// every image otherwise).

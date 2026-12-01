@@ -362,7 +362,7 @@ fn whole_mesh_range_check() {
 }
 
 #[test]
-fn noisy_probe_is_refused() {
+fn noisy_eddy_probe_is_refused() {
     let (_cfg, _o, m, sim) = trident_up("noise", trident_surface(), 0.03);
     let (r, _) = calibrate(&m);
     assert!(
@@ -405,7 +405,7 @@ fn eddy_failures() {
     let (m, sim) = bring_up(&cfg, &o);
     m.home(&[]).unwrap();
     // A coil that sees nothing (amplitude error) mid-run: refused, no mesh.
-    sim.probe().unwrap().lock().unwrap().fault = kiseki_sim::SimProbeFault::Amplitude;
+    sim.eddy_probe().unwrap().lock().unwrap().fault = kiseki_sim::SimEddyProbeFault::Amplitude;
     let (r, _) = calibrate(&m);
     println!("{r:?}");
     assert!(
@@ -413,7 +413,7 @@ fn eddy_failures() {
         "{r:?}"
     );
     assert!(m.bed_mesh().is_none());
-    sim.probe().unwrap().lock().unwrap().fault = kiseki_sim::SimProbeFault::None;
+    sim.eddy_probe().unwrap().lock().unwrap().fault = kiseki_sim::SimEddyProbeFault::None;
     // A bed far below the reading height at one corner: above the
     // calibrated range (or beyond max-range).
     sim.set_bed_tilt([0.0, 0.03, 0.0]);

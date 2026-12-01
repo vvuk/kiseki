@@ -22,10 +22,10 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod eddy_probe;
 pub mod mesh;
 pub mod neopixel;
 mod parse;
-pub mod probe;
 pub mod probing;
 mod stall;
 pub mod thermal;
@@ -185,8 +185,8 @@ pub(crate) struct RawAxis {
     pub max_velocity: Option<f64>,
     pub max_accel: Option<f64>,
     pub endstop: Option<RawEndstop>,
-    /// `endstop probe="<name>"`.
-    pub probe: Option<(String, Origin)>,
+    /// `endstop eddy-probe="<name>"`.
+    pub eddy_probe: Option<(String, Origin)>,
     /// `endstop stall="<stepper>" threshold=N`.
     pub stall: Option<RawStall>,
     pub homing: Option<RawHoming>,
@@ -651,9 +651,9 @@ pub struct AxisConfig {
     /// Sensorless homing: `endstop` is then the DIAG input of this
     /// stepper's TMC2209 (`endstop stall="<stepper>" threshold=N`).
     pub stall: Option<StallConfig>,
-    /// Homes against the probe of this name instead (`endstop
-    /// probe="eddy"`; Z only, [`PrinterConfig::probe`]).
-    pub probe: Option<String>,
+    /// Homes against the eddy probe of this name instead (`endstop
+    /// eddy-probe="eddy"`; Z only, [`PrinterConfig::eddy_probe`]).
+    pub eddy_probe: Option<String>,
     /// Homing.
     pub homing: Option<HomingConfig>,
     /// Z with a switch probe as its endstop: the probe's X/Y offset from
@@ -895,7 +895,7 @@ pub struct PrinterConfig {
     /// The extruder, if configured.
     pub extruder: Option<ExtruderConfig>,
     /// The eddy-current probe, if configured (at most one).
-    pub probe: Option<probe::ProbeConfig>,
+    pub eddy_probe: Option<eddy_probe::EddyProbeConfig>,
     /// Z tilt levelling, if configured.
     pub z_tilt: Option<ztilt::ZTiltConfig>,
     /// Point-probing settings (Z tilt, bed mesh); defaults without a
@@ -937,7 +937,7 @@ impl PrinterConfig {
     /// probe's `probe-offset` (0 0 when none is given).
     pub fn probe_xy_offset(&self) -> (f64, f64) {
         let z = self.axis(Axis::Z);
-        match (&z.probe, &self.probe) {
+        match (&z.eddy_probe, &self.eddy_probe) {
             (Some(_), Some(p)) => p.offset,
             _ => z.probe_offset.unwrap_or((0.0, 0.0)),
         }
@@ -1046,22 +1046,23 @@ impl PrinterConfig {
             }
         }
         if let Some(z) = self.axes.get(2)
-            && let Some(p) = &z.probe
+            && let Some(p) = &z.eddy_probe
         {
-            let _ = writeln!(s, "  axis Z: homes against probe {p}");
+            let _ = writeln!(s, "  axis Z: homes against eddy probe {p}");
         }
-        if let Some(p) = &self.probe {
+        if let Some(p) = &self.eddy_probe {
             let _ = writeln!(
                 s,
-                "  probe {}: ldc1612 at 0x{:02x} channel {} on {}:{}, f_REF {} Hz, {:.1} samples/s (RCOUNT {}), trigger at {} mm, homing speed limit {:.2} mm/s, coil offset X{} Y{}",
+                "  eddy-probe {}: ldc1612 at 0x{:02x} channel {} on {}:{}, f_REF {} Hz, {:.1} samples/s (RCOUNT {}), trigger at {} mm, homing speed limit {:.2} mm/s, coil offset X{} Y{}",
                 p.name,
                 p.address,
                 p.channel,
                 self.devices[p.device].name,
                 match &p.bus {
-                    probe::ProbeBusConfig::Board { name, scl, sda, .. } =>
+                    eddy_probe::EddyProbeBusConfig::Board { name, scl, sda, .. } =>
                         format!("{name} (SCL {scl}, SDA {sda})"),
-                    probe::ProbeBusConfig::Pins { scl, sda } => format!("pins SCL {scl} SDA {sda}"),
+                    eddy_probe::EddyProbeBusConfig::Pins { scl, sda } =>
+                        format!("pins SCL {scl} SDA {sda}"),
                 },
                 p.f_ref(),
                 1.0 / p.conversion_s(),
@@ -1083,9 +1084,9 @@ impl PrinterConfig {
                         m.h_hi,
                         m.rms
                     ),
-                    (None, Some(probe::CalibrationProblem::Mismatch { .. })) =>
-                        "made with other chip settings: re-run `probe-calibrate`".into(),
-                    (None, _) => "missing: run `probe-calibrate` before homing Z".into(),
+                    (None, Some(eddy_probe::CalibrationProblem::Mismatch { .. })) =>
+                        "made with other chip settings: re-run `eddy-eddy-probe-calibrate`".into(),
+                    (None, _) => "missing: run `eddy-eddy-probe-calibrate` before homing Z".into(),
                 }
             );
         }
@@ -1253,7 +1254,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_sensors = Vec::new();
     let mut raw_leds = Vec::new();
     let mut raw_neopixels = Vec::new();
-    let mut raw_probes = Vec::new();
+    let mut raw_eddy_probes = Vec::new();
     let mut raw_ztilt = None;
     let mut raw_probing = None;
     let mut raw_mesh = None;
@@ -1277,7 +1278,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Kinematics(k) => raw_kin = Some(k),
             Top::Axis(a) => raw_axes.push(a),
             Top::Extruder(x) => raw_extruder = Some(x),
-            Top::Probe(p) => raw_probes.push(p),
+            Top::EddyProbe(p) => raw_eddy_probes.push(p),
             Top::ZTilt(z) => raw_ztilt = Some(z),
             Top::Probing(p) => raw_probing = Some(p),
             Top::BedMesh(m) => raw_mesh = Some(m),
@@ -2060,11 +2061,11 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
         let mut stall = None;
         if let Some(rs) = &a.stall {
-            if a.endstop.is_some() || a.probe.is_some() {
+            if a.endstop.is_some() || a.eddy_probe.is_some() {
                 e.at(
                     &rs.origin,
                     format!(
-                        "axis {ax}: one `endstop` per axis (a switch input, a probe or `stall=`)"
+                        "axis {ax}: one `endstop` per axis (a switch input, an eddy probe or `stall=`)"
                     ),
                     None,
                 );
@@ -2218,12 +2219,12 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             max_accel,
             endstop,
             stall,
-            probe: a.probe.as_ref().map(|p| p.0.clone()),
+            eddy_probe: a.eddy_probe.as_ref().map(|p| p.0.clone()),
             probe_offset: a.probe_offset.as_ref().map(|p| (p.0, p.1)),
             input_shaper: a.input_shaper.as_ref().map(|p| p.0),
-            // Probe homing: one approach, the probe's reading sets Z.
+            // Eddy-probe homing: one approach, the probe's reading sets Z.
             homing: homing.map(|mut h| {
-                if a.probe.is_some() {
+                if a.eddy_probe.is_some() {
                     h.second_speed = None;
                 }
                 h
@@ -2241,7 +2242,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         if let Some((.., oo)) = &a.probe_offset {
             if ax != Axis::Z {
                 e.at(oo, format!("axis {ax}: `probe-offset` is only for Z"), None);
-            } else if a.endstop.is_none() || a.stall.is_some() || a.probe.is_some() {
+            } else if a.endstop.is_none() || a.stall.is_some() || a.eddy_probe.is_some() {
                 e.at(
                     oo,
                     "axis Z: `probe-offset` is for a switch-type probe as the Z endstop (`endstop \"<device>:<input>\"`); the eddy probe has its own `offset`",
@@ -2249,36 +2250,42 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 );
             }
         }
-        if let Some((pn, po)) = &a.probe {
+        if let Some((pn, po)) = &a.eddy_probe {
             if a.endstop.is_some() {
                 e.at(
                     po,
-                    format!("axis {ax}: both an endstop input and `endstop probe=`"),
+                    format!("axis {ax}: both an endstop input and `endstop eddy-probe=`"),
                     None,
                 );
             }
             if ax != Axis::Z {
-                e.at(po, format!("axis {ax}: only Z homes against a probe"), None);
+                e.at(
+                    po,
+                    format!("axis {ax}: only Z homes against an eddy probe"),
+                    None,
+                );
             }
             if let Some(h) = &a.homing {
                 if h.direction != Some(Direction::Min) {
                     e.at(
                         &h.origin,
-                        format!("axis {ax}: probe homing is toward the bed: `direction \"min\"`"),
+                        format!(
+                            "axis {ax}: eddy-probe homing is toward the bed: `direction \"min\"`"
+                        ),
                         None,
                     );
                 }
                 if h.position.is_some() || h.second_speed.is_some() || h.second_approach.is_some() {
                     e.at(
                         &h.origin,
-                        format!("axis {ax}: `position`, `second-speed` and `second-approach` do not apply to probe homing (the probe's reading sets Z)"),
+                        format!("axis {ax}: `position`, `second-speed` and `second-approach` do not apply to eddy-probe homing (the probe's reading sets Z)"),
                         None,
                     );
                 }
                 if h.xy.is_none() {
                     e.at(
                         &h.origin,
-                        format!("axis {ax}: probe homing needs `xy-position` (where the coil is over the bed)"),
+                        format!("axis {ax}: eddy-probe homing needs `xy-position` (where the coil is over the bed)"),
                         None,
                     );
                 }
@@ -2315,7 +2322,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 )),
             ),
             Some(a) => {
-                if a.homing.is_some() && a.endstop.is_none() && a.probe.is_none() {
+                if a.homing.is_some() && a.endstop.is_none() && a.eddy_probe.is_none() {
                     e.at(
                         &file_origin,
                         format!("axis {ax} has `homing` but no `endstop`"),
@@ -2353,19 +2360,19 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         raw_neopixels,
         &mut e,
     );
-    let mut probe = probe::resolve(
+    let mut eddy_probe = eddy_probe::resolve(
         &devices,
         &mut find,
         &mut claim,
-        raw_probes,
+        raw_eddy_probes,
         path,
         &mut e,
         &mut warnings,
     );
     if let Some(z) = &axes[2]
-        && let Some(pn) = &z.probe
+        && let Some(pn) = &z.eddy_probe
     {
-        match &mut probe {
+        match &mut eddy_probe {
             Some(p) if p.name == *pn => {
                 let xy = z.homing.as_ref().and_then(|h| h.xy);
                 if p.calibration_xy.0.is_nan() {
@@ -2380,14 +2387,14 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         e.at(
                             &p.origin,
                             format!(
-                                "axis Z: probe homing speed {} mm/s is above the probe's limit {lim:.2} mm/s (at most {} mm/s and a quarter of home-trigger-height per stop latency, docs/eddy-probe.md)",
-                                h.speed, probe::PROBE_MAX_HOMING_SPEED
+                                "axis Z: eddy-probe homing speed {} mm/s is above the eddy probe's limit {lim:.2} mm/s (at most {} mm/s and a quarter of home-trigger-height per stop latency, docs/eddy-probe.md)",
+                                h.speed, eddy_probe::EDDY_PROBE_MAX_HOMING_SPEED
                             ),
                             None,
                         );
                     }
                 }
-                // Probe homing and calibration place the COIL over the
+                // Eddy-probe homing and calibration place the COIL over the
                 // given point (the nozzle goes to point - offset): both the
                 // coil point and the nozzle point must lie inside the X/Y
                 // limits (the only bed geometry known here). A point that
@@ -2406,8 +2413,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                             if !(x.min..=x.max).contains(&px) || !(y.min..=y.max).contains(&py) {
                                 e.at(
                                     &p.origin,
-                                    format!("probe `{}`: for {what} X{cx} Y{cy} (the coil's position) the {who} is at X{px} Y{py}, outside the X/Y limits X{}..{} Y{}..{} (coil offset X{} Y{})", p.name, x.min, x.max, y.min, y.max, p.offset.0, p.offset.1),
-                                    Some("for probe homing `xy-position` and `calibration-xy` are where the coil goes; the nozzle goes there minus `offset`".into()),
+                                    format!("eddy-probe `{}`: for {what} X{cx} Y{cy} (the coil's position) the {who} is at X{px} Y{py}, outside the X/Y limits X{}..{} Y{}..{} (coil offset X{} Y{})", p.name, x.min, x.max, y.min, y.max, p.offset.0, p.offset.1),
+                                    Some("for eddy-probe homing `xy-position` and `calibration-xy` are where the coil goes; the nozzle goes there minus `offset`".into()),
                                 );
                             }
                         }
@@ -2416,18 +2423,18 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             }
             _ => e.at(
                 &file_origin,
-                format!("axis Z: `endstop probe=\"{pn}\"`: no probe named `{pn}`"),
+                format!("axis Z: `endstop eddy-probe=\"{pn}\"`: no eddy-probe named `{pn}`"),
                 None,
             ),
         }
     }
-    if let Some(p) = &probe
+    if let Some(p) = &eddy_probe
         && p.calibration_xy.0.is_nan()
     {
         e.at(
             &p.origin,
             format!(
-                "probe `{}`: give `calibration-xy` (no Z homing `xy-position` to default to)",
+                "eddy-probe `{}`: give `calibration-xy` (no Z homing `xy-position` to default to)",
                 p.name
             ),
             None,
@@ -2435,7 +2442,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     }
     let probing = raw_probing.unwrap_or_default();
     let z_tilt = ztilt::resolve(raw_ztilt, &steppers, &axes, &probing, &mut e);
-    let bed_mesh = mesh::resolve(raw_mesh, &axes, probe.as_ref(), &probing, &mut e);
+    let bed_mesh = mesh::resolve(raw_mesh, &axes, eddy_probe.as_ref(), &probing, &mut e);
     if !e.0.is_empty() {
         return Err(Error(e.0));
     }
@@ -2529,7 +2536,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         leds,
         neopixels,
         extruder,
-        probe,
+        eddy_probe,
         z_tilt,
         probing,
         bed_mesh,

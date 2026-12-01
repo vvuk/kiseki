@@ -182,7 +182,7 @@ Endstops belong to the axis, not to a motor. Three kinds:
 |---|---|
 | `endstop "main:X-STOP" trigger="high" [pull="up"]` | a switch or probe on any free input pin the board breaks out (a board `input`, a header pin such as `main:EXP1.8`, or a raw pin `main:@PC14`) |
 | `endstop stall="x" threshold=80` | sensorless: the named stepper's TMC2209 stall output |
-| `endstop probe="eddy"` | the eddy probe |
+| `endstop eddy-probe="eddy"` | the eddy probe |
 
 `trigger` is the electrical level that means "triggered". **Check it before
 the first homing** with the `endstops` command
@@ -218,7 +218,7 @@ is set above half of what the belt motors can step.
 ### Probe, heaters, fans
 
 ```kdl
-probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {
+eddy-probe "eddy" scl="main:EXP1.4" sda="main:EXP1.5" {
     chip "ldc1612" address=0x2a channel=0
     reference-clock "external" hz=12_000_000
     drive-current 15
@@ -245,7 +245,7 @@ fan "hotend-fan" output="main:FAN1" {
 ```
 
 * The probe's I2C pins must be the ones the firmware was built for
-  (`KISEKI_PROBE`, [Building firmware](02-building-firmware.md)); the device
+  (`KISEKI_EDDY_PROBE`, [Building firmware](02-building-firmware.md)); the device
   refuses another bus.
 * `max-temp` is the hard limit at which the *device* shuts the heater down.
   `max-target` is the highest target the host accepts and must be strictly

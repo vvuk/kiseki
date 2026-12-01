@@ -51,7 +51,7 @@
 //! the body costs nothing either.
 //!
 //! **Why 8.** A single long tick is legitimate (an ADC sample with the
-//! thermal checks, a probe batch, a catch-up after the lock was held), and
+//! thermal checks, an eddy probe batch, a catch-up after the lock was held), and
 //! so are a few in a row; 8 in a row above 7/8 is not.
 //!
 //! **One long tick near the budget.** A single tick of length `L` in a
