@@ -4437,7 +4437,11 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - [ ] **Closes:** that a tick with two samples per motor across a reversal
   is at most two bursts on hardware and loses no motion tick at the SKR's
   advertised limit (decisions rows "G0 burst limit at 10 kHz", "Due
-  samples against the tick's scheduled time"; `StepBuffer` two banks).
+  samples against the tick's scheduled time"; `StepBuffer` two banks;
+  the SysTick grid of `tick_grid`, which the simulator cannot check: it
+  models no entry jitter). On a timed image the same rule moves sample
+  hand-over by up to one tick (decisions row); #172-style timed numbers
+  were taken with the old rule.
   #186 lost 18 ticks here at 14 with the old buffer.
 - **Equipment:** SKR Mini E3 V3.0 on USB, J-Link for resets, drivers held
   off by the bench image (no motor, heater or fan driven). Optional: the
@@ -4458,8 +4462,9 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 
 - **Pass:** each of the ten runs (each a new start phase): no fault,
   bit-exact, `motion ticks lost` 0, guard not tripped, longest tick under
-  1600 (two periods; model of the reversal tick 1192 at 12 without the
-  chore), and every 10 s log line `burst ticks: most emits in one tick`
+  1600 (two periods; model of the reversal tick 1192 at 12, which may
+  already hold one chore: `segment` came from a measured tick that
+  included its chore, so add none), and every 10 s log line `burst ticks: most emits in one tick`
   at most 2. Record per run the longest tick, `over`, the entry lateness
   from own overrun, and the log's count of ticks with a motor stepping
   twice (expected small and the same order across runs: the start phase
@@ -4487,7 +4492,8 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   (no lost tick, longest tick under 1600) and the log's most emits per
   tick at most 2 throughout. Record the highest clean pass per repeat and
   the longest tick per N; the model predicts the reversal tick 1000 +
-  16 N plus the chore (13: 1208, over the 1200 budget; a lost tick is
+  16 N, up to one chore included (`segment` is a residual of a measured
+  tick that held its chore; 13: 1208, over the 1200 budget; a lost tick is
   expected only past two periods, about N = 37 by the model, so passes
   above 12 are likely and do not raise the limit by themselves).
 - **Then:** refit `segment` (longest tick of the reversal rows minus the

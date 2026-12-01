@@ -271,8 +271,11 @@ pub const H7_BURST_PERIOD: u32 = 400;
 ///   less this model's cost of that tick as the firmware then ran it (five
 ///   `emit` calls of 14 slots, the single buffer before ksk-dphk: 1589),
 ///   over the four motors; it holds the four segment ends and starts and
-///   whatever else that tick carried. No margin (it is a residual of a
-///   measurement, not counted code).
+///   whatever else that tick carried: the measured tick runs from entry
+///   to the end of the body (no entry lateness) and includes its chore,
+///   possibly the thermal one (about 186), so a reversal tick from this
+///   model already holds up to one chore. An estimate from one
+///   measurement, no margin (a residual, not counted code); refit by #189.
 /// * `margin_pct` 25 on the ESTIMATED terms.
 /// * budget: one sample per motor within the overrun guard's window rule,
 ///   7/8 of the period ([`crate::tick_guard::budget`]: 700); a catch-up

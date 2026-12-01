@@ -399,15 +399,24 @@ poll) first emits what is buffered, so samples keep their order.
   **Due rule (ksk-dphk).** fw-core decides which samples are due against
   the tick's scheduled time (`Clock::tick_time`), not against `now` read
   after the intake: the firmware reports the tick's place on the SysTick
-  grid (`BoardHal::note_tick_entry`; the entry time on a `bench-lean`
-  image), the simulator's clock stands still during a tick so its `now`
-  is that time. Before, a stream whose start phase fell inside the
+  grid (`kiseki_fw_support::tick_grid` from `BoardHal::note_tick_entry`;
+  the entry time on a `bench-lean` image). The grid is anchored once at
+  the first SysTick trigger (entry time less the SysTick counter's
+  elapsed count) and moves by whole periods only, so entry jitter never
+  shifts it. The simulator's clock stands still during a tick so its
+  `now` is that time; it models neither entry jitter nor intake length
+  and so does not confirm the rule (hardware tests #188, #189). Before, a stream whose start phase fell inside the
   intake's jitter (up to about 250 device ticks) had some samples
   deferred a tick and played two in the next: the two-sample ticks behind
   #186, which varied with each run's start tick. Each sample now plays at
   the first tick at or after its time (test
-  `due_samples_follow_the_scheduled_tick_time`). Two-sample ticks remain
-  after a late entry (an overrun, a masked section of a period).
+  `due_samples_follow_the_scheduled_tick_time`; grid arithmetic:
+  `tick_grid` tests). Every tick that loses no trigger plays exactly one
+  sample per moving motor; a tick entered one or more whole periods late
+  (an overrun, a masked section of a period) plays up to two. Timed
+  output evaluates `tick_time + lead`: a sample is handed over at the
+  same tick as before or one later, so its margin before its window
+  shrinks by the entry lateness (one period less that lateness remains).
 
   Typical tick (the model is fitted to the sweep's highest running mean, so its output is a running-mean tick, not the worst single tick): `other + m*motor + emit + n*slot + est(m*plan + (r-1)*run
   + dir)` with `r = min(m, n)` runs of slots. Catch-up tick: `other +
@@ -460,6 +469,12 @@ poll) first emits what is buffered, so samples keep their order.
   at 24), one motor 421 + 16 N. Merging catch-up tick of four motors at
   12: 805. Worst tick of four motors reversing at 14: 1589 modelled as
   the firmware ran it before ksk-dphk (1738 measured, #186), 1224 after.
+  The `segment` term (37) is an estimate from that one measurement. The
+  measured tick runs from the interrupt's entry to the end of its body
+  (entry lateness not included) and includes that tick's housekeeping
+  chore, which may have been the thermal one (about 186): the modelled
+  reversal tick (1192 at 12) therefore already holds up to one chore and
+  is compared with the 1600 lost-tick bound directly, never plus a chore.
   These are predictions; hardware tests #188 and #189 re-run profile c and
   the `rev4` series on the two-burst firmware.
 

@@ -885,6 +885,10 @@ hashes do not matter. It does not see: callees of the listed functions
 function is listed), calls through a register, and images other than the
 SKR. Counts at `b3bd30b7`: fast_path_busy 1482, start_segment 145,
 segment_done 143, SysTick 3453, emit_pending 638, pulse_run_one 50.
+Bounds are tight as of ksk-dphk (fix round, 2026-12-01: start_segment
+195/200, segment_done 176/180, SysTick 3397/3550, emit_pending 630/700):
+the next change to the segment path will likely trip them; raise a bound
+only with the reason and a review, never to make the check pass.
 
 To change a bound or the allowed set: build (`cargo build --release`),
 run the script, read the counts it prints, edit `CHECKS` in the script in
@@ -893,7 +897,8 @@ message (and a bench run if the per-tick path grew). An allowed helper is
 added only with its call site named in the script.
 
 Normal-image cost of the statistics (review minor 7): the entry-lateness
-bookkeeping (`hal.rs` `note_tick_entry`) is in every image except
+bookkeeping (`hal.rs` `note_tick_entry`, the grid arithmetic in
+`kiseki_fw_support::tick_grid`, inlined) is in every image except
 `bench-lean`: a lost-tick counter on every tick and a 32-bit division,
 only when an entry is a whole period or more late. Hardware numbers
 attributed to "statistics fixes" in #163 include it.

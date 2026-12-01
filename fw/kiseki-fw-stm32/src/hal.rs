@@ -642,10 +642,11 @@ pub struct BoardHal {
     /// `tick-profile`: per-phase costs of the tick.
     #[cfg(feature = "tick-profile")]
     pub profile: Profile,
-    /// Expected device-tick time of the next motion tick entry (rebased to
-    /// the earliest phase seen), `None` before the first tick.
+    /// The SysTick grid: expected device-tick time of the next motion tick
+    /// entry, anchored once on the first trigger
+    /// (`kiseki_fw_support::tick_grid`).
     #[cfg_attr(feature = "bench-lean", allow(dead_code))]
-    tick_expected: Option<u32>,
+    tick_grid: kiseki_fw_support::tick_grid::TickGrid,
     /// The scheduled time of the motion tick being run (its place on the
     /// SysTick grid, [`Self::note_tick_entry`]; the entry time on a
     /// `bench-lean` image): `Clock::tick_time`, the time fw-core decides
@@ -978,7 +979,7 @@ impl BoardHal {
             tick_cost: kiseki_fw_support::tick_guard::CostStats::new(),
             #[cfg(feature = "tick-profile")]
             profile: Profile::new(),
-            tick_expected: None,
+            tick_grid: kiseki_fw_support::tick_grid::TickGrid::new(),
             tick_at: 0,
             tick_late_max: 0,
             tick_lost: 0,
@@ -1157,10 +1158,11 @@ impl BoardHal {
 
     /// Record a motion tick's entry time (`start`, the interrupt's first
     /// statement, device ticks): its lateness versus the expected time
-    /// (previous expected + one period). An entry earlier than expected
-    /// rebases the expectation (the first ticks may themselves have been
-    /// late), so the maximum is the worst delay seen against the best
-    /// phase. An entry a whole period or more late answers several
+    /// (previous expected + one period), on the SysTick grid anchored once
+    /// at the first trigger (`kiseki_fw_support::tick_grid`, read from the
+    /// SysTick counter; ksk-dphk fix round: entry jitter never moves the
+    /// grid, so the scheduled time `tick_at` advances by exactly one period
+    /// per tick that loses no trigger). An entry a whole period or more late answers several
     /// triggers at once (SysTick keeps one pending bit): the later ones
     /// are counted as lost and the expectation moves past them, so the
     /// next entries are measured against the trigger they answer (before,
@@ -1181,20 +1183,28 @@ impl BoardHal {
     /// extra tick cost) the maximum is the whole lateness.
     #[cfg_attr(feature = "bench-lean", allow(dead_code))]
     pub fn note_tick_entry(&mut self, start: u32, period: u32, site: u8) {
-        let expected = match self.tick_expected {
-            Some(e) => e,
-            None => start,
-        };
-        // Signed distance of this entry from the expectation.
-        let late = start.wrapping_sub(expected) as i32;
-        let mut base = if late < 0 { start } else { expected };
-        if late > 0 {
+        // The grid (`kiseki_fw_support::tick_grid`): anchored once on the
+        // SysTick trigger, never moved by entry jitter.
+        let p = self.tick_grid.place(start, period, || {
+            let (now, cur) = (
+                TickTimer::now_raw(),
+                cortex_m::peripheral::SYST::get_current(),
+            );
+            kiseki_fw_support::tick_grid::systick_trigger(
+                now,
+                crate::motion::SYSTICK_RELOAD,
+                cur,
+                crate::motion::SYSCLK_HZ / TICK_HZ,
+            )
+        });
+        if p.late > 0 {
             #[cfg_attr(not(feature = "bench-stream"), allow(unused_mut))]
-            let mut l = late as u32;
+            let mut l = p.late;
             #[cfg(feature = "bench-stream")]
             {
                 // The previous body ended this far after the expected
                 // time (signed; at most the whole lateness).
+                let expected = p.at.wrapping_sub(p.lost.wrapping_mul(period));
                 let own = self.tick_prev_end.wrapping_sub(expected) as i32;
                 if own > 0 {
                     let own = (own as u32).min(l);
@@ -1206,17 +1216,11 @@ impl BoardHal {
                 self.tick_late_max = l;
                 self.tick_late_site = site;
             }
-            // Lost triggers count from the whole lateness.
-            let all = late as u32;
-            if all >= period && period > 0 {
-                // Rare (a lost tick): the 32-bit division is fine here.
-                let k = all / period;
-                self.tick_lost = self.tick_lost.wrapping_add(k);
-                base = base.wrapping_add(k.wrapping_mul(period));
-            }
         }
-        self.tick_at = base;
-        self.tick_expected = Some(base.wrapping_add(period));
+        if p.lost > 0 {
+            self.tick_lost = self.tick_lost.wrapping_add(p.lost);
+        }
+        self.tick_at = p.at;
     }
 
     /// The scheduled time of this motion tick (see `tick_at`): set from the

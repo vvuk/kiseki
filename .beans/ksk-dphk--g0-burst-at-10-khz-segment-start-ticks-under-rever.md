@@ -42,3 +42,10 @@ doubled up (run-to-run variation in #186).
   hardware tests #188, #189, fw/README, dev guide, AGENTS.md; OPEN row on
   reporting lost ticks. H723 follow-up bean ksk-d6vv. EBB36 image 80 bytes
   under the budget (was 292).
+
+## Fix round (review of 7856a1b2)
+
+- Grid arithmetic moved to `kiseki_fw_support::tick_grid` (pure, tested: on time, jitter, early, late by 1/2/3 periods, wrap, first tick, one sample per tick under jitter).
+- The grid is anchored once on the first SysTick trigger (entry minus the SysTick counter's elapsed count) and never moved by entry jitter (the first build re-anchored on each earlier entry).
+- Docs: timed build effect, simulator does not model entry jitter, `segment` is an estimate that may include a chore (#188/#189 criteria no longer add one), tick guard bounds tight.
+- Lag reporting: user decision 2026-12-01 recorded (no stop, counters read by the host; bean ksk-445a).

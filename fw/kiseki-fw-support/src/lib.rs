@@ -81,6 +81,7 @@ pub mod stall;
 pub mod step;
 pub mod step_interval;
 pub mod sw_uart;
+pub mod tick_grid;
 pub mod tick_guard;
 #[cfg(any(feature = "tx-room", test))]
 pub mod tx_room;
