@@ -320,8 +320,47 @@ sent), then the halts; `shutdown` and `Drop` too. Heater commands work in
 Connected, Configured and Ready; Faulted refuses them until `recover`.
 Details: [thermal.md](thermal.md).
 
-### Exit paths (PROPOSED)
+### Halt and exit paths (PROPOSED)
 
+* **A halt is never starved (the halt-pending rule, impl).**
+  `Machine::halt` must take the machine lock to fault the machine, and
+  `kiseki_time::Lock` is not fair: a thread that releases and locks again
+  at once (a job runner going to its next line) can win over a waiter,
+  and every operation used to clear the abort flag when it started
+  (`begin_op`). A stop landing at the end of one operation then waited
+  for all the following ones (7.2 s across six `G28 X`, 27.7 s with a bed
+  mesh). As built (`HaltGate` in `machine.rs`):
+  1. `halt` raises a halt-pending marker (with its reason) before
+     anything else, then the abort flag, then takes the lock with
+     `Lock::lock_urgent`: from that moment no `lock`/`try_lock` caller
+     takes it first. It applies the fault under the lock and only then
+     lowers the marker.
+  2. While the marker is raised: `begin_op` (every operation's start:
+     moves, homing, probing, mesh, z-tilt, probe calibration, enable,
+     queued motion from idle) refuses and faults the machine at once
+     with the halt's reason, before anything moves; every clear of the
+     abort flag (`begin_op`, the heat wait's start and end, `recover`)
+     goes through `clear_abort`, which leaves it raised (SeqCst: either
+     the clear sees the marker, or the halt's later store of the flag
+     follows it), so every abort check inside an operation still ends it;
+     `Machine::recover` refuses, and `Inner::recover` checks between
+     every device request and before its alignment move; `enable` checks
+     before energising each driver.
+  3. A fault applied while a halt is pending (no device to blame) takes
+     the halt's reason, not the operation's "aborted".
+
+  The bound: the halt runs when the current lock holder ends, and every
+  holder ends on the abort flag at its next poll (move supervision and
+  triggered approaches about 1 ms; homing, mesh and z-tilt stages; the
+  enable settle within 20 ms), or on the marker at its next device
+  request (`recover`: one round trip, one request timeout of 0.5 s if a
+  device does not answer). A heat wait, a dwell and queued motion do not
+  hold the lock across their waits. Short entries (`M104`, fans, status)
+  hold it for microseconds and cannot start while the halt waits. Without
+  a daemon nothing else changes: `kiseki-cli`'s signal halt is now prompt
+  too. Tests: `crates/kiseki-machine/tests/halt.rs`; daemon sweeps in
+  `crates/kiseki-daemon/tests/daemon.rs` (docs/daemon-proposal.md
+  section 12).
 * `kiseki-cli --config` handles SIGINT and SIGTERM (`ctrlc` crate, MIT
   or Apache-2.0), installed before bring-up: `Machine::halt` (abort: the
   running operation returns promptly; then a machine fault: heaters off,
@@ -334,7 +373,9 @@ Details: [thermal.md](thermal.md).
   finish (or fail, which releases what it touched), then shuts down and
   exits 130. A second signal exits at once. `Machine::abort` with no
   operation running has no effect (the flag is cleared when the next
-  operation starts).
+  operation starts; a halt's is not, see above). A signal during the
+  driver settle of `enable` ends it within 20 ms and faults the machine
+  (test `a_signal_during_enable_ends_it` in `kiseki-cli`).
 * Dropping a `Machine` without `shutdown` halts every device and releases
   every motor, best effort, at most 200 ms per request.
 * SIGKILL (or a crash) cannot be handled. USB (STM32 CDC-ACM): the
@@ -391,7 +432,7 @@ not involve. Sources of traffic, and the gaps found and fixed:
   ones only by their identify and clock sampling (well under 1 s).
 * Dropping the `Machine` without `shutdown` (host exits) halts every
   device and releases every motor, best effort, at most 200 ms per
-  request (`impl Drop for Machine`; see "Exit paths"). Where a request
+  request (`impl Drop for Machine`; see "Halt and exit paths"). Where a request
   does not get through, the device releases its drivers at its timeout.
   `Machine::shutdown` does the same and reports errors.
 

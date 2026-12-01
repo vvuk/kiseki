@@ -1359,6 +1359,54 @@ mod tests {
         assert!(parse(&["--config", "c", "print"]).is_err());
     }
 
+    /// The signal path (`m.halt("signal")` from the handler thread) during
+    /// the CLI's `enable` command: the settle wait ends on the halt's abort
+    /// and the command fails at once, the machine Faulted with the
+    /// signal's reason. Intended: before, a Ctrl-C during the settle was
+    /// dropped by the next operation (the halt then waited for it); now
+    /// a stop never sits out the settle time, here as in the daemon.
+    #[test]
+    fn a_signal_during_enable_ends_it() {
+        use kiseki_machine::sim::{SimOptions, SimPrinter};
+        use kiseki_machine::{Machine, MachineOptions, State};
+        use std::time::Duration;
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let cfg = kiseki_machine::sim::with_model_calibration(
+            kiseki_config::PrinterConfig::load(
+                format!("{root}/printers/ender3-skr-mini.kdl"),
+                &kiseki_config::LoadOptions {
+                    board_dirs: vec![format!("{root}/boards").into()],
+                },
+            )
+            .unwrap(),
+        );
+        let clk = kiseki_time::World::new(1);
+        let so = SimOptions {
+            clock: Some(clk.clone()),
+            start: Some([100.0, 100.0, 10.0]),
+            ..SimOptions::default()
+        };
+        let (_sim, links) = SimPrinter::spawn(&cfg, &so).unwrap();
+        let m = std::sync::Arc::new(Machine::start(cfg, links, MachineOptions::default()).unwrap());
+        let m2 = m.clone();
+        let j = clk
+            .spawn("cli", move || {
+                super::run_commands(&m2, &["enable; home".to_string()], None).is_err()
+            })
+            .unwrap();
+        clk.sleep(Duration::from_millis(50));
+        let t = clk.now();
+        m.halt("signal");
+        assert!(
+            clk.elapsed(t) <= Duration::from_millis(25),
+            "{:?}",
+            clk.elapsed(t)
+        );
+        assert!(j.join().unwrap(), "the enable command did not fail");
+        assert_eq!(m.state(), State::Faulted("signal".into()));
+        assert_eq!(m.homed(), [false; 3]);
+    }
+
     /// The CoreXY example on `--sim` (virtual time): the toolhead is found
     /// on the simulated CAN bus by its device id, then the machine homes.
     #[test]

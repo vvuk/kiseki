@@ -519,7 +519,7 @@ it again. A stop racing a recover therefore ends halted at every instant:
 |---|---|
 | while the recover waits in the queue | the recover is dropped with the queue (`cancelled`) |
 | after it was taken, before the machine's gate | `cancelled` if the command had not started (its stop count is stale); past that check the gate is shut: `fault`, "recover refused" |
-| after the gate, while `Machine::recover` holds the machine lock | `halt` waits for the lock and faults the machine again; the recover's answer is `fault`, "overtaken by an emergency stop" (or the recover's own alignment move ends on the abort flag: `fault`, "aborted") |
+| after the gate, while `Machine::recover` holds the machine lock | the recover sees the halt pending at its next device request (it checks between every request and before its alignment move) and ends there, machine still Faulted: `fault`, "machine faulted: emergency stop (api)"; or its alignment move ends on the abort flag: `fault`, "aborted"; or it had just finished: `fault`, "overtaken by an emergency stop". The halt runs next in every case |
 | after the recover finished | an ordinary stop of a ready machine; the latch is set again |
 
 In the third row the machine is `ready` between the end of the recover
@@ -530,14 +530,28 @@ targets. Other commands in flight when a stop arrives (enable, a move,
 homing, a job) end faulted either because the halt's abort flag stops
 them or because the halt follows them; none of them can clear a fault.
 
-**How long `estop` waits.** `Machine::halt` sets the abort flag at once
-and then needs the machine lock. Holders of that lock and what ends them:
-a triggered homing approach and a move's supervision (the abort flag, at
-their next poll), the driver settle wait of `enable` (the abort flag,
-checked every 20 ms: an additive change to `Machine::enable`, which then
-faults "aborted"), a `recover` (not interruptible: its device round trips
-and their timeouts bound it; not measured on hardware, OPEN). While the
-intake is inside `halt` it answers nothing else.
+**How long `estop` waits.** `Machine::halt` needs the machine lock. The
+rule that bounds the wait lives in `kiseki-machine`
+([host-architecture.md](host-architecture.md), "Halt and exit paths"):
+`halt` first raises a halt-pending marker that nothing but the halt
+itself lowers, then the abort flag, then takes the machine lock ahead of
+every other caller (`kiseki_time::Lock::lock_urgent`). So the halt runs
+as soon as the operation holding the lock, if any, has ended; no
+following operation (a job's next line, a queued command, the command
+thread's next call after the stop-count check) can take the lock first,
+and one that already has it is refused at its start (`begin_op`) or ends
+on the abort flag, which no clear can lower while the marker is raised.
+Per holder, the wait is:
+
+| the lock holder | ends at | bound on the simulator |
+|---|---|---|
+| a move's supervision, a homing approach, homing/mesh/z-tilt stages, probing | the abort flag, at its next poll | a supervision pass (about 1 ms) |
+| `enable` | the abort flag, before each driver is energised and every 20 ms of the settle wait | one device round trip, or 20 ms |
+| `recover` | the marker, between every device request and before its alignment move (which ends on the abort flag) | one device round trip; one request timeout (0.5 s) if a device does not answer |
+| a heat wait, a dwell, queued motion | not a holder: the lock is free between their polls; queued motion ends on the abort flag | none |
+| a short entry (`M104`, a fan, a status) | its own end | microseconds |
+
+While the intake is inside `halt` it answers nothing else.
 
 **API surface (14 methods, `api` 0):**
 
@@ -578,7 +592,7 @@ section 4; a request without a readable `id` is answered with `"id":null`.
 | WebSocket `Origin` equal to the daemon's own address | compared as text with the local address of the connection itself (the address the browser reached the daemon on; on loopback also its `localhost`, `127.0.0.1`, `[::1]` spellings) and `--allow-origin`; a request without `Origin` (not a browser) is accepted; `Host` is ignored (DNS rebinding). A daemon bound to `0.0.0.0` so serves its own page through any of the machine's addresses; a host name or a forwarded port needs `--allow-origin` |
 | Unix socket mode 0600 | bound inside a new 0700 directory, set to 0600, then hard-linked into place (fails instead of replacing a socket another daemon bound meanwhile), so it is never reachable with a wider mode; removed at exit only if it is still the same file |
 | default socket `$XDG_RUNTIME_DIR/kiseki.sock` | the same, and no fallback: without `XDG_RUNTIME_DIR` the daemon and the CLI ask for the path (a fixed name in `/tmp` could be taken by another user) |
-| bounds (section 1: outbound 1 MiB) | also: 64 connections at once over both listeners (one more: a `busy` error line on the Unix socket, `503` on TCP, no thread); requests over 1 MiB end the connection, on the WebSocket at the frame header (`tungstenite` frame and message limits), before the payload is buffered; 256 requests of one client waiting for the intake (one more: `busy`; an `estop` is always taken). No idle timeout: a subscriber is idle by nature |
+| bounds (section 1: outbound 1 MiB) | also: 64 connections at once over both listeners (one more: on TCP `503`, no thread; on the Unix socket the accept thread sends the hello and reads one request within 250 ms: an `estop` is honoured and answered, anything else answered `busy`, then closed, so idle connections never keep a new client from stopping the printer, PROPOSED); requests over 1 MiB end the connection, on the WebSocket at the frame header (`tungstenite` frame and message limits), before the payload is buffered; 256 requests of one client waiting for the intake (one more: `busy`; an `estop` is always taken). No idle timeout: a subscriber is idle by nature |
 | a Unix client that closes its sending side | still gets its answers (`echo request \| nc -U socket`): the connection is closed once every request it sent is answered, or at the first failed write |
 | the monitor page takes the monitor's address from a setting | not built: each page talks to the server that served it (`#/control` from `kiseki-daemon`, `#/monitor` from `kiseki-monitor --web`); one front door is slice 4 (ksk-htax) |
 | `--data` default, `<data>/gcode/` | as proposed; the directory is created at start |
@@ -595,36 +609,66 @@ detector (bean ksk-t6c7). The daemon therefore does not do it: a server
 thread only pushes, `DaemonHandle::submit*` notifies only when the caller
 may block on the clock, and the intake polls every 10 ms.
 
-**`estop` path, measured on the simulator** (ideal in-memory links, an
-in-process client, virtual time from the request to `Machine::halt`
-having returned, i.e. every device acknowledged its halt):
+**`estop` path, measured on the simulator** (ideal in-memory links,
+in-process clients, virtual time from the request to the answer, i.e.
+`Machine::halt` has returned and every device acknowledged its halt).
+The tests send the stop without waiting and sample the simulator every
+250 us until the answer, asserting (a) the answer within the 100 ms
+target, (b) toolhead travel meanwhile no more than 200 mm/s (the
+example's top speed) times the wait, (c) no driver energised and no
+heater switched on after the request except by a request already in
+flight (seen within 1 ms), and that nothing steps after the answer:
 
-| the command thread is in | time | test |
-|---|---|---|
-| a move | 0.4 ms | `estop_mid_move_halts_within_the_bound` |
-| a homing approach | 1.4 ms | `estop_under_long_operations_stays_within_the_bound` |
-| a heat wait (`M109`) | 0.4 ms | the same |
-| the 130 ms driver settle of `machine.enable`, 50 ms in | 14 ms (the settle wait's 20 ms step) | the same |
+| the stop arrives during | instants | worst | test |
+|---|---|---|---|
+| `machine.enable` (from released) | 6, 0 to 120 ms | 21.3 ms (the settle's 20 ms step) | `estop_through_every_operation_kind_is_prompt` |
+| `machine.home` | 9, 0 to 1.5 s | 2.3 ms | the same |
+| a long `G1` | 9 | 2.5 ms | the same |
+| a heat wait (`M109`) | 9 | 0.5 ms | the same |
+| `BED_MESH_CALIBRATE` | 9 | 2.5 ms | the same |
+| `machine.recover` | 6, 0 to 120 ms | 11.3 ms | the same |
+| a job of six `G28 X`, across the end of the second line | 19, 1 ms apart | 2.3 ms | `estop_across_job_line_boundaries_is_prompt` (was 7.2 s) |
+| a job `G28` / `BED_MESH_CALIBRATE`, across the end of the homing | 7 | under 100 ms | `estop_between_homing_and_bed_mesh_is_prompt` (was 27.7 s) |
 
-Each asserts the 100 ms target. A request arriving on a socket adds the
-intake poll (10 ms at most in a virtual world; none on a real clock) and,
-for a WebSocket, nothing on the inbound side. A stop during a `recover`
-waits for the recover (see above). This says nothing about hardware: the
-machine-lock hold in front of `Machine::halt` and the link write times
-are not measured there (OPEN, slice 2).
+In `kiseki-machine` itself (`crates/kiseki-machine/tests/halt.rs`): a
+halt across the boundary of back-to-back homings, 20 instants, worst
+3.0 ms; at 24 instants of a recover, each under 30 ms (asserted); the
+review's sweep of 1362 instants through a recover, rerun on this code:
+worst 17.5 ms (was 129.5 ms). With the device not answering during a
+recover: 695 ms (the 500 ms timeout of the request in flight, then the
+halt's own 200 ms wait for the mute device): inside the 1 s bar, over the
+100 ms target, and bounded by the request timeout. A request arriving on
+a socket adds the intake poll (10 ms at most in a virtual world; none on
+a real clock). This says nothing about hardware: the link write times
+and device round trips are not measured there (OPEN, slice 2).
 
 **Shutdown** (`Daemon::shutdown`, also on drop): first no further command
 starts; then the running one is cancelled (a job) or aborted (anything
 else), repeated every 20 ms until the command thread has left it, so a
 `job.start` caught between being taken and its job existing is not
 missed; a command taken from the queue after the shutdown began is
-answered `cancelled`. Once a job runs, a shutdown is a job cancel: the
-operation under way (a homing, a heat wait step) finishes first.
+answered `cancelled`. Bounded (PROPOSED): if the command has not ended
+after 1 s of that (a console dwell, which an abort does not end; a job
+whose homing would finish first), the machine is halted
+(`Machine::halt("daemon shutting down")`), which ends it; after 5 s the
+daemon stops repeating and goes on closing (it still joins the command
+thread, so a command that ignored the halt too would hold it). Shutdown during `G4 S30` takes 1.0 s
+(`shutdown_during_a_console_dwell_is_bounded`; was 29.3 s), during a
+job's start under 1.5 s (`shutdown_during_a_job_start_ends_promptly`;
+was 10.8 s when it landed in the job's homing). `Drop for Daemon` is the
+same path.
 
-**Changes outside the daemon crates** (all additive): `kiseki-machine`:
-`Machine::try_status`, `Machine::set_recover_gate` with
-`MachineError::RecoverRefused`, and `Machine::enable` starting an
-operation (`begin_op`) and ending its settle wait on the abort flag.
+**Changes outside the daemon crates**: `kiseki-time`: `Lock::lock_urgent`
+(additive; `lock` and `try_lock` hold back while an urgent caller
+waits). `kiseki-machine`: `Machine::try_status`,
+`Machine::set_recover_gate` with `MachineError::RecoverRefused`,
+`Machine::enable` starting an operation and ending on the abort flag
+(before each driver and during the settle wait), and the halt-pending
+rule (`HaltGate`, `Machine::halt_pending`): `begin_op` is fallible,
+every clear of the abort flag goes through `clear_abort`, `recover`
+checks for a pending halt, a fault while a halt is pending carries the
+halt's reason. These change behaviour without a daemon only in that a
+halt is now prompt (`kiseki-cli`'s signal halt included).
 `kiseki-httpd`: `Limit`, `serve_limited`, a message cap argument to
 `accept_websocket` (the monitor passes 64 KiB).
 

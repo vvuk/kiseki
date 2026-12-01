@@ -976,10 +976,10 @@ impl Inner {
             eng.stalled = true;
             clk.sleep(d);
         }
-        if eng.active() && self.abort.load(Ordering::Relaxed) {
+        if eng.active() && self.abort.load(Ordering::SeqCst) {
             return Err(Lost {
                 device: None,
-                reason: "aborted".into(),
+                reason: self.abort_reason("aborted"),
             });
         }
         // A stop requested by the command thread: nothing pending runs; the

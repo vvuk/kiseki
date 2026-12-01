@@ -574,8 +574,9 @@ impl Inner {
     }
 
     fn mesh_abort_point(&mut self) -> Result<(), MachineError> {
-        if self.abort.load(std::sync::atomic::Ordering::Relaxed) {
-            self.fault("bed-mesh: aborted".into());
+        if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
+            let r = self.abort_reason("bed-mesh: aborted");
+            self.fault(r);
             return Err(MachineError::Faulted(
                 "bed-mesh: aborted (no mesh applied)".into(),
             ));

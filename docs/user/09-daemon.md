@@ -62,7 +62,11 @@ page loads, then shows that it cannot connect, until the daemon is
 started with `--allow-origin http://printer.local:8780`.
 
 The daemon serves at most 64 connections at once; one more is refused
-(an error line on the socket, `503` on the port).
+(`503` on the port; on the socket it gets the hello and may send one
+request at once: `kiseki-cli --daemon estop` still stops the printer,
+anything else gets a `busy` error line). Stopping the daemon (Ctrl-C,
+SIGTERM) cancels or aborts what runs; after one second it halts the
+machine, so a long dwell does not hold it up.
 
 ## Files
 

@@ -1152,6 +1152,12 @@ fn estop_racing_a_recover_always_ends_halted() {
             Err(e) if e.code == ErrorCode::Fault && e.message.contains("aborted") => {
                 "aborted while running".into()
             }
+            // The recover saw the pending halt between its device requests
+            // and ended there (docs/host-architecture.md "Halt and exit
+            // paths").
+            Err(e) if e.code == ErrorCode::Fault && e.message.contains("emergency stop (api)") => {
+                "ended by the pending stop".into()
+            }
             Err(e) => panic!("{us} us: {e:?}"),
         };
         println!("stop {us} us after the recover request: {kind}");
@@ -1436,8 +1442,9 @@ fn shutdown_during_a_job_start_ends_promptly() {
             "shutdown {ms} ms into job.start: {:.3} s",
             took.as_secs_f64()
         );
-        let limit = if ms < 200 { 1 } else { 60 };
-        assert!(took < Duration::from_secs(limit), "{ms} ms: {took:?}");
+        // Cancel, then after 1 s a halt (a job in its homing does not
+        // cancel quickly): bounded either way.
+        assert!(took < Duration::from_millis(1500), "{ms} ms: {took:?}");
         assert!(r.sim.lock().unwrap().is_none());
     }
     // A daemon dropped without `shutdown` ends the same way.
@@ -1474,4 +1481,250 @@ fn the_inbox_is_bounded_per_client_and_never_refuses_an_estop() {
     assert!(e.halted);
     answer(&other, fine, 5).unwrap();
     assert_stays_halted(&r, &c, 200);
+}
+
+// ---- the stop between request and answer (delta review, findings 1, 5) ----
+
+/// What happened between a stop's request and its answer.
+#[derive(Debug)]
+struct Watched {
+    /// Request to answer, virtual time.
+    took: Duration,
+    /// Toolhead path length meanwhile, mm.
+    path: f64,
+    /// Latest instant (after the request) a driver was seen going from
+    /// off to on.
+    enabled_at: Option<Duration>,
+    /// Latest instant (after the request) a heater output was seen going
+    /// from off to on.
+    heated_at: Option<Duration>,
+}
+
+fn steps(r: &Rig) -> Vec<i64> {
+    r.sim.lock().unwrap().as_ref().unwrap().motor_steps()
+}
+
+fn drivers(r: &Rig) -> Vec<bool> {
+    r.sim
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .device(0)
+        .outputs()
+        .enabled
+        .to_vec()
+}
+
+fn heaters_on(r: &Rig) -> Vec<bool> {
+    let g = r.sim.lock().unwrap();
+    let th = g.as_ref().unwrap().device(0).thermal();
+    th.lock().unwrap().heater_on.to_vec()
+}
+
+/// Send a stop from `other` without waiting and sample the simulator every
+/// 250 us until it is answered; then check that nothing steps for 300 ms.
+fn watched_estop(r: &Rig, other: &LocalClient) -> Watched {
+    let t0 = r.clock.now();
+    let (en0, ht0) = (drivers(r), heaters_on(r));
+    let id = other.send(Call::Estop);
+    let mut last = toolhead(r);
+    let mut w = Watched {
+        took: Duration::ZERO,
+        path: 0.0,
+        enabled_at: None,
+        heated_at: None,
+    };
+    let (mut en, mut ht) = (en0, ht0);
+    let mut n = 0;
+    while !other.answered(id) {
+        r.clock.sleep(Duration::from_micros(250));
+        let p = toolhead(r);
+        w.path += (0..3).map(|i| (p[i] - last[i]).powi(2)).sum::<f64>().sqrt();
+        last = p;
+        let at = r.clock.elapsed(t0);
+        let (en1, ht1) = (drivers(r), heaters_on(r));
+        if en1.iter().zip(&en).any(|(now, was)| *now && !was) {
+            w.enabled_at = Some(at);
+        }
+        if ht1.iter().zip(&ht).any(|(now, was)| *now && !was) {
+            w.heated_at = Some(at);
+        }
+        (en, ht) = (en1, ht1);
+        n += 1;
+        assert!(n < 40_000, "the stop was not answered within 10 s");
+    }
+    w.took = r.clock.elapsed(t0);
+    let e: EstopResult = serde_json::from_value(answer(other, id, 1).unwrap()).unwrap();
+    assert!(e.halted, "{e:?}");
+    let s = steps(r);
+    r.sleep(300);
+    assert_eq!(steps(r), s, "a motor stepped after the stop was answered");
+    assert!(
+        heaters_on(r).iter().all(|on| !on),
+        "a heater on after the stop"
+    );
+    w
+}
+
+/// The stop target on the simulator, request to answer.
+const STOP_TARGET: Duration = Duration::from_millis(100);
+/// Fastest toolhead speed of the Ender 3 example (max-velocity 200 mm/s).
+const V_MAX: f64 = 200.0;
+
+/// One device round trip of the simulated links, with margin: a request
+/// already sent when the stop was requested may still take effect.
+const IN_FLIGHT: Duration = Duration::from_millis(1);
+
+/// (a) answered within the target, (b) the toolhead travelled no more
+/// than the fastest speed allows in that time (the device stops at once
+/// on the halt; only the time until the holder of the machine lock sees
+/// the abort flag counts), (c) no driver energised and no heater switched
+/// on after the request, except by a request already in flight then
+/// (seen within [`IN_FLIGHT`]).
+fn assert_prompt(what: &str, w: &Watched) {
+    assert!(w.took <= STOP_TARGET, "{what}: answered after {w:?}");
+    assert!(
+        w.path <= V_MAX * w.took.as_secs_f64() + 0.05,
+        "{what}: travelled {w:?}"
+    );
+    assert!(
+        w.enabled_at.is_none_or(|t| t <= IN_FLIGHT),
+        "{what}: a driver energised after the stop: {w:?}"
+    );
+    assert!(
+        w.heated_at.is_none_or(|t| t <= IN_FLIGHT),
+        "{what}: a heater switched on after the stop: {w:?}"
+    );
+}
+
+/// Regression for the delta review's blocker (its reproduction
+/// `rv2_estop_starved_between_job_lines`): a job of six `G28 X`, the stop
+/// swept across the end of the second homing at 1 ms (where it used to
+/// wait 7.2 s while the four remaining homings ran).
+#[test]
+fn estop_across_job_line_boundaries_is_prompt() {
+    let text = "G28 X\n".repeat(6);
+    let (r, c) = Rig::up(107, &[("h.gcode", &text)]);
+    let other = r.client();
+    c.call(Call::MachineEnable).unwrap();
+    gcode(&c, "G28 X").unwrap();
+    let mut worst = Duration::ZERO;
+    for k in 0..19u64 {
+        let us = 3_566_000 + 1_000 * k;
+        start(&c, "h.gcode").unwrap();
+        r.clock.sleep(Duration::from_micros(us));
+        let w = watched_estop(&r, &other);
+        worst = worst.max(w.took);
+        assert_prompt(&format!("at {us} us"), &w);
+        let d = wait(&c, 60, |d| d.job.is_none());
+        assert_eq!(d.summary, Summary::Faulted);
+        assert_eq!(machine(&d).reason.as_deref(), Some("emergency stop (api)"));
+        c.call(Call::MachineRecover).unwrap();
+        c.call(Call::MachineEnable).unwrap();
+        gcode(&c, "G28 X").unwrap();
+    }
+    println!("worst stop across the job line boundary: {worst:?}");
+}
+
+/// Regression for the review's second reproduction
+/// (`rv2_estop_between_home_and_mesh`): a print start `G28`,
+/// `BED_MESH_CALIBRATE`; the stop swept across the end of the homing (the
+/// whole mesh used to run, 27.7 s, before the stop was acted on).
+#[test]
+fn estop_between_homing_and_bed_mesh_is_prompt() {
+    let (r, c) = Rig::up(
+        111,
+        &[("b.gcode", "G28\nBED_MESH_CALIBRATE\nG1 X50 Y50 F3000\n")],
+    );
+    let other = r.client();
+    c.call(Call::MachineEnable).unwrap();
+    // The instant reproduced by the review: 10.981 s into the job.
+    for k in 0..7u64 {
+        let us = 10_975_000 + 1_500 * k;
+        c.call(Call::MachineHome(HomeParams::default())).unwrap();
+        gcode(&c, "G1 X100 Y100 Z10 F6000").unwrap();
+        start(&c, "b.gcode").unwrap();
+        r.clock.sleep(Duration::from_micros(us));
+        let w = watched_estop(&r, &other);
+        assert_prompt(&format!("at {us} us"), &w);
+        wait(&c, 60, |d| d.job.is_none());
+        c.call(Call::MachineRecover).unwrap();
+        c.call(Call::MachineEnable).unwrap();
+    }
+}
+
+/// The stop at chosen instants through every operation kind: enable,
+/// homing, a long move, a heat wait, a bed mesh, a recover. Instants are
+/// dense near each operation's start (where the abort flag used to be
+/// cleared) and spread over the rest.
+#[test]
+fn estop_through_every_operation_kind_is_prompt() {
+    let (r, c) = Rig::up(120, &[]);
+    let other = r.client();
+    let ms = [0u64, 1, 3, 10, 25, 60, 120, 400, 1500];
+    let mut worst: Vec<(String, Duration)> = Vec::new();
+    let mut run = |what: &str, call: &dyn Fn() -> Call, prep: &dyn Fn(), max_ms: u64| {
+        let mut w_max = Duration::ZERO;
+        for &at in ms.iter().filter(|&&a| a <= max_ms) {
+            prep();
+            let id = c.send(call());
+            r.sleep(at);
+            let w = watched_estop(&r, &other);
+            assert_prompt(&format!("{what} at {at} ms"), &w);
+            w_max = w_max.max(w.took);
+            let _ = answer(&c, id, 60);
+            c.call(Call::MachineRecover).unwrap();
+        }
+        worst.push((what.to_string(), w_max));
+    };
+    let disabled = || {
+        let _ = c.call(Call::MachineDisable);
+    };
+    let ready = || {
+        let _ = c.call(Call::MachineEnable);
+    };
+    let homed = || {
+        let _ = c.call(Call::MachineEnable);
+        c.call(Call::MachineHome(HomeParams::default())).unwrap();
+        gcode(&c, "G1 X20 Y20 Z10 F6000").unwrap();
+    };
+    run("enable", &|| Call::MachineEnable, &disabled, 120);
+    run(
+        "home",
+        &|| Call::MachineHome(HomeParams::default()),
+        &ready,
+        1500,
+    );
+    let g = |l: &str| {
+        let l = l.to_string();
+        move || Call::GcodeRun(GcodeRunParams { line: l.clone() })
+    };
+    run("move", &g("G1 X200 Y200 F3000"), &homed, 1500);
+    run("heat wait", &g("M109 S150"), &ready, 1500);
+    run("bed mesh", &g("BED_MESH_CALIBRATE"), &homed, 1500);
+    let faulted = || {
+        let _ = c.call(Call::MachineEnable);
+        let _ = estop(&c);
+    };
+    run("recover", &|| Call::MachineRecover, &faulted, 120);
+    println!("worst stop per operation: {worst:?}");
+}
+
+/// Shutdown during a console dwell (an abort does not end a dwell): the
+/// machine is halted after 1 s of cancel/abort, so shutdown is bounded.
+#[test]
+fn shutdown_during_a_console_dwell_is_bounded() {
+    let (mut r, c) = Rig::up(46, &[]);
+    home(&c);
+    let _id = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "G4 S30".into(),
+    }));
+    r.sleep(700);
+    let t0 = r.clock.now();
+    drop(c);
+    r.daemon.take().unwrap().shutdown();
+    let took = r.clock.elapsed(t0);
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+    assert!(r.sim.lock().unwrap().is_none());
 }

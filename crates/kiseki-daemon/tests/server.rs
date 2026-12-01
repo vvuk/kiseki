@@ -352,8 +352,10 @@ fn connections_beyond_the_bound_are_refused() {
         })
         .collect();
     assert_eq!(srv.connections(), server::MAX_CONNECTIONS);
-    // Unix: an error line, then the end.
+    // Unix: the hello, then (nothing sent within OVERFLOW_READ) an error
+    // line, then the end.
     let mut over = Conn::open(&path);
+    assert_eq!(over.read()["type"], "hello");
     let r = over.read();
     assert_eq!(
         (r["id"].clone(), r["error"]["code"].clone()),
@@ -365,6 +367,27 @@ fn connections_beyond_the_bound_are_refused() {
             .unwrap()
             .contains("too many connections")
     );
+    let mut l = String::new();
+    assert_eq!(over.r.read_line(&mut l).unwrap(), 0, "{l}");
+    // Any other request beyond the bound: `busy` to its id, then the end.
+    let mut over = Conn::open(&path);
+    assert_eq!(over.read()["type"], "hello");
+    let r = over.call(r#"{"id":7,"method":"state.get"}"#);
+    assert_eq!(
+        (r["id"].clone(), r["error"]["code"].clone()),
+        (json!(7), json!("busy"))
+    );
+    let mut l = String::new();
+    assert_eq!(over.r.read_line(&mut l).unwrap(), 0, "{l}");
+    // An estop beyond the bound is honoured (PROPOSED): a fresh client can
+    // always stop the printer, whatever holds the places.
+    let mut over = Conn::open(&path);
+    assert_eq!(over.read()["type"], "hello");
+    let r = over.call(r#"{"id":9,"method":"estop"}"#);
+    assert_eq!(r["id"], json!(9));
+    assert!(r["error"].is_null(), "{r}");
+    // (No machine in this daemon: a config error. Answered as any stop.)
+    assert_eq!(r["result"]["halted"], json!(false), "{r}");
     let mut l = String::new();
     assert_eq!(over.r.read_line(&mut l).unwrap(), 0, "{l}");
     // TCP: 503, for a page and for the WebSocket alike.

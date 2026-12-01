@@ -69,6 +69,12 @@ pub const JOB_OUTPUT_KEPT: usize = 200;
 /// How often [`Daemon::shutdown`] repeats its cancel or abort while a
 /// command is still running.
 const SHUTDOWN_POLL: Duration = Duration::from_millis(20);
+/// Shutdown polls (of [`SHUTDOWN_POLL`]) of cancel/abort before the
+/// machine is halted instead: 1 s (PROPOSED).
+const SHUTDOWN_HALT_AFTER: u32 = 50;
+/// Shutdown polls after which the daemon closes even with a command still
+/// running: 5 s (PROPOSED). The machine was halted 4 s before.
+const SHUTDOWN_MAX_POLLS: u32 = 250;
 /// The reason of an API emergency stop (the machine's fault reason).
 pub const ESTOP_REASON: &str = "emergency stop (api)";
 
@@ -714,16 +720,25 @@ impl Daemon {
         // it: one look could fall between a `job.start` being taken and
         // its job existing, or before an operation that drops an abort
         // requested while idle.
-        while s.queue.lock().running.is_some() {
+        // Bounded: an abort does not end everything (a console dwell, a
+        // job that takes long to cancel); after SHUTDOWN_HALT_AFTER polls
+        // the machine is halted (it is shut down next anyway), and after
+        // SHUTDOWN_MAX_POLLS the daemon goes on closing regardless.
+        let mut polls = 0u32;
+        while s.queue.lock().running.is_some() && polls < SHUTDOWN_MAX_POLLS {
             let (job, machine) = {
                 let l = lock(&s.live);
                 (l.job.clone(), l.machine.clone())
             };
             match (job, machine) {
+                (_, Some(m)) if polls == SHUTDOWN_HALT_AFTER => {
+                    m.halt("daemon shutting down");
+                }
                 (Some(j), _) => j.cancel(),
                 (None, Some(m)) => m.abort(),
                 _ => {}
             }
+            polls += 1;
             let _ = s
                 .queue
                 .wait_timeout(SHUTDOWN_POLL, |q| q.running.is_none().then_some(()));
@@ -1204,10 +1219,12 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             // 3. The halt, whenever a machine exists: never decided from
             //    the published state. `Machine::halt` is idempotent (the
             //    heaters-off and the halts are sent again, the first fault
-            //    reason is kept). It sets the abort flag at once and then
-            //    waits for the machine lock; whatever holds that lock
-            //    (homing, the enable settle, a move's supervision) ends on
-            //    the abort flag.
+            //    reason is kept). It raises the machine's halt-pending
+            //    marker and the abort flag at once and then takes the
+            //    machine lock ahead of every other caller; whatever holds
+            //    the lock ends on the abort flag, and no operation can
+            //    start (or clear the flag) until the halt has run
+            //    (docs/host-architecture.md "Halt and exit paths").
             let r = match (session, machine) {
                 (_, Some(m)) => {
                     s.event(
@@ -1453,7 +1470,10 @@ impl CommandThread {
             estop_seq,
         } = cmd;
         let method = call.method();
-        // Taken from the queue as a stop or the shutdown arrived.
+        // Taken from the queue as a stop or the shutdown arrived. (A stop
+        // landing between this check and the operation's start is not
+        // lost: the operation is refused by the machine's halt-pending
+        // marker, or ends on the abort flag.)
         let cancelled = if s.estopped_since(estop_seq) {
             Some("cancelled by an emergency stop")
         } else if s.stopping.load(Ordering::SeqCst) {

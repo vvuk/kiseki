@@ -525,6 +525,8 @@ pub(crate) struct Inner {
     /// Set by [`Machine::abort`]: operations in progress stop (motion: the
     /// fault path; a heat wait: heaters off, no fault).
     pub abort: Arc<AtomicBool>,
+    /// Halts requested and not yet run ([`Machine::halt`]): see [`HaltGate`].
+    pub(crate) halt_gate: Arc<HaltGate>,
     /// Measured host time per segment request, for the start lead.
     pub req_cost: Duration,
     /// Per device: last liveness message sent while Faulted.
@@ -586,6 +588,7 @@ pub struct Machine {
     cfg: Arc<PrinterConfig>,
     stop: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
+    halt_gate: Arc<HaltGate>,
     service: Option<Joiner<()>>,
     motion: Option<Joiner<()>>,
     pub(crate) queue: Queue,
@@ -595,6 +598,70 @@ pub struct Machine {
     cleared_faults: Vec<ClearedFault>,
     warnings: Vec<String>,
     recover_gate: std::sync::Mutex<Option<RecoverGate>>,
+}
+
+/// A halt requested and not yet run (the halt-pending marker), kept apart
+/// from the per-operation abort flag so that nothing that starts or clears
+/// an operation can erase it.
+///
+/// The rule (docs/host-architecture.md "Halt and exit paths"):
+/// [`Machine::halt`] raises `pending` (and records its reason) BEFORE it
+/// sets the abort flag and waits for the machine lock, which it takes with
+/// [`Lock::lock_urgent`] (no other caller takes the lock first); it lowers
+/// `pending` only after the fault has been applied under the lock. While
+/// `pending` is raised:
+/// - [`Inner::begin_op`] refuses to start an operation (it faults the
+///   machine with the halt's reason at once, before anything moves);
+/// - every place that clears the abort flag ([`Inner::clear_abort`]) sets
+///   it again, so the flag stays raised and every abort check inside an
+///   operation (motion supervision, homing and mesh stages, probing, the
+///   enable settle, recover) still ends the operation.
+#[derive(Debug, Default)]
+pub(crate) struct HaltGate {
+    pending: std::sync::atomic::AtomicUsize,
+    reason: std::sync::Mutex<Option<String>>,
+}
+
+impl HaltGate {
+    fn reason_slot(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.reason
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn raise(&self, reason: &str) {
+        self.reason_slot().get_or_insert_with(|| reason.to_string());
+        self.pending.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn lower(&self) {
+        let mut r = self.reason_slot();
+        if self.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
+            *r = None;
+        }
+    }
+
+    /// The reason of a halt requested and not yet run.
+    pub(crate) fn pending(&self) -> Option<String> {
+        if self.pending.load(Ordering::SeqCst) == 0 {
+            return None;
+        }
+        Some(
+            self.reason_slot()
+                .clone()
+                .unwrap_or_else(|| "emergency halt".into()),
+        )
+    }
+}
+
+/// See [`Machine::hold_halt_pending`].
+#[doc(hidden)]
+pub struct HaltPendingHold(Arc<HaltGate>);
+
+impl Drop for HaltPendingHold {
+    fn drop(&mut self) {
+        self.0.lower();
+    }
 }
 
 /// Asked by [`Machine::recover`] under the machine lock before it clears a
@@ -632,6 +699,14 @@ impl std::fmt::Debug for Machine {
 
 fn lock(m: &Lock<Inner>) -> LockGuard<'_, Inner> {
     m.lock()
+}
+
+/// See [`Inner::clear_abort`].
+fn clear_abort(abort: &AtomicBool, gate: &HaltGate) {
+    abort.store(false, Ordering::SeqCst);
+    if gate.pending.load(Ordering::SeqCst) > 0 {
+        abort.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Machine {
@@ -948,6 +1023,7 @@ impl Machine {
         let mut thermal = crate::thermal::Thermal::connect(&cfg, &mut devs)?;
         let probe = crate::probe::ProbeRt::connect(&cfg, &mut devs, &mut warnings);
         let abort = Arc::new(AtomicBool::new(false));
+        let halt_gate = Arc::new(HaltGate::default());
         let n = devs.len();
         let n_motors = motors.len();
         let cfg = Arc::new(cfg);
@@ -990,6 +1066,7 @@ impl Machine {
                 last_sample: vec![clock.now(); n],
                 clock_samples: 0,
                 abort: abort.clone(),
+                halt_gate: halt_gate.clone(),
                 req_cost: Duration::from_millis(2),
                 last_alive: vec![clock.now(); n],
                 faulted_at: None,
@@ -1038,6 +1115,7 @@ impl Machine {
             cfg,
             stop,
             abort,
+            halt_gate,
             service,
             motion,
             queue,
@@ -1173,7 +1251,7 @@ impl Machine {
                 });
             }
         }
-        g.begin_op();
+        g.begin_op()?;
         let cfg = g.cfg.clone();
         let mut changed = false;
         for i in 0..g.motors.len() {
@@ -1187,6 +1265,15 @@ impl Machine {
             // Fan first: a request whose reply is lost may still have
             // energised the driver, so the fan errs on the on side until
             // a confirmed release.
+            // A halt (or abort) requested part way: no further driver is
+            // energised; those already on stay on, as after any halt.
+            if g.abort.load(Ordering::SeqCst) {
+                let reason = g.abort_reason("aborted");
+                return Err(g.fault_lost(Lost {
+                    device: None,
+                    reason,
+                }));
+            }
             let name = g.motors[i].stepper.clone();
             g.thermal.set_motor(&name, true);
             if let Err(e) = g.devs[d].client.enable_motor(m, true) {
@@ -1212,10 +1299,11 @@ impl Machine {
                 clk.sleep(Duration::from_millis(20));
                 // [`Machine::abort`] (and so `halt`) ends the settle wait:
                 // an emergency stop does not sit out the settle time.
-                if g.abort.load(Ordering::Relaxed) {
+                if g.abort.load(Ordering::SeqCst) {
+                    let reason = g.abort_reason("aborted");
                     return Err(g.fault_lost(Lost {
                         device: None,
-                        reason: "aborted".into(),
+                        reason,
                     }));
                 }
                 if let Err(l) = g.service(&[]) {
@@ -1376,7 +1464,7 @@ impl Machine {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("move")?;
-        g.begin_op();
+        g.begin_op()?;
         let cur = g.toolhead();
         let lc = g.to_logical4([cur[0], cur[1], cur[2], 0.0]);
         let mut p = [lc[0], lc[1], lc[2]];
@@ -1475,7 +1563,7 @@ impl Machine {
                 (s.fault_gen, s.shaping_gen)
             };
             if !g.engine.active() && self.queue.lock().idle {
-                g.begin_op();
+                g.begin_op()?;
             }
             // The queued end in the motor frame, and logically (the mesh
             // in force removed).
@@ -1961,7 +2049,7 @@ impl Machine {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("home")?;
-        g.begin_op();
+        g.begin_op()?;
         let axes: Vec<Axis> = if axes.is_empty() {
             Axis::ALL.to_vec()
         } else {
@@ -1995,7 +2083,7 @@ impl Machine {
         // between the first check and taking it (impl).
         self.refuse_if_moving("adjust Z tilt")?;
         g.require_ready("adjust Z tilt")?;
-        g.begin_op();
+        g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
         g.z_tilt_run(progress)
@@ -2011,7 +2099,7 @@ impl Machine {
         let mut g = lock(&self.inner);
         self.refuse_if_moving("probe")?;
         g.require_ready("probe")?;
-        g.begin_op();
+        g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
         let (xc, yc) = (g.cfg.axis(Axis::X).clone(), g.cfg.axis(Axis::Y).clone());
@@ -2045,7 +2133,7 @@ impl Machine {
         let mut g = lock(&self.inner);
         self.refuse_if_moving("measure the bed mesh")?;
         g.require_ready("measure the bed mesh")?;
-        g.begin_op();
+        g.begin_op()?;
         self.forget_tail();
         g.last_dir = None;
         g.mesh_calibrate(progress)
@@ -2106,7 +2194,7 @@ impl Machine {
     pub fn probe_status(&self) -> Result<crate::ProbeStatus, MachineError> {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
-        g.begin_op();
+        g.begin_op()?;
         g.probe_status()
     }
 
@@ -2118,7 +2206,7 @@ impl Machine {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("calibrate the probe")?;
-        g.begin_op();
+        g.begin_op()?;
         self.forget_tail();
         g.probe_cal_begin()
     }
@@ -2130,7 +2218,7 @@ impl Machine {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("jog Z")?;
-        g.begin_op();
+        g.begin_op()?;
         self.forget_tail();
         g.probe_jog(d)
     }
@@ -2142,7 +2230,7 @@ impl Machine {
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("calibrate the probe")?;
-        g.begin_op();
+        g.begin_op()?;
         self.forget_tail();
         g.probe_cal_accept()
     }
@@ -2172,6 +2260,8 @@ impl Machine {
     /// faults and recovers as above, otherwise nothing changes.
     pub fn recover(&self) -> Result<State, MachineError> {
         let mut g = lock(&self.inner);
+        // A halt requested and not yet run comes first: no recover now.
+        g.recover_halt_point()?;
         match g.state {
             State::Faulted(_) => {}
             State::Connected | State::Configured | State::Ready => {
@@ -2257,7 +2347,7 @@ impl Machine {
     /// when the next operation starts. Follow with [`Machine::shutdown`] to
     /// release the motors.
     pub fn abort(&self) {
-        self.abort.store(true, Ordering::Relaxed);
+        self.abort.store(true, Ordering::SeqCst);
         self.queue.lock().kicked = true;
         self.queue.notify_all();
     }
@@ -2266,15 +2356,42 @@ impl Machine {
     /// device halted, the machine Faulted with `reason`; the motors stay
     /// enabled (no release: user decision 2026-11-27; the devices'
     /// host-loss timeout releases them once the host is gone).
+    ///
+    /// Never starved: the halt-pending marker ([`HaltGate`]) is raised
+    /// before the abort flag, so no operation can start (or clear the
+    /// flag) until the halt has run, and the lock is taken ahead of every
+    /// other caller ([`Lock::lock_urgent`]). The halt runs as soon as the
+    /// operation holding the lock (if any) has ended on the abort flag.
     pub fn halt(&self, reason: &str) {
+        self.halt_gate.raise(reason);
         self.abort();
-        lock(&self.inner).fault(reason.to_string());
+        {
+            let mut g = self.inner.lock_urgent();
+            g.fault(reason.to_string());
+        }
+        self.halt_gate.lower();
     }
 
     /// Per relay thread: whether its real-time priority request succeeded
     /// (empty when none was requested).
     pub fn rt_status(&self) -> kiseki_host::relay::RtStatus {
         lock(&self.inner).hub.rt_status()
+    }
+
+    /// TEST HOOK, not part of the machine API: raise the halt-pending
+    /// marker as [`Machine::halt`] does before it takes the lock, without
+    /// the halt itself; lowered when the guard drops. Models the instant
+    /// between a halt's request and its run.
+    #[doc(hidden)]
+    pub fn hold_halt_pending(&self, reason: &str) -> HaltPendingHold {
+        self.halt_gate.raise(reason);
+        HaltPendingHold(self.halt_gate.clone())
+    }
+
+    /// The reason of a halt requested and not yet run ([`Machine::halt`]
+    /// between its request and the moment it has the machine lock).
+    pub fn halt_pending(&self) -> Option<String> {
+        self.halt_gate.pending()
     }
 
     /// TEST AND DIAGNOSTIC HOOK: re-read which drivers the devices report
@@ -2564,9 +2681,33 @@ impl Inner {
         }
     }
 
-    /// An operation starts: an abort requested while idle is dropped.
-    pub(crate) fn begin_op(&mut self) {
-        self.abort.store(false, Ordering::Relaxed);
+    /// An operation starts: an abort requested while idle is dropped,
+    /// but a halt requested and not yet run is not ([`HaltGate`]): the
+    /// operation is refused and the machine faults with the halt's reason
+    /// at once (heaters off, every device halted), before anything moves.
+    pub(crate) fn begin_op(&mut self) -> Result<(), MachineError> {
+        self.clear_abort();
+        if let Some(reason) = self.halt_gate.pending() {
+            return Err(self.fault_lost(Lost {
+                device: None,
+                reason,
+            }));
+        }
+        Ok(())
+    }
+
+    /// Clear the abort flag, unless a halt is pending: then it stays
+    /// raised. Every clear of the flag goes through here. (SeqCst: either
+    /// this sees the halt's raised marker, or the halt's later store of the
+    /// flag comes after this clear.)
+    pub(crate) fn clear_abort(&self) {
+        clear_abort(&self.abort, &self.halt_gate);
+    }
+
+    /// The fault reason for an operation ended by the abort flag: the
+    /// pending halt's reason if there is one, else `what`.
+    pub(crate) fn abort_reason(&self, what: impl Into<String>) -> String {
+        self.halt_gate.pending().unwrap_or_else(|| what.into())
     }
 
     pub(crate) fn dname(&self, d: usize) -> String {
@@ -3292,7 +3433,13 @@ impl Inner {
                 p.session = None;
             }
             if !matches!(self.state, State::Faulted(_)) {
-                self.state = State::Faulted(l.reason.clone());
+                // An operation ended by a pending halt (no device to blame)
+                // faults with the halt's reason, not its own "aborted".
+                let reason = match l.device {
+                    None => self.halt_gate.pending(),
+                    Some(_) => None,
+                };
+                self.state = State::Faulted(reason.unwrap_or_else(|| l.reason.clone()));
                 self.reset_faulted_release();
                 self.faulted_at = Some(self.clock().now());
             }
@@ -3394,8 +3541,20 @@ impl Inner {
             .map_err(|e| lost(format!("device `{dn}`: position: {e:?}")))
     }
 
+    /// A halt requested while a recover runs ends the recover where it is
+    /// (it is checked between every device request and before the
+    /// alignment move): the machine stays Faulted and the halt, which runs
+    /// next, halts every device again.
+    fn recover_halt_point(&self) -> Result<(), MachineError> {
+        match self.halt_gate.pending() {
+            Some(r) => Err(MachineError::Faulted(r)),
+            None => Ok(()),
+        }
+    }
+
     fn recover(&mut self) -> Result<(), MachineError> {
         for i in 0..self.devs.len() {
+            self.recover_halt_point()?;
             if let Some(e) = self.hub.link_failed(i) {
                 return Err(MachineError::Faulted(format!(
                     "device `{}` link lost ({e}): restart the machine",
@@ -3418,6 +3577,7 @@ impl Inner {
             let clk = self.clock();
             let t0 = clk.now();
             let p = loop {
+                self.recover_halt_point()?;
                 let p = self.read_position(i)?;
                 if !p.moving || clk.elapsed(t0) > Duration::from_secs(2) {
                     break p;
@@ -3443,6 +3603,7 @@ impl Inner {
             }
         }
         for i in 0..self.devs.len() {
+            self.recover_halt_point()?;
             self.devs[i]
                 .sync_clock(8, Duration::from_millis(2))
                 .map_err(|e| MachineError::Device {
@@ -3451,7 +3612,10 @@ impl Inner {
                 })?;
             self.last_sample[i] = self.clock().now();
         }
-        self.abort.store(false, Ordering::Relaxed);
+        self.recover_halt_point()?;
+        // An abort (not a halt) requested before this point is dropped;
+        // a pending halt keeps the flag raised (and was refused above).
+        self.clear_abort();
         self.homed = [false; 3];
         self.thermal.alarm = None;
         // Deliberate re-arm of every heater (off, targets 0).
@@ -3853,10 +4017,10 @@ impl Inner {
             .unwrap_or(start_at);
         // Supervise: events, credit, remaining segments, clocks.
         loop {
-            if self.abort.load(Ordering::Relaxed) {
+            if self.abort.load(Ordering::SeqCst) {
                 return Err(Lost {
                     device: None,
-                    reason: "aborted".into(),
+                    reason: self.abort_reason("aborted"),
                 });
             }
             for &d in &devs {
@@ -4327,7 +4491,7 @@ impl Machine {
     pub fn wait_temperature(&self, heater: &str, w: TempWait) -> Result<f64, MachineError> {
         let clk = self.clock.clone();
         let t0 = clk.now();
-        self.abort.store(false, Ordering::Relaxed);
+        clear_abort(&self.abort, &self.halt_gate);
         let mut inside: Option<Instant> = None;
         loop {
             {
@@ -4364,7 +4528,8 @@ impl Machine {
                     return Err(MachineError::Thermal(msg));
                 }
             }
-            if self.abort.swap(false, Ordering::Relaxed) {
+            if self.abort.load(Ordering::SeqCst) {
+                clear_abort(&self.abort, &self.halt_gate);
                 // User decision 2026-11-27: an abort during a heat wait is
                 // not a fault: the wait ends, every heater target goes to
                 // 0, the machine stays Ready.

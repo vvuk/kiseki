@@ -70,3 +70,11 @@ Rebased onto main f11f04da. Review findings 1 to 17 acted on (docs/daemon-propos
 - Tests: 25 virtual-time scenarios in tests/daemon.rs, 7 real-socket tests in tests/server.rs.
 
 Left for slice 2 (noted in ksk-dbvq): files.list on the intake thread, the hold of the machine lock by a recover in front of an estop, device faults cleared at bring-up versus decision 6, automated signal and CLI-against-daemon tests.
+
+## Fix round 2 (2026-11-30, after the delta review)
+
+- Blocker: a stop could be starved across operations (job lines, a recover): `Lock` is not fair and `begin_op` cleared the abort flag. Fixed at the root in kiseki-machine with the halt-pending rule (`HaltGate`; docs/host-architecture.md "Halt and exit paths"): `Machine::halt` raises a marker only it lowers, then the abort flag, then takes the lock with the new `kiseki_time::Lock::lock_urgent`; while the marker is raised no operation starts, no clear lowers the flag, no recover runs, and a fault carries the halt's reason. Also closes the real-clock gap between the daemon's stop-count check and an operation's start. Job-line stop 7.2 s -> 2.3 ms; mesh case 27.7 s -> under 100 ms; recover 129.5 ms -> 17.5 ms worst.
+- Shutdown bounded: halt after 1 s of cancel/abort, close after 5 s (G4 S30: 29.3 s -> 1.0 s).
+- A Unix connection beyond the 64 can still deliver an `estop` (hello, one request within 250 ms on the accept thread).
+- An `Origin` header that is not readable text is refused.
+- Tests: kiseki-machine `tests/halt.rs` (8), kiseki-time urgent lock, kiseki-cli signal during enable, daemon sweeps observing the time between request and answer (travel, drivers, heaters).

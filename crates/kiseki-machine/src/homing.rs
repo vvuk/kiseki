@@ -233,9 +233,10 @@ impl Inner {
 
     /// Abort check between homing stages (nothing is moving).
     pub(crate) fn abort_point(&mut self, axis: Axis) -> Result<(), MachineError> {
-        if self.abort.load(std::sync::atomic::Ordering::Relaxed) {
-            self.fault(format!("homing {axis}: aborted"));
-            return Err(MachineError::Faulted(format!("homing {axis}: aborted")));
+        if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
+            let r = self.abort_reason(format!("homing {axis}: aborted"));
+            self.fault(r.clone());
+            return Err(MachineError::Faulted(r));
         }
         Ok(())
     }

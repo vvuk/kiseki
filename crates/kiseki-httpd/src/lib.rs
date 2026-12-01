@@ -241,7 +241,14 @@ pub fn accept_websocket(
     // The callback's error type is tungstenite's.
     #[allow(clippy::result_large_err)]
     let check = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
-        if origin_ok(req.headers().get("origin").and_then(|v| v.to_str().ok())) {
+        // An `Origin` that is present but not readable text is refused,
+        // never taken as absent.
+        let ok = match req.headers().get("origin").map(|v| v.to_str()) {
+            None => origin_ok(None),
+            Some(Ok(o)) => origin_ok(Some(o)),
+            Some(Err(_)) => false,
+        };
+        if ok {
             Ok(resp)
         } else {
             let mut r = ErrorResponse::new(Some("origin not allowed\n".into()));

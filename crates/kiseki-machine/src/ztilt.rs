@@ -169,9 +169,10 @@ impl Inner {
     /// Abort check between stages (nothing moving): the fault path, as
     /// for homing.
     fn zt_abort_point(&mut self) -> Result<(), MachineError> {
-        if self.abort.load(std::sync::atomic::Ordering::Relaxed) {
-            self.fault("z-tilt: aborted".into());
-            return Err(MachineError::Faulted("z-tilt: aborted".into()));
+        if self.abort.load(std::sync::atomic::Ordering::SeqCst) {
+            let r = self.abort_reason("z-tilt: aborted");
+            self.fault(r.clone());
+            return Err(MachineError::Faulted(r));
         }
         Ok(())
     }

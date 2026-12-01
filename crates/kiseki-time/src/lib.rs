@@ -507,39 +507,71 @@ impl<T> Monitor<T> {
 /// A mutex whose waiters block through a [`Clock`]: use it for data a
 /// thread keeps locked while it blocks on the clock (a virtual participant
 /// blocked on a plain `std` mutex would stall the whole world).
+///
+/// Not fair among [`Lock::lock`] callers (a thread that releases and locks
+/// again at once may win over a waiter), but [`Lock::lock_urgent`] callers
+/// go first: while one waits, `lock` and `try_lock` callers hold back, so
+/// an urgent waiter gets the lock when the current holder releases it.
 pub struct Lock<T> {
-    held: Monitor<bool>,
+    held: Monitor<LockState>,
     data: Mutex<T>,
+}
+
+#[derive(Debug, Default)]
+struct LockState {
+    held: bool,
+    /// [`Lock::lock_urgent`] callers waiting.
+    urgent: usize,
 }
 
 impl<T> Lock<T> {
     /// New lock holding `v`.
     pub fn new(clock: &Clock, v: T) -> Self {
         Self {
-            held: Monitor::new(clock, false),
+            held: Monitor::new(clock, LockState::default()),
             data: Mutex::new(v),
         }
     }
 
-    /// Lock, waiting as long as needed.
+    /// Lock, waiting as long as needed (behind any urgent waiter).
     #[track_caller]
     pub fn lock(&self) -> LockGuard<'_, T> {
-        self.held
-            .wait_as("Lock::lock", None, |h| (!*h).then(|| *h = true));
+        self.held.wait_as("Lock::lock", None, |h| {
+            (!h.held && h.urgent == 0).then(|| h.held = true)
+        });
         LockGuard {
             lock: self,
             g: Some(lock(&self.data)),
         }
     }
 
-    /// Lock if free.
+    /// Lock ahead of every [`Lock::lock`] caller: from this call on, no
+    /// other caller takes the lock before this one has had it (urgent
+    /// callers among themselves are unordered). For an emergency path that
+    /// must not be starved by a thread that keeps re-locking.
+    #[track_caller]
+    pub fn lock_urgent(&self) -> LockGuard<'_, T> {
+        self.held.lock().urgent += 1;
+        self.held.wait_as("Lock::lock_urgent", None, |h| {
+            (!h.held).then(|| {
+                h.held = true;
+                h.urgent -= 1;
+            })
+        });
+        LockGuard {
+            lock: self,
+            g: Some(lock(&self.data)),
+        }
+    }
+
+    /// Lock if free (and no urgent caller waits).
     pub fn try_lock(&self) -> Option<LockGuard<'_, T>> {
         {
             let mut h = self.held.lock();
-            if *h {
+            if h.held || h.urgent > 0 {
                 return None;
             }
-            *h = true;
+            h.held = true;
         }
         Some(LockGuard {
             lock: self,
@@ -573,7 +605,7 @@ impl<T> std::ops::DerefMut for LockGuard<'_, T> {
 impl<T> Drop for LockGuard<'_, T> {
     fn drop(&mut self) {
         drop(self.g.take());
-        *self.lock.held.lock() = false;
+        self.lock.held.lock().held = false;
         self.lock.held.notify_all();
     }
 }
@@ -1523,6 +1555,37 @@ mod tests {
             panic!("done");
         });
         assert_eq!(ok, "done");
+    }
+
+    #[test]
+    fn an_urgent_locker_is_not_starved_by_a_relocking_thread() {
+        let c = World::new(1);
+        let l = Arc::new(Lock::new(&c, Vec::<&'static str>::new()));
+        let (l2, c2) = (l.clone(), c.clone());
+        // Holds the lock 10 ms at a time and locks again at once, 20 times.
+        let j = c
+            .spawn("relocker", move || {
+                for _ in 0..20 {
+                    let mut g = l2.lock();
+                    c2.sleep(Duration::from_millis(10));
+                    g.push("op");
+                }
+            })
+            .unwrap();
+        c.sleep(Duration::from_millis(15));
+        assert!(l.try_lock().is_none());
+        let t0 = c.now();
+        l.lock_urgent().push("urgent");
+        // Got the lock when the hold in progress ended (at 20 ms).
+        assert!(
+            c.elapsed(t0) <= Duration::from_millis(5),
+            "{:?}",
+            c.elapsed(t0)
+        );
+        j.join().unwrap();
+        let v = l.lock().clone();
+        assert_eq!(v.iter().position(|s| *s == "urgent"), Some(2), "{v:?}");
+        assert_eq!(v.len(), 21);
     }
 
     #[test]

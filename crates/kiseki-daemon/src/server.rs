@@ -130,6 +130,21 @@ impl Outbox {
         }
     }
 
+    /// [`Outbox::wait_responses`], at most `limit`.
+    pub fn wait_responses_for(&self, n: u64, limit: Duration) {
+        let mut g = self.lock();
+        let mut left = limit;
+        while !g.dead && g.responses < n && !left.is_zero() {
+            let step = left.min(Duration::from_millis(100));
+            g = self
+                .cv
+                .wait_timeout(g, step)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            left = left.saturating_sub(step);
+        }
+    }
+
     /// Bytes queued.
     pub fn backlog(&self) -> usize {
         self.lock().bytes
@@ -295,12 +310,12 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         std::thread::Builder::new()
             .name("api-unix".into())
             .spawn(move || {
-                for mut s in l.incoming().map_while(Result::ok) {
+                for s in l.incoming().map_while(Result::ok) {
                     let Some(permit) = limit.admit() else {
-                        // A typed refusal, written by the accept thread
-                        // (short, with a bounded wait), then closed.
-                        let _ = s.set_write_timeout(Some(Duration::from_millis(100)));
-                        let _ = s.write_all(too_many(limit.max()).as_bytes());
+                        // Served by the accept thread, short and bounded:
+                        // an emergency stop is honoured, anything else
+                        // refused, then closed.
+                        overflow_conn(&h, s, limit.max());
                         continue;
                     };
                     let h = h.clone();
@@ -326,10 +341,65 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
     Ok(server)
 }
 
-/// The line a Unix connection beyond [`MAX_CONNECTIONS`] is answered with.
-fn too_many(max: usize) -> String {
+/// How long a Unix connection beyond [`MAX_CONNECTIONS`] has to send its
+/// first request after the hello (PROPOSED).
+pub const OVERFLOW_READ: Duration = Duration::from_millis(250);
+/// Longest wait for the answer to an `estop` sent over such a connection
+/// (the stop itself is bounded well below this: docs/daemon-proposal.md
+/// section 12).
+const OVERFLOW_ESTOP_WAIT: Duration = Duration::from_secs(5);
+
+/// A Unix connection beyond [`MAX_CONNECTIONS`], on the accept thread: it
+/// gets the hello and may send ONE request within [`OVERFLOW_READ`]. An
+/// `estop` is honoured and answered as usual (so idle connections can
+/// never keep a new client from stopping the printer, PROPOSED); anything
+/// else, or nothing, is answered `busy` ("too many connections"). Then the
+/// connection is closed. Bounded: the read wait, one stop (its halt), and
+/// 100 ms per write.
+fn overflow_conn(h: &DaemonHandle, mut s: UnixStream, max: usize) {
+    let _ = s.set_write_timeout(Some(Duration::from_millis(100)));
+    let _ = s.set_read_timeout(Some(OVERFLOW_READ));
+    let out = Arc::new(Outbox::default());
+    let id = h.connect(out.clone());
+    let flush = |s: &mut UnixStream| {
+        let mut buf = String::new();
+        for l in out.take(Duration::ZERO).unwrap_or_default() {
+            buf.push_str(&l);
+            buf.push('\n');
+        }
+        s.write_all(buf.as_bytes())
+    };
+    let mut line = Vec::new();
+    let got = flush(&mut s).is_ok()
+        && BufReader::new(&s)
+            .take(MAX_REQUEST as u64)
+            .read_until(b'\n', &mut line)
+            .is_ok_and(|n| n > 0);
+    let text = String::from_utf8_lossy(&line);
+    match kiseki_api::parse_request(text.trim()) {
+        Ok((_, kiseki_api::Call::Estop)) if got => {
+            h.submit_text(id, text.trim().to_string());
+            out.wait_responses_for(1, OVERFLOW_ESTOP_WAIT);
+            let _ = flush(&mut s);
+        }
+        r => {
+            let rid = match r {
+                Ok((rid, _)) => Some(rid),
+                Err((rid, _)) => rid,
+            };
+            let _ = s.write_all(too_many(rid, max).as_bytes());
+        }
+    }
+    h.disconnect(id);
+    out.close();
+    let _ = s.shutdown(std::net::Shutdown::Both);
+}
+
+/// The line a Unix connection beyond [`MAX_CONNECTIONS`] is answered with
+/// (to its request `id`, if it sent one).
+fn too_many(id: Option<u64>, max: usize) -> String {
     let mut l = ServerMessage::Response(kiseki_api::Response {
-        id: None,
+        id,
         result: None,
         error: Some(kiseki_api::ApiError::new(
             kiseki_api::ErrorCode::Busy,
