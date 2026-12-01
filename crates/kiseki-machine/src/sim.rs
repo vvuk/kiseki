@@ -460,6 +460,8 @@ impl SimPrinter {
                     .map(|_| opts.probe_spec.unwrap_or_default()),
                 boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
                 tx: opts.tx,
+                // An addressable LED chain where the config has one.
+                neopixel: cfg.neopixels.iter().any(|n| n.device == i),
                 step_output: opts.step_output,
                 motion_tick_ticks: opts.motion_tick_ticks.unwrap_or(match opts.step_output {
                     kiseki_sim::SimStepOutput::Burst => SimConfig::default().motion_tick_ticks,

@@ -4406,6 +4406,90 @@ impl Machine {
         )
     }
 
+    /// Every addressable LED chain's state (`neopixel` nodes).
+    pub fn neopixels(&self) -> Vec<crate::NeopixelStatus> {
+        lock(&self.inner)
+            .thermal
+            .pixels
+            .iter()
+            .map(|p| p.status())
+            .collect()
+    }
+
+    fn pixel_index(thermal: &crate::thermal::Thermal, name: &str) -> Result<usize, MachineError> {
+        thermal
+            .pixels
+            .iter()
+            .position(|p| p.cfg.name == name)
+            .ok_or_else(|| {
+                MachineError::Refused(format!(
+                    "no neopixel `{name}` (neopixels: {})",
+                    thermal
+                        .pixels
+                        .iter()
+                        .map(|p| p.cfg.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })
+    }
+
+    /// Set LEDs of a neopixel chain to `rgbw` (`[r, g, b, w]` 0..1; w must
+    /// be 0 on a chain without a white channel), now; the chain changes
+    /// in one step. Works in every state but Shutdown, as
+    /// [`Machine::set_led`].
+    pub fn set_neopixel(
+        &self,
+        name: &str,
+        range: crate::PixelRange,
+        rgbw: [f64; 4],
+    ) -> Result<(), MachineError> {
+        let mut g = lock(&self.inner);
+        if g.state == State::Shutdown {
+            return Err(MachineError::State {
+                op: "set a neopixel",
+                state: g.state.clone(),
+            });
+        }
+        let i = Self::pixel_index(&g.thermal, name)?;
+        let Inner { thermal, devs, .. } = &mut *g;
+        thermal.pixels[i].check(range, rgbw)?;
+        thermal.pixels[i]
+            .set(range, rgbw, devs)
+            .map_err(MachineError::Refused)
+    }
+
+    /// [`Machine::set_neopixel`] at PRINT TIME (`SET_LED` in a stream):
+    /// checked now, applied when print time reaches this point of the
+    /// queue, as [`Machine::queue_led`]. Not Ready: at once.
+    pub fn queue_neopixel(
+        &self,
+        name: &str,
+        range: crate::PixelRange,
+        rgbw: [f64; 4],
+    ) -> Result<(), MachineError> {
+        let i = {
+            let g = lock(&self.inner);
+            let i = Self::pixel_index(&g.thermal, name)?;
+            g.thermal.pixels[i].check(range, rgbw)?;
+            if g.state != State::Ready {
+                drop(g);
+                return self.set_neopixel(name, range, rgbw);
+            }
+            i
+        };
+        self.queue_action(
+            Duration::ZERO,
+            Box::new(move |ctx| match ctx.thermal.as_deref_mut() {
+                Some(th) => match th.pixels.get_mut(i) {
+                    Some(p) => p.set(range, rgbw, ctx.devices),
+                    None => Err("no such neopixel".into()),
+                },
+                None => Err("no thermal state".into()),
+            }),
+        )
+    }
+
     /// Every temperature sensor's state (`temperature-sensor` nodes).
     pub fn sensors(&self) -> Vec<crate::SensorStatus> {
         lock(&self.inner).thermal.sensor_status()

@@ -104,6 +104,7 @@ impl SchemaFile {
                 ep::<HeaterReleaseEp>(),
                 ep::<ProbeConfigEp>(),
                 ep::<ProbeStreamEp>(),
+                ep::<LedInfoEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),
@@ -120,6 +121,7 @@ impl SchemaFile {
                 tp::<GroupAliveTopic>(),
                 tp::<HeaterSetTopic>(),
                 tp::<FanSetTopic>(),
+                tp::<LedWriteTopic>(),
             ],
         };
         debug_assert_eq!(s.endpoints.len(), ENDPOINTS.len());

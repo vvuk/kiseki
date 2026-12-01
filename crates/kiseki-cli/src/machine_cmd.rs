@@ -989,6 +989,35 @@ fn one(
             println!("{}", format_position(m));
         }
         "mesh" => match w.next().unwrap_or("show") {
+            "neopixel" => {
+                // neopixel <name> <r> <g> <b> [<w>] [@<n>|@<a>-<b>] (LEDs from 1)
+                const USAGE: &str = "neopixel <name> <r> <g> <b> [<w>] [@<led>|@<first>-<last>] (colours 0..1, LEDs from 1)";
+                let Some(name) = w.next() else {
+                    return Err(USAGE.into());
+                };
+                let rest: Vec<&str> = w.collect();
+                let (cols, which) = match rest.split_last() {
+                    Some((l, c)) if l.starts_with('@') => (c, Some(&l[1..])),
+                    _ => (&rest[..], None),
+                };
+                let v: Vec<f64> = cols.iter().filter_map(|c| c.parse().ok()).collect();
+                if v.len() != cols.len() || !(3..=4).contains(&v.len()) {
+                    return Err(USAGE.into());
+                }
+                let rgbw = [v[0], v[1], v[2], v.get(3).copied().unwrap_or(0.0)];
+                let num = |s: &str| s.parse::<u16>().ok().filter(|n| *n >= 1).map(|n| n - 1);
+                let range = match which {
+                    None => kiseki_machine::PixelRange::All,
+                    Some(s) => {
+                        let (a, b) = s.split_once('-').unwrap_or((s, s));
+                        match (num(a), num(b)) {
+                            (Some(a), Some(b)) => kiseki_machine::PixelRange::Span(a, b),
+                            _ => return Err(USAGE.into()),
+                        }
+                    }
+                };
+                m.set_neopixel(name, range, rgbw)?;
+            }
             "calibrate" => {
                 ensure_enabled(m)?;
                 let r = m.bed_mesh_calibrate(&mut |ev| {

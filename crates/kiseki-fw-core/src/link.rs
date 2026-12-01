@@ -209,8 +209,9 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     probe_job: Option<PendingProbe>,
     probe_batch_min: u32,
     /// The addressable LED chain's buffers and transmit state; created
-    /// by the first LED request (an image without the LED code never
-    /// initialises it).
+    /// by the first LED request. Its RAM (two frame buffers,
+    /// 2 x [`crate::MAX_LED_BYTES`]) is part of `LinkCore` in every image,
+    /// also one without the LED code, which never initialises it.
     leds: Option<crate::led::LedCore>,
     bootloader_pending: bool,
     host_seen: bool,

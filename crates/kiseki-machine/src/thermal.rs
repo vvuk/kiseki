@@ -262,6 +262,8 @@ pub(crate) struct Thermal {
     pub sensors: Vec<SensorRt>,
     /// LEDs on switched outputs.
     pub leds: Vec<LedRt>,
+    /// Addressable LED chains (`neopixel`).
+    pub pixels: Vec<crate::neopixel::PixelRt>,
     /// Warnings raised while running (sensor faults, fans at their fault
     /// duty), oldest first; drained by [`Thermal::take_warnings`].
     warnings: Vec<String>,
@@ -589,11 +591,65 @@ impl Thermal {
                 sent: Some(want),
             });
         }
+        // Addressable LED chains: the device must drive the chain and
+        // hold its frame; then the default colours go out.
+        let mut pixels = Vec::new();
+        for n in &cfg.neopixels {
+            let dev = n.device;
+            if infos[dev].is_none() {
+                continue;
+            }
+            let dname = || cfg.devices[dev].name.clone();
+            let info = devs[dev].client.led_info().map_err(|e| {
+                missing(
+                    dev,
+                    format!(
+                        "neopixel `{}`: the firmware has no addressable LED support ({e}); build it with KISEKI_NEOPIXEL=board (fw/README.md)",
+                        n.name
+                    ),
+                )
+            })?;
+            if n.chain >= info.chains {
+                return Err(missing(
+                    dev,
+                    format!(
+                        "neopixel `{}` is chain {} on `{}`; the firmware drives {} (no timer clock for the waveform, or the image was built without it)",
+                        n.name, n.chain, n.resource, info.chains
+                    ),
+                ));
+            }
+            if n.frame_bytes() > usize::from(info.max_bytes) {
+                return Err(missing(
+                    dev,
+                    format!(
+                        "neopixel `{}`: {} LEDs of {} need {} bytes; the device holds {} per frame ({} LEDs)",
+                        n.name,
+                        n.count,
+                        n.order.name(),
+                        n.frame_bytes(),
+                        info.max_bytes,
+                        usize::from(info.max_bytes) / n.order.bytes()
+                    ),
+                ));
+            }
+            let mut p = crate::neopixel::PixelRt::new(n.clone());
+            let frame = p.frame();
+            devs[dev]
+                .client
+                .led_frame(n.chain, &frame)
+                .map_err(|e| MachineError::Device {
+                    device: dname(),
+                    source: e,
+                })?;
+            p.sent = true;
+            pixels.push(p);
+        }
         Ok(Thermal {
             heaters,
             fans,
             sensors,
             leds,
+            pixels,
             warnings: Vec::new(),
             motor_on: cfg
                 .steppers
@@ -738,6 +794,12 @@ impl Thermal {
                         if d.client.set_fan(l.cfg.output.index, want).is_ok() {
                             l.sent = Some(want);
                         }
+                    }
+                }
+                // Neopixels: only a send that failed is repeated.
+                for p in self.pixels.iter_mut() {
+                    if p.cfg.device == dev {
+                        p.send_to(d);
                     }
                 }
                 // Temperature sensors: a reading outside the sensor's

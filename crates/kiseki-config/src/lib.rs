@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod mesh;
+pub mod neopixel;
 mod parse;
 pub mod probe;
 pub mod probing;
@@ -889,6 +890,8 @@ pub struct PrinterConfig {
     pub fans: Vec<FanConfig>,
     /// LEDs on switched outputs.
     pub leds: Vec<LedConfig>,
+    /// Addressable LED chains (`neopixel`).
+    pub neopixels: Vec<neopixel::NeopixelConfig>,
     /// The extruder, if configured.
     pub extruder: Option<ExtruderConfig>,
     /// The eddy-current probe, if configured (at most one).
@@ -1249,6 +1252,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_fans = Vec::new();
     let mut raw_sensors = Vec::new();
     let mut raw_leds = Vec::new();
+    let mut raw_neopixels = Vec::new();
     let mut raw_probes = Vec::new();
     let mut raw_ztilt = None;
     let mut raw_probing = None;
@@ -1267,6 +1271,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Fan(f) => raw_fans.push(f),
             Top::Sensor(s) => raw_sensors.push(s),
             Top::Led(l) => raw_leds.push(l),
+            Top::Neopixel(n) => raw_neopixels.push(n),
             Top::Device(d) => raw_devices.push((d, it.origin)),
             Top::Stepper(s) => raw_steppers.push(s),
             Top::Kinematics(k) => raw_kin = Some(k),
@@ -2340,6 +2345,14 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         &mut warnings,
     );
     let leds = thermal::resolve_leds(&devices, &mut find, &mut claim, raw_leds, &mut e);
+    let neopixels = neopixel::resolve(
+        &devices,
+        &mut find,
+        &mut claim,
+        &leds.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+        raw_neopixels,
+        &mut e,
+    );
     let mut probe = probe::resolve(
         &devices,
         &mut find,
@@ -2514,6 +2527,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         sensors,
         fans,
         leds,
+        neopixels,
         extruder,
         probe,
         z_tilt,

@@ -2019,3 +2019,97 @@ fn input_shaper_and_pressure_advance() {
     let e = errors("shp9", &[("p.kdl", &format!("{MIN}input-shaper \"zv\"\n"))]);
     assert!(has(&e, "`input-shaper` is not a top-level node"), "{e:?}");
 }
+
+// ------------------------------------------------------------------ neopixel
+
+#[test]
+fn neopixel_loads_with_defaults_and_options() {
+    use kiseki_config::neopixel::ColorOrder;
+    let c = load(
+        "neo_ok",
+        &[(
+            "p.kdl",
+            &with(
+                r#"neopixel "bar" output="main:Neopixel1" { count 10; color-order "GRBW"; max-brightness 0.5; default 1 0 0.25 0.5; }"#,
+            ),
+        )],
+    )
+    .unwrap();
+    let n = &c.neopixels[0];
+    assert_eq!((n.count, n.order, n.chain), (10, ColorOrder::Grbw, 0));
+    assert_eq!(n.max_brightness, 0.5);
+    assert_eq!(n.default, [1.0, 0.0, 0.25, 0.5]);
+    assert_eq!(n.frame_bytes(), 40);
+    let c = load(
+        "neo_min",
+        &[(
+            "p.kdl",
+            &with(r#"neopixel "bar" output="main:Neopixel1" { count 3; }"#),
+        )],
+    )
+    .unwrap();
+    let n = &c.neopixels[0];
+    assert_eq!(
+        (n.order, n.max_brightness, n.default),
+        (ColorOrder::Grb, 1.0, [0.0; 4])
+    );
+    assert_eq!(n.frame_bytes(), 9);
+}
+
+#[test]
+fn neopixel_errors_are_explained() {
+    let cases: &[(&str, &str)] = &[
+        (
+            r#"neopixel "n" output="main:Neopixel1""#,
+            "needs a `count` child",
+        ),
+        (
+            r#"neopixel "n" output="main:Neopixel1" { count 0; }"#,
+            "outside 1..=1024",
+        ),
+        (
+            r#"neopixel "n" output="main:Neopixel1" { count 3; color-order "BGR"; }"#,
+            "BGR",
+        ),
+        (
+            r#"neopixel "n" output="main:Neopixel1" { count 3; max-brightness 0; }"#,
+            "keep the chain dark",
+        ),
+        (
+            r#"neopixel "n" output="main:Neopixel1" { count 3; default 1 2 0; }"#,
+            "outside 0..=1",
+        ),
+        (
+            r#"neopixel "n" output="main:Neopixel1" { count 3; default 1 0; }"#,
+            "three or four values",
+        ),
+        (
+            r#"neopixel "n" output="main:Neopixel1" { count 3; default 1 0 0 1; }"#,
+            "no white channel",
+        ),
+        (
+            r#"neopixel "n" output="main:Neopixel" { count 3; }"#,
+            "did you mean `Neopixel1`",
+        ),
+        (
+            r#"neopixel "n" output="main:FAN0" { count 3; }"#,
+            "not a neopixel",
+        ),
+        (
+            r#"neopixel "n" output="main:Neopixel1" { count 3; speed 2; }"#,
+            "count, color-order",
+        ),
+        (
+            "led \"n\" output=\"main:FAN0\"\nneopixel \"n\" output=\"main:Neopixel1\" { count 3; }",
+            "an `led` has the same name",
+        ),
+        (
+            "neopixel \"a\" output=\"main:Neopixel1\" { count 3; }\nneopixel \"b\" output=\"main:Neopixel1\" { count 3; }",
+            "already neopixel `a`",
+        ),
+    ];
+    for (i, (text, msg)) in cases.iter().enumerate() {
+        let e = errors(&format!("neo_err{i}"), &[("p.kdl", &with(text))]);
+        assert!(has(&e, msg), "case {i} `{text}`: want `{msg}` in {e:#?}");
+    }
+}

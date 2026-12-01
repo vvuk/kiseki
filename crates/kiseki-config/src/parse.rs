@@ -27,6 +27,7 @@ pub(crate) enum Top {
     Fan(crate::thermal::RawFan),
     Sensor(crate::thermal::RawSensor),
     Led(crate::thermal::RawLed),
+    Neopixel(crate::neopixel::RawNeopixel),
     Extruder(RawExtruder),
     Probe(crate::probe::RawProbe),
     ZTilt(crate::ztilt::RawZTilt),
@@ -74,13 +75,14 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "probe",
     "temperature-sensor",
     "led",
+    "neopixel",
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, extruder, probe, probing, z-tilt, bed-mesh";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, probe, probing, z-tilt, bed-mesh";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
-const NOT_YET: &[&str] = &["macro", "neopixel"];
+const NOT_YET: &[&str] = &["macro"];
 
 const DEVICE_CHILDREN: &str = "link, jumper, bootloader, flash-kib, host-loss-timeout, heat-without-watchdog, merge-tolerance";
 const STEPPER_CHILDREN: &str = "rotation-distance, full-steps-per-rotation, microsteps, \
@@ -220,6 +222,12 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
             let name = name_arg(ctx, node)?;
             let l = crate::thermal::led(ctx, node, name.clone())?;
             ("led", Some(name), Top::Led(l))
+        }
+        "neopixel" => {
+            shape(ctx, node, 1, &["output"], true);
+            let name = name_arg(ctx, node)?;
+            let n = crate::neopixel::neopixel(ctx, node, name.clone())?;
+            ("neopixel", Some(name), Top::Neopixel(n))
         }
         "extruder" => {
             shape(ctx, node, 0, &[], true);
