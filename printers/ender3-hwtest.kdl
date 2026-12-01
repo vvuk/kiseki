@@ -1,0 +1,113 @@
+// Hardware-session config for the Ender 3 + SKR Mini E3 V3.0 (session of
+// 2026-11-30). Matches what is wired: X/Y endstop switches, no Z endstop
+// (Z is homed by an eddy probe that is not part of the session), two
+// thermistors, fans on FAN0 and FAN2 (FAN1 unplugged), no LED strip.
+//
+// NO HEATER is configured: both thermistors are plain temperature
+// sensors, so the host never configures HE0 or HB and the device refuses
+// to switch them (an unconfigured heater cannot be switched).
+//
+// Z has neither an endstop nor a `homing` block: it is energised with the
+// other motors on `enable` (the machine enables every configured motor
+// together) and stays unhomed, so the machine refuses any Z move.
+format-version 1
+
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="jv4d97r6md1r"
+    jumper "X-DIAG" off
+    jumper "Y-DIAG" off
+    jumper "Z-DIAG" off
+}
+
+kinematics "cartesian" {
+    max-velocity 50         // mm/s, kept low for this session
+    max-accel 500           // mm/s^2
+    x "x"
+    y "y"
+    z "z"
+    e "extruder"
+}
+
+// Sense resistors 0.11 ohm come from the board file.
+stepper "x" motor="main:X" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.58
+    max-current 0.8
+    invert-direction #true  // measured 2026-11-30: +400 usteps (DIR active) moved the head LEFT
+}
+stepper "y" motor="main:Y" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.58
+    max-current 0.8
+    invert-direction #true  // measured 2026-11-30: +400 usteps (DIR active) moved the bed to the BACK
+}
+stepper "z" motor="main:Z" {
+    rotation-distance 8     // WRONG for this printer: Z is now belted with a reduction gear (value unknown); Z never moves in this config
+    microsteps 16
+    run-current 0.58
+    max-current 0.8
+    invert-direction #true
+}
+stepper "extruder" motor="main:E" {
+    rotation-distance 33.5  // user calibration on this printer
+    microsteps 16
+    run-current 0.65
+    max-current 0.8
+    invert-direction #false // VERIFY: + feeds filament
+}
+extruder {
+    max-velocity 10
+    max-accel 500
+    max-extrude-only-velocity 10
+    max-extrude-only-accel 500
+    instantaneous-velocity 1
+    filament-diameter 1.75
+    nozzle-diameter 0.4
+}
+
+axis "x" {
+    position-min 0
+    position-max 235
+    endstop "main:X-STOP" trigger="high"   // VERIFY with `endstops`
+    homing {
+        direction "min"
+        speed 10
+        second-speed 2
+        retract 5
+    }
+}
+axis "y" {
+    position-min 0
+    position-max 235
+    endstop "main:Y-STOP" trigger="high"   // VERIFY with `endstops`
+    homing {
+        direction "min"
+        speed 10
+        second-speed 2
+        retract 5
+    }
+}
+axis "z" {
+    position-min 0
+    position-max 250
+    max-velocity 5
+    max-accel 100
+}
+
+temperature-sensor "hotend" sensor="main:TH0" {
+    sensor-type "epcos-b57560g104f"
+    min-temp 0
+    max-temp 275
+}
+temperature-sensor "bed" sensor="main:THB" {
+    sensor-type "epcos-b57560g104f"
+    min-temp 0
+    max-temp 120
+}
+
+// Plain fans, no heater or motor binding: nothing switches them but a command.
+// FAN0 = heat-break fan, FAN2 = part cooling (from the user's working config).
+fan "fan0" output="main:FAN0"
+fan "fan2" output="main:FAN2"

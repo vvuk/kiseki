@@ -20,8 +20,13 @@ spike done (protocol, CAN framing, simulated device, bit-exact streaming;
 triggered stops with host relay, simulator only);
 first hardware bring-up (SKR Mini E3 V3.0 over USB): the firmware has run
 on the board (boot, USB CDC-ACM enumeration, identify, clock exchange, motion
-tick cost measured with a bench image, drivers held off); no motor driven, no
-heater switched, nothing homed or printed (`docs/hardware-test-queue.md`). The firmware crate
+tick cost measured with a bench image, drivers held off). Hardware session
+2026-11-30 on the Ender 3 (normal image, `printers/ender3-hwtest.kdl`): fans
+FAN0/FAN2 switched on hardware PWM (by ear), both thermistors read at room
+temperature, TMC2209 setup and read-back over UART, X/Y/Z enabled and holding,
+X and Y moved 5 mm each way, X/Y endstops read, X and Y homed, a 40 mm XY
+square from G-code; no heater switched, E and Z never moved, nothing printed
+(`docs/hardware-test-queue.md`). The firmware crate
 serves several chip families behind `src/chip/` (STM32G0B1; STM32H723 for
 the Octopus V1.1 H723: USB, clock sync, thermal, inputs, 8 socket motors
 with STEP on 4 GPIO ports (multi-port step slots, estimated 16 steps/tick),

@@ -66,7 +66,9 @@
 //! (`BED_MESH_CLEAR`) and `mesh show` (the grid and its statistics). The machine is enabled before the
 //! first command that needs it. `--sim` simulates every device (in memory,
 //! or behind ptys with `--pty`); devices with `sim=#true` in the config
-//! need it. SIGINT/SIGTERM halt every device and release the motors.
+//! need it. SIGINT/SIGTERM halt every device, heaters off, motors kept
+//! enabled until the devices' host-loss timeout releases them (decision
+//! 2026-11-27); a normal end of COMMANDS releases every motor at once.
 //!
 //! Time with `--sim`: `gcode FILE` and `machine` with COMMANDS run in
 //! virtual time (as fast as the CPU allows; the run reports machine time,

@@ -52,7 +52,7 @@ holding. Stops are immediate, without deceleration.
 | USB unplugged or the port closed | motion stops at once; heaters off at once; drivers stay enabled | no (test 41) |
 | the host process dies, hangs or is killed | nothing is heard for the host-loss timeout (5 s by default): motion stops and **every driver is released** | no (test 40) |
 | a CAN cable pulled | no event exists on CAN; the heater deadlines (2 s) and the host-loss timeout act | no (test 81) |
-| Ctrl-C on `kiseki-cli` | `machine` and `gcode`: the CLI halts every device and releases the motors before it exits. `print`: the job is cancelled (motion stopped, heaters off) and the motors stay enabled until the host-loss timeout releases them | no (tests 43, 68) |
+| Ctrl-C on `kiseki-cli` | `machine` and `gcode`: the CLI halts every device (motion stopped, heaters off) and exits with the motors still enabled; the devices' host-loss timeout releases them (5 s by default; never with `host-timeout off`). A `machine` command list that ends normally releases every motor at once. `print`: the job is cancelled (motion stopped, heaters off) and the motors stay enabled until the host-loss timeout releases them | no (tests 43, 68) |
 
 **Consequences to know about:**
 

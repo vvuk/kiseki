@@ -123,6 +123,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 5. Identify
 
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** identify answers: protocol 12, schema and board hash accepted (board hash bb5bd11e8919b447), link Usb, tick 8 MHz, motion tick 400, order 3, motors 4. This entry is OUT OF DATE: the device now reports `queue_depth: 64` (not 32), `inputs: 23` (not 6, every header pin is an input), `groups: 2`, `max_steps_per_tick: 25`.
+
 - [ ] **Closes:** blt-afx2 ("kiseki-cli identify ... work on hardware").
 - **Do:** `$CLI --serial $DEV identify`; compare with
   `cargo run -p kiseki-cli -- board check boards/btt-skr-mini-e3-v3.0.board.kdl`.
@@ -144,6 +146,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   `position` 0 and `moving: false`; `{"Err":"NoSuchMotor"}` for motor 4.
 
 ## 7. Clock sync: rate and residual
+
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** five default `clock` runs: -41.39, -0.48, -5.75, -0.55, -16.04 ppm, max residual 7070, 679, 1918, 1569, 6845 ticks: |ppm| < 100 passes, but the runs do not agree within a few ppm and the residuals exceed "a few hundred" (FAILED as written). `clock --seconds 5` x3: -15.14, +10.24, -4.96 ppm, residual 374/226/245 ticks. Bean ksk-l02j.
 
 - [ ] **Closes:** blt-wqu8 ("Results in design doc").
 - **Do:** `$CLI --serial $DEV clock`, five times.
@@ -508,6 +512,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 27. Driver bus: echo, IOIN and VERSION of all four TMC2209s
 
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** motors 0..3 at addresses 0, 2, 1, 3; IOIN 0x21000041/49/45/4d (VERSION 0x21, ENN 1). No BadEcho/BadCrc/NoReply. PASSED (no analyser on the bus; the power-up IFCNT = 1 check not done).
+
 - [ ] **Closes:** blt-7gto ("Hardware check: read back IFCNT/GSTAT").
 - **Equipment:** 12/24 V motor supply on (the TMC2209 logic runs from it,
   see test 28). No motor needed. Optional: logic analyser on PC10 (TX4) and
@@ -552,6 +558,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 29. IFCNT increments on every accepted write
 
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** IFCNT 12 -> 13 -> 14 on motor 0, motor 1 unchanged at 12. PASSED.
+
 - [ ] **Closes:** blt-7gto (IFCNT check).
 - **Equipment:** motor supply on.
 - **Do:**
@@ -571,6 +579,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   it.
 
 ## 30. Set current and microsteps, read back, check status
+
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** (without enable) `driver setup --current 0.58` gives run 0.552 A, hold 0.276 A, vsense 0, IHOLD_IRUN 0x00080904, CHOPCONF 0x14010045 (0.58 A is just below the 0.581 A step: correct rounding down); 0.65 A gives 0.643 A, vsense 1, 0x00081409. GCONF/CHOPCONF read back equal; status ok, no flags. After enable at standstill CS_ACTUAL = IHOLD (4) at once (the drivers had been at standstill before enable). `--hold 1.0` gives IHOLD = IRUN, CS_ACTUAL 9.
 
 - [ ] **Closes:** blt-7gto (configuration), current formula check.
 - **Equipment:** motor supply on; X motor connected; optional clamp meter
@@ -609,6 +619,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   write-only (datasheet p. 28); only IFCNT and CS_ACTUAL confirm it.
 
 ## 31. Enable and move X slowly
+
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** X `move 0 400 2` / `move 0 -400 2`: bit-exact, final position 0.000, smooth and quiet (StealthChop), about 5 mm each way by eye (not measured). Positive microsteps (DIR active) move the head LEFT on this Ender (invert-direction #true for +X = right). Y the same: positive moves the bed to the BACK (invert-direction #true). Z was enabled first (belted Z needs holding). PASSED.
 
 - [ ] **Closes:** blt-2twi ("Stream a move on the Ender 3; position check
   passes"), blt-p0ew (explicit enable), test 15.
@@ -759,6 +771,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 36. Machine bring-up from the printer config
 
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** bring-up from `printers/ender3-hwtest.kdl` (no heaters, no Z endstop): `machine configured (motors released)`; clock at the first status -145.1 ppm, uncertainty 290.9 us (outside the expected +-100 ppm / 250 us; settled to -15 ppm / 84 us with the background service). `endstops`: both open read `low -> open`, pressed `high -> TRIGGERED` for X and Y: `trigger="high"` is right. PASSED (clock first-sample note: ksk-l02j).
+
 - [ ] **Closes:** blt-a9bu (hardware check).
 - **Needs:** tests 1-3 and 26-30 passed. Motor supply on, motors
   connected, endstops connected. Edit `printers/ender3-skr-mini.kdl`:
@@ -787,6 +801,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 37. Driver setup from the config
 
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** `enable` energises X, Y, Z, E together ("a bit of a noticeable clunk" as they energise), all hold; Y at hold current 0.276 A can be pushed by hand (bed mass), X cannot. Driver setup from the config confirmed via `driver setup` read-back (#30). PASSED.
+
 - [ ] **Closes:** blt-a9bu (driver settings from config).
 - **Needs:** test 36.
 - **Do:**
@@ -806,6 +822,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 
 ## 38. Jog every axis: direction and steps per mm
 
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** NOTE: this entry is WRONG where it says the machine refuses moves before homing because of limits: the machine has no knowledge of limits before homing; it refuses unhomed moves (`NotHomed`) and has no way to set an axis position without homing (bean ksk-z3v9). Directions were found with low-level moves instead (#31). Not run as written; Z is not moved in this setup (belted Z, eddy probe homing).
+
 - [ ] **Closes:** blt-65qw (hardware check).
 - **Needs:** test 37. Put the axes mid-travel by hand first (motors
   released). The machine refuses moves before homing, so this test homes
@@ -824,6 +842,8 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
   same microsteps the moves targeted.
 
 ## 39. Endstop homing from the config
+
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** `home x`, `home y` once each (10 mm/s, second 2 mm/s, retract 5): `reference shift +0.30 / -0.025 mm, overshoot 0, stop latency 0.00 ms`, end X 5 / Y 5; correct direction, smooth. PASSED once; the 5-repeat repeatability not done; Z not homed.
 
 - [ ] **Closes:** blt-65qw (homing on hardware).
 - **Needs:** test 37, endstops wired, the DIAG jumpers removed (the config
@@ -1144,6 +1164,8 @@ pass.
 
 ## 51. ADC reads a known resistor and room temperature
 
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** thermistors only (both EPCOS B57560G104F, configured as `temperature-sensor`, no heater): hotend 21.3 °C, bed 21.6 °C; 60 s at 1 Hz: hotend 21.0..21.6 (mean 21.31), bed 21.3..21.7 (mean 21.48); the user's room thermometer agrees. Noise +-0.3 °C: met. Known-resistor part not done.
+
 - [ ] **Closes:** ksk-ps5w (ADC path).
 - **Needs:** firmware with this branch flashed (with the IWDG: `KISEKI_WATCHDOG=on` for Katapult builds, else heating is refused), 24 V off (USB power is
   enough), thermistors unplugged, a 10 kΩ and a 100 kΩ 1 % resistor.
@@ -1176,6 +1198,8 @@ pass.
   (wrong active level in the board file).
 
 ## 53. Sensor faults by unplugging
+
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** not done (the user declined unplugging; it also needs heat).
 
 - [ ] **Closes:** ksk-ps5w (range rules).
 - **Needs:** 51, 52; heaters connected; printer cold.
@@ -1303,6 +1327,8 @@ pass.
 
 ## 62. First continuous multi-move run on real steppers
 
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** a 40 mm XY square at F1200 from G-code lines fed into one `machine` session (`printers/hwtest-xy-square.gcode`, no Z, no E): ends at X117 Y117, no fault, quiet, no skipping (user). Not the 200-move zig-zag; no analyser.
+
 - [ ] **Closes:** continuous streaming (print-time queue) on hardware.
 - **Needs:** tests 36-39 (homing, direction), the toolhead **off the bed**:
   home, then `G1 Z30` so nothing can touch; hand near the power switch.
@@ -1319,6 +1345,8 @@ pass.
   few ms of short moves).
 
 ## 63. Extruder direction and steps per mm, cold, filament unloaded
+
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** not done: filament loaded and the hotend cold (no heat in the session). With no heater configured the machine refuses every E move (cold-extrusion guard); the low-level `kiseki-cli move 3` bypasses it.
 
 - [ ] **Closes:** E direction and `rotation-distance` of both example
   printers.
@@ -3836,6 +3864,8 @@ the fan timers are set up and stays high.
   from `skr.elf`'s and from each other's (`KISEKI_TEST_FANS` enters it).
 
 ## 175. G0 time driver on TIM4; SKR FAN0/FAN1 hardware PWM on TIM3 (ksk-8syf, OPEN)
+
+**Result 2026-11-30 (hardware session, SKR in the Ender 3, main b365443f, normal image, `printers/ender3-hwtest.kdl`):** second item: no analyser on PC6/PC7/PB15; watched by ear: FAN0 (heat-break fan) and FAN2 (part cooling) spin at 50 %, 100 %, 25 % (audible speed difference) and stop at 0 %; the other fan stays still. Both warble audibly at 50 % and 25 % (100 Hz PWM, bean ksk-vr0m). FAN1 not connected. Boot log (first item): `fan PWM on TIM3: 100000 mHz ...` and `fan PWM on TIM15: ...` lines present. Frequency not measured.
 
 Embassy's time driver moved from TIM3 to TIM4 on the G0B1 (chip feature
 `time-driver-tim4`; the vector is the shared `TIM3_TIM4`). The SKR board
