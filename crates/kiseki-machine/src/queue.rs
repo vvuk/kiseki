@@ -1990,7 +1990,7 @@ impl Inner {
                     .map_err(|e| lost(format!("device `{name}`: position: {e:?}")))?;
                 let st = &mut rd.streams[slot];
                 st.last_probe = now;
-                // The device counts in u32 (wraps after 59.6 h at 20 kHz,
+                // The device counts in u32 (wraps after 59.6 h at 20 kHz, 119 h at 10 kHz,
                 // a whole print is one run): extend near what the log says.
                 let ticks =
                     extend_ticks(rep.stream_ticks, st.log.ticks_after(st.completions.total));

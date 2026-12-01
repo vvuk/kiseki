@@ -23,16 +23,19 @@
 //!
 //! Together they guarantee thread mode about 1/8 of the core (less the
 //! uncounted entry/exit, see below: about 11 %) averaged
-//! over every 64-tick window (3.2 ms at 20 kHz: 0.4 ms, 25 600 cycles on the
-//! G0, far more than a USB control transfer needs); the per-tick rule ends
-//! a steady overload after 0.4 ms. Both fractions are PROPOSED.
+//! over every 64-tick window (6.4 ms in a G0 burst image at 10 kHz: 0.8
+//! ms, 51 200 cycles on the G0, far more than a USB control transfer
+//! needs; 3.2 ms at the H723's 20 kHz); the per-tick rule ends a steady
+//! overload after 8 ticks (0.8 ms at 10 kHz, 0.4 ms at 20 kHz). Both
+//! fractions are PROPOSED.
 //!
 //! **Why 7/8, not 3/4.** A G0 streaming four motors at the step limit was
 //! budgeted at up to 40 us = 320 device ticks = 80 % of the period (the
 //! first estimate, `docs/motion.md`): a 3/4 budget would trip a legitimate
-//! print at the step limit. The (UNVALIDATED) burst cost model measures
-//! its ticks against this budget (`step::G0_BURST_COST`), and hardware test
-//! #73 is to set the limit against it. 7/8 (350) sits above that
+//! print at the step limit. The burst cost model (`step::G0_BURST_COST`,
+//! fitted by hardware test #73) measures its ticks against this budget
+//! (700 of the G0 burst image's 800 device ticks at 10 kHz; it was 350 of
+//! 400 at 20 kHz). 7/8 sits above that
 //! and below a body that leaves thread mode nearly nothing (the 443 of
 //! hardware test 17, or 95 %).
 //!

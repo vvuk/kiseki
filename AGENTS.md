@@ -38,7 +38,12 @@ UART (`kiseki/driver/attach`, gated; tested on the simulator and host only);
 `KISEKI_STEP_OUTPUT=timed` (one entry per motor sample played by a TIM2
 compare interrupt, 5 kHz tick, analyser mirror pins for bench images);
 runs in the simulator and has been measured on the SKR on the bench with
-drivers off (#171, #172; no motor driven); burst output is the default. CAN firmware for
+drivers off (#171, #172; no motor driven); burst output is the default.
+The G0 burst motion tick is 10 kHz (800 device ticks; user decision
+2026-11-30 after hardware test #73 showed four motors cannot step on
+every tick at 20 kHz), with the step limit from the cost model fitted to
+#73 (SKR 14 steps/tick, EBB36 25); not yet run on hardware at 10 kHz
+(#186, #187); the H723 stays at 20 kHz. CAN firmware for
 the EBB36 CAN V1.2 toolhead (FDCAN in classic mode, discovery, node
 traffic; `KISEKI_BOARD=btt-ebb36-v1.2`) builds, not run on hardware. First host machine
 slice on the simulator: printer config (KDL), bring-up from it, cartesian and

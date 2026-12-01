@@ -259,6 +259,21 @@ const LEGACY_STREAM: (usize, u64) = (430, 0x9448_7071_7c08_5752);
 /// checks the trajectory against the exact stream).
 const UNSHAPED_STREAM: (usize, u64) = (344, 0xd6fa_3a38_f745_7aca);
 
+/// [`LEGACY_STREAM`] and [`UNSHAPED_STREAM`] were recorded with the SKR's
+/// device at 20 kHz (500 simulator ticks per motion tick). Since the G0
+/// burst firmware runs at 10 kHz (user decision 2026-11-30) the simulated
+/// SKR does too; these two pins keep checking the generators bit for bit
+/// at the tick they were recorded at, and [`UNSHAPED_STREAM_10K`] pins the
+/// default fit at the SKR's real tick.
+const PINNED_TICK: Option<u32> = Some(500);
+
+/// [`UNSHAPED_STREAM`]'s job at the G0 burst firmware's 10 kHz (the
+/// simulated SKR's default since 2026-11-30). Recorded deliberately on the
+/// `tick10k` branch: the same moves on a 100 us grid instead of 50 us, so
+/// the segment boundaries (and the request count) differ; every motor
+/// still ends exactly on target (`check_all`).
+const UNSHAPED_STREAM_10K: (usize, u64) = (344, 0xc88e_6620_94b7_54a3);
+
 /// A segment request as the simulated device logs it (motor, stream
 /// start, segment).
 type Request = (u8, bool, WireSegment);
@@ -267,10 +282,22 @@ type Request = (u8, bool, WireSegment);
 /// settings turned on and off again first: the stream digest and the
 /// segment requests the device received (motor, stream start, segment).
 fn unshaped_run(test: &str, queue: QueueOptions, toggled: bool) -> ((usize, u64), Vec<Request>) {
+    unshaped_run_at(test, queue, toggled, PINNED_TICK)
+}
+
+/// [`unshaped_run`] at `motion_tick_ticks` (`None`: the board's firmware
+/// tick, 10 kHz on the SKR).
+fn unshaped_run_at(
+    test: &str,
+    queue: QueueOptions,
+    toggled: bool,
+    motion_tick_ticks: Option<u32>,
+) -> ((usize, u64), Vec<Request>) {
     // The stream was recorded without the example's LED strip.
     let cfg = config_without_neopixels(test, "ender3-skr-mini.kdl");
     let mut so = sim_opts([100.0, 100.0, 20.0]);
     so.record_segments = true;
+    so.motion_tick_ticks = motion_tick_ticks;
     let (m, sim) = up_q(&cfg, &so, queue);
     if toggled {
         m.set_input_shaper(Axis::X, Some(shaper(ShaperKind::Zvd, 40.0)))
@@ -310,6 +337,14 @@ fn disabled_shaping_sends_the_recorded_unshaped_stream() {
     }
     assert!(runs[0].len() > 200);
     assert_eq!(runs[0], runs[1]);
+}
+
+/// The default fit at the SKR's real tick (10 kHz): the recorded stream
+/// [`UNSHAPED_STREAM_10K`].
+#[test]
+fn unshaped_stream_at_the_g0_burst_tick() {
+    let (digest, _) = unshaped_run_at("unshaped-10k", QueueOptions::default(), false, None);
+    assert_eq!(digest, UNSHAPED_STREAM_10K);
 }
 
 /// [`FitOptions::LEGACY`] is the generator before the cubic fit, bit for

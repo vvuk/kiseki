@@ -43,34 +43,65 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// The burst step limit the STM32 firmware advertises for `device` with
 /// the motors in `unavailable` (bit i = motor i) not driven
 /// (`kiseki_fw_support::step::max_steps_per_tick`, as the firmware's build
-/// script computes it from the STEP ports of the driven motors): G0 25 (the
-/// one-port cap, KNOWN TOO HIGH for several motors stepping together,
-/// hardware test #73), H7 from the slot estimate. The simulator follows the
-/// firmware's value, so a limit set from the bench later reaches it with
-/// no further change. `None`: a chip the firmware does not build (the
-/// simulator then keeps [`SIM_MAX_STEPS_PER_TICK`]).
+/// script computes it from the STEP ports and the count of the driven
+/// motors): G0 from the measured burst cost model at 10 kHz (SKR with four
+/// motors 14, one motor 25; hardware test #73), H7 from the slot estimate.
+/// The simulator follows the firmware's value. `None`: a chip the firmware
+/// does not build (the simulator then keeps [`SIM_MAX_STEPS_PER_TICK`]).
 pub fn firmware_step_limit(device: &kiseki_board::Device<'_>, unavailable: u8) -> Option<u8> {
-    let chip = device.mcu.chip.to_ascii_uppercase();
-    let h7 = if chip.starts_with("STM32H7") {
-        true
-    } else if chip.starts_with("STM32G0") {
-        false
-    } else {
-        return None;
-    };
+    let h7 = firmware_is_h7(device)?;
     let mut ports: Vec<char> = Vec::new();
+    let mut driven = 0u32;
     for (i, (_, s)) in device.board.steppers().enumerate() {
         if i < 8 && unavailable & (1 << i) != 0 {
             continue;
         }
+        driven += 1;
         if let Some(p) = s.step.pin.as_str().chars().nth(1)
             && !ports.contains(&p)
         {
             ports.push(p);
         }
     }
-    kiseki_fw_support::step::max_steps_per_tick(h7, ports.len() as u32)
+    kiseki_fw_support::step::max_steps_per_tick(h7, ports.len() as u32, driven)
         .and_then(|n| u8::try_from(n).ok())
+}
+
+/// `Some(true)` for an STM32H7 board, `Some(false)` for an STM32G0 one,
+/// `None` for a chip the firmware does not build.
+fn firmware_is_h7(device: &kiseki_board::Device<'_>) -> Option<bool> {
+    let chip = device.mcu.chip.to_ascii_uppercase();
+    if chip.starts_with("STM32H7") {
+        Some(true)
+    } else if chip.starts_with("STM32G0") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The simulator's clock rate (Hz): [`SimConfig::default`]'s `tick_rate_hz`.
+pub const SIM_TICK_HZ: u32 = 10_000_000;
+
+/// The motion tick (in the simulator's 10 MHz device ticks) of the STM32
+/// firmware's burst build for `device`: G0 10 kHz (1000; the firmware's
+/// `kiseki_fw_support::step::G0_BURST_PERIOD` of 800 at 8 MHz, user
+/// decision 2026-11-30), H7 20 kHz (500). `None`: a board the firmware
+/// does not build for burst output ([`firmware_step_limit`] is `None`: a
+/// chip it does not support, or a G0 with STEP pins on several ports, like
+/// the simulator-only seven-motor board); the simulator then keeps
+/// [`SimConfig::default`]'s 500.
+pub fn firmware_burst_motion_tick_ticks(
+    device: &kiseki_board::Device<'_>,
+    unavailable: u8,
+) -> Option<u32> {
+    firmware_step_limit(device, unavailable)?;
+    let hz = if firmware_is_h7(device)? {
+        20_000
+    } else {
+        8_000_000 / kiseki_fw_support::step::G0_BURST_PERIOD
+    };
+    Some(SIM_TICK_HZ / hz)
 }
 
 /// Digital inputs (trigger sources) of the default simulated device.
@@ -323,7 +354,7 @@ pub const DEFAULT_SIM_ID: &str = "sim";
 impl Default for SimConfig {
     fn default() -> Self {
         Self {
-            tick_rate_hz: 10_000_000,
+            tick_rate_hz: SIM_TICK_HZ,
             drift_ppm: 75.0,
             initial_tick: 0xC000_0000,
             motion_tick_ticks: 500,
@@ -2242,12 +2273,12 @@ mod tests {
     }
 
     /// The simulated device takes the firmware's burst step limit of its
-    /// board: the G0 boards 25 (SKR, EBB36, the Zero tool stand-in: the
-    /// one-port cap, known too high for several motors, hardware test
-    /// #73), Octopus H723 16 (four STEP ports, estimate), the Zero main
-    /// stand-in H723 20 (one port, estimate); the simulator-only
-    /// seven-motor G0 board is one the firmware would not build for burst
-    /// output (several STEP ports: the simulator keeps its default).
+    /// board: SKR 14 with its four motors (24 with three), EBB36 and the
+    /// Zero tool stand-in 25 (one motor), Octopus H723 16 (four STEP ports,
+    /// estimate), the Zero main stand-in H723 20 (one port, estimate); the
+    /// simulator-only seven-motor G0 board is one the firmware would not
+    /// build for burst output (several STEP ports: the simulator keeps its
+    /// default). And its motion tick: G0 10 kHz, H7 20 kHz.
     #[test]
     fn firmware_step_limit_per_board() {
         let lim = |file: &str, unused: u8| {
@@ -2256,10 +2287,10 @@ mod tests {
             let d = b.resolve(&Default::default()).unwrap();
             firmware_step_limit(&d, unused)
         };
-        assert_eq!(lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0), Some(25));
+        assert_eq!(lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0), Some(14));
         assert_eq!(
             lim("boards/btt-skr-mini-e3-v3.0.board.kdl", 0b1000),
-            Some(25)
+            Some(24)
         );
         assert_eq!(lim("boards/btt-ebb36-v1.2.board.kdl", 0), Some(25));
         assert_eq!(
@@ -2275,6 +2306,16 @@ mod tests {
             lim("printers/boards/kiseki-sim-mainboard.board.kdl", 0),
             None
         );
+        let mt = |file: &str| {
+            let p = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
+            let b = kiseki_board::Board::load(&p).unwrap();
+            let d = b.resolve(&Default::default()).unwrap();
+            firmware_burst_motion_tick_ticks(&d, 0)
+        };
+        assert_eq!(mt("boards/btt-skr-mini-e3-v3.0.board.kdl"), Some(1000));
+        assert_eq!(mt("boards/btt-ebb36-v1.2.board.kdl"), Some(1000));
+        assert_eq!(mt("boards/btt-octopus-v1.1-h723.board.kdl"), Some(500));
+        assert_eq!(mt("printers/boards/kiseki-sim-mainboard.board.kdl"), None);
     }
 
     /// Send `kiseki/bootloader/enter` on `b` and check the reply.

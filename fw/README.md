@@ -130,14 +130,18 @@ in `docs/hardware-test-queue.md`.
   and the host extends it, which only needs readings < 268 s apart.
 * Motors: one per board `stepper`, in board order (SKR: 0 X, 1 Y, 2 Z, 3 E).
   Segment queue depth 64 per motor (`motion::QUEUE_DEPTH`).
-* Motion tick: 20 kHz (`motion_tick_ticks` 400) from **SysTick**, whose
+* Motion tick: 10 kHz on the G0 with burst steps (`motion_tick_ticks`
+  800, `kiseki_fw_support::step::G0_BURST_PERIOD`; user decision
+  2026-11-30, was 20 kHz), 5 kHz on the G0 with timed steps (1600), 20 kHz
+  on the H723 (400), from **SysTick**, whose
   interrupt runs fw-core's `MotionCtx` (ksk-2v2n, ksk-dhie step 3): every tick the **fast path**
   (pin schedule, segment evaluation, step bursts, trigger and keepalive
   checks, `Triggered`/`GroupStopped`/fault messages), then exactly one
   **housekeeping** item of fw-core's `CHORE_ROTATION`: thermal (heater
   deadlines, heater/fan PWM, ADC sampling, checks and report) and credits
-  every 4th tick (200 us), host-loss watch, sensors, probe batches and the
-  board chore (supervisor-beat check) every 8th (400 us). Idle scans are
+  every 4th tick (G0 burst 400 us, H723 200 us), host-loss watch,
+  sensors, probe batches and the board chore (supervisor-beat check)
+  every 8th (800 us, 400 us). Idle scans are
   skipped through hints. Since ksk-dhie step 3 SysTick owns `MotionCtx`
   outright (`motion.rs` `MOTION`, an `IrqCell`) and takes no lock; thread
   mode runs `LinkCtx` (requests, jobs, the transmit path) under a
@@ -150,17 +154,18 @@ in `docs/hardware-test-queue.md`.
   250 ns setup) and all motors pulse **in parallel** step slots: STEP of
   every motor with steps left goes active in one BSRR write per GPIO port,
   >= 250 ns, inactive, >= 250 ns (each wait timed on TIM2 from a read after
-  the write; a slot is about 1.2 us by cycle count). **At most 25 steps per
-  motor per tick = 500 000 steps/s per motor** (the one-port cap; KNOWN TOO
-  HIGH for several motors stepping together: four motors at 25 latch
-  `Late` on the SKR, #164; the advertised limit stays 25 until hardware
-  test #73 measures the real one; `kiseki_fw_support::step::G0_BURST_COST`
-  and `docs/motion.md` "Burst cost model" are an UNVALIDATED estimate of
-  the tick that the sweep will fit, not the source of the number); a
-  larger sample is emitted in full (position stays right) and then
-  raises a `Late` / `StopMotion` fault on that motor (detail = step count).
-* Tick overrun: a motion interrupt body longer than its period (400
-  device ticks) on 3 consecutive ticks while a motor is busy raises
+  the write; a slot is 1.0 us measured, #73). The steps of a tick leave
+  back to back at the start of the burst, not spread across the tick.
+  **Limit per motor and tick** from the burst cost model fitted by
+  hardware test #73 (`kiseki_fw_support::step::G0_BURST_COST`,
+  `docs/motion.md` "Burst cost model"), for the driven motors: SKR (four)
+  **14 = 140 000 steps/s per motor**, EBB36 (one) 25 = 250 000 (PROPOSED,
+  pending hardware test #186; cap 25); a larger sample is emitted in full
+  (position stays right) and then raises a `Late` / `StopMotion` fault on
+  that motor (detail = step count).
+* Tick overrun: a motion interrupt body longer than its period (G0 burst
+  800, timed 1600, H723 400 device ticks) on 3 consecutive ticks while a
+  motor is busy raises
   `Late` / `StopMotion` from `System` (detail = cost in device ticks); a
   single long tick is only counted. A catch-up tick (fw-core runs two
   samples per motor after an entry a whole period late) merges a motor's
@@ -171,10 +176,11 @@ in `docs/hardware-test-queue.md`.
   up): the SysTick wrapper (`motion.rs`) measures every tick body on TIM2
   from handler entry to its end (late entry because thread mode held the
   lock is not counted). It trips (`kiseki_fw_support::tick_guard`), moving
-  or not, on 8 ticks in a row costing >= 7/8 of the period (350 device
-  ticks), or when 64 consecutive bodies cost >= 7/8 of the wall time they
-  span (alternating long and short ticks); thread mode keeps about 1/8
-  of the core per 3.2 ms (less the uncounted exception entry and exit,
+  or not, on 8 ticks in a row costing >= 7/8 of the period (G0 burst 700
+  device ticks, 0.8 ms of overload; H723 350), or when 64 consecutive
+  bodies cost >= 7/8 of the wall time they span (alternating long and
+  short ticks); thread mode keeps about 1/8 of the core per 64 ticks (6.4
+  ms on the G0 burst build, 3.2 ms on the H723) (less the uncounted exception entry and exit,
   1-1.5 % of the period: about 11 %). On a trip: heater, fan, driver and STEP pins
   forced safe by register writes, then `TickOverrun` (`System`,
   `Shutdown`, detail = cost) latched in fw-core for good (`ClearFault`
@@ -335,7 +341,7 @@ in `docs/hardware-test-queue.md`.
   "host connected" means: a node id is assigned and the host spoke within
   the host-loss timeout.
   Every 10 s the log reports the longest and the typical
-  motion tick (`motion tick cost max N typical T device ticks (period 400)`). defmt
+  motion tick (`motion tick cost max N typical T device ticks (period 800)` on a G0 burst image). defmt
   logs over RTT (the firmware's own logger, see "Logging" below; no
   `panic-probe`). The Embassy time driver uses TIM4 (G0B1, shared vector `TIM3_TIM4`) or TIM3 (H723) at 1 MHz
   (embassy-time `tick-hz-1_000_000`), independent of the device tick.
@@ -1794,7 +1800,7 @@ charge-only one). The board can be powered from USB alone for this.
        link: Usb,
        caps: Capabilities {
            tick_rate_hz: 8000000,
-           motion_tick_ticks: 400,
+           motion_tick_ticks: 800,
            max_segment_order: 3,
            motors: 4,
            queue_depth: 64,

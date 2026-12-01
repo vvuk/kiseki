@@ -58,10 +58,10 @@ fn refusals_leave_the_machine_unchanged() {
 fn long_slow_moves_stream_under_credit() {
     let cfg = config("ender3-skr-mini.kdl");
     let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([20.0, 20.0, 3.0])).unwrap();
-    // Short cruise pieces (0.4 s, 8000 motion ticks at 20 kHz): an 11 s
-    // move needs about 30 segments, the queue holds 16.
+    // Short cruise pieces (0.4 s, 4000 motion ticks at the SKR's 10 kHz):
+    // an 11 s move needs about 30 segments, the queue holds 16.
     let opts = MachineOptions {
-        max_segment_ticks: 8_000,
+        max_segment_ticks: 4_000,
         ..MachineOptions::default()
     };
     let m = Machine::start(cfg.clone(), links, opts).unwrap();
@@ -308,14 +308,11 @@ fn simulator_enforces_its_step_limit() {
     let (m, sim, _) = ender([20.0, 20.0, 3.0]);
     let f = m.with_devices(|devs, _| {
         let d = &mut devs[0];
-        // The SKR's firmware limit (the G0 one-port cap), which is also
-        // the simulator's default.
-        assert_eq!(
-            d.info.caps.max_steps_per_tick,
-            kiseki_sim::SIM_MAX_STEPS_PER_TICK
-        );
+        // The SKR's firmware limit (the G0 burst cost model with four
+        // motors at 10 kHz).
+        assert_eq!(d.info.caps.max_steps_per_tick, 14);
         let start = d.clock.tick_in(Duration::from_millis(50));
-        // 40 microsteps per motion tick, the limit is 25.
+        // 40 microsteps per motion tick, the limit is 14.
         let seg = kiseki_host::motion::decel_to_rest(40.0, 50);
         d.client
             .request::<kiseki_proto::StartStream>(&kiseki_proto::StreamStart {

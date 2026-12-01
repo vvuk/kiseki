@@ -10,6 +10,7 @@
 //! ```text
 //! kiseki-cli --serial PATH bench stream [--profile a|b|c|d|s|all] [--seconds N]
 //!     [--config FILE] [--gcode FILE] [--motor M] [--steps N] [--from N]
+//!     [--series NAME]...
 //! kiseki-cli --sim-bench bench stream ...     (simulated bench device, virtual time)
 //! ```
 //!
@@ -42,7 +43,13 @@
 //!   passed first time) and, separately, the counts that passed only on
 //!   retry (they failed first: intermittent, never reported as a clean
 //!   pass). With a bench image built with `KISEKI_BURST_LIMIT=25` it
-//!   measures the real burst limit;
+//!   measures the real burst limit. `--series NAME` (repeatable:
+//!   `steady1`, `steady2`, `steady3`, `steady4`, `rev4`; default all) runs
+//!   only the named series, and `--from N` applies to each of them. A
+//!   tripped overrun guard (`TickOverrun`, `Shutdown`) cannot be cleared
+//!   over the link: the sweep stops there and prints the series not run
+//!   and the exact command that continues with them after a reset; any
+//!   other failure is cleared and the sweep goes on;
 //! * `d`: one motor (`--motor`, default the config's extruder index if
 //!   the device has it, else 0) replaying the extruder's segments of the
 //!   same recording (extrusion with retractions).
@@ -106,14 +113,18 @@ pub struct Opts {
     /// Profile c at this many steps per tick instead of the device's
     /// limit (`--steps N`, 1..=limit).
     pub steps: Option<u8>,
-    /// First step count of the sweep (`--from N`, default 1).
+    /// First step count of the sweep (`--from N`, default 1), in every
+    /// series run.
     pub from: u8,
+    /// Sweep series to run (`--series NAME`, repeatable; [`Series::name`]);
+    /// empty: all.
+    pub series: Vec<String>,
 }
 
 impl Opts {
     /// Parse `bench stream ...` (`args[0]` is `stream`).
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        let usage = "usage: bench stream [--profile a|b|c|d|s|all] [--seconds N] [--config FILE] [--gcode FILE] [--boards DIR] [--motor M] [--leds MS] [--steps N] [--from N]";
+        let usage = "usage: bench stream [--profile a|b|c|d|s|all] [--seconds N] [--config FILE] [--gcode FILE] [--boards DIR] [--motor M] [--leds MS] [--steps N] [--from N] [--series steady1|steady2|steady3|steady4|rev4]...";
         if args.first().map(String::as_str) != Some("stream") {
             return Err(usage.into());
         }
@@ -127,6 +138,7 @@ impl Opts {
             leds: None,
             steps: None,
             from: 1,
+            series: Vec::new(),
         };
         let mut it = args.iter().skip(1);
         while let Some(a) = it.next() {
@@ -175,6 +187,18 @@ impl Opts {
                         .ok()
                         .filter(|n: &u8| *n >= 1)
                         .ok_or("--from: 1..=255")?;
+                }
+                "--series" => {
+                    let v = val()?;
+                    if !SERIES_NAMES.contains(&v.as_str()) {
+                        return Err(format!(
+                            "--series: unknown series `{v}` (one of {})",
+                            SERIES_NAMES.join(", ")
+                        ));
+                    }
+                    if !o.series.contains(&v) {
+                        o.series.push(v);
+                    }
                 }
                 "--leds" => {
                     o.leds = Some(Duration::from_millis(
@@ -298,7 +322,7 @@ const SIM_TICK_HZ: f64 = 10_000_000.0;
 /// device's motion tick rate: the recording runs at the rate it is
 /// replayed at, so a segment of `n` motion ticks is the same motion (in
 /// steps per second) on the bench device as in the recording, whatever
-/// its rate (20 kHz burst, 5 kHz G0 timed; before this, the recording
+/// its rate (10 kHz G0 burst, 20 kHz H723, 5 kHz G0 timed; before this, the recording
 /// always ran at 20 kHz and a slower device replayed it slower).
 fn sim_motion_tick_ticks(caps: &Capabilities) -> u32 {
     (SIM_TICK_HZ / hz(caps))
@@ -1285,6 +1309,57 @@ impl Series {
     fn kind(&self) -> &'static str {
         if self.reverse { "reversing" } else { "steady" }
     }
+
+    /// The name `--series` takes: `steady<motors>` or `rev<motors>`.
+    pub fn name(&self) -> String {
+        if self.reverse {
+            format!("rev{}", self.motors)
+        } else {
+            format!("steady{}", self.motors)
+        }
+    }
+}
+
+/// Every name `--series` accepts (the reversing series runs on all usable
+/// motors up to four: `rev4`, or `rev1`..`rev3` on a device with fewer).
+pub const SERIES_NAMES: [&str; 8] = [
+    "steady1", "steady2", "steady3", "steady4", "rev1", "rev2", "rev3", "rev4",
+];
+
+/// The series of `all` that `names` selects (all when `names` is empty),
+/// in the sweep's order; a name this device has no series for is an error.
+pub fn select_series(all: &[Series], names: &[String]) -> Result<Vec<Series>, String> {
+    if let Some(n) = names.iter().find(|n| !all.iter().any(|s| s.name() == **n)) {
+        let have: Vec<String> = all.iter().map(Series::name).collect();
+        return Err(format!(
+            "--series {n}: not a series of this device (it has {})",
+            have.join(", ")
+        ));
+    }
+    Ok(all
+        .iter()
+        .filter(|s| names.is_empty() || names.contains(&s.name()))
+        .copied()
+        .collect())
+}
+
+/// The command that continues the sweep with `rest` after a reset: the
+/// same seconds, `--from` and `--leds`, one `--series` per series.
+pub fn resume_command(o: &Opts, rest: &[Series]) -> String {
+    let mut cmd = format!(
+        "kiseki-cli --serial <PATH> bench stream --profile s --seconds {}",
+        o.seconds
+    );
+    if o.from != 1 {
+        cmd.push_str(&format!(" --from {}", o.from));
+    }
+    if let Some(l) = o.leds {
+        cmd.push_str(&format!(" --leds {}", l.as_millis()));
+    }
+    for s in rest {
+        cmd.push_str(&format!(" --series {}", s.name()));
+    }
+    cmd
 }
 
 /// The sweep's series on a device with `usable` motors: steady on 1, 2, 3
@@ -1437,9 +1512,12 @@ pub fn series_result(rows: &[SweepRow], s: &Series) -> (Option<u8>, Vec<u8>) {
 /// tick up to the device's limit; a report and a verdict line per run.
 /// [`next_step`] decides after each run (a failed count is run once more;
 /// a second failure ends the series once two step counts have run; its
-/// fault is cleared); a tripped guard ends the sweep (the device needs a
-/// reset). Then the table and, per series, the highest clean pass and the
-/// counts that passed only on retry ([`series_result`]).
+/// fault is cleared and the sweep goes on); a tripped guard ends the
+/// sweep (`TickOverrun` is a `Shutdown` the link cannot clear: the device
+/// needs a reset), naming the series not run and the command that
+/// continues with them ([`resume_command`]). Then the table and, per
+/// series run, the highest clean pass and the counts that passed only on
+/// retry ([`series_result`]).
 fn sweep<L: BlockingLink>(
     c: &mut Client<L>,
     caps: &Capabilities,
@@ -1455,6 +1533,7 @@ where
     if all.is_empty() {
         return Err("profile s: no motor of this device".into());
     }
+    let all = select_series(&all, &o.series)?;
     if o.from > caps.max_steps_per_tick {
         let l = format!(
             "sweep: nothing to sweep (--from {} above the device's limit {})",
@@ -1465,8 +1544,8 @@ where
         return Ok(out);
     }
     let mut rows: Vec<SweepRow> = Vec::new();
-    let mut tripped = false;
-    'series: for s in &all {
+    let mut tripped: Option<(usize, u8)> = None;
+    'series: for (si, s) in all.iter().enumerate() {
         let mut failures = 0u32;
         let mut distinct = 0u32;
         let mut n = o.from;
@@ -1509,8 +1588,14 @@ where
             }
             let failed = row.pass.is_err();
             rows.push(row);
-            if t1.tripped {
-                tripped = true;
+            // The guard's own flag, or its fault (a device that does not
+            // report the flag, like the simulator, still raises it).
+            if t1.tripped
+                || view
+                    .fault
+                    .is_some_and(|f| f.code == kiseki_proto::FaultCode::TickOverrun)
+            {
+                tripped = Some((si, n));
                 break 'series;
             }
             if failed {
@@ -1530,12 +1615,31 @@ where
         println!("{l}");
         out.push(l);
     }
-    if tripped {
-        let l = "sweep: the overrun guard tripped (TickOverrun, Shutdown): sweep ended; reset the board".to_string();
-        println!("{l}");
-        out.push(l);
+    let ran = tripped.map_or(all.len(), |(si, _)| si + 1);
+    if let Some((si, n)) = tripped {
+        let s = all[si];
+        let rest = &all[si + 1..];
+        let mut l = vec![format!(
+            "sweep: the overrun guard tripped (TickOverrun, Shutdown) in {} {} motors at {n} steps/tick: the device needs a reset (the link cannot clear it); sweep ended",
+            s.kind(),
+            s.motors
+        )];
+        if rest.is_empty() {
+            l.push("sweep: every selected series has run; reset the board".to_string());
+        } else {
+            let names: Vec<String> = rest.iter().map(Series::name).collect();
+            l.push(format!("sweep: series not run: {}", names.join(", ")));
+            l.push(format!(
+                "sweep: reset the board (power, the reset button, or `probe-rs reset --chip <CHIP>`), then continue with: {}",
+                resume_command(o, rest)
+            ));
+        }
+        for l in l {
+            println!("{l}");
+            out.push(l);
+        }
     }
-    for s in &all {
+    for s in &all[..ran] {
         let (clean, retried) = series_result(&rows, s);
         let mut l = match clean {
             Some(n) => format!(
@@ -2097,6 +2201,98 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert!(r[0].contains("nothing to sweep"), "{r:?}");
         assert_stopped(&mut c, &caps);
+        drop(c);
+        sim.stop().unwrap();
+    }
+
+    /// `--series` selects series by name (repeatable, deduplicated,
+    /// unknown names refused) and a name the device has no series for is
+    /// refused when the sweep starts (hardware test #73 finding: a guard
+    /// trip in series 1 left no way to run series 2-5).
+    #[test]
+    fn sweep_series_selector() {
+        let o = Opts::parse(&[
+            "stream".into(),
+            "--profile".into(),
+            "s".into(),
+            "--series".into(),
+            "rev4".into(),
+            "--series".into(),
+            "steady2".into(),
+            "--series".into(),
+            "steady2".into(),
+        ])
+        .unwrap();
+        assert_eq!(o.series, ["rev4", "steady2"]);
+        let e = Opts::parse(&["stream".into(), "--series".into(), "steady9".into()]).unwrap_err();
+        assert!(e.contains("unknown series `steady9`"), "{e}");
+        let names = |v: Vec<Series>| v.iter().map(Series::name).collect::<Vec<_>>();
+        // In the sweep's order, whatever the order given.
+        assert_eq!(
+            names(select_series(&series(4), &o.series).unwrap()),
+            ["steady2", "rev4"]
+        );
+        assert_eq!(names(select_series(&series(4), &[]).unwrap()).len(), 5);
+        assert_eq!(names(series(3)), ["steady1", "steady2", "steady3", "rev3"]);
+        let e = select_series(&series(3), &o.series).unwrap_err();
+        assert!(
+            e.contains("--series rev4: not a series of this device"),
+            "{e}"
+        );
+        // The continue command keeps seconds, --from and --leds.
+        let mut o = o;
+        o.seconds = 10.0;
+        o.from = 3;
+        o.leds = Some(Duration::from_millis(50));
+        let rest: Vec<Series> = series(4).into_iter().skip(3).collect();
+        assert_eq!(
+            resume_command(&o, &rest),
+            "kiseki-cli --serial <PATH> bench stream --profile s --seconds 10 --from 3 --leds 50 --series steady4 --series rev4"
+        );
+    }
+
+    /// A guard trip during a series ends the sweep with the series not run
+    /// and the exact command that continues with them; only the series
+    /// run appear in the results (simulated bench, the trip injected by
+    /// the simulator's hook while the first selected series streams).
+    #[test]
+    fn sweep_guard_trip_names_the_rest_and_the_command() {
+        let (mut c, sim) = setup(true);
+        let caps = c.identify().unwrap().caps;
+        let mut o = opts("s");
+        o.seconds = 0.2;
+        o.from = caps.max_steps_per_tick;
+        o.series = vec!["steady2".into(), "steady3".into(), "rev4".into()];
+        let tripped = std::sync::atomic::AtomicBool::new(false);
+        let stop = || {
+            if !tripped.swap(true, Ordering::SeqCst) {
+                sim.inject_tick_overrun();
+            }
+            false
+        };
+        require_bench(&mut c).unwrap();
+        let r = run_profiles(&mut c, &caps, &o, &stop).unwrap();
+        assert!(
+            r.iter()
+                .any(|l| l.contains("tripped (TickOverrun, Shutdown) in steady 2 motors")),
+            "{r:?}"
+        );
+        assert!(
+            r.iter()
+                .any(|l| l == "sweep: series not run: steady3, rev4"),
+            "{r:?}"
+        );
+        let want = format!(
+            "then continue with: kiseki-cli --serial <PATH> bench stream --profile s --seconds 0.2 --from {} --series steady3 --series rev4",
+            caps.max_steps_per_tick
+        );
+        assert!(r.iter().any(|l| l.ends_with(&want)), "{want}: {r:?}");
+        assert!(
+            r.iter()
+                .any(|l| l.starts_with("sweep result: steady 2 motors"))
+        );
+        assert!(!r.iter().any(|l| l.starts_with("sweep result: steady 3")));
+        assert!(!r.iter().any(|l| l.starts_with("sweep steady 3")));
         drop(c);
         sim.stop().unwrap();
     }

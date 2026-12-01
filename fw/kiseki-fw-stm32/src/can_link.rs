@@ -50,7 +50,7 @@
 //!   most 21.3 frames per ms reach the node, all of them accepted in the
 //!   worst case; an 8-byte frame is 111..135 bit times (7.4..9 per ms).
 //!   The receive task can be held off by the motion tick (up to ~30 us of
-//!   every 50 us in a full step burst, 60 % of the CPU), `Device::handle`
+//!   every motion tick in a full step burst, 60 % of the CPU at 20 kHz), `Device::handle`
 //!   in the device lock, the ADC and driver-bus tasks and log output; 2 ms
 //!   is taken as the longest plausible latency (no USB on the EBB36 CAN
 //!   build). 21.3 x 2 = 43 frames; [`RX_BUF_FRAMES`] = 64 covers 3 ms of
@@ -85,7 +85,7 @@
 //!   fix; bean ksk-03gf), so CAN traffic cannot delay the motion tick.
 //! * Critical sections that mask the FDCAN interrupt (and SysTick): the
 //!   FDCAN interrupt drain itself (above), the motion tick body (~30 us
-//!   in a full step burst; a body over 50 us while moving raises `Late`)
+//!   in a full step burst; a body over the motion tick period while moving raises `Late`)
 //!   and `Device::handle` per completed message (unmeasured, plausibly
 //!   tens of us; the firmware logs the longest hold). The hardware FIFO
 //!   overflows only when the interrupt is held off for 3 frame times,

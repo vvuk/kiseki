@@ -84,8 +84,9 @@ SystemInfo {
 
 This is the built-in simulated device without a board file: its
 `max_steps_per_tick` is the simulator's default, 25. A real G0 board
-reports 25 too (known too high for several motors stepping together, see
-below), and a simulated printer from a config takes its firmware's limit
+reports the limit its build computed for its driven motors (SKR Mini with
+four motors 14, EBB36 25; not yet confirmed on hardware at the 10 kHz
+tick), and a simulated printer from a config takes its firmware's limit
 per board.
 
 How to read it:
@@ -95,7 +96,7 @@ How to read it:
 | first line | device id, device build hash, firmware version, and whether the firmware's protocol matches this host tool. `compatible` is what you want |
 | `schema_hash`, `protocol_version` | must equal the host's, or `identify` fails with a message to reflash |
 | `board_hash` | the device build hash: identifies the board file and link the image was built from. Compare with `kiseki-cli board check <file>` |
-| `tick_rate_hz`, `motion_tick_ticks` | device tick rate and the motion tick in device ticks. A real STM32 board reports 8 000 000 and 400 (20 kHz); an experimental timed-step G0 image 1600 (5 kHz) |
+| `tick_rate_hz`, `motion_tick_ticks` | device tick rate and the motion tick in device ticks. A real STM32G0 board (SKR Mini, EBB36) reports 8 000 000 and 800 (10 kHz), the Octopus H723 400 (20 kHz); an experimental timed-step G0 image 1600 (5 kHz) |
 | `motors`, `queue_depth` | motor channels and segment queue slots per motor |
 | `pins` | host-controllable toggle pins; 0 on a default firmware image |
 | `inputs`, `groups` | trigger inputs and stop-group slots |

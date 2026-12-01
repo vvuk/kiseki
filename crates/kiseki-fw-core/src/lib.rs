@@ -222,8 +222,9 @@ impl Chore {
 }
 
 /// Rotation of [`Device::tick`]: slot `n % 8` at the `n`-th call. Thermal
-/// and credits every 4 ticks, the rest every 8 (at 20 kHz: 200 us and
-/// 400 us). PROPOSED (docs/decisions.md).
+/// and credits every 4 ticks, the rest every 8 (at 20 kHz, the H723: 200 us
+/// and 400 us; at 10 kHz, a G0 burst image: 400 us and 800 us; at 5 kHz, a
+/// G0 timed image: 800 us and 1.6 ms). PROPOSED (docs/decisions.md).
 pub const CHORE_ROTATION: [Chore; 8] = [
     Chore::Thermal,
     Chore::Credits,

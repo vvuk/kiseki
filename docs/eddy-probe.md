@@ -202,12 +202,14 @@ biased, only noisier).
   `BadParameter` for `count` 0 or > 16 or a threshold >= 2^28.
 * **Check** (every motion tick, in the fast path of `Device::tick` after
   the motion samples; the batch flush to the host is housekeeping, every
-  8th tick, so a `ProbeBatch` leaves up to 400 us later than before; a
+  8th tick, so a `ProbeBatch` leaves up to 8 motion ticks later than
+  before (400 us at 20 kHz, 800 us in a G0 burst image at 10 kHz); a
   sample arriving while a full batch waits is dropped and counted in
   `dropped`. This costs nothing at any stream rate the link bound allows:
   at most one batch per `PROBE_BATCH_MIN_MS` = 15 ms, i.e. 4 samples per
-  15 ms, one per 3.75 ms or more, far longer than the 400 us wait. Only a
-  stream decimated to more than about 2.5 kHz (one sample per 400 us)
+  15 ms, one per 3.75 ms or more, far longer than the 400-800 us wait.
+  Only a stream decimated to more than about 1.25-2.5 kHz (one sample per
+  800 or 400 us)
   loses extra samples to the wait, and such a stream already loses most
   of its samples to the 15 ms bound, as before the split): a new
   sample past the threshold extends the run (the trigger tick is the run's
@@ -333,12 +335,13 @@ From the true crossing of the threshold height to the motors stopping
 | conversion: a sample is the mean over `t_C`; on a steady approach the first sample whose mean is past the threshold ends at most 1.5 `t_C` after the crossing | 6.0 ms |
 | poll period (firmware: `Timer::at` every 1 ms) + STATUS, MSB, LSB reads (3 x 118 µs on the wire, DMA set-up extra) | 1.0 + 0.4 ms |
 | thread-mode task latency (executor busy with USB, estimate) | 0.5 ms |
-| motion tick (fw-core check, then the same poll stops) | 0.05 ms |
+| motion tick (fw-core check, then the same poll stops) | 0.1 ms (G0 burst, 10 kHz; 0.05 ms at 20 kHz) |
 | each extra consecutive sample (`count` > 1) | + 4.0 ms |
 | **total, count 1** | **about 8 ms** |
 
 Firmware share (conversion end to the trigger check): at most about
-1.0 + 0.5 + 0.4 + 0.05 = **1.95 ms** (design analysis of `probe.rs`;
+1.0 + 0.5 + 0.4 + 0.1 = **2.0 ms** on a G0 burst image (1.95 ms at
+20 kHz) (design analysis of `probe.rs`;
 the 0.5 ms task latency is still an estimate, hardware test 100). The
 ~8 ms total stands.
 

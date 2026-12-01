@@ -55,7 +55,7 @@ Everything else. In particular:
 | area | state | queue entries |
 |---|---|---|
 | STEP, DIR and ENABLE signals on an analyser; a motor moving | not run | 13 to 15, 31, 38, 62 |
-| step rate at the limit | not run; four motors at the limit fail on the bench image (ksk-afus) | 69 to 73 |
+| step rate at the limit | swept at 20 kHz (#73: one motor 14, two 7, three 2, four none); G0 burst tick lowered to 10 kHz, limit there predicted (SKR 14), not yet run (ksk-afus) | 69 to 73, 186 |
 | TMC2209 over UART | not run | 27 to 30, 35, 37 |
 | inputs, endstops, homing, relayed stops | not run | 23 to 25, 32 to 34, 39 |
 | host-loss release, signals, watchdog | not run | 40 to 46 |
@@ -126,7 +126,7 @@ defects.
 
 | bean | problem |
 |---|---|
-| ksk-afus | bench profile `c` (four motors at 25 steps per tick) failed at once with `Late` on the SKR Mini. The advertised G0 burst limit stays 25 and is known too high for several motors stepping together (the device latches `Late`, a defined stop); an unvalidated cost model of the tick (`docs/motion.md`) predicts one motor fits 6, two 1, three or four none; the bench sweep (hardware test #73) that sets the real limit is owed; remedies ksk-l9ro (cheaper `emit`), ksk-ga4u (total step budget) |
+| ksk-afus | at 20 kHz four motors on the SKR Mini could not step on every tick (hardware test #73); the G0 burst tick is now 10 kHz (user decision 2026-11-30) with a limit from the fitted cost model (SKR 14, EBB36 25), to be confirmed on the bench (#186); ksk-l9ro (cheaper `emit`) and ksk-ga4u (total step budget, kept for future consideration) remain |
 | ksk-2823 | motion tick cost on the G0: idle cost cut and guarded, but ticks over the period still occur with four motors streaming (647 of 1.18 million on one run) |
 | ksk-8mye | lowering the queue's pending limit below 250 ms breaks the 100 ms queued-time guarantee on CAN; cause not traced |
 | ksk-dxqj | homing reports "did not trigger" and stays `Ready` when the device was halted from outside mid-approach |

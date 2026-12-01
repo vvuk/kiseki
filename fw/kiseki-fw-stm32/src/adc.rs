@@ -14,7 +14,7 @@
 //! within two reports.
 //!
 //! The conversion is a short busy wait in the task, not in the interrupt:
-//! the 20 kHz motion tick preempts it and is never delayed by it. The ADC
+//! the motion tick preempts it and is never delayed by it. The ADC
 //! reference VREF+ is the 3.3 V rail on the supported boards, the same
 //! rail that feeds the thermistor pull-ups, so the reading is ratiometric
 //! and needs no VREFINT correction. The ADC is calibrated at start.

@@ -265,10 +265,11 @@ config at bring-up and refuses a mismatch (`BoardMismatch`, `LinkMismatch`:
 `Capabilities::max_steps_per_tick` (protocol 10) is the most microsteps
 one motor may emit in one motion tick; above it the device emits the steps
 and raises a `Late` `StopMotion` fault. STM32 firmware reports its
-build's limit (`board::MAX_STEPS_PER_TICK`: 25 on the G0B1, known too
-high for several motors stepping together, hardware test #73; 20/19/17/16
-for 1..4 STEP ports on the H723; cap 25
-(`kiseki_fw_support::step::MAX_STEPS_PER_TICK`, 500 k steps/s at 20 kHz,
+build's limit (`board::MAX_STEPS_PER_TICK`: on the G0B1 from the burst
+cost model for the driven motors, SKR 14, EBB36 25, PROPOSED pending
+hardware test #186; 20/19/17/16 for 1..4 STEP ports on the H723; cap 25
+(`kiseki_fw_support::step::MAX_STEPS_PER_TICK`, 250 k steps/s at the G0
+burst build's 10 kHz, 500 k at the H723's 20 kHz,
 parallel step slots: `docs/motion.md`)), the simulator the firmware's
 limit for the device's board (`kiseki_sim::firmware_step_limit`; 25 =
 `SIM_MAX_STEPS_PER_TICK` for other chips and the simulator-only boards;
@@ -437,10 +438,11 @@ yet confirmed by the user).
 - **Wrap-safe timing**: the host watch (`Device::tick`'s host-watch slot) adds the ticks elapsed since its
   previous call to a 64-bit silence counter and compares it with the
   timeout in ticks, computed once when the timeout is set (no 64-bit
-  multiply or divide in the 20 kHz interrupt), so any timeout up to 24 h works
+  multiply or divide in the motion interrupt), so any timeout up to 24 h works
   across wraps of the u32 tick (8 MHz STM32: every 537 s) as long as `poll`
   runs at least once per 2^31 ticks (268 s at 8 MHz). On the STM32 `poll`
-  runs in the SysTick motion interrupt (20 kHz), so the release happens
+  runs in the SysTick motion interrupt (G0 burst 10 kHz, H723 20 kHz; the
+host watch every 8th tick: 800 us and 400 us), so the release happens
   even when the USB tasks are stuck.
 - **Host side**: the printer config sets it per device
   (`host-loss-timeout`, [config.md](config.md)); `Machine::connect` sets it
@@ -1109,7 +1111,8 @@ also runs (one implementation). **Not run on hardware**
   slots grew by >= depth/4 (was depth/2; PROPOSED 2026-11-27) since the last ack/Credit, or when the motor stops
   (end, halt, fault). Credits are sent from the credits slot of the
   device's housekeeping rotation, every 4th motion tick: at most 4 motion
-  ticks (200 us at 20 kHz) after the completion that made one due (was the
+  ticks (400 us in a G0 burst image at 10 kHz, 200 us on the H723 at
+  20 kHz) after the completion that made one due (was the
   same tick; ksk-2v2n, fw-core test
   `stream_end_credit_leaves_within_the_credits_spacing`). A failed send is
   retried at the next credits slot, so a Credit is delayed by whole slots

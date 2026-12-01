@@ -51,20 +51,31 @@ use kiseki_proto::{Fault, FaultCode, FaultSource, Severity};
 /// Core clock (SYSCLK), set by `chip::rcc_config`.
 pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 
-/// Motion tick rate: one evaluator sample per motor per tick. PROVISIONAL.
-/// Timed step output (`KISEKI_STEP_OUTPUT=timed`): 5 kHz (user decision
-/// for the G0, 2026-11-30, replacing the 10 kHz of 2026-11-29;
-/// `docs/step-timing-proposal.md` section 4); the housekeeping rotation's
-/// rates fall with it (a quarter of the burst build's).
-#[cfg(not(step_timed))]
+/// Motion tick rate: one evaluator sample per motor per tick, per chip
+/// family and step output. G0 burst: 10 kHz
+/// (`kiseki_fw_support::step::G0_BURST_PERIOD`, 800 device ticks; user
+/// decision 2026-11-30, replacing 20 kHz so that four motors fit, hardware
+/// test #73). G0 timed (`KISEKI_STEP_OUTPUT=timed`): 5 kHz
+/// (`step_interval::G0_TIMED_PERIOD`; user decision 2026-11-30;
+/// `docs/step-timing-proposal.md` section 4). H723: 20 kHz. The
+/// housekeeping rotation's rates follow the motion tick.
+#[cfg(all(chip_family = "g0", not(step_timed)))]
+pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::G0_BURST_PERIOD;
+/// Motion tick rate (H723 burst: 20 kHz).
+#[cfg(all(not(chip_family = "g0"), not(step_timed)))]
 pub const MOTION_HZ: u32 = 20_000;
 /// Motion tick rate (timed step output: 5 kHz).
 #[cfg(step_timed)]
-pub const MOTION_HZ: u32 = 5_000;
+pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_interval::G0_TIMED_PERIOD;
 
-/// Device ticks per motion tick, reported as `motion_tick_ticks` (400;
-/// timed step output 1600).
+/// Device ticks per motion tick, reported as `motion_tick_ticks` (G0 burst
+/// 800, G0 timed 1600, H723 400).
 pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
+
+#[cfg(all(chip_family = "g0", not(step_timed)))]
+const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::G0_BURST_PERIOD);
+#[cfg(step_timed)]
+const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_TIMED_PERIOD);
 
 /// SysTick reload for [`MOTION_HZ`] (period = reload + 1 core cycles).
 pub const SYSTICK_RELOAD: u32 = SYSCLK_HZ / MOTION_HZ - 1;

@@ -598,9 +598,12 @@ fn main() {
     // and tick follows from the chip's slot cost and the port count
     // (kiseki_fw_support::step::max_steps_per_tick, docs/motion.md).
     let step_ports = kiseki_fw_support::tables::step_ports(&res);
-    let Some(max_steps) =
-        kiseki_fw_support::step::max_steps_per_tick(family == Family::H7, step_ports.len() as u32)
-    else {
+    let driven = res.motors.iter().filter(|m| !m.unused).count() as u32;
+    let Some(max_steps) = kiseki_fw_support::step::max_steps_per_tick(
+        family == Family::H7,
+        step_ports.len() as u32,
+        driven,
+    ) else {
         fail(format!(
             "board {}: STEP pins on {} GPIO ports: {} builds step output for one STEP port only (no such board needs more; docs/motion.md \"Step output\")",
             board.id,
@@ -626,9 +629,15 @@ fn main() {
             "timed step output: kiseki_fw_support::step_interval::g0_timed, the handler's share and the tick budget with every motor at the limit",
         )
     } else {
+        if max_steps == 0 {
+            fail(format!(
+                "board {}: burst step output: a motion tick with {driven} motors at one step per tick does not fit (kiseki_fw_support::step::G0_BURST_COST)",
+                board.id
+            ));
+        }
         (
             max_steps,
-            "chip and STEP port count; kiseki_fw_support::step::max_steps_per_tick",
+            "chip, STEP port count and driven motors; kiseki_fw_support::step::max_steps_per_tick",
         )
     };
     // Bench images only: a burst limit set by hand (1..=25) to find the

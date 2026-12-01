@@ -19,7 +19,7 @@ flowchart TB
     D["Host: segments per motor"]:::host
     E["Stream under credit"]:::wire
     F["Device: queue per motor"]:::device
-    G["Device: evaluator at 20 kHz"]:::device
+    G["Device: evaluator at 10-20 kHz"]:::device
     H["Device: step pulses"]:::device
     A --> B --> C --> D --> E --> F --> G --> H
 ```

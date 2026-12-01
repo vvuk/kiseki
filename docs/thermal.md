@@ -33,13 +33,15 @@ same code):
   configured heater on the sums and publishes a `ThermalReport` (raw sums,
   tick, the duty each heater applies, forced fans). Never temperatures.
 * **Outputs**: software time-proportioning at the resolution of the
-  thermal slot of the tick rotation (every 4th motion tick, 200 µs at
-  20 kHz and 800 µs in a 5 kHz timed G0 image; was every tick, 50 µs, before ksk-2v2n; accepted by the user
-  2026-11-28): heaters with
-  the configured period (default 100 ms: 500 steps; fine for
-  MOSFET-switched DC loads; for a zero-cross SSR on mains use 1000 ms so
-  one period holds 100 half-waves at 50 Hz), fans at 100 Hz (50 steps,
-  was 200). The remainder is carried across periods (`thermal::Pwm`): each
+  thermal slot of the tick rotation (every 4th motion tick: 400 µs in a
+  G0 burst image at 10 kHz, 200 µs on the H723 at 20 kHz, 800 µs in a
+  5 kHz timed G0 image; was every tick, 50 µs, before ksk-2v2n; accepted
+  by the user 2026-11-28; the G0 burst rate PROPOSED with its 10 kHz tick,
+  2026-11-30): heaters with the configured period (default 100 ms: 250
+  steps in a G0 burst image, 500 on the H723; fine for MOSFET-switched DC
+  loads; for a zero-cross SSR on mains use 1000 ms so one period holds
+  100 half-waves at 50 Hz), fans at 100 Hz (25 steps in a G0 burst image,
+  50 on the H723; fans on a timer channel use hardware PWM instead). The remainder is carried across periods (`thermal::Pwm`): each
   sample turns the output on while at least half the next interval of
   on-time is still owed, so the delivered duty equals the requested one
   on average, with an error bounded by about two sample intervals that
@@ -51,7 +53,8 @@ same code):
   owes its share of the rest of that period, so it acts at once. Fw-core
   test `thermal::pwm_tests::average_duty_is_exact_over_many_periods`
   (periods that are and are not multiples of the interval). Edges still
-  fall on the 200 µs grid.
+  fall on the thermal slot's grid (400 µs in a G0 burst image, 200 µs on
+  the H723).
 * **Idle cost**: with every heater and fan off and no command since
   (always the case with nothing configured), a thermal slot between two
   ADC samples does nothing but keep the PWM clock (`ThermalCore::idle`);
@@ -60,10 +63,12 @@ same code):
 * **When it runs**: fw-core's `Device::tick` runs the fast path every
   motion tick and one housekeeping item of `CHORE_ROTATION`; thermal is
   in slots 0 and 4 of 8. Every time bound below that depends on how often
-  the device checks grows by at most 4 motion ticks (200 µs) for thermal
-  (deadline expiry, report and checks, re-assertion) and 8 (400 µs) for
-  the host-loss watch and the supervisor-beat check (in a 5 kHz timed G0
-  image a motion tick is 200 µs: 800 µs and 1.6 ms; all bounds below are
+  the device checks grows by at most 4 motion ticks for thermal
+  (deadline expiry, report and checks, re-assertion) and 8 for the
+  host-loss watch and the supervisor-beat check: 400 µs and 800 µs in a G0
+  burst image at 10 kHz (a motion tick is 100 µs), 200 µs and 400 µs on
+  the H723 at 20 kHz (in a 5 kHz timed G0 image a motion tick is 200 µs:
+  800 µs and 1.6 ms; all bounds below are
   hundreds of ms or more, so none is affected; `docs/motion.md` "Timed step output"); the tables keep
   their numbers, which are hundreds of milliseconds or more. A fault a
   housekeeping item raises turns the heaters off in that tick and is
@@ -105,7 +110,7 @@ plant).
 | hazard | mechanism | where | bound |
 |---|---|---|---|
 | host crashes, hangs, is killed; control loop stops | every command expires: duty 0 at its deadline (2 s after the report; device cap 3 s) | device | off ≤ 2.25 s after the last report answered (test: 2.15 s); +≤ 2 s × 2.7 °C/s ≈ 5 °C |
-| link lost / USB unplugged / DTR drop / CAN node id dropped or replaced (ASSIGN of another id) | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently (always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::tick` (thermal slot every 4th motion tick, host watch every 8th: +200/+400 µs at 20 kHz, +800 µs/+1.6 ms in a 5 kHz timed image), fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
+| link lost / USB unplugged / DTR drop / CAN node id dropped or replaced (ASSIGN of another id) | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently (always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::tick` (thermal slot every 4th motion tick, host watch every 8th: +400/+800 µs in a G0 burst image at 10 kHz, +200/+400 µs at 20 kHz on the H723, +800 µs/+1.6 ms in a 5 kHz timed image), fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
 | host never configured the heater / wrong channel | heater refuses commands until `HeaterConfig` binds a channel and limits | device | never on |
 | control bug or wrong target drives too hot | `raw_hot` (= `max-temp`): `OverTemp` fault, all heaters off, power cut-off hook | device | ≤ 250 ms after the reading reaches `max-temp`; the host refuses targets above the heater's own `max-target` (config, strictly below `max-temp`) |
 | sensor open (wire broken, connector out) | range check: reading colder than `min-temp` → `SensorRange` (or `SensorJump` mid-report) | device | ≤ 250 ms (test 190 ms) |
@@ -291,8 +296,9 @@ is driven by that timer's PWM output instead of software PWM; software PWM
 stays for pins without one and as an explicit choice; heaters stay on
 software PWM (their resolution does not matter, and the safety argument
 relies on the re-asserted software path). Motivation: software PWM edges
-fall on the thermal chore's grid, 200 µs in a burst image (a 100 Hz fan
-gets 50 duty steps) and 800 µs in a 5 kHz timed G0 image (12.5 steps).
+fall on the thermal chore's grid, 400 µs in a G0 burst image at 10 kHz (a
+100 Hz fan gets 25 duty steps; 200 µs and 50 steps on the H723 at 20 kHz)
+and 800 µs in a 5 kHz timed G0 image (12.5 steps).
 
 * **Board file** (`docs/board-definition.md`): `fan "FAN2" pin="PB15"
   active-low=#false pwm="TIM15_CH2" pwm-hz=100`. The board loader checks

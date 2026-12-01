@@ -55,7 +55,9 @@ Open until hardware test #73 (sweep, refit) sets the real limit. Candidate remed
 - [x] `KISEKI_BURST_LIMIT` (bench images) in the build hash; bench `--steps`, sweep profile `s` (steady 1, 2, 3, 4 motors and reversing 4, two step counts per series, clean pass vs passed on retry)
 - [x] simulator takes the firmware's limit per board (`kiseki_sim::firmware_step_limit`), today's values: G0 25, Octopus 16
 - [x] docs, decisions row OPEN pending #73, hardware tests #73 (and its catch-up burst check)
-- [ ] hardware: #73 sweep and refit; then set the limit (user-visible, PROPOSED)
+- [x] hardware: #73 sweep and refit (2026-11-30, at 20 kHz: one motor 14, two 7, three 2, four none)
+- [x] user decision 2026-11-30: G0 burst motion tick 10 kHz; built on branch tick10k (G0_BURST_PERIOD 800, model refitted with MEASURED terms, advertised limit from the model for the driven motors at 3/4 of the period: SKR 14, EBB36 25, PROPOSED; simulator follows the board's tick; sweep `--series` and trip handling)
+- [ ] hardware: #186 (10 kHz bench: profile all incl. c at 14, sweep per series, idle) and #187 (X/Y motion and homing on the printer, needs the user); then refit and confirm the limits
 - [ ] timed simulated printers use the timed firmware's limit: ksk-sj09
 
 Related beans: ksk-l9ro (cheaper `emit`), ksk-e9cn (forcing catch-up ticks on a bench image), ksk-ga4u (total step budget), ksk-sj09 (simulator timed limit), ksk-74xx (flaky real-time pty test seen in the review).
@@ -65,3 +67,8 @@ Related beans: ksk-l9ro (cheaper `emit`), ksk-e9cn (forcing catch-up ticks on a 
 ## Note 2026-11-30 (coordinator)
 
 The hardware session of 2026-11-30 measured the IDLE motion tick on the normal image at max 352 of 400 device ticks, typical 63 (bean ksk-t4b7, unexplained). The cost model's budget is 350, so something already reaches the budget with nothing moving. The #73 sweep must also record and explain the idle maximum (what runs in that tick: housekeeping chore, thermal, USB), because it sets the real headroom for steps.
+
+
+## Update 2026-11-30 (branch tick10k)
+
+#73 ran at 20 kHz (results in docs/hardware-test-queue.md #73). The user decided to run G0 burst images at 10 kHz (800 device ticks). The cost model now carries the MEASURED terms (other 110, motor 33, emit 80, slot 8; plan 9, run 27, dir 10 estimated with +25 %), period 800, budget 700; the advertised limit is `BurstCost::advertised(driven motors)` (modelled tick <= 600): SKR 14, EBB36 25 (PROPOSED). Stays open until #186 confirms on the bench.

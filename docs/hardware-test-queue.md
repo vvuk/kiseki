@@ -1513,7 +1513,41 @@ ksk-puy1). Every number below is a cycle-count estimate, not measured.
 
 ## 73. Burst step limit on the SKR: sweep, refit, CPU headroom
 
-- [ ] **Closes:** the OPEN burst G0 limit (decisions "Burst G0 limit: OPEN
+**RUN 2026-11-30 at 20 kHz (bench agent; SKR Mini E3 V3.0, main
+bb278356, drivers held off; raw data outside the repo in the bench
+checkpoint `bench73/`).** Images: plain bench (A), sweep bench with
+`KISEKI_BURST_LIMIT=25` (B), `tick-profile` (P). Every FAIL below was a
+guard trip (`System/TickOverrun`, Shutdown); a trip ended the sweep, so
+series 2-5 ran with a scratch copy of the CLI that ran one series each
+(the per-series selector `--series` now exists), after a reset each; the
+built-in retry never ran, so each failing count ran once.
+
+| motors (steady, every tick) | highest clean pass | steps/s per motor | first failure | typ-max at the last pass (of 400) |
+|---|---|---|---|---|
+| 1 | 14 | 280 000 | 15 (guard, detail 351) | 344 |
+| 2 | 7 | 140 000 | 8 (typ 339) | 327 |
+| 3 | 2 | 40 000 | 3 (typ 330) | 333 |
+| 4 | none | - | 1 (guard, last tick 367) | - |
+| 4 reversing | none | - | 1 (guard, last tick 363) | - |
+
+Image A `--profile all`: a, b (print mix, 4 motors, typical 289), d pass
+bit-exact; c at 4 x 25 latched `Late` (detail 996). **Refit** (device
+ticks): `slot` 8.0 (slope over N: one motor 8.08, two 7.71-8.04),
+`motor + plan` 41.9 (slope over k), `other + emit` 190.1 (intercept);
+with `plan` 9 kept and profile a's 143: `other` 110, `motor` 33, `emit`
+80; `run` not separable, `dir` not measured. These are now the MEASURED
+terms of `step::G0_BURST_COST`. **Idle tick (image P, nothing
+streaming):** steady state max 255-257 of 400 in every 10 s window after
+the first, from the thermal chore (186; fast path 59); the first 10 s
+window after a reset peaks at 393-400 once (both boots), from the M-core
+intake phase (`m-intake` 250-251 against 18 later; fast path 289-292,
+host watch 118); not explained (bean ksk-t4b7). Not done: the reversing
+and steady 4-motor series above N = 1, any retry, `dir`, the 30 s
+thread-mode headroom loop, the catch-up capture. **Consequence:** the
+user decided (2026-11-30) to run the G0 burst motion tick at 10 kHz;
+the confirmation at 10 kHz is #186.
+
+- [x] **Closes (run at 20 kHz, superseded by #186):** the OPEN burst G0 limit (decisions "Burst G0 limit: OPEN
   pending hardware test #73", ksk-afus). The advertised limit is 25 on
   every G0 board, KNOWN TOO HIGH for several motors stepping together (four
   at 25 latch `System/Late`, #164); the real limit is to be set from this
@@ -4272,3 +4306,85 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - [ ] With a printer printing (after #176): `print printers/test-print.gcode`
   reports every device's least queued motion at or above 100 ms; record
   it and the segment count per device with `--sim` for comparison.
+
+## 186. G0 burst at 10 kHz: limit, sweep, idle tick (ksk-afus; user decision 2026-11-30)
+
+- [ ] **Closes:** the PROPOSED G0 burst limits at 10 kHz (decisions row
+  "G0 burst limit at 10 kHz"; SKR 14, EBB36 25) and the 10 kHz housekeeping
+  numbers (row "Housekeeping in a 10 kHz G0 burst image"). The G0 burst
+  motion tick is 10 kHz (800 device ticks, guard budget 700) since
+  2026-11-30; nothing has run on hardware at that rate.
+- **Equipment:** SKR Mini E3 V3.0 on USB, J-Link for resets, drivers held
+  off by the bench images (no motor, heater or fan driven). Bench images
+  only, then the normal image at the end.
+- **Do** (in `fw/` of the commit under test; `$CLI` =
+  `target/release/kiseki-cli` of the same commit, built with
+  `cargo build --release -p kiseki-cli`, run from the repo root):
+
+  ```sh
+  # (1) plain bench image: advertises the build's own limit (14 on the SKR)
+  CARGO_TARGET_DIR=target-burst cargo build --release --features bench-stream
+  # (2) sweep bench image advertising 25 (own build hash)
+  CARGO_TARGET_DIR=target-burstsweep KISEKI_BURST_LIMIT=25 cargo build --release --features bench-stream
+  # (3) idle tick statistics: normal image with tick-profile
+  CARGO_TARGET_DIR=target-prof cargo build --release --features tick-profile
+
+  # flash (1):
+  $CLI --serial $DEV identify          # motion_tick_ticks 800, max_steps_per_tick 14, bench true
+  $CLI --serial $DEV bench stream --profile all --seconds 20 | tee profile-all.txt
+  # flash (2), reset, then the whole sweep; on a guard trip the CLI prints
+  # the series not run and the exact command to continue with after a reset:
+  $CLI --serial $DEV identify          # max_steps_per_tick 25
+  $CLI --serial $DEV bench stream --profile s --seconds 10 | tee sweep.txt
+  #   (after a trip: probe-rs reset --chip STM32G0B1RE, then the printed
+  #    `bench stream --profile s ... --series ...` command, appending to sweep.txt)
+  # one series alone, e.g. the four-motor ones:
+  $CLI --serial $DEV bench stream --profile s --seconds 10 --series steady4 --series rev4
+  # during the last passing steady4 run, in a second shell for 30 s:
+  #   for i in $(seq 300); do $CLI --serial $DEV identify >/dev/null || echo FAIL; done
+  # flash (3), reset, attach for 75 s (first 10 s window and six later ones):
+  probe-rs attach --chip STM32G0B1RE target-prof/thumbv6m-none-eabi/release/kiseki-fw-stm32 | tee idle.log
+  #   write 0 to DEMCR and reset after the attach (fw/README.md)
+  # end: flash the normal image (`cargo build --release`), identify.
+  ```
+
+- **Pass:** image (1): profiles a, b, c (four motors reversing at 14
+  steps per tick) and d with no fault, final positions bit-exact, `motion
+  ticks lost` 0, guard not tripped, typical tick <= 700; the 300 identify
+  requests all answered. Sweep (2): the verdicts per run as in #73 (now
+  against 700 of 800).
+- **Predictions** (device ticks, the fitted model WITHOUT its margin;
+  predictions, not acceptance figures): steady sweep typical (all motors
+  the same count, no DIR change) `190 + 42 k + 8 N`: one motor 232 + 8 N
+  (25: 432), two 274 + 8 N (25: 474), three 316 + 8 N (25: 516), four 358
+  + 8 N (25: 558): **every series passes up to 25**; reversing four at 25
+  about 568 (+ `dir`). Profile c at 14 on image (1): about 480. Idle: the
+  same device-tick costs as at 20 kHz, so steady-state maximum about 255
+  of 800 (thermal chore) and a one-time spike of about 400 of 800 in the
+  first 10 s after reset (ksk-t4b7). With the margin the model gives four
+  motors at 14 = 593 (the advertised limit's bound, 600).
+- **Then:** refit `G0_BURST_COST` from the 10 kHz table (#73's procedure;
+  `dir` from the reversing row now that it should pass) and set the
+  advertised limits (decisions row) from the measured highest clean passes.
+- **Output to keep:** `profile-all.txt`, `sweep.txt` (every continuation),
+  `idle.log`, the `identify` outputs, image paths and `KISEKI_BURST_LIMIT`.
+
+## 187. X/Y motion and homing on the Ender 3 at 10 kHz (needs the user)
+
+- [ ] **Closes:** that the 10 kHz G0 burst tick moves and homes the real
+  printer as the 20 kHz build did (the hardware session of 2026-11-30 homed
+  and moved X/Y at 20 kHz). Needs the user at the printer.
+- **Equipment:** the Ender 3 with the SKR Mini E3 V3.0, VM on, the
+  hardware-session config `printers/ender3-hwtest.kdl`.
+- **Do:** normal image (`cd fw && cargo build --release`, flash), then the
+  same steps as the hardware session: `kiseki-cli --config
+  printers/ender3-hwtest.kdl machine`, `identify` (expect `motion_tick_ticks
+  800`, `max_steps_per_tick 14`), home X and Y, then
+  `kiseki-cli --config printers/ender3-hwtest.kdl gcode printers/hwtest-xy-square.gcode`.
+- **Expected:** homing X/Y as at 20 kHz; the trigger is sampled every
+  100 us (was 50 us), so the reported trigger position is quantised to
+  one tick of travel: 5 um at the 50 mm/s first approach, 0.5 um at the
+  5 mm/s second approach (was 2.5 um and 0.25 um), well below one
+  microstep (12.5 um); repeated homing agrees within a microstep. The
+  square closes on the start position; no fault; motor sound may differ
+  (steps clumped per 100 us instead of 50 us). Record anything audible.

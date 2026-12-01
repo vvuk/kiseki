@@ -131,17 +131,19 @@ These are gaps in the design as built, not missing tests.
 * **A single motion tick that never returns** is caught only by the
   watchdog, which is off by default.
 * **Stack overflow** in the firmware is not detected.
-* **Step timing.** Steps are emitted in a burst at the start of each 50 us
-  tick. That has not been run on a motor, and at four motors at the step
-  limit the SKR Mini's tick already takes longer than its period.
+* **Step timing.** Steps are emitted back to back in a burst at the start
+  of each motion tick (100 us on STM32G0 boards, 50 us on the H723), not
+  spread across it. The SKR Mini's motion tick was lowered to 10 kHz so
+  that four motors fit; the limit at 10 kHz is a prediction from bench
+  measurements at 20 kHz, not yet confirmed on the board.
 * **An unauthenticated telemetry socket.** Keep it on the loopback address.
 
 ## Limits today
 
 | limit | value |
 |---|---|
-| motion tick | 20 kHz (5 kHz in an experimental STM32G0 build with timed steps, `KISEKI_STEP_OUTPUT=timed`) |
-| step rate per motor | 500 000 steps/s on STM32G0 boards, 320 000 on the Octopus H723: estimates. The G0 figure is known to be too high with several motors stepping together (four at once on the SKR make the device stop motion with a `Late` fault); the real limit comes from a bench measurement still owed |
+| motion tick | 10 kHz on STM32G0 boards (SKR Mini, EBB36), 20 kHz on the Octopus H723 (5 kHz in an experimental STM32G0 build with timed steps, `KISEKI_STEP_OUTPUT=timed`) |
+| step rate per motor | SKR Mini (four motors) 140 000 steps/s, EBB36 250 000: predicted from bench measurements, not yet confirmed at 10 kHz; Octopus H723 320 000: estimate |
 | segment queue per motor | 64 |
 | stop groups per device | 2 |
 | heaters, fans, thermistors per device | 4 each |

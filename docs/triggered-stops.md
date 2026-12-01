@@ -93,7 +93,7 @@ All three are active at once; whichever arrives first wins and the rest are igno
 
 | Path | When it applies | Expected delay (estimate, not measured) |
 |---|---|---|
-| **Local** | sensor and motors on the same device (endstop on the mainboard, sensorless homing) | within one motion tick, about 50 us |
+| **Local** | sensor and motors on the same device (endstop on the mainboard, sensorless homing) | within one motion tick: 100 us on a G0 burst image (10 kHz), 50 us on the H723 (20 kHz) |
 | **CAN broadcast, received directly** | motor device is on the same CAN bus as the sensor device, **including a mainboard acting as the USB-CAN bridge** | about 0.15 to 0.4 ms: wait for a frame already on the wire, send ours, act within one motion tick |
 | **Through the host** | always (decided: halts go through the host) | about 1 to 3 ms typical, with no hard upper bound, since it crosses Linux |
 

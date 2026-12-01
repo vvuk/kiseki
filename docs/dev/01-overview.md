@@ -48,7 +48,7 @@ There are three clocks to keep apart.
 | domain | what it is | where defined |
 |---|---|---|
 | device tick | a free-running 32-bit counter on each device; 8 MHz (125 ns) on the STM32 boards, 10 MHz in the simulator. Wraps; the host extends it. Every scheduled action on the wire is an absolute device tick | `Capabilities::tick_rate_hz`; STM32: `hal::TICK_HZ`, TIM2 |
-| motion tick | the period at which the device evaluates one sample per motor: 20 kHz, which is 400 device ticks on the STM32 boards and 500 in the simulator | `Capabilities::motion_tick_ticks`; STM32: `motion::MOTION_HZ`, SysTick |
+| motion tick | the period at which the device evaluates one sample per motor: 10 kHz on the STM32G0 burst build (800 device ticks), 20 kHz on the H723 (400), 5 kHz on a G0 timed build (1600); the simulator follows the board (1000, 500, 2000 of its 10 MHz clock; 500 for the built-in device) | `Capabilities::motion_tick_ticks`; STM32: `motion::MOTION_HZ`, SysTick |
 | print time | the host's time line for planned motion, in host seconds. Converted to each device's ticks through that device's clock model | `kiseki_host::clock::ClockModel`, `kiseki_machine::trajectory::SampleGrid` |
 
 The host owns time. For every device it keeps a clock model (offset and
@@ -139,7 +139,7 @@ guard, watchdog, panic path), chapter 7 the thermal rules.
 | endpoint | a request with a reply (`kiseki/motion/enq`) |
 | topic | a one-way message without a reply (`kiseki/fault`, `kiseki/heater/set`) |
 | device tick | one count of the device's free-running counter |
-| motion tick | the evaluator sample period, 20 kHz |
+| motion tick | the evaluator sample period, 10 or 20 kHz by chip |
 | segment | one polynomial piece (order at most 3) of one motor's trajectory, `WireSegment` |
 | stream | a run of segments on one motor, from a start segment to an end segment |
 | credit | free slots in a motor's device queue; the host never sends more |

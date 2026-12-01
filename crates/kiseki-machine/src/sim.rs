@@ -111,9 +111,11 @@ pub struct SimOptions {
     pub tx: Option<kiseki_sim::SimTx>,
     /// Device ticks per motion tick every simulated device reports and
     /// runs (the simulator's clock is 10 MHz: 500 = 20 kHz). `None`: the
-    /// target firmware's rate, 500 with burst steps, with timed steps
-    /// the G0 timed firmware's 5 kHz
-    /// (`kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS`, 2000).
+    /// target firmware's rate: with burst steps the board's
+    /// (`kiseki_sim::firmware_burst_motion_tick_ticks`: G0 1000 = 10 kHz,
+    /// H7 500 = 20 kHz, boards the firmware does not build 500), with timed steps the G0 timed
+    /// firmware's 5 kHz (`kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS`,
+    /// 2000).
     pub motion_tick_ticks: Option<u32>,
     /// Every device's step output (`kiseki_sim::SimStepOutput`; default
     /// burst).
@@ -443,6 +445,7 @@ impl SimPrinter {
                     .filter(|n| *n > 0)
                     .unwrap_or(kiseki_sim::SIM_MAX_STEPS_PER_TICK)
             });
+            let unavailable = res.unavailable_motors;
             let sc = SimConfig {
                 drift_ppm: pick(&opts.drift_ppm, 75.0),
                 time_scale: opts.time_scale,
@@ -478,7 +481,10 @@ impl SimPrinter {
                 neopixel: cfg.neopixels.iter().any(|n| n.device == i),
                 step_output: opts.step_output,
                 motion_tick_ticks: opts.motion_tick_ticks.unwrap_or(match opts.step_output {
-                    kiseki_sim::SimStepOutput::Burst => SimConfig::default().motion_tick_ticks,
+                    kiseki_sim::SimStepOutput::Burst => {
+                        kiseki_sim::firmware_burst_motion_tick_ticks(&resolved, unavailable)
+                            .unwrap_or(SimConfig::default().motion_tick_ticks)
+                    }
                     kiseki_sim::SimStepOutput::Timed(_) => {
                         kiseki_sim::SimTimedSpec::G0_MOTION_TICK_TICKS
                     }

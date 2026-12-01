@@ -10,7 +10,13 @@ section 4 row fw-core can show; hardware #158, #159 open); section
 written. Every claim about hardware is marked **measured**
 (with the number and where), **source** (crate, version, file) or
 **assumed**. Device ticks are TIM2 ticks at 8 MHz (125 ns); one motion
-tick is 400 device ticks (50 us) at 20 kHz.
+tick is 400 device ticks (50 us) at 20 kHz. Since 2026-11-30 a G0 burst
+image runs at 10 kHz (800 device ticks, 100 us; user decision, hardware
+test #73) and a G0 timed image at 5 kHz: every bound below stated in P
+(one motion tick) or in chore slots doubles in time on the G0 burst
+build (thermal slot 400 us, host watch 800 us, trigger within 100 us);
+the H723 stays at 20 kHz. The numbers below are those of the 20 kHz
+design.
 
 ## 1. Problem and goals
 
