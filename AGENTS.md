@@ -181,6 +181,13 @@ per-tick bursts, timed output is the experimental build option above.
   (other authors' copyright; read them for behaviour only, copy no
   comments or structure). The LDC1612 driver is written from TI's
   datasheet. Nothing else under `~/proj/k` may be read.
+  Third exception (user-granted 2026-11-30): printer configuration files
+  for those firmwares (the user's own or community ones) may be read for
+  facts about a printer: pin assignments, rotation distances, currents,
+  which fan or sensor is which. Do not fetch one: ask the user for the
+  config file needed. Read it for facts only, copy no structure or
+  comments into the repo, and never commit it. Source code, docs and web
+  front ends stay off limits.
 - Reference PDFs (datasheets, reference manuals, vendor catalogues) live
   outside the repo in `~/proj/kiseki-docs/`. Look there before downloading;
   save any reference PDF you download there under a descriptive name

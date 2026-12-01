@@ -25,7 +25,7 @@ Append a "Fix round" section to the handoff note: finding number -> what was don
 
 - Run `beans prime` first and heed it. Read `AGENTS.md` (working rules, workflow, checks); it wins over this file where they differ.
 - Version control is `jj`, never `git`. Never move `main`. Never touch another agent's workspace (`../kiseki-ws-*` that is not yours).
-- Clean-room: never read or consult Klipper, Kalico, Moonraker, Fluidd, Mainsail, OctoPrint, Marlin, grbl or RepRapFirmware code, configs, docs or web front ends, locally or on the web. Nothing under `~/proj/k` except what `AGENTS.md` names. Prunt core at `~/proj/prunt` is MIT and may be read; its `prunt_board_*_software` repos are GPL and must not be.
+- Clean-room: never read or consult Klipper, Kalico, Moonraker, Fluidd, Mainsail, OctoPrint, Marlin, grbl or RepRapFirmware code, docs or web front ends, locally or on the web. Nothing under `~/proj/k` except what `AGENTS.md` names. Printer config files for those firmwares may be read for printer facts only (pins, rotation distances, currents), and only when the brief hands you the file: never fetch one yourself; if you need one, say so in your report. Prunt core at `~/proj/prunt` is MIT and may be read; its `prunt_board_*_software` repos are GPL and must not be.
 - Reference PDFs live in `~/proj/kiseki-docs/` (never committed); cite document, revision and page.
 - No personal names or emails in files. Do not bump `PROTOCOL_VERSION`.
 - Do not touch the physical board (no `probe-rs`, no flashing, no serial device) unless your brief says you are the bench agent.
