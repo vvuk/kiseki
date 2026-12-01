@@ -10,7 +10,7 @@
 //! kiseki-cli --daemon [SOCK] status            state summary, machine, heaters, job
 //! kiseki-cli --daemon [SOCK] gcode LINE...     one console line (answered when its motion ended)
 //! kiseki-cli --daemon [SOCK] home [x] [y] [z]  home (all axes without arguments)
-//! kiseki-cli --daemon [SOCK] enable | disable | recover
+//! kiseki-cli --daemon [SOCK] enable | disable | recover | reconnect
 //! kiseki-cli --daemon [SOCK] files             the daemon's G-code directory
 //! kiseki-cli --daemon [SOCK] print FILE [--no-wait]
 //!                                              start a job from that directory and follow it
@@ -33,13 +33,24 @@ use std::path::{Path, PathBuf};
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const COMMANDS: [&str; 12] = [
-    "status", "gcode", "home", "enable", "disable", "recover", "files", "print", "pause", "resume",
-    "cancel", "estop",
+const COMMANDS: [&str; 13] = [
+    "status",
+    "gcode",
+    "home",
+    "enable",
+    "disable",
+    "recover",
+    "reconnect",
+    "files",
+    "print",
+    "pause",
+    "resume",
+    "cancel",
+    "estop",
 ];
 
 const USAGE: &str = "usage: kiseki-cli --daemon [SOCK] status | gcode LINE... | home [x] [y] [z] | \
-enable | disable | recover | files | print FILE [--no-wait] | pause | resume | cancel | estop";
+enable | disable | recover | reconnect | files | print FILE [--no-wait] | pause | resume | cancel | estop";
 
 /// A connection to the daemon.
 pub struct Conn {
@@ -177,6 +188,9 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<i32> {
         "enable" => output(out, c.call(&Call::MachineEnable, ignore)?)?,
         "disable" => output(out, c.call(&Call::MachineDisable, ignore)?)?,
         "recover" => output(out, c.call(&Call::MachineRecover, ignore)?)?,
+        // End the session (motors released, heaters off) and bring the
+        // devices up again: after a lost link.
+        "reconnect" => output(out, c.call(&Call::SessionReconnect, ignore)?)?,
         "files" => {
             let f: FilesResult = c.call(&Call::FilesList, ignore)?;
             writeln!(out, "{}", f.dir)?;
@@ -332,6 +346,20 @@ pub fn status_text(printer: &str, d: &StateDoc) -> String {
             None => "not homed".into(),
         };
         let _ = writeln!(s, "position X {} Y {} Z {}", axis(0), axis(1), axis(2));
+        for dev in &m.devices {
+            match &dev.link_failed {
+                None => {
+                    let _ = writeln!(s, "device {} ({}): connected", dev.name, dev.board);
+                }
+                Some(e) => {
+                    let _ = writeln!(
+                        s,
+                        "device {} ({}): link lost ({e}); `reconnect` once it is back",
+                        dev.name, dev.board
+                    );
+                }
+            }
+        }
     }
     for h in &d.heaters {
         let t = h.temp.map_or("?".into(), |t| format!("{t:.1}"));

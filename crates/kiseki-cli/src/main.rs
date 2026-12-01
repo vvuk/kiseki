@@ -100,7 +100,7 @@
 //! kiseki-cli --config FILE [--sim [--pty] [--sim-start X,Y,Z]] [--force-can-reset] machine [CMD; CMD; ...]
 //! kiseki-cli --config FILE [--sim [--pty]] gcode FILE|-
 //! kiseki-cli --config FILE [--sim] print FILE            print job: progress, p/r/c keys, Ctrl-C cancels
-//! kiseki-cli --daemon [SOCK] status|gcode|home|enable|disable|recover|files|print|pause|resume|cancel|estop
+//! kiseki-cli --daemon [SOCK] status|gcode|home|enable|disable|recover|reconnect|files|print|pause|resume|cancel|estop
 //!                                                        client of a running kiseki-daemon (`daemon_cmd`)
 //! ```
 //! `--can IFNAME [--id ID]` brings the bus up as a host does (guard, reset
