@@ -4384,6 +4384,28 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - **Output to keep:** `profile-all.txt`, `sweep.txt` (every continuation),
   `idle.log`, the `identify` outputs, image paths and `KISEKI_BURST_LIMIT`.
 
+- **Result 2026-12-01 (bench run on `main` 3ae2e1b1; full report with tables:
+  `~/.cache/kiseki-bench-checkpoint/RESULTS-bench186-2026-12-01.md`; the
+  sweep, idle and profile parts ran, the 300 identify requests did not;
+  nothing checked off):**
+  - Image (1), profiles a, b, d: no fault, bit-exact, typical 140-148, 205-315, 134-141,
+    no overrunning tick. Profile c (4 motors x 14, reversing): typical 460-483 (prediction
+    about 480) but **18 motion ticks lost, 2101 ticks over the period, longest tick 1738,
+    entry lateness from own overrun 970**; guard not tripped, no `Late`, bit-exact. Fails the
+    "no lost ticks / longest tick" criterion; the longest ticks are segment-start ticks (fast
+    path 1637; usb-handle and segment-request lock holds about 5465). FAILED.
+  - Sweep (image 2, advertises 25): steady 1, 2, 3 and 4 motors all clean to 25 (typical
+    at 25: 433, 473, 511, 552; longest 624, 658, 713, 739; 0 over). Reversing 4: highest
+    clean pass 7; 8 passed on retry only (first run longest 1513, 1 tick lost); 15 failed
+    twice (1 and 3 ticks lost, longest 1720, 1724). Fits (device ticks): steady slope 7.7-8.0
+    per step, intercepts 234.6, 280.9, 313.0, 357.5 for 1-4 motors (the fitted model's margin
+    is 14, 52, 92, 129 ticks above the measurements at k=1..4); reversing 4 intercept 374.3.
+  - Idle (tick-profile image): steady max 255-256 of 800; boot-window spike 394 (m-intake
+    252) AND the second window 402; both then gone. Not confined to the first window.
+  - Not done: the 300 concurrent `identify` requests (the CLI opens the port exclusively,
+    "Device or resource busy"; 0 of 300 reached the device). Normal image restored,
+    identifies (800, 14, bench false).
+
 ## 187. X/Y motion and homing on the Ender 3 at 10 kHz (needs the user)
 
 - [ ] **Closes:** that the 10 kHz G0 burst tick moves and homes the real
