@@ -15,6 +15,7 @@ kiseki-config.workspace = true
 kiseki-machine = { workspace = true, features = ["sim"] }
 kiseki-gcode.workspace = true
 kiseki-host.workspace = true
+kiseki-proto.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 # MIT OR Apache-2.0. SIGINT/SIGTERM end the daemon cleanly (sockets

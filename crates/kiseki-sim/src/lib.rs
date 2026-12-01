@@ -270,6 +270,10 @@ pub struct SimConfig {
     /// the firmware does for a failed priority or boot check (the last
     /// one is the fault the device holds).
     pub boot_lock_out: Vec<kiseki_proto::Fault>,
+    /// Raised right after start as ordinary faults, in order (a test of a
+    /// host that finds a fault latched from before it connected: the last
+    /// one is the fault the device holds, `ClearFault` clears it).
+    pub boot_fault: Vec<kiseki_proto::Fault>,
     /// How the device's three cores are run (default: the firmware's order).
     pub schedule: SimSchedule,
     /// A bench measurement image (firmware feature `bench-stream`): the
@@ -373,6 +377,7 @@ impl Default for SimConfig {
             heat_without_watchdog: false,
             probe: None,
             boot_lock_out: Vec::new(),
+            boot_fault: Vec::new(),
             schedule: SimSchedule::Firmware,
             bench: false,
             record_segments: false,
@@ -1508,6 +1513,9 @@ impl<const M: usize> CoreN<M> {
                 bench: cfg.bench,
             },
         );
+        for f in &cfg.boot_fault {
+            m.raise_fault(&mut hal, *f);
+        }
         for f in &cfg.boot_lock_out {
             m.lock_out(&mut hal, *f);
         }

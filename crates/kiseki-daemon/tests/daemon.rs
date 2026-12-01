@@ -222,7 +222,7 @@ fn a_config_that_does_not_load_leaves_the_api_up() {
         (e.code, e.summary),
         (ErrorCode::State, Some(Summary::ConfigError))
     );
-    // estop is a no-op without a machine.
+    // estop only latches: no machine can come.
     assert_eq!(
         estop(&c),
         EstopResult {

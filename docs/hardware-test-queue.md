@@ -4523,7 +4523,7 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
     (#186 552), longest 684/716/789, all clean. Details:
     `~/.cache/kiseki-bench-checkpoint/RESULTS-bench188-2026-12-01.md`.
 
-## 190. Daemon on the SKR: bring-up, status, absent device (ksk-dbvq)
+## 196. Daemon on the SKR: bring-up, status, absent device (ksk-dbvq)
 
 - [ ] **Closes:** `kiseki-daemon` without `--sim` owns the real device
   (slice 2, `docs/daemon-proposal.md` section 13): bring-up over USB,
@@ -4550,13 +4550,16 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   (no RLIMIT_RTPRIO), one warning per thread in the log and nothing else.
 - **Output to keep:** daemon stderr, both `status` outputs.
 
-## 191. A move and a console line through the daemon (ksk-dbvq)
+## 197. A move and a console line through the daemon (ksk-dbvq) (needs the user)
+
+- **Energised:** X and Y drivers enabled; X and Y home and move. No
+  heater, no Z, no E.
 
 - [ ] **Closes:** queued commands reach the real device through the
   daemon: enable, home, a move, `M114`.
-- **Equipment:** as #190, the printer's bed clear, a hand on the power
+- **Equipment:** as #196, the printer's bed clear, a hand on the power
   switch.
-- **Do:** with the daemon of #190 up:
+- **Do:** with the daemon of #196 up:
 
   ```sh
   $C enable
@@ -4570,12 +4573,15 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   the toolhead moves to X50 Y50 and stops; `M114` and `status` say
   X 50.000 Y 50.000; nothing else moves; no fault.
 
-## 192. Emergency stop latency on real USB (ksk-dbvq)
+## 198. Emergency stop latency on real USB (ksk-dbvq) (needs the user)
+
+- **Energised:** X and Y drivers enabled; X and Y home and move (a long
+  move is stopped). No heater, no Z, no E.
 
 - [ ] **Closes:** the PROPOSED 100 ms target of the daemon's `estop`
   (frame to every device's halt acknowledged) on the SKR over USB, and
   the longest machine-lock hold seen in a session (the OPEN worst case).
-- **Equipment:** as #191; optional: the logic analyser on a STEP pin
+- **Equipment:** as #197; optional: the logic analyser on a STEP pin
   (EXP1 header not needed; the X STEP test point) for the wire-to-stop
   time.
 - **Do:**
@@ -4602,12 +4608,15 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
 - **Output to keep:** the `time` values, `status` after each stop, the
   `lock_hold_max_s` value.
 
-## 193. Unplug and replug USB under the daemon (ksk-dbvq)
+## 199. Unplug and replug USB under the daemon (ksk-dbvq) (needs the user)
+
+- **Energised:** X and Y drivers enabled; X and Y home and move, and a
+  move is cut by pulling the cable. No heater, no Z, no E.
 
 - [ ] **Closes:** a lost link while idle and mid-move: the machine faults
   with the device's link failed, nothing reconnects by itself,
   `reconnect` brings the board back; the device side stops on its own.
-- **Equipment:** as #191, heaters off (no heater is switched in this
+- **Equipment:** as #197, heaters off (no heater is switched in this
   test).
 - **Do:**
 
@@ -4633,11 +4642,15 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   then the same as (a) follows.
 - **Output to keep:** daemon stderr, `status` at each step.
 
-## 194. Daemon shutdown and kill on hardware (ksk-dbvq)
+## 200. Daemon shutdown and kill on hardware (ksk-dbvq) (needs the user)
+
+- **Energised:** X and Y drivers enabled and homed; the hotend heater to
+  50 °C only in the optional heater part, once #45 (IWDG) has passed.
+  No Z, no E.
 
 - [ ] **Closes:** SIGTERM leaves heaters off and drivers released; a
   SIGKILL is covered by the device (host-loss timeout).
-- **Equipment:** as #191; for the heater part a hotend target of 50 °C
+- **Equipment:** as #197; for the heater part a hotend target of 50 °C
   only once #45 (IWDG) has passed, otherwise without a heater.
 - **Do:**
 
@@ -4646,16 +4659,20 @@ has played on a board. Default image on the SKR Mini E3 V3.0, drivers off.
   kill -TERM $(pidof kiseki-daemon)     # (a) idle
   # restart the daemon, enable and home again, then:
   kill -KILL $(pidof kiseki-daemon)     # (b)
+  # restart, then (c): $C estop; kill -TERM ...; restart again
   ```
 
 - **Pass:** (a) the daemon exits within 2 s, drivers released at once
   (shafts turn), the socket file is gone; (b) drivers released by the
   board within about 5 s of the kill (host-loss timeout), board LED as for
   a lost host; a new `kiseki-daemon` comes up `idle` with the
-  `HostLost` fault reported and cleared as a warning in its event log.
+  `HostLost` fault reported and cleared as a warning in its event log;
+  (c) after the estop the restarted daemon comes up `faulted` (emergency
+  stop latched before the daemon restarted), refuses `enable` and is
+  `idle` only after `recover`.
 - **Output to keep:** daemon stderr of both runs, the restart's events.
 
-## 195. systemd user unit (ksk-dbvq)
+## 201. systemd user unit (ksk-dbvq)
 
 - [ ] **Closes:** `docs/user/examples/kiseki-daemon.service` starts the
   daemon at login and stops it cleanly.

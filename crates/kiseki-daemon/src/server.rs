@@ -310,6 +310,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         std::thread::Builder::new()
             .name("api-unix".into())
             .spawn(move || {
+                let _guard = h.fatal_guard("api-unix");
                 for s in l.incoming().map_while(Result::ok) {
                     let Some(permit) = limit.admit() else {
                         // Served by the accept thread, short and bounded:
@@ -322,6 +323,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
                     let _ = std::thread::Builder::new()
                         .name("api-unix-conn".into())
                         .spawn(move || {
+                            let _guard = h.fatal_guard("api-unix-conn");
                             let _permit = permit;
                             unix_conn(&h, s);
                         });
@@ -334,6 +336,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         // On an error `server` is dropped: the socket bound above is
         // removed.
         let bound = kiseki_httpd::serve_limited(addr, "api-http", Some(limit), move |s| {
+            let _guard = h.fatal_guard("api-http-conn");
             http_conn(&h, s, &extra, dir.as_deref())
         })?;
         server.tcp = Some(bound);
@@ -515,9 +518,11 @@ fn unix_conn(h: &DaemonHandle, s: UnixStream) {
     let writer = s.try_clone().and_then(|mut w| {
         let _ = w.set_write_timeout(Some(kiseki_httpd::WRITE_TIMEOUT));
         let out = out.clone();
+        let guard = h.fatal_guard("api-unix-write");
         std::thread::Builder::new()
             .name("api-unix-write".into())
             .spawn(move || {
+                let _guard = guard;
                 while let Some(lines) = out.take(Duration::from_millis(500)) {
                     let mut buf = String::new();
                     for l in lines {

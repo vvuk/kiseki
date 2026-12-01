@@ -77,8 +77,10 @@ check, no authentication; clients `kiseki-cli --daemon` and the web
 `#/control` page). Slice 2 (real devices, ksk-dbvq): without `--sim` the
 daemon opens the config's devices, retries every 2 s while none answers
 (`no-device`), faults on a lost link and comes back only by an explicit
-`session.reconnect`; tested on the simulator and with the real binary over
-a pty, NOT run on hardware (hardware tests #190 to #195). Config reload,
+`session.reconnect`; the estop latch survives a restart and a fault the
+board held (other than `HostLost`) latches at bring-up; a panic in any
+daemon thread halts the machine and exits 70; tested on the simulator and with the real binary over
+a pty, NOT run on hardware (hardware tests #196 to #201). Config reload,
 upload, tokens and extensions are not built (ksk-2j7t, slices 3 to 5).
 Extensions and the object
 model are design only. Heaters,

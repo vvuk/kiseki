@@ -679,6 +679,7 @@ dependencies = [
  "kiseki-host",
  "kiseki-httpd",
  "kiseki-machine",
+ "kiseki-proto",
  "kiseki-sim",
  "kiseki-time",
  "serde",

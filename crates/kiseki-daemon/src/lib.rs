@@ -28,7 +28,8 @@ pub mod files;
 pub mod server;
 
 pub use crate::core::{
-    ClientId, Daemon, DaemonHandle, DaemonOptions, LinkSource, Links, LocalClient, Sink,
+    ClientId, Daemon, DaemonHandle, DaemonOptions, FatalGuard, FatalHook, LinkSource, Links,
+    LocalClient, Sink, bring_up_fault_is_benign,
 };
 
 use kiseki_machine::sim::{SimOptions, SimPrinter};

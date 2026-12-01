@@ -22,10 +22,11 @@ Built 2026-12-01 on branch `daemon2` (simulator and pty only; NOT run on hardwar
 - `session.reconnect` (kiseki-api, queued; no-device/idle/faulted/shutdown): `Machine::shutdown`, fresh console interpreter, new bring-up; taken while an estop is latched (the new machine is halted as it comes up).
 - Telemetry tap sockets survive a session (`Tap::detach`).
 - `kiseki_time::Lock::longest_hold`, `Machine::longest_lock_hold`, state field `machine.lock_hold_max_s`.
-- `HaltOnUnwind`: the command thread halts the machine if it panics.
+- `FatalGuard` on every daemon thread plus a panic hook in the binary: a failed thread halts the machine and the process exits 70 (fix round).
+- The estop latch survives a restart (latch file); faults a board held at bring-up latch unless `HostLost` (fix round, PROPOSED).
 - `kiseki-cli --daemon reconnect`, device lines in `status`; web `#/control` Reconnect button; fixture and types updated.
 - systemd user unit example `docs/user/examples/kiseki-daemon.service`.
 - Tests: `tests/devices.rs` (virtual time), `tests/real_device.rs` (real binary over a pty, incl. SIGTERM), kiseki-time unit test.
-- Docs: proposal section 13 (safety argument, measurements), user page 9, decisions rows, hardware tests #190 to #195, dev guide, AGENTS.md.
+- Docs: proposal section 13 (safety argument, measurements), user page 9, decisions rows, hardware tests #196 to #201, dev guide, AGENTS.md.
 
-Not built (bean ksk-2j7t): config.reload/SIGHUP, machine.abort, queue.clear, log.get, files.list off the intake, join server threads, decision-6 line for faults cleared at bring-up. Signals: the daemon releases the motors at SIGTERM (PROPOSED, question for the user). Hardware: tests #190 to #195.
+Not built (bean ksk-2j7t): config.reload/SIGHUP, machine.abort, queue.clear, log.get, files.list off the intake, join server threads. Signals: the daemon releases the motors at SIGTERM (PROPOSED, question for the user). Hardware: tests #196 to #201.

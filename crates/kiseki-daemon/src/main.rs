@@ -270,6 +270,33 @@ fn run(o: Opts) -> Result<(), String> {
     dopts.config_file = o.config.display().to_string();
     dopts.telemetry = telemetry;
     dopts.machine = mopts;
+    // The emergency-stop latch outlives the process.
+    dopts.latch_file = Some(data.join("estop-latched"));
+    // A failed thread anywhere in the process (the daemon's own through
+    // their guards, any other through the panic hook): the main loop
+    // below halts the machine and exits non-zero, so a supervisor restarts
+    // the daemon (which comes up latched) and the links close (the
+    // boards' host-loss timeout is the last backstop).
+    let failed: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+    {
+        let f = failed.clone();
+        dopts.on_fatal = Some(Arc::new(move |t: &str| {
+            if let Ok(mut g) = f.lock() {
+                g.get_or_insert_with(|| t.to_string());
+            }
+        }));
+        let f = failed.clone();
+        let default_hook = std::panic::take_hook();
+        // Runs on the panicking thread before it unwinds (it may hold any
+        // lock): it only records the thread, nothing else.
+        std::panic::set_hook(Box::new(move |info| {
+            default_hook(info);
+            if let Ok(mut g) = f.try_lock() {
+                let t = std::thread::current();
+                g.get_or_insert_with(|| t.name().unwrap_or("unnamed").to_string());
+            }
+        }));
+    }
 
     let stop = Arc::new(AtomicBool::new(false));
     // The signal handlers (signal-hook's) only write to a pipe; this
@@ -382,6 +409,10 @@ fn run(o: Opts) -> Result<(), String> {
     }
     while !stop.load(Ordering::SeqCst) {
         clock.sleep(Duration::from_millis(100));
+        let thread = failed.lock().ok().and_then(|g| g.clone());
+        if let Some(t) = thread {
+            fail_exit(&daemon.handle(), &t);
+        }
     }
     daemon.shutdown();
     drop(srv);
@@ -390,6 +421,28 @@ fn run(o: Opts) -> Result<(), String> {
         let _ = p.join();
     }
     Ok(())
+}
+
+/// Exit code after a failed thread.
+const EXIT_THREAD_FAILED: i32 = 70;
+/// How long the halt after a failed thread may take before the process
+/// exits regardless (real time).
+const FATAL_HALT_LIMIT: Duration = Duration::from_secs(3);
+
+/// A thread failed: halt the machine (once; the daemon's own guards may
+/// have done it already) and exit non-zero, within [`FATAL_HALT_LIMIT`]
+/// whatever the halt does.
+fn fail_exit(h: &kiseki_daemon::DaemonHandle, thread: &str) -> ! {
+    eprintln!("kiseki-daemon: thread `{thread}` failed; halting the machine and exiting");
+    #[allow(clippy::disallowed_methods)] // a plain OS timer outside every clock
+    let _ = std::thread::Builder::new()
+        .name("fatal-exit".into())
+        .spawn(|| {
+            std::thread::sleep(FATAL_HALT_LIMIT);
+            std::process::exit(EXIT_THREAD_FAILED);
+        });
+    h.fatal("kiseki-daemon process");
+    std::process::exit(EXIT_THREAD_FAILED);
 }
 
 fn main() -> std::process::ExitCode {

@@ -68,6 +68,10 @@ pub struct SimOptions {
     /// Per device (missing entries: none): latched at boot as the firmware
     /// does for a failed boot check (`SimConfig::boot_lock_out`).
     pub boot_lock_out: Vec<Vec<kiseki_proto::Fault>>,
+    /// Per device (missing entries: none): ordinary faults latched at boot
+    /// (`SimConfig::boot_fault`), as a board left faulted by an earlier
+    /// host.
+    pub boot_fault: Vec<Vec<kiseki_proto::Fault>>,
     /// How each axis's endstop is wired (X, Y, Z); `None`: as the config
     /// expects ([`EndstopWiring::expected`]). Tests set a different wiring
     /// to check that pull or polarity mistakes show up.
@@ -273,6 +277,7 @@ impl Default for SimOptions {
             motion_tick_ticks: None,
             step_output: kiseki_sim::SimStepOutput::Burst,
             boot_lock_out: Vec::new(),
+            boot_fault: Vec::new(),
         }
     }
 }
@@ -476,6 +481,7 @@ impl SimPrinter {
                     .filter(|p| p.device == i)
                     .map(|_| opts.probe_spec.unwrap_or_default()),
                 boot_lock_out: opts.boot_lock_out.get(i).cloned().unwrap_or_default(),
+                boot_fault: opts.boot_fault.get(i).cloned().unwrap_or_default(),
                 tx: opts.tx,
                 // An addressable LED chain where the config has one.
                 neopixel: cfg.neopixels.iter().any(|n| n.device == i),

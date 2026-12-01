@@ -99,7 +99,7 @@ Built while writing this guide, from `main`, with `arm-none-eabi-size`
 | addressable LEDs (neopixel): timer + DMA driver on the G0, chunked frames, simulated chain | 7 | `docs/thermal.md` "Addressable LEDs" (hardware tests 182 to 184) |
 | print jobs, telemetry, monitor, web UI | 9 | `docs/monitor.md` |
 | host daemon slice 1: API on a Unix socket and loopback WebSocket, console, one print job, emergency stop, `kiseki-cli --daemon`, web `#/control` (no authentication) | 9 | `docs/daemon-proposal.md` section 12 |
-| host daemon slice 2: real devices from the config, retry in `no-device`, `session.reconnect` after a lost link (simulator and pty only; hardware tests 190 to 195) | 9 | `docs/daemon-proposal.md` section 13 |
+| host daemon slice 2: real devices from the config, retry in `no-device`, `session.reconnect` after a lost link (simulator and pty only; hardware tests 196 to 201) | 9 | `docs/daemon-proposal.md` section 13 |
 
 ## Design only
 

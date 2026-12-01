@@ -4,7 +4,7 @@
 > the daemon opens the devices of the config (USB, serial, CAN) exactly as
 > `kiseki-cli --config` does, but that path has been tested only against
 > the simulated printer behind a pty, not on the SKR; the hardware tests
-> are #190 to #195 in `docs/hardware-test-queue.md`. Everything else on
+> are #196 to #201 in `docs/hardware-test-queue.md`. Everything else on
 > this page was run on the simulator (`--sim`).
 
 `kiseki-daemon` is one long-running process per printer. It owns the
@@ -200,8 +200,23 @@ error: state: gcode.run: not while faulted
   temperatures shown are from before it; the state says how old they are
   (`machine_age_s`, "values N s old" on the web page) and which command
   runs.
+* **A stop survives a restart.** The latch is kept in `estop-latched` in
+  the data directory: a daemon restarted after an emergency stop (by hand
+  or by systemd) comes up `faulted`, the machine halted, until you send
+  `recover`. The same holds when the board still holds a fault from
+  before (a heater or sensor fault, a halt): it is shown in the state and
+  the event log and needs `recover`. Only `HostLost` (what the board
+  reports after any previous daemon went away) is a warning, and the
+  daemon comes up `idle`.
+* **A daemon bug stops the printer.** If any thread of the daemon fails,
+  it halts the machine (heaters off), keeps the stop latched and exits
+  with code 70; systemd restarts it, latched.
 * A long console command (a slow move, a heat wait) can only be ended by
   the emergency stop for now.
+* **Not built yet** (deferred to a later step, although the design lists
+  them for this slice): reloading the config (`config.reload`, SIGHUP),
+  `machine.abort`, `queue.clear` and `log.get`. Restart the daemon to
+  load a changed config.
 
 ## The web page
 

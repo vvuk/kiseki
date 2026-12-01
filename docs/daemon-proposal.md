@@ -9,7 +9,7 @@ recommended on 2026-11-30 (DECIDED rows 1 to 8 under "Host daemon" in
 its row there says. Section 12 says what slice 1 built, section 13 what
 slice 2 built, each with its differences from sections 1 to 9; slices 3 to
 5 are not built (beans ksk-12l3, ksk-htax, ksk-u9b3). Nothing here has run
-against a real device: hardware tests #190 to #195 in
+against a real device: hardware tests #196 to #201 in
 [hardware-test-queue.md](hardware-test-queue.md). The daemon wraps code that exists (`kiseki-machine`,
 `kiseki-gcode::job`, the telemetry tap) and adds no motion, thermal or
 protocol behaviour.
@@ -614,7 +614,7 @@ section 4; a request without a readable `id` is answered with `"id":null`.
 | `estop` while faulted or shut down: no-op | always `Machine::halt` when a machine exists (idempotent; a shut-down machine ignores it); never decided from the published state |
 | `estop` and the queue: not specified (`queue.clear` separate) | an `estop` cancels every queued command and latches: only a `machine.recover` requested afterwards clears it |
 | the publisher takes one short look at the machine | only if the machine lock is free; otherwise the document carries the previous look and its age (`machine_age_s`) |
-| `machine.abort`, `queue.clear`, `log.get`, `session.reconnect`, `config.reload` | not built (slice 2, ksk-dbvq). A long console command can be ended only by `estop` |
+| `machine.abort`, `queue.clear`, `log.get`, `config.reload` | not built (deferred to bean ksk-2j7t; section 13). A long console command can be ended only by `estop` |
 | `no-device`: bring-up retried every 2 s | one bring-up at start, not retried (slice 2) |
 | `config-error` | built: a config that does not load leaves the API up with the diagnostics |
 | the tap survives a session change (`telemetry.rs`) | no change to `kiseki-machine`: there is one session per daemon run, the tap (`--telemetry`) is started on it as `kiseki-cli print` does |
@@ -746,7 +746,7 @@ complete).
 ## 13. Slice 2 as built (2026-12-01, ksk-dbvq)
 
 Simulator and pty only; nothing has run against the SKR (hardware tests
-#190 to #195). User guide: [user/09-daemon.md](user/09-daemon.md).
+#196 to #201). User guide: [user/09-daemon.md](user/09-daemon.md).
 
 **What it adds.**
 
@@ -760,7 +760,9 @@ Simulator and pty only; nothing has run against the SKR (hardware tests
 | telemetry tap across sessions | `Tap::detach` in `kiseki-machine/src/telemetry.rs` | the tap's listening sockets survive a session change; its clients are closed and a new connection gets the new machine's `hello` |
 | longest machine-lock hold | `kiseki_time::Lock::longest_hold`, `Machine::longest_lock_hold` | per lock the longest hold and the source location that took it; published as `machine.lock_hold_max_s` |
 | real-time priority | `main.rs`, bring-up | as `kiseki-cli`: requested for the link threads unless the config says `realtime-priority #false` or `--no-rt`; a refusal is one warning event per thread |
-| command-thread failure | `HaltOnUnwind` | if the command thread panics, the machine is halted (heaters off, every device halted) before the thread is gone, and the queue is closed |
+| a failed daemon thread | `FatalGuard` (core.rs), the panic hook in `main.rs` | every thread of the core (command, intake, publisher) and of the server (Unix acceptor, connection reader and writer, HTTP/WebSocket connection) holds a guard as its first local: if it unwinds, `Shared::fatal` latches the stop (and keeps it in the latch file), halts the machine (heaters off, every device halted), closes the queue and calls `DaemonOptions::on_fatal`. In `kiseki-daemon` that hook, and a process-wide panic hook for every other thread (link threads, the signal thread, `kiseki-httpd`'s acceptor; it only records the thread's name, since the panicking thread may hold any lock), are seen by the main loop within 100 ms; it runs the same halt (once) and exits with code 70, at the latest 3 s after (a timer exits regardless of the halt). A supervisor then restarts the daemon, which comes up latched; failing that, the links are closed with the process and the boards' host-loss timeout is the backstop. No `panic = "abort"` profile: tests would lose their unwinding |
+| latch across restarts | `DaemonOptions::latch_file` (`estop-latched` in the data directory) | written by every `estop`, a failed thread and a fault held at bring-up; removed by the `machine.recover` that clears the latch; present at start: the daemon comes up latched (the new machine halted, `faulted` with the reason, an error event) |
+| faults the boards held at bring-up | `CommandThread::bring_up`, `bring_up_fault_is_benign` | `Machine::start` still clears them on the device (the CLI's rule, unchanged); the daemon reports a `HostLost` alone as a warning and latches on any other kind (a halt, a heater or sensor fault, a stall, a keepalive loss) as an emergency stop: the machine is halted with the fault as its reason and only `machine.recover` clears it (PROPOSED, question for the user) |
 | clients | `kiseki-cli --daemon reconnect`, web `#/control` "Reconnect" | |
 | systemd | [user/examples/kiseki-daemon.service](user/examples/kiseki-daemon.service) | a user unit example; not run |
 
@@ -770,8 +772,23 @@ taken while the latch is set (it is the only way back after a stop on a
 lost link, which no recover can clear), the new machine is halted as it
 comes up (bring-up checks the latch under the lock that publishes the
 machine), and only a `machine.recover` requested after the stop clears
-it. A retry in `no-device` does the same. An `estop` in `no-device` only
-latches (no machine).
+it. A retry in `no-device` does the same. An `estop` with no machine (in
+`no-device`, during bring-up, while a reconnect's session ends or in the
+gap before its bring-up) latches, is logged as an event and is answered
+`halted: false, pending: true`: the next machine is halted as it comes
+up; a machine being shut down has had its heaters turned off and its
+devices halted first.
+
+**The latch across a restart.** The latch is also kept in a file
+(`DaemonOptions::latch_file`; `kiseki-daemon`: `estop-latched` in the
+data directory), so a restart (by hand or by the systemd unit's
+`Restart=on-failure`) is never an unrequested recover: the new process
+comes up latched, its machine halted, `faulted` with the reason, and only
+`machine.recover` clears it (and removes the file). Faults a board held
+from before the session are read the same way: `HostLost` alone (what
+every end of a previous host leaves behind: its link closed or its
+timeout ran out) is a warning and the daemon comes up `idle`; every other
+kind latches (PROPOSED, decisions.md; question for the user).
 
 **Safety argument for the new paths** (hazard -> mechanism -> bound):
 
@@ -780,10 +797,12 @@ latches (no machine).
 | a device lost mid-print keeps heating or moving | device side, unchanged: the host-loss timeout (default 5 s) releases the drivers and device-side thermal safety turns heaters off; USB disconnect stops the link. Host side: the machine's service pass sees the failed link and faults (heaters off on every reachable device, the job ends `failed`) | host fault 20 ms of virtual time after the far end closed (simulator); device side as the device's timeout |
 | the daemon re-energises a printer by itself | decision 6: no reconnect after a fault; the retry runs only with no session; every bring-up leaves motors released and heaters off; a latched stop halts the new machine | none: nothing energises without a command |
 | a reconnect drops Z | it is explicit (`session.reconnect`) and says "motors released" in its answer, as decision 6 requires | |
-| the daemon's own failure leaves heaters on | command thread panic: `HaltOnUnwind` halts the machine; process death (crash, SIGKILL): the devices' host-loss timeout and thermal safety; SIGINT/SIGTERM: job cancelled, then `Machine::shutdown` | device timeout (5 s default); shutdown as section 12 (halt after 1 s, close after 5 s) |
+| the daemon's own failure leaves heaters on | a panic in any thread: `FatalGuard` or the panic hook halt the machine and the process exits 70 (above); process death (crash, SIGKILL): the devices' host-loss timeout and thermal safety; SIGINT/SIGTERM: job cancelled, then `Machine::shutdown` | a failed core thread: halted and the exit hook called within 5 ms of virtual time (`tests/fatal.rs`, intake and command; the publisher within its 250 ms period); in the binary plus at most 100 ms to the exit, which comes at the latest 3 s after; device timeout (5 s default); shutdown as section 12 (halt after 1 s, close after 5 s) |
+| a restart clears a stop or a board fault | the latch file; faults held at bring-up other than `HostLost` latch | none: the latch holds until `machine.recover` |
 | an estop waits behind a lost device | a write to a closed link fails at once; the halt's own device wait is 200 ms per mute device | 0.0 ms of virtual time with the only link closed (simulator) |
 | the estop waits for the machine lock | section 12's rule; the longest hold is now counted per session (`lock_hold_max_s`) | the hold itself can be long (a homing approach holds the lock for its whole approach: 11 s in the test), but a halt does not wait for it: the abort flag ends the holder first (section 12's table) |
 | shutdown hangs on a gone device | `Machine::shutdown` tries every device with its request timeout | 11 ms of virtual time with the link lost (simulator) |
+| shutdown during a reconnect | the poll loop of section 12 has no machine to halt while the session ends or the new one comes up; a reconnect that sees the shutdown after its session end does not bring up again | the session end (`Machine::shutdown`, as the row above) plus, if the shutdown arrived after the reconnect's own check, one `Machine::start`: per device the link open, identify, clock sync and driver setup, each bounded by its request timeout (seconds with a silent device; not measured). Nothing is energised by a bring-up, and the latch and the shutdown apply as soon as it returns |
 
 **Measured** (virtual time unless said; simulator links behind the same
 daemon code as real devices; `tests/devices.rs`, `tests/real_device.rs`):
@@ -798,15 +817,14 @@ daemon code as real devices; `tests/devices.rs`, `tests/real_device.rs`):
 | `estop` through the real binary, `SerialLink` over a pty (real time, the test machine) | about 1 ms |
 | longest lock hold in a session with homing | 11.0 s (homing approach; see above) |
 
-Hardware numbers are owed (#192).
+Hardware numbers are owed (#198).
 
 **Differences from sections 1 to 9** (PROPOSED rows in
 [decisions.md](decisions.md) unless `impl`):
 
 | proposal | built |
 |---|---|
-| slice 2 includes `config.reload` and `SIGHUP` | not built (taken as the smaller scope; bean ksk-2j7t) |
-| section 3 lists `machine.abort`, `queue.clear`, `log.get` | not built (bean ksk-2j7t); `estop` ends a long console command |
+| slice 2 includes `config.reload` and `SIGHUP`, and section 3 lists `machine.abort`, `queue.clear`, `log.get` | none of the four is built: deferred to bean ksk-2j7t (the brief for this slice excluded them although this proposal lists them for slice 2); `estop` ends a long console command |
 | SIGINT/SIGTERM follow the CLI rule (halt, motors kept enabled) | the daemon shuts the machine down (heaters off, every device halted, **motors released**), after cancelling a running job; the CLI's rule keeps them enabled only because the CLI exits without dropping its machine (whose drop releases them). Question for the user |
 | `session.reconnect` while an estop is latched: not specified | taken; the new machine is halted as it comes up; the latch stays until a recover requested after the stop |
 | bring-up retry: every 2 s | as proposed; the summary stays `no-device` during a retry (not `connecting`), and a repeated failure with the same reason is not logged again |
@@ -815,10 +833,8 @@ Hardware numbers are owed (#192).
 
 **Known and left** (bean ksk-2j7t): `files.list` still reads the
 directory on the intake thread; `Machine::start` still reports and clears
-faults latched on the devices at bring-up (with real devices: a `HostLost`
-after a daemon restart is shown as a warning event, as `kiseki-cli` does;
-no other fault kind is expected there, a rule under decision 6 is a
-question for the user); server threads are not joined; CAN devices go
+faults latched on the devices at bring-up on the device side (the daemon
+latches on every kind but `HostLost`, above); server threads are not joined; CAN devices go
 through the same source but no test covers them (no SocketCAN in the
 tests); the pty test shares the load sensitivity of ksk-74xx.
 
@@ -842,3 +858,13 @@ afterwards), recover, the pty closed (faulted, `link_failed` set, still
 faulted 3 s later), a new device on the same path and `session.reconnect`,
 SIGTERM (exit 0, socket removed, heaters off on the device).
 `kiseki-time`: `a_lock_records_its_longest_hold_and_where`.
+`crates/kiseki-daemon/tests/fatal.rs` (virtual time; the review's
+findings): a panic injected (`DaemonHandle::inject_panic`) in the intake,
+the command and the publisher thread with a heater on (and a move running
+for the first and last): heater off and staying off, no motion, the exit
+hook called once, the latch file written; a restart after an `estop`
+comes up `faulted` and latched until `machine.recover`, then `idle`; a
+board holding `OverTemp` at bring-up latches (shown in the reason and an
+error event) and stays latched across a further restart; a board holding
+`HostLost` comes up `idle` with a warning; an `estop` while a reconnect
+has no machine is logged and answered `pending`.

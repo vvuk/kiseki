@@ -25,8 +25,10 @@ ExecStart=%h/kiseki/target/release/kiseki-daemon --config printers/my-printer.kd
 # timeout releases the drivers.
 KillSignal=SIGTERM
 TimeoutStopSec=15
-# Restart after a crash: the daemon comes up with motors released and
-# heaters off and never resumes a job (decision 6).
+# Restart after a crash (a failed thread exits with code 70 after halting
+# the machine): the daemon comes up with motors released and heaters off,
+# never resumes a job (decision 6), and comes up latched (faulted, needs
+# `recover`) if an emergency stop or a board fault was latched before.
 Restart=on-failure
 RestartSec=5
 LimitRTPRIO=50

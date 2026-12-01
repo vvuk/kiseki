@@ -129,6 +129,15 @@ pub struct DaemonOptions {
     /// Bring-up retry interval while there is no session (`None`: one
     /// bring-up at start, never retried by itself).
     pub retry: Option<Duration>,
+    /// The file that keeps the emergency-stop latch across a restart
+    /// (`kiseki-daemon`: `estop-latched` in the data directory). Present at
+    /// start: the daemon comes up latched. `None`: the latch lives in
+    /// memory only.
+    pub latch_file: Option<PathBuf>,
+    /// Called once after a daemon thread failed and the machine was halted
+    /// (`kiseki-daemon` exits non-zero). `None`: the daemon stays up,
+    /// latched, with the queue closed.
+    pub on_fatal: Option<FatalHook>,
 }
 
 impl DaemonOptions {
@@ -151,6 +160,8 @@ impl DaemonOptions {
             telemetry: None,
             job_status_interval: Duration::from_millis(250),
             retry: Some(BRING_UP_RETRY),
+            latch_file: None,
+            on_fatal: None,
         }
     }
 }
@@ -197,6 +208,9 @@ struct CmdQueue {
     closing: bool,
     /// The command thread ends (after the intake and the publisher).
     stop: bool,
+    /// Test hook ([`DaemonHandle::inject_panic`]): the command thread
+    /// panics at its next look at the queue.
+    inject: bool,
 }
 
 #[derive(Default)]
@@ -239,6 +253,11 @@ struct Live {
     /// The command thread is running the `machine.recover` that may clear
     /// the latch (reset by the next `estop`).
     recover_permit: bool,
+    /// Why the latch is set, when not by an `estop` of this process (a
+    /// latch restored from [`DaemonOptions::latch_file`], a fault the board
+    /// held at bring-up, a failed daemon thread): the halt reason of the
+    /// next machine.
+    latch_reason: Option<String>,
 }
 
 /// The last look at the machine.
@@ -284,9 +303,124 @@ struct Shared {
     /// A signal stop is in the inbox and not yet taken: repeated signals
     /// before the intake runs it add nothing.
     signal_estop: AtomicBool,
+    /// Where the latch is kept across restarts (`None`: not kept).
+    latch_file: Option<PathBuf>,
+    /// A daemon thread failed ([`Shared::fatal`] ran).
+    failed: AtomicBool,
+    /// Called once after a failed thread's halt ([`DaemonOptions::on_fatal`]).
+    on_fatal: Option<FatalHook>,
+    /// Test hook: the thread named here panics at its next look
+    /// ([`DaemonHandle::inject_panic`]).
+    inject: Mutex<Option<&'static str>>,
+}
+
+/// What the process does once a daemon thread has failed and the machine
+/// is halted (`kiseki-daemon`: exit non-zero). Gets the thread's name.
+pub type FatalHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Halts the machine and ends the daemon's service if the thread holding
+/// it unwinds (a bug): [`Shared::fatal`]. Every thread of the daemon core
+/// and of its server holds one ([`DaemonHandle::fatal_guard`]); it is the
+/// first local of the thread's function, so it drops last, after every
+/// lock that thread held has been released (and recovered if poisoned).
+pub struct FatalGuard {
+    shared: Arc<Shared>,
+    thread: &'static str,
+}
+
+impl std::fmt::Debug for FatalGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FatalGuard")
+            .field("thread", &self.thread)
+            .finish()
+    }
+}
+
+impl Drop for FatalGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.shared.fatal(self.thread);
+        }
+    }
 }
 
 impl Shared {
+    /// A daemon thread failed: latch the stop (kept in the latch file),
+    /// halt the machine (heaters off, every device halted), close the
+    /// queue, then hand over to [`DaemonOptions::on_fatal`]. Once per
+    /// daemon. Takes no lock the failed thread can still hold (its guard
+    /// drops after its own locks; poisoned ones are recovered) and waits
+    /// only in `Machine::halt`, which ends what holds the machine lock
+    /// through its abort flag.
+    fn fatal(&self, thread: &'static str) {
+        if self.failed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let why = format!("daemon thread `{thread}` failed (a bug)");
+        let m = {
+            let mut l = lock(&self.live);
+            l.estop_seq += 1;
+            l.latched = true;
+            l.recover_permit = false;
+            l.latch_reason = Some(why.clone());
+            l.machine.clone()
+        };
+        if let Some(m) = m {
+            m.halt(&why);
+        }
+        {
+            let mut q = self.queue.lock();
+            q.closing = true;
+            if thread == "daemon-command" {
+                q.running = None;
+            }
+        }
+        self.queue.notify_all();
+        self.persist_latch(&why);
+        self.event(
+            Level::Error,
+            format!("{why}: machine halted, heaters off; the daemon stops serving"),
+        );
+        if let Some(f) = &self.on_fatal {
+            f(thread);
+        }
+    }
+
+    /// Whether the thread `name` is to panic now (test hook).
+    fn injected(&self, name: &str) -> bool {
+        let mut g = lock(&self.inject);
+        if *g == Some(name) {
+            *g = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Keep the latch across a restart (best effort: a write error is an
+    /// event, the in-memory latch holds regardless).
+    fn persist_latch(&self, why: &str) {
+        let Some(p) = &self.latch_file else { return };
+        if let Err(e) = std::fs::write(p, format!("{why}\n")) {
+            self.event(
+                Level::Error,
+                format!(
+                    "{}: the latch is not kept across a restart: {e}",
+                    p.display()
+                ),
+            );
+        }
+    }
+
+    fn clear_persisted_latch(&self) {
+        let Some(p) = &self.latch_file else { return };
+        match std::fs::remove_file(p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => self.event(Level::Error, format!("{}: {e}", p.display())),
+        }
+    }
+
     fn t_s(&self) -> f64 {
         self.clock.elapsed(self.t0).as_secs_f64()
     }
@@ -596,7 +730,21 @@ impl Daemon {
             telemetry,
             job_status_interval,
             retry,
+            latch_file,
+            on_fatal,
         } = opts;
+        // A latch kept by an earlier run of the daemon.
+        let restored = latch_file
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|t| {
+                let t = t.trim();
+                if t.is_empty() {
+                    "emergency stop".to_string()
+                } else {
+                    t.to_string()
+                }
+            });
         let (cfg, config) = match config {
             Ok(c) => {
                 let errors = c
@@ -678,8 +826,11 @@ impl Daemon {
                 last_job: None,
                 last_error: None,
                 estop_seq: 0,
-                latched: false,
+                latched: restored.is_some(),
                 recover_permit: false,
+                latch_reason: restored
+                    .as_ref()
+                    .map(|r| format!("{r} (latched before the daemon restarted)")),
             }),
             published: Mutex::new(Published {
                 doc: Arc::new(first),
@@ -694,10 +845,26 @@ impl Daemon {
             build: Mutex::new(()),
             stopping: AtomicBool::new(false),
             signal_estop: AtomicBool::new(false),
+            latch_file,
+            failed: AtomicBool::new(false),
+            on_fatal,
+            inject: Mutex::new(None),
         });
+        if let Some(r) = &restored {
+            shared.event(
+                Level::Error,
+                format!(
+                    "emergency stop latched before the daemon restarted ({r}): the machine comes up halted; machine.recover clears it"
+                ),
+            );
+        }
         let command = {
             let s = shared.clone();
             clock.spawn("daemon-command", move || {
+                let _guard = FatalGuard {
+                    shared: s.clone(),
+                    thread: "daemon-command",
+                };
                 CommandThread {
                     s,
                     it: Interpreter::default(),
@@ -714,11 +881,23 @@ impl Daemon {
         };
         let intake = {
             let s = shared.clone();
-            clock.spawn("daemon-intake", move || intake_loop(&s))?
+            clock.spawn("daemon-intake", move || {
+                let _guard = FatalGuard {
+                    shared: s.clone(),
+                    thread: "daemon-intake",
+                };
+                intake_loop(&s);
+            })?
         };
         let publisher = {
             let s = shared.clone();
-            clock.spawn_daemon("daemon-publisher", move || publisher_loop(&s))?
+            clock.spawn_daemon("daemon-publisher", move || {
+                let _guard = FatalGuard {
+                    shared: s.clone(),
+                    thread: "daemon-publisher",
+                };
+                publisher_loop(&s);
+            })?
         };
         Ok(Daemon {
             shared,
@@ -826,6 +1005,43 @@ impl DaemonHandle {
     /// The daemon's clock.
     pub fn clock(&self) -> &Clock {
         &self.shared.clock
+    }
+
+    /// A guard for a thread serving this daemon (the server's acceptors and
+    /// connections): if the thread unwinds, the machine is halted and the
+    /// daemon stops serving ([`FatalGuard`]). Hold it as the thread's
+    /// first local.
+    pub fn fatal_guard(&self, thread: &'static str) -> FatalGuard {
+        FatalGuard {
+            shared: self.shared.clone(),
+            thread,
+        }
+    }
+
+    /// A thread outside the daemon failed (`kiseki-daemon`'s panic hook):
+    /// as [`FatalGuard`]'s path, from a thread that holds none of the
+    /// daemon's locks. Once per daemon; later calls return at once.
+    pub fn fatal(&self, thread: &'static str) {
+        self.shared.fatal(thread);
+    }
+
+    /// Whether a daemon thread failed.
+    pub fn failed(&self) -> bool {
+        self.shared.failed.load(Ordering::SeqCst)
+    }
+
+    /// Test hook: the daemon thread `thread` (`daemon-intake`,
+    /// `daemon-command`, `daemon-publisher`) panics at its next look at its
+    /// work, as a bug in it would.
+    #[doc(hidden)]
+    pub fn inject_panic(&self, thread: &'static str) {
+        *lock(&self.shared.inject) = Some(thread);
+        if thread == "daemon-command" {
+            self.shared.queue.lock().inject = true;
+        }
+        self.shared.queue.notify_all();
+        self.shared.inbox.notify_all();
+        self.shared.kick();
     }
 
     /// Register a connection; the hello goes to `sink` at once. Any thread.
@@ -1098,6 +1314,12 @@ fn publisher_loop(s: &Shared) {
         if stop == Some(true) {
             return;
         }
+        if s.injected("daemon-publisher") {
+            #[allow(clippy::panic)]
+            {
+                panic!("injected panic (daemon-publisher)");
+            }
+        }
         // Never waits for the machine lock.
         s.refresh(false);
     }
@@ -1111,6 +1333,12 @@ fn intake_loop(s: &Arc<Shared>) {
                 (i.stop, std::mem::take(&mut i.items))
             })
         });
+        if s.injected("daemon-intake") {
+            #[allow(clippy::panic)]
+            {
+                panic!("injected panic (daemon-intake)");
+            }
+        }
         let Some((stop, batch)) = batch else {
             continue;
         };
@@ -1145,6 +1373,7 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
         l.estop_seq += 1;
         l.latched = true;
         l.recover_permit = false;
+        l.latch_reason = None;
         (l.session, l.machine.clone())
     };
     // 2. Everything queued before the stop is refused, each with
@@ -1189,30 +1418,50 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str) -> EstopResult {
                 dropped: n,
             }
         }
-        (Session::Connecting, None) => {
+        (session, None) => {
+            // No machine: bring-up, a reconnect's session end or the gap
+            // before its bring-up, no device, a config error. The latch
+            // halts the next machine as it is published (`bring_up`); a
+            // machine being shut down has had its heaters turned off and
+            // its devices halted first.
+            let when = match session {
+                Session::Connecting => "during bring-up",
+                Session::Closing => "while the session closes",
+                Session::None | Session::Up => "with no machine",
+            };
+            // With a config that did not load no machine ever comes.
+            let pending = s.config_ok;
+            let then = if pending {
+                "halting the next machine as it comes up"
+            } else {
+                "no machine can come up (the config did not load)"
+            };
             s.event(
-                    Level::Warn,
-                    format!(
-                        "emergency stop requested by {by} during bring-up: halting once the machine exists"
-                    ),
-                );
+                Level::Warn,
+                format!("emergency stop requested by {by} {when}{note}: latched, {then}"),
+            );
             EstopResult {
                 halted: false,
-                pending: true,
+                pending,
                 dropped: n,
             }
         }
-        _ => EstopResult {
-            halted: false,
-            pending: false,
-            dropped: n,
-        },
     };
+    s.persist_latch(reason);
     if r.halted {
         // The answer follows the published state.
         s.refresh(true);
     }
     r
+}
+
+/// Whether a fault a board held at bring-up (cleared by `Machine::start`)
+/// is only a warning: `HostLost`, which every end of a previous host
+/// leaves behind (the link closed, or its timeout ran out; the device
+/// stopped motion and, after the timeout, released its drivers on its
+/// own). Every other fault latches the daemon.
+pub fn bring_up_fault_is_benign(f: &kiseki_proto::Fault) -> bool {
+    f.code == kiseki_proto::FaultCode::HostLost
 }
 
 /// One request on the intake thread: reads and immediate commands are
@@ -1412,31 +1661,8 @@ struct CommandThread {
     retry: Option<Duration>,
 }
 
-/// Halts the session's machine if the command thread unwinds (a bug in
-/// the daemon): the machine would otherwise stay alive in [`Live`] with
-/// its heaters at their targets and motion queued, and nothing would
-/// serve the queue. Heaters off and every device halted; the machine is
-/// dropped with the daemon (which releases the motors).
-struct HaltOnUnwind(Arc<Shared>);
-
-impl Drop for HaltOnUnwind {
-    fn drop(&mut self) {
-        if !std::thread::panicking() {
-            return;
-        }
-        let m = lock(&self.0.live).machine.clone();
-        if let Some(m) = m {
-            m.halt("daemon command thread failed");
-        }
-        let mut q = self.0.queue.lock();
-        q.closing = true;
-        q.running = None;
-    }
-}
-
 impl CommandThread {
     fn run(mut self) {
-        let _guard = HaltOnUnwind(self.s.clone());
         self.it.unknown = self.s.unknown.clone();
         self.bring_up(false);
         self.s.refresh(true);
@@ -1448,7 +1674,7 @@ impl CommandThread {
                 _ => None,
             };
             let next = self.s.queue.wait_until(deadline, |q| {
-                if q.stop {
+                if q.stop || q.inject {
                     return Some(None);
                 }
                 if q.closing {
@@ -1458,6 +1684,12 @@ impl CommandThread {
                 q.running = Some(c.call.method());
                 Some(Some(c))
             });
+            if self.s.injected("daemon-command") {
+                #[allow(clippy::panic)]
+                {
+                    panic!("injected panic (daemon-command)");
+                }
+            }
             let cmd = match next {
                 Some(Some(cmd)) => cmd,
                 Some(None) => break,
@@ -1518,8 +1750,33 @@ impl CommandThread {
                 return fail(e.to_string());
             }
         };
+        // Faults the boards held from before this session: a `HostLost`
+        // alone is what every daemon exit leaves behind (a warning); any
+        // other (a halt, a heater or sensor fault, a stall) latches the
+        // daemon as an emergency stop would, until a `machine.recover`
+        // (docs/daemon-proposal.md, section 13).
+        let mut held = Vec::new();
         for f in m.cleared_faults() {
-            s.event(Level::Warn, f.to_string());
+            if bring_up_fault_is_benign(&f.fault) {
+                s.event(Level::Warn, f.to_string());
+            } else {
+                s.event(
+                    Level::Error,
+                    format!("{f}: held by the board at bring-up; latched until machine.recover"),
+                );
+                held.push(f.to_string());
+            }
+        }
+        if !held.is_empty() {
+            let why = format!("fault held at bring-up: {}", held.join("; "));
+            {
+                let mut l = lock(&s.live);
+                l.estop_seq += 1;
+                l.latched = true;
+                l.recover_permit = false;
+                l.latch_reason = Some(why.clone());
+            }
+            s.persist_latch(&why);
         }
         for w in m.warnings().iter().chain(&m.thermal_notices()) {
             s.event(Level::Warn, w.clone());
@@ -1555,10 +1812,14 @@ impl CommandThread {
             l.machine = Some(m.clone());
             l.session = Session::Up;
             l.last_error = None;
-            l.latched
+            l.latched.then(|| {
+                l.latch_reason
+                    .clone()
+                    .unwrap_or_else(|| ESTOP_REASON.into())
+            })
         };
-        if estop {
-            m.halt(ESTOP_REASON);
+        if let Some(why) = estop {
+            m.halt(&why);
         }
         s.event(Level::Info, format!("machine {}", m.state()));
     }
@@ -1746,8 +2007,10 @@ impl CommandThread {
                                 "machine.recover: overtaken by an emergency stop; the machine is halted",
                             ));
                         }
-                    } else if r.is_ok() {
+                    } else if r.is_ok() && l.latched {
                         l.latched = false;
+                        l.latch_reason = None;
+                        s.clear_persisted_latch();
                     }
                 }
                 s.refresh(true);
@@ -1784,6 +2047,15 @@ impl CommandThread {
             unknown: self.s.unknown.clone(),
             ..Interpreter::default()
         };
+        // A shutdown that arrived while the session ended: no new bring-up
+        // (which would only be shut down again; its device timeouts would
+        // lengthen the shutdown).
+        if self.s.stopping.load(Ordering::SeqCst) {
+            return Err(ApiError::new(
+                ErrorCode::Cancelled,
+                "session.reconnect: the daemon is shutting down",
+            ));
+        }
         self.bring_up(false);
         let l = lock(&self.s.live);
         match (&l.machine, &l.last_error) {
