@@ -475,9 +475,11 @@ out in and with the home directory (the cargo registry path). The
 `rustc-wrapper` in `fw/.cargo/config.toml` (`fw/rustc-remap.sh`) maps the
 tree to `/kiseki` and the cargo home to `/cargo`; no host path is left in
 the flash image (`objcopy -O binary -j .text -j .rodata -j .data | strings`).
-Margin of the EBB36 default image (neopixel off, 2026-11-30): 104 156 of
-104 448 bytes, 292 bytes (0.24 %) under the 85 % budget: a small
-margin, to be handled with bean ksk-01vg.
+Margin of the EBB36 default image (neopixel off): 104 368 of 104 448
+bytes, 80 bytes (0.08 %) under the 85 % budget after ksk-dphk
+(2026-12-01, +212 bytes: the two-bank step buffer and the scheduled due
+time; 104 156 and 292 bytes before): a very small margin, to be handled
+with bean ksk-01vg.
 
 Sizes 2026-11-28 (ksk-184d; `arm-none-eabi-size`, bytes; flash used =
 text + data):

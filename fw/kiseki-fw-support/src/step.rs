@@ -190,9 +190,9 @@ impl SlotCost {
 ///   when the direction is the same ([`StepBuffer::push`]), so it is one
 ///   `emit` with up to `2 n` slots;
 /// * a reversal catch-up tick (two samples per motor, every motor reversing
-///   between them, ksk-dphk): `other + 2 m * motor + m * segment + 2 (emit
-///   + n * slot + est(m * plan + (r - 1) * run + dir))` with `r = min(m,
-///   n)`: the second samples that reverse go out as a second burst
+///   between them, ksk-dphk): `other + 2 m * motor + m * segment +
+///   2 (emit + n * slot + est(m * plan + (r - 1) * run + dir))` with
+///   `r = min(m, n)`: the second samples that reverse go out as a second burst
 ///   ([`StepBuffer`], at most two per tick). Its counts need not be small: a
 ///   reversal at a segment boundary (hardware test #186's profile c, +N to
 ///   -N) is full speed on both sides, and there every motor also starts a
